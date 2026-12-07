@@ -1108,15 +1108,17 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
     }
 
-    /// Reads the control points of the selected map's file when the selection changed (the menu music's beat).
-    fn sync_beat(&mut self) {
+    /// Reads the control points of the selected map's file when the selection changed (the menu music's beat). Returns the new map's title
+    /// and artist for the song ticker.
+    fn sync_beat(&mut self) -> Option<(String, String)> {
         let sel = self.shell.menu.selection();
         if sel == self.beat_of {
-            return;
+            return None;
         }
         self.beat_of = sel;
         let points = sel.and_then(|d| self.lib.read_osu(d).ok()).map(|b| lazer_menu::parse_control_points(&b));
         lazer_menu::set_points(&mut self.beat, points);
+        sel.and_then(|d| self.lib.difficulty(d)).map(|(set, _)| (set.title.clone(), set.artist.clone()))
     }
 
     /// One frame of lazer's main menu: the beat of the preview music, the screen, and what it asks for.
@@ -1128,7 +1130,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             self.script_release = None;
             m.key(key, false);
         }
-        self.sync_beat();
+        if let Some((title, artist)) = self.sync_beat() {
+            m.set_song(&title, &artist);
+        }
         lazer_menu::set_clock(&mut self.beat, self.preview.track_time_ms());
         match self.preview.engine.as_ref() {
             Some(e) => e.music_levels(&mut self.levels),

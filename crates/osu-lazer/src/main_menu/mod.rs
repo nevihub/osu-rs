@@ -34,6 +34,8 @@ pub mod logo;
 pub mod misc;
 pub mod screen;
 pub mod slice;
+pub mod ticker;
+pub mod tips;
 
 pub use beat::{Amplitudes, BeatSource, EffectPoint, TimingPoint};
 pub use button::ButtonSystemState;

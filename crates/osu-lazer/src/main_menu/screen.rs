@@ -2,7 +2,7 @@
 //!
 //! lazer: osu.Game/Screens/Menu/MainMenu.cs MainMenu (load, OnEntering, LogoArriving, LogoSuspending, OnSuspending, OnResuming, OnExiting)
 //!
-//! Not ported (nodes absent, listed in the report): `SongTicker`, `MenuTipDisplay`, `OnlineMenuBanner` (its
+//! Not ported (nodes absent, listed in the report): `OnlineMenuBanner` (an empty node here; its
 //! visibility changes are still reported to the trace), `SupporterDisplay`, `MainMenuSeasonalLighting` (an `EmptyDrawable` here),
 //! `ConfirmExitDialog` (an event asks the app to show it), the intro sequence, the login overlay and the mobile disclaimer.
 //!
@@ -14,6 +14,8 @@ use super::button_system::{ButtonSystem, MenuConfig, FADE_OUT_DURATION};
 use super::events::{Assets, MainMenuEvent, Outbox};
 use super::logo::OsuLogo;
 use super::misc::{add_scroll_adjusts_volume, HoldToExit, Parallax, SideFlashes};
+use super::ticker::SongTicker;
+use super::tips::MenuTipDisplay;
 use crate::report::{Pending, Reporter};
 use crate::star_fountain::{FountainKind, KiaiFountains};
 use osu_ui::*;
@@ -50,6 +52,10 @@ struct Inner {
     logo_target: NodeId,
     buttons: ButtonSystem,
     side: SideFlashes,
+    ticker: SongTicker,
+    /// `bottomElementsFlow`
+    bottom: NodeId,
+    tips: MenuTipDisplay,
     hold: HoldToExit,
     logo: OsuLogo,
     out: Outbox,
@@ -102,9 +108,26 @@ impl MainMenuScreen {
         tree.set_relative_size_axes(logo_target, Axes::BOTH);
         tree.set_size(logo_target, v2(1.0, 1.0));
         let side = SideFlashes::new(tree, root);
-        // shortcut: no SongTicker, bottom elements (tips, online banner) and SupporterDisplay nodes; upgrade when ported
+        // `songTicker = new SongTicker { Anchor = TopRight, Origin = TopRight, Margin = (Right 15, Top 5) }`: the dummy beatmap's metadata until the app sets the song
+        let ticker = SongTicker::new(tree, root, "no beatmap selected!", "please select or load a beatmap!");
+        // shortcut: no SupporterDisplay node; upgrade when ported
         // `SeasonalUIConfig.ENABLED ? Empty() : new KiaiMenuFountains()` (its texture is lazer's `Menu/fountain-star`)
         let fountains = assets.texture("Menu/fountain-star").map(|t| KiaiFountains::add(tree, root, FountainKind::Menu, t));
+        // `bottomElementsFlow`: the tip and the (offline, empty) online banner, centred at the bottom
+        let bottom = tree.add(root, Kind::FillFlow);
+        tree.set_type_name(bottom, "FillFlowContainer");
+        tree.set_auto_size_axes(bottom, Axes::BOTH);
+        tree.set_direction(bottom, FillDirection::Vertical);
+        tree.set_anchor(bottom, Anchor::BOTTOM_CENTRE);
+        tree.set_origin(bottom, Anchor::BOTTOM_CENTRE);
+        tree.set_spacing(bottom, v2(5.0, 5.0));
+        let tips = MenuTipDisplay::new(tree, bottom);
+        // shortcut: `OnlineMenuBanner` is an empty node (offline: it has no image to show), upgrade when the online banner is ported
+        let banner = tree.add(bottom, Kind::Container);
+        tree.set_type_name(banner, "OnlineMenuBanner");
+        tree.set_auto_size_axes(banner, Axes::BOTH);
+        tree.set_anchor(banner, Anchor::TOP_CENTRE);
+        tree.set_origin(banner, Anchor::TOP_CENTRE);
         // `holdToExitGameOverlay?.CreateProxy()`
         tree.create_proxy(root, hold.node());
 
@@ -114,6 +137,9 @@ impl MainMenuScreen {
             logo_target,
             buttons,
             side,
+            ticker,
+            bottom,
+            tips,
             hold,
             logo,
             out,
@@ -151,6 +177,21 @@ impl MainMenuScreen {
 
     pub fn side_flashes(&self) -> &SideFlashes {
         &self.0.side
+    }
+
+    pub fn ticker(&self) -> &SongTicker {
+        &self.0.ticker
+    }
+
+    pub fn tips(&self) -> &MenuTipDisplay {
+        &self.0.tips
+    }
+
+    /// The beatmap changed (`SongTicker`'s `beatmap.BindValueChanged`): the ticker shows the new title and artist.
+    pub fn set_song(&self, tree: &mut Tree, title: &str, artist: &str) {
+        // the same frame's earlier show is replaced (`Scheduler.AddOnce`)
+        tree.clear_transforms(self.0.ticker.node(), Some(Member::Alpha));
+        self.0.ticker.show(tree, title, artist);
     }
 
     pub fn hold(&self) -> &HoldToExit {
@@ -253,7 +294,9 @@ impl MainMenuScreen {
         tree.apply_op(i.root, Op::FadeOut { duration: FADE_OUT_DURATION, easing: Easing::InSine });
         tree.apply_op(i.parallax.root, Op::MoveTo { position: v2(-800.0, 0.0), duration: FADE_OUT_DURATION, easing: Easing::InSine });
         tree.apply_op(i.side.node(), Op::FadeOut { duration: 64.0, easing: Easing::OutQuint });
-        // bottomElementsFlow, supporterDisplay: not ported
+        // bottomElementsFlow.ScaleTo(0.9f, 1000, OutQuint).FadeOut(500, OutQuint); supporterDisplay: not ported
+        tree.apply_op(i.bottom, Op::ScaleTo { scale: v2(0.9, 0.9), duration: 1000.0, easing: Easing::OutQuint });
+        tree.apply_op(i.bottom, Op::FadeOut { duration: 500.0, easing: Easing::OutQuint });
         // samplePlaybackDisabled.Value = true: the kiai fountain samples stop
         if let Some(f) = i.fountains.borrow_mut().as_mut() {
             f.stop_sounds();
@@ -276,7 +319,11 @@ impl MainMenuScreen {
         // OnResuming: Ensures any playing `ButtonSystem` samples are stopped when returning to MainMenu
         i.buttons.stop_sample_playback();
         i.out.play(rep, "Menu/reappear-swoosh", 1.0);
-        // ApplyToBackground(Next), EnsurePlayingSomething, ShowNextTip, the bottom elements: app side or not ported
+        // `menuTipDisplay.ShowNextTip()`, `bottomElementsFlow.ScaleTo(1, 1000, OutQuint).FadeIn(1000, OutQuint)`
+        i.tips.show_next_tip(tree);
+        tree.apply_op(i.bottom, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 1000.0, easing: Easing::OutQuint });
+        tree.apply_op(i.bottom, Op::FadeIn { duration: 1000.0, easing: Easing::OutQuint });
+        // ApplyToBackground(Next), EnsurePlayingSomething: app side
     }
 
     /// `KiaiMenuFountains.Update` (a `BeatSyncedContainer`): the effect point of the music at its clock. shortcut: the sounds always play
@@ -331,8 +378,16 @@ impl MainMenuScreen {
             return;
         }
         i.buttons.set_state(tree, rep, ButtonSystemState::Exit);
-        // OverlayActivationMode.Value = Disabled; songTicker.Hide() (not ported)
+        // `base.OnExiting` (OsuScreen): `onExitingLogo()` = `logo.AppendAnimatingAction(() => LogoExiting(logo), false)`: the logo's transforms
+        // are cleared at once, and MainMenu.LogoExiting drops the logo's proxy
+        // shortcut: the proxy stays in `logoTarget` (the framework's proxy can not be moved back to the game's logo container, a change in
+        // osu-ui), upgrade when `Tree` can return a proxy.
+        tree.clear_transforms(i.logo.node(), None);
+        // OverlayActivationMode.Value = Disabled
+        i.ticker.hide(tree);
         tree.apply_op(i.root, Op::FadeOut { duration: 3000.0, easing: Easing::None });
+        // bottomElementsFlow.FadeOut(500, OutQuint)
+        tree.apply_op(i.bottom, Op::FadeOut { duration: 500.0, easing: Easing::OutQuint });
         // the screen left the stack: `ScreenStack.ShouldBeConsideredForInput` no longer offers input to anything under it
         let cur = tree.node(i.root).input;
         tree.set_input(i.root, InputProps { propagate_input: false, ..cur });
@@ -378,6 +433,8 @@ impl MainMenuScreen {
         i.logo.update(tree, src, rep, time, rate);
         i.side.update(tree, src, time, rate);
         self.update_fountains(tree, src, time, rate);
+        // `CircularContainer.Update` of the ticker's shadow
+        crate::argon::pieces::update_circulars(tree, &[i.ticker.circular()]);
         if let Some(at) = i.side_fade_in_at.get()
             && time >= at
         {

@@ -36,7 +36,7 @@ fn python(args: &[&str]) -> Option<(bool, String)> {
 }
 
 fn temp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join("osu-rs-main-menu-tests");
+    let d = std::env::temp_dir().join(format!("osu-rs-main-menu-tests-{}", std::process::id()));
     std::fs::create_dir_all(&d).expect("temp dir");
     d.join(name)
 }
@@ -47,9 +47,14 @@ fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool) ->
         skipped!("no golden {}", golden.display());
         return None;
     }
-    let ours = temp(&format!("{name}.json"));
+    let raw = temp(&format!("{name}.json"));
+    let ours = temp(&format!("{name}.ours.json"));
     let gold = temp(&format!("{name}.gold.json"));
-    slice.write_document(&ours).expect("write the dump");
+    slice.write_document(&raw).expect("write the dump");
+    let (ok, text) = python(&["crates/osu-lazer/check/mm_subset.py", "--hide-only", raw.to_str()?, ours.to_str()?])?;
+    if !ok {
+        panic!("python could not prepare our dump: {text}");
+    }
     let (ok, text) = python(&["crates/osu-lazer/check/mm_subset.py", golden.to_str()?, gold.to_str()?])?;
     if !ok {
         panic!("python could not prune the golden: {text}");
@@ -251,6 +256,17 @@ fn escape_goes_back_one_level_at_a_time() {
     assert_eq!(s.screen.buttons().state(), ButtonSystemState::TopLevel);
     let Some(s) = run(&script, 4800.0, false) else { return };
     assert_eq!(s.screen.buttons().state(), ButtonSystemState::Initial);
+}
+
+/// lazer: `MainMenu` adds a `ScrollAdjustsVolume` (no Alt needed): a wheel step anywhere asks the volume overlay to adjust, once per step,
+/// with the sign of the step; a step with no vertical part does nothing.
+#[test]
+fn the_wheel_adjusts_the_volume() {
+    let script = vec![json!({ "t": 1500.0, "type": "scroll", "dy": 1.0 }), json!({ "t": 1600.0, "type": "scroll", "dy": -2.0 }), json!({ "t": 1700.0, "type": "scroll", "dx": 3.0 })];
+    let Some(s) = run(&script, 2000.0, false) else { return };
+    let steps: Vec<f32> = s.events.iter().filter_map(|(_, e)| if let MainMenuEvent::AdjustVolume { delta, .. } = e { Some(*delta) } else { None }).collect();
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert!(steps[0] > 0.0 && steps[1] < 0.0, "{steps:?}");
 }
 
 #[test]

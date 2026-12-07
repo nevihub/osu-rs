@@ -324,6 +324,11 @@ impl LazerMenu {
         &self.assets
     }
 
+    /// The beatmap changed (`SongTicker`: `beatmap.BindValueChanged`): the ticker shows the new title and artist.
+    pub fn set_song(&mut self, title: &str, artist: &str) {
+        self.screen.set_song(&mut self.tree, title, artist);
+    }
+
     pub fn resize(&mut self, w: f32, h: f32) {
         let size = v2(w, h);
         if size == self.size {
@@ -448,7 +453,7 @@ impl LazerMenu {
                     out.push(MenuAction::ExitStarted);
                     // lazer: `IntroScreen.OnResuming` (the screen below the menu): the picture goes black over 100 ms, "seeya" plays,
                     // the logo shows and turns away, the game fades to 1 % over `exit_delay`
-                    outro_logo(&mut self.tree, self.screen.logo().node());
+                    outro_logo(self.screen.logo(), t);
                     self.fade = BackgroundFade { from: self.fade.at(t), to: 0.0, start: t, ms: 100.0, sine: false };
                     self.exit_at = Some(t);
                     // `MenuVoice` off: no goodbye voice

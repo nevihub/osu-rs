@@ -482,10 +482,10 @@ fn add_menu_overlay(
         node,
         Box::new(move |tree, ctx, ev| match &ev.kind {
             EventKind::Hover | EventKind::MouseDown { .. } | EventKind::MouseMove { .. } => true,
-            // lazer: GameplayMenuOverlay.Handle(ScrollEvent): `globalAction.TriggerEvent(e)` when the cursor is over the overlay. osu-rs has no
-            // GlobalActionContainer scroll bindings (volume adjust, `GlobalAction.IncreaseVolume` on scroll) nor a volume overlay, so nothing
-            // takes the scroll, which is what `TriggerEvent` answers without a handler: unhandled (false).
-            // shortcut: no volume-on-scroll, upgrade when a volume overlay and the global scroll bindings exist.
+            // lazer: GameplayMenuOverlay.Handle(ScrollEvent): `globalAction.TriggerEvent(e)` when the cursor is over the overlay. The
+            // `GlobalActionContainer` has no binding for a bare wheel step or for Alt+wheel (its volume bindings are `Alt+Up/Down/Left/Right`
+            // keys; the wheel is `ScrollAdjustsVolume`'s, a sibling of the screens in `OsuGame`), so `TriggerEvent` answers unhandled (false);
+            // the app's global Alt+wheel (`lazer_volume::route`) sits above the screens. STRONG: read in GlobalActionContainer.cs.
             EventKind::Scroll { .. } => false,
             EventKind::KeyBindingPress { action, .. } => o.on_pressed(tree, ctx, GlobalAction::from_id(*action)),
             _ => false,

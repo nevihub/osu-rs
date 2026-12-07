@@ -361,19 +361,32 @@ pub fn game_wide_flash(tree: &mut Tree, parent: NodeId) -> NodeId {
     n
 }
 
-/// The exit's logo (lazer: `IntroScreen.LogoArriving(logo, resuming: true)`, run when the main menu is left for good): it shows at once
-/// (`FadeIn(350, OutQuint)`), then turns to 20 degrees over 4.5 s while it fades out over 3 s.
+/// The exit's logo (lazer: `IntroScreen.LogoArriving(logo, resuming: true)`, run on the logo when the main menu is left for good).
 ///
-/// shortcut: the logo is not moved to the centre and scaled to 1 (`MoveTo(0.5)`, `ScaleTo(1)`): the button system's Exit state has put it
-/// there already.
-pub fn outro_logo(tree: &mut Tree, logo: NodeId) {
+/// `OsuScreen.applyArrivingDefaults` appends it with `logo.AppendAnimatingAction(.., waitForPrevious: true)` (the logo's own scheduler, so it
+/// runs in the logo's update, after the button system's: the `Exit` state's move to the centre was scheduled before it). Then:
+/// `OsuScreen.LogoArriving` fades the logo out over 300 ms, and the intro's override moves it to the centre and scales it to 1 (over 350 ms
+/// when it is shown, at once when it is not), shows it again, and over the next 4.5 s turns it to 20 degrees while it fades out over 3 s.
+///
+/// lazer: osu.Game/Screens/Menu/IntroScreen.cs IntroScreen.LogoArriving, osu.Game/Screens/OsuScreen.cs OsuScreen.LogoArriving
+pub fn outro_logo(logo: &super::logo::OsuLogo, at: f64) {
     const QUICK_APPEAR: f64 = 350.0;
     const EXIT_DELAY: f64 = 3000.0;
-    tree.apply_op(logo, Op::FadeIn { duration: QUICK_APPEAR, easing: Easing::OutQuint });
-    tree.begin_delayed_sequence(logo, QUICK_APPEAR, true);
-    tree.apply_op(logo, Op::RotateTo { rotation: 20.0, duration: EXIT_DELAY * 1.5, easing: Easing::None });
-    tree.apply_op(logo, Op::FadeOut { duration: EXIT_DELAY, easing: Easing::None });
-    tree.end_delayed_sequence(logo, QUICK_APPEAR, true);
+    let handle = logo.clone();
+    logo.schedule(at, move |tree, _rep| {
+        let n = handle.node();
+        // OsuScreen.LogoArriving: `logo.FadeOut(300, Easing.OutQuint)`
+        tree.apply_op(n, Op::FadeOut { duration: 300.0, easing: Easing::OutQuint });
+        // IntroScreen.LogoArriving: `logo.Colour = Color4.White`
+        tree.set_colour(n, ColourInfo::from_color4(Color4::WHITE));
+        let initial_movement_time = if tree.node(n).alpha > 0.2 { QUICK_APPEAR } else { 0.0 };
+        tree.apply_op(n, Op::MoveTo { position: v2(0.5, 0.5), duration: initial_movement_time, easing: Easing::OutQuint });
+        let s = tree.apply_op(n, Op::ScaleTo { scale: v2(1.0, 1.0), duration: initial_movement_time, easing: Easing::OutQuint });
+        let s = tree.seq_append_op(s, Op::FadeIn { duration: QUICK_APPEAR, easing: Easing::OutQuint });
+        let s = tree.seq_then(s, 0.0);
+        let s = tree.seq_append_op(s, Op::RotateTo { rotation: 20.0, duration: EXIT_DELAY * 1.5, easing: Easing::None });
+        tree.seq_append_op(s, Op::FadeOut { duration: EXIT_DELAY, easing: Easing::None });
+    });
 }
 
 /// framework `Triangle`: `Size = Vector2.One`, the white pixel, drawn as a triangle.
