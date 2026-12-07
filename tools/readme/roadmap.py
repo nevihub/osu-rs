@@ -10,20 +10,21 @@ from html import escape
 
 STAGES = [
     ("Done", "done", [
-        "Lazer's gameplay, HUD and skins",
-        "Menu, song select, mod select, loader, results, settings, toolbar",
-        "Every mod except the Fun ones",
-        "Practice tools: speed, seek, section loop, AR and CS mid-play",
+        "Lazer's gameplay, HUD and screens, menu to results, plus settings",
+        "Every mod except the Fun ones; practice tools",
+        "Replays, pp breakdown, accuracy heatmap, collections, mod presets",
+        "Runs without lazer installed; auto-update; beatmap downloads (off by default)",
+        "Offset graph, legacy-skin HUD, music ducking",
     ]),
     ("Now", "now", [
-        "Watch local replays",
-        "Results: performance breakdown and accuracy heatmap",
-        "Song select: collections, mod presets, search keywords",
+        "Legacy-skin playfield: sliders, spinners, cursor",
+        "Frame pacing and vsync",
+        "Code signing through SignPath",
     ]),
     ("Next", "next", [
         "osu-rs extras, off by default: retry from last miss, faster transitions",
-        "Loader offset graph, legacy-skin HUD, tablet settings",
-        "More lazer checks and real-window tests",
+        "Speed work: menu frame cap, PGO build, fallback renderer for old GPUs",
+        "Classic pp on results; more lazer checks",
     ]),
     ("Later", "later", [
         "Public benchmark against lazer and stable, audio latency included",
