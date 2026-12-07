@@ -1,5 +1,5 @@
-//! The stats overlay (Ctrl+F11): a small see-through read-out in the bottom right corner (growing upward), in the plain built-in font
-//! (no skin), drawn over the menu and the play alike.
+//! The stats overlay (Ctrl+F11): lazer's FPS counter in the bottom right corner, with osu-rs's detail rows in its tooltip while the pointer
+//! is over it ([`crate::fps_view`]). Without lazer's fonts it falls back to a plain see-through read-out in the built-in font.
 //!
 //! Cost: while hidden only [`StatsOverlay::record`] runs (two array writes per frame). While shown the numbers are
 //! worked out four times a second and each frame only draws the finished lines; the overlay times its own
@@ -321,7 +321,7 @@ impl StatsOverlay {
 
     /// Draws the read-out in the bottom right corner of a window of `size` pixels: lazer's FPS counter and its tooltip box when
     /// lazer's fonts are there, else plain lines.
-    pub fn paint(&mut self, scene: &mut Scene, size: (u32, u32)) {
+    pub fn paint(&mut self, scene: &mut Scene, size: (u32, u32), pointer: [f32; 2]) {
         let t0 = Instant::now();
         let now = self.now_s();
         if now - self.refreshed_at >= REFRESH_S {
@@ -335,10 +335,10 @@ impl StatsOverlay {
             let (n, sum_i, _, _, _) = self.window(now);
             let latest = self.ring[(self.head + RING - 1) % RING].interval;
             let measured = crate::fps_view::Measured { frame_ms: f64::from(latest), fps: if n > 0 { 1000.0 / (sum_i / f64::from(n)).max(1e-6) } else { 0.0 } };
-            let rows = self.tooltip_rows();
+            let rows = if self.view.as_ref().is_some_and(|v| v.hovers(pointer)) { self.tooltip_rows() } else { Vec::new() };
             let aim = crate::fps_view::aim_hz(crate::settings::frame_limit());
             if let Some(v) = self.view.as_mut() {
-                v.paint(scene, size, measured, aim, &rows);
+                v.paint(scene, size, measured, aim, &rows, pointer);
             }
             self.own_sum += t0.elapsed().as_secs_f64() * 1000.0;
             self.own_samples += 1;

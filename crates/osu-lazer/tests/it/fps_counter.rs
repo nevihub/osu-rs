@@ -22,7 +22,7 @@ fn tree() -> Option<Tree> {
 }
 
 fn frame(time: f64, update_ms: f64, fps: f64, aim: f64) -> FpsFrame {
-    FpsFrame { time, elapsed: update_ms, update_elapsed: update_ms, draw_elapsed: 1000.0 / fps, draw_fps: fps, aim_draw_fps: aim, aim_update_fps: aim }
+    FpsFrame { time, elapsed: update_ms, update_elapsed: update_ms, draw_elapsed: 1000.0 / fps, draw_fps: fps, aim_draw_fps: aim, aim_update_fps: aim, hovered: false }
 }
 
 #[test]

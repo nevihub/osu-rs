@@ -94,7 +94,7 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
         }
         if h.overlay.visible() {
             let size = r.size();
-            h.overlay.paint(scene, size);
+            h.overlay.paint(scene, size, h.pointer);
         }
     });
 }
@@ -122,7 +122,7 @@ pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost
             host.with_renderer(|r| h.options.paint(scene, r, h.pointer));
         }
         if h.overlay.visible() {
-            h.overlay.paint(scene, size);
+            h.overlay.paint(scene, size, h.pointer);
         }
     });
 }

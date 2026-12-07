@@ -9,7 +9,7 @@
 //!
 //! shortcut: no oracle compare: the counter needs a `GameHost` with running threads, which the `ui-tree` host does not have; the layout
 //! numbers below are the source's and the formulas are unit-tested, upgrade when the oracle can build a counter. The pointer does not reach
-//! the counter (no hover fade of its background, the tooltip is always shown instead of on hover).
+//! the counter's background (no hover fade); the owner passes `FpsFrame::hovered` and shows the tooltip only while it is set.
 
 use crate::colour::from_hex;
 use crate::song_select::ui::{fill_box, fill_container, named};
@@ -43,6 +43,8 @@ pub struct FpsFrame {
     pub aim_draw_fps: f64,
     /// `updateClock.MaximumUpdateHz`
     pub aim_update_fps: f64,
+    /// the pointer is over the counter (`IsHovered`)
+    pub hovered: bool,
 }
 
 /// `FPSCounter`.
@@ -155,8 +157,7 @@ impl FpsCounter {
             || 1000.0 / self.displayed_frame_time < self.aim_update_fps * 0.8;
         if has_significant_changes {
             self.request_display(tree, f.time);
-        } else if self.is_displayed && f.time - self.last_display_required_time > 2000.0 {
-            // (`&& !IsHovered`: the pointer does not reach the counter here)
+        } else if self.is_displayed && f.time - self.last_display_required_time > 2000.0 && !f.hovered {
             tree.apply_op(self.main_content, Op::FadeTo { alpha: 0.7, duration: 300.0, easing: Easing::OutQuint });
             self.is_displayed = false;
         }

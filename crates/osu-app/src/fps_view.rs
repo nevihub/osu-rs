@@ -1,6 +1,6 @@
 //! The stats overlay (Ctrl+F11) as lazer's FPS counter: `osu_lazer::fps_counter` on its own small tree, drawn in the bottom right corner
 //! of the window with lazer's margin, font, colours and corner radius. osu-rs's own rows (frame times, audio and input delays) go in the
-//! tooltip's two columns above the counter.
+//! tooltip's two columns above the counter, shown only while the pointer is over the counter, as lazer shows its tooltip on hover.
 //!
 //! lazer: OsuGame.cs `fpsCounter` (Anchor and Origin BottomRight, Margin 5, in the scaled content)
 
@@ -79,8 +79,13 @@ impl FpsView {
         Some(FpsView { tree, emitter: Emitter::new(), counter, tooltip, content, started: Instant::now(), last_ms: None, size })
     }
 
+    /// Whether the window-pixel `pointer` is over the counter's box (last frame's layout).
+    pub fn hovers(&self, pointer: [f32; 2]) -> bool {
+        self.tree.contains(self.counter.root, v2(pointer[0], pointer[1]))
+    }
+
     /// One frame: the counter's numbers, the tooltip's rows, and the drawing into `scene` (window pixels).
-    pub fn paint(&mut self, scene: &mut Scene, window: (u32, u32), m: Measured, aim: f64, rows: &[(String, String)]) {
+    pub fn paint(&mut self, scene: &mut Scene, window: (u32, u32), m: Measured, aim: f64, rows: &[(String, String)], pointer: [f32; 2]) {
         let size = v2(window.0 as f32, window.1 as f32);
         if size != self.size {
             self.size = size;
@@ -92,14 +97,22 @@ impl FpsView {
         let dt = self.last_ms.map_or(0.0, |l| (t - l).max(0.0));
         self.last_ms = Some(t);
         self.tree.set_clock_time(ClockId(0), t);
-        self.tooltip.set_rows(&mut self.tree, rows);
+        // lazer: FPSCounter.cs `IHasCustomTooltip`: the tooltip shows only while the counter is hovered (STRONG). The hit test uses
+        // the last frame's layout.
+        let hovered = self.hovers(pointer);
+        self.tree.set_alpha(self.tooltip.root, if hovered { 1.0 } else { 0.0 });
+        if hovered {
+            self.tooltip.set_rows(&mut self.tree, rows);
+        }
         self.counter.update(
             &mut self.tree,
-            &FpsFrame { time: t, elapsed: dt, update_elapsed: m.frame_ms, draw_elapsed: m.frame_ms, draw_fps: m.fps, aim_draw_fps: aim, aim_update_fps: aim },
+            &FpsFrame { time: t, elapsed: dt, update_elapsed: m.frame_ms, draw_elapsed: m.frame_ms, draw_fps: m.fps, aim_draw_fps: aim, aim_update_fps: aim, hovered },
         );
         self.tree.update();
-        self.tooltip.fit_columns(&mut self.tree);
-        self.tree.update();
+        if hovered {
+            self.tooltip.fit_columns(&mut self.tree);
+            self.tree.update();
+        }
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
         scene.set_window_space(false);
