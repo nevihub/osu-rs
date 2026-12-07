@@ -95,7 +95,9 @@ pub struct FieldView<'a> {
     pub mesh_id_base: u64,
     /// Map time (ms): the gameplay clock.
     pub t: f64,
+    /// The area the playfield fills (the window, or the `Gameplay` scaling rectangle) and where its corner is in the window.
     pub window: [f32; 2],
+    pub origin: [f32; 2],
     /// The cursor in playfield coordinates (osu! pixels) and the two hit actions, for lazer's cursor.
     pub cursor: [f32; 2],
     pub left: bool,
@@ -399,6 +401,8 @@ impl LazerField {
                 b.playfield.resize(&mut self.tree);
             }
         }
+        let root = self.tree.root();
+        self.tree.set_position(root, v2(v.origin[0], v.origin[1]));
         let epoch = judge.hud_epoch();
         if self.built.as_ref().is_some_and(|b| b.epoch != epoch) {
             self.end_play();
@@ -439,6 +443,7 @@ impl LazerField {
                 // OsuFlashlight: follows the mouse, sizes by combo, dims while a slider is tracked
                 b.playfield.live_sliders(&mut self.live);
                 let at = Playfield::to_window(v.window, v.cursor[0], v.cursor[1]);
+                let at = [at[0] + v.origin[0], at[1] + v.origin[1]];
                 // lazer: ModFlashlight.Flashlight (`isBreakTime` bound to `Player.IsBreakTime`)
                 light.update(v.t, at, j.score().combo as i32, v.in_break, &self.live);
                 light.apply(&mut self.emitter.shaders, node, Playfield::pixels_per_osu_pixel(v.window));

@@ -1152,6 +1152,14 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             return;
         }
         self.follow_window(&event);
+        // lazer's screen scaling: this frame's rectangles, and the pointer as the (scaled) screens see it
+        if matches!(event, WindowEvent::RedrawRequested)
+            && let Some(w) = &self.window
+        {
+            let s = w.inner_size();
+            crate::scaling::update((s.width, s.height));
+        }
+        let event = crate::scaling::remap(event);
         if self.hub_event(&event) {
             return;
         }

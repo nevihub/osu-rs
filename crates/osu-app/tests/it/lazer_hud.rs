@@ -79,7 +79,7 @@ fn a_lazer_play_builds_lazer_hud_and_a_stable_play_the_old_one() {
         let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, z: i % 3 == 0, ..InputFrame::default() };
         play.frame(t, &input);
         let hi = info(t, window);
-        let view = PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: false };
+        let view = PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: false, hold: Default::default() };
         let started = std::time::Instant::now();
         hud.update(&mut play, &view);
         if i == 0 {
@@ -153,13 +153,13 @@ fn live_performance_points_reach_the_hud() {
     let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
     while t <= end {
         replay.advance(t, |f| play.frame(f.time, &osu_app::offscreen::Replay::input_of(f)));
-        hud.update(&mut play, &PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true });
+        hud.update(&mut play, &PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
         t += 16.0;
     }
     // the calculator runs on its own thread: the last numbers arrive a moment after the last object
     let mut pp = None;
     for _ in 0..400 {
-        hud.update(&mut play, &PlayView { pf: &pf, t: end, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true });
+        hud.update(&mut play, &PlayView { pf: &pf, t: end, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
         pp = hud.performance_points();
         if pp.is_some_and(|p| p > 1.0) {
             break;

@@ -28,7 +28,7 @@ struct PassParams {
     origin: vec2<f32>, // the window position of the target's top-left corner
     scale: vec2<f32>,  // target pixels per window pixel
     size: vec2<f32>,   // the target's size in pixels
-    pad: vec2<f32>,
+    pad: vec2<f32>,    // the window pass: the viewport's offset in the surface (`Scene::view`); fragment positions are surface pixels
 };
 @group(3) @binding(0) var<uniform> pass_p: PassParams;
 
@@ -521,7 +521,7 @@ fn argon_bar_background_colour(texture_pos: f32, path_radius: f32) -> vec4<f32> 
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     // the fragment position (pixel centre) in window pixels
-    let frag = vec4<f32>(i.clip.xy / pass_p.scale + pass_p.origin, i.clip.zw);
+    let frag = vec4<f32>((i.clip.xy - pass_p.pad) / pass_p.scale + pass_p.origin, i.clip.zw);
     // Derivatives first, while the control flow is still uniform.
     let ddx = dpdx(i.uv);
     let ddy = dpdy(i.uv);

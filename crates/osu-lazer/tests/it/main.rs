@@ -6,6 +6,7 @@ mod circle_states;
 mod dialog_slice;
 mod fps_counter;
 mod fail_drop;
+mod hold_button;
 mod hud_pixels;
 mod intro_slice;
 mod legacy_playfield;

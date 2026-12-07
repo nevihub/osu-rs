@@ -483,6 +483,20 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         keywords(sx, &["scale", "letterbox"]);
         choice(tree, input, sx, flow, m, "Screen scaling", "screen_scaling");
         keywords(sx, &["scale", "letterbox"]);
+        // lazer: `scalingSettings` (a flow that is hidden while the mode is Off, with `CanBeShown` per item). The panel is built once, so osu-rs's
+        // rows are always there and greyed while lazer would hide them (`sync_scaling_rows`); the oracle's panel has none of them.
+        if c.app_extras {
+            for (caption, key) in [
+                ("Horizontal position", "scaling_pos_x"),
+                ("Vertical position", "scaling_pos_y"),
+                ("Horizontal scale", "scaling_size_x"),
+                ("Vertical scale", "scaling_size_y"),
+                ("Background dim", "scaling_dim"),
+            ] {
+                num(tree, input, sx, flow, m, (caption, key), SliderLabel::percent());
+                keywords(sx, &["screen", "scaling"]);
+            }
+        }
         let flow = sub(tree, sx, &mut s, "OracleRendererSettings", "Renderer");
         dropdown_item(tree, input, sx, flow, "FormEnumDropdown", "Frame limiter", m.frame_limit.clone());
         keywords(sx, &["fps", "framerate"]);

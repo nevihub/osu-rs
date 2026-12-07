@@ -5,7 +5,7 @@
 //! On (`RenderHost::Threaded`): double-buffered `Scene` handover (two `Scene`s swapped in place, zero per-frame
 //! allocations in steady state, at most one frame in flight on the render thread beyond the one being built).
 
-use osu_render::{Capture, FrameStats, Layout, RenderError, Renderer, Scene};
+use osu_render::{Capture, FrameStats, RenderError, Renderer, Scene};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
@@ -38,6 +38,7 @@ impl RenderHost {
         matches!(self, RenderHost::Threaded(_))
     }
 
+    /// The size the screens lay out for (the screen scaling's rectangle, else the window).
     pub fn size(&self) -> (u32, u32) {
         match self {
             RenderHost::Direct(r) => r.size(),
@@ -45,23 +46,25 @@ impl RenderHost {
         }
     }
 
+    /// The window's (surface's) size in pixels.
+    pub fn window_size(&self) -> (u32, u32) {
+        match self {
+            RenderHost::Direct(r) => r.surface_size(),
+            RenderHost::Threaded(t) => t.surface_size(),
+        }
+    }
+
     pub fn playfield_to_screen(&self, p: [f32; 2]) -> [f32; 2] {
         match self {
             RenderHost::Direct(r) => r.playfield_to_screen(p),
-            RenderHost::Threaded(t) => {
-                let (w, h) = t.size();
-                Layout::for_window(w as f32, h as f32).to_screen(p)
-            }
+            RenderHost::Threaded(t) => osu_render::current_layout(t.surface_size()).to_screen(p),
         }
     }
 
     pub fn screen_to_playfield(&self, p: [f32; 2]) -> [f32; 2] {
         match self {
             RenderHost::Direct(r) => r.screen_to_playfield(p),
-            RenderHost::Threaded(t) => {
-                let (w, h) = t.size();
-                Layout::for_window(w as f32, h as f32).to_playfield(p)
-            }
+            RenderHost::Threaded(t) => osu_render::current_layout(t.surface_size()).to_playfield(p),
         }
     }
 
@@ -123,7 +126,7 @@ pub struct ThreadedRenderer {
 
 impl ThreadedRenderer {
     pub fn new(r: Renderer) -> Self {
-        let size = r.size();
+        let size = r.surface_size();
         let shared = Arc::new((
             Mutex::new(Shared {
                 pending: None,
@@ -146,6 +149,10 @@ impl ThreadedRenderer {
     }
 
     pub fn size(&self) -> (u32, u32) {
+        osu_render::view_size(self.size)
+    }
+
+    pub fn surface_size(&self) -> (u32, u32) {
         self.size
     }
 
@@ -217,7 +224,7 @@ impl ThreadedRenderer {
         let result = f(&mut ren);
         guard.armed = false;
 
-        self.size = ren.size();
+        self.size = ren.surface_size();
         {
             let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
             s.borrowed_renderer = Some(ren);

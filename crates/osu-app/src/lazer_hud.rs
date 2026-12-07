@@ -19,7 +19,7 @@ use osu_lazer::hud::fonts::CounterFonts;
 use osu_lazer::hud::legacy::{LegacyHudConfig, LegacyHudSkin, LegacySkinSource, SkinAnimation, SkinImage};
 use osu_lazer::hud::overlay::HudConfig;
 use osu_lazer::hud::{Hud, HudFrame, HudJudgement, HudSetup, HudSkin, HudTextures, KeyState};
-use osu_render::{FontStore, Layout, Scene, UiImage};
+use osu_render::{FontStore, Scene, UiImage};
 use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Tree, Vec2};
 use osu_judge::HitResult;
 use std::path::Path;
@@ -290,6 +290,8 @@ pub struct PlayView<'a> {
     pub rate: f64,
     /// The game plays itself (a replay is loaded).
     pub auto: bool,
+    /// The hold-for-menu button's hold and the pointer (`osu_lazer::hud::hold::HoldFrame`).
+    pub hold: osu_lazer::hud::hold::HoldFrame,
 }
 
 /// What loads from disk: lazer's fonts, the counter glyphs and the textures of the HUD. It is `Send`, so a thread can read it while
@@ -441,6 +443,11 @@ impl LazerHud {
         self.built.is_some()
     }
 
+    /// Whether `p` (window pixels) is on the hold-for-menu button while it takes the pointer (`AlwaysShowHoldForMenuButton`).
+    pub fn hold_button_hit(&self, p: [f32; 2], always_show: bool) -> bool {
+        self.built.as_ref().is_some_and(|b| b.hud.hold.hit(&self.tree, v2(p[0], p[1]), always_show))
+    }
+
     /// The tree, for tests.
     pub fn tree(&self) -> &Tree {
         &self.tree
@@ -478,7 +485,7 @@ impl LazerHud {
         if let (Some(pp), Some(j)) = (self.pp.as_mut(), judge.field_judge()) {
             state.performance_points = pp.update(j);
         }
-        let layout = Layout::for_window(v.window[0], v.window[1]);
+        let layout = crate::scaling::layout(v.window);
         let at = if v.input.mouse_seen { v.input.cursor } else { crate::cursor::auto_cursor(v.pf, v.t) };
         let p = layout.to_screen(at);
         self.tree.set_clock_time(self.clock, v.t);
@@ -486,6 +493,7 @@ impl LazerHud {
         // lazer: GameplayScoreCounter's scoreDisplayMode binding (the setting can change under the open settings overlay)
         b.hud.set_score_display_classic(&mut self.tree, crate::settings::classic_score());
         b.hud.set_fade_playfield(&mut self.tree, crate::settings::fade_playfield());
+        b.hud.hold.update(&mut self.tree, &v.hold, std::time::Instant::now());
         b.hud.frame(&mut self.tree, &HudFrame { time: v.t, state, cursor: v2(p[0], p[1]), judgements: &self.judgements });
     }
 
@@ -525,13 +533,13 @@ impl LazerHud {
 
     /// The window changed size: the root, the scaling and the playfield's place follow (a HUD in place stays).
     fn resize(&mut self, v: &PlayView) {
-        if v.window == self.size {
-            return;
+        if v.window != self.size {
+            self.size = v.window;
+            let root = self.tree.root();
+            self.tree.set_size(root, v2(v.window[0], v.window[1]));
+            set_scaling(&mut self.tree, self.content, v.window);
         }
-        self.size = v.window;
-        let root = self.tree.root();
-        self.tree.set_size(root, v2(v.window[0], v.window[1]));
-        set_scaling(&mut self.tree, self.content, v.window);
+        // also when the `Gameplay` scaling rectangle moves: the border follows the playfield (the setters ignore an unchanged value)
         if let Some(b) = &self.built {
             let (pos, size) = playfield_layer(v.pf, v.window);
             self.tree.set_position(b.hud.playfield_layer, pos);
@@ -545,7 +553,7 @@ impl LazerHud {
 // lazer: osu.Game.Rulesets.Osu/UI/OsuPlayfield.cs OsuPlayfield.SkinnableComponentScreenSpaceDrawQuad (PlayfieldBorder) and
 // OsuPlayfield.ApplyBeatmap (`borderContainer.Padding`)
 fn playfield_layer(pf: &Playfield, window: [f32; 2]) -> (Vec2, Vec2) {
-    let l = Layout::for_window(window[0], window[1]);
+    let l = crate::scaling::layout(window);
     let pad = OBJECT_RADIUS * pf.map.objects.first().map_or(0.5, |o| o.scale) * l.scale;
     let k = ui_scale(window);
     let pos = v2((l.offset[0] - pad) / k, (l.offset[1] - pad) / k);

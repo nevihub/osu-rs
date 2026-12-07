@@ -97,6 +97,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let (w, h) = args.size;
     let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
     println!("adapter: {}", r.adapter_name());
+    // lazer's screen scaling (the settings file's): the frame is laid out for the rectangle, the picture shows the whole surface
+    let _ = crate::settings::current();
+    crate::scaling::update((w, h));
+    let (w, h) = r.size();
     let assets = Assets::load(&mut r);
     let legacy = match crate::legacy::load(&mut r, args.skin.as_deref())? {
         crate::legacy::Selection::Legacy(l) => {
@@ -218,7 +222,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 if let Some(lf) = lazer_field.as_mut() {
                     let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
                     let break_time = pf.is_break_time(f.time);
-                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right, in_break: break_time });
+                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: crate::scaling::field_area([w as f32, h as f32]).0, origin: crate::scaling::field_area([w as f32, h as f32]).1, cursor, left, right, in_break: break_time });
                 }
             }
             let target = section.check(b, judge.as_ref(), lead_in).ok_or("the loop did not end")?;
@@ -255,7 +259,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                     if let Some(lf) = lazer_field.as_mut() {
                         let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
                         let break_time = pf.is_break_time(f.time);
-                        lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: [w as f32, h as f32], cursor, left, right, in_break: break_time });
+                        lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: crate::scaling::field_area([w as f32, h as f32]).0, origin: crate::scaling::field_area([w as f32, h as f32]).1, cursor, left, right, in_break: break_time });
                     }
                     trail.push(f.time, input.cursor);
                 });
@@ -263,7 +267,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             if at < t
                 && let Some(hud) = lazer_hud.as_mut()
             {
-                hud.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t: at, input: &input, keys: &keys, window: [w as f32, h as f32], mods: &args.mods, rate: args.mods.rate, auto: replay.is_some() });
+                hud.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t: at, input: &input, keys: &keys, window: [w as f32, h as f32], mods: &args.mods, rate: args.mods.rate, auto: replay.is_some(), hold: Default::default() });
             }
         }
         let info = HudInfo {
@@ -298,13 +302,13 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             board: board.clone(),
         };
         if let Some(h) = lazer_hud.as_mut() {
-            h.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t, input: &input, keys: &keys, window: info.window, mods: &args.mods, rate: args.mods.rate, auto: replay.is_some() });
+            h.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t, input: &input, keys: &keys, window: info.window, mods: &args.mods, rate: args.mods.rate, auto: replay.is_some(), hold: Default::default() });
             hud_at = Some(t);
         }
         if let Some(lf) = lazer_field.as_mut() {
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, t, &input);
             let break_time = pf.is_break_time(t);
-            lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: break_time });
+            lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t, window: crate::scaling::field_area(info.window).0, origin: crate::scaling::field_area(info.window).1, cursor, left, right, in_break: break_time });
         }
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, lazer_hud.as_mut(), lazer_field.as_mut());

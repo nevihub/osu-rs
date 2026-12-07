@@ -17,7 +17,7 @@ fn load(map: &str) -> Arc<PlayableBeatmap> {
 }
 
 fn view(map: &Arc<PlayableBeatmap>, t: f64, window: [f32; 2], cursor: [f32; 2], in_break: bool) -> FieldView<'_> {
-    FieldView { map, mesh_id_base: 0, t, window, cursor, left: false, right: false, in_break }
+    FieldView { map, mesh_id_base: 0, t, window, origin: [0.0, 0.0], cursor, left: false, right: false, in_break }
 }
 
 fn field() -> LazerField {

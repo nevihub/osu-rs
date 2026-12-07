@@ -223,6 +223,14 @@ pub struct Settings {
     pub menu_cursor_size: f32,
     /// lazer: `UIScale` (default 1, 0.8 to 1.6): the scaling container of the whole game (`osu_lazer::ui_scale`).
     pub ui_scale: f32,
+    /// lazer: `Scaling` (`ScalingMode`: 0 Off, 1 Everything, 2 ExcludeOverlays, 3 Gameplay), `ScalingSizeX/Y` (0.2 to 1, default 0.8),
+    /// `ScalingPositionX/Y` (0 to 1, default 0.5), `ScalingBackgroundDim` (0.5 to 1, default 0.9): `osu_lazer::screen_scaling`.
+    pub scaling_mode: u8,
+    pub scaling_size: [f32; 2],
+    pub scaling_pos: [f32; 2],
+    pub scaling_dim: f32,
+    /// lazer: `AlwaysShowHoldForMenuButton` (default off): the HUD's hold-for-menu button stays visible.
+    pub show_hold_button: bool,
     /// How long a hold-to-confirm button is held, in ms (lazer: `UIHoldActivationDelay`, default 200).
     pub hold_delay: f64,
     /// The "welcome" voice of the intro (lazer: `MenuVoice`, default on).
@@ -315,6 +323,11 @@ impl Default for Settings {
             menu_cursor_size: 1.0,
             hold_delay: 200.0,
             ui_scale: 1.0,
+            scaling_mode: 0,
+            scaling_size: [0.8, 0.8],
+            scaling_pos: [0.5, 0.5],
+            scaling_dim: 0.9,
+            show_hold_button: false,
             menu_voice: true,
             star_fountains: true,
             song_select_blur: true,
@@ -356,6 +369,16 @@ fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
 }
 
 impl Settings {
+    /// The screen scaling settings as `osu_lazer::screen_scaling` takes them.
+    pub fn scaling_config(&self) -> osu_lazer::screen_scaling::Config {
+        osu_lazer::screen_scaling::Config {
+            mode: osu_lazer::screen_scaling::ScalingMode::from_index(self.scaling_mode as usize),
+            size: self.scaling_size,
+            pos: self.scaling_pos,
+            dim: self.scaling_dim,
+        }
+    }
+
     /// The file's content as JSON.
     pub fn to_json(&self) -> Value {
         json!({
@@ -385,6 +408,13 @@ impl Settings {
             "menu_cursor_size": self.menu_cursor_size,
             "ui_hold_activation_delay": self.hold_delay,
             "ui_scale": self.ui_scale,
+            "screen_scaling": SCALING_NAMES[self.scaling_mode.min(3) as usize],
+            "scaling_size_x": self.scaling_size[0],
+            "scaling_size_y": self.scaling_size[1],
+            "scaling_position_x": self.scaling_pos[0],
+            "scaling_position_y": self.scaling_pos[1],
+            "scaling_background_dim": self.scaling_dim,
+            "always_show_hold_for_menu_button": self.show_hold_button,
             "menu_voice": self.menu_voice,
             "star_fountains": self.star_fountains,
             "song_select_background_blur": self.song_select_blur,
@@ -496,6 +526,27 @@ impl Settings {
         }
         if let Some(x) = f("ui_scale") {
             s.ui_scale = clamp(x, 0.8, 1.6) as f32;
+        }
+        if let Some(m) = v.get("screen_scaling").and_then(Value::as_str) {
+            s.scaling_mode = SCALING_NAMES.iter().position(|n| m.eq_ignore_ascii_case(n)).unwrap_or(0) as u8;
+        }
+        if let Some(x) = f("scaling_size_x") {
+            s.scaling_size[0] = clamp(x, 0.2, 1.0) as f32;
+        }
+        if let Some(x) = f("scaling_size_y") {
+            s.scaling_size[1] = clamp(x, 0.2, 1.0) as f32;
+        }
+        if let Some(x) = f("scaling_position_x") {
+            s.scaling_pos[0] = clamp(x, 0.0, 1.0) as f32;
+        }
+        if let Some(x) = f("scaling_position_y") {
+            s.scaling_pos[1] = clamp(x, 0.0, 1.0) as f32;
+        }
+        if let Some(x) = f("scaling_background_dim") {
+            s.scaling_dim = clamp(x, 0.5, 1.0) as f32;
+        }
+        if let Some(b) = v.get("always_show_hold_for_menu_button").and_then(Value::as_bool) {
+            s.show_hold_button = b;
         }
         if let Some(x) = f("ui_hold_activation_delay") {
             s.hold_delay = clamp(x, 0.0, 500.0);
@@ -804,10 +855,14 @@ static SHOW_UNICODE: AtomicBool = AtomicBool::new(false);
 static PREFER_24: AtomicBool = AtomicBool::new(true);
 static TRUE_RANDOM: AtomicBool = AtomicBool::new(false);
 static CLASSIC_SCORE: AtomicBool = AtomicBool::new(false);
+/// lazer: `ScalingMode` names (the `Scaling` setting in the file).
+pub const SCALING_NAMES: [&str; 4] = ["Off", "Everything", "ExcludeOverlays", "Gameplay"];
+
 const PLAYFIELD_BORDER_NAMES: [&str; 3] = ["None", "Corners", "Full"];
 static BEATMAP_COLOURS: AtomicBool = AtomicBool::new(true);
 static BEATMAP_SKINS: AtomicBool = AtomicBool::new(true);
 static REQUIRE_HOLD: AtomicBool = AtomicBool::new(false);
+static SHOW_HOLD_BUTTON: AtomicBool = AtomicBool::new(false);
 static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
 static FADE_PLAYFIELD: AtomicBool = AtomicBool::new(true);
 static PLAYFIELD_BORDER: AtomicU32 = AtomicU32::new(0);
@@ -847,6 +902,7 @@ fn publish(s: &Settings) {
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
     CURSOR_ROTATION.store(s.cursor_rotation, Ordering::Relaxed);
     REQUIRE_HOLD.store(s.require_hold, Ordering::Relaxed);
+    SHOW_HOLD_BUTTON.store(s.show_hold_button, Ordering::Relaxed);
     BEATMAP_COLOURS.store(s.beatmap_colours, Ordering::Relaxed);
     BEATMAP_SKINS.store(s.beatmap_skins, Ordering::Relaxed);
     FADE_PLAYFIELD.store(s.fade_playfield, Ordering::Relaxed);
@@ -883,6 +939,7 @@ fn cell() -> &'static Mutex<Settings> {
         };
         publish(&s);
         osu_lazer::ui_scale::set(s.ui_scale);
+        osu_lazer::screen_scaling::set(s.scaling_config());
         Mutex::new(s)
     })
 }
@@ -956,6 +1013,7 @@ pub fn update_live(f: impl FnOnce(&mut Settings)) -> Settings {
     publish(&g);
     // lazer: ScalingContainer animates a changed UIScale (500 ms OutQuart)
     osu_lazer::ui_scale::set_animated(g.ui_scale);
+    osu_lazer::screen_scaling::set_animated(g.scaling_config());
     GENERATION.fetch_add(1, Ordering::Relaxed);
     g.clone()
 }
@@ -1104,6 +1162,12 @@ pub fn beatmap_skins() -> bool {
 }
 
 /// lazer: `OsuSetting.AlwaysRequireHoldingForPause`.
+/// lazer: `AlwaysShowHoldForMenuButton`
+pub fn show_hold_button() -> bool {
+    let _ = cell();
+    SHOW_HOLD_BUTTON.load(Ordering::Relaxed)
+}
+
 pub fn require_hold() -> bool {
     let _ = cell();
     REQUIRE_HOLD.load(Ordering::Relaxed)

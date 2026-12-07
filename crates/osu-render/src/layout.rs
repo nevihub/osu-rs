@@ -26,11 +26,68 @@ impl Layout {
         Self { scale, offset }
     }
 
+    /// The same mapping inside a rectangle of the window (`ScalingContainer` in `Gameplay` mode: the ruleset's content fills the scaled
+    /// rectangle, so the playfield is placed as in a window of that size, shifted to the rectangle's corner).
+    // lazer: osu.Game/Graphics/Containers/ScalingContainer.cs ScalingContainer.updateSize (sizableContainer MoveTo/ResizeTo)
+    pub fn for_rect(rect: [f32; 4]) -> Self {
+        let l = Self::for_window(rect[2], rect[3]);
+        Self { scale: l.scale, offset: [l.offset[0] + rect[0], l.offset[1] + rect[1]] }
+    }
+
     pub fn to_screen(&self, p: [f32; 2]) -> [f32; 2] {
         [self.offset[0] + p[0] * self.scale, self.offset[1] + p[1] * self.scale]
     }
 
     pub fn to_playfield(&self, p: [f32; 2]) -> [f32; 2] {
         [(p[0] - self.offset[0]) / self.scale, (p[1] - self.offset[1]) / self.scale]
+    }
+}
+
+/// Where the frame goes on the surface, set by the host from lazer's screen scaling (`ScalingContainer`). Process-wide so that the
+/// renderer (maybe on its own thread), the size the screens lay out for and the pointer mapping all read the same rectangles.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewState {
+    /// The frame's rectangle (x, y, width, height in surface pixels): the screens are laid out as a window of that size. `None`: the surface.
+    pub view: Option<[f32; 4]>,
+    /// The playfield's rectangle: the playfield and the cursor are placed as in a window of that size.
+    pub play: Option<[f32; 4]>,
+    /// The colour outside `view` (premultiplied rgba); `None`: the renderer's background.
+    pub backdrop: Option<[f32; 4]>,
+}
+
+static VIEW: std::sync::Mutex<ViewState> = std::sync::Mutex::new(ViewState { view: None, play: None, backdrop: None });
+
+pub fn set_view_state(s: ViewState) {
+    *VIEW.lock().unwrap_or_else(|e| e.into_inner()) = s;
+}
+
+pub fn view_state() -> ViewState {
+    *VIEW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The size the screens lay out for: the view's, or the surface's `(width, height)`.
+pub fn view_size(surface: (u32, u32)) -> (u32, u32) {
+    match view_state().view {
+        Some(v) => ((v[2].max(1.0)) as u32, (v[3].max(1.0)) as u32),
+        None => surface,
+    }
+}
+
+/// A surface position (pointer) as the screens see it: relative to the view's corner.
+pub fn window_to_view(p: [f32; 2]) -> [f32; 2] {
+    match view_state().view {
+        Some(v) => [p[0] - v[0], p[1] - v[1]],
+        None => p,
+    }
+}
+
+/// The playfield mapping now, for a surface of `surface` pixels, as the next frame draws it. Takes positions of the view
+/// (`window_to_view` first), or of the surface when only the playfield's rectangle is set.
+pub fn current_layout(surface: (u32, u32)) -> Layout {
+    let s = view_state();
+    match (s.play, s.view) {
+        (Some(r), _) => Layout::for_rect(r),
+        (None, Some(v)) => Layout::for_window(v[2], v[3]),
+        _ => Layout::for_window(surface.0 as f32, surface.1 as f32),
     }
 }

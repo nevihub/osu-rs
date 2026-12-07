@@ -137,6 +137,8 @@ pub struct Renderer {
     format: wgpu::TextureFormat,
     width: u32,
     height: u32,
+    /// The size `write_globals` last wrote (the surface, or `Scene::view`).
+    globals_size: [f32; 2],
     depth_view: wgpu::TextureView,
     cfg: RenderConfig,
     present_mode: Option<wgpu::PresentMode>,
@@ -819,6 +821,7 @@ impl Renderer {
             format,
             width: w,
             height: h,
+            globals_size: [w as f32, h as f32],
             cfg,
             present_mode,
             adapter_driver: format!("{} {}", info.driver, info.driver_info).trim().to_string(),
@@ -854,7 +857,7 @@ impl Renderer {
     fn write_globals(&mut self) {
         let l = self.builder.layout;
         let g = Globals {
-            vp_off: [self.width as f32, self.height as f32, l.offset[0], l.offset[1]],
+            vp_off: [self.globals_size[0], self.globals_size[1], l.offset[0], l.offset[1]],
             misc: [l.scale, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&g));
@@ -879,10 +882,17 @@ impl Renderer {
         }
         self.depth_view = depth_texture(&self.device, w, h);
         self.builder.layout = Layout::for_window(w as f32, h as f32);
+        self.globals_size = [w as f32, h as f32];
         self.write_globals();
     }
 
+    /// The size the screens lay out for: the frame's rectangle when screen scaling sets one (`set_view_state`), else the surface.
     pub fn size(&self) -> (u32, u32) {
+        crate::layout::view_size((self.width, self.height))
+    }
+
+    /// The surface's size in pixels.
+    pub fn surface_size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
 
@@ -1311,15 +1321,16 @@ impl Renderer {
     }
 
     pub fn playfield_to_screen(&self, p: [f32; 2]) -> [f32; 2] {
-        self.builder.layout.to_screen(p)
+        self.layout().to_screen(p)
     }
 
     pub fn screen_to_playfield(&self, p: [f32; 2]) -> [f32; 2] {
-        self.builder.layout.to_playfield(p)
+        self.layout().to_playfield(p)
     }
 
+    /// The playfield mapping of the next frame (the screen scaling's rectangles included).
     pub fn layout(&self) -> Layout {
-        self.builder.layout
+        crate::layout::current_layout((self.width, self.height))
     }
 
     /// Number of slider meshes tessellated since the renderer was made (a seek or loop that only draws sliders
@@ -1583,7 +1594,25 @@ impl Renderer {
         if scene.ui.quads > 0 {
             self.prepare_ui(scene);
         }
-        self.builder.window = [self.width as f32, self.height as f32];
+        // the view rectangle (`Scene::view`) is clamped to the surface; the frame is laid out as a window of its size
+        let vs = crate::layout::view_state();
+        let vrect = scene.view.or(vs.view).map(|v| {
+            let x = v[0].clamp(0.0, self.width as f32 - 1.0).floor();
+            let y = v[1].clamp(0.0, self.height as f32 - 1.0).floor();
+            [x, y, v[2].clamp(1.0, self.width as f32 - x).floor(), v[3].clamp(1.0, self.height as f32 - y).floor()]
+        });
+        let (vw, vh) = vrect.map_or((self.width as f32, self.height as f32), |v| (v[2], v[3]));
+        self.builder.window = [vw, vh];
+        self.builder.view_origin = vrect.map_or([0.0; 2], |v| [v[0], v[1]]);
+        let layout = match (scene.play_rect.or(vs.play), vrect) {
+            (Some(r), _) => Layout::for_rect(r),
+            _ => Layout::for_window(vw, vh),
+        };
+        if layout != self.builder.layout || self.globals_size != [vw, vh] {
+            self.builder.layout = layout;
+            self.globals_size = [vw, vh];
+            self.write_globals();
+        }
         self.builder.build(scene, &self.queue)?;
         let has_regions = !self.builder.regions.is_empty();
         if has_regions {
@@ -1613,7 +1642,7 @@ impl Renderer {
         // the frame's passes are several when containers are buffered: no timing then
         let timestamp_writes = if has_regions { None } else { self.gpu_timer.as_mut().and_then(|t| t.begin_frame()) };
         {
-            let bg = self.cfg.background;
+            let bg = if vrect.is_some() { scene.backdrop.or(vs.backdrop).unwrap_or(self.cfg.background) } else { self.cfg.background };
             let n = self.builder.batches.len();
             let mut i = 0usize;
             let mut main_begun = false;
@@ -1657,7 +1686,13 @@ impl Renderer {
                     });
                     match self.target_stack.last_mut() {
                         Some(t) => t.1 = true,
-                        None => main_begun = true,
+                        None => {
+                            main_begun = true;
+                            if let Some(v) = vrect {
+                                pass.set_viewport(v[0], v[1], v[2], v[3], 0.0, 1.0);
+                                pass.set_scissor_rect(v[0] as u32, v[1] as u32, v[2] as u32, v[3] as u32);
+                            }
+                        }
                     }
                     pass.set_bind_group(0, self.sets[0].as_ref().expect("set 0 made"), &[]);
                     let flat = region.is_some();

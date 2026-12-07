@@ -236,9 +236,9 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("replay_overlay", true, false),
     flag_spec("key_overlay", false, false),
     flag_spec("leaderboard", true, false),
-    // HoldForMenuButton.HoldButton: Esc has to be held for the hold delay (the HUD button itself does not take the pointer yet)
+    // HoldForMenuButton.HoldButton: Esc or the HUD button has to be held for the hold delay
     flag_spec("require_hold", false, true),
-    flag_spec("show_hold_button", false, false),
+    flag_spec("show_hold_button", false, true),
     flag_spec("health_when_cant_fail", true, false),
     flag_spec("auto_cursor_size", false, true),
     // there is no touch input; the Windows key is not taken over
@@ -287,6 +287,12 @@ pub const NUMS: &[NumSpec] = &[
     num_spec("sensitivity", 1.0, 0.1, 6.0, 0.01, false, false),
     // lazer: `UIScale` (1, 0.8, 1.6, 0.01), `osu_lazer::ui_scale`
     num_spec("ui_scale", 1.0, 0.8, 1.6, 0.01, true, true),
+    // `ScalingPositionX/Y` (0 to 1, 0.5), `ScalingSizeX/Y` (0.2 to 1, 0.8), `ScalingBackgroundDim` (0.5 to 1, 0.9), step 0.01: osu-rs's rows only
+    num_spec("scaling_pos_x", 0.5, 0.0, 1.0, 0.01, true, true),
+    num_spec("scaling_pos_y", 0.5, 0.0, 1.0, 0.01, true, true),
+    num_spec("scaling_size_x", 0.8, 0.2, 1.0, 0.01, true, true),
+    num_spec("scaling_size_y", 0.8, 0.2, 1.0, 0.01, true, true),
+    num_spec("scaling_dim", 0.9, 0.5, 1.0, 0.01, true, true),
     // Input > Tablet (no tablet driver). lazer: TabletSettings's bindables in the no-tablet state: offsets and sizes are `BindableNumber<float>`
     // with a `MinValue` and no `MaxValue` (it is set from `TabletInfo.Size` once a tablet is found); the handler's bindables start at zero.
     num_spec("tablet_offset_x", 0.0, 0.0, f32::MAX as f64, 0.01, true, false),
@@ -312,12 +318,18 @@ pub const CHOICES: &[ChoiceSpec] = &[
     choice_spec("score_display", &["Standardised", "Classic"], 0, true),
     choice_spec("hud_mode", &["Never", "Hide during gameplay", "Always"], 2, false),
     choice_spec("confine_mouse", &["Never", "During Gameplay", "Always"], 1, false),
-    choice_spec("screen_scaling", &["Off", "Everything", "Excluding overlays", "Gameplay"], 0, false),
+    choice_spec("screen_scaling", &["Off", "Everything", "Excluding overlays", "Gameplay"], 0, true),
     choice_spec("threading", &["Single thread", "Multithreaded"], 1, false),
     choice_spec("screenshot_format", &["JPG (web-friendly)", "PNG (lossless)"], 0, true),
     choice_spec("audio_device", &["Default"], 0, false),
     choice_spec("playfield_border", &["None", "Corners", "Full"], 0, true),
 ];
+
+/// lazer: `LayoutSettings.updateScalingModeVisibility`: the rows shown with the mode (0 Off, 1 Everything, 2 ExcludeOverlays, 3 Gameplay).
+/// osu-rs greys the rows lazer hides: the position and size rows while Off, the dim row unless the mode is Everything or ExcludeOverlays.
+pub fn scaling_rows_enabled(mode: usize) -> (bool, bool) {
+    (mode != 0, mode == 1 || mode == 2)
+}
 
 /// The bindables of the settings overlay.
 pub struct SettingsModel {

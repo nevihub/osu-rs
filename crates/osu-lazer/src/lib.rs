@@ -9,6 +9,7 @@
 //! Slice checks (docs/LAZER-PORT.md step 3) are in `examples/` and `tests/`; `check/` holds the compare helpers.
 
 pub mod actions;
+pub mod screen_scaling;
 pub mod ui_scale;
 pub mod argon;
 pub mod button;

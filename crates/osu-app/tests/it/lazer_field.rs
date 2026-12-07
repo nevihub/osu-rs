@@ -54,7 +54,7 @@ fn info(t: f64, window: [f32; 2]) -> HudInfo {
 const WINDOW: [f32; 2] = [1280.0, 720.0];
 
 fn field_at(f: &mut LazerField, play: &mut PlayMode, map: &Arc<PlayableBeatmap>, t: f64) {
-    f.update(play, &FieldView { map, mesh_id_base: 0, t, window: WINDOW, cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+    f.update(play, &FieldView { map, mesh_id_base: 0, t, window: WINDOW, origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
 }
 
 /// The hit object subtrees of the field's tree, as the oracle dump has them.
@@ -263,12 +263,12 @@ fn a_resize_rescales_in_place_and_a_new_play_frees_the_old_one() {
     let mut t = t_hit - 500.0;
     while t <= t_hit + 40.0 {
         replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
-        field.update(&mut play, &FieldView { map: &map, mesh_id_base: 0, t, window: [1280.0, 720.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+        field.update(&mut play, &FieldView { map: &map, mesh_id_base: 0, t, window: [1280.0, 720.0], origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
         t += 16.0;
     }
     let before_resize = dump(&field);
     assert!(before_resize.iter().any(|l| l.contains("DrawableHitCircle")), "hit circle animation is visible before resize");
-    field.update(&mut play, &FieldView { map: &map, mesh_id_base: 0, t: t + 16.0, window: [1920.0, 1080.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+    field.update(&mut play, &FieldView { map: &map, mesh_id_base: 0, t: t + 16.0, window: [1920.0, 1080.0], origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
     assert_eq!(field.builds(), 1, "resize must not rebuild the playfield");
     let after_resize = dump(&field);
     assert!(after_resize.iter().any(|l| l.contains("DrawableHitCircle")), "hit circle animation survives resize");
@@ -281,11 +281,11 @@ fn a_resize_rescales_in_place_and_a_new_play_frees_the_old_one() {
     while ft <= t_hit + 40.0 {
         fresh_replay.advance(ft, |f| fresh_play.frame(f.time, &Replay::input_of(f)));
         osu_lazer::rng::reseed(ft as i32);
-        fresh.update(&mut fresh_play, &FieldView { map: &map, mesh_id_base: 0, t: ft, window: [1920.0, 1080.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+        fresh.update(&mut fresh_play, &FieldView { map: &map, mesh_id_base: 0, t: ft, window: [1920.0, 1080.0], origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
         ft += 16.0;
     }
     osu_lazer::rng::reseed((t + 16.0) as i32);
-    fresh.update(&mut fresh_play, &FieldView { map: &map, mesh_id_base: 0, t: t + 16.0, window: [1920.0, 1080.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+    fresh.update(&mut fresh_play, &FieldView { map: &map, mesh_id_base: 0, t: t + 16.0, window: [1920.0, 1080.0], origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
     // Compare the first DrawableHitCircle quad between resized and fresh-at-1920x1080
     let circle_quad = |lines: &[String]| -> serde_json::Value {
         lines.iter().find_map(|l| {

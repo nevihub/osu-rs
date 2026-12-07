@@ -76,6 +76,7 @@ pub mod sampler;
 pub mod lazer_scores;
 pub mod replays;
 pub mod scores;
+pub mod scaling;
 pub mod screenshot;
 pub mod screens;
 pub mod session;

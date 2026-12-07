@@ -220,6 +220,8 @@ pub(crate) struct FrameBuilder {
     /// Where each registered UI picture the renderer holds sits (`None`: not uploaded).
     pub ui_rects: Vec<Option<UiRect>>,
     pub window: [f32; 2],
+    /// Where the window pass's viewport starts on the surface (`Scene::view`).
+    pub view_origin: [f32; 2],
     ui_run_start: usize,
     ui_run_set: u32,
     ui_run_add: u8,
@@ -265,6 +267,7 @@ impl FrameBuilder {
             shader_base: 0,
             ui_rects: Vec::new(),
             window: [1.0, 1.0],
+            view_origin: [0.0; 2],
             ui_run_start: 0,
             ui_run_set: 0,
             ui_run_add: 0,
@@ -366,7 +369,7 @@ impl FrameBuilder {
         self.pic_log.clear();
         self.pic_stack.clear();
         self.passes.clear();
-        self.passes.push(PassParams { origin: [0.0; 2], scale: [1.0; 2], size: self.window, pad: [0.0; 2] });
+        self.passes.push(PassParams { origin: [0.0; 2], scale: [1.0; 2], size: self.window, pad: self.view_origin });
         if scene.ui.quads > 0 {
             self.build_masks(scene);
         }

@@ -124,6 +124,14 @@ pub struct Scene {
     pub(crate) buffered: Vec<crate::buffered::BufferedBegin>,
     pub(crate) buffered_stack: Vec<u32>,
     window: bool,
+    /// Where on the surface the frame is drawn (x, y, width, height in surface pixels): the frame is laid out as a window of that size
+    /// and clipped to it, the rest of the surface is cleared. `None`: the whole surface. Not reset by `clear`; set it every frame.
+    /// lazer: `ScalingContainer` (`ScalingMode.Everything`, `ExcludeOverlays`): the game fills the user's rectangle.
+    pub view: Option<[f32; 4]>,
+    /// Where the playfield goes (same units), when it is not the window: `ScalingMode.Gameplay`. Window-space shapes (the HUD) stay put.
+    pub play_rect: Option<[f32; 4]>,
+    /// The clear colour when `view` is set: the surface outside it (and the pixels of it nothing covers); `None`: the renderer's background.
+    pub backdrop: Option<[f32; 4]>,
 }
 
 fn blend_flag(b: Blend) -> bool {

@@ -8,7 +8,7 @@ use crate::lazer_hud::LazerHud;
 use crate::legacy::Legacy;
 use crate::playfield::{DrawCtx, Playfield};
 use crate::skin;
-use osu_render::{Layout, Scene};
+use osu_render::Scene;
 
 /// Trail samples of the auto cursor: one every `TRAIL_STEP_MS`, as far back as the trail lives.
 const TRAIL_POINTS: usize = 22;
@@ -125,7 +125,7 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
 /// grey panel right, panel right), in window space. Without the picture only the black boxes are drawn.
 fn draw_blinds(scene: &mut Scene, blinds: &mut osu_lazer::playfield::blinds::Blinds, t: f64, health: f64, window: [f32; 2], lazer_field: bool, panel: Option<skin::Sprite>) {
     let [w, h] = window;
-    let at = |x: f32| if lazer_field { osu_lazer::playfield::Playfield::to_window(window, x, 0.0)[0] } else { Layout::for_window(w, h).to_screen([x, 0.0])[0] };
+    let at = |x: f32| if lazer_field { osu_lazer::playfield::Playfield::to_window(window, x, 0.0)[0] } else { crate::scaling::layout([w, h]).to_screen([x, 0.0])[0] };
     let l = blinds.layout(t, health, (at(0.0), at(512.0)), w);
     scene.set_window_space(true);
     crate::drawlog::space(crate::drawlog::Space::Window);
@@ -152,7 +152,7 @@ fn draw_blinds(scene: &mut Scene, blinds: &mut osu_lazer::playfield::blinds::Bli
 /// `spew` is `(in a break, a kiai slider or spinner is tracked)`: when the skin's `star2` particles are thrown.
 #[allow(clippy::too_many_arguments)]
 fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, spew: (bool, bool)) {
-    let layout = Layout::for_window(info.window[0], info.window[1]);
+    let layout = crate::scaling::layout(info.window);
     let at = |p: [f32; 2]| layout.to_screen(p);
     // Window pixels per playfield unit: the cursor, its trail and its particles are drawn in the playfield's scale.
     let unit = layout.scale;

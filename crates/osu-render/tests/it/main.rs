@@ -9,3 +9,4 @@ mod sprite_run;
 mod stats_and_images;
 mod ui;
 mod ui_text;
+mod view_rect;

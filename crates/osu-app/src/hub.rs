@@ -103,6 +103,7 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
 /// the options panel is closed and GPU timing has not toggled.
 pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost) {
     let size = host.size();
+    crate::scaling::paint_preview(scene, host.window_size());
     crate::lazer_listing::paint(scene, size);
     crate::lazer_settings::paint(scene, size);
     crate::lazer_toolbar::paint(scene, size);

@@ -179,6 +179,8 @@ pub(crate) struct App {
     retry_hold: crate::play_keys::RetryHold,
     /// `HoldForMenuButton.HoldButton` with `AlwaysRequireHoldingForPause`: Esc held to pause
     pause_hold: crate::play_keys::RetryHold,
+    /// The mouse button that started a hold on the HUD's hold-for-menu button (its press and release do not reach the judge).
+    hold_mouse: Option<Button>,
     /// The hit sounds (`None`: none in this run).
     sounds: Option<SoundPlayer>,
     /// The `HitsoundVolume` the sounds were last scaled to.
@@ -624,6 +626,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         mouse_buttons,
         retry_hold: crate::play_keys::RetryHold::default(),
         pause_hold: crate::play_keys::RetryHold::default(),
+        hold_mouse: None,
         sounds,
         hitsound_seen: crate::settings::hitsound_volume(),
         beats,
@@ -815,12 +818,17 @@ impl App {
         while let Some(e) = raw.pop() {
             let time_ms = self.offsets.map_time(self.clock.now_ms_at(self.qpc.instant_of(e.qpc)), self.rate);
             let kind = match e.kind {
-                RawKind::Button { button, down } => InputKind::Button { button, down },
+                RawKind::Button { button, down } => {
+                    if hold_mouse_event(self.lazer_hud.as_ref(), self.screen == Screen::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, button, down) {
+                        continue;
+                    }
+                    InputKind::Button { button, down }
+                }
                 // The menus use winit's pointer; only the play judges the cursor from here.
                 RawKind::Move { .. } if self.screen != Screen::Play => continue,
                 RawKind::Move { client } => {
                     let Some(r) = self.renderer.as_ref() else { continue };
-                    InputKind::Move { cursor: r.screen_to_playfield([client[0] as f32, client[1] as f32]) }
+                    InputKind::Move { cursor: r.screen_to_playfield(osu_render::window_to_view([client[0] as f32, client[1] as f32])) }
                 }
             };
             events.push(TimedInput { time_ms, kind, stamp_qpc: e.qpc });
@@ -1219,7 +1227,7 @@ impl App {
             }
             // lazer: HoldButton.OnReleased(Back / PauseGameplay): AbortConfirm
             if code == keys.pause {
-                self.pause_hold = crate::play_keys::RetryHold::default();
+                self.pause_hold.release_with(self.clock_ms(), crate::settings::hold_delay());
             }
             return;
         }
@@ -1674,6 +1682,34 @@ pub fn tick_retry_hold(retry_hold: &mut crate::play_keys::RetryHold, holdable: b
     }
 }
 
+/// The HUD's hold-for-menu button takes a mouse press on it while `AlwaysShowHoldForMenuButton` is on: the press begins the hold (the same
+/// `Progress` the pause key moves) and neither it nor its release reaches the judge, as `HoldButton.OnMouseDown` returns true. A press needs
+/// no other button held (`Buttons.Count() == 1`). Returns whether the event was taken.
+// lazer: osu.Game/Screens/Play/HUD/HoldForMenuButton.cs HoldButton.OnMouseDown, OnMouseUp
+#[allow(clippy::too_many_arguments)]
+fn hold_mouse_event(hud: Option<&crate::lazer_hud::LazerHud>, playing: bool, pointer: [f32; 2], hold: &mut crate::play_keys::RetryHold, started: &mut Option<Button>, held: (bool, bool), now_ms: f64, button: Button, down: bool) -> bool {
+    if !matches!(button, Button::MouseLeft | Button::MouseRight) {
+        return false;
+    }
+    if !down {
+        if *started == Some(button) {
+            // AbortConfirm (`!e.HasAnyButtonPressed`)
+            *started = None;
+            hold.release_with(now_ms, crate::settings::hold_delay());
+            return true;
+        }
+        return false;
+    }
+    if !playing || !crate::settings::show_hold_button() || !hud.is_some_and(|h| h.hold_button_hit(pointer, true)) {
+        return false;
+    }
+    if started.is_none() && !held.0 && !held.1 {
+        *started = Some(button);
+        hold.press(now_ms);
+    }
+    true
+}
+
 /// Per-frame quick-retry black fade alpha (lock-free, no allocation).
 pub fn retry_hold_fade(retry_hold: &crate::play_keys::RetryHold, hold_now: f64) -> f32 {
     retry_hold.progress_with(hold_now, crate::settings::hold_delay()) as f32
@@ -1952,7 +1988,9 @@ impl App {
             let started = Instant::now();
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
             let break_time = self.pf.is_break_time(t);
-            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: info.window, cursor, left, right, in_break: break_time });
+            // lazer: ScalingMode.Gameplay places the playfield in the user's rectangle (the HUD stays on the window)
+            let field_area = crate::scaling::field_area(info.window);
+            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time });
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == Screen::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
             if self.paused {
                 f.stop_fountain_sounds();
@@ -1964,7 +2002,7 @@ impl App {
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {
-            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, rate: self.rate, auto: self.args.auto };
+            let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.pause_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay() } };
             let started = Instant::now();
             h.update(self.judge.as_mut(), &view);
             self.stats.d.hud_us(started.elapsed().as_micros() as u64);
@@ -2674,7 +2712,9 @@ impl App {
                 }
                 // The button state follows the hardware on every screen (a release while a menu is up must not be
                 // lost). With the raw input thread that thread reports the buttons.
-                if self.raw.is_none() {
+                if self.raw.is_none()
+                    && !hold_mouse_event(self.lazer_hud.as_ref(), self.screen == Screen::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, which, down)
+                {
                     self.winit_event(InputKind::Button { button: which, down });
                 }
                 if down && which == Button::MouseLeft && self.screen != Screen::Play {

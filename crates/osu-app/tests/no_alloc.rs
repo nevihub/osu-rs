@@ -434,7 +434,7 @@ fn a_frame_with_lazers_hud_that_changes_nothing_never_allocates() {
                 mods: ModList::default(),
                 board: None,
             };
-            hud.update(play, &PlayView { pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: false });
+            hud.update(play, &PlayView { pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: false, hold: Default::default() });
             let ctx = DrawCtx { assets: &assets, judge: &*play, legacy: None };
             compose(scene, pf, t, &input, &trail, &info, &ctx, Some(hud), None);
         };

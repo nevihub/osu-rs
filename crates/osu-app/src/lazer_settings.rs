@@ -119,6 +119,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "beatmap_colours" => s.beatmap_colours = *v,
             "beatmap_skins" => s.beatmap_skins = *v,
             "fade_playfield" => s.fade_playfield = *v,
+            "show_hold_button" => s.show_hold_button = *v,
             // a control of a feature osu-rs does not have is disabled and never reports a change
             other => debug_assert!(false, "no setting behind the flag {other}"),
         },
@@ -126,6 +127,11 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "menu_cursor_size" => s.menu_cursor_size = (*v as f32).clamp(0.5, 2.0),
             "hold_delay" => s.hold_delay = v.clamp(0.0, 500.0),
             "ui_scale" => s.ui_scale = (*v as f32).clamp(0.8, 1.6),
+            "scaling_pos_x" => s.scaling_pos[0] = (*v as f32).clamp(0.0, 1.0),
+            "scaling_pos_y" => s.scaling_pos[1] = (*v as f32).clamp(0.0, 1.0),
+            "scaling_size_x" => s.scaling_size[0] = (*v as f32).clamp(0.2, 1.0),
+            "scaling_size_y" => s.scaling_size[1] = (*v as f32).clamp(0.2, 1.0),
+            "scaling_dim" => s.scaling_dim = (*v as f32).clamp(0.5, 1.0),
             "positional" => s.positional = Some((*v as f32).clamp(0.0, 1.0)),
             other => debug_assert!(false, "no setting behind the slider {other}"),
         },
@@ -134,6 +140,8 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "random_algorithm" => s.true_random = *i == 1,
             // lazer: PlayfieldBorderStyle: None, Corners, Full
             "playfield_border" => s.playfield_border = (*i).min(2) as u8,
+            // lazer: ScalingMode: Off, Everything, ExcludeOverlays, Gameplay
+            "screen_scaling" => s.scaling_mode = (*i).min(3) as u8,
             // lazer: ModSelectHotkeyStyle: Sequential, Classic
             "hotkey_style" => s.mod_hotkeys_classic = *i == 1,
             // lazer: ScoringMode: Standardised, Classic
@@ -225,9 +233,26 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.num("menu_cursor_size").set_silent(s.menu_cursor_size as f64);
     m.num("hold_delay").set_silent(s.hold_delay);
     m.num("ui_scale").set_silent(s.ui_scale as f64);
+    m.choice("screen_scaling").set_silent(s.scaling_mode.min(3) as usize);
+    m.num("scaling_pos_x").set_silent(s.scaling_pos[0] as f64);
+    m.num("scaling_pos_y").set_silent(s.scaling_pos[1] as f64);
+    m.num("scaling_size_x").set_silent(s.scaling_size[0] as f64);
+    m.num("scaling_size_y").set_silent(s.scaling_size[1] as f64);
+    m.num("scaling_dim").set_silent(s.scaling_dim as f64);
+    m.flag("show_hold_button").set_silent(s.show_hold_button);
+    sync_scaling_rows(m, s.scaling_mode.min(3) as usize);
     m.num("positional").set_silent(s.positional.unwrap_or(base.positional) as f64);
     m.choice("random_algorithm").set_silent(usize::from(s.true_random));
     m.choice("score_display").set_silent(usize::from(s.classic_score));
+}
+
+/// lazer: `LayoutSettings.updateScalingModeVisibility` (greyed here, see `osu_lazer::settings::model::scaling_rows_enabled`).
+fn sync_scaling_rows(m: &SettingsModel, mode: usize) {
+    let (rows, dim) = osu_lazer::settings::model::scaling_rows_enabled(mode);
+    for key in ["scaling_pos_x", "scaling_pos_y", "scaling_size_x", "scaling_size_y"] {
+        m.num(key).disabled.set(!rows);
+    }
+    m.num("scaling_dim").disabled.set(!dim);
 }
 
 /// The model the overlay shows: lazer's ranges, osu-rs's own defaults (what the revert buttons put back).
@@ -275,6 +300,8 @@ pub struct LazerSettings {
     first: bool,
     inputs: Vec<Input>,
     mouse_down: bool,
+    /// The position and size rows' changes held back while a slider is dragged in `Everything` mode (lazer: `TransferValueOnCommit`).
+    deferred: Vec<SettingChange>,
     skins: Vec<String>,
     frames: Vec<FrameLimit>,
     /// `settings::generation()` as this overlay left it (a different value: somebody else changed the settings)
@@ -342,6 +369,7 @@ impl LazerSettings {
             first: true,
             inputs: Vec::new(),
             mouse_down: false,
+            deferred: Vec::new(),
             skins,
             frames,
             own_generation: settings::generation(),
@@ -518,7 +546,17 @@ impl LazerSettings {
     }
 
     fn apply_changes(&mut self) {
-        let changes = self.panel.model.take_changes();
+        let mut changes = self.panel.model.take_changes();
+        // lazer: LayoutSettings.updateScalingModeVisibility: `slider.TransferValueOnCommit = scalingMode.Value == ScalingMode.Everything` for the
+        // position and size rows, so the scaled screen (and this panel in it) does not move under the dragged slider; the value goes on release
+        if self.mouse_down && settings::current().scaling_mode == 1 {
+            let is_row = |c: &SettingChange| matches!(c, SettingChange::Num(k, _) if matches!(*k, "scaling_pos_x" | "scaling_pos_y" | "scaling_size_x" | "scaling_size_y"));
+            let (held, rest): (Vec<_>, Vec<_>) = changes.into_iter().partition(is_row);
+            self.deferred.extend(held);
+            changes = rest;
+        } else if !self.mouse_down && !self.deferred.is_empty() {
+            changes.splice(0..0, std::mem::take(&mut self.deferred));
+        }
         if changes.is_empty() {
             return;
         }
@@ -531,6 +569,12 @@ impl LazerSettings {
         });
         self.own_generation = settings::generation();
         self.dirty = true;
+        let mode = settings::current().scaling_mode.min(3) as usize;
+        sync_scaling_rows(&self.panel.model, mode);
+        // lazer: LayoutSettings.bindPreviewEvent: the position and size sliders show the preview box in Gameplay mode
+        if changes.iter().any(|c| matches!(c, SettingChange::Num(k, _) if k.starts_with("scaling_") && *k != "scaling_dim")) {
+            osu_lazer::screen_scaling::show_preview();
+        }
         if refused {
             // a key that the other button has: the row shows the key in force again
             let s = settings::current();
@@ -991,5 +1035,37 @@ mod tests {
         assert!(t.iter().any(|(k, c)| *k == Key::parse("Z") && c.scan == 0x2c));
         assert!(t.iter().any(|(k, _)| *k == Key::parse("F9")));
         assert!(t.iter().all(|(k, _)| *k != Key::ESCAPE));
+    }
+
+    #[test]
+    fn screen_scaling_and_the_hold_button_are_settings() {
+        let frames = frame_choices(FrameLimit::VSync);
+        let m = build_model(&Settings::default(), &[], &frames);
+        for key in ["scaling_pos_x", "scaling_pos_y", "scaling_size_x", "scaling_size_y", "scaling_dim"] {
+            assert!(m.num(key).disabled.get(), "{key} waits for a mode other than Off");
+        }
+        assert!(!m.choice("screen_scaling").disabled.get() && !m.flag("show_hold_button").disabled.get());
+        let mut s = Settings::default();
+        for c in [
+            SettingChange::Choice("screen_scaling", 3),
+            SettingChange::Num("scaling_size_x", 0.5),
+            SettingChange::Num("scaling_size_y", 0.1),
+            SettingChange::Num("scaling_pos_x", 0.25),
+            SettingChange::Num("scaling_dim", 0.2),
+            SettingChange::Flag("show_hold_button", true),
+        ] {
+            assert!(apply_change(&mut s, &c, &[], &frames));
+        }
+        assert_eq!((s.scaling_mode, s.scaling_size, s.scaling_pos, s.scaling_dim, s.show_hold_button), (3, [0.5, 0.2], [0.25, 0.5], 0.5, true), "sliders keep lazer's ranges");
+        // the file holds them under lazer's names and reads them back
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert_eq!((back.scaling_mode, back.scaling_size, back.scaling_pos, back.scaling_dim, back.show_hold_button), (3, [0.5, 0.2], [0.25, 0.5], 0.5, true));
+        let c = back.scaling_config();
+        assert_eq!(c.mode, osu_lazer::screen_scaling::ScalingMode::Gameplay);
+        // the rows follow the mode (lazer: updateScalingModeVisibility)
+        sync_scaling_rows(&m, 1);
+        assert!(!m.num("scaling_pos_x").disabled.get() && !m.num("scaling_dim").disabled.get());
+        sync_scaling_rows(&m, 3);
+        assert!(!m.num("scaling_pos_x").disabled.get() && m.num("scaling_dim").disabled.get());
     }
 }

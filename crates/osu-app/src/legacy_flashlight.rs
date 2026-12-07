@@ -9,7 +9,7 @@
 //! // shortcut: the light's size is in the legacy layout's scale (what the painter's circles use), not lazer's playfield scale.
 
 use osu_lazer::playfield::flashlight::{self, Flashlight, FlashlightSettings, LiveSlider};
-use osu_render::{Layout, Scene};
+use osu_render::Scene;
 use osu_ui::{v2, EmitOptions, Emitter, NodeId, Tree};
 
 pub struct LegacyFlashlight {
@@ -45,7 +45,7 @@ impl LegacyFlashlight {
     /// One frame at map time `t`: the cursor is at `cursor` (osu! pixels), `combo` is the score's, `in_break` is `Player.IsBreakTime`.
     /// `sliders`: the sliders on the playfield, later objects first (lazer's update order).
     pub fn update(&mut self, t: f64, cursor: [f32; 2], combo: u32, in_break: bool, window: [f32; 2], sliders: &[LiveSlider]) {
-        let layout = Layout::for_window(window[0], window[1]);
+        let layout = crate::scaling::layout(window);
         let root = self.tree.root();
         self.tree.set_size(root, v2(window[0], window[1]));
         let at = layout.to_screen(cursor);

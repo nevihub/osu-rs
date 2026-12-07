@@ -62,7 +62,7 @@ pub use bmfont::{BmFont, BmFontData, BmMetrics};
 pub use buffered::BufferedBegin;
 pub use config::{BackendPreference, FramePhases, FrameStats, PresentPreference, RenderConfig, RenderError};
 pub use font::{GlyphSprite, SpriteFont};
-pub use layout::{Layout, PLAYFIELD_SIZE};
+pub use layout::{current_layout, set_view_state, view_size, view_state, window_to_view, Layout, ViewState, PLAYFIELD_SIZE};
 pub use lazer_font::{FontError, FontStore, TexturedGlyph};
 pub use registry::{char_advance, font_has, font_metrics, register_font, register_image, register_ui_image, register_ui_image_in, release_ui_pixels_after_upload, unregister_image, unregister_ui_image, set_font_fallback, text_width, FontId, LazyImage};
 pub use renderer::{Capture, Frame, ImageMemory, Renderer};
