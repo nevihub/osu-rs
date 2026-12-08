@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -966,6 +966,33 @@ namespace LazerOracle
                             Activated = () => true,
                         });
                         RootDescription = "NotificationOverlay with the SimpleNotification ScreenshotManager posts for a saved screenshot, posted at t=0";
+                        break;
+                    }
+
+                    case "notification-panel":
+                    {
+                        // lazer's NotificationOverlay shown (`Show()` at t=0) with three notifications posted at t=0: two SimpleNotifications and a
+                        // ProgressNotification that is active at 40 %; they go straight into the panel's sections
+                        var notifications = new osu.Game.Overlays.NotificationOverlay();
+                        Add(new DependencyProvidingContainer
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            CachedDependencies = new (Type, object)[]
+                            {
+                                (typeof(osu.Game.Overlays.INotificationOverlay), notifications),
+                            },
+                            Children = new Drawable[] { notifications },
+                        });
+                        root = notifications;
+                        ready = () => notifications.LoadState >= LoadState.Loaded && settled(notifications);
+                        onStart = () =>
+                        {
+                            notifications.Show();
+                            notifications.Post(new osu.Game.Overlays.Notifications.SimpleNotification { Text = "First notification", Activated = () => true });
+                            notifications.Post(new osu.Game.Overlays.Notifications.ProgressNotification { Text = "Exporting logs...", State = osu.Game.Overlays.Notifications.ProgressNotificationState.Active, Progress = 0.4f });
+                            notifications.Post(new osu.Game.Overlays.Notifications.SimpleNotification { Text = "Second notification, with a line that is long enough to wrap onto another line of the panel", Activated = () => true });
+                        };
+                        RootDescription = "NotificationOverlay shown, with two SimpleNotifications and an active ProgressNotification posted at t=0";
                         break;
                     }
 

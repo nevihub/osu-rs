@@ -330,8 +330,8 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 |---|---|---|
 | Notification toast (screenshot saved) | PROVEN | `notification_toast.rs` (`notification-toast`) |
 | Notification toast: sliding and shadow | PROVEN | `notification_toast.rs` |
-| Notification panel (Ctrl+N) | PARTIAL | `notification.rs:12`: "a toast that was not clicked ... osu-rs has no panel" |
-| Progress notification (logs export) | MISSING | lazer `ProgressNotification.cs`; no index entry |
+| Notification panel (Ctrl+N) | PROVEN | `notification_panel.rs` (`notification-panel`): tree of the open panel with 2 simple notifications and a progress one matches at 11 snapshots (spinner contents left out); pixels under 0.4 %. Not hooked into osu-app yet; wheel scroll only (shortcut) |
+| Progress notification (logs export) | PROVEN | `notification_panel.rs`: active progress notification (bar at 40 %, light, spinner, close cross) in the Running Tasks section; the spinner's beat-synced rotation and triangles are not ported |
 | Dialog (confirm, buttons) | PORTED | `dialog.rs`, `dialog_slice.rs` (no golden) |
 | Volume overlay | PORTED | `volume.rs`, `volume_overlay.rs` (no golden) |
 | Tooltip | PORTED | `tooltip.rs` (no golden) |

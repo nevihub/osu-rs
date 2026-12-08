@@ -9,13 +9,17 @@
 //! a progress notification has a bar along its bottom edge and a spinner in its icon. The host calls [`NotificationOverlay::update`]
 //! once a frame, with the time it set on the tree's clock, and drains [`NotificationOverlay::take_events`].
 //!
-//! shortcut: lazer moves a toast that was not clicked into the notification panel (Ctrl+N), where it waits; osu-rs has no panel. A
-//! notification with `sticky` stays where it is until it is clicked or closed (the "update ready" one), a progress notification
+//! A toast that was not clicked moves into the notification panel (`panel.rs`, after `attach_panel`), where it waits unread; with no panel
+//! attached it is gone. A notification with `sticky` stays where it is until it is clicked or closed (the "update ready" one), a progress notification
 //! slides away after its 2.5 s like any toast and goes on in the background, and the rest slide away after 12 s (important) or 2.5 s.
 //! The sounds of the close button's `HoverClickSounds` are not played, nor is the drag-to-dismiss and fling of `DragContainer`
 //! ported; the pulsing `NotificationLight` (it shows only in the panel), the beat-synced rotation of `LoadingSpinner` (it spins at its
 //! constant rate) and the sound debounce's real clock are left out too. A toast that slides away leaves the flow when it starts to, as
 //! lazer's does (`forwardNotification`: it moves into the tray).
+//!
+//! PROVEN against the oracle target `notification-panel` (`tests/it/notification_panel.rs`): the open panel with two simple notifications and an
+//! active progress notification, from the slide-in to 3 s (the `LoadingSpinner`'s turning contents excluded: its `LoadingSpinnerBeatSyncer` rotation is
+//! not ported and the triangles are not drawn).
 //!
 //! PROVEN against the oracle target `notification` (`crates/osu-lazer/tests/it/notification_toast.rs`): the tree of the tray with a
 //! `SimpleNotification` over its slide-in, its 12 s and its slide-out, including the shadow under the toasts.
@@ -31,6 +35,8 @@ use osu_ui::*;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+
+mod panel;
 
 /// lazer: `NotificationOverlay.WIDTH` (the tray's width, with its padding of 20)
 pub const WIDTH: f32 = 320.0;
@@ -123,6 +129,9 @@ pub struct NotificationSpec {
     pub close_on_activate: bool,
     /// Stays until clicked or closed (see the module's shortcut).
     pub sticky: bool,
+    /// `ProgressNotification.State` and `Progress` set before the notification is posted
+    pub state: ProgressState,
+    pub progress: f32,
     /// `PopInSampleName`
     pub pop_in_sample: &'static str,
 }
@@ -130,13 +139,13 @@ pub struct NotificationSpec {
 impl NotificationSpec {
     /// `new SimpleNotification { Text, Icon }`: important, closes when clicked, `UI/notification-default`.
     pub fn simple(text: &str, icon: Option<Texture>) -> NotificationSpec {
-        NotificationSpec { kind: NotifKind::Simple, text: text.to_string(), icon, icon_colour: None, important: true, close_on_activate: true, sticky: false, pop_in_sample: "UI/notification-default" }
+        NotificationSpec { kind: NotifKind::Simple, text: text.to_string(), icon, icon_colour: None, important: true, close_on_activate: true, sticky: false, state: ProgressState::Queued, progress: 0.0, pop_in_sample: "UI/notification-default" }
     }
 
     /// `new ProgressNotification { Text }`: not important, a click does not close it. `icon` is a glyph drawn in the icon behind the spinner
     /// (`UpdateDownloadProgressNotification`'s download arrow).
     pub fn progress(text: &str, icon: Option<Texture>) -> NotificationSpec {
-        NotificationSpec { kind: NotifKind::Progress, text: text.to_string(), icon, icon_colour: None, important: false, close_on_activate: false, sticky: false, pop_in_sample: "UI/notification-default" }
+        NotificationSpec { kind: NotifKind::Progress, text: text.to_string(), icon, icon_colour: None, important: false, close_on_activate: false, sticky: false, state: ProgressState::Queued, progress: 0.0, pop_in_sample: "UI/notification-default" }
     }
 
     /// `new ProgressCompletionNotification { Text }`: the check mark in a green gradient, `UI/notification-done`.
@@ -152,9 +161,24 @@ struct Progress {
     state: Cell<ProgressState>,
     icon_content: NodeId,
     spinner: NodeId,
+    /// the spinner's `MainContents`, which scales with it
+    spin: NodeId,
     bar: NodeId,
     bar_fill: NodeId,
     ban: Option<Texture>,
+    light: NodeId,
+    light_layer: NodeId,
+    /// `LoadComplete`: `Scheduler.AddOnce(updateState)` (and the progress): the first `update` after the post applies the state
+    pending: Cell<bool>,
+    initial_progress: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Toast,
+    /// sliding out of the toast tray (no click or hover applies any more)
+    Forwarding,
+    Panel,
 }
 
 struct Item {
@@ -169,8 +193,16 @@ struct Item {
     remove_at: Cell<Option<f64>>,
     /// when the toast slides away
     deadline: Cell<Option<f64>>,
-    /// the toast is sliding away (no click or hover applies any more)
-    forwarded: Cell<bool>,
+    /// where the notification is: the toast tray, sliding out of it, or the panel
+    place: Cell<Place>,
+    /// when a toast that slides away reaches the panel
+    arrive_at: Cell<Option<f64>>,
+    /// `Notification.Read`
+    read: Cell<bool>,
+    /// `Notification.Light`, and the layer inside it that pulsates
+    light: NodeId,
+    /// `SimpleNotification` (its `Read` fades the light) or `ProgressNotification` (displayed below the others)
+    kind: NotifKind,
     close_on_activate: bool,
     progress: Option<Progress>,
 }
@@ -194,6 +226,8 @@ pub struct NotificationOverlay {
     running_depth: i32,
     samples: Vec<&'static str>,
     last_sample: Option<f64>,
+    /// the side panel, once the host attached it (`attach_panel`)
+    panel: Option<panel::Panel>,
 }
 
 fn rel(tree: &mut Tree, n: NodeId, axes: Axes) -> NodeId {
@@ -227,19 +261,22 @@ fn apply_state(tree: &mut Tree, p: &Progress, state: ProgressState) {
     let fade = |c: Color4| Op::FadeColour { colour: gradient_v(c, multiply(c, 1.5)), duration: 200.0, easing: Easing::None };
     match state {
         ProgressState::Queued => {
+            set_light(tree, p, yellow_dark, false);
             tree.apply_op(p.icon_content, fade(yellow_dark));
             tree.apply_op(p.bar, Op::FadeColour { colour: col(gray(0.5)), duration: 100.0, easing: Easing::None });
-            show_spinner(tree, p.spinner, true);
+            show_spinner(tree, p, true);
         }
         ProgressState::Active => {
+            set_light(tree, p, blue, true);
             tree.apply_op(p.icon_content, fade(blue));
             tree.apply_op(p.bar, Op::FadeColour { colour: col(blue), duration: 100.0, easing: Easing::None });
-            show_spinner(tree, p.spinner, true);
+            show_spinner(tree, p, true);
         }
         ProgressState::Cancelled => {
+            set_light(tree, p, from_hex("ed1121"), false);
             tree.apply_op(p.icon_content, fade(Color4::new(0.5, 0.5, 0.5, 1.0)));
             tree.apply_op(p.bar, Op::FadeColour { colour: col(gray(0.5)), duration: 100.0, easing: Easing::None });
-            show_spinner(tree, p.spinner, false);
+            show_spinner(tree, p, false);
             // the `Ban` icon fades in over the icon
             let icon = add_sprite_icon(tree, p.icon_content, p.ban.clone());
             tree.set_anchor(icon, Anchor::CENTRE);
@@ -247,14 +284,45 @@ fn apply_state(tree: &mut Tree, p: &Progress, state: ProgressState) {
             tree.set_size(icon, v2(LOADING_SPINNER_SIZE, LOADING_SPINNER_SIZE));
             tree.apply_op(icon, Op::FadeInFromZero { duration: 200.0, easing: Easing::OutQuint });
         }
-        ProgressState::Completed => show_spinner(tree, p.spinner, false),
+        ProgressState::Completed => show_spinner(tree, p, false),
     }
 }
 
-/// `LoadingSpinner.Show` / `Hide`: 500 ms, OutQuint.
-fn show_spinner(tree: &mut Tree, spinner: NodeId, visible: bool) {
-    let op = if visible { Op::FadeIn { duration: 500.0, easing: Easing::OutQuint } } else { Op::FadeOut { duration: 500.0, easing: Easing::OutQuint } };
-    tree.apply_op(spinner, op);
+/// `NotificationLight.Colour` and `NotificationLight.Pulsate`
+fn set_light(tree: &mut Tree, p: &Progress, colour: Color4, pulsate: bool) {
+    set_light_colour(tree, p.light, p.light_layer, colour);
+    set_pulsate(tree, p.light_layer, pulsate);
+}
+
+fn set_light_colour(tree: &mut Tree, light: NodeId, layer: NodeId, colour: Color4) {
+    tree.set_colour(light, col(colour));
+    tree.set_edge_effect(layer, EdgeEffect { kind: EdgeEffectType::Glow, radius: 14.0, roundness: 0.0, offset: v2(0.0, 0.0), colour: opacity(colour, 0.18), hollow: false });
+}
+
+/// `NotificationLight.Pulsate`: `pulsateLayer.ClearTransforms(); Alpha = 1;` and while on a loop of fading to 0.4 and back every 2 s, 0.5 s apart.
+fn set_pulsate(tree: &mut Tree, layer: NodeId, on: bool) {
+    tree.clear_transforms(layer, None);
+    tree.set_alpha(layer, 1.0);
+    if on {
+        let s = tree.apply_op(layer, Op::FadeTo { alpha: 0.4, duration: 1000.0, easing: Easing::In });
+        let s = tree.seq_then(s, 0.0);
+        let s = tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: 1000.0, easing: Easing::Out });
+        tree.seq_loop(s, 500.0);
+    }
+}
+
+/// `LoadingSpinner.PopIn` / `PopOut`
+fn show_spinner(tree: &mut Tree, p: &Progress, visible: bool) {
+    if visible {
+        tree.apply_op(p.spin, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 500.0, easing: Easing::OutQuint });
+        // a very slight delay to avoid flicker: `FadeTo(0.01f, 50).Then().FadeIn(500, OutQuint)`
+        let s = tree.apply_op(p.spinner, Op::FadeTo { alpha: 0.01, duration: 50.0, easing: Easing::None });
+        let s = tree.seq_then(s, 0.0);
+        tree.seq_append_op(s, Op::FadeIn { duration: 500.0, easing: Easing::OutQuint });
+    } else {
+        tree.apply_op(p.spin, Op::ScaleTo { scale: v2(0.6, 0.6), duration: 500.0, easing: Easing::OutQuint });
+        tree.apply_op(p.spinner, Op::FadeOut { duration: 250.0, easing: Easing::OutQuint });
+    }
 }
 
 impl NotificationOverlay {
@@ -288,7 +356,7 @@ impl NotificationOverlay {
         tree.set_direction(flow, FillDirection::Vertical);
         tree.set_layout_duration(flow, 150.0);
         tree.set_layout_easing(flow, Easing::OutQuart);
-        NotificationOverlay { root, flow, shadow, shadow_height: 0.0, shadow_alpha: 1.0, last_update: None, items: Vec::new(), events: Rc::default(), glyphs, next_id: 1, running_depth: 0, samples: Vec::new(), last_sample: None }
+        NotificationOverlay { root, flow, shadow, shadow_height: 0.0, shadow_alpha: 1.0, last_update: None, items: Vec::new(), events: Rc::default(), glyphs, next_id: 1, running_depth: 0, samples: Vec::new(), last_sample: None, panel: None }
     }
 
     pub fn glyphs(&self) -> &NotificationGlyphs {
@@ -302,8 +370,13 @@ impl NotificationOverlay {
         self.running_depth += 1;
         // `DisplayOnTop`: a progress notification goes below the others, everything else on top
         let depth = if spec.kind == NotifKind::Progress { self.running_depth } else { -self.running_depth };
-        let item = self.build(tree, input, id, &spec, depth as f32);
-        if !spec.sticky {
+        // `Post`: with the panel shown the notification goes into it (`addPermanently`), else into the toast tray
+        let target = if self.is_visible() { self.section_flow(spec.kind) } else { None };
+        let item = match target {
+            Some(flow) => self.build(tree, input, id, &spec, depth as f32, flow, false),
+            None => self.build(tree, input, id, &spec, depth as f32, self.flow, true),
+        };
+        if !spec.sticky && target.is_none() {
             let ms = if spec.important { IMPORTANT_MS } else { UNIMPORTANT_MS };
             item.deadline.set(Some(time + ms));
         }
@@ -316,10 +389,10 @@ impl NotificationOverlay {
         id
     }
 
-    fn build(&self, tree: &mut Tree, input: &mut InputManager, id: NotificationId, spec: &NotificationSpec, depth: f32) -> Rc<Item> {
+    #[allow(clippy::too_many_arguments)]
+    fn build(&self, tree: &mut Tree, input: &mut InputManager, id: NotificationId, spec: &NotificationSpec, depth: f32, dest: NodeId, in_toast: bool) -> Rc<Item> {
         let p = PURPLE;
-        let flow = self.flow;
-        let root = tree.add(flow, Kind::Container);
+        let root = tree.add(dest, Kind::Container);
         // `FlowingChildren` orders by layout position (`FlowContainer.Insert`): the newest simple notification first
         tree.set_layout_position(root, depth);
         tree.set_type_name(root, if spec.kind == NotifKind::Progress { "ProgressNotification" } else { "SimpleNotification" });
@@ -334,6 +407,26 @@ impl NotificationOverlay {
         tree.set_anchor(light, Anchor::CENTRE_LEFT);
         tree.set_origin(light, Anchor::CENTRE_RIGHT);
         tree.set_margin(light, MarginPadding { right: 5.0, ..MarginPadding::default() });
+        tree.set_size(light, v2(6.0, 15.0));
+        let light_layer = named(tree, light, "CircularContainer");
+        tree.set_anchor(light_layer, Anchor::CENTRE_LEFT);
+        tree.set_origin(light_layer, Anchor::CENTRE_LEFT);
+        tree.set_masking(light_layer, true);
+        tree.set_relative_size_axes(light_layer, Axes::BOTH);
+        tree.set_width(light_layer, 1.0);
+        tree.set_height(light_layer, 1.0);
+        tree.set_corner_radius(light_layer, 3.0);
+        tree.set_corner_exponent(light_layer, 2.0);
+        let _ = fill_box(tree, light_layer);
+        if spec.kind == NotifKind::Simple {
+            // `SimpleNotification.load`: `Light.Colour = colours.Green`
+            set_light_colour(tree, light, light_layer, from_hex("88b300"));
+        }
+        // `IsInToastTray = false`: `if (!Read) Light.FadeIn(100)`
+        // (lazer's transform on a drawable that is not loaded yet has run its course by the first frame: the light is on)
+        if !in_toast {
+            tree.set_alpha(light, 1.0);
+        }
         // DragContainer: `Padding = Vertical 3`; its `BoundingBox` is its first child's, so the 3 below the box is no part of the notification's height
         let drag = tree.add(root, Kind::Container);
         tree.set_type_name(drag, "DragContainer");
@@ -403,6 +496,11 @@ impl NotificationOverlay {
             osu_text_flow_add_text(tree, tf, line, &text_font, Some(FontWeight::Medium));
         }
 
+        // `initialFlash`, before what the subclasses add to `MainContent`
+        let flash = fill_box(tree, main);
+        tree.set_colour(flash, col(Color4::new(1.0, 1.0, 1.0, 0.8)));
+        tree.set_blending(flash, BlendingParameters::ADDITIVE);
+        tree.apply_op(flash, Op::FadeOutFromOne { duration: 2000.0, easing: Easing::OutQuart });
         // the icon
         let mut progress = None;
         match spec.kind {
@@ -428,14 +526,26 @@ impl NotificationOverlay {
                     tree.set_size(icon, v2(34.0, 34.0));
                     tree.set_colour(icon, col(gray(0.2)));
                 }
-                let spinner = add_sprite_icon(tree, icon_content, self.glyphs.circle_notch.clone());
-                tree.set_type_name(spinner, "LoadingSpinner");
+                // `LoadingSpinner` (22, `StartHidden`): the spinning `CircleNotch`, the masked triangles and the beat syncer
+                let spinner = named(tree, icon_content, "LoadingSpinner");
                 tree.set_anchor(spinner, Anchor::CENTRE);
                 tree.set_origin(spinner, Anchor::CENTRE);
                 tree.set_size(spinner, v2(LOADING_SPINNER_SIZE, LOADING_SPINNER_SIZE));
-                // StartHidden; `Spin(3150, Clockwise)`
                 tree.set_alpha(spinner, 0.0);
-                let s = tree.apply_op(spinner, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
+                crate::results::buttons::spinner_parts(tree, spinner, true);
+                let spin = tree.node(spinner).children[0];
+                // `trianglesMasking.CornerRadius = MainContents.DrawWidth / 2`
+                let masking = tree.node(spinner).children[1];
+                tree.set_corner_radius(masking, LOADING_SPINNER_SIZE / 2.0);
+                let stub = tree.node(spin).children[0];
+                tree.remove(stub);
+                let icon = add_sprite_icon(tree, spin, self.glyphs.circle_notch.clone());
+                tree.set_relative_size_axes(icon, Axes::BOTH);
+                tree.set_size(icon, v2(1.0, 1.0));
+                tree.set_anchor(icon, Anchor::CENTRE);
+                tree.set_origin(icon, Anchor::CENTRE);
+                // `spinner.Spin(3150, Clockwise)`
+                let s = tree.apply_op(icon, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
                 tree.seq_loop_ops(s, 0.0, None, &[Op::RotateTo { rotation: 360.0, duration: SPIN_DURATION, easing: Easing::None }]);
                 // the bar along the bottom: `Height = 5`, gray until active; its fill is a box of relative width = progress
                 let bar = named(tree, main, "ProgressBar");
@@ -447,9 +557,8 @@ impl NotificationOverlay {
                 tree.set_colour(bar, col(gray(0.5)));
                 let bar_fill = fill_box(tree, bar);
                 tree.set_size(bar_fill, v2(0.0, 1.0));
-                let pr = Progress { state: Cell::new(ProgressState::Queued), icon_content, spinner, bar, bar_fill, ban: self.glyphs.ban.clone() };
-                // `State = Queued` in the constructor: the first `updateState`
-                apply_state(tree, &pr, ProgressState::Queued);
+                let pr = Progress { state: Cell::new(ProgressState::Queued), icon_content, spinner, spin, bar, bar_fill, ban: self.glyphs.ban.clone(), light, light_layer, pending: Cell::new(true), initial_progress: spec.progress };
+                pr.state.set(spec.state);
                 progress = Some(pr);
             }
         }
@@ -463,7 +572,9 @@ impl NotificationOverlay {
         let cb_box = fill_box(tree, cb_content);
         tree.set_colour(cb_box, col(Color4::new(0.0, 0.0, 0.0, 0.15)));
         tree.set_alpha(cb_box, 0.0);
-        let cb_icon = add_sprite_icon(tree, cb_content, self.glyphs.times.clone());
+        // `CloseButtonIcon`: a check mark, a cross for a `ProgressNotification`
+        let cb_glyph = if spec.kind == NotifKind::Progress { self.glyphs.times.clone() } else { self.glyphs.check.clone() };
+        let cb_icon = add_sprite_icon(tree, cb_content, cb_glyph);
         tree.set_anchor(cb_icon, Anchor::CENTRE);
         tree.set_origin(cb_icon, Anchor::CENTRE);
         tree.set_size(cb_icon, v2(12.0, 12.0));
@@ -472,11 +583,6 @@ impl NotificationOverlay {
         // `Notification.LoadComplete`: MainContent slides in from the right, a white additive flash fades out
         tree.apply_op(main, Op::MoveToX { x: WIDTH - 2.0 * TRAY_PADDING, duration: 0.0, easing: Easing::None });
         tree.apply_op(main, Op::MoveToX { x: 0.0, duration: 500.0, easing: Easing::OutQuint });
-        let flash = fill_box(tree, main);
-        tree.set_colour(flash, col(Color4::new(1.0, 1.0, 1.0, 0.8)));
-        tree.set_blending(flash, BlendingParameters::ADDITIVE);
-        tree.apply_op(flash, Op::FadeOutFromOne { duration: 2000.0, easing: Easing::OutQuart });
-
         let item = Item {
             id,
             root,
@@ -487,7 +593,11 @@ impl NotificationOverlay {
             closed: Cell::new(false),
             remove_at: Cell::new(None),
             deadline: Cell::new(None),
-            forwarded: Cell::new(false),
+            place: Cell::new(if in_toast { Place::Toast } else { Place::Panel }),
+            arrive_at: Cell::new(None),
+            read: Cell::new(false),
+            light,
+            kind: spec.kind,
             close_on_activate: spec.close_on_activate,
             progress,
         };
@@ -498,7 +608,7 @@ impl NotificationOverlay {
         input.set_handler(
             root,
             Box::new(move |tree, _ctx, ev| {
-                if it.closed.get() || it.forwarded.get() {
+                if it.closed.get() || it.place.get() == Place::Forwarding {
                     return false;
                 }
                 match &ev.kind {
@@ -550,7 +660,7 @@ impl NotificationOverlay {
                 }
                 EventKind::MouseDown { .. } => true,
                 EventKind::Click { .. } => {
-                    if !it.closed.get() && !it.forwarded.get() {
+                    if !it.closed.get() && it.place.get() != Place::Forwarding {
                         close_or_cancel(tree, &events, &it, ev.time);
                     }
                     true
@@ -572,6 +682,7 @@ impl NotificationOverlay {
     pub fn set_state(&mut self, tree: &mut Tree, id: NotificationId, state: ProgressState) {
         if let Some(pr) = self.item(id).and_then(|i| i.progress.as_ref())
             && pr.state.replace(state) != state
+            && !pr.pending.get()
         {
             apply_state(tree, pr, state);
         }
@@ -600,28 +711,34 @@ impl NotificationOverlay {
 
     /// The toasts that slide away on their own, and the closed ones leaving the tree. Call once a frame after setting the clock to `time`.
     pub fn update(&mut self, tree: &mut Tree, input: &mut InputManager, time: f64) {
-        let tray = self.root;
         for i in &self.items {
             // `scheduleDismissal`: a hovered toast waits another round
             if let Some(d) = i.deadline.get()
                 && time >= d
                 && !i.closed.get()
-                && !i.forwarded.get()
+                && i.place.get() == Place::Toast
             {
                 if i.hovered.get() {
                     i.deadline.set(Some(time + 500.0));
                 } else {
                     // `forwardNotification`: out of the flow into the tray, 400 to the right and out over `TRANSITION_LENGTH`
-                    i.forwarded.set(true);
-                    i.deadline.set(None);
-                    tree.reparent(i.root, tray);
-                    tree.apply_op(i.root, Op::MoveToOffset { offset: v2(400.0, 0.0), duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
-                    tree.apply_op(i.root, Op::FadeOut { duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
-                    i.remove_at.set(Some(time + TRANSITION_LENGTH));
+                    self.forward(tree, i, time);
+                }
+            }
+        }
+        self.arrive_in_panel(tree, time);
+        for i in &self.items {
+            if let Some(p) = &i.progress
+                && p.pending.replace(false)
+            {
+                apply_state(tree, p, p.state.get());
+                if p.initial_progress > 0.0 {
+                    tree.apply_op(p.bar_fill, Op::ResizeTo { size: v2(p.initial_progress.clamp(0.0, 1.0), 1.0), duration: 100.0, easing: Easing::OutQuad });
                 }
             }
         }
         self.update_shadow(tree, time);
+        self.update_panel(tree, time);
         let gone: Vec<Rc<Item>> = self.items.iter().filter(|i| i.remove_at.get().is_some_and(|t| time >= t)).cloned().collect();
         for i in gone {
             input.clear_handler(i.root);
@@ -637,7 +754,7 @@ impl NotificationOverlay {
         self.last_update = Some(time);
         let mut count = 0;
         let mut max_alpha = 0.0f32;
-        for i in self.items.iter().filter(|i| !i.forwarded.get()) {
+        for i in self.items.iter().filter(|i| i.place.get() == Place::Toast) {
             count += 1;
             max_alpha = max_alpha.max(tree.node(i.root).alpha);
         }
@@ -665,12 +782,12 @@ impl NotificationOverlay {
 
     /// Whether anything is on show (the host skips the tray when not): a toast, or the shadow that is still fading (`IsPresent`: its height is above zero).
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.shadow_height < 0.05
+        self.items.iter().all(|i| i.place.get() == Place::Panel) && self.shadow_height < 0.05
     }
 
     /// Whether `screen` is over a notification that takes the press (`ReceivePositionalInputAt` of the tray: its toasts only).
     pub fn contains(&self, tree: &Tree, screen: Vec2) -> bool {
-        self.items.iter().any(|i| !i.closed.get() && !i.forwarded.get() && tree.contains(i.main, screen))
+        self.items.iter().any(|i| !i.closed.get() && i.place.get() == Place::Toast && tree.contains(i.main, screen))
     }
 
     /// The notification's box (`MainContent`) and its close button, for hit tests.

@@ -217,3 +217,35 @@ fn the_toasts_draw() {
     let inside = px(c.x as u32 + 60, c.y as u32 - 8);
     assert_ne!(bg, inside, "{bg:?} vs {inside:?}");
 }
+
+/// lazer: `NotificationOverlayToastTray.forwardNotification`, `NotificationOverlay.PopIn`/`PopOut`, `markAllRead`, `updateCounts`: a toast
+/// nobody clicked ends in the panel, unread, and opening and closing the panel reads it.
+#[test]
+fn a_toast_that_slides_away_waits_in_the_panel_unread_until_it_has_been_shown() {
+    let Some(mut r) = rig() else { return };
+    let root = r.tree.root();
+    r.ov.attach_panel(&mut r.tree, &mut r.input, root);
+    let g = r.glyphs.clone();
+    r.post(NotificationSpec::simple("one", g.info_circle.clone()));
+    let mut spec = NotificationSpec::simple("two", g.info_circle.clone());
+    spec.important = false;
+    r.post(spec);
+    assert_eq!((r.ov.unread_count(), r.ov.toast_count()), (2, 2));
+    // the unimportant one slides away after 2.5 s and 600 ms, the important one stays 12 s
+    r.run(3300.0);
+    assert_eq!(r.ov.texts(&r.tree).len(), 1, "only the important toast is left in the tray");
+    assert!(!r.ov.is_empty());
+    assert_eq!((r.ov.unread_count(), r.ov.toast_count()), (2, 1));
+    // showing the panel flushes the toasts into it
+    r.ov.show(&mut r.tree, r.t);
+    r.run(1000.0);
+    assert!(r.ov.is_empty(), "the tray has nothing left once the shadow faded");
+    assert_eq!((r.ov.unread_count(), r.ov.toast_count()), (2, 0));
+    // a post while the panel is shown goes straight into it
+    let c = r.post(NotificationSpec::simple("three", g.info_circle.clone()));
+    assert!(r.ov.is_open(c));
+    assert!(r.ov.texts(&r.tree).is_empty(), "not in the tray");
+    // hiding reads everything
+    r.ov.hide(&mut r.tree, r.t);
+    assert_eq!(r.ov.unread_count(), 0);
+}
