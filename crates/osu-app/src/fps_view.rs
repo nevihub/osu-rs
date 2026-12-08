@@ -129,6 +129,8 @@ pub struct DetailsView {
     natural: [f32; 2],
     last: Vec<(String, String)>,
     size: Vec2,
+    /// the widest numbers column so far, in characters
+    value_chars: usize,
 }
 
 /// The tooltip's numbers column is 190 wide for lazer's thread rates; osu-rs's values are shorter, so the column is as wide as the
@@ -156,7 +158,7 @@ impl DetailsView {
         if let Some(&panel) = tree.node(tooltip.root).children.first() {
             tree.set_alpha(panel, 0.7);
         }
-        Some(DetailsView { tree, emitter: Emitter::new(), tooltip, natural: [0.0, 0.0], last: Vec::new(), size })
+        Some(DetailsView { tree, emitter: Emitter::new(), tooltip, natural: [0.0, 0.0], last: Vec::new(), size, value_chars: 0 })
     }
 
     /// The box's size at scale 1 (as of the last `set_rows`).
@@ -171,7 +173,10 @@ impl DetailsView {
         }
         self.tooltip.set_rows(&mut self.tree, rows);
         self.last = rows.to_vec();
-        let value_chars = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
+        // the numbers column only grows (at least 15 characters, "3.42 / 68.11 ms"), so the box keeps its size while values change
+        let longest = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
+        self.value_chars = self.value_chars.max(longest).max(15);
+        let value_chars = self.value_chars;
         // the tooltip's children: the box, the names flow, the numbers flow
         let kids = self.tree.node(self.tooltip.root).children.clone();
         if let Some(&numbers) = kids.get(2) {
