@@ -215,8 +215,56 @@ impl Mod {
                     out.push(("Extra lives", format!("{n} {}", if n == 1 { "life" } else { "lives" })));
                 }
             }
-            // shortcut: the other mods print the label and the value text of the setting (lazer's own overrides, such as Accuracy
-            // Challenge's "Minimum accuracy" as a percentage, are not copied)
+            // lazer: ModAccuracyChallenge.SettingDescription: the minimum accuracy as `P1`, the mode's description, "On"
+            "AC" => {
+                if changed("MinimumAccuracy") {
+                    out.push(("Minimum accuracy", format!("{:.1}%", self.double("MinimumAccuracy") * 100.0)));
+                }
+                if changed("AccuracyJudgeMode")
+                    && let Some(SettingValue::Enum(i)) = self.setting("AccuracyJudgeMode")
+                {
+                    // AccuracyMode's `LocalisableDescription` (GameplayAccuracyCounterStrings)
+                    out.push(("Accuracy mode", (if i == 0 { "Maximum achievable" } else { "Standard" }).to_string()));
+                }
+                if changed("Restart") {
+                    out.push(("Restart on fail", "On".to_string()));
+                }
+            }
+            // lazer: ModBarrelRoll.SettingDescription: `{SpinSpeed:N2} rpm`, the direction's description
+            "BR" => {
+                if changed("SpinSpeed") {
+                    out.push(("Roll speed", format!("{:.2} rpm", self.double("SpinSpeed"))));
+                }
+                if changed("Direction")
+                    && let Some(SettingValue::Enum(i)) = self.setting("Direction")
+                {
+                    out.push(("Direction", (if i == 0 { "Clockwise" } else { "Counterclockwise" }).to_string()));
+                }
+            }
+            // lazer: ModTimeRamp.SettingDescription: both rates in one row, then the pitch
+            "WU" | "WD" => {
+                if changed("InitialRate") || changed("FinalRate") {
+                    out.push(("Speed change", format!("{:.2}x to {:.2}x", self.double("InitialRate"), self.double("FinalRate"))));
+                }
+                if changed("AdjustPitch") {
+                    out.push(("Adjust pitch", on_off(self.bool("AdjustPitch"))));
+                }
+            }
+            // lazer: ModMuted.GetSettingTooltipText (`MuteComboSlider.FormatMuteComboValue`) and ModNoScope's (`FormatHiddenComboValue`)
+            "MU" | "NS" => {
+                for (s, v) in self.def.settings.iter().zip(&self.values) {
+                    if *v == s.kind.default_value() {
+                        continue;
+                    }
+                    let text = match v {
+                        SettingValue::Int(0) if s.property == "MuteComboCount" => "always muted".to_string(),
+                        SettingValue::Int(0) if s.property == "HiddenComboCount" => "always hidden".to_string(),
+                        _ => setting_text(&s.kind, v),
+                    };
+                    out.push((s.label, text));
+                }
+            }
+            // the other mods use `Mod.SettingDescription`: the label and `bindable.ToString()` of every setting not at its default
             _ => {
                 for (s, v) in self.def.settings.iter().zip(&self.values) {
                     if *v != s.kind.default_value() {
@@ -443,10 +491,22 @@ fn deflate_multiplier(d: &Mod) -> f64 {
     1.0 - (0.02 * (d.double("StartScale") - default)).max(0.0)
 }
 
-/// lazer: `OsuModDoubleTime` etc.: the rate a mod set plays at (`IApplicableToRate` of every selected mod, multiplied).
-/// `None` when no mod changes the rate with a setting this client applies.
+/// lazer: `ModUtils.CalculateRateWithMods`: `ApplyToRate(0, rate)` of every `IApplicableToRate` mod in order, starting from 1.
+/// Rate adjust mods (DT, NC, HT, DC) multiply by `SpeedChange`; a time ramp (WU, WD) at time 0 is at its `InitialRate` (rounded to
+/// two places, as `ModTimeRamp.ApplyToRate`); Adaptive Speed multiplies by its `InitialRate`. `None` when no mod changes the rate.
 pub fn rate_of(mods: &[Mod]) -> Option<f64> {
-    mods.iter().find(|m| matches!(m.def.acronym, "DT" | "NC" | "HT" | "DC")).map(|m| m.double("SpeedChange"))
+    let mut rate: Option<f64> = None;
+    for m in mods {
+        let factor = match m.def.acronym {
+            "DT" | "NC" | "HT" | "DC" => m.double("SpeedChange"),
+            // lazer: ModTimeRamp.ApplyToRate: Math.Round(ramp, 2) (to even)
+            "WU" | "WD" => (m.double("InitialRate") * 100.0).round_ties_even() / 100.0,
+            "AS" => m.double("InitialRate"),
+            _ => continue,
+        };
+        rate = Some(rate.unwrap_or(1.0) * factor);
+    }
+    rate
 }
 
 #[cfg(test)]
@@ -496,6 +556,45 @@ mod tests {
         assert!(!is_compatible_set(&[m("DT"), m("HT")]));
         assert!(!is_compatible_set(&[m("DT"), m("DT")]));
         assert!(is_compatible_set(&[m("DT"), m("HD")]));
+    }
+
+    #[test]
+    fn rate_multiplies_every_rate_mod() {
+        // lazer: ModUtils.CalculateRateWithMods multiplies ApplyToRate(0, rate) of each IApplicableToRate mod
+        let mut wu = m("WU");
+        wu.set_setting("InitialRate", SettingValue::Double(1.2));
+        let mut a = m("AS");
+        a.set_setting("InitialRate", SettingValue::Double(1.1));
+        assert_eq!(rate_of(&[m("HD")]), None);
+        assert!((rate_of(&[m("HD"), wu.clone()]).unwrap() - 1.2).abs() < 1e-12);
+        assert!((rate_of(&[a.clone(), wu]).unwrap() - 1.32).abs() < 1e-12);
+        assert!((rate_of(&[m("HT"), a]).unwrap() - 0.75 * 1.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn setting_descriptions_follow_the_mods_overrides() {
+        // STRONG: read from ModAccuracyChallenge / ModBarrelRoll / ModTimeRamp / ModMuted / ModNoScope `SettingDescription`
+        let desc = |m: &Mod| m.setting_description().into_iter().map(|(a, b)| format!("{a}: {b}")).collect::<Vec<_>>();
+        let mut ac = m("AC");
+        assert!(desc(&ac).is_empty());
+        ac.set_setting("MinimumAccuracy", SettingValue::Double(0.935));
+        ac.set_setting("AccuracyJudgeMode", SettingValue::Enum(1));
+        ac.set_setting("Restart", SettingValue::Bool(true));
+        assert_eq!(desc(&ac), ["Minimum accuracy: 93.5%", "Accuracy mode: Standard", "Restart on fail: On"]);
+        let mut br = m("BR");
+        br.set_setting("SpinSpeed", SettingValue::Double(3.0));
+        br.set_setting("Direction", SettingValue::Enum(1));
+        assert_eq!(desc(&br), ["Roll speed: 3.00 rpm", "Direction: Counterclockwise"]);
+        let mut wu = m("WU");
+        wu.set_setting("FinalRate", SettingValue::Double(1.75));
+        wu.set_setting("AdjustPitch", SettingValue::Bool(false));
+        assert_eq!(desc(&wu), ["Speed change: 1.00x to 1.75x", "Adjust pitch: Off"]);
+        let mut mu = m("MU");
+        mu.set_setting("MuteComboCount", SettingValue::Int(0));
+        assert_eq!(desc(&mu), ["Final volume at combo: always muted"]);
+        let mut ns = m("NS");
+        ns.set_setting("HiddenComboCount", SettingValue::Int(0));
+        assert_eq!(desc(&ns), ["Hidden at combo: always hidden"]);
     }
 
     #[test]

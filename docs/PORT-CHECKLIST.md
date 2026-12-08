@@ -74,11 +74,11 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Text search | PROVEN | `mod_select_textbox.rs` (`mod-select-textbox/textbox.json`); `mod_select.rs` (`mod-select-search/search.json`) |
 | Setting dropdown | PROVEN | `mod_select_dropdown.rs` (`mod-select-dropdown/dropdown.json`) |
 | Mod panels and incompatibility dimming | PORTED | `mod_select/parts.rs` (`IncompatibilityDisplayingModPanel`) |
-| Mod settings rows | PARTIAL | `mod_select/model.rs:218`: "the other mods print the label and the value text of the setting (lazer's own overrides ... are not)" |
+| Mod settings rows | PORTED | `mod_select/model.rs` `setting_description` (AC, BR, WU/WD, MU, NS overrides; unit test `setting_descriptions_follow_the_mods_overrides`, STRONG: read from lazer's `SettingDescription`, no oracle capture) |
 | Preset column | PARTIAL | `mod_select/preset_column.rs`: "the add button opens `AddPresetPopover`" (shortcut notes on the popover) |
 | Add preset popover | PARTIAL | `mod_select/add_preset.rs:11`: "the label and the box sit in a `Grid` whose label cell is a plain container" |
-| Footer: rate and star rating counters | PARTIAL | `mod_select/footer.rs:8`: "the counters change at once ... the star rating is the map's own, not the mod-adjusted one" |
-| Attributes tooltip (rate) | PARTIAL | `mod_select/attributes.rs:10`: "the rate is the model's `rate_of` (the first rate mod's `SpeedChange`)" |
+| Footer: rate and star rating counters | PORTED | `mod_select/footer.rs`: BPM and attribute values roll (250 ms, OutQuad); the star rating is the map's own as in lazer's `BeatmapAttributesDisplay` (STRONG; no oracle capture of a roll) |
+| Attributes tooltip (rate) | PORTED | `mod_select/model.rs` `rate_of` = `ModUtils.CalculateRateWithMods` over every rate mod (test `rate_multiplies_every_rate_mod`) |
 | Mod hotkeys | PARTIAL | `keys.rs:258`: "the mod select hotkeys stay stable's letters" |
 | Mod select: Automatically focus search box | PORTED | `settings/sections.rs` (setting) and `mod_select/overlay.rs` |
 

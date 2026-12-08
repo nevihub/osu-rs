@@ -7,9 +7,9 @@
 //! lazer: osu.Game.Rulesets.Osu/Mods/OsuModEasy.cs, OsuModHardRock.cs, OsuModDifficultyAdjust.cs, osu.Game/Rulesets/Mods/ModEasy.cs,
 //! ModHardRock.cs (ApplyToDifficulty)
 //!
-//! shortcut: the rate is the model's `rate_of` (the first rate mod's `SpeedChange`), not `ModUtils.CalculateRateWithMods` over every
-//! `IApplicableToRate` mod (they are mutually exclusive in the osu! ruleset, so the two agree); the text of the numbers uses Rust's
-//! rounding of the binary value where .NET rounds the shortest decimal (a difference only when a value sits on an exact tie).
+//! The rate is `ModUtils.CalculateRateWithMods` (`model::rate_of`, over every `IApplicableToRate` mod).
+//!
+//! shortcut: the text of the numbers uses Rust's rounding of the binary value where .NET rounds the shortest decimal (a difference only when a value sits on an exact tie).
 
 use super::footer::MapInfo;
 use super::model::*;

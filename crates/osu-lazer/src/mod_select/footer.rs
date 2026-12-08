@@ -5,8 +5,10 @@
 //! ModFooterInformationDisplay.cs, VerticalAttributeDisplay.cs, osu.Game/Graphics/UserInterface/ShearedButton.cs,
 //! osu.Game/Screens/Footer/ScreenFooter.cs, osu.Game.Rulesets.Osu/OsuRuleset.cs GetBeatmapAttributesForDisplay
 //!
-//! shortcut: the counters change at once (no `RollingCounter` roll of 250 ms); the star rating is the map's own, not the mod-adjusted one
-//! (needs a difficulty calculation per change); AR and OD with a rate mod use the plain formula without `OsuHitWindows`' floor-and-round;
+//! The BPM and the four attribute values are `RollingCounter`s (250 ms, `OutQuad`) that roll to each new value. The star rating is the
+//! map's own: lazer's `BeatmapAttributesDisplay` asks `GetBindableDifficulty(BeatmapInfo.Value, ...)` without the mods (STRONG).
+//!
+//! shortcut: AR and OD with a rate mod use the plain formula without `OsuHitWindows`' floor-and-round;
 //! the footer is always laid out horizontally (`DisplaysStackedVertically` is never true at 1366 wide).
 
 use super::attributes::{beatmap_attributes, format_attribute, AttributeTooltipSource};
@@ -14,6 +16,7 @@ use super::model::*;
 use super::overlay::{ModSelectEnv, GREEN};
 use super::parts::*;
 use crate::colour::{darken, from_hex};
+use crate::hud::util::{round_half_even, Rolling};
 use crate::hover::{add_hover_sounds, HoverSampleSet};
 use crate::song_select::star::{StarRatingDisplay, StarRatingDisplaySize};
 use crate::song_select::ui::*;
@@ -37,12 +40,17 @@ pub fn format_multiplier(m: f64) -> String {
     crate::song_select::footer_mods::format_score_multiplier(m)
 }
 
+/// `RollingDuration` of the footer's counters.
+const ROLLING_DURATION: f64 = 250.0;
+
 struct AttributeDisplay {
     root: NodeId,
     /// `VerticalAttributeDisplay.TooltipContent`
     tooltip: AttributeTooltipSource,
     label: NodeId,
     value: NodeId,
+    /// `EffectCounter` (`RollingCounter<double>`, `RollingDuration` 250, `OutQuad`)
+    rolling: Rolling,
 }
 
 pub struct ModFooter {
@@ -63,6 +71,8 @@ pub struct ModFooter {
     flash_layer: NodeId,
     star: StarRatingDisplay,
     bpm: NodeId,
+    /// `BPMDisplay` (`RollingCounter<int>`, `RollingDuration` 250, `OutQuad`)
+    bpm_rolling: Rolling,
     right_content: NodeId,
     attributes: Vec<AttributeDisplay>,
     ranked: Option<bool>,
@@ -244,7 +254,7 @@ impl ModFooter {
             let value = text(tree, c, "", font(Typeface::Torus, 18.0, FontWeight::SemiBold));
             let tooltip = AttributeTooltipSource::new();
             tree.set_tooltip(d, Some(tooltip.provider()));
-            attributes.push(AttributeDisplay { root: d, tooltip, label, value });
+            attributes.push(AttributeDisplay { root: d, tooltip, label, value, rolling: Rolling::new(0.0, false) });
         }
         let mut footer = ModFooter {
             root,
@@ -264,6 +274,7 @@ impl ModFooter {
             flash_layer,
             star,
             bpm,
+            bpm_rolling: Rolling::new(0.0, true),
             right_content: attrs_parts.right,
             attributes,
             ranked: None,
@@ -363,11 +374,19 @@ impl ModFooter {
         }
         let rate = rate_of(mods).unwrap_or(1.0);
         // lazer: FormatUtils.RoundBPM(bpm, rate) = (int)Math.Round(bpm * rate)
-        tree.set_text(self.bpm, &format!("{} BPM", (map.bpm * rate).round() as i64));
+        self.bpm_rolling.set_current(now, now, round_half_even(map.bpm * rate), ROLLING_DURATION, Easing::OutQuad);
+        if first {
+            self.bpm_rolling.finish();
+        }
+        tree.set_text(self.bpm, &format!("{} BPM", self.bpm_rolling.displayed(now) as i64));
         let attrs = beatmap_attributes(map, mods);
-        for (d, a) in self.attributes.iter().zip(attrs) {
+        for (d, a) in self.attributes.iter_mut().zip(attrs) {
             tree.set_text(d.label, a.acronym);
-            tree.set_text(d.value, &format_attribute(a.adjusted));
+            d.rolling.set_current(now, now, a.adjusted, ROLLING_DURATION, Easing::OutQuad);
+            if first {
+                d.rolling.finish();
+            }
+            tree.set_text(d.value, &format_attribute(d.rolling.displayed(now)));
             // VerticalAttributeDisplay.updateTextColor
             let c = if (a.adjusted - a.original).abs() < 0.01 {
                 Color4::WHITE
@@ -409,6 +428,11 @@ impl ModFooter {
     /// Per frame: the star rating tween and the button's hover colours.
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         self.star.update(tree, now);
+        // the rolling counters: `DisplayedCount` follows `Current`; the text is rewritten while it moves
+        tree.set_text(self.bpm, &format!("{} BPM", self.bpm_rolling.displayed(now) as i64));
+        for d in &mut self.attributes {
+            tree.set_text(d.value, &format_attribute(d.rolling.displayed(now)));
+        }
         if let Some(en) = self.deselect_enabled {
             self.set_deselect_enabled(tree, en, false);
         }
