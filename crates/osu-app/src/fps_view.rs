@@ -119,6 +119,89 @@ impl FpsView {
     }
 }
 
+/// The detail rows of the stats overlay in lazer's FPS tooltip look (`FPSCounterTooltip`: Gray1 rounded box, SemiBold names, fixed
+/// width numbers in two columns), always shown, placed and scaled by the caller. The tree is in window pixels, no screen scaling.
+pub struct DetailsView {
+    tree: Tree,
+    emitter: Emitter,
+    tooltip: FpsTooltip,
+    /// the box's size at scale 1, as laid out for the rows last set
+    natural: [f32; 2],
+    last: Vec<(String, String)>,
+    size: Vec2,
+}
+
+/// The tooltip's numbers column is 190 wide for lazer's thread rates; osu-rs's values are shorter, so the column is as wide as the
+/// longest value (a digit of the fixed-width font is about this wide at lazer's 16 px).
+const VALUE_CHAR_W: f32 = 9.0;
+
+impl DetailsView {
+    /// `None` without lazer's fonts (the overlay then draws its plain rows).
+    pub fn build(size: (u32, u32)) -> Option<DetailsView> {
+        let assets = crate::skin::asset_dir()?;
+        let fonts = match crate::lazer_select::read_fonts(&assets) {
+            Ok(f) => f,
+            Err(e) => {
+                crate::diag_warn!("stats details: {e}");
+                return None;
+            }
+        };
+        let size = v2(size.0 as f32, size.1 as f32);
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts);
+        let root = tree.root();
+        tree.set_size(root, size);
+        let tooltip = FpsTooltip::build(&mut tree, root);
+        // the box (the tooltip's first child) a little see-through, so play shows behind it; the text stays solid
+        if let Some(&panel) = tree.node(tooltip.root).children.first() {
+            tree.set_alpha(panel, 0.7);
+        }
+        Some(DetailsView { tree, emitter: Emitter::new(), tooltip, natural: [0.0, 0.0], last: Vec::new(), size })
+    }
+
+    /// The box's size at scale 1 (as of the last `set_rows`).
+    pub fn natural(&self) -> [f32; 2] {
+        self.natural
+    }
+
+    /// Fills the rows (nothing is rebuilt while they equal the last ones) and measures the box.
+    pub fn set_rows(&mut self, rows: &[(String, String)]) {
+        if self.natural != [0.0, 0.0] && self.last == rows {
+            return;
+        }
+        self.tooltip.set_rows(&mut self.tree, rows);
+        self.last = rows.to_vec();
+        let value_chars = rows.iter().map(|r| r.1.chars().count()).max().unwrap_or(0);
+        // the tooltip's children: the box, the names flow, the numbers flow
+        let kids = self.tree.node(self.tooltip.root).children.clone();
+        if let Some(&numbers) = kids.get(2) {
+            self.tree.set_width(numbers, value_chars as f32 * VALUE_CHAR_W);
+        }
+        self.tree.set_scale(self.tooltip.root, Vec2::ONE);
+        self.tree.update();
+        self.tooltip.fit_columns(&mut self.tree);
+        self.tree.update();
+        let d = self.tree.draw_size(self.tooltip.root);
+        self.natural = [d.x, d.y];
+    }
+
+    /// Draws the box with its top left corner at `pos` (window pixels), `scale` times its natural size.
+    pub fn paint(&mut self, scene: &mut Scene, window: (u32, u32), pos: [f32; 2], scale: f32) {
+        let size = v2(window.0 as f32, window.1 as f32);
+        if size != self.size {
+            self.size = size;
+            let root = self.tree.root();
+            self.tree.set_size(root, size);
+        }
+        self.tree.set_position(self.tooltip.root, v2(pos[0], pos[1]));
+        self.tree.set_scale(self.tooltip.root, Vec2::splat(scale));
+        self.tree.update();
+        scene.set_window_space(true);
+        self.emitter.emit(&self.tree, scene, EmitOptions::default());
+        scene.set_window_space(false);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -83,6 +83,11 @@ pub struct StatsOverlay {
     /// lazer's FPS counter, built the first time the overlay is drawn (`None` without lazer's fonts: the plain read-out is drawn)
     view: Option<crate::fps_view::FpsView>,
     view_tried: bool,
+    /// the detail rows in lazer's tooltip look (`None` without lazer's fonts: the plain rows are drawn)
+    details: Option<crate::fps_view::DetailsView>,
+    details_tried: bool,
+    /// `lines` as the tooltip's rows, made when the lines are
+    tip_rows: Vec<(String, String)>,
 }
 
 impl Default for StatsOverlay {
@@ -119,6 +124,9 @@ impl Default for StatsOverlay {
             own_sum: 0.0,
             view: None,
             view_tried: false,
+            details: None,
+            details_tried: false,
+            tip_rows: Vec::new(),
         }
     }
 }
@@ -320,6 +328,7 @@ impl StatsOverlay {
         self.em = widest(|l| l.0.len()) + widest(|l| l.1.chars().count()) + 2.0;
         self.gaps = lines.iter().filter(|(l, _)| group_start(l)).count();
         self.lines = lines;
+        self.tip_rows = self.tooltip_rows();
         self.refreshed_at = now;
     }
 
@@ -358,6 +367,20 @@ impl StatsOverlay {
         let (sw, sh) = (size.0 as f32, size.1 as f32);
         let u = crate::legacy::hud::hud_scale(sw, sh);
         let (field, origin) = playfield_rect(size);
+        if !self.details_tried {
+            self.details_tried = true;
+            self.details = crate::fps_view::DetailsView::build(size);
+        }
+        if let Some(d) = self.details.as_mut() {
+            d.set_rows(&self.tip_rows);
+            let n = d.natural();
+            // lazer's tooltip is drawn at 16 px text; this box is smaller, so it takes less room than the plain rows did
+            let p = place_box([sw, sh], field, origin, u, [n[0] * DETAILS_SCALE, n[1] * DETAILS_SCALE], pointer);
+            d.paint(scene, size, [p.rect[0], p.rect[1]], p.k * DETAILS_SCALE);
+            self.own_sum += t0.elapsed().as_secs_f64() * 1000.0;
+            self.own_samples += 1;
+            return;
+        }
         let p = place_beside([sw, sh], field, origin, u, self.em, self.lines.len(), self.gaps, pointer);
         let k = p.k;
         let px = 15.0 * k;
@@ -384,6 +407,9 @@ impl StatsOverlay {
         self.own_samples += 1;
     }
 }
+
+/// How much smaller than lazer's tooltip the detail box is drawn (before the window-size scaling of [`place_box`]).
+const DETAILS_SCALE: f32 = 1.0;
 
 /// Where the detail box goes and how big its text is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -416,15 +442,22 @@ fn playfield_rect(size: (u32, u32)) -> ([f32; 4], [f32; 2]) {
 // shortcut: a window with no room beside the field (4:3 and narrower) overlaps it in the corner; when the player asks for a better fit.
 #[allow(clippy::too_many_arguments)]
 pub fn place_beside(win: [f32; 2], field: [f32; 4], origin: [f32; 2], u: f32, em: f32, rows: usize, gaps: usize, pointer: [f32; 2]) -> Placement {
+    place_box(win, field, origin, u, [em * 15.0 * 0.55 + 16.0, rows as f32 * 19.5 + gaps as f32 * 9.0 + 11.5], pointer)
+}
+
+/// [`place_beside`] for a box of `size` pixels at k = 1 (it grows and shrinks in proportion with k).
+pub fn place_box(win: [f32; 2], field: [f32; 4], origin: [f32; 2], u: f32, size: [f32; 2], pointer: [f32; 2]) -> Placement {
     let m = 5.0 * u;
-    let want = |k: f32| em * 15.0 * k * 0.55 + 16.0 * k;
-    let high = |k: f32| k * (rows as f32 * 19.5 + gaps as f32 * 9.0 + 11.5);
+    let want = |k: f32| size[0] * k;
+    let high = |k: f32| size[1] * k;
     let base = (win[1] / 1080.0).clamp(0.8, 2.0);
     let reach = 64.0 * 0.64 * (field[2] / 512.0);
     let by_height = ((win[1] - 2.0 * m) / high(1.0)).min(base);
     let fit = |room: f32| (base * (room / want(base)).min(1.0)).min(by_height);
     let min = (0.75 * base).min(by_height);
-    let at = |k: f32, x: f32| Placement { rect: [x, win[1] - high(k) - m, want(k), high(k)], k };
+    // above the HUD's key counter and song progress in the bottom right (they reach about 160 px up at 1080 p), never off the top
+    let lift = 160.0 * (win[1] / 1080.0);
+    let at = |k: f32, x: f32| Placement { rect: [x, (win[1] - high(k) - m - lift).max(m), want(k), high(k)], k };
     // first clear of the strip circles reach into, then (a narrower window) only clear of the playfield itself
     for margin in [reach, 0.0] {
         let left_edge = origin[0] + field[0] - margin;
