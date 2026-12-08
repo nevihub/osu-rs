@@ -144,6 +144,55 @@ fn vs_main(@builtin(vertex_index) vi: u32, i: VIn) -> VOut {
     return o;
 }
 
+// A quad with a transparent hole: the square minus an octagon around its centre, as 16 triangles (48 vertices). `misc.zw` is the hole's
+// radius as a fraction of the quad's width and height; the builder only uses this for an unmasked parallelogram of one colour whose
+// picture has alpha 0 everywhere inside the hole. Positions and coordinates are bilinear in (s, t), exact at the four corners.
+@vertex
+fn vs_ring(@builtin(vertex_index) vi: u32, i: VIn) -> VOut {
+    let h = 0.7071067811865476;
+    var dirs = array<vec2<f32>, 8>(
+        vec2<f32>(1.0, 0.0), vec2<f32>(h, h), vec2<f32>(0.0, 1.0), vec2<f32>(-h, h),
+        vec2<f32>(-1.0, 0.0), vec2<f32>(-h, -h), vec2<f32>(0.0, -1.0), vec2<f32>(h, -h));
+    var outer = array<vec2<f32>, 8>(
+        vec2<f32>(1.0, 0.5), vec2<f32>(1.0, 1.0), vec2<f32>(0.5, 1.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 0.5), vec2<f32>(0.0, 0.0), vec2<f32>(0.5, 0.0), vec2<f32>(1.0, 0.0));
+    // triangles (o_k, o_k+1, i_k) and (o_k+1, i_k+1, i_k): 0 o_k, 1 o_k+1, 2 i_k, 3 i_k+1
+    var pick = array<u32, 6>(0u, 1u, 2u, 1u, 3u, 2u);
+    let k = vi / 6u;
+    let w = pick[vi % 6u];
+    let kk = select(k, (k + 1u) % 8u, w == 1u || w == 3u);
+    var st: vec2<f32>;
+    if (w >= 2u) {
+        st = vec2<f32>(0.5) + dirs[kk] * i.misc.zw;
+    } else {
+        st = outer[kk];
+    }
+    let bl = i.pa.xy;
+    let br = i.pa.zw;
+    let tr = i.pb.xy;
+    let tl = i.pb.zw;
+    let pos = mix(mix(bl, br, st.x), mix(tl, tr, st.x), st.y);
+    let uv = vec2<f32>(mix(i.coord.x, i.coord.z, st.x), mix(i.coord.w, i.coord.y, st.y));
+    var o: VOut;
+    let tp = (pos - pass_p.origin) * pass_p.scale;
+    o.clip = vec4<f32>(tp.x / pass_p.size.x * 2.0 - 1.0, 1.0 - tp.y / pass_p.size.y * 2.0, 0.0, 1.0);
+    o.colour = i.c_bl;
+    o.uv = uv;
+    o.tex_rect = i.tex_rect;
+    o.blend_range = i.misc.xy;
+    o.triangle = vec2<f32>(0.0);
+    o.ids = i.ids;
+    // the unmasked fragment entry reads none of the mask record
+    o.m_row0 = vec4<f32>(0.0);
+    o.m_row1 = vec4<f32>(0.0);
+    o.m_row2 = vec4<f32>(0.0);
+    o.m_rect = vec4<f32>(0.0);
+    o.m_scissor = vec4<f32>(0.0);
+    o.m_p0 = vec4<f32>(0.0);
+    o.m_p1 = vec4<f32>(0.0);
+    return o;
+}
+
 // framework: sh_Utils.h blend
 fn blend_colours(src: vec4<f32>, dst: vec4<f32>) -> vec4<f32> {
     let final_alpha = src.a + dst.a * (1.0 - src.a);
@@ -554,7 +603,7 @@ fn argon_bar_background_colour(texture_pos: f32, path_radius: f32) -> vec4<f32> 
 }
 
 // The texture (wrapped, at the mip level the screen-space derivatives ask for) times the vertex colour, through the masking.
-fn shade_plain(i: VOut, mask_idx: u32, masking_pos: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+fn plain_texel(i: VOut, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
     let slot = (i.ids >> 16u) & 0xFu;
     let wrap_s = (i.ids >> 20u) & 3u;
     let wrap_t = (i.ids >> 22u) & 3u;
@@ -570,6 +619,14 @@ fn shade_plain(i: VOut, mask_idx: u32, masking_pos: vec2<f32>, ddx: vec2<f32>, d
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
         texel = sample_ui(slot, wrapped, lod);
     }
+    return texel;
+}
+
+fn shade_plain(i: VOut, mask_idx: u32, masking_pos: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+    let texel = plain_texel(i, ddx, ddy);
+    let wrapped = vec2<f32>(
+        wrap1(i.uv.x, (i.ids >> 20u) & 3u, i.tex_rect.x, i.tex_rect.z),
+        wrap1(i.uv.y, (i.ids >> 22u) & 3u, i.tex_rect.y, i.tex_rect.w));
     return get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, wrapped);
 }
 
@@ -714,4 +771,13 @@ fn fs_plain(i: VOut) -> @location(0) vec4<f32> {
     }
     let mp = cur.row0 * frag.x + cur.row1 * frag.y + cur.row2;
     return shade_plain(i, mask_idx, mp.xy / mp.z, ddx, ddy);
+}
+
+// A quad under the root mask (no masking, the scissor is the window, no blend range): `get_rounded_color` returns `colour * texel`
+// for it and the scissor test never fires, so neither is evaluated. The builder only picks this entry point for such quads.
+@fragment
+fn fs_plain_unmasked(i: VOut) -> @location(0) vec4<f32> {
+    let ddx = dpdx(i.uv);
+    let ddy = dpdy(i.uv);
+    return i.colour * plain_texel(i, ddx, ddy);
 }

@@ -307,9 +307,10 @@ impl Renderer {
             .get_default_config(&adapter, w, h)
             .ok_or_else(|| RenderError::Surface("surface not supported by adapter".into()))?;
         config.format = format;
-        // Screenshots copy the presented image; without COPY_SRC they are refused instead.
+        // Screenshots copy the presented image, so they need COPY_SRC; it is on the swap chain only for the frame of a
+        // screenshot (it may keep Intel from compressing the images). `OSU_RENDER_OLD=copysrc` keeps it on always.
         let capture_ok = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
-        if capture_ok {
+        if capture_ok && super::render_old().copysrc {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         config.present_mode = present_mode;

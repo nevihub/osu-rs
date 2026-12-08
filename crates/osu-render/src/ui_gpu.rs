@@ -13,9 +13,9 @@ pub(crate) struct UiGpu {
     sampler: wgpu::Sampler,
     dummy_view: wgpu::TextureView,
     /// `[Mixture, Additive]`, for a pass with the frame's depth attachment.
-    pub pipelines: [wgpu::RenderPipeline; 6],
+    pub pipelines: [wgpu::RenderPipeline; 11],
     /// The same without a depth attachment (a buffered container's frame buffer).
-    pub pipelines_flat: [wgpu::RenderPipeline; 6],
+    pub pipelines_flat: [wgpu::RenderPipeline; 11],
     pass_bgl: wgpu::BindGroupLayout,
     /// `PassParams` slots (`builder::PASS_STRIDE` apart), read with a dynamic offset.
     pub pass_buf: GrowBuf,
@@ -88,12 +88,12 @@ impl UiGpu {
             wgpu::BlendFactor::Zero => wgpu::BlendState { color: replace, alpha: replace },
             _ => wgpu::BlendState { color: wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add }, alpha: one },
         };
-        let make = |label: &'static str, dst: wgpu::BlendFactor, depth: bool, entry: &'static str| {
+        let make = |label: &'static str, dst: wgpu::BlendFactor, depth: bool, entry: &'static str, vertex: &'static str| {
             let target = [Some(wgpu::ColorTargetState { format, blend: Some(blend(wgpu::BlendFactor::SrcAlpha, dst)), write_mask: wgpu::ColorWrites::ALL })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
+                vertex: wgpu::VertexState { module: &module, entry_point: Some(vertex), compilation_options: Default::default(), buffers: &buffers },
                 primitive: wgpu::PrimitiveState::default(),
                 // The frame's render pass has a depth/stencil attachment (the slider passes); quads neither test nor write it.
                 depth_stencil: depth.then(|| wgpu::DepthStencilState {
@@ -112,12 +112,17 @@ impl UiGpu {
         let all = |depth: bool| {
             let (mix, add, none) = (wgpu::BlendFactor::OneMinusSrcAlpha, wgpu::BlendFactor::One, wgpu::BlendFactor::Zero);
             [
-                make("ui mixture", mix, depth, "fs_plain"),
-                make("ui additive", add, depth, "fs_plain"),
-                make("ui none", none, depth, "fs_plain"),
-                make("ui mixture special", mix, depth, "fs_main"),
-                make("ui additive special", add, depth, "fs_main"),
-                make("ui none special", none, depth, "fs_main"),
+                make("ui mixture", mix, depth, "fs_plain", "vs_main"),
+                make("ui additive", add, depth, "fs_plain", "vs_main"),
+                make("ui none", none, depth, "fs_plain", "vs_main"),
+                make("ui mixture special", mix, depth, "fs_main", "vs_main"),
+                make("ui additive special", add, depth, "fs_main", "vs_main"),
+                make("ui none special", none, depth, "fs_main", "vs_main"),
+                make("ui mixture unmasked", mix, depth, "fs_plain_unmasked", "vs_main"),
+                make("ui additive unmasked", add, depth, "fs_plain_unmasked", "vs_main"),
+                make("ui none unmasked", none, depth, "fs_plain_unmasked", "vs_main"),
+                make("ui mixture ring", mix, depth, "fs_plain_unmasked", "vs_ring"),
+                make("ui additive ring", add, depth, "fs_plain_unmasked", "vs_ring"),
             ]
         };
         let (pipelines, pipelines_flat) = (all(true), all(false));
@@ -166,7 +171,8 @@ impl UiGpu {
     /// Packs a registered picture into the atlas and records where it is.
     pub fn upload_image(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rects: &mut Vec<Option<UiRect>>, handle: u32) {
         let Some(data) = crate::registry::ui_image_data(handle) else { return };
-        let Some((rect, fresh)) = self.atlas.add(device, queue, &data) else { return };
+        let Some((mut rect, fresh)) = self.atlas.add(device, queue, &data) else { return };
+        rect.hole = transparent_hole(&data.rgba, data.w, data.h);
         drop(data);
         crate::registry::ui_image_uploaded(handle);
         if rects.len() <= handle as usize {
@@ -265,4 +271,30 @@ impl UiGpu {
     pub fn masks(&self) -> &wgpu::BindGroup {
         self.mask_bg.as_ref().expect("ui masks made")
     }
+}
+
+/// The radius in texels of the disc around the centre of an RGBA8 picture in which every texel has alpha 0, or 0 when the picture
+/// is too big, too far from square, or has no hole of at least a quarter of its half size (the approach circle's ring has).
+/// Distances are to the nearest point of a texel with alpha above 0, so the disc touches none.
+fn transparent_hole(rgba: &[u8], w: u32, h: u32) -> f32 {
+    if !(16..=512).contains(&w) || !(16..=512).contains(&h) || w.max(h) > 2 * w.min(h) || rgba.len() < (w * h * 4) as usize {
+        return 0.0;
+    }
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let need = w.min(h) as f32 / 8.0;
+    let mut best = f32::MAX;
+    for y in 0..h {
+        let dy = ((y as f32 + 0.5 - cy).abs() - 0.5).max(0.0);
+        for x in 0..w {
+            if rgba[((y * w + x) * 4 + 3) as usize] == 0 {
+                continue;
+            }
+            let dx = ((x as f32 + 0.5 - cx).abs() - 0.5).max(0.0);
+            best = best.min(dx.hypot(dy));
+            if best < need {
+                return 0.0;
+            }
+        }
+    }
+    if best == f32::MAX { 0.0 } else { best }
 }

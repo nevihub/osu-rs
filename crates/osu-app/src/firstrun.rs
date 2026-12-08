@@ -275,6 +275,7 @@ pub fn run(reason: &str, args: &Args) -> Result<bool, String> {
         frames: 0,
         shot: std::env::var_os("OSU_RS_FIRSTRUN_SHOT").map(PathBuf::from),
         shot_state: ShotState::Waiting,
+        shot_thread: None,
         outcome: None,
         error: None,
     };
@@ -282,6 +283,9 @@ pub fn run(reason: &str, args: &Args) -> Result<bool, String> {
     el.set_control_flow(ControlFlow::Wait);
     let ran = el.run_app_on_demand(&mut app).map_err(|e| e.to_string());
     crate::event_loop::give_back(el);
+    if let Some(t) = app.shot_thread.take() {
+        let _ = t.join();
+    }
     ran?;
     if let Some(e) = app.error.take() {
         return Err(e);
@@ -289,10 +293,23 @@ pub fn run(reason: &str, args: &Args) -> Result<bool, String> {
     Ok(app.outcome == Some(true))
 }
 
+/// Whether a finished download may end the screen: not while a requested screenshot has not been drawn yet (the swap chain may
+/// need a frame to turn on copying from it).
+/// A requested shot holds the exit until its frame is copied, or for [`SHOT_WAIT`] at most (a lost device or a hidden window never
+/// draws it).
+fn may_exit(shot: &ShotState) -> bool {
+    match shot {
+        ShotState::Requested(at) => at.elapsed() >= SHOT_WAIT,
+        _ => true,
+    }
+}
+
+const SHOT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 #[derive(PartialEq)]
 enum ShotState {
     Waiting,
-    Requested,
+    Requested(std::time::Instant),
     Taken,
 }
 
@@ -311,6 +328,8 @@ struct Screen {
     /// `OSU_RS_FIRSTRUN_SHOT`: save one frame of this screen as a PNG (a progress frame, or the error screen).
     shot: Option<PathBuf>,
     shot_state: ShotState,
+    /// The thread that writes the screenshot; the program waits for it before it ends.
+    shot_thread: Option<std::thread::JoinHandle<()>>,
     outcome: Option<bool>,
     error: Option<String>,
 }
@@ -322,7 +341,7 @@ impl Screen {
 
     fn draw(&mut self, el: &ActiveEventLoop) {
         let phase = self.job.phase();
-        if phase == Phase::Done {
+        if phase == Phase::Done && may_exit(&self.shot_state) {
             self.outcome = Some(true);
             el.exit();
             return;
@@ -345,22 +364,22 @@ impl Screen {
                 _ => self.frames > 20,
             };
             if ready && r.request_capture() {
-                self.shot_state = ShotState::Requested;
+                self.shot_state = ShotState::Requested(std::time::Instant::now());
             }
         }
         if let Err(e) = r.render(&scene) {
             eprintln!("first launch: cannot draw: {e}");
         }
         self.frames += 1;
-        if self.shot_state == ShotState::Requested
+        if matches!(self.shot_state, ShotState::Requested(_))
             && let Some(cap) = r.take_capture()
         {
             self.shot_state = ShotState::Taken;
             if let Some(path) = self.shot.clone() {
-                let _ = std::thread::Builder::new().name("firstrun-shot".into()).spawn(move || match cap.finish().map_err(|e| e.to_string()).and_then(|img| img.save(&path).map_err(|e| e.to_string())) {
+                self.shot_thread = std::thread::Builder::new().name("firstrun-shot".into()).spawn(move || match cap.finish().map_err(|e| e.to_string()).and_then(|img| img.save(&path).map_err(|e| e.to_string())) {
                     Ok(()) => eprintln!("first launch: screenshot saved to {}", path.display()),
                     Err(e) => eprintln!("first launch: screenshot failed: {e}"),
-                });
+                }).ok();
             }
         }
     }
@@ -429,7 +448,7 @@ impl ApplicationHandler for Screen {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if self.job.phase() == Phase::Done {
+        if self.job.phase() == Phase::Done && may_exit(&self.shot_state) {
             self.outcome = Some(true);
             el.exit();
             return;

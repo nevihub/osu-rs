@@ -157,6 +157,8 @@ pub(crate) struct UiRect {
     /// Width and height in texels of the page's texture, the top left part of the page (`UiPage::size`). `rect` stays in page
     /// units; a picture with a texture of its own has the whole page here, and its `rect` is the whole texture.
     pub page_px: [u32; 2],
+    /// Radius in texels of the disc around the picture's centre whose texels all have alpha 0 (0: there is none worth using).
+    pub hole: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -228,6 +230,8 @@ pub(crate) struct FrameBuilder {
     pub window: [f32; 2],
     /// Where the window pass's viewport starts on the surface (`Scene::view`).
     pub view_origin: [f32; 2],
+    /// Whether `push_ui` may cut a hole out of a quad (not for the parts of a sprite run, which share their first part's decision).
+    ring_ok: bool,
     ui_run_start: usize,
     ui_run_set: u32,
     ui_run_add: u8,
@@ -274,6 +278,7 @@ impl FrameBuilder {
             ui_rects: Vec::new(),
             window: [1.0, 1.0],
             view_origin: [0.0; 2],
+            ring_ok: true,
             ui_run_start: 0,
             ui_run_set: 0,
             ui_run_add: 0,
@@ -681,7 +686,9 @@ impl FrameBuilder {
         let r = scene.runs[i as usize];
         let parts = &scene.run_parts[r.first as usize..(r.first + r.count) as usize];
         let before = self.ui.len();
+        self.ring_ok = false;
         self.push_ui(&crate::ui::ui_cmd(&r.geom.quad(&parts[0]), None, r.mask));
+        self.ring_ok = true;
         if self.ui.len() == before {
             // the picture is not in the atlas: the whole run draws nothing
             return;
@@ -714,6 +721,21 @@ impl FrameBuilder {
                 self.ui.push(inst);
             }
         }
+    }
+
+    /// The hole `vs_ring` may cut out of a quad of a picture with a transparent middle, as fractions of the quad's width and height,
+    /// when everything it assumes holds: the whole picture on a parallelogram of one colour, and the hole's disc, made smaller by
+    /// what a texture filter reads around a point (the mip level the quad's size picks, and the one above it), has alpha 0 everywhere.
+    fn ring_hole(&self, u: &UiCmd) -> Option<[f32; 2]> {
+        let UiTexture::Image(img) = u.texture else { return None };
+        if u.fb.is_some() || u.texture_rect.is_some() || u.texture_coords.is_some_and(|t| t != [0.0, 0.0, 1.0, 1.0]) || u.inflation != [0.0; 2] {
+            return None;
+        }
+        let r = self.ui_rects.get(img.0 as usize)?.as_ref()?;
+        if r.hole <= 0.0 || u.colours[1..].iter().any(|c| *c != u.colours[0]) {
+            return None;
+        }
+        ring_radius(r.hole, r.size, &u.corners)
     }
 
     /// One `IRenderer.DrawQuad`: resolves the picture to its place in the atlas and forms the vertex data.
@@ -768,7 +790,14 @@ impl FrameBuilder {
 
         // modes 0 to 2 are the blend modes with the plain fragment shader, 3 to 5 the same with the one that has every special
         // case (triangle, bars, glows, flashlight, ...): the plain one needs fewer registers, so more pixels run at once
-        let mode = u.blend_mode + if u.triangle.is_some() || u.shader.is_some() { 3 } else { 0 };
+        // modes 6 to 8: the plain shader without the mask maths, for a quad under the root mask (index 0: no masking, the scissor
+        // is the window), outside every container, with no edge blending: the mask changes nothing for it. Needs the window to start
+        // at the target's corner (`view_origin` zero), so no fragment of the target lies outside the root scissor.
+        let special = u.triangle.is_some() || u.shader.is_some();
+        let unmasked = !special && u.mask == 0 && blend_range == [0.0, 0.0] && self.region_stack.is_empty() && self.view_origin == [0.0; 2] && !crate::renderer::render_old().unmasked;
+        // modes 9 and 10: the same with a hole cut out of the quad (`vs_ring`), for a picture that is transparent in the middle
+        let ring = if unmasked && self.ring_ok && u.blend_mode < 2 && !crate::renderer::render_old().ring { self.ring_hole(u) } else { None };
+        let mode = if ring.is_some() { 9 + u.blend_mode } else { u.blend_mode + if special { 3 } else if unmasked { 6 } else { 0 } };
         if set != self.ui_run_set || mode != self.ui_run_add {
             self.flush_ui();
             self.ui_run_set = set;
@@ -796,7 +825,7 @@ impl FrameBuilder {
             misc: match (u.triangle, u.shader) {
                 (Some(t), _) => [blend_range[0], blend_range[1], t[0], t[1]],
                 (None, Some((_, k))) => [blend_range[0], blend_range[1], (self.shader_base + k) as f32, 0.0],
-                _ => [blend_range[0], blend_range[1], 0.0, 0.0],
+                _ => [blend_range[0], blend_range[1], ring.map_or(0.0, |r| r[0]), ring.map_or(0.0, |r| r[1])],
             },
             ids,
         });
@@ -934,5 +963,75 @@ impl FrameBuilder {
             }
         }
         self.stable_glyphs = glyphs;
+    }
+}
+
+/// The hole of `vs_ring` as fractions of the quad's width and height: the picture's transparent disc (`hole` texels, picture `size`)
+/// made smaller by what a texture filter reads around a point at the coarsest mip level the shader could pick (the next one is read
+/// too). Only for a rotated and scaled square (edges at right angles and the same length, no shear): the shader takes the level from
+/// the screen derivatives, which for any other quad can be coarser than the edge lengths say. `None`: draw the whole quad.
+/// `corners`: bottom left, bottom right, top right, top left.
+pub(crate) fn ring_radius(hole: f32, size: [u32; 2], c: &[[f32; 2]; 4]) -> Option<[f32; 2]> {
+    let eu = [c[1][0] - c[0][0], c[1][1] - c[0][1]];
+    let ev = [c[3][0] - c[0][0], c[3][1] - c[0][1]];
+    let (lu, lv) = (eu[0].hypot(eu[1]), ev[0].hypot(ev[1]));
+    let off = [c[0][0] + c[2][0] - c[1][0] - c[3][0], c[0][1] + c[2][1] - c[1][1] - c[3][1]];
+    if lu < 1.0 || lv < 1.0 || off[0].abs() > 1e-3 || off[1].abs() > 1e-3 {
+        return None;
+    }
+    // no shear, no stretch: perpendicular edges of one length (a tolerance of a thousandth of the edge)
+    let tol = 1e-3 * lu.max(lv);
+    if (eu[0] * ev[0] + eu[1] * ev[1]).abs() > tol * lu.max(lv) || (lu - lv).abs() > tol {
+        return None;
+    }
+    let (w, h) = (size[0] as f32, size[1] as f32);
+    // texels per pixel along the screen axes is at most this (the shader's bias only lowers the level); one level more for the filter
+    let rho = (w / lu).max(h / lv);
+    let lod = (rho.log2().ceil() + 1.0).clamp(0.0, 3.0);
+    // never past the picture's own edge (a hole measured in a non-square picture), so no texel of an atlas neighbour is skipped or drawn
+    let rad = (hole - (2f32.powf(lod + 1.0) + 2.0)).min(w.min(h) / 2.0);
+    if rad < 0.2 * w.min(h) / 2.0 {
+        return None;
+    }
+    Some([rad / w, rad / h])
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::ring_radius;
+
+    fn square(c: [f32; 2], e: [f32; 2], f: [f32; 2]) -> [[f32; 2]; 4] {
+        // bottom left, bottom right, top right, top left from the origin corner and two edge vectors
+        [c, [c[0] + e[0], c[1] + e[1]], [c[0] + e[0] + f[0], c[1] + e[1] + f[1]], [c[0] + f[0], c[1] + f[1]]]
+    }
+
+    #[test]
+    fn a_sheared_or_stretched_quad_keeps_the_whole_square() {
+        // 128 px picture on edges (256, 0) and (256, -8): not perpendicular, so no hole (the shader samples a coarser level)
+        assert_eq!(ring_radius(60.0, [128, 128], &square([0.0, 0.0], [256.0, 0.0], [256.0, -8.0])), None);
+        // stretched: one edge twice the other
+        assert_eq!(ring_radius(60.0, [128, 128], &square([0.0, 0.0], [256.0, 0.0], [0.0, 128.0])), None);
+    }
+
+    #[test]
+    fn a_rotated_scaled_square_gets_a_margin_from_the_coarsest_level() {
+        // magnified 2x: level 0 plus one more, margin 2^1 + 2 = 4 texels
+        let r = ring_radius(60.0, [128, 128], &square([0.0, 0.0], [256.0, 0.0], [0.0, 256.0])).expect("a hole");
+        assert!((r[0] - 56.0 / 128.0).abs() < 1e-6, "{r:?}");
+        // the same square turned 30 degrees
+        let (s, c) = (0.5f32, 0.866_025_4f32);
+        let rot = ring_radius(60.0, [128, 128], &square([0.0, 0.0], [256.0 * c, 256.0 * s], [-256.0 * s, 256.0 * c])).expect("a hole");
+        assert!((rot[0] - r[0]).abs() < 1e-4, "{rot:?}");
+        // shown at half size: level 1 plus one more (2), margin 2^3 + 2 = 10
+        let half = ring_radius(60.0, [128, 128], &square([0.0, 0.0], [64.0, 0.0], [0.0, 64.0])).expect("a hole");
+        assert!((half[0] - 50.0 / 128.0).abs() < 1e-6, "{half:?}");
+    }
+
+    #[test]
+    fn a_hole_never_reaches_past_the_pictures_short_side() {
+        // a 128 x 256 picture drawn as a square, with a measured hole wider than half its short side: the octagon stays inside the
+        // picture (half the short side in texels), so no atlas neighbour is read
+        let r = ring_radius(120.0, [128, 256], &square([0.0, 0.0], [256.0, 0.0], [0.0, 256.0])).expect("a hole");
+        assert!(r[0] * 128.0 <= 64.0 + 1e-4 && r[1] * 256.0 <= 64.0 + 1e-4, "{r:?}");
     }
 }

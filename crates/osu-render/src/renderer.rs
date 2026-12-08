@@ -1,3 +1,12 @@
+//! The renderer: swap chain, frame passes, submit and screenshots.
+//!
+//! `OSU_RENDER_OLD=<comma list of copysrc,depth,ring,unmasked>` (read once at start-up, see [`render_old`]) restores the
+//! behaviour from before the GPU-load cuts, for A/B measurement on a real GPU. All four are pixel-identical to the old way.
+//! - `copysrc`: the swap chain always has `COPY_SRC` (new: only for the frame of a screenshot, which is taken a frame late).
+//! - `depth`: the main pass always has a depth/stencil attachment (new: only when the frame draws a slider body).
+//! - `ring`: approach circles and ring pieces draw a full square quad (new: an annulus mesh).
+//! - `unmasked`: quads under the root mask use the general fragment shader (new: `fs_plain_unmasked`, no mask maths).
+
 use crate::buffered::{BufferGpu, PARAM_STRIDE};
 use crate::builder::{Batch, EffectKind, EffectRec, FrameBuilder, ImageRect, Region, ShapeInst, SliderDraw, FB_SET_BASE, IMAGE_BASE, PAGES_PER_SET, PASS_STRIDE, PICTURE_SET_BASE};
 use crate::config::{BackendPreference, FrameStats, PassKind, PresentPreference, RenderConfig, RenderError};
@@ -15,6 +24,25 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod startup;
+
+/// Which of the GPU-load cuts to undo, from `OSU_RENDER_OLD` (see the module header).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderOld {
+    pub copysrc: bool,
+    pub depth: bool,
+    pub ring: bool,
+    pub unmasked: bool,
+}
+
+/// The `OSU_RENDER_OLD` switches, read once.
+pub fn render_old() -> &'static RenderOld {
+    static OLD: std::sync::OnceLock<RenderOld> = std::sync::OnceLock::new();
+    OLD.get_or_init(|| {
+        let v = std::env::var("OSU_RENDER_OLD").unwrap_or_default();
+        let has = |k: &str| v.split(',').any(|p| p.trim().eq_ignore_ascii_case(k));
+        RenderOld { copysrc: has("copysrc"), depth: has("depth"), ring: has("ring"), unmasked: has("unmasked") }
+    })
+}
 
 /// `surface.configure` with its validation error caught: wgpu's default handler panics on one (`Surface::configure:
 /// Invalid surface` on DX12 when `ResizeBuffers` or the swap chain creation is refused, for example while the display
@@ -238,7 +266,8 @@ pub struct Renderer {
     /// This pass measures its fill (decided at the start of `record_pass`).
     fill_stats: bool,
     /// A screenshot of the next drawn frame was asked for ([`Renderer::request_capture`]).
-    capture_requested: bool,
+    /// How many screenshots are waiting for a frame (each request gives one copy).
+    capture_requested: u32,
     /// Whether the swap chain's images can be copied from (the surface was configured with `COPY_SRC`).
     capture_ok: bool,
     /// A failed surface configure was printed already (one line per streak).
@@ -249,8 +278,8 @@ pub struct Renderer {
     device_lost: Arc<std::sync::atomic::AtomicBool>,
     /// Acquires or configures in a row that failed.
     bad_streak: std::sync::atomic::AtomicU32,
-    /// The copy of the last drawn frame, until [`Renderer::take_capture`].
-    capture: Option<Capture>,
+    /// The copies of drawn frames, until [`Renderer::take_capture`] (oldest first).
+    capture: std::collections::VecDeque<Capture>,
     globals_buf: wgpu::Buffer,
     /// Bind groups of the draw sets (the glyph atlas and up to `PAGES_PER_SET` image pages each); `None`: to be made
     /// before the next draw, because a page of the set came or went.
@@ -265,6 +294,8 @@ pub struct Renderer {
     image_pages: Vec<Option<ImagePage>>,
     image_scratch: Vec<u8>,
     shape_pipeline: wgpu::RenderPipeline,
+    /// The same for a pass without a depth/stencil attachment.
+    shape_pipeline_flat: wgpu::RenderPipeline,
     slider_depth_pipeline: wgpu::RenderPipeline,
     slider_color_pipeline: wgpu::RenderPipeline,
     shape_buf: GrowBuf,
@@ -577,17 +608,17 @@ impl Renderer {
             topology: wgpu::PrimitiveTopology::TriangleStrip,
             ..Default::default()
         };
-        let shape_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make_shape = |depth: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("shapes"),
             layout: Some(&pl),
             vertex: wgpu::VertexState {
                 module: &shapes_mod,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(shape_layout)],
+                buffers: &[Some(shape_layout.clone())],
             },
             primitive: strip,
-            depth_stencil: Some(depth_state(false, wgpu::CompareFunction::Always, false)),
+            depth_stencil: depth.then(|| depth_state(false, wgpu::CompareFunction::Always, false)),
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shapes_mod,
@@ -598,6 +629,7 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let (shape_pipeline, shape_pipeline_flat) = (make_shape(true), make_shape(false));
 
         trace.lap("  shape pipeline");
         let vert_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x2, 3 => Float32];
@@ -686,13 +718,13 @@ impl Renderer {
             fill_every: u32::from(fill::log_level() > 0),
             fill_tick: 0,
             fill_stats: false,
-            capture_requested: false,
+            capture_requested: 0,
             capture_ok: true,
             configure_warned: std::sync::atomic::AtomicBool::new(false),
             surface_ok: std::sync::atomic::AtomicBool::new(true),
             device_lost,
             bad_streak: std::sync::atomic::AtomicU32::new(0),
-            capture: None,
+            capture: std::collections::VecDeque::new(),
             globals_buf,
             sets: Vec::new(),
             dummy_view,
@@ -702,6 +734,7 @@ impl Renderer {
             image_pages: Vec::new(),
             image_scratch: Vec::new(),
             shape_pipeline,
+            shape_pipeline_flat,
             slider_depth_pipeline,
             slider_color_pipeline,
         };
@@ -1817,6 +1850,8 @@ impl Renderer {
             let n = self.builder.batches.len();
             let mut i = 0usize;
             let mut main_begun = !mode.clear;
+            // Only a slider body uses the depth and stencil buffer; a frame without one skips clearing 9 MB of it.
+            let need_depth = render_old().depth || !self.builder.slider_draws.is_empty();
             self.target_stack.clear();
             loop {
                 {
@@ -1828,7 +1863,7 @@ impl Renderer {
                             view,
                             wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: bg[3] as f64 },
                             main_begun,
-                            Some(wgpu::RenderPassDepthStencilAttachment {
+                            need_depth.then_some(wgpu::RenderPassDepthStencilAttachment {
                                 view: &self.depth_view,
                                 depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                                 stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
@@ -1879,10 +1914,10 @@ impl Renderer {
                         }
                     }
                     pass.set_bind_group(0, self.sets[0].as_ref().expect("set 0 made"), &[]);
-                    let flat = region.is_some();
+                    let flat = region.is_some() || !need_depth;
                     let slot = region.map_or(0, |r| r.slot);
                     let mut cur_set = 0u32;
-                    // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 to 8: UI quads (mixture, additive, none; then the same with the special-case shader)
+                    // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 to 13: UI quads (mixture, additive, none; then the same with the special-case shader, the unmasked one, and the ring pair)
                     let mut bound = 0u32;
                     // The set of UI atlas pages bound to group 1 while UI batches run.
                     let mut ui_set = 0u32;
@@ -1908,7 +1943,7 @@ impl Renderer {
                         }
                         if bound != 1 {
                             stats.pipeline_switches += 1;
-                            pass.set_pipeline(&self.shape_pipeline);
+                            pass.set_pipeline(if flat { &self.shape_pipeline_flat } else { &self.shape_pipeline });
                             pass.set_vertex_buffer(0, self.shape_buf.buf.slice(..));
                             bound = 1;
                         }
@@ -1930,7 +1965,7 @@ impl Renderer {
                         }
                         let ui = self.ui_gpu.as_ref().expect("a UI batch needs the UI pipelines");
                         let want = 3 + blend_mode as u32;
-                        let was_ui = (3..=8).contains(&bound);
+                        let was_ui = (3..=13).contains(&bound);
                         if bound != want {
                             stats.pipeline_switches += 1;
                             pass.set_pipeline(if flat { &ui.pipelines_flat[blend_mode as usize] } else { &ui.pipelines[blend_mode as usize] });
@@ -1960,7 +1995,7 @@ impl Renderer {
                             pass.set_bind_group(1, group, &[]);
                             ui_set = set;
                         }
-                        pass.draw(0..6, first..first + count);
+                        pass.draw(0..if blend_mode >= 9 { 48 } else { 6 }, first..first + count);
                         stats.draw_calls += 1;
                         stats.instances += count;
                         if self.fill_stats {
@@ -2036,14 +2071,37 @@ impl Renderer {
     /// `timer`: the frame is one pass, which the GPU timer measured.
     fn submit_frame(&mut self, mut encoder: wgpu::CommandEncoder, surface_tex: Option<wgpu::SurfaceTexture>, stats: &mut FrameStats) {
         let mut capture = None;
-        if std::mem::take(&mut self.capture_requested) {
+        // 1: the swap chain gets COPY_SRC after this frame (a screenshot is waiting), -1: it loses it again.
+        let mut copy_src_change = 0i8;
+        if self.capture_requested > 0 {
             let tex = match (&surface_tex, &self.target) {
-                (Some(t), _) if self.capture_ok => Some(&t.texture),
+                (Some(t), _) if self.capture_ok => {
+                    if t.texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+                        Some(&t.texture)
+                    } else {
+                        // This image cannot be copied from: switch the swap chain after this frame, the next one is the shot.
+                        copy_src_change = 1;
+                        None
+                    }
+                }
                 (None, Target::Offscreen { texture, .. }) => Some(texture),
                 _ => None,
             };
             if let Some(tex) = tex {
                 capture = Some(Capture::encode(&self.device, &mut encoder, tex, (self.width, self.height), self.format));
+                if !render_old().copysrc && surface_tex.is_some() {
+                    copy_src_change = -1;
+                }
+            }
+            if capture.is_some() {
+                self.capture_requested -= 1;
+                // the swap chain keeps COPY_SRC while another screenshot waits
+                if self.capture_requested > 0 {
+                    copy_src_change = 0;
+                }
+            } else if copy_src_change == 0 {
+                // no copy is possible for this surface: the requests are given up
+                self.capture_requested = 0;
             }
         }
         if let Some(t) = &mut self.gpu_timer {
@@ -2055,7 +2113,7 @@ impl Renderer {
         stats.phases.submit = t_submit.elapsed();
         if let Some(mut c) = capture {
             c.start_map();
-            self.capture = Some(c);
+            self.capture.push_back(c);
         }
         if let Some(t) = &mut self.gpu_timer {
             t.end_frame();
@@ -2065,19 +2123,29 @@ impl Renderer {
             self.queue.present(t);
             stats.phases.present = t_present.elapsed();
         }
+        if copy_src_change != 0
+            && let Target::Window { config, .. } = &mut self.target
+        {
+            config.usage.set(wgpu::TextureUsages::COPY_SRC, copy_src_change > 0);
+            // the next acquire configures the swap chain again
+            *self.surface_ok.get_mut() = false;
+        }
     }
 
     /// Asks for a copy of the next frame that is drawn (a screenshot). The copy runs on the GPU inside that frame;
     /// [`take_capture`](Self::take_capture) then gives the pending copy, and [`Capture::finish`] (call it on another
     /// thread) turns it into an image without holding up drawing. False when this surface cannot be copied from.
     pub fn request_capture(&mut self) -> bool {
-        self.capture_requested = self.capture_ok || matches!(self.target, Target::Offscreen { .. });
-        self.capture_requested
+        let ok = self.capture_ok || matches!(self.target, Target::Offscreen { .. });
+        if ok {
+            self.capture_requested += 1;
+        }
+        ok
     }
 
     /// The copy of a frame asked for with [`request_capture`](Self::request_capture), once that frame was drawn.
     pub fn take_capture(&mut self) -> Option<Capture> {
-        self.capture.take()
+        self.capture.pop_front()
     }
 
     /// Read the last rendered frame back as RGBA. Offscreen renderers only.
