@@ -1,6 +1,6 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 112, PORTED 114, PARTIAL 30, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 112, PORTED 116, PARTIAL 28, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
 **PROVEN share of in-scope rows:** 43.8 % (112 of 256). Recount: `python -I tools/checklist_count.py`.
 
@@ -164,7 +164,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Playfield: blinds | PORTED | `playfield/blinds.rs` |
 | Playfield: flashlight | PARTIAL | `playfield/flashlight.rs`: size changes, break/combo resize and seek follow lazer (scheduled tasks, transforms wait after a seek back); the host still feeds one mouse position per frame (proposal: `app.rs` passes every mouse event to `update_with_moves`) |
 | Playfield: star fountains | PROVEN | `star_fountain.rs` (`fountains/linear-argon-1080.json`) |
-| Playfield: fountain sounds | PARTIAL | `fountain_audio.rs:6`: "a folder skin's own `fountain-shoot` / `fountain-loop` files are not asked" |
+| Playfield: fountain sounds | PORTED | `fountain_audio.rs`: user skin, then fallback skin, then lazer resources; loaded at skin load or change, cache keyed by content hash (test `two_skins_with_different_fountain_shoot_bytes_give_different_samples`) |
 | Playfield: particles | PORTED | `playfield/particles.rs` |
 
 ## Cursor and input
@@ -348,7 +348,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Hitsounds (sample choice and edges) | PROVEN | `hitsounds.rs` (`snd_edges.NM.samples.json`, `snd_files.NM.samples.json`) |
 | Hit judging and score | PROVEN | `golden_judge.rs` (`*.judge.json`), `replay_passes.rs` (`*.NM.autoplay.json`) |
 | Health processor | PROVEN | `osu-judge/tests/it/score_health.rs`; `hud_score_health.rs` |
-| Skin sounds (skin lookup) | PARTIAL | `argon/samples.rs:80`: "the first lookup name is taken as found (no check against the skin's sample list)" |
+| Skin sounds (skin lookup) | PORTED | `argon/samples.rs` `sample_name_for`: each `HitSampleInfo.LookupNames` entry is checked against the skin's sample files in lazer's order, falling through (tests `argon_lookup_falls_through_missing_banked_names_to_matching_resource`, `legacy_skin_sample_list_checks_each_lookup_name_in_order`); playback lookup is osu-skin's skin stack |
 | Beatmap skins | PROVEN | `map_skin_compare.rs` (`mapskin`) |
 | Menu music and beat sync | PORTED | `main_menu/beat.rs`, `track_audio.rs` |
 | Break and fail audio | PORTED | `osu-audio/src/fail.rs` |

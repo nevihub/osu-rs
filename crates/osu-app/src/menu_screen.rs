@@ -549,7 +549,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     pub(crate) fn new(lib: &'r Arc<Library>, list: &'s mut StableMenu<'a>, base_mods: osu_core::Mods, args: &'r Args, script: Option<Vec<String>>, engine: Option<Rc<AudioEngine>>, early: Option<(osu_render::FontStore, LazerMenu)>) -> Self {
         let early_none = early.is_none();
         let now = Instant::now();
-        MenuApp {
+        let mut app = MenuApp {
             list,
             screens: ScreenFlow::new(base_mods),
             leaving: None,
@@ -604,7 +604,12 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             window_active: true,
             flow_engine: None,
             track_history: Vec::new(),
+        };
+        if let Some(e) = &app.preview.engine {
+            let skin = crate::settings::current().skin;
+            app.fountain_audio.load_for_skin(e, skin.as_deref());
         }
+        app
     }
 
     /// Whether the window shows lazer's song select now (Presentation=Lazer and the screen is built).
@@ -1246,8 +1251,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 if let Some(e) = self.preview.engine.as_ref()
                     && (self.window_active || !starts)
                 {
-                    let skin = crate::settings::current().skin;
-                    self.fountain_audio.apply(e, skin.as_deref(), &[f]);
+                    self.fountain_audio.apply(e, &[f]);
                 }
             }
             // lazer: `ScrollAdjustsVolume` -> `VolumeOverlay.Adjust(IncreaseVolume, delta, precise)`
@@ -2448,6 +2452,9 @@ impl MenuApp<'_, '_, '_> {
         self.fps_cap = self.args.cap_after_settings(s.fps_cap()).filter(|c| *c > 0.0);
         if !self.args.mute {
             self.preview.set_volumes(s.master, s.music);
+        }
+        if let Some(e) = &self.preview.engine {
+            self.fountain_audio.load_for_skin(e, s.skin.as_deref());
         }
     }
 }

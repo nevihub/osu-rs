@@ -34,6 +34,11 @@ pub fn sample_holder(tree: &Tree, sound: NodeId) -> NodeId {
 
 /// Adds the samples of a hit object to a chain made by `add_sound_chain` (`DrawableHitObject.OnApply`: `Samples.Samples = ...`).
 pub fn fill_samples(tree: &mut Tree, sound: NodeId, samples: &[HitSample]) {
+    fill_samples_for(tree, sound, samples, None);
+}
+
+/// [`fill_samples`] resolving each sample against `skin` (`None`: Argon's resource list).
+pub fn fill_samples_for(tree: &mut Tree, sound: NodeId, samples: &[HitSample], skin: Option<&ArgonSkin>) {
     let inner = sample_holder(tree, sound);
     for s in samples {
         let p = tree.add(inner, Kind::Container);
@@ -46,7 +51,7 @@ pub fn fill_samples(tree: &mut Tree, sound: NodeId, samples: &[HitSample]) {
         tree.set_relative_size_axes(c, Axes::BOTH);
         let d = tree.add(c, Kind::Container);
         tree.set_type_name(d, "DrawableSample");
-        tree.set_name(d, &sample_name(s));
+        tree.set_name(d, &sample_name_for(skin, s));
     }
 }
 
@@ -66,7 +71,7 @@ pub fn samples_length(skin: &ArgonSkin, samples: &[HitSample]) -> f64 {
     samples
         .iter()
         .map(|s| match skin.kind {
-            SkinKind::Argon => match sample_name(s).as_str() {
+            SkinKind::Argon => match sample_name_for(Some(skin), s).as_str() {
                 "Gameplay/Argon/spinnerbonus" => 13251.0 / 44100.0 * 1000.0,
                 "Gameplay/Argon/spinnerbonus-max" => 41345.0 / 44100.0 * 1000.0,
                 _ => 0.0,
@@ -76,16 +81,184 @@ pub fn samples_length(skin: &ArgonSkin, samples: &[HitSample]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// The name of the sample the Argon skin resolves (`Gameplay/Argon/<bank>-<name>`): the best lookup name, in the skin's folder.
-// shortcut: the first lookup name is taken as found (no check against the skin's sample list), when the sample set of a skin is ported.
+/// Samples shipped in `osu.Game.Resources/Samples/Gameplay/Argon/`.
+///
+/// lazer: osu.Game/Skinning/ArgonSkin.cs (`ArgonSkin.GetSample`)
+const ARGON_RESOURCE_SAMPLES: &[&str] = &[
+    "Gameplay/Argon/combobreak",
+    "Gameplay/Argon/drum-hitclap",
+    "Gameplay/Argon/drum-hitfinish",
+    "Gameplay/Argon/drum-hitnormal",
+    "Gameplay/Argon/drum-hitwhistle",
+    "Gameplay/Argon/drum-sliderslide",
+    "Gameplay/Argon/drum-slidertick",
+    "Gameplay/Argon/failsound",
+    "Gameplay/Argon/failsound-alt",
+    "Gameplay/Argon/fountain-loop",
+    "Gameplay/Argon/fountain-shoot",
+    "Gameplay/Argon/normal-hitclap",
+    "Gameplay/Argon/normal-hitfinish",
+    "Gameplay/Argon/normal-hitnormal",
+    "Gameplay/Argon/normal-hitwhistle",
+    "Gameplay/Argon/normal-sliderslide",
+    "Gameplay/Argon/normal-slidertick",
+    "Gameplay/Argon/normal-sliderwhistle",
+    "Gameplay/Argon/rank-down",
+    "Gameplay/Argon/rank-up",
+    "Gameplay/Argon/soft-hitclap",
+    "Gameplay/Argon/soft-hitfinish",
+    "Gameplay/Argon/soft-hitnormal",
+    "Gameplay/Argon/soft-hitwhistle",
+    "Gameplay/Argon/soft-sliderslide",
+    "Gameplay/Argon/soft-slidertick",
+    "Gameplay/Argon/soft-sliderwhistle",
+    "Gameplay/Argon/spinnerbonus",
+    "Gameplay/Argon/spinnerbonus-max",
+    "Gameplay/Argon/spinnerspin",
+];
+
+/// Samples shipped in `osu.Game.Resources/Samples/Gameplay/` (Triangles / default fallback).
+///
+/// lazer: osu.Game/Skinning/TrianglesSkin.cs (`TrianglesSkin.GetSample`)
+const TRIANGLES_RESOURCE_SAMPLES: &[&str] = &[
+    "Gameplay/combobreak",
+    "Gameplay/drum-hitclap",
+    "Gameplay/drum-hitfinish",
+    "Gameplay/drum-hitnormal",
+    "Gameplay/drum-hitwhistle",
+    "Gameplay/drum-sliderslide",
+    "Gameplay/drum-slidertick",
+    "Gameplay/drum-sliderwhistle",
+    "Gameplay/failsound",
+    "Gameplay/normal-hitclap",
+    "Gameplay/normal-hitfinish",
+    "Gameplay/normal-hitnormal",
+    "Gameplay/normal-hitwhistle",
+    "Gameplay/normal-sliderslide",
+    "Gameplay/normal-slidertick",
+    "Gameplay/normal-sliderwhistle",
+    "Gameplay/soft-hitclap",
+    "Gameplay/soft-hitfinish",
+    "Gameplay/soft-hitnormal",
+    "Gameplay/soft-hitwhistle",
+    "Gameplay/soft-sliderslide",
+    "Gameplay/soft-slidertick",
+    "Gameplay/soft-sliderwhistle",
+    "Gameplay/spinnerbonus",
+    "Gameplay/spinnerspin",
+];
+
+/// Resolves `s` against `skin`'s sample list in `HitSampleInfo.LookupNames` order (`ISkin.GetSample`).
+///
+/// lazer: osu.Game/Skinning/ArgonSkin.cs GetSample, LegacySkin.cs GetSample, TrianglesSkin.cs GetSample
+pub fn sample_name_for(skin: Option<&ArgonSkin>, s: &HitSample) -> String {
+    let kind = skin.map_or(SkinKind::Argon, |sk| sk.kind);
+    if let Some(set) = skin.and_then(|sk| sk.sample_names.as_ref()) {
+        for lookup in s.lookup_names() {
+            let l = lookup.to_string();
+            match kind {
+                SkinKind::Argon => {
+                    let argon = l.replace("Gameplay/", "Gameplay/Argon/");
+                    if set.contains(&argon) {
+                        return argon;
+                    }
+                    if set.contains(&l) {
+                        return l;
+                    }
+                }
+                SkinKind::Legacy => {
+                    if set.contains(&l) {
+                        return l;
+                    }
+                    if let Some(tail) = l.rsplit('/').next()
+                        && set.contains(tail)
+                    {
+                        return tail.to_string();
+                    }
+                }
+                SkinKind::Triangles => {
+                    if set.contains(&l) {
+                        return l;
+                    }
+                }
+            }
+        }
+        return s.lookup_names().next().map(|n| n.to_string()).unwrap_or_default();
+    }
+
+    match kind {
+        SkinKind::Argon => {
+            for lookup in s.lookup_names() {
+                let l = lookup.to_string();
+                let argon = l.replace("Gameplay/", "Gameplay/Argon/");
+                if ARGON_RESOURCE_SAMPLES.contains(&argon.as_str()) {
+                    return argon;
+                }
+                if TRIANGLES_RESOURCE_SAMPLES.contains(&l.as_str()) {
+                    return l;
+                }
+            }
+            let first = s.lookup_names().next().map(|n| n.to_string()).unwrap_or_default();
+            first.replace("Gameplay/", "Gameplay/Argon/")
+        }
+        SkinKind::Triangles => {
+            for lookup in s.lookup_names() {
+                let l = lookup.to_string();
+                if TRIANGLES_RESOURCE_SAMPLES.contains(&l.as_str()) {
+                    return l;
+                }
+            }
+            s.lookup_names().next().map(|n| n.to_string()).unwrap_or_default()
+        }
+        SkinKind::Legacy => s.lookup_names().next().map(|n| n.to_string()).unwrap_or_default(),
+    }
+}
+
+/// The name of the sample the Argon skin resolves (`Gameplay/Argon/<bank>-<name>`): checks each lookup name against Argon's sample list.
 pub fn sample_name(s: &HitSample) -> String {
-    // PROVEN (oracle `player --skin argon`, spinner_heavy.osu): the Argon resources have no banked spinner samples; `spinnerspin` and
-    // `spinnerbonus-max` resolve to the bankless `Gameplay/Argon/<name>`.
-    // shortcut: the spinner lookups are matched by name, not against the Argon sample list, when the sample set of a skin is ported.
-    let spinner = s.lookup_names().map(|n| n.to_string()).find(|n| n.strip_prefix("Gameplay/").is_some_and(|r| r.starts_with("spinner")));
-    let first = spinner.or_else(|| s.lookup_names().next().map(|n| n.to_string())).unwrap_or_default();
-    match first.strip_prefix("Gameplay/") {
-        Some(rest) => format!("Gameplay/Argon/{rest}"),
-        None => first,
+    sample_name_for(None, s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osu_core::{Bank, SampleClass, SampleName};
+
+    fn make_hit(name: SampleName, bank: Bank, suffix: Option<i32>) -> HitSample {
+        HitSample {
+            name,
+            bank,
+            suffix,
+            volume: 100,
+            use_beatmap_samples: true,
+            editor_auto_bank: false,
+            class: SampleClass::Legacy,
+            layered: false,
+            bank_specified: true,
+            filename: None,
+        }
+    }
+
+    #[test]
+    fn argon_lookup_falls_through_missing_banked_names_to_matching_resource() {
+        let spin = make_hit(SampleName::SpinnerSpin, Bank::Normal, Some(2));
+        assert_eq!(sample_name(&spin), "Gameplay/Argon/spinnerspin");
+
+        // Argon has no drum-sliderwhistle: falls through to Triangles' Gameplay/drum-sliderwhistle.
+        let drum_whistle = make_hit(SampleName::SliderWhistle, Bank::Drum, None);
+        assert_eq!(sample_name(&drum_whistle), "Gameplay/drum-sliderwhistle");
+    }
+
+    #[test]
+    fn legacy_skin_sample_list_checks_each_lookup_name_in_order() {
+        let tex = osu_ui::Texture::from_rgba("t", "t", vec![255; 4], 1, 1, 1.0).expect("tex");
+        let mut skin = ArgonSkin::new(tex);
+        skin.kind = SkinKind::Legacy;
+        let mut set = std::collections::HashSet::new();
+        set.insert("normal-hitnormal".to_string());
+        skin.sample_names = Some(std::sync::Arc::new(set));
+
+        let hit = make_hit(SampleName::HitNormal, Bank::Normal, Some(2));
+        assert_eq!(sample_name_for(Some(&skin), &hit), "normal-hitnormal");
     }
 }

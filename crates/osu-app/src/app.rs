@@ -2365,7 +2365,7 @@ impl App {
             }
             let sounds = f.take_fountain_sounds();
             if !sounds.is_empty() && !self.args.mute {
-                self.fountain_audio.apply(&self.audio, self.args.skin.as_deref(), &sounds);
+                self.fountain_audio.apply(&self.audio, &sounds);
             }
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
@@ -2825,6 +2825,7 @@ impl App {
                 }
             }
             self.legacy = kit.skin.as_mut().and_then(Option::take);
+            self.fountain_audio.load_for_skin(&self.audio, self.args.skin.as_deref());
             self.stats.d.skin_name = Some(self.legacy.as_ref().map_or_else(|| "argon".to_string(), |l| l.name.clone()));
             // The skin is cached across plays: the player's settings, not the skin file's or an earlier play's, rule these.
             if let Some(l) = self.legacy.as_mut() {
@@ -3423,9 +3424,10 @@ mod restart_tests {
         let (audio, mut dev) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
         let mut menus = crate::lazer_play::PlayMenus::new(FontStore::new(100.0), &assets, [1366.0, 768.0], None, None);
         let mut fountain = crate::fountain_audio::FountainAudio::default();
+        fountain.load_for_skin(&audio, Some("Argon"));
         menus.show_pause(0, PlayInfo { progress: None, accuracy: None });
         menus.frame(&audio);
-        fountain.apply(&audio, Some("Argon"), &[FountainSound::LoopStart]);
+        fountain.apply(&audio, &[FountainSound::LoopStart]);
         dev.step();
         assert_eq!(audio.stats().active_loops, 2);
 

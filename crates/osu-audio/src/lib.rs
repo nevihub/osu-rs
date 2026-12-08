@@ -1332,14 +1332,23 @@ impl AudioEngine {
         if let Some((id, _)) = self.lock().ui_sources.get(path) {
             return Ok(*id);
         }
-        let source = self.decode_sample(std::fs::read(path)?, SAMPLE_CONCURRENCY)?;
+        let bytes = std::fs::read(path)?;
+        self.load_ui_sample_bytes(path, bytes)
+    }
+
+    /// Loads an immutable UI sample from encoded bytes, cached by `key`.
+    pub fn load_ui_sample_bytes(&self, key: &Path, bytes: Vec<u8>) -> Result<SampleId, AudioError> {
+        if let Some((id, _)) = self.lock().ui_sources.get(key) {
+            return Ok(*id);
+        }
+        let source = self.decode_sample(bytes, SAMPLE_CONCURRENCY)?;
         let mut ctrl = self.lock();
-        if let Some((id, _)) = ctrl.ui_sources.get(path) {
+        if let Some((id, _)) = ctrl.ui_sources.get(key) {
             return Ok(*id);
         }
         let slot = MAX_SAMPLES + ctrl.ui_sources.len();
         let id = self.register_sample(&mut ctrl, slot, &source)?;
-        ctrl.ui_sources.insert(path.to_owned(), (id, source));
+        ctrl.ui_sources.insert(key.to_owned(), (id, source));
         Ok(id)
     }
 
