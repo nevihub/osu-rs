@@ -191,6 +191,16 @@ impl MenuBackground {
             self.next(inputs);
         }
 
+        // the fades under way move first: a picture shown below starts its fade at this frame's time, not `dt_ms` into it
+        self.fade.advance(dt_ms);
+        for slot in 0..self.slots.len() {
+            if self.fade.is_idle(slot)
+                && let Some(old) = self.slots[slot].take()
+            {
+                host.with_renderer(|r| r.remove_picture(old.id));
+            }
+        }
+
         if self.active.is_none()
             && self.in_flight.is_none()
             && let Some(target) = self.pending.target().cloned()
@@ -225,14 +235,6 @@ impl MenuBackground {
             break;
         }
 
-        self.fade.advance(dt_ms);
-        for slot in 0..self.slots.len() {
-            if self.fade.is_idle(slot)
-                && let Some(old) = self.slots[slot].take()
-            {
-                host.with_renderer(|r| r.remove_picture(old.id));
-            }
-        }
     }
 
     fn show_loaded(
