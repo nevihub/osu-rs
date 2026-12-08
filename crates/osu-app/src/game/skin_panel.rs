@@ -15,6 +15,9 @@ pub struct State {
     panel: Option<sb::webview::Panel>,
     /// A failure that happened during a play: said when the menu is back.
     owed: Option<String>,
+    /// The exclusive fullscreen the window left so the browser window could show above it; put back when it closes.
+    #[cfg(windows)]
+    left_exclusive: Option<Fullscreen>,
 }
 
 impl Game<'_, '_, '_> {
@@ -77,6 +80,9 @@ impl Game<'_, '_, '_> {
         {
             self.import_downloads();
             self.skin_panel.panel = None;
+            if let (Some(fs), Some(w)) = (self.skin_panel.left_exclusive.take(), self.window.as_ref()) {
+                w.set_fullscreen(Some(fs));
+            }
         }
     }
 
@@ -121,7 +127,15 @@ impl Game<'_, '_, '_> {
             return self.say("The skin browser opens from the main menu or song select".into());
         }
         let w = self.window.clone();
-        let exclusive = w.as_ref().is_some_and(|w| matches!(w.fullscreen(), Some(Fullscreen::Exclusive(_))));
+        let mut exclusive = w.as_ref().is_some_and(|w| matches!(w.fullscreen(), Some(Fullscreen::Exclusive(_))));
+        // Exclusive fullscreen hides every other window: the game goes borderless while the browser window is open, and back
+        // to exclusive when it closes, instead of sending the player to the system browser unasked.
+        #[cfg(windows)]
+        if exclusive && settings::current().skin_browser && sb::runtime_installed() && let Some(w) = &w {
+            self.skin_panel.left_exclusive = w.fullscreen();
+            w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            exclusive = false;
+        }
         if let Some(said) = sb::system_reason(settings::current().skin_browser && cfg!(windows), sb::runtime_installed, exclusive) {
             return self.system_browser(said);
         }
@@ -132,6 +146,9 @@ impl Game<'_, '_, '_> {
                 return self.system_browser(&format!("The skin site opened in your browser. {OSK}"));
             };
             let Some(hwnd) = crate::rawinput::window_id(&w) else {
+                if let Some(fs) = self.skin_panel.left_exclusive.take() {
+                    w.set_fullscreen(Some(fs));
+                }
                 return self.system_browser(&format!("The skin site opened in your browser. {OSK}"));
             };
             let monitor = w.current_monitor().map_or((0, 0, 1920, 1080), |m| (m.position().x, m.position().y, m.size().width, m.size().height));
@@ -139,6 +156,9 @@ impl Game<'_, '_, '_> {
                 Ok(panel) => self.skin_panel.panel = Some(panel),
                 Err(e) => {
                     crate::diag_warn!("skin browser: {e}");
+                    if let Some(fs) = self.skin_panel.left_exclusive.take() {
+                        w.set_fullscreen(Some(fs));
+                    }
                     self.system_browser(&format!("The in-game browser did not start: the skin site opened in your browser. {OSK}"));
                 }
             }
