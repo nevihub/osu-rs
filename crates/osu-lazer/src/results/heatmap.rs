@@ -7,8 +7,6 @@
 //! `heatmap`). The tree with hit events is compared with the oracle's `ui-tree results` in `tests/it/results_slice.rs` (see there for what
 //! is compared). The grid binning and the point colours are STRONG (read in the source).
 //!
-//! shortcut: a point nobody hit has `IsPresent == false` in lazer (`Count > 0`); the tree has no per-node presence override, so such a
-//! point is kept at alpha 0 instead (it draws nothing either way; its node is where lazer has one). Upgrade with a presence override in osu-ui.
 //! shortcut: the points get their alpha and colour when the heatmap is built, where lazer sets them in `Update` (the same values, one frame later).
 
 use super::data::{HitEvent, ResultsScore};
@@ -191,10 +189,8 @@ pub fn build(tree: &mut Tree, parent: NodeId, score: &ResultsScore) -> Heatmap {
                     tree.set_colour(node, col(base_miss));
                 }
             }
-            if !present {
-                // shortcut: `IsPresent` is `Count > 0` in lazer
-                tree.set_alpha(node, 0.0);
-            }
+            // GridPoint.IsPresent => Count > 0: a point nobody hit is not present (and its `Update` never runs, so its alpha stays 1)
+            tree.set_presence_override(node, Some(present));
         }
     }
     Heatmap { root, circulars }

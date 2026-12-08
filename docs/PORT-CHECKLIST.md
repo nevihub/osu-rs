@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 111, PORTED 112, PARTIAL 33, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 112, PORTED 114, PARTIAL 30, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 43.4 % (111 of 256). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 43.8 % (112 of 256). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -158,11 +158,11 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Combo colours | PROVEN | `settings_effects.rs` (`combo-norm-80.json`) |
 | Kiai flash (legacy) | PROVEN | `legacy_playfield.rs` `kiai_flash_matches_lazer`: every node of the hit objects (alpha 0.3 on each kiai beat, the fade over beat length - 80 ms, the flash colour) against `legacy-pixels-a/kiai` (oracle, linear.osu kiai from 58516, `StarFountains=off`, 5 snapshots, two identical runs); planted fault: flash alpha 0.2 fails. `legacy_pixels.rs` `legacy_kiai_flash_pixels_match_lazer` agrees in pixels (it cannot tell the flash alone). Found and fixed on the way: the flash colour's `add` used wrapped byte casts where lazer uses `int` casts. Wired through `BeatSynced` from the playfield (`Playfield::beat_source`); the Argon and Triangles `KiaiFlash` are still not driven |
 | Break overlay (arrows, counters) | PROVEN | `mods_playfield.rs` (`ui/break-fl`, `break-fl-pixels`) |
-| Break: lighten playfield | PARTIAL | `break_dim.rs:33`: "fitted at 100 % dim only and assumed to scale with the dim" |
+| Break: lighten playfield | PORTED | Lazer presentation: `break_dim.rs` `brightness_from_white` follows lazer for any dim, retargets mid-fade (tests at 0.2, 0.5, 0.8, 1.0). The stable presentation keeps its measured curve (`break_dim.rs` shortcut, needs stable measurements at other dims) |
 | Break: timing | PORTED | `break_time.rs` (no golden) |
 | Playfield: fade to red at low health | PORTED | `lazer_field.rs` |
 | Playfield: blinds | PORTED | `playfield/blinds.rs` |
-| Playfield: flashlight | PARTIAL | `playfield/flashlight.rs:7`: "here it ... once per mouse event" and `:163`: "the light snaps to the size of the new moment" |
+| Playfield: flashlight | PARTIAL | `playfield/flashlight.rs`: size changes, break/combo resize and seek follow lazer (scheduled tasks, transforms wait after a seek back); the host still feeds one mouse position per frame (proposal: `app.rs` passes every mouse event to `update_with_moves`) |
 | Playfield: star fountains | PROVEN | `star_fountain.rs` (`fountains/linear-argon-1080.json`) |
 | Playfield: fountain sounds | PARTIAL | `fountain_audio.rs:6`: "a folder skin's own `fountain-shoot` / `fountain-loop` files are not asked" |
 | Playfield: particles | PORTED | `playfield/particles.rs` |
@@ -172,7 +172,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Item | Status | Evidence |
 |---|---|---|
 | Playfield cursor | PORTED | `playfield/cursor.rs`; index `OsuCursor.cs` |
-| Cursor rotation | PARTIAL | `playfield/cursor.rs:233`: "the rotation ... written as the value the looping transform has at each frame" (no reset on pop) |
+| Cursor rotation | PORTED | `playfield/cursor.rs`: a real `RotateTo(0).RotateTo(360, d).Loop(0)` transform (osu-ui keeps a removed instant transform in its sequence so `Loop` re-adds it); osu-ui test `a_spin_keeps_turning_after_its_instant_start_was_removed`, no oracle golden |
 | Cursor trail | PROVEN | `settings_effects.rs` (`cursor-trail-off.json`) |
 | Cursor ripples | PROVEN | `settings_effects.rs` `cursor_ripples_on_match_lazer` (`cursor-ripples/ripples-on.json`); `no_alloc` `clicking_ripples_do_not_allocate_in_steady_state`; shortcut: a file skin's `cursor-ripple` is not drawn |
 | Cursor size (gameplay and auto) | PORTED | `settings/sections.rs` |
@@ -240,7 +240,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Results: statistics panel | PORTED | `results/stat_items.rs`, `results/statistics.rs` |
 | Results: statistics unranked mods | PROVEN | `results_slice::performance_statistic_is_dimmed_by_unranked_mods_only` (golden `results-flair/m` RX, `h` HD, two runs each); mod settings still assumed default |
 | Results: hit error distribution graph | PORTED | index `HitEventTimingDistributionGraph.cs` to `stat_items.rs` |
-| Results: heatmap | PARTIAL | `results/heatmap.rs:10`: "a point nobody hit has `IsPresent == false` in lazer ... the tree has no per-node presence override" |
+| Results: heatmap | PROVEN | `results/heatmap.rs`: an unhit point is not present (`GridPoint.IsPresent => Count > 0`, osu-ui `set_presence_override`); `results_slice.rs` `the_heatmap_and_the_chart_match_the_oracle` compares the present points with the oracle |
 | Results: replay download button | PARTIAL | `results/buttons.rs:6`: "disabled unless the host says the selected score has a local replay" |
 | Results: pp chart | PARTIAL | `results/perf_chart.rs:12`: "the values arrive with the score ... computed before the screen is built" |
 | Results: retry and back buttons | PORTED | `lazer_flow.rs` |

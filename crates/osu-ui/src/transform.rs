@@ -457,11 +457,16 @@ fn placeholder() -> Transform {
 }
 
 /// What a sequence remembers of a transform it holds (the transform itself may have completed and gone).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct TfRec {
     uid: u64,
     end_time: f64,
     looping: bool,
+    /// A copy of an instant transform (start time == end time). The framework's sequence holds the `Transform` object itself, so an
+    /// instant one that was applied and removed from its tracker when added (`RemoveCompletedTransforms`) is still re-added by
+    /// `Loop` (`Spin` is `RotateTo(0).RotateTo(360, d).Loop()`). Longer transforms are not kept: their loss needs the sequence to be
+    /// looped after they ended, which a `Loop` right after building never does.
+    kept: Option<Transform>,
 }
 
 pub type SeqCallback = Box<dyn FnOnce(&mut Tree, NodeId)>;
@@ -733,8 +738,8 @@ impl Tree {
 
     /// framework: TransformSequence.Add. Returns whether the transform became the sequence's `last`
     /// (its completion then reports to the sequence).
-    fn seq_register(&mut self, s: SeqId, uid: u64, end_time: f64, looping: bool) -> bool {
-        self.seq(s).transforms.push(TfRec { uid, end_time, looping });
+    fn seq_register(&mut self, s: SeqId, uid: u64, end_time: f64, looping: bool, kept: Option<Transform>) -> bool {
+        self.seq(s).transforms.push(TfRec { uid, end_time, looping, kept });
         if looping {
             self.seq_on_looping_transform(s);
         }
@@ -762,7 +767,8 @@ impl Tree {
         tf.uid = self.next_transform_uid();
         tf.abort = Some(s);
         tf.completion = None;
-        if self.seq_register(s, tf.uid, tf.end_time, tf.is_looping()) {
+        let kept = (tf.start_time == tf.end_time && tf.rewindable).then(|| tf.clone());
+        if self.seq_register(s, tf.uid, tf.end_time, tf.is_looping(), kept) {
             tf.completion = Some(s);
         }
         self.add_transform(node, tf, None);
@@ -983,7 +989,7 @@ impl Tree {
             (c.transforms.len(), c.has_completed)
         };
         for k in 0..child_len {
-            let rec = self.seqs[child.0 as usize].as_ref().expect("child sequence").transforms[k];
+            let rec = self.seqs[child.0 as usize].as_ref().expect("child sequence").transforms[k].clone();
             // Add(t): the transform is already in its tracker (or has completed and gone: its end time still counts)
             let uid = rec.uid;
             let (end, looping) = self.read_transform(origin, uid, |t| (t.end_time, t.is_looping())).unwrap_or((rec.end_time, rec.looping));
@@ -991,7 +997,12 @@ impl Tree {
                 t.completion = None;
                 t.abort = Some(s);
             });
-            let became_last = self.seq_register(s, uid, end, looping);
+            let kept = rec.kept.map(|mut t| {
+                t.abort = Some(s);
+                t.completion = None;
+                t
+            });
+            let became_last = self.seq_register(s, uid, end, looping, kept);
             if became_last {
                 self.modify_transform(origin, uid, |t| t.completion = Some(s));
             }
@@ -1055,14 +1066,15 @@ impl Tree {
     fn make_transforms_looping(&mut self, s: SeqId, pause: f64, num_iters: i32) {
         let (origin, uids, start, end) = {
             let q = self.seq(s);
-            (q.origin, q.transforms.iter().map(|r| r.uid).collect::<Vec<u64>>(), q.start_time, q.end_time())
+            (q.origin, q.transforms.iter().map(|r| (r.uid, r.kept.clone())).collect::<Vec<_>>(), q.start_time, q.end_time())
         };
         let iter_duration = end - start + pause;
         let current_time = self.time_of(origin);
         let mut taken: Vec<Transform> = Vec::with_capacity(uids.len());
-        for uid in &uids {
-            // t.TargetTransformable.RemoveTransform(t) with the abort target detached (no abort notification)
-            let Some(mut t) = self.remove_transform_uid(origin, *uid) else { continue };
+        for (uid, kept) in uids {
+            // t.TargetTransformable.RemoveTransform(t) with the abort target detached (no abort notification); an instant transform that
+            // already completed and left its tracker is still the sequence's, and is added back
+            let Some(mut t) = self.remove_transform_uid(origin, uid).or(kept) else { continue };
             // Update start and end times such that no transformations need to be instantly looped right after they are added.
             let mut push_forward = 0;
             while t.end_time <= current_time {

@@ -785,6 +785,12 @@ impl Tree {
         n.always_present = v;
         self.sync_present(id);
     }
+    /// A fixed `IsPresent` (a subclass's `override bool IsPresent` that ignores alpha); `None` goes back to the drawable's own rule.
+    pub fn set_presence_override(&mut self, id: NodeId, v: Option<bool>) {
+        if std::mem::replace(&mut self.n(id).presence_override, v) != v {
+            self.sync_present(id);
+        }
+    }
     pub fn set_blending(&mut self, id: NodeId, b: BlendingParameters) {
         let n = self.n(id);
         if n.blending == b {

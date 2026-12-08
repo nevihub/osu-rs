@@ -162,8 +162,8 @@ fn the_heatmap_and_the_chart_match_the_oracle() {
         let heat = nodes.iter().find(|n| n["type"] == "AccuracyHeatmap").expect("a heatmap")["path"].as_str().unwrap().to_string();
         let points: Vec<&serde_json::Value> = nodes.iter().filter(|n| n["path"].as_str().unwrap().starts_with(&format!("{heat}.")) && (n["type"] == "HitPoint" || n["type"] == "MissPoint")).collect();
         assert_eq!(points.len(), 33 * 33, "{map_name}");
-        // a point nobody hit is at alpha 0 here (it is not present in lazer): the shown points are the ones with an alpha
-        let shown: Vec<(usize, &&serde_json::Value)> = points.iter().enumerate().filter(|(_, n)| n["alpha"].as_f64().unwrap() > 0.0).collect();
+        // a point nobody hit is not present (`GridPoint.IsPresent => Count > 0`): the shown points are the present ones, and the rest keep alpha 1
+        let shown: Vec<(usize, &&serde_json::Value)> = points.iter().enumerate().filter(|(_, n)| n["present"].as_bool().unwrap()).collect();
         let want = golden["points"].as_array().unwrap();
         assert_eq!(shown.len(), want.len(), "{map_name}: points shown");
         for ((i, got), w) in shown.iter().zip(want) {

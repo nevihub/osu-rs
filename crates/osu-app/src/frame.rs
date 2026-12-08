@@ -392,7 +392,8 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
     // lazer: UserDimContainer (the dim, lightened by 0.3 in break time, fades over 800 ms OutQuint).
     let break_time = pf.is_break_time(t);
     let dim = crate::break_dim::dim_level(crate::settings::dim(), crate::settings::lighten_during_breaks(), break_time);
-    let bright = pf.break_dim.brightness(t, dim);
+    // lazer's container colour starts white at the play's start; the stable curve starts from its own measured intro
+    let bright = if crate::settings::presentation() == crate::settings::Presentation::Lazer { pf.break_dim.brightness_from_white(t, dim, pf.lead_in_ms()) } else { pf.break_dim.brightness(t, dim) };
     // Presentation=Stable: the picture shows through the lead-in and dims as the first objects appear (measured on stable).
     // Presentation=Lazer: undimmed at the play's start, 800 ms OutQuint to the dim.
     let preempt = pf.map.objects.first().map_or(0.0, |o| o.time_preempt);

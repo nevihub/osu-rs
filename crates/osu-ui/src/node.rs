@@ -382,6 +382,8 @@ pub struct Node {
     pub colour: ColourInfo,
     pub alpha: f32,
     pub always_present: bool,
+    /// A subclass's `IsPresent` override that ignores alpha (`AccuracyHeatmap.GridPoint`: `Count > 0`): when set, it is the node's presence.
+    pub presence_override: Option<bool>,
     pub blending: BlendingParameters,
 
     pub lifetime_start: f64,
@@ -512,6 +514,7 @@ impl Node {
             colour: ColourInfo::WHITE,
             alpha: 1.0,
             always_present: false,
+            presence_override: None,
             blending: BlendingParameters::INHERIT,
             lifetime_start: f64::MIN,
             lifetime_end: f64::MAX,
@@ -590,6 +593,9 @@ impl Node {
     /// `Drawable.IsPresent` (`PoolableDrawable.IsPresent`: also while it waits for `PrepareForUse`).
     /// A `SpriteText` is only present while it has text (`SpriteText.IsPresent`).
     pub fn is_present(&self) -> bool {
+        if let Some(v) = self.presence_override {
+            return self.proxy_of.is_none() && v;
+        }
         self.proxy_of.is_none()
             && (self.always_present
             || self.waiting_prepare

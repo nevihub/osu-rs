@@ -63,8 +63,6 @@ pub struct Cursor {
     /// the last mouse position the trail was given (a move event comes only when it changes)
     last_mouse: Option<(f32, f32)>,
     expand: ExpandStyle,
-    /// `LegacyCursor`'s spin: the time its `LoadComplete` started it (`ExpandTarget.Spin(REVOLUTION_DURATION, Clockwise)`)
-    spin_start: Option<f64>,
     circulars: Vec<NodeId>,
     /// lazer: OsuCursorContainer.downCount
     down_count: i32,
@@ -248,17 +246,18 @@ impl Cursor {
         tree.set_size(cursor, v2(SIZE, SIZE));
         let trail_state = CursorTrail::new(tree, trail, legacy_trail_texture.unwrap_or(trail_texture), trail_params);
         // LegacyCursor.LoadComplete: `if (spin) ExpandTarget.Spin(REVOLUTION_DURATION, Clockwise)`
-        // shortcut: written as the value the looping transform `RotateTo(0).RotateTo(360, duration)` has at each frame (see `spin_rotation`),
-        // set before the tree's update, because osu-ui drops the loop's instant `RotateTo(0)` (it is applied and removed when added, and a
-        // sequence keeps no copy of it, as the framework's `TransformSequence` does) so the transform loop stops after one turn.
-        // Upgrade when osu-ui's `seq_loop` re-adds completed instant transforms (proposal for osu-ui).
-        let spin_start = legacy_cursor.filter(|l| l.config.cursor_rotate).map(|_| tree.time_of(expand_target));
+        // `Spin` = `RotateTo(0).RotateTo(360, duration).Loop(0)`; osu-ui's sequence keeps the instant `RotateTo(0)` for `Loop` like the framework's.
+        if legacy_cursor.is_some_and(|l| l.config.cursor_rotate) {
+            let s = tree.apply_op(expand_target, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
+            tree.seq_append_op(s, Op::RotateTo { rotation: 360.0, duration: LEGACY_REVOLUTION_DURATION, easing: Easing::None });
+            tree.seq_loop(s, 0.0);
+        }
         let expand = match legacy_cursor {
             // LegacyCursor.Expand / Contract (`OsuCursor.cursorExpand`: `CursorExpand`)
             Some(l) => ExpandStyle { pressed: LEGACY_PRESSED_SCALE, expand_duration: 100.0, expand_easing: Easing::Out, contract_duration: 100.0, contract_easing: Easing::Out, expands: l.config.cursor_expand },
             None => ExpandStyle { pressed: PRESSED_SCALE, expand_duration: 400.0, expand_easing: Easing::OutElasticHalf, contract_duration: 400.0, contract_easing: Easing::OutQuad, expands: true },
         };
-        Cursor { root, cursor, scale_container, expand_target, resume_transition, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, spin_start, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
+        Cursor { root, cursor, scale_container, expand_target, resume_transition, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
     }
 
     /// The replay's input at the pass: `CursorContainer.OnMouseMove` (the position) and `OsuCursorContainer.OnPressed` / `OnReleased`
@@ -323,12 +322,6 @@ impl Cursor {
         self.trail.new_part_scale = tree.node(self.expand_target).scale;
         // `trail.PartRotation = ActiveCursor.CurrentRotation` (read before the spin of this frame, as the container updates first)
         self.trail.part_rotation = tree.node(self.expand_target).rotation;
-        if let Some(start) = self.spin_start {
-            let now = tree.time_of(self.expand_target);
-            if let Some(r) = spin_rotation(start, now) {
-                tree.set_rotation(self.expand_target, r);
-            }
-        }
         self.trail.update(tree, trail_clock);
         if let Some(p) = self.particles.as_mut() {
             p.update(tree, time);
@@ -436,19 +429,3 @@ fn add_default_cursor(tree: &mut Tree, parent: NodeId, circulars: &mut Vec<NodeI
 
 /// osuTK `Color4.Pink`
 const PINK: Color4 = Color4::new(1.0, 0.7529412, 0.79607844, 1.0);
-
-/// The rotation `Spin(LEGACY_REVOLUTION_DURATION, Clockwise)` gives at `now` when it started at `start`: each turn is the transforms
-/// `RotateTo(0)` and `RotateTo(360, duration)` of one iteration, whose value `Interpolation.ValueAt` computes in `float`. `None` before it started.
-fn spin_rotation(start: f64, now: f64) -> Option<f32> {
-    if now < start {
-        return None;
-    }
-    let turn = ((now - start) / LEGACY_REVOLUTION_DURATION).floor();
-    let from = start + turn * LEGACY_REVOLUTION_DURATION;
-    let current = (now - from) as f32;
-    if current == 0.0 {
-        return Some(0.0);
-    }
-    let t = (current / LEGACY_REVOLUTION_DURATION as f32) as f64;
-    Some(360.0f32 * t as f32)
-}

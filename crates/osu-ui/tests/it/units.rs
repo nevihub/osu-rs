@@ -129,6 +129,51 @@ fn a_second_clock_drives_its_subtree() {
     assert!((tree.node(b).alpha - 0.5).abs() < 1e-6, "alpha {}", tree.node(b).alpha);
 }
 
+/// `Spin` is `RotateTo(0).RotateTo(360, d).Loop(0)`. The instant `RotateTo(0)` is applied and removed when it is added (the framework's
+/// `RemoveCompletedTransforms`), and the sequence still holds it, so each turn starts from 0 again (framework: `TransformSequence.Loop`).
+#[test]
+fn a_spin_keeps_turning_after_its_instant_start_was_removed() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let b = tree.add(root, Kind::Box);
+    tree.set_clock_time(ClockId(0), 1000.0);
+    tree.update();
+    let s = tree.apply_op(b, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
+    tree.seq_append_op(s, Op::RotateTo { rotation: 360.0, duration: 1000.0, easing: Easing::None });
+    tree.seq_loop(s, 0.0);
+    for (time, want) in [(1250.0, 90.0), (1999.0, 359.64), (2000.0, 0.0), (2250.0, 90.0), (3500.0, 180.0), (7750.0, 270.0)] {
+        tree.set_clock_time(ClockId(0), time);
+        tree.update();
+        let r = tree.node(b).rotation;
+        assert!((r - want).abs() < 0.01, "at {time}: rotation {r}, want {want}");
+    }
+}
+
+/// `AccuracyHeatmap.GridPoint.IsPresent => Count > 0`: present or not whatever the alpha is.
+#[test]
+fn a_presence_override_replaces_the_alpha_rule() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let b = tree.add(root, Kind::Box);
+    tree.update();
+    assert!(tree.node(b).is_present());
+    tree.set_presence_override(b, Some(false));
+    assert!(!tree.node(b).is_present(), "alpha 1 but not present");
+    tree.set_alpha(b, 0.0);
+    tree.set_presence_override(b, Some(true));
+    assert!(tree.node(b).is_present(), "alpha 0 but present");
+    tree.set_presence_override(b, None);
+    assert!(!tree.node(b).is_present());
+    // a node that is not present is not drawn
+    tree.set_alpha(b, 1.0);
+    tree.set_size(b, v2(10.0, 10.0));
+    tree.set_presence_override(b, Some(false));
+    tree.update();
+    let mut scene = Scene::new();
+    Emitter::new().emit(&tree, &mut scene, EmitOptions::default());
+    assert_eq!(scene.len(), 0);
+}
+
 #[test]
 fn box_emits_one_rotated_rectangle_in_window_pixels() {
     let mut tree = Tree::new();

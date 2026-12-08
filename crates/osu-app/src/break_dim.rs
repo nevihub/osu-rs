@@ -40,23 +40,12 @@ pub fn intro_level(t: f64, start: f64, first_hit: f64, preempt: f64) -> f32 {
     phase1(mid_at) * (1.0 - out_quad(((t - mid_at) / INTRO_FADE_MS).clamp(0.0, 1.0)) as f32)
 }
 
-/// lazer's intro: PlayerLoader shows the picture undimmed, and when the Player appears the container's colour fades
-/// from white to `Gray(1 - dim)` in 800 ms OutQuint. `normal` is that target's brightness (with the break lightening),
-/// `start` the play's first map time. Brightness is never below `normal`.
-// lazer: PlayerLoader.ContentIn (FadeColour White 800 OutQuint), Player.StartGameplay / UserDimContainer.UpdateVisuals
-// (FadeColour Gray(1 - DimLevel) 800 OutQuint)
-// shortcut: assumes the target is constant over the first 800 ms (true while the lead-in is longer than that);
-// upgrade by starting `BreakDim` from white.
-pub fn lazer_intro(normal: f32, t: f64, start: f64) -> f32 {
-    let left = 1.0 - out_quint(((t - start) / FADE_MS).clamp(0.0, 1.0)) as f32;
-    normal + (1.0 - normal) * left
-}
-
-/// The picture's brightness at `t` for the chosen presentation: stable's measured intro curve, or lazer's fade.
+/// The picture's brightness at `t` for the chosen presentation: stable's measured intro curve, or lazer's (`normal` already starts from
+/// white, see [`BreakDim::brightness_from_white`]).
 pub fn intro_brightness(p: crate::settings::Presentation, normal: f32, user_dim: f32, t: f64, start: f64, first_hit: f64, preempt: f64) -> f32 {
     match p {
         crate::settings::Presentation::Stable => with_intro(normal, user_dim, intro_level(t, start, first_hit, preempt)),
-        crate::settings::Presentation::Lazer => lazer_intro(normal, t, start),
+        crate::settings::Presentation::Lazer => normal,
     }
 }
 
@@ -75,6 +64,18 @@ pub struct BreakDim {
 impl BreakDim {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// lazer's intro: PlayerLoader shows the picture undimmed (`ContentIn`: the container's colour is white), and when the Player
+    /// appears `UserDimContainer.UpdateVisuals` fades it to `Gray(1 - DimLevel)` in 800 ms OutQuint, a fade that a change of the dim
+    /// level (a break's lightening, the setting) retargets from where the colour is. The first call starts the fade from white at
+    /// `start` (the play's first map time); later calls are [`BreakDim::brightness`].
+    // lazer: PlayerLoader.ContentIn (FadeColour White 800 OutQuint), UserDimContainer.UpdateVisuals
+    pub fn brightness_from_white(&mut self, t: f64, dim: f32, start: f64) -> f32 {
+        if self.fade.is_none() {
+            self.fade = Some((1.0, 1.0 - dim, start.min(t)));
+        }
+        self.brightness(t, dim)
     }
 
     /// Brightness (0 black, 1 the picture as it is) at map time `t` while the target brightness is `1 - dim`.
@@ -132,13 +133,37 @@ mod tests {
     }
 
     #[test]
-    fn lazer_intro_starts_undimmed_and_fades_to_the_dim_in_800_ms() {
-        use crate::settings::Presentation::Lazer;
-        assert_eq!(intro_brightness(Lazer, 0.0, 1.0, -989.0, -989.0, 1011.0, 555.0), 1.0);
-        let mid = intro_brightness(Lazer, 0.0, 1.0, -589.0, -989.0, 1011.0, 555.0);
-        assert!((mid - (1.0 - out_quint(0.5) as f32)).abs() < 1e-6);
-        assert_eq!(intro_brightness(Lazer, 0.2, 0.8, -189.0, -989.0, 1011.0, 555.0), 0.2);
-        assert_eq!(intro_brightness(Lazer, 0.2, 0.8, 5000.0, -989.0, 1011.0, 555.0), 0.2);
+    fn lazer_intro_starts_undimmed_and_fades_to_the_dim_in_800_ms_at_any_dim() {
+        for dim in [0.2f32, 0.5, 0.8, 1.0] {
+            let mut b = BreakDim::new();
+            let start = -989.0;
+            assert_eq!(b.brightness_from_white(start, dim, start), 1.0);
+            let mid = b.brightness_from_white(start + 400.0, dim, start);
+            let to = 1.0 - dim;
+            assert!((mid - (1.0 + (to - 1.0) * out_quint(0.5) as f32)).abs() < 1e-6, "dim {dim}: {mid}");
+            assert!((b.brightness_from_white(start + 800.0, dim, start) - to).abs() < 1e-6);
+            assert!((b.brightness_from_white(5000.0, dim, start) - to).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn lazer_break_lightening_retargets_the_running_fade_at_any_dim() {
+        for user_dim in [0.2f32, 0.5, 0.8, 1.0] {
+            let mut b = BreakDim::new();
+            let start = 0.0;
+            let normal = dim_level(user_dim, true, false);
+            b.brightness_from_white(start, normal, start);
+            // a break begins 300 ms in: the target moves to the lightened dim, from where the colour is
+            let at_300 = 1.0 + ((1.0 - normal) - 1.0) * out_quint(300.0 / 800.0) as f32;
+            let lightened = dim_level(user_dim, true, true);
+            let v = b.brightness_from_white(300.0, lightened, start);
+            assert!((v - at_300).abs() < 1e-6, "dim {user_dim}: {v} vs {at_300}");
+            let later = b.brightness_from_white(500.0, lightened, start);
+            let want = at_300 + ((1.0 - lightened) - at_300) * out_quint(200.0 / 800.0) as f32;
+            assert!((later - want).abs() < 1e-6, "dim {user_dim}: {later} vs {want}");
+            // the lightening is the full 0.3 only when the dim has that much to give
+            assert!((normal - lightened - user_dim.min(0.3)).abs() < 1e-6);
+        }
     }
 
     #[test]
