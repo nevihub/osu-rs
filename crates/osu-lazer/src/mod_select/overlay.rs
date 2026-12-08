@@ -2064,3 +2064,67 @@ pub fn set_global_text_search_starts_active(on: bool) {
 pub fn global_text_search_starts_active() -> bool {
     !TEXT_SEARCH_STARTS_INACTIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+#[cfg(test)]
+mod hotkey_tests {
+    use super::*;
+
+    const INPUT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/upstream/osu/osu.Game/Overlays/Mods/Input");
+
+    /// The keys `Key.X` names in a C# fragment, in order.
+    fn keys_in(s: &str) -> Vec<String> {
+        s.split("Key.").skip(1).map(|t| t.chars().take_while(|c| c.is_ascii_alphanumeric()).collect()).collect()
+    }
+
+    #[test]
+    fn sequential_keys_are_lazers_per_column_rows() {
+        let want: [(ModType, &str); 3] = [(ModType::DifficultyReduction, "QWERTYUIOP"), (ModType::DifficultyIncrease, "ASDFGHJKL"), (ModType::Automation, "ZXCVBNM")];
+        for (ty, letters) in want {
+            let got: String = sequential_hotkeys(ty).iter().map(|k| k.to_string()).collect();
+            assert_eq!(got, letters, "{ty:?}");
+        }
+        for ty in [ModType::Conversion, ModType::Fun, ModType::System] {
+            assert!(sequential_hotkeys(ty).is_empty(), "{ty:?} has no hotkeys (NoopModHotkeyHandler)");
+        }
+    }
+
+    #[test]
+    fn sequential_keys_match_the_lazer_source() {
+        // lazer: SequentialModHotkeyHandler.Create
+        let Ok(src) = std::fs::read_to_string(format!("{INPUT_DIR}/SequentialModHotkeyHandler.cs")) else { return };
+        let mut rows: Vec<String> = Vec::new();
+        for line in src.lines().filter(|l| l.contains("new[] { Key.")) {
+            rows.push(keys_in(line).concat());
+        }
+        let ours: Vec<String> = [ModType::DifficultyReduction, ModType::DifficultyIncrease, ModType::Automation].iter().map(|t| sequential_hotkeys(*t).concat()).collect();
+        assert_eq!(rows, ours);
+    }
+
+    #[test]
+    fn classic_keys_match_the_lazer_source() {
+        // lazer: ClassicModHotkeyHandler.mod_type_lookup: the keys and how many mod classes each lists
+        let Ok(src) = std::fs::read_to_string(format!("{INPUT_DIR}/ClassicModHotkeyHandler.cs")) else { return };
+        let mut want: Vec<(String, usize)> = Vec::new();
+        for line in src.lines().filter(|l| l.trim_start().starts_with("[Key.")) {
+            want.push((keys_in(line)[0].clone(), line.matches("typeof(").count()));
+        }
+        assert_eq!(want.len(), 10);
+        for (k, n) in &want {
+            let got = classic_hotkey(Key::parse(k)).unwrap_or_else(|| panic!("no classic binding for {k}"));
+            assert_eq!(got.len(), *n, "{k}");
+        }
+        // and nothing else is bound
+        for c in 'A'..='Z' {
+            let k = c.to_string();
+            assert_eq!(classic_hotkey(Key::parse(&k)).is_some(), want.iter().any(|(w, _)| *w == k), "{k}");
+        }
+    }
+
+    #[test]
+    fn classic_acronyms_are_stables_letters() {
+        let table: [(&str, &[&str]); 10] = [("Q", &["EZ"]), ("W", &["NF"]), ("E", &["HT", "DC"]), ("A", &["HR"]), ("S", &["SD", "PF"]), ("D", &["DT", "NC"]), ("F", &["HD", "TC"]), ("G", &["FL", "BL"]), ("Z", &["RX"]), ("V", &["AT", "CN"])];
+        for (k, acr) in table {
+            assert_eq!(classic_hotkey(Key::parse(k)), Some(acr), "{k}");
+        }
+    }
+}

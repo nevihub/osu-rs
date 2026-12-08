@@ -255,9 +255,9 @@ static LAZER: OnceLock<StableKeys> = OnceLock::new();
 // lazer: GlobalActionContainer.globalKeyBindings / inGameKeyBindings / editorKeyBindings: Back = Escape (pauses a
 // play), SkipCutscene = Space, QuickRetry = Tilde, ToggleInGameLeaderboard = Tab, IncreaseOffset = Plus,
 // DecreaseOffset = Minus, ToggleGameplayMouseButtons = F10, hit keys Z and X.
-// shortcut: the mod select hotkeys stay stable's letters (lazer's mod select has no per-mod keys in the same shape),
-// the frame limiter (F7) and the screenshot key (F12) have no lazer action here; upgrade when osu-lazer's mod select
-// is wired.
+// The mod select's column hotkeys are `ModColumn`'s own (Sequential or Classic, `OsuSetting.ModSelectHotkeyStyle`), ported in
+// `osu_lazer::mod_select::overlay`; this table is only the stable menu's.
+// shortcut: the frame limiter (F7) and the screenshot key (F12) have no lazer action here; upgrade if lazer's keys are wanted.
 pub fn lazer() -> &'static StableKeys {
     LAZER.get_or_init(StableKeys::default)
 }
