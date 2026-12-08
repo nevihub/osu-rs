@@ -1,6 +1,6 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 115, PORTED 124, PARTIAL 17, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 115, PORTED 125, PARTIAL 16, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
 **PROVEN share of in-scope rows:** 44.9 % (115 of 256). Recount: `python -I tools/checklist_count.py`.
 
@@ -178,7 +178,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Cursor size (gameplay and auto) | PORTED | `settings/sections.rs` |
 | Hold-to-menu button | PROVEN | `hold_oracle.rs` (`hold-button`) |
 | Click-to-resume cursor (pause) | PORTED | `osu-lazer/src/resume.rs` (OsuResumeOverlay: hit keys and mouse buttons resume, held keys released first, break resumes at once, focus loss or settings cancel back to the pause menu); tests `resume_overlay.rs`, `resume_input.rs`, `app/resume_tests.rs`, no oracle golden |
-| Gameplay keys (hit keys) | PARTIAL | `settings/keys.rs:6`: "only the two osu! gameplay buttons are listed" |
+| Gameplay keys (hit keys) | PORTED | both settings panels rebind the two hit keys (commit 736c49b, `settings/keys.rs`); the raw and winit input paths read the shared binding |
 | Hit policy (start-time ordering) | PORTED | index `StartTimeOrderedHitPolicy.cs` to `judge.rs` |
 | Mouse-wheel volume adjust | PORTED | Alt+wheel and the overlay: `lazer_volume.rs`; main menu and loader: `ScrollAdjustsVolume` nodes; song select: `song_select/screen.rs` (`song_select_volume.rs`); gameplay: `GameplayScrollWheelHandling` in `app.rs` `window_event` (STRONG: `ScrollAdjustsVolume.cs`, `GameplayScrollWheelHandling.cs`; no oracle volume probe) |
 
