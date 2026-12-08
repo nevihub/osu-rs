@@ -15,6 +15,7 @@ pub mod model;
 pub mod overlay;
 pub mod parts;
 mod preset_column;
+mod preset_tooltip;
 pub mod presets;
 pub mod search;
 pub mod slice;

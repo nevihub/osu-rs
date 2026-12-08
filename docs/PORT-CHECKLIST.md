@@ -75,7 +75,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting dropdown | PROVEN | `mod_select_dropdown.rs` (`mod-select-dropdown/dropdown.json`) |
 | Mod panels and incompatibility dimming | PORTED | `mod_select/parts.rs` (`IncompatibilityDisplayingModPanel`) |
 | Mod settings rows | PORTED | `mod_select/model.rs` `setting_description` (AC, BR, WU/WD, MU, NS overrides; unit test `setting_descriptions_follow_the_mods_overrides`, STRONG: read from lazer's `SettingDescription`, no oracle capture) |
-| Preset column | PARTIAL | `mod_select/preset_column.rs`: "the add button opens `AddPresetPopover`" (shortcut notes on the popover) |
+| Preset column | PORTED | `mod_select/preset_column.rs`, `preset_tooltip.rs`, `add_preset.rs` (`EditPresetPopover`): search filter, tooltip, edit of own presets (lazer presets read-only); host tests in `mod_select_presets.rs`, no oracle slice for the column |
 | Add preset popover | PARTIAL | `mod_select/add_preset.rs:11`: "the label and the box sit in a `Grid` whose label cell is a plain container" |
 | Footer: rate and star rating counters | PORTED | `mod_select/footer.rs`: BPM and attribute values roll (250 ms, OutQuad); the star rating is the map's own as in lazer's `BeatmapAttributesDisplay` (STRONG; no oracle capture of a roll) |
 | Attributes tooltip (rate) | PORTED | `mod_select/model.rs` `rate_of` = `ModUtils.CalculateRateWithMods` over every rate mod (test `rate_multiplies_every_rate_mod`) |

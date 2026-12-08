@@ -20,7 +20,7 @@
 
 use super::model::*;
 use super::parts::*;
-use super::add_preset::{AddPresetUi, PopoverKey};
+use super::add_preset::{AddPresetUi, EditPresetUi, PopoverKey};
 use super::preset_column::{toggled, PresetAction, PresetColumn};
 use super::presets::{ModPreset, PresetSource};
 use super::search::SearchBox;
@@ -59,8 +59,14 @@ pub enum ModSelectEvent {
     Changed,
     /// The header's close button, or Escape.
     Close,
-    /// The presets osu-rs keeps itself changed (one was added or deleted): the whole list, for the host to save.
+    /// The presets osu-rs keeps itself changed (one was added, edited or deleted): the whole list, for the host to save.
     PresetsChanged(Vec<ModPreset>),
+}
+
+#[derive(Clone)]
+enum PresetPopover {
+    Add(Rc<AddPresetUi>),
+    Edit(Rc<EditPresetUi>),
 }
 
 /// The state behind the panels: one `Mod` per definition (its settings survive deselecting, as lazer's `ModState.Mod`) and which are on.
@@ -288,10 +294,10 @@ pub struct ModSelect {
     pending_presets: Vec<PresetAction>,
     /// the game's `PopoverContainer` (the add preset popover), built with the preset column
     popovers: Option<PopoverContainer>,
-    /// the open `AddPresetPopover`
-    add_preset: Option<Rc<AddPresetUi>>,
-    /// Enter in the popover (the create happens in the next `update`, where the input manager is at hand)
-    pending_create: bool,
+    /// the open `AddPresetPopover` or `EditPresetPopover`
+    preset_popover: Option<PresetPopover>,
+    /// Enter in the popover (the create/save happens in the next `update`, where the input manager is at hand)
+    pending_preset_submit: bool,
     /// the modifier keys held (`InputState.Keyboard.Keys`)
     mods: KeyMods,
     /// the time of the last `update`, for the samples a key plays
@@ -467,7 +473,7 @@ impl ModSelect {
             tree.set_alpha(c.top, 0.0);
             tree.set_y(c.top, if i % 2 == 0 { -DISTANCE } else { DISTANCE });
         }
-        ModSelect { column_types, root, hotkey_style: ModSelectHotkeyStyle::default(), selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_container: ctx_menu, preset: None, pending_presets: Vec::new(), popovers: None, add_preset: None, pending_create: false, mods: KeyMods::default(), now: 0.0 }
+        ModSelect { column_types, root, hotkey_style: ModSelectHotkeyStyle::default(), selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_container: ctx_menu, preset: None, pending_presets: Vec::new(), popovers: None, preset_popover: None, pending_preset_submit: false, mods: KeyMods::default(), now: 0.0 }
     }
 
     /// The setting's value (`ModColumn` creates its handler again when the bindable changes).
@@ -638,7 +644,7 @@ impl ModSelect {
                 }
                 PresetAction::Add => {
                     // AddPresetButton.UpdateActiveState: `Active` toggles; active shows the popover, inactive hides it
-                    if self.add_preset.is_some() {
+                    if matches!(self.preset_popover, Some(PresetPopover::Add(_))) {
                         if let Some(p) = self.popovers.as_mut() {
                             p.hide_popover(tree);
                         }
@@ -649,7 +655,22 @@ impl ModSelect {
                             ui = Some(built);
                             popover
                         });
-                        self.add_preset = ui;
+                        self.preset_popover = ui.map(PresetPopover::Add);
+                    }
+                }
+                PresetAction::Edit(i) => {
+                    if let Some(preset) = col.presets().get(i).cloned()
+                        && preset.source == PresetSource::Own
+                        && let (Some(p), Some(target)) = (self.popovers.as_mut(), col.panel_node(i))
+                    {
+                        let mut ui = None;
+                        let parts = self.env.parts.clone();
+                        p.show_popover(tree, target, |tree, parent| {
+                            let (popover, built) = EditPresetUi::build(tree, input, parent, preset, &parts);
+                            ui = Some(built);
+                            popover
+                        });
+                        self.preset_popover = ui.map(PresetPopover::Edit);
                     }
                 }
                 PresetAction::Delete(i) => {
@@ -663,23 +684,35 @@ impl ModSelect {
         }
     }
 
-    /// The popover container's requests (the dismiss layer, Escape), the popover's own frame and the create button.
-    fn update_add_preset(&mut self, tree: &mut Tree, input: &mut InputManager, now: f64) {
+    /// The popover container's requests (the dismiss layer, Escape), the popover's own frame and the create/save button.
+    fn update_preset_popover(&mut self, tree: &mut Tree, input: &mut InputManager, elapsed: f64, now: f64) {
         if let Some(p) = self.popovers.as_mut() {
             p.process_requests(tree, now);
         }
-        if self.add_preset.is_some() && self.popovers.as_ref().is_none_or(|p| p.current_popover().is_none()) {
+        if self.preset_popover.is_some() && self.popovers.as_ref().is_none_or(|p| p.current_popover().is_none()) {
             // `AddPresetPopover.UpdateState`: hidden, `button.Active.Value = false`
-            self.add_preset = None;
+            self.preset_popover = None;
+            self.pending_preset_submit = false;
         }
-        let active = self.add_preset.is_some();
+        let add_active = matches!(self.preset_popover, Some(PresetPopover::Add(_)));
         if let Some(c) = self.preset.as_mut() {
-            c.set_add_active(active);
+            c.set_add_active(add_active);
         }
-        let Some(ui) = self.add_preset.clone() else { return };
-        ui.update(tree, now);
-        if ui.take_create_click() || std::mem::take(&mut self.pending_create) {
-            self.create_preset(tree, input, &ui);
+        match self.preset_popover.clone() {
+            Some(PresetPopover::Add(ui)) => {
+                ui.update(tree, now);
+                if ui.take_create_click() || std::mem::take(&mut self.pending_preset_submit) {
+                    self.create_preset(tree, input, &ui);
+                }
+            }
+            Some(PresetPopover::Edit(ui)) => {
+                let selected = self.selection.borrow().selected();
+                ui.update(tree, now, elapsed, &selected);
+                if ui.take_save_click() || std::mem::take(&mut self.pending_preset_submit) {
+                    self.save_edited_preset(tree, input, &ui);
+                }
+            }
+            None => {}
         }
     }
 
@@ -692,7 +725,22 @@ impl ModSelect {
         if let Some(p) = self.popovers.as_mut() {
             p.hide_popover(tree);
         }
-        self.add_preset = None;
+        self.preset_popover = None;
+    }
+
+    /// `EditPresetPopover.save`: updates the edited preset's name, description and `saveableMods`, then hides the popover.
+    fn save_edited_preset(&mut self, tree: &mut Tree, input: &mut InputManager, ui: &EditPresetUi) {
+        let mut list = self.presets().to_vec();
+        if let Some(target) = list.iter_mut().find(|p| *p == ui.original()) {
+            target.name = ui.name();
+            target.description = ui.description();
+            target.mods = ui.mods();
+            self.replace_presets(tree, input, list);
+        }
+        if let Some(p) = self.popovers.as_mut() {
+            p.hide_popover(tree);
+        }
+        self.preset_popover = None;
     }
 
     /// A change the user made to the list: shown, and told to the host to save.
@@ -715,8 +763,10 @@ impl ModSelect {
     /// `UpdateAfterChildren`: the search box's caret and placeholder, once the characters are laid out (run after the frame's layout).
     pub fn after_layout(&mut self, tree: &mut Tree) {
         self.search.update_after_children(tree);
-        if let Some(ui) = &self.add_preset {
-            ui.update_after_children(tree);
+        match &self.preset_popover {
+            Some(PresetPopover::Add(ui)) => ui.update_after_children(tree),
+            Some(PresetPopover::Edit(ui)) => ui.update_after_children(tree),
+            None => {}
         }
         if let Some(p) = self.popovers.as_mut() {
             p.update_after_children(tree);
@@ -768,7 +818,7 @@ impl ModSelect {
         }
         if self.preset.is_some() {
             self.update_presets(tree, input);
-            self.update_add_preset(tree, input, now);
+            self.update_preset_popover(tree, input, elapsed, now);
         }
         let (active, selected) = {
             let s = self.selection.borrow();
@@ -1748,9 +1798,16 @@ impl ModSelect {
 
     /// Text typed while the overlay is open (`TextInput`): goes to the search box when it has the focus.
     pub fn text_input(&mut self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) {
-        if let Some(ui) = self.add_preset.clone() {
-            ui.type_text(tree, s, to);
-            return;
+        match self.preset_popover.clone() {
+            Some(PresetPopover::Add(ui)) => {
+                ui.type_text(tree, s, to);
+                return;
+            }
+            Some(PresetPopover::Edit(ui)) => {
+                ui.type_text(tree, s, to);
+                return;
+            }
+            None => {}
         }
         let seed = self.custom.seed_focus.borrow().clone();
         if let Some(sb) = seed {
@@ -1837,15 +1894,19 @@ impl ModSelect {
         }
         let mods = self.mods;
         // the popover has the focus (`ChangeFocus(nameTextBox)`): its keys first, and the rest of the overlay gets none
-        if let Some(ui) = self.add_preset.clone() {
-            match ui.key_down(tree, key, edit, mods, to) {
+        if let Some(pop) = self.preset_popover.clone() {
+            let res = match pop {
+                PresetPopover::Add(ui) => ui.key_down(tree, key, edit, mods, to),
+                PresetPopover::Edit(ui) => ui.key_down(tree, key, edit, mods, to),
+            };
+            match res {
                 PopoverKey::Close => {
                     if let Some(p) = self.popovers.as_mut() {
                         p.hide_popover(tree);
                     }
-                    self.add_preset = None;
+                    self.preset_popover = None;
                 }
-                PopoverKey::Create => self.pending_create = true,
+                PopoverKey::Create => self.pending_preset_submit = true,
                 PopoverKey::Handled | PopoverKey::Ignored => {}
             }
             return true;

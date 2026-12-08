@@ -2,18 +2,20 @@
 //!
 //! lazer: osu.Game/Overlays/Mods/ModPresetColumn.cs, ModPresetPanel.cs, AddPresetButton.cs
 //!
-//! The add button opens `AddPresetPopover` (`add_preset.rs`). shortcut: the
-//! "Edit..." item of a panel's menu is greyed out (`EditPresetPopover` is not ported), presets of lazer's own are read-only so their "Delete"
-//! is greyed out too. The tooltip (`ModPresetTooltip`) is not built. Upgrade with the popovers.
+//! The add button opens `AddPresetPopover` (`add_preset.rs`), the panel's "Edit..." opens `EditPresetPopover` (`add_preset.rs`), and hovering
+//! a panel shows `ModPresetTooltip` (`preset_tooltip.rs`). Presets of lazer's own are read-only so their "Edit..." and "Delete" are greyed out.
 
 use super::model::*;
 use super::overlay::{build_column_shell, Column, ModSelectEnv};
 use super::parts::*;
+use super::preset_tooltip::ModPresetTooltip;
 use super::presets::*;
 use crate::song_select::context_menu::{ContextMenu, MenuEntry, MenuItemType};
 use crate::song_select::menu::build_menu;
 use crate::song_select::ui::*;
+use osu_ui::tooltip::{TooltipContent, TooltipProvider};
 use osu_ui::*;
+use std::any::Any;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -28,8 +30,16 @@ pub(super) enum PresetAction {
     Toggle(usize),
     /// `AddPresetButton` with mods selected
     Add,
+    /// "Edit..." of the menu
+    Edit(usize),
     /// "Delete" of the menu
     Delete(usize),
+}
+
+#[derive(Clone, Copy)]
+enum MenuChoice {
+    Edit,
+    Delete,
 }
 
 struct Entry {
@@ -52,7 +62,7 @@ pub(super) struct PresetColumn {
     /// the preset the open menu is about
     menu_target: Option<usize>,
     /// what each entry of the open menu does
-    menu_actions: Vec<Option<bool>>,
+    menu_actions: Vec<MenuChoice>,
 }
 
 impl PresetColumn {
@@ -116,6 +126,11 @@ impl PresetColumn {
         self.add_root
     }
 
+    /// A panel's root node (the edit popover's target).
+    pub(super) fn panel_node(&self, index: usize) -> Option<NodeId> {
+        self.entries.get(index).map(|e| e.panel.root)
+    }
+
     /// `AddPresetButton.UpdateActiveState` colours: `Orange1` / `Orange0` while the popover is open.
     pub(super) fn set_add_active(&self, active: bool) {
         self.add_active.set(active);
@@ -147,6 +162,10 @@ impl PresetColumn {
         }
         for (i, p) in presets.iter().enumerate() {
             let panel = add_preset_panel(tree, input, self.col.items, &p.name, &p.description, (i < 10).then_some((i + 1) % 10), &self.parts);
+            let data: Rc<dyn Any> = Rc::new(p.clone());
+            let parts = self.parts.clone();
+            let create: osu_ui::tooltip::CreateTooltip = Rc::new(move |tree, parent| Box::new(ModPresetTooltip::build(tree, parent, parts.clone())));
+            tree.set_tooltip(panel.root, Some(TooltipProvider::new(move || Some(TooltipContent::Custom { kind: "ModPresetTooltip", data: data.clone(), create: create.clone() }))));
             self.entries.push(Entry { panel });
         }
         let width = if presets.is_empty() { CONTRACTED_WIDTH } else { WIDTH };
@@ -170,16 +189,19 @@ impl PresetColumn {
             }
             if let Some(at) = e.panel.input.right_down.take() {
                 let own = self.presets[i].source == PresetSource::Own;
-                let entries = vec![MenuEntry::new("Edit...", MenuItemType::Highlighted, false), MenuEntry::new("Delete", MenuItemType::Destructive, own)];
-                self.menu_actions = vec![None, Some(true)];
+                let entries = vec![MenuEntry::new("Edit...", MenuItemType::Highlighted, own), MenuEntry::new("Delete", MenuItemType::Destructive, own)];
+                self.menu_actions = vec![MenuChoice::Edit, MenuChoice::Delete];
                 self.menu_target = Some(i);
                 self.menu.show(tree, input, at, &entries);
             }
         }
         if let Some(chosen) = self.menu.take_chosen()
-            && let (Some(Some(true)), Some(i)) = (self.menu_actions.get(chosen), self.menu_target)
+            && let (Some(action), Some(i)) = (self.menu_actions.get(chosen), self.menu_target)
         {
-            out.push(PresetAction::Delete(i));
+            match action {
+                MenuChoice::Edit => out.push(PresetAction::Edit(i)),
+                MenuChoice::Delete => out.push(PresetAction::Delete(i)),
+            }
         }
         self.menu.update(tree);
         // AddPresetButton: `Enabled.Value = mods.Any()`

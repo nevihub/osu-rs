@@ -4,7 +4,7 @@
 //! lazer: osu.Game/Rulesets/Mods/ModPreset.cs, osu.Game/Overlays/Mods/ModPresetColumn.cs
 
 use osu_lazer::mod_select::presets::{lazer_preset, own_presets_from_json, own_presets_to_json, ModPreset};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,9 +13,24 @@ pub fn own_file() -> Option<PathBuf> {
     crate::settings::file_path().map(|p| p.with_file_name("mod-presets.json"))
 }
 
+/// Reads osu-rs's own presets from `path`.
+pub fn load_own_from(path: &Path) -> Vec<ModPreset> {
+    std::fs::read_to_string(path).ok().map(|t| own_presets_from_json(&t)).unwrap_or_default()
+}
+
+/// Writes osu-rs's own presets to `path` (the lazer ones in `presets` are left out).
+pub fn save_own_to(path: &Path, presets: &[ModPreset]) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(path, own_presets_to_json(presets)) {
+        crate::diag_warn!("mod presets: {e}");
+    }
+}
+
 /// osu-rs's own presets.
 pub fn load_own() -> Vec<ModPreset> {
-    own_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| own_presets_from_json(&t)).unwrap_or_default()
+    own_file().map(|p| load_own_from(&p)).unwrap_or_default()
 }
 
 /// Writes osu-rs's own presets (the lazer ones in `presets` are left out).
@@ -24,12 +39,7 @@ pub fn save_own(presets: &[ModPreset]) {
         return;
     }
     let Some(path) = own_file() else { return };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if let Err(e) = std::fs::write(&path, own_presets_to_json(presets)) {
-        crate::diag_warn!("mod presets: {e}");
-    }
+    save_own_to(&path, presets);
 }
 
 /// lazer's osu!standard presets, read only from a temporary database copy.
@@ -173,5 +183,109 @@ mod tests {
         let kept = without_fun_mods(own_presets_from_json(&text));
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].mods.iter().map(|m| m.def.acronym).collect::<Vec<_>>(), vec!["HD"]);
+    }
+
+    #[test]
+    fn edited_own_preset_persists_across_reload() {
+        use osu_lazer::mod_select::footer::MapInfo;
+        use osu_lazer::song_select::data::{DifficultyInfo, SetInfo};
+        use osu_lazer::song_select::host::{HostEvent, HostKey, SongSelectHost};
+        use osu_ui::{MouseButton, NodeId, Tree};
+
+        let Some(assets) = crate::skin::asset_dir() else { return };
+        let fonts = crate::lazer_select::read_fonts(&assets).unwrap();
+        let make_host = || {
+            let mut set = SetInfo::new(1, "Song", "Artist", "Mapper");
+            set.difficulties.push(DifficultyInfo { name: "Normal".into(), md5: "A".into(), ..Default::default() });
+            SongSelectHost::new(fonts.clone(), &assets, [1366.0, 768.0], vec![set])
+        };
+        let run = |h: &mut SongSelectHost, t: &mut f64, ms: f64| -> Vec<HostEvent> {
+            let until = *t + ms;
+            let mut out = Vec::new();
+            while *t < until {
+                out.extend(h.frame(*t));
+                *t += 4.0;
+            }
+            out
+        };
+        fn find(tree: &Tree, from: NodeId, name: &str) -> Vec<NodeId> {
+            let mut out = Vec::new();
+            let mut stack = vec![from];
+            while let Some(n) = stack.pop() {
+                let node = tree.node(n);
+                if node.type_name == Some(name) || node.name == name {
+                    out.push(n);
+                }
+                stack.extend(node.children.iter().rev());
+            }
+            out
+        }
+        fn text_of(tree: &Tree, from: NodeId) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut stack = vec![from];
+            while let Some(n) = stack.pop() {
+                let node = tree.node(n);
+                if node.alpha > 0.0 && let Some(t) = node.text.as_ref() {
+                    out.push(t.text.clone());
+                }
+                stack.extend(node.children.iter().rev());
+            }
+            out
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod-presets.json");
+        let lazer = lazer_preset("Lazer", "read-only", r#"[{"acronym":"HD"}]"#).unwrap();
+        let own = preset("Before", &["HR"]);
+        save_own_to(&path, &[own]);
+
+        let map = MapInfo { stars: 0.0, bpm: 0.0, cs: 5.0, ar: 5.0, od: 5.0, hp: 5.0 };
+        let mut h = make_host();
+        let loaded: Vec<ModPreset> = std::iter::once(lazer.clone()).chain(load_own_from(&path)).collect();
+        h.set_presets(loaded);
+        let mut t = 0.0;
+        run(&mut h, &mut t, 500.0);
+        h.open_mods(&[], map);
+        run(&mut h, &mut t, 2500.0);
+
+        let panel = find(&h.tree, h.tree.root(), "ModPresetPanel").into_iter().find(|p| text_of(&h.tree, *p).iter().any(|s| s == "Before")).unwrap();
+        let q = h.tree.screen_space_draw_quad(panel);
+        h.mouse_move((q.tl.x + q.br.x) / 2.0, (q.tl.y + q.br.y) / 2.0);
+        run(&mut h, &mut t, 40.0);
+        h.mouse_button(MouseButton::Right, true);
+        run(&mut h, &mut t, 40.0);
+        h.mouse_button(MouseButton::Right, false);
+        run(&mut h, &mut t, 40.0);
+
+        let edit_item = find(&h.tree, h.tree.root(), "DrawableOsuMenuItem")[0];
+        let q = h.tree.screen_space_draw_quad(edit_item);
+        h.mouse_move((q.tl.x + q.br.x) / 2.0, (q.tl.y + q.br.y) / 2.0);
+        run(&mut h, &mut t, 40.0);
+        h.mouse_button(MouseButton::Left, true);
+        run(&mut h, &mut t, 40.0);
+        h.mouse_button(MouseButton::Left, false);
+        run(&mut h, &mut t, 40.0);
+
+        for _ in 0..6 {
+            h.key(HostKey::Backspace, true);
+            h.key(HostKey::Backspace, false);
+        }
+        h.type_text("After");
+        h.key(HostKey::Tab, true);
+        h.key(HostKey::Tab, false);
+        h.type_text("persisted desc");
+        h.key(HostKey::Enter, true);
+        h.key(HostKey::Enter, false);
+        let events = run(&mut h, &mut t, 400.0);
+        let saved = events.iter().rev().find_map(|e| if let HostEvent::PresetsChanged(p) = e { Some(p.clone()) } else { None }).expect("saved");
+        save_own_to(&path, &saved);
+
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert!(!json.contains("Lazer"), "lazer presets must not be written to own file");
+        let reloaded = load_own_from(&path);
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(reloaded[0].name, "After");
+        assert_eq!(reloaded[0].description, "persisted desc");
+        assert_eq!(reloaded[0].mods.iter().map(|m| m.def.acronym).collect::<Vec<_>>(), vec!["HR"]);
     }
 }
