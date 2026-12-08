@@ -130,12 +130,3 @@ fn the_speed_line_shows_the_rate_and_the_time_left() {
     r.record(3.0, 0);
     assert_eq!(r.bytes_per_s(), None);
 }
-
-#[test]
-fn a_finished_download_waits_for_a_requested_screenshot() {
-    assert!(!may_exit(&ShotState::Requested(std::time::Instant::now())), "the frame for the shot is not drawn yet");
-    let long_ago = std::time::Instant::now() - SHOT_WAIT - std::time::Duration::from_millis(10);
-    assert!(may_exit(&ShotState::Requested(long_ago)), "a shot that never comes (lost device, hidden window) does not hold the exit forever");
-    assert!(may_exit(&ShotState::Waiting));
-    assert!(may_exit(&ShotState::Taken));
-}

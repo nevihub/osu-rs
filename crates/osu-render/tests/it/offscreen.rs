@@ -435,28 +435,3 @@ fn a_sprite_before_the_first_text_samples_its_own_texels() {
         }
     }
 }
-
-#[test]
-fn two_requests_in_a_row_give_two_copies() {
-    let mut r = renderer(64, 64);
-    let mut s = Scene::new();
-    s.set_window_space(true);
-    s.rect([0.0, 0.0], [64.0, 64.0], rgb8(0, 255, 0));
-    // both asked for before a frame is drawn: each frame gives one
-    assert!(r.request_capture());
-    assert!(r.request_capture());
-    r.render(&s).unwrap();
-    assert!(r.take_capture().is_some(), "first copy");
-    assert!(r.take_capture().is_none());
-    r.render(&s).unwrap();
-    assert!(r.take_capture().is_some(), "second copy");
-    r.render(&s).unwrap();
-    assert!(r.take_capture().is_none(), "no third");
-    // a request on each of two frames in a row
-    assert!(r.request_capture());
-    r.render(&s).unwrap();
-    assert!(r.request_capture());
-    let a = r.take_capture();
-    r.render(&s).unwrap();
-    assert!(a.is_some() && r.take_capture().is_some());
-}

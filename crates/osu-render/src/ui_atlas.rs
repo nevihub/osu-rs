@@ -285,7 +285,7 @@ impl UiAtlas {
         let s = UI_PAGE as f32;
         let (fx, fy) = (x as f32, y as f32);
         let page_px = self.window(slot as u32);
-        Some((UiRect { page: slot as u32, rect: [fx / s, fy / s, (fx + w as f32) / s, (fy + h as f32) / s], size: [data.w, data.h], page_px, hole: 0.0 }, (fresh || remade).then_some(slot)))
+        Some((UiRect { page: slot as u32, rect: [fx / s, fy / s, (fx + w as f32) / s, (fy + h as f32) / s], size: [data.w, data.h], page_px }, (fresh || remade).then_some(slot)))
     }
 
     /// A picture no atlas page holds: a texture of its own at full size (framework: `TextureStore.Get` creates one with
@@ -349,7 +349,7 @@ impl UiAtlas {
                 self.pages.len() - 1
             }
         };
-        Some((UiRect { page: slot as u32, rect: [0.0, 0.0, 1.0, 1.0], size: [w, h], page_px: [UI_PAGE; 2], hole: 0.0 }, Some(slot)))
+        Some((UiRect { page: slot as u32, rect: [0.0, 0.0, 1.0, 1.0], size: [w, h], page_px: [UI_PAGE; 2] }, Some(slot)))
     }
 
     /// Frees a picture's room count; the page's texture is dropped when its last picture goes. Returns the page index
