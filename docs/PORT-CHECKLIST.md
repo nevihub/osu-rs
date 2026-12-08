@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 149, PORTED 102, PARTIAL 6, MISSING 0 (257 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 149, PORTED 103, PARTIAL 1, MISSING 0 (253 rows); OUT 31 rows, not counted.
 
-**PROVEN share of in-scope rows:** 58.0 % (149 of 257). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 58.9 % (149 of 253). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -50,7 +50,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Details: beatmap metadata (genre, language) | PORTED | `song_select/details_metadata.rs`: a set with an online ID shows lazer's loading spinners until the offline lookup answers "-"; a local set shows "-" at once; test `offline_lookup_shows_spinner_then_dash_for_online_id_and_dash_at_once_for_local` |
 | Details: beatmap statistics (stars, BPM, length) | PROVEN | `song_select_details.rs` (`ui/events/song-select-details.json`) |
 | Details: personal best bar and row fade-in | PORTED | rows fade in (`details.rs` `rebuild_rows`); the bar never shows offline (STRONG: `LeaderboardManager` Local passes a null `UserScore`); no oracle timing capture yet |
-| Details: leaderboard scope dropdown | PARTIAL | `song_select/details.rs:11`: "the online scopes are listed but cannot work offline" |
+| Details: leaderboard scope dropdown | PORTED | matches lazer offline: the online scopes are listed and show nothing, only Local has scores (`song_select/details.rs:11`); user agreed 2026-12-08 |
 | Details: score rows | PROVEN | `song_select_score_rows.rs` (`ui/events/song-select-scores.json`) |
 | Score menu (right click on a score) | PROVEN | `song_select_menu_open.rs` (`ui/events/song-select-score-menu.json`) |
 | Context menu on a panel | PORTED | `context_menu.rs` creates the empty closed sub menu after a 100 ms hover (`Menu.openSubmenuFor`); no oracle capture yet |
@@ -118,7 +118,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Mod: Deflate | OUT | Fun mod, out of scope for a practice client |
 | Mod: Muted | OUT | Fun mod, out of scope for a practice client |
 | Mod: Freeze Frame | OUT | Fun mod, out of scope for a practice client |
-| Mod: Touch Device | PARTIAL | pp PROVEN by `pp-mods`; "touch input ... is not modelled, osu-rs has only the mouse" (`tooltip.rs:12`) |
+| Mod: Touch Device | OUT | touch input is not used by this client (mouse and tablet only); the mod can still be picked by hand and its pp is PROVEN by `pp-mods`; user decision 2026-12-08 |
 | Mod: Approach Different | OUT | Fun mod, out of scope for a practice client |
 | Mod: Barrel Roll | OUT | Fun mod, out of scope for a practice client |
 | Mod: Bloom | OUT | Fun mod, out of scope for a practice client |
@@ -277,7 +277,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Background blur | PORTED | the blur it turns on is PROVEN; sigma matches lazer at 1366x768 and 1920x1080: `lazer_select.rs` `the_background_matches_lazers_blurred_background` against `ui/background-blur-{768,big}` |
 | Setting: Background source | PORTED | `main_menu/background.rs`, `osu-app/src/menu_bg.rs` (`BackgroundScreenDefault`): skin or beatmap picture, 500 ms change delay, 800 ms fade; with storyboard = beatmap (storyboards out of scope); tests `menu_bg.rs` |
 | Setting: Gameplay cursor size | PORTED | `settings/sections.rs` |
-| Setting: Show gameplay cursor during touch input | PARTIAL | `tooltip.rs:12`: touch not modelled |
+| Setting: Show gameplay cursor during touch input | OUT | touch input is not used by this client; user decision 2026-12-08 |
 | Setting: Adjust gameplay cursor size automatically | PORTED | `settings/sections.rs` |
 | Setting: Disable Windows key during gameplay | PORTED | `settings/sections.rs` |
 | Setting: Disable clicks during gameplay | PORTED | `settings/sections.rs` |
@@ -286,14 +286,14 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Confine mouse cursor to window | PORTED | `settings/sections.rs` |
 | Setting: Rotate cursor when dragging | PORTED | `settings/sections.rs` |
 | Setting: Cursor sensitivity | PORTED | `settings/sections.rs` |
-| Setting: Tablet area and aspect ratio | PARTIAL | `settings/sections.rs:151`: "osu-rs shows them greyed out" with no tablet |
+| Setting: Tablet area and aspect ratio | OUT | the tablet's own driver sets the area (lazer drives the tablet through OpenTabletDriver); shown greyed out; user decision 2026-12-08 |
 | Setting: Hold-to-confirm activation time | PORTED | `settings/sections.rs` |
 | Setting: Intro sequence | PORTED | `settings/sections.rs`; `lazer_menu.rs` |
 | Setting: Menu cursor size | PORTED | `settings/sections.rs` |
 | Setting: Mod select hotkey style | PORTED | `settings/sections.rs` |
 | Setting: Automatically focus search box in mod select | PORTED | `settings/sections.rs` |
 | Setting: Frame limiter | PORTED | `settings/sections.rs`; `app.rs` |
-| Setting: Threading mode | PARTIAL | `settings/sections.rs` (label only; render thread default off per commit) |
+| Setting: Threading mode | OUT | kept different on purpose: drawing on its own thread is off by default (decision 2026-12-06), the setting is a label only; user decision 2026-12-08 |
 | Setting: Render thread | PORTED | `settings/sections.rs` |
 | Setting: Use hardware acceleration | PORTED | `settings/sections.rs` |
 | Setting: Screen mode | PORTED | `settings/sections.rs` dropdown (Windowed, Borderless, Fullscreen) -> `SettingChange::WindowMode` -> `Settings.display` (`lazer_settings.rs` `apply_change` test) -> `sync_settings` calls `set_fullscreen` when it changes (`game.rs` `display_changed`, `fullscreen_on` mapping tests); exclusive fullscreen with no video mode falls back to borderless. Not opened in a window. Not ported: lazer's resolution / display dropdowns and `FullscreenCapability` note |
