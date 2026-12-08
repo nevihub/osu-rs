@@ -31,6 +31,7 @@ mod player_loader_scroll;
 mod player_loader_slice;
 mod results_pixels;
 mod results_slice;
+mod replay_overlay;
 mod results_sounds;
 mod screen_scaling;
 mod scroll_drag;

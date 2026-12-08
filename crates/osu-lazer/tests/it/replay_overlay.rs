@@ -1,0 +1,138 @@
+//! The replay overlay against the numbers of lazer's source (`ReplayOverlay`, `ReplaySettingsOverlay`, `ScrollingMessage`,
+//! `PlaybackSettings`, `RepeatingButtonBehaviour`). STRONG (read in the source): no oracle golden has a `ReplayPlayer` tree yet
+//! (needs oracle golden).
+
+use osu_lazer::replay_overlay::*;
+use osu_ui::*;
+
+const W: f32 = 1366.0;
+const H: f32 = 768.0;
+
+fn build() -> (Tree, InputManager, ReplayOverlay) {
+    let mut tree = Tree::new();
+    let mut input = InputManager::new();
+    let root = tree.root();
+    tree.set_size(root, v2(W, H));
+    let msg = ReplayMessage { username: "autoplay".into(), title: "Artist - Title [Insane]".into(), date: played_on_text(2026, 12, 7, 20, 5, false) };
+    let ov = ReplayOverlay::new(&mut tree, &mut input, root, &ReplayGlyphs::default(), &msg, true);
+    (tree, input, ov)
+}
+
+fn frame(tree: &mut Tree, input: &mut InputManager, ov: &mut ReplayOverlay, t: f64, inputs: &[Input]) {
+    tree.set_clock_time(ClockId(0), t);
+    input.update(tree, t, inputs);
+    ov.update(tree, input, t, Some(60.0));
+    tree.update();
+    ov.update_after_children(tree);
+    tree.update();
+}
+
+#[test]
+fn constants_are_lazers() {
+    assert_eq!(EXPANDED_WIDTH, 290.0);
+    assert_eq!(BASE_SEEK_AMOUNT, 1000.0);
+    assert_eq!((RATE_MIN, RATE_MAX, RATE_PRECISION), (0.05, 2.0, 0.01));
+    assert_eq!(MESSAGE_Y, 96.0);
+}
+
+#[test]
+fn seek_clamps_to_the_map() {
+    assert_eq!(seek_target(10_000.0, -10.0, 90_000.0), 0.0);
+    assert_eq!(seek_target(10_000.0, 1.0, 90_000.0), 11_000.0);
+    assert_eq!(seek_target(89_500.0, 10.0, 90_000.0), 90_000.0);
+}
+
+#[test]
+fn message_scrolls_left_at_50_px_per_second_and_wraps() {
+    // 16 ms at 0.05 px/ms
+    assert!((scrolling_message_x(100.0, 300.0, 1000.0, 16.0) - 99.2).abs() < 1e-4);
+    // fully left of the container: back to the right edge + 10
+    assert_eq!(scrolling_message_x(-300.0, 300.0, 1000.0, 16.0), 1010.0);
+    assert_eq!(scrolling_message_x(-299.9, 300.0, 1000.0, 0.0), -299.9);
+}
+
+#[test]
+fn played_on_text_formats() {
+    assert_eq!(played_on_text(2026, 12, 7, 20, 5, false), "7 December 2026 8:05 PM");
+    assert_eq!(played_on_text(2026, 1, 31, 0, 30, false), "31 January 2026 12:30 AM");
+    assert_eq!(played_on_text(2026, 12, 7, 20, 5, true), "7 December 2026 20:05");
+}
+
+#[test]
+fn repeat_starts_at_once_and_speeds_up() {
+    let mut r = RepeatState::default();
+    assert_eq!(r.update(0.0, false, true), 0);
+    assert_eq!(r.update(10.0, true, true), 1, "the press clicks at once");
+    assert_eq!(r.update(10.0 + 269.0, true, true), 0, "the next after 300 * 0.9 ms");
+    assert_eq!(r.update(10.0 + 270.0, true, true), 1);
+    // 243 ms later (270 * 0.9)
+    assert_eq!(r.update(10.0 + 270.0 + 243.0, true, true), 1);
+    // released: stops, a new press starts over
+    assert_eq!(r.update(2000.0, false, true), 0);
+    assert_eq!(r.update(2001.0, true, true), 1);
+    // the delay never drops below 80 ms
+    let mut r = RepeatState::default();
+    let mut t = 0.0;
+    let mut clicks = 0;
+    while t < 20_000.0 {
+        clicks += r.update(t, true, true);
+        t += 1.0;
+    }
+    assert!(clicks > 100 && clicks < 20_000 / 79, "{clicks}");
+}
+
+#[test]
+fn drawer_is_contracted_and_opens_with_the_pointer_over_the_button() {
+    let (mut tree, mut input, mut ov) = build();
+    frame(&mut tree, &mut input, &mut ov, 0.0, &[]);
+    frame(&mut tree, &mut input, &mut ov, 16.0, &[]);
+    assert!(!ov.settings.expanded());
+    assert_eq!(tree.draw_size(ov.settings.root).x, 0.0);
+    // the cog hangs left of the drawer, 5 below the HUD's top right elements
+    let cog = tree.screen_space_draw_quad(ov.settings.cog_button()).aabb_float();
+    let c = v2((cog.top_left().x + cog.bottom_right().x) / 2.0, (cog.top_left().y + cog.bottom_right().y) / 2.0);
+    assert!((cog.top_left().y - 65.0).abs() < 1.0, "Y = 60 + Margin 5, got {}", cog.top_left().y);
+    assert!((cog.bottom_right().x - (W - 5.0)).abs() < 1.0, "origin TopRight at the drawer's left edge (the screen's right edge) less Margin 5, got {}", cog.bottom_right().x);
+    // the pointer moves onto the cog: expanded, the width grows to 290 over 500 ms
+    frame(&mut tree, &mut input, &mut ov, 32.0, &[Input::MouseMove(c)]);
+    frame(&mut tree, &mut input, &mut ov, 48.0, &[Input::MouseMove(c + v2(1.0, 0.0))]);
+    assert!(ov.settings.expanded());
+    for i in 0..40 {
+        frame(&mut tree, &mut input, &mut ov, 64.0 + i as f64 * 16.0, &[]);
+    }
+    assert!((tree.draw_size(ov.settings.root).x - EXPANDED_WIDTH).abs() < 0.5, "{}", tree.draw_size(ov.settings.root).x);
+    // the pointer leaves to the left: contracted again
+    frame(&mut tree, &mut input, &mut ov, 900.0, &[Input::MouseMove(v2(100.0, 400.0))]);
+    assert!(!ov.settings.expanded());
+}
+
+#[test]
+fn toggle_setting_fades_the_overlay() {
+    let (mut tree, mut input, mut ov) = build();
+    frame(&mut tree, &mut input, &mut ov, 0.0, &[]);
+    for i in 1..20 {
+        frame(&mut tree, &mut input, &mut ov, i as f64 * 16.0, &[]);
+    }
+    assert!(ov.is_visible(&tree));
+    assert_eq!(tree.node(ov.content()).alpha, 1.0);
+    ov.toggle_settings();
+    for i in 20..40 {
+        frame(&mut tree, &mut input, &mut ov, i as f64 * 16.0, &[]);
+    }
+    assert_eq!(tree.node(ov.content()).alpha, 0.0);
+    assert!(!ov.is_visible(&tree));
+}
+
+#[test]
+fn rate_slider_reports_a_change_once_and_host_writes_are_silent() {
+    let (mut tree, mut input, mut ov) = build();
+    frame(&mut tree, &mut input, &mut ov, 0.0, &[]);
+    ov.set_rate(1.5);
+    frame(&mut tree, &mut input, &mut ov, 16.0, &[]);
+    assert!(ov.take_events().is_empty());
+    ov.settings.playback.rate.set(0.75);
+    frame(&mut tree, &mut input, &mut ov, 32.0, &[]);
+    assert_eq!(ov.take_events(), vec![ReplayOverlayEvent::Rate(0.75)]);
+    frame(&mut tree, &mut input, &mut ov, 48.0, &[]);
+    assert!(ov.take_events().is_empty());
+}

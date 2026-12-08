@@ -36,6 +36,7 @@ pub mod popover;
 pub mod player_loader;
 pub mod playfield;
 pub mod results;
+pub mod replay_overlay;
 pub mod report;
 pub mod resume;
 pub mod rng;

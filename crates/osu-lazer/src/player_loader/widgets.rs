@@ -1023,10 +1023,24 @@ pub struct IconButton {
     pub root: NodeId,
     pub icon: NodeId,
     pub clicked: Rc<Cell<bool>>,
+    /// The left button is down on it (a `repeating` button; `RepeatingButtonBehaviour.OnMouseDown` / `OnMouseUp`).
+    pub held: Rc<Cell<bool>>,
+    /// `IsHovered`
+    pub hovered: Rc<Cell<bool>>,
 }
 
 impl IconButton {
     pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, glyph: Option<Texture>) -> IconButton {
+        IconButton::build(tree, input, env, parent, glyph, false)
+    }
+
+    /// An `IconButton` with a `RepeatingButtonBehaviour` child: the press is tracked in `held` and a click is not reported
+    /// (the owner repeats the action itself, see `osu_lazer::replay_overlay::RepeatState`).
+    pub fn new_repeating(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, glyph: Option<Texture>) -> IconButton {
+        IconButton::build(tree, input, env, parent, glyph, true)
+    }
+
+    fn build(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, glyph: Option<Texture>, repeating: bool) -> IconButton {
         let root = named(tree, parent, "IconButton");
         tree.set_size(root, v2(30.0, 30.0));
         add_hover_sounds(tree, input, root, HoverSampleSet::Default, true, env.playback.clone(), Rc::new(Cell::new(true)));
@@ -1048,26 +1062,41 @@ impl IconButton {
         tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
         let clicked = Rc::new(Cell::new(false));
         let c = clicked.clone();
+        let held = Rc::new(Cell::new(false));
+        let hovered = Rc::new(Cell::new(false));
+        let (h, hv) = (held.clone(), hovered.clone());
         input.set_handler(
             root,
             Box::new(move |tree, _ctx, ev| match &ev.kind {
                 EventKind::Hover => {
+                    hv.set(true);
                     tree.apply_op(icon, Op::FadeColour { colour: ColourInfo::from_color4(Color4::WHITE), duration: 500.0, easing: Easing::OutQuint });
                     tree.apply_op(hover, Op::FadeTo { alpha: 1.0, duration: 500.0, easing: Easing::OutQuint });
                     true
                 }
                 EventKind::HoverLost => {
+                    hv.set(false);
                     tree.apply_op(hover, Op::FadeTo { alpha: 0.0, duration: 500.0, easing: Easing::OutQuint });
                     false
                 }
-                EventKind::Click { .. } => {
+                // RepeatingButtonBehaviour.OnMouseDown returns true; OnMouseUp ends the repeat
+                EventKind::MouseDown { button: MouseButton::Left, .. } if repeating => {
+                    h.set(true);
+                    true
+                }
+                EventKind::MouseUp { button: MouseButton::Left, .. } if repeating => {
+                    h.set(false);
+                    false
+                }
+                EventKind::Click { .. } if !repeating => {
                     c.set(true);
                     true
                 }
+                EventKind::Click { .. } => true,
                 _ => false,
             }),
         );
-        IconButton { root, icon, clicked }
+        IconButton { root, icon, clicked, held, hovered }
     }
 }
 
