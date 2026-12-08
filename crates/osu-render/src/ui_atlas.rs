@@ -51,6 +51,8 @@ pub(crate) struct UiPage {
     global: u32,
     /// Levels 0 to 2 as they are on the GPU (level 3 is written without a copy kept): the pixels the next level is made from.
     levels: [Vec<u8>; 3],
+    /// Width and height of level 0 of `levels` (what the page needs, powers of two like the GPU window; level k is `>> k`).
+    cpu: [usize; 2],
     /// Pictures on the page not yet removed.
     live: u32,
 }
@@ -95,7 +97,7 @@ fn downsample(src: &[u8], dst: &mut [u8], dw: usize, rect: Rect) {
 
 /// framework: BackingAtlasTexture.SetData on the level-0 copy of a page: the padding of the `w` x `h` picture at (`x`, `y`),
 /// then the picture. Returns the rectangle written (the picture and its padding, clipped to the page).
-fn write_block(l0: &mut [u8], rgba: &[u8], (x, y, w, h): (usize, usize, usize, usize), wrap: (Wrap, Wrap)) -> Rect {
+fn write_block(l0: &mut [u8], stride: usize, rgba: &[u8], (x, y, w, h): (usize, usize, usize, usize), wrap: (Wrap, Wrap)) -> Rect {
     let (alpha_s, alpha_t) = (keeps_alpha(wrap.0), keeps_alpha(wrap.1));
     let pad = PAD as usize;
     let src = |sx: usize, sy: usize| -> [u8; 4] { rgba[(sy * w + sx) * 4..(sy * w + sx) * 4 + 4].try_into().expect("4 bytes") };
@@ -107,7 +109,7 @@ fn write_block(l0: &mut [u8], rgba: &[u8], (x, y, w, h): (usize, usize, usize, u
         if cx1 <= cx0 || cy1 <= cy0 { [0, 0, 0, 0] } else { [cx0 as usize, cy0 as usize, cx1 as usize, cy1 as usize] }
     };
     let put = |l0: &mut [u8], px: usize, py: usize, p: [u8; 4]| {
-        let i = (py * PAGE_PX + px) * 4;
+        let i = (py * stride + px) * 4;
         l0[i..i + 4].copy_from_slice(&p);
     };
     let (xi, yi, wi, hi, padi) = (x as i64, y as i64, w as i64, h as i64, pad as i64);
@@ -151,7 +153,7 @@ fn write_block(l0: &mut [u8], rgba: &[u8], (x, y, w, h): (usize, usize, usize, u
     }
     // the picture itself
     for row in 0..h {
-        let d = ((y + row) * PAGE_PX + x) * 4;
+        let d = ((y + row) * stride + x) * 4;
         l0[d..d + w * 4].copy_from_slice(&rgba[row * w * 4..(row + 1) * w * 4]);
     }
     clip(xi - padi, yi - padi, xi + wi + padi, yi + hi + padi)
@@ -170,6 +172,27 @@ fn make_page_texture(device: &wgpu::Device, size: [u32; 2]) -> (wgpu::Texture, w
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     (texture, view)
+}
+
+impl UiPage {
+    /// Makes the CPU levels cover texels up to `need` (x, y): the next powers of two, as the GPU window; rows are laid out again.
+    fn reshape_cpu(&mut self, need: [usize; 2]) {
+        let [w, h] = need.map(|v| v.min(PAGE_PX).next_power_of_two().clamp(MIN_WINDOW as usize, PAGE_PX));
+        let [ow, oh] = self.cpu;
+        if w <= ow && h <= oh {
+            return;
+        }
+        let (nw, nh) = (w.max(ow), h.max(oh));
+        for (k, lv) in self.levels.iter_mut().enumerate() {
+            let (sw, sh, dw, dh) = (ow >> k, oh >> k, nw >> k, nh >> k);
+            let mut n = vec![0u8; dw * dh * 4];
+            for y in 0..sh {
+                n[y * dw * 4..(y * dw + sw) * 4].copy_from_slice(&lv[y * sw * 4..(y * sw + sw) * 4]);
+            }
+            *lv = n;
+        }
+        self.cpu = [nw, nh];
+    }
 }
 
 impl UiAtlas {
@@ -210,8 +233,9 @@ impl UiAtlas {
             return (slot, false);
         }
         let (texture, view) = make_page_texture(device, [MIN_WINDOW; 2]);
-        let levels = [vec![0u8; PAGE_PX * PAGE_PX * 4], vec![0u8; PAGE_PX * PAGE_PX], vec![0u8; PAGE_PX * PAGE_PX / 4]];
-        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(MIN_WINDOW, MIN_WINDOW, 4, MIP_LEVELS)), size: [0; 2], bounds: [0, 0, 0, 0], texture, view, global, levels, live: 0 });
+        let m = MIN_WINDOW as usize;
+        let levels = [vec![0u8; m * m * 4], vec![0u8; m * m], vec![0u8; m * m / 4]];
+        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(MIN_WINDOW, MIN_WINDOW, 4, MIP_LEVELS)), size: [0; 2], bounds: [0, 0, 0, 0], texture, view, global, levels, cpu: [m, m], live: 0 });
         let slot = match self.pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.pages[i] = page;
@@ -225,7 +249,7 @@ impl UiAtlas {
         self.by_global.insert(global, slot);
         // framework: TextureAtlas.Reset writes a white pixel with Repeat padding at (0, 0)
         // (only the page's copy: a window that reaches (0, 0) is written whole from the copy)
-        write_block(&mut self.pages[slot].as_mut().expect("just made").levels[0], &[255; 4], (0, 0, 1, 1), (Wrap::Repeat, Wrap::Repeat));
+        write_block(&mut self.pages[slot].as_mut().expect("just made").levels[0], m, &[255; 4], (0, 0, 1, 1), (Wrap::Repeat, Wrap::Repeat));
         (slot, true)
     }
 
@@ -250,18 +274,20 @@ impl UiAtlas {
                 wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
             );
         };
-        write(queue, 0, rect, PAGE_PX, &page.levels[0], &mut self.scratch);
+        let [cw, ch] = page.cpu;
+        write(queue, 0, rect, cw, &page.levels[0], &mut self.scratch);
         let mut r = rect;
         for level in 1..MIP_LEVELS as usize {
             // the cells of this level that the changed texels of the level above fall in
             r = [r[0] / 2, r[1] / 2, r[2].div_ceil(2), r[3].div_ceil(2)];
-            let dw = PAGE_PX >> level;
+            let dw = cw >> level;
             if level < 3 {
                 let (above, here) = page.levels.split_at_mut(level);
                 downsample(&above[level - 1], &mut here[0], dw, r);
                 write(queue, level as u32, r, dw, &page.levels[level], &mut self.scratch);
             } else {
-                self.level3.resize(dw * dw * 4, 0);
+                // level 3 is written without a copy kept; its scratch is reused from upload to upload
+                self.level3.resize(dw * (ch >> 3) * 4, 0);
                 downsample(&page.levels[2], &mut self.level3, dw, r);
                 write(queue, 3, r, dw, &self.level3, &mut self.scratch);
             }
@@ -280,7 +306,9 @@ impl UiAtlas {
         let (x, y) = (data.place.x as usize, data.place.y as usize);
         let page = self.pages[slot].as_mut()?;
         page.live += 1;
-        let rect = write_block(&mut page.levels[0], &data.rgba, (x, y, w, h), (data.wrap_s, data.wrap_t));
+        page.reshape_cpu([x + w + PAD as usize + REACH as usize, y + h + PAD as usize + REACH as usize]);
+        let stride = page.cpu[0];
+        let rect = write_block(&mut page.levels[0], stride, &data.rgba, (x, y, w, h), (data.wrap_s, data.wrap_t));
         let remade = self.fit(device, queue, slot, rect);
         let s = UI_PAGE as f32;
         let (fx, fy) = (x as f32, y as f32);
@@ -338,7 +366,7 @@ impl UiAtlas {
             upload(level, nw as u32, nh as u32, &out);
             (lw, lh, above) = (nw, nh, out);
         }
-        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS)), size: [w, h], bounds: [0; 4], texture, view, global: STANDALONE, levels: [Vec::new(), Vec::new(), Vec::new()], live: 1 });
+        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS)), size: [w, h], bounds: [0; 4], texture, view, global: STANDALONE, levels: [Vec::new(), Vec::new(), Vec::new()], cpu: [0; 2], live: 1 });
         let slot = match self.pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.pages[i] = page;
@@ -395,7 +423,7 @@ mod tests {
             }
         }
         let mut page = vec![0u8; PAGE_PX * PAGE_PX * 4];
-        let r = write_block(&mut page, &rgba, (30, 40, 4, 2), (Wrap::None, Wrap::None));
+        let r = write_block(&mut page, PAGE_PX, &rgba, (30, 40, 4, 2), (Wrap::None, Wrap::None));
         assert_eq!(r, [18, 28, 46, 54]);
         let px = |x: usize, y: usize| -> [u8; 4] { page[(y * PAGE_PX + x) * 4..(y * PAGE_PX + x) * 4 + 4].try_into().unwrap() };
         // left padding: the left edge colour, alpha 0
@@ -411,7 +439,7 @@ mod tests {
         assert_eq!(px(31, 41), [10, 20, 30, 255]);
         // with Repeat the padding keeps alpha
         let mut page = vec![0u8; PAGE_PX * PAGE_PX * 4];
-        write_block(&mut page, &rgba, (30, 40, 4, 2), (Wrap::Repeat, Wrap::Repeat));
+        write_block(&mut page, PAGE_PX, &rgba, (30, 40, 4, 2), (Wrap::Repeat, Wrap::Repeat));
         assert_eq!(page[(40 * PAGE_PX + 25) * 4 + 3], 255);
     }
 }

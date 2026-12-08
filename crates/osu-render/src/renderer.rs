@@ -1198,7 +1198,11 @@ impl Renderer {
         if p.size != PAGE_SIZE || (need_x <= p.texture.width() && need_y <= p.texture.height()) {
             return;
         }
-        let (w, h) = (p.texture.width().max(need_x.next_power_of_two()).min(PAGE_SIZE), p.texture.height().max(need_y.next_power_of_two()).min(PAGE_SIZE));
+        // Powers of two only: a texel position divided by a power of two is exact, so every picture samples as before. (Sizes
+        // that are a multiple of 256, e.g. 2560 for pictures needing 2346 x 2484, shift bilinear weights by 1/256 in
+        // `a_page_grows_with_its_pictures_and_keeps_pixels`.) One jump to the size needed, never a chain through every step.
+        let fit = |cur: u32, need: u32| cur.max(need.next_power_of_two()).min(PAGE_SIZE);
+        let (w, h) = (fit(p.texture.width(), need_x), fit(p.texture.height(), need_y));
         let (texture, view) = self.make_page_texture(w, h);
         if fill::log_level() > 0 {
             println!("fill: image page {index} grows to {w}x{h} (need {need_x}x{need_y})");
@@ -1211,6 +1215,8 @@ impl Renderer {
             old.texture.size(),
         );
         self.queue.submit([encoder.finish()]);
+        // dropped, not destroyed: a pass of this frame may have recorded a bind group with it (`Scene::under` before the main scene),
+        // and wgpu frees it once that work is done
         old.texture = texture;
         old.view = view;
         old._mem.set(texture_bytes(w, h, 4, 1));
