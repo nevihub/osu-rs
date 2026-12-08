@@ -23,6 +23,8 @@ def texts(content):
                 yield part.get("text", "")
 
 
+MACHINE = ("The user linked ", "Linking ", "Note: the T3 server restarted", "You are in a side chat")
+
 MID_TASK = re.compile(r"The user sent a new message while you were working:\s*(.*?)\s*This is how Claude Code surfaces", re.S)
 
 
@@ -43,6 +45,9 @@ def own_words(text):
     if not t or t.startswith("<") or "SYSTEM NOTIFICATION" in t or t.startswith("Base directory for this skill"):
         return None
     if t.startswith("Goal check-in") or t.startswith("Delegated task") or t.startswith("This session is being continued"):
+        return None
+    # T3 Code notes and agent-to-agent briefs are not the user's words
+    if t.startswith(MACHINE) or "sent this message, not the user." in t[:200] or t.startswith("[Request interrupted"):
         return None
     comments = re.findall(r'"comment":\s*"((?:[^"\\]|\\.)*)"', t)
     head = re.sub(r"<assistant_citations>.*?</assistant_citations>", "", t, flags=re.S)
