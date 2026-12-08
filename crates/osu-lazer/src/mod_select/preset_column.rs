@@ -4,8 +4,7 @@
 //!
 //! The add button opens `AddPresetPopover` (`add_preset.rs`). shortcut: the
 //! "Edit..." item of a panel's menu is greyed out (`EditPresetPopover` is not ported), presets of lazer's own are read-only so their "Delete"
-//! is greyed out too, and the search box does not filter the preset panels (lazer's `FilterTerms`: see `ModPreset::filter_terms`). The
-//! tooltip (`ModPresetTooltip`) is not built. Upgrade with the popovers.
+//! is greyed out too. The tooltip (`ModPresetTooltip`) is not built. Upgrade with the popovers.
 
 use super::model::*;
 use super::overlay::{build_column_shell, Column, ModSelectEnv};
@@ -124,6 +123,15 @@ impl PresetColumn {
 
     pub(super) fn presets(&self) -> &[ModPreset] {
         &self.presets
+    }
+
+    /// lazer: ModPresetPanel.cs ModPresetPanel.getFilterTerms; SearchContainer.matchSubTree.
+    pub(super) fn filter(&mut self, tree: &mut Tree, terms: &[&str]) {
+        for (entry, preset) in self.entries.iter_mut().zip(&self.presets) {
+            let filter = preset.filter_terms();
+            let visible = terms.iter().all(|term| filter.iter().any(|value| value.to_lowercase().contains(&term.to_lowercase())));
+            entry.panel.set_visible(tree, visible);
+        }
     }
 
     /// `asyncLoadPanels`: the panels for `presets` (best loaded at once here), the column wide when there are any.

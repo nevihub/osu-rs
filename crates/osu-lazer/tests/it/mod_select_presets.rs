@@ -82,6 +82,25 @@ fn panel_of(h: &SongSelectHost, name: &str) -> NodeId {
 }
 
 #[test]
+fn search_filters_presets_by_name_description_and_mods() {
+    let Some(mut h) = host() else { return };
+    h.set_presets(vec![
+        lazer_preset("First", "night practice", r#"[{"acronym":"HD"}]"#).unwrap(),
+        lazer_preset("Second", "day practice", r#"[{"acronym":"HR"}]"#).unwrap(),
+    ]);
+    let mut t = 0.0;
+    run(&mut h, &mut t, 500.0);
+    h.open_mods(&[], ORACLE_MAP);
+    run(&mut h, &mut t, 2500.0);
+    let first = panel_of(&h, "First");
+    let second = panel_of(&h, "Second");
+    h.type_text("night hidden");
+    run(&mut h, &mut t, 100.0);
+    assert_eq!(h.tree.node(first).alpha, 1.0);
+    assert_eq!(h.tree.node(second).alpha, 0.0);
+}
+
+#[test]
 fn preset_panels_select_add_and_delete() {
     let Some(mut h) = host() else { return };
     let lazer = lazer_preset("HDDT", "from lazer", r#"[{"acronym":"HD"},{"acronym":"DT"}]"#).unwrap();

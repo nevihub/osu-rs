@@ -610,6 +610,8 @@ impl ModSelect {
         presets.sort_by_cached_key(|p| p.name.to_lowercase());
         if let Some(col) = self.preset.as_mut() {
             col.set_presets(tree, input, presets);
+            let terms: Vec<&str> = self.applied_term.split(' ').filter(|t| !t.is_empty()).collect();
+            col.filter(tree, &terms);
         }
     }
 
@@ -1677,6 +1679,9 @@ impl ModSelect {
     fn apply_search_term(&mut self, tree: &mut Tree) {
         let term = self.search.text().to_string();
         let terms: Vec<&str> = term.split(' ').filter(|t| !t.is_empty()).collect();
+        if let Some(col) = self.preset.as_mut() {
+            col.filter(tree, &terms);
+        }
         for (ci, ty) in self.column_types.iter().enumerate() {
             let defs: Vec<&'static ModDef> = ModDef::of_type(*ty).collect();
             for (pi, def) in defs.iter().enumerate() {
