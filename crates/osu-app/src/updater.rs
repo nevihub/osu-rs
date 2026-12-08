@@ -177,6 +177,8 @@ struct Ui {
     ready: Option<NotificationId>,
     /// the toasts whose click shows a file (a saved screenshot): `Notification.Activated`
     files: Vec<(NotificationId, std::path::PathBuf)>,
+    /// the toasts whose click opens a Windows settings page (a startup tip)
+    links: Vec<(NotificationId, &'static str)>,
 }
 
 impl Ui {
@@ -221,6 +223,7 @@ impl Ui {
             downloading: None,
             ready: None,
             files: Vec::new(),
+            links: Vec::new(),
         })
     }
 
@@ -427,6 +430,20 @@ pub fn post_simple(text: &str, file: Option<std::path::PathBuf>, size: [f32; 2])
     })
 }
 
+/// Posts a startup tip as its own `SimpleNotification`. A click opens `link` (an `ms-settings:` page) and closes the toast
+/// (lazer: `Activated = () => { ...; return true; }`). Returns false when the notifications could not be set up.
+pub fn post_tip(text: &str, link: Option<&'static str>, size: [f32; 2]) -> bool {
+    with(|st| {
+        let Some(ui) = st.ensure_ui(size) else { return false };
+        let icon = ui.overlay.glyphs().info_circle.clone();
+        let id = ui.post(NotificationSpec::simple(text, icon));
+        if let Some(l) = link {
+            ui.links.push((id, l));
+        }
+        true
+    })
+}
+
 /// The window's owner calls this every frame. Turns what the worker reported into notifications (not during a play: lazer's
 /// `runOutsideOfGameplay`) and what the player did with them into actions. Returns true when the player clicked "Update ready to install"
 /// and the game should quit now.
@@ -451,6 +468,10 @@ pub fn frame(in_gameplay: bool, size: [f32; 2]) -> bool {
                 }
                 // the click on a screenshot's toast: the file in the file explorer
                 NotificationEvent::Activated(id) => {
+                    if let Some(at) = ui.links.iter().position(|(i, _)| *i == id) {
+                        let (_, link) = ui.links.remove(at);
+                        crate::startup_tips::open_settings_page(link);
+                    }
                     if let Some(at) = ui.files.iter().position(|(i, _)| *i == id) {
                         let (_, file) = ui.files.remove(at);
                         crate::screenshot::present_file(&file);
@@ -476,6 +497,7 @@ pub fn frame(in_gameplay: bool, size: [f32; 2]) -> bool {
                 }
                 NotificationEvent::Closed(id) => {
                     ui.files.retain(|(i, _)| *i != id);
+                    ui.links.retain(|(i, _)| *i != id);
                     if Some(id) == ui.ready {
                         ui.ready = None;
                     }

@@ -26,6 +26,36 @@ pub struct Facts {
     pub power_saver: Option<bool>,
     /// The output delay the sound clock uses (`AudioStats::output_delay_ms`), once it has been steady for a second while music plays.
     pub clock_delay_ms: Option<f64>,
+    /// The PC has a battery (a laptop or tablet).
+    pub has_battery: Option<bool>,
+    /// The Windows power mode slider is on "Best performance".
+    pub best_performance: Option<bool>,
+    /// The display mode setting is windowed or borderless (not exclusive fullscreen).
+    pub display_windowed: Option<bool>,
+    /// The one-time fullscreen tip has been shown before.
+    pub fullscreen_tip_seen: bool,
+}
+
+/// One tip: its text, and the Windows settings page a click on it opens (`None`: nothing to open).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tip {
+    pub text: String,
+    pub link: Option<&'static str>,
+}
+
+const LINK_POWER: &str = "ms-settings:powersleep";
+const LINK_GRAPHICS: &str = "ms-settings:display-advancedgraphics";
+const LINK_SOUND: &str = "ms-settings:sound";
+
+/// Opens a Windows settings page (`ms-settings:` links only). It only starts the Settings app.
+pub fn open_settings_page(link: &str) {
+    if !link.starts_with("ms-settings:") {
+        return;
+    }
+    #[cfg(windows)]
+    if let Err(e) = std::process::Command::new("explorer").arg(link).spawn() {
+        crate::diag_warn!("cannot open {link}: {e}");
+    }
 }
 
 /// The two GPUs of a hybrid PC, as Windows names them.
@@ -86,27 +116,41 @@ pub fn steady_delay(samples: &[f64]) -> Option<f64> {
     Some(v[v.len() / 2])
 }
 
-/// The notices for these facts, in a fixed order (sound, GPU, power).
-pub fn notices(f: &Facts) -> Vec<String> {
+/// The tips for these facts, in a fixed order (sound, GPU, power, display).
+pub fn tips(f: &Facts) -> Vec<Tip> {
     let mut out = Vec::new();
+    let mut add = |text: String, link: Option<&'static str>| out.push(Tip { text, link });
     if f.bluetooth_output == Some(true) {
-        out.push(bluetooth_text(f.clock_delay_ms));
+        add(bluetooth_text(f.clock_delay_ms), Some(LINK_SOUND));
     }
     if integrated_in_use(f) == Some(true)
         && let Some(h) = &f.hybrid
     {
-        out.push(format!(
-            "osu-rs is running on the power-saving GPU ({}) although this PC also has {}. Set osu-rs to High performance in Windows Settings > System > Display > Graphics.",
-            h.integrated.trim(),
-            h.discrete.trim()
-        ));
+        add(
+            format!(
+                "osu-rs is running on the power-saving GPU ({}) although this PC also has {}. Set osu-rs to High performance in Windows Settings > System > Display > Graphics.",
+                h.integrated.trim(),
+                h.discrete.trim()
+            ),
+            Some(LINK_GRAPHICS),
+        );
     }
     if f.on_battery == Some(true) {
-        out.push("This PC is running on battery, which can lower the frame rate and make timing less steady. Plug it in, or choose a performance power mode.".to_string());
+        add("This PC is running on battery, which can lower the frame rate and make timing less steady. Plug it in, or choose a performance power mode.".to_string(), Some(LINK_POWER));
     } else if f.power_saver == Some(true) {
-        out.push("Windows is in a power saving mode, which can lower the frame rate and make timing less steady. Choose a performance power mode in Windows Settings > System > Power.".to_string());
+        add("Windows is in a power saving mode, which can lower the frame rate and make timing less steady. Choose a performance power mode in Windows Settings > System > Power.".to_string(), Some(LINK_POWER));
+    } else if f.on_battery == Some(false) && f.has_battery == Some(true) && f.best_performance == Some(false) {
+        add("Good, this PC is plugged in. Setting the Windows power mode to Best performance (Settings > System > Power) gives more frames.".to_string(), Some(LINK_POWER));
+    }
+    if f.display_windowed == Some(true) && !f.fullscreen_tip_seen {
+        add("Exclusive fullscreen gives the most frames and the lowest latency. Set Display mode to Fullscreen in Options > Graphics. This tip shows once.".to_string(), None);
     }
     out
+}
+
+/// The tip texts, in order.
+pub fn notices(f: &Facts) -> Vec<String> {
+    tips(f).into_iter().map(|t| t.text).collect()
 }
 
 /// The notices as the one line the player sees (`None` when there is nothing to say).
@@ -128,6 +172,9 @@ pub fn report(f: &Facts, ms: f64) -> serde_json::Value {
         "integrated_gpu_in_use": tri(integrated_in_use(f)),
         "on_battery": tri(f.on_battery),
         "power_saver": tri(f.power_saver),
+        "has_battery": tri(f.has_battery),
+        "best_performance_mode": tri(f.best_performance),
+        "display_windowed": tri(f.display_windowed),
         "check_ms": (ms * 1000.0).round() / 1000.0,
     })
 }
@@ -199,7 +246,14 @@ pub fn observe_delay(delay_ms: f64, playing: bool) {
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    facts: Facts { bluetooth_output: None, hybrid: None, adapter_in_use: None, on_battery: None, power_saver: None, clock_delay_ms: None },
+    facts: Facts { bluetooth_output: None, hybrid: None, adapter_in_use: None, on_battery: None,
+        power_saver: None,
+        clock_delay_ms: None,
+        has_battery: None,
+        best_performance: None,
+        display_windowed: None,
+        fullscreen_tip_seen: false,
+    },
     probed: false,
     adapter: false,
     done: false,
@@ -229,6 +283,8 @@ pub fn start() {
                 s.facts.hybrid = found.hybrid;
                 s.facts.on_battery = found.on_battery;
                 s.facts.power_saver = found.power_saver;
+                s.facts.has_battery = found.has_battery;
+                s.facts.best_performance = found.best_performance;
                 s.ms = ms;
                 s.probed = true;
                 WATCH.store(s.facts.bluetooth_output == Some(true), Ordering::Relaxed);
@@ -260,22 +316,36 @@ fn update() {
     if ready {
         WATCH.store(false, Ordering::Relaxed);
     }
+    let settings = crate::settings::current();
+    s.facts.display_windowed = Some(settings.display != crate::settings::DisplayMode::Fullscreen);
+    s.facts.fullscreen_tip_seen = settings.fullscreen_tip_seen;
     let facts = s.facts.clone();
     // written under the lock, so an older snapshot can never land after a newer one
     crate::diag::session_set("startup_checks", report(&facts, s.ms));
     drop(s);
-    if ready
-        && crate::settings::current().startup_tips
-        && let Some(line) = one_line(&facts)
-    {
-        crate::session::post_plain_notice(line);
+    if ready && settings.startup_tips {
+        let tips = tips(&facts);
+        if tips.iter().any(|t| t.link.is_none()) && facts.display_windowed == Some(true) {
+            crate::settings::update(|s| s.fullscreen_tip_seen = true);
+        }
+        for t in tips {
+            crate::session::post_tip(t.text, t.link);
+        }
     }
 }
 
 #[cfg(windows)]
 fn probe() -> Facts {
-    let (on_battery, power_saver) = win::power();
-    Facts { bluetooth_output: win::bluetooth_output(), hybrid: win::hybrid(), adapter_in_use: None, on_battery, power_saver, clock_delay_ms: None }
+    let p = win::power();
+    Facts {
+        bluetooth_output: win::bluetooth_output(),
+        hybrid: win::hybrid(),
+        on_battery: p.on_battery,
+        power_saver: p.saver,
+        has_battery: p.has_battery,
+        best_performance: p.best_performance,
+        ..Facts::default()
+    }
 }
 
 #[cfg(not(windows))]
@@ -296,6 +366,9 @@ mod win {
     const POWER_SAVER_SCHEME: GUID = GUID::from_u128(0xa1841308_3541_4fab_bc81_f71556f20b4a);
     /// The "Best power efficiency" power mode (an overlay on the plan, Windows 10 1709 and later).
     const BEST_EFFICIENCY_OVERLAY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
+
+    /// The "Best performance" power mode.
+    const BEST_PERFORMANCE_OVERLAY: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
 
     /// Whether the default sound output sits on a Bluetooth device: the endpoint's topology connector says which
     /// device it is wired to, and Bluetooth ones are `bthenum` / `bthle...` instances.
@@ -346,8 +419,16 @@ mod win {
         }
     }
 
-    /// (on battery, power saver on).
-    pub fn power() -> (Option<bool>, Option<bool>) {
+    /// What the power calls found.
+    pub struct Power {
+        pub on_battery: Option<bool>,
+        pub saver: Option<bool>,
+        pub has_battery: Option<bool>,
+        pub best_performance: Option<bool>,
+    }
+
+    /// The power calls: on battery, power saver on, has a battery, power mode is Best performance.
+    pub fn power() -> Power {
         unsafe {
             let mut st = SYSTEM_POWER_STATUS::default();
             let status = GetSystemPowerStatus(&mut st).is_ok();
@@ -361,6 +442,8 @@ mod win {
             } else {
                 None
             };
+            // BatteryFlag: 128 no system battery, 255 unknown.
+            let has_battery = if status && st.BatteryFlag != 255 { Some(st.BatteryFlag & 128 == 0) } else { None };
             // SystemStatusFlag bit 0: battery saver is on.
             let mut known = Vec::new();
             if status {
@@ -371,7 +454,8 @@ mod win {
                 known.push(*p == POWER_SAVER_SCHEME);
                 let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(p.cast())));
             }
-            if let Some(o) = overlay() {
+            let mode = overlay();
+            if let Some(o) = mode {
                 known.push(o == BEST_EFFICIENCY_OVERLAY);
             }
             let saver = if known.iter().any(|&b| b) {
@@ -381,7 +465,7 @@ mod win {
             } else {
                 None
             };
-            (on_battery, saver)
+            Power { on_battery, saver, has_battery, best_performance: mode.map(|o| o == BEST_PERFORMANCE_OVERLAY) }
         }
     }
 
@@ -426,7 +510,7 @@ mod tests {
 
     #[test]
     fn all_clear_says_nothing() {
-        let f = Facts { bluetooth_output: Some(false), hybrid: None, adapter_in_use: Some("NVIDIA".into()), on_battery: Some(false), power_saver: Some(false), clock_delay_ms: None };
+        let f = Facts { bluetooth_output: Some(false), hybrid: None, adapter_in_use: Some("NVIDIA".into()), on_battery: Some(false), power_saver: Some(false), ..Facts::default() };
         assert!(notices(&f).is_empty());
     }
 
@@ -485,7 +569,7 @@ mod tests {
 
     #[test]
     fn several_together_are_one_line_in_a_fixed_order() {
-        let f = Facts { bluetooth_output: Some(true), hybrid: hybrid(), adapter_in_use: Some("Intel(R) UHD Graphics".into()), on_battery: Some(true), power_saver: None, clock_delay_ms: None };
+        let f = Facts { bluetooth_output: Some(true), hybrid: hybrid(), adapter_in_use: Some("Intel(R) UHD Graphics".into()), on_battery: Some(true), ..Facts::default() };
         assert_eq!(notices(&f).len(), 3);
         let line = one_line(&f).unwrap();
         let (b, g, p) = (line.find("Bluetooth").unwrap(), line.find("power-saving GPU").unwrap(), line.find("battery").unwrap());
@@ -504,6 +588,62 @@ mod tests {
         // The checks run off the main thread, so this bound only catches a hang; 500 ms failed on a PC loaded by
         // parallel builds while the same probe took 0.3 s alone.
         assert!(ms < 2000.0, "{ms}");
+    }
+
+    #[test]
+    fn plugged_in_but_not_best_performance_on_a_laptop() {
+        let f = Facts { on_battery: Some(false), has_battery: Some(true), best_performance: Some(false), power_saver: Some(false), ..Facts::default() };
+        let t = tips(&f);
+        assert_eq!(t.len(), 1);
+        assert!(t[0].text.contains("plugged in") && t[0].text.contains("Best performance"), "{t:?}");
+        assert_eq!(t[0].link, Some("ms-settings:powersleep"));
+        assert!(tips(&Facts { best_performance: Some(true), ..f.clone() }).is_empty());
+        assert!(tips(&Facts { has_battery: Some(false), ..f.clone() }).is_empty());
+        assert!(tips(&Facts { has_battery: None, ..f.clone() }).is_empty());
+        assert!(tips(&Facts { best_performance: None, ..f.clone() }).is_empty());
+        assert!(tips(&Facts { on_battery: None, ..f.clone() }).is_empty());
+        let battery = tips(&Facts { on_battery: Some(true), ..f });
+        assert_eq!(battery.len(), 1);
+        assert!(battery[0].text.contains("battery"));
+    }
+
+    #[test]
+    fn the_fullscreen_tip_is_for_windowed_modes_and_only_once() {
+        let f = Facts { display_windowed: Some(true), ..Facts::default() };
+        let t = tips(&f);
+        assert_eq!(t.len(), 1);
+        assert!(t[0].text.contains("Display mode") && t[0].text.contains("Options > Graphics") && t[0].link.is_none());
+        assert!(tips(&Facts { fullscreen_tip_seen: true, ..f }).is_empty());
+        assert!(tips(&Facts { display_windowed: Some(false), ..Facts::default() }).is_empty());
+        assert!(tips(&Facts::default()).is_empty());
+    }
+
+    #[test]
+    fn each_tip_has_its_settings_page() {
+        let f = Facts { bluetooth_output: Some(true), hybrid: hybrid(), adapter_in_use: Some("Intel(R) UHD Graphics".into()), on_battery: Some(true), display_windowed: Some(true), ..Facts::default() };
+        let links: Vec<_> = tips(&f).iter().map(|t| t.link).collect();
+        assert_eq!(links, [Some("ms-settings:sound"), Some("ms-settings:display-advancedgraphics"), Some("ms-settings:powersleep"), None]);
+        assert_eq!(notices(&f).len(), 4);
+    }
+
+    #[test]
+    fn every_tip_is_queued_as_its_own_notification() {
+        while crate::session::take_menu_notice().is_some() {}
+        let f = Facts { bluetooth_output: Some(true), on_battery: Some(true), display_windowed: Some(true), ..Facts::default() };
+        for t in tips(&f) {
+            crate::session::post_tip(t.text, t.link);
+        }
+        let mut got = Vec::new();
+        while let Some(n) = crate::session::take_menu_notice() {
+            got.push(n);
+        }
+        assert_eq!(got.len(), 3);
+        assert_eq!(got.iter().filter(|(_, l)| l.is_some()).count(), 2);
+    }
+
+    #[test]
+    fn only_settings_links_open() {
+        open_settings_page("https://example.com");
     }
 
     #[test]

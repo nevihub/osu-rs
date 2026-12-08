@@ -115,3 +115,16 @@ fn a_running_play_refuses_the_panel_and_closes_it() {
     assert!(!updater::panel_visible(), "a play that starts hides it");
     updater::set_activation_disabled(false);
 }
+
+#[test]
+fn each_startup_tip_is_its_own_notification() {
+    if !assets() {
+        return skipped!("lazer's extracted resources");
+    }
+    let before = updater::unread_count();
+    let size = [WINDOW.0 as f32, WINDOW.1 as f32];
+    assert!(updater::post_tip("Plugged in, but not best performance.", Some("ms-settings:powersleep"), size));
+    assert!(updater::post_tip("Exclusive fullscreen gives the most frames.", None, size));
+    updater::paint(&mut Scene::new(), WINDOW);
+    assert_eq!(updater::unread_count(), before + 2);
+}

@@ -292,6 +292,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// Say once at startup, in one line, when the PC is set up in a way that hurts osu! (Bluetooth sound, integrated GPU, battery). Default on.
     pub startup_tips: bool,
+    /// The one-time "exclusive fullscreen gives the most frames" tip has been shown (osu-rs's own). Default off.
+    pub fullscreen_tip_seen: bool,
     /// "Browse skins" opens the skin site in a panel inside the game (WebView2); off opens the system browser. Default on.
     pub skin_browser: bool,
     /// The release stream (lazer: `OsuSetting.ReleaseStream`): `true` also offers the `-beta` releases, `false` only the others.
@@ -384,6 +386,7 @@ impl Default for Settings {
             prefer_24_hour: true,
             check_updates: true,
             startup_tips: true,
+            fullscreen_tip_seen: false,
             skin_browser: true,
             release_beta: true,
             screenshot_png: false,
@@ -485,6 +488,7 @@ impl Settings {
             "prefer_24_hour_time": self.prefer_24_hour,
             "check_for_updates": self.check_updates,
             "startup_tips": self.startup_tips,
+            "fullscreen_tip_seen": self.fullscreen_tip_seen,
             "skin_browser": self.skin_browser,
             "release_stream": if self.release_beta { "Beta" } else { "Release" },
             "screenshot_format": if self.screenshot_png { "Png" } else { "Jpg" },
@@ -705,6 +709,9 @@ impl Settings {
         }
         if let Some(b) = flag("startup_tips") {
             s.startup_tips = b;
+        }
+        if let Some(b) = flag("fullscreen_tip_seen") {
+            s.fullscreen_tip_seen = b;
         }
         if let Some(b) = flag("skin_browser") {
             s.skin_browser = b;

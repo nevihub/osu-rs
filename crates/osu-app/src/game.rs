@@ -1266,13 +1266,20 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 }
             }
         }
-        // A startup tip shows on the menu only; during a play it waits.
-        if self.play.is_none()
-            && let Some(menu) = self.menu.as_mut()
-            && menu.screens.notice.is_none()
-            && let Some(text) = crate::session::take_menu_notice()
-        {
-            menu.screens.notice = Some(crate::notice::Notice::new(text));
+        // A startup tip shows on the menu only; during a play it waits. Lazer's presentation posts each as its own
+        // notification (a click opens the Windows settings page); the stable one shows the one-line notice.
+        if self.play.is_none() && self.menu.is_some() {
+            let size = self.window.as_ref().map(|w| w.inner_size());
+            let toast = size.is_some() && crate::settings::current().presentation == crate::settings::Presentation::Lazer;
+            let free = self.menu.as_ref().is_some_and(|m| m.screens.notice.is_none());
+            if (toast || free)
+                && let Some((text, link)) = crate::session::take_menu_notice()
+            {
+                let posted = toast && size.is_some_and(|s| crate::updater::post_tip(&text, link, [s.width as f32, s.height as f32]));
+                if !posted && let Some(menu) = self.menu.as_mut() {
+                    menu.screens.notice = Some(crate::notice::Notice::new(text));
+                }
+            }
         }
         // A sound-device message (no device, exclusive refused) waits until there is a screen to show it on.
         if (self.play.is_some() || self.menu.is_some())
