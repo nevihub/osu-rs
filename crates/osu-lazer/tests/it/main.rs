@@ -15,6 +15,7 @@ mod legacy_pixels;
 mod legacy_playfield;
 mod main_menu_slice;
 mod mod_select;
+mod mod_select_hotkeys;
 mod mod_select_dropdown;
 mod mod_select_panel;
 mod mod_select_presets;

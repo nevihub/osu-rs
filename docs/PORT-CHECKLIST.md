@@ -79,7 +79,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Add preset popover | PARTIAL | `mod_select/add_preset.rs:11`: "the label and the box sit in a `Grid` whose label cell is a plain container" |
 | Footer: rate and star rating counters | PORTED | `mod_select/footer.rs`: BPM and attribute values roll (250 ms, OutQuad); the star rating is the map's own as in lazer's `BeatmapAttributesDisplay` (STRONG; no oracle capture of a roll) |
 | Attributes tooltip (rate) | PORTED | `mod_select/model.rs` `rate_of` = `ModUtils.CalculateRateWithMods` over every rate mod (test `rate_multiplies_every_rate_mod`) |
-| Mod hotkeys | PARTIAL | `keys.rs:258`: "the mod select hotkeys stay stable's letters" |
+| Mod hotkeys | PORTED | `mod_select/overlay.rs` (`ModColumn.OnKeyDown`, Sequential and Classic handlers, `ModSelectHotkeyStyle` setting default Sequential in the settings panel); tests `overlay::hotkey_tests::*` (key tables parsed from the lazer source), `mod_select_hotkeys::*` (a press toggles or cycles the right mod, Ctrl/Alt block). No oracle golden, so not PROVEN |
 | Mod select: Automatically focus search box | PORTED | `settings/sections.rs` (setting) and `mod_select/overlay.rs` |
 
 ## Mods (osu!standard, lazer's `Mods/` folder)
