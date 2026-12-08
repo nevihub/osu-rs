@@ -3,6 +3,9 @@
 //! before the GPU is first touched, deleted once the first frame is presented. A marker found at the start means the
 //! last start never got that far, and `Auto` then starts with DX12 instead of Vulkan.
 //!
+//! The marker names the process that wrote it: a marker whose process still runs is a second start of the game made
+//! while the first was loading (a double click on the shortcut), not a crash.
+//!
 //! The file sits next to the settings (`OSU_RS_GPU_GUARD` names another file, for tests).
 
 use osu_render::BackendPreference;
@@ -32,6 +35,8 @@ pub struct Pending {
     pub backend: String,
     /// Seconds since the Unix epoch.
     pub at: u64,
+    /// The process that wrote the marker (absent in files from before it was recorded).
+    pub pid: Option<u32>,
 }
 
 /// What to start with, and what to tell the player.
@@ -88,7 +93,7 @@ pub fn decide(state: &State, pref: BackendPreference, now: u64) -> Decision {
         backend = BackendPreference::Auto;
         kind = AUTO.to_string();
     }
-    next.pending = Some(Pending { backend: kind.clone(), at: now });
+    next.pending = Some(Pending { backend: kind.clone(), at: now, pid: Some(std::process::id()) });
     Decision { backend, kind, message, next }
 }
 
@@ -121,7 +126,11 @@ fn read(p: &std::path::Path) -> State {
     let Some(v) = std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { return State::default() };
     let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
     let pending = v.get("pending").and_then(|p| {
-        Some(Pending { backend: p.get("backend")?.as_str()?.to_string(), at: p.get("at").and_then(|a| a.as_u64()).unwrap_or(0) })
+        Some(Pending {
+            backend: p.get("backend")?.as_str()?.to_string(),
+            at: p.get("at").and_then(|a| a.as_u64()).unwrap_or(0),
+            pid: p.get("pid").and_then(|a| a.as_u64()).and_then(|a| u32::try_from(a).ok()),
+        })
     });
     State { pending, auto_avoid: text("auto_avoid"), driver: text("driver") }
 }
@@ -136,7 +145,11 @@ fn write(p: &std::path::Path, s: &State) {
     }
     let mut v = serde_json::Map::new();
     if let Some(x) = &s.pending {
-        v.insert("pending".into(), serde_json::json!({ "backend": x.backend, "at": x.at }));
+        let mut m = serde_json::json!({ "backend": x.backend, "at": x.at });
+        if let Some(pid) = x.pid {
+            m["pid"] = pid.into();
+        }
+        v.insert("pending".into(), m);
     }
     if let Some(x) = &s.auto_avoid {
         v.insert("auto_avoid".into(), x.clone().into());
@@ -151,6 +164,33 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Whether process `pid` is running and is this same program (a reused process id belongs to another program).
+#[cfg(windows)]
+fn same_game_running(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    let Ok(me) = std::env::current_exe() else { return false };
+    let mut name = [0u16; 1024];
+    // SAFETY: plain Win32 calls on a handle we own and close; `name` outlives the call and its length is passed.
+    let (alive, path) = unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(h, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let mut len = name.len() as u32;
+        let path = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(name.as_mut_ptr()), &mut len)
+            .is_ok()
+            .then(|| std::path::PathBuf::from(String::from_utf16_lossy(&name[..len as usize])));
+        let _ = CloseHandle(h);
+        (alive, path)
+    };
+    alive && path.is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&me.to_string_lossy()))
+}
+
+#[cfg(not(windows))]
+fn same_game_running(_pid: u32) -> bool {
+    false
+}
+
 /// The kind of the start under way, for [`rearm`].
 static ARMED: Mutex<Option<String>> = Mutex::new(None);
 
@@ -159,7 +199,12 @@ static ARMED: Mutex<Option<String>> = Mutex::new(None);
 pub fn arm(pref: BackendPreference) -> BackendPreference {
     let Some(p) = path() else { return pref };
     let pref = if pref == BackendPreference::Auto && std::env::var_os("WGPU_BACKEND").is_some() { BackendPreference::Any } else { pref };
-    let d = decide(&read(&p), pref, now_secs());
+    let mut state = read(&p);
+    if state.pending.as_ref().and_then(|x| x.pid).is_some_and(|pid| pid != std::process::id() && same_game_running(pid)) {
+        // another start of the game is still loading: its marker is not a crash
+        state.pending = None;
+    }
+    let d = decide(&state, pref, now_secs());
     write(&p, &d.next);
     if let Ok(mut a) = ARMED.lock() {
         *a = Some(d.kind.clone());
@@ -175,7 +220,7 @@ pub fn arm(pref: BackendPreference) -> BackendPreference {
 pub fn rearm() {
     let (Some(p), Some(kind)) = (path(), ARMED.lock().ok().and_then(|a| a.clone())) else { return };
     let mut s = read(&p);
-    s.pending = Some(Pending { backend: kind, at: now_secs() });
+    s.pending = Some(Pending { backend: kind, at: now_secs(), pid: Some(std::process::id()) });
     write(&p, &s);
 }
 
@@ -205,7 +250,23 @@ mod tests {
     use super::*;
 
     fn pend(b: &str) -> State {
-        State { pending: Some(Pending { backend: b.into(), at: 1 }), ..Default::default() }
+        State { pending: Some(Pending { backend: b.into(), at: 1, pid: None }), ..Default::default() }
+    }
+
+    #[test]
+    fn a_marker_of_this_running_game_is_not_a_crash() {
+        // the test binary stands in for a second start that is still loading
+        assert!(same_game_running(std::process::id()));
+        assert!(!same_game_running(u32::MAX - 3));
+    }
+
+    #[test]
+    fn the_marker_keeps_its_process_id() {
+        let file = std::env::temp_dir().join(format!("osu-rs-gpu-guard-pid-{}.json", std::process::id()));
+        let s = State { pending: Some(Pending { backend: AUTO.into(), at: 7, pid: Some(42) }), ..Default::default() };
+        write(&file, &s);
+        assert_eq!(read(&file), s);
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
@@ -213,7 +274,7 @@ mod tests {
         let d = decide(&State::default(), BackendPreference::Auto, 5);
         assert_eq!(d.backend, BackendPreference::Auto);
         assert_eq!(d.message, None);
-        assert_eq!(d.next.pending, Some(Pending { backend: AUTO.into(), at: 5 }));
+        assert_eq!(d.next.pending, Some(Pending { backend: AUTO.into(), at: 5, pid: Some(std::process::id()) }));
     }
 
     #[test]
@@ -245,7 +306,7 @@ mod tests {
 
     #[test]
     fn failed_fallback_resets_to_auto() {
-        let s = State { auto_avoid: Some("vulkan".into()), pending: Some(Pending { backend: AVOIDING.into(), at: 1 }), driver: None };
+        let s = State { auto_avoid: Some("vulkan".into()), pending: Some(Pending { backend: AVOIDING.into(), at: 1, pid: None }), driver: None };
         let d = decide(&s, BackendPreference::Auto, 5);
         assert_eq!(d.backend, BackendPreference::Auto);
         assert_eq!(d.next.auto_avoid, None);
