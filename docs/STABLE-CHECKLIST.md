@@ -1,0 +1,168 @@
+# osu-rs stable look checklist
+
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 0, PORTED 54, PARTIAL 3, MISSING 7 (64 rows); OUT 4 rows, not counted.
+
+**PROVEN share of in-scope rows:** 0.0 % (0 of 64). Recount: the status column of this file; no stable capture exists yet, so nothing can be PROVEN.
+
+**How this list was made:** read-only pass on 2026-12-08 over `AGENTS.md` (scope), `docs/PORT-CHECKLIST.md` (the format and the rows that mention the stable look), the `Presentation::Stable` code in `crates/osu-app` (`settings.rs`, `legacy/`, `screens.rs`, `options.rs`, `stable.rs`, `screen_flow.rs`, `game.rs`, `menu_screen.rs`, `break_dim.rs`), `crates/osu-menu/src`, the git log for "stable", and the screen list in the osu! wiki's skinning pages. Stable is closed source: no oracle exists, so nothing here is compared with stable's own output yet. Rows that follow the lazer classic-skin compare say so; they are not stable proofs.
+
+Status meanings (same as `PORT-CHECKLIST.md`, with stable as the reference): PROVEN = an automated test compares our output with captures of real stable (none exist yet, see below); PORTED = code exists, matched by hand or by measurement, no automated compare against stable; PARTIAL = ported with a `shortcut:` that changes what the player sees (quoted); MISSING = the stable element has no port (evidence says where the stable look stops); OUT = stable has it, but it is out of scope (online, editor, other modes, storyboards).
+
+Evidence column: `file:line` for what exists; "none" where nothing does. Test names are given where a test checks a value; a test that checks against lazer's output is named as lazer's, not stable's.
+
+Notes on the sources:
+- The old stable-style song list lives in `crates/osu-menu`. Its screenshot captures (`crates/osu-menu/proof/stable-1to1/`: 13 PNGs such as `02b-song-select`, `04-mods`, `06-group-dropdown`, `11-group-difficulty`, and 8 more at the folder's root) are in the main checkout, `C:/Users/nevi/Documents/osu-rs`, not in this worktree. They are untracked on purpose (commit 8f489e1: proof screenshots can hold stable art and map backgrounds). No test reads them.
+- "Lazer's classic-skin compare" below means a `PORT-CHECKLIST.md` row that is PROVEN against lazer's own legacy-skin output. Lazer's legacy path is built to look like stable, but it is not stable.
+- Practice tools (speed, offsets, loop, practice options F-keys) are shared with the lazer look and are not rows here.
+
+## How a row is proven
+
+Stable is closed source and cannot be run by the oracle. Each kind of row needs its own proof:
+
+1. **Pixel and position compares against real stable.** The owner runs stable at 1920x1080 (and 1280x720 and 16:10 where a row needs it) with one fixed skin, one fixed map and a fixed time, and the capture is saved as a golden under `reference/golden/stable/`. Tolerance as in `docs/LAZER-PORT.md`: 0.5 px at 1920x1080, colour and alpha 1/255, text exact. Goldens hold stable art, so they stay untracked (the same rule as `proof/`). Needs: **the owner's own stable install and the owner at the PC for the capture** (no game windows while the user is present: batch the captures for quiet time, per the owner's rule).
+2. **Skin element placement from the skinning docs.** The osu! wiki's skinning pages give the element names and the size and place rules (for example the score, combo, accuracy and key-counter elements). A test builds a skin with a known size and checks where each element lands against the documented rule. This proves the placement rule, not the look. Needs **no stable install**; a test skin is made by the test. Evidence says "doc" so it is not mistaken for a stable compare.
+3. **Timings from frame captures.** Stable is recorded with PresentMon or a screen capture at a fixed frame rate (`HANDOFF` commit 4cb8b7f did this for stable gameplay frame timing). A fade, a judgement animation or a pause transition is measured from the frames and compared with our timing to the frame. Needs **the owner's stable install on a quiet PC**. A low-spec run needs a test laptop (the test lab's T480s), and that laptop needs its own stable install.
+4. **Behaviour the owner checks by hand.** Things like the stable key bindings, the Esc path and the countdown are checked by the owner on stable, with a short written result. These stay PORTED or LEAD until the owner writes the result down.
+
+Plainly: rows marked "stable capture" in the notes below need the owner's stable install. Skin-doc rows need neither stable nor a laptop. Timing rows need stable on a quiet PC. No row in this file can reach PROVEN yet, because no stable capture is on disk in the repo.
+
+## Start-up and intro
+
+| Item | Status | Evidence |
+|---|---|---|
+| Start-up: stable's intro sequence (logo, welcome sound, then the menu) | MISSING | none for the stable look. The stable look builds no main menu (`crates/osu-app/src/screen_flow.rs:168`); the intro that plays is lazer's (`crates/osu-app/src/menu_screen.rs:1312`) |
+
+## Main menu
+
+| Item | Status | Evidence |
+|---|---|---|
+| Main menu: osu! cookie logo with the beat pulse | MISSING | none. No main menu under the stable look (`screen_flow.rs:168`) |
+| Main menu: Play, Options and Exit buttons with hover and click | MISSING | none (same reason). Options is reachable from the song list (see Options) |
+| Main menu: Edit and Multiplayer buttons | OUT | editor and online play, out of scope (`AGENTS.md`) |
+| Main menu: background picture and menu track | PARTIAL | `crates/osu-app/src/legacy/load.rs:285` (`menu_background_texture`) loads the skin's menu background; no main menu draws it. `shortcut:` none needed here; the screen is missing |
+| Esc and quit: stable's Esc goes back to the main menu; the stable look has none, so it quits with the Alt+F4 hint | MISSING | `crates/osu-app/src/screen_flow.rs:505` (stable's Esc path), `screen_flow.rs:512` (the "Alt+F4 to quit" text) |
+
+## Song select
+
+| Item | Status | Evidence |
+|---|---|---|
+| Song list: top bar with title, sort and group dropdowns, options button | PORTED | `crates/osu-menu/src/draw.rs:416` (`draw_top`), `draw.rs:527` (`draw_dropdowns`). Matched to stable at 1080p (commit 9955b9d); captures `proof/stable-1to1/06-group-dropdown`; no test compares them |
+| Song list: beatmap-set panel with its difficulty rows | PORTED | `draw.rs:298` (`draw_row`), `draw.rs:280` (`draw_header`); captures `proof/stable-1to1/02b-song-select`, `03-song-select` |
+| Song list: star rating bars on each row | PORTED | `draw.rs:351` (`draw_stars`) |
+| Song list: group headers, group modes (collections, recently played, artist, difficulty, none, BPM, creator, date added) | PORTED | `crates/osu-menu/src/model.rs:65` (`GroupMode`); commit 12c01b9. The group list is the owner's to confirm against stable |
+| Song list: sort modes | PORTED | `crates/osu-menu/src/menu.rs:95` (`sort: SortMode`) |
+| Song list: search box and query words | PORTED | `draw.rs:382` (`draw_search`), `crates/osu-menu/src/filter.rs:234` (`parse`) |
+| Song list: scroll bar | PORTED | `draw.rs:370` (`draw_scroll`) |
+| Song list: local scores panel | PORTED | `draw.rs:568` (`draw_ranking`), `crates/osu-menu/src/scores.rs:7` (`ScoreRow`) |
+| Song list: beatmap right-click menu | PORTED | `draw.rs:546` (`draw_bm_menu`) |
+| Song list: bottom bar with back, mods, random and options buttons | PORTED | `draw.rs:614` (`draw_bottom`) |
+| Song list: keys (arrows, Enter, Esc, stable's own keys) | PORTED | `crates/osu-app/src/menu_screen.rs:2244` (`stable_key`) |
+| Song list: preview music starts after the selection rests | PARTIAL | `crates/osu-app/src/menu_screen.rs:43` `shortcut:` 150 ms; stable's own rest time was not measured |
+| Song list: stable's Songs folder read in place (read-only), with the progress line | PORTED | `crates/osu-app/src/stable.rs:1` (the lookup and the read-only rule), `crates/osu-app/src/game.rs:389` (the scan and its progress line) |
+| Song list: stable fonts, pictures and image slots | PORTED | `crates/osu-app/src/menu_screen.rs:1616` (`set_up_stable_menu`); commit 9fc8d22 (skin cursor, stars and mod pictures) |
+
+## Mod select
+
+| Item | Status | Evidence |
+|---|---|---|
+| Mod select: overlay with the icon grid | PORTED | `crates/osu-menu/src/overlay.rs:120` (`layout`), `crates/osu-app/src/legacy/overlay.rs:235` (`mod_slot`); captures `proof/stable-1to1/04-mods`, `05-mods-auto` |
+| Mod select: mod pictures from the skin | PORTED | `crates/osu-app/src/legacy/overlay.rs:197` (`mod_picture`) |
+| Mod select: hotkeys with the user's own stable bindings, same toggles as the icons | PORTED | `crates/osu-app/src/menu_screen.rs:2251` (`mod_of` on `keys::active()`) |
+
+## Options (Ctrl+O)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Options panel: section strip, dark panel, headings, check boxes, sliders, drop-downs, full-width buttons | PORTED | `crates/osu-app/src/options.rs:1` (the file header says it matches the user's own stable screenshots at 1920x1080, kept in `.assets/stable-options`); commit aaab18e says within about 3 px; no test compares it |
+| Options panel: search line that sticks to the top when scrolled | PORTED | `crates/osu-app/src/options.rs:1` (same header) |
+| Options: hit keys from the user's stable config (read-only) | PORTED | `crates/osu-app/src/keys.rs:14` (`stable_dir`), `keys.rs:45` (`key_lines`), `keys.rs:135` (`keyOsuLeft`), `crates/osu-app/src/lazer_settings.rs:41` (the key a press makes, as the Stable panel does) |
+| Options: Presentation switch (Lazer or Stable) | PORTED | `crates/osu-app/src/settings.rs:116-122` (`Presentation`), `settings.rs:215`, `crates/osu-app/src/lazer_settings.rs:103` |
+
+## Player loader
+
+| Item | Status | Evidence |
+|---|---|---|
+| Loader: stable's loading screen before the play | MISSING | `crates/osu-app/src/game.rs:1122`: under the stable look the loader cannot be built and the play starts without it |
+
+## Gameplay: playfield and skin
+
+| Item | Status | Evidence |
+|---|---|---|
+| Hit circle: stable skin (circle, overlay, number) | PORTED | `crates/osu-app/src/legacy/load.rs:360` (`circle_set`), `legacy/draw.rs:314` (`hit_look`), `legacy/skin_tests.rs:86` (tint and overlay order). Lazer's classic-skin compare is PROVEN (`PORT-CHECKLIST.md`, "Hit circle: legacy skin"), not stable |
+| Slider: body, follow circle and ticks from the skin | PORTED | `legacy/draw.rs:407` (`follow_state`), `legacy/load.rs:420` (follow pieces). Lazer's classic-skin compare PROVEN (`PORT-CHECKLIST.md`, "Slider: legacy body") |
+| Spinner: stable spinner, bar and blink | PORTED | `legacy/draw.rs:473` (`SpinnerArgs`), `legacy/load.rs:452`. Lazer's classic compare PROVEN (`PORT-CHECKLIST.md`, "Spinner: legacy blinking bar") |
+| Judgement animations (the 300, 100, 50 and miss pictures) | PORTED | `legacy/draw.rs:356` (`old_look`); commit b791ab4 (they play like stable's) |
+| Kiai flash on the objects | PORTED | lazer's classic compare PROVEN (`PORT-CHECKLIST.md`, "Kiai flash (legacy)"); no stable capture |
+| Cursor: stable cursor image, trail and expand on click | PORTED | `legacy/overlay.rs:33` (`CursorExpand`), `legacy/load.rs:482-502` (cursor pieces) |
+| Key counter overlay (the four keys) | PORTED | `legacy/overlay.rs:82` (`KeyOverlay`), `legacy/overlay.rs:175` (`key_layout`); `legacy/load.rs:611` (the key counter pictures) |
+| Skin fallback: the built-in skin when no skin is picked | PORTED | `legacy/load.rs:153` (`BuiltinHud`), `legacy/load.rs:172` (`builtin_hud`) |
+| Beatmap skin (the map's own skin.ini and combo font) | PORTED | `legacy/beatmap.rs:71` (`for_play`); commit b3ac11a |
+| Skin folder from the user's stable Skins folder | PORTED | `legacy/load.rs:25` (`classic_dir`), `legacy/all_skins.rs:10` (`all_skins`) |
+| Skin sounds: hit sounds found by the skin's names, in lazer's order | PORTED | commit 299c1e3 (sample lookup falls through lazer's names) |
+| Intro and break picture dim (the picture shows lightly dimmed, then fades to the user's dim) | PARTIAL | `crates/osu-app/src/break_dim.rs:43-47` (the stable curve), `break_dim.rs:33` `shortcut:` fitted at 100 % dim only, to be checked against stable at 50 % |
+
+## Gameplay: HUD
+
+| Item | Status | Evidence |
+|---|---|---|
+| HUD: score counter, eight digits | PORTED | `crates/osu-app/src/legacy/hud.rs:165` (`score_counter`), test `the_legacy_score_has_eight_digits` (`hud.rs:436`) |
+| HUD: accuracy counter | PORTED | `legacy/hud.rs:180` (`accuracy_counter`) |
+| HUD: combo counter at the bottom left | PORTED | `legacy/hud.rs:212` (`combo_counter`) |
+| HUD: health bar | PORTED | `legacy/hud.rs:266` (`health_display`) |
+| HUD: song progress pie | PORTED | `legacy/hud.rs:193` (`song_progress`) |
+| HUD: hit error meter (the bar at the bottom) | PORTED | `legacy/hud.rs:314` (`hit_error_meter`); test `the_bar_matches_the_recording_at_1080p` (`hud.rs:408`) checks the bar's pixels against numbers from a 1080p recording. The recording is not in the repo |
+| HUD: layout scales with the window (1920x1080 design) | PORTED | `legacy/hud.rs:83` (`hud_scale`) |
+| HUD: Tab shows the map's saved scores while playing (on by default, as stable) | PORTED | `crates/osu-app/src/app.rs:213` |
+
+## Pause and fail
+
+| Item | Status | Evidence |
+|---|---|---|
+| Esc opens the pause menu (Continue, Retry, Back) | PORTED | `crates/osu-app/src/app.rs:1546` (`stable: opens the pause menu`), `app.rs:1675` (`open_pause`) |
+| Pause menu layout: chamfered buttons, 1080p design scaled and centred | PORTED | `crates/osu-app/src/screens.rs:1-3` (header), `screens.rs:85` (`button_rect`), `screens.rs:142` (`draw_pause`). No stable capture yet |
+| Resume: a countdown before the play continues | MISSING | none. `app.rs:1740` (`begin_resume`) resumes on the lazer click or at once in a break. LEAD from memory of stable: a countdown exists; the owner confirms on stable |
+| Fail screen: text and buttons | PORTED | `screens.rs:142` (`draw_pause`, with its `fail_text` argument) |
+| Fail: the playfield greys and the music slows | MISSING | none found: no slowdown in `crates/osu-app/src/app.rs` or `play.rs` for the fail. LEAD from memory of stable; the owner confirms on stable |
+| Quick retry: the held key fades to black | PORTED | `crates/osu-app/src/app.rs:178` (stable's `keyQuickRetry`) |
+
+## Results
+
+| Item | Status | Evidence |
+|---|---|---|
+| Results layout at the 1080p design, scaled and centred | PORTED | `crates/osu-app/src/screens.rs:267` (`draw_results`), `screens.rs:276` (`draw_results_default`). No stable capture yet |
+| Results with a skin ranking panel: the skin's pictures and digits | PORTED | `screens.rs:528` (`draw_results_skin`); commit 040fc64 |
+| Rank letter from accuracy and misses | PORTED | `screens.rs:172` (`rank_of`), `screens.rs:197` (`rank_colour`) |
+| Geki and katu counts | PORTED | `screens.rs:433` (`geki_katu`) |
+| "Played by" line and date | PORTED | `screens.rs:213` (the header line) |
+| Retry, Back and Watch replay buttons (no Retry on a watched replay) | PORTED | `screens.rs:223` (watched replay), `screens.rs:234` (`back_rect`), `screens.rs:484` (`retry_rect`) |
+| Outlined digits of the results | PORTED | `screens.rs:257` (the digits with a dark shadow) |
+
+## Stable rules and system
+
+| Item | Status | Evidence |
+|---|---|---|
+| Stable rules: the Classic mod is added to a play and the Classic score shows | PORTED | `crates/osu-app/src/game.rs:157-163` (`add_stable_rules`), `crates/osu-app/src/settings.rs:220` (`stable_rules`) |
+| Alt+Enter toggles windowed and fullscreen, as stable | PORTED | `crates/osu-app/src/game.rs:585` |
+| Notices: stable's one-line notice in place of the lazer toast | PORTED | `crates/osu-app/src/game.rs:1332`, `game.rs:1347` |
+| Controls: Esc and key bindings as stable (Controls=Stable) | PORTED | `crates/osu-app/src/settings.rs:132` (`Controls::Stable`), `crates/osu-app/src/app.rs:1536` (the keys stable binds) |
+
+## Out of scope (stable has it, we do not)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Multiplayer, chat, user panel, login, osu!direct, server leaderboards, news and server notices | OUT | online, `AGENTS.md` |
+| Editor (the Edit button) | OUT | editor, `AGENTS.md` |
+| Skin editor, storyboards, video, other modes | OUT | `AGENTS.md` |
+
+## Suggested first batch
+
+Four rows that show the most for the least work. Each one needs the owner's stable capture or check, and the code already exists:
+
+1. **Song list at 1080p and 720p:** turn the 13 captures in `proof/stable-1to1/` (kept untracked, in the main checkout) into a pixel compare of `draw.rs` (rows "Song list: top bar" and "beatmap-set panel"). No new stable run is needed. The captures are stable's; the compare is ours.
+2. **Results at 1080p:** one stable results capture, from a play the owner picks, compared with `screens.rs:267` (`draw_results`) and the rank letter placement at `screens.rs:172`.
+3. **Pause and fail at 1080p:** one stable capture each, compared with `screens.rs:85` (`button_rect`) and the fail text in `screens.rs:142`. This also settles the two LEAD rows about the resume countdown and the fail look.
+4. **HUD at 1080p:** one stable capture of a play with a fixed skin and map, compared with the HUD placement in `legacy/hud.rs:165-314`.
+
+Blocked on the owner: all four need a stable capture the owner takes (or lets us take while away from the PC). The two MISSING rows about the countdown and the fail look need the owner's word on stable.
+
+Not in this file: practice tools, the lazer look and the rules golden files.
