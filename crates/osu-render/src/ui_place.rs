@@ -140,12 +140,13 @@ impl Store {
 struct Places {
     stores: [Store; STORES],
     next_page: u32,
+    taken: usize,
 }
 
 fn places() -> &'static Mutex<Places> {
     static P: OnceLock<Mutex<Places>> = OnceLock::new();
     P.get_or_init(|| {
-        Mutex::new(Places { stores: [Store::new(), Store::new()], next_page: 0 })
+        Mutex::new(Places { stores: [Store::new(), Store::new()], next_page: 0, taken: 0 })
     })
 }
 
@@ -165,7 +166,14 @@ pub(crate) fn place(store: UiStore, name: Option<&str>, w: u32, h: u32) -> Optio
         );
         return Some(p);
     }
+    g.taken += 1;
     Some(st.atlas.add(&mut g.next_page, w, h).unwrap_or(Placement { page: STANDALONE, x: 0, y: 0 }))
+}
+
+/// How many atlas places have been given out in this process (the framework's atlas never gives one back): a number that keeps
+/// growing during play is a picture registered again and again.
+pub fn ui_places_taken() -> usize {
+    places().lock().map_or(0, |g| g.taken)
 }
 
 /// One entry of a recorded atlas order.

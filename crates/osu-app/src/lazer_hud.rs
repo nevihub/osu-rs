@@ -623,10 +623,34 @@ impl LazerHud {
             Some(m) => m.stack(picked.user, picked.fallback),
             None => osu_skin::SkinStack::new(picked.user, picked.fallback),
         };
+        self.load_skin_stack(&key, stack).map_err(|e| format!("the HUD pictures of {name}: {e}"))
+    }
+
+    /// The HUD pictures of a skin chain already opened, as the file skin `key`. The glyph stores of the skin read before are replaced,
+    /// so the tree's stores stay the same few however many skins are read.
+    pub fn load_skin_stack(&mut self, key: &str, stack: osu_skin::SkinStack) -> Result<(), String> {
         let source = StackSource(stack);
-        let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{key}")).map_err(|e| format!("the HUD pictures of {name}: {e}"))?;
-        self.legacy = Some((key, skin));
+        let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{key}")).map_err(|e| e.to_string())?;
+        self.legacy = Some((key.to_string(), skin));
         Ok(())
+    }
+
+    /// Lets go of the file skin's pictures and glyph stores (a play with another skin comes next): lazer disposes a skin's textures
+    /// with the skin.
+    pub fn clear_file_skin(&mut self) {
+        if self.legacy.take().is_some() {
+            self.tree.clear_font_store_slots();
+        }
+    }
+
+    /// Glyph stores in the HUD tree (tests).
+    pub fn font_store_count(&self) -> usize {
+        self.tree.font_store_count()
+    }
+
+    /// Whether a file skin's pictures are held (tests).
+    pub fn has_file_skin(&self) -> bool {
+        self.legacy.is_some()
     }
 
     /// A new play with the layout of `skin`: the HUD of the last play goes, the next `update` builds this play's.

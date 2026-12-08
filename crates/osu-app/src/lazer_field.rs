@@ -266,6 +266,23 @@ impl LazerField {
         self.load_skin_stack(&key, stack)
     }
 
+    /// Lets go of the file skin's pictures and glyph stores (a play with another skin comes next).
+    pub fn clear_file_skin(&mut self) {
+        if self.legacy.take().is_some() {
+            self.tree.clear_font_store_slots();
+        }
+    }
+
+    /// Glyph stores in the playfield tree (tests).
+    pub fn font_store_count(&self) -> usize {
+        self.tree.font_store_count()
+    }
+
+    /// Whether a file skin's pictures are held (tests).
+    pub fn has_file_skin(&self) -> bool {
+        self.legacy.is_some()
+    }
+
     /// The pictures and settings of a skin chain already opened, as the file skin `name`.
     pub fn load_skin_stack(&mut self, name: &str, stack: osu_skin::SkinStack) -> Result<(), String> {
         let source = crate::lazer_hud::StackSource(stack);

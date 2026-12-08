@@ -2969,6 +2969,9 @@ impl App {
                 kit.lazer_hud = Some(hud);
                 return;
             }
+        } else {
+            // the cached HUD still holds the last file skin's pictures; this play does not use them
+            hud.clear_file_skin();
         }
         hud.begin_play(skin);
         hud.set_extra_mods(self.args.extras);
@@ -3014,7 +3017,10 @@ impl App {
             kit.lazer_field = Some(field);
             return;
         }
-        let kind = crate::lazer_field::skin_kind(self.args.skin.as_deref(), self.legacy.is_some());
+        if self.legacy.is_none() {
+            field.clear_file_skin();
+        }
+        let kind =crate::lazer_field::skin_kind(self.args.skin.as_deref(), self.legacy.is_some());
         field.set_skin(kind);
         field.set_classic_combo_colours(self.map_skin.as_deref().and_then(|m| m.classic_combo_colours()));
         // Argon's two spinner samples are known to the field; the other skins' files are measured

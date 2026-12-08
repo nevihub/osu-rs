@@ -17,6 +17,7 @@ mod intro_pixels;
 mod intro_slice;
 mod legacy_pixels;
 mod legacy_playfield;
+mod legacy_store_reload;
 mod main_menu_slice;
 mod mod_select;
 mod mod_select_hotkeys;

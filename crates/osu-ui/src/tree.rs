@@ -74,6 +74,8 @@ pub struct Tree {
     /// Further glyph stores for texts that lay out with a store of their own (`TextState::store` 1..): lazer's `ArgonCounterSpriteText`
     /// replaces `CreateTextBuilder`'s store with a `GlyphStore` of its own.
     pub(crate) extra_fonts: Vec<FontStore>,
+    /// `(slot, number)` of the stores `set_font_store_slot` made.
+    pub(crate) font_store_slots: Vec<(u32, u8)>,
     /// Text nodes whose layout is stale (`SpriteText.charactersCache`), laid out by `flush_text`.
     pub(crate) text_pending: Vec<NodeId>,
     /// Scratch of `set_text_fmt` (swapped with the node's string, so both keep their capacity).
@@ -139,6 +141,7 @@ impl Tree {
             flow_row_offsets: Vec::new(),
             fonts: None,
             extra_fonts: Vec::new(),
+            font_store_slots: Vec::new(),
             text_pending: Vec::new(),
             text_scratch: String::new(),
             size_epoch: 0,
@@ -997,13 +1000,6 @@ impl Tree {
                 self.mark_text(NodeId(i as u32));
             }
         }
-    }
-
-    /// Adds a glyph store that single texts can lay out with (`set_text_store`); returns its number (1-based, 0 is the game's store).
-    /// framework: SpriteText.CreateTextBuilder (a subclass passing its own `ITexturedGlyphLookupStore`).
-    pub fn add_font_store(&mut self, fonts: FontStore) -> u8 {
-        self.extra_fonts.push(fonts);
-        self.extra_fonts.len() as u8
     }
 
     /// Makes `id` lay out with store `store` (a number from `add_font_store`, 0 for the game's store).

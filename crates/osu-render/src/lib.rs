@@ -71,5 +71,5 @@ pub use registry::{char_advance, font_has, font_metrics, register_font, register
 pub use renderer::{Capture, Frame, ImageMemory, Renderer};
 pub use slider::{tessellate_slider, SliderMesh};
 pub use scene::{rgb8, Align, Blend, Color, Scene, SliderId, SpriteId};
-pub use ui_place::{set_ui_atlas_script, UiScriptEntry, UiStore};
+pub use ui_place::{set_ui_atlas_script, ui_places_taken, UiScriptEntry, UiStore};
 pub use ui::{CompositeMasking, Corners, EdgeEffect, EdgeEffectKind, MaskingInfo, PictureId, SpriteGeom, SpritePart, SpriteTextPart, UiImage, UiQuad, UiShader, UiSpriteRun, UiTexture, Wrap};

@@ -126,7 +126,9 @@ impl LegacyFontStore {
             _ => glyph_texture_name::<2>,
         };
         store.name_last_font_textures(UiStore::Textures, namer);
-        Ok(LegacyFontStore { store: tree.add_font_store(store), family: prefix.to_string(), overlap })
+        // the skin's number glyphs go with the skin (`Skin.Dispose`); the next load of a skin takes this slot's place in the tree
+        store.lease_last_font_textures();
+        Ok(LegacyFontStore { store: tree.set_font_store_slot(slot as u32, store), family: prefix.to_string(), overlap })
     }
 }
 

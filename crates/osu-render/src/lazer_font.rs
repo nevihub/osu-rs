@@ -10,7 +10,7 @@
 //! The older `bmfont.rs` draws the stable-era menu with whole page pictures; it does not carry the per-glyph page,
 //! kerning of the framework's kind or the texture per glyph, so this is a separate reader.
 
-use crate::registry::register_ui_image_in;
+use crate::registry::{register_ui_image_in, register_ui_image_leased};
 use crate::ui::Wrap;
 use crate::ui_place::UiStore;
 use crate::ui::UiImage;
@@ -221,6 +221,14 @@ impl Loaded {
 struct FontSource {
     files: Option<(std::path::PathBuf, String)>,
     loaded: OnceLock<Loaded>,
+    /// framework: `TextureStore.Get` caches a texture by name for the store's lifetime (the game's, so the process's): a glyph drawn
+    /// again is the same texture whichever `FontStore` of the catalogue draws it. For a font of files the map outlives the source
+    /// (see `of_files`), so a catalogue dropped and read again finds its glyphs.
+    glyph_images: Arc<Mutex<HashMap<char, Option<UiImage>>>>,
+    /// Set by `FontStore::lease_last_font_textures`: the glyph pictures belong to the font and are freed with it (a skin's number
+    /// glyphs: lazer disposes a skin's texture store with the skin). They are kept here, so the font's drop releases them.
+    leased: std::sync::atomic::AtomicBool,
+    leases: Mutex<Vec<crate::UiImageLease>>,
 }
 
 impl FontSource {
@@ -251,7 +259,10 @@ impl FontSource {
             return s;
         }
         g.retain(|_, w| w.strong_count() > 0);
-        let s = Arc::new(FontSource { files: Some(key.clone()), loaded: OnceLock::new() });
+        type Glyphs = Arc<Mutex<HashMap<char, Option<UiImage>>>>;
+        static GLYPHS: OnceLock<Mutex<HashMap<Key, Glyphs>>> = OnceLock::new();
+        let glyph_images = Arc::clone(GLYPHS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default());
+        let s = Arc::new(FontSource { files: Some(key.clone()), loaded: OnceLock::new(), glyph_images, leased: Default::default(), leases: Default::default() });
         g.insert(key, Arc::downgrade(&s));
         s
     }
@@ -419,7 +430,7 @@ impl FontStore {
         let _ = loaded.set(Loaded::new(parsed.line_height, parsed.base, parsed.chars, parsed.kerning, pages));
         self.push_font(Font {
             name: asset_name.rsplit('/').next().unwrap_or(asset_name).to_string(),
-            source: Arc::new(FontSource { files: None, loaded }),
+            source: Arc::new(FontSource { files: None, loaded, glyph_images: Arc::default(), leased: Default::default(), leases: Default::default() }),
             texture_name: None,
         });
         Ok(())
@@ -433,6 +444,14 @@ impl FontStore {
             && let Some(f) = Arc::make_mut(fonts).last_mut()
         {
             f.texture_name = Some((store, namer));
+        }
+    }
+
+    /// For the font added last (see `name_last_font_textures`): its glyph pictures are freed when the font goes, not kept for the
+    /// session. For a skin's number glyphs (lazer disposes a skin's texture store with the skin).
+    pub fn lease_last_font_textures(&mut self) {
+        if let Some(f) = self.fonts.as_deref().and_then(|f| f.last()) {
+            f.source.leased.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
@@ -501,7 +520,17 @@ impl FontStore {
                 baseline: loaded.base as f32 * scale,
                 width: raw.w as f32 * scale,
                 height: raw.h as f32 * scale,
-                texture: load_character(font.texture_name, loaded, &font.name, character, &raw),
+                texture: {
+                    let mut cache = font.source.glyph_images.lock().unwrap_or_else(|e| e.into_inner());
+                    *cache.entry(character).or_insert_with(|| {
+                        let leased = font.source.leased.load(std::sync::atomic::Ordering::Relaxed);
+                        let (image, lease) = load_character(font.texture_name, loaded, &font.name, character, &raw, leased);
+                        if let Some(lease) = lease {
+                            font.source.leases.lock().unwrap_or_else(|e| e.into_inner()).push(lease);
+                        }
+                        image
+                    })
+                },
             };
             glyphs.insert(character, glyph);
             return Some(glyph);
@@ -531,11 +560,12 @@ impl FontStore {
 }
 
 /// framework: GlyphStore.LoadCharacter: the character's rectangle of its page; pixels past the page's edge are transparent white.
-fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name: &str, character: char, c: &RawGlyph) -> Option<UiImage> {
+fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name: &str, character: char, c: &RawGlyph, leased: bool) -> (Option<UiImage>, Option<crate::UiImageLease>) {
     if c.w == 0 || c.h == 0 {
-        return None;
+        return (None, None);
     }
-    let page = font.pages.get(c.page as usize)?.image();
+    let Some(page) = font.pages.get(c.page as usize) else { return (None, None) };
+    let page = page.image();
     let (w, h) = (c.w as usize, c.h as usize);
     let readable_h = (h as i64).min(page.h as i64 - c.y as i64);
     let readable_w = (w as i64).min(page.w as i64 - c.x as i64);
@@ -562,9 +592,15 @@ fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name:
         }
     }
     // framework: FontStore.Get(fontName, character): the texture is `Get("{store.FontName}/{character}")`, in the font store's atlas
-    match texture_name {
-        Some((store, namer)) => register_ui_image_in(store, Some(&namer(character)), rgba, w as u32, h as u32, Wrap::None, Wrap::None),
-        None => register_ui_image_in(UiStore::Fonts, Some(&format!("{font_name}/{character}")), rgba, w as u32, h as u32, Wrap::None, Wrap::None),
+    let (store, name) = match texture_name {
+        Some((store, namer)) => (store, namer(character)),
+        None => (UiStore::Fonts, format!("{font_name}/{character}")),
+    };
+    if leased {
+        let lease = register_ui_image_leased(store, Some(&name), rgba, w as u32, h as u32, Wrap::None, Wrap::None);
+        (lease.as_ref().map(crate::UiImageLease::image), lease)
+    } else {
+        (register_ui_image_in(store, Some(&name), rgba, w as u32, h as u32, Wrap::None, Wrap::None), None)
     }
 }
 

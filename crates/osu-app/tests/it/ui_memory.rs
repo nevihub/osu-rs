@@ -81,3 +81,113 @@ fn ten_plays_keep_the_pictures_of_one() {
     assert_eq!(last.2, first.2, "registry pictures after play 10 equal those after play 1");
     assert_eq!(last.3, first.3, "registry bytes after play 10 equal those after play 1");
 }
+
+/// Ten visits of the player loader and the results screen of one map take the places and pictures of one: the glyphs a visit draws
+/// are the same textures the visit before drew (framework: `TextureStore.Get` caches a texture by name).
+#[test]
+fn ten_loader_and_results_visits_keep_the_places_and_pictures_of_one() {
+    use osu_app::lazer_flow::Flow;
+    use osu_lazer::player_loader::{LoaderBeatmap, LoaderConfig, LoaderSettings};
+    let Some(assets) = osu_app::skin::asset_dir() else {
+        skipped!("lazer's extracted resources are not here");
+        return;
+    };
+    let mut flow = Flow::new(Some(assets));
+    let mut snapshots = Vec::new();
+    for visit in 0..10 {
+        let beatmap = LoaderBeatmap { title: "Visit".into(), artist: "Fixture".into(), difficulty_name: "Standard".into(), mapper: "Fixture".into(), ..Default::default() };
+        flow.begin_loader([1280.0, 720.0], &beatmap, &LoaderSettings::default(), LoaderConfig { require_active_window: false, ..Default::default() }, None, 0.0).expect("loader");
+        let run = flow.loader.as_mut().expect("loader run");
+        let mut scene = Scene::new();
+        for time in (0..=1500).step_by(50) {
+            run.set_manual_clock(f64::from(time));
+            run.frame();
+            run.draw(&mut scene);
+        }
+        flow.loader = None;
+        flow.begin_results_with([1280.0, 720.0], osu_lazer::results::slice::oracle_score(), Vec::new(), Default::default(), osu_lazer::results::screen::ScreenConfig::default()).expect("results");
+        let run = flow.results.as_mut().expect("results run");
+        for time in (0..=1500).step_by(50) {
+            run.set_manual_clock(f64::from(time));
+            run.frame();
+            run.draw(&mut scene);
+        }
+        flow.results = None;
+        let (pictures, bytes) = osu_render::ui_registry_stats();
+        let places = osu_render::ui_places_taken();
+        println!("ui memory: after visit {}: atlas places {places}, registry pictures {pictures}, registry bytes {bytes}", visit + 1);
+        snapshots.push((places, pictures, bytes));
+    }
+    assert_eq!(snapshots[9], snapshots[1], "visit 10 takes no place and keeps no picture that visit 2 did not (visit 1 may add the glyphs it draws first)");
+    assert!(snapshots[9].0 - snapshots[0].0 < 40, "the first visit's later glyphs are few: {snapshots:?}");
+}
+
+fn digit_stack(width: u32, colour: u8) -> (tempfile::TempDir, osu_skin::SkinStack) {
+    let dir = tempfile::tempdir().expect("temp folder");
+    for d in 0..10 {
+        image::RgbaImage::from_pixel(width, 16, image::Rgba([colour, 90, d, 255])).save(dir.path().join(format!("score-{d}.png"))).expect("picture");
+    }
+    image::RgbaImage::from_pixel(64, 8, image::Rgba([colour, 20, 20, 255])).save(dir.path().join("scorebar-bg.png")).expect("picture");
+    let user = osu_skin::Skin::from_folder(dir.path(), osu_skin::SkinOptions::default()).expect("skin folder");
+    (dir, osu_skin::SkinStack::new(user, None))
+}
+
+/// 100 reads of two alternating file skins leave the HUD tree the stores of one skin (the store number is a `u8`), and the pictures of
+/// the skin before are freed. The text of the skin read last is drawn with its own digits: see osu-lazer's `legacy_store_reload`.
+#[test]
+fn a_hundred_alternating_file_skin_hud_loads_keep_the_font_stores_bounded() {
+    let Some(assets) = osu_app::skin::asset_dir() else {
+        skipped!("lazer's extracted resources are not here");
+        return;
+    };
+    let mut hud = osu_app::lazer_hud::LazerHud::load(&assets).expect("lazer's HUD");
+    let base = hud.font_store_count();
+    let mut dirs = Vec::new();
+    let mut first_pictures = None;
+    for load in 0..100u32 {
+        let (dir, stack) = digit_stack(if load % 2 == 0 { 20 } else { 30 }, (load % 2) as u8 * 100);
+        dirs.push(dir);
+        hud.load_skin_stack(&format!("skin{}", load % 2 + 1000 * (load / 2)), stack).expect("skin");
+        assert!(hud.font_store_count() <= base + 3, "load {load}: {} stores, the HUD had {base} before a skin", hud.font_store_count());
+        // the pictures of the skin before are queued for release when it is replaced; a frame of any renderer drains the queue
+        if let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(64, 16, RenderConfig::default())) {
+            frame_with(&mut r, None);
+        }
+        if load == 1 {
+            first_pictures = Some(osu_render::ui_registry_stats().0);
+        }
+    }
+    assert_eq!(hud.font_store_count(), base + 3);
+    let last = osu_render::ui_registry_stats().0;
+    assert_eq!(last, first_pictures.expect("load 1"), "the pictures after load 100 are those after load 2");
+}
+
+/// A file-skin play and then an Argon play: the cached HUD and playfield let go of the file skin's pictures.
+#[test]
+fn an_argon_play_after_a_file_skin_play_releases_the_file_skin() {
+    let Some(assets) = osu_app::skin::asset_dir() else {
+        skipped!("lazer's extracted resources are not here");
+        return;
+    };
+    let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(64, 16, RenderConfig::default())) else {
+        skipped!("no GPU adapter");
+        return;
+    };
+    let mut hud = osu_app::lazer_hud::LazerHud::load(&assets).expect("lazer's HUD");
+    let mut field = LazerField::load(&assets).expect("lazer's playfield");
+    frame_with(&mut r, None);
+    let before = osu_render::ui_registry_stats().0;
+    let (_dir, stack) = digit_stack(20, 40);
+    hud.load_skin_stack("file", stack).expect("hud skin");
+    let (_dir2, stack) = skin_stack(40);
+    field.load_skin_stack("file", stack).expect("field skin");
+    assert!(hud.has_file_skin() && field.has_file_skin());
+    let during = osu_render::ui_registry_stats().0;
+    assert!(during > before, "the file skin's pictures are in the registry ({before} -> {during})");
+    // the Argon play: attach_lazer_hud / attach_lazer_field let go of them
+    hud.clear_file_skin();
+    field.clear_file_skin();
+    frame_with(&mut r, None);
+    assert!(!hud.has_file_skin() && !field.has_file_skin());
+    assert_eq!(osu_render::ui_registry_stats().0, before, "the file skin's pictures are freed");
+}

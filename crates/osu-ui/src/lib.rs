@@ -35,6 +35,7 @@ pub mod textflow;
 pub mod transform;
 pub mod triangles;
 pub mod tree;
+mod tree_fonts;
 
 pub use colour::{BlendingParameters, Color4, ColourInfo, SrgbColour};
 pub use easing::Easing;
