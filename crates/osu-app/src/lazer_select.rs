@@ -1184,25 +1184,41 @@ mod tests {
     /// buffer scale is off by several 255ths on average.
     #[test]
     fn the_background_matches_lazers_blurred_background() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui/background-blur");
+        // 1920 x 1080 and 1366 x 768 (`background-blur-768`, the UI's own size): lazer's sigma is in frame buffer pixels at both sizes
+        for (folder, w, h) in [
+            ("background-blur", 1920u32, 1080u32),
+            ("background-blur-768", 1366, 768),
+            // a 2560 x 1440 picture of fine detail, drawn into smaller frame buffers (the way a real map picture is)
+            ("background-blur-big/1080", 1920, 1080),
+            ("background-blur-big/768", 1366, 768),
+        ] {
+            background_matches_at(folder, w, h);
+        }
+    }
+
+    fn background_matches_at(folder: &str, w: u32, h: u32) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui").join(folder);
         let Ok(picture) = image::open(dir.join("picture.png")) else {
             skipped!("{} is missing", dir.display());
             return;
         };
         let cfg = osu_render::RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-        let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
+        let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(w, h, cfg)) else {
             skipped!("no usable GPU adapter");
             return;
         };
         let rgba = picture.to_rgba8();
         let id = r.create_picture(rgba.as_raw(), rgba.width(), rgba.height()).expect("picture");
         for (sigma, mean_limit, over_limit) in [(0.0f32, 0.05, 0u32), (10.0, 0.05, 0), (15.0, 0.05, 0), (20.0, 0.05, 0)] {
+            if !dir.join(format!("blur{sigma}.t300.png")).exists() {
+                continue;
+            }
             let mut bg = Background::new(BG_BUFFER_ID);
             bg.slots[bg.fade.show_new()] = Some(Picture { id, size: [rgba.width(), rgba.height()] });
             bg.fade.advance(1000.0);
             bg.set_blur(sigma);
             let mut scene = Scene::new();
-            bg.draw_with(&mut scene, 1920.0, 1080.0, 0.9);
+            bg.draw_with(&mut scene, w as f32, h as f32, 0.9);
             r.render(&scene).unwrap();
             let ours = r.read_pixels().unwrap();
             let theirs = image::open(dir.join(format!("blur{sigma}.t300.png"))).expect("golden").to_rgba8();
@@ -1214,9 +1230,12 @@ mod tests {
                 over += u32::from(d > 8);
                 worst = worst.max(d);
             }
-            let mean = sum as f64 / (1920.0 * 1080.0 * 3.0);
-            eprintln!("blur {sigma}: mean {mean:.3}/255, {over} pixels over 8, largest {worst}");
-            assert!(mean < mean_limit, "blur {sigma}: differs from lazer's by {mean:.3}/255 on average");
+            let mean = sum as f64 / (f64::from(w) * f64::from(h) * 3.0);
+            eprintln!("{w}x{h} blur {sigma}: mean {mean:.3}/255, {over} pixels over 8, largest {worst}");
+            // the big fine-detail picture is shrunk into the buffer by a plain linear sample: it differs in the last 255ths (measured
+            // 0.12 mean, 4 at most), so it has a looser mean limit; a wrong sigma or scale is several 255ths on average
+            let mean_limit = if folder.contains("big") { 0.3 } else { mean_limit };
+            assert!(mean < mean_limit, "{w}x{h} blur {sigma}: differs from lazer's by {mean:.3}/255 on average");
             assert!(over <= over_limit, "blur {sigma}: {over} pixels differ by more than 8/255");
         }
     }

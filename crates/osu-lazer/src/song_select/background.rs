@@ -17,9 +17,10 @@
 //! PROVEN: the picture drawn here equals the oracle's own `Background` (`ui-tree background`, `BlurTo` 0, 10, 15, 20) to 1/255 on a 1920 x 1080
 //! window (`osu-app` test `the_background_matches_lazers_blurred_background`, goldens in `reference/golden/ui/background-blur`).
 //!
-//! shortcut: the sigma is in pixels of the frame buffer as lazer's `BlurSigma` is, so a window that is not 768 units high blurs by the
-//! same number of pixels, as lazer does (`ScalingMode.Everything` scales the UI, not a `BufferedContainer`'s sigma). Upgrade only if
-//! a frame of lazer at another size shows otherwise.
+//! PROVEN at two sizes: the sigma is in pixels of the frame buffer as lazer's `BlurSigma` is (`BufferedContainer.DrawNode` takes
+//! `Source.BlurSigma` as it is; the frame buffer is the screen-space rectangle times `FrameBufferScale`), so a window that is not 768
+//! units high blurs by the same number of pixels, as lazer does. The same test also matches the oracle at 1366 x 768 (goldens
+//! `background-blur-768`, and `background-blur-big/{768,1080}` with a 2560 x 1440 picture: mean <= 0.18/255, largest 4).
 
 /// lazer: SongSelect.updateBackgroundDim: `DimWhenUserSettingsIgnored`
 pub const DIM: f32 = 0.1;

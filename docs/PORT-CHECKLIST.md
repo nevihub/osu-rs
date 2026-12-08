@@ -26,7 +26,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Main menu: button hover and fade animation | PORTED | `main_menu/button.rs` |
 | Main menu: side flashes | PORTED | `main_menu/misc.rs` (`MenuSideFlashes`) |
 | Main menu: hold-to-exit overlay | PROVEN | `hold_oracle.rs` (golden `hold-button`) |
-| Main menu: background dim and blur | PARTIAL | `song_select/background.rs:20`: "the sigma is in pixels of the frame buffer ... so a window that is not 768 units high blurs by the" different amount |
+| Main menu: background dim and blur | PORTED | same `Background` path, blur sigma matches lazer at 1366x768 and 1920x1080: `lazer_select.rs` `the_background_matches_lazers_blurred_background` against `ui/background-blur-{768,big}`; the main menu screen itself is not compared |
 | Main menu: kiai fountains | PARTIAL | `main_menu/screen.rs:329`: "the sounds always play" |
 | Main menu: online banner and supporter display | OUT | online (not ported) |
 | Main menu: keyboard navigation | PORTED | `main_menu/button_system.rs` |
@@ -58,7 +58,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Footer: random button, Shift "Rewind" text | PORTED | `footer.rs` `flash_random_text`, `rewind_action`; host wires Shift, click, right-click, F2; no oracle capture yet |
 | Footer: mod display expansion on hover | PORTED | nothing to expand: `ExpansionMode.AlwaysContracted` makes `ModDisplay.expand` a no-op (STRONG) |
 | Wedge: title marquee | PROVEN | `song_select_marquee.rs` (golden `song-select-marquee/oracle.json`, map `long-title.osu`: title and artist marquee boxes at 800 to 8000 ms within 0.5 px) |
-| Beatmap background | PARTIAL | `song_select/background.rs:20`: blur sigma depends on window height (see main menu row) |
+| Beatmap background | PROVEN | blur sigma matches lazer at 1366x768 and 1920x1080: `lazer_select.rs` `the_background_matches_lazers_blurred_background` against `ui/background-blur-{768,big}` |
 | Beatmap pulse box (beat sync) | PORTED | `song_select/slice.rs` (`PulsatingBox`) |
 | No-results placeholder | PARTIAL | `song_select/placeholder.rs:83`: "the links ... are plain text" |
 | Preview music after selection rests | PARTIAL | `menu_screen.rs:50`: "stable's own rest time was not measured; 150 ms" (stable path; lazer path not separately checked) |
@@ -273,7 +273,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Always play first combo break sound | PORTED | `settings/sections.rs` |
 | Setting: Beatmap colours, hitsounds, skins | PORTED | `settings/sections.rs` |
 | Setting: Background dim | PORTED | `settings/sections.rs`; `lazer_menu.rs` |
-| Setting: Background blur | PARTIAL | `song_select/background.rs:20` (blur sigma depends on window height) |
+| Setting: Background blur | PORTED | the blur it turns on is PROVEN; sigma matches lazer at 1366x768 and 1920x1080: `lazer_select.rs` `the_background_matches_lazers_blurred_background` against `ui/background-blur-{768,big}` |
 | Setting: Background source | PARTIAL | `lazer_settings.rs` (beatmap background only) |
 | Setting: Gameplay cursor size | PORTED | `settings/sections.rs` |
 | Setting: Show gameplay cursor during touch input | PARTIAL | `tooltip.rs:12`: touch not modelled |
