@@ -1118,6 +1118,9 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         if let Some(d) = a.display {
             set.display = d;
         }
+        if a.stats {
+            crate::hub::with(|h| h.overlay.set_visible(true));
+        }
         println!("startup: event loop resumed at {:.0} ms", crate::hub::since_start_ms());
         // Hidden until the first frame is on it: a new window is white until something is presented.
         let attrs = Window::default_attributes().with_title("osu-rs").with_window_icon(crate::icon::window_icon()).with_inner_size(size).with_visible(false);

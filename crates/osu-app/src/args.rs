@@ -11,7 +11,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
                [--screen main-menu|song-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
-               [--windowed] [--display windowed|borderless|fullscreen] [--render-thread] [--backend auto|dx12|vulkan] [--frame-latency 1..3] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
+               [--windowed] [--display windowed|borderless|fullscreen] [--stats] [--render-thread] [--backend auto|dx12|vulkan] [--frame-latency 1..3] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
@@ -120,6 +120,8 @@ pub struct Args {
     /// `--display windowed|borderless|fullscreen`: this display mode for the run, also with the test flags (a
     /// benchmark in fullscreen with `--exit-after`).
     pub display: Option<crate::settings::DisplayMode>,
+    /// `--stats`: the stats overlay (Ctrl+F11) shows from the first frame, so test and benchmark runs show their numbers.
+    pub stats: bool,
     /// `--render-thread`: run GPU submit and present on a second thread (restart-level choice; adds ~1 frame of visual latency).
     pub render_thread: bool,
     /// `--backend <auto|dx12|vulkan>`: graphics backend preference (overridden by `WGPU_BACKEND`).
@@ -222,6 +224,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         play_keys: Vec::new(),
         windowed: false,
         display: None,
+        stats: false,
         render_thread: false,
         backend: osu_render::BackendPreference::Auto,
         frame_latency: None,
@@ -278,6 +281,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--start-at" => a.start_at = Some(number(&mut it, "--start-at")?),
             "--mute" => a.mute = true,
             "--windowed" => a.windowed = true,
+            "--stats" => a.stats = true,
             "--display" => {
                 a.display = Some(match value(&mut it, "--display")?.as_str() {
                     "windowed" => crate::settings::DisplayMode::Windowed,
@@ -479,6 +483,14 @@ mod tests {
         assert!(parse_words("song --frame-latency 0").is_err());
         assert!(parse_words("song --frame-latency 4").is_err());
         assert!(parse_words("song --frame-latency x").is_err());
+    }
+
+    #[test]
+    fn stats_and_display_flags() {
+        assert!(!parse_words("song").unwrap().stats);
+        assert!(parse_words("song --stats").unwrap().stats);
+        assert_eq!(parse_words("song --display fullscreen").unwrap().display, Some(crate::settings::DisplayMode::Fullscreen));
+        assert!(parse_words("song --display huge").is_err());
     }
 
     #[test]
