@@ -159,7 +159,7 @@ pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) 
         }
         if h.overlay.visible() {
             let a = audio.stats();
-            h.overlay.audio(AudioSample { output_delay_ms: a.output_delay_ms, period_ms: a.period_ms, clock_ms, rate, playing, voices: Some(a.active_voices + a.active_loops), underruns: Some(a.underruns) });
+            h.overlay.audio(AudioSample { output_delay_ms: a.output_delay_ms, period_ms: a.period_ms, clock_ms, rate, playing, voices: Some(a.active_voices + a.active_loops), underruns: Some(a.underruns), exclusive: Some(a.output_path == osu_audio::OutputPath::WasapiExclusive) });
             // The breakdown scans histograms: only when the overlay is about to rebuild its lines.
             if h.overlay.hit_latency_due() {
                 h.overlay.hit_latency(audio.hit_latency());

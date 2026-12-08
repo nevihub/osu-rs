@@ -40,6 +40,8 @@ pub struct AudioSample {
     pub voices: Option<u32>,
     /// Output callbacks that could not fill their buffer in time (`AudioStats::underruns`).
     pub underruns: Option<u64>,
+    /// The sound output in use: shared or exclusive (`AudioStats::output_path`), `None` when not known.
+    pub exclusive: Option<bool>,
 }
 
 pub struct StatsOverlay {
@@ -288,6 +290,7 @@ impl StatsOverlay {
         match self.audio {
             Some(a) => {
                 lines.push(("Audio delay / period", format!("{:.1} / {:.1} ms", a.output_delay_ms, a.period_ms)));
+                lines.push(("Audio output", a.exclusive.map_or("n/a", |e| if e { "exclusive" } else { "shared" }).into()));
                 lines.push(("Clock drift", format!("{:+.2} ms/s", self.drift_rate_per_s)));
                 lines.push(("  jitter", format!("{:.2} ms", self.drift_worst)));
                 lines.push(("Sound voices", a.voices.map_or("n/a".into(), |v| v.to_string())));
@@ -572,7 +575,7 @@ mod tests {
     fn drift_ignores_seeks_and_measures_a_steady_clock() {
         let mut o = StatsOverlay::default();
         o.toggle();
-        let a = |clock_ms: f64| AudioSample { output_delay_ms: 9.0, period_ms: 3.0, clock_ms, rate: 1.0, playing: true, voices: None, underruns: None };
+        let a = |clock_ms: f64| AudioSample { output_delay_ms: 9.0, period_ms: 3.0, clock_ms, rate: 1.0, playing: true, voices: None, underruns: None, exclusive: None };
         o.audio(a(0.0));
         std::thread::sleep(Duration::from_millis(20));
         o.audio(a(20.0));
