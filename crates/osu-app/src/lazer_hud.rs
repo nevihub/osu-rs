@@ -473,6 +473,10 @@ impl LazerHud {
 
     /// Feeds one frame: builds the HUD when the play has none or the judge forgot, takes the judge's judgements, runs the update.
     pub fn update(&mut self, judge: &mut dyn Judging, v: &PlayView) {
+        self.update_for_player(judge, v, crate::frame::PlayerTransform::IDENTITY, None);
+    }
+
+    pub(crate) fn update_for_player(&mut self, judge: &mut dyn Judging, v: &PlayView, player: crate::frame::PlayerTransform, entry_ms: Option<f64>) {
         judge.set_hud_feed(true);
         self.resize(v);
         let epoch = judge.hud_epoch();
@@ -506,6 +510,10 @@ impl LazerHud {
         let layout = crate::scaling::layout(v.window);
         let at = if v.input.mouse_seen { v.input.cursor } else { crate::cursor::auto_cursor(v.pf, v.t) };
         let p = layout.to_screen(at);
+        self.player_transform(v.window, player.scale, player.alpha);
+        if let Some(elapsed_ms) = entry_ms {
+            self.update_entry_fade(elapsed_ms);
+        }
         self.tree.set_clock_time(self.clock, v.t);
         let Some(b) = self.built.as_mut() else { return };
         // lazer: GameplayScoreCounter's scoreDisplayMode binding (the setting can change under the open settings overlay)
@@ -515,9 +523,21 @@ impl LazerHud {
         b.hud.frame(&mut self.tree, &HudFrame { time: v.t, state, cursor: v2(p[0], p[1]), judgements: &self.judgements });
     }
 
+    pub fn player_transform(&mut self, window: [f32; 2], scale: f32, alpha: f32) {
+        let origin = [0.0; 2];
+        crate::frame::set_player_transform(&mut self.tree, window, origin, scale, alpha);
+    }
+
+    pub fn update_entry_fade(&mut self, elapsed_ms: f64) {
+        if let Some(b) = self.built.as_ref() {
+            b.hud.update_entry_fade(&mut self.tree, elapsed_ms);
+        }
+    }
+
     /// Appends the HUD's drawing to `scene` in window pixels (after the playfield).
     pub fn draw(&mut self, scene: &mut Scene) {
         let Some(b) = self.built.as_ref() else { return };
+        self.tree.refresh();
         // the Argon bar path shaders (health bar, score panel) ride on their quads
         b.hud.set_shaders(&self.tree, &mut self.emitter.shaders);
         scene.set_window_space(true);

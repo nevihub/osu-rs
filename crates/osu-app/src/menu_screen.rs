@@ -494,7 +494,8 @@ fn format_version(text: &str) -> u32 {
 }
 
 /// `MainMenu.FADE_OUT_DURATION`
-const MAIN_FADE_OUT: Duration = Duration::from_millis(300);
+const MAIN_FADE_OUT: Duration = Duration::from_millis(400);
+const SELECT_EXIT: Duration = Duration::from_millis(600);
 
 pub(crate) struct MenuApp<'r, 's, 'a> {
     /// The stable song list (it holds the practice options and the mods overlay).
@@ -503,6 +504,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     pub(crate) screens: ScreenFlow,
     /// Solo was chosen at this time: the main menu fades out (a fade of the main menu, not a screen of its own).
     leaving: Option<Instant>,
+    select_leaving: Option<Instant>,
+    pub(crate) outgoing_player: Option<crate::frame::OutgoingPlayer>,
     /// The ticket of the loader on show.
     loader: Option<Loading>,
     args: &'r Args,
@@ -593,6 +596,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             list,
             screens: ScreenFlow::new(base_mods),
             leaving: None,
+            select_leaving: None,
+            outgoing_player: None,
             loader: None,
             args,
             window: None,
@@ -648,14 +653,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.lazer.is_some() && lazer_select::wanted()
     }
 
-    /// Whether the window shows lazer's main menu now (it fading out for Solo counts).
+    /// Whether the main menu is the current screen.
     fn main_active(&self) -> bool {
         self.lazer_menu.is_some() && self.lazer_on() && self.screens.screen() == Shown::MainMenu
     }
 
-    /// The main menu is on and not fading out for Solo.
+    /// The main menu receives input while it is current.
     fn main_idle(&self) -> bool {
-        self.screens.screen() == Shown::MainMenu && self.leaving.is_none()
+        self.screens.screen() == Shown::MainMenu
     }
 
     /// A move of the screen flow that needs no building. A refusal is a bug of the caller: it is logged, the screen stays.
@@ -683,7 +688,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     pub(crate) fn go_home(&mut self) {
         match self.screens.screen() {
             Shown::Results => {
-                self.flow.end();
+                self.flow.retire_results();
                 self.back_to_main();
             }
             Shown::SongSelect => self.back_to_main(),
@@ -691,11 +696,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
     }
 
-    /// The song select opens (`MainMenu.OnSolo`: the menu was faded out).
-    // shortcut: a plain switch after the menu's fade; lazer moves the logo to the song select's corner and fades the screens together.
+    // lazer: MainMenu.cs MainMenu.loadSongSelect / OnSuspending
     fn enter_select(&mut self) {
-        self.leaving = None;
         Self::moved(self.screens.enter_song_select());
+        self.leaving = Some(Instant::now());
+        self.select_arrives(false);
+        if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
+            println!("flow: song select entered while main menu suspends");
+        }
         // lazer: SongSelect.OnEntering `if (!music.IsPlaying) music.DuckMomentarily(0, silent at once, restored over 800 ms OutQuint)`: no abrupt start at the preview point
         if self.preview.playing.is_none() {
             crate::track_fx::duck_momentarily(0.0, osu_lazer::track_audio::song_select_enter_duck());
@@ -707,8 +715,25 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
     }
 
+    fn select_arrives(&mut self, resuming: bool) {
+        self.select_leaving = None;
+        if let Some(l) = self.lazer.as_mut() {
+            l.transition(true, resuming, false);
+        }
+    }
+
+    fn select_leaves(&mut self, focus_selected: bool) {
+        self.select_leaving = Some(Instant::now());
+        if let Some(l) = self.lazer.as_mut() {
+            l.transition(false, false, focus_selected);
+        }
+    }
+
     /// Back from the song select (Esc or the footer's Back): the main menu returns (`MainMenu.OnResuming`).
     fn back_to_main(&mut self) {
+        if self.screens.screen() == Shown::SongSelect {
+            self.select_leaves(false);
+        }
         let Some(m) = self.lazer_menu.as_mut() else { return };
         self.leaving = None;
         Self::moved(self.screens.home());
@@ -812,24 +837,32 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 run.set_reference_score(osu_lazer::player_loader::settings::ReferenceScore::from_events(events));
             }
         }
-        self.flow.results = None;
+        if self.flow.results.is_some() {
+            self.flow.retire_results();
+        } else if self.select_leaving.is_none() {
+            self.select_leaves(true);
+        }
         self.flow_engine = self.preview.engine.clone();
         self.pending_offset = None;
         true
     }
 
     /// The loader pushed the play: the loader is done and the window goes to the play.
-    pub(crate) fn loader_started(&mut self) {
+    pub(crate) fn loader_started(&mut self) -> Option<(crate::lazer_flow::LoaderRun, f64)> {
         // lazer: `PlayerLoader.OnSuspending` removes its volume adjustment and its filters
         crate::track_fx::loader_suspended();
-        self.flow.end();
         self.loader = None;
         crate::settings::save_now();
+        self.flow.take_loader()
     }
 
     /// The loader was left by Back: song select shows again and the preview music comes back.
     pub(crate) fn loader_cancelled(&mut self, kit: &Kit) {
-        self.flow.end();
+        self.flow.retire_loader();
+        self.select_arrives(true);
+        if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
+            println!("flow: loader exiting while song select resumes");
+        }
         self.loader = None;
         crate::settings::save_now();
         self.preview.resume(kit.audio.clone());
@@ -925,6 +958,19 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         self.flow_engine = self.preview.engine.clone();
         true
+    }
+
+    pub(crate) fn results_unavailable(&mut self) {
+        Self::moved(self.screens.results_unavailable());
+        self.select_arrives(true);
+    }
+
+    pub(crate) fn take_finished_player(&mut self) -> Option<crate::frame::OutgoingPlayer> {
+        if self.outgoing_player.as_ref().is_some_and(crate::frame::OutgoingPlayer::finished) {
+            self.outgoing_player.take()
+        } else {
+            None
+        }
     }
 
     /// One frame of the loader or the results screen, and what it asks for.
@@ -1032,8 +1078,12 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         match a {
             ResultsAction::Sound(s) => self.flow_sample(&s),
             ResultsAction::Back => {
-                self.flow.end();
+                self.flow.retire_results();
                 Self::moved(self.screens.back());
+                if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
+                    println!("flow: results exiting while song select resumes");
+                }
+                self.select_arrives(true);
             }
             // `ReplayDownloadButton`'s action for a local replay: the replay player for that score
             ResultsAction::WatchReplay(id) => self.watch_replay(id as i64),
@@ -1088,11 +1138,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let od = self.lib.read_osu(d).ok().and_then(|b| osu_core::load_playable(&b, &osu_core::Mods::none()).ok()).map_or(5.0, |m| f64::from(m.difficulty.od));
         let launch = Launch { difficulty: d, mods: osu_core::Mods::none(), extras: crate::mod_extras::ModExtras::default(), rate: 1.0, auto: false, replay: None };
         let handoff = ResultsHandoff { record: rec, hits: Vec::new(), events: Vec::new(), od, auto: false };
-        if let Ok(Build::Results(l)) = self.screens.show_score(launch)
-            && !self.show_results(handoff, l)
-            && self.screens.screen() == Shown::Results
-        {
-            Self::moved(self.screens.results_unavailable());
+        if let Ok(Build::Results(l)) = self.screens.show_score(launch) {
+            // lazer: ISongSelect.PresentScore pushes SoloResultsScreen and suspends song select.
+            if self.show_results(handoff, l) {
+                self.select_leaves(true);
+            } else if self.screens.screen() == Shown::Results {
+                self.results_unavailable();
+            }
         }
     }
 
@@ -1193,18 +1245,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         for a in actions {
             self.main_action(a);
         }
-        if let Some(at) = self.leaving
-            && at.elapsed() >= MAIN_FADE_OUT
-        {
-            self.enter_select();
-        }
     }
 
     fn main_action(&mut self, a: MenuAction) {
         match a {
             MenuAction::Solo => {
                 if self.main_idle() {
-                    self.leaving = Some(Instant::now());
+                    self.enter_select();
                 }
             }
             MenuAction::Settings => self.want_options = true,
@@ -1314,7 +1361,12 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     /// the song select).
     fn main_script_word(&mut self, word: &str) {
         match word.to_ascii_lowercase().as_str() {
-            "solo" => self.enter_select(),
+            "solo" => {
+                if let Some(m) = self.lazer_menu.as_mut() {
+                    m.suspend();
+                }
+                self.enter_select();
+            }
             // test only: the music jumps to 1 s before its end (the menu then plays the next track)
             "end" => {
                 if let Some(e) = self.preview.engine.as_ref()
@@ -1533,6 +1585,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.script_next = now + script_step();
         self.preview.resume(kit.audio.clone());
         self.ensure_lazer();
+        if self.screens.screen() == Shown::SongSelect {
+            self.select_arrives(true);
+        }
         if let Some(d) = self.list.menu.selection() {
             self.preview.selected(d, true);
         }
@@ -2003,6 +2058,18 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         self.sync_scores();
         self.open_clicked_scores();
+        if self.leaving.is_some_and(|at| at.elapsed() >= MAIN_FADE_OUT) {
+            if let Some(m) = self.lazer_menu.as_mut() {
+                m.tick_outgoing();
+            }
+            self.leaving = None;
+        }
+        if self.select_leaving.is_some_and(|at| at.elapsed() >= SELECT_EXIT) {
+            if let Some(l) = self.lazer.as_mut() {
+                l.finish_outgoing();
+            }
+            self.select_leaving = None;
+        }
         let main_on = self.main_active();
         let flow_on = self.flow_active();
         let Some(host) = self.renderer.as_mut() else { return };
@@ -2020,9 +2087,16 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 l.draw_picture(&mut self.scene, w as f32, h as f32, level);
                 self.lazer = Some(l);
             }
+            if self.select_leaving.is_some() && let Some(l) = self.lazer.as_mut() {
+                l.draw_outgoing(&mut self.scene, w as f32, h as f32);
+            }
+            self.flow.draw_outgoing(&mut self.scene, [w as f32, h as f32]);
             let t0 = Instant::now();
             if let Some(run) = self.flow.loader.as_mut() {
                 run.draw(&mut self.scene);
+            }
+            if let Some(outgoing) = self.outgoing_player.as_mut() {
+                outgoing.draw(&mut self.scene, [w as f32, h as f32]);
             }
             if let Some(run) = self.flow.results.as_mut() {
                 run.draw(&mut self.scene);
@@ -2035,6 +2109,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             if let (Some(mut l), Some(mut m)) = (self.lazer.take(), self.lazer_menu.take()) {
                 l.draw_menu_picture(&mut self.scene, w as f32, h as f32, m.background_level());
                 m.draw(&mut self.scene);
+                if self.select_leaving.is_some() {
+                    l.draw_outgoing(&mut self.scene, w as f32, h as f32);
+                }
                 // lazer: `Game.FadeTo(0.01, exit_delay)` after the goodbye started: everything dims to 1 %
                 let black = m.exit_black();
                 if black > 0.0 {
@@ -2045,7 +2122,15 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
         } else if let Some(mut l) = self.lazer.take().filter(|_| lazer_on) {
             // lazer's screen; the stable mods overlay (and its cursor) goes over it while it is open
-            l.draw(&mut self.scene, w as f32, h as f32);
+            if self.leaving.is_some() && let Some(m) = self.lazer_menu.as_mut() {
+                m.resize(w as f32, h as f32);
+                m.tick_outgoing();
+                l.draw_picture(&mut self.scene, w as f32, h as f32, osu_lazer::song_select::background::brightness());
+                m.draw_content(&mut self.scene);
+                l.draw_content(&mut self.scene, w as f32, h as f32);
+            } else {
+                l.draw(&mut self.scene, w as f32, h as f32);
+            }
             if self.list.menu.overlay_open() {
                 self.list.menu.draw_backdrop = false;
                 self.list.menu.build(&mut self.scene, w, h);
@@ -2058,6 +2143,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             self.list.menu.draw_backdrop = true;
             self.list.menu.build(&mut self.scene, w, h);
             self.images.pump_host(&mut self.list.menu, host);
+        }
+        if lazer_on && !flow_on {
+            self.flow.draw_outgoing(&mut self.scene, [w as f32, h as f32]);
         }
         if let Some(n) = self.screens.notice.as_ref() {
             n.draw(&mut self.scene, w as f32, h as f32);
@@ -2377,6 +2465,55 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let md5 = "transition-test-saved-score";
+        let index = dir.path().join("index.json");
+        let library = serde_json::json!({
+            "schema": 1, "files_root": dir.path(), "sets": [{
+                "title": "Transition test", "artist": "Tester", "creator": "Tester", "files": {},
+                "difficulties": [{"difficulty_name": "Normal", "md5": md5, "osu_sha256": "test",
+                    "audio_file": "audio.mp3", "background_file": "", "length_ms": 20000.0, "bpm": 120.0}]
+            }]
+        });
+        std::fs::write(&index, library.to_string()).unwrap();
+        let lib = Arc::new(Library::open_with_cache(Some(&index), dir.path(), None).unwrap());
+        let args = crate::args::parse(std::iter::empty()).unwrap();
+        let mut list = StableMenu::new(&lib);
+        let mut menu = MenuApp::new(&lib, &mut list, args.mods, &args, None, None, None);
+        let assets = crate::skin::asset_dir().unwrap();
+        menu.lazer = Some(lazer_select::LazerSelect::new(Arc::clone(&lib), osu_render::FontStore::new(100.0), assets, [1280.0, 720.0]));
+        let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
+        menu.renderer = Some(RenderHost::new(renderer, false));
+        menu.screens.song_select_ready().unwrap();
+        crate::scores::import_lazer(vec![crate::scores::ScoreRecord {
+            md5: md5.to_owned(), set_id: None, title: "Transition test".into(), difficulty: "Normal".into(),
+            date_ms: 1, score: 1000000, accuracy: 1.0, max_combo: 1, great: 1, ok: 0, meh: 0, miss: 0,
+            tick_hit: 0, tick_miss: 0, tail_hit: 0, tail_miss: 0, max_basic: 1, mods: Vec::new(), mod_specs: Vec::new(),
+            rate: 1.0, offset_fixed_ms: 0.0, offset_beatmap_ms: 0.0, offset_extra_ms: 0.0, passed: true,
+            rank: "X".into(), unstable_rate: None, hit_errors: Vec::new(), hit_results: Vec::new(), spinner: Default::default(),
+        }]);
+
+        menu.watch_score(1);
+        assert_eq!(menu.screens.screen(), Shown::Results);
+        assert!(menu.select_leaving.is_some());
+        assert!(menu.flow.results.is_some());
+        let host = &mut menu.lazer.as_mut().unwrap().host;
+        let root = host.screen.root;
+        host.tick_suspended(1000.0);
+        assert_eq!(host.tree.node(root).alpha, 0.0);
+
+        menu.results_action(ResultsAction::Back);
+        assert_eq!(menu.screens.screen(), Shown::SongSelect);
+        assert!(menu.select_leaving.is_none());
+        let host = &mut menu.lazer.as_mut().unwrap().host;
+        assert_eq!(host.tree.node(root).alpha, 0.0);
+        host.tick_suspended(2000.0);
+        assert_eq!(host.tree.node(root).alpha, 1.0);
+        crate::scores::import_lazer(Vec::new());
+    }
 
     #[test]
     fn a_preview_restarts_when_the_audio_file_changes_inside_a_set() {

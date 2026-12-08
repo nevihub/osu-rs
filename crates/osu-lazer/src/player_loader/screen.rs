@@ -38,7 +38,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 /// `PlayerLoader.CONTENT_OUT_DURATION`
-const CONTENT_OUT_DURATION: f64 = 300.0;
+pub const CONTENT_OUT_DURATION: f64 = 300.0;
 /// `PlayerLoader.BACKGROUND_BLUR`
 const BACKGROUND_BLUR: f32 = 15.0;
 /// `quick_restart_initial_delay`
@@ -463,10 +463,10 @@ impl PlayerLoaderScreen {
             out.push(PlayerLoaderEvent::Filters(LoaderFilter::Remove));
         });
         let dw = super::settings::CONTAINER_WIDTH + PADDING * 2.0;
-        let s = tree.apply_op(self.disclaimers, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::Out });
-        tree.seq_append_op(s, Op::MoveToX { x: -dw, duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
-        let s = tree.apply_op(self.side, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::OutQuint });
-        tree.seq_append_op(s, Op::MoveToX { x: dw, duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
+        tree.apply_op(self.disclaimers, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::Out });
+        tree.apply_op(self.disclaimers, Op::MoveToX { x: -dw, duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
+        tree.apply_op(self.side, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::OutQuint });
+        tree.apply_op(self.side, Op::MoveToX { x: dw, duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
         // lowPassFilter?.CutoffTo(AudioFilter.MAX_LOWPASS_CUTOFF, CONTENT_OUT_DURATION); highPassFilter?.CutoffTo(0, CONTENT_OUT_DURATION)
         self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::LowPass { cutoff: MAX_LOWPASS_CUTOFF, duration: CONTENT_OUT_DURATION, easing: Easing::None }));
         self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::HighPass { cutoff: 0, duration: CONTENT_OUT_DURATION, easing: Easing::None }));
@@ -474,11 +474,16 @@ impl PlayerLoaderScreen {
 
     /// `OnExiting`: the screen leaves (Back, or a play that failed to load).
     pub fn exit(&mut self, tree: &mut Tree, now: f64) {
+        if !self.is_current {
+            return;
+        }
         self.cancel_load();
         self.content_out(tree);
         if let Some(b) = self.black_layer.take() {
             tree.apply_op(b, Op::FadeOut { duration: 100.0, easing: Easing::OutQuint });
         }
+        // lazer: PlayerLoader.cs PlayerLoader.OnExiting
+        tree.set_always_present(self.root, true);
         // `this.Delay(CONTENT_OUT_DURATION).FadeOut()`
         let s = tree.delay(self.root, CONTENT_OUT_DURATION);
         tree.seq_append_op(s, Op::FadeOut { duration: 0.0, easing: Easing::None });
@@ -716,6 +721,7 @@ impl PlayerLoaderScreen {
         if self.config.skip_waiting && self.is_current && !self.consumed && self.player == PlayerState::Ready {
             self.consumed = true;
             self.is_current = false;
+            self.content_out(tree);
             self.suspend(tree);
             self.out.push(PlayerLoaderEvent::Ready);
         }
@@ -892,3 +898,34 @@ impl PlayerLoaderScreen {
 // keep the unused re-export used
 #[allow(dead_code)]
 fn _unused(_: Rc<Cell<bool>>) {}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+
+    #[test]
+    fn loader_exit_moves_and_fades_children_in_parallel() {
+        let mut tree = Tree::new();
+        let mut input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let mut loader = PlayerLoaderScreen::build(
+            &mut tree, &mut input, root, Path::new(""), &LoaderBeatmap::default(),
+            &LoaderSettings::default(), LoaderConfig::default(), None, 1366.0,
+        );
+        let side_x = tree.node(loader.side).position.x;
+        let side_width = super::super::settings::CONTAINER_WIDTH + PADDING * 2.0;
+        loader.exit(&mut tree, 0.0);
+        tree.set_clock_time(ClockId(0), 150.0);
+        tree.update();
+        assert_eq!(tree.node(loader.root).alpha, 1.0);
+        assert_eq!(tree.node(loader.content).alpha, 0.03125);
+        assert!((tree.node(loader.content).scale.x - 0.7711914).abs() < 1e-6);
+        assert!(tree.node(loader.side).position.x > side_x);
+        assert!((tree.node(loader.side).position.x - (side_x + (side_width - side_x) * 0.7626953)).abs() < 1e-4);
+        assert!(tree.node(loader.disclaimers).position.x < 0.0);
+        tree.set_clock_time(ClockId(0), 300.0);
+        tree.update();
+        assert_eq!(tree.node(loader.root).alpha, 0.0);
+    }
+}

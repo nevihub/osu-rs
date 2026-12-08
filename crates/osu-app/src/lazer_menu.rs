@@ -183,7 +183,7 @@ const INTRO_ICONS: [&str; 4] = ["RulesetOsu", "RulesetTaiko", "RulesetCatch", "R
 /// What the app does after a frame of the main menu.
 #[derive(Debug, PartialEq)]
 pub enum MenuAction {
-    /// Solo: the song select opens (the menu faded out over 300 ms).
+    /// Solo pushes song select while the main menu fades.
     Solo,
     Settings,
     /// The browse button: the beatmap listing opens or closes (only offered while the downloads setting is on).
@@ -437,6 +437,8 @@ impl LazerMenu {
     pub fn resume(&mut self) {
         let t = self.now();
         let mut p = Pending::default();
+        self.tree.set_clock_time(ClockId(0), t);
+        self.tree.update();
         self.screen.resume(&mut self.tree, &mut p, t);
     }
 
@@ -630,10 +632,25 @@ impl LazerMenu {
         self.fade.at(self.now())
     }
 
-    /// Appends the screen's drawing to `scene` in window pixels.
-    pub fn draw(&mut self, scene: &mut Scene) {
+    pub fn suspend(&mut self) {
+        self.tree.set_clock_time(ClockId(0), self.now());
+        self.screen.suspend(&mut self.tree, &mut Pending::default());
+    }
+
+    pub fn tick_outgoing(&mut self) {
+        self.tree.set_clock_time(ClockId(0), self.now());
+        osu_lazer::screen_fx::apply_layout(&mut self.tree, self.content);
+        self.tree.update();
+    }
+
+    pub fn draw_content(&mut self, scene: &mut Scene) {
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
+    }
+
+    /// Appends the screen's drawing to `scene` in window pixels.
+    pub fn draw(&mut self, scene: &mut Scene) {
+        self.draw_content(scene);
         // the cursor is drawn by the window, over every overlay and tooltip
         crate::menu_cursor::submit(osu_lazer::cursor::menu_cursor_quad(&self.tree, self.cursor));
     }

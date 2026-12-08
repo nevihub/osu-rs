@@ -686,7 +686,7 @@ impl Legacy {
     /// while a button is held when `CursorExpand`) and `cursormiddle` (not rotated). Drawn in window space. `clock` is the map time and the
     /// gameplay clock's start, where the rotation begins; `expand` the scale the buttons give it (1 to 1.3).
     #[allow(clippy::too_many_arguments)]
-    pub fn cursor(&self, scene: &mut Scene, pos: [f32; 2], clock: [f64; 2], expand: f32, map_scale: f32, unit: f32, tint: [f32; 3]) {
+    pub fn cursor(&self, scene: &mut Scene, pos: [f32; 2], clock: [f64; 2], expand: f32, map_scale: f32, unit: f32, tint: [f32; 4]) {
         let [t, spin_from] = clock;
         let Some(c) = &self.cursor else { return };
         // lazer: the cursor sits in the playfield (Playfield.Cursor), so its picture, already shrunk by
@@ -707,21 +707,21 @@ impl Legacy {
             }
         };
         crate::drawlog::layer("cursor");
-        c.cursor.draw_k(scene, origin(&c.cursor, k), k, angle, [tint[0], tint[1], tint[2], 1.0], Blend::Alpha);
+        c.cursor.draw_k(scene, origin(&c.cursor, k), k, angle, tint, Blend::Alpha);
         if let Some(m) = &c.middle {
             crate::drawlog::layer("cursormiddle");
-            m.draw_k(scene, origin(m, size), size, 0.0, [tint[0], tint[1], tint[2], 1.0], Blend::Alpha);
+            m.draw_k(scene, origin(m, size), size, 0.0, tint, Blend::Alpha);
         }
     }
 
     /// lazer: LegacyCursorParticles: each `star2` particle, additive, tinted by `StarBreakAdditive`.
     /// `stars` are `(position in window pixels, scale, angle, alpha)`.
-    pub fn cursor_stars(&self, scene: &mut Scene, unit: f32, tint: [f32; 3], stars: impl Iterator<Item = ([f32; 2], f32, f32, f32)>) {
+    pub fn cursor_stars(&self, scene: &mut Scene, unit: f32, tint: [f32; 4], stars: impl Iterator<Item = ([f32; 2], f32, f32, f32)>) {
         let Some(img) = &self.star else { return };
         let c = self.star_colour;
         crate::drawlog::layer("star");
         for (pos, scale, angle, alpha) in stars {
-            img.draw_k(scene, pos, scale * unit, angle, [c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], alpha], Blend::Additive);
+            img.draw_k(scene, pos, scale * unit, angle, [c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], alpha * tint[3]], Blend::Additive);
         }
     }
 
@@ -741,7 +741,7 @@ impl Legacy {
     /// lazer: LegacyCursorTrail. A stamp of the `cursortrail` picture for each trail point of the last 150 ms (separate
     /// stamps, normal blending) or 500 ms (smooth trail, additive).
     /// `points` are `(age in ms, position in window space)`.
-    pub fn cursor_trail(&self, scene: &mut Scene, unit: f32, tint: [f32; 3], points: impl Iterator<Item = (f64, [f32; 2])>) {
+    pub fn cursor_trail(&self, scene: &mut Scene, unit: f32, tint: [f32; 4], points: impl Iterator<Item = (f64, [f32; 2])>) {
         let Some(c) = &self.cursor else { return };
         let Some(tr) = &c.trail else { return };
         let life = if c.trail_disjoint { 150.0 } else { 500.0 };
@@ -752,7 +752,7 @@ impl Legacy {
             if !(0.0..life).contains(&age) {
                 continue;
             }
-            let alpha = (1.0 - age / life) as f32;
+            let alpha = (1.0 - age / life) as f32 * tint[3];
             let _ = c.trail_rotate;
             tr.draw_k(scene, p, size, 0.0, [tint[0], tint[1], tint[2], alpha], blend);
         }

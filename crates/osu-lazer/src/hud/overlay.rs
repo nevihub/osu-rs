@@ -298,9 +298,6 @@ impl Hud {
             ruleset_list.extend(hit_errors.iter().map(|m| m.root));
         }
 
-        // HUDOverlay.load: `hideTargets.ForEach(d => d.Hide())`; LoadComplete: `replayLoaded` -> `ShowHud = true` -> FadeTo(1, 300, OutQuint)
-        // shortcut: the fade-in is taken as done (a HUD built mid-play shows at once); a host that builds it at the start of a play
-        // gets the fade from `Hud::show`.
         let (pos, size) = cfg.playfield_skin_layer;
         tree.set_position(playfield_layer, pos);
         tree.set_size(playfield_layer, size);
@@ -682,6 +679,14 @@ impl Hud {
         }
     }
 
+    // lazer: HUDOverlay.cs HUDOverlay.load / LoadComplete
+    pub fn update_entry_fade(&self, tree: &mut Tree, elapsed_ms: f64) {
+        let alpha = Easing::OutQuint.apply((elapsed_ms / FADE_DURATION).clamp(0.0, 1.0)) as f32;
+        for node in [self.main_components, self.ruleset_components, self.top_right, self.top_left] {
+            tree.set_alpha(node, alpha);
+        }
+    }
+
     /// `ShowHud.Value`
     pub fn show_hud(&self) -> bool {
         self.show_hud
@@ -731,4 +736,31 @@ fn box_element(tree: &mut Tree, parent: NodeId) -> NodeId {
     tree.set_size(e, v2(400.0, 80.0));
     tree.set_masking(e, true);
     e
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+
+    #[test]
+    fn hud_fades_its_targets_over_300_ms() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let clock = tree.add_clock(0.0);
+        let text = tree.add_font_store(osu_render::FontStore::new(100.0));
+        let wireframes = tree.add_font_store(osu_render::FontStore::new(100.0));
+        let hud = Hud::new(&mut tree, root, HudConfig {
+            skin: HudSkin::Argon, setup: HudSetup::default(),
+            counter_stores: CounterStores { text, wireframes }, textures: HudTextures::default(),
+            clock, playfield_skin_layer: (Vec2::ZERO, v2(1366.0, 768.0)), legacy: None,
+        });
+        for (time, alpha) in [(0.0, 0.0), (150.0, 0.96875), (300.0, 1.0)] {
+            hud.update_entry_fade(&mut tree, time);
+            for node in [hud.main_components, hud.ruleset_components, hud.top_right, hud.top_left] {
+                assert_eq!(tree.node(node).alpha, alpha);
+            }
+            assert_eq!(tree.node(hud.bottom_right).alpha, 1.0);
+        }
+    }
 }

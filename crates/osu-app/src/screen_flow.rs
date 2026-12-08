@@ -189,7 +189,7 @@ impl ScreenFlow {
         }
     }
 
-    /// Solo was chosen and the main menu has faded out: song select shows (`MainMenu.OnSolo`).
+    /// Solo pushes song select while the main menu suspends (`MainMenu.loadSongSelect`).
     pub fn enter_song_select(&mut self) -> Result<(), Refused> {
         match self.state {
             State::MainMenu => {

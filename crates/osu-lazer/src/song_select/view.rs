@@ -86,6 +86,8 @@ pub struct CarouselView {
     scrollbar_box: NodeId,
     pub loading_layer: NodeId,
     live: Vec<Live>,
+    pub visually_focus_selected: bool,
+    selection_focus_offset: f64,
     by_model: HashMap<Model, usize>,
     next_id: u32,
     pub events: PanelEvents,
@@ -254,6 +256,8 @@ impl CarouselView {
             scrollbar_box: sb,
             loading_layer,
             live: Vec::new(),
+            visually_focus_selected: false,
+            selection_focus_offset: 0.0,
             by_model: HashMap::new(),
             next_id: 0,
             events: PanelEvents::default(),
@@ -337,6 +341,9 @@ impl CarouselView {
         // visibleHalfHeight
         let half = (draw_h + model.bleed_bottom + model.bleed_top) / 2.0;
         let current = model.scroll.current;
+        // lazer: BeatmapCarousel.cs BeatmapCarousel.Update / GetPanelXOffset
+        let focus_target = if self.visually_focus_selected { 300.0 } else { 0.0 };
+        self.selection_focus_offset = damp_continuously(self.selection_focus_offset, focus_target, 100.0, dt);
 
         for i in 0..self.live.len() {
             let Some(item_index) = self.live[i].item else { continue };
@@ -353,13 +360,14 @@ impl CarouselView {
             let centre = v2((q.tl.x + q.br.x) / 2.0, (q.tl.y + q.br.y) / 2.0);
             let pos_in_scroll = tree.to_local_space(self.scroll, centre);
             let dist = (1.0f32 - (pos_in_scroll.y + bleed_top) / half).abs();
-            let x = offset_x(dist, half);
+            let selected = sel_item == Some(item_index);
+            let focus_x = if selected { 0.0 } else { self.selection_focus_offset as f32 };
+            let x = offset_x(dist, half) + focus_x;
             let y = (self.live[i].draw_y - current) as f32;
             tree.set_position(node, v2(x, y));
             // lazer: Panel.ReceivePositionalInputAt (TopLevelContent's rectangle, grown by the carousel's input lenience above and below)
             let top_level = self.live[i].core().top_level;
             tree.set_hit_test(node, HitTest::Inflated { target: Some(top_level), margin: MarginPadding { top: item.lenience_above, bottom: item.lenience_below, ..MarginPadding::default() } });
-            let selected = sel_item == Some(item_index);
             let keyboard = key_item == Some(item_index);
             let expanded = item.expanded;
             let live = &mut self.live[i];

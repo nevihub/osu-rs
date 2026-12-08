@@ -278,11 +278,21 @@ impl Footer {
 
     /// `ScreenFooter.PopIn`
     pub fn show(&mut self, tree: &mut Tree) {
+        tree.clear_transforms(self.root, Some(osu_ui::Member::Alpha));
         tree.apply_op(self.flow, Op::FadeIn { duration: TRANSITION_DURATION / 4.0, easing: Easing::OutQuint });
         tree.apply_op(self.root, Op::MoveToY { y: 0.0, duration: TRANSITION_DURATION, easing: Easing::OutQuint });
         tree.apply_op(self.root, Op::FadeIn { duration: 0.0, easing: Easing::None });
         // ScreenFooter.SetButtons (direction vertical): `makeButtonAppearFromBottom(button, index)` once the button has loaded
         self.appear_after = Some(tree.time_of(self.root));
+    }
+
+    /// lazer: ScreenFooter.PopOut
+    pub fn hide(&mut self, tree: &mut Tree) {
+        self.appear_after = None;
+        tree.apply_op(self.flow, Op::FadeOut { duration: TRANSITION_DURATION, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::MoveToY { y: BUTTON_HEIGHT, duration: TRANSITION_DURATION, easing: Easing::OutQuint });
+        let at_end = tree.delay(self.root, TRANSITION_DURATION);
+        tree.seq_append_op(at_end, Op::FadeOut { duration: 0.0, easing: Easing::None });
     }
 
     /// The selected mods (and the numbers of the selected difficulty) the Mods button shows (`FooterButtonMods.Mods`, `beatmap`).

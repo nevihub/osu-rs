@@ -187,9 +187,19 @@ impl Stage {
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && crate::screenshot::cursor_visible() { 1.0 } else { 0.0 });
     }
 
-    fn draw(&mut self, scene: &mut Scene) {
+    fn tick_drawables(&mut self) {
+        self.tree.set_clock_time(ClockId(0), self.now());
+        osu_lazer::screen_fx::apply_layout(&mut self.tree, self.content);
+        self.tree.update();
+    }
+
+    fn draw_content(&mut self, scene: &mut Scene) {
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
+    }
+
+    fn draw(&mut self, scene: &mut Scene) {
+        self.draw_content(scene);
         // the cursor is drawn by the window, over every overlay and tooltip
         crate::menu_cursor::submit(osu_lazer::cursor::menu_cursor_quad(&self.tree, self.cursor));
     }
@@ -420,6 +430,16 @@ impl LoaderRun {
     pub fn draw(&mut self, scene: &mut Scene) {
         self.stage.draw(scene);
     }
+
+    pub fn set_transition_time(&mut self, time: f64) {
+        self.stage.manual = Some(time);
+    }
+
+    pub fn draw_outgoing(&mut self, scene: &mut Scene, size: [f32; 2]) {
+        self.resize(size[0], size[1]);
+        self.stage.tick_drawables();
+        self.stage.draw_content(scene);
+    }
 }
 
 // ---- the results screen -----------------------------------------------------------------------------------------------------------
@@ -559,6 +579,27 @@ impl ResultsRun {
 
 // ---- the owner of both -------------------------------------------------------------------------------------------------------------
 
+const RESULTS_EXIT_MS: f64 = 100.0;
+
+fn fade_results(tree: &mut Tree, root: NodeId, now: f64) {
+    tree.set_clock_time(ClockId(0), now);
+    tree.apply_op(root, Op::FadeOut { duration: RESULTS_EXIT_MS, easing: Easing::None });
+}
+
+#[cfg(test)]
+#[test]
+fn results_exit_runs_for_100_ms() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let results = tree.add(root, Kind::Container);
+    fade_results(&mut tree, results, 20.0);
+    for (time, alpha) in [(20.0, 1.0), (70.0, 0.5), (120.0, 0.0)] {
+        tree.set_clock_time(ClockId(0), time);
+        tree.update();
+        assert_eq!(tree.node(results).alpha, alpha);
+    }
+}
+
 /// The pictures, the fonts and the screens that are up.
 pub struct Flow {
     assets: Option<PathBuf>,
@@ -569,13 +610,15 @@ pub struct Flow {
     failed: Option<String>,
     pub loader: Option<LoaderRun>,
     pub results: Option<ResultsRun>,
+    exiting_loader: Option<(LoaderRun, f64)>,
+    exiting_results: Option<(ResultsRun, f64)>,
 }
 
 impl Flow {
     /// Starts reading the pictures and fonts on a thread (`assets` is `.assets/lazer`).
     pub fn new(assets: Option<PathBuf>) -> Flow {
         let startup = assets.clone().and_then(|dir| std::thread::Builder::new().name("lazer-flow-parts".into()).spawn(move || read_parts(&dir)).ok());
-        Flow { assets, startup, parts: None, fonts: None, refill: None, failed: None, loader: None, results: None }
+        Flow { assets, startup, parts: None, fonts: None, refill: None, failed: None, loader: None, results: None, exiting_loader: None, exiting_results: None }
     }
 
     /// Whether a screen is up.
@@ -691,9 +734,52 @@ impl Flow {
         Ok(())
     }
 
-    pub fn end(&mut self) {
-        self.loader = None;
-        self.results = None;
+    pub fn take_loader(&mut self) -> Option<(LoaderRun, f64)> {
+        self.loader.take().map(|run| {
+            let now = run.stage.now();
+            (run, now)
+        })
+    }
+
+    pub fn retire_loader(&mut self) {
+        // lazer: PlayerLoader.cs PlayerLoader.OnExiting
+        if let Some(mut run) = self.loader.take() {
+            let now = run.stage.now();
+            // Back has already called OnExiting. A failed load has not.
+            run.stage.tree.set_clock_time(ClockId(0), now);
+            run.screen.exit(&mut run.stage.tree, now);
+            let end = now + 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION;
+            self.exiting_loader = Some((run, end));
+        }
+    }
+
+    pub fn retire_results(&mut self) {
+        // lazer: ResultsScreen.cs ResultsScreen.OnExiting
+        if let Some(mut run) = self.results.take() {
+            let now = run.stage.now();
+            fade_results(&mut run.stage.tree, run.screen.root, now);
+            self.exiting_results = Some((run, now + RESULTS_EXIT_MS));
+        }
+    }
+
+    pub fn draw_outgoing(&mut self, scene: &mut Scene, size: [f32; 2]) {
+        // lazer: ScreenStack.cs ScreenStack.exitFrom / UpdateChildrenLife
+        if let Some((run, end)) = self.exiting_loader.as_mut() {
+            if run.stage.now() < *end {
+                run.draw_outgoing(scene, size);
+            } else {
+                self.exiting_loader = None;
+            }
+        }
+        if let Some((run, end)) = self.exiting_results.as_mut() {
+            if run.stage.now() < *end {
+                run.stage.resize(size[0], size[1]);
+                run.stage.tick_drawables();
+                run.stage.draw_content(scene);
+            } else {
+                self.exiting_results = None;
+            }
+        }
     }
 }
 

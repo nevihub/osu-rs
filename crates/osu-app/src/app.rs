@@ -2,7 +2,7 @@
 
 use crate::args::{Args, MAX_RATE, MIN_RATE};
 use crate::cursor::Trail;
-use crate::frame::compose;
+use crate::frame::compose_with_loader;
 use crate::screens::{black_after_end, since_end_ms, RESULTS_OPEN_MS};
 use crate::hud::{HudInfo, PracticeView};
 use crate::input::{InputFrame, Judging};
@@ -232,6 +232,9 @@ pub(crate) struct App {
     result_shown: bool,
     /// The finished play's score for lazer's results screen, until the window's owner takes it.
     results_handoff: Option<crate::lazer_flow::ResultsHandoff>,
+    outgoing_loader: Option<(crate::lazer_flow::LoaderRun, f64)>,
+    /// A practice start that skipped the lead-in waits for the first fully visible Player frame.
+    practice_entry: crate::frame::PracticeEntry,
     /// Name of the difficulty and the set's online id, for the saved score.
     diff_name: String,
     set_id: Option<u64>,
@@ -680,6 +683,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         skin_failed: false,
         result_shown: false,
         results_handoff: None,
+        outgoing_loader: None,
+        practice_entry: crate::frame::PracticeEntry::new(first, lead_in),
         diff_name: loaded.difficulty,
         set_id: loaded.set_id,
         scorable,
@@ -778,6 +783,12 @@ impl App {
     /// Input events (oldest first) go to the judge, each at its own map time (see [`Feeder`]).
     fn feed_events(&mut self, events: &[TimedInput]) {
         if events.is_empty() || !self.play || self.replay.is_some() {
+            return;
+        }
+        if self.practice_entry.holding {
+            for ev in events {
+                self.feeder.track_input(&mut self.input, ev.kind, self.mouse_buttons);
+            }
             return;
         }
         let (qpc, path, probing) = (self.qpc, self.input_path(), probe::enabled());
@@ -923,7 +934,7 @@ impl App {
             self.judge.set_paused(false);
         }
         self.play_sounds();
-        if !self.gate.waiting() {
+        if !self.practice_entry.holding && !self.gate.waiting() {
             self.audio.play();
         }
     }
@@ -931,7 +942,7 @@ impl App {
     /// Moves the music to audio time `a`. Music that is not decoded there yet would play as silence, so the clock
     /// waits instead (see [`MusicGate`]) until the decode has caught up (see [`App::poll_music`]).
     fn audio_seek(&mut self, a: f64) {
-        let may_play = !self.paused;
+        let may_play = !self.paused && !self.practice_entry.holding;
         if self.gate.seek(&*self.audio, a, may_play) {
             self.notify("loading the music ...");
         }
@@ -940,7 +951,7 @@ impl App {
     /// Once per frame while the streamed music load is not complete: notes the end of it, and lets a clock that waited
     /// for it go on.
     fn poll_music(&mut self) {
-        let may_play = !self.paused && self.fail_at.is_none();
+        let may_play = !self.paused && !self.practice_entry.holding && self.fail_at.is_none();
         match self.gate.poll(&*self.audio, may_play) {
             Poll::Idle => {}
             Poll::Finished { duration_ms, error } => {
@@ -1140,7 +1151,7 @@ impl App {
             return;
         }
         if self.paused {
-            if !self.gate.waiting() {
+            if !self.practice_entry.holding && !self.gate.waiting() {
                 self.audio.play();
             }
         } else {
@@ -1932,7 +1943,7 @@ impl App {
             // the way and a last one at `t`, the cursor interpolated between the frames around each. Nothing while paused.
             // Past the last frame the cursor stays where it was and the passes go on to `t`, so the objects after it are
             // judged (missed) and the result comes.
-            if !self.paused {
+            if !self.paused && !self.practice_entry.holding {
                 let mut passes = std::mem::take(&mut self.replay_passes);
                 passes.clear();
                 if let Some(r) = self.replay.as_mut() {
@@ -1958,7 +1969,9 @@ impl App {
                 };
                 self.input.seed_pointer(at);
             }
-            self.feeder.frame(self.judge.as_mut(), &self.input, t);
+            if !self.practice_entry.holding {
+                self.feeder.frame(self.judge.as_mut(), &self.input, t);
+            }
             // lazer: Autopilot moves the cursor; the player's mouse does not.
             if let Some(c) = self.judge.cursor_override() {
                 self.input.cursor = c;
@@ -1967,7 +1980,7 @@ impl App {
         }
         self.play_sounds();
         if let Some(b) = self.beats.as_mut() {
-            b.tick_with_sample_state(&self.audio, t, self.paused, self.judge.beat_samples_disabled(t));
+            b.tick_with_sample_state(&self.audio, t, self.paused || self.practice_entry.holding, self.judge.beat_samples_disabled(t));
         }
         // lazer: Player.onFail restarts at once when a fail condition mod has "Restart on fail" (`ModFailCondition.RestartOnFail`).
         if (self.args.mods.assist.accuracy_challenge.is_some_and(|a| a.restart) || self.args.extras.restart_on_fail) && self.fail_at.is_none() && self.judge.is_failed() {
@@ -2022,6 +2035,7 @@ impl App {
         // The section loop: at point B the play goes back to a little before point A.
         if self.fail_at.is_none()
             && !self.paused
+            && !self.practice_entry.holding
             && let Some(target) = self.section.check_settled(t, self.judge.as_ref(), self.lead_in, &self.pf.map)
         {
             self.stats.loop_jumps += 1;
@@ -2040,7 +2054,7 @@ impl App {
         {
             self.result_shown = true;
             if lazer_results {
-                // Presentation=Lazer: the play ends here and the window's owner opens lazer's results screen with its score.
+                // lazer: Player.cs Player.progressToResults queues Results once the delay and score preparation finish.
                 s.print(&self.title);
                 let rec = self.save_score(&s, false);
                 self.results_handoff = Some(crate::lazer_flow::ResultsHandoff {
@@ -2123,13 +2137,18 @@ impl App {
         }
         blocked.clear();
         self.blocked_buf = blocked;
+        let elapsed = self.start.elapsed().as_secs_f64() * 1000.0;
+        let (scale, alpha) = if lazer_results { crate::frame::player_entry(elapsed) } else { (1.0, 1.0) };
+        let player = crate::frame::PlayerTransform { scale, alpha };
+        // Apply the entry transform before the normal cache refresh and trail/particle geometry generation.
+        let drawable_player = player.for_tree_update();
         if let Some(f) = self.lazer_field.as_mut() {
             let started = Instant::now();
             let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&self.pf, t, &self.input);
             let break_time = self.pf.is_break_time(t);
             // lazer: ScalingMode.Gameplay places the playfield in the user's rectangle (the HUD stays on the window)
             let field_area = crate::scaling::field_area(info.window);
-            f.update(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time });
+            f.update_for_player(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time }, info.window, drawable_player);
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
             if self.paused {
                 f.stop_fountain_sounds();
@@ -2143,12 +2162,19 @@ impl App {
         if let Some(h) = self.lazer_hud.as_mut() {
             let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.pause_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay(), confirm: self.hold_confirm.take(), blocked: self.paused || self.screen == PlayPhase::Pause } };
             let started = Instant::now();
-            h.update(self.judge.as_mut(), &view);
+            h.update_for_player(self.judge.as_mut(), &view, drawable_player, (lazer_results && alpha > 0.0).then_some(elapsed));
             self.stats.d.hud_us(started.elapsed().as_micros() as u64);
         }
+        if elapsed >= 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION {
+            self.outgoing_loader = None;
+        }
+        let loader = self.outgoing_loader.as_mut().map(|(run, time_at_push)| {
+            run.set_transition_time(*time_at_push + elapsed);
+            run
+        });
         let ctx = DrawCtx { assets: &self.assets, judge: self.judge.as_ref(), legacy: self.legacy.as_ref() };
         let started = Instant::now();
-        compose(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut());
+        compose_with_loader(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut(), loader, player);
         self.stats.d.compose_us(started.elapsed().as_micros() as u64);
         if self.screen != PlayPhase::Play
             && !(lazer_menus && kind_now.is_some())
@@ -2278,6 +2304,14 @@ impl App {
                         self.stats.d.present.record_ms(d);
                     }
                 }
+            }
+        }
+        if self.practice_entry.ready(player) && !self.over {
+            self.drain_input();
+            self.feeder.hold_through(&self.input);
+            self.practice_entry.holding = false;
+            if !self.paused && !self.gate.waiting() {
+                self.audio.play();
             }
         }
         self.stats.d.frame_work(now.elapsed());
@@ -2481,6 +2515,14 @@ impl App {
         self.from_menu && self.play && crate::lazer_select::wanted()
     }
 
+    pub(crate) fn retain_loader(&mut self, loader: Option<(crate::lazer_flow::LoaderRun, f64)>) {
+        self.outgoing_loader = loader;
+    }
+
+    pub(crate) fn take_outgoing_player(&mut self) -> crate::frame::OutgoingPlayer {
+        crate::frame::OutgoingPlayer { field: self.lazer_field.take(), hud: self.lazer_hud.take(), since: Instant::now(), cinema: self.pf.cinema }
+    }
+
     /// The score of a play that ended with [`PlayEnd::Results`], for lazer's results screen.
     pub(crate) fn take_results(&mut self) -> Option<crate::lazer_flow::ResultsHandoff> {
         self.results_handoff.take()
@@ -2622,7 +2664,10 @@ impl App {
         self.renderer = Some(host);
         self.window = Some(window);
         self.poll_prewarm();
-        if !self.gate.waiting() {
+        // lazer: Player.StartGameplay starts at MasterGameplayClockContainer.StartTime, with its normal lead-in.
+        // A forced practice start skips that lead-in. Hold its clock and inputs until a visible frame is submitted.
+        self.practice_entry.holding &= self.lazer_results();
+        if !self.practice_entry.holding && !self.gate.waiting() {
             self.audio.play();
         }
         let now = Instant::now();

@@ -30,6 +30,7 @@ pub const BLUR_AMOUNT: f32 = 20.0;
 pub const DIM_FADE_MS: f64 = 800.0;
 /// lazer: BackgroundScreenBeatmap: the fade of a new picture
 pub const CROSSFADE_MS: f64 = 500.0;
+const FADE_OUT_MS: f64 = 250.0;
 
 /// The colour factor of the dimmed picture (`Colour4.Gray(1 - dim)`).
 pub fn brightness() -> f32 {
@@ -93,49 +94,57 @@ impl BlurAnimation {
     }
 }
 
-/// Which of two slots shows what, and how opaque: the new picture fades in over the old one.
-#[derive(Clone, Copy, Debug, Default)]
+/// Live beatmap pictures in insertion order. Deeper pictures are drawn first.
+#[derive(Debug, Default)]
 pub struct Crossfade {
-    /// the slot index of the picture on top (`0` or `1`) and its alpha
-    top: usize,
-    alpha: f32,
-    /// a picture is in `top`
-    has_top: bool,
-    /// a picture is in the slot below
-    has_below: bool,
+    layers: Vec<PictureLayer>,
+    now: f64,
 }
 
+#[derive(Debug)]
+struct PictureLayer {
+    slot: usize,
+    arrived: f64,
+    leaving: Option<(f64, f32)>,
+}
+
+impl PictureLayer {
+    fn alpha(&self, now: f64) -> f32 {
+        if let Some((at, alpha)) = self.leaving {
+            alpha * (1.0 - (now - at) / FADE_OUT_MS).max(0.0) as f32
+        } else {
+            osu_ui::Easing::OutQuint.apply(((now - self.arrived) / CROSSFADE_MS).min(1.0)) as f32
+        }
+    }
+}
+
+// lazer: BackgroundScreenBeatmap.cs BackgroundScreenBeatmap.switchBackground
 impl Crossfade {
-    /// A new picture was uploaded: it goes to the other slot and fades in.
     pub fn show_new(&mut self) -> usize {
-        self.has_below = self.has_top;
-        self.top = if self.has_top { 1 - self.top } else { 0 };
-        self.has_top = true;
-        self.alpha = 0.0;
-        self.top
+        self.fade_out();
+        let slot = (0..).find(|&slot| self.is_idle(slot)).unwrap();
+        self.layers.push(PictureLayer { slot, arrived: self.now, leaving: None });
+        slot
     }
 
-    /// The selection has no picture: the picture fades out (shown as the dark backdrop).
-    pub fn clear(&mut self) {
-        self.has_top = false;
-        self.has_below = false;
+    pub fn fade_out(&mut self) {
+        if let Some(previous) = self.layers.last_mut().filter(|layer| layer.leaving.is_none()) {
+            previous.leaving = Some((self.now, previous.alpha(self.now)));
+        }
     }
 
     pub fn advance(&mut self, dt_ms: f64) {
-        self.alpha = (self.alpha + (dt_ms / CROSSFADE_MS) as f32).min(1.0);
+        self.now += dt_ms;
+        self.layers.retain(|layer| layer.leaving.is_none_or(|(at, _)| self.now - at < FADE_OUT_MS));
     }
 
-    /// Whether slot `slot` is drawn by none of [`layers`](Self::layers): its picture can go (the next
-    /// [`show_new`](Self::show_new) uploads into the slot below the top one anyway).
     pub fn is_idle(&self, slot: usize) -> bool {
-        !self.layers().into_iter().flatten().any(|(s, _)| s == slot)
+        self.layers.iter().all(|layer| layer.slot != slot)
     }
 
-    /// `(slot, alpha)` of the pictures to draw, bottom first.
-    pub fn layers(&self) -> [Option<(usize, f32)>; 2] {
-        let below = (self.has_below && self.alpha < 1.0).then_some((1 - self.top, 1.0));
-        let top = self.has_top.then_some((self.top, self.alpha));
-        [below, top]
+    /// (slot, alpha) from deepest (newest) to shallowest (oldest).
+    pub fn layers(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
+        self.layers.iter().rev().map(|layer| (layer.slot, layer.alpha(self.now)))
     }
 }
 
@@ -148,12 +157,28 @@ mod tests {
         let mut c = Crossfade::default();
         assert_eq!(c.show_new(), 0);
         c.advance(CROSSFADE_MS);
-        assert_eq!(c.layers(), [None, Some((0, 1.0))]);
+        assert_eq!(c.layers().collect::<Vec<_>>(), [(0, 1.0)]);
         assert_eq!(c.show_new(), 1);
-        c.advance(CROSSFADE_MS / 2.0);
-        assert_eq!(c.layers(), [Some((0, 1.0)), Some((1, 0.5))]);
+        c.advance(125.0);
+        assert_eq!(c.layers().collect::<Vec<_>>(), [(1, 0.7626953), (0, 0.5)]);
+        c.advance(125.0);
+        assert_eq!(c.layers().collect::<Vec<_>>(), [(1, 0.96875)]);
         c.advance(CROSSFADE_MS);
-        assert_eq!(c.layers(), [None, Some((1, 1.0))]);
+        assert_eq!(c.layers().collect::<Vec<_>>(), [(1, 1.0)]);
+    }
+
+    #[test]
+    fn rapid_changes_keep_each_outgoing_picture_until_its_own_fade_finishes() {
+        let mut c = Crossfade::default();
+        assert_eq!(c.show_new(), 0);
+        c.advance(500.0);
+        assert_eq!(c.show_new(), 1);
+        c.advance(125.0);
+        assert_eq!(c.show_new(), 2);
+        c.advance(62.5);
+        assert_eq!(c.layers().collect::<Vec<_>>(), [(2, 0.48709106), (1, 0.5720215), (0, 0.25)]);
+        c.advance(62.5);
+        assert!(c.is_idle(0) && !c.is_idle(1));
     }
 
     /// The numbers of `calculateBlurDownscale`'s own comment: the curve passes {1, 1}, {4, 0.75}, {16, 0.5}, {32, 0.25} before the
@@ -210,7 +235,8 @@ mod tests {
         assert!(!c.is_idle(0), "fading out under the new picture");
         c.advance(CROSSFADE_MS);
         assert!(c.is_idle(0) && !c.is_idle(1));
-        c.clear();
+        c.fade_out();
+        c.advance(FADE_OUT_MS);
         assert!(c.is_idle(0) && c.is_idle(1));
     }
 

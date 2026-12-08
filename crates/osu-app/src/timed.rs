@@ -102,13 +102,8 @@ impl Feeder {
         self.fed_to
     }
 
-    /// Applies `ev` to `input` and judges it at its time (never earlier than the last time given: an event that
-    /// the queue delivered a hair late is judged at the time the judge already reached). Returns the time used.
-    /// A mouse button event does nothing when `mouse_buttons` is false.
-    pub fn event(&mut self, judge: &mut dyn Judging, input: &mut InputFrame, ev: &TimedInput, mouse_buttons: bool) -> Option<f64> {
-        let t = ev.time_ms.max(self.fed_to);
-        let before = *input;
-        match ev.kind {
+    pub(crate) fn track_input(&mut self, input: &mut InputFrame, kind: InputKind, mouse_buttons: bool) -> bool {
+        match kind {
             InputKind::Button { button, down } => {
                 match button {
                     Button::MouseLeft => self.mouse_hw[0] = down,
@@ -120,20 +115,32 @@ impl Feeder {
                     Button::X => &mut input.x,
                     Button::MouseLeft if mouse_buttons => &mut input.mouse_left,
                     Button::MouseRight if mouse_buttons => &mut input.mouse_right,
-                    _ => return None,
+                    _ => return false,
                 };
                 if *slot == down {
-                    return None;
+                    return false;
                 }
                 *slot = down;
             }
             InputKind::Move { cursor } => {
                 if input.mouse_seen && input.cursor == cursor {
-                    return None;
+                    return false;
                 }
                 input.cursor = cursor;
                 input.mouse_seen = true;
             }
+        }
+        true
+    }
+
+    /// Applies `ev` to `input` and judges it at its time (never earlier than the last time given: an event that
+    /// the queue delivered a hair late is judged at the time the judge already reached). Returns the time used.
+    /// A mouse button event does nothing when `mouse_buttons` is false.
+    pub fn event(&mut self, judge: &mut dyn Judging, input: &mut InputFrame, ev: &TimedInput, mouse_buttons: bool) -> Option<f64> {
+        let t = ev.time_ms.max(self.fed_to);
+        let before = *input;
+        if !self.track_input(input, ev.kind, mouse_buttons) {
+            return None;
         }
         let (before, after) = (self.judged(&before), self.judged(input));
         // A press is first caught up to under the input as it was, however short the way: what runs out before `t` (a note whose

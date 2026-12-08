@@ -400,6 +400,10 @@ impl LazerField {
 
     /// Feeds one frame: builds the playfield when the play has none or the judge forgot, takes the judgements, runs one pass.
     pub fn update(&mut self, judge: &mut dyn Judging, v: &FieldView) {
+        self.update_for_player(judge, v, v.window, crate::frame::PlayerTransform::IDENTITY);
+    }
+
+    pub(crate) fn update_for_player(&mut self, judge: &mut dyn Judging, v: &FieldView, window: [f32; 2], player: crate::frame::PlayerTransform) {
         judge.set_field_feed(true);
         if v.window != self.size {
             // lazer: a resize rescales the existing playfield and its live drawables in place without recreating them
@@ -410,8 +414,7 @@ impl LazerField {
                 b.playfield.resize(&mut self.tree);
             }
         }
-        let root = self.tree.root();
-        self.tree.set_position(root, v2(v.origin[0], v.origin[1]));
+        crate::frame::set_player_transform(&mut self.tree, window, v.origin, player.scale, player.alpha);
         let epoch = judge.hud_epoch();
         if self.built.as_ref().is_some_and(|b| b.epoch != epoch) {
             self.end_play();
@@ -473,11 +476,17 @@ impl LazerField {
         self.judgements = raised;
     }
 
+    pub fn player_transform(&mut self, window: [f32; 2], scale: f32, alpha: f32) {
+        let origin = crate::scaling::field_area(window).1;
+        crate::frame::set_player_transform(&mut self.tree, window, origin, scale, alpha);
+    }
+
     /// Appends the playfield's drawing to `scene` in window pixels.
     pub fn draw(&mut self, scene: &mut Scene) {
         if self.built.is_none() {
             return;
         }
+        self.tree.refresh();
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
         scene.set_window_space(false);

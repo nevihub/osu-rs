@@ -292,7 +292,8 @@ impl MainMenuScreen {
                 f(t, n)
             }
         });
-        // OnSuspending
+        // lazer: MainMenu.cs MainMenu.OnSuspending
+        tree.set_always_present(i.root, true);
         i.buttons.set_state(tree, rep, ButtonSystemState::EnteringMode);
         tree.apply_op(i.root, Op::FadeOut { duration: FADE_OUT_DURATION, easing: Easing::InSine });
         tree.apply_op(i.parallax.root, Op::MoveTo { position: v2(-800.0, 0.0), duration: FADE_OUT_DURATION, easing: Easing::InSine });
@@ -487,5 +488,39 @@ impl MainMenuScreen {
         if let Some(f) = self.0.fountains.borrow().as_ref() {
             f.build_quads(tree);
         }
+    }
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+
+    #[test]
+    fn main_menu_fades_and_slides_together_for_400_ms() {
+        let mut tree = Tree::new();
+        let mut input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let mut assets = Assets::load(std::path::Path::new(""));
+        let out = Outbox::default();
+        let logo = OsuLogo::new(&mut tree, &mut input, root, &mut assets, &out);
+        let menu = MainMenuScreen::build(&mut tree, &mut input, root, logo, &mut assets, &out, ScreenConfig {
+            menu: MenuConfig { grey_unavailable: false },
+            has_dialog_overlay: false,
+            hold_activation_delay: 200.0,
+            idle_timeout: None,
+        });
+        let buttons = menu.0.parallax.root;
+        let from = tree.node(buttons).position.x;
+        menu.suspend(&mut tree, &mut Pending::default());
+        tree.set_clock_time(ClockId(0), 200.0);
+        tree.update();
+        assert!((tree.node(menu.node()).alpha - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        let halfway_x = from + (-800.0 - from) * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+        assert!((tree.node(buttons).position.x - halfway_x).abs() < 1e-4);
+        tree.set_clock_time(ClockId(0), 400.0);
+        tree.update();
+        assert_eq!(tree.node(menu.node()).alpha, 0.0);
+        assert_eq!(tree.node(buttons).position.x, -800.0);
     }
 }

@@ -850,6 +850,29 @@ impl SongSelectHost {
         crate::cursor::menu_cursor_quad(&self.tree, self.cursor)
     }
 
+    /// Starts the current screen's transition at the screen stack's clock.
+    pub fn transition(&mut self, now: f64, arriving: bool, resuming: bool, focus_selected: bool) {
+        self.tree.set_clock_time(ClockId(0), now);
+        self.tree.update();
+        self.time = now;
+        self.inputs.clear();
+        self.screen.transition(&mut self.tree, arriving, resuming, focus_selected);
+        if arriving {
+            self.footer.show(&mut self.tree);
+        } else {
+            self.footer.hide(&mut self.tree);
+        }
+    }
+
+    /// Advances a suspended screen's drawables without giving it input or dispatching events.
+    pub fn tick_suspended(&mut self, now: f64) {
+        let dt = (now - self.time).max(0.0);
+        self.time = now;
+        self.tree.set_clock_time(ClockId(0), now);
+        self.screen.view.update(&mut self.tree, &mut self.input, &mut self.screen.model, dt, now);
+        self.tree.update();
+    }
+
     /// Appends the screen's drawing to `scene` in window pixels.
     pub fn draw(&mut self, scene: &mut Scene) {
         scene.set_window_space(true);
@@ -878,3 +901,57 @@ pub fn sound_sample(sound: Sound) -> HostSample {
 const MENU_CURSOR_BASE_SCALE: f32 = 0.15;
 /// lazer: OsuConfigManager `MenuCursorSize` default.
 const MENU_CURSOR_SIZE: f32 = 1.0;
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+
+    #[test]
+    fn song_select_suspends_and_resumes_with_the_details_panel() {
+        let mut host = SongSelectHost::new(FontStore::new(100.0), Path::new(""), [1366.0, 768.0], Vec::new());
+        let screen = host.screen.root;
+        let details = host.screen.details.root;
+        host.transition(0.0, false, false, true);
+        assert!(host.screen.view.visually_focus_selected);
+        host.tick_suspended(100.0);
+        assert!((host.tree.node(screen).alpha - 0.13168724).abs() < 1e-6);
+        assert_eq!(host.tree.node(details).alpha, 0.75);
+        assert!((host.tree.node(details).position.x - (-89.71836)).abs() < 1e-4);
+        host.tick_suspended(600.0);
+        assert_eq!(host.tree.node(screen).alpha, 0.0);
+        assert_eq!(host.tree.node(details).position.x, -150.0);
+        host.transition(600.0, true, true, false);
+        assert!(!host.screen.view.visually_focus_selected);
+        host.tick_suspended(750.0);
+        assert_eq!(host.tree.node(screen).alpha, 0.96875);
+        assert!((host.tree.node(details).position.x - (-35.595703)).abs() < 1e-4);
+        host.tick_suspended(1200.0);
+        assert_eq!(host.tree.node(screen).alpha, 1.0);
+        assert_eq!(host.tree.node(details).position.x, 0.0);
+    }
+
+    #[test]
+    fn song_select_footer_slides_out_and_can_reverse_before_it_hides() {
+        let mut host = SongSelectHost::new(FontStore::new(100.0), Path::new(""), [1366.0, 768.0], Vec::new());
+        let footer = host.footer.root;
+        host.tick_suspended(600.0);
+        let shown_y = host.tree.node(footer).position.y;
+        host.transition(600.0, false, false, true);
+        host.tick_suspended(850.0);
+        let halfway_y = host.tree.node(footer).position.y;
+        assert!(halfway_y > shown_y);
+        assert_eq!(host.tree.node(footer).alpha, 1.0);
+        host.tick_suspended(1100.0);
+        assert!(host.tree.node(footer).position.y > halfway_y);
+        assert_eq!(host.tree.node(footer).alpha, 0.0);
+
+        host.transition(1100.0, true, true, false);
+        host.tick_suspended(1600.0);
+        host.transition(1600.0, false, false, true);
+        host.tick_suspended(1750.0);
+        host.transition(1750.0, true, true, false);
+        host.tick_suspended(2250.0);
+        assert_eq!(host.tree.node(footer).position.y, shown_y);
+        assert_eq!(host.tree.node(footer).alpha, 1.0);
+    }
+}

@@ -208,7 +208,7 @@ struct Picture {
 }
 
 /// The picture behind the screen (lazer: `BackgroundScreenBeatmap` and its `Background`): read and decoded on a worker thread, kept in
-/// one of two renderer pictures at the size of the file, and drawn at the window's size with `FillMode.Fill`; blurred, it is drawn
+/// renderer pictures at the size of the file, and drawn at the window's size with `FillMode.Fill`; blurred, it is drawn
 /// through the `BufferedContainer` lazer puts it in (`Background.BlurTo`): a frame buffer scaled down by `calculateBlurDownscale` and
 /// the two passes of `sh_Blur`, on the GPU.
 struct Background {
@@ -216,7 +216,7 @@ struct Background {
     rx: Receiver<BgDone>,
     latest: Arc<AtomicU64>,
     next_id: u64,
-    slots: [Option<Picture>; 2],
+    slots: Vec<Option<Picture>>,
     fade: Crossfade,
     /// the request in flight and what was last shown, as `(set, file)`
     asked: Option<(usize, String)>,
@@ -224,7 +224,7 @@ struct Background {
     asked_id: u64,
     /// `Background.BlurTo`'s sigma, which moves to what the screen on top wants
     blur: BlurAnimation,
-    /// the ids of the two slots' buffered containers (`buffer_id`, `buffer_id + 1`)
+    /// the first ID of the pictures' buffered containers
     buffer_id: u64,
 }
 
@@ -258,7 +258,7 @@ impl Background {
                 }
             })
             .ok();
-        Background { tx: Some(tx), rx, latest, next_id: 0, slots: [None, None], fade: Crossfade::default(), asked: None, shown: None, asked_id: 0, blur: BlurAnimation::default(), buffer_id }
+        Background { tx: Some(tx), rx, latest, next_id: 0, slots: vec![None, None], fade: Crossfade::default(), asked: None, shown: None, asked_id: 0, blur: BlurAnimation::default(), buffer_id }
     }
 
     /// The screen on top wants the picture blurred by `sigma` (lazer: `BackgroundScreenBeatmap.BlurAmount`).
@@ -276,7 +276,10 @@ impl Background {
             return;
         }
         if file.is_empty() {
-            self.fade.clear();
+            self.next_id += 1;
+            self.latest.store(self.next_id, Ordering::Release);
+            self.asked_id = self.next_id;
+            self.fade.fade_out();
             self.shown = Some(key);
             self.asked = None;
             return;
@@ -297,13 +300,14 @@ impl Background {
         if let Some(old) = self.slots[slot].replace(Picture { id, size }) {
             host.with_renderer(|r| r.remove_picture(old.id));
         }
-        self.fade.advance(1.0e6);
+        self.fade.advance(background::CROSSFADE_MS);
         self.shown = Some((usize::MAX, String::new()));
     }
 
     /// Uploads a finished picture (one per frame) and advances the cross-fade and the blur.
     /// Only touches the render thread when a finished picture has actually arrived.
     fn pump_host(&mut self, host: &mut crate::render_thread::RenderHost, dt_ms: f64) {
+        self.fade.advance(dt_ms);
         while let Ok(done) = self.rx.try_recv() {
             if done.id != self.asked_id {
                 continue;
@@ -311,27 +315,29 @@ impl Background {
             let key = self.asked.take();
             let Some(px) = done.picture else {
                 self.shown = key;
-                self.fade.clear();
+                self.fade.fade_out();
                 continue;
             };
             let id = host.with_renderer(|r| r.create_picture(&px.rgba, px.size[0], px.size[1]));
             let Some(id) = id else {
                 self.shown = key;
-                self.fade.clear();
+                self.fade.fade_out();
                 continue;
             };
             let slot = self.fade.show_new();
+            if slot == self.slots.len() {
+                self.slots.push(None);
+            }
             if let Some(old) = self.slots[slot].replace(Picture { id, size: px.size }) {
                 host.with_renderer(|r| r.remove_picture(old.id));
             }
             self.shown = key;
             break;
         }
-        self.fade.advance(dt_ms);
         self.blur.advance(dt_ms);
         // A picture no layer draws any more (the one the new one faded in over) is freed: its texture is a window-sized
         // 8 to 14 MB. The next upload goes to that slot, so nothing visible changes.
-        for slot in 0..2 {
+        for slot in 0..self.slots.len() {
             if self.fade.is_idle(slot)
                 && let Some(old) = self.slots[slot].take()
             {
@@ -353,7 +359,7 @@ impl Background {
         let (scale, fb_sigma) = background::frame_buffer_blur(sigma);
         let radius = osu_ui::tree::blur_kernel_size(fb_sigma);
         let rect = Corners { tl: [0.0, 0.0], tr: [w, 0.0], bl: [0.0, h], br: [w, h] };
-        for (slot, alpha) in self.fade.layers().into_iter().flatten() {
+        for (slot, alpha) in self.fade.layers() {
             let Some(pic) = &self.slots[slot] else { continue };
             let [pw, ph] = pic.size.map(|v| v as f32);
             // `FillMode.Fill`: the picture covers the window, cut at the sides that overflow
@@ -822,6 +828,22 @@ impl LazerSelect {
         self.bg.show_now(host, rgba, size);
     }
 
+    pub fn transition(&mut self, arriving: bool, resuming: bool, focus_selected: bool) {
+        let now = self.started.elapsed().as_secs_f64() * 1000.0;
+        self.host.transition(now, arriving, resuming, focus_selected);
+    }
+
+    pub fn draw_outgoing(&mut self, scene: &mut Scene, w: f32, h: f32) {
+        self.host.resize(w, h);
+        self.finish_outgoing();
+        self.host.draw(scene);
+    }
+
+    pub fn finish_outgoing(&mut self) {
+        let now = self.started.elapsed().as_secs_f64() * 1000.0;
+        self.host.tick_suspended(now);
+    }
+
     /// The picture alone at the grey level `b`, for the loader and the results screen.
     pub fn draw_picture(&mut self, scene: &mut Scene, w: f32, h: f32, b: f32) {
         self.bg.draw_with(scene, w, h, b);
@@ -868,12 +890,16 @@ impl LazerSelect {
         self.bg.pump_host(host, dt);
     }
 
-    /// The picture, the screen, and nothing else (the caller adds its notices after).
-    pub fn draw(&mut self, scene: &mut Scene, w: f32, h: f32) {
+    pub fn draw_content(&mut self, scene: &mut Scene, w: f32, h: f32) {
         self.host.resize(w, h);
-        self.bg.draw(scene, w, h);
         self.host.draw(scene);
         crate::menu_cursor::submit(self.host.cursor_quad());
+    }
+
+    /// The picture, the screen, and nothing else (the caller adds its notices after).
+    pub fn draw(&mut self, scene: &mut Scene, w: f32, h: f32) {
+        self.bg.draw(scene, w, h);
+        self.draw_content(scene, w, h);
     }
 }
 

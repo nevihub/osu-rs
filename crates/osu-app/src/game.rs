@@ -3,7 +3,7 @@
 //! closed or opened and nothing flickers. What a play uploads (pictures, skin) stays on the renderer in a
 //! [`Kit`](crate::app::Kit) and is used again by the next play.
 
-use crate::app::{self, App, Kit, BLACK};
+use crate::app::{self, App, Kit, PlayEnd, BLACK};
 use crate::args::Args;
 use crate::loader::{self, Loaded};
 use crate::menu_screen::MenuApp;
@@ -910,6 +910,17 @@ impl Game<'_, '_, '_> {
         }
     }
 
+    fn reuse_player_drawables(&mut self, outgoing: crate::frame::OutgoingPlayer) {
+        if let Some(mut field) = outgoing.field {
+            field.end_play();
+            self.kit.lazer_field.get_or_insert(field);
+        }
+        if let Some(mut hud) = outgoing.hud {
+            hud.end_play();
+            self.kit.lazer_hud.get_or_insert(hud);
+        }
+    }
+
     /// Acts on what the screen that just handled an event decided: a play ended, or the menu chose.
     fn settle(&mut self, el: &ActiveEventLoop) {
         self.sync_toolbar();
@@ -917,7 +928,11 @@ impl Game<'_, '_, '_> {
         if self.menu.as_mut().is_some_and(|m| std::mem::take(&mut m.want_listing)) || std::mem::take(&mut self.listing_wanted) {
             self.toggle_listing();
         }
+        if let Some(outgoing) = self.menu.as_mut().and_then(MenuApp::take_finished_player) {
+            self.reuse_player_drawables(outgoing);
+        }
         if let Some(end) = self.play.as_ref().and_then(|p| p.over()) {
+            let outgoing = (end == PlayEnd::Results).then(|| self.play.as_mut().unwrap().take_outgoing_player());
             let Some(gfx) = self.take_gfx() else { return self.quit(el) };
             let mut play = self.play.take().expect("a play that just ended");
             hub::set_background(None);
@@ -950,9 +965,16 @@ impl Game<'_, '_, '_> {
                     if let Some(h) = handoff {
                         let t = Instant::now();
                         if menu.show_results(h, launch) {
+                            menu.outgoing_player = outgoing.map(|mut player| {
+                                player.since = Instant::now();
+                                player
+                            });
+                            if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
+                                println!("flow: results entered while player fades out");
+                            }
                             println!("timing: results screen built {:.1} ms after the play ended", t.elapsed().as_secs_f64() * 1000.0);
                         } else if menu.screens.screen() == crate::screen_flow::Screen::Results {
-                            let _ = menu.screens.results_unavailable();
+                            menu.results_unavailable();
                         }
                     }
                 }
@@ -1015,7 +1037,11 @@ impl Game<'_, '_, '_> {
                 if let Some(ms) = menu.pending_offset.take() {
                     play.set_beatmap_offset(ms);
                 }
-                menu.loader_started();
+                let loader = menu.loader_started();
+                if loader.is_some() && std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
+                    println!("flow: player entering while loader content fades out");
+                }
+                play.retain_loader(loader);
                 let Some(gfx) = menu.detach() else { return };
                 let t = Instant::now();
                 if let Some(picked) = self.loader_pick.take() {
