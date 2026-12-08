@@ -6,7 +6,7 @@
 //! shortcut: a folder skin's own `fountain-shoot` / `fountain-loop` files are not asked (only lazer's resources, through the built-in skin's
 //! lookup names: Argon has its own files); upgrade when a skin that ships them matters.
 
-use crate::sounds::plan::{Builtin, Resources};
+use crate::sounds::plan::Builtin;
 use osu_audio::{AudioEngine, LoopHandle, SampleId};
 use osu_lazer::star_fountain::FountainSound;
 
@@ -20,12 +20,15 @@ pub struct FountainAudio {
 impl FountainAudio {
     fn load(audio: &AudioEngine, skin: Option<&str>) -> (Option<SampleId>, Option<SampleId>) {
         let Some(dir) = crate::skin::asset_dir() else { return (None, None) };
-        let res = Resources::Dir(dir);
         let builtin = crate::legacy::chosen_class(skin).as_deref().and_then(Builtin::of_class);
         let read = |lookup: &str| {
             let names = builtin.map_or_else(|| vec![lookup.to_string()], |b| b.resource_names(lookup));
-            let (_, bytes) = names.iter().find_map(|n| res.get(n))?;
-            audio.load_sample(bytes).ok()
+            names.iter().find_map(|name| {
+                let flat = name.replace('/', ".");
+                ["wav", "mp3"].iter().find_map(|ext| {
+                    audio.load_ui_sample(&dir.join(format!("Samples.{flat}.{ext}"))).ok()
+                })
+            })
         };
         (read("Gameplay/fountain-shoot"), read("Gameplay/fountain-loop"))
     }
@@ -53,12 +56,14 @@ impl FountainAudio {
                         audio.set_loop_volume(h, v);
                     }
                 }
-                FountainSound::LoopStop => {
-                    if let Some(h) = self.handle.take() {
-                        audio.stop_loop(h);
-                    }
-                }
+                FountainSound::LoopStop => self.stop_loop(audio),
             }
+        }
+    }
+
+    pub(crate) fn stop_loop(&mut self, audio: &AudioEngine) {
+        if let Some(handle) = self.handle.take() {
+            audio.stop_loop(handle);
         }
     }
 }

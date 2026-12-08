@@ -75,6 +75,8 @@ struct Inner {
     /// `KiaiMenuFountains` (absent without its texture) and its `BeatSyncedContainer` state
     fountains: RefCell<Option<KiaiFountains>>,
     fountain_beat: RefCell<BeatSynced>,
+    /// lazer: `samplePlaybackDisabled` while suspended: the fountains start no sound until the menu resumes.
+    samples_disabled: Cell<bool>,
     /// reports made outside a handler, until the host flushes them
     pending: RefCell<Pending>,
 }
@@ -156,6 +158,7 @@ impl MainMenuScreen {
             side_fade_in_at: Cell::new(None),
             fountains: RefCell::new(fountains),
             fountain_beat: RefCell::new(BeatSynced::new(0.0)),
+            samples_disabled: Cell::new(false),
             pending: RefCell::new(Pending::default()),
         });
         let screen = MainMenuScreen(inner);
@@ -298,6 +301,7 @@ impl MainMenuScreen {
         tree.apply_op(i.bottom, Op::ScaleTo { scale: v2(0.9, 0.9), duration: 1000.0, easing: Easing::OutQuint });
         tree.apply_op(i.bottom, Op::FadeOut { duration: 500.0, easing: Easing::OutQuint });
         // samplePlaybackDisabled.Value = true: the kiai fountain samples stop
+        i.samples_disabled.set(true);
         if let Some(f) = i.fountains.borrow_mut().as_mut() {
             f.stop_sounds();
         }
@@ -307,6 +311,7 @@ impl MainMenuScreen {
     /// lazer: MainMenu.LogoArriving (resuming) and OnResuming: the pushed screen exited.
     pub fn resume(&self, tree: &mut Tree, rep: &mut dyn Reporter, time: f64) {
         let i = &self.0;
+        i.samples_disabled.set(false);
         let ln = i.logo.node();
         i.buttons.set_osu_logo(tree, Some(i.logo.clone()), rep);
         tree.apply_op(ln, Op::FadeColour { colour: ColourInfo::from_color4(Color4::WHITE), duration: 100.0, easing: Easing::OutQuint });
@@ -343,6 +348,10 @@ impl MainMenuScreen {
         let i = &self.0;
         if let Some(f) = i.fountains.borrow_mut().as_mut() {
             for s in f.take_sounds() {
+                // suspended: a beat during the fade-out starts nothing (a loop started now would outlive the menu)
+                if i.samples_disabled.get() && matches!(s, crate::star_fountain::FountainSound::Shoot | crate::star_fountain::FountainSound::LoopStart) {
+                    continue;
+                }
                 i.out.push(MainMenuEvent::Fountain(s));
             }
         }

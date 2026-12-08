@@ -438,7 +438,8 @@ impl SampleBank {
             return;
         }
         let stem = format!("Samples.{}", name.replace('/', "."));
-        let id = ["wav", "mp3"].iter().find_map(|ext| std::fs::read(dir.join(format!("{stem}.{ext}"))).ok()).and_then(|b| engine.load_sample(b).ok());
+        let id = ["wav", "mp3"].iter()
+            .find_map(|ext| engine.load_ui_sample(&dir.join(format!("{stem}.{ext}"))).ok());
         self.loaded.insert(name.to_string(), id);
     }
 
@@ -1129,6 +1130,40 @@ mod tests {
         bank.play(&engine, &HostSample { name: "SongSelect/nothing".into(), frequency: 1.5, volume: 1.0, balance: 0.0 });
         assert_eq!(sounding_frames(&mut dev, 960), 0);
         assert_eq!(bank.loaded.len(), 2);
+    }
+
+    #[test]
+    fn a_cached_song_select_hover_survives_play_cleanup_and_device_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "SongSelect/hover";
+        std::fs::write(dir.path().join("Samples.SongSelect.hover.wav"), sine_wav(960)).unwrap();
+        let device_cfg = osu_audio::FakeDeviceConfig::default();
+        let (engine, mut dev) = AudioEngine::new_fake(osu_audio::AudioConfig::default(), device_cfg.clone());
+        let mut bank = SampleBank::new(Some(dir.path().to_owned()));
+        let hover = bank.id_of(&engine, name).unwrap();
+        let mut cache = crate::session::SampleCache::default();
+        cache.use_skin(&engine, Some("first skin"));
+        let map_sample = sine_wav(480);
+        let old = engine.load_sample(map_sample.clone()).unwrap();
+        let sample = HostSample { name: name.into(), frequency: 1.0, volume: 1.0, balance: 0.0 };
+        assert!(engine.play_sample_with(hover, 1.0, 0.0));
+        let expected = [dev.step().to_vec(), dev.step().to_vec()];
+        assert!(expected[1].iter().any(|&v| v != 0.0));
+
+        cache.end_play(&engine);
+        cache.use_skin(&engine, Some("next skin"));
+        assert_ne!(engine.load_sample(map_sample).unwrap(), old);
+        let mut second_bank = SampleBank::new(Some(dir.path().to_owned()));
+        assert_eq!(second_bank.id_of(&engine, name), Some(hover));
+        assert_eq!(bank.id_of(&engine, name), Some(hover));
+        bank.play(&engine, &sample);
+        assert_eq!(dev.step(), expected[0]);
+        assert_eq!(dev.step(), expected[1]);
+
+        let mut reopened = engine.reopen_fake(device_cfg).unwrap();
+        bank.play(&engine, &sample);
+        assert_eq!(reopened.step(), expected[0]);
+        assert_eq!(reopened.step(), expected[1]);
     }
 
     /// The picture behind the screens through the renderer: sharp at blur 0 (a picture of any size, cut to fill the window), blurred on

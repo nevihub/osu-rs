@@ -768,9 +768,12 @@ fn clearing_samples_keeps_the_ones_before() {
     assert!(engine.play_sample_with(skin_b, 1.0, 0.0));
     assert!((render(&mut dev, 480)[0] - 0.5).abs() < 1e-6);
 
-    // The numbers are reused by the next map.
+    // The next map reuses the slot, but the previous handle stays invalid.
     let next = engine.load_sample(const_wav(48_000, 480, 0.0625)).unwrap();
-    assert_eq!(next, map_a);
+    assert_eq!(next.slot(), map_a.slot());
+    assert_ne!(next, map_a);
+    assert!(!engine.play_sample_with(map_a, 1.0, 0.0));
+    assert!(engine.start_loop(map_a, 1.0, 0.0, 1.0).is_none());
     assert!(engine.play_sample_with(next, 1.0, 0.0));
     assert!((render(&mut dev, 480)[0] - 0.0625).abs() < 1e-6);
 
@@ -781,6 +784,29 @@ fn clearing_samples_keeps_the_ones_before() {
     assert_eq!(engine.sample_count(), 0);
     assert!(!engine.play_sample_with(skin_a, 1.0, 0.0));
     let _ = render(&mut dev, 480);
+}
+
+#[test]
+fn clearing_and_reusing_a_sample_slot_cuts_voices_loops_and_queued_hits() {
+    let (engine, mut dev) = fake(48_000, 480);
+    let old = engine.load_sample(const_wav(48_000, 4_800, 0.125)).unwrap();
+    let loop_handle = engine.start_loop(old, 1.0, 0.0, 1.0).unwrap();
+    assert!(engine.play_sample_with(old, 1.0, 0.0));
+    assert!(render(&mut dev, 480).iter().any(|&v| v > 0.125));
+    assert_eq!(engine.stats().active_loops, 1);
+    assert!(engine.play_sample_with(old, 1.0, 0.0));
+    let pending_loop = engine.start_loop(old, 1.0, 0.0, 1.0).unwrap();
+
+    engine.clear_samples_from(0).unwrap();
+    let replacement = engine.load_sample(const_wav(48_000, 4_800, 0.25)).unwrap();
+    assert_eq!(replacement.slot(), old.slot());
+    assert!(render(&mut dev, 480).iter().all(|&v| v == 0.0));
+    assert_eq!(engine.stats().active_voices, 0);
+    assert_eq!(engine.stats().active_loops, 0);
+    assert!(engine.shared.loops.live(loop_handle.slot, loop_handle.generation).is_none());
+    assert!(engine.shared.loops.live(pending_loop.slot, pending_loop.generation).is_none());
+    assert!(engine.play_sample_with(replacement, 1.0, 0.0));
+    assert!(render(&mut dev, 480).iter().all(|&v| (v - 0.25).abs() < 1e-6));
 }
 
 // ---- key press to hit sound latency breakdown ---------------------------------------

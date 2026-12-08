@@ -13,7 +13,7 @@ use std::time::Duration;
 use cpal::{FromSample, SizedSample};
 use rtrb::{Consumer, Producer};
 
-use crate::SampleId;
+use crate::{SampleId, SampleIds, sample_is_loaded};
 use crate::fail::FailTape;
 use crate::filter::{AudioFilter, FILTER_SLOTS, TrackFx};
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, SteadyLatency};
@@ -23,6 +23,7 @@ use crate::voices::{
 };
 
 pub(crate) const MAX_SAMPLES: usize = 256;
+pub(crate) const SAMPLE_SLOTS: usize = MAX_SAMPLES * 2;
 /// Number of one-shot voices. When all are busy a new play replaces the oldest
 /// voice of the same sample (or, if that sample has none, the oldest voice).
 pub(crate) const MAX_VOICES: usize = 64;
@@ -55,6 +56,11 @@ pub(crate) struct SampleBuffer {
     /// How many copies of this sample sound at once (`Sample.PlaybackConcurrency`, BASS's `SampleLoad` `max`): a play beyond it silences
     /// the longest-playing copy of the same sample (`BassFlags.SampleOverrideLongestPlaying`).
     pub concurrency: usize,
+}
+
+struct RegisteredSample {
+    id: SampleId,
+    buffer: Arc<SampleBuffer>,
 }
 
 /// Commands pushed from the control thread to the audio callback via `rtrb`.
@@ -97,7 +103,7 @@ pub(crate) enum Cmd {
         map_ms: f64,
         processor: Box<dyn SpeedProcessor>,
     },
-    /// Removes every sample from slot `from` up; the removed buffers go into `bin` (preallocated by the sender
+    /// Removes clearable samples from slot `from` up; the removed buffers go into `bin` (preallocated by the sender
     /// with room for all of them) and the bin goes back as garbage.
     ClearSamplesFrom {
         from: usize,
@@ -132,7 +138,6 @@ pub(crate) enum Garbage {
 /// Adds one voice's next `n` frames (fewer when its sample ends) to the interleaved stereo `bus` and moves it on.
 fn add_voice(v: &mut Voice, sample: &SampleBuffer, bus: &mut [f32], n: usize, gl: f32, gr: f32) {
     if v.step == ONE_FRAME {
-        // a slot can be given a shorter sample while a voice of the old one plays: never slice past the end
         let pos = ((v.pos >> FRAC_BITS) as usize).min(sample.frames);
         let left = sample.frames - pos;
         let m = left.min(n);
@@ -240,7 +245,8 @@ pub(crate) struct Mixer {
     music: Option<Arc<MusicBuffer>>,
     /// A music was installed and no callback has rendered it yet (`StatsShared::first_music_ns`).
     first_music_pending: bool,
-    samples: Box<[Option<Arc<SampleBuffer>>]>,
+    samples: Box<[Option<RegisteredSample>]>,
+    sample_ids: Arc<SampleIds>,
     voices: Vec<Voice>,
     voice_seq: u64,
     triggers: Arc<TriggerQueue>,
@@ -277,14 +283,15 @@ impl Mixer {
         track_fx: Arc<TrackFx>,
         triggers: Arc<TriggerQueue>,
         loop_bank: Arc<LoopBank>,
+        sample_ids: Arc<SampleIds>,
         device_rate: u32,
         channels: usize,
         music_offset_ms: f64,
         speed_mode: SpeedMode,
         use_steady_latency: bool,
     ) -> Self {
-        let mut samples_vec = Vec::with_capacity(MAX_SAMPLES);
-        samples_vec.resize_with(MAX_SAMPLES, || None);
+        let mut samples_vec = Vec::with_capacity(SAMPLE_SLOTS);
+        samples_vec.resize_with(SAMPLE_SLOTS, || None);
 
         Self {
             commands,
@@ -306,6 +313,7 @@ impl Mixer {
             music: None,
             first_music_pending: false,
             samples: samples_vec.into_boxed_slice(),
+            sample_ids,
             voices: Vec::with_capacity(MAX_VOICES),
             voice_seq: 0,
             triggers,
@@ -354,15 +362,14 @@ impl Mixer {
 
     /// Starts the voice; `false` when there was nothing to start (unknown or empty sample).
     fn start_voice(&mut self, t: Trigger) -> bool {
-        let idx = t.sample as usize;
-        let Some(sample) = self.samples.get(idx).and_then(|s| s.as_ref()) else {
+        let id = SampleId(t.sample);
+        let Some(sample) = &self.samples[id.slot()] else {
             return false;
         };
-        if sample.frames == 0 {
+        if sample.id != id || sample.buffer.frames == 0 {
             return false;
         }
-        let concurrency = sample.concurrency.max(1);
-        let id = SampleId(t.sample);
+        let concurrency = sample.buffer.concurrency.max(1);
         let volume = clean_volume(t.volume);
         let (pl, pr) = pan_gains(clean_balance(t.balance));
         self.voice_seq += 1;
@@ -521,28 +528,20 @@ impl Mixer {
                 Cmd::FailStart => self.fail_cmd = Some(true),
                 Cmd::FailStop => self.fail_cmd = Some(false),
                 Cmd::ClearSamplesFrom { from, mut bin } => {
-                    for slot in self.samples.iter_mut().skip(from) {
+                    self.voices.retain(|v| !(from..MAX_SAMPLES).contains(&v.id.slot()));
+                    for slot in &mut self.samples[from..MAX_SAMPLES] {
                         if let Some(old) = slot.take() {
-                            // The sender sized `bin` for every sample it knows of; a full bin keeps the rest.
-                            if bin.len() < bin.capacity() {
-                                bin.push(old);
-                            } else {
-                                *slot = Some(old);
-                            }
+                            // The sender reserved room for all occupied slots in this range.
+                            bin.push(old.buffer);
                         }
                     }
                     self.send_garbage(Garbage::Bin(bin));
                 }
                 Cmd::RegisterSample { id, sample } => {
-                    let idx = id.0 as usize;
-                    if idx < self.samples.len() {
-                        if let Some(old) = self.samples[idx].replace(sample) {
-                            // voices of the old sample stop: their position belongs to a sound that is gone
-                            self.voices.retain(|v| v.id.0 as usize != idx);
-                            self.send_garbage(Garbage::Sample(old));
-                        }
-                    } else {
-                        self.send_garbage(Garbage::Sample(sample));
+                    let idx = id.slot();
+                    if let Some(old) = self.samples[idx].replace(RegisteredSample { id, buffer: sample }) {
+                        self.voices.retain(|v| v.id.slot() != idx);
+                        self.send_garbage(Garbage::Sample(old.buffer));
                     }
                 }
                 Cmd::Restore {
@@ -758,7 +757,7 @@ impl Mixer {
             }
         }
         for (player, slot) in self.loops.iter_mut().zip(self.loop_bank.slots.iter()) {
-            player.sync(slot);
+            player.sync(slot, |id| sample_is_loaded(&self.sample_ids, id));
         }
 
         // 4. Mix music, hit-sound voices and loops.
@@ -830,7 +829,8 @@ impl Mixer {
             }
             if let Some(probe) = probe {
                 for (i, v) in self.voices.iter_mut().enumerate() {
-                    if let Some(sample) = self.samples[v.id.0 as usize].as_deref() {
+                    if let Some(sample) = &self.samples[v.id.slot()] {
+                        let sample = &sample.buffer;
                         let (gl, gr) = (v.gain_l * sfx_gain, v.gain_r * sfx_gain);
                         if probe == i {
                             let tap = &mut self.probe_scratch[..n * 2];
@@ -849,17 +849,17 @@ impl Mixer {
             } else {
                 // nothing is watched (the usual case): no per-voice test
                 for v in self.voices.iter_mut() {
-                    if let Some(sample) = self.samples[v.id.0 as usize].as_deref() {
-                        add_voice(v, sample, bus, n, v.gain_l * sfx_gain, v.gain_r * sfx_gain);
+                    if let Some(sample) = &self.samples[v.id.slot()] {
+                        add_voice(v, &sample.buffer, bus, n, v.gain_l * sfx_gain, v.gain_r * sfx_gain);
                     }
                 }
             }
 
             for (player, slot) in self.loops.iter_mut().zip(self.loop_bank.slots.iter()) {
-                let sample = self
-                    .samples
-                    .get(slot.sample.load(Ordering::Relaxed) as usize)
-                    .and_then(|s| s.as_deref());
+                let id = player.sample;
+                let sample = self.samples[id.slot()].as_ref()
+                    .filter(|sample| sample.id == id)
+                    .map(|sample| sample.buffer.as_ref());
                 player.render_add(slot, sample, bus, n, sfx_gain, self.device_rate);
             }
 
@@ -905,9 +905,9 @@ impl Mixer {
         if !self.voices.is_empty() {
             let samples = &self.samples;
             self.voices.retain(|v| {
-                samples[v.id.0 as usize]
+                samples[v.id.slot()]
                     .as_ref()
-                    .is_some_and(|s| (v.pos >> FRAC_BITS) < s.frames as u64)
+                    .is_some_and(|s| (v.pos >> FRAC_BITS) < s.buffer.frames as u64)
             });
         }
         let loops = self.loops.iter().filter(|l| l.is_running()).count();
@@ -941,6 +941,7 @@ mod tests {
             shared.track_fx.clone(),
             shared.triggers.clone(),
             shared.loops.clone(),
+            shared.sample_ids.clone(),
             48_000,
             2,
             0.0,
@@ -987,6 +988,7 @@ mod tests {
             shared.track_fx.clone(),
             shared.triggers.clone(),
             shared.loops.clone(),
+            shared.sample_ids.clone(),
             48_000,
             2,
             0.0,
@@ -1024,6 +1026,7 @@ mod tests {
                 shared.track_fx.clone(),
                 shared.triggers.clone(),
                 shared.loops.clone(),
+                shared.sample_ids.clone(),
                 48_000,
                 2,
                 0.0,
@@ -1072,6 +1075,7 @@ mod tests {
             shared.track_fx.clone(),
             shared.triggers.clone(),
             shared.loops.clone(),
+            shared.sample_ids.clone(),
             48_000,
             2,
             0.0,
@@ -1101,7 +1105,7 @@ mod tests {
         let shared = crate::Shared::new(TimeSource::fake().0, 0, 0);
         let (mut tx, rx) = RingBuffer::new(64);
         let (g_tx, _g_rx) = RingBuffer::new(16);
-        let mut m = Mixer::new(rx, g_tx, shared.clock.clone(), shared.stats.clone(), shared.volumes.clone(), shared.track_fx.clone(), shared.triggers.clone(), shared.loops.clone(), 48_000, 2, 0.0, SpeedMode::default(), false);
+        let mut m = Mixer::new(rx, g_tx, shared.clock.clone(), shared.stats.clone(), shared.volumes.clone(), shared.track_fx.clone(), shared.triggers.clone(), shared.loops.clone(), shared.sample_ids.clone(), 48_000, 2, 0.0, SpeedMode::default(), false);
         let long = 48_000;
         for (id, concurrency) in [(0, 3), (1, 6)] {
             tx.push(Cmd::RegisterSample { id: SampleId(id), sample: Arc::new(SampleBuffer { samples: vec![0.1; long * 2], frames: long, concurrency }) }).unwrap();

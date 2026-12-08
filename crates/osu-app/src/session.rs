@@ -125,8 +125,7 @@ pub(crate) fn reset_engine(audio: &AudioEngine, settings: &AudioSettings) {
 pub struct SampleCache {
     /// Which skin the files belong to (`--skin` / the setting); `None` before anything was loaded.
     skin: Option<Option<String>>,
-    /// (layer, file name, byte length, id) of each kept file; the id is the engine's sample number, so the index in
-    /// this list is the sample number too.
+    /// (layer, file name, byte length, id) of each kept file, in gameplay sample loading order.
     kept: Vec<(Layer, String, usize, SampleId)>,
 }
 

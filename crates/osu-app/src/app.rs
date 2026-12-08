@@ -881,6 +881,8 @@ impl App {
 
     fn restart(&mut self) {
         self.drain_input();
+        // a retry from the pause menu leaves its loop behind otherwise
+        stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
         self.audio_seek(self.offsets.audio_time(self.lead_in, self.rate));
         self.judge.reset();
         if let Some(beats) = self.beats.as_mut() {
@@ -2496,6 +2498,7 @@ impl App {
         if let Some(p) = self.sounds.as_mut() {
             p.stop_all(&self.audio);
         }
+        stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
         self.audio.pause();
         self.release(kit);
     }
@@ -2762,10 +2765,11 @@ impl App {
             // Tagged with the setting it was loaded for: `attach` drops it if the setting changed meanwhile.
             kit.skin = Some(self.legacy.take());
         }
-        // The music and the loops stop; the engine goes on for the menu (nothing is closed).
+        // The music and the loops stop, the pause menu's and the fountains' too; the engine goes on for the menu (nothing is closed).
         if let Some(p) = self.sounds.as_mut() {
             p.stop_all(&self.audio);
         }
+        stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
         self.audio.pause();
         let (w, mut host) = (self.window.take()?, self.renderer.take()?);
         // The map's slider meshes are not wanted in the menu.
@@ -2994,6 +2998,17 @@ impl App {
     }
 }
 
+fn stop_overlay_loops(
+    audio: &AudioEngine,
+    menus: Option<&mut crate::lazer_play::PlayMenus>,
+    fountain: &mut crate::fountain_audio::FountainAudio,
+) {
+    if let Some(menus) = menus {
+        menus.stop_pause_loop(audio);
+    }
+    fountain.stop_loop(audio);
+}
+
 /// Whether the results screen opens now. lazer: Player.checkScoreCompleted / the fail path: a failed play goes to the
 /// fail screen only, it never completes (no results, no pass saved).
 /// Whether R picks Retry on the pause and fail screens. Stable: yes. Lazer: no (`GameplayMenuOverlay.OnPressed` binds
@@ -3067,6 +3082,28 @@ mod restart_tests {
     use super::{overlay_retry_key, results_due, results_key, scorable_after_restart, skin_reusable, ResultsKey, RESULTS_OPEN_MS};
     use crate::settings::Controls;
     use winit::keyboard::KeyCode;
+
+    #[test]
+    fn detach_audio_cleanup_stops_pause_and_fountain_loops() {
+        use osu_audio::{AudioConfig, AudioEngine, FakeDeviceConfig};
+        use osu_lazer::{overlay::PlayInfo, star_fountain::FountainSound};
+        use osu_render::FontStore;
+
+        let assets = crate::skin::asset_dir().expect("lazer assets");
+        let (audio, mut dev) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+        let mut menus = crate::lazer_play::PlayMenus::new(FontStore::new(100.0), &assets, [1366.0, 768.0], None);
+        let mut fountain = crate::fountain_audio::FountainAudio::default();
+        menus.show_pause(0, PlayInfo { progress: None, accuracy: None });
+        menus.frame(&audio);
+        fountain.apply(&audio, Some("Argon"), &[FountainSound::LoopStart]);
+        dev.step();
+        assert_eq!(audio.stats().active_loops, 2);
+
+        super::stop_overlay_loops(&audio, Some(&mut menus), &mut fountain);
+        // Let the normal 8 ms loop fade finish before inspecting the mix.
+        dev.step();
+        assert_eq!(audio.stats().active_loops, 0);
+    }
 
     #[test]
     fn winit_stamps_are_no_input_reading_so_the_latency_parts_are_unavailable() {

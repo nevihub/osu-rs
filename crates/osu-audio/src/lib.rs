@@ -21,7 +21,9 @@ mod voices;
 #[cfg(target_os = "windows")]
 mod wasapi;
 
+use std::collections::HashMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -51,7 +53,8 @@ use crate::clock::{ClockShared, ClockSnapshot, StatsShared, TimeSource};
 use crate::decode::{Bytes, ProbeInfo, decode_sample_bytes, resample_stereo_offline};
 use crate::stream::{CHUNK_SHIFT, Loaded, MusicBuffer, Plan, WINDOW_SHIFT, WindowCfg, load_streaming, load_whole};
 use crate::mixer::{
-    CMD_QUEUE_CAPACITY, Cmd, GARBAGE_QUEUE_CAPACITY, Garbage, MAX_SAMPLES, Mixer, SampleBuffer,
+    CMD_QUEUE_CAPACITY, Cmd, GARBAGE_QUEUE_CAPACITY, Garbage, MAX_SAMPLES, Mixer, SAMPLE_SLOTS,
+    SampleBuffer,
 };
 use crate::resample::make_speed_processor;
 use crate::voices::{
@@ -170,8 +173,12 @@ pub enum AudioError {
     Device(String),
     #[error("audio decode error: {0}")]
     Decode(String),
-    #[error("sample bank full (maximum {MAX_SAMPLES} samples)")]
+    #[error("sample bank full (maximum {MAX_SAMPLES} samples per bank)")]
     SampleBankFull,
+    #[error("sample ID space exhausted")]
+    SampleIdsExhausted,
+    #[error("could not read sample: {0}")]
+    SampleFile(#[from] std::io::Error),
     #[error("audio command queue is full")]
     CommandQueueFull,
 }
@@ -270,6 +277,18 @@ fn music_length(buf: &MusicBuffer, info: &ProbeInfo, max_ms: Option<f64>, bytes_
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SampleId(pub(crate) u32);
 
+impl SampleId {
+    fn slot(self) -> usize {
+        self.0 as usize % SAMPLE_SLOTS
+    }
+}
+
+type SampleIds = [AtomicU32; SAMPLE_SLOTS];
+
+fn sample_is_loaded(ids: &SampleIds, id: SampleId) -> bool {
+    id.0 != mixer::NOT_WATCHED && ids[id.slot()].load(Ordering::Acquire) == id.0
+}
+
 /// Runtime audio stream statistics.
 #[derive(Clone, Debug)]
 pub struct AudioStats {
@@ -348,6 +367,7 @@ struct Shared {
     track_fx: Arc<filter::TrackFx>,
     triggers: Arc<TriggerQueue>,
     loops: Arc<LoopBank>,
+    sample_ids: Arc<SampleIds>,
 }
 
 impl Shared {
@@ -364,6 +384,7 @@ impl Shared {
             track_fx: Arc::new(filter::TrackFx::new()),
             triggers: Arc::new(TriggerQueue::new(TRIGGER_QUEUE_CAPACITY)),
             loops: Arc::new(LoopBank::new()),
+            sample_ids: Arc::new(std::array::from_fn(|_| AtomicU32::new(mixer::NOT_WATCHED))),
         }
     }
 
@@ -385,6 +406,7 @@ impl Shared {
             Arc::clone(&self.track_fx),
             Arc::clone(&self.triggers),
             Arc::clone(&self.loops),
+            Arc::clone(&self.sample_ids),
             rate,
             channels,
             cfg.music_offset_ms,
@@ -405,7 +427,7 @@ struct ControlState {
     seek_epoch: u64,
     playing: bool,
     rate: f64,
-    next_sample_id: u32,
+    sample_generation: u32,
     backend: OutputBackend,
     info: OpenedDeviceInfo,
     music: Option<Arc<MusicBuffer>>,
@@ -415,7 +437,8 @@ struct ControlState {
     speed_mode: SpeedMode,
     /// Whether the device is (to be) opened in exclusive mode; `set_exclusive` changes it and reopens.
     exclusive: bool,
-    sources: Vec<SampleSource>,
+    sources: Vec<(SampleId, SampleSource)>,
+    ui_sources: HashMap<PathBuf, (SampleId, SampleSource)>,
     reopen_count: u64,
     last_recover: Option<Instant>,
 }
@@ -518,7 +541,7 @@ pub struct AudioEngine {
     silent_stop: Option<Arc<AtomicBool>>,
     /// Why exclusive mode was asked for but the engine opened in shared mode (see [`AudioEngine::new`]).
     exclusive_refused: Option<String>,
-    /// Samples loaded so far (for checking ids without taking the control lock).
+    /// Number of clearable samples (hit sounds and skin sounds).
     sample_count: AtomicU32,
     playing_flag: AtomicBool,
     control: Mutex<ControlState>,
@@ -735,7 +758,7 @@ impl AudioEngine {
                 seek_epoch: 0,
                 playing: false,
                 rate: 1.0,
-                next_sample_id: 0,
+                sample_generation: 0,
                 backend,
                 info,
                 music: None,
@@ -743,6 +766,7 @@ impl AudioEngine {
                 speed_mode,
                 exclusive,
                 sources: Vec::new(),
+                ui_sources: HashMap::new(),
                 reopen_count: 0,
                 last_recover: None,
             }),
@@ -1238,15 +1262,15 @@ impl AudioEngine {
 
     /// Unloads the samples loaded from number `from` on (in loading order; `sample_count()` before a map's samples
     /// were loaded is the `from` that removes exactly those), and keeps the ones before: load the skin's sounds
-    /// first, then a map's, and clear the map's when it ends. [`SampleId`]s of cleared samples stop working
-    /// (and the next [`load_sample`](Self::load_sample) reuses their numbers): drop them. Stop loops that use them
-    /// first; voices still playing one are cut. Nothing is allocated or freed on the sound thread.
+    /// first, then a map's, and clear the map's when it ends. UI samples are kept. Cleared IDs expire
+    /// permanently and any voices or loops using them are cut. The sound thread returns their buffers
+    /// to the control thread for disposal.
     ///
     /// Returns [`AudioError::CommandQueueFull`] without changing anything if the command or garbage ring is full.
     pub fn clear_samples_from(&self, from: usize) -> Result<(), AudioError> {
         let mut ctrl = self.lock();
         ctrl.drain_garbage();
-        let count = ctrl.next_sample_id as usize;
+        let count = ctrl.sources.len();
         if from >= count {
             return Ok(());
         }
@@ -1257,8 +1281,10 @@ impl AudioEngine {
         let bin = Vec::with_capacity(count - from);
         ctrl.push_cmd(Cmd::ClearSamplesFrom { from, bin })?;
         ctrl.in_flight_garbage += 1;
+        for id in &self.shared.sample_ids[from..count] {
+            id.store(mixer::NOT_WATCHED, Ordering::Release);
+        }
         ctrl.sources.truncate(from);
-        ctrl.next_sample_id = from as u32;
         self.sample_count.store(from as u32, Ordering::Release);
         Ok(())
     }
@@ -1288,18 +1314,47 @@ impl AudioEngine {
     /// (`Sample.PlaybackConcurrency`; [`DEFAULT_CONCURRENCY`] is the framework's own default, [`SAMPLE_CONCURRENCY`] lazer's). A play
     /// beyond it silences the copy that has played longest (BASS's `SampleOverrideLongestPlaying`). Clamped to `1..=MAX_VOICES`.
     pub fn load_sample_with_concurrency(&self, bytes: Vec<u8>, concurrency: usize) -> Result<SampleId, AudioError> {
+        let source = self.decode_sample(bytes, concurrency)?;
+        let mut ctrl = self.lock();
+        let slot = ctrl.sources.len();
+        if slot == MAX_SAMPLES {
+            return Err(AudioError::SampleBankFull);
+        }
+        let id = self.register_sample(&mut ctrl, slot, &source)?;
+        ctrl.sources.push((id, source));
+        self.sample_count.store(ctrl.sources.len() as u32, Ordering::Release);
+        Ok(id)
+    }
+
+    /// Loads an immutable UI resource once per path and keeps it across gameplay sample clears
+    /// and audio device changes.
+    pub fn load_ui_sample(&self, path: &Path) -> Result<SampleId, AudioError> {
+        if let Some((id, _)) = self.lock().ui_sources.get(path) {
+            return Ok(*id);
+        }
+        let source = self.decode_sample(std::fs::read(path)?, SAMPLE_CONCURRENCY)?;
+        let mut ctrl = self.lock();
+        if let Some((id, _)) = ctrl.ui_sources.get(path) {
+            return Ok(*id);
+        }
+        let slot = MAX_SAMPLES + ctrl.ui_sources.len();
+        let id = self.register_sample(&mut ctrl, slot, &source)?;
+        ctrl.ui_sources.insert(path.to_owned(), (id, source));
+        Ok(id)
+    }
+
+    fn decode_sample(&self, bytes: Vec<u8>, concurrency: usize) -> Result<SampleSource, AudioError> {
         let decoded = decode_sample_bytes(bytes, self.cfg.gapless)?;
-        let source = SampleSource {
+        Ok(SampleSource {
             samples: decoded.samples,
             rate: decoded.sample_rate,
             concurrency: concurrency.clamp(1, MAX_VOICES),
-        };
+        })
+    }
 
-
-        let mut ctrl = self.lock();
+    fn register_sample(&self, ctrl: &mut ControlState, slot: usize, source: &SampleSource) -> Result<SampleId, AudioError> {
         ctrl.drain_garbage();
-
-        if (ctrl.next_sample_id as usize) >= MAX_SAMPLES {
+        if slot >= SAMPLE_SLOTS {
             return Err(AudioError::SampleBankFull);
         }
         if !ctrl.has_room(0) {
@@ -1309,12 +1364,15 @@ impl AudioEngine {
                 .fetch_add(1, Ordering::Relaxed);
             return Err(AudioError::CommandQueueFull);
         }
-        let id = SampleId(ctrl.next_sample_id);
+        let raw = ctrl.sample_generation.checked_mul(SAMPLE_SLOTS as u32)
+            .and_then(|base| base.checked_add(slot as u32))
+            .filter(|&raw| raw != mixer::NOT_WATCHED)
+            .ok_or(AudioError::SampleIdsExhausted)?;
+        let id = SampleId(raw);
         let sample = source.for_device(ctrl.info.sample_rate);
         ctrl.push_cmd(Cmd::RegisterSample { id, sample })?;
-        ctrl.next_sample_id += 1;
-        ctrl.sources.push(source);
-        self.sample_count.store(ctrl.next_sample_id, Ordering::Release);
+        ctrl.sample_generation += 1;
+        self.shared.sample_ids[slot].store(raw, Ordering::Release);
         Ok(id)
     }
 
@@ -1367,7 +1425,7 @@ impl AudioEngine {
     }
 
     fn play_sample_full(&self, id: SampleId, volume: f32, balance: f32, ratio: f32, stamps: HitStamps) -> bool {
-        if id.0 >= self.sample_count.load(Ordering::Acquire) {
+        if !sample_is_loaded(&self.shared.sample_ids, id) {
             return false;
         }
         self.shared.triggers.push(Trigger {
@@ -1402,7 +1460,7 @@ impl AudioEngine {
         balance: f32,
         ratio: f32,
     ) -> Option<LoopHandle> {
-        if id.0 >= self.sample_count.load(Ordering::Acquire) {
+        if !sample_is_loaded(&self.shared.sample_ids, id) {
             return None;
         }
         let (slot, generation) = self.shared.loops.start(id.0, volume, balance, ratio)?;
@@ -1646,12 +1704,9 @@ impl AudioEngine {
         ctrl.in_flight_garbage = 0;
         ctrl.reopen_count += 1;
 
-        for i in 0..ctrl.sources.len() {
-            let sample = ctrl.sources[i].for_device(device_rate);
-            ctrl.push_cmd(Cmd::RegisterSample {
-                id: SampleId(i as u32),
-                sample,
-            })?;
+        for (id, source) in ctrl.sources.iter().chain(ctrl.ui_sources.values()) {
+            let sample = source.for_device(device_rate);
+            ctrl.cmd_tx.push(Cmd::RegisterSample { id: *id, sample }).map_err(|_| AudioError::CommandQueueFull)?;
         }
 
         // Sample the live clock AFTER device open and sample resampling so time elapsed

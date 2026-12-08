@@ -275,8 +275,9 @@ impl PlayMenus {
         }
         self.loop_playing = want;
         let (id, handle) = self.loop_sample.get_or_insert_with(|| {
-            let bytes = ["mp3", "wav"].iter().find_map(|ext| std::fs::read(self.assets.join(format!("Samples.Gameplay.pause-loop.{ext}"))).ok());
-            (bytes.and_then(|b| audio.load_sample(b).ok()), None)
+            let id = ["mp3", "wav"].iter()
+                .find_map(|ext| audio.load_ui_sample(&self.assets.join(format!("Samples.Gameplay.pause-loop.{ext}"))).ok());
+            (id, None)
         });
         if want {
             if let (Some(id), None) = (*id, handle.as_ref()) {
@@ -284,6 +285,15 @@ impl PlayMenus {
             }
         } else if let Some(h) = handle.take() {
             audio.stop_loop(h);
+        }
+    }
+
+    pub(crate) fn stop_pause_loop(&mut self, audio: &AudioEngine) {
+        self.loop_playing = false;
+        if let Some((_, handle)) = self.loop_sample.as_mut()
+            && let Some(handle) = handle.take()
+        {
+            audio.stop_loop(handle);
         }
     }
 

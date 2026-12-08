@@ -289,6 +289,7 @@ impl LoopBank {
 
 /// What one loop did to its slot in the callback (kept private to the mixer).
 pub(crate) struct LoopPlayer {
+    pub sample: crate::SampleId,
     generation: u32,
     running: bool,
     stopping: bool,
@@ -310,6 +311,7 @@ impl LoopPlayer {
 
     pub fn new() -> Self {
         Self {
+            sample: crate::SampleId(0),
             generation: 0,
             running: false,
             stopping: false,
@@ -325,8 +327,19 @@ impl LoopPlayer {
     }
 
     /// Looks at the shared slot once per callback: starts, retargets or begins the fade-out.
-    pub fn sync(&mut self, slot: &LoopSlot) {
-        let (generation, st) = unpack_state(slot.state_gen.load(Ordering::Acquire));
+    pub fn sync(&mut self, slot: &LoopSlot, is_loaded: impl FnOnce(crate::SampleId) -> bool) {
+        let state = slot.state_gen.load(Ordering::Acquire);
+        let (generation, st) = unpack_state(state);
+        if st == SLOT_ACTIVE || st == SLOT_STOPPING {
+            self.sample = crate::SampleId(slot.sample.load(Ordering::Relaxed));
+            if !is_loaded(self.sample) {
+                self.running = false;
+                let _ = slot.state_gen.compare_exchange(
+                    state, pack_state(generation, SLOT_FREE), Ordering::Release, Ordering::Relaxed,
+                );
+                return;
+            }
+        }
         match st {
             SLOT_ACTIVE => {
                 if !self.running || self.generation != generation {
