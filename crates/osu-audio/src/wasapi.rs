@@ -21,8 +21,8 @@ use std::time::Duration;
 
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{
-    CloseHandle, E_NOINTERFACE, FALSE, HANDLE, PROPERTYKEY, S_FALSE, S_OK, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    CloseHandle, E_NOINTERFACE, FALSE, HANDLE, PROPERTYKEY, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_BUFFER_OPERATION_PENDING,
@@ -248,6 +248,18 @@ impl ComGuard {
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr == S_OK || hr == S_FALSE {
             Ok(Self { initialized: true })
+        } else {
+            Err(format!("CoInitializeEx(COINIT_MULTITHREADED) failed: {hr:?}"))
+        }
+    }
+
+    fn ensure_initialized() -> Result<Self, String> {
+        // SAFETY: Initializes COM as MTA if not already initialized on this thread.
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr == S_OK || hr == S_FALSE {
+            Ok(Self { initialized: true })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self { initialized: false })
         } else {
             Err(format!("CoInitializeEx(COINIT_MULTITHREADED) failed: {hr:?}"))
         }
@@ -501,6 +513,35 @@ fn make_pcm_extensible(
 /// Converts frames at `sample_rate` to WASAPI 100-nanosecond `REFERENCE_TIME` units.
 fn frames_to_hns(frames: u32, sample_rate: u32) -> i64 {
     ((f64::from(frames) * 10_000_000.0 / f64::from(sample_rate.max(1))) + 0.5) as i64
+}
+
+/// Enumerates active WASAPI render endpoints keyed by unique endpoint ID.
+pub(crate) fn list_wasapi_output_devices() -> Vec<crate::OutputDevice> {
+    let Ok(_com) = ComGuard::ensure_initialized() else {
+        return Vec::new();
+    };
+    // SAFETY: COM is initialized on this thread; creates `MMDeviceEnumerator`.
+    let Ok(enumerator): Result<IMMDeviceEnumerator, _> = (unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }) else {
+        return Vec::new();
+    };
+    // SAFETY: Enumerates active render endpoints.
+    let Ok(collection) = (unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }) else {
+        return Vec::new();
+    };
+    let count = unsafe { collection.GetCount() }.unwrap_or(0);
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        if let Ok(dev) = unsafe { collection.Item(i) }
+            && let Some(id) = read_device_id(&dev)
+            && !out.iter().any(|d: &crate::OutputDevice| d.id == id)
+        {
+            let name = read_device_name(&dev);
+            if !name.is_empty() {
+                out.push(crate::OutputDevice { id, name });
+            }
+        }
+    }
+    out
 }
 
 /// Converts WASAPI 100-nanosecond `REFERENCE_TIME` units to whole frames at `sample_rate`.
@@ -1310,6 +1351,7 @@ where
     let stop_event_thread = Arc::clone(&stop_event);
     let requested_frames = cfg.buffer_frames;
     let raw_mode = cfg.raw_mode;
+    let wanted_device = cfg.device_id.clone();
 
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<OpenedDeviceInfo, AudioError>>(1);
 
@@ -1320,6 +1362,7 @@ where
                 request,
                 requested_frames,
                 raw_mode,
+                wanted_device,
                 stop_event_thread,
                 error_slot,
                 make_mixer,
@@ -1349,10 +1392,12 @@ where
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_wasapi_thread<F>(
     request: WasapiRequest,
     requested_frames: Option<u32>,
     raw_mode: bool,
+    wanted_device: Option<String>,
     stop_event: Arc<OwnedHandle>,
     error_slot: Arc<StreamErrorSlot>,
     make_mixer: F,
@@ -1381,20 +1426,41 @@ fn run_wasapi_thread<F>(
             }
         };
 
-    // SAFETY: Queries the default console render endpoint.
-    let device = match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) } {
-        Ok(d) => d,
-        Err(e) if e.code() == HRESULT_NOT_FOUND => {
-            let _ = ready_tx.send(Err(AudioError::NoOutputDevice));
-            return;
+    let named_device = wanted_device.as_deref().and_then(|wanted| {
+        // SAFETY: Enumerates active render endpoints to match by endpoint ID first, then friendly name.
+        let collection = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }.ok()?;
+        let count = unsafe { collection.GetCount() }.ok()?;
+        let mut by_name = None;
+        for i in 0..count {
+            if let Ok(dev) = unsafe { collection.Item(i) } {
+                if read_device_id(&dev).as_deref() == Some(wanted) {
+                    return Some(dev);
+                }
+                if by_name.is_none() && read_device_name(&dev) == wanted {
+                    by_name = Some(dev);
+                }
+            }
         }
-        Err(e) => {
-            let _ = ready_tx.send(Err(AudioError::Device(format!(
-                "GetDefaultAudioEndpoint: {}",
-                describe_hresult(&e)
-            ))));
-            return;
-        }
+        by_name
+    });
+
+    // SAFETY: Queries the default console render endpoint when no specific device was matched.
+    let device = match named_device {
+        Some(d) => d,
+        None => match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) } {
+            Ok(d) => d,
+            Err(e) if e.code() == HRESULT_NOT_FOUND => {
+                let _ = ready_tx.send(Err(AudioError::NoOutputDevice));
+                return;
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(AudioError::Device(format!(
+                    "GetDefaultAudioEndpoint: {}",
+                    describe_hresult(&e)
+                ))));
+                return;
+            }
+        },
     };
 
     let device_name = read_device_name(&device);

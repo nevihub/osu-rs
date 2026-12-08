@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use rtrb::{Consumer, Producer, RingBuffer};
 use thiserror::Error;
 
-pub use crate::backend::{FakeAudioDevice, FakeDeviceConfig};
+pub use crate::backend::{list_output_device_entries, FakeAudioDevice, FakeDeviceConfig, OutputDevice};
 pub use crate::clock::Clock;
 pub use crate::filter::{FILTER_Q, FILTER_SLOTS, MAX_LOWPASS_CUTOFF, MIN_HIGHPASS_CUTOFF};
 pub use crate::levels::{FFT_SIZE, FREQUENCY_BINS, MusicLevels};
@@ -146,6 +146,8 @@ pub struct AudioConfig {
     /// way out (a driver that does not support it falls back to the normal stream; see
     /// [`AudioStats::raw_mode`]). Defaults to `true`.
     pub raw_mode: bool,
+    /// Optional output device endpoint ID (`None` = system default).
+    pub device_id: Option<String>,
 }
 
 impl Default for AudioConfig {
@@ -158,6 +160,7 @@ impl Default for AudioConfig {
             exclusive: false,
             backend: BackendPreference::Auto,
             raw_mode: true,
+            device_id: None,
         }
     }
 }
@@ -595,15 +598,31 @@ impl AudioEngine {
         // Exact buffer/period frames are written once the device opens.
         let shared = Shared::new(TimeSource::real(), cfg.buffer_frames.unwrap_or(0), 0);
         let mut cfg = cfg;
+        let orig_exclusive = cfg.exclusive;
         let mut refused = None;
-        let opened = match open(&cfg, &shared) {
-            Err(e) if cfg.exclusive && cfg.backend == BackendPreference::Auto && exclusive_refusal(&e).is_some() => {
-                // lazer has no exclusive switch for this; a player who has it on must still be able to play.
-                refused = exclusive_refusal(&e);
-                cfg.exclusive = false;
-                open(&cfg, &shared)?
+        let open_default = |cfg: &mut AudioConfig, refused: &mut Option<String>| -> Result<Streams, AudioError> {
+            match open(cfg, &shared) {
+                Err(e) if cfg.exclusive && cfg.backend == BackendPreference::Auto && exclusive_refusal(&e).is_some() => {
+                    // lazer has no exclusive switch for this; a player who has it on must still be able to play.
+                    *refused = exclusive_refusal(&e);
+                    cfg.exclusive = false;
+                    open(cfg, &shared)
+                }
+                other => other,
             }
-            other => other?,
+        };
+        let opened = if cfg.device_id.is_some() {
+            match open_default(&mut cfg, &mut refused) {
+                Ok(opened) => opened,
+                Err(_) => {
+                    cfg.device_id = None;
+                    cfg.exclusive = orig_exclusive;
+                    refused = None;
+                    open_default(&mut cfg, &mut refused)?
+                }
+            }
+        } else {
+            open_default(&mut cfg, &mut refused)?
         };
         let (backend, mut info, cmd_tx, garbage_rx) = opened;
         if let Some(why) = &refused {
@@ -1604,7 +1623,14 @@ impl AudioEngine {
         // exclusive mode needs the device back before a new stream can open it.
         drop(std::mem::replace(&mut ctrl.backend, OutputBackend::Fake));
         let previous_error = self.shared.error_slot.take();
-        match open_stream(&AudioConfig { speed_mode: ctrl.speed_mode, exclusive: ctrl.exclusive, ..self.cfg.clone() }, &self.shared) {
+        let cfg = AudioConfig { speed_mode: ctrl.speed_mode, exclusive: ctrl.exclusive, ..self.cfg.clone() };
+        // A chosen device that is gone (unplugged, or held by another program) falls back to Default, as the first open
+        // does: the sound comes back on the device that works.
+        let opened = match open_stream(&cfg, &self.shared) {
+            Err(_) if cfg.device_id.is_some() => open_stream(&AudioConfig { device_id: None, ..cfg }, &self.shared),
+            other => other,
+        };
+        match opened {
             Ok((backend, info, cmd_tx, garbage_rx)) => {
                 self.install(&mut ctrl, backend, info, cmd_tx, garbage_rx)
             }
@@ -3292,5 +3318,109 @@ mod tests {
         assert!(matches!(engine.try_play(), Err(AudioError::CommandQueueFull)));
         engine.play();
         assert!(!engine.is_playing(), "play on full queue must not flip is_playing()");
+    }
+
+    fn fake_open_with_devices(
+        cfg: &AudioConfig,
+        sh: &Shared,
+        present: &[(&str, &str)],
+        fail_id: Option<&str>,
+    ) -> Result<(FakeAudioDevice, Streams), AudioError> {
+        let (_time, time_ns) = TimeSource::fake();
+        let dev_cfg = fake_cfg(0);
+        if let Some(id) = cfg.device_id.as_deref() {
+            if fail_id == Some(id) {
+                return Err(AudioError::Device(format!("device failed to open: {id}")));
+            }
+            if let Some((_, name)) = present.iter().find(|(dev_id, _)| *dev_id == id) {
+                let (dev, mut info, cmd_tx, garbage_rx) =
+                    AudioEngine::fake_stream(cfg, sh, &time_ns, &dev_cfg);
+                info.device_name = (*name).to_string();
+                return Ok((dev, (OutputBackend::Fake, info, cmd_tx, garbage_rx)));
+            }
+        }
+        let (dev, mut info, cmd_tx, garbage_rx) =
+            AudioEngine::fake_stream(cfg, sh, &time_ns, &dev_cfg);
+        info.device_name = "Default".to_string();
+        Ok((dev, (OutputBackend::Fake, info, cmd_tx, garbage_rx)))
+    }
+
+    #[test]
+    fn saved_device_present_opens_it_and_plays_audio() {
+        let dev_slot = Arc::new(Mutex::new(None));
+        let dev_slot2 = Arc::clone(&dev_slot);
+        let engine = AudioEngine::new_with(
+            AudioConfig { device_id: Some("dev-a".into()), ..AudioConfig::default() },
+            |cfg, sh| {
+                let (dev, streams) = fake_open_with_devices(cfg, sh, &[("dev-a", "Headset A")], None)?;
+                *dev_slot2.lock().unwrap() = Some(dev);
+                Ok(streams)
+            },
+        )
+        .expect("saved device opens");
+        assert_eq!(engine.stats().device_name, "Headset A");
+        let mut dev = dev_slot.lock().unwrap().take().unwrap();
+        engine.load_music(sine_wav(48_000, 440.0, 1)).unwrap();
+        engine.play();
+        let frames = dev.step();
+        assert!(frames.iter().any(|&s| s.abs() > 1e-4));
+    }
+
+    #[test]
+    fn saved_device_missing_opens_default() {
+        let engine = AudioEngine::new_with(
+            AudioConfig { device_id: Some("missing-id".into()), ..AudioConfig::default() },
+            |cfg, sh| fake_open_with_devices(cfg, sh, &[("dev-a", "Headset A")], None).map(|(_, s)| s),
+        )
+        .expect("missing device falls back to default");
+        assert_eq!(engine.stats().device_name, "Default");
+    }
+
+    #[test]
+    fn saved_device_fails_to_open_falls_back_to_default_with_audio() {
+        let dev_slot = Arc::new(Mutex::new(None));
+        let dev_slot2 = Arc::clone(&dev_slot);
+        let seen_ids = Arc::new(Mutex::new(Vec::new()));
+        let seen_ids2 = Arc::clone(&seen_ids);
+        let engine = AudioEngine::new_with(
+            AudioConfig { device_id: Some("broken-id".into()), ..AudioConfig::default() },
+            |cfg, sh| {
+                seen_ids2.lock().unwrap().push(cfg.device_id.clone());
+                let (dev, streams) = fake_open_with_devices(
+                    cfg,
+                    sh,
+                    &[("broken-id", "Broken Headset")],
+                    Some("broken-id"),
+                )?;
+                *dev_slot2.lock().unwrap() = Some(dev);
+                Ok(streams)
+            },
+        )
+        .expect("failing saved device falls back to default");
+        assert_eq!(*seen_ids.lock().unwrap(), vec![Some("broken-id".into()), None]);
+        assert_eq!(engine.stats().device_name, "Default");
+        let mut dev = dev_slot.lock().unwrap().take().unwrap();
+        engine.load_music(sine_wav(48_000, 440.0, 1)).unwrap();
+        engine.play();
+        let frames = dev.step();
+        assert!(frames.iter().any(|&s| s.abs() > 1e-4));
+    }
+
+    #[test]
+    fn no_saved_device_uses_identical_default_config() {
+        let def = AudioConfig::default();
+        assert!(def.device_id.is_none());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = Arc::clone(&seen);
+        let engine = AudioEngine::new_with(def, |cfg, sh| {
+            seen2.lock().unwrap().push((cfg.device_id.clone(), cfg.exclusive, cfg.raw_mode, cfg.backend));
+            fake_open_with_devices(cfg, sh, &[("dev-a", "Headset A")], None).map(|(_, s)| s)
+        })
+        .expect("default opens");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(None, false, true, BackendPreference::Auto)]
+        );
+        assert_eq!(engine.stats().device_name, "Default");
     }
 }

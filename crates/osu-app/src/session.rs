@@ -63,12 +63,25 @@ pub(crate) fn exclusive_refused_notice(why: &str) -> String {
 /// "No sound" device: the clock runs in real time, nothing is heard) and a notice says so; an exclusive device that
 /// Windows refuses (switched off for the device, or held by another program) opens in shared mode with a notice.
 pub(crate) fn open_engine(args: &Args) -> Result<Rc<AudioEngine>, AudioError> {
-    open_engine_with(args, AudioEngine::new)
+    // The device is read once per run: a choice made in settings applies at the next start, also when a failed first
+    // open is retried later in this run.
+    static STARTUP_DEVICE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let device_id = STARTUP_DEVICE.get_or_init(|| crate::settings::current().output_device).clone();
+    open_engine_with_device(args, device_id, AudioEngine::new)
 }
 
 /// [`open_engine`] with the device opener given (tests make it fail).
+#[cfg(test)]
 fn open_engine_with(args: &Args, open: impl FnOnce(AudioConfig) -> Result<AudioEngine, AudioError>) -> Result<Rc<AudioEngine>, AudioError> {
-    let cfg = AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, ..AudioConfig::default() };
+    open_engine_with_device(args, None, open)
+}
+
+fn open_engine_with_device(
+    args: &Args,
+    device_id: Option<String>,
+    open: impl FnOnce(AudioConfig) -> Result<AudioEngine, AudioError>,
+) -> Result<Rc<AudioEngine>, AudioError> {
+    let cfg = AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, device_id, ..AudioConfig::default() };
     let engine = match open(cfg.clone()) {
         Ok(e) => {
             if let Some(why) = e.exclusive_refused() {

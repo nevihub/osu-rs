@@ -417,6 +417,22 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         let mut s = section(tree, sx, parent, "OracleAudioSection", "Audio", g.audio.clone());
         s.header_terms.push("sound".into());
         let flow = sub(tree, sx, &mut s, "OracleAudioDevices", "Devices");
+        // lazer: osu.Game/Overlays/Settings/Sections/Audio/AudioDevicesSettings.cs
+        // shortcut: the output device applies at the next start (user decision 2026-12-08); lazer switches live
+        dropdown_item(tree, input, sx, flow, "DeviceDropdown", "Output device", m.output_device.clone());
+        if c.app_extras {
+            let note = super::dropdown::settings_note(tree, sx, flow, "Changes to the output device will take effect after restarting.");
+            tree.set_alpha(note, if m.output_device_restart_note.get() { 1.0 } else { 0.0 });
+            let flag = m.output_device_restart_note.clone();
+            let shown = std::cell::Cell::new(flag.get());
+            sx.poll(move |tree| {
+                let show = flag.get();
+                if shown.get() != show {
+                    shown.set(show);
+                    tree.set_alpha(note, if show { 1.0 } else { 0.0 });
+                }
+            });
+        }
         if flag(tree, input, sx, flow, m, "Use legacy audio mode", "legacy_audio") {
             keywords(sx, &["wasapi", "latency", "exclusive", "legacy", "experimental"]);
         }

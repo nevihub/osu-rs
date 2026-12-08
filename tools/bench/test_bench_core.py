@@ -87,6 +87,11 @@ class Launch(unittest.TestCase):
     def test_never(self):
         self.assertIsNone(core.first_stable_lit([(0, 0.9), (1, 0.9)]))
 
+    def test_lit_before_the_client_drew_does_not_count(self):
+        lit = [(i * 0.05, 0.9) for i in range(10)]
+        self.assertIsNone(core.first_stable_lit(lit))
+        self.assertEqual(core.first_stable_lit(lit + [(0.5, 0.05), (0.55, 0.9), (0.6, 0.9), (0.65, 0.9)]), 0.55)
+
 
 class Csv(unittest.TestCase):
     def write(self, rows):

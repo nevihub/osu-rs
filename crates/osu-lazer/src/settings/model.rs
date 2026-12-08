@@ -73,6 +73,16 @@ impl Choice {
         *self.items_listener.borrow_mut() = Some(listener);
     }
 
+    /// Replaces the item list before the UI is attached (no listener fired).
+    pub fn set_items_silent(&self, items: Vec<String>) {
+        let n = items.len();
+        *self.items.borrow_mut() = items;
+        if self.value.get() >= n {
+            self.value.set(0);
+        }
+        self.version.set(self.version.get() + 1);
+    }
+
     pub fn is_menu_open(&self) -> bool {
         self.menu_open.get()
     }
@@ -162,6 +172,8 @@ pub enum SettingChange {
     FrameLimit(usize),
     /// The index into [`SettingsModel::skin`]'s items.
     Skin(usize),
+    /// The index into [`SettingsModel::output_device`]'s items (`0` = Default).
+    OutputDevice(usize),
     Presentation(usize),
     Controls(usize),
     /// The osu! ruleset's left and right button.
@@ -371,6 +383,8 @@ pub struct SettingsModel {
     pub window_mode: Rc<Choice>,
     pub frame_limit: Rc<Choice>,
     pub skin: Rc<Choice>,
+    pub output_device: Rc<Choice>,
+    pub output_device_restart_note: Rc<Flag>,
     pub language: Rc<Choice>,
     pub presentation: Rc<Choice>,
     pub controls: Rc<Choice>,
@@ -483,6 +497,8 @@ impl SettingsModel {
             window_mode: choice(&["Windowed", "Borderless", "Fullscreen"], 0, 0, SettingChange::WindowMode),
             frame_limit: choice(frame_limits, 0, 0, SettingChange::FrameLimit),
             skin: choice(skins, 0, 0, SettingChange::Skin),
+            output_device: choice(&["Default"], 0, 0, SettingChange::OutputDevice),
+            output_device_restart_note: Flag::new(false, false),
             language: {
                 let l = Choice::new(&["English"], 0, 0);
                 l.disabled.set(true);

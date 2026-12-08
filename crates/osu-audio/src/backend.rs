@@ -145,6 +145,45 @@ fn select_host() -> cpal::Host {
     cpal::default_host()
 }
 
+/// An audio output device keyed by its system endpoint ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputDevice {
+    /// Unique endpoint identifier (e.g. WASAPI `IMMDevice::GetId`).
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+}
+
+/// Lists the active output devices keyed by endpoint ID, in system order.
+pub fn list_output_device_entries() -> Vec<OutputDevice> {
+    #[cfg(target_os = "windows")]
+    {
+        let wasapi_devices = crate::wasapi::list_wasapi_output_devices();
+        if !wasapi_devices.is_empty() {
+            return wasapi_devices;
+        }
+    }
+    let host = select_host();
+    let Ok(devices) = host.output_devices() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for device in devices {
+        let name = device
+            .description()
+            .map(|d| d.name().to_string())
+            .unwrap_or_else(|_| device.to_string());
+        let id = device
+            .id()
+            .map(|id| id.id().to_string())
+            .unwrap_or_else(|_| name.clone());
+        if !id.is_empty() && !name.is_empty() && !out.iter().any(|d: &OutputDevice| d.id == id) {
+            out.push(OutputDevice { id, name });
+        }
+    }
+    out
+}
+
 fn build_typed_stream<T>(
     device: &cpal::Device,
     config: StreamConfig,
@@ -277,9 +316,30 @@ where
     F: Fn(u32, usize) -> Mixer,
 {
     let host = select_host();
-    let device = host
-        .default_output_device()
-        .ok_or(AudioError::NoOutputDevice)?;
+    let device = if let Some(ref wanted) = cfg.device_id {
+        let devs: Vec<_> = host.output_devices().ok().map(Iterator::collect).unwrap_or_default();
+        devs.iter()
+            .find(|d| {
+                d.id()
+                    .ok()
+                    .is_some_and(|id| id.id() == wanted.as_str() || id.to_string() == *wanted)
+            })
+            .or_else(|| {
+                devs.iter().find(|d| {
+                    let n = d
+                        .description()
+                        .map(|desc| desc.name().to_string())
+                        .unwrap_or_else(|_| d.to_string());
+                    n == *wanted
+                })
+            })
+            .cloned()
+            .or_else(|| host.default_output_device())
+            .ok_or(AudioError::NoOutputDevice)?
+    } else {
+        host.default_output_device()
+            .ok_or(AudioError::NoOutputDevice)?
+    };
 
     let device_name = device
         .description()

@@ -1,6 +1,6 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 112, PORTED 121, PARTIAL 23, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 112, PORTED 122, PARTIAL 22, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
 **PROVEN share of in-scope rows:** 43.8 % (112 of 256). Recount: `python -I tools/checklist_count.py`.
 
@@ -301,7 +301,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: UI scaling | PARTIAL | `settings/sections.rs` (label only; `UI scaling` has one reference) |
 | Setting: Screenshot format | PORTED | `settings/sections.rs`; `lazer_settings.rs` |
 | Setting: Show menu cursor in screenshots | PORTED | `screenshot.rs` follows the setting; known gap: the cursor over paused gameplay |
-| Setting: Output device | PARTIAL | commit b316f14: "the output device list has only Default" |
+| Setting: Output device | PORTED | lists the active WASAPI outputs plus Default (lazer AudioDevicesSettings); an unplugged saved device stays listed; shortcut: the choice applies at the next start (lazer switches live), a missing or failing device falls back to Default |
 | Setting: Exclusive audio mode | PORTED | `settings/sections.rs` |
 | Setting: Use legacy audio mode | PORTED | `settings/sections.rs` |
 | Setting: Hitsound stereo separation | PORTED | `settings/sections.rs`; `lazer_flow.rs` |

@@ -57,6 +57,17 @@ fn binding_of(c: &KeyChoice) -> KeyBinding {
 
 /// Writes one change the overlay made into `s`. Returns false when the settings refused it (a key the other button has).
 pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], frames: &[FrameLimit]) -> bool {
+    apply_change_with_devices(s, change, skins, frames, &[])
+}
+
+/// [`apply_change`] with the current output device list (keyed by endpoint ID, index 0 = Default).
+pub fn apply_change_with_devices(
+    s: &mut Settings,
+    change: &SettingChange,
+    skins: &[String],
+    frames: &[FrameLimit],
+    devices: &[osu_audio::OutputDevice],
+) -> bool {
     match change {
         SettingChange::MasterVolume(v) => s.master = (*v as f32).clamp(0.0, 1.0),
         SettingChange::MusicVolume(v) => s.music = (*v as f32).clamp(0.0, 1.0),
@@ -87,6 +98,9 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             if let Some(n) = skins.get(*i) {
                 s.skin = Some(n.clone());
             }
+        }
+        SettingChange::OutputDevice(i) => {
+            s.output_device = if *i == 0 { None } else { devices.get(*i).map(|d| d.id.clone()) };
         }
         SettingChange::Presentation(i) => s.presentation = if *i == 0 { Presentation::Lazer } else { Presentation::Stable },
         SettingChange::Controls(i) => s.controls = if *i == 0 { Controls::Lazer } else { Controls::Stable },
@@ -199,8 +213,39 @@ fn index_of<T: PartialEq>(v: &[T], x: &T) -> usize {
     v.iter().position(|y| y == x).unwrap_or(0)
 }
 
+/// Builds the dropdown's device list: `"Default"` first (empty ID), then `real_devices`
+/// keyed by endpoint ID (same friendly names stay separate entries).
+/// lazer: osu.Game/Overlays/Settings/Sections/Audio/AudioDevicesSettings.cs (`updateItems`)
+pub fn output_device_items(real_devices: &[osu_audio::OutputDevice], saved: Option<&str>) -> Vec<osu_audio::OutputDevice> {
+    let mut out = Vec::with_capacity(2 + real_devices.len());
+    out.push(osu_audio::OutputDevice { id: String::new(), name: "Default".into() });
+    for d in real_devices {
+        if !d.id.is_empty() && !out.iter().any(|existing| existing.id == d.id) {
+            out.push(d.clone());
+        }
+    }
+    // lazer: AudioDevicesSettings.updateItems: the preferred device stays listed while it is unplugged, so picking
+    // Default is a real change that clears it.
+    // shortcut: lazer shows the device's own name; settings keep only the endpoint id, so a placeholder name shows.
+    if let Some(id) = saved.filter(|id| !id.is_empty() && !out.iter().any(|d| d.id == *id)) {
+        out.push(osu_audio::OutputDevice { id: id.to_string(), name: "Unavailable device".into() });
+    }
+    out
+}
+
 /// Gives the model the values of `s` without telling the host about them (the overlay shows them; nothing changed).
 pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[FrameLimit]) {
+    load_model_with_devices(m, s, skins, frames, &output_device_items(&[], s.output_device.as_deref()));
+}
+
+/// [`load_model`] with the current output device list (matched by ID; missing -> Default).
+pub fn load_model_with_devices(
+    m: &SettingsModel,
+    s: &Settings,
+    skins: &[String],
+    frames: &[FrameLimit],
+    devices: &[osu_audio::OutputDevice],
+) {
     m.master.set_silent(s.master as f64);
     m.music.set_silent(s.music as f64);
     m.effects.set_silent(s.sample as f64);
@@ -220,6 +265,12 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.frame_limit.set_silent(index_of(frames, &s.frame_limit));
     // shortcut: no skin chosen (`None`: the skin lazer has selected) shows as the first entry
     m.skin.set_silent(s.skin.as_ref().map_or(0, |n| skins.iter().position(|k| k.eq_ignore_ascii_case(n)).unwrap_or(0)));
+    let dev_idx = s
+        .output_device
+        .as_deref()
+        .and_then(|id| devices.iter().position(|d| d.id == id))
+        .unwrap_or(0);
+    m.output_device.set_silent(dev_idx);
     m.presentation.set_silent(if s.presentation == Presentation::Lazer { 0 } else { 1 });
     m.controls.set_silent(if s.controls == Controls::Lazer { 0 } else { 1 });
     *m.key_left.borrow_mut() = choice_of(&s.key_left);
@@ -291,6 +342,16 @@ fn sync_scaling_rows(m: &SettingsModel, mode: usize) {
 
 /// The model the overlay shows: lazer's ranges, osu-rs's own defaults (what the revert buttons put back).
 pub fn build_model(s: &Settings, skins: &[String], frames: &[FrameLimit]) -> Rc<SettingsModel> {
+    build_model_with_devices(s, skins, frames, &output_device_items(&[], s.output_device.as_deref()))
+}
+
+/// [`build_model`] with an explicit output device list.
+pub fn build_model_with_devices(
+    s: &Settings,
+    skins: &[String],
+    frames: &[FrameLimit],
+    devices: &[osu_audio::OutputDevice],
+) -> Rc<SettingsModel> {
     let d = Settings::default();
     let frame_labels: Vec<String> = frames.iter().map(|f| f.label()).collect();
     let frame_refs: Vec<&str> = frame_labels.iter().map(String::as_str).collect();
@@ -314,9 +375,11 @@ pub fn build_model(s: &Settings, skins: &[String], frames: &[FrameLimit]) -> Rc<
     model.window_mode.set_default_index(index_of(&MODES, &d.display));
     model.frame_limit.set_default_index(index_of(frames, &d.frame_limit));
     model.skin.set_default_index(0);
+    model.output_device.set_default_index(0);
+    model.output_device.set_items_silent(devices.iter().map(|d| d.name.clone()).collect());
     // osu-rs blurs song select's picture unless told otherwise (lazer: off); every other default is lazer's (the registry's)
     model.flag("song_select_blur").set_default_value(d.song_select_blur);
-    load_model(&model, s, skins, frames);
+    load_model_with_devices(&model, s, skins, frames, devices);
     model
 }
 
@@ -339,6 +402,10 @@ pub struct LazerSettings {
     skins: Vec<String>,
     skin_refresh: Option<mpsc::Receiver<Vec<String>>>,
     pending_skins: Option<Vec<String>>,
+    devices: Vec<osu_audio::OutputDevice>,
+    device_refresh: Option<mpsc::Receiver<Vec<osu_audio::OutputDevice>>>,
+    pending_devices: Option<Vec<osu_audio::OutputDevice>>,
+    startup_output_device: Option<String>,
     frames: Vec<FrameLimit>,
     /// `settings::generation()` as this overlay left it (a different value: somebody else changed the settings)
     own_generation: u64,
@@ -359,7 +426,9 @@ impl LazerSettings {
         let size = v2(size[0], size[1]);
         let s = settings::current();
         let frames = frame_choices(s.frame_limit);
-        let model = build_model(&s, &skins, &frames);
+        let devices = output_device_items(&[], s.output_device.as_deref());
+        let model = build_model_with_devices(&s, &skins, &frames, &devices);
+        let startup_output_device = s.output_device.clone();
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let mut input = InputManager::new();
@@ -412,6 +481,10 @@ impl LazerSettings {
             skins,
             skin_refresh: None,
             pending_skins: None,
+            devices,
+            device_refresh: None,
+            pending_devices: None,
+            startup_output_device,
             frames,
             own_generation: settings::generation(),
             changed_since_release: false,
@@ -453,7 +526,11 @@ impl LazerSettings {
         if self.skin_refresh.is_none() && self.pending_skins.is_none() {
             self.skin_refresh = take_warm_skin_refresh().or_else(start_skin_refresh);
         }
+        if self.device_refresh.is_none() && self.pending_devices.is_none() {
+            self.device_refresh = start_device_refresh();
+        }
         self.apply_pending_skins();
+        self.apply_pending_devices();
         self.reload_values();
         // The hidden panel does not tick. Start PopIn on the current clock, even after a long wait.
         self.tree.set_clock_time(ClockId(0), self.now());
@@ -525,11 +602,51 @@ impl LazerSettings {
         }
     }
 
+    /// Replaces the output device dropdown items (e.g. after background enumeration or in tests).
+    pub fn refresh_output_devices(&mut self, real_devices: Vec<osu_audio::OutputDevice>) {
+        self.device_refresh = None;
+        self.pending_devices = Some(real_devices);
+    }
+
+    /// Current items shown in the output device dropdown (for tests).
+    #[cfg(test)]
+    pub fn output_device_items(&self) -> Vec<String> {
+        self.panel.model.output_device.items()
+    }
+
+    fn apply_pending_devices(&mut self) {
+        use mpsc::TryRecvError;
+        if self.is_open() && self.panel.model.output_device.is_menu_open() {
+            return;
+        }
+        if let Some(refresh) = &self.device_refresh {
+            match refresh.try_recv() {
+                Ok(devices) => self.refresh_output_devices(devices),
+                Err(TryRecvError::Disconnected) => self.device_refresh = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(real_devices) = self.pending_devices.take() {
+            let saved = settings::current().output_device;
+            let devices = output_device_items(&real_devices, saved.as_deref());
+            let index = saved
+                .as_deref()
+                .and_then(|id| devices.iter().position(|d| d.id == id))
+                .unwrap_or(0);
+            self.panel
+                .model
+                .output_device
+                .set_items(&mut self.tree, &mut self.input, devices.iter().map(|d| d.name.clone()).collect());
+            self.panel.model.output_device.set_silent(index);
+            self.devices = devices;
+        }
+    }
+
     fn reload_values(&mut self) {
         let s = settings::current();
         self.frames = frame_choices(s.frame_limit);
         self.panel.model.frame_limit.set_items(&mut self.tree, &mut self.input, self.frames.iter().map(|f| f.label()).collect());
-        load_model(&self.panel.model, &s, &self.skins, &self.frames);
+        load_model_with_devices(&self.panel.model, &s, &self.skins, &self.frames, &self.devices);
         self.own_generation = settings::generation();
     }
 
@@ -603,6 +720,7 @@ impl LazerSettings {
             self.tree.update();
         }
         self.apply_pending_skins();
+        self.apply_pending_devices();
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, t, &inputs);
         self.tooltips.update(&mut self.tree, &self.input, t);
@@ -613,6 +731,7 @@ impl LazerSettings {
         }
         self.apply_changes();
         self.apply_pending_skins();
+        self.apply_pending_devices();
         for e in self.panel.take_events() {
             match e {
                 // lazer: the Installation section's "Open osu! folder" shows osu-rs's own data folder (settings, caches, offsets) in Explorer
@@ -631,7 +750,7 @@ impl LazerSettings {
         if settings::generation() != self.own_generation {
             // somebody else changed the settings (F10, Alt+Enter, the volume keys): show it
             let s = settings::current();
-            load_model(&self.panel.model, &s, &self.skins, &self.frames);
+            load_model_with_devices(&self.panel.model, &s, &self.skins, &self.frames, &self.devices);
             self.own_generation = settings::generation();
         }
         if self.changed_since_release && !self.mouse_down {
@@ -656,12 +775,16 @@ impl LazerSettings {
             return;
         }
         let mut refused = false;
-        let (skins, frames) = (&self.skins, &self.frames);
+        let (skins, frames, devices) = (&self.skins, &self.frames, &self.devices);
         settings::update_live(|s| {
             for c in &changes {
-                refused |= !apply_change(s, c, skins, frames);
+                refused |= !apply_change_with_devices(s, c, skins, frames, devices);
             }
         });
+        if changes.iter().any(|c| matches!(c, SettingChange::OutputDevice(_))) {
+            let changed = settings::current().output_device != self.startup_output_device;
+            self.panel.model.output_device_restart_note.set_silent(changed);
+        }
         self.own_generation = settings::generation();
         self.changed_since_release = true;
         let mode = settings::current().scaling_mode.min(3) as usize;
@@ -726,6 +849,19 @@ fn start_skin_refresh() -> Option<mpsc::Receiver<Vec<String>>> {
         Ok(_) => Some(recv),
         Err(e) => {
             crate::diag_warn!("skin names worker: {e}");
+            None
+        }
+    }
+}
+
+fn start_device_refresh() -> Option<mpsc::Receiver<Vec<osu_audio::OutputDevice>>> {
+    let (send, recv) = mpsc::channel();
+    match std::thread::Builder::new().name("lazer-audio-devices".into()).spawn(move || {
+        let _ = send.send(osu_audio::list_output_device_entries());
+    }) {
+        Ok(_) => Some(recv),
+        Err(e) => {
+            crate::diag_warn!("audio devices worker: {e}");
             None
         }
     }
@@ -1407,5 +1543,62 @@ mod tests {
         assert!(!m.num("scaling_pos_x").disabled.get() && !m.num("scaling_dim").disabled.get());
         sync_scaling_rows(&m, 3);
         assert!(!m.num("scaling_pos_x").disabled.get() && m.num("scaling_dim").disabled.get());
+    }
+
+    #[test]
+    fn output_device_dropdown_lists_default_first_and_keeps_same_name_endpoints_apart() {
+        let real = vec![
+            osu_audio::OutputDevice { id: "{0.0.0.00000000}.{1111}".into(), name: "Speakers".into() },
+            osu_audio::OutputDevice { id: "{0.0.0.00000000}.{2222}".into(), name: "Speakers".into() },
+        ];
+        let items = output_device_items(&real, None);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].name, "Default");
+        assert!(items[0].id.is_empty());
+        assert_eq!(items[1].name, "Speakers");
+        assert_eq!(items[2].name, "Speakers");
+        assert_ne!(items[1].id, items[2].id);
+
+        let frames = frame_choices(FrameLimit::VSync);
+        let mut s = Settings::default();
+        assert!(apply_change_with_devices(&mut s, &SettingChange::OutputDevice(2), &[], &frames, &items));
+        assert_eq!(s.output_device.as_deref(), Some("{0.0.0.00000000}.{2222}"));
+        let m = build_model_with_devices(&s, &[], &frames, &items);
+        assert_eq!(m.output_device.get(), 2);
+        assert!(apply_change_with_devices(&mut s, &SettingChange::OutputDevice(0), &[], &frames, &items));
+        assert_eq!(s.output_device, None);
+    }
+
+    #[test]
+    fn an_unplugged_saved_device_stays_listed_so_default_clears_it() {
+        let real = vec![osu_audio::OutputDevice { id: "{0.0.0.00000000}.{1111}".into(), name: "Speakers".into() }];
+        let saved = "{0.0.0.00000000}.{9999}";
+        let items = output_device_items(&real, Some(saved));
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[2].id, saved);
+        // a saved device that is plugged in is not listed twice
+        assert_eq!(output_device_items(&real, Some("{0.0.0.00000000}.{1111}")).len(), 2);
+
+        let frames = frame_choices(FrameLimit::VSync);
+        let s = Settings { output_device: Some(saved.into()), ..Settings::default() };
+        let m = build_model_with_devices(&s, &[], &frames, &items);
+        assert_eq!(m.output_device.get(), 2, "the unplugged device shows as the pick, not as Default");
+        let mut s = s;
+        assert!(apply_change_with_devices(&mut s, &SettingChange::OutputDevice(0), &[], &frames, &items));
+        assert_eq!(s.output_device, None);
+    }
+
+    #[test]
+    fn settings_file_from_main_loads_unchanged() {
+        let from_main = serde_json::json!({
+            "volume_master": 0.75,
+            "exclusive_audio": true,
+            "frame_limit": "VSync"
+        });
+        let loaded = Settings::from_json(&from_main, &Settings::default());
+        assert_eq!(loaded.output_device, None);
+        assert_eq!(loaded.master, 0.75);
+        assert!(loaded.exclusive_audio);
+        assert_eq!(loaded.frame_limit, FrameLimit::VSync);
     }
 }

@@ -44,8 +44,8 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     ("OracleGameplayHud", &[0, 1, 6]),
     // gameplay cursor during touch, Windows key
     ("OracleGameplayInput", &[2, 3]),
-    // output device, legacy audio mode
-    ("OracleAudioDevices", &[usize::MAX]),
+    // legacy audio mode (output device dropdown is wired now)
+    ("OracleAudioDevices", &[1]),
     // automatic beatmap offset
     ("OracleOffsetSettings", &[1]),
     // threading mode, Show FPS

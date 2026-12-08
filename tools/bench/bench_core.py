@@ -183,13 +183,17 @@ def analyse_presents(csv_path, t0, t1, refresh_hz=None):
 
 
 # ---------------------------------------------------------------------------------------------- launch milestone
-def first_stable_lit(samples, fraction=0.8, need=3):
+def first_stable_lit(samples, fraction=0.8, need=3, dark=0.2):
     """Pixel milestone for clients with no hook. `samples` is [(t_seconds, lit_fraction)]: the share of grid points on
     the screen that are not near black. The milestone is the time of the first sample of the first `need` consecutive
-    samples at or above `fraction`. None when it never happens."""
+    samples at or above `fraction`, counted only after one sample below `dark` (the client's black intro). Without that
+    dark sample the screen was lit before the client drew (the desktop or an old window), so lit samples prove nothing.
+    None when it never happens."""
     run = 0
+    seen_dark = False
     for i, (t, f) in enumerate(samples):
-        run = run + 1 if f >= fraction else 0
+        seen_dark = seen_dark or f < dark
+        run = run + 1 if seen_dark and f >= fraction else 0
         if run >= need:
             return samples[i - need + 1][0]
     return None

@@ -199,6 +199,8 @@ pub struct Settings {
     pub key_left: KeyBinding,
     pub key_right: KeyBinding,
     pub exclusive_audio: bool,
+    /// Selected audio output device endpoint ID (`None` = system default).
+    pub output_device: Option<String>,
     pub raw_input: bool,
     /// The mouse buttons do not hit in play; F10 flips it (lazer: `OsuSetting.MouseDisableButtons`, default off).
     pub disable_mouse_buttons: bool,
@@ -347,6 +349,7 @@ impl Default for Settings {
             key_left: KeyBinding { scan: 0x2C, label: "Z".into() },
             key_right: KeyBinding { scan: 0x2D, label: "X".into() },
             exclusive_audio: false,
+            output_device: None,
             raw_input: true,
             disable_mouse_buttons: false,
             // Like the real osu!: the whole screen, no border.
@@ -455,6 +458,7 @@ impl Settings {
             "key_left": { "scan": self.key_left.scan, "label": self.key_left.label },
             "key_right": { "scan": self.key_right.scan, "label": self.key_right.label },
             "exclusive_audio": self.exclusive_audio,
+            "output_device": self.output_device,
             "raw_input": self.raw_input,
             "mouse_disable_buttons": self.disable_mouse_buttons,
             "display_mode": self.display.name(),
@@ -573,6 +577,9 @@ impl Settings {
         }
         if let Some(b) = v.get("exclusive_audio").and_then(Value::as_bool) {
             s.exclusive_audio = b;
+        }
+        if let Some(d) = v.get("output_device").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            s.output_device = Some(d.to_string());
         }
         if let Some(b) = v.get("raw_input").and_then(Value::as_bool) {
             s.raw_input = b;
