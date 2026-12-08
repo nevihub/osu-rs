@@ -460,6 +460,12 @@ impl LazerHud {
         self.built.as_ref().is_some_and(|b| b.hud.skip.as_ref().is_some_and(|s| s.hit(&self.tree, v2(p[0], p[1]))))
     }
 
+    /// Screen-space bottom of the HUD's `TopRightElements` (the replay overlay's cog sits under it).
+    pub fn top_right_bottom(&self) -> Option<f32> {
+        let b = self.built.as_ref()?;
+        Some(self.tree.screen_space_draw_quad(b.hud.top_right).aabb_float().bottom_right().y)
+    }
+
     /// The tree, for tests.
     pub fn tree(&self) -> &Tree {
         &self.tree

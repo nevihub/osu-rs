@@ -1,0 +1,152 @@
+//! lazer's replay overlay (`ReplayOverlay`: the scrolling "Watching ..." message, the settings drawer with the playback group) over a
+//! watched play (Auto mod and `.osr` replays), under Presentation=Lazer.
+//!
+//! Like `lazer_play`, the overlay has a tree of its own (lazer's `ScalingContainer` around it) drawn after the play's frame in window space,
+//! and fed the window's pointer. The play's clock stays the app's: the overlay's buttons come back as [`ReplayOverlayEvent`]s that the
+//! app turns into its seek, pause and rate calls (the existing practice paths).
+//!
+//! lazer: osu.Game/Screens/Play/ReplayPlayer.cs (`load`), HUD/ReplayOverlay.cs (ported in `osu_lazer::replay_overlay`)
+
+use osu_lazer::replay_overlay::{ReplayGlyphs, ReplayMessage, ReplayOverlay, ReplayOverlayEvent};
+use osu_lazer::song_select::host::{scaling_content, set_scaling};
+use osu_render::{FontStore, Scene};
+use osu_ui::*;
+use std::path::Path;
+use std::time::Instant;
+
+pub struct ReplayMenus {
+    tree: Tree,
+    input: InputManager,
+    emitter: Emitter,
+    content: NodeId,
+    size: Vec2,
+    started: Instant,
+    overlay: ReplayOverlay,
+    inputs: Vec<Input>,
+}
+
+impl ReplayMenus {
+    pub fn new(fonts: FontStore, assets: &Path, size: [f32; 2], message: &ReplayMessage, settings_overlay: bool) -> ReplayMenus {
+        let size = v2(size[0], size[1]);
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts);
+        let mut input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, size);
+        let content = scaling_content(&mut tree, root);
+        let glyphs = ReplayGlyphs::load(assets);
+        let overlay = ReplayOverlay::new(&mut tree, &mut input, content, &glyphs, message, settings_overlay);
+        ReplayMenus { tree, input, emitter: Emitter::new(), content, size, started: Instant::now(), overlay, inputs: Vec::new() }
+    }
+
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64() * 1000.0
+    }
+
+    pub fn resize(&mut self, w: f32, h: f32) {
+        let size = v2(w, h);
+        if size == self.size {
+            return;
+        }
+        self.size = size;
+        let root = self.tree.root();
+        self.tree.set_size(root, size);
+        set_scaling(&mut self.tree, self.content, size);
+    }
+
+    pub fn mouse_move(&mut self, x: f32, y: f32) {
+        self.inputs.push(Input::MouseMove(v2(x, y)));
+    }
+
+    pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        self.inputs.push(Input::MouseButton(b, down));
+    }
+
+    /// `GlobalAction.ToggleReplaySettings`
+    pub fn toggle_settings(&mut self) {
+        self.overlay.toggle_settings();
+    }
+
+    /// The play's rate and pause state, as the playback group shows them.
+    pub fn sync(&mut self, rate: f64, paused: bool) {
+        self.overlay.set_rate(rate);
+        self.overlay.set_paused(&mut self.tree, paused);
+    }
+
+    /// One frame at the wall clock; `hud_bottom` is the screen-space bottom of the HUD's `TopRightElements`.
+    pub fn frame(&mut self, hud_bottom: Option<f32>) -> Vec<ReplayOverlayEvent> {
+        let t = self.now();
+        osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
+        self.tree.set_clock_time(ClockId(0), t);
+        let inputs = std::mem::take(&mut self.inputs);
+        self.input.update(&mut self.tree, t, &inputs);
+        self.overlay.update(&mut self.tree, &self.input, t, hud_bottom);
+        self.tree.update();
+        self.overlay.update_after_children(&mut self.tree);
+        self.tree.update();
+        self.overlay.take_events()
+    }
+
+    /// Appends the overlay's drawing to `scene` in window pixels.
+    pub fn draw(&mut self, scene: &mut Scene) {
+        scene.set_window_space(true);
+        self.emitter.emit(&self.tree, scene, EmitOptions::default());
+        scene.set_window_space(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message() -> ReplayMessage {
+        ReplayMessage { username: "autoplay".into(), title: "Artist - Title [Insane]".into(), date: "7 December 2026 8:05 PM".into() }
+    }
+
+    #[test]
+    fn frames_without_assets_and_reports_no_events() {
+        let mut m = ReplayMenus::new(FontStore::new(100.0), Path::new("no-such-assets"), [1366.0, 768.0], &message(), true);
+        for _ in 0..5 {
+            m.sync(1.0, false);
+            assert!(m.frame(Some(60.0)).is_empty());
+        }
+        m.resize(1920.0, 1080.0);
+        m.sync(0.5, true);
+        assert!(m.frame(None).is_empty());
+        let mut scene = Scene::new();
+        m.draw(&mut scene);
+    }
+
+    #[test]
+    fn a_click_on_the_pause_button_asks_for_a_pause() {
+        let mut m = ReplayMenus::new(FontStore::new(100.0), Path::new("no-such-assets"), [1366.0, 768.0], &message(), true);
+        for _ in 0..3 {
+            m.frame(Some(60.0));
+        }
+        // the cog is at the right edge under the HUD; open the drawer by hovering it, then wait for the 500 ms slide
+        let cog = (1366.0 - 20.0, 60.0 + 5.0 + 15.0);
+        m.mouse_move(cog.0, cog.1);
+        m.frame(Some(60.0));
+        m.mouse_move(cog.0 + 1.0, cog.1);
+        m.frame(Some(60.0));
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        m.frame(Some(60.0));
+        m.frame(Some(60.0));
+        // without the glyph fonts the buttons still lay out: find the play button by scanning the drawer
+        let mut asked = false;
+        'scan: for y in (60..400).step_by(4) {
+            for x in (1076..1366).step_by(4) {
+                m.mouse_move(x as f32, y as f32);
+                m.frame(Some(60.0));
+                m.mouse_button(MouseButton::Left, true);
+                m.frame(Some(60.0));
+                m.mouse_button(MouseButton::Left, false);
+                if m.frame(Some(60.0)).contains(&ReplayOverlayEvent::TogglePause) {
+                    asked = true;
+                    break 'scan;
+                }
+            }
+        }
+        assert!(asked, "no point of the drawer pressed the play / pause button");
+    }
+}
