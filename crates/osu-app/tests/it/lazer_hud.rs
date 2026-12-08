@@ -170,3 +170,582 @@ fn live_performance_points_reach_the_hud() {
     assert!(pp > 1.0 && pp.is_finite(), "pp {pp}");
     println!("autoplay of linear: {pp:.2} pp");
 }
+
+/// Per-object live pp matches lazer's `pp-replay` oracle around slider heads, ticks/repeats, tails, and slider ends.
+#[test]
+fn live_pp_matches_lazer_per_judgement_around_slider_head_tick_tail() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let frames_json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("reference/golden/repeat_sliders.NM.mixed.frames.json")).expect("frames")).unwrap();
+    let judge_json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("reference/golden/repeat_sliders.NM.mixed.judge.json")).expect("judge")).unwrap();
+    let pp_json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("reference/golden/repeat_sliders.NM.mixed.pp-replay.json")).expect("pp-replay")).unwrap();
+
+    let frames = osu_judge::golden::parse_frames(&frames_json).unwrap().frames;
+    let judge_file = osu_judge::golden::parse_judge(&judge_json).unwrap();
+    let passes = judge_file.passes.as_ref().expect("passes");
+    let inputs = osu_judge::replay_inputs_at(&frames, passes);
+    let expected = pp_json["judgements"].as_array().expect("judgements array");
+
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes.as_slice()));
+
+    // Collect the full sequence of expected lazer pp events (every NewJudgement and JudgementReverted, in order),
+    // rather than keeping only the last value per pass.
+    let mut want_seq: Vec<(usize, &str, &str, f64, i64)> = Vec::with_capacity(expected.len());
+    let mut seen_head = false;
+    let mut seen_repeat_or_tick = false;
+    let mut seen_tail = false;
+    let mut seen_slider_end = false;
+    for j in expected {
+        let pass = j["pass"].as_u64().unwrap() as usize;
+        let event = j["event"].as_str().unwrap();
+        let pp = j["pp"].as_f64().unwrap();
+        let rounded = j["rounded"].as_i64().unwrap();
+        let nested = j["nested"].as_str().unwrap_or("null");
+        match nested {
+            "head" => seen_head = true,
+            "repeat" | "tick" => seen_repeat_or_tick = true,
+            "tail" => seen_tail = true,
+            "null" => seen_slider_end = true,
+            _ => {}
+        }
+        want_seq.push((pass, event, nested, pp, rounded));
+    }
+    assert!(seen_head && seen_repeat_or_tick && seen_tail && seen_slider_end, "golden must cover head, repeat/tick, tail, and slider end");
+
+    let input_zero = InputFrame::default();
+    hud.update(&mut play, &PlayView { pf: &pf, t: passes[0] - 16.0, input: &input_zero, keys: &keys, window, mods: &mods, rate: mods.rate, auto: false, hold: Default::default() });
+
+    let mut got_seq: Vec<(usize, f64)> = Vec::with_capacity(want_seq.len());
+    for (pass_idx, (&t, f)) in passes.iter().zip(inputs.iter()).enumerate() {
+        let input = InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: f.left, x: f.right, ..InputFrame::default() };
+        play.frame(t, &input);
+        hud.update(&mut play, &PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: false, hold: Default::default() });
+        for p in hud.take_pp_history() {
+            got_seq.push((pass_idx, p));
+        }
+    }
+    assert_eq!(got_seq.len(), want_seq.len(), "judgement pp sequence length mismatch: got {}, want {}", got_seq.len(), want_seq.len());
+
+    let mut max_rel_diff = 0.0_f64;
+    for (i, (&(got_pass, got), &(want_pass, event, kind, want_pp, want_rounded))) in got_seq.iter().zip(want_seq.iter()).enumerate() {
+        assert_eq!(got_pass, want_pass, "event #{i} ({event} {kind}): pass mismatch got {got_pass}, want {want_pass}");
+        let rel = (got - want_pp).abs() / want_pp.abs().max(1.0);
+        max_rel_diff = max_rel_diff.max(rel);
+        assert!(rel < 1e-9, "event #{i} pass {want_pass} ({event} {kind}): got pp {got}, want {want_pp} (rel {rel:.3e})");
+        assert_eq!(got.round() as i64, want_rounded, "event #{i} pass {want_pass} ({event} {kind}): rounded pp mismatch");
+    }
+    println!("repeat_sliders.NM.mixed: {} judgements checked in full sequence, max rel diff {max_rel_diff:.3e}", want_seq.len());
+}
+
+/// Two objects judged in a single HUD update frame each advance with their own score state, not reusing the frame's final state.
+#[test]
+fn live_pp_handles_two_objects_judged_in_one_frame() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(root.join("reference/maps/linear.osu")).expect("linear map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes.as_slice()));
+
+    let mut replay = osu_app::autoplay::replay(&map);
+    let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+    let t0 = map.objects[0].start_time - 100.0;
+    hud.update(&mut play, &PlayView { pf: &pf, t: t0, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
+
+    // Advance play across objects 0 and 1 BEFORE calling hud.update once, so both judgements arrive in the same HUD frame.
+    let after_two = map.objects[1].end_time + 20.0;
+    let mut t = t0;
+    while t <= after_two {
+        replay.advance(t, |f| play.frame(f.time, &osu_app::offscreen::Replay::input_of(f)));
+        t += 16.0;
+    }
+    hud.update(&mut play, &PlayView { pf: &pf, t: after_two, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
+    let got = hud.performance_points().expect("pp after two objects in one frame");
+
+    // Reference: LivePp advanced through objects 0 and 1 with the exact final score state.
+    let mut ref_calc = osu_pp::LivePp::new(&bytes, &osu_pp::Mods::NOMOD).unwrap();
+    let s = play.field_judge().unwrap().score();
+    let judged = osu_pp::Judged {
+        max_combo: s.max_combo,
+        n300: s.count(osu_judge::HitResult::Great),
+        n100: s.count(osu_judge::HitResult::Ok),
+        n50: s.count(osu_judge::HitResult::Meh),
+        misses: s.count(osu_judge::HitResult::Miss),
+        slider_end_hits: s.count(osu_judge::HitResult::SliderTailHit),
+        large_tick_hits: s.count(osu_judge::HitResult::LargeTickHit),
+        large_tick_misses: s.count(osu_judge::HitResult::LargeTickMiss),
+        accuracy: Some(s.accuracy()),
+        legacy_total_score: None,
+    };
+    ref_calc.next(judged);
+    let want = ref_calc.next(judged).unwrap();
+    assert!((got - want).abs() < 1e-12, "two objects in one frame: got {got}, want {want}");
+}
+
+/// After a practice seek, live pp uses the timed difficulty attributes at the seeked object index (not object 0).
+#[test]
+fn live_pp_after_practice_seek_matches_lazer_at_that_object() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes.as_slice()));
+
+    let target_obj = 30;
+    let seek_time = map.objects[target_obj].start_time - 500.0;
+    play.seek(seek_time);
+
+    let mut replay = osu_app::autoplay::replay(&map);
+    let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+    hud.update(&mut play, &PlayView { pf: &pf, t: seek_time, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
+
+    let end_obj = target_obj + 2;
+    let until = map.objects[end_obj].end_time + 20.0;
+    let mut t = seek_time;
+    while t <= until {
+        replay.advance(t, |f| if f.time >= seek_time { play.frame(f.time, &osu_app::offscreen::Replay::input_of(f)); });
+        hud.update(&mut play, &PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
+        t += 16.0;
+    }
+    let got = hud.performance_points().expect("pp after practice seek");
+
+    // Reference: LivePp advanced from object 0 to `end_obj`, evaluated with the post-seek score state.
+    let mut ref_calc = osu_pp::LivePp::new(&bytes, &osu_pp::Mods::NOMOD).unwrap();
+    let s = play.field_judge().unwrap().score();
+    let judged = osu_pp::Judged {
+        max_combo: s.max_combo,
+        n300: s.count(osu_judge::HitResult::Great),
+        n100: s.count(osu_judge::HitResult::Ok),
+        n50: s.count(osu_judge::HitResult::Meh),
+        misses: s.count(osu_judge::HitResult::Miss),
+        slider_end_hits: s.count(osu_judge::HitResult::SliderTailHit),
+        large_tick_hits: s.count(osu_judge::HitResult::LargeTickHit),
+        large_tick_misses: s.count(osu_judge::HitResult::LargeTickMiss),
+        accuracy: Some(s.accuracy()),
+        legacy_total_score: None,
+    };
+    let mut want = 0.0;
+    for _ in 0..=end_obj {
+        want = ref_calc.next(judged).unwrap();
+    }
+    // Also verify it differs from object-0 attributes (which was the old bug).
+    let mut bug_calc = osu_pp::LivePp::new(&bytes, &osu_pp::Mods::NOMOD).unwrap();
+    let old_bug = bug_calc.next(judged).unwrap();
+    assert!((got - want).abs() < 1e-12, "after seek to {target_obj}..={end_obj}: got {got}, want {want}");
+    assert!((got - old_bug).abs() > 1e-3, "seek pp {got} should differ from object-0 bug {old_bug}");
+}
+
+/// Overlapping objects: a long slider ending after the next circle makes `timedAttributes` unsorted by end time;
+/// lazer's `List<T>.BinarySearch` probes `lo + ((hi - lo) >> 1)` and falls back to `~idx - 1`, not Rust's `slice::binary_search_by`.
+#[test]
+fn live_pp_overlapping_objects_matches_lazer_binary_search() {
+    // 4 objects with end_times [1000, 3000, 2000, 4000] in beatmap order:
+    // 0: circle at 1000
+    // 1: slider at 1500..3000 (1500ms, 1 repeat, at 100px/beat and BeatLength=500 -> 300px)
+    // 2: circle at 2000
+    // 3: circle at 4000
+    let osu = "\
+osu file format v14
+
+[General]
+AudioFilename: none.mp3
+Mode: 0
+
+[Difficulty]
+HPDrainRate:5
+CircleSize:4
+OverallDifficulty:8
+ApproachRate:9
+SliderMultiplier:1
+SliderTickRate:1
+
+[TimingPoints]
+0,500,4,1,0,100,1,0
+
+[HitObjects]
+100,100,1000,1,0,0:0:0:0:
+200,100,1500,2,0,L|500:100,1,300
+300,200,2000,1,0,0:0:0:0:
+400,200,4000,1,0,0:0:0:0:
+";
+    let bytes = osu.as_bytes();
+    let map = Arc::new(load_playable(bytes, &Mods::none()).expect("map"));
+    assert_eq!(map.objects.len(), 4);
+    assert!((map.objects[0].end_time - 1000.0).abs() < 1e-6);
+    assert!((map.objects[1].end_time - 3000.0).abs() < 1e-6);
+    assert!((map.objects[2].end_time - 2000.0).abs() < 1e-6);
+    assert!((map.objects[3].end_time - 4000.0).abs() < 1e-6);
+
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes));
+
+    let mut replay = osu_app::autoplay::replay(&map);
+    let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+    let mut t = 900.0;
+    while t <= 2050.0 {
+        replay.advance(t, |f| play.frame(f.time, &osu_app::offscreen::Replay::input_of(f)));
+        hud.update(&mut play, &PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
+        t += 16.0;
+    }
+    let got = hud.performance_points().expect("pp after overlapping circle at 2000");
+
+    // Reference: lazer's List<T>.BinarySearch on [1000, 3000, 2000, 4000] for 2000 probes index 1 (3000 > 2000),
+    // then index 0 (1000 < 2000), returns ~1, so ~(~1) - 1 = 0 (index 0 attributes, NOT index 2).
+    let mut ref_calc = osu_pp::LivePp::new(bytes, &osu_pp::Mods::NOMOD).unwrap();
+    let s = play.field_judge().unwrap().score();
+    let judged = osu_pp::Judged {
+        max_combo: s.max_combo,
+        n300: s.count(osu_judge::HitResult::Great),
+        n100: s.count(osu_judge::HitResult::Ok),
+        n50: s.count(osu_judge::HitResult::Meh),
+        misses: s.count(osu_judge::HitResult::Miss),
+        slider_end_hits: s.count(osu_judge::HitResult::SliderTailHit),
+        large_tick_hits: s.count(osu_judge::HitResult::LargeTickHit),
+        large_tick_misses: s.count(osu_judge::HitResult::LargeTickMiss),
+        accuracy: Some(s.accuracy()),
+        legacy_total_score: None,
+    };
+    let want_idx0 = ref_calc.next(judged).unwrap();
+    let _idx1 = ref_calc.next(judged).unwrap();
+    let wrong_idx2 = ref_calc.next(judged).unwrap();
+    assert!((want_idx0 - wrong_idx2).abs() > 1e-6, "test map must distinguish index 0 ({want_idx0}) from index 2 ({wrong_idx2})");
+    assert!((got - want_idx0).abs() < 1e-12, "overlapping circle at 2000: got {got}, want index 0 pp {want_idx0} (wrong index 2 is {wrong_idx2})");
+}
+
+/// With the HUD active, seeking to a circle and judging it before the next `hud.update` must not drop that first pp update.
+#[test]
+fn live_pp_after_seek_judged_before_hud_update_is_not_dropped() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(root.join("reference/maps/linear.osu")).expect("linear map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes.as_slice()));
+
+    let mut replay = osu_app::autoplay::replay(&map);
+    let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+    let t0 = map.objects[0].start_time - 100.0;
+    hud.update(&mut play, &PlayView { pf: &pf, t: t0, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
+    assert!(hud.is_built());
+
+    let target_obj = 5;
+    let seek_time = map.objects[target_obj].start_time - 100.0;
+    play.seek(seek_time);
+
+    // Judge object `target_obj` BEFORE calling `hud.update`.
+    let after_hit = map.objects[target_obj].end_time + 20.0;
+    let mut t = seek_time;
+    while t <= after_hit {
+        replay.advance(t, |f| if f.time >= seek_time { play.frame(f.time, &osu_app::offscreen::Replay::input_of(f)); });
+        t += 16.0;
+    }
+
+    hud.update(&mut play, &PlayView { pf: &pf, t: after_hit, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
+    let got = hud.performance_points().expect("first pp update after seek must not be dropped");
+    assert!(got > 0.0 && got.is_finite(), "expected positive pp after seek hit, got {got}");
+}
+
+/// Long map where circles finish just before the previous slider ends (causing backward `attrib_index` lookups):
+/// the worker must not rebuild the calculator from object zero on each backward lookup.
+#[test]
+fn live_pp_backward_lookup_on_long_map_is_fast() {
+    use std::fmt::Write;
+    let mut osu = String::from(
+        "osu file format v14\n\n[General]\nAudioFilename: none.mp3\nMode: 0\n\n\
+         [Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\n\
+         SliderMultiplier:1\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n",
+    );
+    // 2000 objects: pairs of (long slider 0..900ms, circle at 850ms) spaced by 1000ms.
+    // Every circle ends 50ms before the preceding slider, so `attrib_index` steps backward on every circle.
+    let pairs = 1000;
+    for i in 0..pairs {
+        let base = i * 1000;
+        let _ = writeln!(osu, "100,100,{},2,0,L|280:100,1,180", base + 1000);
+        let _ = writeln!(osu, "350,200,{},1,0,0:0:0:0:", base + 1850);
+    }
+    let bytes = osu.as_bytes();
+    let map = Arc::new(load_playable(bytes, &Mods::none()).expect("map"));
+    assert_eq!(map.objects.len(), pairs * 2);
+
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes));
+
+    let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+    hud.update(&mut play, &PlayView { pf: &pf, t: 0.0, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: false, hold: Default::default() });
+
+    let mut replay = osu_app::autoplay::replay(&map);
+    let end = map.objects.last().unwrap().end_time + 50.0;
+    let started = std::time::Instant::now();
+    let mut t = 500.0;
+    while t <= end {
+        replay.advance(t, |f| play.frame(f.time, &osu_app::offscreen::Replay::input_of(f)));
+        hud.update(&mut play, &PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
+        t += 100.0;
+    }
+    let elapsed = started.elapsed();
+    let total_judgements = pairs * 2;
+    let worker_ns = hud.pp_worker_ns().expect("worker ns");
+    let worker_ms = worker_ns as f64 / 1e6;
+    let us_per_object = worker_ns as f64 / 1000.0 / total_judgements as f64;
+    println!("long overlapping map ({total_judgements} objects): worker {worker_ms:.2} ms ({us_per_object:.2} us/object), wall {:.2} ms", elapsed.as_secs_f64() * 1000.0);
+    assert!(hud.performance_points().is_some_and(|p| p > 0.0 && p.is_finite()));
+    // With cached timed attributes, worker time for 2000 objects (4000+ judgements incl. slider heads/tails) is < 50 ms.
+    assert!(worker_ms < 50.0, "worker backward lookup too slow: {worker_ms:.2} ms ({us_per_object:.2} us/object)");
+}
+
+/// Offscreen `--hud-warmup 0`: advancing the replay past the first hit before `hud.update` attaches must not lose that pp update.
+#[test]
+fn live_pp_before_hud_attaches_is_not_lost() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(root.join("reference/maps/linear.osu")).expect("linear map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes.as_slice()));
+
+    let mut replay = osu_app::autoplay::replay(&map);
+    let after_first = map.objects[0].end_time + 20.0;
+    let mut t = map.objects[0].start_time - 100.0;
+    while t <= after_first {
+        replay.advance(t, |f| play.frame(f.time, &osu_app::offscreen::Replay::input_of(f)));
+        t += 16.0;
+    }
+    assert!(!hud.is_built());
+
+    let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+    hud.update(&mut play, &PlayView { pf: &pf, t: after_first, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: true, hold: Default::default() });
+    let got = hud.performance_points().expect("pp must not be lost when HUD attaches after first hit");
+
+    let mut ref_calc = osu_pp::LivePp::new(&bytes, &osu_pp::Mods::NOMOD).unwrap();
+    let s = play.field_judge().unwrap().score();
+    let judged = osu_pp::Judged {
+        max_combo: s.max_combo,
+        n300: s.count(osu_judge::HitResult::Great),
+        n100: s.count(osu_judge::HitResult::Ok),
+        n50: s.count(osu_judge::HitResult::Meh),
+        misses: s.count(osu_judge::HitResult::Miss),
+        slider_end_hits: s.count(osu_judge::HitResult::SliderTailHit),
+        large_tick_hits: s.count(osu_judge::HitResult::LargeTickHit),
+        large_tick_misses: s.count(osu_judge::HitResult::LargeTickMiss),
+        accuracy: Some(s.accuracy()),
+        legacy_total_score: None,
+    };
+    let want = ref_calc.next(judged).unwrap();
+    assert!((got - want).abs() < 1e-12, "pre-HUD first hit: got {got}, want {want}");
+}
+
+/// Changing practice rate during a break (with no new judgements) must publish the recalculated pp at once instead of dimming.
+#[test]
+fn live_pp_rate_change_during_break_publishes_at_once() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes.as_slice()));
+
+    let mut replay = osu_app::autoplay::replay(&map);
+    let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+    let after_3 = map.objects[3].end_time + 20.0;
+    let mut t = map.objects[0].start_time - 100.0;
+    while t <= after_3 {
+        replay.advance(t, |f| play.frame(f.time, &osu_app::offscreen::Replay::input_of(f)));
+        hud.update(&mut play, &PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: 1.0, auto: true, hold: Default::default() });
+        t += 16.0;
+    }
+    let pp_1_0 = hud.performance_points().expect("pp at 1.0x");
+
+    // Rate change with NO new judgements (simulating a break).
+    hud.update(&mut play, &PlayView { pf: &pf, t: after_3 + 16.0, input: &input, keys: &keys, window, mods: &mods, rate: 1.5, auto: true, hold: Default::default() });
+    let pp_1_5 = hud.performance_points().expect("pp must publish at once on rate change during break");
+    assert!((pp_1_5 - pp_1_0).abs() > 1e-4, "expected 1.5x pp ({pp_1_5}) to differ from 1.0x ({pp_1_0})");
+
+    let mut ref_calc = osu_pp::LivePp::new(&bytes, &osu_pp::Mods { clock_rate: Some(1.5), plain_rate: true, ..osu_pp::Mods::NOMOD }).unwrap();
+    let s = play.field_judge().unwrap().score();
+    let judged = osu_pp::Judged {
+        max_combo: s.max_combo,
+        n300: s.count(osu_judge::HitResult::Great),
+        n100: s.count(osu_judge::HitResult::Ok),
+        n50: s.count(osu_judge::HitResult::Meh),
+        misses: s.count(osu_judge::HitResult::Miss),
+        slider_end_hits: s.count(osu_judge::HitResult::SliderTailHit),
+        large_tick_hits: s.count(osu_judge::HitResult::LargeTickHit),
+        large_tick_misses: s.count(osu_judge::HitResult::LargeTickMiss),
+        accuracy: Some(s.accuracy()),
+        legacy_total_score: None,
+    };
+    let want = ref_calc.at(3, judged).unwrap();
+    assert!((pp_1_5 - want).abs() < 1e-12, "1.5x during break: got {pp_1_5}, want {want}");
+}
+
+/// When several judgements arrive before timed attributes are ready (or in a backlog), only the latest is evaluated.
+#[test]
+fn live_pp_startup_backlog_evaluates_only_latest() {
+    use osu_app::lazer_hud::PpFeed;
+    use osu_lazer::hud::HudJudgement;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes: Arc<[u8]> = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map").into();
+    let map = load_playable(&bytes, &Mods::none()).expect("map");
+    let end_times: Arc<[f64]> = map.objects.iter().map(|o| o.end_time).collect();
+
+    let mut feed = PpFeed::start_test(Arc::clone(&bytes), Arc::clone(&end_times), 1.0, false).expect("pp feed");
+    let judgements: Vec<HudJudgement> = (0..10)
+        .map(|i| HudJudgement {
+            result: osu_judge::HitResult::Great,
+            time_offset: 0.0,
+            applied_at: end_times[i],
+            has_hit_window: true,
+            health_change: 0.0,
+            object_end_time: end_times[i],
+            score: osu_judge::JudgementScore { max_combo: i as u32 + 1, great: i as u32 + 1, accuracy: 1.0, ..Default::default() },
+        })
+        .collect();
+
+    let _ = feed.update_test(&judgements);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while feed.done_count_test() < 10 && std::time::Instant::now() < until {
+        std::thread::yield_now();
+    }
+    assert_eq!(feed.done_count_test(), 10, "worker must drain all 10 queued judgements");
+    assert_eq!(feed.eval_count_test(), 1, "worker must evaluate only the latest judgement from the backlog");
+
+    let got = feed.sync_and_read_test().expect("latest judgement pp");
+    let mut ref_calc = osu_pp::LivePp::new(&bytes, &osu_pp::Mods::NOMOD).unwrap();
+    let want = ref_calc.at(9, osu_pp::Judged { max_combo: 10, n300: 10, accuracy: Some(1.0), ..Default::default() }).unwrap();
+    assert!((got - want).abs() < 1e-12, "got {got}, want {want}");
+}
+
+/// A frame that raises more judgements than the ring holds (a long slider's repeats and ticks in one catch-up frame) must still
+/// deliver its last judgement: the counter ends on the pp of the newest one, not of one the full ring kept.
+#[test]
+fn live_pp_full_ring_keeps_the_last_judgement() {
+    use osu_app::lazer_hud::PpFeed;
+    use osu_lazer::hud::HudJudgement;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes: Arc<[u8]> = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map").into();
+    let map = load_playable(&bytes, &Mods::none()).expect("map");
+    let end_times: Arc<[f64]> = map.objects.iter().map(|o| o.end_time).collect();
+    let last = end_times.len() - 1;
+
+    let mut feed = PpFeed::start_test(Arc::clone(&bytes), Arc::clone(&end_times), 1.0, false).expect("pp feed");
+    let n = 5000u32;
+    let judgements: Vec<HudJudgement> = (0..n)
+        .map(|i| HudJudgement {
+            result: osu_judge::HitResult::Great,
+            time_offset: 0.0,
+            applied_at: end_times[last],
+            has_hit_window: true,
+            health_change: 0.0,
+            object_end_time: end_times[(i as usize * end_times.len() / n as usize).min(last)],
+            score: osu_judge::JudgementScore { max_combo: i + 1, great: i + 1, accuracy: 1.0, ..Default::default() },
+        })
+        .collect();
+    let mut ref_calc = osu_pp::LivePp::new(&bytes, &osu_pp::Mods::NOMOD).unwrap();
+    let want = ref_calc.at(last, osu_pp::Judged { max_combo: n, n300: n, accuracy: Some(1.0), ..Default::default() }).unwrap();
+
+    let mut got = feed.update_test(&judgements);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while got.is_none_or(|g| (g - want).abs() > 1e-9) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        // later frames with no new judgement
+        got = feed.update_test(&[]);
+    }
+    let got = got.expect("pp");
+    assert!((got - want).abs() < 1e-9, "the counter ended on {got}, the last judgement gives {want}");
+}
+
+/// Practice seek clears stale pp immediately and reuses the existing pp worker and its attribute cache.
+#[test]
+fn live_pp_seek_clears_stale_value_and_reuses_cache() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let frames_json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("reference/golden/repeat_sliders.NM.mixed.frames.json")).expect("frames")).unwrap();
+    let judge_json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("reference/golden/repeat_sliders.NM.mixed.judge.json")).expect("judge")).unwrap();
+    let frames = osu_judge::golden::parse_frames(&frames_json).unwrap().frames;
+    let passes = osu_judge::golden::parse_judge(&judge_json).unwrap().passes.expect("passes");
+    let inputs = osu_judge::replay_inputs_at(&frames, &passes);
+
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    hud.set_pp_sync(true);
+    hud.set_map_bytes(Arc::from(bytes.as_slice()));
+
+    let mid = passes.len() / 3;
+    for (&t, f) in passes[..mid].iter().zip(inputs[..mid].iter()) {
+        let input = InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: f.left, x: f.right, ..InputFrame::default() };
+        play.frame(t, &input);
+        hud.update(&mut play, &PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: mods.rate, auto: false, hold: Default::default() });
+    }
+    assert_eq!(hud.pp_worker_spawns(), 1);
+    assert!(hud.performance_points().is_some_and(|p| p > 0.0));
+
+    // Seek forward: judge resets to empty state, stale pp is cleared, worker is reused.
+    let seek_target = passes[mid + 20];
+    play.seek(seek_target);
+    let input_zero = InputFrame::default();
+    hud.update(&mut play, &PlayView { pf: &pf, t: seek_target, input: &input_zero, keys: &keys, window, mods: &mods, rate: mods.rate, auto: false, hold: Default::default() });
+    assert_eq!(hud.pp_worker_spawns(), 1, "seek must reuse the existing pp worker");
+    assert_eq!(hud.performance_points(), None, "seek must clear stale pp when judge has no post-seek judgements");
+}

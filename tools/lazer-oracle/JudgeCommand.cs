@@ -34,7 +34,7 @@ namespace LazerOracle
         /// <summary>One update frame of the judge run, in ms of game time (62.5 fps; a power of two keeps every sum exact, so the pass times do not depend on rounding). ORACLE_STEP_MS overrides it for experiments.</summary>
         public const double DEFAULT_STEP_MS = 16.0;
 
-        public static void Run(string mapPath, string framesPath, string? modsArgument, string outPath)
+        public static void Run(string mapPath, string framesPath, string? modsArgument, string outPath, bool collectPp = false)
         {
             using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(framesPath));
 
@@ -93,7 +93,7 @@ namespace LazerOracle
 
             JudgeGame play(LoadedMap m)
             {
-                var g = new JudgeGame(m, makeReplay()) { RunTag = m == map ? "final" : "warm-up" };
+                var g = new JudgeGame(m, makeReplay()) { RunTag = m == map ? "final" : "warm-up", CollectPp = collectPp };
 
                 using (var host = new SteppedHost("lazer-oracle-judge-" + Guid.NewGuid().ToString("N"), stepMs))
                 {
@@ -130,7 +130,10 @@ namespace LazerOracle
             if (!game.Completed)
                 throw new InvalidOperationException("judge: the replay never reached the end of gameplay");
 
-            write(absOut, map, game, profile);
+            if (collectPp)
+                writePpReplay(absOut, map, game, profile);
+            else
+                write(absOut, map, game, profile);
 
             // ORACLE_HIT_EVENTS=<file>: the HitEvents of the play, as lazer's ScoreProcessor made them (see OsrCommand.HitEventsJson)
             string? hitEventsPath = Environment.GetEnvironmentVariable("ORACLE_HIT_EVENTS");
@@ -141,13 +144,54 @@ namespace LazerOracle
             }
         }
 
-        private static void write(string outPath, LoadedMap map, JudgeGame game, string profile)
+        private static void writePpReplay(string outPath, LoadedMap map, JudgeGame game, string profile)
         {
             OsuBeatmap playable = (OsuBeatmap)game.PlayableBeatmap!;
+            var lookup = buildLookup(playable);
 
-            // Resolve a judged object to (top-level index, nested kind) by reference.
+            var header = new List<(string, string)>
+            {
+                ("schema", "1"),
+                ("lazer_version", JsonOut.Str(LoadedMap.LazerVersion)),
+                ("map_md5", JsonOut.Str(map.Md5)),
+                ("mods", JsonOut.StrArray(map.ModCodes)),
+                ("profile", JsonOut.Str(profile)),
+                ("step_ms", JsonOut.Compact(w => w.WriteNumberValue(game.StepMs))),
+            };
+            if (game.PpRecords.Count == 0)
+                throw new InvalidOperationException("pp-replay: no pp events were recorded");
+
+            var lines = new List<string>();
+            for (int n = 0; n < game.PpRecords.Count; n++)
+            {
+                PpRecord rec = game.PpRecords[n];
+                var (index, nested) = lookup.TryGetValue(rec.HitObject, out var v)
+                    ? v
+                    : throw new InvalidOperationException($"judgement for unknown object {rec.HitObject.GetType()} at {rec.StartTime}");
+
+                lines.Add(JsonOut.Compact(w =>
+                {
+                    w.WriteStartObject();
+                    w.WriteString("event", rec.Event);
+                    w.Int("index", index);
+                    if (nested == null) w.WriteNull("nested"); else w.WriteString("nested", nested);
+                    w.Int("pass", rec.Pass);
+                    w.Double("time", rec.StartTime);
+                    w.Double("end_time", rec.EndTime);
+                    w.WriteString("result", rec.ResultType);
+                    w.Int("attrib_index", rec.AttribIndex);
+                    w.Double("pp", rec.Pp);
+                    w.Int("rounded", rec.Rounded);
+                    w.WriteEndObject();
+                }));
+            }
+
+            JsonOut.WriteFile(outPath, header, "judgements", lines);
+        }
+
+        private static Dictionary<HitObject, (int index, string? nested)> buildLookup(OsuBeatmap playable)
+        {
             var lookup = new Dictionary<HitObject, (int index, string? nested)>();
-
             for (int i = 0; i < playable.HitObjects.Count; i++)
             {
                 var o = playable.HitObjects[i];
@@ -173,6 +217,15 @@ namespace LazerOracle
                         lookup[n] = (i, "spinner_tick");
                 }
             }
+            return lookup;
+        }
+
+        private static void write(string outPath, LoadedMap map, JudgeGame game, string profile)
+        {
+            OsuBeatmap playable = (OsuBeatmap)game.PlayableBeatmap!;
+
+            // Resolve a judged object to (top-level index, nested kind) by reference.
+            var lookup = buildLookup(playable);
 
             var header = new List<(string, string)>
             {
@@ -265,6 +318,20 @@ namespace LazerOracle
             public long TotalScore, ClassicScore;
             public int Combo;
             public double HealthBefore, HealthChange, Health;
+        }
+
+        /// <summary>What lazer's PerformancePointsCounter logic produced on one NewJudgement or JudgementReverted event (snapshotted at event time).</summary>
+        private sealed class PpRecord
+        {
+            public string Event = "";
+            public int Pass;
+            public HitObject HitObject = null!;
+            public double StartTime;
+            public double EndTime;
+            public string ResultType = "";
+            public int AttribIndex;
+            public double Pp;
+            public int Rounded;
         }
 
         /// <summary>A clock that moves only when told to.</summary>
@@ -420,6 +487,7 @@ namespace LazerOracle
             private System.Reflection.FieldInfo? frameStabilityState;
             public int CatchUpCutOffs;
             public string RunTag = "";
+            public bool CollectPp;
 
             /// <summary>
             /// FrameStabilityContainer.UpdateSubTree repeats its passes to catch up with the gameplay clock, but stops after 10 ms of
@@ -452,6 +520,7 @@ namespace LazerOracle
             public PassRecorder? Passes;
             public double StepMs;
             public double LastJudgementPassTime = double.NegativeInfinity;
+            public int LastJudgementPassCount;
             public SteppedTrack? Track;
             public readonly List<SteppedTrack> Tracks = new List<SteppedTrack>();
 
@@ -462,6 +531,7 @@ namespace LazerOracle
 
             public readonly List<JudgementResult> Results = new List<JudgementResult>();
             public readonly List<JudgementRecord> Records = new List<JudgementRecord>();
+            public readonly List<PpRecord> PpRecords = new List<PpRecord>();
             public string? ScoreSetupJson, HealthSetupJson, WouldFailJson;
             public IBeatmap? PlayableBeatmap;
             public IReadOnlyList<HitEvent>? HitEvents;
@@ -530,6 +600,66 @@ namespace LazerOracle
                     var healthIncrease = typeof(HealthProcessor).GetMethod("GetHealthIncreaseFor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance, new[] { typeof(JudgementResult) })
                                          ?? throw new InvalidOperationException("HealthProcessor.GetHealthIncreaseFor not found");
 
+                    osu.Game.Rulesets.Difficulty.PerformanceCalculator? ppCalc = null;
+                    List<osu.Game.Rulesets.Difficulty.TimedDifficultyAttributes>? timedAttribs = null;
+                    ScoreInfo? ppScoreInfo = null;
+                    (string ev, HitObject hitObject, double startTime, double endTime, string resultType, int pass)? deferredPp = null;
+
+                    // lazer: osu.Game/Screens/Play/HUD/PerformancePointsCounter.cs PerformancePointsCounter.onJudgementChanged
+                    void recordPp(string ev, HitObject hitObject, double startTime, double endTime, string resultType, int pass)
+                    {
+                        if (!CollectPp || ppCalc == null || ppScoreInfo == null)
+                            return;
+
+                        if (timedAttribs == null || timedAttribs.Count == 0)
+                        {
+                            // lazer: PerformancePointsCounter.cs ~65/97: defer until timedAttributes are ready, keeping only the latest judgement.
+                            deferredPp = (ev, hitObject, startTime, endTime, resultType, pass);
+                            return;
+                        }
+
+                        int attribIndex = timedAttribs.BinarySearch(new osu.Game.Rulesets.Difficulty.TimedDifficultyAttributes(endTime, null));
+                        if (attribIndex < 0)
+                            attribIndex = ~attribIndex - 1;
+                        attribIndex = Math.Clamp(attribIndex, 0, timedAttribs.Count - 1);
+
+                        scoreProcessor.PopulateScore(ppScoreInfo);
+                        double pp = ppCalc.Calculate(ppScoreInfo, timedAttribs[attribIndex].Attributes).Total;
+                        int rounded = (int)Math.Round(pp, MidpointRounding.AwayFromZero);
+
+                        PpRecords.Add(new PpRecord
+                        {
+                            Event = ev,
+                            Pass = pass,
+                            HitObject = hitObject,
+                            StartTime = startTime,
+                            EndTime = endTime,
+                            ResultType = resultType,
+                            AttribIndex = attribIndex,
+                            Pp = pp,
+                            Rounded = rounded,
+                        });
+                    }
+
+                    void onPpJudgement(string ev, JudgementResult r)
+                        => recordPp(ev, r.HitObject, r.HitObject.StartTime, r.HitObject.GetEndTime(), r.Type.ToString(), Passes?.Times.Count ?? 0);
+
+                    if (CollectPp)
+                    {
+                        var clonedMods = player.GameplayState.Mods.Select(m => m.DeepClone()).ToArray();
+                        ppCalc = map.Ruleset.CreatePerformanceCalculator();
+                        ppScoreInfo = new ScoreInfo(player.GameplayState.Score.ScoreInfo.BeatmapInfo, player.GameplayState.Score.ScoreInfo.Ruleset) { Mods = clonedMods };
+                        // lazer's HUD passes a token tied to its disposal, so the calculator's 10 s default timeout does not apply
+                        timedAttribs = map.Ruleset.CreateDifficultyCalculator(new GameplayWorkingBeatmap(PlayableBeatmap)).CalculateTimed(clonedMods, new System.Threading.CancellationTokenSource().Token);
+                        if (deferredPp is { } pending)
+                        {
+                            deferredPp = null;
+                            recordPp(pending.ev, pending.hitObject, pending.startTime, pending.endTime, pending.resultType, pending.pass);
+                        }
+                        if (player.GameplayState.LastJudgementResult.Value is { } last)
+                            onPpJudgement("new", last);
+                    }
+
                     // Player wires HealthProcessor.ApplyResult before ScoreProcessor.ApplyResult, so both processors have applied the result when this runs.
                     scoreProcessor.NewJudgement += r =>
                     {
@@ -549,6 +679,8 @@ namespace LazerOracle
                         if (!lifeSpent && Math.Clamp(r.HealthAtJudgement + change, 0, 1) != health)
                             throw new InvalidOperationException($"judge: health {r.HealthAtJudgement} + {change} does not give {health}");
 
+                        onPpJudgement("new", r);
+
                         Records.Add(new JudgementRecord
                         {
                             Pass = Passes?.Times.Count ?? 0,
@@ -562,7 +694,11 @@ namespace LazerOracle
 
                         Results.Add(r);
                         LastJudgementPassTime = frameTime;
+                        LastJudgementPassCount = (Passes?.Times.Count ?? 0) + 1;
                     };
+
+                    if (CollectPp)
+                        scoreProcessor.JudgementReverted += r => onPpJudgement("reverted", r);
 
                     findFrameStability(player.DrawableRuleset);
                     Passes = new PassRecorder { HealthProbe = () => healthProcessor.Health.Value };
@@ -597,7 +733,8 @@ namespace LazerOracle
                 }
 
                 // Seen once when three judge runs started together: the player stayed in "Loading" for ever. Fail early so the caller can retry.
-                if (player.LoadState < osu.Framework.Graphics.LoadState.Ready && Environment.TickCount64 - wallStart > 40 * 1000)
+                int loadTimeoutMs = CollectPp ? 90 * 1000 : 40 * 1000;
+                if (player.LoadState < osu.Framework.Graphics.LoadState.Ready && Environment.TickCount64 - wallStart > loadTimeoutMs)
                 {
                     Failure = "the player did not finish loading within 40 s of wall time";
                     Host.Exit();
@@ -640,6 +777,26 @@ namespace LazerOracle
                     Completed = true;
                     Host.Exit();
                 }
+            }
+
+            private class GameplayWorkingBeatmap : WorkingBeatmap
+            {
+                private readonly IBeatmap gameplayBeatmap;
+
+                public GameplayWorkingBeatmap(IBeatmap gameplayBeatmap)
+                    : base(gameplayBeatmap.BeatmapInfo, null)
+                {
+                    this.gameplayBeatmap = gameplayBeatmap;
+                }
+
+                public override IBeatmap GetPlayableBeatmap(osu.Game.Rulesets.IRulesetInfo ruleset, IReadOnlyList<Mod> mods, System.Threading.CancellationToken cancellationToken)
+                    => gameplayBeatmap;
+
+                protected override IBeatmap GetBeatmap() => gameplayBeatmap;
+                public override osu.Framework.Graphics.Textures.Texture GetBackground() => throw new NotImplementedException();
+                protected override osu.Framework.Audio.Track.Track GetBeatmapTrack() => throw new NotImplementedException();
+                protected override osu.Game.Skinning.ISkin GetSkin() => throw new NotImplementedException();
+                public override System.IO.Stream GetStream(string storagePath) => throw new NotImplementedException();
             }
         }
     }

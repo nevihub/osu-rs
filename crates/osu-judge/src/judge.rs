@@ -1568,6 +1568,7 @@ impl State {
             nested: info.nested,
             nested_index: info.nested_index,
             time: info.start,
+            end_time: info.end,
             time_offset,
             result: ty,
             max_result: info.max_result,
@@ -1583,6 +1584,7 @@ impl State {
                 Tgt::Nest(i, 0) if self.checking => self.objs[i].closest_press,
                 _ => None,
             },
+            score: self.score.snapshot(),
         });
     }
 

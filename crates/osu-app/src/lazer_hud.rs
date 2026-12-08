@@ -21,7 +21,6 @@ use osu_lazer::hud::overlay::HudConfig;
 use osu_lazer::hud::{Hud, HudFrame, HudJudgement, HudSetup, HudSkin, HudTextures, KeyState};
 use osu_render::{FontStore, Scene, UiImage};
 use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Tree, Vec2};
-use osu_judge::HitResult;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -137,36 +136,135 @@ impl LegacySkinSource for StackSource {
     }
 }
 
-/// Live performance points of the play in progress (`osu_pp::LivePp`), fed from the judge's counts. The calculator is not
-/// `Send`, so it is built and run on a thread of its own (it decodes the map and rates its difficulty once): the frame only
-/// sends the judge's counts when an object was judged and reads the last number back, and the counter shows nothing until
-/// the calculator is ready.
-struct PpFeed {
-    tx: std::sync::mpsc::Sender<osu_pp::Judged>,
-    /// The last pp as `f64` bits; `PP_NONE` before the first.
-    out: Arc<std::sync::atomic::AtomicU64>,
-    /// Objects sent to the calculator.
+struct PpEvent {
+    object_end_time: f64,
+    judged: osu_pp::Judged,
+    generation: u32,
+}
+
+/// Live performance points of the play in progress (`osu_pp::LivePp`), fed per judgement with the score state at that
+/// judgement. The calculator is not `Send`, so it is built and run on a thread of its own (it decodes the map and rates its
+/// difficulty once): the frame sends each `HudJudgement` raised since the last frame and reads the latest number back, and the
+/// counter shows nothing until the calculator is ready.
+pub struct PpFeed {
+    tx: rtrb::Producer<PpEvent>,
+    resp_rx: rtrb::Consumer<(u32, f64)>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
+    /// Current generation on the frame thread; incremented on `reset_value` so stale worker responses are ignored.
+    cur_gen: u32,
+    /// Shared generation counter so the worker can skip computing already-superseded events.
+    generation: Arc<std::sync::atomic::AtomicU32>,
+    /// Judgements sent to the calculator.
     fed: u32,
-    /// Objects the calculator has taken (`u32::MAX`: it could not start).
+    /// Judgements the calculator has taken (`u32::MAX`: it could not start).
     done: Arc<std::sync::atomic::AtomicU32>,
+    /// Cumulative worker nanoseconds spent evaluating judgements.
+    work_ns: Arc<std::sync::atomic::AtomicU64>,
+    /// Number of judgements evaluated via `LivePp::at`.
+    evals: Arc<std::sync::atomic::AtomicU32>,
+    /// Full sequence of pp values computed by the worker, recorded only when `wait` (`set_pp_sync(true)`) is enabled for tests.
+    history: Option<Arc<std::sync::Mutex<Vec<f64>>>>,
     /// Offscreen pictures wait for the calculator after each feed, so a picture does not depend on thread timing.
     wait: bool,
     last: Option<f64>,
     /// The speed the calculator rates the map at.
     rate: f64,
+    /// Top-level object end times (`HitObject::end_time`), shared via `Arc` across worker and rate changes.
+    end_times: Arc<[f64]>,
+    /// The newest judgement that found the ring full; sent first on the next feed, so the last judgement of a frame is never lost
+    /// (lazer shows the pp of the latest judgement, the ones before it are superseded).
+    overflow: Option<PpEvent>,
 }
 
-const PP_NONE: u64 = u64::MAX;
+impl Drop for PpFeed {
+    fn drop(&mut self) {
+        self.closed.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(h) = self.worker.take() {
+            h.thread().unpark();
+        }
+    }
+}
+
+fn judged_of(score: osu_judge::JudgementScore) -> osu_pp::Judged {
+    osu_pp::Judged {
+        max_combo: score.max_combo,
+        n300: score.great,
+        n100: score.ok,
+        n50: score.meh,
+        misses: score.miss,
+        slider_end_hits: score.slider_tail_hit,
+        large_tick_hits: score.large_tick_hit,
+        large_tick_misses: score.large_tick_miss,
+        accuracy: Some(score.accuracy),
+        legacy_total_score: None,
+    }
+}
+
+/// lazer: `osu.Game/Screens/Play/HUD/PerformancePointsCounter.cs` `PerformancePointsCounter.getAttributeAtTime`
+/// Ports .NET `List<T>.BinarySearch` (`ArraySortHelper<T>.InternalBinarySearch`) probe order (`lo + ((hi - lo) >> 1)`)
+/// and `~idx - 1` fallback so unsorted overlapping objects pick the exact same index as lazer.
+fn attrib_index(end_times: &[f64], judgement_end_time: f64) -> Option<usize> {
+    if end_times.is_empty() {
+        return None;
+    }
+    let mut lo: isize = 0;
+    let mut hi: isize = end_times.len() as isize - 1;
+    let mut found: isize = !0;
+    while lo <= hi {
+        let i = lo + ((hi - lo) >> 1);
+        let t = end_times[i as usize];
+        // .NET `Double.CompareTo`
+        let cmp = if t < judgement_end_time {
+            -1
+        } else if t > judgement_end_time {
+            1
+        } else if t == judgement_end_time {
+            0
+        } else if t.is_nan() {
+            if judgement_end_time.is_nan() { 0 } else { -1 }
+        } else {
+            1
+        };
+        if cmp == 0 {
+            found = i;
+            break;
+        }
+        if cmp < 0 {
+            lo = i + 1;
+        } else {
+            hi = i - 1;
+        }
+        found = !lo;
+    }
+    let idx = if found < 0 { !found - 1 } else { found };
+    Some(idx.clamp(0, end_times.len() as isize - 1) as usize)
+}
+
+/// Judgements in flight to the pp worker. The worker drains the ring each wake, so it fills only when a frame raises more
+/// judgements than this while the worker is busy; the newest then waits in `PpFeed::overflow`.
+const PP_RING: usize = 1024;
 
 impl PpFeed {
-    fn start(bytes: Arc<[u8]>, mods: &Mods, extras: &ModExtras, rate: f64, wait: bool) -> Option<Self> {
+    fn start(bytes: Arc<[u8]>, end_times: Arc<[f64]>, mods: &Mods, extras: &ModExtras, rate: f64, wait: bool) -> Option<Self> {
         let m = pp_mods(mods, extras, rate);
-        let (tx, rx) = std::sync::mpsc::channel::<osu_pp::Judged>();
-        let out = Arc::new(std::sync::atomic::AtomicU64::new(PP_NONE));
-        let put = Arc::clone(&out);
+        // A fixed size, so a speed change does not allocate map-sized buffers: a full ring keeps the newest judgement in `overflow`.
+        let (tx, mut rx) = rtrb::RingBuffer::<PpEvent>::new(PP_RING);
+        let (mut resp_tx, resp_rx) = rtrb::RingBuffer::<(u32, f64)>::new(PP_RING);
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let closed_worker = Arc::clone(&closed);
+        let generation = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let gen_worker = Arc::clone(&generation);
         let done = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let done_put = Arc::clone(&done);
-        std::thread::Builder::new()
+        let work_ns = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let work_put = Arc::clone(&work_ns);
+        let evals = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let evals_put = Arc::clone(&evals);
+        let history = wait.then(|| Arc::new(std::sync::Mutex::new(Vec::new())));
+        let history_put = history.as_ref().map(Arc::clone);
+        let worker_end_times = Arc::clone(&end_times);
+        let worker = std::thread::Builder::new()
             .name("live-pp".into())
             .spawn(move || {
                 let started = std::time::Instant::now();
@@ -175,43 +273,130 @@ impl PpFeed {
                     return;
                 };
                 println!("timing: live pp calculator ready in {:.1} ms (on its own thread)", started.elapsed().as_secs_f64() * 1000.0);
-                while let Ok(state) = rx.recv() {
-                    if let Some(p) = calc.next(state) {
-                        put.store(p.to_bits(), std::sync::atomic::Ordering::Release);
+                // lazer: osu.Game/Screens/Play/HUD/PerformancePointsCounter.cs PerformancePointsCounter.onJudgementChanged
+                loop {
+                    while rx.is_empty() && !closed_worker.load(std::sync::atomic::Ordering::Acquire) {
+                        std::thread::park();
                     }
-                    done_put.fetch_add(1, std::sync::atomic::Ordering::Release);
+                    if rx.is_empty() && closed_worker.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    let mut drained = 0u32;
+                    let mut latest: Option<PpEvent> = None;
+                    let mut history_last: Option<(u32, f64)> = None;
+                    while let Ok(ev) = rx.pop() {
+                        drained += 1;
+                        if history_put.is_some() {
+                            let t0 = std::time::Instant::now();
+                            if let Some(target) = attrib_index(&worker_end_times, ev.object_end_time)
+                                && let Some(p) = calc.at(target, ev.judged)
+                            {
+                                evals_put.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                history_last = Some((ev.generation, p));
+                                if let Some(h) = history_put.as_ref()
+                                    && let Ok(mut guard) = h.lock()
+                                {
+                                    guard.push(p);
+                                }
+                            }
+                            work_put.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            latest = Some(ev);
+                        }
+                    }
+                    if let Some((g, p)) = history_last
+                        && g == gen_worker.load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        let _ = resp_tx.push((g, p));
+                    }
+                    if let Some(ev) = latest {
+                        // lazer: PerformancePointsCounter.cs ~62: after draining backlog, evaluate only the latest event.
+                        let t0 = std::time::Instant::now();
+                        if let Some(target) = attrib_index(&worker_end_times, ev.object_end_time)
+                            && let Some(p) = calc.at(target, ev.judged)
+                        {
+                            evals_put.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if ev.generation == gen_worker.load(std::sync::atomic::Ordering::Acquire) {
+                                let _ = resp_tx.push((ev.generation, p));
+                            }
+                        }
+                        work_put.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    done_put.fetch_add(drained, std::sync::atomic::Ordering::Release);
                 }
             })
             .ok()?;
-        Some(Self { tx, out, fed: 0, done, wait, last: None, rate })
+        Some(Self { tx, resp_rx, worker: Some(worker), closed, cur_gen: 0, generation, fed: 0, done, work_ns, evals, history, wait, last: None, rate, end_times, overflow: None })
     }
 
-    /// The pp after every object the calculator has taken so far.
-    // shortcut: a slider counts when its head is judged (the judge's Great/Ok/Meh/Miss counts are per head), where lazer's
-    // calculator counts it at its end; a practice seek starts the calculator again at the first object, so pp after a seek
-    // rates the first objects' difficulty; upgrade with a calculator that can start at an object.
-    fn update(&mut self, judge: &osu_judge::Judge) -> Option<f64> {
-        let s = judge.score();
-        let (n300, n100, n50, misses) = (s.count(HitResult::Great), s.count(HitResult::Ok), s.count(HitResult::Meh), s.count(HitResult::Miss));
-        let judged = n300 + n100 + n50 + misses;
-        if self.fed < judged {
-            let state = osu_pp::Judged {
-                max_combo: s.max_combo,
-                n300,
-                n100,
-                n50,
-                misses,
-                slider_end_hits: s.count(HitResult::SliderTailHit),
-                large_tick_hits: s.count(HitResult::LargeTickHit),
-                large_tick_misses: s.count(HitResult::LargeTickMiss),
-                accuracy: Some(s.accuracy()),
-                legacy_total_score: None,
-            };
-            for _ in self.fed..judged {
-                let _ = self.tx.send(state);
-            }
-            self.fed = judged;
+    fn reset_value(&mut self) {
+        self.overflow = None;
+        self.cur_gen = self.cur_gen.wrapping_add(1);
+        self.generation.store(self.cur_gen, std::sync::atomic::Ordering::Release);
+        while self.resp_rx.pop().is_ok() {}
+        self.last = None;
+    }
+
+    fn push_one(&mut self, object_end_time: f64, judged: osu_pp::Judged) {
+        self.flush_overflow();
+        self.send(PpEvent { object_end_time, judged, generation: self.cur_gen });
+        self.wake();
+    }
+
+    fn wake(&self) {
+        if let Some(h) = self.worker.as_ref() {
+            h.thread().unpark();
         }
+    }
+
+    /// Sends one judgement. A full ring: tests that wait for every value wait for room; play keeps the newest in `overflow`.
+    fn send(&mut self, ev: PpEvent) {
+        let mut ev = ev;
+        loop {
+            match self.tx.push(ev) {
+                Ok(()) => {
+                    self.fed += 1;
+                    return;
+                }
+                Err(rtrb::PushError::Full(back)) if self.wait => {
+                    ev = back;
+                    self.wake();
+                    std::thread::yield_now();
+                }
+                Err(rtrb::PushError::Full(back)) => {
+                    self.overflow = Some(back);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn flush_overflow(&mut self) {
+        // `reset_value` clears it, so it is always of the current generation
+        if let Some(ev) = self.overflow.take() {
+            self.send(ev);
+        }
+    }
+
+    /// The pp after every judgement the calculator has taken so far.
+    fn update(&mut self, judgements: &[HudJudgement]) -> Option<f64> {
+        let had_overflow = self.overflow.is_some();
+        self.flush_overflow();
+        for j in judgements {
+            if self.overflow.is_some() {
+                // the ring is full: only the newest judgement matters to the counter
+                self.overflow = Some(PpEvent { object_end_time: j.object_end_time, judged: judged_of(j.score), generation: self.cur_gen });
+            } else {
+                self.send(PpEvent { object_end_time: j.object_end_time, judged: judged_of(j.score), generation: self.cur_gen });
+            }
+        }
+        if had_overflow || !judgements.is_empty() {
+            self.wake();
+        }
+        self.sync_and_read()
+    }
+
+    fn sync_and_read(&mut self) -> Option<f64> {
         if self.wait {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
@@ -222,11 +407,42 @@ impl PpFeed {
                 std::thread::yield_now();
             }
         }
-        let bits = self.out.load(std::sync::atomic::Ordering::Acquire);
-        if bits != PP_NONE {
-            self.last = Some(f64::from_bits(bits));
+        while let Ok((gen_id, p)) = self.resp_rx.pop() {
+            if gen_id == self.cur_gen {
+                self.last = Some(p);
+            }
         }
         self.last
+    }
+
+    #[doc(hidden)]
+    pub fn start_test(bytes: Arc<[u8]>, end_times: Arc<[f64]>, rate: f64, wait: bool) -> Option<Self> {
+        Self::start(bytes, end_times, &Mods::none(), &ModExtras::default(), rate, wait)
+    }
+
+    #[doc(hidden)]
+    pub fn update_test(&mut self, judgements: &[HudJudgement]) -> Option<f64> {
+        self.update(judgements)
+    }
+
+    #[doc(hidden)]
+    pub fn restart_test(&self, bytes: Arc<[u8]>, rate: f64) -> Option<Self> {
+        Self::start(bytes, Arc::clone(&self.end_times), &Mods::none(), &ModExtras::default(), rate, self.wait)
+    }
+
+    #[doc(hidden)]
+    pub fn done_count_test(&self) -> u32 {
+        self.done.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[doc(hidden)]
+    pub fn eval_count_test(&self) -> u32 {
+        self.evals.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[doc(hidden)]
+    pub fn sync_and_read_test(&mut self) -> Option<f64> {
+        self.sync_and_read()
     }
 }
 
@@ -355,6 +571,10 @@ pub struct LazerHud {
     pp: Option<PpFeed>,
     /// Offscreen pictures: the pp calculator is waited for (see `PpFeed::wait`).
     pp_sync: bool,
+    /// Number of `PpFeed` worker threads spawned (for tests verifying worker/cache reuse across seeks).
+    pp_spawns: u32,
+    /// Last `(object_end_time, judged)` sent to `PpFeed`, for immediate recalculation on rate change during a break.
+    last_pp_input: Option<(f64, osu_pp::Judged)>,
     /// The mods of the play that `Mods` does not hold (Traceable, Flashlight, No Fail, Sudden Death, Perfect): shown in the mod display, passed to pp.
     extras: ModExtras,
     /// Reused each frame.
@@ -380,7 +600,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, extras: ModExtras::default(), judgements: Vec::with_capacity(64), prewarm_images }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), judgements: Vec::with_capacity(64), prewarm_images }
     }
 
     /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
@@ -436,13 +656,39 @@ impl LazerHud {
         self.pp.as_ref().and_then(|p| p.last)
     }
 
-    /// The play is over: its HUD's nodes are freed.
-    pub fn end_play(&mut self) {
-        self.pp = None;
+    /// Cumulative nanoseconds spent by the live-pp worker thread evaluating judgements.
+    pub fn pp_worker_ns(&self) -> Option<u64> {
+        self.pp.as_ref().map(|p| p.work_ns.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Number of `PpFeed` worker threads spawned during this `LazerHud`'s lifetime, for tests.
+    pub fn pp_worker_spawns(&self) -> u32 {
+        self.pp_spawns
+    }
+
+    /// Drains the full sequence of pp values computed by the worker (recorded only when `set_pp_sync(true)` is enabled).
+    pub fn take_pp_history(&mut self) -> Vec<f64> {
+        self.pp
+            .as_ref()
+            .and_then(|p| p.history.as_ref())
+            .and_then(|h| h.lock().ok())
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default()
+    }
+
+    /// Disposes only the visual HUD tree, keeping `self.pp` alive so seeks can reuse its worker and attribute cache.
+    fn end_hud(&mut self) {
         if let Some(mut b) = self.built.take() {
             b.hud.dispose_pools(&mut self.tree);
             self.tree.remove(b.host);
         }
+    }
+
+    /// The play is over: its HUD's nodes are freed.
+    pub fn end_play(&mut self) {
+        self.pp = None;
+        self.last_pp_input = None;
+        self.end_hud();
     }
 
     /// Whether a HUD is built (after the first `update` of a play).
@@ -480,10 +726,15 @@ impl LazerHud {
         judge.set_hud_feed(true);
         self.resize(v);
         let epoch = judge.hud_epoch();
+        let mut epoch_changed = false;
         if self.built.as_ref().is_some_and(|b| b.epoch != epoch) {
-            self.end_play();
-        }
-        if self.built.is_none() {
+            epoch_changed = true;
+            // Keep `self.pp` alive across seeks/resets of the same play so the worker and its timed attribute cache are reused.
+            self.end_hud();
+            // `play.rs` already cleared `hud_pending` at the seek/reset that bumped `epoch`,
+            // so any pending judgements happened after the seek and belong to this new HUD.
+            self.build(v, epoch);
+        } else if self.built.is_none() {
             // judgements of before the HUD existed belong to no frame
             self.judgements.clear();
             judge.take_hud_judgements(&mut self.judgements);
@@ -499,13 +750,41 @@ impl LazerHud {
             KeyState::default(),
         ];
         // a new practice speed rates the map again: the calculator starts over at it
+        let mut rate_restarted = false;
         if self.pp.as_ref().is_some_and(|p| (p.rate - v.rate).abs() > 1e-9)
             && let Some(bytes) = self.map_bytes.as_ref()
         {
-            self.pp = PpFeed::start(Arc::clone(bytes), v.mods, &self.extras, v.rate, self.pp_sync);
+            let end_times = self.pp.as_ref().map_or_else(|| Arc::from([]), |p| Arc::clone(&p.end_times));
+            self.pp = PpFeed::start(Arc::clone(bytes), end_times, v.mods, &self.extras, v.rate, self.pp_sync);
+            if self.pp.is_some() {
+                self.pp_spawns += 1;
+                rate_restarted = true;
+            }
         }
-        if let (Some(pp), Some(j)) = (self.pp.as_mut(), judge.field_judge()) {
-            state.performance_points = pp.update(j);
+        if let Some(j) = self.judgements.last() {
+            self.last_pp_input = Some((j.object_end_time, judged_of(j.score)));
+        } else if epoch_changed {
+            self.last_pp_input = judge.last_hud_judgement_pp().map(|(t, s)| (t, judged_of(s)));
+        }
+        if let Some(pp) = self.pp.as_mut() {
+            if epoch_changed {
+                pp.reset_value();
+            }
+            if !self.judgements.is_empty() {
+                state.performance_points = pp.update(&self.judgements);
+            } else if epoch_changed || rate_restarted || pp.fed == 0 {
+                if let Some((end_time, judged)) = self.last_pp_input.or_else(|| judge.last_hud_judgement_pp().map(|(t, s)| (t, judged_of(s)))) {
+                    self.last_pp_input = Some((end_time, judged));
+                    pp.push_one(end_time, judged);
+                    state.performance_points = pp.sync_and_read();
+                } else if epoch_changed {
+                    state.performance_points = None;
+                } else {
+                    state.performance_points = pp.sync_and_read();
+                }
+            } else {
+                state.performance_points = pp.sync_and_read();
+            }
         }
         let layout = crate::scaling::layout(v.window);
         let at = if v.input.mouse_seen { v.input.cursor } else { crate::cursor::auto_cursor(v.pf, v.t) };
@@ -569,7 +848,13 @@ impl LazerHud {
         let layer = playfield_layer(pf, v.window);
         let hud = Hud::new(&mut self.tree, host, HudConfig { skin: self.skin, setup, counter_stores: self.stores, textures: self.textures.clone(), clock: self.clock, playfield_skin_layer: layer, legacy: self.legacy.as_ref().filter(|_| self.skin == HudSkin::Legacy).map(|(_, s)| s.clone()) });
         self.built = Some(Built { host, hud, epoch });
-        self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), v.mods, &self.extras, v.rate, self.pp_sync));
+        if self.pp.is_none() {
+            let end_times: Arc<[f64]> = pf.map.objects.iter().map(|o| o.end_time).collect();
+            self.pp = self.map_bytes.as_ref().and_then(|b| PpFeed::start(Arc::clone(b), end_times, v.mods, &self.extras, v.rate, self.pp_sync));
+            if self.pp.is_some() {
+                self.pp_spawns += 1;
+            }
+        }
     }
 
     /// The window changed size: the root, the scaling and the playfield's place follow (a HUD in place stays).
@@ -683,5 +968,38 @@ mod tests {
         assert_eq!(m.clock_rate, Some(1.3));
         assert!(m.plain_rate);
         assert_eq!(pp_mods(&Mods::none(), &ModExtras::default(), 1.0).clock_rate, None);
+    }
+
+    #[test]
+    fn restart_race_ignores_stale_generation_after_reset() {
+        let (tx, _rx) = rtrb::RingBuffer::<PpEvent>::new(16);
+        let (mut resp_tx, resp_rx) = rtrb::RingBuffer::<(u32, f64)>::new(16);
+        let mut feed = PpFeed {
+            tx,
+            resp_rx,
+            worker: None,
+            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            cur_gen: 0,
+            generation: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            fed: 0,
+            done: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            work_ns: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            evals: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            history: None,
+            wait: false,
+            last: Some(50.0),
+            rate: 1.0,
+            end_times: Arc::from([]),
+            overflow: None,
+        };
+        // Restart bumps generation and clears the displayed value.
+        feed.reset_value();
+        assert_eq!(feed.sync_and_read(), None);
+        // Simulate worker that checked gen == 0 before reset, got preempted, and now publishes gen 0's pp.
+        resp_tx.push((0, 123.45)).unwrap();
+        assert_eq!(feed.sync_and_read(), None, "stale generation response must be ignored after reset");
+        // A response for the new generation (1) is accepted.
+        resp_tx.push((1, 42.0)).unwrap();
+        assert_eq!(feed.sync_and_read(), Some(42.0));
     }
 }

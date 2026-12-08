@@ -342,6 +342,11 @@ pub trait Judging {
     /// Appends the judgements raised since the last call, in order, each stamped with the map time of the update that applied it.
     fn take_hud_judgements(&mut self, _out: &mut Vec<osu_lazer::hud::HudJudgement>) {}
 
+    /// `(object_end_time, score)` of the last applied judgement, for initializing `PerformancePointsCounter` when attaching late or changing rate.
+    fn last_hud_judgement_pp(&self) -> Option<(f64, osu_judge::JudgementScore)> {
+        None
+    }
+
     /// The judge itself, for lazer's playfield (`lazer_field`), which reads slider tracking and spinner state from it. `None`: the
     /// judge is no `osu_judge::Judge` (watch mode of the headless painter).
     fn field_judge(&self) -> Option<&osu_judge::Judge> {

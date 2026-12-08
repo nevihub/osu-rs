@@ -121,11 +121,13 @@ pub fn parse_judge(doc: &Value) -> Result<JudgeFile, String> {
             // the score and health values, when the file has them
             let rec = |name: &str| j.get(name);
 
+            let time = j.get("time").and_then(Value::as_f64).ok_or_else(|| bad("no time"))?;
             Ok(Judgement {
                 index: j.get("index").and_then(Value::as_u64).ok_or_else(|| bad("no index"))? as usize,
                 nested,
                 nested_index: None,
-                time: j.get("time").and_then(Value::as_f64).ok_or_else(|| bad("no time"))?,
+                time,
+                end_time: time,
                 time_offset: j.get("time_offset").and_then(Value::as_f64).ok_or_else(|| bad("no time_offset"))?,
                 result: HitResult::from_name(result_name).ok_or_else(|| bad(&format!("unknown result {result_name:?}")))?,
                 max_result: HitResult::from_name(max_name).ok_or_else(|| bad(&format!("unknown max_result {max_name:?}")))?,
@@ -136,6 +138,7 @@ pub fn parse_judge(doc: &Value) -> Result<JudgeFile, String> {
                 health: rec("health").and_then(Value::as_f64).unwrap_or(0.0),
                 gameplay_rate: 1.0,
                 position: None,
+                score: crate::result::JudgementScore::default(),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;

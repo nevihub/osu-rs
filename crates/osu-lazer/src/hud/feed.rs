@@ -9,7 +9,7 @@
 //! nothing here changes `osu-judge`.
 
 use osu_core::{HitObject, HitObjectKind, HitWindows};
-use osu_judge::{HitResult, Judge, Judgement, NestedKind};
+use osu_judge::{HitResult, Judge, Judgement, JudgementScore, NestedKind};
 
 /// One input action's trigger (`KeyCounterActionTrigger`): `Activate` counts a press, `Deactivate` ends it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub struct HudState {
     pub health: f64,
     /// The performance points the play is worth now (`PerformancePointsCounter`), `None` while the host has none (the counter then
     /// shows 0 and dims, as lazer's does until its difficulty attributes are calculated).
-    // shortcut: performance points need lazer's `OsuPerformanceCalculator`, which is not ported; the host supplies the number
+    // the host supplies the number: osu-app runs the ported `OsuPerformanceCalculator` per judgement (lazer `PerformancePointsCounter`)
     // (the headless check feeds the oracle's own counter values), upgrade when `osu-core` has the calculator.
     pub performance_points: Option<f64>,
     /// `ScoreProcessor.ScoreResultCounts[HitResult.Miss]` (the rank of the break overlay's grade line).
@@ -87,6 +87,10 @@ pub struct HudJudgement {
     pub has_hit_window: bool,
     /// `JudgementResult.HealthIncrease`
     pub health_change: f64,
+    /// `judgement.HitObject.GetEndTime()` (ms): what `PerformancePointsCounter.getAttributeAtTime` searches `timedAttributes` with.
+    pub object_end_time: f64,
+    /// `ScoreProcessor` counts right after this judgement was applied.
+    pub score: JudgementScore,
 }
 
 impl HudJudgement {
@@ -97,7 +101,7 @@ impl HudJudgement {
             Some(NestedKind::Head) => true,
             Some(_) => false,
         };
-        HudJudgement { result: j.result, time_offset: j.time_offset, applied_at, has_hit_window, health_change: j.health_change }
+        HudJudgement { result: j.result, time_offset: j.time_offset, applied_at, has_hit_window, health_change: j.health_change, object_end_time: j.end_time, score: j.score }
     }
 }
 

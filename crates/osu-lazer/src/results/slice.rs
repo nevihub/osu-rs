@@ -72,6 +72,7 @@ pub fn synthetic_hit_events(osu: &[u8]) -> Vec<super::data::HitEvent> {
                 nested,
                 nested_index,
                 time,
+                end_time: time,
                 time_offset: 0.0,
                 result: HitResult::Great,
                 max_result: HitResult::Great,
@@ -82,6 +83,7 @@ pub fn synthetic_hit_events(osu: &[u8]) -> Vec<super::data::HitEvent> {
                 health: 1.0,
                 gameplay_rate: 1.0,
                 position: None,
+                score: Default::default(),
             },
         ));
     };

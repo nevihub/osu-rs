@@ -15,6 +15,7 @@ namespace LazerOracle
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
               judge         <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
+              pp-replay     <map.osu> <frames.json> [--mods HR+DT] -o <out.json>
               perf          <map.osu> -o <out.json>   (OsuPerformanceCalculator on made-up scores: mod sets times score shapes, and the perfect play)
               pp-state      <map.osu> -o <out.json>   (the pp counter: timed difficulty attributes after N objects, OsuPerformanceCalculator on made-up scores of them, classic scores with a legacy total score)
               stars         <map.osu> -o <out.json>   (OsuDifficultyCalculator on a fixed list of mod sets: rate, HR, EZ, HD, FL, TC, difficulty adjust)
@@ -37,7 +38,7 @@ namespace LazerOracle
             try
             {
                 // judge runs in a copy of this program with one lazer constant changed (see LazerPatch)
-                if (args.Length > 0 && args[0] == "judge" && Environment.GetEnvironmentVariable("ORACLE_PATCHED") == null && Environment.GetEnvironmentVariable("ORACLE_NO_PATCH") == null)
+                if (args.Length > 0 && args[0] is "judge" or "pp-replay" && Environment.GetEnvironmentVariable("ORACLE_PATCHED") == null && Environment.GetEnvironmentVariable("ORACLE_NO_PATCH") == null)
                     return LazerPatch.RunPatched(args);
 
                 return run(args);
@@ -166,6 +167,13 @@ namespace LazerOracle
                         throw new ArgumentException("judge takes a map file and a frames file.");
 
                     JudgeCommand.Run(positional[0], positional[1], mods(), outPath());
+                    return 0;
+
+                case "pp-replay":
+                    if (positional.Count != 2)
+                        throw new ArgumentException("pp-replay takes a map file and a frames file.");
+
+                    JudgeCommand.Run(positional[0], positional[1], mods(), outPath(), collectPp: true);
                     return 0;
 
                 case "library-index":

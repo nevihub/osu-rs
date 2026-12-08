@@ -218,6 +218,20 @@ impl From<CoreNested> for NestedKind {
     }
 }
 
+/// Score processor counts at the moment a [`Judgement`] was applied (lazer: `ScoreProcessor.PopulateScore`).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct JudgementScore {
+    pub max_combo: u32,
+    pub great: u32,
+    pub ok: u32,
+    pub meh: u32,
+    pub miss: u32,
+    pub slider_tail_hit: u32,
+    pub large_tick_hit: u32,
+    pub large_tick_miss: u32,
+    pub accuracy: f64,
+}
+
 /// One judgement lazer would raise (lazer: `JudgementResult` as seen by `ScoreProcessor.NewJudgement`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Judgement {
@@ -230,6 +244,8 @@ pub struct Judgement {
     pub nested_index: Option<usize>,
     /// The judged object's own start time (lazer: `HitObject.StartTime`).
     pub time: f64,
+    /// The judged object's own end time (lazer: `HitObject.GetEndTime()`).
+    pub end_time: f64,
     /// lazer: `JudgementResult.TimeOffset`: how early (negative) or late the result was, clamped by
     /// `HitObject.MaximumJudgementOffset`.
     pub time_offset: f64,
@@ -254,6 +270,8 @@ pub struct Judgement {
     /// centre that reached it (the hit itself, or an earlier press that did not hit), in playfield coordinates. `None`: no press
     /// reached it (a miss with no click), and for every other kind of object.
     pub position: Option<osu_core::Vec2>,
+    /// Score processor counts right after this result was applied (lazer: `ScoreProcessor.PopulateScore`).
+    pub score: JudgementScore,
 }
 
 /// What lazer's `ScoreProcessor.ApplyBeatmap` works out before the first note: it simulates a perfect play (every
@@ -524,6 +542,21 @@ impl ScoreState {
             self.current_base_score as f64 / self.current_max_base_score as f64
         } else {
             1.0
+        }
+    }
+
+    /// Counts and accuracy right after a judgement (lazer: `ScoreProcessor.PopulateScore`).
+    pub fn snapshot(&self) -> JudgementScore {
+        JudgementScore {
+            max_combo: self.max_combo,
+            great: self.count(HitResult::Great),
+            ok: self.count(HitResult::Ok),
+            meh: self.count(HitResult::Meh),
+            miss: self.count(HitResult::Miss),
+            slider_tail_hit: self.count(HitResult::SliderTailHit),
+            large_tick_hit: self.count(HitResult::LargeTickHit),
+            large_tick_miss: self.count(HitResult::LargeTickMiss),
+            accuracy: self.accuracy(),
         }
     }
 

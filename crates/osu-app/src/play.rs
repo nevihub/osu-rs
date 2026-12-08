@@ -107,6 +107,8 @@ pub struct PlayMode {
     /// Judgements raised since lazer's HUD last took them (only kept while `hud_feed` is on).
     hud_pending: Vec<osu_lazer::hud::HudJudgement>,
     hud_feed: bool,
+    /// `end_time` of the last judgement applied in this attempt (even before `hud_feed` is enabled).
+    last_judgement_end_time: Option<f64>,
     /// Judgements raised since lazer's playfield last took them (only kept while `field_feed` is on).
     field_pending: Vec<Judgement>,
     field_feed: bool,
@@ -243,6 +245,7 @@ impl PlayMode {
             tail_misses: 0,
             hud_pending: Vec::with_capacity(64),
             hud_feed: false,
+            last_judgement_end_time: None,
             field_pending: Vec::with_capacity(64),
             played: Vec::with_capacity(judgements),
             // lazer records 60 frames a second plus one per button change (two per object at most).
@@ -297,6 +300,7 @@ impl PlayMode {
         self.sec = SectionAcc::default();
         self.tail_misses = 0;
         self.hud_pending.clear();
+        self.last_judgement_end_time = None;
         self.field_pending.clear();
         self.played.clear();
         // a restart starts a new attempt: its replay holds only that attempt's frames
@@ -365,6 +369,7 @@ impl PlayMode {
         }
         self.played.extend_from_slice(&raised);
         for j in &raised {
+            self.last_judgement_end_time = Some(j.end_time);
             if self.hud_feed {
                 // lazer: the HUD sees a judgement in the frame the playfield applied it in.
                 self.hud_pending.push(osu_lazer::hud::HudJudgement::from_judge(j, time, &self.map.objects));
@@ -733,6 +738,7 @@ impl Judging for PlayMode {
         self.hud_feed = on;
         if !on {
             self.hud_pending.clear();
+            self.last_judgement_end_time = None;
         }
     }
 
@@ -753,6 +759,10 @@ impl Judging for PlayMode {
 
     fn take_hud_judgements(&mut self, out: &mut Vec<osu_lazer::hud::HudJudgement>) {
         out.append(&mut self.hud_pending);
+    }
+
+    fn last_hud_judgement_pp(&self) -> Option<(f64, osu_judge::JudgementScore)> {
+        self.played.last().map(|j| (j.end_time, j.score))
     }
 
     fn hud_state(&self, time_ms: f64) -> osu_lazer::hud::HudState {

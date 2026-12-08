@@ -842,3 +842,33 @@ fn mouse_releases_after_pause_never_allocate() {
     });
     assert_eq!(calls, 0, "gameplay mouse releases after pause touched the heap ({calls} calls)");
 }
+
+#[test]
+fn pp_feed_never_allocates_in_steady_play() {
+    use osu_app::lazer_hud::PpFeed;
+    use osu_lazer::hud::HudJudgement;
+
+    let bytes: Arc<[u8]> = std::fs::read(root().join("reference/maps/repeat_sliders.osu")).unwrap().into();
+    let map = load_playable(&bytes, &Mods::none()).unwrap();
+    let end_times: Arc<[f64]> = map.objects.iter().map(|o| o.end_time).collect();
+    let mut feed = PpFeed::start_test(Arc::clone(&bytes), Arc::clone(&end_times), 1.0, false).expect("pp feed");
+
+    let j = HudJudgement {
+        result: osu_judge::HitResult::Great,
+        time_offset: 0.0,
+        applied_at: 100.0,
+        has_hit_window: true,
+        health_change: 0.0,
+        object_end_time: end_times[0],
+        score: osu_judge::JudgementScore { max_combo: 1, great: 1, accuracy: 1.0, ..Default::default() },
+    };
+    let batch = [j; 300];
+    // Warm up one call.
+    let _ = feed.update_test(&batch[..1]);
+
+    // Sending 300 judgements in one frame (>256 old VecDeque cap) must not allocate on the frame thread.
+    let (_, calls) = count(|| {
+        let _ = feed.update_test(&batch);
+    });
+    assert_eq!(calls, 0, "PpFeed::update touched the heap for 300 judgements ({calls} calls)");
+}

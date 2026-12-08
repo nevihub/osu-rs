@@ -481,13 +481,15 @@ pub struct LivePp {
     score: diff::perf::PerfScore,
     /// The attributes of the last object counted.
     current: Option<diff::DiffAttributes>,
+    /// Timed attributes produced so far, indexed by beatmap object order for O(1) backward lookups.
+    cache: Vec<diff::DiffAttributes>,
 }
 
 impl LivePp {
     pub fn new(osu: &[u8], mods: &Mods) -> Result<Self, PpError> {
         let d = mods.diff_mods();
         let beatmap = load(osu, &d)?;
-        Ok(Self { timed: diff::Timed::new(beatmap, &d), mods: d, score: mods.perf_score(), current: None })
+        Ok(Self { timed: diff::Timed::new(beatmap, &d), mods: d, score: mods.perf_score(), current: None, cache: Vec::new() })
     }
 
     /// Hit objects the calculator will take (one `next` call per object).
@@ -500,16 +502,30 @@ impl LivePp {
     pub fn next(&mut self, judged: Judged) -> Option<f64> {
         let attributes = self.timed.advance()?;
         let pp = self.pp(&attributes, judged);
+        self.cache.push(attributes);
         self.current = Some(attributes);
         Some(pp)
     }
 
-    /// Skips ahead to the final object and gives the PP of `judged`. `None` when nothing is left to count.
-    pub fn last(&mut self, judged: Judged) -> Option<f64> {
-        let attributes = self.timed.last()?;
-        let pp = self.pp(&attributes, judged);
+    /// PP of `judged` using the timed difficulty attributes at beatmap object `index` (`None` if out of bounds).
+    /// Advances the timed calculator up to `index` once and caches every intermediate entry so backward lookups are O(1).
+    pub fn at(&mut self, index: usize, judged: Judged) -> Option<f64> {
+        if index >= self.timed.len() {
+            return None;
+        }
+        while self.cache.len() <= index {
+            let attributes = self.timed.advance()?;
+            self.cache.push(attributes);
+        }
+        let attributes = *self.cache.get(index)?;
         self.current = Some(attributes);
-        Some(pp)
+        Some(self.pp(&attributes, judged))
+    }
+
+    /// Skips ahead to the final object and gives the PP of `judged`. `None` when the map has no objects.
+    pub fn last(&mut self, judged: Judged) -> Option<f64> {
+        let last_idx = self.timed.len().checked_sub(1)?;
+        self.at(last_idx, judged)
     }
 
     /// The difficulty attributes after the objects counted so far (`None` before the first).
@@ -668,5 +684,20 @@ mod tests {
         }
         assert!(last > 0.0);
         assert!(live.next(j).is_none());
+    }
+
+    #[test]
+    fn live_pp_last_populates_cache_for_subsequent_at() {
+        let Ok(bytes) = std::fs::read(map_dir().join("long_hard.osu")) else { return };
+        let mut live = LivePp::new(&bytes, &Mods::NOMOD).unwrap();
+        let j = Judged { max_combo: 10, n300: 10, ..Judged::default() };
+        let last_pp = live.last(j).expect("last() must return Some");
+        let first_pp = live.at(0, j).expect("at(0) after last() must return Some");
+
+        let mut fresh = LivePp::new(&bytes, &Mods::NOMOD).unwrap();
+        let want_first = fresh.at(0, j).unwrap();
+        let want_last = fresh.at(fresh.objects() - 1, j).unwrap();
+        assert!((last_pp - want_last).abs() < 1e-12);
+        assert!((first_pp - want_first).abs() < 1e-12);
     }
 }

@@ -14,7 +14,9 @@
 # Needs the built tool: .tools\dotnet\dotnet.exe build -c Release -o bin  (in tools\lazer-oracle)
 #   -Stage pp-mods  `pp-mods` (star rating and performance of every osu!standard mod, alone and combined) on ten maps, into golden\pp-mods.
 #                 Never touches another kind of file.
-param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars', 'mods', 'pp-mods')][string]$Stage = 'base')
+#   -Stage pp-replay  `pp-replay` (per-judgement live pp of a replay) into golden\.
+#                 Never touches another kind of file.
+param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars', 'mods', 'pp-mods', 'pp-replay')][string]$Stage = 'base')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
@@ -259,6 +261,33 @@ if ($Stage -eq 'pp-mods') {
         if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
     }
     Write-Host "make-golden pp-mods: $written files written, $($failed.Count) failed"
+    $failed | ForEach-Object { Write-Host "FAILED: $_" }
+    if ($failed.Count) { exit 1 }
+    exit 0
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pp-replay stage: lazer's PerformancePointsCounter values on a replay
+# ---------------------------------------------------------------------------------------------------------------------
+if ($Stage -eq 'pp-replay') {
+    $written = 0
+    $failed = @()
+    $mapFile = Join-Path $root 'reference\maps\repeat_sliders.osu'
+    $framesFile = Join-Path $golden 'repeat_sliders.NM.mixed.frames.json'
+    # the leading comma keeps a one-row list a list of rows (PowerShell flattens @(@(...)))
+    $runs = @(
+        ,@((Join-Path $golden 'repeat_sliders.NM.mixed.pp-replay.json'), @('pp-replay', $mapFile, $framesFile, '--mods', 'NM'))
+    )
+    foreach ($r in $runs) {
+        $out, $oracleArgs = $r
+        $ok = $false
+        for ($try = 1; $try -le 3; $try++) {
+            & $dotnet $dll @oracleArgs -o $out | Out-Null
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+        }
+        if ($ok) { $written++ } else { $failed += $out }
+    }
+    Write-Host "make-golden pp-replay: $written files written, $($failed.Count) failed"
     $failed | ForEach-Object { Write-Host "FAILED: $_" }
     if ($failed.Count) { exit 1 }
     exit 0
