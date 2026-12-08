@@ -523,6 +523,7 @@ impl LazerField {
         // lazer: `OsuSetting.HitLighting`, read by the main circle piece when it loads and by each judgement when it animates
         let cfg = crate::settings::current();
         skin.hit_lighting = cfg.hit_lighting;
+        osu_lazer::legacy::judgement::set_particles(cfg.hit_lighting);
         // lazer: `OsuRulesetConfigManager` (read when each drawable loads) and `ComboColourNormalisationAmount`
         skin.hit_animations = cfg.hit_animations;
         skin.snaking_in = cfg.snaking_in;

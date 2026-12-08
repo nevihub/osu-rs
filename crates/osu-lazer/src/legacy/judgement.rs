@@ -10,11 +10,20 @@
 //! shortcut: a judgement whose skin has numbered frames (`hit300-0`, ...) shows its first frame (no `TextureAnimation` clock), and
 //! plays none of the pieces' transforms, as lazer does for an animation; upgrade with a frame clock.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use super::skin::LegacyFieldSkin;
 use osu_judge::HitResult;
 use osu_render::{Blend, Corners, UiQuad, UiTexture};
 use osu_ui::colour::BlendFactor;
 use osu_ui::{v2, Anchor, Color4, ColourInfo, Axes, BlendingParameters, Easing, Kind, NodeId, Op, Texture, Tree};
+
+/// Whether new-style judgements get their particle explosion (`set_particles`; on unless the player turned hit lighting off).
+static PARTICLES: AtomicBool = AtomicBool::new(true);
+
+/// The window's hit lighting setting: off leaves the judgements' particle explosions out (an osu-rs choice, see the builder).
+pub fn set_particles(on: bool) {
+    PARTICLES.store(on, Ordering::Relaxed);
+}
 
 /// `particleCount` and `duration` of `new ParticleExplosion(particleTexture, 150, 1600)`
 const PARTICLE_COUNT: usize = 150;
@@ -201,6 +210,20 @@ pub fn create(tree: &mut Tree, parent: NodeId, skin: &LegacyFieldSkin, result: H
     let main = tree.add(piece, Kind::Sprite);
     tree.set_texture(main, Some(frame.clone()));
     centre(tree, main);
+    if !PARTICLES.load(Ordering::Relaxed) {
+        // osu-rs on purpose (the player's choice, 2026-12-07): with hit lighting off the explosion is left out; lazer draws it whatever
+        // `OsuSetting.HitLighting` says. The piece is otherwise lazer's new style.
+        let mut temporary = None;
+        let mut above = piece;
+        if !is_miss(result) {
+            let (old, old_main) = add_old(tree, piece, &frame);
+            tree.set_blending(old, BlendingParameters::ADDITIVE);
+            centre(tree, old);
+            temporary = Some((old, old_main));
+            above = old;
+        }
+        return Some(LegacyBody { style, piece, main, temporary, particles: None, above, animated, loaded: false });
+    }
     let particle_texture = pics.particle.clone().expect("a new-style piece has a particle texture");
     // `ParticleExplosion(particleTexture, 150, 1600) { Size = 140, Depth = float.MaxValue, Anchor/Origin = Centre }`, additive
     let node = tree.add_with_depth(piece, Kind::Sprite, f32::MAX);
