@@ -11,6 +11,7 @@ use super::panel::*;
 use super::panel_beatmap::BeatmapPanel;
 use super::panel_group::GroupPanel;
 use super::panel_set::SetPanel;
+use super::panel_standalone::StandalonePanel;
 use super::theme::OverlayColourProvider;
 use super::ui::*;
 use crate::hover::LastHoverPlayback;
@@ -25,6 +26,7 @@ const EXPANDED_SIZE_RATIO: f32 = 2.0;
 enum Kinded {
     Set(SetPanel),
     Beatmap(BeatmapPanel),
+    Standalone(StandalonePanel),
     Group(GroupPanel),
 }
 
@@ -34,6 +36,7 @@ enum Kinded {
 struct Pools {
     set: Vec<SetPanel>,
     beatmap: Vec<BeatmapPanel>,
+    standalone: Vec<StandalonePanel>,
     group: Vec<GroupPanel>,
 }
 
@@ -56,6 +59,7 @@ impl Live {
         match &self.panel {
             Kinded::Set(p) => &p.core,
             Kinded::Beatmap(p) => &p.core,
+            Kinded::Standalone(p) => &p.core,
             Kinded::Group(p) => &p.core,
         }
     }
@@ -63,6 +67,7 @@ impl Live {
         match &mut self.panel {
             Kinded::Set(p) => &mut p.core,
             Kinded::Beatmap(p) => &mut p.core,
+            Kinded::Standalone(p) => &mut p.core,
             Kinded::Group(p) => &mut p.core,
         }
     }
@@ -105,7 +110,7 @@ pub struct CarouselView {
     ordered: Vec<(f64, usize)>,
     visible: Vec<bool>,
     /// how many panels each class has made (the pools' `CurrentPoolSize`), for the tests
-    pub made: [usize; 3],
+    pub made: [usize; 4],
     /// how many panels came back from a pool instead of being made, for the tests
     pub reused: usize,
 }
@@ -184,7 +189,7 @@ impl CarouselView {
         tree.set_input(scroll, InputProps { handle_positional_input: true, receive_positional_everywhere: true, ..InputProps::DEFAULT });
         let drag = DragHandle::new(scroll_content, false);
         // `Panel : IHasContextMenu`
-        drag.allow_absolute_scroll(&["PanelBeatmapSet", "PanelBeatmap", "PanelGroup"]);
+        drag.allow_absolute_scroll(&["PanelBeatmapSet", "PanelBeatmap", "PanelBeatmapStandalone", "PanelGroup"]);
         // Carousel.ScrollContainer.ScrollBar: the pointer events of ScrollbarContainer and `updateVisuals`
         tree.set_input(scrollbar, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
         {
@@ -272,7 +277,7 @@ impl CarouselView {
             to_display: Vec::new(),
             ordered: Vec::new(),
             visible: Vec::new(),
-            made: [0; 3],
+            made: [0; 4],
             reused: 0,
         }
     }
@@ -384,6 +389,12 @@ impl CarouselView {
                     p.core.set_expanded(tree, now, expanded);
                     p.update(tree, now);
                 }
+                Kinded::Standalone(p) => {
+                    p.set_selected(tree, now, selected);
+                    p.core.set_keyboard_selected(tree, keyboard);
+                    p.core.set_expanded(tree, now, expanded);
+                    p.update(tree, now);
+                }
                 Kinded::Group(p) => {
                     p.core.set_selected(tree, now, selected);
                     p.core.set_keyboard_selected(tree, keyboard);
@@ -399,6 +410,7 @@ impl CarouselView {
                 match &mut l.panel {
                     Kinded::Set(p) => p.update(tree, now),
                     Kinded::Beatmap(p) => p.update(tree, now),
+                    Kinded::Standalone(p) => p.update(tree, now),
                     Kinded::Group(p) => p.update(tree, now),
                 }
             }
@@ -480,6 +492,25 @@ impl CarouselView {
                 p.prepare(tree, now, item.depth_layer, set, &self.visible);
                 Kinded::Set(p)
             }
+            // `GetDrawableForDisplay`: `if (!grouping.BeatmapSetsGroupedTogether) return standalonePanelPool.Get();`
+            Model::Beatmap(s, d, _) if !model.beatmaps_grouped_together() => {
+                let set = &model.sets[s as usize];
+                let mut p = match self.pools.standalone.pop() {
+                    Some(p) => {
+                        tree.attach(self.panels, p.core.root);
+                        self.reused += 1;
+                        p
+                    }
+                    None => {
+                        let id = self.next_id;
+                        self.next_id += 1;
+                        self.made[3] += 1;
+                        StandalonePanel::new(tree, input, &env, self.panels, id, now)
+                    }
+                };
+                p.prepare(tree, now, item.depth_layer, set, d as usize, model.shown_stars(s, d));
+                Kinded::Standalone(p)
+            }
             Model::Beatmap(s, d, _) => {
                 let set = &model.sets[s as usize];
                 let mut p = match self.pools.beatmap.pop() {
@@ -502,6 +533,7 @@ impl CarouselView {
         let id = match &panel {
             Kinded::Set(p) => p.core.id,
             Kinded::Beatmap(p) => p.core.id,
+            Kinded::Standalone(p) => p.core.id,
             Kinded::Group(p) => p.core.id,
         };
         Live { panel, draw_y: item.y, item: Some(item_index), model: item.model, expires_at: None, id }
@@ -597,12 +629,28 @@ impl CarouselView {
                 p.core.set_keyboard_selected(tree, false);
                 p.core.set_expanded(tree, now, false);
             }
+            Kinded::Standalone(p) => {
+                p.set_selected(tree, now, false);
+                p.core.set_keyboard_selected(tree, false);
+                p.core.set_expanded(tree, now, false);
+            }
             Kinded::Group(p) => {
                 p.core.set_selected(tree, now, false);
                 p.core.set_keyboard_selected(tree, false);
                 p.set_expanded(tree, now, false);
             }
         }
+    }
+
+    /// `Carousel.FilterAsync(clearExistingPanels: true)` once the filter is done (`filterReusesPanels` invalid): every panel on show expires and
+    /// the items get new panels (`BeatmapCarousel.Filter`: the carousel switched between sets grouped together and standalone beatmaps).
+    pub fn expire_panels(&mut self, tree: &mut Tree, now: f64) {
+        for i in 0..self.live.len() {
+            if self.live[i].item.is_some() {
+                self.expire_panel(tree, i, now);
+            }
+        }
+        self.rebuild_index();
     }
 
     /// A panel leaves the tree and waits in its pool (`FreeAfterUse`), or is freed when the pool is full.
@@ -616,6 +664,7 @@ impl CarouselView {
         match live.panel {
             Kinded::Set(p) if self.pools.set.len() < POOL_MAX => self.pools.set.push(p),
             Kinded::Beatmap(p) if self.pools.beatmap.len() < POOL_MAX => self.pools.beatmap.push(p),
+            Kinded::Standalone(p) if self.pools.standalone.len() < POOL_MAX => self.pools.standalone.push(p),
             Kinded::Group(p) if self.pools.group.len() < POOL_MAX => self.pools.group.push(p),
             _ => {
                 self.circulars.forget_subtree(tree, node);
@@ -650,6 +699,7 @@ impl CarouselView {
         for l in &mut self.live {
             match (&mut l.panel, l.model) {
                 (Kinded::Beatmap(p), Model::Beatmap(s, d, _)) => p.set_stars(tree, now, model.shown_stars(s, d)),
+                (Kinded::Standalone(p), Model::Beatmap(s, d, _)) => p.set_stars(tree, now, model.shown_stars(s, d)),
                 (Kinded::Set(p), Model::Set(s, g)) => {
                     model.visible_difficulties_into(s, g, &mut self.visible);
                     p.set_spread(tree, &model.sets[s as usize], &self.visible);

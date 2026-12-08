@@ -4,6 +4,8 @@
 //!
 //! * `song-select-drag.json`: the list dragged and scrolled (panels at many scroll places, the selected set expanded, hover);
 //! * `song-select-events.json`: clicks, keys and expansion (`tools/lazer-oracle/scripts/song-select-events.json`);
+//! * `song-select-sort-difficulty.json`: the list sorted by difficulty, one `PanelBeatmapStandalone` per difficulty, clicked, the selected one's spread hovered, stepped
+//!   with the keys and scrolled;
 //! * `song-select-filter.json`: queries typed into the search box and cleared again (`Cheer`, `stars>4.1`, `creator=kuse`, `zzzz`), each given
 //!   time to settle (see below).
 //!
@@ -22,6 +24,9 @@
 //!   places there are stale (the shortcut is in `panel_set.rs`);
 //! * everything under a `LoadingLayer`: it is hidden between filters, and lazer's two runs differ in how far its children are loaded and laid out;
 //! * everything under a `ShearedDropdownMenu` (the closed menus of Sort, Group and Collection; the menus are proven by `song_select_dropdown.rs`);
+//! * everything under a `SpreadDisplay` of alpha 0 (a standalone panel whose set has one difficulty: `updateBeatmap` fades it out at once, and
+//!   lazer never loads or lays out its children, they stay `Ready` with the places of a drawable that was never measured; ours are laid out;
+//!   the spreads that are shown are compared);
 //! * everything under a `ScopedBeatmapSetDisplay`: nothing is scoped, the element is zero high and masked, and the children's places there
 //!   are the stale state of lazer's one layout pass (the text flow and the Back button: a 7 px and a colour difference);
 //! * a `CaretBeatSyncedContainer` and what is under it (the search box's caret blinks on lazer's audio-track beat);
@@ -29,7 +34,7 @@
 //! * the box inside a `PulsatingBox`: its alpha follows the beat of lazer's audio track, which the oracle does not step (README: "beat-synced
 //!   drawables follow lazer's audio track"); the flash maths is `PulsatingBox.on_new_beat` in `panel.rs`.
 //!
-//! lazer: osu.Game/Screens/Select/Panel.cs, PanelBeatmap.cs, PanelBeatmapSet.cs, PanelSetBackground.cs, PanelBeatmapSet.SpreadDisplay.cs
+//! lazer: osu.Game/Screens/Select/Panel.cs, PanelBeatmap.cs, PanelBeatmapStandalone.cs, PanelBeatmapSet.cs, PanelSetBackground.cs, PanelBeatmapSet.SpreadDisplay.cs
 
 use crate::common::{python, root};
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
@@ -63,6 +68,8 @@ pub fn subtree(doc: &mut Value, root_type: &str) {
             }
             match n["type"].as_str().expect("type") {
                 "PanelUpdateBeatmapButton" | "PulsatingBox" | "LoadingLayer" | "ShearedDropdownMenu" | "ScopedBeatmapSetDisplay" => cuts.push(path.to_string()),
+                // a `PanelBeatmapStandalone.SpreadDisplay` that faded to nothing (its set has no other difficulty): see the list above
+                "SpreadDisplay" if n["alpha"].as_f64() == Some(0.0) => cuts.push(path.to_string()),
                 _ => {}
             }
             let mut n = n.clone();
@@ -230,4 +237,11 @@ fn panels_after_the_filter_controls_change() {
 #[test]
 fn filter_controls_after_each_change() {
     run_root("song-select-filter-controls-bar", "song-select-filter-controls.json", "song-select-filter-controls.json", "FilterControl", 5, &[], &[]);
+}
+
+#[test]
+fn standalone_panels_when_sorted_by_difficulty() {
+    // `song-select-sort-difficulty.json`: the Sort dropdown picks Difficulty, so the sets are not grouped together and every difficulty is a
+    // `PanelBeatmapStandalone`; then a hover and click on one, Down, Up, Up, and the wheel.
+    run("song-select-sort-difficulty", "song-select-sort-difficulty.json", "song-select-sort-difficulty.json", 7, &[], &[]);
 }

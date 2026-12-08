@@ -27,7 +27,7 @@ pub struct SetPanel {
 }
 
 /// `PanelSetBackground`'s constructor and `load` (the picture is not loaded: shortcut, see `SetPanel::new`).
-fn set_background(tree: &mut Tree, parent: NodeId, provider: &super::theme::OverlayColourProvider) -> NodeId {
+pub(super) fn set_background(tree: &mut Tree, parent: NodeId, provider: &super::theme::OverlayColourProvider) -> NodeId {
     let bg = named(tree, parent, "PanelSetBackground");
     tree.set_relative_size_axes(bg, Axes::BOTH);
     tree.set_corner_radius(bg, CORNER_RADIUS);

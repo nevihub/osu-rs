@@ -359,7 +359,12 @@ impl SongSelectScreen {
     /// The filter control's criteria go to the carousel.
     fn apply_criteria(&mut self, tree: &mut Tree) {
         let criteria = self.filter.create_criteria();
+        // lazer: BeatmapCarousel.Filter `resetDisplay`: the sets were grouped together and now are not (or the other way): the panels start over
+        let reset_display = self.model.beatmaps_grouped_together() != super::filter::should_group_beatmaps_together(&criteria);
         self.model.filter(criteria);
+        if reset_display {
+            self.view.expire_panels(tree, self.clock);
+        }
         // HandleFilterCompleted: the set panels on show update which of their difficulties match
         self.view.refresh_visible(tree, &self.model);
     }

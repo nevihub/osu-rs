@@ -43,26 +43,27 @@ fn set(id: u64, title: &str, artist: &str, creator: &str, diffs: Vec<DifficultyI
     s
 }
 
-/// The star rating whose spectrum colour is `rgb` (the spread circles of the oracle's dump carry it).
-fn star_of(rgb: [f32; 3]) -> f64 {
-    let mut best = (f64::MAX, 0.0);
-    let mut s = 0.0;
-    while s <= 9.0 {
+/// The star rating whose spectrum colour is `rgb` (the spread circles of the oracle's dump carry it) among those that floor to the oracle's star
+/// text `text` (`FormatStarRating` floors to 2 places): the colour alone is not exact enough to tell 0.80 from 0.81.
+fn star_of(rgb: [f32; 3], text: f64) -> f64 {
+    let mut best = (f64::MAX, text);
+    let mut s = text;
+    while s < text + 0.0099 {
         let c = osu_lazer::song_select::theme::for_star_difficulty(s);
         let d = ((c.r - rgb[0]) as f64).powi(2) + ((c.g - rgb[1]) as f64).powi(2) + ((c.b - rgb[2]) as f64).powi(2);
         if d < best.0 {
             best = (d, s);
         }
-        s += 0.01;
+        s += 0.0005;
     }
     best.1
 }
 
 /// The oracle's library: the sets of its import list, with the stars read back from its dump.
 pub fn oracle_sets() -> Vec<SetInfo> {
-    let sd = star_of([0.291534, 0.688757, 0.994037]);
-    let car = [star_of([0.976263, 0.832367, 0.376736]), star_of([0.620167, 0.336917, 0.802269])];
-    let che = [star_of([0.67157, 0.983564, 0.325448]), star_of([0.981386, 0.776932, 0.383626]), star_of([0.402978, 0.38716, 0.869113])];
+    let sd = star_of([0.291534, 0.688757, 0.994037], 0.80);
+    let car = [star_of([0.976263, 0.832367, 0.376736], 3.59), star_of([0.620167, 0.336917, 0.802269], 6.26)];
+    let che = [star_of([0.67157, 0.983564, 0.325448], 2.73), star_of([0.981386, 0.776932, 0.383626], 3.71), star_of([0.402978, 0.38716, 0.869113], 6.69)];
     let dohna = 3.40;
     // the colour alone reads back 5.44; the oracle's star text of this difficulty is "5.43" (`StarRatingDisplay`, a PanelBeatmap shows it when selected)
     let soaker = 5.43;

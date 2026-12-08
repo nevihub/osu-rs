@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "note": "song select sorted by difficulty (target song-select, 5 sets, 8 difficulties): open the Sort dropdown and pick Difficulty by typing, so the carousel shows one PanelBeatmapStandalone per difficulty (BeatmapSetsGroupedTogether is false). The sort is followed by a sleep (wall time, the stepped clock stands still) so the carousel's async filter has landed when the snapshot comes 2200 ms of stepped time after it. Then: a click at a place of the list selects a difficulty of a set with two difficulties (so its SpreadDisplay is enabled), the pointer hovers that SpreadDisplay (nth 4 of the SpreadDisplays that are shown: the selected panel is the last child), another standalone panel is hovered and clicked, Up, Up, Down step through the list, the wheel scrolls it. Nothing clicks a SpreadDisplay: that scopes the carousel to the set.",
+  "events": [
+    {
+      "t": 1200,
+      "type": "move",
+      "to": "ShearedDropdownHeader",
+      "nth": 0,
+      "note": "the Sort dropdown"
+    },
+    {
+      "t": 1250,
+      "type": "click",
+      "button": "left"
+    },
+    {
+      "t": 1600,
+      "type": "text",
+      "text": "Difficulty",
+      "note": "the dropdown search box: preselects Difficulty"
+    },
+    {
+      "t": 1700,
+      "type": "key",
+      "key": "Enter"
+    },
+    {
+      "t": 2100,
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "t": 4500,
+      "type": "key",
+      "key": "Down",
+      "note": "SelectNext"
+    },
+    {
+      "t": 4500,
+      "type": "move",
+      "x": 1500,
+      "y": 635,
+      "note": "over the standalone panel at y 599 (Keitaro & Yusomi's Hard of the three-difficulty... the two-difficulty set Cardinal Rave)"
+    },
+    {
+      "t": 4700,
+      "type": "click",
+      "button": "left",
+      "note": "over the standalone panel of Cardinal Rave (two difficulties)"
+    },
+    {
+      "t": 5300,
+      "type": "move",
+      "to": "SpreadDisplay",
+      "nth": 4,
+      "note": "the spread of the selected panel"
+    },
+    {
+      "t": 6800,
+      "type": "move",
+      "to": "PanelBeatmapStandalone",
+      "nth": 2,
+      "note": "hover a standalone panel"
+    },
+    {
+      "t": 7100,
+      "type": "click",
+      "button": "left",
+      "note": "click it: select that difficulty"
+    },
+    {
+      "t": 8600,
+      "type": "key",
+      "key": "Up",
+      "note": "SelectPrevious (the selected panel is the last of the list, so the list scrolls one row: Down would wrap to the first)"
+    },
+    {
+      "t": 10000,
+      "type": "key",
+      "key": "Up"
+    },
+    {
+      "t": 10400,
+      "type": "key",
+      "key": "Down",
+      "note": "SelectNext"
+    },
+    {
+      "t": 11300,
+      "type": "move",
+      "x": 1500,
+      "y": 700,
+      "note": "pointer over the carousel"
+    },
+    {
+      "t": 11500,
+      "type": "scroll",
+      "dy": -1,
+      "note": "wheel: one notch down"
+    },
+    {
+      "t": 11700,
+      "type": "scroll",
+      "dy": -1
+    }
+  ]
+}

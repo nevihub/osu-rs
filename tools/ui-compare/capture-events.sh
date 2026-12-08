@@ -24,4 +24,6 @@ run song-select-drag song-select --map "$M/linear.osu" --times 0,900,1448,1648,2
 # the collection dropdown opened over 14 rows (12 made-up collections): wheel, typed search, Down/Up, PageDown, Home, End, Escape, Enter. The golden
 # keeps the dropdown's rows and the sets the carousel shows; the loading layer after a filter finishes in wall time, so the rest of a dump differs between runs
 run song-select-dropdown song-select --map "$M/linear.osu" --times 1600,2400,3200,3800,4800,5300,5900,6400,6800,7300,7900,8500,9200,10000,10800,11800,13000,13800,14600,15400,16200 --collections 12 --import-maps "$M/catmull.osu+$M/multi_bpm.osu+$M/stacks.osu,$M/perfect_curve.osu,$M/repeat_sliders.osu+$M/long_hard.osu,$M/snd_vol.osu"
+# the list sorted by difficulty (PanelBeatmapStandalone): sort picked by typing, a click, the selected panel's spread hovered, keys, wheel; the times are 2200 ms after each sleep and 700 to 1300 ms after the input
+run song-select-sort-difficulty song-select --map "$M/linear.osu" --times 1000,4300,6200,8000,9500,11300,13000 --import-maps "$M/catmull.osu+$M/multi_bpm.osu+$M/stacks.osu,$M/perfect_curve.osu,$M/repeat_sliders.osu+$M/long_hard.osu,$M/snd_vol.osu"
 exit $fail

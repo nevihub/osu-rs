@@ -160,7 +160,7 @@ impl StarRatingDisplay {
         if stars < 0.0 {
             tree.set_text(self.stars_text, "-");
         } else {
-            tree.set_text_fmt(self.stars_text, format_args!("{stars:.2}"));
+            tree.set_text_fmt(self.stars_text, format_args!("{:.2}", floor_to_decimal_digits(stars, 2)));
         }
         self.background_colour = for_star_difficulty(stars);
         self.text_colour = for_star_difficulty_text(stars);
@@ -182,6 +182,12 @@ impl StarRatingDisplay {
     pub fn displayed_stars(&self) -> f64 {
         self.displayed
     }
+}
+
+/// lazer: FormatUtils.FloorToDecimalDigits (`FormatStarRating`: a 6.9999 never shows as 7.00)
+fn floor_to_decimal_digits(value: f64, digits: i32) -> f64 {
+    let base10 = 10f64.powi(digits);
+    (value * base10).floor() / base10
 }
 
 const STAR_SIZE: f32 = 20.0;

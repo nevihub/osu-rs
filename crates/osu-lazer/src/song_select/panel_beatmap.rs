@@ -176,16 +176,20 @@ impl BeatmapPanel {
             self.icon_colour = Some(text_colour);
             tree.set_colour(self.difficulty_icon, ColourInfo::from_color4(text_colour));
         }
-        // ConstrainedIconContainer.Update: the icon is scaled to fit
-        let ds = tree.draw_size(self.difficulty_icon);
-        if let Some(&child) = tree.node(self.difficulty_icon).children.first() {
-            let cs = tree.draw_size(child);
-            if cs.x > 0.0 {
-                let fit = (ds.x / cs.x).min(ds.y / cs.y);
-                tree.set_scale(child, v2(fit, fit));
-                tree.set_anchor(child, Anchor::CENTRE);
-                tree.set_origin(child, Anchor::CENTRE);
-            }
+        fit_icon(tree, self.difficulty_icon);
+    }
+}
+
+/// `ConstrainedIconContainer.Update`: the icon is scaled to fit the container.
+pub(super) fn fit_icon(tree: &mut Tree, container: NodeId) {
+    let ds = tree.draw_size(container);
+    if let Some(&child) = tree.node(container).children.first() {
+        let cs = tree.draw_size(child);
+        if cs.x > 0.0 {
+            let fit = (ds.x / cs.x).min(ds.y / cs.y);
+            tree.set_scale(child, v2(fit, fit));
+            tree.set_anchor(child, Anchor::CENTRE);
+            tree.set_origin(child, Anchor::CENTRE);
         }
     }
 }

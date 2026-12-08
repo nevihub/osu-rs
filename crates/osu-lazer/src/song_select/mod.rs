@@ -29,6 +29,7 @@ pub mod placeholder;
 pub mod wedge;
 pub mod synthetic;
 pub mod panel;
+pub mod panel_standalone;
 pub mod screen;
 pub mod slice;
 pub mod panel_beatmap;

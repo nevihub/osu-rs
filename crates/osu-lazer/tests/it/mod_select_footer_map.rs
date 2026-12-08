@@ -26,7 +26,9 @@ fn star_table(g: &serde_json::Value) -> HashMap<String, f64> {
         }) else {
             continue;
         };
-        table.insert(key, text.parse::<f64>().expect("stars"));
+        // the text floors the rating to 2 places (`FormatStarRating`): the middle of the hundredth stands for the unknown rest, so a number that is
+        // still rolling floors the way lazer's does (a rating of 6.7451 shown as 6.74 reaches "6.74" before one of exactly 6.74 does)
+        table.insert(key, text.parse::<f64>().expect("stars") + 0.005);
     }
     table
 }
