@@ -119,6 +119,8 @@ pub struct HudFrame<'a> {
 pub struct HudSetup {
     /// `DrawableRuleset.HasReplayLoaded` (autoplay and replays: the seek bar is interactive, the key counters and mods are shown).
     pub replay_loaded: bool,
+    /// `OsuSetting.KeyOverlay` (`KeyCounterDisplay.ConfigVisibility`): the key counters show in a normal play too. Lazer's default is off; osu-rs's is on.
+    pub key_overlay: bool,
     /// `BeatmapExtensions.CalculatePlayableBounds`: the first object's start time and the last object's end time.
     pub first_hit_time: f64,
     pub last_hit_time: f64,
@@ -138,6 +140,6 @@ pub struct HudSetup {
 
 impl Default for HudSetup {
     fn default() -> Self {
-        HudSetup { replay_loaded: false, first_hit_time: 0.0, last_hit_time: 0.0, objects: Vec::new(), clock_start_time: 0.0, mods: Vec::new(), breaks: Vec::new(), hit_windows: HitWindows::for_overall_difficulty(5.0), username: String::new() }
+        HudSetup { replay_loaded: false, key_overlay: false, first_hit_time: 0.0, last_hit_time: 0.0, objects: Vec::new(), clock_start_time: 0.0, mods: Vec::new(), breaks: Vec::new(), hit_windows: HitWindows::for_overall_difficulty(5.0), username: String::new() }
     }
 }

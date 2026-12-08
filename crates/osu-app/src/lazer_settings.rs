@@ -124,6 +124,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "beatmap_skins" => s.beatmap_skins = *v,
             "fade_playfield" => s.fade_playfield = *v,
             "show_hold_button" => s.show_hold_button = *v,
+            "key_overlay" => s.key_overlay = *v,
             "snaking_in" => s.snaking_in = *v,
             "snaking_out" => s.snaking_out = *v,
             "hit_animations" => s.hit_animations = *v,
@@ -261,6 +262,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.num("scaling_size_y").set_silent(s.scaling_size[1] as f64);
     m.num("scaling_dim").set_silent(s.scaling_dim as f64);
     m.flag("show_hold_button").set_silent(s.show_hold_button);
+    m.flag("key_overlay").set_silent(s.key_overlay);
     m.flag("snaking_in").set_silent(s.snaking_in);
     m.flag("snaking_out").set_silent(s.snaking_out);
     m.flag("hit_animations").set_silent(s.hit_animations);
@@ -642,6 +644,11 @@ pub fn is_open() -> bool {
     crate::hub::with(|h| h.lazer_options.as_ref().is_some_and(LazerSettings::is_open))
 }
 
+/// A key binding row of the settings is waiting for its key: every key, the screenshot key too, is the binding.
+pub fn is_listening_for_key() -> bool {
+    crate::hub::with(|h| h.lazer_options.as_ref().is_some_and(|l| l.panel.keys.is_listening()))
+}
+
 /// Builds the overlay the first time it is wanted (reads the fonts: about 100 ms once). `size` is the window size.
 fn ensure(size: [f32; 2]) -> bool {
     if crate::hub::with(|h| h.lazer_options.is_some()) {
@@ -930,11 +937,33 @@ mod tests {
         assert!(m2.take_changes().is_empty());
     }
 
+    /// The key overlay (lazer: `OsuSetting.KeyOverlay`, default off there) is on by default here, is wired, and settings saved without it get the
+    /// new default.
+    #[test]
+    fn the_key_overlay_is_on_by_default_and_wired() {
+        let s = Settings::default();
+        assert!(s.key_overlay);
+        let (m, skins, frames) = model_for(&s);
+        let f = m.flag("key_overlay");
+        assert!(f.get() && !f.disabled.get());
+        assert!(f.set(false));
+        let mut s2 = s.clone();
+        for c in m.take_changes() {
+            assert!(apply_change(&mut s2, &c, &skins, &frames));
+        }
+        assert!(!s2.key_overlay);
+        let back = Settings::from_json(&s2.to_json(), &Settings::default());
+        assert!(!back.key_overlay, "the choice is saved");
+        let old = Settings::from_json(&serde_json::json!({"volume_master": 0.5}), &Settings::default());
+        assert!(old.key_overlay, "saved settings without the key take the new default");
+        assert!(!model_for(&back).0.flag("key_overlay").get());
+    }
+
     /// A control of a feature osu-rs lacks shows disabled and cannot change anything.
     #[test]
     fn controls_without_a_feature_are_disabled() {
         let (m, ..) = model_for(&Settings::default());
-        for key in ["menu_tips", "key_overlay"] {
+        for key in ["menu_tips", "leaderboard"] {
             let f = m.flag(key);
             assert!(f.disabled.get(), "{key}");
             assert!(!f.set(!f.get()), "{key}");

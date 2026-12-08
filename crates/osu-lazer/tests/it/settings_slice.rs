@@ -19,7 +19,85 @@ fn slice(times: Vec<f64>, script: serde_json::Value) -> Option<SettingsSlice> {
 
 type Node = (String, String, String);
 
+/// What the panel leaves out because osu-rs has no feature behind it (`available: false` in the model's `FLAGS`, `NUMS` and `CHOICES`): the
+/// oracle draws lazer's whole panel, so the compare drops these from the oracle's tree and numbers the nodes after them again.
+/// `(subsection type, item positions in its flow)`; `usize::MAX` means the subsection itself.
+const LEFT_OUT: &[(&str, &[usize])] = &[
+    ("QuickActionSettings", &[usize::MAX]),
+    // the language dropdown (the two switches stay)
+    ("OracleLanguageSettings", &[0]),
+    // "Change folder location..." and its note
+    ("OracleInstallationSettings", &[1, 2]),
+    // sensitivity, confine mouse cursor
+    ("OracleMouseSettings", &[1, 2]),
+    // parallax
+    ("OracleUiGeneral", &[2]),
+    // menu tips
+    ("OracleUiMainMenu", &[0]),
+    // show converted beatmaps
+    ("OracleUiSongSelect", &[0]),
+    // gameplay background blur
+    ("OracleGameplayBackground", &[1]),
+    // storyboard / video
+    ("OracleGameplayBeatmap", &[3]),
+    // HUD overlay visibility mode, replay settings overlay, leaderboard, health when you can't fail (the key overlay is wired now)
+    ("OracleGameplayHud", &[0, 1, 3, 6]),
+    // gameplay cursor during touch, Windows key
+    ("OracleGameplayInput", &[2, 3]),
+    // output device, legacy audio mode
+    ("OracleAudioDevices", &[usize::MAX]),
+    // automatic beatmap offset
+    ("OracleOffsetSettings", &[1]),
+    // threading mode, Show FPS
+    ("OracleRendererSettings", &[1, 2]),
+    ("OracleVideoSettings", &[usize::MAX]),
+    // menu cursor in screenshots
+    ("OracleScreenshotSettings", &[1]),
+];
+
+/// Drops [`LEFT_OUT`], the skin's rename / export / delete row, the Maintenance section and its sidebar button from the oracle's nodes.
+fn without_what_osu_rs_lacks(nodes: Vec<Node>) -> Vec<Node> {
+    let mut roots: Vec<String> = Vec::new();
+    for (ty, positions) in LEFT_OUT {
+        for n in nodes.iter().filter(|n| n.1 == *ty) {
+            for p in *positions {
+                roots.push(if *p == usize::MAX { n.0.clone() } else { format!("{}.1.0.{p}", n.0) });
+            }
+        }
+    }
+    for n in nodes.iter().filter(|n| n.1 == "SettingsFilterableGroup") {
+        roots.push(format!("{}.1", n.0));
+    }
+    for n in nodes.iter().filter(|n| n.1 == "OracleMaintenanceSection") {
+        roots.push(n.0.clone());
+    }
+    // the sidebar's last button (Maintenance)
+    roots.push("0.1.1.0.0.8".to_string());
+    let under = |path: &str, root: &str| path == root || path.starts_with(&format!("{root}."));
+    // for each parent path, the positions of its removed children
+    let mut gone: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for r in &roots {
+        let (parent, last) = r.rsplit_once('.').unwrap_or(("", r.as_str()));
+        gone.entry(parent.to_string()).or_default().push(last.parse().expect("path index"));
+    }
+    nodes
+        .into_iter()
+        .filter(|n| !roots.iter().any(|r| under(&n.0, r)))
+        .map(|(path, ty, text)| {
+            let segs: Vec<usize> = path.split('.').map(|x| x.parse().expect("path index")).collect();
+            let mut renumbered = Vec::with_capacity(segs.len());
+            for (k, seg) in segs.iter().enumerate() {
+                let parent = segs[..k].iter().map(|x| x.to_string()).collect::<Vec<_>>().join(".");
+                let before = gone.get(&parent).map_or(0, |g| g.iter().filter(|x| *x < seg).count());
+                renumbered.push((seg - before).to_string());
+            }
+            (renumbered.join("."), ty, text)
+        })
+        .collect()
+}
+
 /// The oracle's nodes of snapshot `index` of golden `name` as `(path, type, text)`, or `None` (with a note) when the golden is not there.
+/// Only what osu-rs's panel keeps (see [`without_what_osu_rs_lacks`]).
 fn golden_nodes(name: &str, index: usize) -> Option<Vec<Node>> {
     let golden = root().join("reference/golden/ui/settings").join(name);
     let Ok(text) = std::fs::read_to_string(&golden) else {
@@ -28,7 +106,7 @@ fn golden_nodes(name: &str, index: usize) -> Option<Vec<Node>> {
     };
     let g: serde_json::Value = serde_json::from_str(&text).expect("golden json");
     let nodes = g["snapshots"][index]["nodes"].as_array().expect("nodes");
-    Some(nodes.iter().map(|n| (n["path"].as_str().unwrap().to_string(), n["type"].as_str().unwrap().to_string(), n["text"].as_str().unwrap_or("").to_string())).collect())
+    Some(without_what_osu_rs_lacks(nodes.iter().map(|n| (n["path"].as_str().unwrap().to_string(), n["type"].as_str().unwrap().to_string(), n["text"].as_str().unwrap_or("").to_string())).collect()))
 }
 
 fn rust_nodes(s: &SettingsSlice) -> Vec<Node> {
@@ -82,14 +160,14 @@ fn the_settled_panel_has_the_oracles_nodes() {
     assert_only_known(&only_oracle, &only_rust, &reverts, "settled panel");
     assert!(changed.is_empty(), "type or text differs at {changed:?}");
     assert_eq!(oracle.len() - only_oracle.len(), rust.len() - only_rust.len(), "the nodes they share");
-    assert!(oracle.len() > 2000, "the golden has the new sections");
+    assert!(oracle.len() > 1500, "the golden has the new sections (lazer's 2350 nodes minus what the panel leaves out)");
 }
 
 /// The sidebar button of each section after the first: where it is clicked (design pixels at 1920x1080) and so which section is scrolled to.
 /// The oracle freezes sections that are off screen, so each is compared in a run that scrolled to it (the click).
-const SECTION_BUTTONS: [(usize, f64); 7] = [(2, 161.71875), (3, 226.40625), (4, 291.09375), (5, 349.3125), (6, 407.53125), (7, 472.21875), (8, 536.90625)];
+const SECTION_BUTTONS: [(usize, f64); 6] = [(2, 161.71875), (3, 226.40625), (4, 291.09375), (5, 349.3125), (6, 407.53125), (7, 472.21875)];
 
-/// PROVEN: after scrolling to it, a section's nodes are the oracle's (path, type and text), for every section after the first two.
+/// PROVEN: after scrolling to it, a section's nodes are the oracle's (path, type and text), for every section after the first two (Maintenance is not built).
 #[test]
 fn each_section_has_the_oracles_nodes_once_scrolled_to() {
     for (i, y) in SECTION_BUTTONS {
@@ -161,48 +239,43 @@ fn escape_goes_back_one_step() {
     assert!(!s.panel.is_visible(&s.tree));
 }
 
-/// With osu-rs's own items (as the app shows the panel) the Input section has lazer's Tablet subsection, in lazer's order, all disabled, and
-/// building it changes no setting. The oracle compares above run without it (`app_extras: false`).
+/// Settings osu-rs has no feature for are not in the panel at all, with osu-rs's own items too: no Tablet, no disabled rows, no Maintenance
+/// section, and the search never finds them. The key overlay (wired now, on by default) is there.
 #[test]
-fn the_tablet_subsection_is_shown_disabled_and_changes_nothing() {
+fn settings_without_a_feature_are_not_in_the_panel() {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
         skipped!(".assets/lazer has no fonts");
         return;
     }
-    let script = serde_json::json!({"events": [{"t": 100, "type": "move", "x": 119.5, "y": 161.71875}, {"t": 200, "type": "click", "button": "left"}]});
-    let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: vec![], assets, script };
+    let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: vec![], assets, script: serde_json::Value::Null };
     let mut s = SettingsSlice::with_app_extras(cfg, oracle_model(), true);
     s.run(3000.0);
     let nodes: Vec<serde_json::Value> = s.dump().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
-    let texts: Vec<&str> = nodes.iter().filter_map(|n| n["text"].as_str()).collect();
-    let captions = [
-        "Device: Tablet",
-        "Reset to full area",
-        "Conform to current game aspect ratio",
-        "X Offset",
-        "Y Offset",
-        "Rotation",
-        "0\u{ba}",
-        "270\u{ba}",
-        "Aspect Ratio",
-        "Lock aspect ratio",
-        "Width",
-        "Height",
-        "Tip pressure for click",
-    ];
-    // the captions are drawn a word at a time: compare the words
-    let words: Vec<&str> = texts.iter().flat_map(|t| t.split_whitespace()).collect();
-    let mut at = 0;
-    for c in captions {
-        let want: Vec<&str> = c.split(' ').collect();
-        let i = words[at..].windows(want.len()).position(|w| w == want.as_slice()).unwrap_or_else(|| panic!("no {c:?} after position {at}"));
-        at += i + want.len();
+    let words: std::collections::HashSet<&str> = nodes.iter().filter_map(|n| n["text"].as_str()).flat_map(|t| t.split_whitespace()).collect();
+    for gone in ["Tablet", "Maintenance", "Parallax", "Threading", "Storyboard", "Leaderboard", "Sensitivity", "Rename...", "Export"] {
+        assert!(!words.contains(gone), "{gone} is still in the panel");
     }
-    assert!(nodes.iter().any(|n| n["type"] == "TabletAreaSelection"));
-    for k in ["tablet_offset_x", "tablet_offset_y", "tablet_rotation", "tablet_aspect_ratio", "tablet_width", "tablet_height", "tablet_pressure"] {
-        assert!(s.panel.model.num(k).disabled.get(), "{k} is disabled");
+    for kept in ["Language", "Installation", "Gameplay", "Graphics", "overlay", "lighting"] {
+        assert!(words.contains(kept), "{kept} is not in the panel");
     }
-    assert!(s.panel.model.flag("tablet_aspect_lock").disabled.get());
+    assert!(nodes.iter().all(|n| !matches!(n["type"].as_str(), Some("TabletAreaSelection" | "QuickActionSettings" | "OracleMaintenanceSection" | "RenameSkinButton"))));
+    for key in ["key_overlay", "show_unicode", "cursor_rotation", "snaking_in"] {
+        assert!(!s.panel.model.flag(key).disabled.get(), "{key}");
+    }
+    assert!(s.panel.model.flag("key_overlay").get(), "the key overlay is on by default");
+    // the search does not find a removed item
+    for (word, found) in [("tablet", false), ("maintenance", false), ("parallax", false), ("overlay", true)] {
+        s.panel.type_text(&mut s.tree, word);
+        s.step(3500.0);
+        s.step(4000.0);
+        let shown = s.dump().iter().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).any(|n| n["type"] == "SettingsItemV2" && n["alpha"].as_f64().unwrap_or(1.0) > 0.0);
+        assert_eq!(shown, found, "search {word:?}");
+        for _ in 0..word.len() {
+            s.panel.backspace(&mut s.tree);
+        }
+        s.step(4500.0);
+        s.step(5000.0);
+    }
     assert!(s.panel.model.take_changes().is_empty(), "building the panel changes nothing");
 }

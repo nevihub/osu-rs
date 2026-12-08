@@ -188,3 +188,32 @@ fn legacy_hud_does_not_allocate_in_steady_state() {
 fn legacy_hud_does_not_allocate_when_values_change() {
     changing_values(HudSkin::Legacy);
 }
+
+/// The alpha of the first child (`KeyCounterDisplay.Content`) of the first node named `name`.
+fn key_content_alpha(tree: &Tree, name: &str) -> Option<f32> {
+    let mut stack = vec![tree.root()];
+    while let Some(n) = stack.pop() {
+        if tree.node(n).type_name == Some(name) {
+            return tree.node(n).children.first().map(|c| tree.node(*c).alpha);
+        }
+        stack.extend(tree.node(n).children.iter().copied());
+    }
+    None
+}
+
+/// lazer: `OsuSetting.KeyOverlay` -> `KeyCounterDisplay.ConfigVisibility`: with it on the key counters show in a normal play, not only with a
+/// replay loaded; with it off (lazer's default) a normal play hides them.
+#[test]
+fn the_key_overlay_setting_shows_the_key_counters_in_a_normal_play() {
+    let shown = |key_overlay: bool, replay_loaded: bool| {
+        let mut rig = Rig::with_setup(HudSkin::Argon, HudSetup { key_overlay, replay_loaded, ..HudSetup::default() })?;
+        for _ in 0..100 {
+            rig.frame();
+        }
+        Some(key_content_alpha(&rig.tree, "ArgonKeyCounterDisplay").expect("the key counter display is in the HUD"))
+    };
+    let (Some(off), Some(on), Some(replay)) = (shown(false, false), shown(true, false), shown(false, true)) else { return };
+    assert_eq!(off, 0.0, "lazer's default hides the counters");
+    assert_eq!(on, 1.0, "the key overlay shows them in a normal play");
+    assert_eq!(replay, 1.0, "a replay shows them whatever the setting");
+}

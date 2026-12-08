@@ -489,6 +489,16 @@ impl Game<'_, '_, '_> {
     }
 
     fn hub_event(&mut self, event: &WindowEvent) -> bool {
+        // lazer: `GlobalAction.TakeScreenshot` (F12 by default) works on every screen and overlay (settings, mod select, the notification panel,
+        // dialogs, the toasts), so it is taken before any of them can swallow it.
+        if let WindowEvent::KeyboardInput { event: ke, .. } = event
+            && let Some(take) = screenshot_key(ke.physical_key, crate::keys::active().screenshot, self.mods.control_key(), crate::lazer_settings::is_listening_for_key(), ke.state == ElementState::Pressed, ke.repeat)
+        {
+            if take {
+                crate::screenshot::request();
+            }
+            return true;
+        }
         // the update notifications sit above everything: a press on a toast is theirs
         if crate::updater::route(event) {
             return true;
@@ -583,12 +593,6 @@ impl Game<'_, '_, '_> {
                     PhysicalKey::Code(KeyCode::KeyD) if self.mods.control_key() && self.mods.shift_key() => {
                         if pressed && !ke.repeat {
                             self.export_diagnostics();
-                        }
-                        true
-                    }
-                    PhysicalKey::Code(code) if code == crate::keys::active().screenshot && !self.mods.control_key() => {
-                        if pressed && !ke.repeat {
-                            crate::screenshot::request();
                         }
                         true
                     }
@@ -1363,6 +1367,44 @@ mod cursor_tests {
         assert!(cursor_after_options(Some(true), true));
         assert!(!cursor_after_options(Some(false), false));
         assert!(cursor_after_options(None, false));
+    }
+}
+
+/// The screenshot key (`GlobalAction.TakeScreenshot`): `None` when the event is not it (or a key binding row waits for its key, which takes every
+/// key), `Some(true)` for the press that takes a picture, `Some(false)` for the release and the repeats, which are swallowed.
+fn screenshot_key(key: PhysicalKey, screenshot: KeyCode, ctrl: bool, listening: bool, pressed: bool, repeat: bool) -> Option<bool> {
+    (key == PhysicalKey::Code(screenshot) && !ctrl && !listening).then_some(pressed && !repeat)
+}
+
+#[cfg(test)]
+mod screenshot_key_tests {
+    use super::screenshot_key;
+    use winit::keyboard::{KeyCode, PhysicalKey};
+
+    const F12: PhysicalKey = PhysicalKey::Code(KeyCode::F12);
+
+    #[test]
+    fn the_press_takes_a_picture_wherever_the_game_is() {
+        assert_eq!(screenshot_key(F12, KeyCode::F12, false, false, true, false), Some(true));
+    }
+
+    #[test]
+    fn release_and_repeat_are_swallowed_without_a_picture() {
+        assert_eq!(screenshot_key(F12, KeyCode::F12, false, false, false, false), Some(false));
+        assert_eq!(screenshot_key(F12, KeyCode::F12, false, false, true, true), Some(false));
+    }
+
+    #[test]
+    fn a_waiting_key_binding_row_gets_the_key() {
+        assert_eq!(screenshot_key(F12, KeyCode::F12, false, true, true, false), None);
+    }
+
+    #[test]
+    fn other_keys_and_ctrl_are_not_it() {
+        assert_eq!(screenshot_key(PhysicalKey::Code(KeyCode::F11), KeyCode::F12, false, false, true, false), None);
+        assert_eq!(screenshot_key(F12, KeyCode::F12, true, false, true, false), None);
+        // a rebound screenshot key
+        assert_eq!(screenshot_key(PhysicalKey::Code(KeyCode::F9), KeyCode::F9, false, false, true, false), Some(true));
     }
 }
 

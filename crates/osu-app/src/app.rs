@@ -2783,6 +2783,10 @@ impl App {
                 {
                     self.winit_event(InputKind::Button { button: which, down });
                 }
+                // lazer: `SkipOverlay`'s button: a click on it skips the intro (the same skip as the skip key)
+                if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.lazer_hud.as_ref().is_some_and(|h| h.skip_button_hit(self.pointer)) {
+                    self.skip_intro();
+                }
                 if down && which == Button::MouseLeft && self.screen != PlayPhase::Play {
                     // The click that chooses something is down already: what the choice starts goes on with it held.
                     if self.mouse_buttons && self.play && self.replay.is_none() {

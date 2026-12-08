@@ -44,6 +44,7 @@ mod song_select_details;
 mod song_select_dropdown;
 mod song_select_drag;
 mod song_select_score_menu;
+mod skip_overlay;
 mod song_select_footer;
 mod song_select_options;
 mod song_select_logic;

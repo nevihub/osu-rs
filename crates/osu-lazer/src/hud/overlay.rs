@@ -208,7 +208,7 @@ impl Hud {
         tree.set_spacing(top_left, v2(5.0, 5.0));
 
         // TopRightElements: `ModDisplay = CreateModsContainer()`
-        let mod_display = ModDisplay::add(tree, top_right, &cfg.setup.mods, &cfg.textures, cfg.setup.replay_loaded);
+        let mod_display = ModDisplay::add(tree, top_right, &cfg.setup.mods, &cfg.textures, cfg.setup.replay_loaded || cfg.setup.key_overlay);
 
         // the skin's containers: SkinnableContainer.Reload wraps the skin's `DefaultSkinComponentsContainer`
         let main_content = composite(tree, main_components, "DefaultSkinComponentsContainer");
@@ -235,7 +235,7 @@ impl Hud {
                 let pp = PerformancePointsCounter::add(tree, main_content, cfg.counter_stores);
                 tree.set_scale(pp.root, v2(0.8, 0.8));
                 let song_progress = SongProgress::add(tree, main_content, &mut uprights, &cfg.setup);
-                let key_counter = KeyCounterDisplay::add(tree, main_content, &mut uprights, &mut circulars, cfg.setup.replay_loaded);
+                let key_counter = KeyCounterDisplay::add(tree, main_content, &mut uprights, &mut circulars, cfg.setup.replay_loaded || cfg.setup.key_overlay);
                 let list = vec![wedge0, wedge1, score.root, health.root, health_line, accuracy.root, pp.root, song_progress.root, key_counter.root];
                 // `with a ruleset` follows below; the combo counter is part of it
                 let combo = ComboCounter::add(tree, ruleset_content, cfg.counter_stores);
@@ -275,7 +275,7 @@ impl Hud {
                 let list = vec![score.root, accuracy.root, song_progress.root, health.root];
                 // OsuLegacySkinTransformer.GetDrawableComponent, MainHUDComponents with the osu! ruleset
                 let combo = LegacyComboCounter::add(tree, ruleset_content, &skin.combo_font);
-                let key_counter = LegacyKeyCounterDisplay::add(tree, ruleset_content, &mut uprights, skin, cfg.setup.replay_loaded);
+                let key_counter = LegacyKeyCounterDisplay::add(tree, ruleset_content, &mut uprights, skin, cfg.setup.replay_loaded || cfg.setup.key_overlay);
                 let spectators = SpectatorList::add(tree, ruleset_content);
                 let leaderboard = GameplayLeaderboard::add(tree, ruleset_content, &cfg.setup, &cfg.textures);
                 gameplay_leaderboard = Some(leaderboard);
@@ -366,7 +366,7 @@ impl Hud {
         }
         self.break_overlay.pre_update(tree, now, elapsed, s.accuracy, s.miss_count);
         if let Some(skip) = &mut self.skip {
-            skip.pre_update(tree, now, elapsed);
+            skip.pre_update(tree, now, elapsed, frame.cursor);
         }
         // lazer: GameplayScoreCounter.updateDisplayScore: `scoreProcessor.GetDisplayScore(scoreDisplayMode.Value)`
         let shown_score = if self.classic_score { s.classic_score } else { s.total_score };

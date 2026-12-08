@@ -3,9 +3,9 @@
 //! lazer: osu.Game/Screens/Play/SkipOverlay.cs SkipOverlay, SkipOverlay.FadeContainer, SkipOverlay.ButtonContainer, SkipOverlay.Button,
 //! osu.Game/Screens/Ranking/AspectContainer.cs, osu.Game/Screens/Play/Player.cs (`CreateSkipOverlay(DrawableRuleset.GameplayStartTime)`)
 //!
-//! Shortcuts: no pointer or key input reaches the HUD yet (hover, click, the `SkipCutscene` key, `SkipWhenReady`, the hover and press
-//! animations of the button and the hover-keeps-visible rule of `FadeContainer` are not modelled; `HoverClickSounds` is a node without a
-//! handler), the chevron glyphs are not drawn (`SpriteIcon`), and the outro overlay (`GameplayState.Storyboard.LatestEventTime` is
+//! Pointer: a move of the cursor shows the faded button again (`OnMouseMove`) and a cursor over the strip keeps it from hiding (`FadeContainer.
+//! TriggerShow`'s `IsHovered`); [`SkipOverlay::hit`] says where a click skips. Shortcuts: the `SkipCutscene` key and `SkipWhenReady` are the host's,
+//! the hover and press animations of the button are not modelled (`HoverClickSounds` is a node without a handler), the chevron glyphs are not drawn (`SpriteIcon`), and the outro overlay (`GameplayState.Storyboard.LatestEventTime` is
 //! absent offline, so it expires at once) is not built. Upgrade with input.
 
 use super::util::*;
@@ -25,6 +25,9 @@ pub struct SkipOverlay {
     display_time: f64,
     next_hide_time: Option<f64>,
     in_skip_period: Option<bool>,
+    /// `FadeContainer.State` is `Visible`
+    visible: bool,
+    last_cursor: Option<Vec2>,
 }
 
 fn colour_normal() -> Color4 {
@@ -130,17 +133,31 @@ impl SkipOverlay {
             // FadeContainer alpha at gameplay 1000 and 1200 ms (`reference/golden/ui/hud-skip`) is a fade-out that began at 996 ms.
             next_hide_time: Some(load_time + 1000.0),
             in_skip_period: None,
+            visible: true,
+            last_cursor: None,
         })
     }
 
     /// `SkipOverlay.Update` and `FadeContainer.Update`, before `Tree::update`.
     // lazer: SkipOverlay.Update, SkipOverlay.FadeContainer.Update
-    pub fn pre_update(&mut self, tree: &mut Tree, now: f64, elapsed: f64) {
+    pub fn pre_update(&mut self, tree: &mut Tree, now: f64, elapsed: f64, cursor: Vec2) {
+        // OnMouseMove: `if (inSkipPeriod.Value && !e.HasAnyButtonPressed) FadingContent.TriggerShow()`
+        let moved = self.last_cursor.is_some_and(|c| c != cursor);
+        self.last_cursor = Some(cursor);
+        if moved && self.in_skip_period == Some(true) {
+            // FadeContainer.TriggerShow: `Show()`, then hide in a second unless the pointer is over it
+            if !self.visible {
+                tree.apply_op(self.fading_content, Op::FadeIn { duration: 500.0, easing: Easing::OutExpo });
+                self.visible = true;
+            }
+            self.next_hide_time = if self.rect_has(tree, cursor) { None } else { Some(now + 1000.0) };
+        }
         if let Some(t) = self.next_hide_time
             && t <= now
         {
             // FadeContainer.Hide: `State = Hidden` -> `FadeOut(1000, OutExpo)`
             tree.apply_op(self.fading_content, Op::FadeOut { duration: 1000.0, easing: Easing::OutExpo });
+            self.visible = false;
             self.next_hide_time = None;
         }
         let fade_out_begin_time = self.start_time - MINIMUM_SKIP_TIME;
@@ -154,6 +171,17 @@ impl SkipOverlay {
             let op = if in_skip_period { Op::FadeIn { duration: FADE_TIME, easing: Easing::None } } else { Op::FadeOut { duration: FADE_TIME, easing: Easing::None } };
             tree.apply_op(self.button_container, op);
         }
+    }
+
+    fn rect_has(&self, tree: &Tree, p: Vec2) -> bool {
+        let r = tree.screen_space_draw_quad(self.root).aabb_float();
+        p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h
+    }
+
+    /// Whether a click at `p` (window pixels) presses the button: in the skip period (`Button.Enabled`), over the strip (the button fills it; the
+    /// faded container still takes the pointer, `FadeContainer.IsPresent`). The click then skips (`RequestSkip`).
+    pub fn hit(&self, tree: &Tree, p: Vec2) -> bool {
+        self.in_skip_period == Some(true) && self.rect_has(tree, p)
     }
 
     /// `AspectContainer.Update`: `Width = DrawHeight`, after `Tree::update`. Returns whether width changed.

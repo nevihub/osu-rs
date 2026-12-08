@@ -455,6 +455,11 @@ impl LazerHud {
         self.built.as_ref().is_some_and(|b| b.hud.hold.hit(&self.tree, v2(p[0], p[1]), always_show))
     }
 
+    /// Whether a click at `p` (window pixels) presses the on-screen Skip button (`SkipOverlay`: in the skip period, over its strip).
+    pub fn skip_button_hit(&self, p: [f32; 2]) -> bool {
+        self.built.as_ref().is_some_and(|b| b.hud.skip.as_ref().is_some_and(|s| s.hit(&self.tree, v2(p[0], p[1]))))
+    }
+
     /// The tree, for tests.
     pub fn tree(&self) -> &Tree {
         &self.tree
@@ -522,6 +527,7 @@ impl LazerHud {
         }
         let setup = HudSetup {
             replay_loaded: v.auto,
+            key_overlay: crate::settings::key_overlay(),
             first_hit_time: pf.first_hit_ms(),
             last_hit_time: pf.end_ms(),
             objects,

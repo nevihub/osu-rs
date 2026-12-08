@@ -103,6 +103,7 @@ fn simulate(map_name: &str, root: &Path) -> Play {
     let objects: Vec<(f64, f64)> = playable.objects.iter().map(|o| (o.start_time, o.end_time)).collect();
     let setup = HudSetup {
         replay_loaded: true,
+        key_overlay: false,
         first_hit_time: objects.first().map(|o| o.0).unwrap_or(0.0),
         last_hit_time: objects.last().map(|o| o.1).unwrap_or(0.0),
         objects,

@@ -238,7 +238,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("storyboard", true, false),
     // the HUD's options are fixed at lazer's defaults
     flag_spec("replay_overlay", true, false),
-    flag_spec("key_overlay", false, false),
+    // lazer: `OsuSetting.KeyOverlay` (default off in lazer; osu-rs's default is on, the player's choice): the key counter shows in every play
+    flag_spec("key_overlay", true, true),
     flag_spec("leaderboard", true, false),
     // HoldForMenuButton.HoldButton: Esc or the HUD button has to be held for the hold delay
     flag_spec("require_hold", false, true),
@@ -270,9 +271,6 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("cursor_ripples", false, true),
     // osu-rs: lazer has no such setting (it logs in). Off: osu-rs makes no network request. Shown only with `app_extras`.
     flag_spec("online_downloads", false, true),
-    // Input > Tablet: osu-rs has no tablet driver (the user decided), so the whole subsection is shown disabled
-    // lazer: TabletSettings.aspectLock `new BindableBool()`
-    flag_spec("tablet_aspect_lock", false, false),
 ];
 
 pub const NUMS: &[NumSpec] = &[
@@ -297,17 +295,6 @@ pub const NUMS: &[NumSpec] = &[
     num_spec("scaling_size_x", 0.8, 0.2, 1.0, 0.01, true, true),
     num_spec("scaling_size_y", 0.8, 0.2, 1.0, 0.01, true, true),
     num_spec("scaling_dim", 0.9, 0.5, 1.0, 0.01, true, true),
-    // Input > Tablet (no tablet driver). lazer: TabletSettings's bindables in the no-tablet state: offsets and sizes are `BindableNumber<float>`
-    // with a `MinValue` and no `MaxValue` (it is set from `TabletInfo.Size` once a tablet is found); the handler's bindables start at zero.
-    num_spec("tablet_offset_x", 0.0, 0.0, f32::MAX as f64, 0.01, true, false),
-    num_spec("tablet_offset_y", 0.0, 0.0, f32::MAX as f64, 0.01, true, false),
-    num_spec("tablet_rotation", 0.0, 0.0, 360.0, 1.0, true, false),
-    // `BindableFloat(1) { MinValue = 1 / (32f / 9), MaxValue = 32f / 9, Precision = 0.01f }`
-    num_spec("tablet_aspect_ratio", 1.0, 1.0 / (32.0 / 9.0), 32.0 / 9.0, 0.01, true, false),
-    // shortcut: the width and height of the untouched controls are taken as the `MinValue` of 10 (LEAD: the clamp of the 0 the handler starts with), when a tablet driver exists
-    num_spec("tablet_width", 10.0, 10.0, f32::MAX as f64, 0.01, true, false),
-    num_spec("tablet_height", 10.0, 10.0, f32::MAX as f64, 0.01, true, false),
-    num_spec("tablet_pressure", 0.0, 0.0, 1.0, 0.005, true, false),
 ];
 
 pub const CHOICES: &[ChoiceSpec] = &[
@@ -377,6 +364,21 @@ pub struct SettingsModel {
 }
 
 impl SettingsModel {
+    /// Whether osu-rs has the feature behind the check box `key`: the panel leaves a setting out when it has not.
+    pub fn flag_available(&self, key: &str) -> bool {
+        FLAGS.iter().find(|f| f.key == key).unwrap_or_else(|| panic!("no flag setting {key}")).available
+    }
+
+    /// As [`SettingsModel::flag_available`], for a slider.
+    pub fn num_available(&self, key: &str) -> bool {
+        NUMS.iter().find(|n| n.key == key).unwrap_or_else(|| panic!("no number setting {key}")).available
+    }
+
+    /// As [`SettingsModel::flag_available`], for a dropdown.
+    pub fn choice_available(&self, key: &str) -> bool {
+        CHOICES.iter().find(|c| c.key == key).unwrap_or_else(|| panic!("no choice setting {key}")).available
+    }
+
     /// The check box setting `key` of [`FLAGS`].
     pub fn flag(&self, key: &str) -> Rc<Flag> {
         self.flags.get(key).unwrap_or_else(|| panic!("no flag setting {key}")).clone()
