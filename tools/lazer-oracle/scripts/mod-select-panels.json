@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "note": "mod select, panels, dimming, hotkeys and footer (target mod-select, 1920x1080): Tab takes the focus off the search box (it starts active), E (Sequential style: the third mod of the first column, Half Time), F (Double Time, which takes Half Time out), A (Hard Rock dims Easy), Q (Easy while Hard Rock is on), Z (Autoplay dims the automation and ranking mods), Z again, Q again, A again; then the customisation panel is opened (Customise header) and the rate slider clicked (Double Time at about 1.79x: the footer's rate and BPM roll), the pointer rests over the BPM display (its tooltip).",
+  "events": [
+    { "t": 3000, "type": "key", "key": "Tab", "note": "the search box lets go of the focus" },
+    { "t": 4000, "type": "key", "key": "E", "note": "Half Time" },
+    { "t": 5500, "type": "key", "key": "F", "note": "Double Time (Half Time is incompatible and goes)" },
+    { "t": 7000, "type": "key", "key": "A", "note": "Hard Rock" },
+    { "t": 8500, "type": "key", "key": "Q", "note": "Easy, incompatible with Hard Rock" },
+    { "t": 10000, "type": "key", "key": "Z", "note": "Autoplay" },
+    { "t": 11500, "type": "key", "key": "Z", "note": "Autoplay off" },
+    { "t": 12500, "type": "key", "key": "Q", "note": "Easy again" },
+    { "t": 13500, "type": "key", "key": "A", "note": "Hard Rock off" },
+    { "t": 14500, "type": "move", "x": 1498, "y": 168, "note": "over the Customise header" },
+    { "t": 14600, "type": "click", "button": "left", "note": "expand the customisation panel" },
+    { "t": 15600, "type": "move", "x": 1627, "y": 312, "note": "over the rate slider" },
+    { "t": 15700, "type": "click", "button": "left", "note": "set the rate by clicking the bar" },
+    { "t": 17000, "type": "move", "x": 1377, "y": 1028, "note": "over the first attribute display" },
+    { "t": 18500, "type": "move", "x": 1523, "y": 1028, "note": "over the third attribute display" }
+  ]
+}

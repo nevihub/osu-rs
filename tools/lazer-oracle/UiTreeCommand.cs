@@ -1062,6 +1062,11 @@ namespace LazerOracle
                     {
                         // lazer's UserModSelectOverlay (the one the song select owns) with the ScreenFooter it registers its footer content in, over a plain game:
                         // the overlay is shown while the clock is still frozen (deferredPush), so the column panels have loaded when time 0 starts
+                        // ORACLE_MOD_HOTKEYS=classic and ORACLE_MOD_SEARCH_FOCUS=off set the two mod select settings of the settings panel (defaults: Sequential, on)
+                        if (Environment.GetEnvironmentVariable("ORACLE_MOD_HOTKEYS") is { } hotkeys)
+                            LocalConfig.SetValue(OsuSetting.ModSelectHotkeyStyle, Enum.Parse<osu.Game.Overlays.Mods.Input.ModSelectHotkeyStyle>(hotkeys, true));
+                        if (Environment.GetEnvironmentVariable("ORACLE_MOD_SEARCH_FOCUS") is { } focus)
+                            LocalConfig.SetValue(OsuSetting.ModSelectTextSearchStartsActive, !string.Equals(focus, "off", StringComparison.OrdinalIgnoreCase));
                         var footer = new osu.Game.Screens.Footer.ScreenFooter();
                         var overlay = new osu.Game.Overlays.Mods.UserModSelectOverlay();
                         var notifications = new osu.Game.Overlays.NotificationOverlay();

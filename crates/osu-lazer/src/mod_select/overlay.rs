@@ -835,6 +835,8 @@ impl ModSelect {
                 };
                 // osu-rs: a Fun mod looks like an incompatible one (grey) all the time
                 self.columns[ci].panels[pi].update(tree, active[idx], incompatible || self.selection.borrow().is_unavailable(def));
+                let extended = crate::song_select::footer_mods::extended_information(&self.selection.borrow().states[idx]);
+                self.columns[ci].panels[pi].set_extended_information(tree, &extended);
             }
         }
         // the scrolls, with `ScrollbarOverlapsContent = false`

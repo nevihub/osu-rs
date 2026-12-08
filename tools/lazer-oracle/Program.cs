@@ -224,6 +224,8 @@ namespace LazerOracle
 
                 case "mods": ModsCommand.Run(outPath()); return 0;
 
+                case "mod-text": ModTextCommand.Run(outPath()); return 0;
+
                 case "stars": StarsCommand.Run(onePositional("map file"), outPath()); return 0;
 
                 case "perf": PerfCommand.Run(onePositional("map file"), outPath()); return 0;

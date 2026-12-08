@@ -36,9 +36,11 @@ pub fn lighten(c: Color4, amount: f32) -> Color4 {
     multiply(c, 1.0 + amount)
 }
 
-/// framework: `Interpolation.ValueAt<Colour4>(0.1f, Colour4.Black, colour, 0, 1)`
+/// lazer: `Interpolation.ValueAt<Colour4>(t, Colour4.Black, colour, 0, 1)`: the mix is made in linear space (`ToLinear`, lerp, `ToSRGB`).
+// lazer: osu.Framework/Utils/Interpolation.cs Interpolation.ValueAt(Colour4)
 fn mix_black(c: Color4, t: f32) -> Color4 {
-    Color4::new(c.r * t, c.g * t, c.b * t, 1.0 + (c.a - 1.0) * t)
+    let l = c.to_linear();
+    Color4::new(l.r * t, l.g * t, l.b * t, 1.0 + t * (c.a - 1.0)).to_srgb()
 }
 
 pub fn pad(top: f32, right: f32, bottom: f32, left: f32) -> MarginPadding {
@@ -245,6 +247,8 @@ pub struct ModPanel {
     accent: Color4,
     provider: OverlayColourProvider,
     shown: Option<PanelLook>,
+    /// the text of the switch's extended content (`Mod.ExtendedIconInformation`), as last set
+    extended: String,
     /// `ModState.Visible` (`MatchingTextFilter && ValidForSelection`)
     pub visible: bool,
     preselected: bool,
@@ -366,7 +370,7 @@ pub fn add_panel_with(tree: &mut Tree, input: &mut InputManager, parent: NodeId,
             }),
         );
     }
-    let mut panel = ModPanel { root, def, idle_w, expanded_w, shortcut, input: input_state, content, background, switch_container, main_content, text_background, text_flow, small, accent, provider: p, shown: None, visible: true, preselected: false };
+    let mut panel = ModPanel { root, def, idle_w, expanded_w, shortcut, input: input_state, content, background, switch_container, main_content, text_background, text_flow, small, accent, provider: p, shown: None, extended: String::new(), visible: true, preselected: false };
     panel.apply(tree, PanelLook { active: false, incompatible: false, hovered: false, mouse_down: false }, 0.0);
     panel
 }
@@ -386,6 +390,18 @@ impl ModPanel {
         if self.visible != visible {
             self.visible = visible;
             tree.apply_op(self.root, Op::FadeTo { alpha: if visible { 1.0 } else { 0.0 }, duration: 0.0, easing: Easing::None });
+        }
+    }
+
+    /// lazer: `ModSwitchTiny.updateExtendedInformation`: the extended content's text follows the mod's `ExtendedIconInformation` (the content itself stays
+    /// hidden in a panel, `showExtendedInformation` is false there).
+    pub fn set_extended_information(&mut self, tree: &mut Tree, text: &str) {
+        if self.extended == text {
+            return;
+        }
+        self.extended = text.to_string();
+        if let Some(small) = &self.small {
+            tree.set_text(small.tiny.extended_text, text);
         }
     }
 

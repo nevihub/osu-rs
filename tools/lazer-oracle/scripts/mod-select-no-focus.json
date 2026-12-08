@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "note": "mod select with ORACLE_MOD_SEARCH_FOCUS=off (ModSelectTextSearchStartsActive false; target mod-select, 1920x1080): the search box does not take the focus when the overlay opens, so E (Sequential: Half Time) and again E go to the hotkeys; Tab gives the box the focus, then 'e' 'z' are typed and filter the list.",
+  "events": [
+    {
+      "t": 3000,
+      "type": "key",
+      "key": "E",
+      "note": "Half Time"
+    },
+    {
+      "t": 4000,
+      "type": "key",
+      "key": "E",
+      "note": "Half Time off"
+    },
+    {
+      "t": 5000,
+      "type": "key",
+      "key": "Tab",
+      "note": "focus the search box"
+    },
+    {
+      "t": 6000,
+      "type": "text",
+      "text": "e"
+    },
+    {
+      "t": 6000,
+      "type": "key_down",
+      "key": "E"
+    },
+    {
+      "t": 6060,
+      "type": "key_up",
+      "key": "E"
+    },
+    {
+      "t": 6500,
+      "type": "text",
+      "text": "z"
+    },
+    {
+      "t": 6500,
+      "type": "key_down",
+      "key": "Z"
+    },
+    {
+      "t": 6560,
+      "type": "key_up",
+      "key": "Z"
+    }
+  ]
+}

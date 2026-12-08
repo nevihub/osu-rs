@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "note": "mod select with ORACLE_MOD_HOTKEYS=classic (target mod-select, 1920x1080): Tab takes the focus off the search box, D, D, D (Double Time, Nightcore, neither), Shift+D (the last of the cycle), D to clear, E, E (Half Time, Daycore), S, S (Sudden Death, Perfect), Z (Relax), Shift+Z (back).",
+  "events": [
+    { "t": 3000, "type": "key", "key": "Tab" },
+    { "t": 4000, "type": "key", "key": "D" },
+    { "t": 5000, "type": "key", "key": "D" },
+    { "t": 6000, "type": "key", "key": "D" },
+    { "t": 7000, "type": "key_down", "key": "LShift" },
+    { "t": 7100, "type": "key", "key": "D" },
+    { "t": 7200, "type": "key_up", "key": "LShift" },
+    { "t": 8000, "type": "key", "key": "D" },
+    { "t": 9000, "type": "key", "key": "E" },
+    { "t": 10000, "type": "key", "key": "E" },
+    { "t": 11000, "type": "key", "key": "S" },
+    { "t": 12000, "type": "key", "key": "S" },
+    { "t": 13000, "type": "key", "key": "Z" },
+    { "t": 14000, "type": "key_down", "key": "LShift" },
+    { "t": 14100, "type": "key", "key": "Z" },
+    { "t": 14200, "type": "key_up", "key": "LShift" }
+  ]
+}

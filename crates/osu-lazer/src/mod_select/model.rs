@@ -277,27 +277,28 @@ impl Mod {
     }
 }
 
-/// lazer: `Mod.GetSettingTooltipText` (`bindable.ToString()`, "On" / "Off" for a bool)
+/// lazer: `Mod.GetSettingTooltipText` (`bindable.ToString()`, "On" / "Off" for a bool). A `BindableDouble` and `BindableFloat` print with
+/// the format `0.0###` (`BindableDouble.ToString`), a `BindableInt` and the difficulty and seed bindables with the default one.
+// shortcut: the rounding of the fourth decimal uses Rust's rounding of the binary value where .NET's custom format works on 15 (float: 7) digits, a difference only on an exact tie; upgrade when a setting has a step finer than 0.001
 pub fn setting_text(kind: &SettingKind, v: &SettingValue) -> String {
     match (kind, v) {
         (_, SettingValue::Bool(b)) => (if *b { "On" } else { "Off" }).to_string(),
         (_, SettingValue::Int(i)) => i.to_string(),
-        (_, SettingValue::Float(f)) => format_number(*f as f64),
-        (_, SettingValue::Double(d)) => format_number(*d),
+        (_, SettingValue::Float(f)) => format_bindable_number(*f as f64),
+        (_, SettingValue::Double(d)) => format_bindable_number(*d),
         (SettingKind::Enum { values, .. }, SettingValue::Enum(i)) => values[*i].to_string(),
-        (_, SettingValue::Difficulty(d)) => d.map_or("null".into(), |d| format_number(d as f64)),
-        (_, SettingValue::Seed(s)) => s.map_or("null".into(), |s| s.to_string()),
+        // `DifficultyBindable` is a `BindableNumber<float?>`: the default `float?` text, the shortest one that reads back
+        (_, SettingValue::Difficulty(d)) => d.map_or(String::new(), |d| format!("{d}")),
+        (_, SettingValue::Seed(s)) => s.map_or(String::new(), |s| s.to_string()),
         _ => String::new(),
     }
 }
 
-fn format_number(v: f64) -> String {
-    // C# `double.ToString()` (round-trip shortest) of a value that is not an integer; an integer prints without the point
-    if v == v.trunc() {
-        format!("{}", v as i64)
-    } else {
-        format!("{v}")
-    }
+/// .NET's `0.0###`: at least one decimal, at most four, trailing zeros dropped.
+fn format_bindable_number(v: f64) -> String {
+    let text = format!("{v:.4}");
+    let trimmed = text.trim_end_matches('0');
+    if trimmed.ends_with('.') { format!("{trimmed}0") } else { trimmed.to_string() }
 }
 
 /// lazer: ModUtils.CheckCompatibleSet. `Some(invalid)`: the mods (indices into `mods`) that are not allowed, in lazer's order, with repeats.

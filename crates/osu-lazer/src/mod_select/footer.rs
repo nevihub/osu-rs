@@ -48,6 +48,8 @@ struct AttributeDisplay {
     /// `VerticalAttributeDisplay.TooltipContent`
     tooltip: AttributeTooltipSource,
     label: NodeId,
+    /// the `EffectCounter` node: `VerticalAttributeDisplay.updateTextColor` colours it (`counter.Colour`), not its text
+    counter: NodeId,
     value: NodeId,
     /// `EffectCounter` (`RollingCounter<double>`, `RollingDuration` 250, `OutQuad`)
     rolling: Rolling,
@@ -254,7 +256,7 @@ impl ModFooter {
             let value = text(tree, c, "", font(Typeface::Torus, 18.0, FontWeight::SemiBold));
             let tooltip = AttributeTooltipSource::new();
             tree.set_tooltip(d, Some(tooltip.provider()));
-            attributes.push(AttributeDisplay { root: d, tooltip, label, value, rolling: Rolling::new(0.0, false) });
+            attributes.push(AttributeDisplay { root: d, tooltip, label, counter: c, value, rolling: Rolling::new(0.0, false) });
         }
         let mut footer = ModFooter {
             root,
@@ -396,7 +398,7 @@ impl ModFooter {
                 for_mod_type(ModType::DifficultyIncrease)
             };
             tree.set_colour(d.label, col(c));
-            tree.set_colour(d.value, col(c));
+            tree.set_colour(d.counter, col(c));
             let _ = d.root;
             d.tooltip.set(Some(a));
         }
