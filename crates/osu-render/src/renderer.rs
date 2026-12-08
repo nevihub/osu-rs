@@ -906,6 +906,22 @@ impl Renderer {
         result
     }
 
+    /// Frees the pictures whose last owner dropped (see [`UiImageLease`](crate::UiImageLease)): their atlas share or own texture,
+    /// then their pixels. Once per frame, before the frame's pictures are uploaded; one atomic load when nothing was dropped.
+    pub fn release_dropped_ui_images(&mut self) {
+        for h in crate::registry::take_released() {
+            if let Some(ui) = &mut self.ui_gpu {
+                ui.remove_image(&mut self.builder.ui_rects, h);
+            }
+            crate::registry::unregister_ui_image(crate::UiImage(h));
+        }
+    }
+
+    /// (atlas pages made, pictures with a texture of their own made) of the UI atlas now.
+    pub fn ui_atlas_counts(&self) -> (usize, usize) {
+        self.ui_gpu.as_ref().map_or((0, 0), |ui| ui.atlas.counts())
+    }
+
     fn prepare_ui(&mut self, scene: &Scene) {
         if self.ui_gpu.is_none()
             && let Some(h) = self.ui_pending.take()
@@ -1782,6 +1798,7 @@ impl Renderer {
                 self.upload_lazy(h);
             }
         }
+        self.release_dropped_ui_images();
         if scene.ui.quads > 0 {
             self.prepare_ui(scene);
         }
@@ -2286,6 +2303,30 @@ mod timer_tests {
             assert!(r.builder.ui_rects[image.0 as usize].is_some());
         }
         assert!(r.builder.ui_rects[unrelated.0 as usize].is_none());
+    }
+
+    #[test]
+    fn a_dropped_lease_frees_its_picture_at_the_next_frame() {
+        use crate::{Corners, UiQuad, UiTexture};
+        let mut r = pollster::block_on(Renderer::new_offscreen(8, 8, RenderConfig::default())).expect("offscreen renderer");
+        let quad = Corners { tl: [0.0, 0.0], tr: [8.0, 0.0], bl: [0.0, 8.0], br: [8.0, 8.0] };
+        let draw = |r: &mut Renderer, image| {
+            let mut scene = Scene::new();
+            scene.ui_quad(&UiQuad::new(UiTexture::Image(image), quad, Corners::splat([1.0; 4])));
+            r.render(&scene).unwrap();
+        };
+        let large = crate::register_ui_image_large(vec![255; 40 * 10 * 4], 40, 10).unwrap();
+        let small = crate::register_ui_image_leased(crate::UiStore::Textures, None, vec![255; 4 * 4 * 4], 4, 4, crate::Wrap::None, crate::Wrap::None).unwrap();
+        draw(&mut r, large.image());
+        draw(&mut r, small.image());
+        assert_eq!(r.ui_atlas_counts(), (1, 1));
+        let (before, _) = crate::ui_registry_stats();
+        drop(large);
+        drop(small);
+        assert_eq!(r.ui_atlas_counts(), (1, 1), "nothing is freed until a frame runs");
+        r.render(&Scene::new()).unwrap();
+        assert_eq!(r.ui_atlas_counts(), (0, 0));
+        assert!(crate::ui_registry_stats().0 + 2 <= before);
     }
 
     #[test]

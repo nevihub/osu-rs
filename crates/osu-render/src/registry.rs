@@ -103,6 +103,9 @@ pub fn register_ui_image(rgba: Vec<u8>, w: u32, h: u32) -> Option<crate::UiImage
 /// knows takes the recorded place. `wrap_s` and `wrap_t` are the wrap modes of the texture (they decide the padding).
 /// Returns `None` for a wrong buffer size. A picture an atlas page cannot hold (more than 976 pixels on a side) gets a texture of
 /// its own at its full size, as the framework gives such a texture no atlas (`TextureStore.Get`); it takes no atlas place.
+///
+/// The picture stays for the whole session (game icons, glyphs, lazer's resources). For a picture that goes away, see
+/// [`register_ui_image_leased`] and [`register_ui_image_large`].
 pub fn register_ui_image_in(
     store: crate::UiStore,
     name: Option<&str>,
@@ -116,8 +119,12 @@ pub fn register_ui_image_in(
         return None;
     }
     let place = crate::ui_place::place(store, name, w, h)?;
+    push_ui_image(UiImageData { rgba, w, h, wrap_s, wrap_t, place })
+}
+
+fn push_ui_image(data: UiImageData) -> Option<crate::UiImage> {
     let mut g = ui_images().lock().ok()?;
-    g.push(Some(Arc::new(UiImageData { rgba, w, h, wrap_s, wrap_t, place })));
+    g.push(Some(Arc::new(data)));
     let image = crate::UiImage(g.len() as u32 - 1);
     UI_REGISTRATIONS.with(|slot| {
         if let Some(images) = slot.borrow_mut().as_mut() {
@@ -125,6 +132,80 @@ pub fn register_ui_image_in(
         }
     });
     Some(image)
+}
+
+/// The owner of a UI picture that goes away: when the last owner drops it, the picture is queued for release, and the next frame
+/// of every renderer frees what it holds (the pixels, the atlas count, a texture of its own). Nothing is freed mid-frame: the
+/// queue is drained once, before a frame's pictures are uploaded.
+///
+/// lazer: `TextureWithRefCount` / `LargeTextureStore` (a texture is purged when every consumer let go), `Skin.Dispose` (a skin's
+/// texture store is disposed with the skin).
+#[derive(Debug)]
+pub struct UiImageLease(crate::UiImage);
+
+impl UiImageLease {
+    pub fn image(&self) -> crate::UiImage {
+        self.0
+    }
+}
+
+impl Drop for UiImageLease {
+    fn drop(&mut self) {
+        if let Ok(mut q) = release_queue().lock() {
+            q.push(self.0.0);
+            RELEASE_PENDING.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn release_queue() -> &'static Mutex<Vec<u32>> {
+    static Q: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();
+    Q.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+static RELEASE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The pictures whose last owner dropped since the last call (empty after one atomic load when none did). A renderer frees each
+/// one and then the registry forgets its pixels, so a renderer never meets a freed picture half-way.
+pub(crate) fn take_released() -> Vec<u32> {
+    if !RELEASE_PENDING.swap(false, Ordering::Acquire) {
+        return Vec::new();
+    }
+    release_queue().lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+}
+
+/// [`register_ui_image_in`] for a picture that goes away with its owner: it takes an atlas place like any other (the framework's
+/// atlas never gives space back, so the place stays taken), but its pixels and its share of its page are freed after the
+/// owner drops. Used for a user skin's pictures, which lazer disposes when the skin changes.
+pub fn register_ui_image_leased(
+    store: crate::UiStore,
+    name: Option<&str>,
+    rgba: Vec<u8>,
+    w: u32,
+    h: u32,
+    wrap_s: crate::Wrap,
+    wrap_t: crate::Wrap,
+) -> Option<UiImageLease> {
+    register_ui_image_in(store, name, rgba, w, h, wrap_s, wrap_t).map(UiImageLease)
+}
+
+/// A picture with a texture of its own at any size, never in the atlas (framework: `LargeTextureStore`, which "bypasses atlasing and
+/// removes textures from memory after dereferenced by all consumers"), freed after the owner drops: a beatmap's cover.
+/// shortcut: the texture has the mip chain of an atlas-less picture (a third more memory), where `LargeTextureStore` uses manual
+/// mipmaps and so none for a cover; drop the chain when covers are drawn at a minified size by a pixel check.
+pub fn register_ui_image_large(rgba: Vec<u8>, w: u32, h: u32) -> Option<UiImageLease> {
+    if w == 0 || h == 0 || rgba.len() != (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    let place = crate::ui_place::Placement { page: crate::ui_place::STANDALONE, x: 0, y: 0 };
+    push_ui_image(UiImageData { rgba, w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place }).map(UiImageLease)
+}
+
+/// What the registry holds: pictures with pixels still kept, and their bytes.
+pub fn ui_registry_stats() -> (usize, usize) {
+    let g = ui_images().lock().expect("ui images");
+    let live = g.iter().flatten();
+    (live.clone().count(), live.map(|d| d.rgba.len()).sum())
 }
 
 /// Drops the pixels of a registered UI picture. A renderer's atlas copy stays until

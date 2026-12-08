@@ -171,7 +171,7 @@ impl PlayMenus {
         };
         let trail_texture = TextureStore::new(assets, "resources", 2.0)
             .get("Cursor/cursortrail")
-            .unwrap_or_else(|| Texture::from_rgba("resume-no-trail", "Textures", vec![0; 4], 1, 1, 1.0).expect("1x1"));
+            .unwrap_or_else(osu_lazer::resume::resume_no_trail);
         let (triangles, legacy) = cursor_skin.unwrap_or((false, None));
         // Player.load: the resume overlay is in the ruleset, below the pause and fail overlays
         let resume = add_resume_overlay_with_skin(&mut tree, &mut input, global, push(PlayMenuEvent::ResumeConfirmed(None)), ResumeSkin { triangles, trail_texture, legacy });

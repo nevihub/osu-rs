@@ -101,7 +101,7 @@ pub struct JudgementPics {
 
 /// `ISkin.GetTexture` result as a texture; `None` when osu-render cannot take it.
 pub fn texture_of(img: &SkinImage, store: &str) -> Option<Texture> {
-    Texture::from_rgba(&img.name, store, img.rgba.clone(), img.width, img.height, img.scale)
+    Texture::from_rgba_leased(&img.name, store, img.rgba.clone(), img.width, img.height, img.scale)
 }
 
 /// lazer: LegacySkinExtensions.WithMaximumSize: a texture whose display size exceeds `max` is cropped around its centre, per axis
@@ -190,7 +190,7 @@ pub const STABLE_MAGIC_SCALE_FACTOR: f32 = 1.6;
 
 /// `texture.ScaleAdjust *= factor` as a new `Texture` over the same picture.
 pub fn with_scale_adjust(t: &Texture, factor: f32) -> Texture {
-    Texture::from_image(t.name(), t.store(), t.image(), t.width(), t.height(), t.scale_adjust() * factor)
+    t.with_scale_adjust(factor)
 }
 
 /// The pictures of `LegacyNewStyleSpinner` / `LegacyOldStyleSpinner` and what picks between them, read from the skin chain

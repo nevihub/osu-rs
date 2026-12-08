@@ -7,7 +7,7 @@
 //! lazer keeps its textures in `osu.Game.Resources.dll`; the repo keeps what it needs as PNG files in `.assets/lazer`, one file per
 //! resource with the path's `/` written as `.` (`Textures.Cursor.menu-cursor.png` is lazer's `Textures/Cursor/menu-cursor`).
 
-use osu_render::{register_ui_image_in, UiImage, UiStore, Wrap};
+use osu_render::{register_ui_image_in, register_ui_image_large, register_ui_image_leased, UiImage, UiImageLease, UiStore, Wrap};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,6 +20,8 @@ struct TextureData {
     scale_adjust: f32,
     name: String,
     store: String,
+    /// Set for a picture that goes away: the last texture over it to drop queues it for release (see [`UiImageLease`]).
+    lease: Option<Arc<UiImageLease>>,
 }
 
 /// A framework `Texture`: cheap to clone.
@@ -38,12 +40,38 @@ impl Texture {
     pub fn from_rgba(name: &str, store: &str, rgba: Vec<u8>, width: u32, height: u32, scale_adjust: f32) -> Option<Texture> {
         // named, so a recorded atlas script (`set_ui_atlas_script`) can give it lazer's place in the atlas
         let image = register_ui_image_in(UiStore::Textures, Some(name), rgba, width, height, Wrap::None, Wrap::None)?;
-        Some(Texture(Arc::new(TextureData { image, width, height, scale_adjust, name: name.to_string(), store: store.to_string() })))
+        Some(Texture(Arc::new(TextureData { image, width, height, scale_adjust, name: name.to_string(), store: store.to_string(), lease: None })))
     }
 
     /// A texture over a picture that is registered already (a font glyph's bitmap), `width` x `height` pixels big.
     pub fn from_image(name: &str, store: &str, image: UiImage, width: u32, height: u32, scale_adjust: f32) -> Texture {
-        Texture(Arc::new(TextureData { image, width, height, scale_adjust, name: name.to_string(), store: store.to_string() }))
+        Texture(Arc::new(TextureData { image, width, height, scale_adjust, name: name.to_string(), store: store.to_string(), lease: None }))
+    }
+
+    /// [`from_rgba`](Self::from_rgba) for a picture that goes away with the last texture over it (a user skin's picture: lazer disposes
+    /// the skin's texture store with the skin). It takes its atlas place like any other; its pixels and share of the page are freed
+    /// at the next frame after the last clone drops (the framework's atlas never gives the space back).
+    pub fn from_rgba_leased(name: &str, store: &str, rgba: Vec<u8>, width: u32, height: u32, scale_adjust: f32) -> Option<Texture> {
+        let lease = register_ui_image_leased(UiStore::Textures, Some(name), rgba, width, height, Wrap::None, Wrap::None)?;
+        Some(Self::with_lease(name, store, width, height, scale_adjust, lease))
+    }
+
+    /// A texture with a GPU texture of its own, outside the atlas, freed after its last clone drops (framework: `LargeTextureStore`:
+    /// a beatmap cover).
+    pub fn from_rgba_large(name: &str, store: &str, rgba: Vec<u8>, width: u32, height: u32, scale_adjust: f32) -> Option<Texture> {
+        let lease = register_ui_image_large(rgba, width, height)?;
+        Some(Self::with_lease(name, store, width, height, scale_adjust, lease))
+    }
+
+    fn with_lease(name: &str, store: &str, width: u32, height: u32, scale_adjust: f32, lease: UiImageLease) -> Texture {
+        let lease = Arc::new(lease);
+        Texture(Arc::new(TextureData { image: lease.image(), width, height, scale_adjust, name: name.to_string(), store: store.to_string(), lease: Some(lease) }))
+    }
+
+    /// The same picture with `ScaleAdjust` times `factor` (a new `Texture` over the same pixels; it shares the owner of the picture).
+    pub fn with_scale_adjust(&self, factor: f32) -> Texture {
+        let d = &self.0;
+        Texture(Arc::new(TextureData { image: d.image, width: d.width, height: d.height, scale_adjust: d.scale_adjust * factor, name: d.name.clone(), store: d.store.clone(), lease: d.lease.clone() }))
     }
 
     pub fn image(&self) -> UiImage {

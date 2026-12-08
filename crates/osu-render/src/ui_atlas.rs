@@ -222,6 +222,13 @@ impl UiAtlas {
         true
     }
 
+    /// (atlas pages made, own textures made) now.
+    pub fn counts(&self) -> (usize, usize) {
+        let live = self.pages.iter().flatten();
+        let own = live.clone().filter(|p| p.global == STANDALONE).count();
+        (live.count() - own, own)
+    }
+
     /// Page slots are used up to this many, so a bind group set count stays small.
     pub fn page_count(&self) -> usize {
         self.pages.len()

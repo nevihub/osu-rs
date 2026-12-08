@@ -799,7 +799,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             self.lib.read_file(launch.difficulty.set, file).ok()
                 .and_then(|bytes| self.lazer.as_ref().and_then(|l| l.loader_cover(launch.difficulty.set, file, &bytes))
                     .or_else(|| crate::menu_images::prepare(&bytes, 600, 120)))
-                .and_then(|px| osu_ui::Texture::from_rgba("cover", "beatmap", px, 600, 120, 2.0))
+                .and_then(|px| osu_ui::Texture::from_rgba_large("cover", "beatmap", px, 600, 120, 2.0))
         };
         let offset = crate::offsets::OffsetStore::open(crate::offsets::OffsetStore::default_path()).get(&md5).unwrap_or(0.0);
         let values = osu_lazer::player_loader::LoaderSettings {

@@ -28,6 +28,7 @@ mod skin_sounds;
 mod spinner_display;
 mod stable_classic;
 mod stall;
+mod ui_memory;
 mod visible;
 mod watch_mode;
 

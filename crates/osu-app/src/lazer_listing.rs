@@ -368,7 +368,7 @@ impl LazerListing {
                     if self.covers_shown >= MAX_COVERS {
                         continue;
                     }
-                    if let Some(t) = Texture::from_rgba(&format!("listing-cover-{id}"), "listing", rgba, width, height, 1.0) {
+                    if let Some(t) = Texture::from_rgba_large(&format!("listing-cover-{id}"), "listing", rgba, width, height, 1.0) {
                         self.covers_shown += 1;
                         self.overlay.set_cover(&mut self.tree, id, t);
                     }

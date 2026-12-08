@@ -122,7 +122,7 @@ impl Pic {
 
     /// `ISkin.GetTexture` result as a picture; `None` when osu-render cannot take it at all.
     pub fn from_image(img: &SkinImage, store: &str) -> Option<Pic> {
-        let tex = Texture::from_rgba(&img.name, store, img.rgba.clone(), img.width, img.height, img.scale)?;
+        let tex = Texture::from_rgba_leased(&img.name, store, img.rgba.clone(), img.width, img.height, img.scale)?;
         Some(Pic { width: img.width, height: img.height, scale: img.scale, name: img.name.clone(), tiles: vec![(tex, img.width, RectF::new(0.0, 0.0, 1.0, 1.0))] })
     }
 }

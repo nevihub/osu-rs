@@ -170,10 +170,17 @@ impl ResumeOverlay {
     }
 }
 
+/// The blank 1x1 picture of the resume cursor's trail, made once for the whole session (a play makes the overlay again, and a
+/// picture per play would stay in the atlas for good).
+pub fn resume_no_trail() -> Texture {
+    static BLANK: std::sync::OnceLock<Texture> = std::sync::OnceLock::new();
+    BLANK.get_or_init(|| Texture::from_rgba("resume-no-trail", "Textures", vec![0; 4], 1, 1, 1.0).expect("a 1x1 picture fits a UI page")).clone()
+}
+
 /// `new OsuResumeOverlay()` added to `parent` with the default Argon cursor; `on_resume` is the `ResumeAction` (it runs before the
 /// overlay hides, as `Resume()` does). The overlay starts hidden.
 pub fn add_resume_overlay(tree: &mut Tree, input: &mut InputManager, parent: NodeId, on_resume: ButtonAction) -> ResumeOverlay {
-    let blank = Texture::from_rgba("resume-no-trail", "Textures", vec![0; 4], 1, 1, 1.0).expect("a 1x1 picture fits a UI page");
+    let blank = resume_no_trail();
     add_resume_overlay_with_skin(tree, input, parent, on_resume, ResumeSkin { triangles: false, trail_texture: blank, legacy: None })
 }
 
@@ -204,7 +211,7 @@ pub fn add_resume_overlay_with_skin(tree: &mut Tree, input: &mut InputManager, p
     let scale_container = tree.add(node, Kind::Container);
     // lazer: OsuResumeOverlay.OsuClickToResumeCursor is an `OsuCursor` alone, with no trail: the reused cursor's trail is turned off and
     // given a blank 1x1 picture
-    let blank = Texture::from_rgba("resume-no-trail", "Textures", vec![0; 4], 1, 1, 1.0).expect("a 1x1 picture fits a UI page");
+    let blank = resume_no_trail();
     let mut cursor = Cursor::add_resume(tree, scale_container, skin.triangles, blank, skin.legacy);
     cursor.set_trail_enabled(false);
     tree.set_colour(cursor.cursor, ColourInfo::from_color4(orange()));
