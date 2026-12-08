@@ -1913,6 +1913,161 @@ mod tests {
         TEST_FULL_FILL.store(false, Ordering::Relaxed);
     }
 
+    /// Records the system's own output mix (WASAPI loopback) while a silent engine runs, and prints its level and how
+    /// periodic it is at one device period (a buzz at the period shows as a correlation near 1). Run with
+    /// `cargo test -p osu-audio --lib loopback_while_silent -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "opens the real audio device (silent) and records the output mix"]
+    fn loopback_while_silent() {
+        use crate::{AudioConfig, AudioEngine, BackendPreference};
+        use windows::Win32::Media::Audio::{AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient};
+        fn capture(ms: u64) -> (Vec<f32>, u16, u32) {
+            let _com = ComGuard::init_mta().expect("COM init");
+            // SAFETY: test-only COM calls on the default render endpoint, all pointers from the API itself.
+            unsafe {
+                let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).expect("enum");
+                let dev = en.GetDefaultAudioEndpoint(eRender, eConsole).expect("device");
+                let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).expect("client");
+                let mix = client.GetMixFormat().expect("mix");
+                let _g = CoTaskMemPtr(mix);
+                let (fmt, sfmt) = parse_wave_format(mix).expect("parse");
+                assert_eq!(sfmt, WasapiSampleFormat::F32, "mix format {}", fmt.describe());
+                let ch = fmt.channels();
+                client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 10_000_000, 0, mix, None).expect("init");
+                let cap: IAudioCaptureClient = client.GetService().expect("capture");
+                client.Start().expect("start");
+                let mut out = Vec::new();
+                let end = std::time::Instant::now() + Duration::from_millis(ms);
+                while std::time::Instant::now() < end {
+                    thread::sleep(Duration::from_millis(5));
+                    while cap.GetNextPacketSize().unwrap_or(0) > 0 {
+                        let mut data = ptr::null_mut();
+                        let mut frames = 0u32;
+                        let mut flags = 0u32;
+                        cap.GetBuffer(&mut data, &mut frames, &mut flags, None, None).expect("get");
+                        let n = frames as usize * usize::from(ch);
+                        if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+                            out.extend(std::iter::repeat_n(0.0, n));
+                        } else {
+                            out.extend_from_slice(slice::from_raw_parts(data.cast::<f32>(), n));
+                        }
+                        cap.ReleaseBuffer(frames).expect("release");
+                    }
+                }
+                let _ = client.Stop();
+                (out, ch, fmt.sample_rate())
+            }
+        }
+        fn report(label: &str, (buf, ch, rate): (Vec<f32>, u16, u32), period: usize) {
+            let l: Vec<f32> = buf.chunks_exact(usize::from(ch)).map(|f| f[0]).skip(rate as usize / 2).collect();
+            let rms = (l.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / l.len().max(1) as f64).sqrt();
+            let peak = l.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            let corr = |lag: usize| {
+                let (mut xy, mut xx, mut yy) = (0.0f64, 0.0f64, 0.0f64);
+                for i in lag..l.len() {
+                    let (a, b) = (f64::from(l[i]), f64::from(l[i - lag]));
+                    xy += a * b;
+                    xx += a * a;
+                    yy += b * b;
+                }
+                if xx * yy > 0.0 { xy / (xx * yy).sqrt() } else { 0.0 }
+            };
+            println!(
+                "{label}: {} frames at {rate} Hz, rms {:.1} dBFS, peak {peak:.4}, corr at lag {period} = {:.3}, lag {} = {:.3}, lag 192 = {:.3}",
+                l.len(),
+                20.0 * rms.max(1e-12).log10(),
+                corr(period),
+                period * 3 / 2,
+                corr(period * 3 / 2),
+                corr(192),
+            );
+        }
+        report("nothing open", capture(2000), 192);
+        // OSU_RS_LOOPBACK_BUSY=1: every core spins meanwhile, like a game drawing as fast as it can
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut spinners = Vec::new();
+        if std::env::var_os("OSU_RS_LOOPBACK_BUSY").is_some() {
+            for _ in 0..thread::available_parallelism().map_or(8, |n| n.get()) {
+                let stop = Arc::clone(&stop);
+                spinners.push(thread::spawn(move || {
+                    let mut x = 1u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+                    }
+                }));
+            }
+        }
+        for (label, backend) in [("auto (IAudioClient3 + RAW)", BackendPreference::Auto), ("plain shared", BackendPreference::WasapiShared)] {
+            let engine = match AudioEngine::new(AudioConfig { backend, ..AudioConfig::default() }) {
+                Ok(e) => e,
+                Err(e) => {
+                    println!("no audio device: {e}");
+                    return;
+                }
+            };
+            engine.set_volumes(0.0, 0.0, 0.0);
+            engine.play();
+            thread::sleep(Duration::from_millis(300));
+            let st = engine.stats();
+            let period = st.period_frames as usize;
+            println!("{label}: path {:?}, period {} buffer {}", st.output_path, st.period_frames, st.buffer_frames);
+            report(label, capture(2500), period.max(1));
+            // A quiet 1 kHz tone (amplitude 0.05): what is left after removing the best-fitting 1 kHz sine is noise
+            // the output path added (a buzz at the period would show as a correlated residual).
+            let rate = st.sample_rate;
+            let frames = rate as usize * 3;
+            let mut wav = Vec::new();
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36 + frames as u32 * 8).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            for v in [3u16, 2] { wav.extend_from_slice(&v.to_le_bytes()); }
+            for v in [rate, rate * 8] { wav.extend_from_slice(&v.to_le_bytes()); }
+            for v in [8u16, 32] { wav.extend_from_slice(&v.to_le_bytes()); }
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&(frames as u32 * 8).to_le_bytes());
+            for i in 0..frames {
+                let v = ((std::f64::consts::TAU * 1000.0 * i as f64 / f64::from(rate)).sin() * 0.5) as f32;
+                wav.extend_from_slice(&v.to_le_bytes());
+                wav.extend_from_slice(&v.to_le_bytes());
+            }
+            let id = engine.load_sample(wav).expect("tone");
+            engine.set_volumes(1.0, 0.0, 0.1);
+            let before = engine.stats().underruns;
+            engine.play_sample(id, 1.0);
+            let (buf, ch, crate_rate) = capture(2500);
+            let under = engine.stats().underruns - before;
+            let l: Vec<f64> = buf.chunks_exact(usize::from(ch)).map(|f| f64::from(f[0])).collect();
+            // the tone's part: frames well inside it (skip the start and the end)
+            let start = l.iter().position(|x| x.abs() > 0.01).unwrap_or(0) + crate_rate as usize / 5;
+            let body = &l[start.min(l.len())..(start + crate_rate as usize * 3 / 2).min(l.len())];
+            let w = std::f64::consts::TAU * 1000.0 / f64::from(crate_rate);
+            let (mut ss, mut sc, mut cc, mut ys, mut yc) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for (i, y) in body.iter().enumerate() {
+                let (s1, c1) = ((w * i as f64).sin(), (w * i as f64).cos());
+                ss += s1 * s1; sc += s1 * c1; cc += c1 * c1; ys += y * s1; yc += y * c1;
+            }
+            let det = ss * cc - sc * sc;
+            let (a, b) = ((ys * cc - yc * sc) / det, (yc * ss - ys * sc) / det);
+            let res: Vec<f32> = body.iter().enumerate().map(|(i, y)| (y - a * (w * i as f64).sin() - b * (w * i as f64).cos()) as f32).collect();
+            let amp = (a * a + b * b).sqrt();
+            let rms = (res.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>() / res.len().max(1) as f64).sqrt();
+            println!(
+                "{label} tone: {} frames, tone amplitude {amp:.4}, residual rms {:.1} dB below the tone, underruns {under}",
+                body.len(),
+                20.0 * (amp / std::f64::consts::SQRT_2 / rms.max(1e-12)).log10(),
+            );
+            let mut inter = Vec::with_capacity(res.len() * usize::from(ch));
+            for x in &res { for _ in 0..ch { inter.push(*x); } }
+            report(&format!("{label} tone residual"), (inter, ch, crate_rate), period.max(1));
+            drop(engine);
+        }
+        stop.store(true, Ordering::Relaxed);
+        for t in spinners {
+            let _ = t.join();
+        }
+    }
+
     /// Diagnostic test (run manually with `-- --ignored --nocapture`) that prints
     /// raw WASAPI latency/period/padding/clock numbers on the host audio device.
     #[test]

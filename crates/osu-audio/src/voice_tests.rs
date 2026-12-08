@@ -1138,3 +1138,20 @@ fn a_windowed_preview_stretch_plays_like_the_segment_decode_through_a_loop() {
         assert!(a.iter().any(|x| x.abs() > 0.01));
     }
 }
+
+#[test]
+fn hit_sounds_do_not_depend_on_the_device_block_size() {
+    // A 4 ms device period (192 frames) must give the same samples as a 100 ms one: no artefact at block edges,
+    // with and without resampling (a 250 Hz buzz at a 192-frame period was reported; it is not the mixer).
+    for rate in [48_000u32, 44_100] {
+        let mut outs = Vec::new();
+        for block in [192u32, 4_800] {
+            let (engine, mut dev) = fake(48_000, block);
+            let id = engine.load_sample(sine_loop_wav(rate, 1000.0, rate as usize, 0.5)).unwrap();
+            engine.play_sample(id, 1.0);
+            outs.push(left(&render(&mut dev, 38_400))[..38_400].to_vec());
+        }
+        let d = outs[0].iter().zip(&outs[1]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert_eq!(d, 0.0, "source rate {rate}: blocks of 192 and 4800 frames differ by {d}");
+    }
+}
