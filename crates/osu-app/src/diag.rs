@@ -577,6 +577,7 @@ pub fn dir() -> Option<PathBuf> {
 /// Starts the log for this run: the machine's facts and the file name. Call once, early in `main`. Without it
 /// nothing is ever written (offscreen runs and tests do not call it).
 pub fn init() {
+    start_mem_log();
     init_in(dir());
 }
 
@@ -832,6 +833,48 @@ pub fn mem_now() -> Option<Mem> {
     // so the call fills the longer struct; GetCurrentProcess is a pseudo handle that needs no closing.
     unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&mut c as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(), c.cb) }.ok()?;
     Some(Mem { working_set: c.WorkingSetSize as u64, private: c.PrivateUsage as u64 })
+}
+
+/// Bytes this process has asked the disk (or the file cache) to read so far.
+#[cfg(windows)]
+pub fn io_read_bytes() -> Option<u64> {
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS};
+    let mut c = IO_COUNTERS::default();
+    // SAFETY: one out-value; the pseudo handle needs no closing.
+    unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut c) }.ok()?;
+    Some(c.ReadTransferCount)
+}
+#[cfg(not(windows))]
+pub fn io_read_bytes() -> Option<u64> {
+    None
+}
+
+/// `OSU_RS_MEM_LOG=1`: from the start of the run, a line on stderr every 3 s with the memory, the disk reads and the GPU memory (for
+/// finding what holds memory or reads, in any screen).
+fn start_mem_log() {
+    if std::env::var_os("OSU_RS_MEM_LOG").is_none() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("osu-rs memory log".into()).spawn(|| {
+        let t = std::time::Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_secs(3));
+            if let Some(m) = mem_now() {
+                eprint!("t {:.0}s ", t.elapsed().as_secs_f64());
+                log_mem_line(m);
+            }
+        }
+    });
+}
+
+/// The `OSU_RS_MEM_LOG` line: working set, private bytes, bytes read since start and the GPU memory by kind, in MB.
+fn log_mem_line(m: Mem) {
+    let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+    let g = osu_render::gpu_memory();
+    eprintln!(
+        "mem: ws {:.0} private {:.0} read {:.1} | gpu {:.0} (ui pages {:.0}, image pages {:.0}, glyphs {:.0}, pictures {:.0}, frame buffers {:.0}, depth {:.0}, target {:.0}, buffers {:.0})",
+        mb(m.working_set), mb(m.private), mb(io_read_bytes().unwrap_or(0)), mb(g.total()), mb(g.ui_pages), mb(g.image_pages), mb(g.glyph_atlas), mb(g.pictures), mb(g.frame_buffers), mb(g.depth), mb(g.target), mb(g.buffers)
+    );
 }
 
 /// CPU time (user plus kernel) this process has used, in ms.

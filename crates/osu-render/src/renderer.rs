@@ -1374,6 +1374,14 @@ impl Renderer {
         }
     }
 
+    /// Pays now, in one place, what wgpu and the driver still owe for resources made or dropped lately (their first use, freeing what was
+    /// dropped): an empty submit, then wait for it. Without it the first frame of a play that draws after the pictures were made stalls in
+    /// `Queue::submit` for tens of ms (45 ms on an Intel Iris Xe), the clock gap and frame spike of a play's first frames.
+    pub fn settle(&self) {
+        let i = self.queue.submit(std::iter::empty());
+        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(i), timeout: None });
+    }
+
     /// Block until the GPU has finished all submitted work (for benchmarks and readback).
     pub fn wait_idle(&self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
