@@ -294,6 +294,11 @@ impl Playfield {
         self.cursor.root
     }
 
+    /// lazer: OsuResumeOverlay.cs OsuResumeOverlay.PopIn / PopOut
+    pub fn set_cursor_visible(&self, tree: &mut Tree, visible: bool) {
+        tree.set_alpha(self.cursor.cursor, if visible { 1.0 } else { 0.0 });
+    }
+
     /// The gameplay cursor's scale, `OsuCursor.CalculateCursorScale`: see [`Playfield::cursor_scale_for`].
     pub fn set_cursor_scale(&mut self, tree: &mut Tree, scale: f32) {
         self.cursor.set_scale(tree, scale);

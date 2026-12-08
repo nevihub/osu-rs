@@ -487,6 +487,20 @@ impl LazerField {
         crate::frame::set_player_transform(&mut self.tree, window, origin, scale, alpha);
     }
 
+    pub fn set_cursor_visible(&mut self, visible: bool) {
+        if let Some(b) = self.built.as_ref() {
+            b.playfield.set_cursor_visible(&mut self.tree, visible);
+        }
+    }
+
+    pub fn skin_is_triangles(&self) -> bool {
+        self.skin == SkinKind::Triangles
+    }
+
+    pub fn legacy_skin(&self) -> Option<&osu_lazer::legacy::LegacyFieldSkin> {
+        self.legacy.as_ref().map(|(_, s)| s.as_ref())
+    }
+
     /// Appends the playfield's drawing to `scene` in window pixels.
     pub fn draw(&mut self, scene: &mut Scene) {
         if self.built.is_none() {

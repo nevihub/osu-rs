@@ -638,6 +638,36 @@ impl InputManager {
         self.change_focus_inner(tree, target)
     }
 
+    /// True if any key is currently tracked as pressed.
+    pub fn has_any_key_down(&self) -> bool {
+        !self.state.keys.is_empty()
+    }
+
+    /// Releases any mouse buttons currently tracked as pressed without allocating.
+    pub fn release_all_mouse_buttons(&mut self, tree: &mut Tree, time: f64) {
+        self.release_mouse_buttons(tree, time, true);
+    }
+
+    /// Releases any mouse buttons currently tracked as pressed without firing click events (e.g. on focus loss).
+    pub fn cancel_all_mouse_buttons(&mut self, tree: &mut Tree, time: f64) {
+        self.release_mouse_buttons(tree, time, false);
+    }
+
+    fn release_mouse_buttons(&mut self, tree: &mut Tree, time: f64, allow_click: bool) {
+        if self.state.mouse_buttons.is_empty() {
+            return;
+        }
+        for b in MouseButton::ALL {
+            if self.state.mouse_buttons.contains(&b) {
+                if !allow_click {
+                    self.mouse[b as usize].block_next_click = true;
+                }
+                self.update(tree, time, &[Input::MouseButton(b, false)]);
+                self.mouse[b as usize].block_next_click = false;
+            }
+        }
+    }
+
     /// framework: InputManager.Update. Call once per frame, before `Tree::update` (the framework's root manager runs its `Update`
     /// before its children's). `time` is the frame's time (ms); `inputs` are applied in order.
     pub fn update(&mut self, tree: &mut Tree, time: f64, inputs: &[Input]) {

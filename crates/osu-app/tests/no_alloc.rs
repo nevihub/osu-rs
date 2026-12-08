@@ -768,3 +768,77 @@ fn raw_input_queue_and_drain_buffer_never_allocate() {
     assert_eq!(buf.capacity(), cap);
     assert_eq!(calls, 0, "no heap call");
 }
+
+/// Mouse presses/releases and overlay checks during gameplay after a pause/resume cycle must not allocate.
+#[test]
+fn mouse_releases_after_pause_never_allocate() {
+    use osu_app::input::InputFrame;
+    use osu_app::lazer_play::{route_overlay_key, OverlayKeyState, PlayMenuEvent, PlayMenus};
+    use osu_app::play::PlayMode;
+    use osu_app::timed::{Button, Feeder, InputKind, TimedInput};
+    use osu_lazer::overlay::PlayInfo;
+    use osu_render::FontStore;
+    use winit::keyboard::KeyCode;
+
+    let Some(assets) = osu_app::skin::asset_dir() else { return };
+    let bytes = std::fs::read(root().join("reference/maps/catmull.osu")).unwrap();
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).unwrap());
+    let (audio, _dev) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+    let mut menus = PlayMenus::new(FontStore::new(100.0), &assets, [1366.0, 768.0], None, None);
+    let mut play = PlayMode::new(map);
+    let mut feeder = Feeder::new();
+    let mut input = InputFrame::default();
+    let mut menu_events: Vec<PlayMenuEvent> = Vec::with_capacity(8);
+
+    // Pause, open resume, confirm with MouseLeft, and close overlays.
+    let target = [683.0_f32, 384.0];
+    feeder.pause(&input);
+    menus.show_pause(0, PlayInfo { progress: None, accuracy: None });
+    menus.frame_into(&audio, &mut menu_events);
+    menus.show_resume(target, target, 1.0, [false; 4]);
+    assert!(menus.resume_button(Button::MouseLeft, true, true));
+    input.mouse_left = true;
+    menus.hide_all();
+    feeder.resume_from_pause(&mut play, &input);
+
+    // Warm up one mouse release + frame after resume, and let the 700ms overlay fade finish.
+    feeder.event(
+        &mut play,
+        &mut input,
+        &TimedInput { time_ms: 100.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
+        true,
+    );
+    std::thread::sleep(Duration::from_millis(720));
+    menus.frame_into(&audio, &mut menu_events);
+    assert!(!menus.needs_frame(), "menus must be idle once fade-out finishes");
+
+    let (_, calls) = count(|| {
+        for i in 0..20 {
+            let t = 200.0 + i as f64 * 20.0;
+            feeder.event(
+                &mut play,
+                &mut input,
+                &TimedInput { time_ms: t, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 },
+                true,
+            );
+            feeder.event(
+                &mut play,
+                &mut input,
+                &TimedInput { time_ms: t + 5.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
+                true,
+            );
+            let state = OverlayKeyState {
+                overlay_up: false,
+                resume_wait: false,
+                in_pause_phase: false,
+                pause_key: KeyCode::Escape,
+            };
+            let _ = route_overlay_key(Some(&mut menus), state, KeyCode::KeyZ, false, false);
+            if menus.needs_frame() {
+                menus.frame_into(&audio, &mut menu_events);
+            }
+            feeder.frame(&mut play, &input, t + 10.0);
+        }
+    });
+    assert_eq!(calls, 0, "gameplay mouse releases after pause touched the heap ({calls} calls)");
+}

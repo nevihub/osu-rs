@@ -263,10 +263,17 @@ pub(crate) struct App {
     fountain_audio: crate::fountain_audio::FountainAudio,
     /// lazer's pause, fail and click-to-resume overlays, built when the first one is wanted (see [`crate::lazer_play`]).
     lazer_play: Option<crate::lazer_play::PlayMenus>,
+    play_menu_events: Vec<crate::lazer_play::PlayMenuEvent>,
     /// The fail animation of a Presentation=Lazer play started at this moment (`FailAnimationContainer.Start`).
     fail_started: Option<Instant>,
     /// The pause overlay was left with Continue and the orange cursor waits for its click (`OsuResumeOverlay`).
     resume_wait: bool,
+    /// Latest playfield cursor seen while `resume_wait` is true; synced into `input.cursor` on confirmation.
+    resume_cursor: Option<[f32; 2]>,
+    /// Net unmatched `MouseLeft` down edges between raw input (+) and winit (-) during resume, so delayed winit
+    /// presses after raw confirmation are swallowed one-for-one in order without letting a confirming click hit Skip.
+    resume_left_down_balance: i32,
+    resume_left_down_at: Option<Instant>,
     window: Option<Arc<Window>>,
     renderer: Option<RenderHost>,
     scene: Scene,
@@ -834,8 +841,12 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         ui: None,
         sel: 0,
         lazer_play: None,
+        play_menu_events: Vec::new(),
         fail_started: None,
         resume_wait: false,
+        resume_cursor: None,
+        resume_left_down_balance: 0,
+        resume_left_down_at: None,
         pointer: [0.0, 0.0],
         result: None,
         result_life: Vec::new(),
@@ -898,12 +909,50 @@ impl App {
         if events.is_empty() || !self.play || self.replay.is_some() {
             return;
         }
-        if self.practice_entry.holding {
-            for ev in events {
+        let mut start = 0;
+        if self.resume_wait {
+            while start < events.len() && self.resume_wait {
+                let ev = events[start];
+                start += 1;
+                match ev.kind {
+                    InputKind::Move { cursor } => {
+                        // lazer: DrawableRuleset.cs IsPaused (`UseParentInput = !paused`): overlay moves update only the local cursor,
+                        // keeping the gameplay cursor at the pause position if resume is cancelled.
+                        self.resume_cursor = Some(cursor);
+                        if let Some(pos) = self.renderer.as_ref().map(|r| r.playfield_to_screen(cursor)) {
+                            self.pointer = pos;
+                            if let Some(m) = self.lazer_play.as_mut() {
+                                m.resume_move(pos);
+                            }
+                        }
+                    }
+                    InputKind::Button { button, down } => {
+                        let confirmed = self
+                            .lazer_play
+                            .as_mut()
+                            .is_some_and(|m| m.resume_button(button, down, self.mouse_buttons));
+                        if button == Button::MouseLeft && down && (confirmed || self.pointer_in_client_area()) {
+                            self.resume_left_down_balance += 1;
+                            self.resume_left_down_at = (self.resume_left_down_balance > 0).then(Instant::now);
+                        }
+                        self.feeder.track_input(&mut self.input, ev.kind, self.mouse_buttons);
+                        if confirmed {
+                            self.close_menu();
+                        }
+                    }
+                }
+            }
+            if start >= events.len() {
+                return;
+            }
+        }
+        if self.practice_entry.holding || self.paused {
+            for ev in &events[start..] {
                 self.feeder.track_input(&mut self.input, ev.kind, self.mouse_buttons);
             }
             return;
         }
+        let events = &events[start..];
         let (qpc, path, probing) = (self.qpc, self.input_path(), probe::enabled());
         let (audio, stats, trail) = (&self.audio, &mut self.stats, &mut self.trail);
         let (sounds, sound_buf) = (&mut self.sounds, &mut self.sound_buf);
@@ -952,7 +1001,7 @@ impl App {
 
     /// An event winit reported: stamped with the clock now (winit gives no time).
     fn winit_event(&mut self, kind: InputKind) {
-        if matches!(kind, InputKind::Move { .. }) && self.screen != PlayPhase::Play {
+        if matches!(kind, InputKind::Move { .. }) && self.screen != PlayPhase::Play && !self.resume_wait {
             return;
         }
         let ev = TimedInput { time_ms: self.map_time(), kind, stamp_qpc: rawinput::qpc_now() };
@@ -977,20 +1026,21 @@ impl App {
                     break;
                 };
                 let time_ms = self.offsets.map_time(self.clock.now_ms_at(self.qpc.instant_of(e.qpc)), self.rate);
+                let in_play_or_resume = self.screen == PlayPhase::Play || self.resume_wait;
                 let kind = match e.kind {
                     RawKind::Button { button, down, client } => {
                         if hold_mouse_event(self.lazer_hud.as_ref(), self.screen == PlayPhase::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, button, down) {
                             continue;
                         }
                         // The press carries its own cursor, so it is judged there whatever happened to the moves.
-                        if self.screen == PlayPhase::Play && let Some(r) = self.renderer.as_ref() {
+                        if in_play_or_resume && let Some(r) = self.renderer.as_ref() {
                             let cursor = r.screen_to_playfield(osu_render::window_to_view([client[0] as f32, client[1] as f32]));
                             events.push(TimedInput { time_ms, kind: InputKind::Move { cursor }, stamp_qpc: e.qpc });
                         }
                         InputKind::Button { button, down }
                     }
-                    // The menus use winit's pointer; only the play judges the cursor from here.
-                    RawKind::Move { .. } if self.screen != PlayPhase::Play => continue,
+                    // The menus use winit's pointer; only the play and resume overlay judge the cursor from here.
+                    RawKind::Move { .. } if !in_play_or_resume => continue,
                     RawKind::Move { client } => {
                         let Some(r) = self.renderer.as_ref() else { continue };
                         InputKind::Move { cursor: r.screen_to_playfield(osu_render::window_to_view([client[0] as f32, client[1] as f32])) }
@@ -1029,6 +1079,9 @@ impl App {
         self.fail_at = None;
         self.fail_started = None;
         self.resume_wait = false;
+        self.resume_cursor = None;
+        self.resume_left_down_balance = 0;
+        self.resume_left_down_at = None;
         if let Some(f) = self.lazer_field.as_mut() {
             f.restart();
         }
@@ -1274,9 +1327,14 @@ impl App {
         self.judge.set_paused(self.paused);
         // A paused play is what an export made now should show; resuming takes it back.
         crate::diag::set_live(self.paused.then(|| self.diag_record("paused")));
-        if !self.paused {
-            // A button still down (the click that chose Continue) is held, not a press.
-            self.feeder.hold_through(&self.input);
+        if self.paused {
+            self.feeder.pause(&self.input);
+        } else {
+            // lazer: PassThroughInputManager.syncWithParent / syncReleasedInputs: a button held before pausing stays held
+            // if never released; any button pressed while paused is masked until released.
+            let synced = self.feeder.resume_from_pause(self.judge.as_mut(), &self.input);
+            let t = if self.feeder.fed_to().is_finite() { self.feeder.fed_to() } else { self.map_time() };
+            self.key_overlay.observe_counting(&synced, t, self.pf.keys_counting(t));
         }
         self.play_sounds();
     }
@@ -1564,13 +1622,23 @@ impl App {
         self.input.mouse_left = false;
         self.input.mouse_right = false;
         self.alt = false;
+        self.resume_cursor = None;
+        self.resume_left_down_balance = 0;
+        self.resume_left_down_at = None;
+        self.feeder.clear_held_before_pause();
+        if let Some(m) = self.lazer_play.as_mut() {
+            m.release_held_inputs();
+        }
     }
 
     /// An overlay (options, settings) opened over the play: the play pauses through the pause key's own path (`open_pause`), and
     /// the keys held for it count as released, as they do when the window loses the focus.
     pub(crate) fn pause_for_options(&mut self) {
         self.forget_held_keys();
-        if !self.paused && self.screen == PlayPhase::Play {
+        if (!self.paused && self.screen == PlayPhase::Play) || self.resume_wait {
+            // shortcut: lazer keeps the resume target under the settings panel and the panel takes the clicks over it; here the
+            // pause menu comes back instead, so a click on the panel never resumes the play behind it. Upgrade when overlays share
+            // one input order with the resume target.
             self.open_pause();
         }
     }
@@ -1583,6 +1651,7 @@ impl App {
         self.screen = PlayPhase::Pause;
         self.sel = 0;
         self.resume_wait = false;
+        self.resume_cursor = None;
         if self.lazer_overlays() {
             // lazer: Player.Pause shows the PauseOverlay (CancelResume hides the resume overlay)
             let (retries, info) = (self.lazer_retries(), self.lazer_play_info());
@@ -1613,7 +1682,8 @@ impl App {
             };
             // FontAwesome.Solid.Download: the glyph of the fail overlay's save button
             let icon = osu_ui::icons::IconStore::load(&assets).ok().and_then(|mut s| s.solid('\u{f019}'));
-            self.lazer_play = Some(crate::lazer_play::PlayMenus::new(fonts, &assets, [w as f32, h as f32], icon));
+            let cursor_skin = self.lazer_field.as_ref().map(|f| (f.skin_is_triangles(), f.legacy_skin()));
+            self.lazer_play = Some(crate::lazer_play::PlayMenus::new(fonts, &assets, [w as f32, h as f32], icon, cursor_skin));
             println!("timing: lazer pause and fail overlays built in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
         }
         true
@@ -1642,11 +1712,26 @@ impl App {
     fn begin_resume(&mut self) {
         let size = self.renderer.as_ref().map(RenderHost::size);
         let at = self.renderer.as_ref().map(|r| r.playfield_to_screen(self.input.cursor));
-        if let (Some((w, h)), Some(at), true) = (size, at, self.play && self.replay.is_none() && !self.args.auto && self.input.mouse_seen) {
+        // lazer: Player.Resume: a break resumes at once (`breakTracker.IsBreakTime` -> completeResume), without the orange cursor
+        let in_break = self.pf.is_break_time(self.map_time());
+        if let (Some((w, h)), Some(at), true) = (size, at, self.play && self.replay.is_none() && !self.args.auto && self.input.mouse_seen && !in_break) {
             let inside = at[0] >= 0.0 && at[1] >= 0.0 && at[0] <= w as f32 && at[1] <= h as f32;
-            if inside && let Some(m) = self.lazer_play.as_mut() {
+            if inside && self.lazer_play.is_some() {
+                let scale = self.gameplay_cursor_scale();
+                let held = [
+                    self.input.z,
+                    self.input.x,
+                    self.mouse_buttons && self.input.mouse_left,
+                    self.mouse_buttons && self.input.mouse_right,
+                ];
                 self.resume_wait = true;
-                m.show_resume(at);
+                self.resume_cursor = None;
+                if let Some(m) = self.lazer_play.as_mut() {
+                    m.show_resume(at, self.pointer, scale, held);
+                }
+                if let Some(w) = &self.window {
+                    w.set_cursor_visible(false);
+                }
                 return;
             }
         }
@@ -1663,14 +1748,18 @@ impl App {
             // FailAnimationContainer.OnComplete -> Player.onFailComplete: failOverlay.Show()
             m.show_fail(self.lazer_retries(), self.lazer_play_info());
         }
-        let events = if m.needs_frame() { m.frame(&self.audio) } else { Vec::new() };
+        let mut events = std::mem::take(&mut self.play_menu_events);
+        events.clear();
+        if m.needs_frame() {
+            m.frame_into(&self.audio, &mut events);
+        }
+        self.play_menu_events = events;
         self.lazer_play = Some(m);
-        for e in events {
+        for i in 0..self.play_menu_events.len() {
             use crate::lazer_play::PlayMenuEvent;
-            match e {
+            match self.play_menu_events[i] {
                 PlayMenuEvent::Resume => self.begin_resume(),
-                PlayMenuEvent::ResumeConfirmed => {
-                    self.resume_wait = false;
+                PlayMenuEvent::ResumeConfirmed(_btn) => {
                     self.close_menu();
                 }
                 // `Player.Restart` through the loader (lazer: a new `PlayerLoader` with the same beatmap)
@@ -1734,38 +1823,44 @@ impl App {
 
     /// A key while a lazer overlay is up. True when the overlay took it.
     fn lazer_overlay_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
-        // a release always reaches the overlays' input manager: the press that left an overlay was theirs
-        if !pressed && let Some(m) = self.lazer_play.as_mut() {
-            m.key(code, false);
-        }
-        if !self.lazer_overlay_up() {
-            return false;
-        }
-        let pause_key = crate::keys::active().pause;
-        if self.resume_wait {
-            // Player.Pause while the resume overlay is up: CancelResume, the pause overlay again
-            if pressed && !repeat && (code == KeyCode::Escape || code == pause_key) {
+        use crate::lazer_play::{route_overlay_key, OverlayKeyAction, OverlayKeyState};
+        let state = OverlayKeyState {
+            overlay_up: self.lazer_overlay_up(),
+            resume_wait: self.resume_wait,
+            in_pause_phase: self.screen == PlayPhase::Pause,
+            pause_key: crate::keys::active().pause,
+        };
+        match route_overlay_key(self.lazer_play.as_mut(), state, code, pressed, repeat) {
+            OverlayKeyAction::PassThrough => false,
+            OverlayKeyAction::Consumed => true,
+            OverlayKeyAction::CancelResumeToPause => {
                 self.open_pause();
+                true
             }
-            return true;
         }
-        let Some(m) = self.lazer_play.as_mut() else { return false };
-        if !m.is_active() || repeat {
-            // the fail animation still runs, or a held key repeats: nothing
-            return true;
-        }
-        // stable's own pause key (Space, Esc: whatever the user bound) also leaves the pause overlay, as `PauseGameplay` does in lazer
-        let code = if self.screen == PlayPhase::Pause && code == pause_key { KeyCode::Escape } else { code };
-        m.key(code, pressed);
-        true
     }
 
     fn close_menu(&mut self) {
+        let was_resume = self.resume_wait;
         if let Some(m) = self.lazer_play.as_mut() {
             m.hide_all();
         }
         self.resume_wait = false;
+        if self.resume_left_down_balance < 0 {
+            self.resume_left_down_balance = 0;
+            self.resume_left_down_at = None;
+        }
+        let synced_cursor = self.resume_cursor.take().or_else(|| {
+            (was_resume && self.input.mouse_seen)
+                .then(|| self.renderer.as_ref().map(|r| r.screen_to_playfield(self.pointer)))
+                .flatten()
+        });
         if self.screen == PlayPhase::Pause && self.paused {
+            if let Some(c) = synced_cursor {
+                // lazer: osu-framework PassThroughInputManager.syncMousePosition
+                self.input.cursor = c;
+                self.input.mouse_seen = true;
+            }
             self.toggle_pause();
         }
         self.screen = PlayPhase::Play;
@@ -2263,6 +2358,7 @@ impl App {
             // lazer: ScalingMode.Gameplay places the playfield in the user's rectangle (the HUD stays on the window)
             let field_area = crate::scaling::field_area(info.window);
             f.update_for_player(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time }, info.window, drawable_player);
+            f.set_cursor_visible(!self.resume_wait);
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
             if self.paused {
                 f.stop_fountain_sounds();
@@ -2955,7 +3051,7 @@ impl App {
                 if let Some(m) = self.replay_menus.as_mut() {
                     m.mouse_move(position.x as f32, position.y as f32);
                 }
-                if self.screen != PlayPhase::Play {
+                if self.screen != PlayPhase::Play && !self.resume_wait {
                     if self.lazer_overlay_up()
                         && let Some(m) = self.lazer_play.as_mut()
                     {
@@ -2991,7 +3087,10 @@ impl App {
             WindowEvent::Focused(false) => {
                 // The play waits while another window has the focus; held keys cannot be released from here.
                 self.forget_held_keys();
-                if !self.paused && self.screen == PlayPhase::Play && self.lazer_overlays() {
+                if self.resume_wait {
+                    // lazer: Player.Pause while IsResuming: CancelResume, then the PauseOverlay again
+                    self.open_pause();
+                } else if !self.paused && self.screen == PlayPhase::Play && self.lazer_overlays() {
                     // lazer: Player.OnDeactivated pauses and shows the PauseOverlay
                     self.open_pause();
                 } else if !self.paused {
@@ -3000,53 +3099,7 @@ impl App {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let which = match button {
-                    MouseButton::Left => Button::MouseLeft,
-                    MouseButton::Right => Button::MouseRight,
-                    _ => return,
-                };
-                let down = state == ElementState::Pressed;
-                if let Some(m) = self.replay_menus.as_mut() {
-                    m.mouse_button(
-                        match button {
-                            MouseButton::Left => osu_ui::MouseButton::Left,
-                            MouseButton::Right => osu_ui::MouseButton::Right,
-                            _ => osu_ui::MouseButton::Middle,
-                        },
-                        down,
-                    );
-                }
-                let lazer_up = self.lazer_overlay_up();
-                if lazer_up && let Some(m) = self.lazer_play.as_mut() {
-                    m.mouse_button(
-                        match button {
-                            MouseButton::Left => osu_ui::MouseButton::Left,
-                            MouseButton::Right => osu_ui::MouseButton::Right,
-                            _ => osu_ui::MouseButton::Middle,
-                        },
-                        down,
-                    );
-                }
-                // The button state follows the hardware on every screen (a release while a menu is up must not be
-                // lost). With the raw input thread that thread reports the buttons.
-                if self.raw.is_none()
-                    && !hold_mouse_event(self.lazer_hud.as_ref(), self.screen == PlayPhase::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, which, down)
-                {
-                    self.winit_event(InputKind::Button { button: which, down });
-                }
-                // lazer: `SkipOverlay`'s button: a click on it skips the intro (the same skip as the skip key)
-                if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.lazer_hud.as_ref().is_some_and(|h| h.skip_button_hit(self.pointer)) {
-                    self.skip_intro();
-                }
-                if down && which == Button::MouseLeft && self.screen != PlayPhase::Play {
-                    // The click that chooses something is down already: what the choice starts goes on with it held.
-                    if self.mouse_buttons && self.play && self.replay.is_none() {
-                        self.input.mouse_left = true;
-                    }
-                    if !lazer_up {
-                        self.menu_click();
-                    }
-                }
+                self.handle_winit_mouse_input(button, state == ElementState::Pressed, self.raw.is_some());
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
@@ -3055,6 +3108,87 @@ impl App {
             }
             WindowEvent::RedrawRequested => self.frame(),
             _ => {}
+        }
+    }
+
+    fn pointer_in_client_area(&self) -> bool {
+        let [x, y] = self.pointer;
+        if x < 0.0 || y < 0.0 {
+            return false;
+        }
+        self.renderer.as_ref().is_none_or(|r| {
+            let (w, h) = r.size();
+            x < w as f32 && y < h as f32
+        })
+    }
+
+    fn handle_winit_mouse_input(&mut self, button: MouseButton, down: bool, raw_active: bool) {
+        let which = match button {
+            MouseButton::Left => Button::MouseLeft,
+            MouseButton::Right => Button::MouseRight,
+            _ => return,
+        };
+        if which == Button::MouseLeft && down {
+            if self.resume_left_down_balance > 0
+                && self.resume_left_down_at.is_some_and(|at| at.elapsed() > std::time::Duration::from_millis(250))
+            {
+                self.resume_left_down_balance = 0;
+                self.resume_left_down_at = None;
+            }
+            if raw_active && self.resume_wait {
+                self.resume_left_down_balance -= 1;
+                if self.resume_left_down_balance <= 0 {
+                    self.resume_left_down_at = None;
+                }
+            } else if self.resume_left_down_balance > 0 {
+                self.resume_left_down_balance -= 1;
+                if self.resume_left_down_balance <= 0 {
+                    self.resume_left_down_at = None;
+                }
+                return;
+            }
+        }
+        if let Some(m) = self.replay_menus.as_mut() {
+            m.mouse_button(
+                match button {
+                    MouseButton::Left => osu_ui::MouseButton::Left,
+                    MouseButton::Right => osu_ui::MouseButton::Right,
+                    _ => osu_ui::MouseButton::Middle,
+                },
+                down,
+            );
+        }
+        let lazer_up = self.lazer_overlay_up();
+        if lazer_up && !self.resume_wait && let Some(m) = self.lazer_play.as_mut() {
+            m.mouse_button(
+                match button {
+                    MouseButton::Left => osu_ui::MouseButton::Left,
+                    MouseButton::Right => osu_ui::MouseButton::Right,
+                    _ => osu_ui::MouseButton::Middle,
+                },
+                down,
+            );
+        }
+        // The button state follows the hardware on every screen (a release while a menu is up must not be
+        // lost). With the raw input thread that thread reports the buttons.
+        if !raw_active
+            && !hold_mouse_event(self.lazer_hud.as_ref(), self.screen == PlayPhase::Play, self.pointer, &mut self.pause_hold, &mut self.hold_mouse, (self.input.mouse_left, self.input.mouse_right), self.start.elapsed().as_secs_f64() * 1000.0, which, down)
+        {
+            self.winit_event(InputKind::Button { button: which, down });
+            if which == Button::MouseLeft && down && self.resume_left_down_balance > 0 {
+                self.resume_left_down_balance -= 1;
+                if self.resume_left_down_balance <= 0 {
+                    self.resume_left_down_at = None;
+                }
+                return;
+            }
+        }
+        // lazer: `SkipOverlay`'s button: a click on it skips the intro (the same skip as the skip key)
+        if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.lazer_hud.as_ref().is_some_and(|h| h.skip_button_hit(self.pointer)) {
+            self.skip_intro();
+        }
+        if down && which == Button::MouseLeft && self.screen != PlayPhase::Play && !self.resume_wait && !lazer_up {
+            self.menu_click();
         }
     }
 
@@ -3181,9 +3315,9 @@ impl App {
         self.background
     }
 
-    /// Whether the system cursor is wanted now (the game draws its own during the play itself).
+    /// Whether the system cursor is wanted now (the game draws its own during the play itself and while click-to-resume shows its local cursor).
     pub(crate) fn want_cursor(&self) -> bool {
-        !self.hides_cursor() || self.screen != PlayPhase::Play
+        !self.hides_cursor() || (self.screen != PlayPhase::Play && !self.resume_wait)
     }
 
     /// Whether the play takes the place of the pointer. lazer: `DrawableRuleset.ProvidingUserCursor` is false once a replay is loaded
@@ -3287,7 +3421,7 @@ mod restart_tests {
 
         let assets = crate::skin::asset_dir().expect("lazer assets");
         let (audio, mut dev) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
-        let mut menus = crate::lazer_play::PlayMenus::new(FontStore::new(100.0), &assets, [1366.0, 768.0], None);
+        let mut menus = crate::lazer_play::PlayMenus::new(FontStore::new(100.0), &assets, [1366.0, 768.0], None, None);
         let mut fountain = crate::fountain_audio::FountainAudio::default();
         menus.show_pause(0, PlayInfo { progress: None, accuracy: None });
         menus.frame(&audio);
@@ -3361,3 +3495,6 @@ mod restart_tests {
         assert!(!scorable_after_restart(false, 1.0, 1.0));
     }
 }
+
+#[cfg(test)]
+mod resume_tests;

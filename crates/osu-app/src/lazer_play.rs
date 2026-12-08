@@ -9,12 +9,13 @@
 
 use crate::lazer_menu::ui_key;
 use crate::lazer_select::SampleBank;
+use crate::timed::Button;
 use osu_audio::{AudioEngine, LoopHandle, SampleId};
 use osu_lazer::actions::global_action_bindings;
 use osu_lazer::hover::LastHoverPlayback;
 use osu_lazer::overlay::{add_fail_overlay, add_pause_overlay, GameplayMenuOverlay, MenuActions, PlayInfo};
 use osu_lazer::report::Pending;
-use osu_lazer::resume::{add_resume_overlay, ResumeOverlay};
+use osu_lazer::resume::{add_resume_overlay_with_skin, ResumeOverlay, ResumeSkin};
 use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
@@ -31,8 +32,71 @@ pub enum PlayMenuEvent {
     Resume,
     Retry,
     Quit,
-    /// The orange cursor was clicked (`ResumeAction`): the play goes on.
-    ResumeConfirmed,
+    /// The orange cursor was clicked (`ResumeAction`): the play goes on, consuming the confirming button until release.
+    ResumeConfirmed(Option<Button>),
+}
+
+/// What `route_overlay_key` wants `App` to do when the resume overlay is up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayKeyAction {
+    /// Not handled by any overlay.
+    PassThrough,
+    /// Consumed by an overlay.
+    Consumed,
+    /// Escape or the pause key was pressed while `OsuResumeOverlay` is up: re-open the pause overlay.
+    CancelResumeToPause,
+}
+
+/// State needed to route a key edge for `PlayMenus`.
+#[derive(Clone, Copy, Debug)]
+pub struct OverlayKeyState {
+    pub overlay_up: bool,
+    pub resume_wait: bool,
+    pub in_pause_phase: bool,
+    pub pause_key: KeyCode,
+}
+
+/// Routes a key edge for `PlayMenus` while an overlay is up or a key is still held there.
+/// Hit keys (Z/X) while `resume_wait` is true are NOT sent here; they travel through the unified `TimedInput` queue.
+pub fn route_overlay_key(
+    menus: Option<&mut PlayMenus>,
+    state: OverlayKeyState,
+    code: KeyCode,
+    pressed: bool,
+    repeat: bool,
+) -> OverlayKeyAction {
+    let Some(m) = menus else {
+        return OverlayKeyAction::PassThrough;
+    };
+    // A release reaches the overlays' input manager only while an overlay is up or a key is still held there.
+    // When a rebound pause key (e.g. P) was mapped to synthetic Escape on press, release Escape too so it never sticks.
+    if !pressed && (state.overlay_up || m.has_any_key_down()) {
+        m.key(code, false);
+        if code == state.pause_key && code != KeyCode::Escape {
+            m.key(KeyCode::Escape, false);
+        }
+    }
+    if !state.overlay_up {
+        return OverlayKeyAction::PassThrough;
+    }
+    if state.resume_wait {
+        if pressed && !repeat && (code == KeyCode::Escape || code == state.pause_key) {
+            return OverlayKeyAction::CancelResumeToPause;
+        }
+        return OverlayKeyAction::Consumed;
+    }
+    if !m.is_active() || repeat {
+        return OverlayKeyAction::Consumed;
+    }
+    let mapped = if state.in_pause_phase && code == state.pause_key { KeyCode::Escape } else { code };
+    m.key(mapped, pressed);
+    OverlayKeyAction::Consumed
+}
+
+enum PlayInput {
+    Ui(Input),
+    HitPress(Button),
+    HitRelease(Button),
 }
 
 pub struct PlayMenus {
@@ -48,13 +112,21 @@ pub struct PlayMenus {
     events: Rc<RefCell<Vec<PlayMenuEvent>>>,
     info: Rc<Cell<PlayInfo>>,
     sink: Rc<RefCell<Vec<TraceEvent>>>,
-    inputs: Vec<Input>,
+    inputs: Vec<PlayInput>,
+    inputs_scratch: Vec<PlayInput>,
+    pointer: Vec2,
+    mouse_left: bool,
+    mouse_right: bool,
+    key_z: bool,
+    key_x: bool,
     samples: SampleBank,
     assets: PathBuf,
     loop_sample: Option<(Option<SampleId>, Option<LoopHandle>)>,
     /// A pause loop that was started (`Gameplay/pause-loop`).
     loop_playing: bool,
     pending_samples: Vec<HostSample>,
+    pending_samples_scratch: Vec<HostSample>,
+    found_scratch: Vec<(String, Vec<(String, String)>)>,
     /// The last time an overlay was up (ms on the overlays' clock): they fade out for a while after.
     last_active: f64,
 }
@@ -69,7 +141,13 @@ fn container(tree: &mut Tree, parent: NodeId, name: &'static str) -> NodeId {
 }
 
 impl PlayMenus {
-    pub fn new(fonts: FontStore, assets: &Path, size: [f32; 2], download_icon: Option<Texture>) -> PlayMenus {
+    pub fn new(
+        fonts: FontStore,
+        assets: &Path,
+        size: [f32; 2],
+        download_icon: Option<Texture>,
+        cursor_skin: Option<(bool, Option<&osu_lazer::legacy::LegacyFieldSkin>)>,
+    ) -> PlayMenus {
         let size = v2(size[0], size[1]);
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
@@ -91,8 +169,12 @@ impl PlayMenus {
             let events = events.clone();
             Box::new(move |_: &mut Tree, _: &mut dyn osu_lazer::report::Reporter| events.borrow_mut().push(e)) as osu_lazer::button::ButtonAction
         };
+        let trail_texture = TextureStore::new(assets, "resources", 2.0)
+            .get("Cursor/cursortrail")
+            .unwrap_or_else(|| Texture::from_rgba("resume-no-trail", "Textures", vec![0; 4], 1, 1, 1.0).expect("1x1"));
+        let (triangles, legacy) = cursor_skin.unwrap_or((false, None));
         // Player.load: the resume overlay is in the ruleset, below the pause and fail overlays
-        let resume = add_resume_overlay(&mut tree, &mut input, global, push(PlayMenuEvent::ResumeConfirmed));
+        let resume = add_resume_overlay_with_skin(&mut tree, &mut input, global, push(PlayMenuEvent::ResumeConfirmed(None)), ResumeSkin { triangles, trail_texture, legacy });
         let hover = LastHoverPlayback::default();
         let play_info = |info: &Rc<Cell<PlayInfo>>| {
             let info = info.clone();
@@ -117,6 +199,8 @@ impl PlayMenus {
         let mut p = Pending::default();
         pause.load_complete(&mut tree, &mut p);
         fail.load_complete(&mut tree, &mut p);
+        osu_lazer::ui_scale::refresh(&mut tree, content);
+        tree.update();
         PlayMenus {
             tree,
             input,
@@ -131,11 +215,19 @@ impl PlayMenus {
             info,
             sink,
             inputs: Vec::new(),
+            inputs_scratch: Vec::new(),
+            pointer: Vec2::ZERO,
+            mouse_left: false,
+            mouse_right: false,
+            key_z: false,
+            key_x: false,
             samples: SampleBank::new(Some(assets.to_path_buf())),
             assets: assets.to_path_buf(),
             loop_sample: None,
             loop_playing: false,
             pending_samples: Vec::new(),
+            pending_samples_scratch: Vec::new(),
+            found_scratch: Vec::new(),
             last_active: f64::NEG_INFINITY,
         }
     }
@@ -160,13 +252,22 @@ impl PlayMenus {
         self.pause.is_visible() || self.fail.is_visible() || self.resume.is_visible()
     }
 
-    /// An overlay is up or still fading out, or the pause loop plays: the frame has work.
+    /// An overlay is up or still fading out, or the pause loop plays, or inputs (e.g. a button release) are queued: the frame has work.
     pub fn needs_frame(&self) -> bool {
-        self.is_active() || self.loop_playing || self.now() - self.last_active <= 700.0
+        self.is_active() || self.loop_playing || self.now() - self.last_active <= 700.0 || !self.inputs.is_empty()
     }
 
     pub fn fail_visible(&self) -> bool {
         self.fail.is_visible()
+    }
+
+    pub fn has_any_key_down(&self) -> bool {
+        self.input.has_any_key_down() || !self.inputs.is_empty()
+    }
+
+    pub fn resume_local_cursor_pos(&self) -> [f32; 2] {
+        let p = self.resume.local_cursor_pos(&self.tree);
+        [p.x, p.y]
     }
 
     /// `Player.Pause`: the pause overlay shows (the resume overlay, if up, goes: `CancelResume`).
@@ -190,37 +291,127 @@ impl PlayMenus {
         self.play_pending(&mut p);
     }
 
-    /// `DrawableRuleset.RequestResume`: the orange cursor appears at `at` (window pixels).
-    pub fn show_resume(&mut self, at: [f32; 2]) {
-        self.tree.set_clock_time(ClockId(0), self.now());
-        let local = self.tree.to_local_space(self.content, v2(at[0], at[1]));
+    /// `DrawableRuleset.RequestResume`: the orange cursor appears at `at` (window pixels), while the local cursor
+    /// and hit-testing start at the real `pointer` (window pixels) and held state matches `held` (`[z, x, mouse_left, mouse_right]`).
+    pub fn show_resume(&mut self, at: [f32; 2], pointer: [f32; 2], cursor_scale: f32, held: [bool; 4]) {
+        let t = self.now();
+        self.tree.set_clock_time(ClockId(0), t);
+        if self.pause.is_visible() {
+            let mut p = Pending::default();
+            self.pause.hide(&mut self.tree, &mut p);
+        }
+        let local = self.tree.to_local_space(self.resume.node(), v2(at[0], at[1]));
+        self.pointer = self.tree.to_local_space(self.resume.node(), v2(pointer[0], pointer[1]));
+        self.key_z = held[0];
+        self.key_x = held[1];
+        self.mouse_left = held[2];
+        self.mouse_right = held[3];
+        self.input.cancel_all_mouse_buttons(&mut self.tree, t);
+        self.resume.set_cursor_scale(&mut self.tree, cursor_scale);
         self.resume.show(&mut self.tree, local);
+        // Ensure `scale_container` and `click_cursor_node` have their updated transforms before hover hit-testing.
+        self.tree.update();
+        self.input.update(&mut self.tree, t, &[Input::MouseMove(v2(pointer[0], pointer[1]))]);
+        // lazer: OsuResumeOverlay.LocalCursor tracks the real pointer position, matching hit-testing.
+        self.resume.set_local_cursor_input(&mut self.tree, self.pointer, self.mouse_left || self.key_z, self.mouse_right || self.key_x);
+    }
+
+    /// Processes a pointer move in window pixels immediately while `OsuResumeOverlay` is up.
+    pub fn resume_move(&mut self, pos: [f32; 2]) {
+        let t = self.now();
+        self.tree.set_clock_time(ClockId(0), t);
+        let pos = v2(pos[0], pos[1]);
+        self.pointer = self.tree.to_local_space(self.resume.node(), pos);
+        self.input.update(&mut self.tree, t, &[Input::MouseMove(pos)]);
+        self.resume.set_local_cursor_input(&mut self.tree, self.pointer, self.mouse_left || self.key_z, self.mouse_right || self.key_x);
+    }
+
+    /// Processes one hit-key or mouse-button edge in order while `OsuResumeOverlay` is up.
+    /// Returns `true` when this edge confirmed resume.
+    /// lazer: RulesetInputManager.cs ~140 (`mouseDisabled`), KeyBindingContainer.cs ~322 (single-binding concurrency).
+    pub fn resume_button(&mut self, button: Button, down: bool, mouse_buttons: bool) -> bool {
+        if !mouse_buttons && matches!(button, Button::MouseLeft | Button::MouseRight) {
+            return false;
+        }
+        let left_held = self.key_z || self.mouse_left;
+        let right_held = self.key_x || self.mouse_right;
+        let action_already_held = match button {
+            Button::Z | Button::MouseLeft => left_held,
+            Button::X | Button::MouseRight => right_held,
+        };
+        let slot = match button {
+            Button::Z => &mut self.key_z,
+            Button::X => &mut self.key_x,
+            Button::MouseLeft => &mut self.mouse_left,
+            Button::MouseRight => &mut self.mouse_right,
+        };
+        if *slot == down {
+            return false;
+        }
+        *slot = down;
+        self.resume.set_local_cursor_input(&mut self.tree, self.pointer, self.mouse_left || self.key_z, self.mouse_right || self.key_x);
+        if !down || action_already_held {
+            return false;
+        }
+        let before = self.events.borrow().len();
+        let mut p = Pending::default();
+        let confirmed = self.resume.press(&mut self.tree, &mut p);
+        self.play_pending(&mut p);
+        if confirmed {
+            self.events.borrow_mut().truncate(before);
+        }
+        confirmed
+    }
+
+    /// Releases all held hit keys and mouse buttons in the overlay (e.g. on focus loss).
+    pub fn release_held_inputs(&mut self) {
+        self.key_z = false;
+        self.key_x = false;
+        self.mouse_left = false;
+        self.mouse_right = false;
+        self.inputs.retain(|ev| {
+            !matches!(ev, PlayInput::Ui(Input::MouseButton(_, true) | Input::Key(_, true)) | PlayInput::HitPress(_))
+        });
+        let t = self.now();
+        self.tree.set_clock_time(ClockId(0), t);
+        self.input.cancel_all_mouse_buttons(&mut self.tree, t);
+        self.resume.set_local_cursor_input(&mut self.tree, self.pointer, false, false);
     }
 
     /// Everything goes: the play restarted, or ended.
     pub fn hide_all(&mut self) {
-        self.tree.set_clock_time(ClockId(0), self.now());
+        let t = self.now();
+        self.tree.set_clock_time(ClockId(0), t);
         let mut p = Pending::default();
         self.pause.hide(&mut self.tree, &mut p);
         self.fail.hide(&mut self.tree, &mut p);
         self.resume.hide(&mut self.tree);
+        self.input.cancel_all_mouse_buttons(&mut self.tree, t);
         self.events.borrow_mut().clear();
     }
 
     // ---- input ----
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
-        self.inputs.push(Input::MouseMove(v2(x, y)));
+        self.inputs.push(PlayInput::Ui(Input::MouseMove(v2(x, y))));
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
-        self.inputs.push(Input::MouseButton(b, down));
+        self.inputs.push(PlayInput::Ui(Input::MouseButton(b, down)));
     }
 
     pub fn key(&mut self, code: KeyCode, down: bool) {
         if let Some(k) = ui_key(code) {
-            self.inputs.push(Input::Key(k, down));
+            self.inputs.push(PlayInput::Ui(Input::Key(k, down)));
         }
+    }
+
+    pub fn hit_press(&mut self, button: Button) {
+        self.inputs.push(PlayInput::HitPress(button));
+    }
+
+    pub fn hit_release(&mut self, button: Button) {
+        self.inputs.push(PlayInput::HitRelease(button));
     }
 
     // ---- frames ----
@@ -242,29 +433,106 @@ impl PlayMenus {
 
     /// One frame at the wall clock: the inputs, the tree, the sounds. Returns what the buttons chose.
     pub fn frame(&mut self, audio: &AudioEngine) -> Vec<PlayMenuEvent> {
+        let mut out = Vec::new();
+        self.frame_into(audio, &mut out);
+        out
+    }
+
+    /// One frame at the wall clock into `out` (cleared first), keeping internal queue capacities.
+    pub fn frame_into(&mut self, audio: &AudioEngine, out: &mut Vec<PlayMenuEvent>) {
+        out.clear();
         let t = self.now();
         if self.is_active() {
             self.last_active = t;
-        osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
+            osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
         }
         self.tree.set_clock_time(ClockId(0), t);
-        let inputs = std::mem::take(&mut self.inputs);
-        self.input.update(&mut self.tree, t, &inputs);
+        std::mem::swap(&mut self.inputs, &mut self.inputs_scratch);
+        for i in 0..self.inputs_scratch.len() {
+            let input = match &self.inputs_scratch[i] {
+                PlayInput::Ui(u) => PlayInput::Ui(*u),
+                PlayInput::HitPress(b) => PlayInput::HitPress(*b),
+                PlayInput::HitRelease(b) => PlayInput::HitRelease(*b),
+            };
+            match input {
+                PlayInput::Ui(input) => {
+                    match input {
+                        Input::MouseMove(pos) => {
+                            self.pointer = self.tree.to_local_space(self.resume.node(), pos);
+                        }
+                        Input::MouseButton(MouseButton::Left, down) => self.mouse_left = down,
+                        Input::MouseButton(MouseButton::Right, down) => self.mouse_right = down,
+                        _ => {}
+                    }
+                    let before = self.events.borrow().len();
+                    self.input.update(&mut self.tree, t, &[input]);
+                    if let Input::MouseButton(b, true) = input {
+                        let btn = match b {
+                            MouseButton::Left => Some(Button::MouseLeft),
+                            MouseButton::Right => Some(Button::MouseRight),
+                            _ => None,
+                        };
+                        let mut evs = self.events.borrow_mut();
+                        for ev in &mut evs[before..] {
+                            if matches!(ev, PlayMenuEvent::ResumeConfirmed(None)) {
+                                *ev = PlayMenuEvent::ResumeConfirmed(btn);
+                            }
+                        }
+                    }
+                }
+                PlayInput::HitPress(button) => {
+                    match button {
+                        Button::Z => self.key_z = true,
+                        Button::X => self.key_x = true,
+                        Button::MouseLeft => self.mouse_left = true,
+                        Button::MouseRight => self.mouse_right = true,
+                    }
+                    let before = self.events.borrow().len();
+                    let mut p = Pending::default();
+                    self.resume.press(&mut self.tree, &mut p);
+                    self.play_pending(&mut p);
+                    let mut evs = self.events.borrow_mut();
+                    for ev in &mut evs[before..] {
+                        if matches!(ev, PlayMenuEvent::ResumeConfirmed(None)) {
+                            *ev = PlayMenuEvent::ResumeConfirmed(Some(button));
+                        }
+                    }
+                }
+                PlayInput::HitRelease(button) => match button {
+                    Button::Z => self.key_z = false,
+                    Button::X => self.key_x = false,
+                    Button::MouseLeft => self.mouse_left = false,
+                    Button::MouseRight => self.mouse_right = false,
+                },
+            }
+        }
+        self.inputs_scratch.clear();
+        self.resume.set_local_cursor_input(&mut self.tree, self.pointer, self.mouse_left || self.key_z, self.mouse_right || self.key_x);
+        self.resume.pre_update(&mut self.tree, t);
+        self.input.update(&mut self.tree, t, &[]);
         self.tree.update();
         self.resume.update_circulars(&mut self.tree);
         self.tree.update();
-        let mut found: Vec<(String, Vec<(String, String)>)> = Vec::new();
-        for e in self.sink.borrow_mut().drain(..).filter(|e| e.kind == "sample") {
-            found.push((e.event, e.details));
+        self.found_scratch.clear();
+        {
+            let mut sink = self.sink.borrow_mut();
+            if !sink.is_empty() {
+                for e in sink.drain(..).filter(|e| e.kind == "sample") {
+                    self.found_scratch.push((e.event, e.details));
+                }
+            }
         }
-        for (name, details) in found {
+        for i in 0..self.found_scratch.len() {
+            let (name, details) = std::mem::take(&mut self.found_scratch[i]);
             self.queue_sample(&name, &details);
         }
-        for s in std::mem::take(&mut self.pending_samples) {
-            self.samples.play(audio, &s);
+        std::mem::swap(&mut self.pending_samples, &mut self.pending_samples_scratch);
+        for i in 0..self.pending_samples_scratch.len() {
+            self.samples.play(audio, &self.pending_samples_scratch[i]);
         }
+        self.pending_samples_scratch.clear();
         self.update_pause_loop(audio);
-        std::mem::take(&mut *self.events.borrow_mut())
+        out.extend(self.events.borrow_mut().drain(..));
     }
 
     /// `Gameplay/pause-loop` plays while the pause overlay says it does (`pauseLoop.IsPlaying`).

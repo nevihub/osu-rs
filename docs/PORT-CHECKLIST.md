@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 93, PORTED 100, PARTIAL 62, MISSING 1 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 109, PORTED 109, PARTIAL 38, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 36.3 % (93 of 256). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 42.6 % (109 of 256). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -177,7 +177,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Cursor ripples | PROVEN | `settings_effects.rs` `cursor_ripples_on_match_lazer` (`cursor-ripples/ripples-on.json`); `no_alloc` `clicking_ripples_do_not_allocate_in_steady_state`; shortcut: a file skin's `cursor-ripple` is not drawn |
 | Cursor size (gameplay and auto) | PORTED | `settings/sections.rs` |
 | Hold-to-menu button | PROVEN | `hold_oracle.rs` (`hold-button`) |
-| Click-to-resume cursor (pause) | PARTIAL | `resume.rs:13`: "only the mouse buttons resume (`OsuAction.LeftButton` / `RightButton` also come from the hit keys in lazer)" |
+| Click-to-resume cursor (pause) | PORTED | `osu-lazer/src/resume.rs` (OsuResumeOverlay: hit keys and mouse buttons resume, held keys released first, break resumes at once, focus loss or settings cancel back to the pause menu); tests `resume_overlay.rs`, `resume_input.rs`, `app/resume_tests.rs`, no oracle golden |
 | Gameplay keys (hit keys) | PARTIAL | `settings/keys.rs:6`: "only the two osu! gameplay buttons are listed" |
 | Hit policy (start-time ordering) | PORTED | index `StartTimeOrderedHitPolicy.cs` to `judge.rs` |
 | Mouse-wheel volume adjust | PORTED | Alt+wheel and the overlay: `lazer_volume.rs`; main menu and loader: `ScrollAdjustsVolume` nodes; song select: `song_select/screen.rs` (`song_select_volume.rs`); gameplay: `GameplayScrollWheelHandling` in `app.rs` `window_event` (STRONG: `ScrollAdjustsVolume.cs`, `GameplayScrollWheelHandling.cs`; no oracle volume probe) |
@@ -213,7 +213,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Item | Status | Evidence |
 |---|---|---|
 | Pause overlay: events and layout | PROVEN | `no_alloc/pause_slice.rs` (`tools/lazer-oracle/scripts/pause-events.json`) |
-| Pause overlay: resume countdown | PARTIAL | `resume.rs:8` (click-to-resume cursor shortcut) |
+| Pause overlay: resume countdown | PORTED | `resume.rs` (the press that resumes is swallowed by the host, `resume.rs:8`), no oracle golden |
 | Fail: screen animation | PORTED | `app.rs` (`FailAnimationContainer`); `ui/fail.json` golden on disk, no test reads it |
 | Fail: fail sound | PORTED | `osu-audio/src/fail.rs` |
 | Fail: retry hotkey overlay | PORTED | `app.rs` (`HotkeyRetryOverlay`) |

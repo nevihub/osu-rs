@@ -51,6 +51,9 @@ pub struct Feeder {
     /// Buttons that were already down when the judge started again (restart, seek, resume): the judge is told
     /// they are up until the player lets go, so a held button is held, not a new press. Z, X, left, right.
     masked: [bool; 4],
+    /// Gameplay buttons that were held when pausing.
+    /// lazer: PassThroughInputManager.syncReleasedInputs
+    held_before_pause: [bool; 4],
     /// Where the two mouse buttons really are, also while they are switched off for hitting.
     mouse_hw: [bool; 2],
 }
@@ -63,13 +66,49 @@ impl Default for Feeder {
 
 impl Feeder {
     pub const fn new() -> Self {
-        Self { fed_to: f64::NEG_INFINITY, masked: [false; 4], mouse_hw: [false; 2] }
+        Self {
+            fed_to: f64::NEG_INFINITY,
+            masked: [false; 4],
+            held_before_pause: [false; 4],
+            mouse_hw: [false; 2],
+        }
     }
 
-    /// The judge starts again (restart, seek, resume, a rebuilt map) while `input` has buttons down: they count as
+    /// The judge starts again (restart, seek, a rebuilt map) while `input` has buttons down: they count as
     /// held from before, not as presses, until the player lets go of them.
     pub fn hold_through(&mut self, input: &InputFrame) {
         self.masked = [input.z, input.x, input.mouse_left, input.mouse_right];
+        self.held_before_pause = [false; 4];
+    }
+
+    /// Records which gameplay buttons are held when pausing so they stay held across resume if still held then.
+    /// lazer: PassThroughInputManager.syncReleasedInputs, SliderInputManager.updateTracking
+    pub fn pause(&mut self, input: &InputFrame) {
+        let j = self.judged(input);
+        self.held_before_pause = [j.z, j.x, j.mouse_left, j.mouse_right];
+    }
+
+    /// Resumes from pause: buttons held before pausing that are still held stay held (even if released and re-pressed
+    /// while paused); buttons newly pressed while paused or confirming resume are masked until released.
+    /// Syncs the judge's held state at `fed_to` immediately so a later edge at equal time sees released keys,
+    /// and returns the pause-filtered input state for syncing the HUD key counter.
+    /// lazer: PassThroughInputManager.syncWithParent / syncReleasedInputs
+    pub fn resume_from_pause(&mut self, judge: &mut dyn Judging, input: &InputFrame) -> InputFrame {
+        let down = [input.z, input.x, input.mouse_left, input.mouse_right];
+        for (i, &is_down) in down.iter().enumerate() {
+            self.masked[i] = is_down && !self.held_before_pause[i];
+        }
+        self.held_before_pause = [false; 4];
+        let synced = self.judged(input);
+        if self.fed_to.is_finite() {
+            judge.input(self.fed_to, &synced);
+        }
+        synced
+    }
+
+    /// Clears `held_before_pause` (e.g. when focus is lost and held keys are forgotten).
+    pub fn clear_held_before_pause(&mut self) {
+        self.held_before_pause = [false; 4];
     }
 
     /// Where the mouse buttons really are (left, right), whether or not they hit.
@@ -95,6 +134,7 @@ impl Feeder {
     /// The judge was reset or moved to another time: earlier times are fine again.
     pub fn reset(&mut self) {
         self.fed_to = f64::NEG_INFINITY;
+        self.held_before_pause = [false; 4];
     }
 
     /// The latest map time given to the judge.
@@ -102,7 +142,7 @@ impl Feeder {
         self.fed_to
     }
 
-    pub(crate) fn track_input(&mut self, input: &mut InputFrame, kind: InputKind, mouse_buttons: bool) -> bool {
+    pub fn track_input(&mut self, input: &mut InputFrame, kind: InputKind, mouse_buttons: bool) -> bool {
         match kind {
             InputKind::Button { button, down } => {
                 match button {
@@ -137,12 +177,16 @@ impl Feeder {
     /// the queue delivered a hair late is judged at the time the judge already reached). Returns the time used.
     /// A mouse button event does nothing when `mouse_buttons` is false.
     pub fn event(&mut self, judge: &mut dyn Judging, input: &mut InputFrame, ev: &TimedInput, mouse_buttons: bool) -> Option<f64> {
+        self.event_judged(judge, input, ev, mouse_buttons).map(|(t, _)| t)
+    }
+
+    fn event_judged(&mut self, judge: &mut dyn Judging, input: &mut InputFrame, ev: &TimedInput, mouse_buttons: bool) -> Option<(f64, InputFrame)> {
         let t = ev.time_ms.max(self.fed_to);
-        let before = *input;
+        let before = self.judged(input);
         if !self.track_input(input, ev.kind, mouse_buttons) {
             return None;
         }
-        let (before, after) = (self.judged(&before), self.judged(input));
+        let after = self.judged(input);
         // A press is first caught up to under the input as it was, however short the way: what runs out before `t` (a note whose
         // window ended a hair earlier) is missed before the press, whichever frame schedule the pass at `t` came from, so the
         // press goes to the note it hit and not to one that was already over. A longer way is stepped through with the same input.
@@ -154,7 +198,7 @@ impl Feeder {
         }
         judge.input(t, &after);
         self.fed_to = t;
-        Some(t)
+        Some((t, after))
     }
 
     /// Gives `events` (oldest first) to the judge with [`Feeder::event`]. A burst of cursor moves less than
@@ -173,8 +217,8 @@ impl Feeder {
         let mut last_move = f64::NEG_INFINITY;
         let mut held: Option<&TimedInput> = None;
         let mut one = |this: &mut Self, judge: &mut dyn Judging, input: &mut InputFrame, ev: &TimedInput| {
-            if let Some(t) = this.event(judge, input, ev, mouse_buttons) {
-                after(judge, input, ev, t);
+            if let Some((t, judged)) = this.event_judged(judge, input, ev, mouse_buttons) {
+                after(judge, &judged, ev, t);
             }
         };
         for ev in events {

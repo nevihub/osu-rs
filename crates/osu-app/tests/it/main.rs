@@ -23,6 +23,7 @@ mod play_attempts;
 mod play_replay;
 mod practice;
 mod replay_roundtrip;
+mod resume_input;
 mod skin_sounds;
 mod spinner_display;
 mod stable_classic;

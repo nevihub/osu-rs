@@ -53,6 +53,8 @@ pub struct Cursor {
     scale_container: NodeId,
     /// `SkinnableCursor.ExpandTarget`
     pub expand_target: NodeId,
+    /// Container used by OsuClickToResumeCursor for visual-only transitions.
+    pub resume_transition: NodeId,
     /// the trail node (`ArgonCursorTrail`)
     pub trail_node: NodeId,
     /// `OsuCursorContainer.fadeContainer`: the space the cursor's position is in
@@ -78,6 +80,14 @@ impl Cursor {
     /// `OsuCursorContainer` as the oracle's tree has it, under `parent` (the playfield).
     /// `legacy`: the file skin's pieces (`LegacyCursor`, `LegacyCursorTrail`, `LegacyCursorParticles`), else the Argon or Triangles ones.
     pub fn add(tree: &mut Tree, parent: NodeId, triangles: bool, trail_texture: Texture, legacy: Option<&LegacyFieldSkin>) -> Cursor {
+        Self::add_inner(tree, parent, triangles, trail_texture, legacy, false)
+    }
+
+    pub fn add_resume(tree: &mut Tree, parent: NodeId, triangles: bool, trail_texture: Texture, legacy: Option<&LegacyFieldSkin>) -> Cursor {
+        Self::add_inner(tree, parent, triangles, trail_texture, legacy, true)
+    }
+
+    fn add_inner(tree: &mut Tree, parent: NodeId, triangles: bool, trail_texture: Texture, legacy: Option<&LegacyFieldSkin>, resume: bool) -> Cursor {
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, "OsuCursorContainer");
         tree.set_relative_size_axes(root, Axes::BOTH);
@@ -156,7 +166,16 @@ impl Cursor {
         let scale_container = tree.add(cursor, Kind::Container);
         centre(tree, scale_container);
         tree.set_relative_size_axes(scale_container, Axes::BOTH);
-        let skinnable = tree.add(scale_container, Kind::Container);
+        // lazer: OsuResumeOverlay.cs OsuClickToResumeCursor.CreateCursorContent
+        let resume_transition = if resume {
+            let node = tree.add(scale_container, Kind::Container);
+            centre(tree, node);
+            tree.set_relative_size_axes(node, Axes::BOTH);
+            node
+        } else {
+            scale_container
+        };
+        let skinnable = tree.add(resume_transition, Kind::Container);
         tree.set_type_name(skinnable, "SkinnableDrawable");
         centre(tree, skinnable);
         tree.set_relative_size_axes(skinnable, Axes::BOTH);
@@ -239,7 +258,7 @@ impl Cursor {
             Some(l) => ExpandStyle { pressed: LEGACY_PRESSED_SCALE, expand_duration: 100.0, expand_easing: Easing::Out, contract_duration: 100.0, contract_easing: Easing::Out, expands: l.config.cursor_expand },
             None => ExpandStyle { pressed: PRESSED_SCALE, expand_duration: 400.0, expand_easing: Easing::OutElasticHalf, contract_duration: 400.0, contract_easing: Easing::OutQuad, expands: true },
         };
-        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, spin_start, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
+        Cursor { root, cursor, scale_container, expand_target, resume_transition, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, spin_start, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
     }
 
     /// The replay's input at the pass: `CursorContainer.OnMouseMove` (the position) and `OsuCursorContainer.OnPressed` / `OnReleased`
