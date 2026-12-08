@@ -11,7 +11,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
                [--screen main-menu|song-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
-               [--windowed] [--display windowed|borderless|fullscreen] [--render-thread] [--backend auto|dx12|vulkan] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
+               [--windowed] [--display windowed|borderless|fullscreen] [--render-thread] [--backend auto|dx12|vulkan] [--frame-latency 1..3] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
@@ -124,6 +124,8 @@ pub struct Args {
     pub render_thread: bool,
     /// `--backend <auto|dx12|vulkan>`: graphics backend preference (overridden by `WGPU_BACKEND`).
     pub backend: osu_render::BackendPreference,
+    /// `--frame-latency <1..3>`: frames the swap chain may queue (test runs; the default of 1 is lowest latency).
+    pub frame_latency: Option<u32>,
 }
 
 impl Args {
@@ -222,6 +224,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         display: None,
         render_thread: false,
         backend: osu_render::BackendPreference::Auto,
+        frame_latency: None,
         fixture: None,
         fixture_name: None,
         osu_set_dir: None,
@@ -293,6 +296,13 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                     "any" => osu_render::BackendPreference::Any,
                     _ => return Err(format!("--backend: expected auto, dx12, or vulkan, got {v:?}")),
                 };
+            }
+            "--frame-latency" => {
+                let v = value(&mut it, "--frame-latency")?;
+                a.frame_latency = Some(match v.parse::<u32>() {
+                    Ok(n @ 1..=3) => n,
+                    _ => return Err(format!("--frame-latency takes 1, 2 or 3, not {v:?}")),
+                });
             }
             "--no-hitsounds" => a.no_hitsounds = true,
             "--volume" => a.volume = Some(fraction(&mut it, "--volume")?),
@@ -460,6 +470,15 @@ mod tests {
         }
         assert!(parse_words("song --offset NaN").is_err());
         assert!(parse_words("song --start-at inf").is_err());
+    }
+
+    #[test]
+    fn frame_latency_flag_takes_one_to_three() {
+        assert_eq!(parse_words("song").unwrap().frame_latency, None);
+        assert_eq!(parse_words("song --frame-latency 2").unwrap().frame_latency, Some(2));
+        assert!(parse_words("song --frame-latency 0").is_err());
+        assert!(parse_words("song --frame-latency 4").is_err());
+        assert!(parse_words("song --frame-latency x").is_err());
     }
 
     #[test]

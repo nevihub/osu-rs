@@ -1141,9 +1141,23 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         let background = if self.first_play.is_some() { BLACK } else { MENU_BACKGROUND };
         // VSync is a swap chain mode: it is chosen here and a change of it waits for the next start.
         let present = if set.frame_limit == FrameLimit::VSync { PresentPreference::Vsync } else { PresentPreference::LowestLatency };
-        let cfg = RenderConfig { backend: self.args.backend, present, background, ..Default::default() };
-        let mut r = match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
+        let mut cfg = RenderConfig { backend: self.args.backend, present, background, ..Default::default() };
+        if let Some(n) = self.args.frame_latency {
+            cfg.frame_latency = n;
+        }
+        let mut r = match pollster::block_on(Renderer::new_for_window(window.clone(), cfg.clone())) {
             Ok(r) => r,
+            // Exclusive fullscreen can make the swap chain refuse (DX12 "Invalid surface"): the same window goes
+            // borderless and the renderer is made again, so the player gets a picture instead of an error.
+            Err(e) if set.display == DisplayMode::Fullscreen => {
+                println!("gfx: exclusive fullscreen failed ({e}); falling back to borderless");
+                set.display = DisplayMode::Borderless;
+                window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
+                    Ok(r) => r,
+                    Err(e) => return self.fail(el, crate::console::gpu_failure_text(&e)),
+                }
+            }
             Err(e) => return self.fail(el, crate::console::gpu_failure_text(&e)),
         };
         // one renderer in this process: its atlas keeps the pictures, so the registry's pixel copies can go once uploaded
@@ -1152,7 +1166,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         r.set_fill_sampling(32);
         let use_render_thread = self.args.render_thread || set.render_thread;
         println!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
-        println!("adapter: {} ({:?}), present mode: {:?}, render thread: {}", r.adapter_name(), r.backend(), r.present_mode(), if use_render_thread { "on" } else { "off" });
+        println!("adapter: {} ({:?}), present mode: {:?}, frame latency: {}, render thread: {}", r.adapter_name(), r.backend(), r.present_mode(), r.frame_latency(), if use_render_thread { "on" } else { "off" });
         crate::startup_tips::adapter_ready(r.adapter_name());
         diag::session_set(
             "gfx",
@@ -1162,6 +1176,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 "driver": r.adapter_driver(),
                 "present_mode": r.present_mode().map(|m| format!("{m:?}")),
                 "surface_format": format!("{:?}", r.surface_format()),
+                "frame_latency": r.frame_latency(),
                 "render_thread": use_render_thread,
                 "gpu_timestamps_supported": r.gpu_timing_supported(),
                 "renderer_ready_ms": hub::since_start_ms(),

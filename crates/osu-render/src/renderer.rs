@@ -16,6 +16,59 @@ use std::time::Instant;
 
 mod startup;
 
+/// `surface.configure` with its validation error caught: wgpu's default handler panics on one (`Surface::configure:
+/// Invalid surface` on DX12 when `ResizeBuffers` or the swap chain creation is refused, for example while the display
+/// switches into exclusive fullscreen), which ends the program with 0xC0000409. An `Err` leaves the surface
+/// unconfigured, and the next `acquire` configures it again.
+pub(crate) fn configure_checked(device: &wgpu::Device, surface: &wgpu::Surface<'_>, config: &wgpu::SurfaceConfiguration) -> Result<(), String> {
+    catch_validation(device, || surface.configure(device, config))
+}
+
+/// Runs `f` inside a validation error scope and returns the error it raised, as text.
+pub(crate) fn catch_validation(device: &wgpu::Device, f: impl FnOnce()) -> Result<(), String> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    f();
+    match pollster::block_on(scope.pop()) {
+        Some(e) => Err(e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Acquires in a row that may fail after a successful configure before the error is returned.
+pub(crate) const ACQUIRE_FAIL_LIMIT: u32 = 3;
+/// Frames in a row whose configure may fail before the error is returned (a few seconds).
+pub(crate) const CONFIGURE_FAIL_LIMIT: u32 = 300;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// Draw nothing this frame and try again.
+    Skip,
+    /// Give up: return the render error.
+    Fail,
+}
+
+/// What a failed acquire or configure leads to: a lost device or `limit` failures in a row are errors, else the frame is skipped.
+/// The lost-device report comes through a callback, not an error scope: `acquire` reads this flag. Registered before
+/// the first surface configure, so a device removed during start-up is seen too.
+pub(crate) fn watch_device_lost(device: &wgpu::Device) -> Arc<std::sync::atomic::AtomicBool> {
+    let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = Arc::clone(&lost);
+    device.set_device_lost_callback(move |reason, msg| {
+        eprintln!("gfx: GPU device lost ({reason:?}): {msg}");
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    lost
+}
+
+pub(crate) fn failure_verdict(device_lost: bool, streak: u32, limit: u32) -> Verdict {
+    if device_lost || streak >= limit { Verdict::Fail } else { Verdict::Skip }
+}
+
+/// The swap chain's frame latency for a requested value: 1 to 3.
+pub(crate) fn clamp_frame_latency(n: u32) -> u32 {
+    n.clamp(1, 3)
+}
+
 /// A picture of `create_picture`: its texture and the UI shader's bind group showing it.
 struct PictureGpu {
     _mem: Tracked,
@@ -188,6 +241,14 @@ pub struct Renderer {
     capture_requested: bool,
     /// Whether the swap chain's images can be copied from (the surface was configured with `COPY_SRC`).
     capture_ok: bool,
+    /// A failed surface configure was printed already (one line per streak).
+    configure_warned: std::sync::atomic::AtomicBool,
+    /// The surface holds a valid swap chain (false after a failed configure, until one succeeds).
+    surface_ok: std::sync::atomic::AtomicBool,
+    /// Set by the device-lost callback.
+    device_lost: Arc<std::sync::atomic::AtomicBool>,
+    /// Acquires or configures in a row that failed.
+    bad_streak: std::sync::atomic::AtomicU32,
     /// The copy of the last drawn frame, until [`Renderer::take_capture`].
     capture: Option<Capture>,
     globals_buf: wgpu::Buffer,
@@ -384,8 +445,10 @@ impl Renderer {
         cfg: RenderConfig,
         present_mode: Option<wgpu::PresentMode>,
         info: wgpu::AdapterInfo,
+        device_lost: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Self {
         let mut trace = Trace::new();
+        let device_lost = device_lost.unwrap_or_else(|| watch_device_lost(&device));
         let atlas = TextAtlas::new(&device, None);
         atlas.init_solid(&queue);
         trace.lap("  atlas");
@@ -625,6 +688,10 @@ impl Renderer {
             fill_stats: false,
             capture_requested: false,
             capture_ok: true,
+            configure_warned: std::sync::atomic::AtomicBool::new(false),
+            surface_ok: std::sync::atomic::AtomicBool::new(true),
+            device_lost,
+            bad_streak: std::sync::atomic::AtomicU32::new(0),
             capture: None,
             globals_buf,
             sets: Vec::new(),
@@ -680,7 +747,12 @@ impl Renderer {
             Target::Window { surface, config, .. } => {
                 config.width = w;
                 config.height = h;
-                surface.configure(&self.device, config);
+                let ok = configure_checked(&self.device, surface, config);
+                *self.surface_ok.get_mut() = ok.is_ok();
+                if let Err(e) = ok {
+                    // Not fatal: the next frame's acquire configures again.
+                    eprintln!("gfx: surface resize to {w}x{h} failed ({e}); trying again on the next frame");
+                }
             }
             Target::Offscreen { .. } => {
                 self.target = offscreen_target(&self.device, self.format, w, h);
@@ -702,6 +774,11 @@ impl Renderer {
         (self.width, self.height)
     }
 
+    /// The frame latency the swap chain was asked for (1 to 3).
+    pub fn frame_latency(&self) -> u32 {
+        clamp_frame_latency(self.cfg.frame_latency)
+    }
+
     /// Present mode actually in use (`None` for offscreen renderers).
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
         self.present_mode
@@ -715,7 +792,11 @@ impl Renderer {
         self.cfg.present = pref;
         if config.present_mode != mode {
             config.present_mode = mode;
-            surface.configure(&self.device, config);
+            let ok = configure_checked(&self.device, surface, config);
+            *self.surface_ok.get_mut() = ok.is_ok();
+            if let Err(e) = ok {
+                eprintln!("gfx: surface reconfigure for present mode {mode:?} failed ({e}); trying again on the next frame");
+            }
         }
         self.present_mode = Some(mode);
         Some(mode)
@@ -1395,19 +1476,63 @@ impl Renderer {
         match &self.target {
             Target::Offscreen { view, .. } => Ok(Frame { surface: None, view: Some(view.clone()), acquire_time: t0.elapsed() }),
             Target::Window { surface, config, .. } => {
+                use std::sync::atomic::Ordering::Relaxed;
                 use wgpu::CurrentSurfaceTexture as C;
-                let tex = match surface.get_current_texture() {
-                    C::Success(t) | C::Suboptimal(t) => t,
-                    C::Outdated | C::Lost => {
-                        surface.configure(&self.device, config);
-                        match surface.get_current_texture() {
-                            C::Success(t) | C::Suboptimal(t) => t,
-                            _ => return Ok(Frame { surface: None, view: None, acquire_time: t0.elapsed() }),
+                let skip = || Ok(Frame { surface: None, view: None, acquire_time: t0.elapsed() });
+                let lost = || self.device_lost.load(Relaxed);
+                // A lost device cannot be repaired by configuring: say so, as before.
+                if lost() {
+                    return Err(RenderError::Surface("the GPU device was lost".into()));
+                }
+                // After a failed configure wgpu holds no swap chain, and asking it for a texture then reports to its
+                // panicking default handler: configure first, and never ask while the surface is unconfigured.
+                if !self.surface_ok.load(Relaxed) {
+                    match configure_checked(&self.device, surface, config) {
+                        Ok(()) => self.surface_ok.store(true, Relaxed),
+                        Err(e) => {
+                            let n = self.bad_streak.fetch_add(1, Relaxed) + 1;
+                            if !self.configure_warned.swap(true, Relaxed) {
+                                eprintln!("gfx: surface configure failed ({e}); frames are skipped until it works");
+                            }
+                            return match failure_verdict(lost(), n, CONFIGURE_FAIL_LIMIT) {
+                                Verdict::Skip => skip(),
+                                Verdict::Fail => Err(RenderError::Surface(format!("surface configure keeps failing: {e}"))),
+                            };
                         }
                     }
+                }
+                // Inside a validation scope too, so a `NotConfigured` report cannot reach the default handler.
+                let get = || {
+                    let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                    let t = surface.get_current_texture();
+                    drop(pollster::block_on(scope.pop()));
+                    t
+                };
+                let mut tex = get();
+                if matches!(tex, C::Outdated | C::Lost | C::Validation) {
+                    // The swap chain no longer fits (resize, mode switch): configure again and try once more.
+                    self.surface_ok.store(false, Relaxed);
+                    if configure_checked(&self.device, surface, config).is_ok() {
+                        self.surface_ok.store(true, Relaxed);
+                        tex = get();
+                    }
+                }
+                let tex = match tex {
+                    C::Success(t) | C::Suboptimal(t) => {
+                        self.bad_streak.store(0, Relaxed);
+                        self.configure_warned.store(false, Relaxed);
+                        t
+                    }
                     // Occluded, minimised or timed out: nothing to draw this frame.
-                    C::Timeout | C::Occluded => return Ok(Frame { surface: None, view: None, acquire_time: t0.elapsed() }),
-                    C::Validation => return Err(RenderError::Surface("surface validation error".into())),
+                    C::Timeout | C::Occluded => return skip(),
+                    C::Outdated | C::Lost | C::Validation => {
+                        self.surface_ok.store(false, Relaxed);
+                        let n = self.bad_streak.fetch_add(1, Relaxed) + 1;
+                        return match failure_verdict(lost(), n, ACQUIRE_FAIL_LIMIT) {
+                            Verdict::Skip => skip(),
+                            Verdict::Fail => Err(RenderError::Surface("surface validation error".into())),
+                        };
+                    }
                 };
                 let view = tex.texture.create_view(&wgpu::TextureViewDescriptor::default());
                 Ok(Frame { surface: Some(tex), view: Some(view), acquire_time: t0.elapsed() })
@@ -2137,5 +2262,37 @@ mod timer_tests {
         for _ in 0..5 {
             assert!(timer.collect(&device).is_none(), "the same frame is not reported again");
         }
+    }
+}
+
+#[cfg(test)]
+mod configure_tests {
+    use super::*;
+
+    #[test]
+    fn frame_latency_is_clamped_to_one_to_three() {
+        assert_eq!([0, 1, 2, 3, 9].map(clamp_frame_latency), [1, 1, 2, 3, 3]);
+    }
+
+    /// A validation error inside the scope comes back as text instead of reaching wgpu's panicking default handler.
+    #[test]
+    fn failures_skip_until_the_limit_and_a_lost_device_never_skips() {
+        assert_eq!(failure_verdict(false, 1, ACQUIRE_FAIL_LIMIT), Verdict::Skip);
+        assert_eq!(failure_verdict(false, 2, ACQUIRE_FAIL_LIMIT), Verdict::Skip);
+        assert_eq!(failure_verdict(false, 3, ACQUIRE_FAIL_LIMIT), Verdict::Fail);
+        assert_eq!(failure_verdict(true, 1, CONFIGURE_FAIL_LIMIT), Verdict::Fail);
+        assert_eq!(failure_verdict(false, 299, CONFIGURE_FAIL_LIMIT), Verdict::Skip);
+        assert_eq!(failure_verdict(false, 300, CONFIGURE_FAIL_LIMIT), Verdict::Fail);
+    }
+
+    #[test]
+    fn a_validation_error_is_caught_not_fatal() {
+        let r = pollster::block_on(Renderer::new_offscreen(8, 8, RenderConfig::default())).expect("offscreen renderer");
+        let bad = wgpu::BufferDescriptor { label: None, size: 4, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE, mapped_at_creation: false };
+        let err = catch_validation(&r.device, || {
+            let _ = r.device.create_buffer(&bad);
+        });
+        assert!(err.is_err(), "MAP_READ with MAP_WRITE is invalid and must be reported");
+        assert!(catch_validation(&r.device, || {}).is_ok());
     }
 }

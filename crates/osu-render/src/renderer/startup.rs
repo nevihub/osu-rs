@@ -313,13 +313,26 @@ impl Renderer {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         config.present_mode = present_mode;
-        config.desired_maximum_frame_latency = cfg.frame_latency.max(1);
+        config.desired_maximum_frame_latency = super::clamp_frame_latency(cfg.frame_latency);
         trace.lap("caps");
         trace.lap("device");
-        surface.configure(&device, &config);
+        let device_lost = super::watch_device_lost(&device);
+        if let Err(first) = super::configure_checked(&device, &surface, &config) {
+            // One more try (the display mode switch of an exclusive fullscreen window may not have settled).
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let size = window.inner_size();
+            config.width = size.width.max(1);
+            config.height = size.height.max(1);
+            super::configure_checked(&device, &surface, &config)
+                .map_err(|second| RenderError::Surface(format!("the swap chain cannot be configured at {}x{}: {first}; again at {}x{}: {second}", w, h, config.width, config.height)))?;
+        }
+        if device_lost.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(RenderError::Surface("the GPU device was lost while the swap chain was set up".into()));
+        }
+        let (w, h) = (config.width, config.height);
         trace.lap("configure");
         let target = Target::Window { surface, config, _window: window };
-        let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info());
+        let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info(), Some(device_lost));
         r.supported_present = caps.present_modes;
         r.capture_ok = capture_ok;
         trace.lap("assemble (shaders, pipelines, buffers)");
@@ -356,7 +369,7 @@ impl Renderer {
         let (w, h) = (width.max(1), height.max(1));
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let target = offscreen_target(&device, format, w, h);
-        Ok(Self::assemble(device, queue, target, format, w, h, cfg, None, adapter.get_info()))
+        Ok(Self::assemble(device, queue, target, format, w, h, cfg, None, adapter.get_info(), None))
     }
 
     /// One attempt's adapter and device; the error is the `tried` line for this attempt. `trace` gets the `adapter` lap.
