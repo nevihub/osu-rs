@@ -19,6 +19,8 @@ pub enum PlayerLoaderEvent {
     Back,
     /// `BeatmapOffsetControl.Current` changed (ms, `-50..50` in steps of 0.1): written to the beatmap's user settings and applied live.
     OffsetChanged(f64),
+    /// `BeatmapOffsetControl`: the "adjust the global offset" link was clicked (`settings?.ShowAtControl<AudioOffsetAdjustControl>()`).
+    OpenGlobalOffset,
     /// `OsuSetting.DimLevel` changed (`0..1`)
     DimChanged(f64),
     /// `OsuSetting.BlurLevel` changed (`0..1`)

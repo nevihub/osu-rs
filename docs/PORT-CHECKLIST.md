@@ -226,7 +226,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 |---|---|---|
 | Loader: background, title and metadata | PROVEN | `player_loader_pixels.rs` (`ui/player-loader/*`); `player_loader_slice.rs` (`player-loader.json`) |
 | Loader: inactive state | PROVEN | `player_loader_inactive_pixels.rs` (`loader-inactive`) |
-| Loader: settings pane (offset, volume) | PARTIAL | `player_loader/settings.rs:357`: "the link ... has no `DrawableLinkCompiler`" |
+| Loader: settings pane (offset, volume) | PORTED | `player_loader/settings.rs`: "adjust the global offset" link hovers, clicks and opens settings at Audio offset (`ShowAtControl`); tests `player_loader_slice`, `settings_slice`; shortcut: handlers on the word nodes, no `DrawableLinkCompiler` node |
 | Loader: wheel scroll on pane | PROVEN | `player_loader_scroll.rs` (golden `loader-scroll/player-loader.json`, script `player-loader-scroll.json`: the content's top edge through the overscroll and spring back, within 1 px) |
 | Loader: track preview and sounds | PORTED | `player_loader/` (no golden) |
 

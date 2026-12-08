@@ -90,6 +90,8 @@ pub struct SettingsPanel {
     events: Rc<RefCell<Vec<PanelEvent>>>,
     wheel: Rc<RefCell<Vec<ScrollCmd>>>,
     pending_scroll: Rc<Cell<Option<usize>>>,
+    pending_scroll_target: Cell<Option<NodeId>>,
+    audio_offset_item: Option<NodeId>,
     keys_request: Rc<Cell<bool>>,
     header: NodeId,
     fixed_header: NodeId,
@@ -202,6 +204,7 @@ impl SettingsPanel {
             build_sections(tree, input, &sx, search_container, &ctx)
         };
         let sections = ids;
+        let audio_offset_item = sx.terms.borrow().iter().find(|(_, term)| term == "audio offset").map(|(id, _)| *id);
 
         // the footer
         let footer = named(tree, scroll_content, "OsuContextMenuContainer");
@@ -272,6 +275,8 @@ impl SettingsPanel {
             events,
             wheel,
             pending_scroll,
+            pending_scroll_target: Cell::new(None),
+            audio_offset_item,
             keys_request,
             header,
             fixed_header,
@@ -327,6 +332,34 @@ impl SettingsPanel {
         // lazer: SettingsPanel.PopInSampleName, PopInOutSampleBalance (OsuFocusedOverlayContainer plays it from PopIn)
         self.pop_samples.borrow_mut().push(("UI/settings-pop-in", -SFX_STEREO_STRENGTH));
         tree.apply_op(self.root, Op::MoveToX { x: 0.0, duration: TRANSITION_MS, easing: Easing::OutQuint });
+    }
+
+    /// lazer: `SettingsOverlay.ShowAtControl<AudioOffsetAdjustControl>()`: clears search, opens the panel, and scrolls to Audio offset.
+    pub fn show_at_offset(&mut self, tree: &mut Tree) {
+        // lazer: SearchTextBox.Current.SetDefault()
+        if !self.search_text.is_empty() {
+            self.search_text.clear();
+            let kids: Vec<NodeId> = tree.node(self.search.flow).children.clone();
+            for k in kids {
+                tree.remove(k);
+            }
+            self.apply_search(tree);
+        }
+        self.show(tree);
+        self.last_clicked = None;
+        self.pending_scroll_target.set(self.audio_offset_item);
+    }
+
+    pub fn audio_offset_item(&self) -> Option<NodeId> {
+        self.audio_offset_item
+    }
+
+    pub fn scroll_position(&self) -> f64 {
+        self.scroll.current
+    }
+
+    pub fn current_section(&self) -> usize {
+        self.current.get()
     }
 
     /// The samples the panel's own opening and closing played since the last call (`(name, balance)`).
@@ -389,18 +422,34 @@ impl SettingsPanel {
             self.keys.show(tree);
         }
         if let Some(i) = self.pending_scroll.take() {
+            self.pending_scroll_target.set(None);
             self.scroll_to_section(tree, i);
         }
         if self.wheel.borrow().iter().any(|c| matches!(c, ScrollCmd::Wheel { .. } | ScrollCmd::Drag { .. } | ScrollCmd::Scrollbar { .. })) {
             // the player scrolls by hand: the clicked section no longer holds the selection
             self.last_clicked = None;
+            self.pending_scroll_target.set(None);
         }
         self.update_current(tree);
     }
 
     /// `ScrollContainer.UpdateAfterChildren`
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) -> bool {
+        let expected_h = HEADER_HEIGHT + tree.draw_size(self.search_container).y + self.footer_height;
+        if (tree.draw_size(self.scroll_content).y - expected_h).abs() <= 1.0
+            && let Some(target) = self.pending_scroll_target.take()
+        {
+            self.scroll_to_control(tree, target);
+        }
         self.scroll.update_after_children(tree, elapsed)
+    }
+
+    /// lazer: SectionsContainer.ScrollTo(Drawable target): `scrollContainer.GetChildPosInContent(target) - scrollContainer.DisplayableContent * 0.1`.
+    pub fn scroll_to_control(&mut self, tree: &mut Tree, target: NodeId) {
+        let pos = tree.to_local_space(self.scroll_content, tree.to_screen_space(target, Vec2::ZERO)).y;
+        let target_scroll = pos - self.scroll.displayable_content(tree) * 0.1;
+        let extent = self.scroll.scrollable_extent(tree);
+        self.scroll.scroll_to(tree, (target_scroll as f64).clamp(0.0, extent), true);
     }
 
     /// lazer: SectionsContainer.ScrollTo(section): the section's position in the content less a tenth of the visible height; past the end, the end.

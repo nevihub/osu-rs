@@ -303,6 +303,9 @@ pub struct OffsetControl {
     has_valid_score: bool,
     /// the value `currentChanged` last saw
     seen_current: f64,
+    out: Outbox,
+    /// the word nodes of the "adjust the global offset" link
+    pub global_offset_link_words: Vec<NodeId>,
 }
 
 /// lazer: `BeatmapOffsetControl.GetOffsetExplanatoryText`
@@ -315,7 +318,8 @@ pub fn offset_explanatory_text(offset: f64) -> String {
 }
 
 impl OffsetControl {
-    pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, current: Rc<Num>, allow_adjust: bool, auto_adjust: bool) -> OffsetControl {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, current: Rc<Num>, allow_adjust: bool, auto_adjust: bool, out: Outbox) -> OffsetControl {
         let root = named(tree, parent, "BeatmapOffsetControl");
         tree.set_relative_size_axes(root, Axes::X);
         tree.set_width(root, 1.0);
@@ -337,7 +341,7 @@ impl OffsetControl {
         tree.set_auto_size_axes(reference_container, Axes::Y);
         // `Current.Disabled = !allowOffsetAdjust` (the first `Update`)
         current.disabled.set(!allow_adjust);
-        OffsetControl { root, item, reference_container, current, allow_adjust: Rc::new(Cell::new(allow_adjust)), last_play: None, calibrate: None, calibrate_enabled: None, calibrate_enabled_last: true, calibrate_clicked: Rc::new(Cell::new(false)), auto_adjust, graph: None, has_valid_score: false, seen_current: 0.0 }
+        OffsetControl { root, item, reference_container, current, allow_adjust: Rc::new(Cell::new(allow_adjust)), last_play: None, calibrate: None, calibrate_enabled: None, calibrate_enabled_last: true, calibrate_clicked: Rc::new(Cell::new(false)), auto_adjust, graph: None, has_valid_score: false, seen_current: 0.0, out, global_offset_link_words: Vec::new() }
     }
 
     pub fn set_allow_adjust(&self, v: bool) {
@@ -353,11 +357,10 @@ impl OffsetControl {
     }
 
     /// lazer: BeatmapOffsetControl.scoreChanged, the "Previous play" part: the label, the hit-event timing graph, the average hit error,
-    /// the calibrate button.
-    // shortcut: the link in the `LinkFlowContainer` below the button ("adjust the global offset") has no `DrawableLinkCompiler` (the
-    // invisible node that makes its words clickable; `LinkFlow.FlowingChildren` leaves it out of the layout, which osu-ui's flow cannot do yet:
-    // proposal `Tree::flowing_children` skips a node named `DrawableLinkCompiler`) and does nothing when clicked (the settings overlay it
-    // opens is not part of this client). Upgrade with that osu-ui change and the lazer settings overlay.
+    /// the calibrate button, and the "adjust the global offset" link.
+    // shortcut: the link in the `LinkFlowContainer` below the button ("adjust the global offset") attaches its hover/click handlers
+    // directly to the word nodes instead of adding a `DrawableLinkCompiler` node (`LinkFlow.FlowingChildren` leaves it out of the layout,
+    // which osu-ui's flow cannot do yet: proposal `Tree::flowing_children` skips a node named `DrawableLinkCompiler`).
     pub fn set_reference_score(&mut self, tree: &mut Tree, input: &mut InputManager, env: &Env, score: Option<ReferenceScore>) {
         let Some(score) = score else { return };
         // `lastValidScore != null && !hasEnoughUsableEvents`: keep displaying the old one
@@ -372,6 +375,7 @@ impl OffsetControl {
         }
         self.graph = None;
         self.calibrate = None;
+        self.global_offset_link_words.clear();
         text(tree, self.reference_container, "Previous play:", style_body());
         if !enough {
             let flow = add_osu_text_flow(tree, self.reference_container);
@@ -414,9 +418,61 @@ impl OffsetControl {
         }
         let caption2 = style_caption2();
         osu_text_flow_add_text(tree, flow, "You can also ", &caption2, None);
-        // `AddLink("adjust the global offset", ...)`: the words take the link compiler's idle colour (`OverlayColourProvider.Light2`)
-        for word in osu_text_flow_add_text(tree, flow, "adjust the global offset", &caption2, None) {
-            tree.set_colour(word, ColourInfo::from_color4(env.provider.light2()));
+        // lazer: BeatmapOffsetControl.cs BeatmapOffsetControl.scoreChanged (`offsetText.AddLink("adjust the global offset", ...)`)
+        // lazer: DrawableLinkCompiler.cs DrawableLinkCompiler + OsuHoverContainer.cs OsuHoverContainer
+        let words = osu_text_flow_add_text(tree, flow, "adjust the global offset", &caption2, None);
+        self.global_offset_link_words = words.clone();
+        let idle = env.provider.light2();
+        // lazer: OsuColour.Yellow
+        let hover = hex_colour("ffdd55");
+        let hovered = Rc::new(Cell::new(false));
+        let last_playback = env.playback.clone();
+        let out = self.out.clone();
+        let all_words: Rc<[NodeId]> = words.into();
+        for &word in all_words.iter() {
+            tree.set_colour(word, ColourInfo::from_color4(idle));
+            tree.set_input(word, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+            let words_ref = all_words.clone();
+            let hovered = hovered.clone();
+            let last_playback = last_playback.clone();
+            let out = out.clone();
+            input.set_handler(
+                word,
+                Box::new(move |tree, ctx, ev| match &ev.kind {
+                    EventKind::Hover => {
+                        if !hovered.get() {
+                            hovered.set(true);
+                            // lazer: OsuHoverContainer.fadeIn
+                            for &w in words_ref.iter() {
+                                tree.apply_op(w, Op::FadeColour { colour: ColourInfo::from_color4(hover), duration: 500.0, easing: Easing::OutQuint });
+                            }
+                            // lazer: HoverSounds.OnHover
+                            if ev.mouse_buttons.is_empty() {
+                                crate::hover::play_hover_sample(ctx, ev.time, &last_playback, HoverSampleSet::Default);
+                            }
+                        }
+                        true
+                    }
+                    EventKind::HoverLost => {
+                        if hovered.get() && !words_ref.iter().any(|&w| tree.receive_positional_input_at(w, ev.mouse_position)) {
+                            hovered.set(false);
+                            // lazer: OsuHoverContainer.fadeOut
+                            for &w in words_ref.iter() {
+                                tree.apply_op(w, Op::FadeColour { colour: ColourInfo::from_color4(idle), duration: 500.0, easing: Easing::OutQuint });
+                            }
+                        }
+                        false
+                    }
+                    EventKind::Click { button: MouseButton::Left, .. } => {
+                        // lazer: HoverClickSounds.OnClick
+                        crate::hover::play_click_sample(ctx, HoverSampleSet::Default, true);
+                        // lazer: BeatmapOffsetControl.scoreChanged -> settings?.ShowAtControl<AudioOffsetAdjustControl>()
+                        out.push(PlayerLoaderEvent::OpenGlobalOffset);
+                        true
+                    }
+                    _ => false,
+                }),
+            );
         }
         osu_text_flow_add_text(tree, flow, " based off this play.", &caption2, None);
     }
@@ -580,7 +636,7 @@ impl Groups {
         sliders.push(SliderItem::new(tree, input, env, ac, "PlayerSliderBar", "SliderBar", "Hitsound volume", volume.clone(), 0.01));
         // `DisplayAsPercentage = true`
         sliders.last().expect("pushed").slider.set_display_as_percentage(true);
-        let offset = OffsetControl::new(tree, input, env, ac, offset_num, config.allow_offset_adjust, values.auto_adjust_offset);
+        let offset = OffsetControl::new(tree, input, env, ac, offset_num, config.allow_offset_adjust, values.auto_adjust_offset, out.clone());
         let inp = SettingsGroup::new(tree, input, env, flow, "InputSettings", "Input settings");
         checks.push(CheckItem::new(tree, input, env, inp.content, "Disable clicks during gameplay", clicks.clone()));
         Groups {

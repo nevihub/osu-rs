@@ -658,22 +658,14 @@ impl Game<'_, '_, '_> {
         }
     }
 
-    fn toggle_options(&mut self) {
-        // Presentation=Lazer: lazer's settings overlay; the old panel stays for Stable (and when the overlay cannot be built)
-        let lazer = settings::presentation() == settings::Presentation::Lazer && !hub::with(|h| h.options.is_open()) && {
-            let size = self.window.as_ref().map_or([1920.0, 1080.0], |w| {
-                let s = w.inner_size();
-                [s.width as f32, s.height as f32]
-            });
-            crate::lazer_settings::toggle(size)
-        };
-        let open = if lazer {
-            crate::lazer_settings::is_open()
-        } else {
-            let open = !hub::with(|h| h.options.is_open());
-            hub::with(|h| h.options.set_open(open));
-            open
-        };
+    fn window_size(&self) -> [f32; 2] {
+        self.window.as_ref().map_or([1920.0, 1080.0], |w| {
+            let s = w.inner_size();
+            [s.width as f32, s.height as f32]
+        })
+    }
+
+    fn finish_options_open(&mut self, lazer: bool, open: bool) {
         if open {
             // lazer's settings over a menu screen: the drawn menu cursor follows the pointer over it (`menu_cursor`), the system one stays hidden
             if let Some(w) = &self.window
@@ -685,6 +677,30 @@ impl Game<'_, '_, '_> {
             self.overlay_opened();
         }
         self.sync_options_cursor();
+    }
+
+    fn toggle_options(&mut self) {
+        // Presentation=Lazer: lazer's settings overlay; the old panel stays for Stable (and when the overlay cannot be built)
+        let lazer = settings::presentation() == settings::Presentation::Lazer && !hub::with(|h| h.options.is_open()) && crate::lazer_settings::toggle(self.window_size());
+        let open = if lazer {
+            crate::lazer_settings::is_open()
+        } else {
+            let open = !hub::with(|h| h.options.is_open());
+            hub::with(|h| h.options.set_open(open));
+            open
+        };
+        self.finish_options_open(lazer, open);
+    }
+
+    fn open_options_at_offset(&mut self) {
+        let lazer = settings::presentation() == settings::Presentation::Lazer && !hub::with(|h| h.options.is_open()) && crate::lazer_settings::open_at_offset(self.window_size());
+        let open = if lazer {
+            crate::lazer_settings::is_open()
+        } else {
+            hub::with(|h| h.options.set_open(true));
+            true
+        };
+        self.finish_options_open(lazer, open);
     }
 
     /// An overlay opened: the flow notes it, and a running play waits behind it through its own pause path, as the pause key does.
@@ -991,9 +1007,20 @@ impl Game<'_, '_, '_> {
             }
             return;
         }
-        // lazer's song select asked for the options panel (F3 or its footer button)
-        if self.menu.as_mut().is_some_and(|m| std::mem::take(&mut m.want_options)) && !hub::with(|h| h.options.is_open()) && !crate::lazer_settings::is_open() {
-            self.toggle_options();
+        // lazer's song select asked for the options panel (F3 or its footer button), or the player loader's "adjust the global offset" link
+        if let Some(target) = self.menu.as_mut().and_then(|m| m.want_options.take())
+            && !hub::with(|h| h.options.is_open())
+        {
+            match target {
+                crate::menu_screen::OptionsTarget::Default => {
+                    if !crate::lazer_settings::is_open() {
+                        self.toggle_options();
+                    }
+                }
+                crate::menu_screen::OptionsTarget::AudioOffset => {
+                    self.open_options_at_offset();
+                }
+            }
         }
         let exit = match self.menu.as_mut() {
             Some(menu) => menu.exit.take(),

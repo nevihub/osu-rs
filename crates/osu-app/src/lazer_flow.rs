@@ -255,6 +255,8 @@ pub enum LoaderAction {
     Sound(HostSample),
     /// `BeatmapOffsetControl.Current` (ms)
     Offset(f64),
+    /// `BeatmapOffsetControl`: the "adjust the global offset" link was clicked (`settings?.ShowAtControl<AudioOffsetAdjustControl>()`).
+    OpenGlobalOffset,
     /// `OsuSetting.DimLevel`
     Dim(f64),
     /// `OsuSetting.HitsoundVolume`
@@ -396,6 +398,7 @@ impl LoaderRun {
                 PlayerLoaderEvent::Back => out.push(LoaderAction::Back),
                 PlayerLoaderEvent::Sound(p) => out.push(LoaderAction::Sound(host_sample(&p))),
                 PlayerLoaderEvent::OffsetChanged(v) => out.push(LoaderAction::Offset(v)),
+                PlayerLoaderEvent::OpenGlobalOffset => out.push(LoaderAction::OpenGlobalOffset),
                 PlayerLoaderEvent::DimChanged(v) => out.push(LoaderAction::Dim(v)),
                 PlayerLoaderEvent::HitsoundVolumeChanged(v) => out.push(LoaderAction::HitsoundVolume(v)),
                 PlayerLoaderEvent::DisableClicksChanged(v) => out.push(LoaderAction::DisableClicks(v)),

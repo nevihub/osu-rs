@@ -279,3 +279,32 @@ fn settings_without_a_feature_are_not_in_the_panel() {
     }
     assert!(s.panel.model.take_changes().is_empty(), "building the panel changes nothing");
 }
+
+/// `SettingsOverlay.ShowAtControl<AudioOffsetAdjustControl>()`: clears search, opens the panel, and scrolls to Audio offset.
+#[test]
+fn show_at_offset_opens_clears_search_and_scrolls_to_audio_offset() {
+    let Some(mut s) = slice(vec![], serde_json::Value::Null) else { return };
+    let mut t = 0.0;
+    let mut step_to = |s: &mut SettingsSlice, end: f64| {
+        while t <= end {
+            s.step(t);
+            t += osu_lazer::slice::STEP_MS;
+        }
+    };
+    step_to(&mut s, 400.0);
+    s.panel.type_text(&mut s.tree, "dim");
+    step_to(&mut s, 420.0);
+    assert_eq!(s.panel.search_text(), "dim");
+    s.panel.hide(&mut s.tree);
+    step_to(&mut s, 1000.0);
+    assert!(!s.panel.is_shown());
+
+    s.panel.show_at_offset(&mut s.tree);
+    step_to(&mut s, 2200.0);
+    assert!(s.panel.is_shown(), "panel should be open");
+    assert_eq!(s.panel.search_text(), "", "search should be cleared");
+    assert!(s.panel.scroll_position() > 100.0, "panel should have scrolled down to Audio offset, got {}", s.panel.scroll_position());
+    let target = s.panel.audio_offset_item().expect("Audio offset item");
+    let screen_y = s.tree.to_screen_space(target, osu_ui::Vec2::ZERO).y;
+    assert!((0.0..=500.0).contains(&screen_y), "Audio offset item should be scrolled into the upper viewport, got screen_y={screen_y}");
+}

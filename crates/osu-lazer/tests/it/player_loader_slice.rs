@@ -473,3 +473,68 @@ fn tree_player_loader_inactive_then_active_window() {
     let events = inactive_check("b", Some(2500.0), 61, 3300.0);
     assert!(events.contains("UserBlocked(true)") && events.contains("UserBlocked(false)") && events.contains("Ready"), "{events}");
 }
+
+#[test]
+fn global_offset_link_hover_click_and_offset_volume_controls_work() {
+    use osu_ui::{v2, Input, MouseButton};
+
+    let Some(mut s) = reference_slice_with(205, None, &mut |_| {}) else { return };
+    let mut t = 1000.0 + osu_lazer::player_loader::slice::STEP_MS;
+    let mut step_to = |s: &mut PlayerLoaderSlice, end: f64| {
+        while t <= end {
+            s.step(t);
+            t += osu_lazer::player_loader::slice::STEP_MS;
+        }
+    };
+
+    // Hover AudioSettings to expand it so the link words are laid out in view.
+    let audio_pos = s.tree.to_screen_space(s.screen.groups.audio.root, v2(20.0, 15.0));
+    s.pending_inputs.push(Input::MouseMove(audio_pos));
+    step_to(&mut s, 1400.0);
+
+    let words = s.screen.groups.offset.global_offset_link_words.clone();
+    assert!(!words.is_empty(), "link words should exist");
+    let link_pos = s.tree.to_screen_space(words[0], s.tree.draw_size(words[0]) * 0.5);
+
+    // Idle colour is OverlayColourProvider.Light2; hovering fades all words to yellow (#ffdd55) over 500 ms.
+    let close_rgb = |a: osu_ui::Color4, b: osu_ui::Color4| (a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02;
+    let idle = osu_lazer::player_loader::widgets::PURPLE.light2();
+    let hover = osu_lazer::colour::from_hex("ffdd55");
+    let col0 = s.tree.node(words[0]).colour.tl.0;
+    assert!(close_rgb(col0, idle), "expected idle colour {idle:?}, got {col0:?}");
+
+    s.pending_inputs.push(Input::MouseMove(link_pos));
+    step_to(&mut s, 2000.0);
+    for &w in &words {
+        let c = s.tree.node(w).colour.tl.0;
+        assert!(close_rgb(c, hover), "expected hover colour {hover:?}, got {c:?}");
+    }
+
+    // Moving away fades back to idle.
+    s.pending_inputs.push(Input::MouseMove(v2(10.0, 10.0)));
+    step_to(&mut s, 2600.0);
+    let col_back = s.tree.node(words[0]).colour.tl.0;
+    assert!(close_rgb(col_back, idle), "expected idle colour after hover lost, got {col_back:?}");
+
+    // Clicking the link emits OpenGlobalOffset.
+    s.pending_inputs.push(Input::MouseMove(audio_pos));
+    step_to(&mut s, 3000.0);
+    let link_pos = s.tree.to_screen_space(words[0], s.tree.draw_size(words[0]) * 0.5);
+    s.pending_inputs.push(Input::MouseMove(link_pos));
+    s.pending_inputs.push(Input::MouseButton(MouseButton::Left, true));
+    s.pending_inputs.push(Input::MouseButton(MouseButton::Left, false));
+    step_to(&mut s, 3100.0);
+    assert!(s.events.iter().any(|(_, e)| matches!(e, PlayerLoaderEvent::OpenGlobalOffset)), "clicking link should emit OpenGlobalOffset: {:?}", s.events);
+
+    // Other offset and volume controls still work.
+    let before_offset = s.screen.groups.offset.current.get();
+    assert!(s.screen.adjust_offset(1.5));
+    step_to(&mut s, 3150.0);
+    assert!((s.screen.groups.offset.current.get() - (before_offset + 1.5)).abs() < 1e-6);
+    assert!(s.events.iter().any(|(_, e)| matches!(e, PlayerLoaderEvent::OffsetChanged(_))));
+
+    s.screen.groups.hitsound_volume.set(0.42);
+    step_to(&mut s, 3200.0);
+    assert!((s.screen.groups.hitsound_volume.get() - 0.42).abs() < 1e-6);
+    assert!(s.events.iter().any(|(_, e)| matches!(e, PlayerLoaderEvent::HitsoundVolumeChanged(v) if (*v - 0.42).abs() < 1e-6)));
+}

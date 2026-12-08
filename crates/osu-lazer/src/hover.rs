@@ -78,6 +78,25 @@ fn claim_hover(time: f64, last_playback: &Cell<Option<f64>>) -> bool {
     true
 }
 
+pub(crate) fn play_hover_sample(ctx: &mut dyn crate::report::Reporter, time: f64, last_playback: &LastHoverPlayback, sample_set: HoverSampleSet) {
+    let set = sample_set.resource_name();
+    // lazer: osu.Game/Graphics/UserInterface/HoverSampleDebounceComponent.cs HoverSampleDebounceComponent.load
+    let claimed = SESSION.with_borrow(|session| match session {
+        Some(session) => claim_hover((session.time)(), &session.last_playback),
+        None => claim_hover(time, last_playback),
+    });
+    // lazer: HoverSounds.PlayHoverSample
+    if claimed {
+        play_with_random_pitch(&format!("UI/{set}-hover"), 0.02, ctx);
+    }
+}
+
+pub(crate) fn play_click_sample(ctx: &mut dyn crate::report::Reporter, sample_set: HoverSampleSet, enabled: bool) {
+    let set = sample_set.resource_name();
+    let name = if enabled { format!("UI/{set}-select") } else { format!("UI/{set}-select-disabled") };
+    play_with_random_pitch(&name, 0.01, ctx);
+}
+
 /// Adds a `HoverClickSounds` (`click` true) or `HoverSounds` to `parent` and gives it its handler.
 ///
 /// The sample files exist in `Resources/Samples/UI`; the trace only names them (`UI/{set}-hover`, `-select`, `-select-disabled`). A
@@ -94,7 +113,6 @@ pub fn add_hover_sounds(tree: &mut Tree, input: &mut InputManager, parent: NodeI
     tree.set_width(id, 1.0);
     tree.set_height(id, 1.0);
     tree.set_input(id, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    let set = sample_set.resource_name();
     input.set_handler(
         id,
         Box::new(move |_tree, ctx, ev| {
@@ -105,23 +123,15 @@ pub fn add_hover_sounds(tree: &mut Tree, input: &mut InputManager, parent: NodeI
                     if !ev.mouse_buttons.is_empty() {
                         return false;
                     }
-                    // lazer: osu.Game/Graphics/UserInterface/HoverSampleDebounceComponent.cs HoverSampleDebounceComponent.load
-                    let claimed = SESSION.with_borrow(|session| match session {
-                        Some(session) => claim_hover((session.time)(), &session.last_playback),
-                        None => claim_hover(ev.time, &last_playback),
-                    });
-                    // lazer: HoverSounds.PlayHoverSample
-                    if claimed && enabled.get() {
-                        play_with_random_pitch(&format!("UI/{set}-hover"), 0.02, ctx);
+                    if enabled.get() {
+                        play_hover_sample(ctx, ev.time, &last_playback, sample_set);
                     }
                     false
                 }
                 // lazer: HoverClickSounds.OnClick (left button only)
                 EventKind::Click { button, .. } if click => {
                     if *button == MouseButton::Left {
-                        // PlayClickSample
-                        let name = if enabled.get() { format!("UI/{set}-select") } else { format!("UI/{set}-select-disabled") };
-                        play_with_random_pitch(&name, 0.01, ctx);
+                        play_click_sample(ctx, sample_set, enabled.get());
                     }
                     false
                 }

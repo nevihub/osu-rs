@@ -445,10 +445,7 @@ impl LazerSettings {
         self.panel.is_visible(&self.tree)
     }
 
-    pub fn open(&mut self) {
-        if self.is_open() {
-            return;
-        }
+    fn prepare_open(&mut self) {
         if self.skin_refresh.is_none() && self.pending_skins.is_none() {
             self.skin_refresh = take_warm_skin_refresh().or_else(start_skin_refresh);
         }
@@ -456,7 +453,22 @@ impl LazerSettings {
         self.reload_values();
         // The hidden panel does not tick. Start PopIn on the current clock, even after a long wait.
         self.tree.set_clock_time(ClockId(0), self.now());
+    }
+
+    pub fn open(&mut self) {
+        if self.is_open() {
+            return;
+        }
+        self.prepare_open();
         self.panel.show(&mut self.tree);
+    }
+
+    /// `SettingsOverlay.ShowAtControl<AudioOffsetAdjustControl>()`
+    pub fn open_at_offset(&mut self) {
+        if !self.is_open() {
+            self.prepare_open();
+        }
+        self.panel.show_at_offset(&mut self.tree);
     }
 
     pub fn close(&mut self) {
@@ -778,6 +790,20 @@ pub fn toggle(window: [f32; 2]) -> bool {
         if let Some(l) = h.lazer_options.as_mut() {
             l.resize(window[0], window[1]);
             l.toggle();
+        }
+    });
+    true
+}
+
+/// Opens the settings overlay scrolled to the global Audio offset control (`SettingsOverlay.ShowAtControl<AudioOffsetAdjustControl>()`).
+pub fn open_at_offset(window: [f32; 2]) -> bool {
+    if !ensure(window) {
+        return false;
+    }
+    crate::hub::with(|h| {
+        if let Some(l) = h.lazer_options.as_mut() {
+            l.resize(window[0], window[1]);
+            l.open_at_offset();
         }
     });
     true

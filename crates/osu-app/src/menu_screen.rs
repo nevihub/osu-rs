@@ -500,6 +500,12 @@ fn format_version(text: &str) -> u32 {
 const MAIN_FADE_OUT: Duration = Duration::from_millis(400);
 const SELECT_EXIT: Duration = Duration::from_millis(600);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OptionsTarget {
+    Default,
+    AudioOffset,
+}
+
 pub(crate) struct MenuApp<'r, 's, 'a> {
     /// The stable song list (it holds the practice options and the mods overlay).
     pub(crate) list: &'s mut StableMenu<'a>,
@@ -566,8 +572,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     script_release: Option<(Instant, osu_ui::Key)>,
     /// The stable mods overlay was open when last looked at (the lazer screen sleeps while it is).
     overlay_seen: bool,
-    /// The lazer screen asked for the options panel (F3 or the footer's button); the window's owner opens it.
-    pub(crate) want_options: bool,
+    /// The lazer screen asked for the options panel (F3, the footer's button, or the loader's global offset link); the window's owner opens it.
+    pub(crate) want_options: Option<OptionsTarget>,
     /// The lazer main menu's browse button was pressed: the window's owner opens the beatmap listing.
     pub(crate) want_listing: bool,
     /// "Clear all local scores" was chosen once for this difficulty (md5) at this time; the second choice clears.
@@ -639,7 +645,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             hold_volume: 1.0,
             script_release: None,
             overlay_seen: false,
-            want_options: false,
+            want_options: None,
             want_listing: false,
             lazer_failed: false,
             lazer_set: None,
@@ -1049,6 +1055,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
             LoaderAction::Sound(s) => self.flow_sample(&s),
             LoaderAction::Offset(ms) => self.pending_offset = Some(ms),
+            LoaderAction::OpenGlobalOffset => self.want_options = Some(OptionsTarget::AudioOffset),
             // lazer: PlayerLoader's `volumeAdjustment` on the track and its `lowPassFilter` / `highPassFilter` on the track mixer
             LoaderAction::TrackVolume { value, duration, easing } => crate::track_fx::loader_volume(value, duration, easing),
             LoaderAction::TrackFilter(request) => crate::track_fx::loader_filter(request),
@@ -1269,7 +1276,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     self.enter_select();
                 }
             }
-            MenuAction::Settings => self.want_options = true,
+            MenuAction::Settings => self.want_options = Some(OptionsTarget::Default),
             MenuAction::BeatmapListing => self.want_listing = true,
             // lazer: `IntroScreen.OnResuming`: the track no longer loops or changes, and fades out over the goodbye
             MenuAction::ExitStarted => {
