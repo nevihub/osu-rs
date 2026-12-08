@@ -65,7 +65,14 @@ struct State {
     open: Cell<bool>,
     chosen: Cell<Option<usize>>,
     entries: RefCell<Vec<MenuEntry>>,
+    /// the row under the pointer and the time it was hovered (`DrawableMenuItem.Hovered` -> `Menu.menuItemHovered`), for the sub menu's delay
+    hovered: Cell<Option<(usize, f64)>>,
+    /// `Menu.submenu` was created (once, by the first hover that lasts `HOVER_OPEN_DELAY`)
+    sub_created: Cell<bool>,
 }
+
+/// lazer: Menu.HoverOpenDelay
+const HOVER_OPEN_DELAY: f64 = 100.0;
 
 pub struct ContextMenu {
     parts: MenuParts,
@@ -98,8 +105,8 @@ impl ContextMenu {
     }
 
     /// Opens the menu with `entries` at `at` (screen space).
-    // shortcut: lazer's `Menu` creates an empty sub menu (`CreateSubMenu`) the first time an item is hovered and fades it out; not built
-    // (it is invisible: size 0), when a menu has items with sub menus it must be.
+    // lazer: Menu.openSubmenuFor builds the (empty, closed) sub menu on the first item hover; `update` does that. Items with sub menus
+    // (none offline) would fill and open it: shortcut: a sub menu is never opened or filled, when an item has `Items` upgrade.
     // shortcut: the hover and click samples of the items use a playback state of their own (not the screen's), and the open and close
     // samples of `OsuMenuSamples` are not played; a menu taller than `MaxHeight` is cut off, its scroll bar is not driven
     pub fn show(&mut self, tree: &mut Tree, input: &mut InputManager, at: Vec2, entries: &[MenuEntry]) {
@@ -195,6 +202,7 @@ impl ContextMenu {
                 Box::new(move |tree, _ctx, ev| match &ev.kind {
                     // lazer: DrawableOsuMenuItem.updateState and DrawableMenuItem.UpdateBackgroundColour
                     EventKind::Hover => {
+                        st.hovered.set(Some((i, tree.time_of(row))));
                         if st.entries.borrow().get(i).is_some_and(|e| e.enabled) {
                             tree.apply_op(hover, Op::FadeColour { colour: hover_colour, duration: 0.0, easing: Easing::None });
                             tree.apply_op(bold, Op::FadeIn { duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
@@ -203,6 +211,9 @@ impl ContextMenu {
                         false
                     }
                     EventKind::HoverLost => {
+                        if st.hovered.get().is_some_and(|(h, _)| h == i) {
+                            st.hovered.set(None);
+                        }
                         tree.apply_op(hover, Op::FadeColour { colour: ColourInfo::from_color4(Color4::new(1.0, 1.0, 1.0, 0.0)), duration: 0.0, easing: Easing::None });
                         tree.apply_op(bold, Op::FadeOut { duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
                         tree.apply_op(normal, Op::FadeIn { duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
@@ -251,11 +262,17 @@ impl ContextMenu {
     /// width at once, the height resizes over 300 ms).
     pub fn update(&self, tree: &mut Tree) {
         let open = self.state.open.get();
-        if self.shown.get().is_none() && !open {
-            // the first update of a menu that was never opened leaves it hidden (it is not animated)
-            self.shown.set(Some(false));
-            tree.set_alpha(self.parts.menu, 0.0);
-            return;
+        // Menu.menuItemHovered: after `HoverOpenDelay`, `if (item.IsHovered) openSubmenuFor(item)`: `CreateSubMenu` the first time; the item
+        // has no `Items`, so `submenu.Close()` (the sub menu starts closed: nothing animates)
+        if !self.state.sub_created.get()
+            && open
+            && let Some((_, at)) = self.state.hovered.get()
+            && tree.time_of(self.parts.menu) - at >= HOVER_OPEN_DELAY
+        {
+            self.state.sub_created.set(true);
+            let sub = super::menu::context_menu_shape(tree, self.parts.submenu_container, true);
+            // OsuMenu.CreateSubMenu: `Anchor = TopRight` (vertical)
+            tree.set_anchor(sub.menu, Anchor::TOP_RIGHT);
         }
         if open {
             // Menu.UpdateAfterChildren: the widest `ContentDrawWidth`

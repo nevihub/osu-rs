@@ -6,8 +6,8 @@
 //! lazer: osu.Game/Rulesets/Mods/ModExtensions.cs AsOrdered, ModRateAdjust.cs / ModDifficultyAdjust.cs / OsuModDifficultyAdjust.cs ExtendedIconInformation
 //! lazer: osu.Game/Utils/ModUtils.cs FormatScoreMultiplier
 //!
-//! shortcut: hovering the mod display does not expand it (lazer's footer sets `ExpansionMode.AlwaysContracted`, so there is nothing to
-//! expand).
+//! Hovering the mod display does not expand it, as in lazer (STRONG): the footer sets `ExpansionMode.AlwaysContracted`, and
+//! `ModDisplay.expand` returns early in that mode, so `OnHover` changes nothing.
 //!
 //! Tooltips (`footer_tooltips.rs`): the mod icons' `ModTooltip`, the overflow text's `ModOverflowTooltip` and the unranked badge's text.
 

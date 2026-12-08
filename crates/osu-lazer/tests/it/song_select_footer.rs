@@ -371,3 +371,41 @@ fn mods_button_and_footer_follow_the_overlay_state() {
     near(colour_at(&s, &bg), from_hsl(160.0 / 360.0, 0.1, 0.25, 1.0));
     near(colour_at(&s, &footer_bg), from_hsl(160.0 / 360.0, 0.1, 0.15, 1.0));
 }
+
+/// The alphas of the "Random" and "Rewind" texts of the random button and the number of "Rewind" texts in the footer.
+fn random_texts(s: &FooterSlice) -> (f64, f64, usize) {
+    let nodes: Vec<serde_json::Value> = s.dump().iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
+    let alpha = |word: &str| nodes.iter().find(|n| n["text"].as_str() == Some(word)).map_or(-1.0, |n| n["alpha"].as_f64().unwrap());
+    let rewinds = nodes.iter().filter(|n| n["text"].as_str() == Some("Rewind")).count();
+    (alpha("Random"), alpha("Rewind"), rewinds)
+}
+
+/// STRONG (`FooterButtonRandom.updateText` and its `Action` with `rewindSearch`): Shift swaps "Random" for "Rewind" and back; a rewind
+/// click adds a falling copy of the text that is gone after its 500 ms.
+#[test]
+fn shift_shows_rewind_and_a_rewind_click_drops_a_copy() {
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!(".assets/lazer has no fonts");
+        return;
+    }
+    let mut s = FooterSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: vec![], assets, mods: String::new(), map: ORACLE_MAP });
+    s.footer.show(&mut s.tree);
+    for t in (4..=700).step_by(4) {
+        s.step(t as f64);
+    }
+    assert_eq!(random_texts(&s), (1.0, 0.0, 1));
+    s.footer.flash_random_text(&mut s.tree, true);
+    s.step(704.0);
+    assert_eq!(random_texts(&s), (0.0, 1.0, 1));
+    s.footer.rewind_action(&mut s.tree);
+    s.step(708.0);
+    assert_eq!(random_texts(&s).2, 2, "the falling copy");
+    for t in (712..=1300).step_by(4) {
+        s.step(t as f64);
+    }
+    assert_eq!(random_texts(&s).2, 1, "the copy expired");
+    s.footer.flash_random_text(&mut s.tree, false);
+    s.step(1304.0);
+    assert_eq!(random_texts(&s), (1.0, 0.0, 1));
+}

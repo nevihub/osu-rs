@@ -48,15 +48,15 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Collections filter | PARTIAL | `song_select/filter_control.rs:1379`: "the chosen collection is kept while the session runs, not in `OsuSetting.SongSelectCollectionFilter`" |
 | Details: beatmap metadata (genre, language) | PARTIAL | `song_select/details_metadata.rs:14`: "show '-' at once (lazer shows a spinner until its lookup answers)" |
 | Details: beatmap statistics (stars, BPM, length) | PROVEN | `song_select_details.rs` (`ui/events/song-select-details.json`) |
-| Details: personal best bar and row fade-in | PARTIAL | `song_select/details.rs:11`: "the personal best bar and the rows' fade-in are not built" |
+| Details: personal best bar and row fade-in | PORTED | rows fade in (`details.rs` `rebuild_rows`); the bar never shows offline (STRONG: `LeaderboardManager` Local passes a null `UserScore`); no oracle timing capture yet |
 | Details: leaderboard scope dropdown | PARTIAL | `song_select/details.rs:11`: "the online scopes are listed but cannot work offline" |
 | Details: score rows | PROVEN | `song_select_score_rows.rs` (`ui/events/song-select-scores.json`) |
 | Score menu (right click on a score) | PROVEN | `song_select_menu_open.rs` (`ui/events/song-select-score-menu.json`) |
-| Context menu on a panel | PARTIAL | `song_select/context_menu.rs:101`: "creates an empty sub menu ... not built" |
+| Context menu on a panel | PORTED | `context_menu.rs` creates the empty closed sub menu after a 100 ms hover (`Menu.openSubmenuFor`); no oracle capture yet |
 | Options popover | PROVEN | `song_select_options.rs` (`ui/song-select-options/options.json`) |
 | Footer: back, mods, random, options buttons | PROVEN | `song_select_footer.rs` (`ui/song-select-footer`) |
-| Footer: random button, Shift "Rewind" text | PARTIAL | `song_select/footer.rs:452`: "`FooterButtonRandom.updateText` (the shift-held \"Rewind\" text) is not ported" |
-| Footer: mod display expansion on hover | PARTIAL | `song_select/footer_mods.rs:9`: "hovering the mod display does not expand it" |
+| Footer: random button, Shift "Rewind" text | PORTED | `footer.rs` `flash_random_text`, `rewind_action`; host wires Shift, click, right-click, F2; no oracle capture yet |
+| Footer: mod display expansion on hover | PORTED | nothing to expand: `ExpansionMode.AlwaysContracted` makes `ModDisplay.expand` a no-op (STRONG) |
 | Wedge: title marquee | PROVEN | `song_select_marquee.rs` (golden `song-select-marquee/oracle.json`, map `long-title.osu`: title and artist marquee boxes at 800 to 8000 ms within 0.5 px) |
 | Beatmap background | PARTIAL | `song_select/background.rs:20`: blur sigma depends on window height (see main menu row) |
 | Beatmap pulse box (beat sync) | PORTED | `song_select/slice.rs` (`PulsatingBox`) |

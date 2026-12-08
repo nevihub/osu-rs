@@ -20,6 +20,8 @@ pub struct MenuParts {
     /// the items flow (`ItemsContainer`)
     pub items: NodeId,
     pub scrollbar: NodeId,
+    /// the "Sub menu container": where `Menu.openSubmenuFor` puts the sub menu
+    pub submenu_container: NodeId,
 }
 
 /// `OsuScrollContainer` with its scroll bar. lazer: OsuScrollContainer, osu-framework ScrollContainer (vertical).
@@ -70,7 +72,7 @@ pub fn build_menu(tree: &mut Tree, parent: NodeId, type_name: &'static str, flow
     tree.set_direction(items, FillDirection::Vertical);
     let sub = tree.add(menu, Kind::Container);
     tree.set_name(sub, "Sub menu container");
-    MenuParts { menu, contents, background, scroll, scroll_content, items, scrollbar }
+    MenuParts { menu, contents, background, scroll, scroll_content, items, scrollbar, submenu_container: sub }
 }
 
 /// `OsuContextMenu` as `OsuContextMenuContainer` adds it: hidden, no items.
@@ -78,6 +80,11 @@ pub fn build_menu(tree: &mut Tree, parent: NodeId, type_name: &'static str, flow
 ///
 /// `hidden`: the menu has run its first update (it faded out); one that sits under a hidden parent has not and keeps alpha 1.
 pub fn context_menu(tree: &mut Tree, parent: NodeId, _env: &Env, hidden: bool) -> MenuParts {
+    context_menu_shape(tree, parent, hidden)
+}
+
+/// `new OsuContextMenu(...)` without the environment (`OsuContextMenu.CreateSubMenu` builds one inside the menu).
+pub fn context_menu_shape(tree: &mut Tree, parent: NodeId, hidden: bool) -> MenuParts {
     let m = build_menu(tree, parent, "OsuContextMenu", "ItemsFlow", Color4::new(0x22 as f32 / 255.0, 0x30 as f32 / 255.0, 0x34 as f32 / 255.0, 1.0), 5.0, true);
     if hidden {
         tree.set_alpha(m.menu, 0.0);

@@ -8,7 +8,11 @@
 //! context menu (`score_menu`): items that need a replay file, the export or the score database are greyed out until the app can do them
 //! (`ScoreMenuCaps`).
 //!
-//! shortcut: the scope dropdown lists the online scopes but only Local works offline; the personal best bar and the rows' fade-in are not built.
+//! The personal best bar stays hidden as in lazer's offline game: `LeaderboardManager` hands the Local scope no `UserScore` (STRONG: its only
+//! offline `LeaderboardScores.Success` call passes `null`), and `SetScores` shows the bar only for a user score. The rows fade in as in
+//! `SetScores` (200 ms plus 30 ms per row); the fade-out of the old rows (`clearScores`) is not built (they are removed at once).
+//!
+//! shortcut: the scope dropdown lists the online scopes but only Local works offline.
 
 use super::filter_control::{centre, centre_left, rel, sheared_button, sheared_dropdown, wedge_background, Dropdown, MenuItems};
 use super::menu::{context_menu, osu_scroll_container};
@@ -285,8 +289,8 @@ impl DetailsArea {
 
     /// lazer: BeatmapLeaderboardWedge.updateScores / the `scores` flow: one `BeatmapLeaderboardScore` per play, best first; the
     /// placeholder shows only when there are none.
-    // shortcut: no flag, personal best bar or row fade-in, and the date's full-date tooltip is not attached (the tooltip layer is the host's).
-    // Upgrade with the tooltip provider.
+    // shortcut: no flag, the old rows are removed at once instead of `clearScores`' 120 ms fade, and the date's full-date tooltip is not
+    // attached (the tooltip layer is the host's). Upgrade with the tooltip provider.
     pub fn set_scores(&mut self, tree: &mut Tree, input: &mut InputManager, scores: &[LeaderboardScore]) {
         self.all_scores = scores.to_vec();
         self.rebuild_rows(tree, input);
@@ -306,6 +310,13 @@ impl DetailsArea {
             let renv = RowEnv { icons: &self.env.mod_icons, playback: self.env.hover_playback.clone(), classic: self.classic_score, max_combo: self.map_max_combo };
             let (row, fades) = build_score_row(tree, input, self.scores, &self.provider, i + 1, sc, &renv);
             tree.set_y(row, i as f32 * (LEADERBOARD_SCORE_HEIGHT + SPACING_BETWEEN_SCORES));
+            // lazer: BeatmapLeaderboardWedge.SetScores: `d.FadeOut().MoveToX(-20f).Delay(delay).FadeIn(300, OutQuint).MoveToX(0f, 300, OutQuint)`,
+            // `delay` starting at 200 ms and growing by 30 ms per row
+            let seq = tree.apply_op(row, Op::FadeOut { duration: 0.0, easing: Easing::None });
+            let seq = tree.seq_append_op(seq, Op::MoveToX { x: -20.0, duration: 0.0, easing: Easing::None });
+            let seq = tree.seq_delay(seq, 200.0 + 30.0 * i as f64);
+            let seq = tree.seq_append_op(seq, Op::FadeIn { duration: 300.0, easing: Easing::OutQuint });
+            tree.seq_append_op(seq, Op::MoveToX { x: 0.0, duration: 300.0, easing: Easing::OutQuint });
             // a right mouse down opens the score's context menu (framework: `ContextMenuContainer.OnMouseDown`)
             tree.set_input(row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
             let request = self.menu_request.clone();

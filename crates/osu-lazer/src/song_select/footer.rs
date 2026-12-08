@@ -95,6 +95,16 @@ struct FooterButton {
     content: NodeId,
     /// `ScreenFooterButton.State == Visibility.Hidden`: its action is ignored
     state_hidden: Rc<Cell<bool>>,
+    /// `FooterButtonRandom`'s `TextContainer`, `persistentText`, `randomSpriteText` and `rewindSpriteText`
+    random: Option<RandomNodes>,
+}
+
+#[derive(Clone, Copy)]
+struct RandomNodes {
+    text_container: NodeId,
+    persistent: NodeId,
+    random_text: NodeId,
+    rewind_text: NodeId,
 }
 
 pub struct Footer {
@@ -448,8 +458,30 @@ impl Footer {
         self.buttons.len()
     }
 
-    pub fn flash_random_text(&self, _tree: &mut Tree, _rewind: bool) {
-        // shortcut: `FooterButtonRandom.updateText` (the shift-held "Rewind" text) is not ported
+    /// lazer: FooterButtonRandom.updateText (run by `OnKeyDown` / `OnKeyUp` with `e.ShiftPressed`): the "Rewind" text replaces "Random"
+    /// while Shift is held.
+    pub fn flash_random_text(&self, tree: &mut Tree, rewind: bool) {
+        if let Some(r) = self.buttons.iter().find_map(|b| b.random) {
+            tree.set_alpha(r.random_text, if rewind { 0.0 } else { 1.0 });
+            tree.set_alpha(r.rewind_text, if rewind { 1.0 } else { 0.0 });
+        }
+    }
+
+    /// lazer: FooterButtonRandom `Action` when `rewindSearch` is set: a copy of the "Rewind" text falls and fades out over 500 ms while the
+    /// persistent text fades in from zero.
+    pub fn rewind_action(&self, tree: &mut Tree) {
+        const FADE_TIME: f64 = 500.0;
+        let Some(r) = self.buttons.iter().find_map(|b| b.random) else { return };
+        let falling = text(tree, r.text_container, "Rewind", font(Typeface::TorusAlternate, 16.0, FontWeight::Regular));
+        tree.set_alpha(falling, 0.0);
+        tree.set_always_present(falling, true);
+        tree.set_anchor(falling, Anchor::BOTTOM_CENTRE);
+        tree.set_origin(falling, Anchor::BOTTOM_CENTRE);
+        tree.apply_op(falling, Op::FadeOutFromOne { duration: FADE_TIME, easing: Easing::In });
+        let s = tree.apply_op(falling, Op::MoveTo { position: v2(0.0, 0.0), duration: 0.0, easing: Easing::None });
+        tree.seq_append_op(s, Op::MoveTo { position: v2(0.0, 10.0), duration: FADE_TIME, easing: Easing::In });
+        tree.expire(falling, false);
+        tree.apply_op(r.persistent, Op::FadeInFromZero { duration: FADE_TIME, easing: Easing::In });
     }
 }
 
@@ -530,6 +562,7 @@ fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
     tree.set_y(text_container, 35.0);
     tree.set_auto_size_axes(text_container, Axes::BOTH);
     // `Text` is set by FooterButtonMods and FooterButtonOptions; FooterButtonRandom adds its own text in `load`
+    let mut random = None;
     let text_node = text(tree, text_container, if kind == ButtonKind::Random { "" } else { label }, font(Typeface::TorusAlternate, 16.0, FontWeight::Regular));
     tree.set_always_present(text_node, true);
     tree.set_colour(text_node, ColourInfo::from_color4(p.content1()));
@@ -540,13 +573,16 @@ fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
         tree.set_origin(persistent, Anchor::CENTRE);
         tree.set_always_present(persistent, true);
         tree.set_auto_size_axes(persistent, Axes::BOTH);
-        for (s, alpha) in [("Random", 1.0), ("Rewind", 0.0)] {
+        let make = |tree: &mut Tree, s: &str, alpha: f32| {
             let t = text(tree, persistent, s, font(Typeface::TorusAlternate, 16.0, FontWeight::Regular));
             tree.set_always_present(t, true);
             tree.set_anchor(t, Anchor::TOP_CENTRE);
             tree.set_origin(t, Anchor::TOP_CENTRE);
             tree.set_alpha(t, alpha);
-        }
+            t
+        };
+        let (random_text, rewind_text) = (make(tree, "Random", 1.0), make(tree, "Rewind", 0.0));
+        random = Some(RandomNodes { text_container, persistent, random_text, rewind_text });
     }
     let icon = sprite_icon(tree, unsheared, icon_glyph, 16.0);
     tree.set_y(icon, 10.0);
@@ -574,7 +610,7 @@ fn footer_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
     // hover tracking and the click flash (`Flash`: FadeOutFromOne 800 OutQuint); the hit area is the sheared content
     let hovered = Rc::new(Cell::new(false));
     tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    FooterButton { background_box, glow_box, text: text_node, icon, bar, flash, accent, hovered, shown: false, overlay_visible: false, shown_overlay: false, root, mods, kind, content, state_hidden: Rc::new(Cell::new(false)) }
+    FooterButton { background_box, glow_box, text: text_node, icon, bar, flash, accent, hovered, shown: false, overlay_visible: false, shown_overlay: false, root, mods, kind, content, state_hidden: Rc::new(Cell::new(false)), random }
 }
 
 /// `ScreenBackButton` (a `ShearedButton`, 240 x 50, pink).

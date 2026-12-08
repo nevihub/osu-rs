@@ -517,7 +517,11 @@ impl SongSelectHost {
     pub fn key(&mut self, key: HostKey, down: bool) {
         // the modifiers of the text boxes (`PlatformAction`s are matched with the keys held)
         match key {
-            HostKey::Shift => self.shift = down,
+            HostKey::Shift => {
+                self.shift = down;
+                // FooterButtonRandom.OnKeyDown / OnKeyUp: `updateText(e.ShiftPressed)`
+                self.footer.flash_random_text(&mut self.tree, down);
+            }
             HostKey::Ctrl => self.ctrl = down,
             _ => {}
         }
@@ -677,7 +681,11 @@ impl SongSelectHost {
             HostKey::End => self.screen.model.on_action(Action::ListEnd),
             HostKey::Escape => self.screen.key(&mut self.tree, ScreenKey::Escape),
             HostKey::F(1) => self.screen.key(&mut self.tree, ScreenKey::F1),
-            HostKey::F(2) => self.screen.key(&mut self.tree, if self.shift { ScreenKey::ShiftF2 } else { ScreenKey::F2 }),
+            HostKey::F(2) if self.shift => {
+                self.footer.rewind_action(&mut self.tree);
+                self.screen.key(&mut self.tree, ScreenKey::ShiftF2)
+            }
+            HostKey::F(2) => self.screen.key(&mut self.tree, ScreenKey::F2),
             HostKey::F(3) => self.screen.key(&mut self.tree, ScreenKey::F3),
             _ => false,
         };
@@ -802,10 +810,16 @@ impl SongSelectHost {
                 // the footer's back button hides the overlay it is under (`ScreenFooter.BackButton` -> `OnBackButton`)
                 FooterEvent::Back if was_open => self.mods_close = true,
                 _ if was_open => {}
+                // FooterButtonRandom.OnClick: `rewindSearch |= e.ShiftPressed`
+                FooterEvent::Random if self.shift => {
+                    self.footer.rewind_action(&mut self.tree);
+                    self.screen.key(&mut self.tree, ScreenKey::ShiftF2);
+                }
                 FooterEvent::Random => {
                     self.screen.key(&mut self.tree, ScreenKey::F2);
                 }
                 FooterEvent::PreviousRandom => {
+                    self.footer.rewind_action(&mut self.tree);
                     self.screen.key(&mut self.tree, ScreenKey::ShiftF2);
                 }
                 other => out.push(HostEvent::Footer(other)),
