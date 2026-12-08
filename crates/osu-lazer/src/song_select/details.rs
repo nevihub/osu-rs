@@ -401,8 +401,8 @@ impl DetailsArea {
 
     /// lazer: ShearAligningWrapper.Update of both wrappers and WedgeSelector.updateDisplay (the strip under the selected tab).
     pub fn update(&mut self, tree: &mut Tree, dt: f64) {
-        for i in 0..self.wrappers.len() {
-            super::screen::update_shear_aligning(tree, self.wrappers[i]);
+        for &wrapper in &self.wrappers {
+            super::screen::update_shear_aligning(tree, wrapper);
         }
         for dd in &self.dropdowns {
             dd.update(tree, dt);

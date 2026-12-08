@@ -305,8 +305,8 @@ impl SpreadDisplay {
         self.items.clear();
         self.items.extend_from_slice(items);
         // everything that is in the flow leaves it (the nodes are kept for the next set)
-        for i in 0..self.in_flow.len() {
-            tree.detach(self.in_flow[i]);
+        for &node in &self.in_flow {
+            tree.detach(node);
         }
         self.in_flow.clear();
         let n = items.len();

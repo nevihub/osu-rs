@@ -23,6 +23,7 @@ pub mod particles;
 pub mod slider;
 pub mod spinner;
 
+use crate::hit_object_order::HitObjectOrder;
 use crate::argon::circle::HitResult as CircleResult;
 use crate::argon::visibility::{ObjectVisibility, VisibilityMods};
 use crate::argon::{ArgonSkin, DrawableHitCircle, Stage};
@@ -109,6 +110,7 @@ pub struct Playfield {
     /// The indices of the objects with a drawable (created, not gone), ascending: the per-frame loops visit these and not every object
     /// of a map of thousands.
     live: Vec<usize>,
+    order: HitObjectOrder,
     time: f64,
     last_time: f64,
     /// the tracking each slider saw in the pass before (`SliderInputManager` updates after the slider's own `Update`)
@@ -237,7 +239,8 @@ impl Playfield {
                 ..BeatSource::default()
             }
         };
-        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None, beat_source }
+        let stage_container = stage.hit_object_container;
+        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), order: HitObjectOrder::new(stage_container), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None, beat_source }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
@@ -430,8 +433,9 @@ impl Playfield {
             self.skin.vis.classic_early_fade = self.map.mods.classic.is_some_and(|c| c.fade_hit_circle_early) && !using_hidden_fading;
             {
                 {
-                    // HitObjectContainer.Compare: later hit objects are earlier in the list (drawn behind)
-                    let depth = o.start_time as f32;
+                    // lazer: osu.Game/Rulesets/UI/HitObjectContainer.cs HitObjectContainer.Compare: `self.order.added` below sorts the
+                    // container's children by start time, then by reverse child id; the depth the drawable is made with is replaced there
+                    let depth = 0.0;
                     self.born[i] = self.pass;
                     self.structure_pass = self.pass;
                     *slot = match &o.kind {
@@ -478,6 +482,13 @@ impl Playfield {
                             Slot::Spinner(Box::new(s))
                         }
                     };
+                    let root = match &*slot {
+                        Slot::Circle(c) => c.root,
+                        Slot::Slider(s) => s.root,
+                        Slot::Spinner(s) => s.root,
+                        _ => unreachable!("an object was just created"),
+                    };
+                    self.order.added(tree, root, o.start_time);
                     let at = self.live.partition_point(|&x| x < i);
                     self.live.insert(at, i);
                 }

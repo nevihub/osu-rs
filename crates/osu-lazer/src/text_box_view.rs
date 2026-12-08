@@ -427,8 +427,8 @@ impl TextBoxView {
             tree.expire(ghost, false);
         }
         // reorder the depth of the characters after the removal
-        for i in index..self.chars.len() {
-            tree.change_child_depth(self.chars[i], -(i as f32));
+        for (i, &c) in self.chars.iter().enumerate().skip(index) {
+            tree.change_child_depth(c, -(i as f32));
         }
     }
 

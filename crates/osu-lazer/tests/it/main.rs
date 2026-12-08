@@ -7,6 +7,7 @@ mod dialog_slice;
 mod fps_counter;
 mod fail_drop;
 mod hold_button;
+mod hit_object_order;
 mod hold_oracle;
 mod hud_pixels;
 mod intro_pixels;
