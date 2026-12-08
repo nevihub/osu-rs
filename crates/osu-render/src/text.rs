@@ -245,7 +245,7 @@ impl TextAtlas {
         let data: std::borrow::Cow<[u8]> = if keep_color {
             rgba.into()
         } else {
-            rgba.chunks_exact(4).flat_map(|p| [255, 255, 255, p[3]]).collect::<Vec<u8>>().into()
+            rgba.as_chunks::<4>().0.iter().flat_map(|p| [255, 255, 255, p[3]]).collect::<Vec<u8>>().into()
         };
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {

@@ -1846,14 +1846,14 @@ impl State {
             }
         }
 
-        for k in 0..s.nested.len() {
+        for (k, nested) in s.nested.iter().enumerate() {
             let target = Tgt::Nest(i, k);
 
             if self.result_of(target).is_some() {
                 continue;
             }
 
-            if s.nested[k].start_time > self.now {
+            if nested.start_time > self.now {
                 break;
             }
 

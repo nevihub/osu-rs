@@ -57,14 +57,14 @@ impl BmMetrics {
             }
             p += 5 + len;
         }
-        for c in chars?.chunks_exact(20) {
+        for c in chars?.as_chunks::<20>().0.iter() {
             let id = u32::from_le_bytes(c[0..4].try_into().ok()?);
             let Some(ch) = char::from_u32(id) else { continue };
             let u = |i: usize| f32::from(u16::from_le_bytes([c[i], c[i + 1]]));
             let s = |i: usize| f32::from(i16::from_le_bytes([c[i], c[i + 1]]));
             m.glyphs.insert(ch, BmGlyph { src: [u(4), u(6), u(8), u(10)], xoff: s(12), yoff: s(14), xadv: s(16) });
         }
-        for k in kerns.unwrap_or(&[]).chunks_exact(10) {
+        for k in kerns.unwrap_or(&[]).as_chunks::<10>().0.iter() {
             let a = char::from_u32(u32::from_le_bytes(k[0..4].try_into().ok()?));
             let b = char::from_u32(u32::from_le_bytes(k[4..8].try_into().ok()?));
             if let (Some(a), Some(b)) = (a, b) {

@@ -2080,12 +2080,12 @@ impl Capture {
         drop(data);
         self.buffer.unmap();
         if self.bgra {
-            for px in pixels.chunks_exact_mut(4) {
+            for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
                 px.swap(0, 2);
             }
         }
         // The screenshot is opaque whatever the frame's alpha was.
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0.iter_mut() {
             px[3] = 255;
         }
         image::RgbaImage::from_raw(self.width, self.height, pixels).ok_or_else(|| RenderError::Readback("bad image size".into()))
@@ -2100,14 +2100,13 @@ fn hash_bytes_128(bytes: &[u8]) -> (usize, u64, u64) {
     const K2: u64 = 0x9e3779b97f4a7c15;
     let mut h1 = bytes.len() as u64 ^ 0xcbf29ce484222325;
     let mut h2 = (bytes.len() as u64).wrapping_mul(K2) ^ 0x84222325cbf29ce4;
-    let mut chunks = bytes.chunks_exact(16);
-    for c in chunks.by_ref() {
+    let (chunks, rem) = bytes.as_chunks::<16>();
+    for c in chunks {
         let a = u64::from_le_bytes(c[0..8].try_into().expect("8 bytes"));
         let b = u64::from_le_bytes(c[8..16].try_into().expect("8 bytes"));
         h1 = (h1.rotate_left(5) ^ a).wrapping_mul(K1);
         h2 = (h2.rotate_left(7) ^ b).wrapping_mul(K2);
     }
-    let rem = chunks.remainder();
     if rem.len() >= 8 {
         let a = u64::from_le_bytes(rem[0..8].try_into().expect("8 bytes"));
         h1 = (h1.rotate_left(5) ^ a).wrapping_mul(K1);

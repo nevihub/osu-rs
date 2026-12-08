@@ -132,7 +132,7 @@ impl SharedPage {
             let (w, h) = img.dimensions();
             // font pages are white with an alpha channel: keep the alpha alone (a quarter of the bytes) when every pixel is white
             let rgba = img.into_raw();
-            let px = if rgba.chunks_exact(4).all(|p| p[..3] == [255, 255, 255]) { Pixels::WhiteAlpha(rgba.chunks_exact(4).map(|p| p[3]).collect()) } else { Pixels::Rgba(rgba) };
+            let px = if rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [255, 255, 255]) { Pixels::WhiteAlpha(rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect()) } else { Pixels::Rgba(rgba) };
             PageImage { w, h, px }
         })
     }
@@ -314,7 +314,7 @@ fn parse_bin(bin: &[u8]) -> Result<Parsed, FontError> {
     }
     let (Some(line_height), Some(base), Some(page_count)) = (line_height, base, page_count) else { return Err(bad("no common block")) };
     let mut chars = Vec::with_capacity(chars_block.len() / 20);
-    for c in chars_block.chunks_exact(20) {
+    for c in chars_block.as_chunks::<20>().0.iter() {
         let id = u32_at(c, 0).ok_or_else(|| bad("char"))?;
         // A character beyond the BMP (or a lone surrogate) cannot be asked for by a C# `char`.
         let Some(ch) = char::from_u32(id).filter(|c| (*c as u32) <= 0xFFFF) else { continue };
@@ -337,7 +337,7 @@ fn parse_bin(bin: &[u8]) -> Result<Parsed, FontError> {
     chars.sort_by_key(|e| e.0);
     chars.dedup_by_key(|e| e.0);
     let mut kerning = Vec::with_capacity(kern_block.len() / 10);
-    for k in kern_block.chunks_exact(10) {
+    for k in kern_block.as_chunks::<10>().0.iter() {
         let a = u32_at(k, 0).and_then(char::from_u32);
         let b = u32_at(k, 4).and_then(char::from_u32);
         if let (Some(a), Some(b), Some(amount)) = (a, b, i16_at(k, 8)) {

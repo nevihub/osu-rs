@@ -135,12 +135,12 @@ fn encode(stamp: Stamp, ix: &SkinIndex) -> Option<Vec<u8>> {
 /// A fast 64-bit hash over 8-byte lanes (about 0.1 ms per MB): a damaged cache must not load as a wrong index.
 fn checksum(b: &[u8]) -> u64 {
     let mut h: u64 = 0x9E37_79B9_7F4A_7C15 ^ b.len() as u64;
-    let mut lanes = b.chunks_exact(8);
-    for l in &mut lanes {
-        let w = u64::from_le_bytes(l.try_into().expect("8 bytes"));
+    let (lanes, rem) = b.as_chunks::<8>();
+    for l in lanes {
+        let w = u64::from_le_bytes(*l);
         h = (h ^ w).rotate_left(29).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
     }
-    for &x in lanes.remainder() {
+    for &x in rem {
         h = (h ^ u64::from(x)).rotate_left(29).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
     }
     h ^ (h >> 32)

@@ -12,6 +12,8 @@
 //! keyboard focus; if it cannot, nothing is pressed and the program says so. Sound plays at the volume given (default
 //! 0.05: quiet).
 
+#[cfg(windows)]
+mod win {
 use osu_app::{app, args, loader, probe};
 use std::time::Duration;
 use windows::core::w;
@@ -147,7 +149,7 @@ fn presser() -> Result<usize, &'static str> {
     Ok(sent)
 }
 
-fn main() -> Result<(), String> {
+pub fn main() -> Result<(), String> {
     let mut argv: Vec<String> = ["--volume", "0.05", "--exit-after", "26"].iter().map(|s| s.to_string()).collect();
     argv.extend(std::env::args().skip(1));
     // The diagnostics run file (`OSU_RS_DIAG_DIR`) gets the `audio_latency` object like in a normal run.
@@ -162,4 +164,15 @@ fn main() -> Result<(), String> {
         Err(why) => println!("INPUT TEST INCOMPLETE: {why}"),
     }
     Ok(())
+}
+}
+
+#[cfg(windows)]
+fn main() -> Result<(), String> {
+    win::main()
+}
+
+#[cfg(not(windows))]
+fn main() {
+    println!("Windows only");
 }

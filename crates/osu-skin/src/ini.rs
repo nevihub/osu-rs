@@ -415,12 +415,14 @@ fn is_net_white(c: char) -> bool {
 /// lazer: LineBufferedReader = `StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true)`.
 pub(crate) fn decode_text(b: &[u8]) -> String {
     let utf16 = |bytes: &[u8], le: bool| -> String {
-        let units = bytes.chunks_exact(2).map(|p| if le { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) });
+        let units = bytes.as_chunks::<2>().0.iter().map(|p| if le { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) });
         char::decode_utf16(units).map(|r| r.unwrap_or('\u{FFFD}')).collect()
     };
     let utf32 = |bytes: &[u8], le: bool| -> String {
         bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| {
                 let v = if le { u32::from_le_bytes([p[0], p[1], p[2], p[3]]) } else { u32::from_be_bytes([p[0], p[1], p[2], p[3]]) };
                 char::from_u32(v).unwrap_or('\u{FFFD}')

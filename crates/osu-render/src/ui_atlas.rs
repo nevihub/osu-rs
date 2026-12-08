@@ -299,7 +299,7 @@ impl UiAtlas {
             return None;
         }
         if crate::fill::log_level() > 0 {
-            println!("fill: standalone picture {w}x{h}, max alpha {} max rgb {}", data.rgba.chunks_exact(4).map(|p| p[3]).max().unwrap_or(0), data.rgba.chunks_exact(4).map(|p| p[0].max(p[1]).max(p[2])).max().unwrap_or(0));
+            println!("fill: standalone picture {w}x{h}, max alpha {} max rgb {}", data.rgba.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap_or(0), data.rgba.as_chunks::<4>().0.iter().map(|p| p[0].max(p[1]).max(p[2])).max().unwrap_or(0));
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("osu-render ui standalone picture"),

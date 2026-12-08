@@ -11,6 +11,8 @@
 //! The first number is the frame-rate cap (0: none). The play window must get the keyboard focus (it asks for it);
 //! if it cannot, nothing is pressed and the program says so.
 
+#[cfg(windows)]
+mod win {
 use osu_app::probe::{self, Path};
 use osu_app::rawinput::{qpc_now, QpcBase};
 use osu_app::timed::Button;
@@ -123,7 +125,7 @@ fn stats(label: &str, mut v: Vec<f64>) {
     println!("{label}: n {}, mean {:.3} ms, median {:.3}, p95 {:.3}, worst {:.3}", v.len(), mean, q(0.5), q(0.95), v[v.len() - 1]);
 }
 
-fn main() -> Result<(), String> {
+pub fn main() -> Result<(), String> {
     let mut a: Vec<String> = std::env::args().skip(1).collect();
     let cap = if a.first().is_some_and(|c| c.parse::<f64>().is_ok()) { a.remove(0) } else { "60".into() };
     let mut argv: Vec<String> = ["freedom", "dive", "--mute", "--start-at", "20000", "--exit-after", "16", "--fps-cap"].iter().map(|s| s.to_string()).collect();
@@ -166,4 +168,15 @@ fn main() -> Result<(), String> {
     stats("stamp to judge hears it", delay);
     stats("SendInput to judge hears it", total);
     Ok(())
+}
+}
+
+#[cfg(windows)]
+fn main() -> Result<(), String> {
+    win::main()
+}
+
+#[cfg(not(windows))]
+fn main() {
+    println!("Windows only");
 }

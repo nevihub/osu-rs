@@ -284,7 +284,7 @@ pub fn clean_work_dir(work_dir: &Path, current: &Version) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod lock_tests {
     use super::*;
 
