@@ -459,6 +459,8 @@ pub enum ResultsAction {
 pub struct ResultsRun {
     /// The id of the selected score and the ids that have a replay file.
     selected: u64,
+    totals: std::collections::HashMap<u64, [i64; 2]>,
+    classic: bool,
     replays: std::collections::HashSet<u64>,
     stage: Stage,
     screen: ResultsScreen,
@@ -474,6 +476,28 @@ pub struct ResultsRun {
 }
 
 impl ResultsRun {
+    pub(crate) fn track_primary_total(&mut self, totals: [i64; 2], classic: bool) {
+        self.classic = classic;
+        self.totals.insert(self.selected, totals);
+    }
+
+    pub(crate) fn set_classic_score(&mut self, classic: bool) {
+        if self.classic != classic {
+            self.classic = classic;
+            let mode = usize::from(classic);
+            let now = self.stage.now();
+            self.screen.set_total_scores(&mut self.stage.tree, now, |id| self.totals.get(&id).map(|totals| totals[mode]));
+        }
+    }
+
+    pub(crate) fn add_comparison(&mut self, mut score: ResultsScore, totals: [i64; 2]) {
+        self.totals.insert(score.id, totals);
+        score.total_score = totals[usize::from(self.classic)];
+        let now = self.stage.now();
+        let mut pending = Pending::default();
+        let mut env = ResultsEnv { input: &mut self.stage.input, out: &self.out, rep: &mut pending, circulars: &self.circulars, textures: &self.textures, hover: self.hover.clone(), config: &self.config };
+        self.screen.add_scores(&mut self.stage.tree, &mut env, vec![Rc::new(score)], now);
+    }
     /// Runs on a clock the caller steps (ms) instead of the wall clock.
     pub fn set_manual_clock(&mut self, ms: f64) {
         self.stage.manual = Some(ms);
@@ -730,7 +754,7 @@ impl Flow {
             s
         };
         screen.set_replay_available(&mut stage.tree, available);
-        self.results = Some(ResultsRun { selected, replays, stage, screen, out, circulars, textures, hover, config, started: false, last: None, level: Level::new(1.0), blur: osu_lazer::song_select::background::RESULTS_BLUR });
+        self.results = Some(ResultsRun { selected, totals: Default::default(), classic: false, replays, stage, screen, out, circulars, textures, hover, config, started: false, last: None, level: Level::new(1.0), blur: osu_lazer::song_select::background::RESULTS_BLUR });
         Ok(())
     }
 
@@ -789,6 +813,8 @@ impl Flow {
 #[derive(Clone, Debug)]
 pub struct ResultsHandoff {
     pub record: ScoreRecord,
+    /// The exact map snapshot played, or the file read when opening a saved score.
+    pub map_bytes: Option<std::sync::Arc<[u8]>>,
     /// `(object time ms, hit error ms)` of every hit with a timing error, in the order judged.
     pub hits: Vec<(f64, f64)>,
     /// lazer: `ScoreInfo.HitEvents` of the play, from the judge. Empty when not known.
@@ -941,6 +967,14 @@ pub fn performance_breakdown(rec: &ScoreRecord, osu: &[u8]) -> Option<(Performan
 
 /// lazer's `ScoreInfo` of a saved play of the map shown with `beatmap`.
 pub fn results_score(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &BeatmapDisplay, is_bot: bool, auto: bool) -> ResultsScore {
+    results_score_in_mode(rec, hit_events, beatmap, is_bot, auto, crate::settings::classic_score())
+}
+
+pub(crate) fn results_totals(record: &ScoreRecord) -> [i64; 2] {
+    [record.display_score(false) as i64, record.display_score(true) as i64]
+}
+
+pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &BeatmapDisplay, is_bot: bool, auto: bool, classic_score: bool) -> ResultsScore {
     let n = |v: u32| v as i32;
     let judged = n(rec.great) + n(rec.ok) + n(rec.meh) + n(rec.miss);
     let mods = acronyms(&rec.mods, auto);
@@ -950,7 +984,7 @@ pub fn results_score(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &Bea
         username: "osu-rs".into(),
         // lazer: ScoreManager.GetBindableTotalScore: the score in the display mode of the settings
         // shortcut: read once when the screen is built, lazer's bindable also follows a change made while the results show
-        total_score: rec.display_score(crate::settings::classic_score()) as i64,
+        total_score: rec.display_score(classic_score) as i64,
         accuracy: rec.accuracy,
         max_combo: n(rec.max_combo),
         rank,
@@ -993,6 +1027,28 @@ pub fn key_of(code: KeyCode) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_results_score_scale_updates_existing_and_late_panels() {
+        let beatmap = BeatmapDisplay::default();
+        let score = crate::scores::tests::sample("map", 900_000, 1, true);
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        let primary = results_score_in_mode(&score, Vec::new(), &beatmap, false, false, false);
+        flow.begin_results([1280.0, 720.0], primary, Vec::new(), Default::default()).unwrap();
+        let run = flow.results.as_mut().unwrap();
+        run.track_primary_total(results_totals(&score), false);
+        let second = crate::scores::tests::sample("map", 800_000, 2, true);
+        run.add_comparison(results_score_in_mode(&second, Vec::new(), &beatmap, false, false, false), results_totals(&second));
+
+        run.set_classic_score(true);
+        let third = crate::scores::tests::sample("map", 700_000, 3, true);
+        run.add_comparison(results_score_in_mode(&third, Vec::new(), &beatmap, false, false, false), results_totals(&third));
+        for (panel, record) in run.screen.list.panels.iter().zip([score, second, third]) {
+            assert_eq!(panel.score.total_score, record.display_score(true) as i64);
+        }
+        assert_eq!(run.screen.list.panels.len(), 3);
+        assert_eq!(run.screen.list.selected(), Some(1));
+    }
 
     #[test]
     fn a_hit_is_sorted_by_its_window() {

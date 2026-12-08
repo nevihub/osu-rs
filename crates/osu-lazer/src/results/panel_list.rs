@@ -112,6 +112,19 @@ impl ScorePanelList {
         }
     }
 
+    pub(super) fn set_total_scores(&mut self, tree: &mut Tree, now: f64, total_for: impl Fn(u64) -> Option<i64>) {
+        for panel in &mut self.panels {
+            if let Some(total) = total_for(panel.score.id) {
+                panel.set_total_score(tree, now, total);
+                tree.set_layout_position(panel.tracking, -(total as f32));
+            }
+        }
+        if let Some(i) = self.expanded {
+            self.instant_scroll_target = None;
+            self.scroll_to = Some((self.flow_index(i) as f32 * (CONTRACTED_WIDTH + PANEL_SPACING)) as f64);
+        }
+    }
+
     /// The panels in the flow's order: `OrderByDescending(layout position)` (the total score), `ThenBy(OnlineID)`.
     fn order(&self) -> Vec<usize> {
         let mut o: Vec<usize> = (0..self.panels.len()).collect();
@@ -140,7 +153,12 @@ impl ScorePanelList {
         } else if let (Some(e), Some(i)) = (self.expanded, Some(idx)) {
             // a panel added before the expanded one: keep the scroll position relative to it
             if self.flow_index(i) < self.flow_index(e) {
-                self.instant_scroll_target = Some(self.instant_scroll_target.unwrap_or(self.scroll.target) + (CONTRACTED_WIDTH + PANEL_SPACING) as f64);
+                let stride = (CONTRACTED_WIDTH + PANEL_SPACING) as f64;
+                if let Some(target) = self.scroll_to.as_mut() {
+                    *target += stride;
+                } else {
+                    self.instant_scroll_target = Some(self.instant_scroll_target.unwrap_or(self.scroll.target) + stride);
+                }
             }
         }
     }

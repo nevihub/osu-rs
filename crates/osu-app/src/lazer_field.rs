@@ -80,6 +80,12 @@ impl Parts {
         for tex in [&approach_circle, &spinner_glow, &angle_right, &angle_double_right, &chevron_right, &repeat_edge_piece, &cursor_trail] {
             prewarm_images.push(tex.image());
         }
+        // the Triangles skin's circles: their first visible frame would upload these otherwise
+        if let Some(t) = &triangles {
+            for tex in [&t.disc, &t.ring_glow, &t.asterisk] {
+                prewarm_images.push(tex.image());
+            }
+        }
         let fountain_star = textures.get("Menu/fountain-star");
         if let Some(t) = &fountain_star {
             prewarm_images.push(t.image());

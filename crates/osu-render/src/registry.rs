@@ -7,6 +7,7 @@
 //!   the way osu! stable does: glyphs at a small "base" pixel size with the font's own hinted advance widths (`hdmx`
 //!   table), then the whole line scaled up by the window scale.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -66,6 +67,30 @@ fn ui_images() -> &'static Mutex<Vec<Option<Arc<UiImageData>>>> {
     IMAGES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+thread_local! {
+    static UI_REGISTRATIONS: RefCell<Option<Vec<crate::UiImage>>> = const { RefCell::new(None) };
+}
+
+/// Captures only pictures registered on this thread, so unrelated background loads stay lazy.
+pub(crate) fn capture_ui_registrations<R>(load: impl FnOnce() -> R) -> (R, Vec<crate::UiImage>) {
+    struct ResetCapture;
+    impl Drop for ResetCapture {
+        fn drop(&mut self) {
+            UI_REGISTRATIONS.with(|slot| slot.borrow_mut().take());
+        }
+    }
+
+    UI_REGISTRATIONS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        assert!(slot.is_none(), "nested UI registration capture");
+        *slot = Some(Vec::new());
+    });
+    let _reset = ResetCapture;
+    let result = load();
+    let images = UI_REGISTRATIONS.with(|slot| slot.borrow_mut().take().expect("active UI registration capture"));
+    (result, images)
+}
+
 /// [`register_ui_image_in`] for an unnamed picture of the game's texture store with no wrap (`WrapMode.None`).
 pub fn register_ui_image(rgba: Vec<u8>, w: u32, h: u32) -> Option<crate::UiImage> {
     register_ui_image_in(crate::UiStore::Textures, None, rgba, w, h, crate::Wrap::None, crate::Wrap::None)
@@ -93,7 +118,13 @@ pub fn register_ui_image_in(
     let place = crate::ui_place::place(store, name, w, h)?;
     let mut g = ui_images().lock().ok()?;
     g.push(Some(Arc::new(UiImageData { rgba, w, h, wrap_s, wrap_t, place })));
-    Some(crate::UiImage(g.len() as u32 - 1))
+    let image = crate::UiImage(g.len() as u32 - 1);
+    UI_REGISTRATIONS.with(|slot| {
+        if let Some(images) = slot.borrow_mut().as_mut() {
+            images.push(image);
+        }
+    });
+    Some(image)
 }
 
 /// Drops the pixels of a registered UI picture. A renderer's atlas copy stays until

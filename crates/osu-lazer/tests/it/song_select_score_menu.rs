@@ -11,7 +11,7 @@ use osu_ui::{MouseButton, NodeId, Tree};
 use std::path::PathBuf;
 
 fn score(name: &str, score: u64, acc: f64, combo: u32, misses: u32, date: i64, mods: &str) -> LeaderboardScore {
-    LeaderboardScore { rank: "A".into(), name: name.into(), score, combo, accuracy: acc, mods: mods.into(), date_ms: date, misses, has_replay: true }
+    LeaderboardScore { rank: "A".into(), name: name.into(), score, combo, accuracy: acc, mods: mods.into(), id: osu_lazer::song_select::details::ScoreId { md5: "revision-a".into(), date_ms: date }, misses, has_replay: true }
 }
 
 fn scores() -> Vec<LeaderboardScore> {
@@ -173,7 +173,7 @@ fn a_left_click_on_a_sorted_row_names_that_score_and_watch_replay_follows_the_re
     for (name, date) in [("acc", 200), ("combo", 50), ("recent", 300), ("high", 100)] {
         let row = row_of(&h, name);
         click(&mut h, &mut t, row, MouseButton::Left);
-        assert_eq!(h.screen.details.take_score_clicks(), vec![date], "{name}");
+        assert_eq!(h.screen.details.take_score_clicks(), vec![osu_lazer::song_select::details::ScoreId { md5: "revision-a".into(), date_ms: date }], "{name}");
     }
 
     // "Watch replay" of a score with a replay is enabled; a score without files has no such item
@@ -185,6 +185,18 @@ fn a_left_click_on_a_sorted_row_names_that_score_and_watch_replay_follows_the_re
         Some(h.tree.node(watch).alpha > 0.5)
     };
     assert_eq!(watch_enabled(&mut h, &mut t, "recent"), Some(true));
+    let item = find(&h.tree, h.screen.details.root, "DrawableOsuMenuItem")
+        .into_iter().find(|i| text_of(&h.tree, *i).concat().starts_with("Watch replay")).unwrap();
+    for score in &mut list {
+        score.id.md5 = "revision-b".into();
+    }
+    h.set_ranked_scores(Some("revision-b".into()), &list);
+    let events = click(&mut h, &mut t, item, MouseButton::Left);
+    assert!(events.iter().any(|event| matches!(event,
+        HostEvent::Details(DetailsEvent::ScoreMenu(ScoreMenuAction::WatchReplay, score))
+            if score.id.md5.as_ref() == "revision-a" && score.id.date_ms == 300
+    )));
+
     let row = row_of(&h, "acc");
     click(&mut h, &mut t, row, MouseButton::Left);
     h.screen.details.take_score_clicks();

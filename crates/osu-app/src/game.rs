@@ -1359,6 +1359,9 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         if let Some(p) = self.play.as_mut() {
             p.window_event(event);
         } else if let Some(m) = self.menu.as_mut() {
+            if redraw {
+                m.prewarm_loader_atlas(&mut self.kit);
+            }
             m.window_event(event);
         }
         if redraw {
@@ -1475,5 +1478,70 @@ mod focus_tests {
         assert_eq!(g.missed_resize(None, b), Some(b), "the window is now 1280x720 and no event said so");
         assert_eq!(g.missed_resize(None, b), None, "once");
         assert_eq!(g.missed_resize(None, PhysicalSize::new(0, 0)), None, "minimised");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod prepare_play_tests {
+    use super::*;
+    use osu_library::{DifficultyRef, SetId};
+    use std::rc::Rc;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    #[test]
+    fn prepare_play_blocks_until_the_map_and_audio_are_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("files");
+        let maps: [(&str, &[u8]); 2] = [
+            ("linear", include_bytes!("../../../reference/maps/linear.osu")),
+            ("long_hard", include_bytes!("../../../reference/maps/long_hard.osu")),
+        ];
+        let mut difficulties = Vec::new();
+        let audio_hash = "a".repeat(64);
+        let write_file = |hash: &str, bytes: &[u8]| {
+            let folder = files.join(&hash[..1]).join(&hash[..2]);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(hash), bytes).unwrap();
+        };
+        write_file(&audio_hash, include_bytes!("../../../reference/maps/audio-samples/sample.mp3"));
+        for (i, (name, bytes)) in maps.iter().enumerate() {
+            let hash = (i + 1).to_string().repeat(64);
+            write_file(&hash, bytes);
+            difficulties.push(serde_json::json!({
+                "difficulty_name": name, "md5": osu_core::golden::md5_hex(bytes), "osu_sha256": hash,
+                "audio_file": "audio.mp3", "background_file": "", "length_ms": 60000.0, "bpm": 180.0, "star_rating": 3.0
+            }));
+        }
+        let index = serde_json::json!({"schema": 1, "files_root": files, "set_count": 1, "difficulty_count": 2, "sets": [{
+            "online_id": 1, "title": "Fixture", "artist": "Tester", "creator": "Tester",
+            "files": {"audio.mp3": audio_hash}, "difficulties": difficulties
+        }]});
+        let index_path = dir.path().join("index.json");
+        std::fs::write(&index_path, index.to_string()).unwrap();
+        let lib = Arc::new(Library::open(Some(&index_path), &dir.path().join("songs")).unwrap());
+        let el = winit::event_loop::EventLoop::builder().with_any_thread(true).build().unwrap();
+        let args = crate::args::parse(["--mute", "--no-raw-input"].map(str::to_owned).into_iter()).unwrap();
+        let (engine, _device) = osu_audio::AudioEngine::new_fake(osu_audio::AudioConfig::default(), osu_audio::FakeDeviceConfig::default());
+        let audio = Rc::new(engine);
+        let mut kit = Kit::default();
+        kit.audio = Some(Rc::clone(&audio));
+        let mut game = Game {
+            menu: None, lib: Some(lib), play: None, first_play: None, kit, args: args.clone(),
+            proxy: el.create_proxy(), window: None, started: false, failed: None,
+            applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
+            mods: ModifiersState::empty(), ui_script: Vec::new(), ui_next: Instant::now(),
+            solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
+            scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
+            loader_pick: None, focus: FocusGuard::default(),
+        };
+        for (index, (name, _)) in maps.iter().enumerate() {
+            let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None };
+            let started = Instant::now();
+            let mut play = game.prepare_play(launch, started).unwrap();
+            let elapsed = started.elapsed();
+            assert!(audio.music_progress().is_some());
+            println!("prepare_play {name}: {:.3} ms, same synchronous path as baseline", elapsed.as_secs_f64() * 1e3);
+            play.abandon(&mut game.kit);
+        }
     }
 }

@@ -899,6 +899,13 @@ impl Renderer {
         }
     }
 
+    /// Uploads every UI picture registered by a synchronous asset load before returning.
+    pub fn prewarm_new_ui_images<T>(&mut self, load: impl FnOnce(&mut Self) -> T) -> T {
+        let (result, images) = crate::registry::capture_ui_registrations(|| load(self));
+        self.prewarm_ui_images(&images);
+        result
+    }
+
     fn prepare_ui(&mut self, scene: &Scene) {
         if self.ui_gpu.is_none()
             && let Some(h) = self.ui_pending.take()
@@ -1374,10 +1381,14 @@ impl Renderer {
         }
     }
 
-    /// Pays now, in one place, what wgpu and the driver still owe for resources made or dropped lately (their first use, freeing what was
-    /// dropped): an empty submit, then wait for it. Without it the first frame of a play that draws after the pictures were made stalls in
+    /// Rebuilds atlas bind groups invalidated by uploads, then submits and waits for pending GPU work.
+    /// Without it the first frame of a play that draws after the pictures were made stalls in
     /// `Queue::submit` for tens of ms (45 ms on an Intel Iris Xe), the clock gap and frame spike of a play's first frames.
-    pub fn settle(&self) {
+    pub fn settle(&mut self) {
+        self.ensure_sets();
+        if let Some(ui) = &mut self.ui_gpu {
+            ui.ensure_bind_groups(&self.device, 0);
+        }
         let i = self.queue.submit(std::iter::empty());
         let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(i), timeout: None });
     }
@@ -2258,6 +2269,57 @@ fn hash_bytes_128(bytes: &[u8]) -> (usize, u64, u64) {
 #[cfg(test)]
 mod timer_tests {
     use super::*;
+
+    #[test]
+    fn prewarming_a_load_uploads_its_new_pictures_before_any_frame() {
+        let mut r = pollster::block_on(Renderer::new_offscreen(8, 8, RenderConfig::default())).expect("offscreen renderer");
+        let register = || crate::register_ui_image(vec![255; 16], 2, 2).unwrap();
+        let unrelated = register();
+        let loaded = r.prewarm_new_ui_images(|_| [register(), register()]);
+        for image in loaded {
+            assert!(r.builder.ui_rects[image.0 as usize].is_some());
+        }
+        assert!(r.builder.ui_rects[unrelated.0 as usize].is_none());
+    }
+
+    #[test]
+    fn first_frame_after_attach_reuses_the_settled_bind_groups() {
+        use crate::{Corners, UiQuad, UiTexture};
+
+        let mut r = match pollster::block_on(Renderer::new_offscreen(8, 8, RenderConfig::default())) {
+            Ok(renderer) => renderer,
+            Err(e @ RenderError::NoAdapter(_)) => {
+                eprintln!("Skipping first-frame bind group test: {e}");
+                return;
+            }
+            Err(e) => panic!("offscreen renderer: {e}"),
+        };
+        let mut scene = Scene::new();
+        let quad = Corners { tl: [0.0, 0.0], tr: [8.0, 0.0], bl: [0.0, 8.0], br: [8.0, 8.0] };
+        let colour = Corners::splat([1.0; 4]);
+        scene.ui_quad(&UiQuad::new(UiTexture::White, quad, colour));
+        r.render(&scene).unwrap();
+        let menu_group = r.ui_gpu.as_ref().unwrap().set(0).clone();
+
+        // The menu used the dummy page. Attach uploads the atlas page that replaces it.
+        let image = r.prewarm_new_ui_images(|_| crate::register_ui_image(vec![255; 16 * 16 * 4], 16, 16).unwrap());
+        r.settle();
+        let ui = r.ui_gpu.as_ref().unwrap();
+        let pages = ui.set(0).clone();
+        let pass = ui.pass().clone();
+        let masks = ui.masks().clone();
+        let globals = r.sets[0].clone();
+        assert_ne!(menu_group, pages);
+
+        let mut play = Scene::new();
+        play.ui_quad(&UiQuad::new(UiTexture::Image(image), quad, colour));
+        assert_eq!(r.render(&play).unwrap().draw_calls, 1);
+        let ui = r.ui_gpu.as_ref().unwrap();
+        assert_eq!(ui.set(0), &pages);
+        assert_eq!(ui.pass(), &pass);
+        assert_eq!(ui.masks(), &masks);
+        assert_eq!(r.sets[0], globals);
+    }
 
     /// One completed readback followed by polls with nothing new gives one sample, not one per poll.
     #[test]

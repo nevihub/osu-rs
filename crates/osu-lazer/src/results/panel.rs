@@ -50,6 +50,7 @@ struct ContractedTop {
 struct ContractedMiddle {
     root: NodeId,
     avatar: Avatar,
+    total: NodeId,
 }
 
 enum TopContent {
@@ -207,6 +208,18 @@ impl ScorePanel {
             loaded: false,
             inbox,
             attached: true,
+        }
+    }
+
+    pub(super) fn set_total_score(&mut self, tree: &mut Tree, now: f64, total: i64) {
+        if self.score.total_score == total {
+            return;
+        }
+        Rc::make_mut(&mut self.score).total_score = total;
+        match self.middle.as_mut() {
+            Some(MiddleContent::Expanded(middle)) => middle.set_score(tree, now, Rc::clone(&self.score)),
+            Some(MiddleContent::Contracted(middle)) => tree.set_text(middle.total, &thousands(total)),
+            None => {}
         }
     }
 
@@ -448,7 +461,7 @@ fn contracted_middle(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &Res
     tree.set_padding(rc, MarginPadding { top: 2.0, ..MarginPadding::ZERO });
     let rank = DrawableRank::new(tree, rc, score.rank, env.circulars);
     centre(tree, rank.root);
-    ContractedMiddle { root, avatar }
+    ContractedMiddle { root, avatar, total: st }
 }
 
 fn is_bonus(s: &HitResultDisplayStatistic) -> bool {

@@ -15,7 +15,7 @@ use crate::playfield::{DrawCtx, Playfield};
 use crate::practice::{self, Knob, SectionLoop};
 use crate::skin::Assets;
 use crate::ui_assets::UiAssets;
-use crate::offscreen::{load_replay, Replay};
+use crate::offscreen::{load_replay_checked, Replay};
 use crate::timed::{Button, Feeder, InputKind, TimedInput};
 use crate::sounds::{make_plan, AudioSettings, SoundPlan, SoundPlayer, TimedSound};
 use crate::music_gate::{MusicGate, Poll};
@@ -148,7 +148,7 @@ pub(crate) struct App {
     /// Play mode (the player's input is judged) as opposed to watch mode.
     play: bool,
     /// The `.osu` file and mods the map was built from: a difficulty change builds it again.
-    osu_bytes: Vec<u8>,
+    osu_bytes: Arc<[u8]>,
     mods: Mods,
     /// The mod codes the HUD shows (Auto first), made when `mods` is set, not every frame.
     mod_list: crate::legacy::overlay::ModList,
@@ -355,14 +355,68 @@ pub struct Kit {
     /// Loading it failed (the files are missing): the plays keep the legacy HUD.
     pub(crate) lazer_hud_failed: bool,
     /// The thread reading lazer's HUD files while the menu is up (see [`Kit::preload_lazer_hud`]).
-    pub(crate) lazer_hud_parts: Option<std::thread::JoinHandle<Result<crate::lazer_hud::Parts, String>>>,
+    lazer_hud_parts: Option<std::thread::JoinHandle<HudPreload>>,
     /// lazer's playfield, fonts and textures loaded, and its tree.
     pub(crate) lazer_field: Option<crate::lazer_field::LazerField>,
     pub(crate) lazer_field_failed: bool,
     pub(crate) lazer_field_parts: Option<std::thread::JoinHandle<Result<crate::lazer_field::Parts, String>>>,
+    hud_uploaded: usize,
+    field_uploaded: usize,
+    text_upload: Option<crate::skin::BitmapUpload>,
+}
+
+struct HudPreload {
+    hud: Result<crate::lazer_hud::Parts, String>,
+    text: Option<crate::skin::BitmapUpload>,
 }
 
 impl Kit {
+    /// Only global assets are warmed here. The skin and settings are resolved by attach.
+    pub(crate) fn prewarm_loader_atlas(&mut self, host: &mut RenderHost) {
+        if crate::settings::presentation() != crate::settings::Presentation::Lazer {
+            return;
+        }
+        self.preload_lazer_hud();
+        self.preload_lazer_field();
+        if self.lazer_hud_parts.as_ref().is_some_and(|thread| thread.is_finished()) {
+            self.load_lazer_hud();
+        }
+        if self.lazer_field_parts.as_ref().is_some_and(|thread| thread.is_finished()) {
+            self.load_lazer_field();
+        }
+        let assets = self.assets.get_or_insert_with(Assets::default);
+        let hud = self.lazer_hud.as_ref().map_or(&[][..], |h| h.prewarm_images());
+        let field = self.lazer_field.as_ref().map_or(&[][..], |f| f.prewarm_images());
+        if self.hud_uploaded >= hud.len() && self.field_uploaded >= field.len() && self.text_upload.is_none() {
+            return;
+        }
+        host.with_renderer(|r| {
+            let started = Instant::now();
+            for _ in 0..12 {
+                if let Some(&image) = hud.get(self.hud_uploaded) {
+                    r.prewarm_ui_images(&[image]);
+                    self.hud_uploaded += 1;
+                } else if let Some(&image) = field.get(self.field_uploaded) {
+                    r.prewarm_ui_images(&[image]);
+                    self.field_uploaded += 1;
+                } else if let Some(text) = self.text_upload.as_mut() {
+                    match text.step(r) {
+                        Some(true) => {}
+                        Some(false) => assets.set_text(self.text_upload.take()),
+                        None => {
+                            self.text_upload = None;
+                            assets.set_text(None);
+                        }
+                    }
+                } else {
+                    break;
+                }
+                if started.elapsed() >= Duration::from_millis(2) {
+                    break;
+                }
+            }
+        });
+    }
     /// [`Kit::preload_lazer_hud`] for lazer's playfield (the Torus fonts and the FontAwesome pages take about as long to read).
     pub(crate) fn preload_lazer_field(&mut self) {
         if self.lazer_field.is_some() || self.lazer_field_parts.is_some() || self.lazer_field_failed || crate::settings::presentation() != crate::settings::Presentation::Lazer {
@@ -379,8 +433,67 @@ impl Kit {
             return;
         }
         let Some(dir) = crate::skin::asset_dir() else { return };
-        self.lazer_hud_parts = std::thread::Builder::new().name("lazer-hud-load".into()).spawn(move || crate::lazer_hud::Parts::read(&dir)).ok();
+        self.lazer_hud_parts = std::thread::Builder::new().name("lazer-hud-load".into()).spawn(move || HudPreload {
+            hud: crate::lazer_hud::Parts::read(&dir),
+            text: crate::skin::BitmapFont::read(&dir, "Fonts.Torus.Torus-Bold", crate::skin::BitmapFont::CHARSET),
+        }).ok();
     }
+    fn load_lazer_hud(&mut self) {
+        if self.lazer_hud.is_some() || self.lazer_hud_failed {
+            return;
+        }
+        let started = Instant::now();
+        let ahead = self.lazer_hud_parts.is_some();
+        let parts = match self.lazer_hud_parts.take() {
+            Some(t) => match t.join() {
+                Ok(preload) => {
+                    if !self.assets.as_ref().is_some_and(Assets::text_loaded) {
+                        self.text_upload = preload.text;
+                    }
+                    preload.hud
+                }
+                Err(_) => Err("the loading thread stopped".to_string()),
+            },
+            None => crate::skin::asset_dir().ok_or_else(|| "the folder .assets/lazer is missing".to_string()).and_then(|d| crate::lazer_hud::Parts::read(&d)),
+        };
+        match parts.map(crate::lazer_hud::LazerHud::from_parts) {
+            Ok(h) => {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                println!("startup: lazer HUD fonts and textures {ms:.1} ms ({})", if ahead { "read ahead on a thread" } else { "read now" });
+                crate::diag::load_stage("lazer_hud_load_ms", ms);
+                self.lazer_hud = Some(h);
+            }
+            Err(e) => {
+                self.lazer_hud_failed = true;
+                crate::diag_warn!("osu-app: lazer's HUD is not available ({e}); the legacy HUD is drawn");
+            }
+        }
+    }
+
+    fn load_lazer_field(&mut self) {
+        if self.lazer_field.is_some() || self.lazer_field_failed {
+            return;
+        }
+        let started = Instant::now();
+        let ahead = self.lazer_field_parts.is_some();
+        let parts = match self.lazer_field_parts.take() {
+            Some(t) => t.join().unwrap_or_else(|_| Err("the loading thread stopped".to_string())),
+            None => crate::skin::asset_dir().ok_or_else(|| "the folder .assets/lazer is missing".to_string()).and_then(|d| crate::lazer_field::Parts::read(&d)),
+        };
+        match parts.map(crate::lazer_field::LazerField::from_parts) {
+            Ok(f) => {
+                let ms = started.elapsed().as_secs_f64() * 1000.0;
+                println!("startup: lazer playfield fonts and textures {ms:.1} ms ({})", if ahead { "read ahead on a thread" } else { "read now" });
+                crate::diag::load_stage("lazer_field_load_ms", ms);
+                self.lazer_field = Some(f);
+            }
+            Err(e) => {
+                self.lazer_field_failed = true;
+                crate::diag_warn!("osu-app: lazer's playfield is not available ({e}); the legacy painter draws");
+            }
+        }
+    }
+
     /// The selected skin changed: the cached skin goes to the to-free list.
     pub(crate) fn discard_skin(&mut self) {
         if let Some(Some(l)) = self.skin.take() {
@@ -543,7 +656,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     }
     let mut replay = match &args.replay {
         _ if args.auto => Some(crate::autoplay::replay(&map)),
-        Some(p) => Some(load_replay(p, &map)?),
+        Some(p) => Some(load_replay_checked(p, &map, from_menu.then_some(md5.as_str()))?),
         None => None,
     };
     play_mode.set_replaying(replay.is_some());
@@ -632,7 +745,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         clock,
         judge,
         play,
-        osu_bytes: loaded.osu_bytes,
+        osu_bytes: loaded.osu_bytes.into(),
         mod_list,
         mods,
         settings,
@@ -2059,6 +2172,7 @@ impl App {
                 let rec = self.save_score(&s, false);
                 self.results_handoff = Some(crate::lazer_flow::ResultsHandoff {
                     record: rec,
+                    map_bytes: Some(Arc::clone(&self.osu_bytes)),
                     hits: s.hit_errors.iter().map(|h| (h.time_ms, h.error_ms)).collect(),
                     events: s.hit_events.to_vec(),
                     od: f64::from(self.pf.map.difficulty.od),
@@ -2631,9 +2745,31 @@ impl App {
                 None => self.trail.set_mode(crate::cursor::TrailMode::Spaced { interval: crate::cursor::argon_interval(self.gameplay_cursor_scale()), avoid_near_cursor: false }, 300.0),
             }
             let argon_started = Instant::now();
-            self.assets.ensure(r, self.legacy.is_none());
-            self.attach_lazer_hud(kit, r);
-            self.attach_lazer_field(kit, r);
+            r.prewarm_new_ui_images(|r| {
+                self.attach_lazer_hud(kit, r);
+                self.attach_lazer_field(kit, r);
+            });
+            if let Some(mut text) = kit.text_upload.take() && !self.assets.text_loaded() {
+                loop {
+                    match text.step(r) {
+                        Some(true) => {}
+                        Some(false) => {
+                            self.assets.set_text(Some(text));
+                            break;
+                        }
+                        None => {
+                            self.assets.set_text(None);
+                            break;
+                        }
+                    }
+                }
+            }
+            self.assets.ensure(
+                r,
+                self.legacy.is_none() && self.lazer_field.is_none(),
+                self.legacy.is_none() && self.lazer_hud.is_none(),
+                self.args.extras.blinds,
+            );
             self.attach_legacy_mods();
             let assets_ms = argon_started.elapsed().as_secs_f64() * 1000.0;
             println!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);
@@ -2683,31 +2819,8 @@ impl App {
     fn attach_lazer_hud(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer) {
         self.lazer_hud = None;
         let Some(skin) = crate::lazer_hud::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) else { return };
-        let mut hud = match kit.lazer_hud.take() {
-            Some(h) => h,
-            None if kit.lazer_hud_failed => return,
-            None => {
-                let started = Instant::now();
-                let ahead = kit.lazer_hud_parts.is_some();
-                let parts = match kit.lazer_hud_parts.take() {
-                    Some(t) => t.join().unwrap_or_else(|_| Err("the loading thread stopped".to_string())),
-                    None => crate::skin::asset_dir().ok_or_else(|| "the folder .assets/lazer is missing".to_string()).and_then(|d| crate::lazer_hud::Parts::read(&d)),
-                };
-                match parts.map(crate::lazer_hud::LazerHud::from_parts) {
-                    Ok(h) => {
-                        let ms = started.elapsed().as_secs_f64() * 1000.0;
-                        println!("startup: lazer HUD fonts and textures {ms:.1} ms ({})", if ahead { "read ahead on a thread" } else { "read now" });
-                        crate::diag::load_stage("lazer_hud_load_ms", ms);
-                        h
-                    }
-                    Err(e) => {
-                        kit.lazer_hud_failed = true;
-                        crate::diag_warn!("osu-app: lazer's HUD is not available ({e}); the legacy HUD is drawn");
-                        return;
-                    }
-                }
-            }
-        };
+        kit.load_lazer_hud();
+        let Some(mut hud) = kit.lazer_hud.take() else { return };
         if skin == osu_lazer::hud::HudSkin::Legacy {
             let name = self.legacy.as_ref().map_or("", |l| l.name.as_str());
             if let Err(e) = hud.load_file_skin(self.args.skin.as_deref(), name, self.map_skin.as_deref()) {
@@ -2718,8 +2831,9 @@ impl App {
         }
         hud.begin_play(skin);
         hud.set_extra_mods(self.args.extras);
-        hud.set_map_bytes(Arc::from(self.osu_bytes.as_slice()));
+        hud.set_map_bytes(Arc::clone(&self.osu_bytes));
         r.prewarm_ui_images(hud.prewarm_images());
+        kit.hud_uploaded = hud.prewarm_images().len();
         self.lazer_hud = Some(hud);
     }
 
@@ -2750,31 +2864,8 @@ impl App {
         if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) {
             return;
         }
-        let mut field = match kit.lazer_field.take() {
-            Some(f) => f,
-            None if kit.lazer_field_failed => return,
-            None => {
-                let started = Instant::now();
-                let ahead = kit.lazer_field_parts.is_some();
-                let parts = match kit.lazer_field_parts.take() {
-                    Some(t) => t.join().unwrap_or_else(|_| Err("the loading thread stopped".to_string())),
-                    None => crate::skin::asset_dir().ok_or_else(|| "the folder .assets/lazer is missing".to_string()).and_then(|d| crate::lazer_field::Parts::read(&d)),
-                };
-                match parts.map(crate::lazer_field::LazerField::from_parts) {
-                    Ok(f) => {
-                        let ms = started.elapsed().as_secs_f64() * 1000.0;
-                        println!("startup: lazer playfield fonts and textures {ms:.1} ms ({})", if ahead { "read ahead on a thread" } else { "read now" });
-                        crate::diag::load_stage("lazer_field_load_ms", ms);
-                        f
-                    }
-                    Err(e) => {
-                        kit.lazer_field_failed = true;
-                        crate::diag_warn!("osu-app: lazer's playfield is not available ({e}); the legacy painter draws");
-                        return;
-                    }
-                }
-            }
-        };
+        kit.load_lazer_field();
+        let Some(mut field) = kit.lazer_field.take() else { return };
         if let Some(l) = &self.legacy
             && let Err(e) = field.load_file_skin(self.args.skin.as_deref(), &l.name, self.map_skin.as_deref())
         {
@@ -2791,6 +2882,7 @@ impl App {
         field.set_mods(self.pf.map.mods.hidden, self.args.extras);
         field.begin_play();
         r.prewarm_ui_images(field.prewarm_images());
+        kit.field_uploaded = field.prewarm_images().len();
         self.lazer_field = Some(field);
     }
 
@@ -2990,6 +3082,65 @@ impl App {
         }
         el.set_control_flow(ControlFlow::Poll);
         w.request_redraw();
+    }
+}
+
+#[cfg(test)]
+mod loader_atlas_tests {
+    use super::*;
+
+    #[test]
+    fn loader_atlas_prewarms_in_slices_and_skips_unused_fallback_pictures() {
+        let dir = crate::skin::asset_dir().expect("lazer assets");
+        let hud = crate::lazer_hud::LazerHud::from_parts(crate::lazer_hud::Parts::read(&dir).unwrap());
+        let field = crate::lazer_field::LazerField::from_parts(crate::lazer_field::Parts::read(&dir).unwrap());
+        let renderer = || pollster::block_on(osu_render::Renderer::new_offscreen(320, 180, osu_render::RenderConfig::default())).unwrap();
+        let mut before = renderer();
+        let image = hud.prewarm_images()[0];
+        before.prewarm_ui_images(&[image]);
+        let started = Instant::now();
+        let old = Assets::load(&mut before);
+        before.prewarm_ui_images(hud.prewarm_images());
+        before.prewarm_ui_images(field.prewarm_images());
+        let baseline = started.elapsed();
+        drop(before);
+
+        let total = hud.prewarm_images().len() + field.prewarm_images().len();
+        let mut kit = Kit {
+            text_upload: crate::skin::BitmapFont::read(&dir, "Fonts.Torus.Torus-Bold", crate::skin::BitmapFont::CHARSET),
+            lazer_hud: Some(hud),
+            lazer_field: Some(field),
+            ..Kit::default()
+        };
+        assert!(kit.text_upload.is_some());
+        let mut host = RenderHost::new(renderer(), false);
+        // Song select has already used the UI pipelines by the time the loader appears.
+        host.with_renderer(|r| r.prewarm_ui_images(&[image]));
+        let mut frames = 0;
+        let mut worst = Duration::ZERO;
+        while kit.hud_uploaded + kit.field_uploaded < total || kit.text_upload.is_some() {
+            let previous = kit.hud_uploaded + kit.field_uploaded;
+            let started = Instant::now();
+            kit.prewarm_loader_atlas(&mut host);
+            worst = worst.max(started.elapsed());
+            frames += 1;
+            assert!(frames < 100);
+            assert!(kit.hud_uploaded + kit.field_uploaded - previous <= 12);
+        }
+
+        let started = Instant::now();
+        let mut actual = kit.assets.take().unwrap();
+        host.with_renderer(|r| actual.ensure(r, false, false, false));
+        let attach = started.elapsed();
+        assert!(frames > 1);
+        let width = |assets: &Assets| assets.torus_bold.as_ref().unwrap().width("LOOP 1.0s", 16.0, 0.0);
+        assert_eq!(width(&actual), width(&old));
+        assert!(actual.approach.is_none() && actual.repeat_edge.is_none() && actual.counter.is_none() && actual.blinds_panel.is_none());
+        let available = |assets: &Assets| [assets.approach.is_some(), assets.repeat_edge.is_some(), assets.counter.is_some(), assets.blinds_panel.is_some()];
+        assert!(available(&old).into_iter().any(|v| v));
+        host.with_renderer(|r| actual.ensure(r, true, true, true));
+        assert_eq!(available(&actual), available(&old));
+        println!("attach pictures and uploads: old {:.3} ms, new remaining {:.3} ms, {frames} loader slices, largest slice {:.3} ms", baseline.as_secs_f64() * 1e3, attach.as_secs_f64() * 1e3, worst.as_secs_f64() * 1e3);
     }
 }
 

@@ -1,0 +1,336 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+
+use osu_lazer::results::data::{BeatmapDisplay, HitEvent, ResultsScore};
+
+use crate::lazer_flow::{self, ResultsHandoff};
+use crate::scores::ScoreRecord;
+
+type LastPlay = Option<(String, Vec<HitEvent>)>;
+
+pub(super) struct MapSnapshot {
+    bytes: Option<Arc<[u8]>>,
+    md5: Option<String>,
+}
+
+impl MapSnapshot {
+    pub(super) fn new(bytes: Option<Arc<[u8]>>) -> Self {
+        let md5 = bytes.as_deref().map(osu_core::golden::md5_hex);
+        Self { bytes, md5 }
+    }
+
+    fn bytes_for(&self, record: &ScoreRecord) -> Option<&[u8]> {
+        self.bytes.as_deref().filter(|_| self.md5.as_deref() == Some(record.md5.as_str()))
+    }
+}
+
+struct ReplaySnapshot {
+    path: PathBuf,
+    bytes: Result<Vec<u8>, String>,
+}
+
+impl ReplaySnapshot {
+    fn read(path: PathBuf) -> Self {
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string());
+        Self { path, bytes }
+    }
+}
+
+pub(super) struct Input {
+    record: ScoreRecord,
+    replay: Option<ReplaySnapshot>,
+}
+
+impl Input {
+    pub(super) fn read(record: ScoreRecord, path: Option<PathBuf>) -> Self {
+        Self { record, replay: path.map(ReplaySnapshot::read) }
+    }
+}
+
+// lazer: ScoreInfo.HitEvents come from the play or from judging its replay. Older local scores keep
+// only hit errors and results, which can reconstruct the event chart without positions.
+fn hit_events(record: &ScoreRecord, od: f64, map: Option<&[u8]>, replay: Option<&ReplaySnapshot>) -> Vec<HitEvent> {
+    let autopilot = record.mods.iter().any(|m| m == "AP");
+    if autopilot && record.hit_results.len() != record.hit_errors.len() {
+        return Vec::new();
+    }
+    if !autopilot && let (Some(map), Some(replay)) = (map, replay) {
+        let judged = replay.bytes.as_deref().map_err(Clone::clone)
+            .and_then(|bytes| osu_replay::Osr::decode(bytes).map_err(|e| e.to_string()))
+            .and_then(|osr| crate::replays::hit_events_of(&osr, map));
+        match judged {
+            Ok(events) => return events.iter().map(Into::into).collect(),
+            Err(e) => crate::diag_warn!("osu-app: the replay {} cannot be judged: {e}; using stored hit data", replay.path.display()),
+        }
+    }
+    let errors: Vec<_> = record.hit_errors.iter().map(|&(t, e)| (t as f64, e)).collect();
+    lazer_flow::hit_events(&errors, &record.hit_results, od, record.rate)
+}
+
+fn add_breakdown(score: &mut ResultsScore, record: &ScoreRecord, map: Option<&[u8]>) {
+    if let Some((breakdown, cs)) = map.and_then(|bytes| lazer_flow::performance_breakdown(record, bytes)) {
+        score.breakdown = Some(breakdown);
+        score.circle_size = cs;
+    }
+}
+
+pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, map: &MapSnapshot, classic: bool, replay: Option<&Path>, watching_replay: bool, last_play: &mut LastPlay) -> ResultsScore {
+    let record = &handoff.record;
+    let bytes = map.bytes_for(record);
+    let events = if handoff.events.is_empty() {
+        let replay = replay.filter(|_| bytes.is_some()).map(|p| ReplaySnapshot::read(p.to_owned()));
+        hit_events(record, handoff.od, bytes, replay.as_ref())
+    } else {
+        handoff.events.iter().map(Into::into).collect()
+    };
+    // lazer: PlayerLoader's offset control uses the last local play.
+    if !handoff.auto && !watching_replay {
+        *last_play = Some((record.md5.clone(), events.clone()));
+    }
+    let mut score = lazer_flow::results_score_in_mode(record, events, beatmap, handoff.auto, handoff.auto, classic);
+    add_breakdown(&mut score, record, bytes);
+    score
+}
+
+pub(super) struct Comparisons {
+    rx: Receiver<ComparisonScore>,
+    cancelled: Arc<AtomicBool>,
+}
+
+pub(super) struct ComparisonScore {
+    pub score: ResultsScore,
+    pub totals: [i64; 2],
+}
+
+struct Job {
+    map: MapSnapshot,
+    beatmap: BeatmapDisplay,
+    od: f64,
+    inputs: Vec<Input>,
+    tx: Sender<ComparisonScore>,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub(super) struct Worker(Option<Sender<Job>>);
+
+impl Worker {
+    pub(super) fn start(&mut self, map: MapSnapshot, beatmap: BeatmapDisplay, od: f64, inputs: Vec<Input>) -> Option<Comparisons> {
+        if inputs.is_empty() {
+            return None;
+        }
+        if self.0.is_none() {
+            let (tx, rx) = mpsc::channel::<Job>();
+            if let Err(e) = std::thread::Builder::new().name("results-comparisons".into()).spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    job.run();
+                }
+            }) {
+                crate::diag_warn!("osu-app: could not start replay comparisons: {e}");
+                return None;
+            }
+            self.0 = Some(tx);
+        }
+        let (tx, rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let job = Job { map, beatmap, od, inputs, tx, cancelled: Arc::clone(&cancelled) };
+        if self.0.as_ref()?.send(job).is_err() {
+            self.0 = None;
+            crate::diag_warn!("osu-app: replay comparison worker stopped");
+            return None;
+        }
+        Some(Comparisons { rx, cancelled })
+    }
+}
+
+impl Job {
+    fn run(self) {
+        for (i, input) in self.inputs.into_iter().enumerate() {
+            if self.cancelled.load(Ordering::Relaxed) {
+                break;
+            }
+            let record = &input.record;
+            let bytes = self.map.bytes_for(record);
+            let events = hit_events(record, self.od, bytes, input.replay.as_ref());
+            let mut score = lazer_flow::results_score_in_mode(record, events, &self.beatmap, false, false, false);
+            // Retain the four comparison charts previously calculated at screen open.
+            if i < 4 {
+                add_breakdown(&mut score, record, bytes);
+            }
+            let totals = lazer_flow::results_totals(record);
+            if self.tx.send(ComparisonScore { score, totals }).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+impl Drop for Comparisons {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Comparisons {
+    pub(super) fn update(&self, mut publish: impl FnMut(ComparisonScore)) -> bool {
+        // Bound UI work when several scores arrive between frames.
+        match self.rx.try_recv() {
+            Ok(score) => publish(score),
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => return false,
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scores::tests::sample;
+    use std::time::{Duration, Instant};
+
+    const OSU: &[u8] = include_bytes!("../../../../reference/maps/long_hard.osu");
+
+    #[test]
+    fn late_results_can_use_either_score_scale_until_the_screen_leaves() {
+        let record = sample("map", 900_000, 1, true);
+        let handoff = ResultsHandoff { record: record.clone(), map_bytes: None, hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        let mut last_play = None;
+        let beatmap = BeatmapDisplay::default();
+        let played = played_score(&handoff, &beatmap, &MapSnapshot::new(None), false, None, false, &mut last_play);
+        let comparison = lazer_flow::results_score_in_mode(&record, Vec::new(), &beatmap, false, false, false);
+        let totals = lazer_flow::results_totals(&record);
+        let (tx, rx) = mpsc::channel();
+        let pending = Comparisons { rx, cancelled: Arc::default() };
+        let cancelled = Arc::clone(&pending.cancelled);
+        for classic in [false, true] {
+            tx.send(ComparisonScore { score: comparison.clone(), totals }).unwrap_or_else(|_| panic!("comparison receiver dropped"));
+            assert!(pending.update(|row| assert_eq!(row.totals[usize::from(classic)], record.display_score(classic) as i64)));
+        }
+        assert_ne!(totals[0], totals[1]);
+        drop(pending);
+        assert!(cancelled.load(Ordering::Relaxed));
+        assert!(tx.send(ComparisonScore { score: comparison, totals }).is_err());
+        assert!(!played.hit_events.is_empty());
+        assert_eq!(last_play, Some((record.md5, played.hit_events)));
+    }
+
+    #[test]
+    fn played_breakdown_uses_the_original_map_after_its_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.osu");
+        std::fs::write(&path, OSU).unwrap();
+        let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+        let record = sample(&osu_core::golden::md5_hex(&bytes), 900_000, 1, true);
+        let handoff = ResultsHandoff { record, map_bytes: Some(bytes), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        std::fs::write(&path, b"changed").unwrap();
+
+        let beatmap = BeatmapDisplay::default();
+        let original = MapSnapshot::new(handoff.map_bytes.clone());
+        let changed = MapSnapshot::new(Some(std::fs::read(path).unwrap().into()));
+        assert!(played_score(&handoff, &beatmap, &original, false, None, false, &mut None).breakdown.is_some());
+        assert!(played_score(&handoff, &beatmap, &changed, false, None, false, &mut None).breakdown.is_none());
+    }
+
+    #[test]
+    fn autopilot_chart_uses_saved_results_even_when_a_replay_is_available() {
+        let mut record = sample("map", 900_000, 1, true);
+        record.mods = vec!["AP".into()];
+        record.rate = 0.5;
+        record.hit_errors = vec![(1000, 0.0)];
+        record.hit_results = vec![osu_judge::HitResult::Ok.index() as u8];
+        let mut replay = crate::replays::osr_of(&record, &[], 14);
+        assert!(crate::replays::setup_of(&replay).unwrap().mods.assist.autopilot);
+        let ht = replay.info.as_mut().unwrap().mods.iter_mut().find(|m| m.acronym == "HT").unwrap();
+        ht.settings.insert("speed_change".into(), serde_json::json!(1e-12));
+        let snapshot = ReplaySnapshot { path: PathBuf::from("test-autopilot.osr"), bytes: Ok(replay.encode().unwrap()) };
+
+        let events = hit_events(&record, 8.0, Some(OSU), Some(&snapshot));
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].result, osu_judge::HitResult::Ok);
+        assert_eq!(events[0].gameplay_rate, 0.5);
+        assert!(crate::replays::hit_events_of(&replay, OSU).unwrap().is_empty());
+
+        record.hit_results.clear();
+        assert!(hit_events(&record, 8.0, Some(OSU), Some(&snapshot)).is_empty());
+        record.hit_errors.clear();
+        assert!(hit_events(&record, 8.0, Some(OSU), Some(&snapshot)).is_empty());
+    }
+
+    #[test]
+    fn twenty_saved_replay_comparisons_timings() {
+        let dir = tempfile::tempdir().unwrap();
+        let map = osu_core::load_playable(OSU, &osu_core::Mods::default()).unwrap();
+        let frames = crate::autoplay::perfect_frames(&map);
+        let md5 = osu_core::golden::md5_hex(OSU);
+        let beatmap = BeatmapDisplay::default();
+        let od = f64::from(map.difficulty.od);
+        let mut records = Vec::new();
+        for date in 1..=21 {
+            let mut record = sample(&md5, 900_000 - date as u64, date, true);
+            record.mods.clear();
+            record.rate = 1.0;
+            let file = dir.path().join(format!("{date}.osr"));
+            let replay = crate::replays::osr_of(&record, &frames, map.format_version);
+            std::fs::write(&file, replay.encode().unwrap()).unwrap();
+            records.push((record, file));
+        }
+        let (record, replay) = records.remove(0);
+        let handoff = ResultsHandoff { record, map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od, auto: false };
+
+        let started = Instant::now();
+        let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
+        let baseline = played_score(&handoff, &beatmap, &snapshot, false, Some(&replay), false, &mut None);
+        let expected: Vec<_> = records.iter().enumerate().map(|(i, (record, file))| {
+            let events = crate::replays::read(file).and_then(|osr| crate::replays::hit_events_of(&osr, OSU)).unwrap();
+            let mut score = lazer_flow::results_score_in_mode(record, events.iter().map(Into::into).collect(), &beatmap, false, false, false);
+            if i < 4 {
+                add_breakdown(&mut score, record, Some(OSU));
+            }
+            score
+        }).collect();
+        let before = started.elapsed();
+        let live_handoff = ResultsHandoff {
+            events: crate::replays::read(&replay).and_then(|osr| crate::replays::hit_events_of(&osr, OSU)).unwrap(),
+            ..handoff.clone()
+        };
+        let started = Instant::now();
+        let live = played_score(&live_handoff, &beatmap, &snapshot, false, Some(&replay), false, &mut None);
+        let live_primary = started.elapsed();
+        let started = Instant::now();
+        let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
+        let mut last_play = None;
+        let played = played_score(&handoff, &beatmap, &snapshot, false, Some(&replay), false, &mut last_play);
+        let inputs = records.into_iter().map(|(record, path)| Input::read(record, Some(path))).collect();
+        let mut worker = Worker::default();
+        let load = worker.start(snapshot, beatmap, od, inputs).unwrap();
+        let open = started.elapsed();
+        let mut ui_polls = Duration::ZERO;
+        let mut actual = Vec::new();
+        loop {
+            let poll = Instant::now();
+            let alive = load.update(|row| actual.push(row.score));
+            ui_polls += poll.elapsed();
+            if !alive {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(70));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        println!("results 20 comparison replays: old synchronous {:.3} ms, new open {:.3} ms, polls {:.3} ms, all scores after {:.3} ms", ms(before), ms(open), ms(ui_polls), ms(started.elapsed()));
+        println!("results primary with live hit events: {:.3} ms", ms(live_primary));
+        assert_eq!(baseline.hit_events, played.hit_events);
+        assert_eq!(live.hit_events, played.hit_events);
+        assert_eq!(baseline.breakdown, played.breakdown);
+        assert_eq!(actual.len(), 20);
+        for (a, b) in actual.iter().zip(&expected) {
+            assert_eq!((a.id, a.total_score), (b.id, b.total_score));
+            assert_eq!(a.hit_events, b.hit_events);
+            assert_eq!(a.breakdown, b.breakdown);
+        }
+        assert_eq!(last_play, Some((md5, played.hit_events)));
+    }
+}

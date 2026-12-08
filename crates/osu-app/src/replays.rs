@@ -209,6 +209,10 @@ pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
 /// replay is played; osu-rs judges the file at once, which lazer's `ReplayPlayer` does while it plays). `osu_bytes`: the map's `.osu` file.
 pub fn hit_events_of(osr: &Osr, osu_bytes: &[u8]) -> Result<Vec<osu_judge::HitEvent>, String> {
     let setup = setup_of(osr)?;
+    // Autopilot's recorded input cannot reproduce its hit chart. The score supplies its saved results.
+    if setup.mods.assist.autopilot {
+        return Ok(Vec::new());
+    }
     let map = std::sync::Arc::new(osu_core::load_playable(osu_bytes, &setup.mods).map_err(|e| format!("cannot load map: {e}"))?);
     let frames = osr.frames(early_version_offset(map.format_version));
     let outcome = osu_judge::run_replay(std::sync::Arc::clone(&map), &frames);

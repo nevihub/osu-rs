@@ -78,16 +78,15 @@ pub struct DetailsArea {
     all_scores: Vec<LeaderboardScore>,
     sort: LeaderboardSortMode,
     ctx_menu: ContextMenu,
-    /// a right click on a row: its index in the shown order and the row's corner (set by the row's handler, taken by `process`)
-    menu_request: Rc<RefCell<Option<(usize, Vec2)>>>,
+    /// A right click captures the row's score and position before the ranking can change.
+    menu_request: Rc<RefCell<Option<(LeaderboardScore, Vec2)>>>,
     /// what each entry of the open menu does (`None` for a spacer)
     menu_actions: Vec<Option<ScoreMenuAction>>,
     menu_score: Option<LeaderboardScore>,
     menu_caps: ScoreMenuCaps,
     events: Vec<DetailsEvent>,
-    /// the `date_ms` of the scores whose rows were left-clicked since the host last took them (`BeatmapLeaderboardScore.OnClick`: lazer
-    /// presents the score's results). The identity is the clicked row's own score, so the Sort order does not matter.
-    clicks: Rc<RefCell<Vec<i64>>>,
+    /// Identities of the clicked scores (lazer: `BeatmapLeaderboardScore.OnClick`).
+    clicks: Rc<RefCell<Vec<ScoreId>>>,
 }
 
 /// lazer: LeaderboardSortMode (the order of the Sort dropdown)
@@ -114,7 +113,7 @@ pub fn order_by_criteria(scores: &[LeaderboardScore], mode: LeaderboardSortMode)
         LeaderboardSortMode::Accuracy => b.accuracy.partial_cmp(&a.accuracy).unwrap_or(Ordering::Equal).then_with(|| by_score(a, b)),
         LeaderboardSortMode::MaxCombo => b.combo.cmp(&a.combo).then_with(|| by_score(a, b)),
         LeaderboardSortMode::Misses => a.misses.cmp(&b.misses).then_with(|| by_score(a, b)),
-        LeaderboardSortMode::Date => b.date_ms.cmp(&a.date_ms),
+        LeaderboardSortMode::Date => b.id.date_ms.cmp(&a.id.date_ms),
     });
     v
 }
@@ -180,6 +179,13 @@ pub fn score_menu(score: &LeaderboardScore, caps: &ScoreMenuCaps) -> (Vec<MenuEn
     (entries, actions)
 }
 
+/// A saved play is keyed by the beatmap revision and the UTC timestamp in milliseconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScoreId {
+    pub md5: Rc<str>,
+    pub date_ms: i64,
+}
+
 /// One saved play as the leaderboard lists it (the fields of `ScoreInfo` the panel shows).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LeaderboardScore {
@@ -192,8 +198,7 @@ pub struct LeaderboardScore {
     pub accuracy: f64,
     /// mod codes without spaces
     pub mods: String,
-    /// ms since 1970 (UTC)
-    pub date_ms: i64,
+    pub id: ScoreId,
     /// `Statistics[Miss]` (the Misses sort)
     pub misses: u32,
     /// a replay file exists for the score (the menu's "Watch replay" is enabled only then)
@@ -322,17 +327,17 @@ impl DetailsArea {
             let request = self.menu_request.clone();
             // `BeatmapLeaderboardScore : OsuClickableContainer`, `Action = () => ScoreSelected?.Invoke(Score)`
             let clicks = self.clicks.clone();
-            let date_ms = sc.date_ms;
+            let score = sc.clone();
             input.set_handler(
                 row,
                 Box::new(move |tree, _ctx, ev| match &ev.kind {
                     EventKind::MouseDown { button: MouseButton::Right, down_position } => {
                         let at = down_position.unwrap_or_else(|| tree.screen_space_draw_quad(row).tl);
-                        *request.borrow_mut() = Some((i, at));
+                        *request.borrow_mut() = Some((score.clone(), at));
                         true
                     }
                     EventKind::Click { .. } => {
-                        clicks.borrow_mut().push(date_ms);
+                        clicks.borrow_mut().push(score.id.clone());
                         true
                     }
                     // lazer: BeatmapLeaderboardScore.OnHover / OnHoverLost -> updateState (200 ms OutQuint colour fades)
@@ -353,7 +358,6 @@ impl DetailsArea {
             );
             self.rows.push(row);
         }
-        self.menu_actions.clear();
     }
 
     /// What the area does with the pointer between frames: a sort chosen in the header, a right click on a score, an item of the open menu.
@@ -377,14 +381,11 @@ impl DetailsArea {
             return;
         }
         let request = self.menu_request.borrow_mut().take();
-        if let Some((index, fallback)) = request {
-            let shown = self.shown_scores();
-            if let Some(score) = shown.get(index) {
-                let (entries, actions) = score_menu(score, &self.menu_caps);
-                self.menu_actions = actions;
-                self.menu_score = Some(score.clone());
-                self.ctx_menu.show(tree, input, pointer.unwrap_or(fallback), &entries);
-            }
+        if let Some((score, fallback)) = request {
+            let (entries, actions) = score_menu(&score, &self.menu_caps);
+            self.menu_actions = actions;
+            self.menu_score = Some(score);
+            self.ctx_menu.show(tree, input, pointer.unwrap_or(fallback), &entries);
         }
         if let Some(chosen) = self.ctx_menu.take_chosen()
             && let (Some(action), Some(score)) = (self.menu_actions.get(chosen).copied().flatten(), self.menu_score.clone())
@@ -394,8 +395,8 @@ impl DetailsArea {
         self.ctx_menu.update(tree);
     }
 
-    /// The `date_ms` of the scores whose rows were clicked since the last call.
-    pub fn take_score_clicks(&self) -> Vec<i64> {
+    /// The identities of the scores whose rows were clicked since the last call.
+    pub fn take_score_clicks(&self) -> Vec<ScoreId> {
         std::mem::take(&mut *self.clicks.borrow_mut())
     }
 
@@ -451,6 +452,9 @@ impl DetailsArea {
             tree.apply_op(self.leaderboard_wedge, Op::Expire { calculate_lifetime_start: false });
             self.leaderboard_alive = false;
             self.rows.clear();
+            self.menu_actions.clear();
+            self.menu_score = None;
+            self.menu_request.borrow_mut().take();
             let mut m = MetadataWedge::build(tree, input, self.content, &self.env);
             m.set_data(tree, input, &self.env, &self.metadata_data);
             m.show(tree);
@@ -920,7 +924,7 @@ fn build_score_row(tree: &mut Tree, input: &mut InputManager, parent: NodeId, p:
     tree.set_size(team, v2(30.0, 15.0));
     tree.set_masking(team, true);
     tree.set_alpha(team, 0.0);
-    let date = crate::hud::util::osu_text(tree, top, &super::humanize::short_relative(sc.date_ms, super::humanize::current_now_ms()), font(Typeface::Torus, 14.0, FontWeight::SemiBold));
+    let date = crate::hud::util::osu_text(tree, top, &super::humanize::short_relative(sc.id.date_ms, super::humanize::current_now_ms()), font(Typeface::Torus, 14.0, FontWeight::SemiBold));
     tree.set_type_name(date, "DateLabel");
     centre_left(tree, date);
     tree.set_colour(date, col(p.content2()));

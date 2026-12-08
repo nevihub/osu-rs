@@ -168,7 +168,7 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                     .map(|&(name, rank, score, combo, accuracy, mods, _, age)| osu_menu::ScoreRow { rank: rank.into(), name: name.into(), score, combo, accuracy, mods: mods.into(), date_ms: now_ms - age as i64 })
                     .collect();
                 let misses: Vec<u32> = ORACLE_SCORES[..take].iter().map(|s| s.6).collect();
-                sel.set_scores(&rows, &misses, &[]);
+                sel.set_scores(None, &rows, &misses, &[]);
             }
             sel.frame(None, &mut host);
             for &t in &times {

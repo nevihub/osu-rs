@@ -28,7 +28,7 @@ fn library() -> Vec<SetInfo> {
 
 /// The oracle's three local scores (`UiTreeCommand.addLocalScores`); they have no files, so no replay.
 fn scores() -> Vec<LeaderboardScore> {
-    let one = |rank: &str, name: &str, score: u64, combo: u32, accuracy: f64, mods: &str| LeaderboardScore { rank: rank.into(), name: name.into(), score, combo, accuracy, mods: mods.into(), date_ms: NOW - 1000, misses: 0, has_replay: false };
+    let one = |rank: &str, name: &str, score: u64, combo: u32, accuracy: f64, mods: &str| LeaderboardScore { rank: rank.into(), name: name.into(), score, combo, accuracy, mods: mods.into(), id: osu_lazer::song_select::details::ScoreId { md5: "revision-a".into(), date_ms: NOW - 1000 }, misses: 0, has_replay: false };
     vec![one("S", "oracle", 1_234_567, 321, 0.9812, "HDDT"), one("A", "Second Player", 987_654, 280, 0.9423, ""), one("B", "Third", 654_321, 150, 0.8765, "HDHRDTFL")]
 }
 

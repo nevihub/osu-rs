@@ -396,6 +396,16 @@ impl ExpandedMiddle {
         }
     }
 
+    pub(super) fn set_score(&mut self, tree: &mut Tree, now: f64, score: Rc<ResultsScore>) {
+        self.score = score;
+        if self.started {
+            let total = self.score.total_score;
+            self.score_counter.counter.set_current(now, now, total as f64);
+            self.score_counter.counter.finish(tree);
+            self.last_displayed = total;
+        }
+    }
+
     pub fn star_mut(&mut self) -> &mut StarRatingDisplay {
         &mut self.star
     }

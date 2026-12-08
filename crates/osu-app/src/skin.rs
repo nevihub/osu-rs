@@ -78,7 +78,9 @@ pub struct Assets {
     /// Which parts [`ensure`](Self::ensure) has read: the font (every play), the Argon pictures (plays without a
     /// legacy skin only).
     text_loaded: bool,
-    argon_loaded: bool,
+    field_loaded: bool,
+    counter_loaded: bool,
+    blinds_loaded: bool,
 }
 
 /// The glyphs of lazer's `argon-counter` bitmap font: digits, `.`, `%`, `x` and the wireframe cell (`#`).
@@ -235,6 +237,12 @@ impl BitmapFont {
     pub const CHARSET: &'static str = " 0123456789:-+%.,/xabcdefghijklmnopqrstuvwyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
     pub fn load(r: &mut Renderer, dir: &std::path::Path, name: &str, charset: &str) -> Option<Self> {
+        let mut read = Self::read(dir, name, charset)?;
+        while read.step(r)? {}
+        Some(read.font)
+    }
+
+    pub(crate) fn read(dir: &std::path::Path, name: &str, charset: &str) -> Option<BitmapUpload> {
         let bin = std::fs::read(dir.join(format!("{name}.bin"))).ok()?;
         let page = image::open(dir.join(format!("{name}_0.png"))).ok()?.to_rgba8();
         if bin.len() < 4 || &bin[..3] != b"BMF" {
@@ -253,25 +261,22 @@ impl BitmapFont {
             }
             p += 5 + len;
         }
-        let mut glyphs = Vec::new();
+        let mut source = Vec::new();
         for c in chars?.chunks_exact(20) {
             let id = u32::from_le_bytes(c[0..4].try_into().ok()?);
             let Some(ch) = char::from_u32(id).filter(|ch| charset.contains(*ch)) else { continue };
             let u = |i: usize| u32::from(u16::from_le_bytes([c[i], c[i + 1]]));
             let i = |i: usize| f32::from(i16::from_le_bytes([c[i], c[i + 1]]));
             let (x, y, w, h) = (u(4), u(6), u(8), u(10));
-            let sprite = if w == 0 || h == 0 || x + w > page.width() || y + h > page.height() {
-                // A space: nothing to draw, only an advance.
-                Sprite { id: load_blank(r)?, size: [1.0, 1.0] }
+            let pixels = if w == 0 || h == 0 || x + w > page.width() || y + h > page.height() {
+                // Space has an advance, with no visible pixels.
+                image::RgbaImage::from_raw(1, 1, vec![255, 255, 255, 0])?
             } else {
-                let crop = image::imageops::crop_imm(&page, x, y, w, h).to_image();
-                // The font pages are grey with an alpha channel; either way the mask is the alpha.
-                let id = r.add_sprite(crop.as_raw(), w, h, false)?;
-                Sprite { id, size: [w as f32, h as f32] }
+                image::imageops::crop_imm(&page, x, y, w, h).to_image()
             };
-            glyphs.push((ch, BitmapGlyph { sprite, xoffset: i(12), yoffset: i(14), xadvance: i(16) }));
+            source.push((ch, pixels, [i(12), i(14), i(16)]));
         }
-        Some(Self { glyphs, base_size })
+        Some(BitmapUpload { font: Self { glyphs: Vec::new(), base_size }, source: source.into_iter() })
     }
 
     fn glyph(&self, c: char) -> Option<&BitmapGlyph> {
@@ -301,8 +306,20 @@ impl BitmapFont {
     }
 }
 
-fn load_blank(r: &mut Renderer) -> Option<SpriteId> {
-    r.add_sprite(&[255, 255, 255, 0], 1, 1, false)
+pub(crate) struct BitmapUpload {
+    font: BitmapFont,
+    source: std::vec::IntoIter<(char, image::RgbaImage, [f32; 3])>,
+}
+
+impl BitmapUpload {
+    /// Uploads one glyph, or returns false when the upload is complete.
+    pub(crate) fn step(&mut self, r: &mut Renderer) -> Option<bool> {
+        let Some((ch, pixels, [xoffset, yoffset, xadvance])) = self.source.next() else { return Some(false) };
+        let (w, h) = pixels.dimensions();
+        let sprite = Sprite { id: r.add_sprite(pixels.as_raw(), w, h, false)?, size: [w as f32, h as f32] };
+        self.font.glyphs.push((ch, BitmapGlyph { sprite, xoffset, yoffset, xadvance }));
+        Some(true)
+    }
 }
 
 /// Text at `pos` (the top of the line; x is the left, centre or right edge by `align`) in Torus Bold when it
@@ -347,25 +364,39 @@ fn load_counter_font(r: &mut Renderer, dir: &std::path::Path) -> Option<CounterF
 impl Assets {
     pub fn load(r: &mut Renderer) -> Self {
         let mut a = Self::default();
-        a.ensure(r, true);
+        a.ensure(r, true, true, true);
         a
     }
 
-    /// Reads what a play needs and has not read yet: Torus Bold always (the practice read-outs use it), and the
-    /// approach circle, reverse arrow piece and counter glyphs only when the play draws the Argon look
-    /// (`argon`; a legacy skin has its own pictures).
-    pub fn ensure(&mut self, r: &mut Renderer, argon: bool) {
+    pub(crate) fn text_loaded(&self) -> bool {
+        self.text_loaded
+    }
+
+    pub(crate) fn set_text(&mut self, upload: Option<BitmapUpload>) {
+        self.torus_bold = upload.map(|upload| upload.font);
+        self.text_loaded = true;
+    }
+
+    /// Loads the fallback pieces that this play draws. The practice overlays
+    /// also use Torus Bold when lazer draws the HUD and playfield.
+    pub fn ensure(&mut self, r: &mut Renderer, field: bool, counter: bool, blinds: bool) {
         let Some(dir) = asset_dir() else { return };
         if !self.text_loaded {
             self.torus_bold = BitmapFont::load(r, &dir, "Fonts.Torus.Torus-Bold", BitmapFont::CHARSET);
-            self.blinds_panel = load_sprite(r, &dir, "Textures.Gameplay.osu.blinds-panel.png", false);
             self.text_loaded = true;
         }
-        if argon && !self.argon_loaded {
+        if blinds && !self.blinds_loaded {
+            self.blinds_panel = load_sprite(r, &dir, "Textures.Gameplay.osu.blinds-panel.png", false);
+            self.blinds_loaded = true;
+        }
+        if field && !self.field_loaded {
             self.approach = load_sprite(r, &dir, "Textures.Gameplay.osu.approachcircle.png", false);
             self.repeat_edge = load_sprite(r, &dir, "Textures.Gameplay.osu.repeat-edge-piece.png", false);
+            self.field_loaded = true;
+        }
+        if counter && !self.counter_loaded {
             self.counter = load_counter_font(r, &dir);
-            self.argon_loaded = true;
+            self.counter_loaded = true;
         }
     }
 }

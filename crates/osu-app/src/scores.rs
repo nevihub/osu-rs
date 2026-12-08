@@ -518,7 +518,7 @@ pub fn now_ms() -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn sample(md5: &str, score: u64, date_ms: i64, passed: bool) -> ScoreRecord {

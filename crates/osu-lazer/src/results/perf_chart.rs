@@ -10,9 +10,7 @@
 //! `osu_pp::performance_breakdown`, PROVEN against the oracle's `perf` command.
 //!
 //! shortcut: the values arrive with the score (`ResultsScore::breakdown`), computed before the screen is built; lazer asks the
-//! difficulty cache and the calculator in the background and shows the spinner meanwhile. With no `breakdown` the spinner stays hidden
-//! and the content too (the state before the calculation finishes lacks the spinner's `Show` fade). Upgrade when the calculation gets
-//! slow enough to matter.
+//! difficulty cache and the calculator in the background and shows the spinner meanwhile. A missing breakdown leaves an empty chart.
 
 use super::data::PerformanceBreakdown;
 use super::stat_items::FONT_SIZE;
@@ -110,6 +108,7 @@ pub fn build(tree: &mut Tree, parent: NodeId, breakdown: Option<&PerformanceBrea
     tree.set_relative_size_axes(root, Axes::X);
     tree.set_auto_size_axes(root, Axes::Y);
 
+    let Some(breakdown) = breakdown else { return root };
     let spinner = loading_spinner_with_box(tree, root);
     let content = tree.add(root, Kind::Grid);
     tree.set_alpha(content, 0.0);
@@ -140,23 +139,34 @@ pub fn build(tree: &mut Tree, parent: NodeId, breakdown: Option<&PerformanceBrea
     // lazer's `maximumPerformance` has `Anchor = Origin = CentreLeft` (not the right side, as the achieved value)
     let maximum_value = grid_text(tree, totals, 1, 1, "", FontWeight::Regular, gray7, Anchor::CENTRE_LEFT);
 
-    if let Some(b) = breakdown {
-        // computePerformance finished: setPerformance
-        tree.apply_op(spinner, Op::FadeOut { duration: 500.0, easing: Easing::None });
-        tree.apply_op(content, Op::FadeIn { duration: 200.0, easing: Easing::None });
-        tree.set_text(achieved_value, &rounded(b.total));
-        tree.set_text(maximum_value, &rounded(b.perfect_total));
-        let rows: Vec<&(String, f64, f64)> = b.attributes.iter().filter(|(_, _, perfect)| !almost_eq(*perfect, 0.0, 1e-3)).collect();
-        tree.set_grid_dimensions(chart, &vec![Dimension::AUTO_SIZE; rows.len()], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED, Dimension::AUTO_SIZE]);
-        for (r, (name, value, perfect)) in rows.into_iter().enumerate() {
-            let percentage = (value / perfect) as f32;
-            grid_text(tree, chart, r, 0, name, FontWeight::Regular, Color4::WHITE, Anchor::CENTRE_LEFT);
-            let bar_cell = tree.add_grid_cell(chart, r, 1, Kind::Container);
-            tree.set_relative_size_axes(bar_cell, Axes::BOTH);
-            tree.set_padding(bar_cell, MarginPadding { left: 10.0, right: 10.0, top: 0.0, bottom: 0.0 });
-            bar(tree, bar_cell, percentage);
-            grid_text(tree, chart, r, 2, &format!("{}%", (percentage * 100.0).round()), FontWeight::SemiBold, Color4::WHITE, Anchor::CENTRE_RIGHT);
-        }
+    // computePerformance finished: setPerformance
+    tree.apply_op(spinner, Op::FadeOut { duration: 500.0, easing: Easing::None });
+    tree.apply_op(content, Op::FadeIn { duration: 200.0, easing: Easing::None });
+    tree.set_text(achieved_value, &rounded(breakdown.total));
+    tree.set_text(maximum_value, &rounded(breakdown.perfect_total));
+    let rows: Vec<&(String, f64, f64)> = breakdown.attributes.iter().filter(|(_, _, perfect)| !almost_eq(*perfect, 0.0, 1e-3)).collect();
+    tree.set_grid_dimensions(chart, &vec![Dimension::AUTO_SIZE; rows.len()], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED, Dimension::AUTO_SIZE]);
+    for (r, (name, value, perfect)) in rows.into_iter().enumerate() {
+        let percentage = (value / perfect) as f32;
+        grid_text(tree, chart, r, 0, name, FontWeight::Regular, Color4::WHITE, Anchor::CENTRE_LEFT);
+        let bar_cell = tree.add_grid_cell(chart, r, 1, Kind::Container);
+        tree.set_relative_size_axes(bar_cell, Axes::BOTH);
+        tree.set_padding(bar_cell, MarginPadding { left: 10.0, right: 10.0, top: 0.0, bottom: 0.0 });
+        bar(tree, bar_cell, percentage);
+        grid_text(tree, chart, r, 2, &format!("{}%", (percentage * 100.0).round()), FontWeight::SemiBold, Color4::WHITE, Anchor::CENTRE_RIGHT);
     }
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_breakdown_has_no_loading_spinner() {
+        let mut tree = Tree::new();
+        let parent = tree.root();
+        let chart = build(&mut tree, parent, None);
+        assert!(tree.node(chart).children.is_empty());
+    }
 }

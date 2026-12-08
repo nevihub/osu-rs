@@ -3,12 +3,23 @@ use super::*;
 #[test]
 fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     let dir = tempfile::tempdir().unwrap();
-    let md5 = "transition-test-saved-score";
+    let map = include_bytes!("../../../../reference/maps/long_hard.osu");
+    let mut edited_map = map.to_vec();
+    edited_map.extend_from_slice(b"\n// edited\n");
+    let md5 = osu_core::golden::md5_hex(map);
+    let edited_md5 = osu_core::golden::md5_hex(&edited_map);
+    for (hash, bytes) in [("aa", map.as_slice()), ("bb", edited_map.as_slice())] {
+        let folder = dir.path().join(&hash[..1]).join(hash);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(hash), bytes).unwrap();
+    }
     let index = dir.path().join("index.json");
     let library = serde_json::json!({
         "schema": 1, "files_root": dir.path(), "sets": [{
             "title": "Transition test", "artist": "Tester", "creator": "Tester", "files": {},
-            "difficulties": [{"difficulty_name": "Normal", "md5": md5, "osu_sha256": "test",
+            "difficulties": [{"difficulty_name": "Normal", "md5": md5, "osu_sha256": "aa",
+                "audio_file": "audio.mp3", "background_file": "", "length_ms": 20000.0, "bpm": 120.0},
+                {"difficulty_name": "Edited", "md5": edited_md5, "osu_sha256": "bb",
                 "audio_file": "audio.mp3", "background_file": "", "length_ms": 20000.0, "bpm": 120.0}]
         }]
     });
@@ -22,21 +33,24 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
     menu.renderer = Some(RenderHost::new(renderer, false));
     menu.screens.song_select_ready().unwrap();
-    crate::scores::import_lazer(vec![crate::scores::ScoreRecord {
-        md5: md5.to_owned(), set_id: None, title: "Transition test".into(), difficulty: "Normal".into(),
-        date_ms: 1, score: 1000000, accuracy: 1.0, max_combo: 1, great: 1, ok: 0, meh: 0, miss: 0,
-        tick_hit: 0, tick_miss: 0, tail_hit: 0, tail_miss: 0, max_basic: 1, mods: Vec::new(), mod_specs: Vec::new(),
-        rate: 1.0, offset_fixed_ms: 0.0, offset_beatmap_ms: 0.0, offset_extra_ms: 0.0, passed: true,
-        rank: "X".into(), unstable_rate: None, hit_errors: Vec::new(), hit_results: Vec::new(), spinner: Default::default(),
-    }]);
+    let score = crate::scores::tests::sample(&md5, 1_000_000, 1, true);
+    let edited = crate::scores::tests::sample(&edited_md5, 500_000, 1, true);
+    crate::scores::import_lazer(vec![score, edited]);
 
-    menu.watch_score(1);
+    let edited = osu_library::DifficultyRef { set: osu_library::SetId(0), index: 1 };
+    menu.list.menu.select(edited);
+    assert_eq!(menu.list.menu.selection(), Some(edited));
+    let id = ScoreId { md5: md5.as_str().into(), date_ms: 1 };
+    menu.watch_score(&id);
+    assert_eq!(menu.results_md5, md5);
+    assert_eq!(menu.screens.launch().unwrap().difficulty.index, 0);
     assert_eq!(menu.screens.screen(), Shown::Results);
     assert!(menu.select_leaving.is_some());
     assert!(menu.flow.results.is_some());
     let host = &mut menu.lazer.as_mut().unwrap().host;
     let root = host.screen.root;
-    host.tick_suspended(1000.0);
+    let transition_start = host.tree.clock_time(osu_ui::ClockId(0));
+    host.tick_suspended(transition_start + 1000.0);
     assert_eq!(host.tree.node(root).alpha, 0.0);
 
     menu.results_action(ResultsAction::Back);
@@ -44,8 +58,14 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     assert!(menu.select_leaving.is_none());
     let host = &mut menu.lazer.as_mut().unwrap().host;
     assert_eq!(host.tree.node(root).alpha, 0.0);
-    host.tick_suspended(2000.0);
+    let transition_start = host.tree.clock_time(osu_ui::ClockId(0));
+    host.tick_suspended(transition_start + 1000.0);
     assert_eq!(host.tree.node(root).alpha, 1.0);
+
+    // Stale library metadata still names revision A, but neither file now contains it.
+    std::fs::write(dir.path().join("a/aa/aa"), &edited_map).unwrap();
+    menu.watch_score(&id);
+    assert_eq!(menu.screens.screen(), Shown::SongSelect);
     crate::scores::import_lazer(Vec::new());
 }
 

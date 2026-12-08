@@ -36,7 +36,7 @@ fn scores() -> Vec<LeaderboardScore> {
         combo,
         accuracy,
         mods: mods.into(),
-        date_ms: NOW - age_ms as i64,
+        id: osu_lazer::song_select::details::ScoreId { md5: "revision-a".into(), date_ms: NOW - age_ms as i64 },
         misses: 0,
         has_replay: false,
     };

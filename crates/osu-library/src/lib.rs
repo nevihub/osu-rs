@@ -466,10 +466,15 @@ impl Library {
 
     /// The bytes of the difficulty's `.osu` file.
     pub fn read_osu(&self, d: DifficultyRef) -> Result<Vec<u8>, LibraryError> {
+        read_path(&self.osu_path(d)?)
+    }
+
+    /// The backing file, for callers that also need to inspect its metadata.
+    pub fn osu_path(&self, d: DifficultyRef) -> Result<PathBuf, LibraryError> {
         let (set, diff) = self.difficulty(d).ok_or(LibraryError::BadId)?;
         match &set.files {
-            SetFiles::Lazer(_) => self.read_lazer_hash(&diff.osu_ref),
-            SetFiles::Dir { dir, .. } | SetFiles::Folder(dir) => read_path(&dir.join(&diff.osu_ref)),
+            SetFiles::Lazer(_) => lazer::hash_path(self.lazer_root.as_deref().ok_or(LibraryError::BadId)?, &diff.osu_ref),
+            SetFiles::Dir { dir, .. } | SetFiles::Folder(dir) => Ok(dir.join(&diff.osu_ref)),
         }
     }
 

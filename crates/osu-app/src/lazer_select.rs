@@ -177,6 +177,68 @@ struct MapRead {
     of: Option<(u32, u16)>,
     /// AR, CS, OD and HP of `of`
     numbers: Option<MapNumbers>,
+    max_combo: Option<u32>,
+    md5: Option<Rc<str>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct MapFileStamp(u64, std::time::SystemTime);
+
+impl MapFileStamp {
+    fn read(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self(meta.len(), meta.modified().ok()?))
+    }
+}
+
+#[derive(Clone)]
+struct SelectionDetails {
+    numbers: MapNumbers,
+    timing: Vec<Timing>,
+    max_combo: Option<u32>,
+}
+
+#[derive(Default)]
+struct SelectionCache(HashMap<(String, MapFileStamp), SelectionDetails>);
+
+impl SelectionCache {
+    fn read(&mut self, path: &Path) -> Option<(String, SelectionDetails)> {
+        let stamp = MapFileStamp::read(path)?;
+        let bytes = std::fs::read(path).ok()?;
+        if MapFileStamp::read(path) != Some(stamp) {
+            return None;
+        }
+        let md5 = osu_core::golden::md5_hex(&bytes);
+        let key = (md5.clone(), stamp);
+        if let Some(details) = self.0.get(&key) {
+            return Some((md5, details.clone()));
+        }
+        let (numbers, max_combo) = match osu_core::load_playable(&bytes, &osu_core::Mods::default()) {
+            Ok(map) => {
+                use osu_core::HitObjectKind;
+                let d = map.original_difficulty;
+                let mut numbers = MapNumbers { approach_rate: d.ar, circle_size: d.cs, overall_difficulty: d.od, drain_rate: d.hp, circles: 0, sliders: 0, spinners: 0 };
+                for obj in &map.objects {
+                    match obj.kind {
+                        HitObjectKind::Circle => numbers.circles += 1,
+                        HitObjectKind::Slider(_) => numbers.sliders += 1,
+                        HitObjectKind::Spinner(_) => numbers.spinners += 1,
+                    }
+                }
+                (numbers, Some(osu_judge::ScoreSetup::simulate(&map).maximum_combo))
+            }
+            Err(_) => {
+                let h = osu_menu::parse_header(&bytes, true);
+                (MapNumbers { approach_rate: h.ar, circle_size: h.cs, overall_difficulty: h.od, drain_rate: h.hp, circles: h.circles, sliders: h.sliders, spinners: h.spinners }, None)
+            }
+        };
+        let details = SelectionDetails { numbers, timing: parse_timing(&bytes), max_combo };
+        if self.0.len() >= 128 {
+            self.0.clear();
+        }
+        self.0.insert(key, details.clone());
+        Some((md5, details))
+    }
 }
 
 /// The ids of the buffered containers of the two backgrounds (two slots each).
@@ -194,6 +256,12 @@ struct BgJob {
 struct Decoded {
     rgba: Vec<u8>,
     size: [u32; 2],
+    cover: Cover,
+}
+
+struct Cover {
+    md5: String,
+    pixels: Vec<u8>,
 }
 
 struct BgDone {
@@ -221,6 +289,7 @@ struct Background {
     /// the request in flight and what was last shown, as `(set, file)`
     asked: Option<(usize, String)>,
     shown: Option<(usize, String)>,
+    cover: Option<((usize, String), Cover)>,
     asked_id: u64,
     /// `Background.BlurTo`'s sigma, which moves to what the screen on top wants
     blur: BlurAnimation,
@@ -258,12 +327,17 @@ impl Background {
                 }
             })
             .ok();
-        Background { tx: Some(tx), rx, latest, next_id: 0, slots: vec![None, None], fade: Crossfade::default(), asked: None, shown: None, asked_id: 0, blur: BlurAnimation::default(), buffer_id }
+        Background { tx: Some(tx), rx, latest, next_id: 0, slots: vec![None, None], fade: Crossfade::default(), asked: None, shown: None, cover: None, asked_id: 0, blur: BlurAnimation::default(), buffer_id }
     }
 
     /// The screen on top wants the picture blurred by `sigma` (lazer: `BackgroundScreenBeatmap.BlurAmount`).
     fn set_blur(&mut self, sigma: f32) {
         self.blur.set_target(sigma);
+    }
+
+    fn cover_pixels(&self, set: SetId, file: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+        let ((cached_set, cached_file), cover) = self.cover.as_ref()?;
+        (*cached_set == set.0 && cached_file == file && cover.md5 == osu_core::golden::md5_hex(bytes)).then(|| cover.pixels.clone())
     }
 
     /// The picture of the set's difficulty `d` is wanted (`BackgroundScreenBeatmap`).
@@ -318,6 +392,7 @@ impl Background {
                 self.fade.fade_out();
                 continue;
             };
+            self.cover = key.clone().map(|key| (key, px.cover));
             let id = host.with_renderer(|r| r.create_picture(&px.rgba, px.size[0], px.size[1]));
             let Some(id) = id else {
                 self.shown = key;
@@ -409,6 +484,7 @@ impl Drop for Background {
 /// A picture file as a texture wants it: straight RGBA, cut down to `MAX_PICTURE_SIDE` when it is bigger.
 fn decode_background(bytes: &[u8]) -> Option<Decoded> {
     let img = image::load_from_memory(bytes).ok()?;
+    let cover = Cover { md5: osu_core::golden::md5_hex(bytes), pixels: loader_cover_pixels(&img) };
     let (w, h) = (img.width(), img.height());
     let img = if w.max(h) > MAX_PICTURE_SIDE {
         let k = MAX_PICTURE_SIDE as f32 / w.max(h) as f32;
@@ -418,7 +494,11 @@ fn decode_background(bytes: &[u8]) -> Option<Decoded> {
     };
     let rgba = img.to_rgba8();
     let size = [rgba.width(), rgba.height()];
-    Some(Decoded { rgba: rgba.into_raw(), size })
+    Some(Decoded { rgba: rgba.into_raw(), size, cover })
+}
+
+pub(crate) fn loader_cover_pixels(img: &image::DynamicImage) -> Vec<u8> {
+    img.resize_to_fill(600, 120, image::imageops::FilterType::Triangle).to_rgba8().into_raw()
 }
 
 /// UI samples by lazer's name (`UI/cursor-tap`, `SongSelect/select-difficulty`), loaded from the extracted resources
@@ -552,7 +632,7 @@ impl LazerSelect {
             menu_bg: Background::new(MENU_BG_BUFFER_ID),
             menu_display: None,
             beat: BeatTracker::default(),
-            map: Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None, numbers: None })),
+            map: Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None, numbers: None, max_combo: None, md5: None })),
             samples: SampleBank::new(Some(assets.clone())),
             assets,
             last_frame: None,
@@ -596,27 +676,50 @@ impl LazerSelect {
         self.host.set_options_beatmap(beatmap);
     }
 
-    /// The md5 of the selected difficulty (what the saved scores are filed under).
-    pub fn selected_md5(&self) -> Option<String> {
-        let (s, d) = self.host.screen.selected?;
-        self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }).and_then(|(_, x)| x.md5.clone())
-    }
-
     /// `screen.load_map`: the file of a difficulty gives the wedge its numbers, the beat its timing points.
     fn install_loader(&mut self) {
         let lib = Arc::clone(&self.lib);
         let map = Rc::clone(&self.map);
+        let mut cache = SelectionCache::default();
         self.host.screen.load_map = Some(Box::new(move |s, d| {
             let r = DifficultyRef { set: SetId(s as usize), index: d as usize };
-            let bytes = lib.read_osu(r).ok()?;
-            let h = osu_menu::parse_header(&bytes, true);
             let mut m = map.borrow_mut();
-            m.timing = parse_timing(&bytes);
             m.of = Some((s, d));
-            let numbers = MapNumbers { approach_rate: h.ar, circle_size: h.cs, overall_difficulty: h.od, drain_rate: h.hp, circles: h.circles, sliders: h.sliders, spinners: h.spinners };
-            m.numbers = Some(numbers);
-            Some(numbers)
+            m.timing.clear();
+            m.numbers = None;
+            m.max_combo = None;
+            m.md5 = None;
+            let path = lib.osu_path(r).ok()?;
+            let (md5, details) = cache.read(&path)?;
+            m.timing = details.timing;
+            m.numbers = Some(details.numbers);
+            m.max_combo = details.max_combo;
+            m.md5 = Some(md5.into());
+            m.numbers
         }));
+    }
+
+    /// Reads the selected difficulty's file again (through the stamp-keyed cache, so an unchanged file costs a stat and a read):
+    /// after a play, an imported `.osu` edited in place gives the ranking its new revision without a reselect.
+    pub(crate) fn reread_selection(&mut self) {
+        if let Some((s, d)) = self.host.screen.selected
+            && let Some(load) = self.host.screen.load_map.as_mut()
+        {
+            load(s, d);
+        }
+    }
+
+    /// The revision loaded into the selection, updated together with its map details.
+    pub(crate) fn selection_score_details(&self, d: DifficultyRef) -> (Option<Rc<str>>, Option<u32>) {
+        let m = self.map.borrow();
+        if m.of == Some((d.set.0 as u32, d.index as u16)) {
+            return (m.md5.clone(), m.max_combo);
+        }
+        (None, None)
+    }
+
+    pub(crate) fn loader_cover(&self, set: SetId, file: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+        self.bg.cover_pixels(set, file, bytes)
     }
 
     /// The numbers the mod select's footer shows for the selected difficulty (its star rating for the selected mods as the carousel shows
@@ -731,6 +834,7 @@ impl LazerSelect {
     pub fn replace_library(&mut self, lib: Arc<Library>) {
         let md5 = self.host.screen.selected.and_then(|(s, d)| self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize })).and_then(|(_, d)| d.md5.clone());
         self.lib = Arc::clone(&lib);
+        self.map.borrow_mut().of = None;
         self.mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
         self.stars_shown.clear();
         self.stars_seen = None;
@@ -738,6 +842,8 @@ impl LazerSelect {
         self.host.screen.replace_sets(&mut self.host.tree, sets_of(&lib));
         self.bg.shown = None;
         self.bg.asked = None;
+        self.bg.cover = None;
+        self.bg.asked_id = 0;
         self.menu_bg.shown = None;
         self.menu_bg.asked = None;
         if let Some(md5) = md5
@@ -761,19 +867,22 @@ impl LazerSelect {
     }
 
     /// The saved plays of the selected difficulty, best first, for the details area's local ranking.
-    pub fn set_scores(&mut self, rows: &[osu_menu::ScoreRow], misses: &[u32], replays: &[bool]) {
+    pub fn set_scores(&mut self, md5: Option<Rc<str>>, rows: &[osu_menu::ScoreRow], misses: &[u32], replays: &[bool]) {
         let list: Vec<osu_lazer::song_select::details::LeaderboardScore> = rows
             .iter()
             .enumerate()
-            .map(|(i, r)| osu_lazer::song_select::details::LeaderboardScore { rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), date_ms: r.date_ms, misses: misses.get(i).copied().unwrap_or(0), has_replay: replays.get(i).copied().unwrap_or(false) })
+            .filter_map(|(i, r)| {
+                let id = osu_lazer::song_select::details::ScoreId { md5: md5.as_ref()?.clone(), date_ms: r.date_ms };
+                Some(osu_lazer::song_select::details::LeaderboardScore { id, rank: r.rank.clone(), name: r.name.clone(), score: r.score, combo: r.combo, accuracy: r.accuracy, mods: r.mods.clone(), misses: misses.get(i).copied().unwrap_or(0), has_replay: replays.get(i).copied().unwrap_or(false) })
+            })
             .collect();
         self.host.screen.details.classic_score = crate::settings::classic_score();
         self.host.screen.details.set_menu_caps(osu_lazer::song_select::details::ScoreMenuCaps { watch_replay: true, delete: true, ..Default::default() });
-        self.host.set_scores(&list);
+        self.host.set_ranked_scores(md5, &list);
     }
 
-    /// The `date_ms` of the leaderboard rows clicked since the last call (the id of a saved play).
-    pub fn take_score_clicks(&mut self) -> Vec<i64> {
+    /// The saved plays whose leaderboard rows were clicked since the last call.
+    pub fn take_score_clicks(&mut self) -> Vec<osu_lazer::song_select::details::ScoreId> {
         self.host.screen.details.take_score_clicks()
     }
 
@@ -933,7 +1042,7 @@ pub(crate) fn menu_background_picture(assets: &Path, display: u32) -> Option<(Ve
     Some((img.into_raw(), size))
 }
 
-fn find_md5(lib: &Library, md5: &str) -> Option<(u32, u16)> {
+pub(crate) fn find_md5(lib: &Library, md5: &str) -> Option<(u32, u16)> {
     for (si, s) in lib.sets().iter().enumerate() {
         for (di, d) in s.difficulties.iter().enumerate() {
             if d.md5.as_deref() == Some(md5) {
@@ -1051,6 +1160,102 @@ mod tests {
         println!("overlay fonts: {cold_ms:.2} ms initial store, {warm_us:.2} us cached store");
     }
 
+    #[test]
+    fn selection_cache_recomputes_combo_after_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edited.osu");
+        let map = b"osu file format v14\n\n[General]\nMode:0\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n[TimingPoints]\n0,500,4,2,0,70,1,0\n[HitObjects]\n256,192,1000,1,0,0:0:0:0:\n";
+        std::fs::write(&path, map).unwrap();
+        let mut cache = super::SelectionCache::default();
+        assert_eq!(cache.read(&path).unwrap().1.max_combo, Some(1));
+        assert_eq!(cache.read(&path).unwrap().1.max_combo, Some(1));
+        let mut edited = map.to_vec();
+        edited.extend_from_slice(b"256,192,1500,1,0,0:0:0:0:\n");
+        std::fs::write(&path, &edited).unwrap();
+        assert_eq!(cache.read(&path).unwrap().1.max_combo, Some(2));
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        edited[map.len()..map.len() + 2].copy_from_slice(b"//");
+        std::fs::write(&path, &edited).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+        assert_eq!(cache.read(&path).unwrap().1.max_combo, Some(1));
+    }
+
+    #[test]
+    fn reloading_an_edited_map_updates_its_ranking_md5_and_combo_together() {
+        use super::*;
+        let songs = tempfile::tempdir().unwrap();
+        let set = songs.path().join("fixture");
+        std::fs::create_dir(&set).unwrap();
+        let path = set.join("map.osu");
+        let mut bytes = include_bytes!("../../../reference/maps/linear.osu").to_vec();
+        std::fs::write(&path, &bytes).unwrap();
+        let lib = Arc::new(Library::open_with_cache(None, songs.path(), None).unwrap());
+        let d = DifficultyRef { set: SetId(0), index: 0 };
+        let original_md5 = osu_core::golden::md5_hex(&bytes);
+        assert_eq!(lib.difficulty(d).unwrap().1.md5.as_deref(), Some(original_md5.as_str()));
+        let mut select = LazerSelect::new(lib, FontStore::new(100.0), songs.path().to_owned(), [1280.0, 720.0]);
+        select.select(0, 0);
+        let (md5, combo) = select.selection_score_details(d);
+        assert_eq!(md5.as_deref(), Some(original_md5.as_str()));
+        let combo = combo.unwrap();
+
+        bytes.extend_from_slice(b"\n256,192,120000,1,0,0:0:0:0:\n");
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(select.selection_score_details(d), (md5, Some(combo)));
+        select.host.screen.apply_star_ratings(&[(0, 0, 7.0)]);
+        select.host.screen.update(&mut select.host.tree, 1000.0, false);
+        assert_eq!(select.host.screen.selected, Some((0, 0)));
+        assert_eq!(select.selection_score_details(d), (Some(osu_core::golden::md5_hex(&bytes).into()), Some(combo + 1)));
+    }
+
+    #[test]
+    fn selection_and_cover_timings() {
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.osu");
+        std::fs::write(&path, include_bytes!("../../../reference/maps/long_hard.osu")).unwrap();
+        let started = Instant::now();
+        let bytes = std::fs::read(&path).unwrap();
+        let old_header = osu_menu::parse_header(&bytes, true);
+        let old_timing = super::parse_timing(&bytes);
+        let map = osu_core::load_playable(&std::fs::read(&path).unwrap(), &osu_core::Mods::default()).unwrap();
+        let old_combo = osu_judge::ScoreSetup::simulate(&map).maximum_combo;
+        let before = started.elapsed();
+
+        let mut cache = super::SelectionCache::default();
+        let started = Instant::now();
+        let (_, details) = cache.read(&path).unwrap();
+        let cold = started.elapsed();
+        let started = Instant::now();
+        let (_, cached) = cache.read(&path).unwrap();
+        let warm = started.elapsed();
+        let n = details.numbers;
+        assert_eq!((n.circles, n.sliders, n.spinners), (old_header.circles, old_header.sliders, old_header.spinners));
+        assert_eq!((n.approach_rate, n.circle_size, n.overall_difficulty, n.drain_rate), (old_header.ar, old_header.cs, old_header.od, old_header.hp));
+        assert_eq!(details.timing, old_timing);
+        assert_eq!(details.max_combo, Some(old_combo));
+        assert_eq!(cached.max_combo, details.max_combo);
+        println!("selection long_hard map work: old {:.3} ms, cold {:.3} ms, cached {:.3} ms", before.as_secs_f64() * 1e3, cold.as_secs_f64() * 1e3, warm.as_secs_f64() * 1e3);
+
+        let jpeg = dir.path().join("cover.jpg");
+        image::RgbImage::from_fn(2560, 1440, |x, y| image::Rgb([(x % 255) as u8, (y % 255) as u8, ((x ^ y) % 255) as u8])).save(&jpeg).unwrap();
+        let started = Instant::now();
+        let expected = crate::menu_images::prepare(&std::fs::read(&jpeg).unwrap(), 600, 120).unwrap();
+        let miss = started.elapsed();
+        let decoded = super::decode_background(&std::fs::read(&jpeg).unwrap()).unwrap();
+        let mut bg = super::Background::new(0);
+        let key = (1, "cover.jpg".to_owned());
+        bg.cover = Some((key, decoded.cover));
+        let started = Instant::now();
+        let encoded = std::fs::read(&jpeg).unwrap();
+        let pixels = bg.cover_pixels(osu_library::SetId(1), "cover.jpg", &encoded).unwrap();
+        let hit = started.elapsed();
+        assert_eq!(expected, pixels);
+        assert!(bg.cover_pixels(osu_library::SetId(1), "other.jpg", &encoded).is_none());
+        assert!(bg.cover_pixels(osu_library::SetId(2), "cover.jpg", &encoded).is_none());
+        assert!(bg.cover_pixels(osu_library::SetId(1), "cover.jpg", b"edited").is_none());
+        println!("loader cover 2560x1440 JPEG: cold {:.3} ms, cached {:.3} ms", miss.as_secs_f64() * 1e3, hit.as_secs_f64() * 1e3);
+    }
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
     use super::*;
     use osu_lazer::song_select::carousel::Carousel;

@@ -1,10 +1,12 @@
 //! The menu in a window: turns window events into menu events, draws the menu, plays the music preview.
 
+mod results_comparisons;
+
 use crate::app::Kit;
 use crate::args::Args;
 use crate::menu_images::{self, MenuImages};
 use crate::lazer_menu::{self, LazerMenu, MenuAction};
-use crate::lazer_flow::{self, Flow, LoaderAction, ResultsAction, ResultsHandoff};
+use crate::lazer_flow::{Flow, LoaderAction, ResultsAction, ResultsHandoff};
 use crate::lazer_select::{self, LazerSelect};
 use crate::render_thread::RenderHost;
 use crate::screen_flow::{Build, Launch, Loading, Refused, Screen as Shown, ScreenFlow, StableMenu};
@@ -13,6 +15,7 @@ use osu_audio::{AudioEngine, DecodedMusic};
 use osu_library::{DifficultyRef, Library};
 use osu_lazer::main_menu::BeatSource;
 use osu_lazer::song_select::footer::FooterEvent;
+use osu_lazer::song_select::details::ScoreId;
 use osu_lazer::song_select::host::{HostEvent, HostKey};
 use osu_lazer::song_select::options_popover::OptionsAction;
 use osu_lazer::song_select::screen::ScreenEvent;
@@ -532,8 +535,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     next_frame: Instant,
     /// Frames drawn, the time frame() took in total and at worst (ms), and the worst gap between two frames.
     frame_stats: (u32, f64, f64, f64),
-    /// The difficulty and score-file version the local ranking panel was last filled for.
-    scores_seen: (Option<DifficultyRef>, u64),
+    /// The difficulty, loaded revision and score-file version last shown in the local ranking.
+    scores_seen: (Option<DifficultyRef>, Option<Rc<str>>, u64),
     lib: Arc<Library>,
     /// lazer's song select, built when Presentation=Lazer (the stable `Menu` stays: it holds the practice options and the mods overlay).
     lazer: Option<LazerSelect>,
@@ -576,6 +579,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     flow: Flow,
     /// The md5 of the difficulty the results screen shows (its scores are looked up by it).
     results_md5: String,
+    comparisons: Option<results_comparisons::Comparisons>,
+    comparison_worker: results_comparisons::Worker,
     /// lazer's `SessionStatics.LastLocalUserScore` as the offset control reads it: the beatmap's md5 and the hit events of the last play
     last_play: Option<(String, Vec<osu_lazer::results::data::HitEvent>)>,
     /// The beatmap offset the loader's slider was left at (ms), applied by the window's owner when the play starts.
@@ -618,7 +623,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             monitor_hz: 120.0,
             next_frame: now,
             frame_stats: (0, 0.0, 0.0, 0.0),
-            scores_seen: (None, 0),
+            scores_seen: (None, None, 0),
             lib: Arc::clone(lib),
             lazer: None,
             stars_seen: Vec::new(),
@@ -640,6 +645,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             lazer_set: None,
             flow: Flow::new(lazer_select::wanted().then(crate::skin::asset_dir).flatten()),
             results_md5: String::new(),
+            comparisons: None,
+            comparison_worker: results_comparisons::Worker::default(),
             last_play: None,
             pending_offset: None,
             window_active: true,
@@ -688,7 +695,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     pub(crate) fn go_home(&mut self) {
         match self.screens.screen() {
             Shown::Results => {
-                self.flow.retire_results();
+                self.retire_results();
                 self.back_to_main();
             }
             Shown::SongSelect => self.back_to_main(),
@@ -802,14 +809,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let stars = diff.star_rating.or_else(|| self.stars_seen.iter().rev().find(|u| u.at == launch.difficulty).map(|u| u.stars));
         // the cover of the metadata display: the set's picture, cut to the display's 300 x 60 at twice the size
         let file = if diff.background_file.is_empty() { set.difficulties.iter().map(|x| x.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or("") } else { diff.background_file.as_str() };
-        let cover = (!skip && !file.is_empty())
-            .then(|| self.lib.read_file(launch.difficulty.set, file).ok())
-            .flatten()
-            .and_then(|b| image::load_from_memory(&b).ok())
-            .and_then(|img| {
-                let px = img.resize_to_fill(600, 120, image::imageops::FilterType::Triangle).to_rgba8().into_raw();
-                osu_ui::Texture::from_rgba("cover", "beatmap", px, 600, 120, 2.0)
-            });
+        let cover = if skip || file.is_empty() {
+            None
+        } else {
+            self.lib.read_file(launch.difficulty.set, file).ok()
+                .and_then(|bytes| self.lazer.as_ref().and_then(|l| l.loader_cover(launch.difficulty.set, file, &bytes))
+                    .or_else(|| crate::menu_images::prepare(&bytes, 600, 120)))
+                .and_then(|px| osu_ui::Texture::from_rgba("cover", "beatmap", px, 600, 120, 2.0))
+        };
         let offset = crate::offsets::OffsetStore::open(crate::offsets::OffsetStore::default_path()).get(&md5).unwrap_or(0.0);
         let values = osu_lazer::player_loader::LoaderSettings {
             dim: f64::from(settings.dim),
@@ -838,7 +845,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
         }
         if self.flow.results.is_some() {
-            self.flow.retire_results();
+            self.retire_results();
         } else if self.select_leaving.is_none() {
             self.select_leaves(true);
         }
@@ -878,9 +885,16 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
     }
 
+    pub(crate) fn prewarm_loader_atlas(&mut self, kit: &mut Kit) {
+        if self.flow.loader.is_some() && let Some(host) = self.renderer.as_mut() {
+            kit.prewarm_loader_atlas(host);
+        }
+    }
+
     /// The results screen for a finished play (`new SoloResultsScreen(score)` pushed on the player's exit), with the map's other local
     /// scores as contracted panels.
     pub(crate) fn show_results(&mut self, handoff: ResultsHandoff, launch: Launch) -> bool {
+        self.comparisons = None;
         let Some(r) = self.renderer.as_ref() else { return false };
         let (w, h) = r.size();
         if !self.lazer_on() {
@@ -901,59 +915,30 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             grants_performance_points: false,
         };
         let rec = &handoff.record;
-        let osu_bytes = self.lib.read_osu(launch.difficulty).ok();
-        // lazer: `ScoreInfo.HitEvents` come from the replay: the play's own judgements, or the saved replay judged again. A score with
-        // no replay (saved before replays were kept) gets events rebuilt from its hit errors.
-        // those rebuilt events have the judge's own results when the line kept them, and no positions (no heatmap points)
-        let rebuilt = |r: &crate::scores::ScoreRecord, od: f64| lazer_flow::hit_events(&r.hit_errors.iter().map(|&(t, e)| (t as f64, e)).collect::<Vec<_>>(), &r.hit_results, od, r.rate);
-        let events = |r: &crate::scores::ScoreRecord, od: f64| -> Vec<osu_lazer::results::data::HitEvent> {
-            if let (Some(p), Some(b)) = (crate::replays::path_of(r), osu_bytes.as_deref()) {
-                match crate::replays::read(&p).and_then(|o| crate::replays::hit_events_of(&o, b)) {
-                    Ok(ev) => return ev.iter().map(Into::into).collect(),
-                    Err(e) => crate::diag_warn!("osu-app: the replay {} cannot be judged: {e}", p.display()),
-                }
-            }
-            rebuilt(r, od)
-        };
-        let played_events: Vec<osu_lazer::results::data::HitEvent> = if handoff.events.is_empty() { events(rec, handoff.od) } else { handoff.events.iter().map(Into::into).collect() };
-        // lazer: `PerformanceBreakdownChart` calculates the pp of the shown score and of a perfect play on a thread of the pool
-        // shortcut: calculated here, on the frame the screen is built (a map's difficulty takes a few ms to some tens of ms); only the
-        // played score and the first `BREAKDOWNS - 1` others get one, the others keep the chart's spinner. Upgrade with a thread.
-        const BREAKDOWNS: usize = 5;
-        let with_breakdown = |mut s: osu_lazer::results::data::ResultsScore, r: &crate::scores::ScoreRecord| {
-            if let Some((b, cs)) = osu_bytes.as_deref().and_then(|o| lazer_flow::performance_breakdown(r, o)) {
-                s.breakdown = Some(b);
-                s.circle_size = cs;
-            }
-            s
-        };
-        // lazer: `PlayerLoader` gives the offset control the last local score; replays and bot plays are not local user scores
-        if !handoff.auto && launch.replay.is_none() {
-            self.last_play = Some((rec.md5.clone(), played_events.clone()));
-        }
-        let played = with_breakdown(lazer_flow::results_score(rec, played_events, &beatmap, handoff.auto, handoff.auto), rec);
+        let classic = crate::settings::classic_score();
+        let map = results_comparisons::MapSnapshot::new(handoff.map_bytes.clone());
+        let played_path = crate::replays::path_of(rec);
+        let played = results_comparisons::played_score(&handoff, &beatmap, &map, classic, played_path.as_deref(), launch.replay.is_some(), &mut self.last_play);
         let records = crate::scores::records_for(&rec.md5);
-        let others: Vec<_> = records
-            .iter()
-            .filter(|r| r.date_ms != rec.date_ms)
-            .take(20)
-            .enumerate()
-            .map(|(i, r)| {
-                let s = lazer_flow::results_score(r, events(r, handoff.od), &beatmap, false, false);
-                if i + 1 < BREAKDOWNS {
-                    with_breakdown(s, r)
-                } else {
-                    s
-                }
-            })
-            .collect();
-        let replays: std::collections::HashSet<u64> = records.iter().chain(std::iter::once(rec)).filter(|r| crate::replays::path_of(r).is_some()).map(|r| r.date_ms.max(0) as u64).collect();
+        let mut replays = std::collections::HashSet::new();
+        if played_path.is_some() {
+            replays.insert(rec.date_ms.max(0) as u64);
+        }
+        let comparisons: Vec<_> = records.into_iter().filter(|r| r.date_ms != rec.date_ms).take(20).map(|record| {
+            let path = crate::replays::path_of(&record);
+            if path.is_some() {
+                replays.insert(record.date_ms.max(0) as u64);
+            }
+            results_comparisons::Input::read(record, path)
+        }).collect();
         self.results_md5 = rec.md5.clone();
-        if let Err(e) = self.flow.begin_results([w as f32, h as f32], played, others, replays) {
+        if let Err(e) = self.flow.begin_results([w as f32, h as f32], played, Vec::new(), replays) {
             crate::diag_warn!("lazer's results screen is unavailable: {e}");
             return false;
         }
+        self.comparisons = self.comparison_worker.start(map, beatmap, handoff.od, comparisons);
         if let Some(run) = self.flow.results.as_mut() {
+            run.track_primary_total(crate::lazer_flow::results_totals(rec), classic);
             run.mouse_move(self.cursor[0], self.cursor[1]);
         }
         self.flow_engine = self.preview.engine.clone();
@@ -961,8 +946,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     }
 
     pub(crate) fn results_unavailable(&mut self) {
+        self.comparisons = None;
         Self::moved(self.screens.results_unavailable());
         self.select_arrives(true);
+    }
+
+    fn retire_results(&mut self) {
+        self.comparisons = None;
+        self.flow.retire_results();
     }
 
     pub(crate) fn take_finished_player(&mut self) -> Option<crate::frame::OutgoingPlayer> {
@@ -977,6 +968,16 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     fn update_flow(&mut self) {
         let Some(r) = self.renderer.as_mut() else { return };
         let (w, h) = r.size();
+        if let (Shown::Results, Some(run)) = (self.screens.screen(), self.flow.results.as_mut()) {
+            run.set_classic_score(crate::settings::classic_score());
+            if let Some(load) = self.comparisons.as_ref()
+                && !load.update(|row| run.add_comparison(row.score, row.totals))
+            {
+                self.comparisons = None;
+            }
+        } else {
+            self.comparisons = None;
+        }
         if let Some(l) = self.lazer.as_mut() {
             // lazer: `PlayerLoader.BACKGROUND_BLUR` and `ResultsScreen.BACKGROUND_BLUR`
             let blur = match (self.flow.results.as_ref(), self.screens.screen()) {
@@ -1078,7 +1079,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         match a {
             ResultsAction::Sound(s) => self.flow_sample(&s),
             ResultsAction::Back => {
-                self.flow.retire_results();
+                self.retire_results();
                 Self::moved(self.screens.back());
                 if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
                     println!("flow: results exiting while song select resumes");
@@ -1112,7 +1113,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     /// What starts the replay of `rec` on `difficulty`: the file's mods and speed, the file as the input.
     fn replay_launch(&self, rec: &crate::scores::ScoreRecord, difficulty: osu_library::DifficultyRef) -> Result<Launch, String> {
         let path = crate::replays::path_of(rec).ok_or("this score has no replay file")?;
-        let setup = crate::replays::setup_of(&crate::replays::read(&path)?)?;
+        let replay = crate::replays::read(&path)?;
+        if !replay.beatmap_md5.eq_ignore_ascii_case(&rec.md5) {
+            return Err("The replay belongs to a different beatmap revision.".into());
+        }
+        let setup = crate::replays::setup_of(&replay)?;
         Ok(Launch { difficulty, rate: setup.mods.rate, mods: setup.mods, extras: setup.extras, auto: false, replay: Some(path) })
     }
 
@@ -1122,22 +1127,32 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if self.screens.screen() != Shown::SongSelect {
             return;
         }
-        let dates = self.lazer.as_mut().map(|l| l.take_score_clicks()).unwrap_or_default();
-        let Some(&date) = dates.last() else { return };
-        self.watch_score(date);
+        let scores = self.lazer.as_mut().map(|l| l.take_score_clicks()).unwrap_or_default();
+        let Some(id) = scores.last() else { return };
+        self.watch_score(id);
     }
 
-    /// Opens the results of the saved play of the selected difficulty played at `date`.
-    fn watch_score(&mut self, date: i64) {
+    /// Opens the results of the saved play identified by the clicked row.
+    fn watch_score(&mut self, id: &ScoreId) {
         if self.screens.screen() != Shown::SongSelect {
             return;
         }
-        let Some(d) = self.list.menu.selection() else { return };
-        let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone()).or_else(|| self.lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)));
-        let Some(rec) = md5.and_then(|m| crate::scores::records_for(&m).into_iter().find(|r| r.date_ms == date)) else { return };
-        let od = self.lib.read_osu(d).ok().and_then(|b| osu_core::load_playable(&b, &osu_core::Mods::none()).ok()).map_or(5.0, |m| f64::from(m.difficulty.od));
+        let Some(rec) = crate::scores::records_for(&id.md5).into_iter().find(|r| r.date_ms == id.date_ms) else { return };
+        let read_revision = |d| {
+            let bytes = self.lib.read_osu(d).ok()?;
+            (osu_core::golden::md5_hex(&bytes) == id.md5.as_ref()).then_some((d, bytes))
+        };
+        let revision = self.list.menu.selection().and_then(read_revision).or_else(|| {
+            let (set, index) = lazer_select::find_md5(&self.lib, &id.md5)?;
+            read_revision(osu_library::DifficultyRef { set: osu_library::SetId(set as usize), index: index as usize })
+        });
+        let Some((d, bytes)) = revision else {
+            self.screens.tell("The beatmap revision for this score is unavailable.");
+            return;
+        };
+        let od = osu_core::load_playable(&bytes, &osu_core::Mods::none()).map_or(5.0, |m| f64::from(m.difficulty.od));
         let launch = Launch { difficulty: d, mods: osu_core::Mods::none(), extras: crate::mod_extras::ModExtras::default(), rate: 1.0, auto: false, replay: None };
-        let handoff = ResultsHandoff { record: rec, hits: Vec::new(), events: Vec::new(), od, auto: false };
+        let handoff = ResultsHandoff { record: rec, map_bytes: Some(bytes.into()), hits: Vec::new(), events: Vec::new(), od, auto: false };
         if let Ok(Build::Results(l)) = self.screens.show_score(launch) {
             // lazer: ISongSelect.PresentScore pushes SoloResultsScreen and suspends song select.
             if self.show_results(handoff, l) {
@@ -1433,6 +1448,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         };
         match built {
             Ok((mut l, menu)) => {
+                self.scores_seen = (None, None, 0);
                 // the ratings that came before this screen existed
                 l.apply_stars(&self.stars_seen);
                 // the game opens on lazer's main menu (no intro sequence yet)
@@ -1548,7 +1564,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let reserved = self.images.slots_reserved;
         self.images = MenuImages::new(Arc::clone(&lib));
         self.images.slots_reserved = reserved;
-        self.scores_seen = (None, 0);
+        self.scores_seen = (None, None, 0);
         // The new library's indices differ: its ratings come again from the rater started for it.
         self.stars_seen.clear();
         if let Some(l) = self.lazer.as_mut() {
@@ -1634,6 +1650,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// Gives the window and renderer to the play: the music preview stops and lets go of the sound device.
     pub(crate) fn detach(&mut self) -> Option<(Arc<Window>, RenderHost)> {
+        self.comparisons = None;
         self.preview.suspend();
         Some((self.window.take()?, self.renderer.take()?))
     }
@@ -1679,6 +1696,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     fn lazer_event(&mut self, ev: HostEvent) {
         match ev {
             HostEvent::Screen(ScreenEvent::BeatmapChanged(sel)) => {
+                self.scores_seen = (None, None, 0);
                 if let Some((s, d)) = sel {
                     let d_ref = DifficultyRef { set: osu_library::SetId(s as usize), index: d as usize };
                     let set_changed = self.lazer_set != Some(s);
@@ -1742,7 +1760,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             HostEvent::Details(osu_lazer::song_select::details::DetailsEvent::ScoreMenu(action, score)) => {
                 if action == osu_lazer::song_select::details::ScoreMenuAction::WatchReplay {
                     // the menu's "Watch replay": the same as a click on the row (lazer presents the results, whose replay button watches it)
-                    self.watch_score(score.date_ms);
+                    self.watch_score(&score.id);
                 } else if action == osu_lazer::song_select::details::ScoreMenuAction::UseTheseMods {
                     let mods: Vec<osu_lazer::mod_select::model::Mod> = score
                         .mods
@@ -1756,9 +1774,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
             // the hold on `LocalScoreDeleteDialog`'s button completed
-            HostEvent::DeleteScore(score) => {
-                let Some(md5) = self.lazer.as_ref().and_then(|l| l.selected_md5()) else { return };
-                let text = match crate::scores::delete_score(&md5, score.date_ms) {
+            HostEvent::DeleteScore(id) => {
+                let text = match crate::scores::delete_score(&id.md5, id.date_ms) {
                     Ok(true) => "Deleted the score".to_string(),
                     Ok(false) => "That score is already gone".to_string(),
                     Err(e) => format!("Could not delete the score: {e}"),
@@ -1766,8 +1783,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 self.screens.notice = Some(crate::notice::Notice::new(text));
             }
             // the hold on `BeatmapClearScoresDialog`'s button completed (`BeatmapManager.ClearAllScores`)
-            HostEvent::ClearScores => {
-                let Some(md5) = self.lazer.as_ref().and_then(|l| l.selected_md5()) else { return };
+            HostEvent::ClearScores(md5) => {
                 let text = match crate::scores::clear_map(&md5) {
                     Ok(0) => "No local scores on this difficulty".to_string(),
                     Ok(n) => format!("Cleared {n} local score{}", if n == 1 { "" } else { "s" }),
@@ -1982,25 +1998,40 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     fn sync_scores(&mut self) {
         let Some(d) = self.list.menu.selection() else { return };
         let ver = crate::scores::version();
-        if self.scores_seen == (Some(d), ver) {
-            return;
-        }
         let moved = self.scores_seen.0 != Some(d);
-        self.scores_seen = (Some(d), ver);
         if moved && let Some(l) = self.lazer.as_mut() {
             // a new difficulty: the footer's map numbers and the mod-adjusted stars follow it
             let options = *self.list.menu.options();
             l.mods_changed(&options);
         }
-        let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone()).or_else(|| self.lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)));
-        let rows = md5.as_deref().map(crate::scores::rows_for).unwrap_or_default();
-        if let Some(l) = self.lazer.as_mut() {
-            let misses: Vec<u32> = md5.as_deref().map(|m| crate::scores::records_for(m).iter().map(|r| r.miss).collect()).unwrap_or_default();
-            let replays: Vec<bool> = md5.as_deref().map(|m| crate::scores::records_for(m).iter().map(|r| crate::replays::path_of(r).is_some()).collect()).unwrap_or_default();
-            let max_combo = self.lib.read_osu(d).ok().and_then(|b| osu_core::load_playable(&b, &osu_core::Mods::default()).ok()).map(|m| osu_judge::ScoreSetup::simulate(&m).maximum_combo);
-            l.set_map_max_combo(max_combo);
-            l.set_scores(&rows, &misses, &replays);
+        if !moved && self.scores_seen.2 != ver && let Some(l) = self.lazer.as_mut() {
+            // a score was saved (back from a play): the played file may be a newer revision than the one selected
+            l.reread_selection();
         }
+        let (md5, max_combo) = if self.lazer_on() && let Some(l) = self.lazer.as_ref() {
+            l.selection_score_details(d)
+        } else {
+            (None, None)
+        };
+        let key = (Some(d), md5, ver);
+        if self.scores_seen == key {
+            return;
+        }
+        self.scores_seen = key;
+        let rows = if self.lazer_on() && let Some(l) = self.lazer.as_mut() {
+            let md5 = self.scores_seen.1.clone();
+            let records = md5.as_deref().map(crate::scores::records_for).unwrap_or_default();
+            let rows: Vec<_> = records.iter().map(crate::scores::ScoreRecord::row).collect();
+            let misses: Vec<_> = records.iter().map(|r| r.miss).collect();
+            let replays: Vec<_> = records.iter().map(|r| crate::replays::path_of(r).is_some()).collect();
+            l.set_map_max_combo(max_combo);
+            l.set_scores(md5, &rows, &misses, &replays);
+            rows
+        } else {
+            let md5 = self.lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone())
+                .or_else(|| self.lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)));
+            md5.as_deref().map(crate::scores::rows_for).unwrap_or_default()
+        };
         self.list.menu.set_scores(d, rows);
     }
 

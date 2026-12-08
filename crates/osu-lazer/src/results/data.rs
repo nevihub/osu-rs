@@ -188,7 +188,7 @@ pub struct ResultsScore {
     pub position: Option<i32>,
     /// `ScoreInfo.HitEvents` (empty without a replay)
     pub hit_events: Vec<HitEvent>,
-    /// What `PerformanceBreakdownChart` shows once its calculation finished; `None` keeps the chart on its spinner.
+    /// What `PerformanceBreakdownChart` shows once its calculation finished; `None` leaves the chart empty.
     pub breakdown: Option<PerformanceBreakdown>,
     /// `playableBeatmap.Difficulty.CircleSize` (the accuracy heatmap's object radius)
     pub circle_size: f32,

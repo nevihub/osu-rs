@@ -214,6 +214,10 @@ impl ResultsScreen {
         env.out.play(&mut *env.rep, "UI/overlay-pop-in", 1.0);
     }
 
+    pub fn set_total_scores(&mut self, tree: &mut Tree, now: f64, total_for: impl Fn(u64) -> Option<i64>) {
+        self.list.set_total_scores(tree, now, total_for);
+    }
+
     /// The other scores of the beatmap's local leaderboard (`addScores`).
     pub fn add_scores(&mut self, tree: &mut Tree, env: &mut Env, scores: Vec<Rc<ResultsScore>>, now: f64) {
         for s in scores {

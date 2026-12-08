@@ -48,7 +48,9 @@ pub struct Replay {
 impl Replay {
     /// A replay made of `frames`: the passes lazer's replay playback would make over them, with the input at each.
     pub fn from_frames(map: &Arc<osu_core::PlayableBeatmap>, frames: &[ReplayFrame]) -> Replay {
-        let passes = osu_judge::run_replay(Arc::clone(map), frames).passes;
+        // With Autopilot the judge follows lazer's auto player, as in live play (`play::new_judge`); without its frames it stops.
+        let autopilot = map.mods.assist.autopilot.then(|| crate::autoplay::perfect_frames(map));
+        let passes = osu_judge::run_replay_autopilot(Arc::clone(map), frames, autopilot.as_deref(), &mut |_, _| {}).passes;
         // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
         let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - o.time_preempt.max(2000.0));
         Replay { inputs: osu_judge::replay_inputs_at(frames, &passes), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
@@ -96,9 +98,16 @@ impl Replay {
 }
 
 pub fn load_replay(path: &Path, map: &Arc<osu_core::PlayableBeatmap>) -> Result<Replay, String> {
+    load_replay_checked(path, map, None)
+}
+
+pub(crate) fn load_replay_checked(path: &Path, map: &Arc<osu_core::PlayableBeatmap>, expected_md5: Option<&str>) -> Result<Replay, String> {
     // a replay file (lazer's own, or one osu-rs saved): its frames, shifted as lazer's decoder does for the map's format version
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("osr")) {
         let osr = crate::replays::read(path)?;
+        if expected_md5.is_some_and(|md5| !osr.beatmap_md5.eq_ignore_ascii_case(md5)) {
+            return Err("The replay belongs to a different beatmap revision.".into());
+        }
         return Ok(Replay::from_frames(map, &osr.frames(osu_replay::early_version_offset(map.format_version))));
     }
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
