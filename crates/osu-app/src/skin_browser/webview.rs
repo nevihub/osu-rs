@@ -86,7 +86,7 @@ impl Panel {
             let inst = GetModuleHandleW(None).map_err(|e| e.to_string())?.into();
             let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst, lpszClassName: w!("osu_rs_skin_browser"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
             RegisterClassW(&class); // fails harmlessly when a second window reuses the class
-            CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, w!("Browse skins - skins.osuck.net"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, rect.0, rect.1, rect.2 as i32, rect.3 as i32, Some(HWND(owner as *mut _)), None, Some(inst), None)
+            CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, w!("Browse skins"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, rect.0, rect.1, rect.2 as i32, rect.3 as i32, Some(HWND(owner as *mut _)), None, Some(inst), None)
                 .map_err(|e| format!("cannot open the browser window: {e}"))?
         };
         let shared = Rc::new(RefCell::new(Shared::default()));

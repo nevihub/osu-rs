@@ -5,12 +5,12 @@ use std::path::Path;
 
 #[test]
 fn pages_and_frames_stay_on_the_skin_site() {
-    for ok in ["https://skins.osuck.net/", "HTTPS://osuck.net/a?b=c", "https://a.b.osuck.net:443/x", "blob:https://skins.osuck.net/0f3a", "https://challenges.cloudflare.com/cdn-cgi/x"] {
+    for ok in ["https://skins.osuck.net/", "HTTPS://osuck.net/a?b=c", "https://a.b.osuck.net:443/x", "blob:https://skins.osuck.net/0f3a", "https://challenges.cloudflare.com/cdn-cgi/x", "https://www.mediafire.com/file/abc/skin.osk/file", "https://download2391.mediafire.com/x/skin.osk", "https://drive.usercontent.google.com/download?id=1", "https://www.google.com/recaptcha/api2/anchor?k=1"] {
         assert!(navigation_allowed(ok), "{ok}");
     }
     for bad in [
         "http://skins.osuck.net/", "https://evilosuck.net/", "https://osuck.net.evil.com/", "https://skins.osuck.net@evil.com/", "https://evil.com/?u=skins.osuck.net",
-        "https://skins.osuck.net:8443/", "file:///C:/x", "data:text/html,hi", "javascript:alert(1)", "about:blank", "blob:http://osuck.net/x", "", "https://", "https://a b/", "https:/\u{e9}\u{e9}\u{e9}",
+        "https://skins.osuck.net:8443/", "file:///C:/x", "data:text/html,hi", "javascript:alert(1)", "about:blank", "blob:http://osuck.net/x", "", "https://", "https://a b/", "https://www.google.com/search?q=x", "https://mediafire.com.evil.com/", "https://evilmediafire.com/", "https:/\u{e9}\u{e9}\u{e9}",
     ] {
         assert!(!navigation_allowed(bad), "{bad}");
     }
@@ -74,6 +74,8 @@ fn window_fallback_and_places() {
     // the runtime probe runs only when the window is in use
     assert!(system_reason(false, || panic!("probed"), false).is_some());
     assert_eq!(centred((0, 0, 1920, 1080), (1280, 800)), (320, 140, 1280, 800));
+    assert_eq!(window_size(2560, 1440), (2176, 1267), "most of a big screen");
+    assert_eq!(window_size(1366, 768), (1280, 800), "never under 1280 x 800 (centred then shrinks it to fit)");
     assert_eq!(centred((-1920, 0, 1600, 900), (1280, 800)), (-1760, 50, 1280, 800));
     assert_eq!(centred((100, 50, 1000, 600), (1280, 800)), (100, 50, 1000, 600), "shrunk to fit a small monitor");
     let l = Path::new("C:/Users/x/AppData/Local");

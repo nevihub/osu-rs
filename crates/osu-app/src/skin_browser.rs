@@ -15,10 +15,32 @@ pub mod webview;
 
 /// The skin listing the button opens.
 pub const SKINS_URL: &str = "https://skins.osuck.net/";
-/// Pages stay on the skin site and its subdomains, and its bot check.
-// shortcut: the hosts the site really downloads skins from are unknown (its server refuses scripted requests); a download from
-// another host is a navigation the guard cancels, add the host here when a real download is refused
-const SITE_HOSTS: [&str; 2] = ["osuck.net", "challenges.cloudflare.com"];
+/// Pages stay on the skin site and its subdomains, its bot check, the file hosts skins are uploaded to, and the captcha frames
+/// those hosts show before a download.
+// shortcut: file hosts listed by hand from where skin pages link (MediaFire was refused on 2026-12-08); add a host when a real
+// download from it is refused
+const SITE_HOSTS: [&str; 20] = [
+    "osuck.net",
+    "challenges.cloudflare.com",
+    "mediafire.com",
+    "drive.google.com",
+    "drive.usercontent.google.com",
+    "docs.google.com",
+    "mega.nz",
+    "mega.io",
+    "dropbox.com",
+    "dropboxusercontent.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "onedrive.live.com",
+    "1drv.ms",
+    "sharepoint.com",
+    "catbox.moe",
+    "pixeldrain.com",
+    "recaptcha.net",
+    "hcaptcha.com",
+];
 
 static REQUEST: AtomicBool = AtomicBool::new(false);
 
@@ -104,9 +126,22 @@ fn https_host(uri: &str) -> Option<String> {
     ok.then_some(host)
 }
 
-/// Top-level pages and frames: https on the skin site (or its bot check) only.
+/// Top-level pages and frames: https on the skin site, its bot check, the skin file hosts and their captchas only. Google's
+/// captcha lives on www.google.com, which is allowed for its `/recaptcha/` path alone.
 pub fn navigation_allowed(uri: &str) -> bool {
-    https_host(uri).is_some_and(|h| SITE_HOSTS.iter().any(|s| h == *s || h.strip_suffix(s).is_some_and(|p| p.ends_with('.'))))
+    let Some(h) = https_host(uri) else { return false };
+    if h == "www.google.com" {
+        let u = uri.trim();
+        let path = u.get(8..).and_then(|r| r.find('/').map(|i| &r[i..])).unwrap_or("");
+        return path.starts_with("/recaptcha/");
+    }
+    SITE_HOSTS.iter().any(|s| h == *s || h.strip_suffix(s).is_some_and(|p| p.ends_with('.')))
+}
+
+/// The browser window's size on a monitor `width` x `height`: most of the screen (85 % by 88 %), never under 1280 x 800
+/// ([`centred`] still shrinks it to fit a smaller monitor).
+pub fn window_size(width: u32, height: u32) -> (u32, u32) {
+    ((width as u64 * 85 / 100).max(1280) as u32, (height as u64 * 88 / 100).max(800) as u32)
 }
 
 /// Why "Browse skins" opens the system browser instead of the window, or `None` when the window can open. `exclusive`: the game

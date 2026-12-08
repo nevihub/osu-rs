@@ -135,7 +135,7 @@ impl Game<'_, '_, '_> {
                 return self.system_browser(&format!("The skin site opened in your browser. {OSK}"));
             };
             let monitor = w.current_monitor().map_or((0, 0, 1920, 1080), |m| (m.position().x, m.position().y, m.size().width, m.size().height));
-            match sb::webview::Panel::open(hwnd, sb::centred(monitor, (1280, 800)), &profile, &downloads, sb::SKINS_URL) {
+            match sb::webview::Panel::open(hwnd, sb::centred(monitor, sb::window_size(monitor.2, monitor.3)), &profile, &downloads, sb::SKINS_URL) {
                 Ok(panel) => self.skin_panel.panel = Some(panel),
                 Err(e) => {
                     crate::diag_warn!("skin browser: {e}");
