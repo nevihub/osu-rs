@@ -9,9 +9,6 @@
 //! popover hides itself after a create/save. Escape hides it (`Popover.OnKeyDown`, through the popover's own handler).
 //!
 //! STRONG (read from the source, not compared with an oracle tree: the oracle's mod select has no preset column to click).
-// shortcut: the label and the box sit in a `Grid` whose label cell is a plain container (lazer's cell is the text flow itself), the sheared
-// buttons have hover colours and no press scale, and the description of a `LabelledTextBox` (alpha 0 and never set here) is not built;
-// upgrade when a ported `LabelledTextBox` exists for the settings' other users.
 
 use super::model::{Mod, ModType};
 use super::parts::{pad, PartsEnv};
@@ -129,12 +126,11 @@ fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, 
     tree.set_grid_dimensions(grid, &[Dimension::AUTO_SIZE], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED]);
     // the label cell: `OsuTextFlowContainer` with a bold font, `Padding = (Right 20, Vertical 10)`
     let cell = tree.add_grid_cell(grid, 0, 0, Kind::Container);
-    tree.set_auto_size_axes(cell, Axes::BOTH);
+    let tf = tree.make_text_flow(cell, "OsuTextFlowContainer");
+    tree.set_text_flow_auto_size_axes(tf, Axes::BOTH);
     tree.set_anchor(cell, Anchor::CENTRE_LEFT);
     tree.set_origin(cell, Anchor::CENTRE_LEFT);
     tree.set_padding(cell, pad(10.0, 20.0, 10.0, 0.0));
-    let tf = add_osu_text_flow(tree, cell);
-    tree.set_text_flow_auto_size_axes(tf, Axes::BOTH);
     osu_text_flow_add_text(tree, tf, label, &OsuFont::default_font(), Some(FontWeight::Bold));
     // the box's container: `Anchor = TopRight, Origin = TopRight, RelativeSizeAxes = X, AutoSizeAxes = Y`
     let holder = tree.add_grid_cell(grid, 0, 1, Kind::Container);
@@ -188,6 +184,14 @@ fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, 
             _ => false,
         }),
     );
+    // descriptionText: `OsuTextFlowContainer`, `RelativeSizeAxes = X`, `AutoSizeAxes = Y`, `Padding = (Bottom 10)`, `Alpha = 0`
+    let desc = add_osu_text_flow(tree, flow);
+    tree.set_relative_size_axes(desc.outer, Axes::X);
+    tree.set_width(desc.outer, 1.0);
+    tree.set_text_flow_auto_size_axes(desc, Axes::Y);
+    tree.set_padding(desc.outer, pad(0.0, 0.0, 10.0, 0.0));
+    tree.set_alpha(desc.outer, 0.0);
+    tree.set_colour(desc.outer, col(from_hex("ffdd55")));
     Field { view: RefCell::new(view), root: boxn }
 }
 

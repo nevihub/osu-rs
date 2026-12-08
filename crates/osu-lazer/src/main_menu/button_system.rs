@@ -257,11 +257,9 @@ impl ButtonSystem {
             // DailyChallengeButton: no room offline, so it stays contracted
             i.buttons_play[3].set_stays_contracted(tree, true);
             if config.grey_unavailable {
-                for b in [&i.buttons_top[1], &i.buttons_top[2], &i.buttons_play[1], &i.buttons_play[2], &i.buttons_play[3]].into_iter().chain(i.buttons_multi.iter()).chain(i.buttons_edit.iter()) {
+                for b in [&i.buttons_top[1], &i.buttons_top[2], &i.buttons_play[1], &i.buttons_play[2]].into_iter().chain(i.buttons_multi.iter()).chain(i.buttons_edit.iter()) {
                     b.set_disabled(tree, true);
                 }
-                // shortcut: the daily challenge button is shown (greyed) although lazer keeps it hidden without a room; upgrade when rooms exist
-                i.buttons_play[3].set_stays_contracted(tree, false);
             }
         }
         sys

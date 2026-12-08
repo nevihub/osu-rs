@@ -77,6 +77,8 @@ struct Inner {
     fountain_beat: RefCell<BeatSynced>,
     /// lazer: `samplePlaybackDisabled` while suspended: the fountains start no sound until the menu resumes.
     samples_disabled: Cell<bool>,
+    /// lazer: `host.IsActive`: the fountains start no sound while the window is in the background.
+    host_active: Cell<bool>,
     /// reports made outside a handler, until the host flushes them
     pending: RefCell<Pending>,
 }
@@ -159,6 +161,7 @@ impl MainMenuScreen {
             fountains: RefCell::new(fountains),
             fountain_beat: RefCell::new(BeatSynced::new(0.0)),
             samples_disabled: Cell::new(false),
+            host_active: Cell::new(true),
             pending: RefCell::new(Pending::default()),
         });
         let screen = MainMenuScreen(inner);
@@ -332,14 +335,18 @@ impl MainMenuScreen {
         // ApplyToBackground(Next), EnsurePlayingSomething: app side
     }
 
-    /// `KiaiMenuFountains.Update` (a `BeatSyncedContainer`): the effect point of the music at its clock. shortcut: the sounds always play
-    /// (lazer skips them while the window is in the background, `host.IsActive`); upgrade when the app tells the screen about focus.
+    /// lazer: `host.IsActive`: whether the game window is active/focused (kiai fountains skip SFX in the background).
+    pub fn set_window_active(&self, active: bool) {
+        self.0.host_active.set(active);
+    }
+
+    /// `KiaiMenuFountains.Update` (a `BeatSyncedContainer`): the effect point of the music at its clock (lazer skips sounds while `host.IsActive` is false).
     fn update_fountains(&self, tree: &mut Tree, src: &BeatSource, time: f64, rate: f64) {
         let i = &self.0;
         if let Some(f) = i.fountains.borrow_mut().as_mut() {
             let mut beat = i.fountain_beat.borrow_mut();
             beat.update(src, time, rate);
-            f.update(tree, time, beat.effect.kiai, beat.effect.time, src.clock_time, true, true);
+            f.update(tree, time, beat.effect.kiai, beat.effect.time, src.clock_time, true, i.host_active.get());
         }
         self.flush_fountain_sounds();
     }
@@ -522,5 +529,57 @@ mod transition_tests {
         tree.update();
         assert_eq!(tree.node(menu.node()).alpha, 0.0);
         assert_eq!(tree.node(buttons).position.x, -800.0);
+    }
+
+    #[test]
+    fn fountain_sounds_skip_when_window_is_inactive() {
+        let mut tree = Tree::new();
+        let mut input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let mut assets = Assets::load(std::path::Path::new(""));
+        let out = Outbox::default();
+        let logo = OsuLogo::new(&mut tree, &mut input, root, &mut assets, &out);
+        let menu = MainMenuScreen::build(&mut tree, &mut input, root, logo, &mut assets, &out, ScreenConfig {
+            menu: MenuConfig { grey_unavailable: false },
+            has_dialog_overlay: false,
+            hold_activation_delay: 200.0,
+            idle_timeout: None,
+        });
+        let tex = Texture::from_rgba("t", "resources", vec![255; 4 * 4], 2, 2, 2.0).expect("texture");
+        *menu.0.fountains.borrow_mut() = Some(KiaiFountains::add(&mut tree, menu.node(), FountainKind::Menu, tex));
+
+        let mut src = BeatSource {
+            clock_running: true,
+            effect_points: Some(vec![crate::main_menu::beat::EffectPoint { time: 1000.0, kiai: true }]),
+            clock_time: 1000.0,
+            ..Default::default()
+        };
+
+        menu.set_window_active(false);
+        menu.update(&mut tree, &src, &mut Pending::default(), None, 1000.0, 16.0);
+        assert!(menu.0.fountains.borrow().as_ref().unwrap().is_shooting(), "fountains still shoot visually in background");
+        assert!(
+            !menu.take_events().iter().any(|e| matches!(e, MainMenuEvent::Fountain(_))),
+            "no fountain SFX while window is inactive"
+        );
+
+        // leave kiai and re-enter with active window: SFX play
+        src.effect_points = Some(vec![
+            crate::main_menu::beat::EffectPoint { time: 1000.0, kiai: true },
+            crate::main_menu::beat::EffectPoint { time: 2000.0, kiai: false },
+            crate::main_menu::beat::EffectPoint { time: 3000.0, kiai: true },
+        ]);
+        src.clock_time = 2000.0;
+        menu.update(&mut tree, &src, &mut Pending::default(), None, 2000.0, 16.0);
+        let _ = menu.take_events();
+
+        menu.set_window_active(true);
+        src.clock_time = 3000.0;
+        menu.update(&mut tree, &src, &mut Pending::default(), None, 3000.0, 16.0);
+        assert!(
+            menu.take_events().iter().any(|e| matches!(e, MainMenuEvent::Fountain(crate::star_fountain::FountainSound::Shoot))),
+            "fountain SFX play when window is active"
+        );
     }
 }

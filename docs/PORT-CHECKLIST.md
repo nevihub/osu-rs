@@ -1,6 +1,6 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 112, PORTED 116, PARTIAL 28, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 112, PORTED 121, PARTIAL 23, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
 **PROVEN share of in-scope rows:** 43.8 % (112 of 256). Recount: `python -I tools/checklist_count.py`.
 
@@ -21,13 +21,13 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Main menu: Play (solo) button | PROVEN | `main_menu_slice.rs` |
 | Main menu: Options button | PROVEN | `main_menu_slice.rs` |
 | Main menu: Exit button | PORTED | `main_menu/button_system.rs` (`ButtonSystem`) |
-| Main menu: online buttons (multiplayer, daily challenge) | PARTIAL | `main_menu/button_system.rs:263`: "the daily challenge button is shown (greyed) although lazer keeps it hidden" |
+| Main menu: online buttons (multiplayer, daily challenge) | PORTED | `main_menu/button_system.rs`: offline the daily challenge button stays contracted as lazer's `DailyChallengeButton.UpdateState` does with no info; multiplayer and playlists greyed; test `the_buttons_this_client_cannot_serve_are_greyed_and_do_nothing` |
 | Main menu: button hover and click sounds | PORTED | `main_menu/button.rs`, `hover.rs` |
 | Main menu: button hover and fade animation | PORTED | `main_menu/button.rs` |
 | Main menu: side flashes | PORTED | `main_menu/misc.rs` (`MenuSideFlashes`) |
 | Main menu: hold-to-exit overlay | PROVEN | `hold_oracle.rs` (golden `hold-button`) |
 | Main menu: background dim and blur | PORTED | same `Background` path, blur sigma matches lazer at 1366x768 and 1920x1080: `lazer_select.rs` `the_background_matches_lazers_blurred_background` against `ui/background-blur-{768,big}`; the main menu screen itself is not compared |
-| Main menu: kiai fountains | PARTIAL | `main_menu/screen.rs:329`: "the sounds always play" |
+| Main menu: kiai fountains | PORTED | `main_menu/screen.rs`: the sounds play only while the window is active (`host.IsActive` in `KiaiMenuFountains`); test `fountain_sounds_skip_when_window_is_inactive` |
 | Main menu: online banner and supporter display | OUT | online (not ported) |
 | Main menu: keyboard navigation | PORTED | `main_menu/button_system.rs` |
 | Main menu: menu cursor size and rotation | PORTED | `lazer_menu.rs`, `lazer_flow.rs` (`CursorRotation`) |
@@ -38,7 +38,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 |---|---|---|
 | Carousel: scroll and drag | PROVEN | `song_select_drag.rs` (`ui/events/song-select-drag.json`) |
 | Carousel: beatmap set and difficulty panels | PORTED | `song_select/panel.rs`, `panel_set.rs` |
-| Carousel: grouping | PARTIAL | `song_select/grouping.rs:167`: "the title tie-break is the ordinal compare ignoring case (lazer's culture compare)" |
+| Carousel: grouping | PARTIAL | `song_select/grouping.rs`: the title tie-break approximates .NET `CurrentCulture` compare (accents, symbols, kana, CJK) with a hand table, not checked against .NET (shortcut note) |
 | Carousel: filter runs at once | PORTED | `song_select/carousel.rs:13` (screen applies the 100 ms debounce) |
 | Search box | PROVEN | `song_select_search.rs` (`ui/events/song-select-search.json`) |
 | Search keys (text box editing) | PROVEN | `song_select_search_keys.rs` (`text-box-keys/events/song-select-search-keys.json`) |
@@ -46,7 +46,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Filter controls (star rating, mode, sort) | PORTED | `song_select/filter_control.rs`; index `FilterControl.cs` |
 | Sort and group dropdown | PROVEN | `song_select_dropdown.rs` (`ui/events/song-select-dropdown.json`) |
 | Collections filter | PORTED | `song_select/filter_control.rs`: saved by collection ID (`SongSelectCollectionFilter`), restored on start, a removed one falls back to All beatmaps; host test `song_select_collections.rs`, no oracle reopen scenario yet |
-| Details: beatmap metadata (genre, language) | PARTIAL | `song_select/details_metadata.rs:14`: "show '-' at once (lazer shows a spinner until its lookup answers)" |
+| Details: beatmap metadata (genre, language) | PORTED | `song_select/details_metadata.rs`: a set with an online ID shows lazer's loading spinners until the offline lookup answers "-"; a local set shows "-" at once; test `offline_lookup_shows_spinner_then_dash_for_online_id_and_dash_at_once_for_local` |
 | Details: beatmap statistics (stars, BPM, length) | PROVEN | `song_select_details.rs` (`ui/events/song-select-details.json`) |
 | Details: personal best bar and row fade-in | PORTED | rows fade in (`details.rs` `rebuild_rows`); the bar never shows offline (STRONG: `LeaderboardManager` Local passes a null `UserScore`); no oracle timing capture yet |
 | Details: leaderboard scope dropdown | PARTIAL | `song_select/details.rs:11`: "the online scopes are listed but cannot work offline" |
@@ -60,7 +60,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Wedge: title marquee | PROVEN | `song_select_marquee.rs` (golden `song-select-marquee/oracle.json`, map `long-title.osu`: title and artist marquee boxes at 800 to 8000 ms within 0.5 px) |
 | Beatmap background | PROVEN | blur sigma matches lazer at 1366x768 and 1920x1080: `lazer_select.rs` `the_background_matches_lazers_blurred_background` against `ui/background-blur-{768,big}` |
 | Beatmap pulse box (beat sync) | PORTED | `song_select/slice.rs` (`PulsatingBox`) |
-| No-results placeholder | PARTIAL | `song_select/placeholder.rs:83`: "the links ... are plain text" |
+| No-results placeholder | PORTED | `song_select/placeholder.rs`: lazer's text and links with hover colours; local links change the criteria, "searching online" does nothing offline; test `offline_suggestions_dispatch_only_their_own_action` |
 | Preview music after selection rests | PARTIAL | `menu_screen.rs:50`: "stable's own rest time was not measured; 150 ms" (stable path; lazer path not separately checked) |
 | Clear scores dialog | PORTED | index: `BeatmapClearScoresDialog.cs` to `menu_screen.rs` |
 | Collections screen | PORTED | `song_select_collections.rs` (no golden) |
@@ -76,7 +76,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Mod panels and incompatibility dimming | PORTED | `mod_select/parts.rs` (`IncompatibilityDisplayingModPanel`) |
 | Mod settings rows | PORTED | `mod_select/model.rs` `setting_description` (AC, BR, WU/WD, MU, NS overrides; unit test `setting_descriptions_follow_the_mods_overrides`, STRONG: read from lazer's `SettingDescription`, no oracle capture) |
 | Preset column | PORTED | `mod_select/preset_column.rs`, `preset_tooltip.rs`, `add_preset.rs` (`EditPresetPopover`): search filter, tooltip, edit of own presets (lazer presets read-only); host tests in `mod_select_presets.rs`, no oracle slice for the column |
-| Add preset popover | PARTIAL | `mod_select/add_preset.rs:11`: "the label and the box sit in a `Grid` whose label cell is a plain container" |
+| Add preset popover | PORTED | `mod_select/add_preset.rs`: `LabelledTextBox` label cell is an `OsuTextFlowContainer` with the hidden description text, as `LabelledDrawable`; structure asserted in `mod_select_presets.rs` |
 | Footer: rate and star rating counters | PORTED | `mod_select/footer.rs`: BPM and attribute values roll (250 ms, OutQuad); the star rating is the map's own as in lazer's `BeatmapAttributesDisplay` (STRONG; no oracle capture of a roll) |
 | Attributes tooltip (rate) | PORTED | `mod_select/model.rs` `rate_of` = `ModUtils.CalculateRateWithMods` over every rate mod (test `rate_multiplies_every_rate_mod`) |
 | Mod hotkeys | PORTED | `mod_select/overlay.rs` (`ModColumn.OnKeyDown`, Sequential and Classic handlers, `ModSelectHotkeyStyle` setting default Sequential in the settings panel); tests `overlay::hotkey_tests::*` (key tables parsed from the lazer source), `mod_select_hotkeys::*` (a press toggles or cycles the right mod, Ctrl/Alt block). No oracle golden, so not PROVEN |

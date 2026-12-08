@@ -164,9 +164,177 @@ pub fn define_group(mode: GroupMode, set: &SetInfo, diff: &DifficultyInfo, rank:
 }
 
 /// `OrderBy(g => g.Group.Order).ThenBy(g => g.Group.Title.ToString())`
-// shortcut: the title tie-break is the ordinal compare ignoring case (lazer's culture compare); upgrade with a collation table.
+///
+/// .NET's `Comparer<string>.Default` uses `StringComparison.CurrentCulture`: symbols before digits before letters,
+/// accent-insensitive primary comparison (diacritics as secondary, lowercase before uppercase as tertiary), and
+/// kana/CJK after Latin.
+// shortcut: a hand-made approximation of ICU root collation (a table of Latin letters with diacritics, kana and CJK ranges), not
+// checked against .NET; upgrade with an oracle that sorts a list of real titles with `Comparer<string>.Default`.
 pub fn compare_defs(a: &GroupDef, b: &GroupDef) -> Ordering {
-    a.order.cmp(&b.order).then_with(|| super::filter::ordinal_sort_by_case(&a.title, &b.title))
+    a.order.cmp(&b.order).then_with(|| culture_compare(&a.title, &b.title))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct CollationWeight {
+    /// 0 = whitespace/punctuation/symbol, 1 = digit, 2 = Latin, 3 = Kana, 4 = CJK, 5 = other
+    category: u8,
+    primary: u32,
+    secondary: u16,
+    tertiary: u8,
+}
+
+fn latin_fold(c: char) -> Option<(char, u16, u8)> {
+    // (base_ascii_lower, diacritic_rank, case_width: 0=lower, 1=upper, 2=fullwidth_lower, 3=fullwidth_upper)
+    let (base, dia, case) = match c {
+        'a'..='z' => (c, 0, 0),
+        'A'..='Z' => (c.to_ascii_lowercase(), 0, 1),
+        '０'..='９' => return None,
+        'ａ'..='ｚ' => ((c as u32 - 'ａ' as u32 + 'a' as u32) as u8 as char, 0, 2),
+        'Ａ'..='Ｚ' => ((c as u32 - 'Ａ' as u32 + 'a' as u32) as u8 as char, 0, 3),
+        'à' | 'À' => ('a', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'á' | 'Á' => ('a', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'â' | 'Â' => ('a', 3, if c.is_uppercase() { 1 } else { 0 }),
+        'ã' | 'Ã' => ('a', 4, if c.is_uppercase() { 1 } else { 0 }),
+        'ä' | 'Ä' => ('a', 5, if c.is_uppercase() { 1 } else { 0 }),
+        'å' | 'Å' => ('a', 6, if c.is_uppercase() { 1 } else { 0 }),
+        'ā' | 'Ā' => ('a', 7, if c.is_uppercase() { 1 } else { 0 }),
+        'ă' | 'Ă' => ('a', 8, if c.is_uppercase() { 1 } else { 0 }),
+        'ą' | 'Ą' => ('a', 9, if c.is_uppercase() { 1 } else { 0 }),
+        'ç' | 'Ç' => ('c', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ć' | 'Ć' => ('c', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'ĉ' | 'Ĉ' => ('c', 3, if c.is_uppercase() { 1 } else { 0 }),
+        'č' | 'Č' => ('c', 4, if c.is_uppercase() { 1 } else { 0 }),
+        'ď' | 'Ď' => ('d', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'đ' | 'Đ' | 'ð' | 'Ð' => ('d', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'è' | 'È' => ('e', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'é' | 'É' => ('e', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'ê' | 'Ê' => ('e', 3, if c.is_uppercase() { 1 } else { 0 }),
+        'ë' | 'Ë' => ('e', 4, if c.is_uppercase() { 1 } else { 0 }),
+        'ē' | 'Ē' => ('e', 5, if c.is_uppercase() { 1 } else { 0 }),
+        'ě' | 'Ě' => ('e', 6, if c.is_uppercase() { 1 } else { 0 }),
+        'ę' | 'Ę' => ('e', 7, if c.is_uppercase() { 1 } else { 0 }),
+        'ğ' | 'Ğ' => ('g', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ì' | 'Ì' => ('i', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'í' | 'Í' => ('i', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'î' | 'Î' => ('i', 3, if c.is_uppercase() { 1 } else { 0 }),
+        'ï' | 'Ï' => ('i', 4, if c.is_uppercase() { 1 } else { 0 }),
+        'ī' | 'Ī' => ('i', 5, if c.is_uppercase() { 1 } else { 0 }),
+        'ı' => ('i', 6, 0),
+        'İ' => ('i', 6, 1),
+        'ł' | 'Ł' => ('l', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ñ' | 'Ñ' => ('n', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ń' | 'Ń' => ('n', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'ň' | 'Ň' => ('n', 3, if c.is_uppercase() { 1 } else { 0 }),
+        'ò' | 'Ò' => ('o', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ó' | 'Ó' => ('o', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'ô' | 'Ô' => ('o', 3, if c.is_uppercase() { 1 } else { 0 }),
+        'õ' | 'Õ' => ('o', 4, if c.is_uppercase() { 1 } else { 0 }),
+        'ö' | 'Ö' => ('o', 5, if c.is_uppercase() { 1 } else { 0 }),
+        'ø' | 'Ø' => ('o', 6, if c.is_uppercase() { 1 } else { 0 }),
+        'ō' | 'Ō' => ('o', 7, if c.is_uppercase() { 1 } else { 0 }),
+        'ř' | 'Ř' => ('r', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ś' | 'Ś' => ('s', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ŝ' | 'Ŝ' => ('s', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'ş' | 'Ş' => ('s', 3, if c.is_uppercase() { 1 } else { 0 }),
+        'š' | 'Š' => ('s', 4, if c.is_uppercase() { 1 } else { 0 }),
+        'ť' | 'Ť' => ('t', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ù' | 'Ù' => ('u', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ú' | 'Ú' => ('u', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'û' | 'Û' => ('u', 3, if c.is_uppercase() { 1 } else { 0 }),
+        'ü' | 'Ü' => ('u', 4, if c.is_uppercase() { 1 } else { 0 }),
+        'ū' | 'Ū' => ('u', 5, if c.is_uppercase() { 1 } else { 0 }),
+        'ů' | 'Ů' => ('u', 6, if c.is_uppercase() { 1 } else { 0 }),
+        'ý' | 'Ý' => ('y', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ÿ' | 'Ÿ' => ('y', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'ź' | 'Ź' => ('z', 1, if c.is_uppercase() { 1 } else { 0 }),
+        'ż' | 'Ż' => ('z', 2, if c.is_uppercase() { 1 } else { 0 }),
+        'ž' | 'Ž' => ('z', 3, if c.is_uppercase() { 1 } else { 0 }),
+        _ => return None,
+    };
+    Some((base, dia, case))
+}
+
+fn is_combining_mark(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}')
+}
+
+fn is_symbol_or_punct(c: char) -> bool {
+    c.is_ascii_whitespace()
+        || c.is_ascii_punctuation()
+        || matches!(
+            c,
+            '\u{00A0}'..='\u{00BF}'
+                | '\u{2000}'..='\u{2BFF}' // general punctuation, arrows, math, box drawing, misc symbols, dingbats
+                | '\u{3000}'..='\u{303F}' // CJK symbols & punctuation (「」『』、。〜)
+                | '\u{FF01}'..='\u{FF0F}'
+                | '\u{FF1A}'..='\u{FF20}'
+                | '\u{FF3B}'..='\u{FF40}'
+                | '\u{FF5B}'..='\u{FF65}'
+        )
+}
+
+fn collation_keys(s: &str) -> Vec<CollationWeight> {
+    let mut keys: Vec<CollationWeight> = Vec::with_capacity(s.len());
+    for c in s.chars() {
+        if is_combining_mark(c) {
+            if let Some(last) = keys.last_mut() {
+                last.secondary = last.secondary.saturating_add(1 + (c as u32 - 0x0300) as u16);
+            }
+            continue;
+        }
+        if let Some((base, dia, case)) = latin_fold(c) {
+            keys.push(CollationWeight { category: 2, primary: base as u32, secondary: dia, tertiary: case });
+        } else if c.is_ascii_digit() {
+            keys.push(CollationWeight { category: 1, primary: c as u32, secondary: 0, tertiary: 0 });
+        } else if ('０'..='９').contains(&c) {
+            keys.push(CollationWeight { category: 1, primary: '0' as u32 + (c as u32 - '０' as u32), secondary: 0, tertiary: 2 });
+        } else if ('\u{3041}'..='\u{3096}').contains(&c) {
+            // Hiragana (gojuon order)
+            keys.push(CollationWeight { category: 3, primary: c as u32 - 0x3040, secondary: 0, tertiary: 0 });
+        } else if ('\u{30A1}'..='\u{30F6}').contains(&c) {
+            // Katakana (same gojuon primary weight, secondary = 1 after Hiragana)
+            keys.push(CollationWeight { category: 3, primary: c as u32 - 0x30A0, secondary: 1, tertiary: 0 });
+        } else if ('\u{3400}'..='\u{4DBF}').contains(&c) || ('\u{4E00}'..='\u{9FFF}').contains(&c) {
+            // CJK Unified Ideographs
+            keys.push(CollationWeight { category: 4, primary: c as u32, secondary: 0, tertiary: 0 });
+        } else if is_symbol_or_punct(c) {
+            keys.push(CollationWeight { category: 0, primary: c as u32, secondary: 0, tertiary: 0 });
+        } else {
+            keys.push(CollationWeight { category: 5, primary: c as u32, secondary: 0, tertiary: 0 });
+        }
+    }
+    keys
+}
+
+/// Culture-style string comparison matching .NET's `StringComparison.CurrentCulture` closely for real beatmap titles.
+pub fn culture_compare(a: &str, b: &str) -> Ordering {
+    let ka = collation_keys(a);
+    let kb = collation_keys(b);
+    // Primary pass
+    for (x, y) in ka.iter().zip(kb.iter()) {
+        let ord = (x.category, x.primary).cmp(&(y.category, y.primary));
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    if ka.len() != kb.len() {
+        return ka.len().cmp(&kb.len());
+    }
+    // Secondary pass (diacritics / kana form)
+    for (x, y) in ka.iter().zip(kb.iter()) {
+        let ord = x.secondary.cmp(&y.secondary);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    // Tertiary pass (case / width: lowercase before uppercase)
+    for (x, y) in ka.iter().zip(kb.iter()) {
+        let ord = x.tertiary.cmp(&y.tertiary);
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    a.cmp(b)
 }
 
 fn alphabetically(name: &str) -> GroupDef {
@@ -319,5 +487,47 @@ mod tests {
         assert_eq!(by_date(now - 3 * 86_400_000, now).title, "Last week");
         assert_eq!(by_date(now - 45 * 86_400_000, now).title, "1 month ago");
         assert_eq!(by_date(now - 400 * 86_400_000, now).title, "Over 5 months ago");
+    }
+
+    #[test]
+    fn compare_defs_uses_culture_tie_break_for_accents_symbols_and_japanese() {
+        let mut titles = [
+            "東方Project",
+            "café",
+            "Cafe",
+            "cafe",
+            "アイドルマスター",
+            "あいどる",
+            "11eyes",
+            "-Original-",
+            "★",
+            "Zebra",
+            "école",
+            "apple",
+        ];
+        let mut defs: Vec<GroupDef> = titles.iter().map(|t| GroupDef::new(0, *t)).collect();
+        defs.sort_by(compare_defs);
+        let sorted: Vec<&str> = defs.iter().map(|d| d.title.as_str()).collect();
+        assert_eq!(
+            sorted,
+            [
+                "-Original-",
+                "★",
+                "11eyes",
+                "apple",
+                "cafe",
+                "Cafe",
+                "café",
+                "école",
+                "Zebra",
+                "あいどる",
+                "アイドルマスター",
+                "東方Project",
+            ]
+        );
+        // NFD combining accent sorts with NFC accented letter, after unaccented
+        assert_eq!(culture_compare("cafe", "cafe\u{0301}"), Ordering::Less);
+        assert_eq!(culture_compare("cafe\u{0301}", "cafz"), Ordering::Less);
+        let _ = &mut titles;
     }
 }

@@ -346,6 +346,10 @@ impl LazerMenu {
         self.screen.set_song(&mut self.tree, title, artist);
     }
 
+    pub fn set_window_active(&mut self, active: bool) {
+        self.screen.set_window_active(active);
+    }
+
     pub fn resize(&mut self, w: f32, h: f32) {
         let size = v2(w, h);
         if size == self.size {

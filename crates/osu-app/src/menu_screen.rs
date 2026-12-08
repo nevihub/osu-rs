@@ -2336,6 +2336,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 if let Some(run) = self.flow.loader.as_mut() {
                     run.set_window_active(active);
                 }
+                if let Some(m) = self.lazer_menu.as_mut() {
+                    m.set_window_active(active);
+                }
             }
             WindowEvent::MouseInput { state, button, .. } if self.flow_active() => {
                 let b = match button {

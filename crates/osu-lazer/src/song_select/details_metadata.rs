@@ -11,7 +11,6 @@
 //! their children (the graphs and rating bars) never show without an online beatmap. Upgrade with the online data.
 //! shortcut: the "..." overflow button of a `TagsLine` highlights and flashes but opens no popover (`TagsOverflowPopover`); the hidden tags are
 //! not listed anywhere. Upgrade when the screen hosts a popover for it.
-//! shortcut: the genre and language show "-" at once (lazer shows a spinner until its lookup answers, which it does offline in the first frames).
 
 use super::details::DetailsEvent;
 use super::filter_control::{rel, wedge_background};
@@ -45,6 +44,8 @@ pub struct MetadataData {
     /// `DateSubmitted` / `DateRanked` (ms since 1970)
     pub submitted_ms: Option<i64>,
     pub ranked_ms: Option<i64>,
+    /// `BeatmapSetInfo.OnlineID` (`< 0` completes offline lookup synchronously; `>= 0` shows spinner until lookup completes)
+    pub online_id: i32,
 }
 
 #[derive(Clone)]
@@ -318,6 +319,16 @@ impl MetadataDisplay {
         tree.set_text(self.content_text, text);
     }
 
+    fn set_loading(&mut self, tree: &mut Tree, input: &mut InputManager, env: &Env, sink: &Sink) {
+        self.clear(tree, input, env, sink);
+        tree.set_alpha(self.loading, 1.0);
+    }
+
+    fn finish_loading_text(&mut self, tree: &mut Tree, text: &str) {
+        tree.set_alpha(self.loading, 0.0);
+        tree.set_text(self.content_text, text);
+    }
+
     fn set_link(&mut self, tree: &mut Tree, input: &mut InputManager, env: &Env, sink: &Sink, text: &str, action: LinkAction) {
         self.clear(tree, input, env, sink);
         tree.set_text(self.link_text, text);
@@ -362,6 +373,7 @@ pub struct MetadataWedge {
     user_tags: MetadataDisplay,
     mapper_tags: MetadataDisplay,
     sink: Sink,
+    lookup_pending: bool,
 }
 
 impl MetadataWedge {
@@ -472,6 +484,7 @@ impl MetadataWedge {
             user_tags,
             mapper_tags,
             sink,
+            lookup_pending: false,
         }
     }
 
@@ -505,9 +518,16 @@ impl MetadataWedge {
         }
         self.submitted.set_date(tree, input, env, &sink, data.submitted_ms);
         self.ranked.set_date(tree, input, env, &sink, data.ranked_ms);
-        // updateOnlineDisplay: `onlineLookupResult.Value.Result == null`
-        self.genre.set_text(tree, input, env, &sink, "-");
-        self.language.set_text(tree, input, env, &sink, "-");
+        // updateOnlineDisplay: `online_id < 0` completes synchronously with no result; otherwise show spinner until the offline lookup answers
+        if data.online_id < 0 {
+            self.lookup_pending = false;
+            self.genre.set_text(tree, input, env, &sink, "-");
+            self.language.set_text(tree, input, env, &sink, "-");
+        } else {
+            self.lookup_pending = true;
+            self.genre.set_loading(tree, input, env, &sink);
+            self.language.set_loading(tree, input, env, &sink);
+        }
         // updateUserTags
         if data.user_tags.is_empty() {
             tree.apply_op(self.user_tags.root, Op::FadeOut { duration: TRANSITION_DURATION, easing: Easing::OutQuint });
@@ -523,11 +543,64 @@ impl MetadataWedge {
     }
 
     pub fn update(&mut self, tree: &mut Tree) {
+        if self.lookup_pending {
+            self.lookup_pending = false;
+            self.genre.finish_loading_text(tree, "-");
+            self.language.finish_loading_text(tree, "-");
+        }
         for w in self.wrappers.clone() {
             update_shear_aligning(tree, w);
         }
         for d in [&mut self.creator, &mut self.source, &mut self.genre, &mut self.language, &mut self.submitted, &mut self.ranked, &mut self.user_tags, &mut self.mapper_tags] {
             d.update(tree);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::theme::OverlayColourProvider;
+
+    fn test_env() -> Env {
+        Env {
+            glyphs: Default::default(),
+            circulars: Default::default(),
+            hover_playback: Default::default(),
+            provider: OverlayColourProvider::BLUE,
+            mod_icons: Default::default(),
+        }
+    }
+
+    fn text_of(tree: &Tree, id: NodeId) -> &str {
+        tree.node(id).text.as_ref().map(|t| t.text.as_str()).unwrap_or("")
+    }
+
+    #[test]
+    fn offline_lookup_shows_spinner_then_dash_for_online_id_and_dash_at_once_for_local() {
+        let mut tree = Tree::new();
+        let mut input = InputManager::new();
+        let root = tree.root();
+        let env = test_env();
+        let mut wedge = MetadataWedge::build(&mut tree, &mut input, root, &env);
+
+        // OnlineID >= 0: spinner is shown while lookup is in progress, then "-" once offline lookup completes on update
+        wedge.set_data(&mut tree, &mut input, &env, &MetadataData { creator: "c".into(), online_id: 123, ..Default::default() });
+        assert_eq!(tree.node(wedge.genre.loading).alpha, 1.0);
+        assert_eq!(tree.node(wedge.language.loading).alpha, 1.0);
+        assert_eq!(text_of(&tree, wedge.genre.content_text), "");
+
+        wedge.update(&mut tree);
+        assert_eq!(tree.node(wedge.genre.loading).alpha, 0.0);
+        assert_eq!(tree.node(wedge.language.loading).alpha, 0.0);
+        assert_eq!(text_of(&tree, wedge.genre.content_text), "-");
+        assert_eq!(text_of(&tree, wedge.language.content_text), "-");
+
+        // OnlineID < 0: completes synchronously with "-"
+        wedge.set_data(&mut tree, &mut input, &env, &MetadataData { creator: "c".into(), online_id: -1, ..Default::default() });
+        assert_eq!(tree.node(wedge.genre.loading).alpha, 0.0);
+        assert_eq!(tree.node(wedge.language.loading).alpha, 0.0);
+        assert_eq!(text_of(&tree, wedge.genre.content_text), "-");
+        assert_eq!(text_of(&tree, wedge.language.content_text), "-");
     }
 }

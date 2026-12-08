@@ -433,6 +433,7 @@ impl SongSelectScreen {
                 user_tags: set.user_tags.clone(),
                 submitted_ms: set.date_submitted_ms,
                 ranked_ms: set.date_ranked_ms,
+                online_id: set.online_id,
             });
             let mut data = super::wedge::WedgeData::from_set(set, diff, c, sl, sp);
             data.stars = self.model.shown_stars(s, d);
@@ -462,7 +463,8 @@ impl SongSelectScreen {
         match self.placeholder.take_action() {
             Some(super::placeholder::Action::ClearSearch) => self.filter.set_search_text(tree, ""),
             Some(super::placeholder::Action::ResetStarDifficulty) => self.filter.reset_star_difficulty(tree),
-            None => {}
+            // offline with no API: beatmap listing / online search is not opened
+            Some(super::placeholder::Action::SearchOnline) | None => {}
         }
         // the criteria the controls made
         if self.filter.take_dirty() {

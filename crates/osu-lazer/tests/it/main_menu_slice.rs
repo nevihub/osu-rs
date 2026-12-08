@@ -298,10 +298,12 @@ fn the_buttons_this_client_cannot_serve_are_greyed_and_do_nothing() {
     let Some(s) = run(&script, 3400.0, true) else { return };
     assert_eq!(s.screen.buttons().state(), ButtonSystemState::TopLevel);
     assert_eq!(count(&s, |e| matches!(e, MainMenuEvent::Solo | MainMenuEvent::Settings | MainMenuEvent::ExitStarted)), 0);
-    // multi, playlists and the daily challenge are greyed in the submenu, and solo is not
+    // multi and playlists are greyed in the submenu, solo is not, and daily challenge stays contracted (hidden offline)
     let Some(script) = then_click(&open(), 2400.0, PLAY, true) else { return };
     let Some(s) = run(&script, 3400.0, true) else { return };
     assert_eq!(s.screen.buttons().state(), ButtonSystemState::Play);
-    let greyed: Vec<bool> = s.screen.buttons().buttons().iter().map(|b| b.disabled()).collect();
-    assert!(greyed[6] && greyed[7] && greyed[8] && !greyed[SOLO], "greyed: {greyed:?}");
+    let buttons = s.screen.buttons().buttons();
+    let greyed: Vec<bool> = buttons.iter().map(|b| b.disabled()).collect();
+    assert!(greyed[7] && greyed[8] && !greyed[SOLO], "greyed: {greyed:?}");
+    assert_eq!(buttons[6].state(), osu_lazer::main_menu::button::ButtonState::Contracted, "daily challenge stays hidden offline");
 }

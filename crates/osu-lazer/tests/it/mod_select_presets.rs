@@ -133,7 +133,19 @@ fn preset_panels_select_add_and_delete() {
     // the add button opens `AddPresetPopover`: nothing is saved until it is told to
     let events = click(&mut h, &mut t, add, MouseButton::Left);
     assert_eq!(own_names(&events), None);
-    assert_eq!(find(&h.tree, h.tree.root(), "AddPresetPopover").len(), 1);
+    let popovers = find(&h.tree, h.tree.root(), "AddPresetPopover");
+    assert_eq!(popovers.len(), 1);
+    let labelled = find(&h.tree, popovers[0], "LabelledTextBox");
+    assert_eq!(labelled.len(), 2);
+    for ltb in labelled {
+        let cells = find(&h.tree, ltb, "CellContainer");
+        assert_eq!(cells.len(), 2);
+        let label_cell_child = h.tree.node(cells[0]).children[0];
+        assert_eq!(h.tree.node(label_cell_child).type_name, Some("OsuTextFlowContainer"), "grid label cell is OsuTextFlowContainer directly");
+        let tfs = find(&h.tree, ltb, "OsuTextFlowContainer");
+        assert_eq!(tfs.len(), 2, "label + hidden description OsuTextFlowContainer");
+        assert_eq!(h.tree.node(tfs[1]).alpha, 0.0);
+    }
     // the create button is disabled while the name is blank: Enter does nothing
     h.key(HostKey::Enter, true);
     h.key(HostKey::Enter, false);
