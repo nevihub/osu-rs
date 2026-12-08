@@ -52,6 +52,7 @@ pub mod menu_cursor;
 pub mod lazer_volume;
 pub mod track_fx;
 pub mod lazer_play;
+pub mod lazer_replay;
 pub mod beat_sounds;
 pub mod lazer_select;
 pub mod legacy;

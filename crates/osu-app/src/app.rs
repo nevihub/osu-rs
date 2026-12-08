@@ -218,6 +218,11 @@ pub(crate) struct App {
     offset_store: OffsetStore,
     /// Alt is down (Alt and Plus or Minus change the beatmap offset).
     alt: bool,
+    /// Control is held (lazer's `ToggleReplaySettings` is Ctrl+H).
+    ctrl: bool,
+    /// lazer's replay overlay (see [`crate::lazer_replay`]), built when a replay is watched under Presentation=Lazer.
+    replay_menus: Option<crate::lazer_replay::ReplayMenus>,
+    replay_message: Option<osu_lazer::replay_overlay::ReplayMessage>,
     /// Length of the music in ms: an estimate until `music_complete`.
     music_ms: f64,
     /// Slider meshes being tessellated on worker threads for this map (see [`crate::prewarm`]).
@@ -539,13 +544,29 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         None => None,
     };
     play_mode.set_replaying(replay.is_some());
-    // lazer: ReplayPlayer's `ScrollingMessage`: "Watching <user> play <title> on <date>"
-    // shortcut: shown as the play's notice for a few seconds, not as lazer's scrolling `ReplayOverlay` message; the date is a plain `yyyy-mm-dd hh:mm`
-    if let Some(p) = args.replay.as_ref().filter(|p| !args.auto && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osr")))
-        && let Ok(osr) = crate::replays::read(p)
-    {
-        let date = crate::lazer_flow::local_date(osr.date_ms()).map(|d| format!(" on {:04}-{:02}-{:02} {:02}:{:02}", d.year, d.month, d.day, d.hour, d.minute)).unwrap_or_default();
-        startup_notice = Some(format!("Watching {} play {}{date}", osr.username, loaded.title));
+    // lazer: ReplayPlayer.load: `ReplayOverlay.SetMessage(new ScrollingMessage(...))`, "Watching <user> play <title> on <date>" (Auto mod: the
+    // `ModCreatedUser` "autoplay", played now). The lazer presentation scrolls it (`lazer_replay`); the stable one shows it as a notice.
+    // shortcut: the date uses the current local offset (see `lazer_flow::local_date`)
+    let replay_message = {
+        let who_when = if args.auto {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            Some(("autoplay".to_string(), now))
+        } else {
+            args.replay
+                .as_ref()
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osr")))
+                .and_then(|p| crate::replays::read(p).ok())
+                .map(|osr| (osr.username.clone(), osr.date_ms()))
+        };
+        who_when.map(|(username, date_ms)| {
+            let date = crate::lazer_flow::local_date(date_ms)
+                .map(|d| osu_lazer::replay_overlay::played_on_text(d.year, d.month, d.day, d.hour, d.minute, crate::settings::prefer_24_hour()))
+                .unwrap_or_default();
+            osu_lazer::replay_overlay::ReplayMessage { username, title: loaded.title.clone(), date }
+        })
+    };
+    if let Some(m) = replay_message.as_ref().filter(|_| !crate::lazer_select::wanted() && !args.auto) {
+        startup_notice = Some(format!("Watching {} play {}{}", m.username, m.title, if m.date.is_empty() { String::new() } else { format!(" on {}", m.date) }));
     }
     play_mode.set_enforce_fail(args.enforce_fail());
     play_mode.set_fail_conditions(args.extras.fail_conditions());
@@ -651,6 +672,9 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         board_ver: 0,
         offset_store,
         alt: false,
+        ctrl: false,
+        replay_menus: None,
+        replay_message,
         music_ms: info.duration_ms,
         prewarm,
         skin_failed: false,
@@ -1217,6 +1241,14 @@ impl App {
         if matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
             self.alt = pressed;
         }
+        if matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight) {
+            self.ctrl = pressed;
+        }
+        // lazer: ReplayOverlay.OnPressed(GlobalAction.ToggleReplaySettings): Ctrl+H
+        if pressed && !repeat && code == KeyCode::KeyH && self.ctrl && self.screen == PlayPhase::Play && let Some(m) = self.replay_menus.as_mut() {
+            m.toggle_settings();
+            return;
+        }
         // With the raw input thread, Z and X come from it (stamped when Windows reported them), not from here.
         if self.raw.is_none() {
             // hook (options/overlay): the two keys are the ones in the settings (Z and X unless rebound)
@@ -1520,6 +1552,57 @@ impl App {
         }
     }
 
+    /// One frame of lazer's replay overlay (built on first use) and what its buttons chose.
+    fn tick_replay_overlay(&mut self) {
+        use osu_lazer::replay_overlay::{seek_target, ReplayOverlayEvent};
+        if self.replay.is_none() || !self.play || !matches!(self.screen, PlayPhase::Play | PlayPhase::Pause) || !crate::lazer_select::wanted() {
+            return;
+        }
+        if self.replay_menus.is_none() {
+            let (Some(assets), Some(r), Some(message)) = (crate::skin::asset_dir(), self.renderer.as_ref(), self.replay_message.as_ref()) else { return };
+            let (w, h) = r.size();
+            let fonts = match crate::lazer_select::read_fonts(&assets) {
+                Ok(f) => f,
+                Err(e) => {
+                    crate::diag_warn!("replay overlay: {e}");
+                    self.replay_message = None;
+                    return;
+                }
+            };
+            // lazer: OsuSetting.ReplaySettingsOverlay defaults to true
+            self.replay_menus = Some(crate::lazer_replay::ReplayMenus::new(fonts, &assets, [w as f32, h as f32], message, true));
+        }
+        let Some(mut m) = self.replay_menus.take() else { return };
+        m.sync(self.rate, self.paused);
+        let events = m.frame(self.lazer_hud.as_ref().and_then(|h| h.top_right_bottom()));
+        self.replay_menus = Some(m);
+        if self.screen != PlayPhase::Play {
+            return;
+        }
+        for e in events {
+            match e {
+                // lazer: ReplayPlayer.SeekInDirection
+                ReplayOverlayEvent::Seek(a) => {
+                    let to = seek_target(self.map_time(), a, self.pf.end_ms());
+                    self.seek_to(to);
+                }
+                // lazer: ReplayPlayer.StepFrame: stops the clock, then seeks to the neighbouring frame
+                ReplayOverlayEvent::Step(d) => {
+                    if !self.paused {
+                        self.toggle_pause();
+                    }
+                    let t = self.map_time();
+                    if let Some(to) = self.replay.as_ref().and_then(|r| r.step_frame_time(t, d)) {
+                        self.seek_to(to);
+                    }
+                }
+                ReplayOverlayEvent::TogglePause => self.toggle_pause(),
+                // `UserPlaybackRate`: the practice speed path
+                ReplayOverlayEvent::Rate(r) => self.set_rate(r),
+            }
+        }
+    }
+
     /// A key while a lazer overlay is up. True when the overlay took it.
     fn lazer_overlay_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
         // a release always reaches the overlays' input manager: the press that left an overlay was theirs
@@ -1781,6 +1864,7 @@ impl App {
         };
         self.scripted_keys();
         self.tick_lazer_overlays();
+        self.tick_replay_overlay();
         // Hold to retry: the restart comes once the key has been held for lazer's hold time.
         let hold_now = self.clock_ms();
         // The results screen of the stable look takes the hold too (lazer: `HotkeyRetryOverlay` of the results screen).
@@ -2104,6 +2188,13 @@ impl App {
                 };
                 let back = crate::screens::back_hit(ui, &v).contains(px, py);
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);
+            }
+        }
+        if self.screen == PlayPhase::Play || self.screen == PlayPhase::Pause {
+            // lazer: the replay overlay is a child of the gameplay clock container, under the pause overlay
+            if let Some(m) = self.replay_menus.as_mut() {
+                m.resize(w as f32, h as f32);
+                m.draw(&mut self.scene);
             }
         }
         if let Some(m) = self.lazer_play.as_mut() {
@@ -2714,6 +2805,9 @@ impl App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = [position.x as f32, position.y as f32];
+                if let Some(m) = self.replay_menus.as_mut() {
+                    m.mouse_move(position.x as f32, position.y as f32);
+                }
                 if self.screen != PlayPhase::Play {
                     if self.lazer_overlay_up()
                         && let Some(m) = self.lazer_play.as_mut()
@@ -2765,6 +2859,16 @@ impl App {
                     _ => return,
                 };
                 let down = state == ElementState::Pressed;
+                if let Some(m) = self.replay_menus.as_mut() {
+                    m.mouse_button(
+                        match button {
+                            MouseButton::Left => osu_ui::MouseButton::Left,
+                            MouseButton::Right => osu_ui::MouseButton::Right,
+                            _ => osu_ui::MouseButton::Middle,
+                        },
+                        down,
+                    );
+                }
                 let lazer_up = self.lazer_overlay_up();
                 if lazer_up && let Some(m) = self.lazer_play.as_mut() {
                     m.mouse_button(
