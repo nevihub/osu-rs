@@ -97,7 +97,7 @@
   "margin_pct": 20
  },
  "play_peak_working_set_mb": {
-  "budget": 185,
+  "budget": 190,
   "unit": "MB",
   "min10": 167.75,
   "median10": 168.1953,

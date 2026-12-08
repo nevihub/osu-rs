@@ -139,7 +139,7 @@ impl Legacy {
 
     /// The legacy HUD has no progress bar to put the loop points on: while a loop point is set, a thin strip along the
     /// bottom of the window shows the progress of the map with them.
-    /// // shortcut: not a lazer piece (lazer's legacy skin has the progress pie only); a plain strip, drawn only for the loop.
+    /// osu-rs's own practice display (not a lazer piece; the pie above stays), drawn only while a loop point is set.
     fn practice_strip(&self, scene: &mut Scene, w: f32, h: f32, info: &HudInfo, d: &HudData) {
         let pv = &info.practice;
         if pv.loop_a.is_none() && pv.loop_b.is_none() {

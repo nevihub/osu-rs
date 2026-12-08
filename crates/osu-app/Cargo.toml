@@ -37,6 +37,7 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-pro
 webview2-com = "0.39.1"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",

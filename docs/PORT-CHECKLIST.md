@@ -1,6 +1,6 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 115, PORTED 125, PARTIAL 16, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 115, PORTED 129, PARTIAL 12, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
 **PROVEN share of in-scope rows:** 44.9 % (115 of 256). Recount: `python -I tools/checklist_count.py`.
 
@@ -202,9 +202,9 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Gameplay leaderboard | PORTED | `hud/leaderboard.rs` follows `OsuSetting.GameplayLeaderboard`; collapses during active play and expands in breaks, pause, fail, replays and while Control is held (`CollapseDuringGameplay`, lazer 500 ms transitions); its transitions run on the gameplay clock, so they hold while paused (lazer's HUD sits in `GameplayClockContainer`, STRONG) |
 | Performance feed | PROVEN | live pp counter (lazer `PerformancePointsCounter`) in `osu-app/src/lazer_hud.rs` `PpFeed`: `lazer_hud.rs` test `live_pp_matches_lazer_per_judgement_around_slider_head_tick_tail` compares all 1711 values with golden `repeat_sliders.NM.mixed.pp-replay.json` |
 | Spectator list | OUT | online |
-| HUD fade-in | PARTIAL | `hud/overlay.rs:302`: "the fade-in is taken as done (a HUD built mid-play shows at once)" |
+| HUD fade-in | PORTED | `hud/overlay.rs` `update_entry_fade` (`HUDOverlay.FADE_DURATION` 300 ms OutQuint on `mainComponents`, `rulesetComponents`, `TopRightElements`, `TopLeftElements`; the 4 targets start hidden like `hideTargets.ForEach(d => d.Hide())`, the fade starts when the Player loads, `ShowHud` true at once for the default `HideDuringGameplay` + replay or `Always`). Host: `osu-app/src/frame.rs` / `lazer_hud.rs` feed the elapsed time from play entry. STRONG (read in `HUDOverlay.cs` `LoadComplete`/`updateVisibility`) + unit test `hud_fades_its_targets_over_300_ms` (0, 150, 300 ms = 0, 0.96875, 1). Not PROVEN: the oracle's HUD dumps start at 300 ms, after the fade (`ui/hud/early.json` has alpha 1 at every snapshot), so no golden frame holds a mid-fade. Not modelled: `HUDVisibilityMode` Never, ToggleInGameInterface, hold-for-HUD (listed in the `overlay.rs` header) |
 | Legacy HUD (classic) | PROVEN | `hud_pixels.rs` (`ui/hud/linear-classic-1080.json`) |
-| Legacy progress pie | PARTIAL | `legacy/hud.rs:142`: "not a lazer piece (lazer's legacy skin has the progress pie only); a plain strip" |
+| Legacy progress pie | PORTED | `hud/legacy/progress.rs` (`LegacySongProgress`: pie, intro run backwards in green, 0.92 holder) in the lazer HUD, placed by the legacy layout; `osu-app/src/legacy/hud.rs` `song_progress` draws it in the stable-look HUD. Tree compared in `hud_pixels.rs` `classic_hud_tree_matches_oracle` (`ui/hud/linear-classic-1080.json`, 8 snapshots). The "plain strip" the old note meant is `practice_strip`: osu-rs's own loop-point display for practice, not a replacement of the pie, kept on purpose |
 | Failing health state | PORTED | `hud/failing.rs` |
 | Skip button | PORTED | `hud/skip.rs`. Timing PROVEN: `hud_pixels.rs` `skip_overlay_matches_oracle_while_it_fades` compares every node of the overlay against lazer at six snapshots of `ui/hud-skip/linear-argon-1080.json` (gameplay 47, 165, 300, 500, 1000, 1200 ms): the `ButtonContainer`'s 300 ms fade-in at alpha 0.16 and 0.56, the `FadeContainer`'s hide at 996 ms (alpha 0.9727 and 0.2430 in its fade-out), and the remaining-time bar; the first two snapshots compare alphas only, because the Player screen is still entering and scales and fades everything under it. Also in the 8 HUD snapshots' trees. The old "444 pixels at t=1000, mid fade-in" was not a fade: the button is fully shown then. Pixels still differ in two drawables (not timing): the `TrianglesV2` inside the button draws its particles from the framework's random sequence (lazer shows one large triangle outline at t=1000, ours none), and `SpriteIcon.Shadow` (the chevrons' drop shadow) is not drawn (`shortcut:` in `hud/util.rs`) |
 
@@ -298,7 +298,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Screen mode | PARTIAL | `settings/sections.rs` (label); lazer's fullscreen handling not checked |
 | Setting: Resolution and aspect ratio | PORTED | `settings/sections.rs` |
 | Setting: Screen scaling | PROVEN | `screen_scaling.rs` (`ui-scaling/{mode}.json`) |
-| Setting: UI scaling | PARTIAL | `settings/sections.rs` (label only; `UI scaling` has one reference) |
+| Setting: UI scaling | PORTED | `osu-lazer/src/ui_scale.rs` (`ScalingContainer.CurrentScale`: `Scale = CurrentScale`, `Size = 1 / CurrentScale`, 500 ms OutQuart on a change; 0.8 to 1.6 default 1) applied by every screen host (`ui_scale::apply`/`refresh` in main menu, song select, loader, results, settings, toolbar, play) and the legacy HUD (`osu-app/src/legacy/hud.rs`); `osu-app/src/settings.rs` pushes `ui_scale` into it at start and `set_animated` on a change. Unit test `a_change_starts_where_the_scale_is_and_ends_on_the_value`; at 1 the trees equal the oracle's (`screen_scaling.rs`). STRONG (read in `ScalingContainer.cs`); no oracle frame at a scale other than 1 |
 | Setting: Screenshot format | PORTED | `settings/sections.rs`; `lazer_settings.rs` |
 | Setting: Show menu cursor in screenshots | PORTED | `screenshot.rs` follows the setting; known gap: the cursor over paused gameplay |
 | Setting: Output device | PORTED | lists the active WASAPI outputs plus Default (lazer AudioDevicesSettings); an unplugged saved device stays listed; shortcut: the choice applies at the next start (lazer switches live), a missing or failing device falls back to Default |
@@ -314,7 +314,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Song Select: show converted beatmaps | PARTIAL | `song_select/filter_control.rs:1338`: "FilterCriteria has no AllowConvertedBeatmaps" |
 | Setting: Song Select: random selection algorithm | PORTED | `settings/sections.rs` |
 | Setting: Prefer metadata in original language | PORTED | `settings/sections.rs` |
-| Setting: Prefer 24-hour time | PARTIAL | `settings/model.rs:204`: "no cu(lture) ... starts with 24 hours" |
+| Setting: Prefer 24-hour time | PORTED | default = `!ShortTimePattern.Contains("tt")` of the system culture (`OsuConfigManager.InitialiseDefaults`): `osu-app/src/settings.rs` `system_prefers_24_hour` reads the OS short time pattern (`GetLocaleInfoEx`, `LOCALE_SSHORTTIME`), `osu-lazer/src/settings/model.rs` `prefers_24_hour_for_pattern`; the settings panel's revert arrow goes back to it; a saved choice wins. Toolbar clock follows via `Toolbar::set_prefer_24_hour` (`DigitalClockDisplay.Use24HourDisplay`). Test `prefer_24_hour_default_follows_the_system_pattern_and_a_saved_choice_wins` (en-US `h:mm tt` = 12 h, `HH:mm` = 24 h). Non-Windows: 24 h (shortcut) |
 | Setting: Playfield border style | PORTED | `settings/sections.rs` |
 | Setting: Maintenance (delete and restore beatmaps, skins, scores) | PORTED | `settings/sections.rs` (labels; no index entry, weaker) |
 | Setting: Installation, language, quick actions | PORTED | `settings/sections.rs` (index `InstallationSettings.cs`, `LanguageSettings.cs`) |

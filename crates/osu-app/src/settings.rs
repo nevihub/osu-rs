@@ -403,7 +403,7 @@ impl Default for Settings {
             first_combo_break: None,
             render_thread: false,
             show_unicode: false,
-            prefer_24_hour: true,
+            prefer_24_hour: system_prefers_24_hour(),
             check_updates: true,
             startup_tips: true,
             fullscreen_tip_seen: false,
@@ -1349,6 +1349,34 @@ pub fn show_unicode() -> bool {
     SHOW_UNICODE.load(Ordering::Relaxed)
 }
 
+/// lazer's default of `Prefer24HourTime`: the system culture's short time pattern has no `tt` (AM/PM). Read once from the OS
+/// (`GetLocaleInfoEx(LOCALE_NAME_USER_DEFAULT, LOCALE_SSHORTTIME)`); 24-hour where it cannot be read (shortcut: non-Windows has no lookup).
+// lazer: osu.Game/Configuration/OsuConfigManager.cs OsuConfigManager.InitialiseDefaults
+pub fn system_prefers_24_hour() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        let v = short_time_pattern().is_none_or(|p| osu_lazer::settings::model::prefers_24_hour_for_pattern(&p));
+        osu_lazer::settings::model::set_system_prefers_24_hour(v);
+        v
+    })
+}
+
+#[cfg(windows)]
+fn short_time_pattern() -> Option<String> {
+    use windows::core::PCWSTR;
+    // LOCALE_SSHORTTIME = 0x79; a null name is the user's locale (LOCALE_NAME_USER_DEFAULT)
+    const LOCALE_SSHORTTIME: u32 = 0x79;
+    let mut buf = [0u16; 80];
+    // SAFETY: the buffer is valid for its length; the name pointer is null (the user default).
+    let n = unsafe { windows::Win32::Globalization::GetLocaleInfoEx(PCWSTR::null(), LOCALE_SSHORTTIME, Some(&mut buf)) };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+#[cfg(not(windows))]
+fn short_time_pattern() -> Option<String> {
+    None
+}
+
 /// Whether the toolbar clock shows 24-hour time (lazer: `Prefer24HourTime`).
 pub fn prefer_24_hour() -> bool {
     let _ = cell();
@@ -1706,6 +1734,24 @@ mod tests {
         assert_eq!(a.volume, Some(0.5));
         assert_eq!(a.music_volume, Some(0.4));
         assert_eq!(a.fps_cap, Some(240.0));
+    }
+
+    #[test]
+    fn prefer_24_hour_default_follows_the_system_pattern_and_a_saved_choice_wins() {
+        use osu_lazer::settings::model::prefers_24_hour_for_pattern as p;
+        // lazer: `!ShortTimePattern.Contains("tt")`: en-US "h:mm tt" is 12-hour, en-GB/de-DE "HH:mm" and "H:mm" are 24-hour
+        assert!(!p("h:mm tt") && !p("hh:mm tt") && p("HH:mm") && p("H:mm"));
+        // a fresh Settings takes the system's value; a saved choice (either way) is kept
+        let sys = system_prefers_24_hour();
+        assert_eq!(Settings::default().prefer_24_hour, sys);
+        for saved in [true, false] {
+            let s = Settings { prefer_24_hour: saved, ..Settings::default() };
+            assert_eq!(Settings::from_json(&s.to_json(), &Settings::default()).prefer_24_hour, saved);
+        }
+        // the panel's revert default is the system's too
+        let m = osu_lazer::settings::model::SettingsModel::new(&["a"], &["b"], (osu_lazer::settings::model::KeyChoice::none(), osu_lazer::settings::model::KeyChoice::none()));
+        assert_eq!(m.flag("prefer_24_hour").get(), sys);
+        assert!(m.flag("prefer_24_hour").is_default());
     }
 
     #[test]

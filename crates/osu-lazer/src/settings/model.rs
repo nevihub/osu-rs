@@ -202,6 +202,24 @@ pub enum SettingChange {
     Choice(&'static str, usize),
 }
 
+static SYSTEM_24_HOUR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// lazer: `OsuConfigManager`: `SetDefault(OsuSetting.Prefer24HourTime, !CultureInfoHelper.SystemCulture.DateTimeFormat.ShortTimePattern.Contains(@"tt"))`.
+/// The 24-hour default of a system whose short time pattern is `pattern` (`h:mm tt` is 12-hour, `HH:mm` is 24-hour).
+// lazer: osu.Game/Configuration/OsuConfigManager.cs OsuConfigManager.InitialiseDefaults
+pub fn prefers_24_hour_for_pattern(pattern: &str) -> bool {
+    !pattern.contains("tt")
+}
+
+/// The host tells the settings model the system's default (it reads the OS's short time pattern); the panel's revert arrow goes back to it.
+pub fn set_system_prefers_24_hour(v: bool) {
+    SYSTEM_24_HOUR.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn system_prefers_24_hour() -> bool {
+    SYSTEM_24_HOUR.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A check box setting of lazer's: its key, lazer's default, and whether osu-rs has the feature behind it. A control whose feature is
 /// missing is shown disabled (lazer's own look for a bindable that cannot change) and never reports a change.
 pub struct FlagSpec {
@@ -248,7 +266,8 @@ const fn choice_spec(key: &'static str, items: &'static [&'static str], default:
 // (`Oracle.Off`), so the two panels draw them alike. Each line says what is missing.
 pub const FLAGS: &[FlagSpec] = &[
     // General > Language. `FrameworkSetting.ShowUnicode` (song select, now playing and results show the unicode titles) and
-    // `OsuSetting.Prefer24HourTime` (the toolbar clock). lazer's second default follows the system culture; osu-rs starts with 24 hours (shortcut: no culture lookup).
+    // `OsuSetting.Prefer24HourTime` (the toolbar clock). lazer's default follows the system culture (`system_prefers_24_hour`, set by the host;
+    // the default below is only what a host that never sets it gets).
     flag_spec("show_unicode", false, true),
     flag_spec("prefer_24_hour", true, true),
     // osu-rs: the update check at start (lazer checks whenever it is a deployed build; there is no switch)
@@ -468,7 +487,8 @@ impl SettingsModel {
         };
         let mut flags = HashMap::new();
         for f in FLAGS {
-            let b = Flag::new(f.default, f.default);
+            let default = if f.key == "prefer_24_hour" { system_prefers_24_hour() } else { f.default };
+            let b = Flag::new(default, default);
             b.disabled.set(!f.available);
             let (c, key) = (changes.clone(), f.key);
             b.on_change(move |v| c.borrow_mut().push(SettingChange::Flag(key, v)));
