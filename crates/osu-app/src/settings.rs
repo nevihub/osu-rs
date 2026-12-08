@@ -1253,9 +1253,11 @@ pub fn button_of_key(key: winit::keyboard::KeyCode) -> Option<bool> {
 
 /// The skin names the player can pick: `argon`, then every skin of lazer's database (else of `skins.json`).
 pub fn skin_names() -> Vec<String> {
+    // "argon" is lazer's Argon skin; the built-in list's `osu! "argon" (2022)` is the same skin, so it is not listed twice.
+    const BUILTIN_ARGON: &str = "osu! \"argon\" (2022)";
     let mut out = vec!["argon".to_string()];
     for name in crate::lazer_db::skin_names().into_iter().chain(crate::own_skins::names()) {
-        if !out.contains(&name) {
+        if name != BUILTIN_ARGON && !out.contains(&name) {
             out.push(name);
         }
     }

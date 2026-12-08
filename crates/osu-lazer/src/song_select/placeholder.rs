@@ -161,6 +161,8 @@ impl NoResultsPlaceholder {
         let add_text = |tree: &mut Tree, text: &str| osu_text_flow_add_text(tree, self.text_flow, text, &f, None);
         if library_empty {
             add_text(tree, "\u{2022} Drop .osz beatmap files on this window to import them.");
+            tree.text_flow_new_line(self.text_flow, false);
+            add_text(tree, "\u{2022} Or turn on \"Online beatmap downloads\" in settings (Ctrl+O) and use Browse.");
             return;
         }
 

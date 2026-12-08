@@ -330,6 +330,12 @@ pub fn run(args: Args) -> Result<(), String> {
     let lib = Arc::new(opening.join().map_err(|_| "the library thread stopped".to_string())??);
     println!("startup: library open at {:.0} ms", hub::since_start_ms());
     loader::refresh_stable_in_background(&args);
+    if let (Some(songs), Some(ledger)) = (loader::stable_songs_dir(&args), crate::stable_osz::ledger_path()) {
+        let n = crate::stable_osz::offer_new(&songs, &ledger, &args);
+        if n > 0 {
+            println!("stable songs: {n} .osz file(s) stable has not extracted yet, importing a copy");
+        }
+    }
     let mut list = StableMenu::new(&lib);
     run_menu(&lib, &mut list, &args, prep)
 }
@@ -731,6 +737,12 @@ impl Game<'_, '_, '_> {
             let s = w.inner_size();
             [s.width as f32, s.height as f32]
         });
+        if !settings::online_downloads() {
+            // Browse is greyed while the downloads setting is off: say why (lazer's toast)
+            let why = "Browse is off: turn on \"Online beatmap downloads\" in settings (Ctrl+O) to search and download maps.";
+            let _ = crate::updater::post_simple(why, None, size);
+            return;
+        }
         let known = self.lib.as_ref().map(|l| l.sets().iter().filter_map(|s| s.online_id).collect()).unwrap_or_default();
         // the listing opens only over menus: the drawn menu cursor follows the pointer over it, the system one stays hidden
         let _ = crate::lazer_listing::toggle(size, || known);

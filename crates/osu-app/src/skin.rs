@@ -169,6 +169,13 @@ pub fn prepare_assets() -> Result<AssetSource, String> {
         return Ok(AssetSource::Env(p.into()));
     }
     let root = lr::default_resources_dir();
+    // scratch folders of an earlier start that crashed while extracting
+    if let Some(parent) = root.as_ref().and_then(|r| r.parent()) {
+        let n = lr::remove_stale_extracts(parent);
+        if n > 0 {
+            eprintln!("lazer resources: removed {n} leftover .extract-* folder(s) from {}", parent.display());
+        }
+    }
     let why = match (lr::find_lazer_install(), &root) {
         (Ok(install), Some(root)) => {
             let t = std::time::Instant::now();

@@ -222,7 +222,7 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
                 sx,
                 flow,
                 "Online beatmap downloads",
-                Some("Lets the beatmap listing search a beatmap mirror and download maps. Off: osu-rs never connects to the internet."),
+                Some("Lets the beatmap listing search a beatmap mirror and download maps. Off: this feature makes no requests. Update checks (below) and the first-start resource download are separate."),
                 m.flag("online_downloads"),
             );
             keywords(sx, &["browse", "download", "mirror", "beatmap listing", "internet", "network"]);

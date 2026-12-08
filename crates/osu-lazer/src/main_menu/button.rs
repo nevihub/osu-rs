@@ -114,6 +114,8 @@ struct Inner {
     rightward: Cell<bool>,
     hovered: Cell<bool>,
     disabled: Cell<bool>,
+    /// osu-rs: a greyed button still runs its action when clicked (the app answers with why it is greyed), without sound or flash.
+    runs_when_disabled: Cell<bool>,
     /// lazer's `DailyChallengeButton` stays contracted while there is no daily challenge (always, offline).
     stays_contracted: Cell<bool>,
     /// `LoadComplete` ran (the first update that reaches the button, which needs every ancestor present)
@@ -265,6 +267,7 @@ impl MainMenuButton {
             rightward: Cell::new(false),
             hovered: Cell::new(false),
             disabled: Cell::new(false),
+            runs_when_disabled: Cell::new(false),
             stays_contracted: Cell::new(false),
             loaded: Cell::new(false),
             beat: RefCell::new(BeatSynced::new(0.0)),
@@ -380,6 +383,11 @@ impl MainMenuButton {
         tree.set_colour(i.content, ColourInfo::from_color4(c));
     }
 
+    /// osu-rs: see the field `runs_when_disabled`.
+    pub fn set_runs_when_disabled(&self, v: bool) {
+        self.0.runs_when_disabled.set(v);
+    }
+
     pub fn disabled(&self) -> bool {
         self.0.disabled.get()
     }
@@ -432,6 +440,11 @@ impl MainMenuButton {
     pub fn trigger(&self, tree: &mut Tree, rep: &mut dyn Reporter, info: ClickInfo) {
         let i = &self.0;
         if i.disabled.get() {
+            if i.runs_when_disabled.get()
+                && let Some(a) = i.action.borrow().clone()
+            {
+                a(tree, rep, info);
+            }
             return;
         }
         let name = if i.sample.is_empty() { "UI/button-select".to_string() } else { format!("Menu/{}", i.sample) };

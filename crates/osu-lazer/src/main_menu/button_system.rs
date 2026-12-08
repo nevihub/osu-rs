@@ -342,6 +342,8 @@ impl ButtonSystem {
             // runs) until the host turns the downloads setting on (`set_browse_enabled`).
             let out = i.out.clone();
             i.buttons_top[2].set_action(Rc::new(move |_t, _r, _c| out.push(MainMenuEvent::BeatmapListing)));
+            // osu-rs: a click on the greyed button still reports, so the app can say why it is greyed.
+            i.buttons_top[2].set_runs_when_disabled(true);
             let s = sys.clone();
             i.buttons_top[3].set_action(Rc::new(move |_t, _r, c| s().0.exit_requests.borrow_mut().push(c.mouse)));
         }

@@ -2677,8 +2677,10 @@ impl App {
                 PlayEnd::ExitAfter => "--exit-after",
                 PlayEnd::Finished => "map finished, back to the menu",
                 PlayEnd::Esc if self.from_menu => "Esc, back to the menu",
+                PlayEnd::Esc => "Esc",
                 PlayEnd::Retry => "retry, through the player loader",
-                _ => "window closed or Esc",
+                PlayEnd::Results => "map finished, results screen",
+                PlayEnd::Closed => "window closed",
             }
         );
     }

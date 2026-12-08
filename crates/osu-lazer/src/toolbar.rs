@@ -542,6 +542,10 @@ impl Toolbar {
                     tree.seq_then(s, 0.0);
                     tree.seq_append_op(s, Op::FadeOutFromOne { duration: 800.0, easing: Easing::OutQuint });
                     tree.apply_op(tip, Op::FadeOut { duration: 100.0, easing: Easing::None });
+                    if is_listing && !en.get() {
+                        // osu-rs: greyed, but the click still reports so the app can say why
+                        shared.events.borrow_mut().push(ToolbarEvent::ToggleBeatmapListing);
+                    }
                     if en.get() {
                         if is_settings {
                             shared.events.borrow_mut().push(ToolbarEvent::ToggleSettings);

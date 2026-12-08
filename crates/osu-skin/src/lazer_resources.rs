@@ -636,6 +636,34 @@ pub(crate) fn replace_cache<E: From<ResourceError>>(root: &Path, stamp: &str, fi
     Ok(Extracted { lazer_dir, classic_dir, report: Some(rep) })
 }
 
+/// Removes the `.extract-<pid>` scratch folders (see [`replace_cache`]) that a start which crashed left in `parent`.
+/// Only a plain folder named `.extract-` plus digits is touched, never this process's own and never one changed in
+/// the last hour (another osu-rs may be extracting). Returns how many were removed.
+pub fn remove_stale_extracts(parent: &Path) -> usize {
+    remove_stale_extracts_older_than(parent, std::time::Duration::from_secs(3600))
+}
+
+fn remove_stale_extracts_older_than(parent: &Path, min_age: std::time::Duration) -> usize {
+    let Ok(rd) = std::fs::read_dir(parent) else { return 0 };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(pid) = name.to_str().and_then(|s| s.strip_prefix(".extract-")) else { continue };
+        if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) || pid == std::process::id().to_string() {
+            continue;
+        }
+        // a symlink or file with that name is not ours
+        if !e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()) {
+            continue;
+        }
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d >= min_age));
+        if old && std::fs::remove_dir_all(e.path()).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// `%LOCALAPPDATA%\osu-rs\lazer-resources`, where the game keeps what it extracts.
 pub fn default_resources_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("osu-rs").join("lazer-resources"))
@@ -688,3 +716,30 @@ pub fn compare_dirs(got: &Path, want: &Path) -> Result<Comparison, ResourceError
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod stale_extract_tests {
+    use super::{remove_stale_extracts, remove_stale_extracts_older_than};
+    use std::time::Duration;
+
+    #[test]
+    fn only_old_extract_folders_with_a_pid_name_go() {
+        let dir = std::env::temp_dir().join(format!("osu-rs-stale-extract-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for n in [".extract-111", ".extract-222", ".extract-abc", ".extract-", "extract-333", "lazer-resources", &format!(".extract-{}", std::process::id())] {
+            std::fs::create_dir_all(dir.join(n)).unwrap();
+            std::fs::write(dir.join(n).join("f.txt"), b"x").unwrap();
+        }
+        // a plain file with a matching name stays too
+        std::fs::write(dir.join(".extract-444"), b"x").unwrap();
+        // fresh folders are left alone (another osu-rs may be extracting)
+        assert_eq!(remove_stale_extracts(&dir), 0);
+        // with no age limit the pid-named folders of other processes go, nothing else
+        assert_eq!(remove_stale_extracts_older_than(&dir, Duration::ZERO), 2);
+        assert!(!dir.join(".extract-111").exists() && !dir.join(".extract-222").exists());
+        for n in [".extract-abc", "extract-333", "lazer-resources", ".extract-444", &format!(".extract-{}", std::process::id())] {
+            assert!(dir.join(n).exists(), "{n} must stay");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
