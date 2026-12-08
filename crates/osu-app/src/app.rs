@@ -2595,6 +2595,9 @@ impl App {
             crate::diag::load_stage("attach_ms", assets_started.elapsed().as_secs_f64() * 1000.0);
             // The play's own colour behind everything (100 % dim: black), so the frame needs no full-screen quad.
             r.set_clear_color(BLACK);
+            let settle_started = Instant::now();
+            r.settle();
+            println!("startup: play attach: settled the renderer in {:.1} ms", settle_started.elapsed().as_secs_f64() * 1000.0);
             Ok(())
         });
         if let Err(e) = attach_res {
