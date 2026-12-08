@@ -1,0 +1,222 @@
+hello
+hello world
+"quoted phrase" word
+"exact match"! rest
+"broken phrase
+"" empty
+"!
+"a"!
+foo"bar"
+[hard] easy
+easy [hard
+easy [hard] more
+[insane]
+[ spaced ]
+12
+  12  
+12 34
+-5
+2147483648
+stars>5
+stars>=5
+stars<5
+stars<=5
+stars=5
+stars:5
+stars!=5
+stars!:5
+star>5.5 text
+sr<2.5
+star>4 star<6
+star>6 star<4
+stars>5 stars>6
+stars=abc
+stars>
+stars=1e3
+stars=-1
+stars=.5
+stars=5.
+stars=1,5
+ar>9
+ar=9.3
+ar<=8.5
+ar!=10
+ar>=9.99
+ar=0
+ar<-1
+dr>5
+hp=4
+hp<6.5
+cs>=4
+cs=4.2
+cs!=3
+od>7
+od=8.5
+od:9
+bpm>180
+bpm=200
+bpm<=140.5
+bpm!=120
+bpm=abc
+length>60
+length>60s
+length>2m
+length>1h
+length>500ms
+length<1.5m
+length=90
+length=2m30s
+length>1.5h
+length>x
+length=60 length=90
+length!=60
+length:3m
+divisor=4
+divisor>=8
+divisor<3
+divisor!=4
+divisor=4.5
+divisor=-4
+divisor=abc
+status=ranked
+status:ranked
+status!=ranked
+status=r
+status=Loved
+status=LOVED
+status=pending
+status=qualified
+status=graveyard
+status=notastatus
+status=0
+status=1
+status=2
+status=-1
+status=99
+status>ranked
+status<ranked
+status>=ranked
+status<=ranked
+status=wip status=ranked
+creator=peppy
+creator:peppy
+author=peppy
+mapper=peppy
+creator!=peppy
+creator="peppy and co"
+creator="peppy"!
+creator>peppy
+artist=camellia
+artist!=camellia
+artist="a b"!
+title=freedom
+title="freedom dive"
+title!="x y"
+diff=insane
+diff="very hard"
+diff!=easy
+source=anime
+source="a b"!
+tag=speed
+tag=speed tag=aim
+tag!=speed
+tag="long tag"
+tag="long tag"!
+tag=
+creator=
+title=a title=b
+unknown=1
+unknown>5 text
+stars>5 unknown=1
+text stars>5 more
+text stars>5 more stars<7
+KEY=1
+STARS>5
+Stars>5
+ar>9 AR<10
+a>b
+a:b:c
+foo=bar=baz
+==
+>
+=5
+>5
+stars>5>6
+x stars>5
+xstars>5
+stars>5x
+stars>5.5.5
+stars  >5
+stars> 5
+stars >5
+played=yes
+played=no
+played=1
+played=0
+played=true
+played=false
+played!=yes
+played!=no
+played!=1
+played=maybe
+played>yes
+lastplayed>1d
+lastplayed<1d
+lastplayed=1d
+lastplayed>=1d
+lastplayed<=1d
+lastplayed!=1d
+lastplayed>2w
+lastplayed>1h
+lastplayed>30m
+lastplayed>45s
+lastplayed>1d12h
+lastplayed>1.5d
+lastplayed>12
+lastplayed>x
+lastplayed>0d
+lastplayed>1D
+ranked>2020
+ranked<2020
+ranked=2020
+ranked>=2020
+ranked<=2020
+ranked!=2020
+ranked=2020-06
+ranked>2020-06
+ranked<2020-06
+ranked=2020-06-15
+ranked>2020-06-15
+ranked<2020-06-15
+ranked>=2020-06-15
+ranked<=2020-06-15
+ranked=2020-6-5
+ranked=2020/06/15
+ranked=2020-02-29
+ranked=2021-02-29
+ranked=2020-13
+ranked=2020-06-31
+ranked=20200615
+ranked=0001
+ranked=9999
+ranked=9999-12
+ranked=9999-12-31
+ranked>9999
+ranked<0001
+ranked=abc
+ranked=2020-06-15T12:00
+created>2019
+created<2019-05
+submitted>2019-05-05
+submitted=2018
+created=2018 submitted=2019
+ranked>2019 ranked<2021
+stars>5 ar>9 cs<4 hp=5 od>7 bpm>150 length<3m divisor=4 status=ranked creator=a artist=b title=c diff=d source=e tag=f lone words
+"phrase" stars>5 [hard]
+stars>5 "phrase" [hard] tail
+title="a b" artist="c d" more
+lastplayed>2w3d
+lastplayed<3w4d5h6m7s
+lastplayed>0.5d
+lastplayed<36h
+lastplayed>=90m

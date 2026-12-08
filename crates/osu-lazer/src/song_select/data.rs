@@ -63,6 +63,9 @@ pub struct CollectionInfo {
 pub struct DifficultyInfo {
     /// `DifficultyName`
     pub name: String,
+    /// `BeatmapMetadata.Author.Username` of this difficulty (a guest difficulty has its own mapper); empty = the set's `creator`.
+    // shortcut: the library (`osu-library`) carries only the set's creator, so the app leaves this empty and a guest difficulty reads "mapped by <set creator>". The panel, the title wedge and the `creator=` filter read this field; the free search terms, the author sort and the author group still read the set's creator. Upgrade when the library reads each difficulty's author (and its tags, source and title, which lazer also keeps per beatmap).
+    pub author: String,
     /// `Ruleset.OnlineID` (0 = osu!standard). Song select shows osu!standard only (`FilterCriteria.Ruleset`).
     pub ruleset: i32,
     /// `StarRating`. shortcut: the caller supplies it (osu-library has lazer's stored value or nothing; 0 is shown as "0.00").
@@ -88,10 +91,18 @@ pub struct DifficultyInfo {
     pub beat_divisor: i32,
 }
 
+impl DifficultyInfo {
+    /// `beatmap.Metadata.Author.Username`: the difficulty's own mapper, else the set's.
+    pub fn author_of<'a>(&'a self, set: &'a SetInfo) -> &'a str {
+        if self.author.is_empty() { &set.creator } else { &self.author }
+    }
+}
+
 impl Default for DifficultyInfo {
     fn default() -> Self {
         DifficultyInfo {
             name: String::new(),
+            author: String::new(),
             ruleset: 0,
             star_rating: 0.0,
             length_ms: 0.0,

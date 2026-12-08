@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "note": "song select, the filter controls (target song-select, 5 sets): drag the star range slider's lower nub right, drag its upper nub left, open the Sort dropdown and pick Artist by typing, click the Show converts toggle. Each change is followed, 400 ms of stepped time later (past the criteria debounce), by a sleep (wall time, the stepped clock stands still) so the carousel's async filter has landed when the snapshot comes 2200 ms of stepped time after it.",
+  "events": [
+    { "t": 1200, "type": "move", "to": "ShearedNub", "nth": 1, "note": "the lower nub (the tree lists the upper bar first)" },
+    { "t": 1250, "type": "mouse_down", "button": "left" },
+    { "t": 1350, "type": "move", "to": "ShearedNub", "nth": 1, "offset": [260, 0] },
+    { "t": 1450, "type": "mouse_up", "button": "left" },
+    { "t": 1900, "type": "sleep", "ms": 2500 },
+    { "t": 4300, "type": "move", "to": "ShearedNub", "nth": 0, "note": "the upper nub" },
+    { "t": 4350, "type": "mouse_down", "button": "left" },
+    { "t": 4450, "type": "move", "to": "ShearedNub", "nth": 0, "offset": [-60, 0] },
+    { "t": 4550, "type": "mouse_up", "button": "left" },
+    { "t": 5000, "type": "sleep", "ms": 2500 },
+    { "t": 7400, "type": "move", "to": "ShearedDropdownHeader", "nth": 0, "note": "the Sort dropdown" },
+    { "t": 7450, "type": "click", "button": "left" },
+    { "t": 7800, "type": "text", "text": "Artist", "note": "the dropdown search box: preselects Artist" },
+    { "t": 7900, "type": "key", "key": "Enter" },
+    { "t": 8300, "type": "sleep", "ms": 2500 },
+    { "t": 10700, "type": "move", "to": "ShearedToggleButton", "nth": 0, "note": "Show converts" },
+    { "t": 10750, "type": "click", "button": "left" },
+    { "t": 11200, "type": "sleep", "ms": 2500 }
+  ]
+}

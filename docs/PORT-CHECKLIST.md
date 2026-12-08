@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 137, PORTED 114, PARTIAL 5, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 141, PORTED 110, PARTIAL 6, MISSING 0 (257 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 53.5 % (137 of 256). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 54.9 % (141 of 257). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -37,13 +37,14 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Item | Status | Evidence |
 |---|---|---|
 | Carousel: scroll and drag | PROVEN | `song_select_drag.rs` (`ui/events/song-select-drag.json`) |
-| Carousel: beatmap set and difficulty panels | PORTED | `song_select/panel.rs`, `panel_set.rs` |
+| Carousel: beatmap set and difficulty panels | PROVEN | `song_select_panels.rs`: the carousel subtree node by node against the oracle after a click, keys, expansion, a drag, each filter and each filter-control change (`ui/events/song-select-filter.json`, `song-select-filter-controls.json`, the older drag and click scripts). Planted fault `mapped  by` in `panel_beatmap.rs` fails 4 of the 5 tests. Difficulty author is per difficulty (`DifficultyInfo.author`; the library carries only the set creator, `shortcut:` in `data.rs`). Gap: the standalone panel (next row) |
+| Carousel: standalone beatmap panel (sort by difficulty) | PARTIAL | lazer shows `PanelBeatmapStandalone` when sorted by difficulty; not ported, the compare skips that capture (`song_select_panels.rs`); Artist sort is compared instead |
 | Carousel: grouping | PROVEN | `song_select/grouping.rs`: the group title tie-break is ICU's root collation (`icu_collator`, tertiary), the comparer .NET uses for `Comparer<string>.Default`. `grouping_collation.rs` compares every pair of 397 strings (accents, symbols, digits, kana, CJK, full width, mixed case, real titles) with the oracle's `string-compare` (`string-compare/string-compare.json`, two byte-identical runs): 0 of 157609 pairs differ (the old hand table differed in 18180). The oracle's own runtimeconfig turns globalization off (ordinal compares), so the stage runs it with a copy that leaves it on. Left: a system culture with its own tailoring (shortcut note) |
-| Carousel: filter runs at once | PORTED | `song_select/carousel.rs:13` (screen applies the 100 ms debounce) |
+| Carousel: filter runs at once | PROVEN | `song_select_panels.rs` `panels_after_each_filter_settles` against `ui/events/song-select-filter.json` (text, star, creator filters; the oracle's background filter lands in wall time, so the script uses the new `sleep` event). Planted fault `is_some` to `is_none` on the substring search in `filter.rs` fails it |
 | Search box | PROVEN | `song_select_search.rs` (`ui/events/song-select-search.json`) |
 | Search keys (text box editing) | PROVEN | `song_select_search_keys.rs` (`text-box-keys/events/song-select-search-keys.json`) |
-| Search query syntax | PORTED | index: `FilterQueryParser.cs` to `criteria.rs` |
-| Filter controls (star rating, mode, sort) | PORTED | `song_select/filter_control.rs`; index `FilterControl.cs` |
+| Search query syntax | PROVEN | `song_select_query.rs`: 222 queries run through lazer's `FilterQueryParser.ApplyQueries` by `filter-query` (`filter-query/filter-query.json`), ranges, text filters, status and tags equal ours (0 differ). Planted fault `stars` value + 0.5 in `criteria.rs` fails it. Month and year "ago" dates are not in the set (the oracle's output depends on the clock) |
+| Filter controls (star rating, mode, sort) | PROVEN | `song_select_panels.rs` `filter_controls_after_each_change` (FilterControl subtree) and `panels_after_the_filter_controls_change` against `ui/events/song-select-filter-controls.json`: slider nub hover and drag, range change, show-converts click, dropdown header hover, sort. Planted fault: toggle hover lighten 0.2 to 0.1 fails the bar test |
 | Sort and group dropdown | PROVEN | `song_select_dropdown.rs` (`ui/events/song-select-dropdown.json`) |
 | Collections filter | PORTED | `song_select/filter_control.rs`: saved by collection ID (`SongSelectCollectionFilter`), restored on start, a removed one falls back to All beatmaps; host test `song_select_collections.rs`, no oracle reopen scenario yet |
 | Details: beatmap metadata (genre, language) | PORTED | `song_select/details_metadata.rs`: a set with an online ID shows lazer's loading spinners until the offline lookup answers "-"; a local set shows "-" at once; test `offline_lookup_shows_spinner_then_dash_for_online_id_and_dash_at_once_for_local` |

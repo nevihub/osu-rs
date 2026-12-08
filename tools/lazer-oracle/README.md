@@ -157,6 +157,12 @@ New target `pause-menu`: a live `TestPlayer` (not a replay) paused at t=0, dump 
 
 Pins that make traces repeat: the host clock is frozen while a pushed screen loads; the beatmap clock's real-time stopwatch is replaced by the step clock; every beatmap's track is stepped; the mouse is "in the window" and the game "active". Limit: async loads after a beatmap change (song-select details wedge) finish in wall time, so keep snapshots 650 ms or more after one.
 
+### `filter-query` and the `sleep` event
+
+`filter-query <queries.txt>`: for each line runs lazer's `FilterQueryParser.ApplyQueries` (by reflection) and writes the ranges, text filters, status set and tags it made as JSON (`tools/lazer-oracle/scripts/filter-queries.txt`, golden `filter-query/filter-query.json`). Relative `last_played` dates are written as `min_age_s` / `max_age_s`, so the output does not depend on the clock.
+
+Script event `sleep` (`ms` > 0): waits in wall time while the stepped clock stands still. The carousel filter runs on a background task whose result lands in wall time; sleep at least 400 ms after the action, then snapshot.
+
 ### Pixels (`--pixels`)
 
 `UiShotHost.cs`: an osu-framework `DesktopGameHost` with the SDL3 Windows window (the class `WindowsGameHost` builds, made by reflection), Veldrid renderer pinned to Direct3D11, single-threaded execution (one update frame, then one draw frame), frame limiter off, no input handlers, "No sound" audio device, and the same stepped game clock as the headless host. The snapshot is taken in the update frame as before; the draw frame that follows reads the swap chain back (`Renderer.TakeScreenshot`, the call behind `GameHost.TakeScreenshotAsync`) just before presenting, so the PNG is the frame of exactly the dumped tree; the run fails if another update frame came in between. Size: `--size`, 1920x1080 by default, the client area is exactly that (PNG size equals it). `--window hidden` (default): the framework shows the window after its first frame, the host hides it again at once, so it is visible for one frame and then hidden while it keeps rendering; `--window visible` leaves it up. A run opens one window and closes it at the end (its process exits; stop by PID if a run hangs: `ORACLE_TIMEOUT_S` is 120 s by default and ends the host itself).

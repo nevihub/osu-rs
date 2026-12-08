@@ -138,6 +138,11 @@ namespace LazerOracle
                         UiTrace.Input(ev, "scroll", dx: ev.Dx ?? 0, dy: ev.Dy ?? 0);
                         break;
 
+                    case "sleep":
+                        // wall time only: the stepped clock does not move, a background task (the carousel's filter) gets time to finish
+                        System.Threading.Thread.Sleep((int)ev.Ms);
+                        break;
+
                     case "text":
                     {
                         // text reaches a TextBox through the host's TextInputSource (SDL fills it in a real run)

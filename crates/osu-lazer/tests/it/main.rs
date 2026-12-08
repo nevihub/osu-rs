@@ -59,6 +59,8 @@ mod song_select_score_menu;
 mod skip_overlay;
 mod song_select_footer;
 mod song_select_options;
+mod song_select_panels;
+mod song_select_query;
 mod song_select_logic;
 mod song_select_marquee;
 mod song_select_menu_open;

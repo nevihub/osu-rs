@@ -56,6 +56,8 @@ pub struct SearchIndex {
     pub sets: Vec<SetText>,
     /// folded difficulty names, `diff_base[set] + difficulty`
     diff_names: Vec<String>,
+    /// folded `BeatmapMetadata.Author.Username` of each difficulty (what the `creator=` filter reads), same indexing
+    diff_authors: Vec<String>,
     pub diff_base: Vec<u32>,
     /// term (folded, `Substring` mode, not excluding) -> difficulties it matches. Typing extends the term, and a match of the longer
     /// term is a match of every prefix, so a keystroke only looks at what the previous prefix matched.
@@ -76,21 +78,28 @@ fn set_bit(bits: &mut [u64], i: usize) {
 impl SearchIndex {
     pub fn new(sets: &[SetInfo]) -> SearchIndex {
         let mut diff_names = Vec::new();
+        let mut diff_authors = Vec::new();
         let mut diff_base = Vec::with_capacity(sets.len() + 1);
         for s in sets {
             diff_base.push(diff_names.len() as u32);
             for d in &s.difficulties {
                 diff_names.push(fold_str(&d.name));
+                diff_authors.push(fold_str(d.author_of(s)));
             }
         }
         diff_base.push(diff_names.len() as u32);
         SearchIndex {
             sets: sets.iter().map(SetText::new).collect(),
             diff_names,
+            diff_authors,
             diff_base,
             cache: Default::default(),
             cache_order: Default::default(),
         }
+    }
+
+    fn diff_author(&self, set: usize, diff: usize) -> &str {
+        &self.diff_authors[self.diff_base[set] as usize + diff]
     }
 
     pub fn diff_name(&self, set: usize, diff: usize) -> &str {
@@ -179,7 +188,7 @@ impl SearchIndex {
                     if candidates.as_ref().is_some_and(|c| !bit(c, i)) {
                         continue;
                     }
-                    let t = Texts { set: &self.sets[si], diff_name: &self.diff_names[i] };
+                    let t = Texts { set: &self.sets[si], diff_name: &self.diff_names[i], diff_author: &self.diff_authors[i] };
                     if f.matches_folded(t.diff_name) || t.metadata_matches(f) {
                         set_bit(&mut out, i);
                     }
@@ -223,6 +232,7 @@ impl SearchIndex {
 struct Texts<'a> {
     set: &'a SetText,
     diff_name: &'a str,
+    diff_author: &'a str,
 }
 
 impl Texts<'_> {
@@ -266,7 +276,7 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
     if !matched {
         return false;
     }
-    let texts = Texts { set: &index.sets[set], diff_name: index.diff_name(set, diff) };
+    let texts = Texts { set: &index.sets[set], diff_name: index.diff_name(set, diff), diff_author: index.diff_author(set, diff) };
     if !criteria.search_terms.is_empty() && !terms_checked {
         matched = match_terms(&criteria.search_terms, &texts);
         // if a match wasn't found via text matching of terms, do a second catch-all check matching against online IDs.
@@ -297,7 +307,7 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
         return false;
     }
     if criteria.creator.has_filter() {
-        matched &= criteria.creator.matches_folded(texts.set.field(0));
+        matched &= criteria.creator.matches_folded(texts.diff_author);
     }
     if criteria.artist.has_filter() {
         let (a, au) = (criteria.artist.matches_folded(texts.set.field(1)), criteria.artist.matches_folded(texts.set.field(2)));

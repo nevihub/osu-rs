@@ -48,7 +48,7 @@ impl WedgeData {
         WedgeData {
             title: set.title.clone(),
             artist: set.artist.clone(),
-            mapper: set.creator.clone(),
+            mapper: d.author_of(set).to_string(),
             difficulty_name: d.name.clone(),
             status: "UNKNOWN".to_string(),
             length_ms: d.length_ms,

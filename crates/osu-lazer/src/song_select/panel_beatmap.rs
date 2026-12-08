@@ -138,7 +138,7 @@ impl BeatmapPanel {
     pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, diff: &DifficultyInfo, stars: f64) {
         self.core.prepare_for_use(tree, now, depth_layer);
         tree.set_text(self.difficulty_text, &diff.name);
-        tree.set_text_fmt(self.author_text, format_args!("mapped by {}", set.creator));
+        tree.set_text_fmt(self.author_text, format_args!("mapped by {}", diff.author_of(set)));
         self.star_rating.set_current(tree, stars, now);
         self.star_counter.set_current(tree, stars as f32);
     }

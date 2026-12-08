@@ -41,6 +41,7 @@ namespace LazerOracle
         public double? Dx, Dy;      // scroll
         public bool Precise;        // scroll
         public string? Text;        // text
+        public double Ms;           // sleep: wall-clock milliseconds the host thread waits (lets an async load, such as the carousel's filter, finish before the next frame)
         public string? ToType;      // move: the centre of the nth present drawable of this class (or a base class)
         public int Nth;
         public double OffX, OffY;
@@ -55,7 +56,7 @@ namespace LazerOracle
         public List<ScriptEvent> Events = new List<ScriptEvent>();
         private static readonly CultureInfo inv = CultureInfo.InvariantCulture;
 
-        public static readonly string[] TYPES = { "move", "mouse_down", "mouse_up", "click", "key_down", "key_up", "key", "scroll", "text" };
+        public static readonly string[] TYPES = { "move", "mouse_down", "mouse_up", "click", "key_down", "key_up", "key", "scroll", "text", "sleep" };
 
         public static InputScript Load(string path)
         {
@@ -85,6 +86,7 @@ namespace LazerOracle
                 if (e.TryGetProperty("dy", out var dy)) ev.Dy = dy.GetDouble();
                 if (e.TryGetProperty("precise", out var p)) ev.Precise = p.GetBoolean();
                 if (e.TryGetProperty("text", out var tx)) ev.Text = tx.GetString();
+                if (e.TryGetProperty("ms", out var ms)) ev.Ms = ms.GetDouble();
                 if (e.TryGetProperty("to", out var to)) ev.ToType = to.GetString();
                 if (e.TryGetProperty("nth", out var nth)) ev.Nth = nth.GetInt32();
                 if (e.TryGetProperty("offset", out var off)) { ev.OffX = off[0].GetDouble(); ev.OffY = off[1].GetDouble(); }
@@ -97,6 +99,7 @@ namespace LazerOracle
                 if (needsKey) parseKey(ev.Key!, path, i);
                 if (needsButton) parseButton(ev.Button ?? "left", path, i);
                 if (ev.Type == "move" && ev.ToType == null && (ev.X == null || ev.Y == null)) throw new ArgumentException($"input script {path}: event {i} (move) needs x and y, or \"to\".");
+                if (ev.Type == "sleep" && ev.Ms <= 0) throw new ArgumentException($"input script {path}: event {i} (sleep) needs \"ms\" above 0.");
                 if (ev.Type == "scroll" && ev.Dx == null && ev.Dy == null) throw new ArgumentException($"input script {path}: event {i} (scroll) needs dx or dy.");
                 if (ev.Type == "text" && string.IsNullOrEmpty(ev.Text)) throw new ArgumentException($"input script {path}: event {i} (text) needs \"text\".");
 

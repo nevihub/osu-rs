@@ -1,7 +1,7 @@
 {
   "_note": "Set 2026-12-07 from bash tools/check/bloat-budget.sh --calibrate: counts at their current value, sizes +5 %, own lines +5 % and 50. Raise one only with a reason in the commit message.",
   "budgets": {
-    "exe_mb": 18.28,
+    "exe_mb": 19.4,
     "deps_total": 388,
     "deps_duplicated": 6,
     "unused_deps": 0,

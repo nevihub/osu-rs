@@ -17,7 +17,23 @@ use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use std::path::PathBuf;
 
 fn diff(name: &str, stars: f64, cs: f32, ar: f32, od: f32, hp: f32) -> DifficultyInfo {
-    DifficultyInfo { name: name.into(), star_rating: stars, circle_size: cs, approach_rate: ar, overall_difficulty: od, drain_rate: hp, ..Default::default() }
+    DifficultyInfo { name: name.into(), author: author_of_map(name).into(), star_rating: stars, circle_size: cs, approach_rate: ar, overall_difficulty: od, drain_rate: hp, ..Default::default() }
+}
+
+/// `BeatmapMetadata.Author` of the oracle's maps (the `Creator:` line of each `reference/maps` file): a difficulty's own mapper, which
+/// differs from the set's in the oracle's sets.
+fn author_of_map(difficulty: &str) -> &'static str {
+    match difficulty {
+        "GoldenMine's Hard" => "Riana",
+        "Normal" => "DJPop",
+        "kiai only" => "Yumerios",
+        "Yudragen's Extreme" => "ponbot",
+        "Expert" => "Elcheer",
+        "Keitaro & Yusomi's Hard" => "Yusomi",
+        "Snowy Delight" => "Kuse",
+        "pewdekz' EARPHONE WARNING (IM NOT JOKING)" => "mrekk",
+        _ => "",
+    }
 }
 
 fn set(id: u64, title: &str, artist: &str, creator: &str, diffs: Vec<DifficultyInfo>) -> SetInfo {
@@ -48,7 +64,8 @@ pub fn oracle_sets() -> Vec<SetInfo> {
     let car = [star_of([0.976263, 0.832367, 0.376736]), star_of([0.620167, 0.336917, 0.802269])];
     let che = [star_of([0.67157, 0.983564, 0.325448]), star_of([0.981386, 0.776932, 0.383626]), star_of([0.402978, 0.38716, 0.869113])];
     let dohna = 3.40;
-    let soaker = star_of([0.874991, 0.285323, 0.627163]);
+    // the colour alone reads back 5.44; the oracle's star text of this difficulty is "5.43" (`StarRatingDisplay`, a PanelBeatmap shows it when selected)
+    let soaker = 5.43;
     vec![
         {
             let mut s = set(1, "Dohna Dohna no Uta (Game Ver.)", "Tsukino", "Riana", vec![diff("GoldenMine's Hard", dohna, 4.0, 8.0, 5.0, 6.0)]);

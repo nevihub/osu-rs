@@ -294,7 +294,8 @@ impl SongSelectSlice {
                     let node = self.nth_of_type(to, nth).unwrap_or_else(|| panic!("no {to} number {nth}"));
                     let q = self.tree.screen_space_draw_quad(node);
                     let c = (q.tl + q.tr + q.br + q.bl) * 0.25;
-                    (c.x, c.y)
+                    let off = e["offset"].as_array().map_or((0.0, 0.0), |o| (o[0].as_f64().unwrap_or(0.0) as f32, o[1].as_f64().unwrap_or(0.0) as f32));
+                    (c.x + off.0, c.y + off.1)
                 } else {
                     (e["x"].as_f64().unwrap_or(0.0) as f32, e["y"].as_f64().unwrap_or(0.0) as f32)
                 };
@@ -391,6 +392,8 @@ impl SongSelectSlice {
                 inputs.push(Input::MouseButton(b, down));
                 own.push(json!({ "t": t, "kind": "input", "input": e["type"], "button": b.name(), "script_t": num(script_t) }));
             }
+            // the oracle's wall-time wait for an async load: our filter runs at once, nothing to wait for
+            "sleep" => {}
             other => panic!("unknown script event type {other}"),
         }
     }

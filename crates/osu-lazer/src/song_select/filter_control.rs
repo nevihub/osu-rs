@@ -112,6 +112,76 @@ pub(super) struct ShearedButton {
     pub text: NodeId,
     /// the `Content` container
     pub content: NodeId,
+    background_layer: NodeId,
+    background: NodeId,
+    button_content: NodeId,
+}
+
+/// lazer: ShearedToggleButton `Active` and `IsHovered`, shared between the button's handler and `FilterControl::update`.
+#[derive(Clone)]
+pub(super) struct ToggleState {
+    pub active: Rc<Cell<bool>>,
+    hovered: Rc<Cell<bool>>,
+    /// the user clicked (the owner reads `Active` and clears this)
+    pub toggled: Rc<Cell<bool>>,
+    applied: Rc<Cell<Option<(bool, bool)>>>,
+}
+
+impl ToggleState {
+    fn new(active: bool) -> ToggleState {
+        ToggleState { active: Rc::new(Cell::new(active)), hovered: Rc::new(Cell::new(false)), toggled: Rc::new(Cell::new(false)), applied: Rc::new(Cell::new(Some((active, false)))) }
+    }
+}
+
+impl ShearedButton {
+    /// lazer: ShearedToggleButton.LoadComplete (`Action = Active.Toggle`) and ShearedButton.OnHover / OnHoverLost.
+    pub(super) fn bind_toggle(&self, tree: &mut Tree, input: &mut InputManager, active: bool) -> ToggleState {
+        let st = ToggleState::new(active);
+        tree.set_input(self.root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        let s2 = st.clone();
+        input.set_handler(
+            self.root,
+            Box::new(move |_tree, _ctx, ev| match &ev.kind {
+                EventKind::Hover => {
+                    s2.hovered.set(true);
+                    false
+                }
+                EventKind::HoverLost => {
+                    s2.hovered.set(false);
+                    false
+                }
+                EventKind::Click { button: MouseButton::Left, .. } => {
+                    s2.active.set(!s2.active.get());
+                    s2.toggled.set(true);
+                    true
+                }
+                _ => false,
+            }),
+        );
+        st
+    }
+
+    /// lazer: ShearedToggleButton.UpdateActiveState + ShearedButton.updateState (the colours follow `Active` and `IsHovered`).
+    pub(super) fn sync_toggle(&self, tree: &mut Tree, p: super::theme::OverlayColourProvider, st: &ToggleState) {
+        let now = (st.active.get(), st.hovered.get());
+        if st.applied.get() == Some(now) {
+            return;
+        }
+        st.applied.set(Some(now));
+        let (active, hovered) = now;
+        let (mut dark, mut light, text_col) = if active {
+            (p.highlight1(), super::theme::from_hsl(p.hue as f32 / 360.0, 1.0, 0.8, 1.0), p.background6())
+        } else {
+            (p.background3(), p.background1(), p.content1())
+        };
+        if hovered {
+            dark = crate::mod_select::parts::lighten(dark, 0.2);
+            light = crate::mod_select::parts::lighten(light, 0.2);
+        }
+        tree.apply_op(self.background, Op::FadeColour { colour: col(dark), duration: 150.0, easing: Easing::OutQuint });
+        tree.apply_op(self.button_content, Op::FadeColour { colour: col(text_col), duration: 150.0, easing: Easing::OutQuint });
+        tree.set_border_colour(self.background_layer, super::ui::gradient_v(dark, light));
+    }
 }
 
 pub(super) fn sheared_button(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &Env, label: &str, toggle: bool, active: bool) -> ShearedButton {
@@ -154,7 +224,7 @@ pub(super) fn sheared_button(tree: &mut Tree, input: &mut InputManager, root: No
     tree.set_colour(flash, col(white_a(0.9)));
     tree.set_blending(flash, BlendingParameters::ADDITIVE);
     tree.set_alpha(flash, 0.0);
-    ShearedButton { root, text: t, content }
+    ShearedButton { root, text: t, content, background_layer, background: bg, button_content }
 }
 
 fn fill_container_named(tree: &mut Tree, parent: NodeId) -> NodeId {
@@ -257,6 +327,10 @@ pub(super) struct Dropdown {
     focused_once: Cell<bool>,
     /// the search bar is shown (`DropdownSearchBar.updateTextBoxVisibility`: it has text)
     search_visible: Cell<bool>,
+    /// the pointer is over the header (`IsHovered`, set by the header's hover events)
+    hovered: Rc<Cell<bool>>,
+    /// `(hovered, search bar visible)` of the last `updateColour`
+    header_applied: Cell<(bool, bool)>,
     menu: NodeId,
     items: NodeId,
     scroll_content: NodeId,
@@ -411,6 +485,20 @@ impl Dropdown {
     /// Shows what the pointer did: the menu open or closed, the hovered and the chosen row, the value text.
     fn apply_state(&self, tree: &mut Tree) {
         let st = &self.state;
+        // lazer: ShearedDropdownHeader.updateColour
+        let now = (self.hovered.get(), self.search_visible.get());
+        if self.header_applied.get() != now {
+            self.header_applied.set(now);
+            let p = super::theme::OverlayColourProvider::BLUE;
+            let (hovered, search) = now;
+            let (chevron, background) = if search {
+                (if hovered { crate::colour::multiply(p.light4(), 1.5) } else { Color4::new(1.0, 1.0, 1.0, 1.0) }, p.background5())
+            } else {
+                (Color4::new(1.0, 1.0, 1.0, 1.0), if hovered { p.light4() } else { p.background5() })
+            };
+            tree.set_colour(self.chevron, col(chevron));
+            tree.set_colour(self.background, col(background));
+        }
         if !st.touched.get() {
             return;
         }
@@ -654,13 +742,24 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
     add_hover_sounds(tree, input, header, HoverSampleSet::Default, true, env.hover_playback.clone(), Rc::new(Cell::new(true)));
     let state = Rc::new(DropState::default());
     state.report_samples.set(true);
+    let hovered = Rc::new(Cell::new(false));
     // the header opens and closes the menu
     tree.set_input(click, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     {
         let st = state.clone();
+        let hovered = hovered.clone();
         input.set_handler(
             click,
             Box::new(move |_tree, ctx, ev| match &ev.kind {
+                // ShearedDropdownHeader.OnHover / OnHoverLost: `updateColour` (the colour follows in `apply_state`); neither handles the event
+                EventKind::Hover => {
+                    hovered.set(true);
+                    false
+                }
+                EventKind::HoverLost => {
+                    hovered.set(false);
+                    false
+                }
                 EventKind::Click { button: MouseButton::Left, .. } => {
                     st.toggle();
                     ctx.report("sample", "UI/default-select", &[]);
@@ -747,6 +846,8 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
         now: Cell::new(0.0),
         confirm_last: Cell::new(f64::MIN),
         search_visible: Cell::new(false),
+        hovered,
+        header_applied: Cell::new((false, false)),
         focused_once: Cell::new(false),
         menu,
         items: menu_items,
@@ -835,6 +936,8 @@ fn cell(tree: &mut Tree, grid: NodeId, col_i: usize, kind: Kind) -> NodeId {
 #[allow(dead_code)]
 struct Nub {
     root: NodeId,
+    /// `ShearedNub.main`: the coloured, glowing body
+    main: NodeId,
     text: NodeId,
 }
 
@@ -871,7 +974,67 @@ fn sheared_nub(tree: &mut Tree, parent: NodeId, accent: Color4, label: &str, tex
     tree.set_use_full_glyph_height(t, false);
     tree.set_position(t, v2(-3.0, 0.0));
     tree.set_colour(t, col(text_colour));
-    Nub { root, text: t }
+    Nub { root, main, text: t }
+}
+
+/// lazer: DifficultyBoundSliderBar.UpdateDisplay: the nub's accent, its glowing accent and its text colour for `value`.
+fn nub_colours(value: f64, is_upper: bool, is_default: bool) -> (Color4, Color4, Color4) {
+    let gray4 = hex_colour("444444");
+    let mut nub = super::theme::for_star_difficulty(value);
+    // Handle edge case colors for color harmony
+    if (7.5..8.0).contains(&value) {
+        nub = osu_ui::colour::lerp_color4(value, nub, gray4, 7.5, 8.0, |x| x);
+    } else if value >= 8.0 {
+        nub = gray4;
+    }
+    // Except for infinity, which should be white: OsuColour.ForegroundTextColourFor
+    let text = if is_default && is_upper {
+        let brightness = 0.299 * nub.r + 0.587 * nub.g + 0.114 * nub.b;
+        let g = if brightness > 0.5 { 0.2 } else { 0.9 };
+        Color4::new(g, g, g, 1.0)
+    } else {
+        super::theme::for_star_difficulty_text(value)
+    };
+    // Nub.GlowingAccentColour = nubColour.Lighten(0.1f)
+    (nub, crate::colour::multiply(nub, 1.1), text)
+}
+
+/// lazer: DifficultyBoundSliderBar.UpdateDisplay + ShearedNub.updateDisplay: the nub takes the colour of its value and glows while the bar is
+/// hovered or dragged.
+fn update_nub(tree: &mut Tree, bar: &BoundSlider, value: f64, is_upper: bool, is_default: bool, glowing: bool) {
+    update_nub_ids(tree, &BarIds::of(bar), value, is_upper, is_default, glowing);
+}
+
+/// The nodes `update_nub` acts on (the handler of the slider keeps these; the sliders themselves stay with the control).
+#[derive(Clone, Copy)]
+struct BarIds {
+    label: NodeId,
+    nub_main: NodeId,
+}
+
+impl BarIds {
+    fn of(b: &BoundSlider) -> BarIds {
+        BarIds { label: b.label, nub_main: b.nub_main }
+    }
+}
+
+fn update_nub_ids(tree: &mut Tree, bar: &BarIds, value: f64, is_upper: bool, is_default: bool, glowing: bool) {
+    let (accent, glowing_accent, text) = nub_colours(value, is_upper, is_default);
+    tree.set_colour(bar.label, col(text));
+    let glow = super::theme::OverlayColourProvider::BLUE.highlight1();
+    let glow_with = |a: f32| Color4::new(glow.r, glow.g, glow.b, a);
+    let main = bar.nub_main;
+    if glowing {
+        let s = tree.apply_op(main, Op::FadeColour { colour: col(crate::colour::multiply(glowing_accent, 1.1)), duration: 40.0, easing: Easing::OutQuint });
+        let s = tree.seq_then(s, 0.0);
+        tree.seq_append_op(s, Op::FadeColour { colour: col(glowing_accent), duration: 800.0, easing: Easing::OutQuint });
+        let s = tree.apply_op(main, Op::FadeEdgeEffectColourTo { colour: Color4::new(1.0, 1.0, 1.0, 0.1), duration: 40.0, easing: Easing::OutQuint });
+        let s = tree.seq_then(s, 0.0);
+        tree.seq_append_op(s, Op::FadeEdgeEffectColourTo { colour: glow_with(0.1), duration: 800.0, easing: Easing::OutQuint });
+    } else {
+        tree.apply_op(main, Op::FadeEdgeEffectColourTo { colour: glow_with(0.0), duration: 800.0, easing: Easing::OutQuint });
+        tree.apply_op(main, Op::FadeColour { colour: col(accent), duration: 800.0, easing: Easing::OutQuint });
+    }
 }
 
 /// lazer: ShearedSliderBar / DifficultyBoundSliderBar
@@ -882,6 +1045,8 @@ struct BoundSlider {
     nub: NodeId,
     label: NodeId,
     nub_container: NodeId,
+    /// `ShearedNub.main` (the node `FadeColour` and `FadeEdgeEffectTo` of `ShearedNub.updateDisplay` act on)
+    nub_main: NodeId,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -915,7 +1080,7 @@ fn bound_slider(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: 
     tree.set_shear(nub_container, v2(-SHEAR.x, 0.0));
     let nub = sheared_nub(tree, nub_container, nub_accent, label, label_colour);
     add_hover_sounds(tree, input, root, HoverSampleSet::Default, true, env.hover_playback.clone(), Rc::new(Cell::new(true)));
-    BoundSlider { root, left_box, right_box, nub: nub.root, label: nub.text, nub_container }
+    BoundSlider { root, left_box, right_box, nub: nub.root, label: nub.text, nub_container, nub_main: nub.main }
 }
 
 /// lazer: FilterControl.DifficultyRangeSlider
@@ -927,6 +1092,8 @@ struct RangeSlider {
     slider_container: NodeId,
     pending_bound: Rc<Cell<Option<(bool, f64)>>>,
     current_bounds: Rc<Cell<(f64, f64)>>,
+    /// `ShearedNub.Glowing` of the lower and the upper nub: its bar is hovered or dragged
+    glow: Rc<[Cell<bool>; 2]>,
 }
 
 fn range_slider(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &Env) -> RangeSlider {
@@ -1016,6 +1183,10 @@ fn range_slider(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &E
     let bounds_ref = Rc::clone(&current_bounds);
     let (lower_root, upper_root) = (lower.root, upper.root);
     let (lower_nub, upper_nub) = (lower.nub, upper.nub);
+    let glow: Rc<[Cell<bool>; 2]> = Rc::new([Cell::new(false), Cell::new(false)]);
+    let glow_ref = Rc::clone(&glow);
+    let dragging: Cell<Option<bool>> = Cell::new(None);
+    let (lower_bar, upper_bar) = (BarIds::of(&lower), BarIds::of(&upper));
     let active_upper = Cell::new(false);
     let handle_click = Cell::new(false);
     let relative_at_mouse_down: Cell<Option<f32>> = Cell::new(None);
@@ -1039,7 +1210,40 @@ fn range_slider(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &E
         pending.set(Some((is_upper, value)));
     };
     tree.set_input(slider_container, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    // lazer: ShearedSliderBar.updateGlow: `Nub.Glowing = IsHovered || IsDragged`; a bar receives the pointer on its own side of the halfway point
+    let bounds_glow = Rc::clone(&current_bounds);
+    let update_glow = move |tree: &mut Tree, hovered: Option<bool>, dragged: Option<bool>| {
+        let (lo, hi) = bounds_glow.get();
+        for (i, is_upper) in [(0, false), (1, true)] {
+            let want = hovered == Some(is_upper) || dragged == Some(is_upper);
+            if glow_ref[i].get() != want {
+                glow_ref[i].set(want);
+                let (bar, value) = if is_upper { (&upper_bar, hi) } else { (&lower_bar, lo) };
+                update_nub_ids(tree, bar, value, is_upper, is_upper && value == STARS_MAXIMUM, want);
+            }
+        }
+    };
+    let side_of = move |tree: &Tree, pos: Vec2| {
+        let lower_x = tree.to_screen_space(lower_nub, Vec2::ZERO).x;
+        let upper_x = tree.to_screen_space(upper_nub, Vec2::ZERO).x;
+        pos.x > (lower_x + upper_x) / 2.0
+    };
     input.set_handler(slider_container, Box::new(move |tree, _, event| match &event.kind {
+        EventKind::MouseMove { .. } | EventKind::Hover => {
+            let side = side_of(tree, event.mouse_position);
+            update_glow(tree, Some(side), dragging.get());
+            false
+        }
+        EventKind::HoverLost => {
+            update_glow(tree, None, dragging.get());
+            false
+        }
+        EventKind::DragEnd { button: MouseButton::Left, .. } => {
+            dragging.set(None);
+            let side = side_of(tree, event.mouse_position);
+            update_glow(tree, Some(side), None);
+            false
+        }
         EventKind::MouseDown { button: MouseButton::Left, .. } => {
             let lower_x = tree.to_screen_space(lower_nub, Vec2::ZERO).x;
             let upper_x = tree.to_screen_space(upper_nub, Vec2::ZERO).x;
@@ -1076,6 +1280,8 @@ fn range_slider(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &E
                 }
             }
             apply(tree, active_upper.get(), event.mouse_position, *down_position, relative_at_mouse_down.get());
+            dragging.set(Some(active_upper.get()));
+            update_glow(tree, Some(active_upper.get()), Some(active_upper.get()));
             true
         }
         EventKind::Drag { button: MouseButton::Left, down_position, .. } => {
@@ -1084,7 +1290,7 @@ fn range_slider(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &E
         }
         _ => false,
     }));
-    RangeSlider { root, lower, upper, border_container, slider_container, pending_bound, current_bounds }
+    RangeSlider { root, lower, upper, border_container, slider_container, pending_bound, current_bounds, glow }
 }
 
 /// lazer: ScopedBeatmapSetDisplay: hidden while no set is scoped (the offline song select never scopes one here).
@@ -1141,6 +1347,9 @@ pub struct FilterControl {
     sort_text: NodeId,
     group_text: NodeId,
     show_converts: bool,
+    provider: super::theme::OverlayColourProvider,
+    toggle: ShearedButton,
+    toggle_state: ToggleState,
     slider: RangeSlider,
     dropdowns: Vec<Dropdown>,
     lower: f64,
@@ -1347,6 +1556,7 @@ impl FilterControl {
         tree.set_relative_size_axes(toggle.content, Axes::Y);
         tree.set_auto_size_axes(toggle.content, Axes::X);
         let _ = toggle.text;
+        let toggle_state = toggle.bind_toggle(tree, input, true);
 
         // the dropdown row
         let dd_grid = tree.add(inner, Kind::Grid);
@@ -1404,6 +1614,9 @@ impl FilterControl {
             collection_filter_dirty: false,
             star_bounds_dirty: false,
             show_converts: true,
+            provider: env.provider,
+            toggle,
+            toggle_state,
             slider,
             lower: STARS_MINIMUM,
             upper: STARS_MAXIMUM,
@@ -1482,6 +1695,8 @@ impl FilterControl {
     }
 
     fn update_star_labels(&self, tree: &mut Tree) {
+        update_nub(tree, &self.slider.lower, self.lower, false, false, self.slider.glow[0].get());
+        update_nub(tree, &self.slider.upper, self.upper, true, self.upper == STARS_MAXIMUM, self.slider.glow[1].get());
         tree.set_text(self.slider.lower.label, &format!("{:.1}", self.lower));
         let upper_label = if self.upper == STARS_MAXIMUM { "\u{221e}".to_owned() } else { format!("{:.1}", self.upper) };
         tree.set_text(self.slider.upper.label, &upper_label);
@@ -1621,6 +1836,7 @@ impl FilterControl {
     pub fn set_show_converts(&mut self, v: bool) {
         if self.show_converts != v {
             self.show_converts = v;
+            self.toggle_state.active.set(v);
             self.dirty = true;
         }
     }
@@ -1726,6 +1942,12 @@ impl FilterControl {
             }
         }
         self.search.update(tree, self.now);
+        // lazer: ShearedToggleButton `Active` (bound to `ShowConvertedBeatmaps`)
+        if self.toggle_state.toggled.take() {
+            self.show_converts = self.toggle_state.active.get();
+            self.dirty = true;
+        }
+        self.toggle.sync_toggle(tree, self.provider, &self.toggle_state);
         // lazer: ShearedDropdownHeader.Update
         for d in &self.dropdowns {
             d.update(tree, dt);

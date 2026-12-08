@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "note": "song select, filters that settle: type a query into the search box (it has the focus), wait in wall time for the carousel's async filter (sleep: the stepped clock stands still, the background filter task finishes), then snapshot. Soaker = a text term (set 3 only: sets 2 and 4 of the oracle library mix maps with other titles, which lazer matches one by one and our set-level text cannot); stars>4.1 = a range query; creator=kuse = a text filter that reads the difficulty's own mapper (a guest difficulty); zzzz = nothing matches; Escape clears the box. The debounce is 100 ms of stepped time, so a sleep comes at least 100 ms after the text.",
+  "events": [
+    {
+      "t": 1200,
+      "type": "text",
+      "text": "Soaker"
+    },
+    {
+      "t": 1600,
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "t": 4000,
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "t": 4400,
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "t": 6800,
+      "type": "text",
+      "text": "stars>4.1"
+    },
+    {
+      "t": 7200,
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "t": 9600,
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "t": 10000,
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "t": 12400,
+      "type": "text",
+      "text": "creator=kuse"
+    },
+    {
+      "t": 12800,
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "t": 15200,
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "t": 15600,
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "t": 18000,
+      "type": "text",
+      "text": "zzzz"
+    },
+    {
+      "t": 18400,
+      "type": "sleep",
+      "ms": 2500
+    },
+    {
+      "t": 20800,
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "t": 21200,
+      "type": "sleep",
+      "ms": 2500
+    }
+  ]
+}
