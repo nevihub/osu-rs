@@ -1008,8 +1008,25 @@ impl App {
         self.feed_events(&[ev]);
     }
 
+    /// A hit key was rebound (the settings opened during play): the button that was held on the old key never gets its release, so both
+    /// hit buttons start released, also across a resume. A key held on the new binding is pressed again to count.
+    pub(crate) fn release_hit_buttons(&mut self) {
+        let t = if self.feeder.fed_to().is_finite() { self.feeder.fed_to() } else { self.map_time() };
+        let running = !self.paused && self.play && self.replay.is_none();
+        let was = if running { self.feeder.release_hit_buttons(Some(self.judge.as_mut()), &mut self.input) } else { self.feeder.release_hit_buttons(None, &mut self.input) };
+        if was {
+            let counting = self.pf.keys_counting(t);
+            // one change of the counter at a time: one call per hit button
+            self.key_overlay.observe_counting(&self.input, t, counting);
+            self.key_overlay.observe_counting(&self.input, t, counting);
+        }
+    }
+
     /// Takes every event the raw input thread has queued and judges it at its own time, in order.
     fn drain_input(&mut self) {
+        if crate::settings::take_hit_keys_rebound() {
+            self.release_hit_buttons();
+        }
         let Some(raw) = self.raw.as_mut() else { return };
         if raw.is_empty() {
             return;

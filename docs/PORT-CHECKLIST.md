@@ -1,6 +1,6 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 112, PORTED 122, PARTIAL 22, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 112, PORTED 123, PARTIAL 21, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
 **PROVEN share of in-scope rows:** 43.8 % (112 of 256). Recount: `python -I tools/checklist_count.py`.
 
@@ -318,7 +318,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Playfield border style | PORTED | `settings/sections.rs` |
 | Setting: Maintenance (delete and restore beatmaps, skins, scores) | PORTED | `settings/sections.rs` (labels; no index entry, weaker) |
 | Setting: Installation, language, quick actions | PORTED | `settings/sections.rs` (index `InstallationSettings.cs`, `LanguageSettings.cs`) |
-| Setting: Keyboard bindings | PARTIAL | `settings/keys.rs:6`: "only the two osu! gameplay buttons are listed" |
+| Setting: Keyboard bindings | PORTED | `settings/keys.rs`: lazer's offline rows listed; the two hit keys rebind, clear, revert, with the conflict popover; shortcut: the other rows are read-only (user decision 2026-12-08) |
 | Setting: Online beatmap downloads | OUT | online |
 | Setting: Storyboard and video playback | OUT | out of scope |
 | Setting: Debug section | OUT | developer tool |

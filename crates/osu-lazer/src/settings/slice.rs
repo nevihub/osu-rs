@@ -4,7 +4,6 @@
 //! lazer: osu.Game/Overlays/SettingsPanel.cs; tools/lazer-oracle/UiSettingsPanel.cs, UiTreeCommand.cs (`settings`)
 
 use super::form::SettingsGlyphs;
-use super::keys::KeyResolver;
 use super::model::{KeyChoice, SettingsModel};
 use super::panel::{PanelOptions, SettingsPanel};
 use crate::dialog_slice::script_input;
@@ -76,7 +75,6 @@ impl SettingsSlice {
         tree.set_size(root, size);
         let content = scaling_content(&mut tree, root);
         set_scaling(&mut tree, content, size);
-        let resolver: KeyResolver = Rc::new(|_| None);
         let panel = SettingsPanel::new(
             &mut tree,
             &mut input,
@@ -86,7 +84,6 @@ impl SettingsSlice {
                 glyphs: SettingsGlyphs::load(&cfg.assets),
                 version: "1.0.0".into(),
                 app_extras,
-                key_resolver: resolver,
                 playback: LastHoverPlayback::default(),
                 shown: true,
             },

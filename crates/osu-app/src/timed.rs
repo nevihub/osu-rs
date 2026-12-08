@@ -106,6 +106,27 @@ impl Feeder {
         synced
     }
 
+    /// A hit key was rebound: the button held on the old key never gets its release, so both hit buttons (Z and X) start released, in
+    /// `input`, in what a restart or a pause was holding through, and (with `judge`, when the play is running) in the judge. Returns
+    /// whether either was down.
+    pub fn release_hit_buttons(&mut self, judge: Option<&mut dyn Judging>, input: &mut InputFrame) -> bool {
+        let was = input.z || input.x || self.masked[0] || self.masked[1] || self.held_before_pause[0] || self.held_before_pause[1];
+        input.z = false;
+        input.x = false;
+        self.masked[0] = false;
+        self.masked[1] = false;
+        self.held_before_pause[0] = false;
+        self.held_before_pause[1] = false;
+        if was
+            && let Some(j) = judge
+            && self.fed_to.is_finite()
+        {
+            let synced = self.judged(input);
+            j.input(self.fed_to, &synced);
+        }
+        was
+    }
+
     /// Clears `held_before_pause` (e.g. when focus is lost and held keys are forgotten).
     pub fn clear_held_before_pause(&mut self) {
         self.held_before_pause = [false; 4];

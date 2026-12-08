@@ -565,7 +565,7 @@ impl Settings {
         }
         let key = |k: &str| {
             let o = v.get(k)?;
-            let scan = o.get("scan")?.as_u64().filter(|n| (1..=0xFF).contains(n))? as u16;
+            let scan = o.get("scan")?.as_u64().filter(|n| (1..=0xFF).contains(n) || *n == u64::from(osu_lazer::settings::model::KeyChoice::UNBOUND_SCAN))? as u16;
             let label = o.get("label")?.as_str()?.to_string();
             Some(KeyBinding { scan, label })
         };
@@ -983,6 +983,8 @@ static CURRENT: OnceLock<Mutex<Settings>> = OnceLock::new();
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static SCAN_LEFT: AtomicU16 = AtomicU16::new(0x2C);
 static SCAN_RIGHT: AtomicU16 = AtomicU16::new(0x2D);
+/// Set when a publish moved a hit key (to another key or to none): the play lets go of both hit buttons at its next look.
+static HIT_KEYS_REBOUND: AtomicBool = AtomicBool::new(false);
 /// The background dim as f32 bits (1.0): read every frame by the play's scene, so it is lock-free.
 static DIM: AtomicU32 = AtomicU32::new(0x3F80_0000);
 
@@ -1033,8 +1035,11 @@ fn name_at<'a>(names: &[&'a str], i: u8) -> &'a str {
 
 /// Copies the values the lock-free readers use.
 fn publish(s: &Settings) {
-    SCAN_LEFT.store(s.key_left.scan, Ordering::Relaxed);
-    SCAN_RIGHT.store(s.key_right.scan, Ordering::Relaxed);
+    let left_moved = SCAN_LEFT.swap(s.key_left.scan, Ordering::Relaxed) != s.key_left.scan;
+    let right_moved = SCAN_RIGHT.swap(s.key_right.scan, Ordering::Relaxed) != s.key_right.scan;
+    if left_moved || right_moved {
+        HIT_KEYS_REBOUND.store(true, Ordering::Relaxed);
+    }
     DIM.store(s.dim.to_bits(), Ordering::Relaxed);
     LIGHTEN.store(s.lighten_during_breaks, Ordering::Relaxed);
     PRESENTATION.store(s.presentation.bits(), Ordering::Relaxed);
@@ -1212,6 +1217,12 @@ pub fn scan_left() -> u16 {
 
 pub fn scan_right() -> u16 {
     SCAN_RIGHT.load(Ordering::Relaxed)
+}
+
+/// Whether a hit key was rebound since the last call (and forgets it). The game thread asks once a frame: a button that was held when its
+/// key moved never gets its release from the old key, so the play lets go of both.
+pub fn take_hit_keys_rebound() -> bool {
+    HIT_KEYS_REBOUND.swap(false, Ordering::Relaxed)
 }
 
 /// The scan code of a winit key, when it is a plain (not extended) key a binding can use.
@@ -1589,6 +1600,51 @@ mod tests {
         let p = dir.join("osu!.me.cfg");
         std::fs::write(&p, format!("Username = me\nPassword = secret\nkeyOsuLeft = {left}\nkeyOsuRight = B\nkeyPause = Escape\n")).unwrap();
         p
+    }
+
+    /// A file main wrote (the hit keys with their scan codes and labels, nothing about a cleared key) loads as it always did, whatever the
+    /// key: the semicolon, the ISO backslash 0x56, a plain letter.
+    #[test]
+    fn a_file_written_by_main_loads_unchanged() {
+        let d = Settings::default();
+        for (scan, label) in [(0x27u16, "Semicolon"), (0x56, "IntlBackslash"), (0x2C, "Z")] {
+            let v = json!({"schema": 2, "key_left": {"scan": scan, "label": label}, "key_right": {"scan": 0x2D, "label": "X"}});
+            let s = Settings::from_json(&v, &d);
+            assert_eq!((s.key_left.scan, s.key_left.label.as_str()), (scan, label));
+            assert_eq!(s.key_right, d.key_right);
+        }
+        // a code no key has is still refused, as main refuses it
+        let v = json!({"key_left": {"scan": 0xE01C, "label": "x"}, "key_right": {"scan": 0, "label": "x"}});
+        let s = Settings::from_json(&v, &d);
+        assert_eq!((s.key_left.clone(), s.key_right.clone()), (d.key_left.clone(), d.key_right.clone()));
+    }
+
+    /// A cleared hit key is written and read back (its scan is the one no key has), and the lock-free readers see no key for it.
+    #[test]
+    fn a_cleared_hit_key_is_kept_and_matches_no_key() {
+        let s = Settings { key_right: KeyBinding { scan: osu_lazer::settings::model::KeyChoice::UNBOUND_SCAN, label: "None".into() }, ..Settings::default() };
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert_eq!(back.key_right, s.key_right);
+        publish(&back);
+        assert_eq!(scan_right(), osu_lazer::settings::model::KeyChoice::UNBOUND_SCAN);
+        for code in [winit::keyboard::KeyCode::KeyZ, winit::keyboard::KeyCode::KeyX, winit::keyboard::KeyCode::Semicolon] {
+            assert_ne!(scan_of_key(code), Some(scan_right()));
+        }
+        assert_eq!(button_of_key(winit::keyboard::KeyCode::KeyX), None);
+    }
+
+    /// Moving a hit key is told to the game thread once; publishing the same keys again says nothing.
+    #[test]
+    fn rebinding_a_hit_key_is_reported_once() {
+        let mut s = Settings::default();
+        publish(&s);
+        take_hit_keys_rebound();
+        publish(&s);
+        assert!(!take_hit_keys_rebound());
+        s.key_left = KeyBinding { scan: 0x27, label: "Semicolon".into() };
+        publish(&s);
+        assert!(take_hit_keys_rebound());
+        assert!(!take_hit_keys_rebound());
     }
 
     #[test]

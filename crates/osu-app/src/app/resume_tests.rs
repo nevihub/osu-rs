@@ -620,3 +620,33 @@ fn finding_4_title_bar_click_does_not_swallow_next_skip_click() {
         app.map_time()
     );
 }
+
+/// A hit key rebound while its button is held (the settings opened during play): the release comes from the old key, which no longer
+/// maps to the button, so on resume both buttons start released and neither is held, masked or pressed.
+#[test]
+fn a_hit_key_rebound_while_held_leaves_nothing_stuck_on_resume() {
+    let (mut app, _dev) = test_app();
+    app.input.z = true;
+    app.input.x = true;
+    app.feeder.pause(&app.input);
+    app.paused = true;
+    app.release_hit_buttons();
+    assert!(!app.input.z && !app.input.x, "both buttons are released");
+    app.paused = false;
+    let synced = app.feeder.resume_from_pause(app.judge.as_mut(), &app.input);
+    assert!(!synced.z && !synced.x, "nothing is held on resume");
+    // a later press of the new key is a plain press
+    let ev = TimedInput { time_ms: 10.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 };
+    app.feed_events(&[ev]);
+    assert!(app.input.z);
+}
+
+/// The mouse buttons are not touched by a rebind.
+#[test]
+fn a_rebind_keeps_the_mouse_buttons_held() {
+    let (mut app, _dev) = test_app();
+    app.input.mouse_left = true;
+    app.input.z = true;
+    app.release_hit_buttons();
+    assert!(app.input.mouse_left && !app.input.z);
+}

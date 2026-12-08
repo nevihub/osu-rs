@@ -13,7 +13,6 @@ use crate::sounds::AudioSettings;
 use crate::settings::{self, Controls, DisplayMode, FrameLimit, KeyBinding, Presentation, Settings};
 use osu_lazer::hover::LastHoverPlayback;
 use osu_lazer::settings::form::SettingsGlyphs;
-use osu_lazer::settings::keys::KeyResolver;
 use osu_lazer::settings::model::{KeyChoice, SettingChange, SettingsModel};
 use osu_lazer::settings::panel::{PanelEvent, PanelOptions, SettingsPanel};
 use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
@@ -30,21 +29,20 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 /// The window modes of the dropdown, in the order of the model's items.
 const MODES: [DisplayMode; 3] = [DisplayMode::Windowed, DisplayMode::Borderless, DisplayMode::Fullscreen];
 
-/// The keys a hit button can be moved to from the overlay: what the framework key set names (letters, digits, F1 to F12).
-fn bindable_keys() -> Vec<(Key, KeyChoice)> {
-    use KeyCode::*;
-    let codes = [
-        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ, Digit0, Digit1,
-        Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
-    ];
-    codes
-        .iter()
-        .filter_map(|&c| {
-            let key = crate::lazer_menu::ui_key(c)?;
-            let scan = settings::scan_of_key(c)?;
-            Some((key, KeyChoice { scan, label: crate::options::key_label(c) }))
-        })
-        .collect()
+/// Whether a modifier other than the pressed key's own is held: a chord, which is no hit key.
+fn chord_of(code: KeyCode, mods: ModifiersState) -> bool {
+    let own = |a: KeyCode, b: KeyCode| code == a || code == b;
+    (mods.control_key() && !own(KeyCode::ControlLeft, KeyCode::ControlRight))
+        || (mods.alt_key() && !own(KeyCode::AltLeft, KeyCode::AltRight))
+        || (mods.shift_key() && !own(KeyCode::ShiftLeft, KeyCode::ShiftRight))
+        || (mods.super_key() && !own(KeyCode::SuperLeft, KeyCode::SuperRight))
+}
+
+/// The hit key a press of `code` makes, as the Stable panel makes it: a plain (not extended) key by its scan code, labelled as that panel
+/// labels it. `None` for a key gameplay cannot read (Insert, Delete, Home, End, Page Up and Down, the arrow block, numpad Enter...).
+pub fn hit_key_of(code: KeyCode) -> Option<KeyChoice> {
+    let scan = settings::scan_of_key(code)?;
+    Some(KeyChoice { scan, label: crate::options::key_label(code) })
 }
 
 fn choice_of(b: &KeyBinding) -> KeyChoice {
@@ -105,13 +103,13 @@ pub fn apply_change_with_devices(
         SettingChange::Presentation(i) => s.presentation = if *i == 0 { Presentation::Lazer } else { Presentation::Stable },
         SettingChange::Controls(i) => s.controls = if *i == 0 { Controls::Lazer } else { Controls::Stable },
         SettingChange::KeyLeft(k) => {
-            if k.scan == s.key_right.scan {
+            if !k.is_none() && k.scan == s.key_right.scan {
                 return false;
             }
             s.key_left = binding_of(k);
         }
         SettingChange::KeyRight(k) => {
-            if k.scan == s.key_left.scan {
+            if !k.is_none() && k.scan == s.key_left.scan {
                 return false;
             }
             s.key_right = binding_of(k);
@@ -446,8 +444,6 @@ impl LazerSettings {
         tree.set_size(root, size);
         let content = scaling_content(&mut tree, root);
         set_scaling(&mut tree, content, size);
-        let table = bindable_keys();
-        let resolver: KeyResolver = Rc::new(move |k: &Key| table.iter().find(|(key, _)| key == k).map(|(_, c)| c.clone()));
         let panel = SettingsPanel::new(
             &mut tree,
             &mut input,
@@ -457,7 +453,6 @@ impl LazerSettings {
                 glyphs,
                 version: env!("CARGO_PKG_VERSION").into(),
                 app_extras: true,
-                key_resolver: resolver,
                 playback: LastHoverPlayback::default(),
                 shown: false,
             },
@@ -672,19 +667,33 @@ impl LazerSettings {
         self.inputs.push(Input::Scroll { delta: v2(0.0, notches), precise: false });
     }
 
-    /// A key went down (`text` is what it types). Escape goes back one step; Backspace and typed text go to the search box.
-    pub fn key_down(&mut self, code: KeyCode, text: Option<&str>, ctrl: bool) {
-        if code == KeyCode::Escape {
-            if self.panel.keys.is_listening() {
-                self.inputs.push(Input::Key(Key::ESCAPE, true));
-                self.inputs.push(Input::Key(Key::ESCAPE, false));
-            } else if self.panel.escape(&mut self.tree) {
-                // closed
+    /// A key went down (`text` is what it types; `chord`: another modifier than the key's own is held). A key row that waits takes the key
+    /// as the hit key (lazer: `KeyBindingRow.OnKeyDown`); Escape goes back one step; Backspace and typed text go to the search box.
+    pub fn key_down(&mut self, code: KeyCode, text: Option<&str>, ctrl: bool, chord: bool) {
+        if self.panel.keys.is_listening() {
+            if code == KeyCode::Escape {
+                self.panel.keys.cancel();
+            } else if self.panel.keys.is_waiting_for_key() {
+                match hit_key_of(code) {
+                    // a chord is not a key of its own: lazer's row takes the whole combination, a hit key is one key
+                    _ if chord => self.panel.keys.reject("A hit key is one key: release the modifiers."),
+                    // Space skips the intro and ` retries (gameplay reads hit keys first), and Alt starts Alt+Tab
+                    _ if matches!(code, KeyCode::Space | KeyCode::Backquote | KeyCode::AltLeft | KeyCode::AltRight) => {
+                        self.panel.keys.reject("That key has its own job in play: pick another.")
+                    }
+                    Some(choice) => {
+                        self.panel.keys.press(choice);
+                    }
+                    None => self.panel.keys.reject("That key cannot be used for hitting (extended keys are not supported)."),
+                }
             }
             return;
         }
-        let listening = self.panel.keys.is_listening();
-        if !listening && !ctrl {
+        if code == KeyCode::Escape {
+            self.panel.escape(&mut self.tree);
+            return;
+        }
+        if !ctrl {
             if code == KeyCode::Backspace {
                 self.panel.backspace(&mut self.tree);
                 return;
@@ -816,9 +825,10 @@ pub fn is_open() -> bool {
     crate::hub::with(|h| h.lazer_options.as_ref().is_some_and(LazerSettings::is_open))
 }
 
-/// A key binding row of the settings is waiting for its key: every key, the screenshot key too, is the binding.
+/// A key binding row of the settings is waiting for its key: every key, the screenshot key too, is the binding. The conflict
+/// question takes no key, so the screenshot key works while it is open.
 pub fn is_listening_for_key() -> bool {
-    crate::hub::with(|h| h.lazer_options.as_ref().is_some_and(|l| l.panel.keys.is_listening()))
+    crate::hub::with(|h| h.lazer_options.as_ref().is_some_and(|l| l.panel.keys.is_waiting_for_key()))
 }
 
 struct SettingsAssets {
@@ -1015,7 +1025,7 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
                     return false;
                 }
                 if ke.state == ElementState::Pressed {
-                    l.key_down(code, ke.text.as_ref().map(|t| t.as_str()), mods.control_key());
+                    l.key_down(code, ke.text.as_ref().map(|t| t.as_str()), mods.control_key(), chord_of(code, mods));
                 }
                 true
             }
@@ -1047,7 +1057,7 @@ pub fn script_word(word: &str) -> bool {
             true
         } else if let Some(name) = word.strip_prefix("lkey:") {
             match crate::keys::key_of_name(name) {
-                Some(code) => l.key_down(code, None, false),
+                Some(code) => l.key_down(code, None, false, false),
                 None => crate::diag_warn!("ui script: no key named {name}"),
             }
             true
@@ -1505,12 +1515,46 @@ mod tests {
         assert!(chosen >= 2, "dropdowns that took a click on their row: {chosen}");
     }
 
+    /// The lazer panel takes the keys the Stable panel takes (any plain scan code, the ISO backslash and the semicolon too) and none it
+    /// cannot read: the extended keys have scan codes past 0xFF.
     #[test]
-    fn letters_digits_and_function_keys_can_be_bound() {
-        let t = bindable_keys();
-        assert!(t.iter().any(|(k, c)| *k == Key::parse("Z") && c.scan == 0x2c));
-        assert!(t.iter().any(|(k, _)| *k == Key::parse("F9")));
-        assert!(t.iter().all(|(k, _)| *k != Key::ESCAPE));
+    fn the_hit_keys_are_the_ones_the_stable_panel_takes() {
+        for code in [KeyCode::KeyZ, KeyCode::Semicolon, KeyCode::IntlBackslash, KeyCode::Digit1, KeyCode::Space, KeyCode::Tab, KeyCode::F9, KeyCode::ShiftLeft, KeyCode::Numpad1, KeyCode::Comma] {
+            let c = hit_key_of(code).unwrap_or_else(|| panic!("{code:?} is refused"));
+            assert_eq!(Some(c.scan), settings::scan_of_key(code), "{code:?}");
+            assert_eq!(c.label, crate::options::key_label(code));
+        }
+        assert_eq!(hit_key_of(KeyCode::IntlBackslash).map(|c| c.scan), Some(0x56));
+        for code in [KeyCode::Insert, KeyCode::Delete, KeyCode::Home, KeyCode::End, KeyCode::PageUp, KeyCode::PageDown, KeyCode::NumpadEnter, KeyCode::ArrowUp, KeyCode::ControlRight, KeyCode::AltRight] {
+            assert!(hit_key_of(code).is_none(), "{code:?} is accepted");
+        }
+    }
+
+    #[test]
+    fn a_chord_is_not_a_hit_key() {
+        assert!(chord_of(KeyCode::KeyZ, ModifiersState::CONTROL));
+        assert!(chord_of(KeyCode::KeyZ, ModifiersState::SHIFT | ModifiersState::ALT));
+        assert!(!chord_of(KeyCode::KeyZ, ModifiersState::empty()));
+        // a modifier key is its own modifier, not a chord
+        assert!(!chord_of(KeyCode::ShiftLeft, ModifiersState::SHIFT));
+        assert!(chord_of(KeyCode::ShiftLeft, ModifiersState::SHIFT | ModifiersState::CONTROL));
+    }
+
+    /// "Apply new" of the conflict question: the other hit key is cleared first, then this one takes the key. A cleared key is kept, shown
+    /// and written to the settings, and no key matches it.
+    #[test]
+    fn a_cleared_hit_key_and_a_swap_reach_the_settings() {
+        let mut s = Settings::default();
+        let (z, x) = (s.key_left.clone(), s.key_right.clone());
+        for c in [SettingChange::KeyRight(KeyChoice::none()), SettingChange::KeyLeft(choice_of(&x))] {
+            assert!(apply_change(&mut s, &c, &[], &[]));
+        }
+        assert_eq!((s.key_left.scan, s.key_right.scan), (x.scan, KeyChoice::UNBOUND_SCAN));
+        // both buttons cleared are not "the same key"
+        assert!(apply_change(&mut s, &SettingChange::KeyLeft(KeyChoice::none()), &[], &[]));
+        assert!(apply_change(&mut s, &SettingChange::KeyRight(choice_of(&z)), &[], &[]));
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert_eq!((back.key_left.scan, back.key_right.scan), (KeyChoice::UNBOUND_SCAN, z.scan));
     }
 
     #[test]

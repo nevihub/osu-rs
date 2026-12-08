@@ -8,7 +8,7 @@
 //! search matches the captions and section titles as plain text.
 
 use super::form::*;
-use super::keys::{build_key_panel, KeyPanel, KeyResolver};
+use super::keys::{build_key_panel, KeyPanel};
 use super::model::SettingsModel;
 use super::sections::{build_sections, Section, SectionCtx};
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
@@ -37,7 +37,6 @@ pub struct PanelOptions {
     pub version: String,
     /// osu-rs's own settings (presentation, controls, player loader, exclusive audio)
     pub app_extras: bool,
-    pub key_resolver: KeyResolver,
     pub playback: LastHoverPlayback,
     /// shown at once, as the oracle's panel is at its first frame
     pub shown: bool,
@@ -142,7 +141,7 @@ impl SettingsPanel {
         tree.set_height(non_masked, 1.0);
         tree.set_x(non_masked, SIDEBAR_WIDTH);
         // 0: the key binding panel (hidden)
-        let keys = build_key_panel(tree, input, &sx, non_masked, &model, opts.key_resolver.clone());
+        let keys = build_key_panel(tree, input, &sx, non_masked, &model);
         // 1: the background (twice as wide as the content, anchored right, so it also covers the strip under the sidebar)
         let background = tree.add(non_masked, Kind::Box);
         anchor_origin(tree, background, Anchor::TOP_RIGHT);
@@ -441,7 +440,8 @@ impl SettingsPanel {
         {
             self.scroll_to_control(tree, target);
         }
-        self.scroll.update_after_children(tree, elapsed)
+        let keys = self.keys.update_after_children(tree, elapsed);
+        self.scroll.update_after_children(tree, elapsed) | keys
     }
 
     /// lazer: SectionsContainer.ScrollTo(Drawable target): `scrollContainer.GetChildPosInContent(target) - scrollContainer.DisplayableContent * 0.1`.

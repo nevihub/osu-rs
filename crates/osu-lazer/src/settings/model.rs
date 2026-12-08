@@ -146,6 +146,21 @@ pub struct KeyChoice {
     pub label: String,
 }
 
+impl KeyChoice {
+    /// The scan code of a binding that has no key (lazer: `KeyCombination` of `InputKey.None`). No physical key reports it, so
+    /// gameplay never matches it; it is not one of the 1..=0xFF codes of real keys.
+    pub const UNBOUND_SCAN: u16 = 0xFFFF;
+
+    /// A binding with no key.
+    pub fn none() -> KeyChoice {
+        KeyChoice { scan: Self::UNBOUND_SCAN, label: "None".into() }
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.scan == Self::UNBOUND_SCAN
+    }
+}
+
 /// What a value of the model the player changed is: sent to the host once per change.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingChange {

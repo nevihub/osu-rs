@@ -40,6 +40,7 @@ mod screen_scaling;
 mod scroll_drag;
 mod settings_effects;
 mod settings_pixels;
+mod settings_keys;
 mod settings_slice;
 mod slider_meshes;
 mod song_select_collections;
