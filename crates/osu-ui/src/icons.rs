@@ -29,14 +29,15 @@ pub mod fa {
     pub const STAR: char = '\u{f005}';
 }
 
-/// Process-wide FontAwesome sources. Each caller keeps its own lazy glyph registration.
+/// Process-wide FontAwesome sources, shared while any store is alive and freed with the last one (a weak cache, like
+/// the main font catalogue). Each caller keeps its own lazy glyph registration.
 pub fn font_awesome_store(assets: &Path) -> Result<FontStore, String> {
     use std::path::PathBuf;
     use std::sync::Mutex;
-    static CACHE: Mutex<Option<(PathBuf, FontStore)>> = Mutex::new(None);
+    static CACHE: Mutex<Option<(PathBuf, osu_render::WeakFontStore)>> = Mutex::new(None);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, fonts)) = cache.as_ref().filter(|(path, _)| path == assets) {
-        return Ok(fonts.clone());
+    if let Some(fonts) = cache.as_ref().filter(|(path, _)| path == assets).and_then(|(_, weak)| weak.upgrade()) {
+        return Ok(fonts);
     }
     let mut fonts = FontStore::new(100.0);
     for family in ["FontAwesome-Solid", "FontAwesome-Regular", "FontAwesome-Brands"] {
@@ -52,7 +53,7 @@ pub fn font_awesome_store(assets: &Path) -> Result<FontStore, String> {
         let refs: Vec<&[u8]> = pages.iter().map(Vec::as_slice).collect();
         fonts.add_font(&format!("Fonts/FontAwesome5/{family}"), &fnt, &refs).map_err(|e| e.to_string())?;
     }
-    *cache = Some((assets.to_path_buf(), fonts.clone()));
+    *cache = Some((assets.to_path_buf(), fonts.downgrade()));
     Ok(fonts)
 }
 
