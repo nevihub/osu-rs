@@ -7,6 +7,7 @@ mod classic_skin_compare;
 mod hitsounds;
 mod map_skin_compare;
 mod map_skin_sounds;
+mod hud_restart_digits;
 mod hud_score_health;
 mod esc_play;
 mod frame_schedule;
