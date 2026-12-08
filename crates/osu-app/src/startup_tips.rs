@@ -34,6 +34,10 @@ pub struct Facts {
     pub display_windowed: Option<bool>,
     /// The one-time fullscreen tip has been shown before.
     pub fullscreen_tip_seen: bool,
+    /// A screen recorder (OBS, Streamlabs) is running.
+    pub recorder_running: Option<bool>,
+    /// The exclusive audio output setting is on.
+    pub exclusive_audio: bool,
 }
 
 /// One tip: its text, and the Windows settings page a click on it opens (`None`: nothing to open).
@@ -141,6 +145,10 @@ pub fn tips(f: &Facts) -> Vec<Tip> {
         add("Windows is in a power saving mode, which can lower the frame rate and make timing less steady. Choose a performance power mode in Windows Settings > System > Power.".to_string(), Some(LINK_POWER));
     } else if f.on_battery == Some(false) && f.has_battery == Some(true) && f.best_performance == Some(false) {
         add("Good, this PC is plugged in. Setting the Windows power mode to Best performance (Settings > System > Power) gives more frames.".to_string(), Some(LINK_POWER));
+    }
+    // a recorder cannot see exclusive fullscreen through display capture, nor hear exclusive audio at all
+    if f.recorder_running == Some(true) && (f.display_windowed == Some(false) || f.exclusive_audio) {
+        add("A screen recorder is running. To record osu-rs in OBS, use Game Capture (Display Capture shows black in exclusive fullscreen), and turn off Exclusive audio output in Options > Audio, because exclusive sound skips the Windows mixer that recorders listen to.".to_string(), None);
     }
     if f.display_windowed == Some(true) && !f.fullscreen_tip_seen {
         add("Exclusive fullscreen gives the most frames and the lowest latency. Set Display mode to Fullscreen in Options > Graphics. This tip shows once.".to_string(), None);
@@ -253,6 +261,8 @@ static STATE: Mutex<State> = Mutex::new(State {
         best_performance: None,
         display_windowed: None,
         fullscreen_tip_seen: false,
+        recorder_running: None,
+        exclusive_audio: false,
     },
     probed: false,
     adapter: false,
@@ -285,6 +295,7 @@ pub fn start() {
                 s.facts.power_saver = found.power_saver;
                 s.facts.has_battery = found.has_battery;
                 s.facts.best_performance = found.best_performance;
+                s.facts.recorder_running = found.recorder_running;
                 s.ms = ms;
                 s.probed = true;
                 WATCH.store(s.facts.bluetooth_output == Some(true), Ordering::Relaxed);
@@ -319,6 +330,7 @@ fn update() {
     let settings = crate::settings::current();
     s.facts.display_windowed = Some(settings.display != crate::settings::DisplayMode::Fullscreen);
     s.facts.fullscreen_tip_seen = settings.fullscreen_tip_seen;
+    s.facts.exclusive_audio = settings.exclusive_audio;
     let facts = s.facts.clone();
     // written under the lock, so an older snapshot can never land after a newer one
     crate::diag::session_set("startup_checks", report(&facts, s.ms));
@@ -344,6 +356,7 @@ fn probe() -> Facts {
         power_saver: p.saver,
         has_battery: p.has_battery,
         best_performance: p.best_performance,
+        recorder_running: win::recorder_running(),
         ..Facts::default()
     }
 }
@@ -361,6 +374,35 @@ mod win {
     use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
     use windows::Win32::System::Power::{GetSystemPowerStatus, PowerGetActiveScheme, SYSTEM_POWER_STATUS};
     use windows::core::GUID;
+
+    /// Whether OBS or Streamlabs is running: every process's image name, read with the least access right.
+    pub fn recorder_running() -> Option<bool> {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::ProcessStatus::EnumProcesses;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+        let mut pids = vec![0u32; 4096];
+        let mut bytes = 0u32;
+        // SAFETY: the buffer is pids.len() u32s and its size in bytes is passed; Windows writes at most that many.
+        unsafe { EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut bytes) }.ok()?;
+        let mut name = [0u16; 512];
+        for &pid in &pids[..bytes as usize / 4] {
+            // SAFETY: plain Win32 calls on a handle we own and close; `name` outlives the call and its length is passed.
+            let found = unsafe {
+                let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { continue };
+                let mut len = name.len() as u32;
+                let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(name.as_mut_ptr()), &mut len).is_ok();
+                let _ = CloseHandle(h);
+                ok.then(|| String::from_utf16_lossy(&name[..len as usize]))
+            };
+            if let Some(path) = found {
+                let file = path.rsplit('\\').next().unwrap_or("").to_ascii_lowercase();
+                if matches!(file.as_str(), "obs64.exe" | "obs32.exe" | "obs.exe" | "streamlabs obs.exe") {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
+    }
 
     /// Windows' "Power saver" plan.
     const POWER_SAVER_SCHEME: GUID = GUID::from_u128(0xa1841308_3541_4fab_bc81_f71556f20b4a);
@@ -512,6 +554,16 @@ mod tests {
     fn all_clear_says_nothing() {
         let f = Facts { bluetooth_output: Some(false), hybrid: None, adapter_in_use: Some("NVIDIA".into()), on_battery: Some(false), power_saver: Some(false), ..Facts::default() };
         assert!(notices(&f).is_empty());
+    }
+
+    #[test]
+    fn a_recorder_with_exclusive_fullscreen_or_audio_gets_the_obs_tip() {
+        let obs = |windowed: Option<bool>, excl: bool| notices(&Facts { recorder_running: Some(true), display_windowed: windowed, exclusive_audio: excl, fullscreen_tip_seen: true, ..Facts::default() });
+        assert!(obs(Some(false), false)[0].contains("Game Capture"));
+        assert!(obs(Some(true), true)[0].contains("Exclusive audio"));
+        // borderless with shared audio records fine, and no recorder says nothing
+        assert!(obs(Some(true), false).is_empty());
+        assert!(notices(&Facts { recorder_running: Some(false), display_windowed: Some(false), exclusive_audio: true, ..Facts::default() }).is_empty());
     }
 
     #[test]
