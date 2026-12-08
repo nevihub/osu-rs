@@ -206,6 +206,10 @@ namespace LazerOracle
         /// <c>LegacyBeatmapSkin</c> and <c>BeatmapSkinProvidingContainer</c> serve the map's own skin files (a bare .osu has none).</summary>
         public static string? SetFolder;
 
+        /// <summary>--skin-folder DIR (player targets): the files of DIR (images, skin.ini) are zipped into an .osk, imported into the scratch realm as a user skin and selected in place of --skin, so lazer's own <c>LegacySkin</c> reads them and
+        /// <c>SkinManager</c> falls back to the classic skin for what they lack.</summary>
+        public static string? SkinFolder;
+
         private static List<HitEvent> referenceHitEvents(WorkingBeatmap working, osu.Game.Rulesets.RulesetInfo ruleset, int hits, double mean)
         {
             var playable = working.GetPlayableBeatmap(ruleset);
@@ -681,6 +685,17 @@ namespace LazerOracle
                     "retro" => osu.Game.Skinning.RetroSkin.CreateInfo().ToLiveUnmanaged(),
                     _ => throw new ArgumentException($"ui-tree: unknown skin {skin}. Skins: argon, argon-pro, triangles, classic, retro."),
                 };
+
+                if (SkinFolder != null)
+                {
+                    string skinOsk = Path.Combine(Environment.CurrentDirectory, "oracle-skin.osk");
+                    if (File.Exists(skinOsk)) File.Delete(skinOsk);
+                    using (var zip = System.IO.Compression.ZipFile.Open(skinOsk, System.IO.Compression.ZipArchiveMode.Create))
+                        foreach (string f in Directory.EnumerateFiles(SkinFolder, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+                            System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, f, Path.GetRelativePath(SkinFolder, f).Replace(Path.DirectorySeparatorChar, '/'));
+                    var imported = SkinManager.Import(new ImportTask(skinOsk)).GetAwaiter().GetResult();
+                    SkinManager.CurrentSkinInfo.Value = imported;
+                }
 
                 if (map != null)
                 {

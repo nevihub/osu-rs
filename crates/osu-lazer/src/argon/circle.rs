@@ -105,6 +105,13 @@ impl CirclePieceKind {
         }
     }
 
+    /// The beat-synced part of a file skin's piece (`LegacyKiaiFlashingDrawable`); the other skins' `KiaiFlash` is not driven yet.
+    pub fn update_beat(&mut self, tree: &mut Tree, src: &crate::main_menu::beat::BeatSource, time: f64) {
+        if let CirclePieceKind::Legacy(p) = self {
+            p.update_beat(tree, src, time);
+        }
+    }
+
     /// lazer: the `accentColour.BindValueChanged` of the piece's `LoadComplete`
     pub fn set_accent_colour(&mut self, tree: &mut Tree, colour: Color4) {
         match self {

@@ -5,11 +5,13 @@
 //!
 //! The shadow ring is `PathState::shadow` (`set_path_shadow`), drawn by the renderer's slider shader (unit test `lazer_slider_shadow_ring`).
 //!
-//! shortcut: no oracle pixel golden of a legacy slider body exists (the capture script records trees only), so the ring is checked by a
-//! renderer unit test, not against lazer's pixels; add a `--png` capture of a legacy-skin slider to `capture_legacy_playfield.sh` and compare.
+//! The body, ball, follow circle, arrows and ticks are checked against lazer's pixels: `tests/it/legacy_pixels.rs` (goldens
+//! `reference/golden/ui/legacy-pixels-a`, `check/capture_legacy_pixels.sh`). The body's colour ramp is sampled from the 1D path texture
+//! lazer builds (`legacy_texel_colour` in osu-render's `slider.wgsl`), which softens the border's edges.
 //!
-//! shortcut: a skin without `sliderfollowcircle` or `sliderb` falls through to lazer's default pieces in lazer; here the piece is left
-//! out (an empty `SkinnableDrawable`), when a skin that lacks them matters.
+//! A skin without `sliderfollowcircle` or `sliderb`: the pieces come from the first source of the chain that has them (`LegacyFieldSkin::load`
+//! asks each layer), the classic skin behind the user's, as lazer's `SkinManager` does; test `legacy_missing_slider_pieces_fall_back_like_lazer`.
+//! A chain in which no source has them leaves the piece out (an empty `SkinnableDrawable`); the classic skin always has them.
 
 use super::animation::TextureAnimation;
 use super::skin::{BallPics, Frames};

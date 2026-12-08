@@ -392,6 +392,13 @@ impl Nested {
         me
     }
 
+    /// The `BeatSyncedContainer` update of a tail's or repeat's file skin piece.
+    pub fn update_beat(&mut self, tree: &mut Tree, src: &crate::main_menu::beat::BeatSource, time: f64) {
+        if let Some(p) = &mut self.legacy_piece {
+            p.update_beat(tree, src, time);
+        }
+    }
+
     /// lazer: the `accentColour.BindValueChanged(.., true)` of `LegacyMainCirclePiece.LoadComplete` and `LegacyReverseArrow.LoadComplete`.
     fn apply_legacy_accent(&mut self, tree: &mut Tree) {
         let Some(accent) = self.legacy_accent.take() else { return };

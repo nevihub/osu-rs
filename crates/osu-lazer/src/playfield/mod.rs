@@ -152,6 +152,8 @@ pub struct Playfield {
     first_adjustable: Option<usize>,
     /// lazer: `FailAnimationContainer`'s drop of the hit objects, once the play has failed
     fail: Option<FailDrop>,
+    /// `GameplayClockContainer`'s `IBeatSyncProvider`: the map's control points (the clock fields are set every frame)
+    beat_source: crate::main_menu::beat::BeatSource,
 }
 
 /// What `FailAnimationContainer.applyToPlayfield` keeps: the gameplay time of the fail and, per object, what it was given.
@@ -224,7 +226,18 @@ impl Playfield {
         let cursor = Cursor::add(tree, stage.playfield, skin.is_triangles(), assets.cursor_trail.clone(), skin.legacy.as_deref());
         let len = objects.len();
         let border = border::PlayfieldBorder::add(tree, stage.border_container, map.difficulty.cs);
-        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None }
+        // lazer: `BeatSyncedContainer`'s source in gameplay is the `GameplayClockContainer` (its clock runs, its control points are the map's)
+        let beat_source = {
+            use crate::main_menu::beat::{BeatSource, EffectPoint, TimingPoint};
+            let cp = &map.control_points;
+            BeatSource {
+                clock_running: true,
+                timing_points: Some(cp.timing_points().iter().enumerate().map(|(i, t)| TimingPoint { id: i as u32 + 1, time: t.time, beat_length: t.beat_length, numerator: t.time_signature, omit_first_bar_line: t.omit_first_bar_line }).collect()),
+                effect_points: Some(cp.effect_points().iter().map(|e| EffectPoint { time: e.time, kiai: e.kiai }).collect()),
+                ..BeatSource::default()
+            }
+        };
+        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None, beat_source }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
@@ -666,6 +679,17 @@ impl Playfield {
                     }
                 }
                 _ => {}
+            }
+        }
+        // lazer: `BeatSyncedContainer.Update` of the file skin's `LegacyKiaiFlashingDrawable`s (a live hit object's pieces)
+        if self.skin.legacy.is_some() {
+            self.beat_source.clock_time = time;
+            for &i in &self.live {
+                match &mut self.slots[i] {
+                    Slot::Circle(c) => c.piece.update_beat(tree, &self.beat_source, time),
+                    Slot::Slider(s) => s.update_beat(tree, &self.beat_source, time),
+                    _ => {}
+                }
             }
         }
         // lazer: LegacyCursorParticles.Update: the kiai spewer is active while the clock is in a kiai section and a live object of a kiai

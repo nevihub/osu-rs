@@ -27,7 +27,12 @@ fn run(py: &str, args: &[&Path]) -> Result<String, String> {
 /// `map`: the reference map (and its autoplay golden); `golden`: the oracle dump's name in `legacy-playfield`.
 /// `only`: the hit object and layer types that are ported and checked so far (`None`: all of them).
 fn check(map: &str, golden: &str, only: Option<&[&str]>) {
-    let dump = root().join(format!("reference/golden/ui/legacy-playfield/{golden}.json"));
+    check_in("legacy-playfield", map, golden, only);
+}
+
+/// `check` with the golden in `reference/golden/ui/<folder>`.
+fn check_in(folder: &str, map: &str, golden: &str, only: Option<&[&str]>) {
+    let dump = root().join(format!("reference/golden/ui/{folder}/{golden}.json"));
     let ok = dump.exists()
         && assets().join("Fonts.Torus.Torus-Regular.bin").exists()
         && root().join(".assets/lazer-classic/hitcircle@2x.png").exists()
@@ -97,4 +102,13 @@ fn spinner_matches_lazer() {
 #[test]
 fn slider_ticks_match_lazer() {
     check("catmull", "ticks", COVERED);
+}
+
+/// The kiai flash (`LegacyKiaiFlashingDrawable.OnNewBeat`: its `FlashingDrawable`'s alpha 0.3 on a kiai beat, then a fade over the beat length
+/// minus 80 ms), read off the tree of the pixel capture `legacy-pixels-a/kiai` (linear.osu, kiai from 58516 ms; the star fountains are off
+/// there). The pixels cannot tell: the flash is a 0.3 additive copy of a circle that is fading anyway.
+#[test]
+fn kiai_flash_matches_lazer() {
+    // the cursor container is left out: its `LegacyCursorParticleSpewer` has a star texture in lazer once the clock is in kiai, ours none yet
+    check_in("legacy-pixels-a", "linear", "kiai", Some(&["DrawableHitCircle", "JudgementContainer", "DrawableSlider", "DrawableSpinner", "FollowPointRenderer"]));
 }

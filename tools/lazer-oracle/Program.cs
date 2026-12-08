@@ -72,7 +72,7 @@ namespace LazerOracle
             {
                 string a = args[i];
 
-                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay" or "--reference-score" or "--offset-step" or "--pause-at" or "--window-active-at" or "--scores" or "--collections" or "--scaling" or "--scaling-rect" or "--set-folder" or "--beatmap-skins" or "--beatmap-colours" or "--setting" or "--audio-wav" or "--audio-file" or "--audio-music-volume" or "--audio-until")
+                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay" or "--reference-score" or "--offset-step" or "--pause-at" or "--window-active-at" or "--scores" or "--collections" or "--scaling" or "--scaling-rect" or "--set-folder" or "--skin-folder" or "--beatmap-skins" or "--beatmap-colours" or "--setting" or "--audio-wav" or "--audio-file" or "--audio-music-volume" or "--audio-until")
                 {
                     if (i + 1 >= args.Length)
                         throw new ArgumentException($"{a} needs a value.");
@@ -230,7 +230,8 @@ namespace LazerOracle
                     UiTreeCommand.WindowInactive = options.ContainsKey("--window-inactive");
                     UiTreeCommand.WindowActiveAt = options.TryGetValue("--window-active-at", out var activeAt) ? double.Parse(activeAt, System.Globalization.CultureInfo.InvariantCulture) : null;
                     UiTreeCommand.SetFolder = options.TryGetValue("--set-folder", out var setFolder) ? System.IO.Path.GetFullPath(setFolder) : null;
-                    UiTreeCommand.ExtraScores = options.GetValueOrDefault("--scores");
+                    UiTreeCommand.SkinFolder = options.TryGetValue("--skin-folder", out var skinFolder) ? System.IO.Path.GetFullPath(skinFolder) : null;
+                    UiTreeCommand.ExtraScores =options.GetValueOrDefault("--scores");
                     UiTreeCommand.ExtraCollections = options.GetValueOrDefault("--collections");
                     UiTreeCommand.Scaling = options.GetValueOrDefault("--scaling");
                     UiTreeCommand.ScalingRect = options.GetValueOrDefault("--scaling-rect");

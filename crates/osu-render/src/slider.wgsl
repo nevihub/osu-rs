@@ -84,6 +84,17 @@ fn legacy_colour(p: f32, i: VOut) -> vec4<f32> {
     return mix(i.body, i.inner, (p - border) / (1.0 - border));
 }
 
+// lazer: SmoothPath.validateTexture stores `ColourAt(i / (w - 1))` in `w` texels and the draw samples them with linear filtering and
+// clamping (texel centres at `(i + 0.5) / w`), so a step in `ColourAt` (the border's edge) is spread over one texel.
+fn legacy_texel_colour(u: f32, i: VOut) -> vec4<f32> {
+    let w = 2.0 * floor(max(i.misc.x, 1.0));
+    let t = clamp(u * w - 0.5, 0.0, w - 1.0);
+    let k = min(floor(t), w - 2.0);
+    let c0 = legacy_colour(k / (w - 1.0), i);
+    let c1 = legacy_colour((k + 1.0) / (w - 1.0), i);
+    return mix(c0, c1, t - k);
+}
+
 fn dist_norm(i: VOut) -> f32 {
     var d = length(i.q);
     // Outside the visible arc range the body ends in a round cap around the head or tail point.
@@ -165,8 +176,10 @@ fn fs_color(i: VOut) -> ColorOut {
     let edge = (1.0 - d) * i.misc.x * g.misc.x; // screen pixels from the outer edge
     let to_body = clamp((edge - i.misc.w * i.misc.x * g.misc.x) + 0.5, 0.0, 1.0);
     var c = mix(i.color, i.body, to_body);
-    if (i.ramp.w == 1.0 || i.ramp.w == 3.0) {
+    if (i.ramp.w == 1.0) {
         c = legacy_colour(clamp(1.0 - d, 0.0, 1.0), i);
+    } else if (i.ramp.w == 3.0) {
+        c = legacy_texel_colour(clamp(1.0 - d, 0.0, 1.0), i);
     }
     let rgb = c.rgb;
     var a = c.a * cov;

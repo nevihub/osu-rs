@@ -50,9 +50,24 @@ def main():
     p.add_argument("--skip-overlay", action="store_true")
     p.add_argument("--region", action="append", default=[], metavar="NAME:X0,Y0,X1,Y1")
     p.add_argument("--only-regions", action="store_true")
+    p.add_argument("--mask-type", action="append", default=[], metavar="TYPE",
+                   help="blacken, in both pictures, the quad of every present node of this exact type (a drawable that is random in lazer, "
+                        "say the judgement's ParticleExplosion, or one that is not ported yet and is judged elsewhere)")
+    p.add_argument("--mask-pad", type=int, default=0, help="grow each --mask-type box by this many pixels on every side (a particle flies past its node's quad)")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
     uc = load_ui_compare()
+    masks = []  # the boxes of the snapshot being judged
+
+    real_load = uc.load_png
+
+    def load_masked(path):
+        a = real_load(path)
+        h, w = a.shape[:2]
+        for (x0, y0, x1, y1) in masks:
+            a[max(0, y0):min(h, y1), max(0, x0):min(w, x1)] = 0
+        return a
+    uc.load_png = load_masked
     with open(args.dump, encoding="utf-8") as f:
         dump = json.load(f)
     gold_dir = os.path.dirname(os.path.abspath(args.dump))
@@ -61,8 +76,10 @@ def main():
         t = snap["time"]
         pa = os.path.join(gold_dir, snap["png"])
         pb = os.path.join(args.ours, "%s.t%d.png" % (args.prefix, t))
-        a = uc.load_png(pa)
+        masks.clear()
+        a = real_load(pa)
         h, w = a.shape[:2]
+        masks.extend((b[0] - args.mask_pad, b[1] - args.mask_pad, b[2] + args.mask_pad, b[3] + args.mask_pad) for b in (uc.quad_bbox(n, w, h) for n in snap["nodes"] if n.get("present") and "quad" in n and n["type"] in args.mask_type))
         regions = []
         n_slider = 0
         for n in snap["nodes"]:

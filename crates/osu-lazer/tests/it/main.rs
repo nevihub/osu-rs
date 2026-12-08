@@ -11,6 +11,7 @@ mod hold_oracle;
 mod hud_pixels;
 mod intro_pixels;
 mod intro_slice;
+mod legacy_pixels;
 mod legacy_playfield;
 mod main_menu_slice;
 mod mod_select;

@@ -254,3 +254,42 @@ impl LegacySkinSource for FolderSkin {
     }
 }
 
+
+/// Folders of skin images as a skin chain, the most specific first and lazer's classic skin last (what `SkinManager` builds for a user skin:
+/// the user's skin, then `DefaultClassicSkin`). Each folder is one source: a piece is taken from the first source that has its picture.
+pub struct FolderSkinStack {
+    folders: Vec<FolderSkin>,
+}
+
+impl FolderSkinStack {
+    /// `dirs`: the folders in lookup order; the last is taken for the classic skin.
+    pub fn new(dirs: &[PathBuf]) -> FolderSkinStack {
+        FolderSkinStack { folders: dirs.iter().map(FolderSkin::new).collect() }
+    }
+}
+
+impl LegacySkinSource for FolderSkinStack {
+    fn layers(&self) -> usize {
+        self.folders.len()
+    }
+
+    fn texture_in(&self, layer: usize, name: &str) -> Option<SkinImage> {
+        self.folders[layer].load_file(name)
+    }
+
+    fn animation_in(&self, layer: usize, name: &str) -> Option<SkinAnimation> {
+        self.folders[layer].animation_in(0, name)
+    }
+
+    fn frames_in(&self, layer: usize, name: &str, sep: &str) -> Option<SkinAnimation> {
+        self.folders[layer].frames_in(0, name, sep)
+    }
+
+    fn is_default_layer(&self, layer: usize) -> bool {
+        layer + 1 == self.folders.len()
+    }
+
+    fn config(&self) -> LegacyHudConfig {
+        self.folders[0].config()
+    }
+}

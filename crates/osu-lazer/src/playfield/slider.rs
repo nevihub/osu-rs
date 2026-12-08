@@ -688,6 +688,18 @@ impl DrawableSlider {
     }
 
     /// `LoadComplete` of the nested objects that came alive in this pass (see `Nested::load_complete`); before the tree's update.
+    /// The `BeatSyncedContainer` update of the file skin's circle pieces (head, tail, repeats).
+    pub fn update_beat(&mut self, tree: &mut Tree, src: &crate::main_menu::beat::BeatSource, time: f64) {
+        if self.legacy.is_none() {
+            return;
+        }
+        self.head.piece.update_beat(tree, src, time);
+        self.tail.update_beat(tree, src, time);
+        for r in &mut self.repeats {
+            r.update_beat(tree, src, time);
+        }
+    }
+
     pub fn load_complete_nested(&mut self, tree: &mut Tree) {
         // the file skin's pieces that work in the tree's update: LegacySliderBall.UpdateAfterChildren (undoes the rotation its parent had
         // at the end of the frame before: the slider's own `UpdateAfterChildren` turns it after the tree's update) and the animations

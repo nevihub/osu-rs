@@ -383,8 +383,10 @@ impl LegacySpinner {
 }
 
 /// lazer: LegacyOldStyleSpinner.getMetreHeight
-// shortcut: `RNG.NextBool` draws from the process's seeded generator (`crate::rng`), not lazer's unseeded one, so the blinking bar differs
-// from lazer's run by run as it does between two lazer runs; nothing to upgrade.
+// `RNG.NextBool(chance)` is `RNG.NextDouble() < chance` on the shared generator (`crate::rng`), which the oracle seeds, so lazer's blink is
+// reproducible. shortcut: the generator's index when the spinner starts is not lazer's (its other drawables draw first; test
+// `legacy_pixels::legacy_old_style_spinner_matches_lazer`, ignored: everything but the blink matches the oracle's pictures); upgrade when
+// the draws between the player's load and the spinner (cursor, judgement particles, triangles) are all ported.
 fn metre_height(progress: f32, blink: bool) -> f32 {
     let mut progress = progress * 100.0;
     // the spinner should still blink at 100% progress.

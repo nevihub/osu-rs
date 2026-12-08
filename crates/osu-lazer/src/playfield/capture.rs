@@ -169,6 +169,16 @@ pub fn object_lines(tree: &Tree, stale: &mut HashMap<String, serde_json::Value>,
     out
 }
 
+thread_local! {
+    static USER_SKIN_DIR: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The folder of a user skin that the `SkinKind::Legacy` captures of this thread put in front of the classic skin (the oracle's
+/// `--skin-folder`); `None` (the default) is the classic skin alone.
+pub fn set_user_skin_dir(dir: Option<std::path::PathBuf>) {
+    USER_SKIN_DIR.with(|d| *d.borrow_mut() = dir);
+}
+
 /// The gameplay settings a capture can change, the ones the oracle's `--setting` sets (lazer's defaults).
 #[derive(Clone, Copy, Debug)]
 pub struct PlaySettings {
@@ -283,7 +293,10 @@ impl Capture {
             }
             SkinKind::Legacy => {
                 // lazer's DefaultLegacySkin ("classic"): the pictures are the skin's files in `.assets/lazer-classic`
-                let folder = crate::hud::legacy::FolderSkin::new(root.join(".assets/lazer-classic"));
+                // (`set_user_skin_dir`: a user skin of image files in front of it, as the oracle's `--skin-folder`)
+                let mut dirs: Vec<std::path::PathBuf> = USER_SKIN_DIR.with(|d| d.borrow().clone()).into_iter().collect();
+                dirs.push(root.join(".assets/lazer-classic"));
+                let folder = crate::hud::legacy::FolderSkinStack::new(&dirs);
                 let legacy = crate::legacy::LegacyFieldSkin::load(&mut tree, &folder, "skin:osu! \"classic\" (2013)").expect("the classic skin's pictures");
                 ArgonSkin::legacy(approach, Arc::new(legacy))
             }

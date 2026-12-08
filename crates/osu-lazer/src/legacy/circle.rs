@@ -4,15 +4,15 @@
 //! lazer: osu.Game.Rulesets.Osu/Skinning/Legacy/LegacyMainCirclePiece.cs, LegacyApproachCircle.cs, LegacySliderHeadHitCircle.cs,
 //! osu.Game/Skinning/LegacyKiaiFlashingDrawable.cs, osu.Game/Skinning/LegacyColourCompatibility.cs.
 //!
-//! shortcut: `LegacyKiaiFlashingDrawable` is a `BeatSyncedContainer`: its `OnNewBeat` flash (the additive copy of the circle, 0.3 alpha,
-//! faded out over a beat) needs the beat clock, which is not ported (the Argon and Triangles `KiaiFlash` is in the same state), so the
-//! copy stays at alpha 0; upgrade with the beat clock.
+//! `LegacyKiaiFlashingDrawable` is a `BeatSyncedContainer`: the playfield feeds each piece a [`BeatSource`] (the map's control points on
+//! the gameplay clock, `GameplayClockContainer`'s `IBeatSyncProvider`) and the piece flashes on a kiai beat (`update_beat`).
 
 use super::skin::{CirclePics, LegacyFieldSkin};
-use crate::argon::fx::{fade_out, scale_to};
+use crate::argon::fx::{fade_out, fade_to, scale_to};
+use crate::main_menu::beat::{BeatSource, BeatSynced};
 use crate::argon::main_circle_piece::ArmedState;
 use crate::argon::pieces::OBJECT_DIMENSIONS;
-use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, Kind, NodeId, Texture, Tree};
+use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, Easing, Kind, NodeId, Op, Texture, Tree};
 
 /// lazer: LegacyColourCompatibility.DisallowZeroAlpha
 pub fn disallow_zero_alpha(c: Color4) -> Color4 {
@@ -41,6 +41,8 @@ pub struct KiaiFlashingDrawable {
     pub sprite: NodeId,
     /// `FlashingDrawable`
     pub flashing: NodeId,
+    /// the `BeatSyncedContainer` state
+    beat: BeatSynced,
 }
 
 impl KiaiFlashingDrawable {
@@ -65,12 +67,32 @@ impl KiaiFlashingDrawable {
         let flashing = sprite_with(tree);
         tree.set_alpha(flashing, 0.0);
         tree.set_blending(flashing, BlendingParameters::ADDITIVE);
-        KiaiFlashingDrawable { root, sprite, flashing }
+        KiaiFlashingDrawable { root, sprite, flashing, beat: BeatSynced::new(0.0) }
+    }
+
+    /// lazer: `LegacyKiaiFlashingDrawable.flash_opacity`
+    const FLASH_OPACITY: f32 = 0.3;
+
+    /// lazer: `BeatSyncedContainer.Update` and `LegacyKiaiFlashingDrawable.OnNewBeat`; `time` is the gameplay clock's time. Called for a
+    /// drawable that is in the update tree (a live hit object's piece).
+    pub fn update_beat(&mut self, tree: &mut Tree, src: &BeatSource, time: f64) {
+        let Some(beat) = self.beat.update(src, time, 1.0) else { return };
+        if !beat.effect.kiai {
+            return;
+        }
+        // `using (BeginDelayedSequence(-TimeSinceLastBeat))` around the container's `OnNewBeat`
+        tree.begin_delayed_sequence(self.root, beat.sequence_delay, true);
+        let s = fade_to(tree, self.flashing, Self::FLASH_OPACITY, 0.0, Easing::None);
+        let s = tree.seq_then(s, 0.0);
+        tree.seq_append_op(s, Op::FadeOut { duration: (beat.timing.beat_length - 80.0).max(80.0), easing: Easing::OutSine });
+        tree.end_delayed_sequence(self.root, beat.sequence_delay, true);
     }
 
     /// lazer: `KiaiGlowColour` and `Colour` of the accent colour handler in `LegacyMainCirclePiece.LoadComplete`.
     pub fn set_accent_colour(&self, tree: &mut Tree, colour: Color4) {
-        let add = 25.max(300 - byte_of(colour.r * 255.0) - byte_of(colour.g * 255.0) - byte_of(colour.b * 255.0));
+        // `300 - (int)(R * 255) - ...`: the `int` casts do not wrap (a combo colour component above 1 gives a negative sum), the
+        // `(byte)` casts below do
+        let add = 25.max(300 - (colour.r * 255.0) as i32 - (colour.g * 255.0) as i32 - (colour.b * 255.0) as i32);
         let tint = |c: f32| (((byte_of(c * 255.0) + add).min(255)) as f32) / 255.0;
         let kiai = Color4::new(tint(colour.r), tint(colour.g), tint(colour.b), 1.0);
         tree.set_colour(self.root, ColourInfo::from_color4(disallow_zero_alpha(colour)));
@@ -175,6 +197,11 @@ impl LegacyMainCirclePiece {
             s
         });
         LegacyMainCirclePiece { root, circle, overlay_layer, overlay_sprite, number, number_text, version: skin.config.version, hit_animations }
+    }
+
+    /// The `BeatSyncedContainer` update of the piece's `LegacyKiaiFlashingDrawable`.
+    pub fn update_beat(&mut self, tree: &mut Tree, src: &BeatSource, time: f64) {
+        self.circle.update_beat(tree, src, time);
     }
 
     /// lazer: `indexInCurrentCombo.BindValueChanged(index => hitCircleText.Text = (index.NewValue + 1).ToString(), true)`

@@ -18,4 +18,4 @@ pub mod progress;
 pub mod skin;
 pub mod text;
 
-pub use skin::{FolderSkin, LegacyHudConfig, LegacyHudSkin, LegacySkinSource, SkinAnimation, SkinImage};
+pub use skin::{FolderSkin, FolderSkinStack, LegacyHudConfig, LegacyHudSkin, LegacySkinSource, SkinAnimation, SkinImage};
