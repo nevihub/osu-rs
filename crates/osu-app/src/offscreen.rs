@@ -263,7 +263,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         // earlier, or from the last picture when that is nearer). A rolling counter's transform starts at the frame that saw the
         // judgement, so a coarser grid left the score of mid-roll pictures behind lazer's (10098 for 10200 at 6900 ms of linear.osu). The judge and the HUD go along the timeline together, as live play does: each
         // HUD frame sees the judge as it is at that frame's time, never as it is at `t`.
-        let hud_from = lazer_hud.as_ref().map(|_| hud_at.filter(|a| t > *a && t - a < 600.0).map_or(t - 600.0, |a| a + 1e-3));
+        let hud_from = lazer_hud.as_ref().map(|_| hud_at.filter(|a| t > *a && t - a < args.hud_warmup).map_or(t - args.hud_warmup, |a| a + 1e-3));
         let mut steps: Vec<f64> = Vec::new();
         if let Some(mut at) = hud_from {
             at = (at / HUD_STEP_MS).ceil() * HUD_STEP_MS;

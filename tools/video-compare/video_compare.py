@@ -28,7 +28,9 @@ _spec.loader.exec_module(gf)
 CLIPS = {
     "main-menu": dict(target="main-menu", map="linear.osu", start=0, dur=3000),
     "song-select": dict(target="song-select", map="linear.osu", start=1700, dur=3000, scores=3),
-    "player-loader": dict(target="player-loader", map="linear.osu", start=0, dur=3000),
+    # player-loader: the oracle's hidden window is not active and its player loads in wall time; `inactive` pins both (golden `loader-px`):
+    # the load takes no screen time and the screen ends in "Loading paused...", on both sides
+    "player-loader": dict(target="player-loader", map="linear.osu", start=0, dur=3000, inactive=True),
     "player": dict(target="player", map="linear.osu", skin="argon", start=5400, dur=3000),
     "player-spinner": dict(target="player", map="spinner_heavy.osu", skin="argon", start=43900, dur=3000),
     "results": dict(target="results", map="linear.osu", start=0, dur=3000),
@@ -97,12 +99,13 @@ def capture_player(c, out, fps, size):
     osnaps = sorted((s for s in json.load(open(oracle_json))["snapshots"] if s["time"] != gf.BG_TIME_MS), key=lambda s: s["time"])
     exact = [s["gameplay_time"] for s in osnaps]  # our side draws the gameplay times the oracle really had
     # our side is the game's own offscreen play (`--auto --png-dir`: lazer's playfield and HUD, as in the window), not the
-    # `--fixture` painter (the old painter: no spins-per-minute text, no Argon HUD). Frames sit on the nominal grid; the
-    # oracle's own are up to 2 ms off it, and the burned-in time is the oracle's.
+    # `--fixture` painter (the old painter: no spins-per-minute text, no Argon HUD). Frames are at the gameplay times the oracle really
+    # had (up to 2 ms off the nominal grid: a rolling counter moves ~10 points in 2 ms), and the HUD runs for 5 s before the first one,
+    # as lazer's does from the lead-in (the Argon health bar fills up at the start of a play).
     t0 = time.time()
     pdir = os.path.join(out, "frames")
     run([app_exe(), "--mute", "--auto", "--osu", mp, "--skin", skin, "--size", size, "--png-dir", pdir,
-         "--from", f"{times[0]:.4f}", "--to", f"{times[-1] + 1:.4f}", "--step", f"{1000.0 / fps:.6f}"], oenv)
+         "--times", ",".join(f"{t:.4f}" for t in exact), "--hud-warmup", "5000"], oenv)
     secs_ours += time.time() - t0
     lz = [os.path.join(out, s["png"]) for s in osnaps]
     us = sorted(os.path.join(pdir, f) for f in os.listdir(pdir) if f.endswith(".png"))
@@ -122,6 +125,8 @@ def capture_screen(c, out, fps, size):
     oracle_json = os.path.join(out, "oracle.json")
     times_arg = ",".join(f"{t:g}" for t in ot)
     cmd = [oracle_exe(), "ui-tree", c["target"], "--map", mp, "--pixels", "--size", size, "--times", times_arg, "-o", oracle_json]
+    if c.get("inactive"):
+        cmd += ["--window-inactive", "--freeze-player-load"]
     if c.get("scores"):
         cmd += ["--scores", str(c["scores"])]
     t0 = time.time()
@@ -137,6 +142,8 @@ def capture_screen(c, out, fps, size):
     oenv = dict(os.environ, OSU_RS_SETTINGS=settings)
     pdir = os.path.join(out, "frames")
     cmd = [app_exe(), "--mute", "--screen", c["target"], "--osu", mp, "--size", size, "--png-dir", pdir, "--times", times_arg]
+    if c.get("inactive"):
+        cmd += ["--window-inactive"]
     if c.get("scores"):
         cmd += ["--scores", str(c["scores"])]
     t0 = time.time()

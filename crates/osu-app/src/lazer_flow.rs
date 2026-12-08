@@ -270,6 +270,7 @@ pub struct LoaderRun {
     entered_at: f64,
     stars: Option<f64>,
     stars_sent: bool,
+    stars_arrive_ms: f64,
     level: Level,
     ignore_user_settings: bool,
     user_dim: f32,
@@ -288,6 +289,11 @@ impl LoaderRun {
 
     pub fn set_stars(&mut self, stars: f64) {
         self.stars = Some(stars);
+    }
+
+    /// When the star rating reaches the screen after it is entered (the oracle's frozen-clock runs fit 540 ms, `player_loader::slice::STARS_ARRIVE_MS`).
+    pub fn set_stars_arrive_ms(&mut self, ms: f64) {
+        self.stars_arrive_ms = ms;
     }
 
     pub fn player_loaded(&mut self) {
@@ -362,7 +368,7 @@ impl LoaderRun {
         self.screen.update(&mut self.stage.tree, &self.stage.input, &self.host, &self.beat, &mut pending, t);
         if let Some(stars) = self.stars
             && !self.stars_sent
-            && t - self.entered_at >= STARS_ARRIVE_MS
+            && t - self.entered_at >= self.stars_arrive_ms
         {
             self.stars_sent = true;
             self.screen.set_star_rating(&mut self.stage.tree, stars);
@@ -640,6 +646,7 @@ impl Flow {
             entered_at: now,
             stars: None,
             stars_sent: false,
+            stars_arrive_ms: STARS_ARRIVE_MS,
             level: Level::new(1.0),
             ignore_user_settings: true,
             user_dim,

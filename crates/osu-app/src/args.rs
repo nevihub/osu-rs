@@ -115,6 +115,10 @@ pub struct Args {
     pub screen: Option<String>,
     /// `--scores N`: with `--screen song-select`, the oracle's first N made-up local scores in the ranking list (0 to 3).
     pub scores: u32,
+    /// `--window-inactive`: with `--screen player-loader`, the oracle's `--window-inactive --freeze-player-load` setup (the player loads at once, the window is not active).
+    pub window_inactive: bool,
+    /// `--hud-warmup <ms>`: how long before the first picture the offscreen play's HUD starts running (default 600; lazer's HUD runs from the lead-in, so its health bar's fill-up is over).
+    pub hud_warmup: f64,
     /// `--windowed`: open in a window whatever the display mode setting says (the test flags imply it).
     pub windowed: bool,
     /// `--display windowed|borderless|fullscreen`: this display mode for the run, also with the test flags (a
@@ -234,6 +238,8 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         fixture_times: Vec::new(),
         screen: None,
         scores: 0,
+        window_inactive: false,
+        hud_warmup: 600.0,
     };
     let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     while let Some(arg) = it.next() {
@@ -366,6 +372,8 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                 }
             }
             "--screen" => a.screen = Some(value(&mut it, "--screen")?),
+            "--window-inactive" => a.window_inactive = true,
+            "--hud-warmup" => a.hud_warmup = number(&mut it, "--hud-warmup")?,
             "--scores" => a.scores = number(&mut it, "--scores")? as u32,
             "--loop-cycles" => a.loop_cycles = number(&mut it, "--loop-cycles")? as u32,
             "-h" | "--help" => return Err(String::new()),

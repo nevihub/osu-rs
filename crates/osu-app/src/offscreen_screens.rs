@@ -195,7 +195,13 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
             flow.begin_loader(size, &beatmap, &values, osu_lazer::player_loader::LoaderConfig::default(), None, 0.7)?;
             let run = flow.loader.as_mut().ok_or("no loader")?;
             run.set_stars(0.0);
-            run.set_window_active(true);
+            // `--window-inactive --freeze-player-load` of the oracle (the video clips' setup, `player_loader_inactive_pixels.rs`): its hidden window
+            // is not active, so once the player is loaded the loader shows "Loading paused..."; the load itself takes no screen time
+            let inactive = args.window_inactive;
+            run.set_window_active(!inactive);
+            if inactive {
+                run.set_stars_arrive_ms(osu_lazer::player_loader::slice::STARS_ARRIVE_MS);
+            }
             run.set_manual_clock(0.0);
             // the oracle builds the screen while its clock is frozen: a few frames run before time 0
             for _ in 0..osu_lazer::player_loader::slice::PREROLL_FRAMES {
@@ -207,8 +213,12 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                 for at in frames {
                     run.set_manual_clock(at);
                     sel.set_manual_clock(at);
-                    // the oracle's player is never ready (its load does not end), so nothing leaves the screen: `Prepare` is left unanswered
-                    run.frame();
+                    // without `--window-inactive` the oracle's player is never ready (its load does not end), so `Prepare` is left unanswered;
+                    // with it the load ends at once and the loader waits for the window
+                    let actions = run.frame();
+                    if inactive && actions.iter().any(|a| matches!(a, crate::lazer_flow::LoaderAction::Prepare)) {
+                        run.player_loaded();
+                    }
                     sel.set_flow_blur(run.blur());
                     sel.pump_picture(&mut host);
                 }

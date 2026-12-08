@@ -74,6 +74,8 @@ impl Avatar {
             tree.set_relative_size_axes(a, Axes::BOTH);
             anchor_origin(tree, a, Anchor::CENTRE);
             tree.set_fill_mode(a, FillMode::Fit);
+            // lazer: DrawableAvatar.LoadComplete `this.FadeInFromZero(300, Easing.OutQuint)`
+            tree.apply_op(a, Op::FadeInFromZero { duration: 300.0, easing: Easing::OutQuint });
         }
     }
 }
