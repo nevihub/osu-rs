@@ -1,0 +1,150 @@
+//! Finds the player's osu! stable install, so its maps and skins show up with no import step (both are read in place,
+//! read only).
+//!
+//! Lookup order of [`install`]: `OSU_RS_STABLE_DIR` (used as is), else the first of these folders that holds
+//! `osu!.exe`: the folder of the registry's `osu` URL-protocol handler, of the `osustable.File.osz` and `osu!`
+//! associations (lazer's own order), then `%LOCALAPPDATA%\osu!` (stable's default), then `C:\Games\osu!`.
+//! `OSU_RS_STABLE_SONGS` set to an empty value turns stable off (tests and fakes); set to a folder it names the Songs
+//! folder only.
+//!
+//! SAFETY: stable's config files also hold the account's login. [`cfg_value`] reads one named key, line by line;
+//! every other line is dropped from the buffer at once, never kept, printed or logged. Nothing here writes to stable.
+
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// The folder of the stable install, or `None` when there is none (stable moved or uninstalled is normal).
+pub fn install() -> Option<&'static Path> {
+    static INSTALL: OnceLock<Option<PathBuf>> = OnceLock::new();
+    INSTALL.get_or_init(find_install).as_deref()
+}
+
+fn find_install() -> Option<PathBuf> {
+    if std::env::var_os("OSU_RS_STABLE_SONGS").is_some_and(|v| v.is_empty()) {
+        return None;
+    }
+    if let Some(d) = std::env::var_os("OSU_RS_STABLE_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    install_in(&candidate_roots(registry_roots(), local.as_deref()))
+}
+
+/// The folders to try, in order: the registry's, `<local app data>\osu!`, `C:\Games\osu!`.
+// lazer: osu.Desktop/OsuGameDesktop.cs OsuGameDesktop.getStableInstallPath (registry progIds, then LocalApplicationData\osu!)
+pub fn candidate_roots(registry: Vec<PathBuf>, local_app_data: Option<&Path>) -> Vec<PathBuf> {
+    let mut v = registry;
+    v.extend(local_app_data.map(|l| l.join("osu!")));
+    v.push(PathBuf::from(r"C:\Games\osu!"));
+    v
+}
+
+/// The first candidate that holds `osu!.exe`.
+pub fn install_in(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|c| c.join("osu!.exe").is_file()).cloned()
+}
+
+/// The folder of the exe in a shell-open command such as `"C:\osu!\osu!.exe" "%1"`.
+// lazer: osu.Desktop/OsuGameDesktop.cs OsuGameDesktop.getStableInstallPathFromRegistry (the first quoted part)
+pub fn exe_dir_from_command(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    let exe = match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => command.split(" \"").next()?.split(" %").next()?,
+    };
+    Path::new(exe).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
+}
+
+#[cfg(windows)]
+fn registry_roots() -> Vec<PathBuf> {
+    ["osu", "osustable.File.osz", "osu!"]
+        .iter()
+        .filter_map(|prog| classes_root_default(&format!(r"{prog}\shell\open\command")))
+        .filter_map(|cmd| exe_dir_from_command(&cmd))
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn registry_roots() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// The default value of `HKEY_CLASSES_ROOT\<sub>`; a missing key or value is `None`, not an error.
+#[cfg(windows)]
+fn classes_root_default(sub: &str) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_REG_SZ};
+    let sub: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut len = 0u32;
+    // SAFETY: `sub` is NUL-terminated UTF-16 that outlives both calls; a null value name reads the key's default
+    // value; `len` receives the byte size first, then a buffer of that size receives the text.
+    unsafe {
+        if RegGetValueW(HKEY_CLASSES_ROOT, PCWSTR(sub.as_ptr()), PCWSTR::null(), RRF_RT_REG_SZ, None, None, Some(&mut len)).0 != 0 || len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; (len as usize).div_ceil(2)];
+        let mut len2 = (buf.len() * 2) as u32;
+        if RegGetValueW(HKEY_CLASSES_ROOT, PCWSTR(sub.as_ptr()), PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len2)).0 != 0 {
+            return None;
+        }
+        let chars = (len2 as usize / 2).min(buf.len());
+        let end = buf[..chars].iter().position(|c| *c == 0).unwrap_or(chars);
+        Some(String::from_utf16_lossy(&buf[..end]))
+    }
+}
+
+/// The value of `key` (`Key = value`, any letter case) in the config file `path`, read line by line. Only the line of
+/// that key is turned into text; all others are overwritten by the next read.
+pub fn cfg_value(path: &Path, key: &str) -> Option<String> {
+    let mut r = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let key = key.as_bytes();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if r.read_until(b'\n', &mut line).ok()? == 0 {
+            return None;
+        }
+        let is_key = line.len() > key.len() && line[..key.len()].eq_ignore_ascii_case(key) && line[key.len()..].iter().find(|b| **b != b' ' && **b != b'\t') == Some(&b'=');
+        if is_key {
+            let text = String::from_utf8_lossy(&line);
+            let v = text.split_once('=')?.1.trim();
+            return (!v.is_empty()).then(|| v.to_string());
+        }
+    }
+}
+
+/// The Songs folder of the install: `BeatmapDirectory` of `osu!.<user>.cfg` (relative to the install when it is
+/// relative), else `<install>\Songs`.
+// lazer: osu.Game/IO/StableStorage.cs StableStorage.locateSongsDirectory (a relative value is also read against the install here)
+pub fn songs_dir_of(install: &Path, user: Option<&str>) -> PathBuf {
+    crate::keys::find_cfg(install, user)
+        .and_then(|cfg| cfg_value(&cfg, "BeatmapDirectory"))
+        .map_or_else(|| install.join("Songs"), |d| install.join(d))
+}
+
+/// The folder of stable's skins.
+pub fn skins_dir_of(install: &Path) -> PathBuf {
+    install.join("Skins")
+}
+
+fn user_name() -> Option<String> {
+    std::env::var("USERNAME").ok()
+}
+
+/// Stable's Songs folder, when the install and the folder are there.
+pub fn songs_dir() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("OSU_RS_STABLE_SONGS") {
+        return Some(PathBuf::from(p)).filter(|p| p.is_dir());
+    }
+    Some(songs_dir_of(install()?, user_name().as_deref())).filter(|p| p.is_dir())
+}
+
+/// Stable's Skins folder, when the install and the folder are there. Read only: nothing in this program deletes or
+/// writes in it (the skin lists work on names and paths, and the imports go to `own_skins::dir`).
+pub fn skins_dir() -> Option<PathBuf> {
+    Some(skins_dir_of(install()?)).filter(|p| p.is_dir())
+}
+
+#[cfg(test)]
+mod tests;

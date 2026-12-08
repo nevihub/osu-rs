@@ -39,6 +39,7 @@ pub mod legacy_flashlight;
 pub mod lazer_flow;
 pub mod mod_presets;
 pub mod own_skins;
+pub mod stable;
 pub mod lazer_hud;
 pub mod fountain_audio;
 pub mod lazer_menu;

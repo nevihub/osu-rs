@@ -18,9 +18,16 @@ pub fn dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("skins"))
 }
 
-/// The names of the imported skins, sorted without regard to case.
+/// The names of the imported skins, then those of the stable install's `Skins` folder (read in place; an imported skin
+/// of the same name wins). Each part is sorted without regard to case.
 pub fn names() -> Vec<String> {
-    names_in(dir().as_deref())
+    let mut v = names_in(dir().as_deref());
+    for n in names_in(crate::stable::skins_dir().as_deref()) {
+        if !v.iter().any(|o| o.eq_ignore_ascii_case(&n)) {
+            v.push(n);
+        }
+    }
+    v
 }
 
 pub fn names_in(dir: Option<&Path>) -> Vec<String> {
@@ -35,9 +42,10 @@ pub fn names_in(dir: Option<&Path>) -> Vec<String> {
     v
 }
 
-/// The folder of the imported skin `name` (any letter case).
+/// The folder of the imported skin `name` (any letter case), else of the stable skin of that name. Only the imported
+/// folders are ever written or replaced; stable's are read only.
 pub fn path_of(name: &str) -> Option<PathBuf> {
-    path_in(dir().as_deref(), name)
+    path_in(dir().as_deref(), name).or_else(|| path_in(crate::stable::skins_dir().as_deref(), name))
 }
 
 pub fn path_in(dir: Option<&Path>, name: &str) -> Option<PathBuf> {

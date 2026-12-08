@@ -51,19 +51,14 @@ pub fn maps_dir() -> PathBuf {
     PathBuf::from("maps")
 }
 
-/// The user's osu! stable `Songs` folder (read-only), when there is one: `OSU_RS_STABLE_SONGS` names it (an empty value
-/// turns stable off), else `C:\Games\osu!\Songs`. None with `--index` (tests and fakes). // shortcut: stable's own
-/// `osu!.cfg` BeatmapDirectory is not read; add a setting when the install moves
+/// The user's osu! stable `Songs` folder (read-only), when there is one: found through [`crate::stable`] (the install
+/// from the registry, `%LOCALAPPDATA%\osu!` or `C:\Games\osu!`, then its `BeatmapDirectory`); `OSU_RS_STABLE_SONGS`
+/// names the folder itself (an empty value turns stable off). None with `--index` (tests and fakes).
 pub fn stable_songs_dir(args: &Args) -> Option<PathBuf> {
     if args.index.is_some() {
         return None;
     }
-    let p = match std::env::var_os("OSU_RS_STABLE_SONGS") {
-        Some(v) if v.is_empty() => return None,
-        Some(v) => PathBuf::from(v),
-        None => PathBuf::from(r"C:\Games\osu!\Songs"),
-    };
-    p.is_dir().then_some(p)
+    crate::stable::songs_dir()
 }
 
 /// Opens the library: lazer's, this program's own songs folder and, from the cache file only, stable's Songs folder

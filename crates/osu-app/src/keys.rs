@@ -10,11 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use winit::keyboard::KeyCode;
 
-/// The folder of the stable install: `OSU_RS_STABLE_DIR`, else `C:\Games\osu!`.
-// shortcut: the app has no other knowledge of where stable lives; the default is the user's install, the variable
-// is for any other place. Upgrade: ask the registry for stable's path.
+/// The folder of the stable install, found through [`crate::stable::install`] (registry, `%LOCALAPPDATA%\osu!`, then `C:\Games\osu!`).
 pub fn stable_dir() -> PathBuf {
-    std::env::var_os("OSU_RS_STABLE_DIR").map_or_else(|| PathBuf::from(r"C:\Games\osu!"), PathBuf::from)
+    crate::stable::install().map_or_else(|| PathBuf::from(r"C:\Games\osu!"), Path::to_path_buf)
 }
 
 /// Stable's config file in `dir`: `osu!.<user>.cfg` for `user` (the Windows user name), else the first
