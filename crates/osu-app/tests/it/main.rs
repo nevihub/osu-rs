@@ -31,6 +31,7 @@ mod skin_sounds;
 mod skip_click;
 mod spinner_display;
 mod stable_classic;
+mod stable_song_select;
 mod stall;
 mod ui_memory;
 mod visible;

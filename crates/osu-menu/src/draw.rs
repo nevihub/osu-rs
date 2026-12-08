@@ -28,14 +28,20 @@ const BLACK: Color = [0.0, 0.0, 0.0, 1.0];
 const SET_TINT: Color = rgb8(230, 78, 154);
 const DIFF_TINT: Color = rgb8(4, 150, 232);
 const SEL_TINT: Color = rgb8(244, 250, 252);
+/// A collapsed set's thumbnail shows through its pink panel at this opacity; a difficulty row's thumbnail is solid. Fitted on stable's
+/// captures (02-b, 03: 0.13 to 0.23 over four sets).
+const SET_THUMB_ALPHA: f32 = 0.18;
+/// The map picture behind the list is drawn at this brightness. Fitted on stable's captures: stable = 0.5 to 0.65 x ours + about 12
+/// over the picture area of 01, 02-b and 03 (ours was undimmed); 0.63 leaves the mean error near zero.
+const BG_DIM: Color = [0.63, 0.63, 0.63, 1.0];
 const TAB_RED: Color = rgb8(218, 21, 60);
 const GREEN: Color = rgb8(130, 230, 40);
 const GROUP_BLUE: Color = rgb8(134, 190, 238);
 const SORT_GREEN: Color = rgb8(172, 214, 134);
 /// Scale of the panel picture relative to the base scale: the body (176 of 206 rows at @2x) is 120 px at 1080p.
-const PANEL_SCALE: f32 = 120.0 / 88.0 / 1.40625;
+const PANEL_SCALE: f32 = 1.0;
 /// Where the body starts inside the picture, in base pixels.
-const PANEL_INSET: f32 = 7.5;
+const PANEL_INSET: f32 = 9.0;
 
 fn fmt_len(ms: f64) -> String {
     if ms <= 0.0 {
@@ -43,6 +49,15 @@ fn fmt_len(ms: f64) -> String {
     }
     let s = (ms / 1000.0).round() as u64;
     format!("{:02}:{:02}", s / 60, s % 60)
+}
+
+/// Stable's "Length:" runs from 0 to the end of the last object (Pulse - LP [Insane]: 02:56, the last object at 176.5 s), lazer's
+/// playable length from the first object to the last end, so the first object's time is added once the `.osu` has been read.
+fn stable_length(playable_ms: f64, header: &Option<Option<crate::header::Header>>) -> f64 {
+    match header {
+        Some(Some(h)) if playable_ms > 0.0 => playable_ms + h.first_ms,
+        _ => playable_ms,
+    }
 }
 
 fn fmt_bpm(b: f64) -> String {
@@ -200,7 +215,7 @@ impl Menu<'_> {
 
         let info = sel_d.and_then(|d| lib.difficulty(d).map(|x| (d, x))).map(|(sd_ref, (set, d))| {
             let header = sel_d.and_then(|sd| self.details.get(&sd).copied());
-            (set.title.as_str(), set.artist.as_str(), set.creator.as_str(), d.name.as_str(), d.length_ms, d.bpm, self.model.diff(sd_ref.set.0 as u32, sd_ref.index as u16).stars, header)
+            (set.title.as_str(), set.artist.as_str(), set.creator.as_str(), d.name.as_str(), set.song_source.as_str(), d.length_ms, d.bpm, self.model.diff(sd_ref.set.0 as u32, sd_ref.index as u16).stars, header)
         });
         let opts = self.options;
         let overlay_t = self.overlay_t;
@@ -226,9 +241,9 @@ impl Menu<'_> {
             p.rect(0.0, 0.0, g.w, g.h, BLACK);
             if let Some((cur, prev, fade)) = bg {
                 if let Some(prev) = prev {
-                    p.cover(prev, 0.0, 0.0, g.w, g.h, WHITE);
+                    p.cover(prev, 0.0, 0.0, g.w, g.h, BG_DIM);
                 }
-                p.cover(cur, 0.0, 0.0, g.w, g.h, [1.0, 1.0, 1.0, if prev.is_some() { fade } else { 1.0 }]);
+                p.cover(cur, 0.0, 0.0, g.w, g.h, [BG_DIM[0], BG_DIM[1], BG_DIM[2], if prev.is_some() { fade } else { 1.0 }]);
             }
         }
         for rd in &rows {
@@ -318,7 +333,7 @@ fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>) {
     }
     let thumb_w = 160.0 * s;
     match rd.thumb {
-        Some(img) => p.cover(img, x, y, thumb_w, h, WHITE),
+        Some(img) => p.cover(img, x, y, thumb_w, h, if set { [1.0, 1.0, 1.0, SET_THUMB_ALPHA] } else { WHITE }),
         None => p.rect(x, y, thumb_w, h, [1.0, 1.0, 1.0, 0.14]),
     }
     let tx = x + 182.0 * s;
@@ -410,7 +425,8 @@ fn draw_search(p: &mut Painter, g: &Geo, query: &str, caret_on: bool, counts: (u
     }
 }
 
-type Info<'a> = (&'a str, &'a str, &'a str, &'a str, f64, f64, Option<f64>, Option<Option<crate::header::Header>>);
+/// title, artist, creator, difficulty name, song source, length (ms, lazer's playable length), BPM, stars, header numbers.
+type Info<'a> = (&'a str, &'a str, &'a str, &'a str, &'a str, f64, f64, Option<f64>, Option<Option<crate::header::Header>>);
 
 #[allow(clippy::too_many_arguments)]
 fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info<'_>>, opts: &crate::options::PlayOptions, sort: SortMode, reverse: bool, group: GroupMode, mouse: Option<[f32; 2]>) {
@@ -433,8 +449,9 @@ fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info<'_>>, opts: &crate::opt
 
     let x = 6.0 * s;
     match info {
-        Some((title, artist, creator, diff, len, bpm, stars, header)) => {
-            let name = format!("{artist} - {title} [{diff}]");
+        Some((title, artist, creator, diff, source, len, bpm, stars, header)) => {
+            // Stable puts the song's source in front of the artist ("osu! (tieff) - Sunflower [Collab Normal]"), measured on four captures.
+            let name = if source.is_empty() { format!("{artist} - {title} [{diff}]") } else { format!("{source} ({artist}) - {title} [{diff}]") };
             p.st(55.0 * s, 26.0 * s, 25, WHITE, Align::Left, Weight::Light, &name, g.w * 0.6 - 55.0 * s);
             p.st(56.0 * s, 48.0 * s, 17, WHITE, Align::Left, Weight::Regular, &format!("Mapped by {creator}"), 600.0 * s);
             let (c, sl, sp) = match header {
@@ -447,7 +464,7 @@ fn draw_top(p: &mut Painter, g: &Geo, info: Option<&Info<'_>>, opts: &crate::opt
                 Some(None) => "?".into(),
                 None => "...".into(),
             };
-            p.st(x, 75.0 * s, 16, WHITE, Align::Left, Weight::Bold, &format!("Length: {} BPM: {} Objects: {}", fmt_len(*len), fmt_bpm(*bpm), objects), 640.0 * s);
+            p.st(x, 75.0 * s, 16, WHITE, Align::Left, Weight::Bold, &format!("Length: {} BPM: {} Objects: {}", fmt_len(stable_length(*len, header)), fmt_bpm(*bpm), objects), 640.0 * s);
             p.st(x, 102.0 * s, 16, WHITE, Align::Left, Weight::Regular, &format!("Circles: {c} Sliders: {sl} Spinners: {sp}"), 640.0 * s);
             let ov = |o: Override, v: Option<f32>| match opts.get(o) {
                 Some(x) => format!("{x:.1}").trim_end_matches(".0").to_string(),
@@ -642,8 +659,8 @@ fn draw_bottom(p: &mut Painter, g: &Geo, opts: &crate::options::PlayOptions, mou
     if !p.pic_rect("back-button-layer", b.x, b.y, b.w * 320.0 / 313.0, b.h * 116.0 / 88.0, col) {
         p.rect(b.x, b.y, b.w - 12.0 * s, b.h, col);
     }
-    p.scene.disc([b.x + 30.0 * s, b.y + b.h / 2.0], 15.0 * s, WHITE, WHITE, Blend::Alpha);
-    p.scene.chevron([b.x + 29.0 * s, b.y + b.h / 2.0], std::f32::consts::PI, 13.0 * s, 3.0 * s, col, Blend::Alpha);
+    p.scene.disc([b.x + 20.0 * s, b.y + b.h / 2.0], 15.0 * s, WHITE, WHITE, Blend::Alpha);
+    p.scene.chevron([b.x + 19.0 * s, b.y + b.h / 2.0], std::f32::consts::PI, 13.0 * s, 3.0 * s, col, Blend::Alpha);
     p.st(b.x + 53.0 * s, b.y + 44.0 * s, 21, WHITE, Align::Left, Weight::Light, "back", 70.0 * s);
     // Where stable shows the player ("Guest / Click to sign in!") this client shows the practice options in force.
     let mut parts = vec![format!("{:.2}x", opts.speed)];

@@ -11,6 +11,7 @@ Status meanings (same as `PORT-CHECKLIST.md`, with stable as the reference): PRO
 Evidence column: `file:line` for what exists; "none" where nothing does. Test names are given where a test checks a value; a test that checks against lazer's output is named as lazer's, not stable's.
 
 Notes on the sources:
+- Correction (2026-12-08): the PNGs in `crates/osu-menu/proof/` and `proof/stable-1to1/` are OUR renders, not stable's. The real stable captures are `.assets/stable-ref/*.png` (1920x1080, default skin, the owner's `%LOCALAPPDATA%\osu!` install with 10 sets), and `crates/osu-app/tests/it/stable_song_select.rs` compares against them (below).
 - The old stable-style song list lives in `crates/osu-menu`. Its screenshot captures (`crates/osu-menu/proof/stable-1to1/`: 13 PNGs such as `02b-song-select`, `04-mods`, `06-group-dropdown`, `11-group-difficulty`, and 8 more at the folder's root) are in the main checkout, `C:/Users/nevi/Documents/osu-rs`, not in this worktree. They are untracked on purpose (commit 8f489e1: proof screenshots can hold stable art and map backgrounds). No test reads them.
 - "Lazer's classic-skin compare" below means a `PORT-CHECKLIST.md` row that is PROVEN against lazer's own legacy-skin output. Lazer's legacy path is built to look like stable, but it is not stable.
 - Practice tools (speed, offsets, loop, practice options F-keys) are shared with the lazer look and are not rows here.
@@ -46,8 +47,8 @@ Plainly: rows marked "stable capture" in the notes below need the owner's stable
 
 | Item | Status | Evidence |
 |---|---|---|
-| Song list: top bar with title, sort and group dropdowns, options button | PORTED | `crates/osu-menu/src/draw.rs:416` (`draw_top`), `draw.rs:527` (`draw_dropdowns`). Matched to stable at 1080p (commit 9955b9d); captures `proof/stable-1to1/06-group-dropdown`; no test compares them |
-| Song list: beatmap-set panel with its difficulty rows | PORTED | `draw.rs:298` (`draw_row`), `draw.rs:280` (`draw_header`); captures `proof/stable-1to1/02b-song-select`, `03-song-select` |
+| Song list: top bar with title, sort and group dropdowns, options button | PORTED | `crates/osu-menu/src/draw.rs:416` (`draw_top`), `draw.rs:527` (`draw_dropdowns`). Matched to stable at 1080p (commit 9955b9d); captures `proof/stable-1to1/06-group-dropdown`; no test compares them ; measured gap (`stable_song_select.rs`, 3 shots): tabs, boxes and labels within 4 px of stable (not gated; text edges differ by the font rasteriser). Header text lines gated to 2 px (title right edge 8): after the fixes y and x0 are within 1 px, right edges within 3 px; Length and title text now match stable's rule. Star Rating digits differ (ours lazer's, e.g. 5.21 vs stable 5.30) |
+| Song list: beatmap-set panel with its difficulty rows | PORTED | `draw.rs:298` (`draw_row`), `draw.rs:280` (`draw_header`); captures `proof/stable-1to1/02b-song-select`, `03-song-select` ; measured gap: panel heights now within 1 px of stable (were 4 short), stagger x within 1 px on blue and white rows; whole list sits 5-6 px above stable in 02-b and 03, and one pitch off in 01 (stable's rest line is 495, 515 and 625 in three captures: LEAD, animation state unknown); pink rows not gated (map art). Gated for blue and white rows only |
 | Song list: star rating bars on each row | PORTED | `draw.rs:351` (`draw_stars`) |
 | Song list: group headers, group modes (collections, recently played, artist, difficulty, none, BPM, creator, date added) | PORTED | `crates/osu-menu/src/model.rs:65` (`GroupMode`); commit 12c01b9. The group list is the owner's to confirm against stable |
 | Song list: sort modes | PORTED | `crates/osu-menu/src/menu.rs:95` (`sort: SortMode`) |
@@ -166,3 +167,13 @@ Four rows that show the most for the least work. Each one needs the owner's stab
 Blocked on the owner: all four need a stable capture the owner takes (or lets us take while away from the PC). The two MISSING rows about the countdown and the fail look need the owner's word on stable.
 
 Not in this file: practice tools, the lazer look and the rules golden files.
+
+## Song select compare against real stable (2026-12-08)
+
+`crates/osu-app/tests/it/stable_song_select.rs` renders our stable song select from the owner's stable Songs folder (read only) in the state of each capture in `.assets/stable-ref` (01, 02-b, 03-newbeginnings, 04-mods) and measures ours and stable's pictures with one set of rules: list panel runs, body left edges, text and star lines, regions' mean difference. It skips with a message when the captures or the Songs folder are missing. `OSU_RS_COMPARE_OUT=<dir>` writes ours and a difference picture. `the_compare_catches_planted_faults` plants faults in stable's own picture (text 4 px low, back button 6 px right, undimmed picture) and requires the gates to fail; planting the old panel scale and an undimmed picture in the code made the real compare fail (brightness bias 38 against 8, panel height 4 against 3).
+
+Fixed (ours before, after, measured against the captures): header title now `Source (Artist) - Title [Version]` (right edge -87 px, now +6); Length counted from 0 to the last object (02:12, now 02:56 as stable); panel picture at the base scale (panel 116 rows, now 120 as stable); map picture dimmed (mean brightness error +38, now within 8); collapsed sets' thumbnails washed to 0.18 (fit 0.13-0.23); back arrow 10 px left.
+
+Not fixed, measured: Star Rating numbers (lazer's 1.69, 5.21; stable 1.77, 5.30); "Local Ranking" and the Practice row stand where stable has "Global Ranking" and "Guest" (on purpose); text is softer than stable's hinted font; mods overlay: icon grid and buttons within 1 px, the Special row's first icon starts 19 px late, the multiplier line is 56 px short; list rest line (above); stable's soft shadow in the panel gaps; taiko sets (Yuujou) are not shown.
+
+Rows stay PORTED: the gated measures cover only part of each row and pink rows and the scroll rest line are open. Captures that would let more rows be proven: a song select with the Group and Sort drop-downs open, Beatmap Options (F3), a search typed, group by Artist and by Difficulty, a collapsed list with no selection movement (wait 3 s after the last key so the rest line is settled), 1280x720 and 1920x1200, a play-start with a Hard Rock/Hidden selection, and the mods overlay with Auto picked (`05-mods-auto` exists but is not wired yet).

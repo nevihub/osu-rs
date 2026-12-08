@@ -12,13 +12,16 @@ pub struct Header {
     pub circles: u32,
     pub sliders: u32,
     pub spinners: u32,
+    /// Time of the first hit object (ms); 0 when the file has none. Stable's "Length:" counts from 0 to the last object, so the
+    /// song select adds it to lazer's playable length (last end minus first start).
+    pub first_ms: f64,
 }
 
 /// Reads `bytes`. With `counts` false it stops after `[Difficulty]`, which saves most of the work.
 /// A missing `ApproachRate` equals `OverallDifficulty`, as in osu! file format v7 and older (STRONG: lazer's decoder
 /// `LegacyBeatmapDecoder` does `ApproachRate = OverallDifficulty` before it reads the line). Missing values are 5.
 pub fn parse_header(bytes: &[u8], counts: bool) -> Header {
-    let mut h = Header { ar: f32::NAN, cs: 5.0, od: 5.0, hp: 5.0, circles: 0, sliders: 0, spinners: 0 };
+    let mut h = Header { ar: f32::NAN, cs: 5.0, od: 5.0, hp: 5.0, circles: 0, sliders: 0, spinners: 0, first_ms: 0.0 };
     #[derive(PartialEq)]
     enum Sec {
         Other,
@@ -58,6 +61,9 @@ pub fn parse_header(bytes: &[u8], counts: bool) -> Header {
             Sec::Objects if counts => {
                 // x,y,time,type,...
                 let mut f = line.split(|b| *b == b',');
+                if h.circles + h.sliders + h.spinners == 0 {
+                    h.first_ms = line.split(|b| *b == b',').nth(2).and_then(|t| std::str::from_utf8(t).ok()).and_then(|t| t.trim().parse::<f64>().ok()).unwrap_or(0.0);
+                }
                 let ty = f.nth(3).and_then(|t| std::str::from_utf8(t).ok()).and_then(|t| t.trim().parse::<u32>().ok());
                 match ty {
                     Some(t) if t & 1 != 0 => h.circles += 1,
@@ -91,6 +97,7 @@ mod tests {
         let h = parse_header(MAP.as_bytes(), true);
         assert_eq!((h.hp, h.cs, h.od, h.ar), (6.0, 4.2, 8.5, 9.3));
         assert_eq!((h.circles, h.sliders, h.spinners), (2, 1, 1));
+        assert_eq!(h.first_ms, 1000.0);
     }
 
     #[test]
