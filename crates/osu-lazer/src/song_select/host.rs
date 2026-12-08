@@ -840,6 +840,16 @@ impl SongSelectHost {
         out
     }
 
+    /// The window draws the menu cursor itself, over every overlay and tooltip (`menu_cursor_quad`): the tree stops drawing its sprite.
+    pub fn take_cursor_out(&mut self) {
+        crate::cursor::hide_menu_cursor_sprite(&mut self.tree, self.cursor);
+    }
+
+    /// The menu cursor's quad in window pixels (after a frame's update), for the window to draw last.
+    pub fn cursor_quad(&self) -> Option<osu_render::UiQuad> {
+        crate::cursor::menu_cursor_quad(&self.tree, self.cursor)
+    }
+
     /// Appends the screen's drawing to `scene` in window pixels.
     pub fn draw(&mut self, scene: &mut Scene) {
         scene.set_window_space(true);

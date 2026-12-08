@@ -24,6 +24,37 @@ fn play_tap_sample(ctx: &mut HandlerCtx, fraction: f32, base_frequency: f64) {
     p.report(ctx);
 }
 
+/// Takes the menu cursor sprite `node` out of its tree's own drawing (a transparent colour: its place, size and alpha stay for the tooltip's
+/// placement and the press animation) so the window can draw it with [`menu_cursor_quad`] over every overlay and tooltip, as lazer's
+/// `MenuCursorContainer` (a child of `GlobalCursorDisplay`) is the topmost layer.
+pub fn hide_menu_cursor_sprite(tree: &mut Tree, node: NodeId) {
+    tree.set_colour(node, ColourInfo::from_color4(Color4::new(1.0, 1.0, 1.0, 0.0)));
+}
+
+/// The quad `node` (the menu cursor sprite) draws in window pixels, white at the node's own alpha: `None` while it is not shown. After
+/// `Tree::update`, so the geometry is current.
+pub fn menu_cursor_quad(tree: &Tree, node: NodeId) -> Option<osu_render::UiQuad> {
+    let n = tree.node(node);
+    let texture = n.sprite.as_deref()?.texture.as_ref()?;
+    let size = tree.draw_size(node);
+    if n.alpha <= 0.0 || size.x <= 0.0 || size.y <= 0.0 {
+        return None;
+    }
+    let di = tree.draw_info(node);
+    let at = |x: f32, y: f32| {
+        let p = di.matrix.transform(v2(x, y));
+        [p.x, p.y]
+    };
+    let c = [1.0, 1.0, 1.0, n.alpha];
+    let mut q = osu_render::UiQuad::new(
+        osu_render::UiTexture::Image(texture.image()),
+        osu_render::Corners { tl: at(0.0, 0.0), tr: at(size.x, 0.0), bl: at(0.0, size.y), br: at(size.x, size.y) },
+        osu_render::Corners::splat(c),
+    );
+    q.blend = osu_render::Blend::Alpha;
+    Some(q)
+}
+
 /// A `MenuCursorContainer` (visible: `State.Value == Visibility.Visible`) added to `parent`, as large as `parent`.
 pub fn add_menu_cursor(tree: &mut Tree, input: &mut InputManager, parent: NodeId) -> NodeId {
     let node = tree.add(parent, Kind::Container);

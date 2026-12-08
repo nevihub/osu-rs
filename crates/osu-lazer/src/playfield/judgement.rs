@@ -346,6 +346,15 @@ impl Judgements {
         }
     }
 
+    /// `ParticleExplosionDrawNode.Blit` of the legacy pieces on screen (after the frame's update and `Tree::refresh`).
+    pub fn build_quads(&self, tree: &mut Tree) {
+        for s in &self.shown {
+            if let Some(body) = s.item.lbody.as_ref() {
+                crate::legacy::judgement::build_quads(tree, body);
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.shown.len()
     }

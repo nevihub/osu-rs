@@ -302,6 +302,7 @@ impl LazerMenu {
         let mut store = TextureStore::new(assets, "resources", 2.0);
         tree.set_texture(cursor, store.get("Cursor/menu-cursor"));
         tree.set_alpha(cursor, 0.0);
+        osu_lazer::cursor::hide_menu_cursor_sprite(&mut tree, cursor);
         LazerMenu {
             tree,
             input,
@@ -633,6 +634,8 @@ impl LazerMenu {
     pub fn draw(&mut self, scene: &mut Scene) {
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
+        // the cursor is drawn by the window, over every overlay and tooltip
+        crate::menu_cursor::submit(osu_lazer::cursor::menu_cursor_quad(&self.tree, self.cursor));
     }
 }
 

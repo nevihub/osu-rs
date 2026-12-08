@@ -824,6 +824,7 @@ impl Playfield {
         tree.refresh();
         // the trail's draw node (it reads the node's final matrix and colour)
         self.cursor.build_trail(tree);
+        self.judgements.build_quads(tree);
     }
 }
 

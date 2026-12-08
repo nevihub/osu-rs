@@ -101,6 +101,14 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
             h.overlay.paint(target, size, h.pointer);
         }
     });
+    paint_cursor(target, split);
+}
+
+/// lazer: `MenuCursorContainer` is over every overlay and tooltip. The screens' pixels start at the frame rectangle's corner when the
+/// overlays are drawn over the whole window.
+fn paint_cursor(target: &mut Scene, split: bool) {
+    let offset = if split { osu_render::view_state().view.map_or([0.0, 0.0], |v| [v[0], v[1]]) } else { [0.0, 0.0] };
+    crate::menu_cursor::paint(target, offset);
 }
 
 /// Like [`paint`], for screens owning a [`crate::render_thread::RenderHost`]. Never touches the render thread while
@@ -133,6 +141,7 @@ pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost
             h.overlay.paint(target, size, h.pointer);
         }
     });
+    paint_cursor(target, split);
 }
 
 /// The audio side for the overlay, once per frame by the screen that has an engine. Does nothing while the overlay

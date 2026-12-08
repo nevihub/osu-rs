@@ -128,6 +128,9 @@ pub fn with_maximum_size(img: &SkinImage, max: Vec2) -> SkinImage {
 /// The pictures and settings of the osu! ruleset's legacy pieces of one file skin. Built once per skin; every play's playfield takes it.
 #[derive(Clone)]
 pub struct LegacyFieldSkin {
+    /// The window draws a judgement's `ParticleExplosion` as one quad per particle (`judgement::Particles::build_quads`) in a leaf of its own;
+    /// off, the tree is exactly the oracle's (the explosion is one `Sprite`).
+    pub particle_quads: bool,
     pub config: LegacyFieldConfig,
     /// The texture store name the textures carry (`skin:<name>`).
     pub store: String,
@@ -336,6 +339,7 @@ impl LegacyFieldSkin {
             disjoint_trail: cursor_layer.is_none_or(|l| src.texture_in(l, "cursormiddle").is_none()),
         };
         Ok(LegacyFieldSkin {
+            particle_quads: false,
             cursor,
             spinner,
             follow_circle,

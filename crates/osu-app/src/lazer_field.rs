@@ -256,7 +256,9 @@ impl LazerField {
     /// The pictures and settings of a skin chain already opened, as the file skin `name`.
     pub fn load_skin_stack(&mut self, name: &str, stack: osu_skin::SkinStack) -> Result<(), String> {
         let source = crate::lazer_hud::StackSource(stack);
-        let skin = osu_lazer::legacy::LegacyFieldSkin::load(&mut self.tree, &source, &format!("skin:{name}")).map_err(|e| format!("the playfield pictures of {name}: {e}"))?;
+        let mut skin = osu_lazer::legacy::LegacyFieldSkin::load(&mut self.tree, &source, &format!("skin:{name}")).map_err(|e| format!("the playfield pictures of {name}: {e}"))?;
+        // the window draws the judgements' particle explosions part by part
+        skin.particle_quads = true;
         self.legacy = Some((name.to_string(), Arc::new(skin)));
         Ok(())
     }

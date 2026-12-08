@@ -5,12 +5,16 @@
 //! osu.Game.Rulesets.Osu/Skinning/Legacy/LegacyJudgementPieceSliderTickHit.cs, OsuLegacySkinTransformer.cs
 //! (`SkinComponentLookup<HitResult>`), osu.Game/Skinning/LegacySkin.cs (`getJudgementAnimation`, `getParticleTexture`).
 //!
+//! (the particles are one `Kind::Quads` leaf filled by `Particles::build_quads` each frame, as `ParticleExplosionDrawNode.Blit` does)
+//!
 //! shortcut: a judgement whose skin has numbered frames (`hit300-0`, ...) shows its first frame (no `TextureAnimation` clock), and
 //! plays none of the pieces' transforms, as lazer does for an animation; upgrade with a frame clock.
 
 use super::skin::LegacyFieldSkin;
 use osu_judge::HitResult;
-use osu_ui::{v2, Anchor, Axes, BlendingParameters, Easing, Kind, NodeId, Op, Texture, Tree};
+use osu_render::{Blend, Corners, UiQuad, UiTexture};
+use osu_ui::colour::BlendFactor;
+use osu_ui::{v2, Anchor, Color4, ColourInfo, Axes, BlendingParameters, Easing, Kind, NodeId, Op, Texture, Tree};
 
 /// `particleCount` and `duration` of `new ParticleExplosion(particleTexture, 150, 1600)`
 const PARTICLE_COUNT: usize = 150;
@@ -32,6 +36,8 @@ pub struct ParticlePart {
 /// lazer: the `ParticleExplosion` of a `LegacyJudgementPieceNew`: its node and what its draw node reads.
 pub struct Particles {
     pub node: NodeId,
+    /// the `Kind::Quads` leaf the parts' quads are put in (`None`: the tree has only the oracle's `Sprite`, which draws one quad)
+    pub draw: Option<NodeId>,
     pub texture: Texture,
     /// `startTime`: where `Restart` found the transform start time
     pub start_time: f64,
@@ -51,6 +57,46 @@ impl Particles {
             let duration = crate::rng::next_double_range(PARTICLE_DURATION / 3.0, PARTICLE_DURATION);
             let direction = crate::rng::next_single() * (std::f32::consts::PI * 2.0);
             self.parts.push(ParticlePart { distance, duration, direction });
+        }
+    }
+
+    /// lazer: ParticleExplosionDrawNode.Blit: one quad per part at `Time.Current - startTime`, in window pixels, into the node's quads
+    /// (cleared first; nothing while the node is not present). Call it after the frame's update and `Tree::refresh`.
+    pub fn build_quads(&self, tree: &mut Tree) {
+        let Some(draw) = self.draw else { return };
+        tree.quads_mut(draw).clear();
+        if !tree.node(self.node).is_present() {
+            return;
+        }
+        let time = tree.time_of(self.node) - self.start_time;
+        let di = tree.draw_info(self.node);
+        let ci = tree.draw_colour_info(self.node);
+        // the node's own colour is transparent (it draws nothing itself): the parts take its parent's colour and its own alpha
+        let parent = tree.node(self.node).parent.expect("the explosion is in a piece");
+        let base = tree.draw_colour_info(parent).colour.multiply_alpha(tree.node(self.node).alpha);
+        let size = tree.node(self.node).size;
+        let blend = if ci.blending.destination == BlendFactor::One { Blend::Additive } else { Blend::Alpha };
+        let (w, h) = (self.texture.display_width(), self.texture.display_height());
+        let quads = tree.quads_mut(draw);
+        for p in &self.parts {
+            // `progressAtTime`, `PositionAtTime` (around the centre of the box) and `AlphaAtTime`
+            let progress = (time / p.duration).clamp(0.0, 1.0) as f32;
+            let travelled = p.distance * progress;
+            let (x, y) = (0.5 + travelled * p.direction.sin(), 0.5 + travelled * p.direction.cos());
+            let (left, top) = (x * size.x - w / 2.0, y * size.y - h / 2.0);
+            let at = |px: f32, py: f32| {
+                let v = di.matrix.transform(v2(px, py));
+                [v.x, v.y]
+            };
+            let colour = base.multiply_alpha(1.0 - progress);
+            let colours = Corners { bl: colour.bl.0.to_array(), br: colour.br.0.to_array(), tr: colour.tr.0.to_array(), tl: colour.tl.0.to_array() };
+            let mut q = UiQuad::new(
+                UiTexture::Image(self.texture.image()),
+                Corners { tl: at(left, top), tr: at(left + w, top), bl: at(left, top + h), br: at(left + w, top + h) },
+                colours,
+            );
+            q.blend = blend;
+            quads.push(q);
         }
     }
 }
@@ -163,7 +209,18 @@ pub fn create(tree: &mut Tree, parent: NodeId, skin: &LegacyFieldSkin, result: H
     tree.set_size(node, v2(140.0, 140.0));
     centre(tree, node);
     tree.set_blending(node, BlendingParameters::ADDITIVE);
-    let particles = Particles { node, texture: particle_texture, start_time: 0.0, parts: Vec::with_capacity(PARTICLE_COUNT) };
+    // The node is the explosion as the oracle's tree has it (a `Sprite`: its place, fade and blending). A `Sprite` draws one quad, the
+    // explosion's draw node blits one per part. With `particle_quads` (the window) the node draws nothing itself and `draw` (a
+    // `Kind::Quads` leaf next to it) holds the parts' quads (`build_quads`); without it (the tree checks against the oracle compare the
+    // tree's shape, which has no such leaf) the node stays the plain sprite.
+    let draw = skin.particle_quads.then(|| {
+        tree.set_colour(node, ColourInfo::from_color4(Color4::new(1.0, 1.0, 1.0, 0.0)));
+        let draw = tree.add_with_depth(piece, Kind::Quads, f32::MAX);
+        tree.set_type_name(draw, "ParticleExplosionQuads");
+        tree.set_always_present(draw, true);
+        draw
+    });
+    let particles = Particles { node, draw, texture: particle_texture, start_time: 0.0, parts: Vec::with_capacity(PARTICLE_COUNT) };
     // (`ParticleExplosion.LoadComplete` calls `Restart()` when the judgement is first added to the tree: see `load_complete`)
     let mut temporary = None;
     let mut above = piece;
@@ -282,6 +339,13 @@ pub fn load_complete(tree: &mut Tree, body: &mut LegacyBody) {
     }
 }
 
+/// `ParticleExplosionDrawNode.Blit` of the body's particles.
+pub fn build_quads(tree: &mut Tree, body: &LegacyBody) {
+    if let Some(p) = &body.particles {
+        p.build_quads(tree);
+    }
+}
+
 /// The node whose `LatestTransformEndTime` is the judgement's own lifetime (`JudgementBody.Drawable`).
 pub fn body_node(body: &LegacyBody) -> NodeId {
     body.piece
@@ -298,5 +362,41 @@ pub fn reset(tree: &mut Tree, body: &LegacyBody) {
     tree.set_scale(body.main, v2(1.0, 1.0));
     if let Some(p) = &body.particles {
         tree.set_alpha(p.node, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `ParticleExplosion` of one part, in a 140 box at the origin, read `time` after its start (lazer: ParticleExplosionDrawNode.Blit).
+    fn quad_centre_and_alpha(distance: f32, duration: f64, direction: f32, time: f64) -> ([f32; 2], f32) {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let clock = tree.add_clock(time);
+        tree.set_clock(root, Some(clock));
+        let node = tree.add(root, Kind::Sprite);
+        tree.set_size(node, v2(140.0, 140.0));
+        let draw = tree.add(root, Kind::Quads);
+        let texture = Texture::from_rgba("t", "test", vec![255; 4 * 4], 2, 2, 1.0).expect("texture");
+        let p = Particles { node, draw: Some(draw), texture, start_time: 0.0, parts: vec![ParticlePart { distance, duration, direction }] };
+        tree.refresh();
+        p.build_quads(&mut tree);
+        let q = tree.quads_mut(draw)[0];
+        let c = [(q.quad.tl[0] + q.quad.br[0]) / 2.0, (q.quad.tl[1] + q.quad.br[1]) / 2.0];
+        (c, q.colour.tl[3])
+    }
+
+    #[test]
+    fn parts_fly_outward_and_fade_over_their_own_duration() {
+        // lazer: ParticlePart.PositionAtTime / AlphaAtTime: the box centre plus `distance * progress` in (sin, cos) of `direction`
+        let (c0, a0) = quad_centre_and_alpha(0.5, 1000.0, 0.0, 0.0);
+        assert_eq!((c0, a0), ([70.0, 70.0], 1.0));
+        let (c, a) = quad_centre_and_alpha(0.5, 1000.0, 0.0, 500.0);
+        assert!((c[0] - 70.0).abs() < 1e-3 && (c[1] - (70.0 + 0.25 * 140.0)).abs() < 1e-3, "{c:?}");
+        assert!((a - 0.5).abs() < 1e-5, "{a}");
+        // past its duration a part rests at its end point, invisible
+        let (c, a) = quad_centre_and_alpha(0.5, 1000.0, 0.0, 1500.0);
+        assert!((c[1] - (70.0 + 0.5 * 140.0)).abs() < 1e-3 && a == 0.0, "{c:?} {a}");
     }
 }

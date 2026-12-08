@@ -535,6 +535,7 @@ pub(crate) fn pp_mods(options: &osu_menu::PlayOptions) -> (osu_pp::Mods, bool) {
 impl LazerSelect {
     pub fn new(lib: Arc<Library>, fonts: FontStore, assets: PathBuf, size: [f32; 2]) -> LazerSelect {
         let mut host = SongSelectHost::new(fonts, &assets, size, sets_of(&lib));
+        host.take_cursor_out();
         host.set_collections(&collections_of(&lib));
         let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
         let mut s = LazerSelect {
@@ -871,6 +872,7 @@ impl LazerSelect {
         self.host.resize(w, h);
         self.bg.draw(scene, w, h);
         self.host.draw(scene);
+        crate::menu_cursor::submit(self.host.cursor_quad());
     }
 }
 

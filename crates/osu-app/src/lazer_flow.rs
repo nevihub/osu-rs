@@ -120,6 +120,7 @@ impl Stage {
         tree.set_scale(cur, Vec2::splat(MENU_CURSOR_SCALE));
         tree.set_texture(cur, cursor);
         tree.set_alpha(cur, 0.0);
+        osu_lazer::cursor::hide_menu_cursor_sprite(&mut tree, cur);
         Stage { tree, input, emitter: Emitter::new(), content, stack, cursor: cur, drag: Default::default(), inputs: Vec::new(), size, started: Instant::now(), manual: None, mouse: None }
     }
 
@@ -189,6 +190,8 @@ impl Stage {
     fn draw(&mut self, scene: &mut Scene) {
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
+        // the cursor is drawn by the window, over every overlay and tooltip
+        crate::menu_cursor::submit(osu_lazer::cursor::menu_cursor_quad(&self.tree, self.cursor));
     }
 }
 
