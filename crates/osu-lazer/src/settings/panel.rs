@@ -64,6 +64,10 @@ pub enum PanelEvent {
     OpenFolder,
     /// the "Check for updates" button was pressed
     CheckForUpdates,
+    /// the "Browse skins" button was pressed (osu-rs extra)
+    BrowseSkins,
+    /// the "Clear downloaded skins" button was pressed (osu-rs extra)
+    ClearDownloads,
 }
 
 pub struct SettingsPanel {
@@ -194,7 +198,7 @@ impl SettingsPanel {
         let ids = {
             let r = keys_request.clone();
             let ev = events.clone();
-            let ctx = SectionCtx { model: &model, app_extras: opts.app_extras, open_keys: Rc::new(move || r.set(true)), open_folder: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::OpenFolder) }), check_updates: Rc::new(move || ev.borrow_mut().push(PanelEvent::CheckForUpdates)) };
+            let ctx = SectionCtx { model: &model, app_extras: opts.app_extras, open_keys: Rc::new(move || r.set(true)), open_folder: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::OpenFolder) }), browse_skins: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::BrowseSkins) }), clear_downloads: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::ClearDownloads) }), check_updates: Rc::new(move || ev.borrow_mut().push(PanelEvent::CheckForUpdates)) };
             build_sections(tree, input, &sx, search_container, &ctx)
         };
         let sections = ids;

@@ -84,3 +84,31 @@ fn a_library_that_cannot_open_says_so() {
     let out = import_all(&[a], || Err("cannot open the songs folder: denied".to_string()), None);
     assert!(out.library.is_none() && out.message.contains("denied"), "{}", out.message);
 }
+
+/// A finished browser download is queued like a dropped file: it imports, is listed, and stays where it is (nothing deletes it).
+#[test]
+fn a_completed_download_imports_like_a_drop_and_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let skins = tmp.path().join("skins");
+    let dl = tmp.path().join("downloads");
+    std::fs::create_dir_all(&dl).unwrap();
+    let skin = dl.join("pretty.osk");
+    zip_file(&skin, &[("skin.ini", b"[General]\nName: Pretty\n".to_vec()), ("cursor.png", b"x".to_vec())]);
+    let out = import_all(std::slice::from_ref(&skin), open_in(&tmp.path().join("songs")), Some(&skins));
+    assert!(out.message.contains("Imported skin Pretty"), "{}", out.message);
+    assert!(skin.exists(), "the download stays in the downloads folder");
+}
+
+/// A file waiting in the import queue is not deleted by the downloads clear.
+#[test]
+fn the_clear_keeps_files_waiting_for_the_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (queued, other) = (tmp.path().join("queued.osk"), tmp.path().join("other.osk"));
+    std::fs::write(&queued, b"x").unwrap();
+    std::fs::write(&other, b"x").unwrap();
+    QUEUE.lock().unwrap().push(queued.clone());
+    let cleared = crate::skin_browser::clear_downloads(tmp.path());
+    QUEUE.lock().unwrap().clear();
+    assert_eq!(cleared.map(|c| c.0), Some(1));
+    assert!(queued.exists() && !other.exists());
+}

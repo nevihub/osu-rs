@@ -208,6 +208,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("check_updates", true, true),
     // osu-rs: the startup tips (Bluetooth sound, integrated GPU, battery); shown only with `app_extras`
     flag_spec("startup_tips", true, true),
+    // osu-rs: the skin browser opens inside the game (WebView2) instead of the system browser; shown only with `app_extras`
+    flag_spec("skin_browser", true, true),
     // MenuCursorContainer: turns while a button is held
     flag_spec("cursor_rotation", true, true),
     // MenuTipDisplay is not ported

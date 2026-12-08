@@ -26,6 +26,8 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Fullscreen, Window, WindowId};
 
+mod skin_panel;
+
 /// The menu's clear colour is the renderer's (it is fixed when the renderer is made); the play covers it with black.
 pub(crate) const MENU_BACKGROUND: [f32; 4] = [0.055, 0.055, 0.075, 1.0];
 
@@ -56,6 +58,8 @@ struct Game<'r, 's, 'a> {
     solo_flow: ScreenFlow,
     /// the main menu's browse button was pressed: open the beatmap listing at the next settle
     listing_wanted: bool,
+    /// The "Browse skins" window and the folder it downloads to (see [`skin_panel`]).
+    skin_panel: skin_panel::State,
     /// The stable scan as last shown on the menu (done, total, finished), and whether it was last told to pause.
     scan_seen: Option<(usize, usize, bool)>,
     scan_paused: bool,
@@ -246,6 +250,7 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         ui_next: Instant::now() + UI_SCRIPT_STEP,
         solo_flow: ScreenFlow::standalone(),
         listing_wanted: false,
+        skin_panel: Default::default(),
         scan_seen: None,
         scan_paused: false,
         stars: None,
@@ -349,6 +354,7 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
         ui_next: Instant::now() + UI_SCRIPT_STEP,
         solo_flow: ScreenFlow::standalone(),
         listing_wanted: false,
+        skin_panel: Default::default(),
         scan_seen: None,
         scan_paused: false,
         stars: loader::StarFeed::start(Arc::clone(lib)),
@@ -432,6 +438,10 @@ impl Game<'_, '_, '_> {
                 menu.swap_library(Arc::clone(&lib), shared, model);
                 self.stars = loader::StarFeed::start(Arc::clone(&lib));
                 self.lib = Some(lib);
+            }
+            // The settings overlay lists new skins at once.
+            if let Some(names) = done.skin_names {
+                hub::with(|h| h.lazer_options.as_mut().map(|o| o.refresh_skins(names)));
             }
             println!("import: {}", done.message);
             menu.screens.notice = Some(crate::notice::Notice::new(done.message));
@@ -817,6 +827,7 @@ impl Game<'_, '_, '_> {
 
     /// Starts `play` on the window and renderer that were taken out.
     fn start_play(&mut self, el: &ActiveEventLoop, mut play: Box<App>, gfx: (Arc<Window>, RenderHost)) {
+        self.close_skin_browser();
         match play.attach(gfx.0, gfx.1, &mut self.kit) {
             Ok(()) => {
                 hub::set_background(play.background());
@@ -1006,6 +1017,7 @@ impl Game<'_, '_, '_> {
 
     /// A play was picked: the loader comes first when it can be built, else the play starts straight away.
     fn pick(&mut self, el: &ActiveEventLoop, loading: Loading) {
+        self.close_skin_browser();
         let picked = Instant::now();
         // No disk reads of the scan while the map loads and plays (`tick_scan` resumes it back in the menu).
         loader::set_scan_paused(true);
@@ -1284,6 +1296,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.tick_scan();
+        self.skin_panel_tick();
         if let Some(p) = self.play.as_mut() {
             p.about_to_wait(el);
         } else if let Some(m) = self.menu.as_mut() {

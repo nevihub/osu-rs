@@ -112,6 +112,7 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
             "prefer_24_hour" => s.prefer_24_hour = *v,
             "check_updates" => s.check_updates = *v,
             "startup_tips" => s.startup_tips = *v,
+            "skin_browser" => s.skin_browser = *v,
             "online_downloads" => s.online_downloads = *v,
             "always_first_combo_break" => s.first_combo_break = Some(*v),
             "beatmap_hitsounds" => s.beatmap_hitsounds = Some(*v),
@@ -239,6 +240,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("prefer_24_hour").set_silent(s.prefer_24_hour);
     m.flag("check_updates").set_silent(s.check_updates);
     m.flag("startup_tips").set_silent(s.startup_tips);
+    m.flag("skin_browser").set_silent(s.skin_browser);
     m.choice("release_stream").set_silent(usize::from(s.release_beta));
     m.choice("screenshot_format").set_silent(usize::from(s.screenshot_png));
     m.choice("stats_style").set_silent(usize::from(s.stats_style.min(1)));
@@ -279,6 +281,12 @@ fn sync_scaling_rows(m: &SettingsModel, mode: usize) {
         m.num(key).disabled.set(!rows);
     }
     m.num("scaling_dim").disabled.set(!dim);
+}
+
+/// Gives the skin dropdown `skins` (an imported skin appears) and puts the current selection back.
+pub fn refresh_skin_items(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[FrameLimit]) {
+    m.skin.set_items(skins.to_vec());
+    load_model(m, s, skins, frames);
 }
 
 /// The model the overlay shows: lazer's ranges, osu-rs's own defaults (what the revert buttons put back).
@@ -462,6 +470,13 @@ impl LazerSettings {
         set_scaling(&mut self.tree, self.content, size);
     }
 
+    /// Skins were imported (a dropped file, the file association, the browser's downloads): the dropdown lists them and the
+    /// current skin stays selected.
+    pub fn refresh_skins(&mut self, names: Vec<String>) {
+        self.skins = names;
+        refresh_skin_items(&self.panel.model, &settings::current(), &self.skins, &self.frames);
+    }
+
     fn reload_values(&mut self) {
         let s = settings::current();
         self.frames = frame_choices(s.frame_limit);
@@ -556,6 +571,9 @@ impl LazerSettings {
                     }
                 }
                 PanelEvent::CheckForUpdates => crate::updater::check_now(),
+                // osu-rs extra: the window thread opens the browser window at its next event (it owns the game window)
+                PanelEvent::BrowseSkins => crate::skin_browser::request(),
+                PanelEvent::ClearDownloads => crate::skin_browser::request_clear(),
                 PanelEvent::CloseRequested => self.close(),
             }
         }
@@ -769,6 +787,18 @@ mod tests {
         let skins = vec!["argon".to_string(), "Classic".to_string()];
         let frames = frame_choices(s.frame_limit);
         (build_model(s, &skins, &frames), skins, frames)
+    }
+
+    /// An imported skin shows in the dropdown at once and the current skin stays selected.
+    #[test]
+    fn an_imported_skin_appears_in_the_dropdown() {
+        let s = Settings { skin: Some("Classic".into()), ..Settings::default() };
+        let (m, mut skins, frames) = model_for(&s);
+        skins.insert(0, "Fresh".to_string());
+        refresh_skin_items(&m, &s, &skins, &frames);
+        let items = m.skin.items();
+        assert!(items.iter().any(|i| i == "Fresh"));
+        assert_eq!(items[m.skin.get()], "Classic");
     }
 
     /// What the overlay's controls write goes to the `Settings` struct, value for value.

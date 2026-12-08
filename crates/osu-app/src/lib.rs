@@ -58,6 +58,7 @@ pub mod menu_screen;
 pub mod music_gate;
 pub mod loader;
 pub mod notice;
+pub mod skin_browser;
 pub mod startup_tips;
 pub mod offsets;
 pub mod offscreen;

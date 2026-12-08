@@ -15,6 +15,7 @@ mod lazer_hud;
 mod menu_flow;
 mod screen_flow;
 mod screen_scaling;
+mod skin_browser;
 mod mod_typing_sounds;
 mod play_attempts;
 mod play_replay;

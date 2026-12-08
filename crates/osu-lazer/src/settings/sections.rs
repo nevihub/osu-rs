@@ -109,6 +109,9 @@ pub struct SectionCtx<'a> {
     pub open_folder: Rc<dyn Fn()>,
     /// the "Check for updates" button
     pub check_updates: Rc<dyn Fn()>,
+    /// the "Browse skins" button (osu-rs extra)
+    pub browse_skins: Rc<dyn Fn()>,
+    pub clear_downloads: Rc<dyn Fn()>,
 }
 
 fn flag(tree: &mut Tree, input: &mut InputManager, sx: &Sx, flow: NodeId, m: &SettingsModel, caption: &str, key: &str) {
@@ -310,6 +313,16 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         settings_button_ex(tree, input, sx, row, "Rename...", b(0.0, 2.5, "RenameSkinButton", false), Box::new(|| {}));
         settings_button_ex(tree, input, sx, row, "Export", b(2.5, 2.5, "ExportSkinButton", false), Box::new(|| {}));
         settings_button_ex(tree, input, sx, row, "Delete", b(2.5, 0.0, "DeleteSkinButton", true), Box::new(|| {}));
+        // osu-rs: lazer has no skin listing; both rows exist only with app_extras, so the oracle compares never see them
+        if c.app_extras {
+            let browse = c.browse_skins.clone();
+            settings_button_ex(tree, input, sx, group, "Browse skins", ButtonOpts::NORMAL, Box::new(move || browse()));
+            keywords(sx, &["download", "osk", "internet", "listing"]);
+            let clear = c.clear_downloads.clone();
+            settings_button_ex(tree, input, sx, group, "Clear downloaded skins", ButtonOpts::NORMAL, Box::new(move || clear()));
+            keywords(sx, &["download", "osk", "delete", "clean"]);
+            flag(tree, input, sx, group, m, "Browse skins inside the game (osu-rs extra)", "skin_browser");
+        }
         out.push(s);
     }
     // Input

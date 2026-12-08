@@ -19,11 +19,27 @@ pub struct Outcome {
     pub library: Option<(Library, osu_menu::PreparedModel)>,
     /// What to tell the player.
     pub message: String,
+    /// A skin was added: the skin names for the settings overlay's list, read on the worker.
+    pub skin_names: Option<Vec<String>>,
 }
 
+/// Files waiting for the worker: dropped files and the skin browser's finished downloads, paths only (nothing is opened here).
 static QUEUE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Held by the import worker for a whole round (its batching wait included) and by the downloads clear for its whole scan, so a
+/// file is never deleted between being queued and being read.
+pub static IO: Mutex<()> = Mutex::new(());
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static DONE: Mutex<Vec<Outcome>> = Mutex::new(Vec::new());
+
+/// True while files wait for the worker or a batch is being imported.
+pub fn busy() -> bool {
+    RUNNING.load(Ordering::SeqCst) || !QUEUE.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
+/// True while `p` waits in the import queue.
+pub fn is_queued(p: &Path) -> bool {
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|q| q == p)
+}
 
 /// What a dropped file is, by its extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +57,7 @@ pub fn kind_of(p: &Path) -> Kind {
     }
 }
 
-/// A file was dropped on the window. Starts the import thread when none runs.
+/// A file was dropped on the window, or the skin browser finished a download. Starts the import thread when none runs.
 pub fn drop_file(path: PathBuf, args: &Args) {
     QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push(path);
     if RUNNING.swap(true, Ordering::SeqCst) {
@@ -50,6 +66,7 @@ pub fn drop_file(path: PathBuf, args: &Args) {
     let args = args.clone();
     let spawned = std::thread::Builder::new().name("drop-import".into()).spawn(move || {
         loop {
+            let _io = IO.lock().unwrap_or_else(|e| e.into_inner());
             // The other files of the same drop arrive within a few milliseconds.
             std::thread::sleep(Duration::from_millis(250));
             let batch = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
@@ -62,14 +79,21 @@ pub fn drop_file(path: PathBuf, args: &Args) {
                 }
                 return;
             }
-            let outcome = import_all(&batch, || crate::loader::open_library(&args), crate::own_skins::dir().as_deref());
+            let outcome = import_batch(batch, &args);
             DONE.lock().unwrap_or_else(|e| e.into_inner()).push(outcome);
         }
     });
     if spawned.is_err() {
         RUNNING.store(false, Ordering::SeqCst);
-        DONE.lock().unwrap_or_else(|e| e.into_inner()).push(Outcome { library: None, message: "Cannot import: no thread could be started".into() });
+        DONE.lock().unwrap_or_else(|e| e.into_inner()).push(Outcome { library: None, message: "Cannot import: no thread could be started".into(), skin_names: None });
     }
+}
+
+/// One round of the worker: a file queued twice (the same path, any letter case) is imported once.
+fn import_batch(mut batch: Vec<PathBuf>, args: &Args) -> Outcome {
+    let mut seen = std::collections::HashSet::new();
+    batch.retain(|p| seen.insert(p.to_string_lossy().replace('/', "\\").to_lowercase()));
+    import_all(&batch, || crate::loader::open_library(args), crate::own_skins::dir().as_deref())
 }
 
 /// The finished import, once. Poll it from the window thread.
@@ -124,7 +148,7 @@ pub fn import_all(files: &[PathBuf], open_library: impl FnOnce() -> Result<Libra
     }
     parts.extend(notes);
     let message = if parts.is_empty() { "Nothing to import".to_string() } else { parts.join(". ") };
-    Outcome { library, message }
+    Outcome { library, message, skin_names: (!skins.is_empty()).then(crate::settings::skin_names) }
 }
 
 #[cfg(test)]
