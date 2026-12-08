@@ -1,4 +1,4 @@
-//! Pictures of lazer's screens with no window: `osu-app --mute --screen main-menu|song-select|player-loader|results --osu <map>
+//! Pictures of lazer's screens with no window: `osu-app --mute --screen main-menu|song-select|mod-select|player-loader|results --osu <map>
 //! --png-dir <dir> --times a,b,c [--size WxH] [--scores N]`.
 //!
 //! The screens are the ones the window builds (`LazerMenu`, `LazerSelect`, `Flow::begin_loader`, `Flow::begin_results`) and are driven
@@ -41,14 +41,23 @@ const ORACLE_SCORES: [OracleScore; 3] = [
 
 /// A library with the one map of `osu` in it, imported from an `.osz` made in `dir` (the oracle imports its map the same way).
 fn one_map_library(osu: &Path, dir: &Path) -> Result<Arc<Library>, String> {
-    let bytes = std::fs::read(osu).map_err(|e| format!("cannot read {}: {e}", osu.display()))?;
-    let osz = dir.join("map.osz");
-    let mut z = zip::ZipWriter::new(std::fs::File::create(&osz).map_err(|e| e.to_string())?);
-    z.start_file("map.osu", zip::write::SimpleFileOptions::default()).map_err(|e| e.to_string())?;
-    std::io::Write::write_all(&mut z, &bytes).map_err(|e| e.to_string())?;
-    z.finish().map_err(|e| e.to_string())?;
+    // `OSU_RS_EXTRA_MAPS=<folder>`: every other `.osu` in it becomes a set of its own after `--osu`'s (a full list for pictures)
+    let mut files = vec![osu.to_path_buf()];
+    if let Some(extra) = std::env::var_os("OSU_RS_EXTRA_MAPS") {
+        let mut more: Vec<PathBuf> = std::fs::read_dir(extra).map_err(|e| e.to_string())?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "osu") && p.file_name() != osu.file_name()).collect();
+        more.sort();
+        files.extend(more);
+    }
     let mut lib = Library::open(None, &dir.join("songs")).map_err(|e| e.to_string())?;
-    lib.import_osz(&osz).map_err(|e| e.to_string())?;
+    for (i, file) in files.iter().enumerate() {
+        let bytes = std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let osz = dir.join(if i == 0 { "map.osz".to_string() } else { format!("map{i}.osz") });
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&osz).map_err(|e| e.to_string())?);
+        z.start_file("map.osu", zip::write::SimpleFileOptions::default()).map_err(|e| e.to_string())?;
+        std::io::Write::write_all(&mut z, &bytes).map_err(|e| e.to_string())?;
+        z.finish().map_err(|e| e.to_string())?;
+        lib.import_osz(&osz).map_err(|e| e.to_string())?;
+    }
     Ok(Arc::new(lib))
 }
 
@@ -147,7 +156,7 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                 println!("{}: t={t:.0} ms", path_of(t).display());
             }
         }
-        "song-select" => {
+        "song-select" | "mod-select" => {
             // lazer: the selected beatmap is the imported one (`select` is not used: it would ask the library for a picture)
             sel.host.screen.model.set_current_beatmap(Some((0, 0)));
             sel.host.screen.set_global_beatmap(&mut sel.host.tree, Some((0, 0)));
@@ -171,6 +180,9 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                 sel.set_scores(None, &rows, &misses, &[]);
             }
             sel.frame(None, &mut host);
+            if screen == "mod-select" {
+                sel.open_mods(&osu_menu::PlayOptions { speed: 1.25, hidden: true, ..Default::default() });
+            }
             for &t in &times {
                 let mut frames = steps_to(last, t);
                 frames.push(t);

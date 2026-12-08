@@ -10,7 +10,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--skin <name words|argon>]
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
-               [--screen main-menu|song-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
+               [--screen main-menu|song-select|mod-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
                [--windowed] [--display windowed|borderless|fullscreen] [--stats] [--render-thread] [--backend auto|dx12|vulkan] [--frame-latency 1..3] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
@@ -418,7 +418,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         return Err("--png-dir needs --from <= --to and --step > 0, or --times <ms,ms,...>".into());
     }
     if let Some(sc) = &a.screen {
-        if !["main-menu", "song-select", "player-loader", "results", "walk"].contains(&sc.as_str()) {
+        if !["main-menu", "song-select", "mod-select", "player-loader", "results", "walk"].contains(&sc.as_str()) {
             return Err(format!("--screen {sc:?}: expected main-menu, song-select, player-loader or results"));
         }
         if a.png_dir.is_none() || a.fixture_times.is_empty() || a.osu.is_none() {
