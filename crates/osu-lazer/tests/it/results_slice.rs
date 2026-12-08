@@ -276,3 +276,52 @@ fn hotkey_retry_overlay_follows_the_progress() {
     let Some(plain) = slice(false, false, serde_json::Value::Null, vec![]) else { return };
     assert!(!plain.screen.has_hotkey_retry());
 }
+
+/// `PerformanceStatistic.hasUnrankedMods`: on a ranked map the pp statistic is dimmed to 0.5 by an unranked mod (RX) and stays at 1 with a
+/// ranked one (HD). Oracle: `reference/golden/results-flair/m` (RX) and `h` (HD); `n` and `i` are second runs, identical but for `wall_ms`:
+///
+/// ```text
+/// lazer-oracle ui-tree results --map reference/maps/linear.osu --size 1280x720 --step-ms 4 --results-flair --mods RX --window hidden ///   --times 4000,4500 -o reference/golden/results-flair/m/results.json
+/// ```
+#[test]
+fn performance_statistic_is_dimmed_by_unranked_mods_only() {
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!(".assets/lazer has no fonts");
+        return;
+    }
+    for (set, mods) in [("m", "RX"), ("h", "HD")] {
+        let golden = root().join("reference/golden/results-flair").join(set).join("results.json");
+        if !golden.exists() {
+            skipped!("no golden {}", golden.display());
+            return;
+        }
+        let golden: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&golden).expect("golden")).expect("json");
+        let last = golden["snapshots"].as_array().and_then(|s| s.last()).expect("a snapshot");
+        let want = last["nodes"].as_array().expect("nodes").iter().find(|n| n["type"] == "PerformanceStatistic").expect("oracle pp statistic")["alpha"].as_f64().unwrap();
+        let mut score = oracle_score();
+        score.mods = vec![mods.to_string()];
+        score.beatmap.grants_performance_points = true;
+        let mut s = ResultsSlice::new(SliceConfig {
+            width: 1280,
+            height: 720,
+            snapshot_times: vec![],
+            assets: assets.clone(),
+            script: serde_json::Value::Null,
+            score,
+            screen: ScreenConfig { has_player: true, allow_retry: true, ..ScreenConfig::default() },
+            config: Config { prefer_unicode: false, prefer_24_hour: true },
+        });
+        s.run(4500.0);
+        let got = s
+            .dump()
+            .iter()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .find(|n| n["type"] == "PerformanceStatistic")
+            .expect("our pp statistic")["alpha"]
+            .as_f64()
+            .unwrap();
+        assert!((got - want).abs() < 1e-6, "{mods}: alpha {got} vs oracle {want}");
+        assert_eq!(want, if mods == "RX" { 0.5 } else { 1.0 });
+    }
+}

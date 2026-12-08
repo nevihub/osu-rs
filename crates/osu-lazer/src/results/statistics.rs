@@ -204,9 +204,11 @@ fn counter_content(tree: &mut Tree, parent: NodeId, max_count: Option<i32>) -> (
     (counter, f)
 }
 
-/// `PerformanceStatistic.hasUnrankedMods` for the osu! mods that are not ranked.
-// shortcut: the unranked mods of the osu! ruleset are listed by acronym (Relax, Autopilot, Autoplay, Cinema, Target, Random, SpunOut is
-// ranked); upgrade with the mod list from osu-core when it has `Ranked`.
+/// `PerformanceStatistic.hasUnrankedMods`: `modsToCheck.Any(m => !m.Ranked)`. A score here is never a legacy score, so the `ModClassic`
+/// filter does not apply.
+// lazer: osu.Game/Screens/Ranking/Expanded/Statistics/PerformanceStatistic.cs PerformanceStatistic.hasUnrankedMods
+// shortcut: `Ranked` comes from the mod table with each mod's default configuration (`UsesDefaultConfiguration` is true), as a score's mods
+// are acronyms only; an acronym the table does not know counts as unranked. Upgrade when `ResultsScore` carries mod settings.
 fn has_unranked_mods(mods: &[String]) -> bool {
-    mods.iter().any(|m| matches!(m.as_str(), "RX" | "AP" | "AT" | "CN" | "TP" | "RD" | "SY" | "DS" | "TR" | "WG" | "AD" | "MG" | "BU" | "AL" | "SG" | "FR" | "MF" | "DF" | "TC"))
+    mods.iter().any(|m| !crate::mod_select::model::ModDef::find(m).is_some_and(|d| d.ranked))
 }

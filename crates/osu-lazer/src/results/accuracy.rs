@@ -218,10 +218,8 @@ impl DrawableRank {
         let tri = tree.add(circle, Kind::Triangles);
         tree.set_relative_size_axes(tri, Axes::BOTH);
         tree.set_type_name(tri, "Triangles");
-        // shortcut: `HideAlphaDiscrepancies` (true in lazer) is off: it scales by pow(DrawColourInfo.Colour average alpha, 3), which is 1 while no
-        // ancestor colour has alpha (none here); osu-ui does not port it yet, upgrade when it does
         // `ClampAxes` is the class default, Both
-        tree.set_triangles_legacy(tri, 1.0, 1.0, false, Axes::BOTH, true, Box::new(crate::rng::next_single));
+        tree.set_triangles_legacy(tri, 1.0, 1.0, true, Axes::BOTH, true, Box::new(crate::rng::next_single));
         {
             let st = tree.triangles_mut(tri);
             st.velocity = 0.25;

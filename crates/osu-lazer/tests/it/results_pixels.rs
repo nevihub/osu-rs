@@ -45,10 +45,26 @@ fn mask(path: &std::path::Path, t: f64) {
 
 #[test]
 fn results_with_flair_pixels_match_the_oracle() {
+    check_pixels("a", &TIMES);
+}
+
+/// The rank badges' arrival (`RankBadge`: `FadeIn(50)` from alpha 0): the badge's triangles sit under a fading ancestor, so this pins
+/// `Triangles.HideAlphaDiscrepancies` (alpha scaled by pow(average alpha, 3)). Golden `results-px/c` (`d` is a second run: PNGs and atlas log
+/// identical, only `wall_ms` differs):
+///
+/// ```text
+/// lazer-oracle ui-tree results --map reference/maps/linear.osu --size 1280x720 --step-ms 4 --results-flair --pixels --window hidden ///   --times 760,780,800,820,840,860,880,900,952,1000,1100 -o reference/golden/results-px/c/results.json
+/// ```
+#[test]
+fn rank_badge_arrival_pixels_match_the_oracle() {
+    check_pixels("c", &[760.0, 780.0, 800.0, 820.0, 840.0, 860.0, 880.0, 900.0, 952.0, 1000.0, 1100.0]);
+}
+
+fn check_pixels(set: &str, times: &[f64]) {
     use osu_render::{RenderConfig, Renderer, Scene};
     use osu_ui::{EmitOptions, Emitter};
     let _one_at_a_time = crate::pixel_lock();
-    let golden = root().join("reference/golden/results-px/a");
+    let golden = root().join("reference/golden/results-px").join(set);
     let assets = root().join(".assets/lazer");
     let (Some(py), true) = (python(), golden.join("results.json").exists()) else {
         skipped!("python or {} is missing", golden.display());
@@ -64,20 +80,20 @@ fn results_with_flair_pixels_match_the_oracle() {
     let mut s = ResultsSlice::new(SliceConfig {
         width: 1280,
         height: 720,
-        snapshot_times: TIMES.to_vec(),
+        snapshot_times: times.to_vec(),
         assets,
         script: serde_json::Value::Null,
         score: oracle_score(),
         screen: ScreenConfig { has_player: true, allow_retry: true, ..ScreenConfig::default() },
         config: Config { prefer_unicode: false, prefer_24_hour: true },
     });
-    let out = std::env::temp_dir().join(format!("osu-lazer-results-px-{}", std::process::id()));
+    let out = std::env::temp_dir().join(format!("osu-lazer-results-px-{set}-{}", std::process::id()));
     std::fs::create_dir_all(&out).expect("temp dir");
     let (mut scene, mut emitter) = (Scene::new(), Emitter::new());
     let mut t = 0.0;
-    while t <= TIMES[TIMES.len() - 1] {
+    while t <= times[times.len() - 1] {
         s.step(t);
-        if TIMES.contains(&t) {
+        if times.contains(&t) {
             scene.clear();
             emitter.emit(&s.tree, &mut scene, EmitOptions { strict: true });
             renderer.render(&scene).expect("render");
@@ -88,7 +104,7 @@ fn results_with_flair_pixels_match_the_oracle() {
     let masked = out.join("golden");
     std::fs::create_dir_all(&masked).expect("temp dir");
     let mut problems = Vec::new();
-    for (i, t) in TIMES.iter().enumerate() {
+    for (i, t) in times.iter().enumerate() {
         let file = format!("results.t{t}.png");
         std::fs::copy(golden.join(&file), masked.join(&file)).expect("copy");
         mask(&masked.join(&file), *t);

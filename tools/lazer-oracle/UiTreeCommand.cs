@@ -1518,6 +1518,10 @@ namespace LazerOracle
                             MaximumStatistics = new Dictionary<HitResult, int> { [HitResult.Great] = 317, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
                         };
                         if (SyntheticHitEvents) info.HitEvents = syntheticHitEvents(map.Working, map.Ruleset.RulesetInfo);
+                        // --mods sets the score's mods (any acronym of the osu! ruleset), as a play with them leaves them
+                        // and the map counts as ranked, so the pp statistic is only dimmed by the mods (PerformanceStatistic.setPerformanceValue)
+                        if (ExtraMods != null) info.BeatmapInfo.Status = osu.Game.Beatmaps.BeatmapOnlineStatus.Ranked;
+                        if (ExtraMods != null) info.Mods = LoadedMap.ParseAnyModCodes(ExtraMods).Select(code => createFooterMod(code)).ToArray();
                         var screen = new osu.Game.Screens.Ranking.SoloResultsScreen(info) { AllowRetry = ResultsFlair }; // SubmittingPlayer.CreateResults sets AllowRetry = true
                         root = screen;
                         ready = () => screen.LoadState >= LoadState.Loaded && screen.IsCurrentScreen() && settled(screen);

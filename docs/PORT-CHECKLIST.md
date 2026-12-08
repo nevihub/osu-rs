@@ -235,10 +235,10 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Item | Status | Evidence |
 |---|---|---|
 | Results: layout and timing | PROVEN | `results_slice.rs` (`results-flair/a/results.json`); `results_pixels.rs` (`results-px/a`) |
-| Results: accuracy circle | PARTIAL | `results/accuracy.rs:222`: "`HideAlphaDiscrepancies` (true in lazer) is off" |
+| Results: accuracy circle | PROVEN | `HideAlphaDiscrepancies` true as in lazer; `results_pixels::rank_badge_arrival_pixels_match_the_oracle` (golden `results-px/c`, two runs); planted false fails it |
 | Results: rank badge and tick sounds | PROVEN | `results_sounds.rs` (golden `results-sounds/results-flair-trace.json`: every swoosh, dink, tick and impact with its time, volume and frequency; the applause time is wall-clock in the oracle and is not compared) |
 | Results: statistics panel | PORTED | `results/stat_items.rs`, `results/statistics.rs` |
-| Results: statistics unranked mods | PARTIAL | `results/statistics.rs:208`: "the unranked mods ... are listed by acronym" |
+| Results: statistics unranked mods | PROVEN | `results_slice::performance_statistic_is_dimmed_by_unranked_mods_only` (golden `results-flair/m` RX, `h` HD, two runs each); mod settings still assumed default |
 | Results: hit error distribution graph | PORTED | index `HitEventTimingDistributionGraph.cs` to `stat_items.rs` |
 | Results: heatmap | PARTIAL | `results/heatmap.rs:10`: "a point nobody hit has `IsPresent == false` in lazer ... the tree has no per-node presence override" |
 | Results: replay download button | PARTIAL | `results/buttons.rs:6`: "disabled unless the host says the selected score has a local replay" |
