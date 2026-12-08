@@ -39,6 +39,25 @@ It is an unofficial client, made to sit next to osu!. You keep playing ranked in
 
 ## What you get
 
+<table>
+  <tr>
+    <td><img src="https://github.com/nevihub/osu-rs/releases/download/readme-media/02-song-select.png" alt="Song select: lazer's map list, details panel and filters"></td>
+    <td><img src="https://github.com/nevihub/osu-rs/releases/download/readme-media/04-gameplay-argon-autoplay.png" alt="A play on lazer's Argon skin with the full HUD"></td>
+  </tr>
+  <tr>
+    <td align="center">Song select, as in lazer</td>
+    <td align="center">Playing on lazer's Argon skin</td>
+  </tr>
+  <tr>
+    <td><img src="https://github.com/nevihub/osu-rs/releases/download/readme-media/05-practice-speed-1.25x.png" alt="The same play at 1.25x speed with Hidden, pitch kept"></td>
+    <td><img src="https://github.com/nevihub/osu-rs/releases/download/readme-media/03-mod-select.png" alt="Mod select with Hidden and Double Time chosen"></td>
+  </tr>
+  <tr>
+    <td align="center">Practice: 1.25x speed, pitch kept, changed mid-play</td>
+    <td align="center">Mod select</td>
+  </tr>
+</table>
+
 - **Lazer, one to one.** The screens, HUD, mods, scoring, pp and star rating are ported from lazer's source and checked against lazer's own output. See [how we know](#how-we-know-it-matches-lazer).
 - **Practice tools during a play.** Change speed with `[` `]`, seek with `←` `→`, loop a section with `I` `O` `P`, and change AR and CS with the arrow and page keys, all without leaving the map.
 - **Fast.** The worst 1 % of frames take 0.69 ms where lazer takes 2.30 ms, and a play uses 305 MB of memory where lazer uses 842 MB. With exclusive audio, a key press reaches the hit sound in 3.9 ms.
