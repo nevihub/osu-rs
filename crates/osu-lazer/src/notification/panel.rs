@@ -164,6 +164,11 @@ impl NotificationOverlay {
         tree.set_position(panel.scroll_content, v2(0.0, -panel.scroll));
     }
 
+    /// How far the panel's content is scrolled (pixels from the top).
+    pub fn scroll_offset(&self) -> f32 {
+        self.panel.as_ref().map_or(0.0, |p| p.scroll)
+    }
+
     /// Whether `screen` is over the shown panel.
     pub fn panel_contains(&self, tree: &Tree, screen: Vec2) -> bool {
         self.panel.as_ref().is_some_and(|p| p.visible && tree.contains(p.main, screen))

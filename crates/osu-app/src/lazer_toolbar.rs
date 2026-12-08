@@ -36,6 +36,8 @@ pub enum ToolbarAction {
     Home,
     /// the beatmap listing button (the same as Ctrl+B)
     ToggleBeatmapListing,
+    /// the notification button (the same as Ctrl+N)
+    ToggleNotifications,
 }
 
 pub struct LazerToolbar {
@@ -177,6 +179,7 @@ impl LazerToolbar {
             match e {
                 ToolbarEvent::ToggleSettings => self.actions.push(ToolbarAction::ToggleSettings),
                 ToolbarEvent::Home => self.actions.push(ToolbarAction::Home),
+                ToolbarEvent::ToggleNotifications => self.actions.push(ToolbarAction::ToggleNotifications),
                 ToolbarEvent::ToggleBeatmapListing => self.actions.push(ToolbarAction::ToggleBeatmapListing),
                 ToolbarEvent::ClockMode(m) => {
                     settings::update(|s| s.clock_mode = m.name().to_string());

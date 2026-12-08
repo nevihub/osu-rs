@@ -330,7 +330,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 |---|---|---|
 | Notification toast (screenshot saved) | PROVEN | `notification_toast.rs` (`notification-toast`) |
 | Notification toast: sliding and shadow | PROVEN | `notification_toast.rs` |
-| Notification panel (Ctrl+N) | PROVEN | `notification_panel.rs` (`notification-panel`): tree of the open panel with 2 simple notifications and a progress one matches at 11 snapshots (spinner contents left out); pixels under 0.4 %. Not hooked into osu-app yet; wheel scroll only (shortcut) |
+| Notification panel (Ctrl+N) | PROVEN | `notification_panel.rs` (`notification-panel`): tree of the open panel with 2 simple notifications and a progress one matches at 11 snapshots (spinner contents left out); pixels under 0.4 %. Wired in osu-app (`updater::panel_input`, `osu-app/tests/it/notification_panel.rs`, 6 tests): Ctrl+N and the toolbar button toggle it, Escape and a press outside (closes on release, as `OsuFocusedOverlayContainer`) close it and are used up, the wheel over it scrolls 80 per notch and never reaches the screen, a running play refuses and hides it (`Player` disables overlay activation). Toolbar unread badge not drawn (toolbar has none yet); wheel scroll only (shortcut) |
 | Progress notification (logs export) | PROVEN | `notification_panel.rs`: active progress notification (bar at 40 %, light, spinner, close cross) in the Running Tasks section; the spinner's beat-synced rotation and triangles are not ported |
 | Dialog (confirm, buttons) | PORTED | `dialog.rs`, `dialog_slice.rs` (no golden) |
 | Volume overlay | PORTED | `volume.rs`, `volume_overlay.rs` (no golden) |

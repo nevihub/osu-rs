@@ -165,6 +165,12 @@ struct Ui {
     size: Vec2,
     started: Instant,
     inputs: Vec<Input>,
+    /// the full-window area the panel sits in, padded below the toolbar (lazer's overlays start under it)
+    panel_area: NodeId,
+    /// the panel's slide runs until this time (ms): it is drawn until then even with nothing in the tray
+    panel_until: f64,
+    /// a press began outside the shown panel: `OsuFocusedOverlayContainer.closeOnMouseUp`
+    close_on_up: bool,
     bank: crate::lazer_select::SampleBank,
     checking: Option<NotificationId>,
     downloading: Option<NotificationId>,
@@ -190,11 +196,21 @@ impl Ui {
         tree.set_size(root, size);
         let content = scaling_content(&mut tree, root);
         set_scaling(&mut tree, content, size);
-        let overlay = NotificationOverlay::new(&mut tree, content, NotificationGlyphs::load(&assets));
+        let mut overlay = NotificationOverlay::new(&mut tree, content, NotificationGlyphs::load(&assets));
+        let mut input = InputManager::new();
+        // lazer: the `NotificationOverlay` is a child of the overlay layer, which starts below the toolbar
+        let panel_area = tree.add(content, Kind::Container);
+        tree.set_relative_size_axes(panel_area, Axes::BOTH);
+        tree.set_width(panel_area, 1.0);
+        tree.set_height(panel_area, 1.0);
+        overlay.attach_panel(&mut tree, &mut input, panel_area);
         Some(Ui {
             tree,
-            input: InputManager::new(),
+            input,
             overlay,
+            panel_area,
+            panel_until: 0.0,
+            close_on_up: false,
             emitter: Emitter::new(),
             content,
             size,
@@ -216,6 +232,16 @@ impl Ui {
         let t = self.now();
         self.tree.set_clock_time(ClockId(0), t);
         self.overlay.post(&mut self.tree, &mut self.input, spec, t)
+    }
+
+    fn hide_panel(&mut self) {
+        let t = self.now();
+        self.tree.set_clock_time(ClockId(0), t);
+        if self.overlay.is_visible() {
+            self.overlay.hide(&mut self.tree, t);
+            self.panel_until = t + PANEL_SLIDE_MS;
+        }
+        self.close_on_up = false;
     }
 
     fn close(&mut self, id: Option<NotificationId>) {
@@ -280,12 +306,14 @@ struct State {
     auto_started: bool,
     restart: bool,
     quit_wanted: bool,
+    /// `OverlayActivation.Disabled` (a play that is running): the panel cannot open and hides
+    activation_disabled: bool,
     /// the window's size at the last frame (for a notification the settings button posts)
     size: [f32; 2],
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { ui: None, ui_failed: false, updater: None, flow: None, auto_started: false, restart: false, quit_wanted: false, size: [1920.0, 1080.0] }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { ui: None, ui_failed: false, updater: None, flow: None, auto_started: false, restart: false, quit_wanted: false, activation_disabled: false, size: [1920.0, 1080.0] }) };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -469,14 +497,15 @@ pub fn paint(scene: &mut Scene, window: (u32, u32)) {
             ui.tree.set_size(root, size);
             set_scaling(&mut ui.tree, ui.content, size);
         }
-        if ui.overlay.is_empty() && ui.inputs.is_empty() {
+        let t = ui.now();
+        if ui.overlay.is_empty() && ui.inputs.is_empty() && !ui.overlay.is_visible() && t >= ui.panel_until {
             return;
         }
-        let t = ui.now();
         ui.tree.set_clock_time(ClockId(0), t);
         // the tray sits below the toolbar (lazer: the overlays start under it)
         let y = screen_fx::layout().top_inset;
         ui.tree.set_y(ui.overlay.root, y);
+        ui.tree.set_padding(ui.panel_area, MarginPadding { top: y, ..MarginPadding::ZERO });
         let inputs = std::mem::take(&mut ui.inputs);
         ui.input.update(&mut ui.tree, t, &inputs);
         ui.overlay.update(&mut ui.tree, &mut ui.input, t);
@@ -519,6 +548,160 @@ pub fn route(event: &WindowEvent) -> bool {
             _ => false,
         }
     })
+}
+
+/// What the panel is asked: the window's events, reduced to what lazer's `NotificationOverlay` (an `OsuFocusedOverlayContainer`) reacts to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PanelEvent {
+    /// `GlobalAction.ToggleNotifications` (Ctrl+N, the toolbar's button)
+    Toggle,
+    /// `GlobalAction.Back` (Escape)
+    Back,
+    /// `GlobalAction.Select` (Enter): used up while shown
+    Select,
+    /// the pointer moved to this window position
+    Move([f32; 2]),
+    /// the left button went down or up at this window position
+    Down([f32; 2]),
+    Up([f32; 2]),
+    /// the wheel turned over this window position
+    Scroll([f32; 2], f32),
+}
+
+/// The slide in and out (`TRANSITION_LENGTH`, with room for the fade)
+const PANEL_SLIDE_MS: f64 = 800.0;
+
+/// A play that is running turns the overlays off (`Player`: `OverlayActivationMode = Disabled` while `LocalUserPlayingState.Playing`; a
+/// pause, a fail and the results turn them on again). A shown panel hides (`OsuFocusedOverlayContainer.LoadComplete`).
+pub fn set_activation_disabled(disabled: bool) {
+    with(|st| {
+        st.activation_disabled = disabled;
+        if disabled && let Some(ui) = st.ui.as_mut() {
+            ui.hide_panel();
+        }
+    });
+}
+
+/// Whether the panel is shown (it takes the pointer and the keys while it is).
+pub fn panel_visible() -> bool {
+    with(|st| st.ui.as_ref().is_some_and(|u| u.overlay.is_visible()))
+}
+
+/// How far the panel's content is scrolled, in pixels (for the tests).
+pub fn panel_scroll() -> f32 {
+    with(|st| st.ui.as_ref().map_or(0.0, |u| u.overlay.scroll_offset()))
+}
+
+/// How many notifications are unread (`NotificationOverlay.UnreadCount`, the toolbar button's count).
+pub fn unread_count() -> usize {
+    with(|st| st.ui.as_ref().map_or(0, |u| u.overlay.unread_count()))
+}
+
+/// The panel's reaction to `ev`. Returns true when it is used up. While the panel shows, lazer's overlay blocks the keys and the whole
+/// screen's mouse (`BlockNonPositionalInput`, `BlockPositionalInput`, `BlockScreenWideMouse`); the toolbar is above it and is asked first.
+pub fn panel_input(ev: PanelEvent) -> bool {
+    with(|st| {
+        let size = st.size;
+        // lazer: `PopIn` is refused while the activation is disabled, but the key itself is the overlay's
+        if ev == PanelEvent::Toggle && st.activation_disabled {
+            return true;
+        }
+        let shown = st.ui.as_ref().is_some_and(|u| u.overlay.is_visible());
+        if !shown && ev != PanelEvent::Toggle {
+            return false;
+        }
+        let Some(ui) = st.ensure_ui(size) else { return false };
+        let over = |ui: &Ui, p: [f32; 2]| ui.overlay.panel_contains(&ui.tree, v2(p[0], p[1]));
+        match ev {
+            // lazer: `OverlayContainer.ToggleVisibility`
+            PanelEvent::Toggle => {
+                let t = ui.now();
+                ui.tree.set_clock_time(ClockId(0), t);
+                ui.overlay.toggle(&mut ui.tree, t);
+                ui.panel_until = t + PANEL_SLIDE_MS;
+                true
+            }
+            // lazer: `OsuFocusedOverlayContainer.OnPressed`: Back hides, Select is used up
+            PanelEvent::Back => {
+                ui.hide_panel();
+                true
+            }
+            PanelEvent::Select => true,
+            PanelEvent::Move(p) => {
+                // the pointer reaches the panel's buttons (the toasts' route did it when toasts are up)
+                if ui.overlay.is_empty() {
+                    ui.inputs.push(Input::MouseMove(v2(p[0], p[1])));
+                }
+                false
+            }
+            PanelEvent::Down(p) => {
+                // lazer: `closeOnMouseUp = !base.ReceivePositionalInputAt(...)`: a press outside begins a close
+                ui.close_on_up = !over(ui, p);
+                if !ui.close_on_up && ui.overlay.is_empty() {
+                    ui.inputs.push(Input::MouseMove(v2(p[0], p[1])));
+                    ui.inputs.push(Input::MouseButton(MouseButton::Left, true));
+                }
+                true
+            }
+            PanelEvent::Up(p) => {
+                // lazer: `OnMouseUp`: `if (closeOnMouseUp && !contains) Hide()`
+                if std::mem::take(&mut ui.close_on_up) && !over(ui, p) {
+                    ui.hide_panel();
+                } else if ui.overlay.is_empty() {
+                    ui.inputs.push(Input::MouseButton(MouseButton::Left, false));
+                }
+                true
+            }
+            PanelEvent::Scroll(p, notches) => {
+                if over(ui, p) {
+                    ui.overlay.scroll(&mut ui.tree, notches);
+                }
+                // `BlockScrollInput`: the wheel never reaches the screen
+                true
+            }
+        }
+    })
+}
+
+/// The window's events for the panel (see `panel_input`); Ctrl+N toggles it. Call after the toolbar and before the screens.
+pub fn route_panel(event: &WindowEvent, mods: winit::keyboard::ModifiersState) -> bool {
+    use winit::event::MouseScrollDelta;
+    use winit::keyboard::{KeyCode, PhysicalKey};
+    let pointer = crate::hub::pointer();
+    match event {
+        WindowEvent::KeyboardInput { event: ke, .. } => {
+            let PhysicalKey::Code(code) = ke.physical_key else { return false };
+            let shown = panel_visible();
+            let ev = match code {
+                // lazer: `GlobalAction.ToggleNotifications` is Ctrl+N
+                KeyCode::KeyN if mods.control_key() && !mods.alt_key() && !mods.shift_key() => PanelEvent::Toggle,
+                KeyCode::Escape => PanelEvent::Back,
+                KeyCode::Enter | KeyCode::NumpadEnter => PanelEvent::Select,
+                // `BlockNonPositionalInput`
+                _ => return shown,
+            };
+            // the actions do not repeat; a release is used up with its press
+            if ke.state != ElementState::Pressed || ke.repeat {
+                return shown || ev == PanelEvent::Toggle;
+            }
+            panel_input(ev)
+        }
+        WindowEvent::CursorMoved { position, .. } => panel_input(PanelEvent::Move([position.x as f32, position.y as f32])),
+        WindowEvent::MouseInput { state, button, .. } => {
+            if *button != WinMouseButton::Left {
+                return panel_visible();
+            }
+            panel_input(if *state == ElementState::Pressed { PanelEvent::Down(pointer) } else { PanelEvent::Up(pointer) })
+        }
+        WindowEvent::MouseWheel { delta, .. } => {
+            let n = match delta {
+                MouseScrollDelta::LineDelta(_, y) => *y,
+                MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+            };
+            panel_input(PanelEvent::Scroll(pointer, n))
+        }
+        _ => false,
+    }
 }
 
 /// The pop-in and pop-out sounds, from the frame that reads audio.

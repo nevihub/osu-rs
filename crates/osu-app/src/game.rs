@@ -501,6 +501,10 @@ impl Game<'_, '_, '_> {
         if crate::lazer_toolbar::route(event) {
             return true;
         }
+        // lazer's notification panel (Ctrl+N): shown, it blocks the keys and the mouse below the toolbar, and a click outside closes it
+        if crate::updater::route_panel(event, self.mods) {
+            return true;
+        }
         // Presentation=Lazer: lazer's settings overlay, while it is open, takes the pointer and the keys
         // the beatmap listing is an overlay of its own; it takes the pointer and keys while it is open
         if crate::lazer_listing::route(event, self.mods) {
@@ -862,6 +866,10 @@ impl Game<'_, '_, '_> {
             match a {
                 crate::lazer_toolbar::ToolbarAction::ToggleSettings => self.toggle_options(),
                 crate::lazer_toolbar::ToolbarAction::ToggleBeatmapListing => self.toggle_listing(),
+                // lazer: `ToolbarNotificationButton` -> `NotificationOverlay.ToggleVisibility`
+                crate::lazer_toolbar::ToolbarAction::ToggleNotifications => {
+                    crate::updater::panel_input(crate::updater::PanelEvent::Toggle);
+                }
                 crate::lazer_toolbar::ToolbarAction::Home => {
                     if let Some(m) = self.menu.as_mut().filter(|m| m.toolbar_wanted()) {
                         m.go_home();
@@ -881,6 +889,8 @@ impl Game<'_, '_, '_> {
         }
         let s = w.inner_size();
         let in_gameplay = self.play.is_some() || self.pending.is_some();
+        // lazer: `Player` turns the overlays off while the play runs (not paused, failed or over)
+        crate::updater::set_activation_disabled(self.play.as_ref().is_some_and(|p| !p.can_export()));
         if crate::updater::frame(in_gameplay, [s.width as f32, s.height as f32]) {
             self.quit(el);
         }

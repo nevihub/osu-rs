@@ -82,6 +82,8 @@ pub enum ToolbarEvent {
     ToggleSettings,
     /// `ToolbarBeatmapListingButton`: `BeatmapListingOverlay.ToggleVisibility` (only while the host enabled it)
     ToggleBeatmapListing,
+    /// `ToolbarNotificationButton`: `NotificationOverlay.ToggleVisibility`
+    ToggleNotifications,
     /// `ToolbarHomeButton`: `Toolbar.OnHome`
     Home,
     /// `ToolbarClock.OnClick`: the mode changed (the new one)
@@ -390,7 +392,8 @@ impl Toolbar {
         me.add_clock(tree, input, right_flow, &playback);
         let mut notif = spec("ToolbarNotificationButton", g.notification.clone(), "notifications", "waiting for 'ya", h("CTRL-N"), true, 1.0, true, true);
         notif.online = true;
-        me.add_button(tree, input, right_flow, notif, &playback, grey, false);
+        // osu-rs has a notification panel of its own, so this button works offline
+        me.add_button(tree, input, right_flow, notif, &playback, grey, true);
         // HoverInterceptor: front-most, sees the hover without handling it
         let interceptor = composite(tree, root, "HoverInterceptor");
         tree.set_relative_size_axes(interceptor, Axes::BOTH);
@@ -514,7 +517,7 @@ impl Toolbar {
         // input
         tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
         let shared = self.shared.clone();
-        let (is_settings, is_home, is_listing) = (spec.type_name == "ToolbarSettingsButton", spec.type_name == "ToolbarHomeButton", spec.type_name == "ToolbarBeatmapListingButton");
+        let (is_settings, is_home, is_listing, is_notif) = (spec.type_name == "ToolbarSettingsButton", spec.type_name == "ToolbarHomeButton", spec.type_name == "ToolbarBeatmapListingButton", spec.type_name == "ToolbarNotificationButton");
         if is_listing {
             self.listing = Some((enabled.clone(), flow));
         }
@@ -544,6 +547,8 @@ impl Toolbar {
                             shared.events.borrow_mut().push(ToolbarEvent::ToggleSettings);
                         } else if is_listing {
                             shared.events.borrow_mut().push(ToolbarEvent::ToggleBeatmapListing);
+                        } else if is_notif {
+                            shared.events.borrow_mut().push(ToolbarEvent::ToggleNotifications);
                         } else if is_home {
                             shared.events.borrow_mut().push(ToolbarEvent::Home);
                         }
