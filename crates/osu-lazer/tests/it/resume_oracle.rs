@@ -30,9 +30,10 @@ fn nodes_of(snap: &Value) -> Vec<Value> {
     snap["nodes"].as_array().expect("nodes").clone()
 }
 
-/// The pointer's place for the Continue button: the centre of the local cursor's first picture at the first snapshot.
+/// The pointer's place for the Continue button: the centre of the local cursor's first picture once it has followed the pointer (the second
+/// snapshot, 100 ms in; at the first the new cursor is still at the origin).
 fn continue_button(g: &Value) -> (f32, f32) {
-    let n = g["snapshots"][0]["nodes"].as_array().expect("nodes").iter().find(|n| n["type"] == "OsuCursor").expect("the local cursor");
+    let n = g["snapshots"][1]["nodes"].as_array().expect("nodes").iter().find(|n| n["type"] == "OsuCursor").expect("the local cursor");
     let q: Vec<f64> = n["quad"].as_array().expect("quad").iter().map(|v| v.as_f64().expect("number")).collect();
     (((q[0] + q[4]) / 2.0) as f32, ((q[1] + q[5]) / 2.0) as f32)
 }
@@ -127,7 +128,7 @@ fn compare(keep: impl Fn(&str) -> bool) -> Option<(bool, String)> {
                 inputs = vec![Input::MouseButton(MouseButton::Left, true), Input::MouseButton(MouseButton::Left, false)];
             }
             rig.frame(t, pointer, inputs);
-            t += STEP;
+                t += STEP;
         }
         let doc = |nodes: Vec<Value>| serde_json::json!({ "time": snap["time"], "gameplay_time": snap["gameplay_time"], "node_count": nodes.len(), "nodes": nodes });
         theirs.push(doc(nodes_of(snap).into_iter().filter(|n| keep(n["path"].as_str().expect("path"))).collect()));
@@ -177,12 +178,12 @@ fn the_resume_overlay_fades_and_its_message_match_lazer() {
     assert!(text.contains("PASS"), "{text}");
 }
 
-/// Everything under the overlay. Fails today (the oracle capture exists, the port does not match yet): lazer's `OsuClickToResumeCursor` is a bare
-/// `OsuCursor` (`Container`, `Container`, `SkinnableDrawable`, `ArgonCursor`) at the gameplay cursor's place with no trail, and its local cursor is
-/// an `OsuCursorContainer` (trail, ripples, cursor); `Cursor::add_resume` builds a whole cursor container for the orange cursor, and the app hosts
-/// the overlay in the window's UI space (scale 1.40625 at 1080p) where lazer has the playfield's (2.25).
+/// PROVEN against the oracle: everything under the overlay at the 12 times. The orange cursor is a bare `OsuCursor` (`OsuClickToResumeCursor` >
+/// `scaleTransitionContainer` > `cursorScaleContainer` > skinnable cursor) whose `Appear` is a `Schedule` (runs one update late), the local cursor is an
+/// `OsuCursorContainer` that stays at the origin for its first updates, and the overlay is hosted in the playfield container (scale 2.25 at 1080p).
+/// Planted fault that fails it: `Appear` run one update early (`appear_in` 1 instead of 2: scale 4 and colour a frame early,
+/// geometry off by 576 px at 5004 ms).
 #[test]
-#[ignore = "known mismatch: the orange cursor's tree and the overlay's hosting differ from lazer's (see the test's doc)"]
 fn the_whole_resume_overlay_matches_lazer() {
     let Some((ok, text)) = compare(|_| true) else { return };
     assert!(ok, "the resume overlay differs from lazer's:\n{text}");

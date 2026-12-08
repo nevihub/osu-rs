@@ -104,6 +104,8 @@ pub struct PlayMenus {
     input: InputManager,
     emitter: Emitter,
     content: NodeId,
+    /// `OsuPlayfieldAdjustmentContainer`: the playfield's place in the window, where the ruleset hosts `OsuResumeOverlay`
+    adjust: NodeId,
     size: Vec2,
     started: Instant,
     pause: GameplayMenuOverlay,
@@ -129,6 +131,13 @@ pub struct PlayMenus {
     found_scratch: Vec<(String, Vec<(String, String)>)>,
     /// The last time an overlay was up (ms on the overlays' clock): they fade out for a while after.
     last_active: f64,
+}
+
+/// lazer: OsuPlayfieldAdjustmentContainer (`Layout::for_window`): the 512 x 384 playfield in the window, not scaled by the UI scale.
+fn place_playfield(tree: &mut Tree, adjust: NodeId, window: Vec2) {
+    let l = osu_render::Layout::for_window(window.x, window.y);
+    tree.set_position(adjust, v2(l.offset[0], l.offset[1]));
+    tree.set_scale(adjust, v2(l.scale, l.scale));
 }
 
 fn container(tree: &mut Tree, parent: NodeId, name: &'static str) -> NodeId {
@@ -174,7 +183,11 @@ impl PlayMenus {
             .unwrap_or_else(osu_lazer::resume::resume_no_trail);
         let (triangles, legacy) = cursor_skin.unwrap_or((false, None));
         // Player.load: the resume overlay is in the ruleset, below the pause and fail overlays
-        let resume = add_resume_overlay_with_skin(&mut tree, &mut input, global, push(PlayMenuEvent::ResumeConfirmed(None)), ResumeSkin { triangles, trail_texture, legacy });
+        let adjust = tree.add(root, Kind::Container);
+        tree.set_type_name(adjust, "OsuPlayfieldAdjustmentContainer");
+        tree.set_size(adjust, v2(osu_render::PLAYFIELD_SIZE[0], osu_render::PLAYFIELD_SIZE[1]));
+        place_playfield(&mut tree, adjust, size);
+        let resume = add_resume_overlay_with_skin(&mut tree, &mut input, adjust, push(PlayMenuEvent::ResumeConfirmed(None)), ResumeSkin { triangles, trail_texture, legacy });
         let hover = LastHoverPlayback::default();
         let play_info = |info: &Rc<Cell<PlayInfo>>| {
             let info = info.clone();
@@ -206,6 +219,7 @@ impl PlayMenus {
             input,
             emitter: Emitter::new(),
             content,
+            adjust,
             size,
             started: Instant::now(),
             pause,
@@ -245,6 +259,7 @@ impl PlayMenus {
         let root = self.tree.root();
         self.tree.set_size(root, size);
         set_scaling(&mut self.tree, self.content, size);
+        place_playfield(&mut self.tree, self.adjust, size);
     }
 
     /// An overlay is up (the window's keys and pointer go here).
@@ -265,8 +280,9 @@ impl PlayMenus {
         self.input.has_any_key_down() || !self.inputs.is_empty()
     }
 
+    /// The local cursor's place in window pixels (the overlay's space is the playfield's).
     pub fn resume_local_cursor_pos(&self) -> [f32; 2] {
-        let p = self.resume.local_cursor_pos(&self.tree);
+        let p = self.tree.to_screen_space(self.resume.node(), self.resume.local_cursor_pos(&self.tree));
         [p.x, p.y]
     }
 

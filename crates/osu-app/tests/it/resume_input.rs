@@ -448,7 +448,10 @@ fn keyboard_continue_with_pointer_parked_on_target_resumes_with_z() {
         h.tick_menus(target);
         assert!(h.resume_wait, "Escape on pause menu must open resume overlay");
 
-        // Local cursor must start at `target`, not (0, 0).
+        // Local cursor must start at `target`, not (0, 0) (lazer's new cursor container takes the pointer from its third update on).
+        for _ in 0..3 {
+            h.tick_menus(target);
+        }
         let drawn = h.menus.resume_local_cursor_pos();
         assert!(
             (drawn[0] - target[0]).abs() < 1.0 && (drawn[1] - target[1]).abs() < 1.0,
@@ -500,7 +503,10 @@ fn blocker_5_local_cursor_and_hit_testing_use_same_position() {
 
     // Pointer is away from target (e.g. at Continue), then resume overlay opens.
     menus.show_resume(target, continue_pos, 1.0, [false; 4]);
-    menus.frame(&audio);
+    // like lazer's new `OsuCursorContainer`, the local cursor follows the pointer from its third update on (oracle: resume.json)
+    for _ in 0..3 {
+        menus.frame(&audio);
+    }
 
     // Mouse stayed still: drawn local cursor must be at continue_pos (same as hit-testing), NOT warped to target.
     let drawn = menus.resume_local_cursor_pos();

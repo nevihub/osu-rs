@@ -53,8 +53,6 @@ pub struct Cursor {
     scale_container: NodeId,
     /// `SkinnableCursor.ExpandTarget`
     pub expand_target: NodeId,
-    /// Container used by OsuClickToResumeCursor for visual-only transitions.
-    pub resume_transition: NodeId,
     /// the trail node (`ArgonCursorTrail`)
     pub trail_node: NodeId,
     /// `OsuCursorContainer.fadeContainer`: the space the cursor's position is in
@@ -78,14 +76,10 @@ impl Cursor {
     /// `OsuCursorContainer` as the oracle's tree has it, under `parent` (the playfield).
     /// `legacy`: the file skin's pieces (`LegacyCursor`, `LegacyCursorTrail`, `LegacyCursorParticles`), else the Argon or Triangles ones.
     pub fn add(tree: &mut Tree, parent: NodeId, triangles: bool, trail_texture: Texture, legacy: Option<&LegacyFieldSkin>) -> Cursor {
-        Self::add_inner(tree, parent, triangles, trail_texture, legacy, false)
+        Self::add_inner(tree, parent, triangles, trail_texture, legacy)
     }
 
-    pub fn add_resume(tree: &mut Tree, parent: NodeId, triangles: bool, trail_texture: Texture, legacy: Option<&LegacyFieldSkin>) -> Cursor {
-        Self::add_inner(tree, parent, triangles, trail_texture, legacy, true)
-    }
-
-    fn add_inner(tree: &mut Tree, parent: NodeId, triangles: bool, trail_texture: Texture, legacy: Option<&LegacyFieldSkin>, resume: bool) -> Cursor {
+    fn add_inner(tree: &mut Tree, parent: NodeId, triangles: bool, trail_texture: Texture, legacy: Option<&LegacyFieldSkin>) -> Cursor {
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, "OsuCursorContainer");
         tree.set_relative_size_axes(root, Axes::BOTH);
@@ -157,90 +151,9 @@ impl Cursor {
 
         // GameplayCursorContainer / CursorContainer.load: Add(ActiveCursor = CreateCursor()), into `Content` (the fade container)
         let mut circulars = Vec::new();
-        let cursor = tree.add(fade, Kind::Container);
-        tree.set_type_name(cursor, "OsuCursor");
-        tree.set_origin(cursor, Anchor::CENTRE);
-        // OsuCursor.load: InternalChild = cursorScaleContainer
-        let scale_container = tree.add(cursor, Kind::Container);
-        centre(tree, scale_container);
-        tree.set_relative_size_axes(scale_container, Axes::BOTH);
-        // lazer: OsuResumeOverlay.cs OsuClickToResumeCursor.CreateCursorContent
-        let resume_transition = if resume {
-            let node = tree.add(scale_container, Kind::Container);
-            centre(tree, node);
-            tree.set_relative_size_axes(node, Axes::BOTH);
-            node
-        } else {
-            scale_container
-        };
-        let skinnable = tree.add(resume_transition, Kind::Container);
-        tree.set_type_name(skinnable, "SkinnableDrawable");
-        centre(tree, skinnable);
-        tree.set_relative_size_axes(skinnable, Axes::BOTH);
-
-        // a chain without `cursor` ends at the Triangles skin's `DefaultCursor` (see the trail above)
+        let parts = add_osu_cursor(tree, fade, false, triangles, legacy, &mut circulars);
+        let OsuCursorParts { cursor, scale_container, expand_target, .. } = parts;
         let legacy_cursor = legacy.filter(|l| l.cursor.cursor.is_some());
-        let expand_target = if let Some(l) = legacy_cursor {
-            match (&l.cursor.cursor, &l.cursor.middle) {
-                (Some(cursor_tex), middle) => {
-                    // LegacyCursor: `Size = new Vector2(50)`, `Anchor = Origin = Centre`; two `NonPlayfieldSprite`s, `Origin = centre ? Centre : TopLeft`
-                    let root = tree.add(skinnable, Kind::Container);
-                    tree.set_type_name(root, "LegacyCursor");
-                    tree.set_size(root, v2(50.0, 50.0));
-                    centre(tree, root);
-                    let origin = if l.config.cursor_centre { Anchor::CENTRE } else { Anchor::TOP_LEFT };
-                    let mut sprite = |tex: &Texture| {
-                        let s = tree.add(root, Kind::Sprite);
-                        tree.set_type_name(s, "NonPlayfieldSprite");
-                        tree.set_texture(s, Some(tex.clone()));
-                        tree.set_anchor(s, Anchor::CENTRE);
-                        tree.set_origin(s, origin);
-                        s
-                    };
-                    let expand_target = sprite(cursor_tex);
-                    if let Some(m) = middle {
-                        sprite(m);
-                    }
-                    expand_target
-                }
-                (None, _) => unreachable!("filtered by legacy_cursor"),
-            }
-        } else if triangles || legacy.is_some() {
-            add_default_cursor(tree, skinnable, &mut circulars)
-        } else {
-            // ArgonCursor
-            let argon = tree.add(skinnable, Kind::Container);
-            tree.set_type_name(argon, "ArgonCursor");
-            centre(tree, argon);
-            tree.set_relative_size_axes(argon, Axes::BOTH);
-            let pink = color4_bytes(0xFC, 0x61, 0x8F, 255);
-            let expand_target = add_circular_container(tree, argon, &mut circulars);
-            centre(tree, expand_target);
-            tree.set_relative_size_axes(expand_target, Axes::BOTH);
-            tree.set_border_thickness(expand_target, 6.0);
-            tree.set_border_colour(expand_target, gradient_vertical(pink, color4_bytes(0xBB, 0x1A, 0x41, 255)));
-            let fill = tree.add(expand_target, Kind::Box);
-            tree.set_relative_size_axes(fill, Axes::BOTH);
-            tree.set_alpha(fill, 0.4);
-            tree.set_colour(fill, ColourInfo::from_color4(darken(pink, 0.6)));
-            let ring = add_circular_container(tree, expand_target, &mut circulars);
-            centre(tree, ring);
-            tree.set_relative_size_axes(ring, Axes::BOTH);
-            tree.set_border_thickness(ring, 2.0);
-            tree.set_border_colour(ring, ColourInfo::from_color4(opacity(Color4::WHITE, 0.8)));
-            let ring_box = tree.add(ring, Kind::Box);
-            tree.set_relative_size_axes(ring_box, Axes::BOTH);
-            tree.set_always_present(ring_box, true);
-            tree.set_alpha(ring_box, 0.0);
-            let dot = add_circle(tree, argon, &mut circulars);
-            centre(tree, dot);
-            tree.set_relative_size_axes(dot, Axes::BOTH);
-            tree.set_scale(dot, v2(0.2, 0.2));
-            tree.set_colour(dot, ColourInfo::from_color4(color4_bytes(255, 255, 255, 255)));
-            tree.set_edge_effect(dot, EdgeEffect { kind: EdgeEffectType::Glow, radius: 20.0, roundness: 0.0, offset: Vec2::ZERO, colour: color4_bytes(171, 255, 255, 100), hollow: false });
-
-            expand_target
-        };
 
         // OsuCursor(): Size = SIZE (after the children, see `argon::pieces`)
         tree.set_size(cursor, v2(SIZE, SIZE));
@@ -257,7 +170,7 @@ impl Cursor {
             Some(l) => ExpandStyle { pressed: LEGACY_PRESSED_SCALE, expand_duration: 100.0, expand_easing: Easing::Out, contract_duration: 100.0, contract_easing: Easing::Out, expands: l.config.cursor_expand },
             None => ExpandStyle { pressed: PRESSED_SCALE, expand_duration: 400.0, expand_easing: Easing::OutElasticHalf, contract_duration: 400.0, contract_easing: Easing::OutQuad, expands: true },
         };
-        Cursor { root, cursor, scale_container, expand_target, resume_transition, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
+        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
     }
 
     /// The replay's input at the pass: `CursorContainer.OnMouseMove` (the position) and `OsuCursorContainer.OnPressed` / `OnReleased`
@@ -394,6 +307,105 @@ impl Cursor {
     }
 }
 
+/// The pieces of an `OsuCursor` (or `OsuClickToResumeCursor`) that the containers around it work with.
+struct OsuCursorParts {
+    cursor: NodeId,
+    scale_container: NodeId,
+    resume_transition: NodeId,
+    expand_target: NodeId,
+}
+
+/// `OsuCursor` under `parent`: the `OsuCursor.load` tree (`cursorScaleContainer`, the skinnable cursor). `resume` is `OsuClickToResumeCursor`, whose
+/// `CreateCursorContent` wraps the content in `scaleTransitionContainer`. Does not set the size (the caller does, after the trail is made).
+fn add_osu_cursor(tree: &mut Tree, parent: NodeId, resume: bool, triangles: bool, legacy: Option<&LegacyFieldSkin>, circulars: &mut Vec<NodeId>) -> OsuCursorParts {
+    let legacy_cursor = legacy.filter(|l| l.cursor.cursor.is_some());
+    let cursor = tree.add(parent, Kind::Container);
+    tree.set_type_name(cursor, "OsuCursor");
+    tree.set_origin(cursor, Anchor::CENTRE);
+    // OsuCursor.load: InternalChild = CreateCursorContent(): `OsuClickToResumeCursor` wraps it in `scaleTransitionContainer`
+    // lazer: OsuResumeOverlay.cs OsuClickToResumeCursor.CreateCursorContent
+    let resume_transition = if resume {
+        let node = tree.add(cursor, Kind::Container);
+        centre(tree, node);
+        tree.set_relative_size_axes(node, Axes::BOTH);
+        node
+    } else {
+        cursor
+    };
+    // OsuCursor.CreateCursorContent: cursorScaleContainer
+    let scale_container = tree.add(resume_transition, Kind::Container);
+    centre(tree, scale_container);
+    tree.set_relative_size_axes(scale_container, Axes::BOTH);
+    let skinnable = tree.add(scale_container, Kind::Container);
+    tree.set_type_name(skinnable, "SkinnableDrawable");
+    centre(tree, skinnable);
+    tree.set_relative_size_axes(skinnable, Axes::BOTH);
+
+    // a chain without `cursor` ends at the Triangles skin's `DefaultCursor` (see the trail above)
+    let expand_target = if let Some(l) = legacy_cursor {
+        match (&l.cursor.cursor, &l.cursor.middle) {
+            (Some(cursor_tex), middle) => {
+                // LegacyCursor: `Size = new Vector2(50)`, `Anchor = Origin = Centre`; two `NonPlayfieldSprite`s, `Origin = centre ? Centre : TopLeft`
+                let root = tree.add(skinnable, Kind::Container);
+                tree.set_type_name(root, "LegacyCursor");
+                tree.set_size(root, v2(50.0, 50.0));
+                centre(tree, root);
+                let origin = if l.config.cursor_centre { Anchor::CENTRE } else { Anchor::TOP_LEFT };
+                let mut sprite = |tex: &Texture| {
+                    let s = tree.add(root, Kind::Sprite);
+                    tree.set_type_name(s, "NonPlayfieldSprite");
+                    tree.set_texture(s, Some(tex.clone()));
+                    tree.set_anchor(s, Anchor::CENTRE);
+                    tree.set_origin(s, origin);
+                    s
+                };
+                let expand_target = sprite(cursor_tex);
+                if let Some(m) = middle {
+                    sprite(m);
+                }
+                expand_target
+            }
+            (None, _) => unreachable!("filtered by legacy_cursor"),
+        }
+    } else if triangles || legacy.is_some() {
+        add_default_cursor(tree, skinnable, circulars)
+    } else {
+        // ArgonCursor
+        let argon = tree.add(skinnable, Kind::Container);
+        tree.set_type_name(argon, "ArgonCursor");
+        centre(tree, argon);
+        tree.set_relative_size_axes(argon, Axes::BOTH);
+        let pink = color4_bytes(0xFC, 0x61, 0x8F, 255);
+        let expand_target = add_circular_container(tree, argon, circulars);
+        centre(tree, expand_target);
+        tree.set_relative_size_axes(expand_target, Axes::BOTH);
+        tree.set_border_thickness(expand_target, 6.0);
+        tree.set_border_colour(expand_target, gradient_vertical(pink, color4_bytes(0xBB, 0x1A, 0x41, 255)));
+        let fill = tree.add(expand_target, Kind::Box);
+        tree.set_relative_size_axes(fill, Axes::BOTH);
+        tree.set_alpha(fill, 0.4);
+        tree.set_colour(fill, ColourInfo::from_color4(darken(pink, 0.6)));
+        let ring = add_circular_container(tree, expand_target, circulars);
+        centre(tree, ring);
+        tree.set_relative_size_axes(ring, Axes::BOTH);
+        tree.set_border_thickness(ring, 2.0);
+        tree.set_border_colour(ring, ColourInfo::from_color4(opacity(Color4::WHITE, 0.8)));
+        let ring_box = tree.add(ring, Kind::Box);
+        tree.set_relative_size_axes(ring_box, Axes::BOTH);
+        tree.set_always_present(ring_box, true);
+        tree.set_alpha(ring_box, 0.0);
+        let dot = add_circle(tree, argon, circulars);
+        centre(tree, dot);
+        tree.set_relative_size_axes(dot, Axes::BOTH);
+        tree.set_scale(dot, v2(0.2, 0.2));
+        tree.set_colour(dot, ColourInfo::from_color4(color4_bytes(255, 255, 255, 255)));
+        tree.set_edge_effect(dot, EdgeEffect { kind: EdgeEffectType::Glow, radius: 20.0, roundness: 0.0, offset: Vec2::ZERO, colour: color4_bytes(171, 255, 255, 100), hollow: false });
+
+        expand_target
+    };
+    OsuCursorParts { cursor, scale_container, resume_transition, expand_target }
+}
+
 /// `Anchor = Origin = Centre`
 fn centre(tree: &mut Tree, n: NodeId) {
     tree.set_anchor(n, Anchor::CENTRE);
@@ -436,3 +448,33 @@ fn add_default_cursor(tree: &mut Tree, parent: NodeId, circulars: &mut Vec<NodeI
 
 /// osuTK `Color4.Pink`
 const PINK: Color4 = Color4::new(1.0, 0.7529412, 0.79607844, 1.0);
+
+/// lazer: OsuResumeOverlay.OsuClickToResumeCursor: a bare `OsuCursor` (no trail, ripples or particles), with the content wrapped in
+/// `scaleTransitionContainer`.
+pub struct ResumeCursor {
+    /// the `OsuClickToResumeCursor`
+    pub cursor: NodeId,
+    /// `scaleTransitionContainer`
+    pub resume_transition: NodeId,
+    scale_container: NodeId,
+    circulars: Vec<NodeId>,
+}
+
+impl ResumeCursor {
+    pub fn add(tree: &mut Tree, parent: NodeId, triangles: bool, legacy: Option<&LegacyFieldSkin>) -> ResumeCursor {
+        let mut circulars = Vec::new();
+        let p = add_osu_cursor(tree, parent, true, triangles, legacy, &mut circulars);
+        tree.set_type_name(p.cursor, "OsuClickToResumeCursor");
+        tree.set_size(p.cursor, v2(SIZE, SIZE));
+        ResumeCursor { cursor: p.cursor, resume_transition: p.resume_transition, scale_container: p.scale_container, circulars }
+    }
+
+    /// `OsuCursor`'s `cursorScale.BindValueChanged` (`cursorScaleContainer.Scale`)
+    pub fn set_scale(&self, tree: &mut Tree, scale: f32) {
+        tree.set_scale(self.scale_container, v2(scale, scale));
+    }
+
+    pub fn update_circulars(&self, tree: &mut Tree) {
+        update_circulars(tree, &self.circulars);
+    }
+}

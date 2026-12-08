@@ -132,6 +132,8 @@ fn ring_and_dot_scale_over_time_match_lazer_transforms() {
 
     // PopIn / Appear: ScaleTo(4).Then().ScaleTo(1, 1000, OutQuint)
     overlay.show(&mut tree, target);
+    // `Appear` is a `Schedule`: it runs in the update after the one that follows `Show`
+    step(&mut tree, &mut input, &overlay, 0.0, &[]);
     step(&mut tree, &mut input, &overlay, 0.0, &[]);
     let s0 = tree.node(transition).scale.x;
     assert!((s0 - 4.0).abs() < 1e-4, "at t=0 expected 4.0, got {s0}");
@@ -187,7 +189,9 @@ fn local_cursor_shows_while_visible_and_hides_on_pop_out() {
     overlay.show(&mut tree, target);
     step(&mut tree, &mut input, &overlay, 0.0, &[]);
     assert_eq!(tree.node(local_root).alpha, 1.0);
-    assert_eq!(tree.node(local_cursor).position, target);
+    // the new `OsuCursorContainer` stays at the origin until its second update (oracle: resume.json at 5004 ms)
+    assert_eq!(tree.node(local_cursor).position, Vec2::ZERO);
+    step(&mut tree, &mut input, &overlay, 8.0, &[]);
 
     let moved = v2(400.0, 220.0);
     overlay.set_local_cursor_input(&mut tree, moved, false, false);

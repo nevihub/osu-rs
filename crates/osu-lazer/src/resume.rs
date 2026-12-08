@@ -3,13 +3,13 @@
 //! lazer: osu.Game/Screens/Play/ResumeOverlay.cs ResumeOverlay (the message, `PopIn` / `PopOut`)
 //! lazer: osu.Game.Rulesets.Osu/UI/OsuResumeOverlay.cs OsuResumeOverlay, OsuResumeOverlay.OsuClickToResumeCursor
 //!
-//! Labels: STRONG (read in the source); there is no oracle target for this overlay (it needs a `DrawableOsuRuleset`).
+//! Labels: PROVEN against `reference/golden/resume/resume.json` (`tests/it/resume_oracle.rs`: the whole subtree at 12 times).
 //!
 //! shortcut: `OsuResumeOverlayInputBlocker` (the click that resumes must not hit a circle behind) is the host's: it swallows the press.
 
 use crate::button::ButtonAction;
 use crate::colour::OsuColour;
-use crate::playfield::cursor::Cursor;
+use crate::playfield::cursor::{Cursor, ResumeCursor};
 use crate::text::init_osu_sprite_text;
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
@@ -24,10 +24,14 @@ struct Inner {
     node: NodeId,
     /// `cursorScaleContainer`
     scale_container: NodeId,
-    cursor: RefCell<Cursor>,
+    cursor: ResumeCursor,
     /// `localCursorContainer` (`OsuCursorContainer`)
     local_cursor: RefCell<Cursor>,
     visible: Cell<bool>,
+    /// `OsuClickToResumeCursor.Appear` is a `Schedule`: it runs in the cursor's update after the one that follows `Show` (2, then 1, then done)
+    appear_in: Cell<u8>,
+    /// the frame `Appear` ran: its cursors' circles have not had their `Update` yet when the oracle dumps it
+    skip_circulars: Cell<bool>,
     hovered: Cell<bool>,
     /// `ResumeAction`
     on_resume: RefCell<ButtonAction>,
@@ -56,11 +60,11 @@ impl ResumeOverlay {
     }
 
     pub fn click_cursor_node(&self) -> NodeId {
-        self.i.cursor.borrow().cursor
+        self.i.cursor.cursor
     }
 
     pub fn resume_transition_node(&self) -> NodeId {
-        self.i.cursor.borrow().resume_transition
+        self.i.cursor.resume_transition
     }
 
     pub fn local_cursor_root(&self) -> NodeId {
@@ -82,7 +86,11 @@ impl ResumeOverlay {
 
     /// `CircularContainer.Update` of the cursor's circles; call after `Tree::update` each frame the overlay is up.
     pub fn update_circulars(&self, tree: &mut Tree) {
-        self.i.cursor.borrow().update_circulars(tree);
+        // a cursor that has just appeared has not run its first `Update` (hidden until now)
+        if self.i.appear_in.get() > 0 || self.i.skip_circulars.replace(false) {
+            return;
+        }
+        self.i.cursor.update_circulars(tree);
         if self.i.visible.get() {
             let local = self.i.local_cursor.borrow();
             local.update_circulars(tree);
@@ -92,6 +100,17 @@ impl ResumeOverlay {
 
     /// `OsuCursorContainer.Update` and `CursorTrail.Update` for `localCursorContainer`; call before `Tree::update`.
     pub fn pre_update(&self, tree: &mut Tree, t: f64) {
+        match self.i.appear_in.get() {
+            0 => {}
+            1 => {
+                self.i.appear_in.set(0);
+                self.i.skip_circulars.set(true);
+                if self.i.visible.get() {
+                    self.appear(tree);
+                }
+            }
+            n => self.i.appear_in.set(n - 1),
+        }
         if self.i.visible.get() {
             self.i.local_cursor.borrow_mut().pre_update(tree, t, t);
         }
@@ -99,7 +118,8 @@ impl ResumeOverlay {
 
     /// Updates `localCursorContainer` position (in the overlay's space) and button state (`left`, `right`).
     pub fn set_local_cursor_input(&self, tree: &mut Tree, pos: Vec2, left: bool, right: bool) {
-        if self.i.visible.get() {
+        // a new `OsuCursorContainer` takes its first position from the update after the next (the oracle has it at the origin until then)
+        if self.i.visible.get() && self.i.appear_in.get() == 0 {
             self.i.local_cursor.borrow_mut().set_input(tree, pos.x, pos.y, left, right);
         }
     }
@@ -107,7 +127,7 @@ impl ResumeOverlay {
     /// Updates the cursor scale for `OsuClickToResumeCursor` (`Math.Max(1f, scale)`) and `localCursorContainer` (`scale`).
     /// lazer: OsuResumeOverlay.cs OsuClickToResumeCursor.CalculateCursorScale
     pub fn set_cursor_scale(&self, tree: &mut Tree, scale: f32) {
-        self.i.cursor.borrow_mut().set_scale(tree, scale.max(1.0));
+        self.i.cursor.set_scale(tree, scale.max(1.0));
         self.i.local_cursor.borrow_mut().set_scale(tree, scale);
     }
 
@@ -127,16 +147,19 @@ impl ResumeOverlay {
         tree.set_presence_override(i.node, Some(true));
         tree.apply_op(i.node, Op::FadeIn { duration: TRANSITION_TIME, easing: Easing::OutQuint });
         tree.set_position(i.scale_container, at);
-        // Appear: updateColour(); ScaleTo(4).Then().ScaleTo(1, 1000, OutQuint)
-        let cursor = i.cursor.borrow();
-        tree.apply_op(cursor.cursor, Op::FadeColour { colour: ColourInfo::from_color4(orange()), duration: COLOUR_DURATION, easing: Easing::OutQuint });
-        let s = tree.apply_op(cursor.resume_transition, Op::ScaleTo { scale: v2(4.0, 4.0), duration: 0.0, easing: Easing::None });
-        tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 1000.0, easing: Easing::OutQuint });
+        i.appear_in.set(2);
         // lazer: OsuResumeOverlay.PopIn adds `localCursorContainer = new OsuCursorContainer()`
         let mut local = i.local_cursor.borrow_mut();
         tree.set_alpha(local.root, 1.0);
         local.set_trail_enabled(true);
-        local.set_input(tree, at.x, at.y, false, false);
+    }
+
+    /// lazer: OsuResumeOverlay.cs OsuClickToResumeCursor.Appear (run from its `Schedule`)
+    fn appear(&self, tree: &mut Tree) {
+        let cursor = &self.i.cursor;
+        tree.apply_op(cursor.cursor, Op::FadeColour { colour: ColourInfo::from_color4(orange()), duration: COLOUR_DURATION, easing: Easing::OutQuint });
+        let s = tree.apply_op(cursor.resume_transition, Op::ScaleTo { scale: v2(4.0, 4.0), duration: 0.0, easing: Easing::None });
+        tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 1000.0, easing: Easing::OutQuint });
     }
 
     /// lazer: OsuResumeOverlay.cs OsuClickToResumeCursor.OnPressed
@@ -144,7 +167,7 @@ impl ResumeOverlay {
         if !self.i.visible.get() || !self.i.hovered.get() {
             return false;
         }
-        let target = self.i.cursor.borrow().resume_transition;
+        let target = self.i.cursor.resume_transition;
         tree.apply_op(target, Op::ScaleTo { scale: v2(2.0, 2.0), duration: TRANSITION_TIME, easing: Easing::OutQuint });
         (self.i.on_resume.borrow_mut())(tree, reporter);
         self.hide(tree);
@@ -211,10 +234,7 @@ pub fn add_resume_overlay_with_skin(tree: &mut Tree, input: &mut InputManager, p
     let scale_container = tree.add(node, Kind::Container);
     // lazer: OsuResumeOverlay.OsuClickToResumeCursor is an `OsuCursor` alone, with no trail: the reused cursor's trail is turned off and
     // given a blank 1x1 picture
-    let blank = resume_no_trail();
-    let mut cursor = Cursor::add_resume(tree, scale_container, skin.triangles, blank, skin.legacy);
-    cursor.set_trail_enabled(false);
-    tree.set_colour(cursor.cursor, ColourInfo::from_color4(orange()));
+    let cursor = ResumeCursor::add(tree, scale_container, skin.triangles, skin.legacy);
     let cursor_node = cursor.cursor;
 
     // lazer: OsuResumeOverlay.PopIn adds `localCursorContainer = new OsuCursorContainer()` over the overlay
@@ -226,9 +246,11 @@ pub fn add_resume_overlay_with_skin(tree: &mut Tree, input: &mut InputManager, p
         i: Rc::new(Inner {
             node,
             scale_container,
-            cursor: RefCell::new(cursor),
+            cursor,
             local_cursor: RefCell::new(local_cursor),
             visible: Cell::new(false),
+            appear_in: Cell::new(0),
+            skip_circulars: Cell::new(false),
             hovered: Cell::new(false),
             on_resume: RefCell::new(on_resume),
         }),
