@@ -1,21 +1,75 @@
 //! The sounds that play on the beat: Nightcore's drum pattern and Target Practice's metronome.
 //!
-//! The beats are `osu_core::nightcore_events` and `metronome_events` (STRONG: read from lazer's `BeatSyncedContainer`, no oracle
-//! output as they are frame events). The game plays each one when the clock passes it; a seek or a restart moves the cursor, and a
-//! pause plays nothing.
+//! Each update observes the beat at the current track time (STRONG: lazer's `BeatSyncedContainer`).
 
 use crate::lazer_select::SampleBank;
 use osu_audio::AudioEngine;
-use osu_core::{BeatEvent, BeatSample, PlayableBeatmap};
+use osu_core::{BeatSample, ControlPoints, PlayableBeatmap, TimingPoint};
 use osu_lazer::song_select::host::HostSample;
 
-/// A beat further behind the clock than this is not played (a long frame or a seek landed past it).
-const LATE_MS: f64 = 100.0;
+#[derive(Default)]
+struct BeatClock {
+    last_beat: Option<(TimingPoint, i64)>,
+}
+
+impl BeatClock {
+    // lazer: osu.Game/Graphics/Containers/BeatSyncedContainer.cs BeatSyncedContainer.Update
+    fn observe(&mut self, timing: TimingPoint, time: f64, divisor: f64) -> Option<(i64, f64)> {
+        let mut beat_length = timing.beat_length / divisor;
+        while beat_length < 50.0 {
+            beat_length *= 2.0;
+        }
+        let elapsed = time - timing.time;
+        let index = (elapsed / beat_length) as i64 - i64::from(elapsed < 0.0) - i64::from(timing.omit_first_bar_line);
+        let previous = self.last_beat.replace((timing, index));
+        if previous == self.last_beat {
+            return None;
+        }
+        Some((index, elapsed.rem_euclid(beat_length)))
+    }
+}
+
+struct Nightcore {
+    clock: BeatClock,
+    last_index: i64,
+    slider_tick_rate: f64,
+}
+
+impl Nightcore {
+    // lazer: osu.Game/Rulesets/Mods/ModNightcore.cs NightcoreBeatContainer.OnNewBeat / playBeatFor
+    fn observe(&mut self, timing: TimingPoint, time: f64) -> impl Iterator<Item = BeatSample> {
+        let samples = self.clock.observe(timing, time, 2.0).and_then(|(index, _)| {
+            if index < 0 || index == self.last_index {
+                return None;
+            }
+            self.last_index = index;
+            Some(osu_core::nightcore_beat_samples(index, timing, self.slider_tick_rate))
+        });
+        samples.into_iter().flatten()
+    }
+}
+
+struct Metronome {
+    clock: BeatClock,
+    first_hit: f64,
+}
+
+impl Metronome {
+    // lazer: osu.Game/Rulesets/Mods/MetronomeBeat.cs MetronomeBeat.OnNewBeat
+    fn observe(&mut self, timing: TimingPoint, time: f64) -> Option<BeatSample> {
+        let (index, elapsed) = self.clock.observe(timing, time, 1.0)?;
+        if elapsed < 16.0 && time >= self.first_hit - timing.beat_length * f64::from(timing.time_signature) {
+            Some(BeatSample::Metronome { accent: index % i64::from(timing.time_signature) == 0 })
+        } else {
+            None
+        }
+    }
+}
 
 pub struct BeatSounds {
-    events: Vec<BeatEvent>,
-    cursor: usize,
-    last_t: f64,
+    control_points: ControlPoints,
+    nightcore: Option<Nightcore>,
+    metronome: Option<Metronome>,
     bank: SampleBank,
 }
 
@@ -26,44 +80,51 @@ impl BeatSounds {
             return None;
         }
         let dir = crate::skin::asset_dir();
-        let end = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max);
-        let mut events = Vec::new();
-        if nightcore {
-            events.extend(osu_core::nightcore_events(&map.control_points, map.difficulty.slider_tick_rate, 0.0, end));
-        }
-        if metronome && let Some(first) = map.objects.first() {
-            events.extend(osu_core::metronome_events(&map.control_points, first.start_time, end));
-        }
-        events.sort_by(|a, b| a.time.total_cmp(&b.time));
-        Some(BeatSounds { events, cursor: 0, last_t: f64::NEG_INFINITY, bank: SampleBank::new(dir) })
+        Some(BeatSounds {
+            control_points: map.control_points.clone(),
+            nightcore: nightcore.then(|| Nightcore { clock: BeatClock::default(), last_index: -1, slider_tick_rate: map.difficulty.slider_tick_rate }),
+            metronome: map.objects.first().filter(|_| metronome).map(|first| Metronome { clock: BeatClock::default(), first_hit: first.start_time }),
+            bank: SampleBank::new(dir),
+        })
     }
 
     /// Reads the samples now so the first beat costs nothing.
     pub fn preload(&mut self, audio: &AudioEngine) {
-        for n in ["Gameplay/nightcore-hat", "Gameplay/nightcore-clap", "Gameplay/nightcore-kick", "Gameplay/nightcore-finish", "Gameplay/catch-banana"] {
-            if self.events.iter().any(|e| name_of(e.sample).0 == n) {
+        if self.nightcore.is_some() {
+            for n in ["Gameplay/nightcore-hat", "Gameplay/nightcore-clap", "Gameplay/nightcore-kick", "Gameplay/nightcore-finish"] {
                 self.bank.preload(audio, n);
             }
         }
+        if self.metronome.is_some() {
+            self.bank.preload(audio, "Gameplay/catch-banana");
+        }
     }
 
-    /// Plays the beats between the last call and map time `t`.
-    pub fn tick(&mut self, audio: &AudioEngine, t: f64, paused: bool) {
-        // a seek or a restart: the clock went back, or jumped further than a frame
-        if t < self.last_t || t - self.last_t > 1000.0 {
-            self.cursor = self.events.partition_point(|e| e.time < t);
+    pub(crate) fn restart(&mut self) {
+        if let Some(nightcore) = self.nightcore.as_mut() {
+            nightcore.clock = BeatClock::default();
+            nightcore.last_index = -1;
         }
-        self.last_t = t;
-        if paused {
+        if let Some(metronome) = self.metronome.as_mut() {
+            metronome.clock = BeatClock::default();
+        }
+    }
+
+    /// Observes the current beat of each enabled mod.
+    pub fn tick(&mut self, audio: &AudioEngine, t: f64, paused: bool) {
+        self.tick_with_sample_state(audio, t, paused, false);
+    }
+
+    pub(crate) fn tick_with_sample_state(&mut self, audio: &AudioEngine, t: f64, paused: bool, samples_disabled: bool) {
+        if paused || !t.is_finite() {
             return;
         }
-        while let Some(e) = self.events.get(self.cursor) {
-            if e.time > t {
-                break;
-            }
-            self.cursor += 1;
-            if t - e.time <= LATE_MS {
-                let (name, frequency) = name_of(e.sample);
+        let timing = self.control_points.timing_point_at(t);
+        let nightcore = self.nightcore.iter_mut().flat_map(|nightcore| nightcore.observe(timing, t));
+        let metronome = self.metronome.as_mut().and_then(|metronome| metronome.observe(timing, t));
+        for sample in nightcore.chain(metronome) {
+            if !samples_disabled {
+                let (name, frequency) = name_of(sample);
                 self.bank.play(audio, &HostSample { name: name.to_string(), frequency, volume: 1.0, balance: 0.0 });
             }
         }
@@ -78,5 +139,32 @@ fn name_of(s: BeatSample) -> (&'static str, f64) {
         BeatSample::NightcoreFinish => ("Gameplay/nightcore-finish", 1.0),
         // lazer: MetronomeBeat plays the first beat of a bar at frequency 1 and the others at 0.5
         BeatSample::Metronome { accent } => ("Gameplay/catch-banana", if accent { 1.0 } else { 0.5 }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metronome_skips_late_beats_and_remembers_the_observed_index() {
+        let timing = TimingPoint::DEFAULT;
+        let mut beat = Metronome { clock: BeatClock::default(), first_hit: 1000.0 };
+        assert_eq!(beat.observe(timing, 1016.0), None);
+        assert_eq!(beat.observe(timing, 1005.0), None);
+        assert_eq!(beat.observe(timing, 2015.0), Some(BeatSample::Metronome { accent: false }));
+        assert_eq!(beat.observe(timing, 2016.0), None);
+    }
+
+    #[test]
+    fn nightcore_plays_only_the_current_beat_after_a_stall() {
+        let timing = TimingPoint { beat_length: 100.0, ..TimingPoint::DEFAULT };
+        let mut beat = Nightcore { clock: BeatClock::default(), last_index: -1, slider_tick_rate: 2.0 };
+        assert_eq!(beat.observe(timing, 0.0).collect::<Vec<_>>(), [BeatSample::NightcoreFinish, BeatSample::NightcoreKick]);
+        assert_eq!(beat.observe(timing, 171.0).collect::<Vec<_>>(), [BeatSample::NightcoreHat]);
+        assert_eq!(beat.observe(timing, 175.0).count(), 0);
+        let next = TimingPoint { time: 176.0, ..timing };
+        assert_eq!(beat.observe(next, 176.0).collect::<Vec<_>>(), [BeatSample::NightcoreFinish, BeatSample::NightcoreKick]);
+        assert_eq!(beat.observe(TimingPoint { time: 177.0, ..next }, 177.0).count(), 0);
     }
 }

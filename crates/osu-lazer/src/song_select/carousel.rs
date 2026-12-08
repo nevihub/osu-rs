@@ -440,7 +440,7 @@ impl Carousel {
             shown_stars: HashMap::new(),
             panel_count: 0,
             time: 0.0,
-            audio_last_playback: f64::NEG_INFINITY,
+            audio_last_playback: 0.0,
             events: Vec::new(),
             visited: Default::default(),
             history: Vec::new(),
@@ -1005,12 +1005,15 @@ impl Carousel {
                 }
             }
         }
-        // playActivationSound: `audioFeedbackLastPlaybackTime` is never written (the switch returns first), so it always plays
-        self.events.push(Event::Sound(match model {
-            Model::Group(_) => Sound::ToggleGroup,
-            Model::Set(..) => Sound::ChangeSet,
-            Model::Beatmap(..) => Sound::ChangeDifficulty,
-        }));
+        // lazer: osu.Game/Screens/Select/BeatmapCarousel.cs BeatmapCarousel.playActivationSound
+        // All supported variants return after playing. The separate activation timestamp retains its default of 0.
+        if self.time >= SAMPLE_DEBOUNCE_TIME {
+            self.events.push(Event::Sound(match model {
+                Model::Group(_) => Sound::ToggleGroup,
+                Model::Set(..) => Sound::ChangeSet,
+                Model::Beatmap(..) => Sound::ChangeDifficulty,
+            }));
+        }
     }
 
     fn select_recommended_difficulty_for_set(&mut self, set: u32, group: u32) {
@@ -1039,6 +1042,7 @@ impl Carousel {
         self.together && matches!(it.model, Model::Beatmap(..))
     }
 
+    // lazer: osu.Game/Graphics/Carousel/Carousel.cs Carousel.playTraversalSound
     fn play_traversal_sound(&mut self) {
         if self.time - self.audio_last_playback >= SAMPLE_DEBOUNCE_TIME {
             self.events.push(Event::Sound(Sound::Traversal));
@@ -1597,5 +1601,25 @@ impl Carousel {
 
     pub fn flat_base(&self, set: usize) -> usize {
         self.flat_base[set] as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn carousel_activation_uses_the_startup_gate_and_traversal_debounces() {
+        let mut carousel = Carousel::new(Vec::new());
+        for (time, expected) in [(19.0, false), (20.0, true), (21.0, true)] {
+            carousel.time = time;
+            carousel.handle_item_activated(Model::Beatmap(0, 0, 0));
+            assert_eq!(carousel.take_events().contains(&Event::Sound(Sound::ChangeDifficulty)), expected);
+        }
+        for (time, expected) in [(21.0, true), (40.0, false), (41.0, true)] {
+            carousel.time = time;
+            carousel.play_traversal_sound();
+            assert_eq!(carousel.take_events().contains(&Event::Sound(Sound::Traversal)), expected);
+        }
     }
 }

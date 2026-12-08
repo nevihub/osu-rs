@@ -658,9 +658,13 @@ impl Judge {
     /// lazer: FrameStabilityContainer.updateClock / applyFrameStability. lazer also stops the catch-up loop after 10 ms
     /// of real time and goes on in the next host frame; here it always finishes, which gives the same judgements.
     pub fn update_stepped(&mut self, time: f64, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>) -> usize {
+        self.update_stepped_with(time, cursor, left, right, out, |_, _, _| {})
+    }
+
+    /// Observes each applied pass and the judgements it just raised.
+    pub fn update_stepped_with(&mut self, time: f64, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>, mut on_pass: impl FnMut(&Self, f64, &[Judgement])) -> usize {
         self.st.shakes.clear();
         self.st.blocked.clear();
-        let m: &PlayableBeatmap = &self.map;
         let mut passes = 0;
 
         loop {
@@ -675,7 +679,9 @@ impl Judge {
                 }
             }
 
-            self.st.update(m, proposed, cursor, left, right, out);
+            let first_result = out.len();
+            self.st.update(&self.map, proposed, cursor, left, right, out);
+            on_pass(self, proposed, &out[first_result..]);
             passes += 1;
 
             // Done on arrival, and on anything that did not move forward (a time in the past runs one pass at the old time).

@@ -260,7 +260,7 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         focus: FocusGuard::default(),
     };
     crate::clipboard::install();
-    let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
+    let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
     diag::flush();
     ran?;
     game.failed.take().map_or(Ok(()), Err)
@@ -364,7 +364,7 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
         focus: FocusGuard::default(),
     };
     crate::clipboard::install();
-    let ran = el.run_app_on_demand(&mut game).map_err(|e| e.to_string());
+    let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
     println!("timing: event loop returned at {:.0} ms of the run", hub::since_start_ms());
     diag::flush();
     ran?;

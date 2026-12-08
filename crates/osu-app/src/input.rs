@@ -259,6 +259,16 @@ pub trait Judging {
     /// Called once per frame with the map time and the latest input.
     fn frame(&mut self, time_ms: f64, input: &InputFrame);
 
+    /// Replay inputs may be applied before the current reference clock time.
+    fn replay_frame(&mut self, time_ms: f64, input: &InputFrame, _reference_time: f64) {
+        self.frame(time_ms, input);
+    }
+
+    /// Pausable beat samples see the reference clock even on the first catch-up pass.
+    fn beat_samples_disabled(&self, _reference_time: f64) -> bool {
+        false
+    }
+
     /// Called for every input event (a mouse move, a button going down or up), with the map time the event
     /// was received and the input as it is after the event. Events come in order.
     fn input(&mut self, time_ms: f64, input: &InputFrame) {

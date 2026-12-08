@@ -46,6 +46,7 @@ pub mod selection;
 pub mod spm;
 pub mod star_fountain;
 pub mod settings;
+mod slider_sound;
 pub mod slice;
 pub mod song_select;
 pub mod sound;

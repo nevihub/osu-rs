@@ -883,6 +883,9 @@ impl App {
         self.drain_input();
         self.audio_seek(self.offsets.audio_time(self.lead_in, self.rate));
         self.judge.reset();
+        if let Some(beats) = self.beats.as_mut() {
+            beats.restart();
+        }
         self.feeder.reset();
         // A button still down from before is held, not a new press.
         self.feeder.hold_through(&self.input);
@@ -1937,7 +1940,7 @@ impl App {
                     self.input = Replay::input_of(f);
                     let counting = self.pf.keys_counting(f.time);
                     self.key_overlay.observe_counting(&self.input, f.time, counting);
-                    self.judge.frame(f.time, &self.input);
+                    self.judge.replay_frame(f.time, &self.input, t);
                     self.trail.push(f.time, self.input.cursor);
                     self.play_sounds();
                 }
@@ -1962,7 +1965,7 @@ impl App {
         }
         self.play_sounds();
         if let Some(b) = self.beats.as_mut() {
-            b.tick(&self.audio, t, self.paused);
+            b.tick_with_sample_state(&self.audio, t, self.paused, self.judge.beat_samples_disabled(t));
         }
         // lazer: Player.onFail restarts at once when a fail condition mod has "Restart on fail" (`ModFailCondition.RestartOnFail`).
         if (self.args.mods.assist.accuracy_challenge.is_some_and(|a| a.restart) || self.args.extras.restart_on_fail) && self.fail_at.is_none() && self.judge.is_failed() {

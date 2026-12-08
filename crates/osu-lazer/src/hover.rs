@@ -44,6 +44,40 @@ impl HoverSampleSet {
 /// `SessionStatics` `Static.LastHoverSoundPlaybackTime`: shared by every hover sound of the game.
 pub type LastHoverPlayback = Rc<Cell<Option<f64>>>;
 
+struct HoverSession {
+    time: Box<dyn Fn() -> f64>,
+    last_playback: Cell<Option<f64>>,
+}
+
+thread_local! {
+    static SESSION: std::cell::RefCell<Option<HoverSession>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs the window's input trees with one hover timestamp and a common monotonic clock.
+pub fn with_hover_session<R>(run: impl FnOnce() -> R) -> R {
+    let start = std::time::Instant::now();
+    with_session_clock(move || start.elapsed().as_secs_f64() * 1000.0, run)
+}
+
+fn with_session_clock<R>(time: impl Fn() -> f64 + 'static, run: impl FnOnce() -> R) -> R {
+    struct Reset(Option<HoverSession>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SESSION.replace(self.0.take());
+        }
+    }
+    let _reset = Reset(SESSION.replace(Some(HoverSession { time: Box::new(time), last_playback: Cell::new(None) })));
+    run()
+}
+
+fn claim_hover(time: f64, last_playback: &Cell<Option<f64>>) -> bool {
+    if last_playback.get().is_some_and(|last| time - last < SAMPLE_DEBOUNCE_TIME) {
+        return false;
+    }
+    last_playback.set(Some(time));
+    true
+}
+
 /// Adds a `HoverClickSounds` (`click` true) or `HoverSounds` to `parent` and gives it its handler.
 ///
 /// The sample files exist in `Resources/Samples/UI`; the trace only names them (`UI/{set}-hover`, `-select`, `-select-disabled`). A
@@ -71,16 +105,14 @@ pub fn add_hover_sounds(tree: &mut Tree, input: &mut InputManager, parent: NodeI
                     if !ev.mouse_buttons.is_empty() {
                         return false;
                     }
-                    let enough_time_passed = match last_playback.get() {
-                        None => true,
-                        Some(last) => ev.time - last >= SAMPLE_DEBOUNCE_TIME,
-                    };
-                    if enough_time_passed {
-                        // lazer: HoverSounds.PlayHoverSample
-                        if enabled.get() {
-                            play_with_random_pitch(&format!("UI/{set}-hover"), 0.02, ctx);
-                        }
-                        last_playback.set(Some(ev.time));
+                    // lazer: osu.Game/Graphics/UserInterface/HoverSampleDebounceComponent.cs HoverSampleDebounceComponent.load
+                    let claimed = SESSION.with_borrow(|session| match session {
+                        Some(session) => claim_hover((session.time)(), &session.last_playback),
+                        None => claim_hover(ev.time, &last_playback),
+                    });
+                    // lazer: HoverSounds.PlayHoverSample
+                    if claimed && enabled.get() {
+                        play_with_random_pitch(&format!("UI/{set}-hover"), 0.02, ctx);
                     }
                     false
                 }
@@ -98,4 +130,35 @@ pub fn add_hover_sounds(tree: &mut Tree, input: &mut InputManager, parent: NodeI
         }),
     );
     id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_session_debounces_across_input_trees() {
+        let now = Rc::new(Cell::new(100.0));
+        let clock = now.clone();
+        with_session_clock(move || clock.get(), || {
+            let samples = Rc::new(Cell::new(0));
+            for (session_time, tree_time) in [(100.0, 500.0), (110.0, 150.0), (120.0, 10.0)] {
+                let mut tree = Tree::new();
+                let mut input = InputManager::new();
+                let root = tree.root();
+                tree.set_size(root, Vec2::splat(100.0));
+                add_hover_sounds(&mut tree, &mut input, root, HoverSampleSet::Default, false, LastHoverPlayback::default(), Rc::new(Cell::new(true)));
+                tree.update();
+                let count = samples.clone();
+                input.set_sink(move |trace| {
+                    if trace.kind == "sample" {
+                        count.set(count.get() + 1);
+                    }
+                });
+                now.set(session_time);
+                input.update(&mut tree, tree_time, &[Input::MouseMove(Vec2::splat(10.0))]);
+                assert_eq!(samples.get(), if session_time < 120.0 { 1 } else { 2 });
+            }
+        });
+    }
 }

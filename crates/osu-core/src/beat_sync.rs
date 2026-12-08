@@ -78,13 +78,10 @@ fn beats(cp: &ControlPoints, divisor: i32, from: f64, until: f64) -> Vec<Beat> {
 /// lazer: NightcoreBeatContainer.OnNewBeat / playBeatFor for every beat from `from` to `until` (the hats only when `playHats`:
 /// the map's slider tick rate is a multiple of 2).
 pub fn nightcore_events(cp: &ControlPoints, slider_tick_rate: f64, from: f64, until: f64) -> Vec<BeatEvent> {
-    const DIVISOR: i32 = 2;
-    const BARS_PER_SEGMENT: i64 = 4;
-    let play_hats = (slider_tick_rate % 2.0).abs() <= 1e-3;
     let mut out = Vec::new();
     // lazer: NightcoreBeatContainer.lastBeat (starts at -1)
     let mut last_beat = -1i64;
-    for b in beats(cp, DIVISOR, from, until) {
+    for b in beats(cp, 2, from, until) {
         // lazer plays from the first beat of the segment the play began in; beats with a negative index never play
         if b.index < 0 {
             continue;
@@ -95,30 +92,32 @@ pub fn nightcore_events(cp: &ControlPoints, slider_tick_rate: f64, from: f64, un
             continue;
         }
         last_beat = b.index;
-        let beats_per_bar = i64::from(b.timing.time_signature);
-        let segment_length = beats_per_bar * i64::from(DIVISOR) * BARS_PER_SEGMENT;
-        let beat_in_segment = b.index % segment_length;
-        if beat_in_segment == 0 && (b.index > 0 || !b.timing.omit_first_bar_line) {
-            out.push(BeatEvent { time: b.time, sample: BeatSample::NightcoreFinish });
-        }
-        let pattern = match beats_per_bar {
-            3 => match beat_in_segment % 6 {
-                0 => Some(BeatSample::NightcoreKick),
-                3 => Some(BeatSample::NightcoreClap),
-                _ => play_hats.then_some(BeatSample::NightcoreHat),
-            },
-            4 => match beat_in_segment % 4 {
-                0 => Some(BeatSample::NightcoreKick),
-                2 => Some(BeatSample::NightcoreClap),
-                _ => play_hats.then_some(BeatSample::NightcoreHat),
-            },
-            _ => None,
-        };
-        if let Some(sample) = pattern {
-            out.push(BeatEvent { time: b.time, sample });
-        }
+        out.extend(nightcore_beat_samples(b.index, b.timing, slider_tick_rate).map(|sample| BeatEvent { time: b.time, sample }));
     }
     out
+}
+
+/// lazer: osu.Game/Rulesets/Mods/ModNightcore.cs NightcoreBeatContainer.playBeatFor
+pub fn nightcore_beat_samples(beat_index: i64, timing: TimingPoint, slider_tick_rate: f64) -> impl Iterator<Item = BeatSample> {
+    let beats_per_bar = i64::from(timing.time_signature);
+    let segment_length = beats_per_bar * 2 * 4;
+    let beat_in_segment = beat_index % segment_length;
+    let finish = (beat_in_segment == 0 && (beat_index > 0 || !timing.omit_first_bar_line)).then_some(BeatSample::NightcoreFinish);
+    let hat = ((slider_tick_rate % 2.0).abs() <= 1e-3).then_some(BeatSample::NightcoreHat);
+    let drum = match beats_per_bar {
+        3 => match beat_in_segment % 6 {
+            0 => Some(BeatSample::NightcoreKick),
+            3 => Some(BeatSample::NightcoreClap),
+            _ => hat,
+        },
+        4 => match beat_in_segment % 4 {
+            0 => Some(BeatSample::NightcoreKick),
+            2 => Some(BeatSample::NightcoreClap),
+            _ => hat,
+        },
+        _ => None,
+    };
+    [finish, drum].into_iter().flatten()
 }
 
 /// lazer: MetronomeBeat.OnNewBeat: a tick on every beat from one measure before the first object.

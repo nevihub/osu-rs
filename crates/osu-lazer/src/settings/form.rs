@@ -724,8 +724,9 @@ pub fn slider_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: N
     let range_padding = NUB_WIDTH / 2.0;
     {
         let (n, hot, drag, rad, hc) = (num.clone(), slider_hot.clone(), dragging.clone(), rel_at_down.clone(), handle_click.clone());
-        let apply = move |tree: &mut Tree, ctx: &mut HandlerCtx, n: &Rc<Num>, mouse: Vec2, down: Option<Vec2>, rad: Option<f32>, shift: bool| {
-            let local = tree.to_local_space(slider, mouse);
+        let sound = crate::slider_sound::SliderSound::default();
+        let apply = move |tree: &mut Tree, ctx: &mut HandlerCtx, n: &Rc<Num>, ev: &UiEvent, down: Option<Vec2>, rad: Option<f32>| {
+            let local = tree.to_local_space(slider, ev.mouse_position);
             let width = tree.draw_size(slider).x;
             let usable = width - 2.0 * range_padding;
             let mut x = local.x - range_padding;
@@ -733,17 +734,14 @@ pub fn slider_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: N
                 let dl = tree.to_local_space(slider, d);
                 x = r * usable + (local.x - dl.x);
             }
-            let before = n.get();
-            let _ = shift;
             n.set_proportional((x / usable) as f64, 0.0);
-            if n.get() != before {
-                ctx.report("sample", "UI/notch-tick", &[]);
+            if !n.disabled.get() && let Some(sample) = sound.adjust(ev.time, n.get(), n.normalized()) {
+                sample.report(ctx);
             }
         };
         input.set_handler(
             slider,
             Box::new(move |tree, ctx, ev| {
-                let shift = ev.keys.iter().any(|k| *k == Key::LSHIFT || *k == Key::RSHIFT);
                 match &ev.kind {
                     EventKind::Hover => {
                         hot.set(true);
@@ -769,7 +767,7 @@ pub fn slider_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: N
                     }
                     EventKind::Click { button: MouseButton::Left, .. } => {
                         if hc.get() {
-                            apply(tree, ctx, &n, ev.mouse_position, None, None, shift);
+                            apply(tree, ctx, &n, ev, None, None);
                         }
                         true
                     }
@@ -783,11 +781,11 @@ pub fn slider_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: N
                         }
                         drag.set(true);
                         ctx.change_focus(Some(slider));
-                        apply(tree, ctx, &n, ev.mouse_position, *down_position, rad.get(), shift);
+                        apply(tree, ctx, &n, ev, *down_position, rad.get());
                         true
                     }
                     EventKind::Drag { down_position, .. } => {
-                        apply(tree, ctx, &n, ev.mouse_position, *down_position, rad.get(), shift);
+                        apply(tree, ctx, &n, ev, *down_position, rad.get());
                         false
                     }
                     EventKind::DragEnd { .. } => {
@@ -901,6 +899,59 @@ fn set_value_texts(tree: &mut Tree, value_label: NodeId, number_flow: NodeId, la
         tree.set_type_name(c, "FallingDownContainer");
         tree.set_auto_size_axes(c, Axes::BOTH);
         crate::hud::util::osu_text(tree, c, &ch.to_string(), font(Typeface::Torus, 16.0, FontWeight::Regular));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_drag_ticks_only_for_a_new_sounded_value_after_30_ms() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(800.0, 100.0));
+        let mut input = InputManager::new();
+        let sx = Sx {
+            p: OverlayColourProvider::BLUE,
+            circulars: Circulars::default(),
+            playback: Default::default(),
+            glyphs: Default::default(),
+            pollers: Default::default(),
+            terms: Default::default(),
+        };
+        let num = Num::new(0.0, 0.0, 0.0, 100.0, 1.0, false);
+        let form = slider_item(&mut tree, &mut input, &sx, root, "Test", num.clone(), SliderLabel::plain(0));
+        sx.run_pollers(&mut tree);
+        tree.update();
+        let slider = tree.node(form).children.iter().flat_map(|&node| &tree.node(node).children).copied().find(|&node| tree.node(node).type_name == Some("InnerSlider")).unwrap();
+        let at = |portion| Input::MouseMove(tree.to_screen_space(slider, v2(tree.draw_size(slider).x * portion, 20.0)));
+        let [start, first, second, third, near_second] = [0.2, 0.35, 0.55, 0.75, 0.5501].map(at);
+        let ticks = Rc::new(Cell::new(0));
+        let count = ticks.clone();
+        input.set_sink(move |trace| {
+            if trace.kind == "sample" && trace.event == "UI/notch-tick" {
+                count.set(count.get() + 1);
+            }
+        });
+        input.update(&mut tree, 90.0, &[start, Input::MouseButton(MouseButton::Left, true)]);
+        input.update(&mut tree, 100.0, &[first]);
+        let sounded_value = num.get();
+        assert_eq!(ticks.get(), 1);
+        input.update(&mut tree, 130.0, &[second]);
+        assert_ne!(num.get(), sounded_value);
+        assert_eq!(ticks.get(), 1);
+        input.update(&mut tree, 140.0, &[first]);
+        assert_eq!(num.get(), sounded_value);
+        assert_eq!(ticks.get(), 1);
+        input.update(&mut tree, 141.0, &[third]);
+        assert_eq!(ticks.get(), 2);
+        input.update(&mut tree, 145.0, &[second]);
+        let unsounded_value = num.get();
+        assert_eq!(ticks.get(), 2);
+        input.update(&mut tree, 175.0, &[near_second]);
+        assert_eq!(num.get(), unsounded_value);
+        assert_eq!(ticks.get(), 3);
     }
 }
 

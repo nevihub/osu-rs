@@ -536,8 +536,7 @@ struct SliderState {
     relative_at_mouse_down: Cell<Option<f32>>,
     handle_click: Cell<bool>,
     keyboard_step: f32,
-    last_sample_time: Cell<f64>,
-    last_sample_value: Cell<f64>,
+    sound: crate::slider_sound::SliderSound,
 }
 
 impl SliderBar {
@@ -584,8 +583,7 @@ impl SliderBar {
             relative_at_mouse_down: Cell::new(None),
             handle_click: Cell::new(false),
             keyboard_step,
-            last_sample_time: Cell::new(f64::MIN),
-            last_sample_value: Cell::new(f64::NAN),
+            sound: crate::slider_sound::SliderSound::default(),
         });
         let display_as_percentage = Rc::new(Cell::new(false));
         let tooltip_format = TooltipFormat::default();
@@ -652,11 +650,8 @@ impl SliderBar {
                 let dl = tree.to_local_space(root, d);
                 x = rel * usable + (local.x - dl.x);
             }
-            let before = num.get();
             num.set_proportional((x / usable) as f64, if shift { step as f64 } else { 0.0 });
-            if num.get() != before {
-                play_notch(ctx, &out, st, num, time);
-            }
+            play_notch(ctx, &out, st, num, time);
         };
         let st = state.clone();
         let num2 = num.clone();
@@ -739,7 +734,6 @@ impl SliderBar {
                     let name = key.name();
                     let range = (num2.max() - num2.min()) as f32;
                     let s = (if step != 0.0 { step } else { range / 20.0 }) as f64;
-                    let before = num2.get();
                     match name {
                         "Right" => {
                             num2.add(s);
@@ -749,9 +743,7 @@ impl SliderBar {
                         }
                         _ => return false,
                     }
-                    if num2.get() != before {
-                        play_notch(ctx, &out_keys, &st, &num2, ev.time);
-                    }
+                    play_notch(ctx, &out_keys, &st, &num2, ev.time);
                     true
                 }
                 _ => false,
@@ -786,26 +778,12 @@ impl SliderBar {
     }
 }
 
-/// `OsuSliderBar.playSample`
+/// Plays and forwards the adjusting sample for loader and mod-setting sliders.
 fn play_notch(ctx: &mut HandlerCtx, out: &Outbox, st: &SliderState, num: &Rc<Num>, time: f64) {
-    if time - st.last_sample_time.get() <= 30.0 {
-        return;
+    if let Some(sample) = st.sound.adjust(time, num.get(), num.normalized()) {
+        sample.report(ctx);
+        out.push(PlayerLoaderEvent::Sound(sample));
     }
-    if num.get() == st.last_sample_value.get() {
-        return;
-    }
-    st.last_sample_value.set(num.get());
-    st.last_sample_time.set(time);
-    let norm = num.normalized();
-    // channel.Frequency.Value = 0.99f + RNG.NextDouble(0.02f) + NormalizedValue * 0.2f
-    let mut freq = 0.99f32 as f64 + crate::rng::next_double_max(0.02f32 as f64) + (norm * 0.2) as f64;
-    if norm == 0.0 || norm == 1.0 {
-        freq -= 0.5;
-    }
-    let mut p = crate::report::SamplePlay::new("UI/notch-tick");
-    p.frequency = freq;
-    p.report(ctx);
-    out.push(PlayerLoaderEvent::Sound(p));
 }
 
 /// A `Box { Height = 5, RelativeSizeAxes = None }` of the rounded bar.
@@ -1248,5 +1226,40 @@ impl LoadingLayer {
         tree.set_corner_radius(self.main, w / 4.0);
         let r = tree.node(self.main).rotation;
         tree.set_rotation(self.triangles, -r);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loader_and_mod_slider_default_fields_suppress_early_and_zero_adjustments() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(200.0, 100.0));
+        let mut input = InputManager::new();
+        let env = Env {
+            circulars: Circulars::default(),
+            glyphs: LoaderGlyphs::default(),
+            playback: Default::default(),
+            out: Outbox::default(),
+            provider: OverlayColourProvider::BLUE,
+        };
+        let num = Num::new(50.0, 50.0, 0.0, 100.0, 1.0, false);
+        let bar = SliderBar::new(&mut tree, &mut input, &env, root, "ModSliderBar", num.clone(), 0.0);
+        bar.update(&mut tree, 0.0);
+        tree.update();
+        let at = |x| Input::MouseMove(tree.to_screen_space(bar.root, v2(x, 5.0)));
+        let [start, early, zero, late] = [40.0, 65.0, -110.0, 145.0].map(at);
+        input.update(&mut tree, 10.0, &[start, Input::MouseButton(MouseButton::Left, true)]);
+        input.update(&mut tree, 30.0, &[early]);
+        assert_ne!(num.get(), 50.0);
+        assert!(env.out.take().is_empty());
+        input.update(&mut tree, 80.0, &[zero]);
+        assert_eq!(num.get(), 0.0);
+        assert!(env.out.take().is_empty());
+        input.update(&mut tree, 90.0, &[late]);
+        assert!(matches!(env.out.take().as_slice(), [PlayerLoaderEvent::Sound(_)]));
     }
 }

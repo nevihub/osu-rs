@@ -83,6 +83,7 @@ pub struct PlayMode {
     /// Decides the sounds (`None`: no sounds are made).
     director: Option<Director>,
     sound_out: Vec<TimedSound>,
+    muted_beat_time: Option<f64>,
     /// The times of the presses Alternate or Single Tap blocked since `take_blocked` (each flashes the cursor red).
     blocked_out: Vec<f64>,
     paused: bool,
@@ -225,6 +226,7 @@ impl PlayMode {
             marks: Vec::with_capacity(n),
             director: None,
             sound_out: Vec::with_capacity(64),
+            muted_beat_time: None,
             blocked_out: Vec::with_capacity(8),
             paused: false,
             last_time: f64::NEG_INFINITY,
@@ -282,6 +284,7 @@ impl PlayMode {
         self.spinner_state.iter_mut().for_each(SpinnerState::reset);
         self.marks.clear();
         self.sound_out.clear();
+        self.muted_beat_time = None;
         self.raised.clear();
         self.last_time = f64::NEG_INFINITY;
         self.err_count = 0;
@@ -304,6 +307,10 @@ impl PlayMode {
     }
 
     fn feed(&mut self, time: f64, input: &InputFrame) {
+        self.feed_at(time, input, time);
+    }
+
+    fn feed_at(&mut self, time: f64, input: &InputFrame, reference_time: f64) {
         if self.paused {
             return;
         }
@@ -328,7 +335,24 @@ impl PlayMode {
         // lazer: FrameStabilityContainer catches up in 1/60 s passes, so a long frame never skips a note. The cursor and
         // buttons passed are those at `time`; the judge holds them for every catch-up pass. Input events arrive through
         // `input`, which comes here too, so each is judged after the passes up to its time and before later ones.
-        self.judge.update_stepped(time, cursor, left, right, &mut self.raised);
+        let mut catching_up = false;
+        self.judge.update_stepped_with(time, cursor, left, right, &mut self.raised, |judge, proposed, raised| {
+            // lazer: osu.Game/Rulesets/UI/FrameStabilityContainer.cs FrameStabilityContainer.updateClock
+            // lazer: osu.Game/Screens/Play/Player.cs Player.updateSampleDisabledState
+            let disabled = (reference_time - proposed).abs() > 200.0;
+            if disabled {
+                self.muted_beat_time = Some(reference_time);
+            }
+            if let Some(d) = self.director.as_mut() {
+                if disabled && !catching_up {
+                    d.pause(proposed, &mut self.sound_out);
+                    catching_up = true;
+                }
+                if catching_up {
+                    d.on_pass(proposed, judge, raised, &mut self.sound_out, disabled);
+                }
+            }
+        });
         self.blocked_out.extend_from_slice(self.judge.blocked_presses());
         // lazer: DrawableHitCircle.CheckForResult: a click the hit policy answered with `ClickAction.Shake` shakes the circle, or the
         // slider of a head; the shake begins at the click.
@@ -349,7 +373,7 @@ impl PlayMode {
             self.apply(j);
             self.note_spinner_tick(j);
         }
-        if let Some(d) = self.director.as_mut() {
+        if !catching_up && let Some(d) = self.director.as_mut() {
             d.on_update(time, &self.judge, &raised, &mut self.sound_out);
         }
         self.note_life(time, !raised.is_empty());
@@ -598,6 +622,14 @@ impl Judging for PlayMode {
         self.feed(time_ms, input);
     }
 
+    fn replay_frame(&mut self, time_ms: f64, input: &InputFrame, reference_time: f64) {
+        self.feed_at(time_ms, input, reference_time);
+    }
+
+    fn beat_samples_disabled(&self, reference_time: f64) -> bool {
+        self.muted_beat_time == Some(reference_time)
+    }
+
     fn reset(&mut self) {
         // The loops stop at the time play had reached.
         let at = if self.last_time.is_finite() { self.last_time } else { 0.0 };
@@ -838,5 +870,42 @@ impl Judging for PlayMode {
             late_ms,
             span_ms: (if first.is_finite() { first } else { 0.0 }, self.end_time),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sounds::plan::{ObjectCues, Span};
+    use crate::sounds::SoundEvent;
+
+    #[test]
+    fn stall_suppresses_old_hits_and_keeps_judging() {
+        let mut mods = osu_core::Mods::none();
+        mods.assist.relax = true;
+        let map = Arc::new(osu_core::load_playable(
+            b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1040,1,0\n256,192,1080,1,0\n256,192,1250,1,0\n",
+            &mods,
+        ).unwrap());
+        let plan = Arc::new(SoundPlan {
+            cues: Vec::new(),
+            files: Vec::new(),
+            objects: (0..3).map(|start| ObjectCues { hit: Span { start, len: 1 }, ..Default::default() }).collect(),
+            combo_break: None,
+            positional: 0.0,
+            hitsound: 1.0,
+            always_play_first_combo_break: false,
+            spinner_frequency_modulate: false,
+            stats: Default::default(),
+        });
+        let mut play = PlayMode::new(map).with_sounds(plan);
+        let input = InputFrame { cursor: [256.0, 192.0], ..Default::default() };
+        play.feed(1000.0, &input);
+        play.feed(1300.0, &input);
+
+        assert_eq!(play.played.len(), 3);
+        assert!(play.played.iter().all(|judgement| judgement.result.is_hit()));
+        assert_eq!(play.sound_out.len(), 1);
+        assert!(matches!(play.sound_out[0].event, SoundEvent::Shot { cue: 2 }));
     }
 }

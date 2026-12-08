@@ -24,7 +24,7 @@ pub use approx::{
     b_spline_to_bezier, b_spline_to_piecewise_linear, bezier_to_piecewise_linear, catmull_to_piecewise_linear,
     circular_arc_to_piecewise_linear, linear_to_piecewise_linear, CircularArcProperties,
 };
-pub use beat_sync::{metronome_events, nightcore_events, BeatEvent, BeatSample};
+pub use beat_sync::{metronome_events, nightcore_beat_samples, nightcore_events, BeatEvent, BeatSample};
 pub use beatmap::{
     load_playable, HitObject, HitObjectKind, Metadata, NestedKind, PlayableBeatmap, Slider, SliderNested, Spinner,
     SpinnerTick, PLAYFIELD_SIZE, TAIL_LENIENCY,

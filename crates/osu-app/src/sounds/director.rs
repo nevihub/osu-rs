@@ -237,12 +237,21 @@ impl Director {
 
     /// One update of the judge at `time` has raised `raised`: what sounds follow.
     pub fn on_update(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>) {
+        self.on_pass(time, judge, raised, out, false);
+    }
+
+    // lazer: osu.Game/Skinning/PausableSkinnableSound.cs PausableSkinnableSound.Play
+    pub(crate) fn on_pass(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>, samples_disabled: bool) {
         let dt = if self.last_time.is_finite() { (time - self.last_time).max(0.0) } else { 0.0 };
         for j in raised {
-            self.judged(time, j, judge, out);
+            if !samples_disabled {
+                self.judged(time, j, judge, out);
+            }
+            // lazer: ComboEffects uses SkinnableSound for combo breaks.
+            self.combo_result(time, j.combo, out);
         }
-        self.update_spinners(time, dt, judge, raised, out);
-        self.update_sliders(time, judge, raised, out);
+        self.update_spinners(time, dt, judge, raised, out, samples_disabled);
+        self.update_sliders(time, judge, raised, out, samples_disabled);
         self.last_time = self.last_time.max(time);
     }
 
@@ -276,7 +285,6 @@ impl Director {
             },
             _ => {}
         }
-        self.combo_result(time, j.combo, out);
     }
 
     /// lazer: `ComboEffects.onComboChange`, fed with the combo the score processor holds after each result.
@@ -291,7 +299,7 @@ impl Director {
         }
     }
 
-    fn update_sliders(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>) {
+    fn update_sliders(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>, samples_disabled: bool) {
         let map = Arc::clone(&self.map);
         let plan = Arc::clone(&self.plan);
         let objs = &map.objects;
@@ -338,7 +346,7 @@ impl Director {
             let o = &objs[i];
             // lazer: `Tracking && Time.Current >= StartTime` (the manager's flag drops once the slider is judged and past its end:
             // SliderInputManager.updateTracking `!allJudged || Time.Current <= EndTime`, which the judge's flag follows).
-            let want = tracking && time >= o.start_time;
+            let want = !samples_disabled && tracking && time >= o.start_time;
             let st = self.slides[i];
             if want {
                 // lazer: `DrawableSlider.Update` plays the sample, then sets the balance of the ball's position: the play
@@ -368,7 +376,7 @@ impl Director {
         }
     }
 
-    fn update_spinners(&mut self, time: f64, dt: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>) {
+    fn update_spinners(&mut self, time: f64, dt: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>, samples_disabled: bool) {
         let map = Arc::clone(&self.map);
         let plan = Arc::clone(&self.plan);
         let objs = &map.objects;
@@ -386,7 +394,7 @@ impl Director {
             // Extra spins after the ticks ran out: `maxBonusSample.Play()` for each. The spins that found a tick left
             // are the hit tick judgements of this very update.
             let st = &mut self.spins[i];
-            if view.completed_spins > st.completed {
+            if !samples_disabled && view.completed_spins > st.completed {
                 let used = raised.iter().filter(|j| j.index == i && j.nested == Some(NestedKind::SpinnerTick) && j.result.is_hit()).count() as i32;
                 for _ in 0..(view.completed_spins - st.completed - used).max(0) {
                     for c in cues.bonus_max.range() {
@@ -436,7 +444,7 @@ impl Director {
                 continue;
             }
 
-            if !st.requested || cues.looping.len == 0 {
+            if samples_disabled || !st.requested || cues.looping.len == 0 {
                 continue;
             }
             // lazer: DrawableSpinner.Update.
