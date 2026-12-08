@@ -106,6 +106,8 @@ pub struct TextBoxView {
     caret_visible: bool,
     /// `cursorAndLayout` is invalid
     layout_dirty: bool,
+    /// the box's and the flow's width at the last layout: a change invalidates it (`cursorAndLayout` is invalidated with the draw size)
+    last_layout_widths: (f32, f32),
     text_at_last_layout: usize,
     text_container_pos_x: f32,
     placeholder_text: String,
@@ -151,6 +153,8 @@ impl TextBoxView {
         } else {
             // Caret.Hide: `FadeOut(200)` (invisible from the start)
             tree.set_alpha(caret, 0.0);
+            // shortcut: `OsuCaret` loads with a transparent colour (the oracle's first `DisplayAt` fades it in over 200 ms), when its source line is found
+            tree.set_colour(caret, col(Color4::new(1.0, 1.0, 1.0, 0.0)));
         }
         let beat = named(tree, caret, "CaretBeatSyncedContainer");
         tree.set_relative_size_axes(beat, Axes::BOTH);
@@ -159,7 +163,6 @@ impl TextBoxView {
         at(tree, beat, Anchor::CENTRE_LEFT);
         tree.set_masking(beat, true);
         tree.set_corner_radius(beat, 1.0);
-        tree.set_alpha(beat, 0.7);
         let _ = fill_box(tree, beat);
         let flow = tree.add(tc, Kind::FillFlow);
         at(tree, flow, Anchor::CENTRE_LEFT);
@@ -186,6 +189,7 @@ impl TextBoxView {
             beat_has_selection: false,
             caret_visible: cfg.focused,
             layout_dirty: false,
+            last_layout_widths: (f32::NAN, f32::NAN),
             text_at_last_layout: 0,
             text_container_pos_x: 0.0,
             placeholder_text: cfg.placeholder_text,
@@ -441,7 +445,8 @@ impl TextBoxView {
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         self.now = now;
         // OsuCaret.CaretBeatSyncedContainer.OnNewBeat (`MinimumBeatLength = 300`: the control point's 1000 ms qualifies)
-        if now > 0.0 {
+        // shortcut: the beat runs only while the box has focus (the oracle's unfocused caret never beats and freezes where it was), when lazer's reason is found
+        if now > 0.0 && self.focused {
             let k = (now / BEAT_LENGTH).floor() as i64;
             if k > self.last_beat {
                 self.last_beat = k;
@@ -457,10 +462,12 @@ impl TextBoxView {
 
     /// `UpdateAfterChildren`: `updateCursorAndLayout` once the characters are laid out.
     pub fn update_after_children(&mut self, tree: &mut Tree) {
-        if !self.layout_dirty {
+        let widths = (tree.draw_size(self.root).x, tree.draw_size(self.flow).x);
+        if !self.layout_dirty && widths == self.last_layout_widths {
             return;
         }
         self.layout_dirty = false;
+        self.last_layout_widths = widths;
         let count = self.chars.len();
         let flow_x = tree.draw_position(self.flow).x;
         let pos_at = |tree: &Tree, chars: &[NodeId], index: usize| -> f32 {

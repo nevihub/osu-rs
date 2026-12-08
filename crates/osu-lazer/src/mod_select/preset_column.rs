@@ -10,9 +10,8 @@ use super::overlay::{build_column_shell, Column, ModSelectEnv};
 use super::parts::*;
 use super::preset_tooltip::ModPresetTooltip;
 use super::presets::*;
+use super::sheared_button::{ShearedButton, ShearedButtonCfg};
 use crate::song_select::context_menu::{ContextMenu, MenuEntry, MenuItemType};
-use crate::song_select::menu::build_menu;
-use crate::song_select::ui::*;
 use osu_ui::tooltip::{TooltipContent, TooltipProvider};
 use osu_ui::*;
 use std::any::Any;
@@ -52,10 +51,7 @@ pub(super) struct PresetColumn {
     entries: Vec<Entry>,
     presets: Vec<ModPreset>,
     add_root: NodeId,
-    add_background: NodeId,
-    add_text: NodeId,
-    add_input: Rc<PanelInput>,
-    add_enabled: Cell<Option<bool>>,
+    add_button: ShearedButton,
     /// `AddPresetButton.Active`: its popover is open
     add_active: Cell<bool>,
     menu: ContextMenu,
@@ -66,59 +62,22 @@ pub(super) struct PresetColumn {
 }
 
 impl PresetColumn {
-    pub(super) fn build(tree: &mut Tree, input: &mut InputManager, flow: NodeId, menu_parent: NodeId, env: &ModSelectEnv) -> PresetColumn {
+    pub(super) fn build(tree: &mut Tree, input: &mut InputManager, flow: NodeId, menu_parts: crate::song_select::menu::MenuParts, env: &ModSelectEnv) -> PresetColumn {
         let col = build_column_shell(tree, input, flow, "ModPresetColumn", "Personal Presets", orange1());
         // the column is the first of the flow, and narrow while it has no presets
         tree.set_layout_position(col.dim, -1.0);
         tree.set_width(col.node, CONTRACTED_WIDTH);
-        let p = env.parts.provider;
-        // AddPresetButton: a sheared toggle button, `Height = ModSelectPanel.HEIGHT`, text "+" at 30
-        let add_root = named(tree, col.items, "AddPresetButton");
+        // AddPresetButton: a `ShearedToggleButton` (`HoverSounds`), `RelativeSizeAxes = X`, `Height = ModSelectPanel.HEIGHT`, text "+" at 30; the shear is
+        // applied at a higher level (`ModPresetColumn`)
+        let button = ShearedButton::build(tree, input, col.items, ShearedButtonCfg { type_name: "AddPresetButton", text: "+", text_size: 30.0, sheared: false, click_sounds: false }, &env.parts);
+        let add_root = button.root;
         tree.set_relative_size_axes(add_root, Axes::X);
         tree.set_width(add_root, 1.0);
         tree.set_height(add_root, PANEL_HEIGHT);
         tree.set_layout_position(add_root, 1.0e9);
-        tree.set_input(add_root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-        let body = tree.add(add_root, Kind::Container);
-        tree.set_relative_size_axes(body, Axes::BOTH);
-        tree.set_width(body, 1.0);
-        tree.set_height(body, 1.0);
-        tree.set_masking(body, true);
-        tree.set_corner_radius(body, PANEL_CORNER_RADIUS);
-        let add_background = fill_box(tree, body);
-        tree.set_colour(add_background, ColourInfo::from_color4(p.background3()));
-        let add_text = text(tree, body, "+", font(Typeface::Torus, 30.0, FontWeight::SemiBold));
-        tree.set_anchor(add_text, Anchor::CENTRE);
-        tree.set_origin(add_text, Anchor::CENTRE);
-        tree.set_shear(add_text, v2(-SHEAR, 0.0));
-        let add_input = Rc::new(PanelInput::default());
-        {
-            let st = add_input.clone();
-            input.set_handler(
-                add_root,
-                Box::new(move |_tree, _ctx, ev| match &ev.kind {
-                    EventKind::Hover => {
-                        st.hovered.set(true);
-                        false
-                    }
-                    EventKind::HoverLost => {
-                        st.hovered.set(false);
-                        false
-                    }
-                    EventKind::Click { button: MouseButton::Left, .. } => {
-                        st.clicked.set(true);
-                        true
-                    }
-                    _ => false,
-                }),
-            );
-        }
-        // the context menu of the panels
-        let m = build_menu(tree, menu_parent, "OsuContextMenu", "ItemsFlow", Color4::new(0x22 as f32 / 255.0, 0x30 as f32 / 255.0, 0x34 as f32 / 255.0, 1.0), 5.0, true);
-        tree.set_alpha(m.menu, 0.0);
-        tree.set_padding(m.items, MarginPadding { top: 4.0, bottom: 4.0, ..MarginPadding::ZERO });
-        let menu = ContextMenu::new(tree, input, m);
-        PresetColumn { col, parts: env.parts.clone(), entries: Vec::new(), presets: Vec::new(), add_root, add_background, add_text, add_input, add_enabled: Cell::new(None), add_active: Cell::new(false), menu, menu_target: None, menu_actions: Vec::new() }
+        // the context menu of the panels: the overlay's own `OsuContextMenuContainer.Menu`
+        let menu = ContextMenu::new(tree, input, menu_parts);
+        PresetColumn { col, parts: env.parts.clone(), entries: Vec::new(), presets: Vec::new(), add_root, add_button: button, add_active: Cell::new(false), menu, menu_target: None, menu_actions: Vec::new() }
     }
 
     /// The add button (the popover's target).
@@ -152,10 +111,9 @@ impl PresetColumn {
     /// `asyncLoadPanels`: the panels for `presets` (best loaded at once here), the column wide when there are any.
     pub(super) fn set_presets(&mut self, tree: &mut Tree, input: &mut InputManager, presets: Vec<ModPreset>) {
         // Drop any command that still points into the outgoing list.
-        if self.menu_target.take().is_some() {
-            self.menu.take_chosen();
-            self.menu.show(tree, input, Vec2::ZERO, &[]);
-            self.menu.update(tree);
+        // (the menu keeps its items, as lazer's does: the oracle's closed menu still holds the last preset's two)
+        if self.menu_target.take().is_some() && self.menu.is_open() {
+            self.menu.close(tree);
         }
         for e in self.entries.drain(..) {
             tree.remove(e.panel.root);
@@ -206,25 +164,16 @@ impl PresetColumn {
         self.menu.update(tree);
         // AddPresetButton: `Enabled.Value = mods.Any()`
         let enabled = selected.iter().any(|m| m.def.ty != ModType::System);
-        if self.add_input.clicked.replace(false) && enabled {
+        if self.add_button.take_click(enabled) {
             out.push(PresetAction::Add);
         }
-        if self.add_enabled.get() != Some(enabled) {
-            self.add_enabled.set(Some(enabled));
-            tree.set_alpha(self.add_root, if enabled { 1.0 } else { 0.5 });
-        }
-        let p = self.parts.provider;
-        let active = self.add_active.get();
-        // `DarkerColour = Active ? Orange1 : Background3`, `LighterColour = Active ? Orange0 : Background1`, `TextColour = Active ? Background6 : Content1`
-        let bg = if active {
-            orange1()
-        } else if enabled && self.add_input.hovered.get() {
-            p.background1()
+        // `UpdateActiveState`: `DarkerColour = Active ? Orange1 : Background3`, `LighterColour = Active ? Orange0 : Background1`, `TextColour = Active ? Background6 : Content1`
+        if self.add_active.get() {
+            self.add_button.set_colours(Some(orange1()), Some(orange0()), Some(self.parts.provider.background6()));
         } else {
-            p.background3()
-        };
-        tree.set_colour(self.add_background, ColourInfo::from_color4(bg));
-        tree.set_colour(self.add_text, ColourInfo::from_color4(if active { p.background6() } else { p.content1() }));
+            self.add_button.set_colours(None, None, None);
+        }
+        self.add_button.update(tree, enabled);
         out
     }
 }

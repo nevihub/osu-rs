@@ -18,5 +18,6 @@ mod preset_column;
 mod preset_tooltip;
 pub mod presets;
 pub mod search;
+mod sheared_button;
 pub mod slice;
 mod table;

@@ -1088,7 +1088,10 @@ namespace LazerOracle
                         if (Environment.GetEnvironmentVariable("ORACLE_MOD_SEARCH_FOCUS") is { } focus)
                             LocalConfig.SetValue(OsuSetting.ModSelectTextSearchStartsActive, !string.Equals(focus, "off", StringComparison.OrdinalIgnoreCase));
                         var footer = new osu.Game.Screens.Footer.ScreenFooter();
-                        var overlay = new osu.Game.Overlays.Mods.UserModSelectOverlay();
+                        // ORACLE_MOD_PRESETS=1: the song select's overlay (`ShowPresets = true`, the "Personal Presets" column) over a scratch realm with three `ModPreset`s
+                        bool modPresets = Environment.GetEnvironmentVariable("ORACLE_MOD_PRESETS") == "1";
+                        if (modPresets) addModPresets();
+                        var overlay = new osu.Game.Overlays.Mods.UserModSelectOverlay { ShowPresets = modPresets };
                         var notifications = new osu.Game.Overlays.NotificationOverlay();
                         var host = new Container { RelativeSizeAxes = Axes.Both, Children = new Drawable[] { overlay, footer } };
                         var wrapper = new DependencyProvidingContainer
@@ -1658,6 +1661,28 @@ namespace LazerOracle
                         var members = hashes.Where((h, j) => j % 3 == i % 3).ToList();
                         r.Add(new osu.Game.Collections.BeatmapCollection(names[i], members));
                     }
+                });
+            }
+
+            /// <summary>ORACLE_MOD_PRESETS: three `ModPreset`s of the osu! ruleset in the realm of this run (names sort as "Easy farm", "Speed practice", "Zen"; one has a mod with a setting).</summary>
+            private void addModPresets()
+            {
+                var realm = (RealmAccess)typeof(OsuGameBase).GetField("realm", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(this)!;
+                var osu = new OsuRuleset();
+                osu.Game.Rulesets.Mods.Mod mod(string code) => osu.CreateModFromAcronym(code) ?? throw new ArgumentException(code);
+                var dt = (OsuModDoubleTime)mod("DT");
+                dt.SpeedChange.Value = 1.25;
+                var specs = new (string name, string description, osu.Game.Rulesets.Mods.Mod[] mods)[]
+                {
+                    ("Speed practice", "Faster, with hidden", new[] { (osu.Game.Rulesets.Mods.Mod)dt, mod("HD") }),
+                    ("Easy farm", "", new[] { mod("EZ"), mod("NF") }),
+                    ("Zen", "Hard rock and flashlight for a long description that does not fit on the panel", new[] { mod("HR"), mod("FL") }),
+                };
+                realm.Write(r =>
+                {
+                    var ruleset = r.All<RulesetInfo>().First(x => x.ShortName == "osu");
+                    foreach (var (name, description, mods) in specs)
+                        r.Add(new osu.Game.Rulesets.Mods.ModPreset { Name = name, Description = description, Mods = mods, Ruleset = ruleset });
                 });
             }
 

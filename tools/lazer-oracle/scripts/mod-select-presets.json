@@ -1,0 +1,210 @@
+{
+ "schema": 1,
+ "note": "mod select with the Personal Presets column (target mod-select with ORACLE_MOD_PRESETS=1, 1920x1080): hover the first preset (its tooltip), type 'zen' into the search box and back out again, click the first preset (its mods are selected), the + button opens the add preset popover, a name and a description are typed (Tab moves to the description box) and Add preset saves it (the new preset joins the list by name), a right click on it opens the context menu, Edit... opens its popover, the name is changed, Use current mods takes the selected mods and Save writes it. Coordinates are for 1920x1080 with the three seeded presets (Easy farm, Speed practice, Zen).",
+ "events": [
+  {
+   "t": 3500,
+   "type": "move",
+   "x": 450,
+   "y": 316,
+   "note": "over the first preset"
+  },
+  {
+   "t": 5000,
+   "type": "move",
+   "x": 1000,
+   "y": 800,
+   "note": "off it"
+  },
+  {
+   "t": 6000,
+   "type": "text",
+   "text": "z"
+  },
+  {
+   "t": 6000,
+   "type": "key_down",
+   "key": "Z"
+  },
+  {
+   "t": 6060,
+   "type": "key_up",
+   "key": "Z"
+  },
+  {
+   "t": 6300,
+   "type": "text",
+   "text": "e"
+  },
+  {
+   "t": 6300,
+   "type": "key_down",
+   "key": "E"
+  },
+  {
+   "t": 6360,
+   "type": "key_up",
+   "key": "E"
+  },
+  {
+   "t": 6600,
+   "type": "text",
+   "text": "n"
+  },
+  {
+   "t": 6600,
+   "type": "key_down",
+   "key": "N"
+  },
+  {
+   "t": 6660,
+   "type": "key_up",
+   "key": "N"
+  },
+  {
+   "t": 8500,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 8700,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 8900,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 10000,
+   "type": "move",
+   "x": 450,
+   "y": 316,
+   "note": "over the first preset"
+  },
+  {
+   "t": 10100,
+   "type": "click",
+   "button": "left",
+   "note": "selects Easy and No Fail"
+  },
+  {
+   "t": 11500,
+   "type": "move",
+   "x": 409,
+   "y": 523,
+   "note": "over the + button"
+  },
+  {
+   "t": 11600,
+   "type": "click",
+   "button": "left",
+   "note": "opens the add preset popover"
+  },
+  {
+   "t": 12500,
+   "type": "text",
+   "text": "My preset"
+  },
+  {
+   "t": 13500,
+   "type": "key",
+   "key": "Tab",
+   "note": "to the description box"
+  },
+  {
+   "t": 14000,
+   "type": "text",
+   "text": "Saved from the oracle"
+  },
+  {
+   "t": 15500,
+   "type": "move",
+   "x": 872,
+   "y": 589,
+   "note": "over Add preset"
+  },
+  {
+   "t": 15600,
+   "type": "click",
+   "button": "left",
+   "note": "saves the preset; the popover hides"
+  },
+  {
+   "t": 16500,
+   "type": "key",
+   "key": "Tab",
+   "note": "the focus leaves the popover's box (no mouse over a mod panel: its own tooltip is not part of this proof)"
+  },
+  {
+   "t": 16600,
+   "type": "key",
+   "key": "A",
+   "note": "Hard Rock on, Easy off: the selection no longer equals the preset"
+  },
+  {
+   "t": 17500,
+   "type": "move",
+   "x": 437,
+   "y": 385,
+   "note": "over the new preset (second by name)"
+  },
+  {
+   "t": 17600,
+   "type": "click",
+   "button": "right",
+   "note": "context menu"
+  },
+  {
+   "t": 18500,
+   "type": "move",
+   "x": 475,
+   "y": 408,
+   "note": "over Edit..."
+  },
+  {
+   "t": 18600,
+   "type": "click",
+   "button": "left",
+   "note": "opens the edit popover"
+  },
+  {
+   "t": 19500,
+   "type": "key",
+   "key": "BackSpace",
+   "note": "deletes the last letter of the name"
+  },
+  {
+   "t": 19800,
+   "type": "text",
+   "text": "x"
+  },
+  {
+   "t": 20500,
+   "type": "move",
+   "x": 437,
+   "y": 775,
+   "note": "over Use current mods"
+  },
+  {
+   "t": 20600,
+   "type": "click",
+   "button": "left",
+   "note": "the popover's mods become Hard Rock and No Fail"
+  },
+  {
+   "t": 21500,
+   "type": "move",
+   "x": 437,
+   "y": 855,
+   "note": "over Save"
+  },
+  {
+   "t": 21600,
+   "type": "click",
+   "button": "left",
+   "note": "writes the preset, the popover hides"
+  }
+ ]
+}

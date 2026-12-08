@@ -264,6 +264,11 @@ pub fn orange1() -> Color4 {
     from_hex("ffd966")
 }
 
+/// lazer: OsuColour.Orange0
+pub fn orange0() -> Color4 {
+    from_hex("ffe699")
+}
+
 /// `new ModPresetPanel(preset) { Index = index }`, loaded, in the idle state: orange, a 24 wide switch showing the shortcut number.
 pub fn add_preset_panel(tree: &mut Tree, input: &mut InputManager, parent: NodeId, title: &str, description: &str, index: Option<usize>, env: &PartsEnv) -> ModPanel {
     add_panel_with(tree, input, parent, PanelSpec { def: None, type_name: "ModPresetPanel", title, description, accent: orange1(), idle_w: 24.0, expanded_w: 40.0, shortcut: Some(index) }, env)

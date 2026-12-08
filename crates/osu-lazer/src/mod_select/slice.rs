@@ -167,6 +167,13 @@ impl ModSelectSlice {
         self.tooltips = Some(crate::tooltip::OsuTooltipContainer::new(&mut self.tree, self.host, None));
     }
 
+    /// lazer: `ShowPresets = true` (the oracle's `ORACLE_MOD_PRESETS=1`): the "Personal Presets" column, listing `presets` (every one of them editable, as the
+    /// rows of lazer's database are for lazer itself).
+    pub fn enable_presets(&mut self, presets: Vec<super::presets::ModPreset>) {
+        self.overlay.enable_presets(&mut self.tree, &mut self.input);
+        self.overlay.set_presets(&mut self.tree, &mut self.input, presets);
+    }
+
     pub fn time(&self) -> f64 {
         self.time
     }
@@ -285,7 +292,7 @@ impl ModSelectSlice {
                         self.tree.apply_op(self.shell.left, Op::FadeTo { alpha: 0.0, duration: 500.0, easing: Easing::OutQuint });
                     }
                 }
-                // the oracle's overlay has no preset column
+                // the overlay shows the new list itself; a host would save it
                 ModSelectEvent::PresetsChanged(_) => {}
             }
         }

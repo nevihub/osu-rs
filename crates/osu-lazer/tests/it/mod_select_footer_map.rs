@@ -87,7 +87,7 @@ const TOOLTIP_TIMES: [f64; 10] = [16300.0, 17000.0, 17200.0, 17400.0, 17600.0, 1
 const NOT_COMPARED: [f64; 1] = [17000.0];
 
 /// The tooltips of a document alone, each node's path rewritten to start at its tooltip (the oracle's container has a `content` child and ours does not).
-fn tooltips_only(doc: &serde_json::Value, types: &[&str]) -> serde_json::Value {
+pub(crate) fn tooltips_only(doc: &serde_json::Value, types: &[&str]) -> serde_json::Value {
     let mut out = doc.clone();
     for snap in out["snapshots"].as_array_mut().expect("snapshots") {
         let nodes = snap["nodes"].as_array().expect("nodes").clone();

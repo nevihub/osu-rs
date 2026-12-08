@@ -25,6 +25,7 @@ mod mod_select_hotkeys;
 mod mod_select_dropdown;
 mod mod_select_panel;
 mod mod_select_panels;
+mod mod_select_preset_oracle;
 mod mod_select_presets;
 mod mod_select_text;
 mod mod_select_textbox;

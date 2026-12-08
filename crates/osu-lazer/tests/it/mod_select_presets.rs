@@ -219,7 +219,11 @@ fn late_presets_cannot_retarget_an_open_delete_menu() {
     run(&mut h, &mut t, 2500.0);
     panel_of(&h, "Alpha");
     panel_of(&h, "Beta");
-    assert!(find(&h.tree, h.tree.root(), "DrawableOsuMenuItem").is_empty());
+    // the menu keeps its items (lazer's does, in the oracle's run), but no command points into the new list: a click on one changes nothing
+    if let Some(&item) = find(&h.tree, h.tree.root(), "DrawableOsuMenuItem").first() {
+        let events = click(&mut h, &mut t, item, MouseButton::Left);
+        assert_eq!(own_names(&events), None);
+    }
     assert_eq!(find(&h.tree, h.tree.root(), "ModPresetPanel").len(), 2);
 }
 

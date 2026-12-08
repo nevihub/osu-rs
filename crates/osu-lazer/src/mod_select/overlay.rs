@@ -287,13 +287,16 @@ pub struct ModSelect {
     blur_at: Option<f64>,
     /// `ColumnFlowContainer` and the `OsuContextMenuContainer` (where `enable_presets` puts the preset column and its menu)
     flow: NodeId,
-    ctx_container: NodeId,
+    /// the overlay's own `OsuContextMenu` (`OsuContextMenuContainer.Menu`): the preset panels' menu
+    ctx_menu_parts: crate::song_select::menu::MenuParts,
     /// `ModPresetColumn` (`ShowPresets`): off unless the host asks for it
     preset: Option<PresetColumn>,
     /// the preset actions a key asked for, handled by the next `update`
     pending_presets: Vec<PresetAction>,
     /// the game's `PopoverContainer` (the add preset popover), built with the preset column
     popovers: Option<PopoverContainer>,
+    /// the `PopoverContainer` of the main area (`ModSelectOverlay`'s own), its content and its dismiss layer: what `popovers` is made of
+    popover_nodes: (NodeId, NodeId, NodeId),
     /// the open `AddPresetPopover` or `EditPresetPopover`
     preset_popover: Option<PresetPopover>,
     /// Enter in the popover (the create/save happens in the next `update`, where the input manager is at hand)
@@ -457,7 +460,8 @@ impl ModSelect {
         }
         let dismiss = named(tree, popover, "DismissOnMouseDownContainer");
         rel(tree, dismiss, Axes::BOTH);
-        build_context_menu(tree, input, ctx_menu, p);
+        let popover_nodes = (popover, popover_content, dismiss);
+        let ctx_menu_parts = build_context_menu(tree, input, ctx_menu, p);
 
         // ShearedOverlayHeader (depth MinValue: after the main area)
         let (header, close) = build_header(tree, input, inner, &env, p);
@@ -473,7 +477,7 @@ impl ModSelect {
             tree.set_alpha(c.top, 0.0);
             tree.set_y(c.top, if i % 2 == 0 { -DISTANCE } else { DISTANCE });
         }
-        ModSelect { column_types, root, hotkey_style: ModSelectHotkeyStyle::default(), selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_container: ctx_menu, preset: None, pending_presets: Vec::new(), popovers: None, preset_popover: None, pending_preset_submit: false, mods: KeyMods::default(), now: 0.0 }
+        ModSelect { column_types, root, hotkey_style: ModSelectHotkeyStyle::default(), selection, env, columns, column_scroll, header, above, close, custom, hotkeys, key_events, search, applied_term: String::new(), blur_at: None, flow, ctx_menu_parts, preset: None, pending_presets: Vec::new(), popovers: None, popover_nodes, preset_popover: None, pending_preset_submit: false, mods: KeyMods::default(), now: 0.0 }
     }
 
     /// The setting's value (`ModColumn` creates its handler again when the bindable changes).
@@ -600,14 +604,15 @@ impl ModSelect {
     /// `ShowPresets`: puts the "Personal Presets" column in front of the mod columns (`ModSelectOverlay.createColumns`). Once.
     pub fn enable_presets(&mut self, tree: &mut Tree, input: &mut InputManager) {
         if self.preset.is_none() {
-            let mut col = PresetColumn::build(tree, input, self.flow, self.ctx_container, &self.env);
+            let mut col = PresetColumn::build(tree, input, self.flow, self.ctx_menu_parts, &self.env);
             // like the others, the column starts hidden (`StartHidden`)
             tree.set_alpha(col.col.top, 0.0);
             tree.set_y(col.col.top, -DISTANCE);
             col.set_presets(tree, input, Vec::new());
             self.preset = Some(col);
-            // the game's PopoverContainer sits above the overlay
-            self.popovers = Some(PopoverContainer::build(tree, input, self.root));
+            // the `PopoverContainer` of the overlay's main area (the popovers are added to it)
+            let (root, content, dismiss) = self.popover_nodes;
+            self.popovers = Some(PopoverContainer::adopt(tree, input, root, content, dismiss));
         }
     }
 
@@ -650,8 +655,9 @@ impl ModSelect {
                         }
                     } else if let (Some(p), Some(target)) = (self.popovers.as_mut(), self.preset.as_ref().map(|c| c.add_node())) {
                         let mut ui = None;
+                        let parts = self.env.parts.clone();
                         p.show_popover(tree, target, |tree, parent| {
-                            let (popover, built) = AddPresetUi::build(tree, input, parent);
+                            let (popover, built) = AddPresetUi::build(tree, input, parent, &parts);
                             ui = Some(built);
                             popover
                         });
@@ -1578,7 +1584,7 @@ impl SeedBox {
     }
 }
 
-fn build_context_menu(tree: &mut Tree, input: &mut InputManager, parent: NodeId, p: OverlayColourProvider) {
+fn build_context_menu(tree: &mut Tree, input: &mut InputManager, parent: NodeId, p: OverlayColourProvider) -> crate::song_select::menu::MenuParts {
     let _ = p;
     // OsuContextMenu: hidden, `Alpha = 0`, closed
     let menu = named(tree, parent, "OsuContextMenu");
@@ -1606,6 +1612,7 @@ fn build_context_menu(tree: &mut Tree, input: &mut InputManager, parent: NodeId,
     tree.set_alpha(scroll.scrollbar, 1.0);
     let sub = tree.add(menu, Kind::Container);
     tree.set_name(sub, "Sub menu container");
+    crate::song_select::menu::MenuParts { menu, contents, background: b, scroll: scroll.root, scroll_content: scroll.content, items, scrollbar: scroll.scrollbar, submenu_container: sub }
 }
 
 /// `ThemeColours.ContextMenuBackground` of the oracle's dump (0.133, 0.188, 0.204)

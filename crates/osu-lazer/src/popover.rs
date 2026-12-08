@@ -257,6 +257,12 @@ impl PopoverContainer {
         tree.set_relative_size_axes(dismiss, Axes::BOTH);
         tree.set_width(dismiss, 1.0);
         tree.set_height(dismiss, 1.0);
+        Self::adopt(tree, input, root, content, dismiss)
+    }
+
+    /// A `PopoverContainer` over nodes that are already in the tree: `root`, its `content` and its `DismissOnMouseDownContainer` (a host that
+    /// builds the tree around the container before it knows it needs popovers).
+    pub fn adopt(tree: &mut Tree, input: &mut InputManager, root: NodeId, content: NodeId, dismiss: NodeId) -> PopoverContainer {
         tree.set_input(dismiss, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
         let dismissed = Rc::new(Cell::new(false));
         let d = dismissed.clone();
@@ -313,6 +319,9 @@ impl PopoverContainer {
     /// one is added to the dismiss container and shown.
     pub fn show_popover(&mut self, tree: &mut Tree, target: NodeId, build: impl FnOnce(&mut Tree, NodeId) -> Popover) {
         self.hide_popover(tree);
+        // framework: DismissOnMouseDownContainer acts on `CurrentPopover` at the mouse down; the one made now did not exist then (a click delivers its
+        // mouse down in the same frame as the click that opens the popover)
+        self.dismissed.set(false);
         let mut popover = build(tree, self.dismiss);
         popover.show(tree);
         self.current = Some(Current { target, popover });

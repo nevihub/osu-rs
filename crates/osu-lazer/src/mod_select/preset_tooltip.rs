@@ -7,7 +7,6 @@ use super::model::Mod;
 use super::parts::{add_tiny, PartsEnv};
 use super::presets::ModPreset;
 use crate::song_select::ui::font;
-use crate::text::osu_text_flow_add_text;
 use osu_ui::tooltip::Tooltip;
 use osu_ui::*;
 use std::any::Any;
@@ -23,24 +22,22 @@ pub(super) fn ordered_mods(mods: &[Mod]) -> Vec<&Mod> {
 /// lazer: `new ModPresetRow(mod)` under `parent`.
 pub(super) fn add_mod_preset_row(tree: &mut Tree, parent: NodeId, m: &Mod, env: &PartsEnv) -> NodeId {
     let p = env.provider;
-    let root = named(tree, parent, "ModPresetRow");
-    tree.set_relative_size_axes(root, Axes::X);
-    tree.set_width(root, 1.0);
-    tree.set_auto_size_axes(root, Axes::Y);
-    // Kind::FillFlow
-    let flow = tree.add(root, Kind::FillFlow);
+    // `ModPresetRow` is itself the vertical `FillFlowContainer`
+    let flow = tree.add(parent, Kind::FillFlow);
+    tree.set_type_name(flow, "ModPresetRow");
     tree.set_relative_size_axes(flow, Axes::X);
     tree.set_width(flow, 1.0);
     tree.set_auto_size_axes(flow, Axes::Y);
     tree.set_direction(flow, FillDirection::Vertical);
-    tree.set_spacing(flow, v2(0.0, 5.0));
+    tree.set_spacing(flow, v2(5.0, 5.0));
+    let root = flow;
 
     let header = tree.add(flow, Kind::FillFlow);
     tree.set_relative_size_axes(header, Axes::X);
     tree.set_width(header, 1.0);
     tree.set_auto_size_axes(header, Axes::Y);
     tree.set_direction(header, FillDirection::Horizontal);
-    tree.set_spacing(header, v2(7.0, 0.0));
+    tree.set_spacing(header, v2(7.0, 7.0));
 
     let tiny = add_tiny(tree, header, m.def, env, true);
     tree.set_scale(tiny.root, v2(0.6, 0.6));
@@ -60,25 +57,24 @@ pub(super) fn add_mod_preset_row(tree: &mut Tree, parent: NodeId, m: &Mod, env: 
     tree.set_auto_size_axes(settings_box, Axes::Y);
     tree.set_padding(settings_box, MarginPadding { left: 10.0, right: 10.0, ..MarginPadding::ZERO });
     tree.set_alpha(settings_box, if settings.is_empty() { 0.0 } else { 1.0 });
-    if !settings.is_empty() {
-        let labels = tree.add_text_flow(settings_box, "TextFlowContainer");
-        tree.set_text_flow_auto_size_axes(labels, Axes::BOTH);
-        tree.set_colour(labels.outer, ColourInfo::from_color4(p.content2()));
-        let values = tree.add_text_flow(settings_box, "TextFlowContainer");
-        tree.set_anchor(values.outer, Anchor::TOP_RIGHT);
-        tree.set_origin(values.outer, Anchor::TOP_RIGHT);
-        tree.set_text_flow_auto_size_axes(values, Axes::BOTH);
-        tree.set_text_anchor(values, Anchor::TOP_RIGHT);
-        tree.set_colour(values.outer, ColourInfo::from_color4(p.content1()));
-        let f = font(Typeface::Torus, 12.0, FontWeight::SemiBold);
-        for (i, (k, v)) in settings.iter().enumerate() {
-            if i > 0 {
-                tree.text_flow_new_line(labels, false);
-                tree.text_flow_new_line(values, false);
-            }
-            osu_text_flow_add_text(tree, labels, k, &f, None);
-            osu_text_flow_add_text(tree, values, v, &f, None);
+    let labels = tree.add_text_flow(settings_box, "TextFlowContainer");
+    tree.set_text_flow_auto_size_axes(labels, Axes::BOTH);
+    tree.set_colour(labels.outer, ColourInfo::from_color4(p.content2()));
+    let values = tree.add_text_flow(settings_box, "TextFlowContainer");
+    tree.set_anchor(values.outer, Anchor::TOP_RIGHT);
+    tree.set_origin(values.outer, Anchor::TOP_RIGHT);
+    tree.set_text_flow_auto_size_axes(values, Axes::BOTH);
+    tree.set_text_anchor(values, Anchor::TOP_RIGHT);
+    tree.set_colour(values.outer, ColourInfo::from_color4(p.content1()));
+    let f = font(Typeface::Torus, 12.0, FontWeight::SemiBold);
+    for (i, (k, v)) in settings.iter().enumerate() {
+        if i > 0 {
+            tree.text_flow_new_line(labels, false);
+            tree.text_flow_new_line(values, false);
         }
+        // a plain `TextFlowContainer` makes plain `SpriteText`s
+        tree.text_flow_add_text(labels, "SpriteText", k, &mut |tree, t| tree.set_font(t, f.clone()));
+        tree.text_flow_add_text(values, "SpriteText", v, &mut |tree, t| tree.set_font(t, f.clone()));
     }
     root
 }
@@ -164,7 +160,8 @@ impl Tooltip for ModPresetTooltip {
         tree.text_flow_clear(self.description_text);
         if !preset.description.is_empty() {
             tree.set_alpha(self.description_text.outer, 1.0);
-            osu_text_flow_add_text(tree, self.description_text, &preset.description, &font(Typeface::Torus, 16.0, FontWeight::Regular), None);
+            let f = font(Typeface::Torus, 16.0, FontWeight::Regular);
+            tree.text_flow_add_text(self.description_text, "SpriteText", &preset.description, &mut |tree, t| tree.set_font(t, f.clone()));
         } else {
             tree.set_alpha(self.description_text.outer, 0.0);
         }

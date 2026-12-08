@@ -11,13 +11,15 @@
 //! STRONG (read from the source, not compared with an oracle tree: the oracle's mod select has no preset column to click).
 
 use super::model::{Mod, ModType};
-use super::parts::{pad, PartsEnv};
+use super::parts::{orange0, orange1, pad, PartsEnv};
+use super::sheared_button::{ShearedButton, ShearedButtonCfg};
 use super::preset_tooltip::{add_mod_preset_row, ordered_mods};
 use super::presets::ModPreset;
 use crate::colour::from_hex;
 use crate::popover::Popover;
 use crate::report::{Pending, Reporter};
 use crate::results::scroll::Scroll;
+use crate::song_select::theme::OverlayColourProvider;
 use crate::song_select::ui::*;
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
 use crate::text_box_view::{TextBoxCfg, TextBoxView};
@@ -30,7 +32,6 @@ use std::rc::Rc;
 const CONTENT_WIDTH: f32 = 300.0;
 /// lazer: LabelledDrawable.CORNER_RADIUS
 const CORNER_RADIUS: f32 = 15.0;
-const SHEAR: f32 = 0.2;
 
 /// What a key did to the popover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,25 +55,14 @@ struct Field {
 struct PresetFields {
     fields: [Field; 2],
     focused: Cell<usize>,
-}
-
-/// Shared `ShearedButton` state for the popover action buttons.
-struct ShearedButtonState {
-    bg: NodeId,
-    label: NodeId,
-    hovered: Rc<Cell<bool>>,
-    clicked: Rc<Cell<bool>>,
-    shown_enabled: Cell<Option<bool>>,
-    shown_hover: Cell<bool>,
-    base_colour: Color4,
-    hover_colour: Color4,
-    text_colour: Color4,
+    /// frames left before the name box takes the focus (`ScheduleAfterChildren(() => ChangeFocus(nameTextBox))`)
+    focus_in: Cell<u8>,
 }
 
 /// `AddPresetPopover`'s parts and state.
 pub(super) struct AddPresetUi {
     fields: PresetFields,
-    create_btn: ShearedButtonState,
+    create_btn: ShearedButton,
 }
 
 /// `EditPresetPopover`'s parts and state.
@@ -81,8 +71,8 @@ pub(super) struct EditPresetUi {
     scroll: RefCell<Scroll>,
     scroll_content: NodeId,
     rows: RefCell<Vec<NodeId>>,
-    use_current_btn: ShearedButtonState,
-    save_btn: ShearedButtonState,
+    use_current_btn: ShearedButton,
+    save_btn: ShearedButton,
     saveable_mods: RefCell<Vec<Mod>>,
     parts: PartsEnv,
     original: ModPreset,
@@ -99,7 +89,7 @@ fn rel(tree: &mut Tree, n: NodeId, axes: Axes) {
 }
 
 /// lazer: `new LabelledTextBox { Label = ... }` (`padded = false`) under `parent`.
-fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, label: &str, focus: Rc<dyn Fn(&mut Tree)>) -> Field {
+fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, label: &str, focus: Rc<dyn Fn(&mut Tree)>, p: OverlayColourProvider) -> Field {
     let root = named(tree, parent, "LabelledTextBox");
     tree.set_relative_size_axes(root, Axes::X);
     tree.set_width(root, 1.0);
@@ -108,10 +98,10 @@ fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, 
     tree.set_origin(root, Anchor::TOP_CENTRE);
     tree.set_corner_radius(root, CORNER_RADIUS);
     tree.set_masking(root, true);
-    // no provider above the popover: `colourProvider?.Background4 ?? FromHex("1c2125")`
+    // `LabelledDrawable`: `colourProvider?.Background4` (the overlay's provider reaches its popovers)
     let bg = fill_box(tree, root);
     rel(tree, bg, Axes::BOTH);
-    tree.set_colour(bg, col(from_hex("1c2125")));
+    tree.set_colour(bg, col(p.background4()));
     let flow = tree.add(root, Kind::FillFlow);
     tree.set_relative_size_axes(flow, Axes::X);
     tree.set_width(flow, 1.0);
@@ -148,21 +138,23 @@ fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, 
     tree.set_origin(boxn, Anchor::CENTRE_RIGHT);
     tree.set_corner_radius(boxn, CORNER_RADIUS);
     tree.set_masking(boxn, true);
-    tree.set_border_colour(boxn, col(from_hex("66ccff")));
+    tree.set_border_colour(boxn, col(p.highlight1()));
     let view = TextBoxView::build(
         tree,
         boxn,
         TextBoxCfg {
-            font: font(Typeface::Torus, 16.0, FontWeight::Regular),
-            font_size: 16.0,
-            // `BackgroundUnfocused = Background5 ?? Black.Opacity(0.5)`, `BackgroundFocused = Background4 ?? Gray(0.3).Opacity(0.8)`
-            background: Color4::new(0.0, 0.0, 0.0, 0.5),
-            background_focused: Color4::new(0.3, 0.3, 0.3, 0.8),
-            selection_colour: from_hex("66ccff"),
-            commit_colour: from_hex("ff66ab"),
+            // `FontSize` is `TextContainer.DrawSize.Y`: 20 in a box of 40
+            font: font(Typeface::Torus, 20.0, FontWeight::Regular),
+            font_size: 20.0,
+            // `BackgroundUnfocused = Background5`, `BackgroundFocused = Background4`, `BackgroundCommit = Highlight1`, `selectionColour = Background1`,
+            // `Placeholder.Colour = Foreground1`
+            background: p.background5(),
+            background_focused: p.background4(),
+            selection_colour: p.background1(),
+            commit_colour: p.highlight1(),
             placeholder_text: String::new(),
-            placeholder_font: font(Typeface::Torus, 16.0, FontWeight::Regular),
-            placeholder_colour: Color4::new(1.0, 1.0, 1.0, 0.7),
+            placeholder_font: font(Typeface::Torus, 20.0, FontWeight::Regular),
+            placeholder_colour: p.foreground1(),
             placeholder_margin: 2.0,
             placeholder_type: None,
             placeholder_tween: false,
@@ -195,80 +187,19 @@ fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, 
     Field { view: RefCell::new(view), root: boxn }
 }
 
-fn build_sheared_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, label_text: &str, base_colour: Color4, hover_colour: Color4, text_colour: Color4) -> ShearedButtonState {
-    let btn = named(tree, parent, "ShearedButton");
-    tree.set_size(btn, v2(CONTENT_WIDTH, 50.0));
-    tree.set_anchor(btn, Anchor::TOP_RIGHT);
-    tree.set_origin(btn, Anchor::TOP_RIGHT);
-    tree.set_shear(btn, v2(SHEAR, 0.0));
-    let content = tree.add(btn, Kind::Container);
-    rel(tree, content, Axes::BOTH);
-    tree.set_anchor(content, Anchor::CENTRE);
-    tree.set_origin(content, Anchor::CENTRE);
-    tree.set_corner_radius(content, 7.0);
-    tree.set_masking(content, true);
-    let bg = fill_box(tree, content);
-    tree.set_colour(bg, col(base_colour));
-    let label_box = tree.add(content, Kind::Container);
-    tree.set_anchor(label_box, Anchor::CENTRE);
-    tree.set_origin(label_box, Anchor::CENTRE);
-    tree.set_auto_size_axes(label_box, Axes::BOTH);
-    tree.set_shear(label_box, v2(-SHEAR, 0.0));
-    let label = text(tree, label_box, label_text, font(Typeface::TorusAlternate, 17.0, FontWeight::Regular));
-    tree.set_colour(label, col(text_colour));
-    let hovered = Rc::new(Cell::new(false));
-    let clicked = Rc::new(Cell::new(false));
-    tree.set_input(btn, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    {
-        let (h, c) = (hovered.clone(), clicked.clone());
-        input.set_handler(
-            btn,
-            Box::new(move |_tree, _ctx, ev| match &ev.kind {
-                EventKind::Hover => {
-                    h.set(true);
-                    true
-                }
-                EventKind::HoverLost => {
-                    h.set(false);
-                    false
-                }
-                EventKind::Click { .. } => {
-                    c.set(true);
-                    true
-                }
-                EventKind::MouseDown { .. } => true,
-                _ => false,
-            }),
-        );
-    }
-    ShearedButtonState { bg, label, hovered, clicked, shown_enabled: Cell::new(None), shown_hover: Cell::new(false), base_colour, hover_colour, text_colour }
-}
-
-impl ShearedButtonState {
-    fn update(&self, tree: &mut Tree, enabled: bool) {
-        let hover = self.hovered.get();
-        if self.shown_enabled.get() != Some(enabled) || self.shown_hover.get() != hover {
-            self.shown_enabled.set(Some(enabled));
-            self.shown_hover.set(hover);
-            let mut c = self.base_colour;
-            if !enabled {
-                c = Color4::new(c.r * 0.5, c.g * 0.5, c.b * 0.5, c.a);
-            } else if hover {
-                c = self.hover_colour;
-            }
-            tree.set_colour(self.bg, col(c));
-            let l = self.text_colour;
-            tree.set_colour(self.label, col(if enabled { l } else { Color4::new(l.r, l.g, l.b, 0.6) }));
-        }
-    }
-
-    fn take_click(&self, enabled: bool) -> bool {
-        self.clicked.replace(false) && enabled
-    }
+/// lazer: a `ShearedButton { Anchor = TopRight, Origin = TopRight, Width = content_width, Text = ..., DarkerColour, LighterColour, TextColour }`
+fn build_sheared_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, label_text: &str, dark: Color4, light: Color4, parts: &PartsEnv) -> ShearedButton {
+    let btn = ShearedButton::build(tree, input, parent, ShearedButtonCfg { type_name: "ShearedButton", text: label_text, text_size: 17.0, sheared: true, click_sounds: true }, parts);
+    tree.set_width(btn.root, CONTENT_WIDTH);
+    tree.set_anchor(btn.root, Anchor::TOP_RIGHT);
+    tree.set_origin(btn.root, Anchor::TOP_RIGHT);
+    btn.set_colours(Some(dark), Some(light), Some(parts.provider.background6()));
+    btn.first_update_is_final();
+    btn
 }
 
 impl PresetFields {
-    fn build<T: 'static>(tree: &mut Tree, input: &mut InputManager, flow: NodeId, slot: &Rc<RefCell<Option<Rc<T>>>>, get_fields: fn(&T) -> &PresetFields, initial_name: &str, initial_desc: &str) -> PresetFields {
+    fn build<T: 'static>(tree: &mut Tree, input: &mut InputManager, flow: NodeId, slot: &Rc<RefCell<Option<Rc<T>>>>, get_fields: fn(&T) -> &PresetFields, (initial_name, initial_desc): (&str, &str), p: OverlayColourProvider) -> PresetFields {
         let focus_on = |i: usize| -> Rc<dyn Fn(&mut Tree)> {
             let slot = slot.clone();
             Rc::new(move |tree: &mut Tree| {
@@ -277,15 +208,15 @@ impl PresetFields {
                 }
             })
         };
-        let name = labelled_text_box(tree, input, flow, "Name", focus_on(0));
-        let desc = labelled_text_box(tree, input, flow, "Description", focus_on(1));
+        let name = labelled_text_box(tree, input, flow, "Name", focus_on(0), p);
+        let desc = labelled_text_box(tree, input, flow, "Description", focus_on(1), p);
         if !initial_name.is_empty() {
             name.view.borrow_mut().set_text(tree, initial_name, &mut Pending::default());
         }
         if !initial_desc.is_empty() {
             desc.view.borrow_mut().set_text(tree, initial_desc, &mut Pending::default());
         }
-        PresetFields { fields: [name, desc], focused: Cell::new(0) }
+        PresetFields { fields: [name, desc], focused: Cell::new(0), focus_in: Cell::new(0) }
     }
 
     /// `ChangeFocus(box)`: the box that had the focus commits (`CommitOnFocusLost`).
@@ -342,6 +273,14 @@ impl PresetFields {
     }
 
     fn update(&self, tree: &mut Tree, now: f64) {
+        match self.focus_in.get() {
+            0 => {}
+            1 => {
+                self.focus_in.set(0);
+                self.focus(tree, 0);
+            }
+            n => self.focus_in.set(n - 1),
+        }
         for f in &self.fields {
             let focused = f.view.borrow().has_focus();
             tree.set_border_thickness(f.root, if focused { 3.0 } else { 0.0 });
@@ -356,9 +295,9 @@ impl PresetFields {
     }
 }
 
-fn build_popover_shell(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> (Popover, NodeId) {
+fn build_popover_shell(tree: &mut Tree, parent: NodeId, type_name: &'static str, p: OverlayColourProvider) -> (Popover, NodeId) {
     // OsuPopover: `colourProvider?.Background4 ?? colours.GreySeaFoamDarker`, content padding 20
-    let popover = Popover::build(tree, parent, type_name, MarginPadding::all(20.0), from_hex("1e2422"));
+    let popover = Popover::build(tree, parent, type_name, MarginPadding::all(20.0), p.background4());
     // `Body.BorderThickness = 3; Body.BorderColour = Orange1`
     tree.set_border_thickness(popover.body, 3.0);
     tree.set_border_colour(popover.body, col(from_hex("ffd966")));
@@ -383,16 +322,17 @@ fn build_button_flow(tree: &mut Tree, flow: NodeId) -> NodeId {
 
 impl AddPresetUi {
     /// `new AddPresetPopover(button)` under `parent` (the container's dismiss layer): the popover and its state.
-    pub(super) fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId) -> (Popover, Rc<AddPresetUi>) {
-        let (popover, flow) = build_popover_shell(tree, parent, "AddPresetPopover");
+    pub(super) fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, parts: &PartsEnv) -> (Popover, Rc<AddPresetUi>) {
+        let (popover, flow) = build_popover_shell(tree, parent, "AddPresetPopover", parts.provider);
         let slot: Rc<RefCell<Option<Rc<AddPresetUi>>>> = Rc::default();
-        let fields = PresetFields::build(tree, input, flow, &slot, |u| &u.fields, "", "");
+        let fields = PresetFields::build(tree, input, flow, &slot, |u| &u.fields, ("", ""), parts.provider);
         let button_flow = build_button_flow(tree, flow);
-        let create_btn = build_sheared_button(tree, input, button_flow, "Add preset", from_hex("ffd966"), from_hex("ffe699"), from_hex("1a171f"));
+        let create_btn = build_sheared_button(tree, input, button_flow, "Add preset", orange1(), orange0(), parts);
         let ui = Rc::new(AddPresetUi { fields, create_btn });
         *slot.borrow_mut() = Some(ui.clone());
         // the owner's `ScheduleAfterChildren(() => ChangeFocus(nameTextBox))`
-        ui.fields.focus(tree, 0);
+        // shortcut: two frames after the popover shows (the oracle's first `DisplayAt` lands 4 ms after ours at one), when lazer's order is read
+        ui.fields.focus_in.set(2);
         (popover, ui)
     }
 
@@ -439,9 +379,9 @@ impl AddPresetUi {
 impl EditPresetUi {
     /// `new EditPresetPopover(preset)` under `parent`: the popover and its state.
     pub(super) fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, preset: ModPreset, parts: &PartsEnv) -> (Popover, Rc<EditPresetUi>) {
-        let (popover, flow) = build_popover_shell(tree, parent, "EditPresetPopover");
+        let (popover, flow) = build_popover_shell(tree, parent, "EditPresetPopover", parts.provider);
         let slot: Rc<RefCell<Option<Rc<EditPresetUi>>>> = Rc::default();
-        let fields = PresetFields::build(tree, input, flow, &slot, |u| &u.fields, &preset.name, &preset.description);
+        let fields = PresetFields::build(tree, input, flow, &slot, |u| &u.fields, (&preset.name, &preset.description), parts.provider);
 
         // lazer: Container { RelativeSizeAxes = X, Height = 100, CornerRadius = 10, Masking = true }
         let mods_box = tree.add(flow, Kind::Container);
@@ -464,8 +404,8 @@ impl EditPresetUi {
         tree.set_spacing(scroll_content, v2(7.0, 7.0));
 
         let button_flow = build_button_flow(tree, flow);
-        let use_current_btn = build_sheared_button(tree, input, button_flow, "Use current mods", from_hex("66ccff"), from_hex("99ddff"), parts.provider.background6());
-        let save_btn = build_sheared_button(tree, input, button_flow, "Save", from_hex("ffd966"), from_hex("ffe699"), parts.provider.background6());
+        let use_current_btn = build_sheared_button(tree, input, button_flow, "Use current mods", from_hex("66ccff"), from_hex("99ddff"), parts);
+        let save_btn = build_sheared_button(tree, input, button_flow, "Save", orange1(), orange0(), parts);
 
         let saveable_mods = preset.mods.clone();
         let ui = Rc::new(EditPresetUi {
@@ -482,7 +422,8 @@ impl EditPresetUi {
         ui.rebuild_rows(tree);
         *slot.borrow_mut() = Some(ui.clone());
         // the owner's `ScheduleAfterChildren(() => ChangeFocus(nameTextBox))`
-        ui.fields.focus(tree, 0);
+        // shortcut: two frames after the popover shows (the oracle's first `DisplayAt` lands 4 ms after ours at one), when lazer's order is read
+        ui.fields.focus_in.set(2);
         (popover, ui)
     }
 

@@ -98,7 +98,9 @@ impl ContextMenu {
                 if matches!(ev.kind, EventKind::FocusLost { .. }) {
                     st.open.set(false);
                 }
-                false
+                // shortcut: the menu blocks the hover of what lies under it (the oracle's panel under an open menu is not hovered, no tooltip),
+                // when `Menu.OnHover` is read
+                matches!(ev.kind, EventKind::Hover)
             }),
         );
         ContextMenu { parts, state, rows: Vec::new(), foregrounds: Vec::new(), shown: Cell::new(None), target_height: Cell::new(0.0), playback: Default::default() }
@@ -285,6 +287,11 @@ impl ContextMenu {
         if self.shown.get() != Some(open) {
             self.shown.set(Some(open));
             let menu = self.parts.menu;
+            // shortcut: a closed menu leaves the input queues at once (a `VisibilityContainer`'s `PropagatePositionalInputSubTree`: the oracle's
+            // hovered item loses its hover within 100 ms of the click), when the source of that is read
+            let mut props = tree.node(menu).input;
+            props.propagate_input = open;
+            tree.set_input(menu, props);
             if open {
                 tree.apply_op(menu, Op::FadeIn { duration: FADE_DURATION, easing: Easing::OutQuint });
                 tree.apply_op(menu, Op::ResizeHeightTo { height: self.target_height.get(), duration: RESIZE_DURATION, easing: Easing::OutQuint });
@@ -298,6 +305,13 @@ impl ContextMenu {
                 tree.add_delay(menu, -(DELAY_BEFORE_FADE_OUT + FADE_DURATION), false);
             }
         }
+    }
+
+    /// Closes the menu (its items stay): `Menu.Close`.
+    pub fn close(&self, tree: &mut Tree) {
+        self.state.open.set(false);
+        self.state.chosen.set(None);
+        self.update(tree);
     }
 
     pub fn is_open(&self) -> bool {
