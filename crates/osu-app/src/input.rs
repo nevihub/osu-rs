@@ -11,7 +11,7 @@ use osu_core::{HitObjectKind, NestedKind, PlayableBeatmap};
 pub struct InputFrame {
     /// Latest mouse position in playfield coordinates (osu! pixels). Meaningful when `mouse_seen`.
     pub cursor: [f32; 2],
-    /// True once the mouse has moved over the window; until then the auto cursor is shown.
+    /// True once the mouse has moved over the window; until then only the watch/offscreen paths show the auto cursor (a live play seeds it: `seed_pointer`).
     pub mouse_seen: bool,
     pub z: bool,
     pub x: bool,
@@ -20,6 +20,16 @@ pub struct InputFrame {
 }
 
 impl InputFrame {
+    /// A live play starts with the cursor where the player's pointer already is (`at`, playfield coordinates), so it never falls back to
+    /// the auto cursor that glides along the objects. Does nothing once a mouse move arrived.
+    /// lazer: the gameplay cursor is the OS cursor (`GameplayCursorContainer`); only Auto, Autopilot or a replay move it by themselves.
+    pub fn seed_pointer(&mut self, at: [f32; 2]) {
+        if !self.mouse_seen {
+            self.cursor = at;
+            self.mouse_seen = true;
+        }
+    }
+
     /// True while any of the four hit buttons is down.
     pub fn any_button(&self) -> bool {
         self.z || self.x || self.mouse_left || self.mouse_right

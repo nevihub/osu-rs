@@ -111,6 +111,25 @@ fn a_burst_of_moves_keeps_the_first_and_the_last_position() {
 }
 
 #[test]
+fn a_live_play_without_input_keeps_the_cursor_still_and_misses() {
+    let map = map();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let mut feeder = Feeder::new();
+    let mut input = InputFrame::default();
+    assert!(!input.mouse_seen);
+    // The app seeds the pointer's position before the first pass of a live play.
+    input.seed_pointer([100.0, 120.0]);
+    frames(&mut feeder, &mut play, &input, 0.0, 12_000.0);
+    assert_eq!((input.cursor, input.mouse_seen), ([100.0, 120.0], true), "no input: the cursor stays at the pointer");
+    // A later seed never moves it; the objects are missed, none hit.
+    input.seed_pointer([5.0, 5.0]);
+    assert_eq!(input.cursor, [100.0, 120.0]);
+    let judged: Vec<_> = (0..map.objects.len()).filter(|&i| map.objects[i].start_time < 11_000.0).filter_map(|i| play.result(i)).collect();
+    assert!(judged.len() >= 3, "objects were judged");
+    assert!(judged.iter().all(|r| matches!(r.kind, Mark::Miss)), "all misses");
+}
+
+#[test]
 fn an_event_that_arrives_late_is_judged_at_the_time_the_judge_reached() {
     let map = map();
     let mut play = PlayMode::new(Arc::clone(&map));

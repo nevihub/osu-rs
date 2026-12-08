@@ -9,7 +9,7 @@ use crate::playfield::{spinner_state, Playfield};
 use osu_core::HitObjectKind;
 
 const SPINNER_CURSOR_RADIUS: f32 = 50.0;
-const CENTRE: [f32; 2] = [256.0, 192.0];
+pub const CENTRE: [f32; 2] = [256.0, 192.0];
 const GLIDE_MS: f64 = 400.0;
 
 fn smooth(x: f64) -> f64 {
