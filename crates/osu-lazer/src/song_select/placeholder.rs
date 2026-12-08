@@ -2,12 +2,20 @@
 //!
 //! lazer: osu.Game/Screens/Select/NoResultsPlaceholder.cs
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use super::criteria::FilterCriteria;
-use super::screen::Env;
 use super::ui::{font, named};
 use crate::hud::util::osu_text;
 use crate::text::osu_text_flow_add_text;
 use osu_ui::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    ClearSearch,
+    ResetStarDifficulty,
+}
 
 pub struct NoResultsPlaceholder {
     pub root: NodeId,
@@ -15,13 +23,14 @@ pub struct NoResultsPlaceholder {
     flow: NodeId,
     text_flow: TextFlow,
     shown: bool,
-    /// the lines `updateText` writes for the current criteria
-    pub lines: Vec<String>,
+    link_colour: Color4,
+    links: Rc<RefCell<Vec<(NodeId, Action)>>>,
+    pending: Rc<Cell<Option<Action>>>,
 }
 
 impl NoResultsPlaceholder {
     /// lazer: NoResultsPlaceholder.load
-    pub fn build(tree: &mut Tree, _input: &mut InputManager, parent: NodeId, _env: &Env) -> NoResultsPlaceholder {
+    pub fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, link_colour: Color4) -> NoResultsPlaceholder {
         let root = named(tree, parent, "NoResultsPlaceholder");
         tree.set_relative_size_axes(root, Axes::BOTH);
         tree.set_anchor(root, Anchor::CENTRE);
@@ -56,7 +65,23 @@ impl NoResultsPlaceholder {
         tree.set_relative_size_axes(text_flow.outer, Axes::X);
         tree.set_text_flow_auto_size_axes(text_flow, Axes::Y);
         tree.set_type_name(text_flow.inner, "LinkFlow");
-        NoResultsPlaceholder { root, icon, flow, text_flow, shown: false, lines: Vec::new() }
+        let links = Rc::new(RefCell::new(Vec::<(NodeId, Action)>::new()));
+        let pending = Rc::new(Cell::new(None));
+        let hit_links = Rc::clone(&links);
+        let clicked = Rc::clone(&pending);
+        input.set_handler(root, Box::new(move |tree, _, event| {
+            if !matches!(event.kind, EventKind::Click { button: MouseButton::Left, .. }) {
+                return false;
+            }
+            for &(node, action) in hit_links.borrow().iter() {
+                if tree.contains(node, event.mouse_position) {
+                    clicked.set(Some(action));
+                    return true;
+                }
+            }
+            false
+        }));
+        NoResultsPlaceholder { root, icon, flow, text_flow, shown: false, link_colour, links, pending }
     }
 
     pub fn is_shown(&self) -> bool {
@@ -69,6 +94,7 @@ impl NoResultsPlaceholder {
             return;
         }
         self.shown = shown;
+        tree.set_input(self.root, InputProps { handle_positional_input: shown, ..InputProps::DEFAULT });
         if shown {
             // a shown placeholder is auto sized again
             tree.set_auto_size_axes(self.flow, Axes::Y);
@@ -78,48 +104,87 @@ impl NoResultsPlaceholder {
         }
     }
 
-    /// lazer: NoResultsPlaceholder.updateText for the local library: the bounce, the fade of the text and the lines for the criteria.
-    ///
-    /// shortcut: the links ("clearing", "removing", "enabling", "searching online") are plain text, the bullet point is a "\u{2022} " word instead of the
-    /// `FontAwesome.Solid.Circle` icon, and the first run setup suggestion is left out (no overlay); upgrade with a link sprite and the icon glyph.
-    /// `library_empty`: the library holds no beatmap set at all (lazer: `beatmaps.QueryBeatmapSet(...) == null`).
-    pub fn set_filter(&mut self, tree: &mut Tree, filter: &FilterCriteria, library_empty: bool) {
-        self.lines.clear();
-        if library_empty {
-            // lazer: "Consider running the \"First Run Setup\" to download or import some beatmaps!"
-            // shortcut: lazer links to its First Run Setup overlay (online, not ported); the line names this client's drag and drop instead, replace if an import screen is ported
-            self.lines.push(String::new());
-            self.lines.push("\u{2022} Drop .osz beatmap files on this window to import them.".to_string());
-        } else {
-            self.lines.push("No beatmaps match your current filter criteria.".to_string());
-            self.lines.push(String::new());
-            if !filter.search_text().is_empty() {
-                self.lines.push("\u{2022} Try clearing your current search criteria.".to_string());
-            }
-        }
-        if !filter.search_text().is_empty() {
-            self.lines.push(format!("\u{2022} Try searching online for \"{}\".", filter.search_text()));
-        }
+    pub(super) fn take_action(&self) -> Option<Action> {
+        self.pending.take()
+    }
+
+    // lazer: NoResultsPlaceholder.cs NoResultsPlaceholder.updateText
+    pub(super) fn set_filter(&mut self, tree: &mut Tree, filter: &FilterCriteria, library_empty: bool) {
         // this.ScaleTo(0.9f).ScaleTo(1f, 1000, Easing.OutQuint)
         tree.set_scale(self.root, v2(0.9, 0.9));
         tree.apply_op(self.root, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 1000.0, easing: Easing::OutQuint });
         // textFlow.FadeInFromZero(800, Easing.OutQuint)
         tree.set_alpha(self.text_flow.outer, 0.0);
         tree.apply_op(self.text_flow.outer, Op::FadeTo { alpha: 1.0, duration: 800.0, easing: Easing::OutQuint });
+        self.links.borrow_mut().clear();
         tree.text_flow_clear(self.text_flow);
         let f = font(Typeface::Torus, 16.0, FontWeight::Regular);
-        for (i, line) in self.lines.clone().iter().enumerate() {
-            if i > 0 {
-                tree.text_flow_new_line(self.text_flow, true);
+        let add_text = |tree: &mut Tree, text: &str| osu_text_flow_add_text(tree, self.text_flow, text, &f, None);
+        if library_empty {
+            add_text(tree, "\u{2022} Drop .osz beatmap files on this window to import them.");
+            return;
+        }
+
+        add_text(tree, "No beatmaps match your current filter criteria.");
+        tree.text_flow_new_line(self.text_flow, true);
+        let add_suggestion = |tree: &mut Tree, label: &str, details: &str, action| {
+            tree.text_flow_new_line(self.text_flow, false);
+            add_text(tree, "\u{2022} Try ");
+            for node in add_text(tree, label) {
+                tree.set_colour(node, ColourInfo::from_color4(self.link_colour));
+                self.links.borrow_mut().push((node, action));
             }
-            if !line.is_empty() {
-                osu_text_flow_add_text(tree, self.text_flow, line, &f, None);
-            }
+            add_text(tree, details);
+        };
+        if !filter.search_text().is_empty() {
+            add_suggestion(tree, "clearing", " your current search criteria.", Action::ClearSearch);
+        }
+        let user_stars = &filter.user_star_difficulty;
+        if user_stars.has_filter() {
+            let lower = user_stars.min.unwrap_or_default();
+            let upper = user_stars.max.map_or_else(|| "\u{221e}".to_owned(), |upper| format!("{upper:.1}"));
+            add_suggestion(tree, "removing", &format!(" the {lower:.1} - {upper} star difficulty filter."), Action::ResetStarDifficulty);
         }
     }
 
     #[allow(dead_code)]
     fn parts(&self) -> (NodeId, NodeId, TextFlow) {
         (self.icon, self.flow, self.text_flow)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_suggestions_dispatch_only_their_own_action() {
+        let mut tree = Tree::new();
+        let mut input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, v2(800.0, 600.0));
+        let mut placeholder = NoResultsPlaceholder::build(&mut tree, &mut input, root, Color4::WHITE);
+        let mut filter = FilterCriteria::new();
+        filter.apply_queries("unmatched");
+        filter.user_star_difficulty.min = Some(9.0);
+        placeholder.set_filter(&mut tree, &filter, false);
+        placeholder.set_shown(&mut tree, true);
+        let links = placeholder.links.borrow().clone();
+        assert_eq!(links.len(), 2);
+        for (node, _) in &links {
+            tree.set_size(*node, v2(60.0, 20.0));
+        }
+        tree.set_clock_time(ClockId(0), 1000.0);
+        tree.update();
+        for ((node, _), expected) in links.into_iter().zip([Action::ClearSearch, Action::ResetStarDifficulty]) {
+            let at = tree.to_screen_space(node, v2(1.0, 1.0));
+            input.update(&mut tree, 1000.0, &[Input::MouseMove(at), Input::MouseButton(MouseButton::Left, true), Input::MouseButton(MouseButton::Left, false)]);
+            assert_eq!(placeholder.take_action(), Some(expected));
+        }
+
+        filter.apply_queries("stars>9");
+        filter.user_star_difficulty = Default::default();
+        placeholder.set_filter(&mut tree, &filter, false);
+        assert!(placeholder.links.borrow().is_empty(), "a typed star query is separate from the user star bounds");
     }
 }

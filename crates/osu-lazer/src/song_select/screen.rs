@@ -252,7 +252,8 @@ impl SongSelectScreen {
         let carousel_top = FILTER_HEIGHT_FROM_SCREEN_TOP + 5.0;
         tree.set_padding(padded, MarginPadding { top: carousel_top, bottom: 5.0, ..MarginPadding::default() });
         let view = CarouselView::new(tree, input, padded, &env.glyphs, &env.circulars, &env.hover_playback, env.provider);
-        let placeholder = NoResultsPlaceholder::build(tree, input, padded, env);
+        // lazer: DrawableLinkCompiler.cs DrawableLinkCompiler.load uses the overlay's Light2 colour.
+        let placeholder = NoResultsPlaceholder::build(tree, input, padded, env.provider.light2());
         let filter = FilterControl::build(tree, input, right, env);
 
         // SkinnableContainer(GlobalSkinnableContainers.SongSelect), ModSpeedHotkeyHandler, SongSelectTouchInputDetector
@@ -457,6 +458,12 @@ impl SongSelectScreen {
         self.clock += dt;
         self.last_dt = dt;
         self.wedge.update(tree, self.clock);
+        // lazer: SongSelect.cs SongSelect.load, NoResultsPlaceholder.cs NoResultsPlaceholder.updateText
+        match self.placeholder.take_action() {
+            Some(super::placeholder::Action::ClearSearch) => self.filter.set_search_text(tree, ""),
+            Some(super::placeholder::Action::ResetStarDifficulty) => self.filter.reset_star_difficulty(tree),
+            None => {}
+        }
         // the criteria the controls made
         if self.filter.take_dirty() {
             // lazer: criteriaChanged: the first filter is immediate, later ones wait `filter_delay`

@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 109, PORTED 109, PARTIAL 38, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 110, PORTED 112, PARTIAL 34, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 42.6 % (109 of 256). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 43.0 % (110 of 256). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -108,7 +108,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Mod: Accuracy Challenge | PROVEN | `golden_judge.rs` against `*.AC.*`, `AC-std97`, `AC-max999` (`stacks`, `repeat_sliders`; auto, aim, mixed) |
 | Mod: Perfect | PROVEN | `golden_judge.rs` against `mods-proof/{stacks,repeat_sliders,spinner_heavy}.PF.{auto,mixed}` (judgements, score, health and the `would_fail` judgement and time) |
 | Mod: No Fail | PROVEN | `golden_judge.rs` against `mods-proof/*.NF.{auto,mixed}`. Fix found: the score multiplier 0.5 was missing (lazer 500000, ours 1000000 on the auto play); `osu_core::Mods` now carries `no_fail` and `blinds` for it and the app sets them from its extras |
-| Mod: Sudden Death | PARTIAL | judgements and `would_fail` PROVEN: `golden_judge.rs` against `mods-proof/*.SD.*` and `*.SDT.*` (`SD:FailOnSliderTail=true`, ported in `health.rs`; `--mods SD:FailOnSliderTail=true` plays it). The mod screen cannot set it: `osu_menu::PlayOptions` has no field for it (proposal for osu-menu) |
+| Mod: Sudden Death | PROVEN | judgements and `would_fail`: `golden_judge.rs` against `mods-proof/*.SD.*` and `*.SDT.*` (`SD:FailOnSliderTail=true`, ported in `health.rs`); the mod screen sets Fail on slider tail (`lazer_mods.rs` test `sudden_death_slider_tail_setting_reaches_play_and_round_trips`) |
 | Mod: Spun Out | PROVEN | `golden_judge.rs` against `*.SO.{auto,spinners,mixed}` (`spinner_heavy`, `stacks`, `catmull`) |
 | Mod: Strict Tracking | PROVEN | `golden_judge.rs` against `*.ST.{auto,sliders,aim,mixed}` and `HD+ST` (4 maps) |
 | Mod: Single Tap | PROVEN | `golden_judge.rs` against `*.SG.{auto,timing,notelock,mixed}` |
@@ -199,7 +199,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Mod display | PROVEN | `osu-lazer/tests/it/hud_pixels.rs` the Argon `mods` region, the Triangles `mod_shape` and `mod_icon` regions and the three tree tests, with one mod (Autoplay); a second mod is not in the fixture (`hud/mods.rs` shortcut: second change scheduled differently, so that case stays unchecked) |
 | Rolling counters | PROVEN | `hud_anim.rs` for the settled values, and the oracle compares `osu-lazer/tests/it/hud_pixels.rs` `argon_hud_tree_matches_oracle`, `triangles_hud_tree_matches_oracle`, `classic_hud_tree_matches_oracle` (every node, the score, accuracy and combo texts at t=6700 and t=9000, mid-roll, included; no node excluded but the host-scripted pp text) and the pixel regions at all 8 snapshots (`argon_hud_regions_match_oracle_when_settled`, `triangles_hud_regions_match_oracle`, `classic_hud_regions_match_oracle_when_settled`). Also the Triangles score text at each of 58 oracle frames (every 8 ms from gameplay 5992 to 6448, 1000 ms rolls, five overlapping rolls): all 58 equal (`hud_check --golden <series>`; the series is not kept as a golden). The cause of the old 1 to 18 point misfit was the check's feed, not the roll: `hud_check` judged the replay at 16 ms host steps (`run_replay_observed`) while the oracle's `player` target steps 4 ms, so a time-based result (a slider tick) reached the HUD one host frame late (oracle: the 5100 total at host frame 6280, ours at 6284). lazer: `RollingCounter.TransformCount` -> `Transformable.TransformTo`, start = `TransformStartTime` = `Clock.CurrentTime` of the counter in the frame the bindable changed (`TargetGroupingTransformTracker.UpdateTransforms` reads the start value at that start, `u.Apply(t.StartTime)`), exactly what `hud::overlay::pre_update` did |
 | HUD visibility mode | PORTED | `settings/sections.rs` ("HUD overlay visibility mode") |
-| Gameplay leaderboard | PARTIAL | `hud/leaderboard.rs:100`: "`OsuSetting.GameplayLeaderboard` (default true) is taken as on" |
+| Gameplay leaderboard | PORTED | `hud/leaderboard.rs` follows `OsuSetting.GameplayLeaderboard`; known gap: its fade freezes while paused |
 | Performance feed | PARTIAL | `hud/feed.rs:38`: "performance points need lazer's `OsuPerformanceCalculator` ... the host supplies the number" |
 | Spectator list | OUT | online |
 | HUD fade-in | PARTIAL | `hud/overlay.rs:302`: "the fade-in is taken as done (a HUD built mid-play shows at once)" |
@@ -261,7 +261,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Increase first object visibility | PROVEN | `settings_effects.rs` (`first-object-vis-off.json`) |
 | Setting: Cursor ripples | PROVEN | `settings_effects.rs` `cursor_ripples_on_match_lazer` (`cursor-ripples/ripples-on.json`) |
 | Setting: Always show key overlay | PORTED | `settings/sections.rs` |
-| Setting: Always show gameplay leaderboard | PARTIAL | `hud/leaderboard.rs:100` (taken as on) |
+| Setting: Always show gameplay leaderboard | PORTED | settings slice compares it against the oracle (`settings_slice.rs`) |
 | Setting: Always show hold for menu button | PORTED | `settings/sections.rs` |
 | Setting: Require holding key to pause gameplay | PORTED | `settings/sections.rs` |
 | Setting: Show replay settings overlay | PORTED | `settings/sections.rs` |
@@ -300,7 +300,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Screen scaling | PROVEN | `screen_scaling.rs` (`ui-scaling/{mode}.json`) |
 | Setting: UI scaling | PARTIAL | `settings/sections.rs` (label only; `UI scaling` has one reference) |
 | Setting: Screenshot format | PORTED | `settings/sections.rs`; `lazer_settings.rs` |
-| Setting: Show menu cursor in screenshots | PARTIAL | `settings/sections.rs` (label); the frame is taken with the cursor hidden (commit c8700e9) |
+| Setting: Show menu cursor in screenshots | PORTED | `screenshot.rs` follows the setting; known gap: the cursor over paused gameplay |
 | Setting: Output device | PARTIAL | commit b316f14: "the output device list has only Default" |
 | Setting: Exclusive audio mode | PORTED | `settings/sections.rs` |
 | Setting: Use legacy audio mode | PORTED | `settings/sections.rs` |

@@ -130,6 +130,8 @@ pub struct PlayOptions {
     /// No Fail (never fail, even with the fail rule on), Sudden Death and Perfect (fail on a break / on anything but the best result)
     pub no_fail: bool,
     pub sudden_death: bool,
+    /// Also fail on a missed slider tail when Sudden Death is selected.
+    pub sudden_death_slider_tail: bool,
     pub perfect: bool,
     /// lazer: `ModFailCondition.Restart` ("Restart on fail") of Sudden Death (default off) and of Perfect (default on)
     pub sudden_death_restart: bool,
@@ -172,6 +174,7 @@ impl Default for PlayOptions {
             flashlight_follow_delay: 120.0,
             no_fail: false,
             sudden_death: false,
+            sudden_death_slider_tail: false,
             perfect: false,
             sudden_death_restart: false,
             perfect_restart: true,

@@ -46,7 +46,7 @@ impl ModExtras {
             }),
             no_fail: o.no_fail,
             sudden_death: o.sudden_death,
-            sudden_death_slider_tail: false,
+            sudden_death_slider_tail: o.sudden_death_slider_tail,
             perfect: o.perfect,
             restart_on_fail: o.sudden_death && o.sudden_death_restart || o.perfect && o.perfect_restart,
             nightcore: o.nightcore,

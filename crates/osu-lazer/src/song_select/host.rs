@@ -60,6 +60,8 @@ pub enum HostEvent {
     ClearScores(Rc<str>),
     /// the song select collection filter changed (`OsuSetting.SongSelectCollectionFilter`: collection GUID, or `""` for "All beatmaps")
     CollectionFilterChanged(String),
+    /// the song select star difficulty bounds changed (`OsuSetting.DisplayStarsMinimum` / `DisplayStarsMaximum`)
+    StarBoundsChanged(f64, f64),
 }
 
 /// lazer: ScalingContainer scale: `DrawSizePreservingFillContainer` with a 1366 x 768 target fills the window.
@@ -405,6 +407,11 @@ impl SongSelectHost {
     /// Sets the persisted collection filter ID (`OsuSetting.SongSelectCollectionFilter`, `""` for "All beatmaps").
     pub fn set_collection_filter(&mut self, id: &str) {
         self.screen.filter.set_collection_filter(&mut self.tree, id);
+    }
+
+    /// Sets the persisted star difficulty bounds (`OsuSetting.DisplayStarsMinimum` / `DisplayStarsMaximum`).
+    pub fn set_star_bounds(&mut self, min: f64, max: f64) {
+        self.screen.filter.set_star_difficulty(&mut self.tree, min, max);
     }
 
     /// The user's collections for the filter's collection dropdown.
@@ -866,6 +873,9 @@ impl SongSelectHost {
         }
         if let Some(id) = self.screen.filter.take_collection_filter_change() {
             out.push(HostEvent::CollectionFilterChanged(id));
+        }
+        if let Some((min, max)) = self.screen.filter.take_star_bounds_change() {
+            out.push(HostEvent::StarBoundsChanged(min, max));
         }
         out
     }

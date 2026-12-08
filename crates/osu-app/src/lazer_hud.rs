@@ -519,6 +519,8 @@ impl LazerHud {
         // lazer: GameplayScoreCounter's scoreDisplayMode binding (the setting can change under the open settings overlay)
         b.hud.set_score_display_classic(&mut self.tree, crate::settings::classic_score());
         b.hud.set_fade_playfield(&mut self.tree, crate::settings::fade_playfield());
+        // lazer: SoloPlayer.cs SoloPlayer and ReplayPlayer.cs ReplayPlayer enable ShowLeaderboard.
+        b.hud.gameplay_leaderboard.set_visibility(&mut self.tree, crate::settings::gameplay_leaderboard(), true, false);
         b.hud.hold.update(&mut self.tree, &v.hold, std::time::Instant::now());
         b.hud.frame(&mut self.tree, &HudFrame { time: v.t, state, cursor: v2(p[0], p[1]), judgements: &self.judgements });
     }

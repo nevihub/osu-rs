@@ -36,6 +36,7 @@ pub struct GameplayLeaderboard {
     pub root: NodeId,
     pub flow: NodeId,
     score: LeaderboardScore,
+    visible: bool,
 }
 
 /// `DrawableGameplayLeaderboardScore`
@@ -96,10 +97,18 @@ impl GameplayLeaderboard {
         fill_parent(tree, scroll);
         tree.set_width(root, 260.0 + x_offset);
         tree.set_height(root, 300.0);
-        // updateState (LoadComplete): `Flow.FadeTo(ShowLeaderboard && (configVisibility || AlwaysShown) ? 1 : 0, 100, OutQuint)`
-        // shortcut: `OsuSetting.GameplayLeaderboard` (default true) is taken as on
-        tree.apply_op(flow, Op::FadeTo { alpha: 1.0, duration: 100.0, easing: Easing::OutQuint });
-        GameplayLeaderboard { root, flow, score }
+        let mut leaderboard = GameplayLeaderboard { root, flow, score, visible: false };
+        leaderboard.set_visibility(tree, true, true, false);
+        leaderboard
+    }
+
+    pub fn set_visibility(&mut self, tree: &mut Tree, configured: bool, show_leaderboard: bool, always_shown: bool) {
+        // lazer: DrawableGameplayLeaderboard.cs DrawableGameplayLeaderboard.updateState
+        let visible = show_leaderboard && (configured || always_shown);
+        if self.visible != visible {
+            self.visible = visible;
+            tree.apply_op(self.flow, Op::FadeTo { alpha: if visible { 1.0 } else { 0.0 }, duration: 100.0, easing: Easing::OutQuint });
+        }
     }
 
     /// The tracked score's values (`GameplayLeaderboardScore.TotalScore`, `Accuracy`, `Combo`), before `Tree::update`.

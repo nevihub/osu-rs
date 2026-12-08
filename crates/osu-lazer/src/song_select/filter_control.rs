@@ -7,7 +7,7 @@
 //! The controls are the offline set: no collections (the collection dropdown shows "All beatmaps"), no scoped beatmap set (its display stays
 //! hidden), no ruleset or mods in the criteria.
 
-use super::criteria::{FilterCriteria, GroupMode, SortMode};
+use super::criteria::{FilterCriteria, GroupMode, OptionalRange, SortMode};
 use super::data::CollectionInfo;
 use super::screen::{Env, SHEAR};
 use super::ui::{black_a, fill_box, font, hex_colour, named, sprite_icon, text, white_a};
@@ -36,7 +36,8 @@ const NUB_CORNER_RADIUS: f32 = 5.0;
 const NUB_WIDTH: f32 = NUB_HEIGHT * 1.16;
 /// lazer: `OsuConfigManager` defaults of `DisplayStarsMinimum` and `DisplayStarsMaximum`
 const STARS_MINIMUM: f64 = 0.0;
-const STARS_MAXIMUM: f64 = 10.0;
+const STARS_LOWER_MAXIMUM: f64 = 10.0;
+const STARS_MAXIMUM: f64 = 10.1;
 
 /// A node with relative size axes and the framework's default size of one on them.
 pub(super) fn rel(tree: &mut Tree, n: NodeId, axes: Axes) -> NodeId {
@@ -879,6 +880,7 @@ struct BoundSlider {
     left_box: NodeId,
     right_box: NodeId,
     nub: NodeId,
+    label: NodeId,
     nub_container: NodeId,
 }
 
@@ -913,7 +915,7 @@ fn bound_slider(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: 
     tree.set_shear(nub_container, v2(-SHEAR.x, 0.0));
     let nub = sheared_nub(tree, nub_container, nub_accent, label, label_colour);
     add_hover_sounds(tree, input, root, HoverSampleSet::Default, true, env.hover_playback.clone(), Rc::new(Cell::new(true)));
-    BoundSlider { root, left_box, right_box, nub: nub.root, nub_container }
+    BoundSlider { root, left_box, right_box, nub: nub.root, label: nub.text, nub_container }
 }
 
 /// lazer: FilterControl.DifficultyRangeSlider
@@ -923,6 +925,8 @@ struct RangeSlider {
     upper: BoundSlider,
     border_container: NodeId,
     slider_container: NodeId,
+    pending_bound: Rc<Cell<Option<(bool, f64)>>>,
+    current_bounds: Rc<Cell<(f64, f64)>>,
 }
 
 fn range_slider(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &Env) -> RangeSlider {
@@ -1004,7 +1008,83 @@ fn range_slider(tree: &mut Tree, input: &mut InputManager, root: NodeId, env: &E
     tree.set_colour(ib, col(Color4::new(1.0, 1.0, 1.0, 0.0)));
     tree.change_child_depth(spectrum, 1.0);
     tree.change_child_depth(border_container, -1.0);
-    RangeSlider { root, lower, upper, border_container, slider_container }
+    // lazer: ShearedRangeSlider.cs ScreenSpaceHalfwayPoint / BoundSliderBar.ReceivePositionalInputAt,
+    // ShearedSliderBar.cs ShouldHandleAsRelativeDrag, osu-framework SliderBar.cs handleMouseInput
+    let pending_bound = Rc::new(Cell::new(None));
+    let pending = Rc::clone(&pending_bound);
+    let current_bounds = Rc::new(Cell::new((STARS_MINIMUM, STARS_MAXIMUM)));
+    let bounds_ref = Rc::clone(&current_bounds);
+    let (lower_root, upper_root) = (lower.root, upper.root);
+    let (lower_nub, upper_nub) = (lower.nub, upper.nub);
+    let active_upper = Cell::new(false);
+    let handle_click = Cell::new(false);
+    let relative_at_mouse_down: Cell<Option<f32>> = Cell::new(None);
+    let apply = move |tree: &Tree, is_upper: bool, mouse_pos: Vec2, down_pos: Option<Vec2>, rel_down: Option<f32>| {
+        let bound_root = if is_upper { upper_root } else { lower_root };
+        let range_padding = NUB_WIDTH / 2.0;
+        let usable = tree.draw_size(bound_root).x - NUB_WIDTH;
+        if usable <= 0.0 {
+            return;
+        }
+        let local_x = tree.to_local_space(bound_root, mouse_pos).x;
+        let amt = if let (Some(rel), Some(d)) = (rel_down, down_pos) {
+            let down_x = tree.to_local_space(bound_root, d).x;
+            rel + (local_x - down_x) / usable
+        } else {
+            (local_x - range_padding) / usable
+        };
+        let max = if is_upper { STARS_MAXIMUM } else { STARS_LOWER_MAXIMUM };
+        let raw = STARS_MINIMUM + (max - STARS_MINIMUM) * f64::from(amt.clamp(0.0, 1.0));
+        let value = (raw * 10.0).round() / 10.0;
+        pending.set(Some((is_upper, value)));
+    };
+    tree.set_input(slider_container, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    input.set_handler(slider_container, Box::new(move |tree, _, event| match &event.kind {
+        EventKind::MouseDown { button: MouseButton::Left, .. } => {
+            let lower_x = tree.to_screen_space(lower_nub, Vec2::ZERO).x;
+            let upper_x = tree.to_screen_space(upper_nub, Vec2::ZERO).x;
+            let is_upper = event.mouse_position.x > (lower_x + upper_x) / 2.0;
+            active_upper.set(is_upper);
+            let active_nub = if is_upper { upper_nub } else { lower_nub };
+            if tree.receive_positional_input_at(active_nub, event.mouse_position) {
+                let (lo, hi) = bounds_ref.get();
+                let norm = if is_upper {
+                    ((hi - STARS_MINIMUM) / (STARS_MAXIMUM - STARS_MINIMUM)) as f32
+                } else {
+                    ((lo - STARS_MINIMUM) / (STARS_LOWER_MAXIMUM - STARS_MINIMUM)) as f32
+                };
+                relative_at_mouse_down.set(Some(norm));
+                handle_click.set(false);
+            } else {
+                relative_at_mouse_down.set(None);
+                handle_click.set(true);
+            }
+            true
+        }
+        EventKind::Click { button: MouseButton::Left, .. } => {
+            if handle_click.get() {
+                apply(tree, active_upper.get(), event.mouse_position, None, None);
+            }
+            true
+        }
+        EventKind::DragStart { button: MouseButton::Left, down_position } => {
+            if let Some(d) = down_position {
+                let diff = *d - event.mouse_position;
+                if diff.x.abs() < diff.y.abs() {
+                    handle_click.set(false);
+                    return false;
+                }
+            }
+            apply(tree, active_upper.get(), event.mouse_position, *down_position, relative_at_mouse_down.get());
+            true
+        }
+        EventKind::Drag { button: MouseButton::Left, down_position, .. } => {
+            apply(tree, active_upper.get(), event.mouse_position, *down_position, relative_at_mouse_down.get());
+            true
+        }
+        _ => false,
+    }));
+    RangeSlider { root, lower, upper, border_container, slider_container, pending_bound, current_bounds }
 }
 
 /// lazer: ScopedBeatmapSetDisplay: hidden while no set is scoped (the offline song select never scopes one here).
@@ -1075,6 +1155,7 @@ pub struct FilterControl {
     /// lazer: `OsuSetting.SongSelectCollectionFilter` (`""` for "All beatmaps", otherwise `BeatmapCollection.ID.ToString()`)
     config_collection_filter: String,
     collection_filter_dirty: bool,
+    star_bounds_dirty: bool,
 }
 
 /// The rows of the sort dropdown, in the order the oracle lists them (the enum's order).
@@ -1321,6 +1402,7 @@ impl FilterControl {
             collection_hashes: None,
             config_collection_filter: String::new(),
             collection_filter_dirty: false,
+            star_bounds_dirty: false,
             show_converts: true,
             slider,
             lower: STARS_MINIMUM,
@@ -1341,14 +1423,67 @@ impl FilterControl {
         // lazer: FilterControl.CreateCriteria `CollectionBeatmapMD5Hashes = collectionDropdown.Current.Value.Collection?.PerformRead(c => c.BeatmapMD5Hashes)`
         c.collection_md5 = self.collection_hashes.clone();
         // shortcut: FilterCriteria has no AllowConvertedBeatmaps; the library lists no converts, upgrade with the library
-        if self.lower != STARS_MINIMUM {
-            c.star_difficulty.min = Some(self.lower);
-        }
-        if self.upper != STARS_MAXIMUM {
-            c.star_difficulty.max = Some(self.upper);
-        }
+        c.user_star_difficulty = self.user_star_difficulty();
         c.apply_queries(self.search.text());
         c
+    }
+
+    fn user_star_difficulty(&self) -> OptionalRange<f64> {
+        OptionalRange {
+            min: (self.lower != STARS_MINIMUM).then_some(self.lower),
+            max: (self.upper != STARS_MAXIMUM).then_some(self.upper),
+            is_lower_inclusive: true,
+            is_upper_inclusive: true,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn reset_star_difficulty(&mut self, tree: &mut Tree) {
+        self.slider.pending_bound.set(None);
+        let changed = (self.lower, self.upper) != (STARS_MINIMUM, STARS_MAXIMUM);
+        self.lower = STARS_MINIMUM;
+        self.upper = STARS_MAXIMUM;
+        self.slider.current_bounds.set((self.lower, self.upper));
+        self.update_star_labels(tree);
+        if changed {
+            self.dirty = true;
+            self.star_bounds_dirty = true;
+        }
+    }
+
+    /// Sets the persisted star difficulty bounds (`OsuSetting.DisplayStarsMinimum` / `DisplayStarsMaximum`).
+    pub fn set_star_difficulty(&mut self, tree: &mut Tree, min: f64, max: f64) {
+        self.slider.pending_bound.set(None);
+        let min = if min.is_finite() { (min.clamp(STARS_MINIMUM, STARS_LOWER_MAXIMUM) * 10.0).round() / 10.0 } else { STARS_MINIMUM };
+        let max = if max.is_finite() { (max.clamp(0.1, STARS_MAXIMUM) * 10.0).round() / 10.0 } else { STARS_MAXIMUM };
+        let max = max.max(((min * 10.0).round() + 1.0) / 10.0);
+        let changed = (self.lower, self.upper) != (min, max);
+        self.lower = min;
+        self.upper = max;
+        self.slider.current_bounds.set((self.lower, self.upper));
+        self.update_star_labels(tree);
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    /// Returns the new star difficulty bounds when the user or a reset changed them.
+    pub fn take_star_bounds_change(&mut self) -> Option<(f64, f64)> {
+        self.star_bounds_dirty.then(|| {
+            self.star_bounds_dirty = false;
+            (self.lower, self.upper)
+        })
+    }
+
+    /// The current star difficulty bounds `(lower, upper)`.
+    pub fn star_bounds(&self) -> (f64, f64) {
+        (self.lower, self.upper)
+    }
+
+    fn update_star_labels(&self, tree: &mut Tree) {
+        tree.set_text(self.slider.lower.label, &format!("{:.1}", self.lower));
+        let upper_label = if self.upper == STARS_MAXIMUM { "\u{221e}".to_owned() } else { format!("{:.1}", self.upper) };
+        tree.set_text(self.slider.upper.label, &upper_label);
     }
 
     /// Takes the "criteria changed" flag (lazer: `updateCriteria` after a control changes).
@@ -1595,9 +1730,26 @@ impl FilterControl {
             d.update(tree, dt);
         }
         self.apply_dropdown_choices(tree);
+        if let Some((is_upper, value)) = self.slider.pending_bound.take() {
+            // lazer: ShearedRangeSlider.cs ShearedRangeSlider.LoadComplete
+            let previous = (self.lower, self.upper);
+            if is_upper {
+                self.upper = value.max(0.1);
+                self.lower = self.lower.min(((self.upper * 10.0).round() - 1.0) / 10.0);
+            } else {
+                self.lower = value.min(10.0);
+                self.upper = self.upper.max(((self.lower * 10.0).round() + 1.0) / 10.0);
+            }
+            if previous != (self.lower, self.upper) {
+                self.slider.current_bounds.set((self.lower, self.upper));
+                self.update_star_labels(tree);
+                self.dirty = true;
+                self.star_bounds_dirty = true;
+            }
+        }
         let range_padding = NUB_WIDTH / 2.0;
-        let norm = |v: f64| ((v - STARS_MINIMUM) / (STARS_MAXIMUM - STARS_MINIMUM)) as f32;
-        let (n_lower, n_upper) = (norm(self.lower), norm(self.upper));
+        let n_lower = ((self.lower - STARS_MINIMUM) / (STARS_LOWER_MAXIMUM - STARS_MINIMUM)) as f32;
+        let n_upper = ((self.upper - STARS_MINIMUM) / (STARS_MAXIMUM - STARS_MINIMUM)) as f32;
         let slider_left = tree.node(self.slider.slider_container).padding.left;
         for (is_upper, b, n) in [(false, &self.slider.lower, n_lower), (true, &self.slider.upper, n_upper)] {
             let width = tree.draw_size(b.root).x;

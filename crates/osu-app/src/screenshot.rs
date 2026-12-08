@@ -5,7 +5,7 @@
 //! text `NotificationsStrings.ScreenshotSaved`. The stable presentation keeps stable's `%USERPROFILE%\Pictures\osu-rs\screenshot<NNN>.png`.
 //!
 //! In the lazer presentation F12 also does what `ScreenshotManager.OnPressed` does: the shutter sample plays at the key ([`play_samples`]),
-//! the menu cursor is hidden for the shot (`cursorVisibility`, [`cursor_visible`]; lazer waits 3 frames, here the capture is of the frame
+//! the menu cursor follows the capture setting (`cursorVisibility`, [`cursor_visible`]; lazer waits 3 frames, here the capture is of the frame
 //! built after the key), and the toast `NotificationsStrings.ScreenshotSaved` is posted with an `Activated` that shows the file in the
 //! file explorer (`Storage.PresentFileExternally`, [`present_file`]).
 //!
@@ -35,20 +35,22 @@ pub struct Message {
     pub file: Option<PathBuf>,
 }
 
-fn lazer_presentation() -> bool {
-    crate::settings::current().presentation == crate::settings::Presentation::Lazer
-}
-
 /// The key was pressed: the next frame is saved.
 pub fn request() {
-    WANTED.store(true, Ordering::Relaxed);
-    if lazer_presentation() {
-        // lazer: ScreenshotManager.OnPressed: `shutter?.Play()`, then TakeScreenshotAsync hides the cursors (`ScreenshotCaptureMenuCursor` is off by default)
+    request_with_settings(&crate::settings::current());
+}
+
+fn request_with_settings(settings: &crate::settings::Settings) {
+    if settings.presentation == crate::settings::Presentation::Lazer {
         SHUTTER.store(true, Ordering::Relaxed);
-        if let Ok(mut h) = CURSOR_HIDDEN_SINCE.lock() {
-            *h = Some(Instant::now());
+        // lazer: ScreenshotManager.cs ScreenshotManager.TakeScreenshotAsync
+        if !settings.screenshot_cursor
+            && let Ok(mut hidden) = CURSOR_HIDDEN_SINCE.lock()
+        {
+            *hidden = Some(Instant::now());
         }
     }
+    WANTED.store(true, Ordering::Relaxed);
 }
 
 /// Whether the menu cursor is drawn (lazer: `ScreenshotManager.CursorVisibility`, which `MenuCursorContainer.IsPresent` follows).
@@ -255,14 +257,22 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_hides_for_a_shot_and_comes_back() {
-        // the state is global: this is the only test that touches it
-        show_cursor();
-        assert!(cursor_visible());
-        *CURSOR_HIDDEN_SINCE.lock().unwrap() = Some(Instant::now());
-        assert!(!cursor_visible(), "hidden while the shot is pending");
-        show_cursor();
-        assert!(cursor_visible());
+    fn the_menu_cursor_follows_the_screenshot_setting() {
+        use crate::settings::{Presentation, Settings};
+
+        // This is the only test that queues a screenshot.
+        let mut settings = Settings { presentation: Presentation::Lazer, ..Settings::default() };
+        assert!(!settings.screenshot_cursor);
+        for visible in [false, true] {
+            settings.screenshot_cursor = visible;
+            let saved = Settings::from_json(&settings.to_json(), &Settings::default());
+            request_with_settings(&saved);
+            assert!(take_wanted());
+            assert!(SHUTTER.swap(false, Ordering::Relaxed));
+            assert_eq!(cursor_visible(), visible);
+            show_cursor();
+            assert!(cursor_visible());
+        }
         // a shot that never comes: the cursor returns after lazer's 1 s limit
         *CURSOR_HIDDEN_SINCE.lock().unwrap() = Some(Instant::now() - Duration::from_millis(1500));
         assert!(cursor_visible());

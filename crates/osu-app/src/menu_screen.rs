@@ -1715,6 +1715,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             HostEvent::CollectionFilterChanged(id) => {
                 crate::settings::update(|s| s.song_select_collection_filter = id);
             }
+            // the star difficulty range slider's bounds changed
+            HostEvent::StarBoundsChanged(min, max) => {
+                crate::settings::update(|s| {
+                    s.display_stars_minimum = min;
+                    s.display_stars_maximum = max;
+                });
+            }
             // a local score's context menu: "Use these mods" sets the play's mods to the score's (`SelectedMods.Value = copyableMods`)
             // shortcut: the row keeps only the mod codes joined (no settings, no rate), cut into two letters each; the mods come with their
             // defaults, a code that is not a lazer mod is dropped. Upgrade by keeping the score's `Mod` list on the row.

@@ -300,6 +300,7 @@ pub struct FilterCriteria {
     /// `SelectedBeatmapSet` (scoping to one set): the set's id
     pub selected_beatmap_set: Option<u64>,
     pub star_difficulty: OptionalRange<f64>,
+    pub user_star_difficulty: OptionalRange<f64>,
     pub approach_rate: OptionalRange<f32>,
     pub drain_rate: OptionalRange<f32>,
     pub circle_size: OptionalRange<f32>,
@@ -429,6 +430,7 @@ impl FilterCriteria {
     /// source text filters, user tags.
     pub fn has_non_term_filters(&self) -> bool {
         self.star_difficulty.has_filter()
+            || self.user_star_difficulty.has_filter()
             || self.approach_rate.has_filter()
             || self.drain_rate.has_filter()
             || self.circle_size.has_filter()

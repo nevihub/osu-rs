@@ -105,6 +105,8 @@ pub fn apply_change(s: &mut Settings, change: &SettingChange, skins: &[String], 
         SettingChange::Flag(key, v) => match *key {
             "menu_voice" => s.menu_voice = *v,
             "menu_music" => s.menu_music = *v,
+            "leaderboard" => s.gameplay_leaderboard = *v,
+            "screenshot_cursor" => s.screenshot_cursor = *v,
             "star_fountains" => s.star_fountains = *v,
             "mod_search_active" => s.mod_search_active = *v,
             "song_select_blur" => s.song_select_blur = *v,
@@ -225,6 +227,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     let base = lazer_audio();
     m.flag("menu_voice").set_silent(s.menu_voice);
     m.flag("menu_music").set_silent(s.menu_music);
+    m.flag("leaderboard").set_silent(s.gameplay_leaderboard);
     m.flag("star_fountains").set_silent(s.star_fountains);
     m.flag("mod_search_active").set_silent(s.mod_search_active);
     m.choice("hotkey_style").set_silent(usize::from(s.mod_hotkeys_classic));
@@ -244,6 +247,7 @@ pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[F
     m.flag("skin_browser").set_silent(s.skin_browser);
     m.choice("release_stream").set_silent(usize::from(s.release_beta));
     m.choice("screenshot_format").set_silent(usize::from(s.screenshot_png));
+    m.flag("screenshot_cursor").set_silent(s.screenshot_cursor);
     m.choice("stats_style").set_silent(usize::from(s.stats_style.min(1)));
     m.choice("intro_flash").set_silent(usize::from(s.intro_flash.min(2)));
     m.choice("intro_sequence").set_silent(usize::from(s.intro_sequence));
@@ -1085,15 +1089,13 @@ mod tests {
     #[test]
     fn controls_without_a_feature_are_disabled() {
         let (m, ..) = model_for(&Settings::default());
-        for key in ["menu_tips", "leaderboard"] {
-            let f = m.flag(key);
-            assert!(f.disabled.get(), "{key}");
-            assert!(!f.set(!f.get()), "{key}");
-        }
+        let menu_tips = m.flag("menu_tips");
+        assert!(menu_tips.disabled.get());
+        assert!(!menu_tips.set(!menu_tips.get()));
         assert!(!m.num("ui_scale").disabled.get() && m.num("ui_scale").set(1.2));
         assert!(m.choice("hud_mode").disabled.get());
         // the gameplay settings that are wired now: they are enabled and apply_change stores them
-        for key in ["cursor_rotation", "fade_playfield", "require_hold", "beatmap_colours", "mouse_disable_wheel"] {
+        for key in ["cursor_rotation", "fade_playfield", "require_hold", "beatmap_colours", "mouse_disable_wheel", "leaderboard"] {
             assert!(!m.flag(key).disabled.get(), "{key}");
         }
         assert!(!m.choice("playfield_border").disabled.get());
@@ -1110,20 +1112,21 @@ mod tests {
     }
 
     /// The screenshot format and the two background choices are wired to the settings (lazer: `ScreenshotFormat`, `MenuBackgroundSource`,
-    /// `SeasonalBackgroundMode`); the intro sequence and the menu cursor in screenshots are not.
+    /// `SeasonalBackgroundMode`), plus the menu cursor in screenshots.
     #[test]
     fn screenshot_and_background_choices_are_wired() {
         let (m, skins, frames) = model_for(&Settings::default());
         for key in ["screenshot_format", "background_source", "seasonal"] {
             assert!(!m.choice(key).disabled.get(), "{key}");
         }
-        assert!(!m.choice("intro_sequence").disabled.get() && !m.flag("menu_music").disabled.get() && m.flag("screenshot_cursor").disabled.get());
+        assert!(!m.choice("intro_sequence").disabled.get() && !m.flag("menu_music").disabled.get() && !m.flag("screenshot_cursor").disabled.get());
+        assert!(m.flag("screenshot_cursor").set(true));
         assert!(m.choice("screenshot_format").set(1) && m.choice("background_source").set(2) && m.choice("seasonal").set(0));
         let mut s = Settings::default();
         for c in m.take_changes() {
             assert!(apply_change(&mut s, &c, &skins, &frames));
         }
-        assert!(s.screenshot_png && s.background_source == 2 && s.seasonal == 0);
+        assert!(s.screenshot_cursor && s.screenshot_png && s.background_source == 2 && s.seasonal == 0);
     }
 
     #[test]

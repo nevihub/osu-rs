@@ -239,12 +239,18 @@ pub struct Settings {
     pub menu_voice: bool,
     /// The themed osu! track plays at the menu (lazer: `MenuMusic`, default on); off: a random library beatmap.
     pub menu_music: bool,
+    /// Always show the gameplay leaderboard (lazer: GameplayLeaderboard, default on).
+    pub gameplay_leaderboard: bool,
     /// The star fountains at kiai time in play (lazer: `StarFountains`, default on).
     pub star_fountains: bool,
     /// Song select blurs the map's picture behind it (lazer: `SongSelectBackgroundBlur`; lazer's default is off, osu-rs always blurred it).
     pub song_select_blur: bool,
     /// Saved song select collection filter GUID (`""` for "All beatmaps"; lazer: `OsuConfigManager.cs` `OsuSetting.SongSelectCollectionFilter`).
     pub song_select_collection_filter: String,
+    /// Saved song select minimum star difficulty filter (`0.0`..=`10.0`; lazer: `OsuConfigManager.cs` `OsuSetting.DisplayStarsMinimum`).
+    pub display_stars_minimum: f64,
+    /// Saved song select maximum star difficulty filter (`0.0`..=`10.1`, `10.1` = no limit; lazer: `OsuConfigManager.cs` `OsuSetting.DisplayStarsMaximum`).
+    pub display_stars_maximum: f64,
     /// lazer: `ModSelectHotkeyStyle.Classic` (default `Sequential`): the mod select's hotkeys are stable's letters.
     pub mod_hotkeys_classic: bool,
     /// lazer: `ModSelectTextSearchStartsActive` (default on): the mod select's search box has the focus when it opens.
@@ -304,6 +310,8 @@ pub struct Settings {
     pub release_beta: bool,
     /// lazer: `OsuSetting.ScreenshotFormat`: `true` saves PNG, `false` JPG (lazer's default, quality 92).
     pub screenshot_png: bool,
+    /// Include the menu cursor in captures (lazer: ScreenshotCaptureMenuCursor, default off).
+    pub screenshot_cursor: bool,
     /// osu-rs's own: the stats overlay (Ctrl+F11) as an index: 0 detail rows beside the playfield (default), 1 lazer's FPS box with the rows on hover.
     pub stats_style: u8,
     /// osu-rs's own: the white flash ending the Triangles intro as an index: Full (lazer) 0, Dimmed 1 (default, a quarter as bright), Off 2.
@@ -363,9 +371,12 @@ impl Default for Settings {
             key_overlay: true,
             menu_voice: true,
             menu_music: true,
+            gameplay_leaderboard: true,
             star_fountains: true,
             song_select_blur: true,
             song_select_collection_filter: String::new(),
+            display_stars_minimum: 0.0,
+            display_stars_maximum: 10.1,
             true_random: false,
             mod_hotkeys_classic: false,
             mod_search_active: true,
@@ -396,6 +407,7 @@ impl Default for Settings {
             skin_browser: true,
             release_beta: true,
             screenshot_png: false,
+            screenshot_cursor: false,
             intro_sequence: 2,
             intro_flash: 1,
             stats_style: 0,
@@ -466,9 +478,12 @@ impl Settings {
             "key_overlay": self.key_overlay,
             "menu_voice": self.menu_voice,
             "menu_music": self.menu_music,
+            "gameplay_leaderboard": self.gameplay_leaderboard,
             "star_fountains": self.star_fountains,
             "song_select_background_blur": self.song_select_blur,
             "song_select_collection_filter": self.song_select_collection_filter,
+            "display_stars_minimum": self.display_stars_minimum,
+            "display_stars_maximum": self.display_stars_maximum,
             "random_select_true_random": self.true_random,
             "mod_select_hotkeys_classic": self.mod_hotkeys_classic,
             "mod_select_text_search_starts_active": self.mod_search_active,
@@ -500,6 +515,7 @@ impl Settings {
             "skin_browser": self.skin_browser,
             "release_stream": if self.release_beta { "Beta" } else { "Release" },
             "screenshot_format": if self.screenshot_png { "Png" } else { "Jpg" },
+            "screenshot_cursor": self.screenshot_cursor,
             "stats_overlay_style": name_at(&["Beside", "FpsBox"], self.stats_style),
             "intro_flash": name_at(&["Full", "Dimmed", "Off"], self.intro_flash),
             "intro_sequence": name_at(&["Circles", "Welcome", "Triangles", "Random"], self.intro_sequence),
@@ -622,6 +638,9 @@ impl Settings {
         if let Some(b) = flag("menu_voice") {
             s.menu_voice = b;
         }
+        if let Some(b) = flag("gameplay_leaderboard") {
+            s.gameplay_leaderboard = b;
+        }
         if let Some(b) = flag("menu_music") {
             s.menu_music = b;
         }
@@ -648,6 +667,12 @@ impl Settings {
         }
         if let Some(c) = v.get("song_select_collection_filter").and_then(Value::as_str) {
             s.song_select_collection_filter = c.to_string();
+        }
+        if let Some(m) = v.get("display_stars_minimum").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+            s.display_stars_minimum = (m.clamp(0.0, 10.0) * 10.0).round() / 10.0;
+        }
+        if let Some(m) = v.get("display_stars_maximum").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+            s.display_stars_maximum = (m.clamp(0.1, 10.1) * 10.0).round() / 10.0;
         }
         if let Some(b) = flag("mod_select_hotkeys_classic") {
             s.mod_hotkeys_classic = b;
@@ -737,6 +762,9 @@ impl Settings {
             let r = v.get(key).and_then(Value::as_str)?;
             names.iter().position(|n| n.eq_ignore_ascii_case(r)).map(|i| i as u8)
         };
+        if let Some(b) = flag("screenshot_cursor") {
+            s.screenshot_cursor = b;
+        }
         if let Some(i) = pick("screenshot_format", &["Jpg", "Png"]) {
             s.screenshot_png = i == 1;
         }
@@ -962,6 +990,7 @@ static MENU_CURSOR: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
 static MENU_VOICE: AtomicBool = AtomicBool::new(true);
 static MENU_MUSIC: AtomicBool = AtomicBool::new(true);
+static GAMEPLAY_LEADERBOARD: AtomicBool = AtomicBool::new(true);
 static INTRO_SEQUENCE: AtomicU32 = AtomicU32::new(2);
 static BACKGROUND_SOURCE: AtomicU32 = AtomicU32::new(0);
 static INTRO_FLASH: AtomicU32 = AtomicU32::new(1);
@@ -1014,6 +1043,7 @@ fn publish(s: &Settings) {
     osu_lazer::mod_select::overlay::set_global_text_search_starts_active(s.mod_search_active);
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
     MENU_MUSIC.store(s.menu_music, Ordering::Relaxed);
+    GAMEPLAY_LEADERBOARD.store(s.gameplay_leaderboard, Ordering::Relaxed);
     INTRO_FLASH.store(u32::from(s.intro_flash), Ordering::Relaxed);
     INTRO_SEQUENCE.store(u32::from(s.intro_sequence), Ordering::Relaxed);
     BACKGROUND_SOURCE.store(u32::from(s.background_source), Ordering::Relaxed);
@@ -1237,6 +1267,11 @@ pub fn star_fountains() -> bool {
     STAR_FOUNTAINS.load(Ordering::Relaxed)
 }
 
+pub fn gameplay_leaderboard() -> bool {
+    let _ = cell();
+    GAMEPLAY_LEADERBOARD.load(Ordering::Relaxed)
+}
+
 /// Whether the menu plays the themed track (lazer: `MenuMusic`).
 pub fn menu_music() -> bool {
     let _ = cell();
@@ -1282,6 +1317,12 @@ pub fn song_select_blur() -> bool {
 /// The saved song select collection filter GUID (`""` for "All beatmaps"; lazer: `OsuSetting.SongSelectCollectionFilter`).
 pub fn song_select_collection_filter() -> String {
     cell().lock().expect("settings lock").song_select_collection_filter.clone()
+}
+
+/// The saved song select star difficulty bounds (`(min, max)`, defaults `(0.0, 10.1)`; lazer: `OsuSetting.DisplayStarsMinimum` / `DisplayStarsMaximum`).
+pub fn display_stars_bounds() -> (f64, f64) {
+    let s = cell().lock().expect("settings lock");
+    (s.display_stars_minimum, s.display_stars_maximum)
 }
 
 /// Whether titles and artists show in their original language (lazer: framework `ShowUnicode`).
@@ -1390,6 +1431,8 @@ mod tests {
             menu_voice: false,
             song_select_blur: false,
             song_select_collection_filter: "11111111-2222-3333-4444-555555555555".into(),
+            display_stars_minimum: 3.4,
+            display_stars_maximum: 6.7,
             true_random: true,
             classic_score: true,
             positional: Some(0.6),
@@ -1401,6 +1444,7 @@ mod tests {
         assert_eq!((back.menu_cursor_size, back.hold_delay, back.positional), (1.8, 350.0, Some(0.6)));
         assert!(!back.menu_voice && !back.song_select_blur && back.true_random && back.classic_score);
         assert_eq!(back.song_select_collection_filter, "11111111-2222-3333-4444-555555555555");
+        assert_eq!((back.display_stars_minimum, back.display_stars_maximum), (3.4, 6.7));
         assert_eq!(s.to_json()["score_display_mode"], "Classic");
         assert_eq!((back.beatmap_hitsounds, back.first_combo_break), (Some(false), Some(false)));
         // a file without them (written by an older build) keeps the defaults; `null` means lazer's value

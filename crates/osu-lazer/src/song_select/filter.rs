@@ -268,6 +268,8 @@ pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, d
     }
     let star = (d.star_rating * 100.0).floor() / 100.0; // FloorToDecimalDigits(2)
     matched &= !criteria.star_difficulty.has_filter() || criteria.star_difficulty.is_in_range(star);
+    // lazer: BeatmapCarouselFilterMatching.cs BeatmapCarouselFilterMatching.CheckCriteriaMatch
+    matched &= !criteria.user_star_difficulty.has_filter() || criteria.user_star_difficulty.is_in_range(d.star_rating);
     matched &= !criteria.approach_rate.has_filter() || criteria.approach_rate.is_in_range(d.approach_rate);
     matched &= !criteria.drain_rate.has_filter() || criteria.drain_rate.is_in_range(d.drain_rate);
     matched &= !criteria.circle_size.has_filter() || criteria.circle_size.is_in_range(d.circle_size);

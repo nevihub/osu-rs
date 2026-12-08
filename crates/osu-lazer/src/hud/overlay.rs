@@ -743,6 +743,26 @@ mod transition_tests {
     use super::*;
 
     #[test]
+    fn gameplay_leaderboard_respects_configuration_and_player_visibility() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let mut board = GameplayLeaderboard::add(&mut tree, root, &HudSetup::default(), &HudTextures::default());
+
+        for (index, (configured, show, always, expected)) in [
+            (true, true, false, 1.0),
+            (false, true, false, 0.0),
+            (false, true, true, 1.0),
+            (true, false, true, 0.0),
+            (true, true, false, 1.0),
+        ].into_iter().enumerate() {
+            board.set_visibility(&mut tree, configured, show, always);
+            tree.set_clock_time(ClockId(0), (index + 1) as f64 * 100.0);
+            tree.update();
+            assert_eq!(tree.node(board.flow).alpha, expected);
+        }
+    }
+
+    #[test]
     fn hud_fades_its_targets_over_300_ms() {
         let mut tree = Tree::new();
         let root = tree.root();

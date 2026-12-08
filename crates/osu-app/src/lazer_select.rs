@@ -622,6 +622,8 @@ impl LazerSelect {
         let mut host = SongSelectHost::new(fonts, &assets, size, sets_of(&lib));
         host.take_cursor_out();
         host.set_collection_filter(&crate::settings::song_select_collection_filter());
+        let (min_stars, max_stars) = crate::settings::display_stars_bounds();
+        host.set_star_bounds(min_stars, max_stars);
         host.set_collections(&collections_of(&lib));
         let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
         let mut s = LazerSelect {
@@ -1042,7 +1044,9 @@ impl LazerSelect {
     pub fn draw_content(&mut self, scene: &mut Scene, w: f32, h: f32) {
         self.host.resize(w, h);
         self.host.draw(scene);
-        crate::menu_cursor::submit(self.host.cursor_quad());
+        // lazer: MenuCursorContainer.cs MenuCursorContainer.IsPresent
+        let cursor = if crate::screenshot::cursor_visible() { self.host.cursor_quad() } else { None };
+        crate::menu_cursor::submit(cursor);
     }
 
     /// The picture, the screen, and nothing else (the caller adds its notices after).

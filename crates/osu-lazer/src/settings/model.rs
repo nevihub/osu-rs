@@ -260,7 +260,7 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("replay_overlay", true, false),
     // lazer: `OsuSetting.KeyOverlay` (default off in lazer; osu-rs's default is on, the player's choice): the key counter shows in every play
     flag_spec("key_overlay", true, true),
-    flag_spec("leaderboard", true, false),
+    flag_spec("leaderboard", true, true),
     // HoldForMenuButton.HoldButton: Esc or the HUD button has to be held for the hold delay
     flag_spec("require_hold", false, true),
     flag_spec("show_hold_button", false, true),
@@ -280,7 +280,7 @@ pub const FLAGS: &[FlagSpec] = &[
     // no storyboard videos
     flag_spec("hw_video", true, false),
     // the menu cursor is the system cursor, which is never in the captured frame (osu-rs does not draw lazer's menu cursor picture)
-    flag_spec("screenshot_cursor", false, false),
+    flag_spec("screenshot_cursor", false, true),
     // the stats overlay (Ctrl+F11) takes the place of lazer's FPS counter
     flag_spec("show_fps", false, false),
     // OsuRulesetSetting: the playfield's options are fixed at lazer's defaults

@@ -40,8 +40,8 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     ("OracleGameplayBackground", &[1]),
     // storyboard / video
     ("OracleGameplayBeatmap", &[3]),
-    // HUD overlay visibility mode, replay settings overlay, leaderboard, health when you can't fail (the key overlay is wired now)
-    ("OracleGameplayHud", &[0, 1, 3, 6]),
+    // HUD overlay visibility mode, replay settings overlay, health when you can't fail (the key overlay and leaderboard are wired now)
+    ("OracleGameplayHud", &[0, 1, 6]),
     // gameplay cursor during touch, Windows key
     ("OracleGameplayInput", &[2, 3]),
     // output device, legacy audio mode
@@ -51,8 +51,6 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     // threading mode, Show FPS
     ("OracleRendererSettings", &[1, 2]),
     ("OracleVideoSettings", &[usize::MAX]),
-    // menu cursor in screenshots
-    ("OracleScreenshotSettings", &[1]),
 ];
 
 /// Drops [`LEFT_OUT`], the skin's rename / export / delete row, the Maintenance section and its sidebar button from the oracle's nodes.

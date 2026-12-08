@@ -52,6 +52,8 @@ pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
     // lazer: ModFailCondition.Restart, ModEasyWithExtraLives.Retries
     if let Some(m) = mods.iter().find(|m| m.def.acronym == "SD") {
         o.sudden_death_restart = m.bool("Restart");
+        // lazer: OsuModSuddenDeath.cs OsuModSuddenDeath.FailOnSliderTail
+        o.sudden_death_slider_tail = m.bool("FailOnSliderTail");
     }
     if let Some(m) = mods.iter().find(|m| m.def.acronym == "PF") {
         o.perfect_restart = m.bool("Restart");
@@ -178,6 +180,9 @@ pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
             if let Some(r) = restart {
                 mods[i].set_setting("Restart", SettingValue::Bool(r));
             }
+            if acronym == "SD" {
+                mods[i].set_setting("FailOnSliderTail", SettingValue::Bool(o.sudden_death_slider_tail));
+            }
         }
     }
     let overrides = [("ApproachRate", Override::Ar), ("CircleSize", Override::Cs), ("OverallDifficulty", Override::Od), ("DrainRate", Override::Hp)];
@@ -288,6 +293,24 @@ mod tests {
         assert!(o.perfect && !o.perfect_restart);
         assert_eq!(PlayOptions::default().easy_retries, 2);
         assert!(PlayOptions::default().perfect_restart && !PlayOptions::default().sudden_death_restart);
+    }
+
+    #[test]
+    fn sudden_death_slider_tail_setting_reaches_play_and_round_trips() {
+        use crate::mod_extras::ModExtras;
+        use osu_judge::HitResult;
+
+        for enabled in [false, true] {
+            let mut sd = m("SD");
+            sd.set_setting("FailOnSliderTail", SettingValue::Bool(enabled));
+            let options = options_from_mods(&[sd]);
+            let extras = ModExtras::from_options(&options);
+            let conditions = extras.fail_conditions();
+            assert!(extras.enforce_fail(false));
+            assert!(conditions.met_by(HitResult::Miss, HitResult::Great));
+            assert_eq!(conditions.slider_tail, enabled);
+            assert_eq!(mods_from_options(&options)[0].bool("FailOnSliderTail"), enabled);
+        }
     }
 
     #[test]
