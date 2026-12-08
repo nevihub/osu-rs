@@ -1,12 +1,27 @@
+<p align="center">
+  <img src="docs/brand/logo.png" width="120" height="120" alt="osu-rs logo" />
+</p>
+
 <h1 align="center">osu-rs</h1>
 
-<p align="center">osu!lazer's gameplay, rewritten in Rust, for practice.</p>
+<p align="center">
+  <strong>osu!lazer's gameplay, native and fast.</strong><br />
+  An osu!standard practice client written in Rust.
+</p>
+
+<p align="center">
+  <a href="../../releases"><img src="https://img.shields.io/badge/release-2026.1208.1--beta-e8649f" alt="Release 2026.1208.1-beta" /></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-e8649f" alt="Built with Rust" /></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/platform-Windows-555" alt="Platform: Windows" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e8649f" alt="License: MIT" /></a>
+</p>
 
 <p align="center">
   <a href="../../releases/latest"><strong>Download</strong></a> ·
-  <a href="../../releases">Releases</a> ·
-  <a href="docs/ARCHITECTURE.md">How it works</a> ·
-  <a href="docs/PORT-CHECKLIST.md">Progress</a>
+  <a href="#what-you-get">Features</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#how-we-know-it-matches-lazer">How it matches lazer</a> ·
+  <a href="#building">Build from source</a>
 </p>
 
 <p align="center">
