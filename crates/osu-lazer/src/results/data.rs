@@ -96,6 +96,9 @@ pub struct HitEvent {
     pub result: HitResult,
     /// `HitObject is HitCircle && !(HitObject is SliderTailCircle)`: the events `OsuRuleset.CreateStatisticsForScore` keeps
     pub timed: bool,
+    /// `HitObject.HitWindows != HitWindows.Empty`: false for a slider repeat (`SliderEndCircle`); the graph, the average hit error and the
+    /// unstable rate read only these
+    pub windows: bool,
     /// `HitEvent.GameplayRate`: the clock rate the play ran at (the unstable rate divides the offsets by it)
     pub gameplay_rate: f64,
     /// `HitEvent.Position`: the cursor where the click that hit the object landed (`None` for objects not clicked: misses, ticks, tails)
@@ -108,7 +111,7 @@ pub struct HitEvent {
 
 impl From<&osu_judge::HitEvent> for HitEvent {
     fn from(e: &osu_judge::HitEvent) -> Self {
-        HitEvent { time_offset: e.time_offset, result: e.result, timed: e.timed, gameplay_rate: e.gameplay_rate, position: e.position, object_end: e.object_end, last_object_end: e.last_object_end }
+        HitEvent { time_offset: e.time_offset, result: e.result, timed: e.timed, windows: e.windows, gameplay_rate: e.gameplay_rate, position: e.position, object_end: e.object_end, last_object_end: e.last_object_end }
     }
 }
 

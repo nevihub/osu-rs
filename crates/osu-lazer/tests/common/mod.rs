@@ -49,3 +49,42 @@ pub fn feed_atlas_order(golden_dir: &Path) -> Option<()> {
     }
     Some(())
 }
+
+/// Our nodes under `root` that the oracle's `--only-present` keeps (a node that is not present is left out with everything under it), as dump
+/// lines parsed: the shape `ui_compare.py tree` reads.
+pub fn present_nodes(tree: &osu_ui::Tree, root: osu_ui::NodeId) -> Vec<serde_json::Value> {
+    let mut lines = Vec::new();
+    osu_ui::dump::dump_node(tree, root, &|id| ("Loaded", tree.node(id).is_alive), &mut lines);
+    let mut out = Vec::new();
+    let mut skip: Option<String> = None;
+    for line in lines {
+        let v: serde_json::Value = serde_json::from_str(&line).expect("dump line");
+        let path = v["path"].as_str().expect("path").to_string();
+        if let Some(s) = &skip {
+            if path.starts_with(s.as_str()) {
+                continue;
+            }
+            skip = None;
+        }
+        if v["present"] != true {
+            skip = Some(format!("{path}."));
+            continue;
+        }
+        out.push(v);
+    }
+    out
+}
+
+/// What `ui_compare.py tree A B` says about two lists of snapshots (`{time, gameplay_time, nodes}`) wrapped as dumps: `(passed, report)`.
+pub fn compare_trees(py: &str, theirs: Vec<serde_json::Value>, ours: Vec<serde_json::Value>, size: [u32; 2], tag: &str) -> (bool, String) {
+    let out = std::env::temp_dir().join(format!("osu-lazer-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&out).expect("temp dir");
+    let wrap = |snaps: Vec<serde_json::Value>, what: &str| serde_json::json!({ "schema": 1, "target": "player", "size": size, "root": what, "snapshots": snaps });
+    let (a, b) = (out.join("golden.json"), out.join("ours.json"));
+    std::fs::write(&a, wrap(theirs, "oracle").to_string()).expect("write");
+    std::fs::write(&b, wrap(ours, "osu-lazer").to_string()).expect("write");
+    let o = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("60").arg(&a).arg(&b).output().expect("python runs");
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    let _ = std::fs::remove_dir_all(out);
+    (o.status.success(), text)
+}

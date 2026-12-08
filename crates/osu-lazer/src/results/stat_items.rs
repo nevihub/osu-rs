@@ -140,7 +140,8 @@ fn item_container(tree: &mut Tree, parent: NodeId, name: &str, full_width: bool)
     tree.set_corner_exponent(edge, 2.5);
     tree.set_edge_effect(edge, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 2.0, roundness: 0.0, offset: Vec2::ZERO, colour: gray(0.18), hollow: true });
     let clear = fill_box(tree, edge);
-    tree.set_colour(clear, col(Color4::new(0.0, 0.0, 0.0, 0.0)));
+    // `Color4.Transparent` is white with no alpha (osuTK), not black
+    tree.set_colour(clear, col(with_alpha(Color4::WHITE, 0.0)));
     pad15
 }
 
@@ -172,9 +173,9 @@ fn vertical(top: Color4, bottom: Color4) -> ColourInfo {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // numbers
 
-/// `HitEventExtensions.AffectsUnstableRate`: the events of objects with hit windows that were hit (the timed events all have windows).
+/// `HitEventExtensions.AffectsUnstableRate`: the events of objects with hit windows (a slider repeat has none) that were hit.
 fn affects_unstable_rate(e: &HitEvent) -> bool {
-    e.result.is_hit()
+    e.windows && e.result.is_hit()
 }
 
 /// lazer: HitEventExtensions.CalculateAverageHitError
@@ -319,7 +320,7 @@ fn display_index(r: HitResult) -> u8 {
 /// The bins of `updateDisplay` (with `hitOffset = 0`) and the bin size. `None` without events that count.
 pub fn distribution(events: &[HitEvent]) -> Option<Distribution> {
     // lazer: HitEventTimingDistributionGraph..ctor, `e.Result.IsBasic() && e.Result.IsHit()`
-    let events: Vec<HitEvent> = events.iter().filter(|e| is_basic_result(e.result) && e.result.is_hit()).copied().collect();
+    let events: Vec<HitEvent> = events.iter().filter(|e| e.windows && is_basic_result(e.result) && e.result.is_hit()).copied().collect();
     let bin_size = bin_size_of(&events)?;
     Some((bin_size, bins_at(&events, bin_size, 0.0)))
 }
@@ -395,7 +396,7 @@ impl TimingGraph {
         let root = class(tree, parent, "HitEventTimingDistributionGraph");
         tree.set_relative_size_axes(root, Axes::X);
         tree.set_height(root, height);
-        let events: Vec<HitEvent> = events.iter().filter(|e| is_basic_result(e.result) && e.result.is_hit()).copied().collect();
+        let events: Vec<HitEvent> = events.iter().filter(|e| e.windows && is_basic_result(e.result) && e.result.is_hit()).copied().collect();
         let bin_size = bin_size_of(&events)?;
         let bins = bins_at(&events, bin_size, 0.0);
         let max_count = bins.iter().map(|b| b.iter().map(|(_, n)| *n).sum::<i32>()).max().unwrap_or(0) as f32;
@@ -616,7 +617,7 @@ mod tests {
     use super::*;
 
     fn ev(offset: f64, result: HitResult) -> HitEvent {
-        HitEvent { time_offset: offset, result, timed: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
+        HitEvent { time_offset: offset, result, timed: true, windows: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
     }
 
     #[test]

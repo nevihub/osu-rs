@@ -249,7 +249,7 @@ fn reference_events(hits: usize, mean: f64) -> Vec<osu_lazer::results::data::Hit
             } else {
                 HitResult::Meh
             };
-            osu_lazer::results::data::HitEvent { time_offset: offset, result, timed: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
+            osu_lazer::results::data::HitEvent { time_offset: offset, result, timed: true, windows: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
         })
         .collect()
 }

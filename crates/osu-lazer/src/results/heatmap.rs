@@ -237,7 +237,7 @@ mod tests {
         let e = HitEvent {
             time_offset: 0.0,
             result: osu_judge::HitResult::Great,
-            timed: true,
+            timed: true, windows: true,
             gameplay_rate: 1.0,
             position: Some(CoreVec2::new(100.0, 0.0)),
             object_end: CoreVec2::new(100.0, 0.0),

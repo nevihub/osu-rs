@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -282,7 +282,7 @@ namespace LazerOracle
             if (!TARGETS.Contains(target))
                 throw new ArgumentException($"ui-tree: unknown target {target}. Targets: {string.Join(", ", TARGETS)}.");
 
-            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "song-select-footer" or "song-select-options" or "pause" or "pause-menu" or "fail" or "mod-select";
+            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "song-select-footer" or "song-select-options" or "pause" or "pause-menu" or "resume" or "fail" or "mod-select";
 
             if (needsMap && mapPath == null)
                 throw new ArgumentException($"ui-tree: target {target} needs --map <map.osu>.");
@@ -912,6 +912,7 @@ namespace LazerOracle
 
                     case "fail":
                     case "pause-menu":
+                    case "resume":
                     {
                         // a normal (not replay) player with no input at all: every object is missed until health reaches zero and lazer's own fail sequence runs
                         SelectedMods.Value = Array.Empty<osu.Game.Rulesets.Mods.Mod>();
@@ -922,6 +923,8 @@ namespace LazerOracle
                         gameplayTime = () => player.LoadState >= LoadState.Loaded ? player.GameplayClockContainer.CurrentTime : null;
                         root = player;
                         RootDescription = "Player screen, no input, no mods (health drains to zero: fail overlay)";
+                        // health and the failing layer's frame time at each snapshot (the failing layer lerps its alpha towards the health each frame)
+                        snapshotExtra = () => UiPlayerProbe.Extra(player);
 
                         if (target == "pause-menu")
                         {
@@ -930,6 +933,29 @@ namespace LazerOracle
                             onStart = () => { if (!player.Pause()) throw new InvalidOperationException("pause-menu: Player.Pause() refused"); };
                             gameplayPaused = () => player.GameplayClockContainer.IsPaused.Value;
                             RootDescription = "Player.PauseOverlay of a live play (no mods, no input) after Player.Pause() at t=0";
+                        }
+
+                        if (target == "resume")
+                        {
+                            // a live play paused at --pause-at (default 600 ms, the pointer already inside the playfield: the script moves it before): the
+                            // dump root is the DrawableRuleset's ResumeOverlay (OsuResumeOverlay), which the script's click on Continue shows (Player.Resume ->
+                            // DrawableRuleset.RequestResume) and the click on its orange cursor completes
+                            dumpRoot = () =>
+                            {
+                                var ruleset = (osu.Game.Rulesets.UI.DrawableRuleset)typeof(Player).GetProperty("DrawableRuleset", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(player)!;
+                                return (Drawable)ruleset.ResumeOverlay;
+                            };
+                            gameplayPaused = () => player.GameplayClockContainer.IsPaused.Value;
+                            snapshotExtra = () =>
+                            {
+                                if (player.LoadState < LoadState.Loaded) return null;
+                                var rs = (osu.Game.Rulesets.UI.DrawableRuleset)typeof(Player).GetProperty("DrawableRuleset", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(player)!;
+                                var c = rs.Cursor;
+                                return "\"cursor\": {\"state\": \"" + c.State.Value + "\", \"last_frame_state\": \"" + c.LastFrameState + "\", \"centre\": [" + c.ActiveCursor.ScreenSpaceDrawQuad.Centre.X.ToString(System.Globalization.CultureInfo.InvariantCulture) + ", " + c.ActiveCursor.ScreenSpaceDrawQuad.Centre.Y.ToString(System.Globalization.CultureInfo.InvariantCulture) + "], \"hovered\": " + (rs.IsHovered ? "true" : "false") + "}";
+                            };
+                            pauseAt = PauseAt ?? 600;
+                            pauseAction = () => { if (!player.Pause()) throw new InvalidOperationException("resume: Player.Pause() refused"); };
+                            RootDescription = "OsuResumeOverlay of a live play (no mods): paused at --pause-at, resumed by the script's click on Continue";
                         }
 
                         deferredPush = () => stack.Push(player);

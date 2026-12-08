@@ -27,8 +27,14 @@ namespace LazerOracle
             var tracker = (BreakTracker)typeof(Player).GetField("breakTracker", any)!.GetValue(player)!;
             var period = tracker.CurrentPeriod.Value;
 
-            string text = "\"player\": {\"is_break_time\": " + (player.IsBreakTime.Value ? "true" : "false")
+            string text = "\"player\": {\"health\": " + num(((osu.Game.Rulesets.Scoring.HealthProcessor)typeof(Player).GetProperty("HealthProcessor", any)!.GetValue(player)!).Health.Value) + ", \"is_break_time\": " + (player.IsBreakTime.Value ? "true" : "false")
                           + ", \"break_period\": " + (period == null ? "null" : "[" + num(period.Value.Start) + ", " + num(period.Value.End) + "]");
+
+            // the failing layer's own frame time (its `Update` lerps by `Clock.ElapsedFrameTime * 0.01`) and its health display value
+            Drawable? failingLayer = null;
+            UiTreeDump.Visit(player, d => { if (failingLayer == null && d.GetType().Name == "FailingLayer") failingLayer = d; });
+            if (failingLayer is osu.Game.Screens.Play.HUD.HealthDisplay layer)
+                text += ", \"failing_layer\": {\"elapsed_frame_time\": " + num(layer.Clock.ElapsedFrameTime) + ", \"current\": " + num(layer.Current.Value) + "}";
 
             Drawable? flashlight = null;
             UiTreeDump.Visit(player, d =>

@@ -123,9 +123,8 @@ impl ResumeOverlay {
         let mut input = tree.node(i.node).input;
         input.propagate_input = true;
         tree.set_input(i.node, input);
-        if tree.node(i.node).alpha == 0.0 {
-            tree.set_alpha(i.node, 0.001);
-        }
+        // a faded-out overlay (alpha 0) must be present for its fade-in to run, and starts it at alpha 0 exactly as lazer's does
+        tree.set_presence_override(i.node, Some(true));
         tree.apply_op(i.node, Op::FadeIn { duration: TRANSITION_TIME, easing: Easing::OutQuint });
         tree.set_position(i.scale_container, at);
         // Appear: updateColour(); ScaleTo(4).Then().ScaleTo(1, 1000, OutQuint)
@@ -162,6 +161,7 @@ impl ResumeOverlay {
         let mut input = tree.node(i.node).input;
         input.propagate_input = false;
         tree.set_input(i.node, input);
+        tree.set_presence_override(i.node, None);
         tree.apply_op(i.node, Op::FadeOut { duration: TRANSITION_TIME, easing: Easing::OutQuint });
         // lazer: OsuResumeOverlay.PopOut expires `localCursorContainer`
         let mut local = i.local_cursor.borrow_mut();

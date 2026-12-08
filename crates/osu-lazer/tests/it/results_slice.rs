@@ -27,9 +27,9 @@ fn slice(player: bool, with_events: bool, script: serde_json::Value, times: Vec<
                 o if o < 50.0 => HitResult::Ok,
                 _ => HitResult::Meh,
             };
-            score.hit_events.push(HitEvent { time_offset: offset, result, timed: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None });
+            score.hit_events.push(HitEvent { time_offset: offset, result, timed: true, windows: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None });
         }
-        score.hit_events.push(HitEvent { time_offset: 0.0, result: HitResult::Miss, timed: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None });
+        score.hit_events.push(HitEvent { time_offset: 0.0, result: HitResult::Miss, timed: true, windows: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None });
     }
     Some(ResultsSlice::new(SliceConfig {
         width: 1920,

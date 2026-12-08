@@ -883,7 +883,7 @@ pub fn hit_events(hits: &[(f64, f64)], results: &[u8], od: f64, rate: f64) -> Ve
             } else {
                 HitResult::Miss
             };
-            HitEvent { time_offset: e, result, timed: true, gameplay_rate: rate, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
+            HitEvent { time_offset: e, result, timed: true, windows: true, gameplay_rate: rate, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None }
         })
         .collect()
 }

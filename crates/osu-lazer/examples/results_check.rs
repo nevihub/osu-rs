@@ -45,7 +45,7 @@ fn main() {
         for i in 0..200u32 {
             let offset = ((i * 37) % 61) as f64 - 30.0;
             let result = if offset.abs() < 25.0 { osu_judge::HitResult::Great } else { osu_judge::HitResult::Ok };
-            score.hit_events.push(osu_lazer::results::data::HitEvent { time_offset: offset, result, timed: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None });
+            score.hit_events.push(osu_lazer::results::data::HitEvent { time_offset: offset, result, timed: true, windows: true, gameplay_rate: 1.0, position: None, object_end: osu_core::Vec2::ZERO, last_object_end: None });
         }
     }
     let screen = ScreenConfig { has_player: player, allow_retry: player, ..ScreenConfig::default() };

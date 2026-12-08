@@ -19,6 +19,9 @@ pub struct HitEvent {
     /// `HitEvent.HitObject is HitCircle && !(HitObject is SliderTailCircle)`: a circle, a slider head or a slider repeat (`SliderRepeat` is a
     /// `SliderEndCircle`, a `HitCircle`). The osu! statistics keep these.
     pub timed: bool,
+    /// `HitEvent.HitObject.HitWindows != HitWindows.Empty`: a circle or a slider head. A slider repeat has `HitWindows.Empty`
+    /// (`SliderEndCircle`), so the timing graph, the average hit error and the unstable rate leave it out.
+    pub windows: bool,
     /// `HitEvent.Position`: where the cursor was when the circle was clicked (see [`Judgement::position`]).
     pub position: Option<Vec2>,
     /// `((OsuHitObject)HitObject).StackedEndPosition`
@@ -63,7 +66,9 @@ pub fn hit_events(map: &PlayableBeatmap, judgements: &[Judgement]) -> Vec<HitEve
         let end = stacked_end(map, j);
         let timed = matches!((&map.objects[j.index].kind, j.nested), (HitObjectKind::Circle, None) | (HitObjectKind::Slider(_), Some(NestedKind::Head | NestedKind::Repeat)));
 
-        out.push(HitEvent { time_offset: j.time_offset, gameplay_rate: j.gameplay_rate, result: j.result, timed, position: j.position, object_end: end, last_object_end: last });
+        let windows = timed && j.nested != Some(NestedKind::Repeat);
+
+        out.push(HitEvent { time_offset: j.time_offset, gameplay_rate: j.gameplay_rate, result: j.result, timed, windows, position: j.position, object_end: end, last_object_end: last });
         last = Some(end);
     }
 

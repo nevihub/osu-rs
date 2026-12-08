@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "note": "resume overlay (target resume --pause-at 4500, live play of linear.osu): the pointer rests in the playfield, the play is paused, the pointer goes to Continue and clicks it (the overlay opens with the orange cursor where the gameplay cursor stood), then goes onto the orange cursor and clicks it",
+  "events": [
+    { "t": 200, "type": "move", "x": 700, "y": 420, "note": "the gameplay cursor, inside the playfield" },
+    { "t": 4800, "type": "move", "to": "DialogButton", "nth": 0, "note": "Continue" },
+    { "t": 5000, "type": "click", "button": "left", "note": "Continue: Player.Resume shows the resume overlay" },
+    { "t": 6400, "type": "move", "to": "OsuClickToResumeCursor", "nth": 0 },
+    { "t": 6800, "type": "click", "button": "left", "note": "the orange cursor: resume" }
+  ]
+}
