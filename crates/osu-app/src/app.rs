@@ -1558,7 +1558,7 @@ impl App {
         }
         self.screen = PlayPhase::Play;
         if let Some(w) = &self.window {
-            w.set_cursor_visible(!self.play);
+            w.set_cursor_visible(!self.hides_cursor());
         }
     }
 
@@ -2512,7 +2512,7 @@ impl App {
         if let Some(l) = &self.legacy {
             self.pf.recolour(l);
         }
-        if self.play {
+        if self.hides_cursor() {
             // The system cursor is replaced by the game's own.
             window.set_cursor_visible(false);
         }
@@ -2869,7 +2869,14 @@ impl App {
 
     /// Whether the system cursor is wanted now (the game draws its own during the play itself).
     pub(crate) fn want_cursor(&self) -> bool {
-        !self.play || self.screen != PlayPhase::Play
+        !self.hides_cursor() || self.screen != PlayPhase::Play
+    }
+
+    /// Whether the play takes the place of the pointer. lazer: `DrawableRuleset.ProvidingUserCursor` is false once a replay is loaded
+    /// (Auto is one too), so the player's own cursor stays usable while watching.
+    /// shortcut: the system cursor shows while watching, not lazer's drawn menu cursor; upgrade with the replay overlay.
+    fn hides_cursor(&self) -> bool {
+        self.play && self.replay.is_none() && !self.args.auto
     }
 }
 
