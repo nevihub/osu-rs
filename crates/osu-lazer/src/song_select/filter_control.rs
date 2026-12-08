@@ -1072,6 +1072,9 @@ pub struct FilterControl {
     /// the chosen collection (`None` is "All beatmaps")
     collection_selected: Option<usize>,
     collection_hashes: Option<Rc<std::collections::HashSet<String>>>,
+    /// lazer: `OsuSetting.SongSelectCollectionFilter` (`""` for "All beatmaps", otherwise `BeatmapCollection.ID.ToString()`)
+    config_collection_filter: String,
+    collection_filter_dirty: bool,
 }
 
 /// The rows of the sort dropdown, in the order the oracle lists them (the enum's order).
@@ -1316,6 +1319,8 @@ impl FilterControl {
             collections: Vec::new(),
             collection_selected: None,
             collection_hashes: None,
+            config_collection_filter: String::new(),
+            collection_filter_dirty: false,
             show_converts: true,
             slider,
             lower: STARS_MINIMUM,
@@ -1373,14 +1378,31 @@ impl FilterControl {
         }
     }
 
+    /// Sets the persisted collection filter ID (`""` for "All beatmaps").
+    ///
+    /// lazer: `CollectionDropdown.load` (`configManager.BindWith(OsuSetting.SongSelectCollectionFilter, configCollectionFilter)`)
+    pub fn set_collection_filter(&mut self, tree: &mut Tree, id: &str) {
+        self.config_collection_filter = id.to_string();
+        if !self.collections.is_empty() {
+            let index = (!id.is_empty()).then(|| self.collections.iter().position(|c| c.id == id)).flatten();
+            self.choose_collection(tree, index);
+        }
+    }
+
+    /// Returns the new collection filter ID when the user or a missing collection changed it (`""` for "All beatmaps").
+    pub fn take_collection_filter_change(&mut self) -> Option<String> {
+        self.collection_filter_dirty.then(|| {
+            self.collection_filter_dirty = false;
+            self.config_collection_filter.clone()
+        })
+    }
+
     /// The user's collections as the dropdown lists them: "All beatmaps", the collections by name, "Manage collections...".
     ///
     /// lazer: CollectionDropdown.collectionsChanged (`r.All<BeatmapCollection>().OrderBy(c => c.Name)`)
-    /// shortcut: the chosen collection is kept while the session runs, not in `OsuSetting.SongSelectCollectionFilter` (a collection has no
-    /// id in the read-only index, only a name); "Manage collections..." is greyed out (the collections of lazer's database cannot be edited).
+    /// shortcut: "Manage collections..." is greyed out (the collections of lazer's database cannot be edited).
     /// The names sort case-insensitively, then ordinally, as Realm sorts Latin text; other scripts sort by code point.
     pub fn set_collections(&mut self, tree: &mut Tree, input: &mut InputManager, collections: &[CollectionInfo]) {
-        let chosen = self.collection_selected.and_then(|i| self.collections.get(i)).map(|c| c.name.clone());
         let mut sorted = collections.to_vec();
         sorted.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
         self.collections = sorted;
@@ -1391,14 +1413,22 @@ impl FilterControl {
         *disabled.last_mut().expect("the manage row") = true;
         let env = self.env.clone();
         self.dropdowns[2].set_rows(tree, input, &env, &labels, &disabled);
-        // `Current.Value = filters.SingleOrDefault(item => ... == configCollectionFilter.Value) ?? allBeatmapsItem`
-        let index = chosen.and_then(|n| self.collections.iter().position(|c| c.name == n));
+        // lazer: CollectionDropdown.collectionsChanged (`Current.Value = filters.SingleOrDefault(item => item.Collection?.PerformRead(c => c.ID.ToString()) == configCollectionFilter.Value) ?? allBeatmapsItem`)
+        let index = (!self.config_collection_filter.is_empty())
+            .then(|| self.collections.iter().position(|c| c.id == self.config_collection_filter))
+            .flatten();
         self.choose_collection(tree, index);
     }
 
+    // lazer: CollectionDropdown.selectionChanged (`configCollectionFilter.Value = ...`)
     fn choose_collection(&mut self, tree: &mut Tree, index: Option<usize>) {
         let hashes = index.map(|i| Rc::new(self.collections[i].md5s.iter().cloned().collect::<std::collections::HashSet<String>>()));
+        let id = index.map(|i| self.collections[i].id.as_str()).unwrap_or("");
         let changed = self.collection_selected != index || self.collection_hashes.as_deref() != hashes.as_deref();
+        if self.config_collection_filter != id {
+            self.config_collection_filter = id.to_string();
+            self.collection_filter_dirty = true;
+        }
         self.collection_selected = index;
         self.collection_hashes = hashes;
         self.dropdowns[2].select(tree, index.map_or(0, |i| i + 1));

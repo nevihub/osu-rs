@@ -50,9 +50,10 @@ impl OnlineStatus {
     }
 }
 
-/// One of the user's collections (`BeatmapCollection`): a name and the md5 hash of each difficulty in it.
+/// One of the user's collections (`BeatmapCollection`): its GUID (`ID`), name, and the md5 hash of each difficulty in it.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct CollectionInfo {
+    pub id: String,
     pub name: String,
     pub md5s: Vec<String>,
 }

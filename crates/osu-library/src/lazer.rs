@@ -17,6 +17,8 @@ struct Index {
 
 #[derive(Deserialize)]
 struct RawCollection {
+    #[serde(default)]
+    id: String,
     name: String,
     #[serde(default)]
     md5s: Vec<String>,
@@ -149,7 +151,7 @@ pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
             files: SetFiles::Lazer(s.files),
         })
         .collect();
-    let collections = index.collections.into_iter().map(|c| Collection { name: c.name, md5s: c.md5s }).collect();
+    let collections = index.collections.into_iter().map(|c| Collection { id: c.id, name: c.name, md5s: c.md5s }).collect();
     // A relative root (a portable pack) is relative to the index file's folder.
     let root = if index.files_root.is_relative() { path.parent().unwrap_or(Path::new(".")).join(&index.files_root) } else { index.files_root };
     Ok(Loaded { root, sets, collections, themed: Vec::new() })

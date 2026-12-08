@@ -58,6 +58,8 @@ pub enum HostEvent {
     DeleteScore(super::details::ScoreId),
     /// the hold on `BeatmapClearScoresDialog`'s button completed: clear the selected difficulty's local scores (`BeatmapManager.ClearAllScores`)
     ClearScores(Rc<str>),
+    /// the song select collection filter changed (`OsuSetting.SongSelectCollectionFilter`: collection GUID, or `""` for "All beatmaps")
+    CollectionFilterChanged(String),
 }
 
 /// lazer: ScalingContainer scale: `DrawSizePreservingFillContainer` with a 1366 x 768 target fills the window.
@@ -398,6 +400,11 @@ impl SongSelectHost {
     /// is about (`None`: none selected).
     pub fn set_options_beatmap(&mut self, beatmap: Option<OptionsBeatmap>) {
         self.options.set_beatmap(&mut self.tree, beatmap);
+    }
+
+    /// Sets the persisted collection filter ID (`OsuSetting.SongSelectCollectionFilter`, `""` for "All beatmaps").
+    pub fn set_collection_filter(&mut self, id: &str) {
+        self.screen.filter.set_collection_filter(&mut self.tree, id);
     }
 
     /// The user's collections for the filter's collection dropdown.
@@ -856,6 +863,9 @@ impl SongSelectHost {
                 let get = |k: &str| entry.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
                 out.push(HostEvent::Sample(HostSample { name: entry.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0) * get("global_volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) }));
             }
+        }
+        if let Some(id) = self.screen.filter.take_collection_filter_change() {
+            out.push(HostEvent::CollectionFilterChanged(id));
         }
         out
     }

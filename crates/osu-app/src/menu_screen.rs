@@ -1754,6 +1754,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             HostEvent::ModsClosed => {}
             // the preset column added or deleted one of osu-rs's own presets
             HostEvent::PresetsChanged(own) => crate::mod_presets::save_own(&own),
+            // the collection dropdown's selection changed or a missing saved collection fell back to "All beatmaps"
+            HostEvent::CollectionFilterChanged(id) => {
+                crate::settings::update(|s| s.song_select_collection_filter = id);
+            }
             // a local score's context menu: "Use these mods" sets the play's mods to the score's (`SelectedMods.Value = copyableMods`)
             // shortcut: the row keeps only the mod codes joined (no settings, no rate), cut into two letters each; the mods come with their
             // defaults, a code that is not a lazer mod is dropped. Upgrade by keeping the score's `Mod` list on the row.

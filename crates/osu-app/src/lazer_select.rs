@@ -104,7 +104,7 @@ pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
 
 /// The library's collections as the song select dropdown lists them (read from lazer's index; the library is read-only here).
 pub fn collections_of(lib: &Library) -> Vec<osu_lazer::song_select::data::CollectionInfo> {
-    lib.collections().iter().map(|c| osu_lazer::song_select::data::CollectionInfo { name: c.name.clone(), md5s: c.md5s.clone() }).collect()
+    lib.collections().iter().map(|c| osu_lazer::song_select::data::CollectionInfo { id: c.id.clone(), name: c.name.clone(), md5s: c.md5s.clone() }).collect()
 }
 
 /// One uninherited timing point.
@@ -623,6 +623,7 @@ impl LazerSelect {
     pub fn new(lib: Arc<Library>, fonts: FontStore, assets: PathBuf, size: [f32; 2]) -> LazerSelect {
         let mut host = SongSelectHost::new(fonts, &assets, size, sets_of(&lib));
         host.take_cursor_out();
+        host.set_collection_filter(&crate::settings::song_select_collection_filter());
         host.set_collections(&collections_of(&lib));
         let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
         let mut s = LazerSelect {

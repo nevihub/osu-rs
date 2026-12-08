@@ -24,7 +24,7 @@ fn collections(sets: &[SetInfo]) -> Vec<CollectionInfo> {
     names
         .iter()
         .enumerate()
-        .map(|(i, n)| CollectionInfo { name: n.to_string(), md5s: hashes.iter().enumerate().filter(|(j, _)| j % 3 == i % 3).map(|(_, h)| h.clone()).collect() })
+        .map(|(i, n)| CollectionInfo { id: format!("id-{i}"), name: n.to_string(), md5s: hashes.iter().enumerate().filter(|(j, _)| j % 3 == i % 3).map(|(_, h)| h.clone()).collect() })
         .collect()
 }
 

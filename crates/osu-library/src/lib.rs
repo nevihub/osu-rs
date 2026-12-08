@@ -136,9 +136,10 @@ impl LazerFiles {
     }
 }
 
-/// A lazer collection: a name and the md5 of each difficulty in it (`Difficulty::md5`).
+/// A lazer collection: its GUID (`BeatmapCollection.ID`), name, and the md5 of each difficulty in it (`Difficulty::md5`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collection {
+    pub id: String,
     pub name: String,
     pub md5s: Vec<String>,
 }

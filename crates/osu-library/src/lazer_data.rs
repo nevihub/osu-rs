@@ -937,8 +937,13 @@ mod tests {
                 dcmp!(osu_ref);
             }
         }
-        if want.collections != got.collections {
-            note(format!("collections: oracle {:?} rust {:?}", want.collections, got.collections));
+        if want.collections.len() != got.collections.len() {
+            note(format!("collection count: oracle {} rust {}", want.collections.len(), got.collections.len()));
+        }
+        for (i, (w, g)) in want.collections.iter().zip(&got.collections).enumerate() {
+            if w.name != g.name || w.md5s != g.md5s || (!w.id.is_empty() && w.id != g.id) {
+                note(format!("collection {i}: oracle {:?} rust {:?}", w, g));
+            }
         }
         if want.root != got.root {
             eprintln!("note: files root differs: oracle {:?} rust {:?}", want.root, got.root);

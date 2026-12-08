@@ -45,7 +45,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Search query syntax | PORTED | index: `FilterQueryParser.cs` to `criteria.rs` |
 | Filter controls (star rating, mode, sort) | PORTED | `song_select/filter_control.rs`; index `FilterControl.cs` |
 | Sort and group dropdown | PROVEN | `song_select_dropdown.rs` (`ui/events/song-select-dropdown.json`) |
-| Collections filter | PARTIAL | `song_select/filter_control.rs:1379`: "the chosen collection is kept while the session runs, not in `OsuSetting.SongSelectCollectionFilter`" |
+| Collections filter | PORTED | `song_select/filter_control.rs`: saved by collection ID (`SongSelectCollectionFilter`), restored on start, a removed one falls back to All beatmaps; host test `song_select_collections.rs`, no oracle reopen scenario yet |
 | Details: beatmap metadata (genre, language) | PARTIAL | `song_select/details_metadata.rs:14`: "show '-' at once (lazer shows a spinner until its lookup answers)" |
 | Details: beatmap statistics (stars, BPM, length) | PROVEN | `song_select_details.rs` (`ui/events/song-select-details.json`) |
 | Details: personal best bar and row fade-in | PORTED | rows fade in (`details.rs` `rebuild_rows`); the bar never shows offline (STRONG: `LeaderboardManager` Local passes a null `UserScore`); no oracle timing capture yet |

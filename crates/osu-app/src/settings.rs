@@ -243,6 +243,8 @@ pub struct Settings {
     pub star_fountains: bool,
     /// Song select blurs the map's picture behind it (lazer: `SongSelectBackgroundBlur`; lazer's default is off, osu-rs always blurred it).
     pub song_select_blur: bool,
+    /// Saved song select collection filter GUID (`""` for "All beatmaps"; lazer: `OsuConfigManager.cs` `OsuSetting.SongSelectCollectionFilter`).
+    pub song_select_collection_filter: String,
     /// lazer: `ModSelectHotkeyStyle.Classic` (default `Sequential`): the mod select's hotkeys are stable's letters.
     pub mod_hotkeys_classic: bool,
     /// lazer: `ModSelectTextSearchStartsActive` (default on): the mod select's search box has the focus when it opens.
@@ -363,6 +365,7 @@ impl Default for Settings {
             menu_music: true,
             star_fountains: true,
             song_select_blur: true,
+            song_select_collection_filter: String::new(),
             true_random: false,
             mod_hotkeys_classic: false,
             mod_search_active: true,
@@ -465,6 +468,7 @@ impl Settings {
             "menu_music": self.menu_music,
             "star_fountains": self.star_fountains,
             "song_select_background_blur": self.song_select_blur,
+            "song_select_collection_filter": self.song_select_collection_filter,
             "random_select_true_random": self.true_random,
             "mod_select_hotkeys_classic": self.mod_hotkeys_classic,
             "mod_select_text_search_starts_active": self.mod_search_active,
@@ -641,6 +645,9 @@ impl Settings {
         }
         if let Some(b) = flag("song_select_background_blur") {
             s.song_select_blur = b;
+        }
+        if let Some(c) = v.get("song_select_collection_filter").and_then(Value::as_str) {
+            s.song_select_collection_filter = c.to_string();
         }
         if let Some(b) = flag("mod_select_hotkeys_classic") {
             s.mod_hotkeys_classic = b;
@@ -1264,6 +1271,11 @@ pub fn song_select_blur() -> bool {
     SONG_BLUR.load(Ordering::Relaxed)
 }
 
+/// The saved song select collection filter GUID (`""` for "All beatmaps"; lazer: `OsuSetting.SongSelectCollectionFilter`).
+pub fn song_select_collection_filter() -> String {
+    cell().lock().expect("settings lock").song_select_collection_filter.clone()
+}
+
 /// Whether titles and artists show in their original language (lazer: framework `ShowUnicode`).
 pub fn show_unicode() -> bool {
     let _ = cell();
@@ -1369,6 +1381,7 @@ mod tests {
             hold_delay: 350.0,
             menu_voice: false,
             song_select_blur: false,
+            song_select_collection_filter: "11111111-2222-3333-4444-555555555555".into(),
             true_random: true,
             classic_score: true,
             positional: Some(0.6),
@@ -1379,6 +1392,7 @@ mod tests {
         let back = Settings::from_json(&s.to_json(), &Settings::default());
         assert_eq!((back.menu_cursor_size, back.hold_delay, back.positional), (1.8, 350.0, Some(0.6)));
         assert!(!back.menu_voice && !back.song_select_blur && back.true_random && back.classic_score);
+        assert_eq!(back.song_select_collection_filter, "11111111-2222-3333-4444-555555555555");
         assert_eq!(s.to_json()["score_display_mode"], "Classic");
         assert_eq!((back.beatmap_hitsounds, back.first_combo_break), (Some(false), Some(false)));
         // a file without them (written by an older build) keeps the defaults; `null` means lazer's value

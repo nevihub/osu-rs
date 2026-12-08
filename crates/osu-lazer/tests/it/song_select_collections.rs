@@ -5,7 +5,7 @@
 //! (`CollectionBeatmapMD5Hashes`). The pointer goes through the host's input path, as the window delivers it.
 
 use osu_lazer::song_select::data::{CollectionInfo, DifficultyInfo, SetInfo};
-use osu_lazer::song_select::host::SongSelectHost;
+use osu_lazer::song_select::host::{HostEvent, SongSelectHost};
 use osu_ui::{MouseButton, NodeId, Tree};
 use std::path::PathBuf;
 
@@ -65,8 +65,8 @@ fn click(h: &mut SongSelectHost, t: &mut f64, node: NodeId) {
 fn choosing_a_collection_filters_the_carousel() {
     let Some(mut h) = host() else { return };
     let collections = [
-        CollectionInfo { name: "zeta".into(), md5s: vec!["B".into()] },
-        CollectionInfo { name: "Alpha".into(), md5s: vec!["A".into(), "C".into()] },
+        CollectionInfo { id: "id-zeta".into(), name: "zeta".into(), md5s: vec!["B".into()] },
+        CollectionInfo { id: "id-alpha".into(), name: "Alpha".into(), md5s: vec!["A".into(), "C".into()] },
     ];
     h.set_collections(&collections);
     let mut t = 0.0;
@@ -113,4 +113,116 @@ fn choosing_a_collection_filters_the_carousel() {
     run(&mut h, &mut t, 1500.0);
     assert_eq!(h.screen.filter.selected_collection(), None);
     assert_eq!(h.screen.model.displayable_items(), 3);
+}
+
+fn run_events(h: &mut SongSelectHost, t: &mut f64, ms: f64) -> Vec<HostEvent> {
+    let mut out = Vec::new();
+    let until = *t + ms;
+    while *t < until {
+        out.extend(h.frame(*t));
+        *t += 4.0;
+    }
+    out
+}
+
+fn click_events(h: &mut SongSelectHost, t: &mut f64, node: NodeId) -> Vec<HostEvent> {
+    let q = h.tree.screen_space_draw_quad(node);
+    h.mouse_move((q.tl.x + q.br.x) / 2.0, (q.tl.y + q.br.y) / 2.0);
+    let mut out = run_events(h, t, 40.0);
+    h.mouse_button(MouseButton::Left, true);
+    out.extend(run_events(h, t, 40.0));
+    h.mouse_button(MouseButton::Left, false);
+    out.extend(run_events(h, t, 40.0));
+    out
+}
+
+fn header_text(h: &SongSelectHost, dd: NodeId) -> String {
+    let header = find(&h.tree, dd, "ShearedDropdownHeader")[0];
+    let texts = find(&h.tree, header, "TruncatingSpriteText");
+    h.tree.node(texts[0]).text.as_ref().map(|t| t.text.clone()).unwrap_or_default()
+}
+
+#[test]
+fn collection_filter_restores_across_restart_rename_and_removal() {
+    let Some(mut h) = host() else { return };
+    let collections = [
+        CollectionInfo { id: "id-zeta".into(), name: "zeta".into(), md5s: vec!["B".into()] },
+        CollectionInfo { id: "id-alpha".into(), name: "Alpha".into(), md5s: vec!["A".into(), "C".into()] },
+    ];
+    h.set_collections(&collections);
+    let mut t = 0.0;
+    run(&mut h, &mut t, 1500.0);
+
+    // Pick "Alpha" and capture the emitted saved collection ID.
+    let dd = find(&h.tree, h.screen.filter.root, "CollectionDropdown")[0];
+    let header = find(&h.tree, dd, "ClickHandler")[0];
+    click(&mut h, &mut t, header);
+    run(&mut h, &mut t, 500.0);
+    let rows = find(&h.tree, dd, "DrawableCollectionMenuItem");
+    let mut events = click_events(&mut h, &mut t, rows[1]);
+    events.extend(run_events(&mut h, &mut t, 200.0));
+    let saved_id = events.into_iter().rev().find_map(|e| match e {
+        HostEvent::CollectionFilterChanged(id) => Some(id),
+        _ => None,
+    });
+    assert_eq!(saved_id.as_deref(), Some("id-alpha"));
+
+    // Simulate a restart: fresh host, restore saved ID before loading collections.
+    let Some(mut h2) = host() else { return };
+    h2.set_collection_filter(saved_id.as_deref().unwrap());
+    h2.set_collections(&collections);
+    let mut t2 = 0.0;
+    run(&mut h2, &mut t2, 1500.0);
+    assert_eq!(h2.screen.filter.selected_collection(), Some("Alpha"));
+    assert_eq!(h2.screen.model.displayable_items(), 2, "restored Alpha filters to A and C");
+    let dd2 = find(&h2.tree, h2.screen.filter.root, "CollectionDropdown")[0];
+    assert_eq!(header_text(&h2, dd2), "Alpha");
+
+    // Rename "Alpha" -> "omega" (same ID, moves after "zeta" in sorted order): stays selected.
+    let renamed = [
+        CollectionInfo { id: "id-zeta".into(), name: "zeta".into(), md5s: vec!["B".into()] },
+        CollectionInfo { id: "id-alpha".into(), name: "omega".into(), md5s: vec!["A".into(), "C".into()] },
+    ];
+    h2.set_collections(&renamed);
+    run(&mut h2, &mut t2, 500.0);
+    assert_eq!(h2.screen.filter.selected_collection(), Some("omega"));
+    assert_eq!(header_text(&h2, dd2), "omega");
+    assert_eq!(h2.screen.model.displayable_items(), 2);
+
+    // Remove the selected collection: falls back to "All beatmaps" and clears saved ID.
+    let without_alpha = [CollectionInfo { id: "id-zeta".into(), name: "zeta".into(), md5s: vec!["B".into()] }];
+    h2.set_collections(&without_alpha);
+    let mut cleared = false;
+    for _ in 0..50 {
+        for e in h2.frame(t2) {
+            if let HostEvent::CollectionFilterChanged(id) = e && id.is_empty() {
+                cleared = true;
+            }
+        }
+        t2 += 4.0;
+    }
+    assert!(cleared, "clearing a removed collection updates the saved setting to empty");
+    assert_eq!(h2.screen.filter.selected_collection(), None);
+    assert_eq!(header_text(&h2, dd2), "All beatmaps");
+    run(&mut h2, &mut t2, 1500.0);
+    assert_eq!(h2.screen.model.displayable_items(), 3);
+
+    // Restarting with a stale collection ID that no longer exists also falls back to "All beatmaps".
+    let Some(mut h3) = host() else { return };
+    h3.set_collection_filter("id-deleted");
+    h3.set_collections(&without_alpha);
+    let mut t3 = 0.0;
+    let mut cleared_on_start = false;
+    for _ in 0..50 {
+        for e in h3.frame(t3) {
+            if let HostEvent::CollectionFilterChanged(id) = e && id.is_empty() {
+                cleared_on_start = true;
+            }
+        }
+        t3 += 4.0;
+    }
+    assert!(cleared_on_start);
+    assert_eq!(h3.screen.filter.selected_collection(), None);
+    run(&mut h3, &mut t3, 1500.0);
+    assert_eq!(h3.screen.model.displayable_items(), 3);
 }

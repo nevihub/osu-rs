@@ -775,12 +775,18 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
     let mut collections = Vec::new();
     if db.tables.contains_key("class_BeatmapCollection") {
         let ct = db.table("class_BeatmapCollection")?;
+        let c_id = ct.col("ID", T_UUID, false, None)?;
         let c_name = ct.col("Name", T_STRING, false, None)?;
         let c_md5 = ct.col("BeatmapMD5Hashes", T_STRING, true, None)?;
         for li in 0..ct.leaves.len() {
+            let ids = ct.cell(li, c_id)?;
             let names = ct.strings(li, c_name)?;
             for row in 0..ct.leaves[li].rows {
-                collections.push(Collection { name: names.string(row)?, md5s: list_strings(file, ct.list_root(li, c_md5, row)?)? });
+                collections.push(Collection {
+                    id: uuid_text(&ids, row)?,
+                    name: names.string(row)?,
+                    md5s: list_strings(file, ct.list_root(li, c_md5, row)?)?,
+                });
             }
         }
     }

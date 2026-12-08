@@ -12,7 +12,7 @@ use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSLIB\0";
 /// Bump when the layout changes.
-const VERSION: u32 = 5; // 3: root is stored resolved (a relative files_root is relative to the index folder); 4: AR, CS, OD, HP; 5: tags, source, user tags
+const VERSION: u32 = 6; // 3: root is stored resolved (a relative files_root is relative to the index folder); 4: AR, CS, OD, HP; 5: tags, source, user tags; 6: collection id
 const END: u64 = 0x4F53_5253_454E_4421;
 
 /// What identifies the index file a cache was made from.
@@ -141,6 +141,7 @@ fn encode(stamp: Stamp, l: &Loaded) -> Option<Vec<u8>> {
     o.str(&l.root.to_string_lossy());
     o.u32(l.collections.len() as u32);
     for c in &l.collections {
+        o.str(&c.id);
         o.str(&c.name);
         o.u32(c.md5s.len() as u32);
         for m in &c.md5s {
@@ -289,13 +290,14 @@ fn decode(b: &[u8], want: Stamp) -> Option<Loaded> {
     let ncoll = i.count(8)?;
     let mut collections = Vec::with_capacity(ncoll);
     for _ in 0..ncoll {
+        let id = i.str()?;
         let name = i.str()?;
         let n = i.count(4)?;
         let mut md5s = Vec::with_capacity(n);
         for _ in 0..n {
             md5s.push(i.str()?);
         }
-        collections.push(Collection { name, md5s });
+        collections.push(Collection { id, name, md5s });
     }
     let nsets = i.count(20)?;
     let mut sets = Vec::with_capacity(nsets);
