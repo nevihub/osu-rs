@@ -300,6 +300,13 @@ impl ButtonSystem {
         *self.0.on_solo.borrow_mut() = Some(f);
     }
 
+    /// The exit button's click action runs `this.Exit()` inside the click in lazer, before `trigger` starts the hover flash; here the
+    /// request is handled a step later, and the `State = Exit` of that step finishes every transform of the button area. This starts the
+    /// flash again after it, as lazer's order leaves it.
+    pub fn restart_exit_button_flash(&self, tree: &mut Tree) {
+        self.0.buttons_top[3].flash_hover_layer(tree);
+    }
+
     /// The `OnExit` invocations since the last call: `true` when a mouse click made them (`e is MouseEvent`).
     pub fn take_exit_requests(&self) -> Vec<bool> {
         std::mem::take(&mut *self.0.exit_requests.borrow_mut())

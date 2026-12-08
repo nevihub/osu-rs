@@ -441,6 +441,12 @@ impl MainMenuButton {
         if let Some(a) = action {
             a(tree, rep, info);
         }
+        self.flash_hover_layer(tree);
+    }
+
+    /// The end of `MainMenuButton.trigger`: `boxHoverLayer.ClearTransforms(); Alpha = 0.9f; FadeOut(800, Easing.OutExpo)`.
+    pub fn flash_hover_layer(&self, tree: &mut Tree) {
+        let i = &self.0;
         tree.clear_transforms(i.hover_layer, None);
         tree.set_alpha(i.hover_layer, 0.9);
         tree.apply_op(i.hover_layer, Op::FadeOut { duration: 800.0, easing: Easing::OutExpo });

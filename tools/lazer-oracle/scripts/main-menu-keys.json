@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "note": "main-menu: keyboard only. Any key on the logo state opens the buttons; E opens the edit buttons, Escape goes back; P opens the play buttons; Enter on the top level clicks the first button (Play); Escape back; Q is the exit button's key (a key, not a mouse event, so ConfirmExitDialog is asked for when the host has a dialog overlay); the keys with Ctrl or Shift are ignored",
+  "events": [
+    { "t": 0, "type": "move", "x": 1700, "y": 900, "note": "the pointer starts in an empty corner" },
+    { "t": 1000, "type": "key", "key": "A", "note": "Initial: any key triggers the logo" },
+    { "t": 2000, "type": "key", "key": "E", "note": "TopLevel: Edit button's key" },
+    { "t": 2800, "type": "key", "key": "Escape", "note": "Edit: back" },
+    { "t": 3600, "type": "key", "key": "P", "note": "TopLevel: Play button's key" },
+    { "t": 4400, "type": "key", "key": "Escape", "note": "Play: back" },
+    { "t": 5200, "type": "key", "key": "Enter", "note": "TopLevel: GlobalAction.Select clicks the logo, which clicks the first button" },
+    { "t": 6000, "type": "key", "key": "Escape", "note": "Play: back" },
+    { "t": 6800, "type": "key", "key": "Q", "note": "TopLevel: the exit button's key" }
+  ]
+}

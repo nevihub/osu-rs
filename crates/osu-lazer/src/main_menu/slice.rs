@@ -304,6 +304,11 @@ impl MainMenuSlice {
             }
             self.events.push((t, e));
         }
+        if self.screen.take_exit_from_button() {
+            // lazer's click handler runs `this.Exit()` and so `State = Exit` inside the input pass; the hover update that follows it in the
+            // same frame sees the button system no longer taking positional input
+            self.input.update(&mut self.tree, t, &[]);
+        }
         self.tree.update();
         if self.screen.update_after_children(&mut self.tree, t) {
             // lazer updates the logo's container after the screen stack: the logo's new position is laid out in the same frame

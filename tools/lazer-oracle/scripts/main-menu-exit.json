@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "note": "main-menu: click the logo, hover the first MainMenuButton (Exit, the right-most) and click it with the mouse: exitConfirmedViaHoldOrClick, so no ConfirmExitDialog; ButtonSystem goes to Exit and the screen fades out over 3000 ms",
+  "events": [
+    { "t": 0, "type": "move", "x": 1700, "y": 900, "note": "the pointer starts in an empty corner" },
+    { "t": 1000, "type": "move", "to": "OsuLogo", "note": "hover the logo (it has settled in the centre by now)" },
+    { "t": 1400, "type": "click", "button": "left", "note": "click the logo: ButtonSystem goes to TopLevel" },
+    { "t": 2400, "type": "move", "to": "MainMenuButton", "nth": 0, "note": "hover the first button" },
+    { "t": 2800, "type": "click", "button": "left", "note": "click it: the exit button" }
+  ]
+}

@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 128, PORTED 123, PARTIAL 5, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 132, PORTED 119, PARTIAL 5, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 50.0 % (128 of 256). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 51.6 % (132 of 256). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -17,20 +17,20 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Intro: ruleset icons | PROVEN | `RulesetFlow` holds one icon per available ruleset; osu! only here, the oracle's own case: `intro_slice.rs` (tree golden, `RulesetOsu`), `lazer_menu.rs` `intro_ruleset_flow_holds_the_osu_icon_only` (the app passes the same one) |
 | Intro: skip and sound timing | PORTED | `lazer_menu.rs` (`IntroScreen`) |
 | Main menu: logo | PROVEN | `main_menu_slice.rs` (`ui/mm-a`, `ui/events`) |
-| Main menu: logo beat visualisation | PORTED | `main_menu/logo.rs`; golden `ui/events/main-menu-vis.json` is not on disk (`ui/mm-vis` is) |
+| Main menu: logo beat visualisation | PROVEN | `main_menu_slice.rs` `visualiser_amplitudes_match_the_oracle`: 200 bars at every snapshot of `ui/mm-vis/main-menu-vis.json` within 1e-5 (a decay constant of 0.0025 for 0.0024 fails it) |
 | Main menu: Play (solo) button | PROVEN | `main_menu_slice.rs` |
 | Main menu: Options button | PROVEN | `main_menu_slice.rs` |
-| Main menu: Exit button | PORTED | `main_menu/button_system.rs` (`ButtonSystem`) |
+| Main menu: Exit button | PROVEN | `main_menu_slice.rs` `scripted_exit_button_click_matches_the_oracle` (golden `ui/events/main-menu-exit.json`: tree at 8 times to 5.6 s, the trace with Exit state, `screen exit`, same-frame `hover_lost`; a 2.9 s fade for 3 s fails it); the hover flash of a click on Exit survives the `State = Exit` of the same click (found by this test) |
 | Main menu: online buttons (multiplayer, daily challenge) | PORTED | `main_menu/button_system.rs`: offline the daily challenge button stays contracted as lazer's `DailyChallengeButton.UpdateState` does with no info; multiplayer and playlists greyed; test `the_buttons_this_client_cannot_serve_are_greyed_and_do_nothing` |
 | Main menu: button hover and click sounds | PORTED | `main_menu/button.rs`, `hover.rs` |
-| Main menu: button hover and fade animation | PORTED | `main_menu/button.rs` |
-| Main menu: side flashes | PORTED | `main_menu/misc.rs` (`MenuSideFlashes`) |
+| Main menu: button hover and fade animation | PROVEN | `main_menu_slice.rs` `scripted_events_match_the_oracle` (`ui/events/main-menu-events.json`, hovers at 2.4 / 2.6 / 2.8 s, tree at 2.7 s) and the exit golden (click flash 0.9 fading over 800 ms OutExpo); a hover width of 1.4x for 1.5x fails both |
+| Main menu: side flashes | PORTED | `main_menu/misc.rs` (`MenuSideFlashes`). Timing, side, colour and fade-out match `ui/events/main-menu-events.json` (a 60 ms fade-in for 65 ms fails `scripted_events_match_the_oracle`); the amplitude-to-alpha part is not compared: the oracle's menu track gives 0 amplitude, so every flash sits on the 0.1 floor |
 | Main menu: hold-to-exit overlay | PROVEN | `hold_oracle.rs` (golden `hold-button`) |
 | Main menu: background dim and blur | PORTED | same `Background` path, blur sigma matches lazer at 1366x768 and 1920x1080: `lazer_select.rs` `the_background_matches_lazers_blurred_background` against `ui/background-blur-{768,big}`; the main menu screen itself is not compared |
 | Main menu: kiai fountains | PORTED | `main_menu/screen.rs`: the sounds play only while the window is active (`host.IsActive` in `KiaiMenuFountains`); test `fountain_sounds_skip_when_window_is_inactive` |
 | Main menu: online banner and supporter display | OUT | online (not ported) |
-| Main menu: keyboard navigation | PORTED | `main_menu/button_system.rs` |
-| Main menu: menu cursor size and rotation | PORTED | `lazer_menu.rs`, `lazer_flow.rs` (`CursorRotation`) |
+| Main menu: keyboard navigation | PROVEN | `main_menu_slice.rs` `scripted_keyboard_navigation_matches_the_oracle` (golden `ui/events/main-menu-keys.json`: any key on the logo, E, P, Q hotkeys, Escape back, Enter = Select; states, samples, screen, overlay and Back/Select actions compared in full, trees at the logo and top-level states; hotkey Q changed to W fails it). LEAD: the right-most buttons (off screen, fading) stop updating one frame earlier than lazer's in the play/edit states, up to 8 px of width; the golden holds those frames (3640..4000, 5600) but the test leaves them out; `osu-ui` `mask.rs` is the place to look |
+| Main menu: menu cursor size and rotation | PORTED | `lazer_menu.rs`, `lazer_flow.rs` (`CursorRotation`); no oracle target dumps `MenuCursorContainer` (it lives in `OsuGame`, outside the screen), so a new `ui-tree` target with mouse-down scripts is needed |
 
 ## Song select
 

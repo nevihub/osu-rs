@@ -66,6 +66,8 @@ struct Inner {
     confirm_pending: Cell<bool>,
     /// the time the exit fade started
     exiting: Cell<Option<f64>>,
+    /// the exit began from the exit button's click or key (lazer: inside the input pass), not from the hold overlay
+    exit_from_button: Cell<bool>,
     exit_sent: Cell<bool>,
     last_activity: Cell<f64>,
     is_idle: Cell<bool>,
@@ -153,6 +155,7 @@ impl MainMenuScreen {
             exit_confirmed_via_hold_or_click: Cell::new(false),
             confirm_pending: Cell::new(false),
             exiting: Cell::new(None),
+            exit_from_button: Cell::new(false),
             exit_sent: Cell::new(false),
             last_activity: Cell::new(0.0),
             is_idle: Cell::new(false),
@@ -209,6 +212,12 @@ impl MainMenuScreen {
     }
 
     /// The events for the app since the last call.
+    /// Did the exit begin from the exit button since the last call? lazer runs it inside the click handler, so the hover update after the
+    /// input pass of that frame already sees the exit state; the host that owns the pointer refreshes its hover when this is true.
+    pub fn take_exit_from_button(&self) -> bool {
+        self.0.exit_from_button.replace(false)
+    }
+
     pub fn take_events(&self) -> Vec<MainMenuEvent> {
         self.0.out.take()
     }
@@ -445,7 +454,12 @@ impl MainMenuScreen {
         i.buttons.update(tree, src, time, rate);
         for mouse_click in i.buttons.take_exit_requests() {
             // `OnExit = e => { exitConfirmedViaHoldOrClick = e is MouseEvent; this.Exit(); }`
+            let was_exiting = i.exiting.get().is_some();
             self.request_exit(tree, rep, mouse_click, time);
+            if !was_exiting && i.exiting.get().is_some() {
+                i.buttons.restart_exit_button_flash(tree);
+                i.exit_from_button.set(true);
+            }
         }
         i.logo.update(tree, src, rep, time, rate);
         i.side.update(tree, src, time, rate);

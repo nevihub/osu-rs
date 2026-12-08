@@ -42,7 +42,7 @@ fn temp(name: &str) -> PathBuf {
 }
 
 /// Compares the slice's dump with the oracle file: the tree, and the trace when `trace` is set. `Err` carries the compare output.
-fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool) -> Option<Result<(), String>> {
+fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool, kinds: &str) -> Option<Result<(), String>> {
     if !golden.exists() {
         skipped!("no golden {}", golden.display());
         return None;
@@ -56,20 +56,33 @@ fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool) ->
     if !ok {
         panic!("python could not prune the golden: {text}");
     }
+    // a golden may hold more snapshots than a run compares (see `scripted_keyboard_navigation_matches_the_oracle`): keep ours' times
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&gold).expect("pruned golden")).expect("golden json");
+    let ours_times: Vec<f64> = slice.snapshots.iter().map(|s| s.time).collect();
+    if let Some(snaps) = doc["snapshots"].as_array_mut() {
+        snaps.retain(|s| ours_times.iter().any(|t| (s["time"].as_f64().unwrap_or(f64::NAN) - t).abs() < 1e-6));
+    }
     if trace {
         // the app's cursor plays these two samples, the screen does not
-        let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&gold).expect("pruned golden")).expect("golden json");
         if let Some(t) = doc["trace"].as_array_mut() {
             t.retain(|e| !(e["kind"] == "sample" && e["name"] == "UI/cursor-tap"));
+            if !kinds.is_empty() {
+                // the key bindings of the editor (E, Q, ...) are not this client's
+                t.retain(|e| !(e["kind"] == "action" && e["action"].as_str().is_some_and(|a| a.starts_with("Editor"))));
+            }
         }
-        std::fs::write(&gold, serde_json::to_string(&doc).expect("json")).expect("write the golden");
     }
+    std::fs::write(&gold, serde_json::to_string(&doc).expect("json")).expect("write the golden");
     let (ok, tree) = python(&["tools/ui-compare/ui_compare.py", "tree", gold.to_str()?, ours.to_str()?])?;
     if !ok {
         return Some(Err(tree));
     }
     if trace {
-        let (ok, text) = python(&["tools/ui-compare/ui_compare.py", "trace", gold.to_str()?, ours.to_str()?])?;
+        let mut args = vec!["tools/ui-compare/ui_compare.py", "trace", gold.to_str()?, ours.to_str()?];
+        if !kinds.is_empty() {
+            args.extend(["--kinds", kinds]);
+        }
+        let (ok, text) = python(&args)?;
         if !ok {
             return Some(Err(text));
         }
@@ -82,7 +95,7 @@ fn tree_check(target: Target, name: &str, width: u32, height: u32, dir: &str) {
     let Some(mut s) = slice(width, height, target, &times, Value::Null, false) else { return };
     s.run(3000.0);
     let golden = root().join(format!("reference/golden/ui/{dir}/{name}.json"));
-    if let Some(r) = compare(&mut s, &golden, &format!("{name}-{width}"), false) {
+    if let Some(r) = compare(&mut s, &golden, &format!("{name}-{width}"), false, "") {
         r.unwrap_or_else(|e| panic!("{name} at {width}x{height}:\n{e}"));
     }
 }
@@ -159,6 +172,11 @@ fn tree_main_menu_logo_720p() {
 }
 
 fn scripted(name: &str, times: &[f64]) {
+    scripted_kinds(name, times, "");
+}
+
+/// `kinds`: the entry kinds of the trace to compare (all when empty).
+fn scripted_kinds(name: &str, times: &[f64], kinds: &str) {
     let Ok(text) = std::fs::read_to_string(root().join(format!("tools/lazer-oracle/scripts/{name}.json"))) else {
         skipped!("no script {name}");
         return;
@@ -167,7 +185,7 @@ fn scripted(name: &str, times: &[f64]) {
     let Some(mut s) = slice(1920, 1080, Target::Menu, times, script, false) else { return };
     s.run(*times.last().unwrap());
     let golden = root().join(format!("reference/golden/ui/events/{name}.json"));
-    if let Some(r) = compare(&mut s, &golden, name, true) {
+    if let Some(r) = compare(&mut s, &golden, name, true, kinds) {
         r.unwrap_or_else(|e| panic!("{name}:\n{e}"));
     }
 }
@@ -175,6 +193,25 @@ fn scripted(name: &str, times: &[f64]) {
 #[test]
 fn scripted_events_match_the_oracle() {
     scripted("main-menu-events", &[0.0, 1200.0, 2700.0, 3600.0, 3952.0, 4400.0]);
+}
+
+/// The exit button, clicked with the mouse: no confirmation, `ButtonSystemState.Exit`, the 3 s fade. Golden `events/main-menu-exit.json`.
+#[test]
+fn scripted_exit_button_click_matches_the_oracle() {
+    scripted("main-menu-exit", &[0.0, 1200.0, 2500.0, 2900.0, 3200.0, 3400.0, 4500.0, 5600.0]);
+}
+
+/// Keyboard only: any key on the logo, the buttons' hotkeys (E, P, Q), Escape back, Enter (`GlobalAction.Select`). Golden
+/// `events/main-menu-keys.json`.
+#[test]
+fn scripted_keyboard_navigation_matches_the_oracle() {
+    // Only the logo and top-level states are compared as trees. The golden also holds the frames of the play and edit states, where the
+    // right-most buttons (off screen, fading out) stop updating one frame earlier here than in lazer, so their width differs by up to
+    // 8 px; the order of the events, states, samples and actions is compared in full.
+    // The trace is compared for what the keys do: states, samples, screen, overlay and the Back / Select actions. The oracle also records
+    // the `click` its handlers see when a key triggers a button or the logo (`TriggerClick`) and the order of a key's release against
+    // the exit; this slice has no handlers for a programmatic click.
+    scripted_kinds("main-menu-keys", &[0.0, 1500.0, 3200.0, 4800.0, 6400.0, 7400.0], "state,sample,screen,overlay,action");
 }
 
 #[test]

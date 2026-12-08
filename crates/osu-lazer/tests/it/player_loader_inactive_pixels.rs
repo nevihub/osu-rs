@@ -80,7 +80,7 @@ fn check(dir: &str, active_at: Option<f64>, all: &[f64], compared: &[f64]) {
     let mut problems = Vec::new();
     for (i, t) in times.iter().enumerate().filter(|(_, t)| compared.contains(t)) {
         let file = format!("player-loader.t{t}.png");
-        std::fs::copy(golden.join(&file), masked.join(&file)).expect("copy");
+        std::fs::write(masked.join(&file), std::fs::read(golden.join(&file)).expect("golden")).expect("copy"); // not fs::copy: it keeps the golden's read-only flag
         mask(&masked.join(&file));
         mask(&out.join(&file));
         let o = Command::new(py)

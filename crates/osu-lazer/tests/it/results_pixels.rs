@@ -106,7 +106,7 @@ fn check_pixels(set: &str, times: &[f64]) {
     let mut problems = Vec::new();
     for (i, t) in times.iter().enumerate() {
         let file = format!("results.t{t}.png");
-        std::fs::copy(golden.join(&file), masked.join(&file)).expect("copy");
+        std::fs::write(masked.join(&file), std::fs::read(golden.join(&file)).expect("golden")).expect("copy"); // not fs::copy: it keeps the golden's read-only flag
         mask(&masked.join(&file), *t);
         mask(&out.join(&file), *t);
         let o = Command::new(py)
