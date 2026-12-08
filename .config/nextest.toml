@@ -14,3 +14,8 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # [[profile.default.overrides]]
 # filter = 'package(osu-lazer) or package(osu-render)'
 # test-group = 'render'
+
+# Wall-clock budget tests take every thread, so no other test runs beside them and their limits stay as written.
+[[profile.default.overrides]]
+filter = 'test(live_pp_backward_lookup_on_long_map_is_fast)'
+threads-required = "num-cpus"
