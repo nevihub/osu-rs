@@ -333,10 +333,11 @@ fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData
     let pv = &h.practice;
     let mut buf = TextBuf::<160>::new();
     if let (Some(a), Some(b)) = (pv.loop_a, pv.loop_b) {
-        let right = w - 50.0;
-        let mut y = 112.0;
+        // Top centre, under the rate line: the right edge holds the accuracy and pp counters in both looks.
+        let mid = w / 2.0;
+        let mut y = 54.0;
         let _ = write!(buf, "LOOP {:.1}s - {:.1}s   attempt {}", a / 1000.0, b / 1000.0, pv.attempts);
-        skin::text(scene, assets, [right, y], 16.0, 0.0, WHITE, Align::Right, buf.as_str());
+        skin::text(scene, assets, [mid, y], 16.0, 0.0, WHITE, Align::Center, buf.as_str());
         for (label, st) in [("last", &pv.last), ("best", &pv.best)] {
             y += 22.0;
             Sink::clear(&mut buf);
@@ -349,12 +350,12 @@ fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData
                     let _ = write!(buf, "{label}  -");
                 }
             }
-            skin::text(scene, assets, [right, y], 14.0, 0.0, BLUE0, Align::Right, buf.as_str());
+            skin::text(scene, assets, [mid, y], 14.0, 0.0, BLUE0, Align::Center, buf.as_str());
         }
     } else if pv.loop_a.is_some() || pv.loop_b.is_some() {
         Sink::clear(&mut buf);
         let _ = write!(buf, "loop point {} set: press {} for the other", if pv.loop_a.is_some() { "A" } else { "B" }, if pv.loop_a.is_some() { "O" } else { "I" });
-        skin::text(scene, assets, [w - 50.0, 112.0], 14.0, 0.0, BLUE0, Align::Right, buf.as_str());
+        skin::text(scene, assets, [w / 2.0, 54.0], 14.0, 0.0, BLUE0, Align::Center, buf.as_str());
     }
     if pv.show_ur && ur_line {
         Sink::clear(&mut buf);
