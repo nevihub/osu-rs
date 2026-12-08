@@ -953,6 +953,17 @@ impl App {
             return;
         }
         let events = &events[start..];
+        // lazer: the Flashlight's `OnMouseMove` runs for every mouse event, not for the merged ones the judge gets (`MOVE_MERGE_MS`)
+        // Autopilot moves the cursor itself (lazer: OsuModAutopilot disables the mouse's position input), so the light follows that.
+        if !self.mods.assist.autopilot
+            && let Some(f) = self.lazer_field.as_mut().filter(|f| f.wants_cursor_moves())
+        {
+            for ev in events {
+                if let InputKind::Move { cursor } = ev.kind {
+                    f.push_live_move(cursor);
+                }
+            }
+        }
         let (qpc, path, probing) = (self.qpc, self.input_path(), probe::enabled());
         let (audio, stats, trail) = (&self.audio, &mut self.stats, &mut self.trail);
         let (sounds, sound_buf) = (&mut self.sounds, &mut self.sound_buf);
@@ -2176,6 +2187,18 @@ impl App {
                 }
                 for f in &passes {
                     self.input = Replay::input_of(f);
+                    // lazer: the replay's input handler moves the mouse for every replay frame it passes; the Flashlight sees
+                    // `FLASHLIGHT_EVENTS_PER_PASS` events for each (PROVEN by fit against `ui-tree player --mods FL`, see the capture)
+                    // framework: MousePositionAbsoluteInput makes a move only when the position changes, so a parked replay cursor makes none
+                    // shortcut: the passes of one redraw reach the light in one update over the whole redraw's elapsed time (lazer advances its
+                    // clock per pass), so with many passes a frame the light trails a little less; upgrade by updating the light per pass
+                    if let Some(lf) = self.lazer_field.as_mut()
+                        && lf.replay_cursor_moved(self.input.cursor)
+                    {
+                        for _ in 0..osu_lazer::playfield::capture::FLASHLIGHT_EVENTS_PER_PASS {
+                            lf.push_cursor_move(self.input.cursor);
+                        }
+                    }
                     let counting = self.pf.keys_counting(f.time);
                     self.key_overlay.observe_counting(&self.input, f.time, counting);
                     self.judge.replay_frame(f.time, &self.input, t);

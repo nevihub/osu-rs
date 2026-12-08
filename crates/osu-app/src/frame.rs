@@ -211,6 +211,55 @@ mod transition_tests {
         assert!(!scene.is_empty());
     }
 
+    /// Cinema against lazer's own tree (oracle `ui-tree player --mods CN`, golden `mods-proof/ui-cn/linear.json`, 3 snapshots): lazer hides
+    /// `DrawableOsuRuleset` (playfield, objects, cursor) and every `HUDOverlay` component container at alpha 0 and draws no other gameplay
+    /// layer; the background is outside the Player's tree (`IgnoreUserSettings`, STRONG: `ModCinema.ApplyToPlayer`). Ours draws the picture
+    /// alone, undimmed, and nothing in playfield space.
+    #[test]
+    fn cinema_hides_playfield_and_hud_like_the_oracle_and_leaves_the_picture_undimmed() {
+        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/mods-proof/ui-cn/linear.json");
+        let Ok(text) = std::fs::read_to_string(&golden) else {
+            assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "{} is missing", golden.display());
+            return;
+        };
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for snap in v["snapshots"].as_array().unwrap() {
+            let nodes = snap["nodes"].as_array().unwrap();
+            let of = |ty: &str| nodes.iter().filter(|n| n["type"] == ty).map(|n| n["alpha"].as_f64().unwrap()).collect::<Vec<_>>();
+            assert_eq!(of("DrawableOsuRuleset"), [0.0]);
+            let hud = of("HUDComponentsContainer");
+            assert!(!hud.is_empty() && hud.iter().all(|a| *a == 0.0), "{hud:?}");
+            assert_eq!(of("HoldForMenuButton"), [0.0]);
+            assert!(nodes.iter().all(|n| !n["type"].as_str().unwrap().ends_with("BackgroundScreen") && n["type"] != "BeatmapBackground"), "lazer's background is not in the Player tree");
+        }
+
+        let (mut pf, mut judge) = fixture(CIRCLE);
+        let assets = crate::skin::asset_dir().unwrap();
+        let mut field = LazerField::load(&assets).unwrap();
+        let mut hud = LazerHud::load(&assets).unwrap();
+        hud.begin_play(osu_lazer::hud::HudSkin::Argon);
+        let hi = info(9900.0);
+        let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..Default::default() };
+        field.update(&mut judge, &FieldView { map: &pf.map, mesh_id_base: 0, t: hi.time_ms, window: WINDOW, origin: [0.0; 2], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+        hud.update(&mut judge, &PlayView { pf: &pf, t: hi.time_ms, input: &input, keys: &hi.keys, window: WINDOW, mods: &Mods::none(), rate: 1.0, auto: false, hold: Default::default() });
+        let mut renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
+        let sprite = renderer.add_sprite(&[255u8; 4 * 4 * 4], 4, 4, true).unwrap();
+        crate::hub::set_background(Some(osu_menu::Img { id: sprite, size: [1280.0, 720.0] }));
+        let assets = crate::skin::Assets::default();
+        let ctx = DrawCtx { assets: &assets, judge: &judge, legacy: None };
+        let trail = Trail::new();
+        let mut scene = Scene::new();
+        pf.cinema = true;
+        compose_with_loader(&mut scene, &mut pf, hi.time_ms, &input, &trail, &hi, &ctx, Some(&mut hud), Some(&mut field), None, PlayerTransform::IDENTITY);
+        // exactly the picture: no ruleset, no HUD, no cursor
+        assert_eq!(scene.len(), 1);
+        renderer.render(&scene).unwrap();
+        let px = renderer.read_pixels().unwrap();
+        // the dim setting is at its default 100 % here, which would make the picture black; Cinema ignores it
+        assert_eq!(px.get_pixel(640, 360).0[..3], [255, 255, 255]);
+        crate::hub::set_background(None);
+    }
+
     #[test]
     fn visible_player_entry_finishes_updates_with_both_draw_caches_ready() {
         let (pf, mut judge) = fixture(CIRCLE);

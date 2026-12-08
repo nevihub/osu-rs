@@ -28,6 +28,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Mouse moves kept for one frame: an 8 kHz mouse at 60 fps is about 140 a frame.
+const MAX_CURSOR_MOVES: usize = 1024;
+
 /// What loads from disk: the Torus fonts and the textures of the playfield. It is `Send`, so a thread can read it while the menu
 /// is up ([`LazerField::from_parts`] then costs nothing).
 pub struct Parts {
@@ -194,6 +197,10 @@ pub struct LazerField {
     extras: ModExtras,
     /// The Flashlight mod's light (`OsuFlashlight`): lives as long as the play, not as long as one built field.
     light: Option<Flashlight>,
+    /// The mouse moves since the last `update`, for the Flashlight (see `push_cursor_move`).
+    cursor_moves: Vec<[f32; 2]>,
+    /// The last live or replay position handed to the Flashlight: a sample at the same place is no move.
+    last_move: Option<[f32; 2]>,
     sample_lengths: Option<Arc<osu_lazer::argon::SampleLengths>>,
     /// Reused each frame: the sliders the flashlight looks at.
     live: Vec<LiveSlider>,
@@ -219,7 +226,7 @@ impl LazerField {
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, fountain_star, fountain_sounds: Vec::new() }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, fountain_star, fountain_sounds: Vec::new() }
     }
 
     /// Glyph and sprite UI images that should be uploaded to the atlas before the first frame of play.
@@ -282,6 +289,8 @@ impl LazerField {
         self.hidden = hidden;
         self.extras = extras;
         self.light = None;
+        self.cursor_moves.clear();
+        self.last_move = None;
     }
 
     /// The cursor trail fades on the play's time (offscreen pictures, which run faster than real time) instead of a stopwatch.
@@ -293,6 +302,8 @@ impl LazerField {
     pub fn begin_play(&mut self) {
         self.end_play();
         self.light = None;
+        self.cursor_moves.clear();
+        self.last_move = None;
         self.builds = 0;
         self.applied = 0;
         self.fail_active = false;
@@ -302,6 +313,8 @@ impl LazerField {
     /// rebuilt by the epoch change as before. A seek or a resize keeps the light (lazer has one `OsuFlashlight` for the whole play).
     pub fn restart(&mut self) {
         self.light = None;
+        self.cursor_moves.clear();
+        self.last_move = None;
     }
 
     /// `FailAnimationContainer.Start` and what it runs for 2.5 s, `ms` after it started (`None`: no fail animation): the content scales to 0.85 and
@@ -470,7 +483,18 @@ impl LazerField {
                 let at = Playfield::to_window(v.window, v.cursor[0], v.cursor[1]);
                 let at = [at[0] + v.origin[0], at[1] + v.origin[1]];
                 // lazer: ModFlashlight.Flashlight (`isBreakTime` bound to `Player.IsBreakTime`)
-                light.update(v.t, at, j.score().combo as i32, v.in_break, &self.live);
+                // lazer: `OnMouseMove` runs for every mouse event the frame had (raw input) or every replay frame passed; a frame without
+                // any (the cursor moved by seeding, resume or the auto cursor) has the one move to where the cursor is now
+                if self.cursor_moves.is_empty() {
+                    light.update(v.t, at, j.score().combo as i32, v.in_break, &self.live);
+                } else {
+                    let origin = v.origin;
+                    let moves = self.cursor_moves.drain(..).map(|m| {
+                        let w = Playfield::to_window(v.window, m[0], m[1]);
+                        [w[0] + origin[0], w[1] + origin[1]]
+                    });
+                    light.update_with_moves(v.t, moves, j.score().combo as i32, v.in_break, &self.live);
+                }
                 light.apply(&mut self.emitter.shaders, node, Playfield::pixels_per_osu_pixel(v.window));
             }
             b.playfield.finish_frame(&mut self.tree);
@@ -485,6 +509,39 @@ impl LazerField {
     pub fn player_transform(&mut self, window: [f32; 2], scale: f32, alpha: f32) {
         let origin = crate::scaling::field_area(window).1;
         crate::frame::set_player_transform(&mut self.tree, window, origin, scale, alpha);
+    }
+
+    /// Whether the host should hand over every mouse move of a frame ([`LazerField::push_cursor_move`]): only the Flashlight uses them.
+    pub fn wants_cursor_moves(&self) -> bool {
+        self.extras.flashlight.is_some()
+    }
+
+    /// One mouse move (playfield coordinates) the frame had, in order. The Flashlight follows each one at the next `update`
+    /// (lazer: `OsuFlashlight.OnMouseMove` per input event). Ignored without a Flashlight; at most `MAX_CURSOR_MOVES` wait.
+    pub fn push_cursor_move(&mut self, at: [f32; 2]) {
+        if self.extras.flashlight.is_none() {
+            return;
+        }
+        if self.cursor_moves.len() >= MAX_CURSOR_MOVES {
+            self.cursor_moves.remove(0);
+        }
+        self.cursor_moves.push(at);
+    }
+
+    /// A live mouse sample for the Flashlight: a sample where the last one was (a key press carries the cursor too) is no move
+    /// (framework: a mouse move event only when the position changes).
+    pub fn push_live_move(&mut self, at: [f32; 2]) {
+        if self.last_move != Some(at) {
+            self.last_move = Some(at);
+            self.push_cursor_move(at);
+        }
+    }
+
+    /// Whether a watched replay's cursor moved since its last pass (and remembers it).
+    pub fn replay_cursor_moved(&mut self, at: [f32; 2]) -> bool {
+        let moved = self.last_move != Some(at);
+        self.last_move = Some(at);
+        moved
     }
 
     pub fn set_cursor_visible(&mut self, visible: bool) {

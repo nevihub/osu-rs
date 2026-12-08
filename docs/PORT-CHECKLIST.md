@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 115, PORTED 129, PARTIAL 12, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 117, PORTED 130, PARTIAL 9, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 44.9 % (115 of 256). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 45.7 % (117 of 256). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -103,7 +103,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Mod: Autoplay | PROVEN | `appfix.rs` (`*.NM.autoplay.json`) |
 | Mod: Relax | PROVEN | `golden_judge.rs` against `*.RX.{auto,aim,sliders,spinners,mixed}` and `HR+RX` (4 maps); pp by `pp-mods` |
 | Mod: Autopilot | PROVEN | `golden_judge.rs` against `*.AP.{auto,timing,notelock,mixed}` and `AP+HR`; pp by `pp-mods` |
-| Mod: Cinema | PARTIAL | judgements and score PROVEN: `golden_judge.rs` against `mods-proof/stacks.CN.{auto,mixed}`. The hidden playfield and HUD are read, not compared: oracle `mods-proof/ui-cn/linear.json` shows `DrawableOsuRuleset` and the HUD components at alpha 0 and the background undimmed, and `frame.rs` draws only the picture; no test renders ours |
+| Mod: Cinema | PROVEN | judgements and score: `golden_judge.rs` against `mods-proof/stacks.CN.{auto,mixed}`; hidden playfield and HUD: `frame.rs` test `cinema_hides_playfield_and_hud_like_the_oracle_and_leaves_the_picture_undimmed` reads `mods-proof/ui-cn/linear.json` (`DrawableOsuRuleset` and every `HUDComponentsContainer` at alpha 0, no background in the Player tree) and checks ours draws only the picture, as bright as the picture gets whatever the dim. The undimmed picture itself is STRONG (`ModCinema.ApplyToPlayer` `IgnoreUserSettings`): the oracle's tree has no background node |
 | Mod: Target Practice | PROVEN | objects and judge goldens `TP_Seed=*`, `HR+TP`, `HD+TP` (`golden.rs`, `golden_judge.rs`), the playfield `mods_playfield.rs` `target_practice_matches_lazer` (golden `ui/mods-tp`); pp by `pp-mods` |
 | Mod: Accuracy Challenge | PROVEN | `golden_judge.rs` against `*.AC.*`, `AC-std97`, `AC-max999` (`stacks`, `repeat_sliders`; auto, aim, mixed) |
 | Mod: Perfect | PROVEN | `golden_judge.rs` against `mods-proof/{stacks,repeat_sliders,spinner_heavy}.PF.{auto,mixed}` (judgements, score, health and the `would_fail` judgement and time) |
@@ -162,7 +162,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Break: timing | PORTED | `break_time.rs` (no golden) |
 | Playfield: fade to red at low health | PORTED | `lazer_field.rs` |
 | Playfield: blinds | PORTED | `playfield/blinds.rs` |
-| Playfield: flashlight | PARTIAL | `playfield/flashlight.rs`: size changes, break/combo resize and seek follow lazer (scheduled tasks, transforms wait after a seek back); the host still feeds one mouse position per frame (proposal: `app.rs` passes every mouse event to `update_with_moves`) |
+| Playfield: flashlight | PROVEN | `playfield/flashlight.rs`: size, break/combo resize, seek follow lazer; position over autoplay against `ui/break-fl` and `ui/mods-fl` (`mods_playfield.rs`, 2 events per replay pass by fit). The host now hands the field every mouse move of the frame (`LazerField::push_cursor_move` from `feed_events`, before the judge's 0.5 ms merge, and 2 per replay pass): `lazer_flashlight.rs` `every_mouse_move_of_a_frame_steers_the_light` checks the field gives what a standalone light fed the same events gives. Live mouse = 1 event per OS move is STRONG, not compared; Auto (not a replay) still gives one move per frame (`shortcut`) |
 | Playfield: star fountains | PROVEN | `star_fountain.rs` (`fountains/linear-argon-1080.json`) |
 | Playfield: fountain sounds | PORTED | `fountain_audio.rs`: user skin, then fallback skin, then lazer resources; loaded at skin load or change, cache keyed by content hash (test `two_skins_with_different_fountain_shoot_bytes_give_different_samples`) |
 | Playfield: particles | PORTED | `playfield/particles.rs` |
@@ -295,7 +295,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Threading mode | PARTIAL | `settings/sections.rs` (label only; render thread default off per commit) |
 | Setting: Render thread | PORTED | `settings/sections.rs` |
 | Setting: Use hardware acceleration | PORTED | `settings/sections.rs` |
-| Setting: Screen mode | PARTIAL | `settings/sections.rs` (label); lazer's fullscreen handling not checked |
+| Setting: Screen mode | PORTED | `settings/sections.rs` dropdown (Windowed, Borderless, Fullscreen) -> `SettingChange::WindowMode` -> `Settings.display` (`lazer_settings.rs` `apply_change` test) -> `sync_settings` calls `set_fullscreen` when it changes (`game.rs` `display_changed`, `fullscreen_on` mapping tests); exclusive fullscreen with no video mode falls back to borderless. Not opened in a window. Not ported: lazer's resolution / display dropdowns and `FullscreenCapability` note |
 | Setting: Resolution and aspect ratio | PORTED | `settings/sections.rs` |
 | Setting: Screen scaling | PROVEN | `screen_scaling.rs` (`ui-scaling/{mode}.json`) |
 | Setting: UI scaling | PORTED | `osu-lazer/src/ui_scale.rs` (`ScalingContainer.CurrentScale`: `Scale = CurrentScale`, `Size = 1 / CurrentScale`, 500 ms OutQuart on a change; 0.8 to 1.6 default 1) applied by every screen host (`ui_scale::apply`/`refresh` in main menu, song select, loader, results, settings, toolbar, play) and the legacy HUD (`osu-app/src/legacy/hud.rs`); `osu-app/src/settings.rs` pushes `ui_scale` into it at start and `set_animated` on a change. Unit test `a_change_starts_where_the_scale_is_and_ends_on_the_value`; at 1 the trees equal the oracle's (`screen_scaling.rs`). STRONG (read in `ScalingContainer.cs`); no oracle frame at a scale other than 1 |

@@ -174,11 +174,16 @@ fn fullscreen_on(mode: DisplayMode, monitor: Option<winit::monitor::MonitorHandl
         DisplayMode::Borderless => Some(Fullscreen::Borderless(None)),
         DisplayMode::Fullscreen => {
             // The largest, fastest mode of the display.
-            let m = monitor?;
-            let best = m.video_modes().max_by_key(|v| (v.size().width * v.size().height, v.refresh_rate_millihertz(), v.bit_depth()))?;
-            Some(Fullscreen::Exclusive(best))
+            // lazer: with no exclusive mode to use (`FullscreenCapability` not capable) the window stays borderless.
+            let best = monitor.and_then(|m| m.video_modes().max_by_key(|v| (v.size().width * v.size().height, v.refresh_rate_millihertz(), v.bit_depth())));
+            Some(best.map_or(Fullscreen::Borderless(None), Fullscreen::Exclusive))
         }
     }
+}
+
+/// Whether the panel's change from `old` to `new` needs the window to switch mode.
+fn display_changed(old: &Settings, new: &Settings) -> bool {
+    old.display != new.display
 }
 
 /// Makes the window class paint black wherever nothing is drawn yet (winit registers it with no background brush,
@@ -776,9 +781,10 @@ impl Game<'_, '_, '_> {
         if now == self.applied {
             return;
         }
-        if now.display != self.applied.display
+        if display_changed(&self.applied, &now)
             && let Some(w) = &self.window
         {
+            // lazer: FrameworkSetting.WindowMode's change handler moves the window to the new mode at once.
             w.set_fullscreen(fullscreen_of(now.display, w));
         }
         if now.skin != self.applied.skin {
@@ -1570,5 +1576,30 @@ mod prepare_play_tests {
             println!("prepare_play {name}: {:.3} ms, same synchronous path as baseline", elapsed.as_secs_f64() * 1e3);
             play.abandon(&mut game.kit);
         }
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    #[test]
+    fn modes_map_to_winit_requests() {
+        assert!(fullscreen_on(DisplayMode::Windowed, None).is_none());
+        assert!(matches!(fullscreen_on(DisplayMode::Borderless, None), Some(Fullscreen::Borderless(None))));
+        // no monitor to take an exclusive mode from: borderless, never a silent window
+        assert!(matches!(fullscreen_on(DisplayMode::Fullscreen, None), Some(Fullscreen::Borderless(None))));
+    }
+
+    #[test]
+    fn only_a_changed_screen_mode_switches_the_window() {
+        let a = Settings::default();
+        let mut b = a.clone();
+        assert!(!display_changed(&a, &b));
+        b.display = DisplayMode::Windowed;
+        assert!(display_changed(&a, &b));
+        b.display = a.display;
+        b.master = 0.3;
+        assert!(!display_changed(&a, &b));
     }
 }

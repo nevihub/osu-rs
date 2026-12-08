@@ -75,3 +75,50 @@ fn a_restart_and_a_new_play_start_the_light_again() {
     field.begin_play();
     assert!(field.flashlight().is_none(), "a new play: a new light");
 }
+
+/// lazer: `OsuFlashlight.OnMouseMove` runs for every mouse event of a frame, each with the frame's `ElapsedFrameTime`. A host that hands the field every
+/// move (`push_cursor_move`: the raw input path, the winit path and each replay pass) gets the light a standalone `Flashlight` fed the same
+/// events gets; a frame with one move at its end (the old way) trails behind.
+#[test]
+fn every_mouse_move_of_a_frame_steers_the_light() {
+    use osu_lazer::playfield::flashlight::Flashlight;
+    use osu_lazer::playfield::Playfield;
+    let map = load("linear");
+    let window = [1280.0, 720.0];
+    let settings = FlashlightSettings::default();
+    let t0 = map.objects[0].start_time - 300.0;
+    let win = |p: [f32; 2]| Playfield::to_window(window, p[0], p[1]);
+    let (mut one, mut many, mut pair) = (field(), field(), field());
+    let (mut p1, mut p2, mut p3) = (PlayMode::new(Arc::clone(&map)), PlayMode::new(Arc::clone(&map)), PlayMode::new(Arc::clone(&map)));
+    let mut standalone = Flashlight::new(settings);
+    let mut standalone_pair = Flashlight::new(settings);
+    // the first frame has no `ElapsedFrameTime`: nobody moves
+    one.update(&mut p1, &view(&map, t0, window, [100.0, 100.0], false));
+    many.update(&mut p2, &view(&map, t0, window, [100.0, 100.0], false));
+    pair.update(&mut p3, &view(&map, t0, window, [100.0, 100.0], false));
+    standalone.update(t0, win([100.0, 100.0]), 0, false, &[]);
+    standalone_pair.update(t0, win([100.0, 100.0]), 0, false, &[]);
+    let path = [[150.0, 120.0], [220.0, 160.0], [300.0, 200.0]];
+    one.update(&mut p1, &view(&map, t0 + 16.0, window, path[2], false));
+    for p in path {
+        many.push_cursor_move(p);
+    }
+    many.update(&mut p2, &view(&map, t0 + 16.0, window, path[2], false));
+    standalone.update_with_moves(t0 + 16.0, path.map(win), 0, false, &[]);
+    // a replay pass: two events at its cursor (`FLASHLIGHT_EVENTS_PER_PASS`)
+    for _ in 0..osu_lazer::playfield::capture::FLASHLIGHT_EVENTS_PER_PASS {
+        pair.push_cursor_move(path[2]);
+    }
+    pair.update(&mut p3, &view(&map, t0 + 16.0, window, path[2], false));
+    standalone_pair.update_with_events(t0 + 16.0, win(path[2]), 0, false, &[], osu_lazer::playfield::capture::FLASHLIGHT_EVENTS_PER_PASS);
+    let at = |f: &LazerField| f.flashlight().expect("light").position();
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
+    assert!(near(at(&many), standalone.position()), "{:?} vs {:?}", at(&many), standalone.position());
+    assert!(near(at(&pair), standalone_pair.position()), "{:?} vs {:?}", at(&pair), standalone_pair.position());
+    let dest = win(path[2]);
+    let gap = |p: [f32; 2]| (dest[0] - p[0]).hypot(dest[1] - p[1]);
+    assert!(gap(at(&many)) < gap(at(&one)), "three moves follow closer than one: {:?} vs {:?}", at(&many), at(&one));
+    // the moves were used up: a frame without events and the cursor where it was moves the light no further
+    many.update(&mut p2, &view(&map, t0 + 32.0, window, path[2], false));
+    assert!(near(at(&many), standalone.position()), "a frame without mouse events moves nothing");
+}

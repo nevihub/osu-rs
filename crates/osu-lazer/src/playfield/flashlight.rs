@@ -194,6 +194,8 @@ impl Flashlight {
             if elapsed != 0.0 {
                 self.on_mouse_move(elapsed, m);
             }
+            // a later frame without events is not a move to where the mouse already was
+            self.last_cursor = Some(m);
         }
         match self.last_time {
             // LoadComplete: `isBreakTime.BindTo(player.IsBreakTime)` (no change event) and `UpdateFlashlightSize(GetSize())`
