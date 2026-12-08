@@ -480,3 +480,74 @@ fn a_maps_own_pictures_come_before_the_users_skin_when_beatmap_skins_are_on() {
     assert_ne!(user_only, on, "the map's own circle picture changes the circle");
     assert_eq!(user_only, off, "with BeatmapSkins off the map's pictures are not asked");
 }
+
+/// `FailAnimationContainer` against the oracle: `ui-tree fail` (reference/golden/ui/fail.json, a player with no input that fails; the
+/// snapshot at 8000 ms is 392 ms into the animation, the ones from 12000 ms are its end). `Content` (scale, rotation, colour, quad) and the red
+/// flash layer (alpha) of ours are compared with the oracle's nodes of the same type. 392 ms is read from the flash layer's alpha
+/// (`FadeOutFromOne(1000)`), the rest of the animation is then checked against it.
+#[test]
+fn fail_animation_matches_lazer() {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui/fail.json");
+    if !golden.exists() {
+        skipped!("reference/golden/ui/fail.json is missing");
+        return;
+    }
+    let dump: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&golden).unwrap()).unwrap();
+    let snaps = dump["snapshots"].as_array().unwrap();
+    let find = |snap: usize, ty: &str, pred: &dyn Fn(&serde_json::Value) -> bool| -> serde_json::Value {
+        let nodes = snaps[snap]["nodes"].as_array().unwrap();
+        let fail = nodes.iter().find(|n| n["type"] == "FailAnimationContainer").unwrap()["path"].as_str().unwrap().to_string();
+        nodes
+            .iter()
+            .filter(|n| n["path"].as_str().unwrap().starts_with(&format!("{fail}.")) && n["path"].as_str().unwrap()[fail.len() + 1..].matches('.').count() == 0)
+            .find(|n| n["type"] == ty && pred(n))
+            .unwrap_or_else(|| panic!("no {ty} child of the FailAnimationContainer in snapshot {snap}"))
+            .clone()
+    };
+    let f = |v: &serde_json::Value| v.as_f64().unwrap();
+    let is_flash = |n: &serde_json::Value| n["quad"][0].as_f64() == Some(0.0) && n["quad"][4].as_f64() == Some(1920.0);
+    // the animation's own time: 392 ms (snapshot 1) and its end (snapshot 2, filters and flash gone)
+    let flash = find(1, "Box", &is_flash);
+    let mid_ms = (1.0 - f(&flash["alpha"])) * 1000.0;
+    assert!((mid_ms - 392.0).abs() < 1.0, "the flash layer says {mid_ms} ms");
+
+    let map = load("linear");
+    let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+    field.begin_play();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let t = map.objects[0].start_time;
+    play.frame(t, &InputFrame::default());
+    let window = [1920.0, 1080.0];
+    field.update(&mut play, &FieldView { map: &map, mesh_id_base: 0, t, window, origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+    let (content, _black, flash_node) = field.fail_nodes().expect("built");
+
+    for (snap, ms, label) in [(1usize, mid_ms, "392 ms"), (2, 2600.0, "the end")] {
+        field.set_fail_progress(Some(ms), t);
+        let _ = field.tree();
+        let mut tree_scene = Scene::new();
+        field.draw(&mut tree_scene);
+        let tree = field.tree();
+        // golden's Content: the child of the FailAnimationContainer that has a scale
+        let want = find(snap, "Container", &|n| n["scale"].is_array());
+        let ws = want["scale"][0].as_f64().unwrap();
+        assert!((f64::from(tree.node(content).scale.x) - ws).abs() < 1e-5, "{label}: scale {} want {ws}", tree.node(content).scale.x);
+        let wr = f(&want["rotation"]);
+        assert!((f64::from(tree.node(content).rotation) - wr).abs() < 1e-4, "{label}: rotation {} want {wr}", tree.node(content).rotation);
+        // the colour Content draws its children with
+        let wc: Vec<f64> = want["draw_colour"].as_array().unwrap().iter().map(f).collect();
+        let got = tree.draw_colour_info(content).colour.tl.0;
+        for (g, w) in [got.r, got.g, got.b].into_iter().zip(&wc) {
+            assert!((f64::from(g) - w).abs() < 1e-4, "{label}: colour {g} want {w}");
+        }
+        // where it lands on the screen
+        let q = tree.screen_space_draw_quad(content);
+        let wq: Vec<f64> = want["quad"].as_array().unwrap().iter().map(f).collect();
+        let gq = [q.tl.x, q.tl.y, q.tr.x, q.tr.y, q.br.x, q.br.y, q.bl.x, q.bl.y];
+        for (g, w) in gq.iter().zip(&wq) {
+            assert!((f64::from(*g) - w).abs() < 0.02, "{label}: quad {gq:?} want {wq:?}");
+        }
+        // the red flash layer: gone at the end (the oracle drops it from its list: alpha 0)
+        let want_alpha = if snap == 1 { f(&flash["alpha"]) } else { 0.0 };
+        assert!((f64::from(tree.node(flash_node).alpha) - want_alpha).abs() < 1e-5, "{label}: flash alpha {}", tree.node(flash_node).alpha);
+    }
+}

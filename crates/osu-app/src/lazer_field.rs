@@ -335,9 +335,10 @@ impl LazerField {
                 self.tree.set_masking(host, true);
                 self.tree.set_scale(host, v2(1.0 + (0.85 - 1.0) * e, 1.0 + (0.85 - 1.0) * e));
                 self.tree.set_rotation(host, e);
-                // Color4.Gray is (128, 128, 128)
-                let grey = 1.0 + (128.0 / 255.0 - 1.0) * p as f32;
-                self.tree.set_colour(host, ColourInfo::from_color4(Color4::new(grey, grey, grey, 1.0)));
+                // lazer: `Content.FadeColour(Color4.Gray, duration)`; Color4.Gray is (128, 128, 128), and the framework's colour interpolation
+                // goes through linear space (PROVEN: `ui/fail.json` at 392 ms reads 0.9439, the sRGB-linear mix is 0.922)
+                let grey = Color4::new(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0);
+                self.tree.set_colour(host, ColourInfo::from_color4(osu_ui::colour::lerp_color4(ms, Color4::WHITE, grey, 0.0, 2500.0, |t| t)));
                 self.tree.set_alpha(black, 1.0);
                 // redFlashLayer.FadeOutFromOne(1000): the layer's alpha 1 -> 0 over its Red 0.6 colour
                 // lazer: `if (config.Get<bool>(OsuSetting.FadePlayfieldWhenHealthLow)) redFlashLayer.FadeOutFromOne(1000)`
@@ -355,6 +356,12 @@ impl LazerField {
             }
             None => {}
         }
+    }
+
+    /// The nodes of `FailAnimationContainer` for tests: its `Content`, the black box inside it and the red flash layer.
+    #[doc(hidden)]
+    pub fn fail_nodes(&self) -> Option<(NodeId, NodeId, NodeId)> {
+        self.built.as_ref().map(|b| (b.host, b.black, b.flash))
     }
 
     /// The play is over: the playfield's nodes are freed.

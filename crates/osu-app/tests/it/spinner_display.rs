@@ -101,3 +101,54 @@ fn bonus_counter_follows_the_judges_bonus_ticks_spinner_heavy() {
 fn bonus_counter_follows_the_judges_bonus_ticks_snd_spin() {
     check("snd_spin.osu", "NM");
 }
+
+/// `SpinnerRotationTracker.Rotation` and `SpinnerSpmCalculator` against the oracle: `ui-tree player` on `spinner_heavy.osu` with the auto
+/// player (reference/golden/ui/spinner-argon.json, 4 ms steps). At each of its three snapshots (spinning at 119 spm while the rate climbs,
+/// then 477) the golden has the tracker's `Rotation`, the Argon disc's tick ring (which reads the tracker before the tracker's own update of that
+/// pass, so it shows the previous pass's value) and the SPM text (`Math.Truncate(SpinsPerMinute)`).
+#[test]
+fn spinner_rotation_and_spm_match_lazer() {
+    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui/spinner-argon.json");
+    if !golden.exists() {
+        skipped!("reference/golden/ui/spinner-argon.json is missing");
+        return;
+    }
+    let dump: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&golden).unwrap()).unwrap();
+    let m = map("spinner_heavy.osu", "NM");
+    let spinner = (0..m.objects.len()).find(|&i| m.objects[i].is_spinner() && (m.objects[i].start_time - 43497.0).abs() < 1.0).expect("the spinner at 43497");
+    let mut play = PlayMode::new(Arc::clone(&m));
+    let mut replay: Replay = autoplay::replay(&m);
+    let mut t = 43000.0;
+    for s in dump["snapshots"].as_array().unwrap() {
+        let nodes = s["nodes"].as_array().unwrap();
+        let at = s["gameplay_time"].as_f64().unwrap().round();
+        let rotation_of = |ty: &str| nodes.iter().find(|n| n["type"] == ty).unwrap_or_else(|| panic!("no {ty} node"))["rotation"].as_f64().unwrap();
+        let (ticks, tracker) = (rotation_of("ArgonSpinnerTicks"), rotation_of("SpinnerRotationTracker"));
+        // the number above "SPINS PER MINUTE": its sibling in the same container
+        let label = nodes.iter().find(|n| n["text"] == "SPINS PER MINUTE").expect("the spm label")["path"].as_str().unwrap().to_string();
+        let number_path = format!("{}0", &label[..label.len() - 1]);
+        let spm_text: f64 = nodes.iter().find(|n| n["path"] == number_path.as_str()).unwrap()["text"].as_str().unwrap().parse().unwrap();
+        // the passes of the oracle's 4 ms host steps (the stepper adds one at each replay frame it meets)
+        while t <= at {
+            replay.advance(t, |f| {
+                play.frame(f.time, &Replay::input_of(f));
+            });
+            t += 4.0;
+        }
+        let look = play.spinner(spinner).expect("look");
+        let shown = f64::from(look.rotation).to_degrees();
+        // the next pass shows the tracker's value of this one
+        let mut next = None;
+        while next.is_none() {
+            replay.advance(t, |f| {
+                play.frame(f.time, &Replay::input_of(f));
+                next.get_or_insert(f64::from(play.spinner(spinner).unwrap().rotation).to_degrees());
+            });
+            t += 4.0;
+        }
+        println!("at {at}: ticks {shown:.3} want {ticks:.3}; tracker {:.3} want {tracker:.3}; spm {:.2} want text {spm_text}", next.unwrap(), look.spm);
+        assert!((shown - ticks).abs() < 0.01, "at {at}: the disc's tick ring {shown} want {ticks}");
+        assert!((next.unwrap() - tracker).abs() < 0.01, "at {at}: the tracker's rotation {} want {tracker}", next.unwrap());
+        assert_eq!(look.spm.trunc(), spm_text, "at {at}: spins per minute {}", look.spm);
+    }
+}

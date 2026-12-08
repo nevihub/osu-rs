@@ -536,3 +536,45 @@ fn generated_passes_equal_recorded_passes() {
     println!("{} of {} cases generate lazer's passes and judgements", cases.len() - failed.len(), cases.len());
     assert!(failed.is_empty(), "{} files: {}", failed.len(), failed.join(", "));
 }
+
+/// `StartTimeOrderedHitPolicy` (lazer's policy of a play without the Classic mod's note lock) against the oracle: the plain-mod
+/// `notelock` and `mixed` replays of `reference/golden` press a later circle while an earlier one is still hittable.
+///
+/// The test shows three things: (1) every such file matches lazer judgement for judgement; (2) the files do reach the policy: lazer's
+/// list holds an earlier circle judged Miss in the same pass as the hit of a later one (`HandleHit`: "miss every earlier object still
+/// waiting"), and there are enough of them; (3) the oracle can tell this policy from the other one: the same replay judged with
+/// `LegacyHitPolicy` (the Classic note lock) disagrees with lazer's list, so the match is not an accident of the replay.
+#[test]
+fn start_time_ordered_hit_policy_matches_lazer() {
+    let (root, cases) = cases();
+    let plain: Vec<&Case> = cases.iter().filter(|c| c.mods == "NM" && (c.profile == "notelock" || c.profile == "mixed")).collect();
+    assert!(plain.len() >= 4, "found {} plain-mod notelock/mixed judge files", plain.len());
+    let mut blocked_hits = 0;
+    let mut told_apart = 0;
+    for case in &plain {
+        let (v, _) = run_case(&root, case).unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        assert!(v.first_mismatch.is_none(), "{}: {:?}", case.name, v.first_mismatch);
+
+        let l = load_case(&root, case).unwrap();
+        let records = &l.judge.score_health.as_ref().expect("score and health records").records;
+        let js = &l.judge.judgements;
+        // an earlier circle's Miss in the pass of a later circle's hit
+        for (a, b) in js.iter().zip(js.iter().skip(1)).zip(records.iter().zip(records.iter().skip(1))).map(|((a, b), (ra, rb))| ((a, ra), (b, rb))).filter(|((_, ra), (_, rb))| ra.pass == rb.pass).map(|((a, _), (b, _))| (a, b)) {
+            if a.nested.is_none() && b.nested.is_none() && a.index < b.index && a.result == osu_judge::HitResult::Miss && b.result != osu_judge::HitResult::Miss {
+                blocked_hits += 1;
+            }
+        }
+
+        // the same replay under the Classic note lock only
+        let mut map = (*l.map).clone();
+        map.mods.classic = Some(osu_core::ClassicMod { no_slider_head_accuracy: false, classic_note_lock: true, always_play_tail_sample: false, fade_hit_circle_early: false, classic_health: false });
+        let legacy = run_replay_at_conditions(Arc::new(map), &l.frames, l.autopilot.as_deref(), l.conditions, &l.passes);
+        let same = legacy.judgements.len() == js.len() && legacy.judgements.iter().zip(js).all(|(o, g)| o.index == g.index && o.nested == g.nested && o.result == g.result && (o.time_offset - g.time_offset).abs() <= TIME_TOLERANCE);
+        if !same {
+            told_apart += 1;
+        }
+    }
+    println!("{} files, {blocked_hits} later hits that missed an earlier circle in the same pass, {told_apart} files the Classic note lock judges differently", plain.len());
+    assert!(blocked_hits >= 3, "the replays only rarely reach the policy: {blocked_hits} events");
+    assert!(told_apart >= 1, "the Classic note lock judges every replay the same: the files cannot tell the two policies apart");
+}

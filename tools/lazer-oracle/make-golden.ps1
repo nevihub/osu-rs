@@ -17,9 +17,11 @@
 #   -Stage string-compare  `string-compare` (the sign of `Comparer<string>.Default` for every pair of `golden\string-compare\strings.txt`: song select's group title
 #                 tie-break) into golden\string-compare\string-compare.json. Runs with the system's globalization (ICU/NLS) on, which the tool's own
 #                 runtimeconfig turns off (InvariantGlobalization, so culture compares would be ordinal). Never touches another kind of file.
+#   -Stage breaks  `breaks` (Player.IsBreakTime: BreakTracker's periods, the gameplay start and probe times) per map that has a break line, into golden\<map>.breaks.json.
+#                 Never touches another kind of file.
 #   -Stage pp-replay  `pp-replay` (per-judgement live pp of a replay) into golden\.
 #                 Never touches another kind of file.
-param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars', 'mods', 'pp-mods', 'pp-replay', 'string-compare')][string]$Stage = 'base')
+param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars', 'mods', 'pp-mods', 'pp-replay', 'string-compare', 'breaks')][string]$Stage = 'base')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
@@ -247,6 +249,21 @@ if ($Stage -eq 'stars') {
         if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
     }
     Write-Host "make-golden stars: $written files written, $($failed.Count) failed"
+    $failed | ForEach-Object { Write-Host "FAILED: $_" }
+    if ($failed.Count) { exit 1 }
+    exit 0
+}
+
+if ($Stage -eq 'breaks') {
+    $written = 0
+    $failed = @()
+    foreach ($map in Get-ChildItem (Join-Path $root 'reference\maps') -Filter *.osu | Sort-Object Name) {
+        if (-not (Select-String -Path $map.FullName -Pattern '^2,-?\d+,-?\d+' -Quiet)) { continue }
+        $out = Join-Path $golden "$($map.BaseName).breaks.json"
+        & $dotnet $dll breaks $map.FullName -o $out | Out-Null
+        if ($LASTEXITCODE -ne 0) { $failed += $out } else { $written++ }
+    }
+    Write-Host "make-golden breaks: $written files written, $($failed.Count) failed"
     $failed | ForEach-Object { Write-Host "FAILED: $_" }
     if ($failed.Count) { exit 1 }
     exit 0

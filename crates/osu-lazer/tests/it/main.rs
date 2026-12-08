@@ -6,6 +6,7 @@ mod circle_states;
 mod dialog_slice;
 mod fps_counter;
 mod fail_drop;
+mod hit_order;
 mod hold_button;
 mod hit_object_order;
 mod hold_oracle;
