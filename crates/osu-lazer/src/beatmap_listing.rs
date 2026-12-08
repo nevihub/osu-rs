@@ -24,9 +24,11 @@
 
 use crate::colour::from_hex;
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
-use crate::hud::util::{col, osu_text};
+use crate::hud::util::col;
 use crate::results::scroll::{Scroll, ScrollCmd};
-use crate::song_select::filter_control::osu_text_box;
+use crate::report::Pending;
+use crate::text_box_view::{TextBoxCfg, TextBoxView};
+use crate::text_edit::{EditKey, KeyMods};
 use crate::song_select::theme::{for_star_difficulty, OverlayColourProvider};
 use crate::song_select::ui::{fill_box, font, named, text};
 use osu_ui::*;
@@ -154,11 +156,10 @@ pub struct BeatmapListingOverlay {
     cards_flow: NodeId,
     message: NodeId,
     loading_text: NodeId,
-    placeholder: NodeId,
-    text_flow: NodeId,
+    search: TextBoxView,
+    search_pending: Pending,
     tabs: Vec<Tab>,
     cards: Vec<CardNodes>,
-    search_text: String,
     search_due: Option<f64>,
     searched_once: bool,
     shown: bool,
@@ -309,9 +310,33 @@ impl BeatmapListingOverlay {
         tree.set_relative_size_axes(box_root, Axes::X);
         tree.set_width(box_root, 1.0);
         tree.set_height(box_root, 40.0);
-        let tb = osu_text_box(tree, box_root, "BeatmapSearchTextBox", p.background5(), 20.0, font(Typeface::Torus, 20.0, FontWeight::Regular), "type in keywords...", p.foreground1(), true);
-        tree.set_padding(tb.text_flow, pad(0.0, 40.0, 0.0, 0.0));
-        let icon = osu_ui::icons::add_sprite_icon(tree, tb.root, glyphs.search.clone());
+        tree.set_type_name(box_root, "BeatmapSearchTextBox");
+        tree.set_masking(box_root, true);
+        tree.set_corner_radius(box_root, 5.0);
+        // lazer: BeatmapSearchTextBox is a `FocusedTextBox` (an `OsuTextBox` with `HoldFocus`)
+        let tb = TextBoxView::build(
+            tree,
+            box_root,
+            TextBoxCfg {
+                font: font(Typeface::Torus, 20.0, FontWeight::Regular),
+                font_size: 20.0,
+                background: p.background5(),
+                background_focused: p.background5(),
+                selection_colour: p.background1(),
+                commit_colour: p.highlight1(),
+                placeholder_text: "type in keywords...".to_string(),
+                placeholder_font: font(Typeface::Torus, 20.0, FontWeight::Regular),
+                placeholder_colour: p.foreground1(),
+                placeholder_margin: 0.0,
+                placeholder_type: None,
+                placeholder_tween: false,
+                focused: true,
+                text_shear: 0.0,
+                caret_start_width: 0.0,
+            },
+        );
+        tree.set_padding(tb.text_container, pad(0.0, 40.0, 0.0, 0.0));
+        let icon = osu_ui::icons::add_sprite_icon(tree, box_root, glyphs.search.clone());
         tree.set_size(icon, v2(20.0, 20.0));
         anchor_origin(tree, icon, Anchor::CENTRE_RIGHT);
         tree.set_margin(icon, pad(0.0, 10.0, 0.0, 0.0));
@@ -419,11 +444,10 @@ impl BeatmapListingOverlay {
             cards_flow,
             message,
             loading_text,
-            placeholder: tb.placeholder,
-            text_flow: tb.text_flow,
+            search: tb,
+            search_pending: Pending::default(),
             tabs,
             cards: Vec::new(),
-            search_text: String::new(),
             search_due: None,
             searched_once: false,
             shown: false,
@@ -472,31 +496,35 @@ impl BeatmapListingOverlay {
 
     /// Typed text goes to the search box (`FocusedTextBox`).
     pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
-        for ch in s.chars().filter(|c| !c.is_control()) {
-            self.search_text.push(ch);
-            let c = tree.add(self.text_flow, Kind::Container);
-            tree.set_type_name(c, "FallingDownContainer");
-            tree.set_auto_size_axes(c, Axes::BOTH);
-            osu_text(tree, c, &ch.to_string(), font(Typeface::Torus, 20.0, FontWeight::Regular));
+        let s: String = s.chars().filter(|c| !c.is_control()).collect();
+        self.search.set_clock(self.now);
+        if self.search.insert(tree, &s, &mut self.search_pending) {
+            self.text_changed(tree);
         }
-        self.text_changed(tree);
     }
 
     pub fn backspace(&mut self, tree: &mut Tree) {
-        if self.search_text.pop().is_some() {
-            if let Some(&last) = tree.node(self.text_flow).children.last() {
-                tree.remove(last);
-            }
+        self.search.set_clock(self.now);
+        let (_, changed) = self.search.edit_key(tree, EditKey::BackSpace, KeyMods::default(), &mut self.search_pending);
+        if changed {
             self.text_changed(tree);
         }
     }
 
     pub fn search_text(&self) -> &str {
-        &self.search_text
+        self.search.text()
+    }
+
+    /// The key samples the search box played since the last call: `(name, frequency)`.
+    pub fn take_search_samples(&mut self) -> Vec<(String, f64)> {
+        std::mem::take(&mut self.search_pending.0)
+            .into_iter()
+            .filter(|e| e.kind == "sample")
+            .map(|e| (e.event, e.details.iter().find(|(k, _)| k == "frequency").and_then(|(_, v)| v.parse().ok()).unwrap_or(1.0)))
+            .collect()
     }
 
     fn text_changed(&mut self, tree: &mut Tree) {
-        tree.set_alpha(self.placeholder, if self.search_text.is_empty() { 1.0 } else { 0.0 });
         self.search_due = Some(self.now + SEARCH_DELAY_MS);
         // `onTypingStarted`: `ScrollFlow.ScrollToStart()`
         self.scroll.scroll_to(tree, 0.0, true);
@@ -645,7 +673,7 @@ impl BeatmapListingOverlay {
             self.searched_once = true;
             self.loading = true;
             self.set_loading(tree, true);
-            self.shared.events.borrow_mut().push(ListingEvent::Search { text: self.search_text.trim().to_string(), status: self.shared.status.get() });
+            self.shared.events.borrow_mut().push(ListingEvent::Search { text: self.search.text().trim().to_string(), status: self.shared.status.get() });
         }
         // `BeatmapListingOverlay.Update`: the next page when scrolled within 500 of the end
         if self.shown
@@ -663,6 +691,8 @@ impl BeatmapListingOverlay {
 
     /// The host's search went out (the next page too): `loading` is on until the answer.
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) {
+        self.search.update(tree, self.now);
+        self.search.update_after_children(tree);
         self.scroll.update_after_children(tree, elapsed);
     }
 

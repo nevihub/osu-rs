@@ -7,8 +7,8 @@
 //!
 //! Shortcuts: only the tracked score exists (no online or replay-cohort rows, so no `ScorePosition`, no sorting and no quit state;
 //! the position text is "-" as lazer shows for a score without a position), the panel is in its final state at once (lazer's
-//! `FinishTransforms(true)` in `LoadComplete`; a later change of `Expanded` or of the position would run the 500 ms elastic
-//! transitions, not modelled), `Flow.LayoutDuration = 450` (a slide when rows move, there is one row) is left out, the scroll is not
+//! `FinishTransforms(true)` in `LoadComplete`; a later change of the position would run the 500 ms elastic transitions, not modelled; a
+//! change of `Expanded` is: `set_play_state`), `Flow.LayoutDuration = 450` (a slide when rows move, there is one row) is left out, the scroll is not
 //! modelled (the row always fits `Height = 300`), `avatarLayer.CreateProxy()` (the avatar drawn above the right layer) is left out (osu-ui has
 //! no proxy drawables, so the right layer's translucent gradient covers the avatar's right half in the pixel output; it is not part of
 //! the oracle's dump), and the avatar is the default guest avatar (`Online/avatar-guest`) as the oracle's offline user has.
@@ -30,6 +30,9 @@ const ACCURACY_COMBO_WIDTH_CUTOFF: f32 = 150.0;
 const USERNAME_SCORE_WIDTH_CUTOFF: f32 = 50.0;
 const ELASTIC_WIDTH_LENIENCE: f32 = 10.0;
 const CORNER_RADIUS: f32 = 10.0;
+/// lazer: `panel_transition_duration`, `text_transition_duration`
+const PANEL_TRANSITION_DURATION: f64 = 500.0;
+const TEXT_TRANSITION_DURATION: f64 = 200.0;
 
 /// `DrawableGameplayLeaderboard`
 pub struct GameplayLeaderboard {
@@ -47,11 +50,15 @@ struct LeaderboardScore {
     accuracy_text: NodeId,
     score_text: NodeId,
     combo_text: NodeId,
+    /// `scoreComponents`: the username, score, accuracy and combo; it fades with the panel's expansion
+    components: NodeId,
     expanded: bool,
     last_score: Option<i64>,
     last_accuracy: Option<f64>,
     last_combo: Option<i32>,
     last_root_width: Option<f32>,
+    /// the right layer's width and the cut-off alphas seen by the last `post_update`
+    last_layer_width: Option<f32>,
 }
 
 fn torus(size: f32, weight: FontWeight) -> FontUsage {
@@ -109,6 +116,13 @@ impl GameplayLeaderboard {
             self.visible = visible;
             tree.apply_op(self.flow, Op::FadeTo { alpha: if visible { 1.0 } else { 0.0 }, duration: 100.0, easing: Easing::OutQuint });
         }
+    }
+
+    /// lazer: DrawableGameplayLeaderboard.updateState: `expanded.Value = !CollapseDuringGameplay.Value || userPlayingState.Value != Playing ||
+    /// holdingForHUD.Value` (`CollapseDuringGameplay` is on by default). `playing` is `LocalUserPlayingState.Playing`: a play that is not a replay,
+    /// not paused, not failed and not in a break. `holding_for_hud` is `HoldForHUD`'s key (Control) held.
+    pub fn set_play_state(&mut self, tree: &mut Tree, playing: bool, holding_for_hud: bool) {
+        self.score.set_expanded(tree, !playing || holding_for_hud);
     }
 
     /// The tracked score's values (`GameplayLeaderboardScore.TotalScore`, `Accuracy`, `Combo`), before `Tree::update`.
@@ -228,11 +242,13 @@ impl LeaderboardScore {
             accuracy_text: username.2,
             score_text: score_grid.1,
             combo_text: score_grid.2,
+            components,
             expanded,
             last_score: None,
             last_accuracy: None,
             last_combo: None,
             last_root_width: None,
+            last_layer_width: None,
         };
         me.set_values(tree, 0, 1.0, 0);
         me
@@ -253,27 +269,56 @@ impl LeaderboardScore {
         }
     }
 
+    // lazer: DrawableGameplayLeaderboardScore.onExpanded
+    fn set_expanded(&mut self, tree: &mut Tree, expanded: bool) {
+        if self.expanded == expanded {
+            return;
+        }
+        self.expanded = expanded;
+        if expanded {
+            let width = self.last_root_width.map_or(0.0, compute_right_layer_width);
+            tree.apply_op(self.right_layer, Op::ResizeWidthTo { width, duration: PANEL_TRANSITION_DURATION, easing: Easing::OutQuint });
+            tree.apply_op(self.components, Op::FadeIn { duration: PANEL_TRANSITION_DURATION, easing: Easing::OutQuint });
+        } else {
+            tree.apply_op(self.right_layer, Op::ResizeWidthTo { width: AVATAR_SIZE / 2.0, duration: PANEL_TRANSITION_DURATION, easing: Easing::OutQuint });
+            tree.apply_op(self.components, Op::FadeOut { duration: TEXT_TRANSITION_DURATION, easing: Easing::OutQuint });
+        }
+    }
+
     // lazer: DrawableGameplayLeaderboardScore.Update
     fn post_update(&mut self, tree: &mut Tree) -> bool {
         let root_w = tree.draw_size(self.root).x;
-        if self.last_root_width == Some(root_w) {
-            return false;
-        }
-        self.last_root_width = Some(root_w);
-        if self.expanded {
-            // computeRightLayerWidth: `Math.Max(0, DrawWidth - extended_left_panel_width - avatar_size / 2)`
-            let w = (root_w - EXTENDED_LEFT_PANEL_WIDTH - AVATAR_SIZE / 2.0).max(0.0);
-            tree.set_width(self.right_layer, w);
+        let mut changed = false;
+        if self.last_root_width != Some(root_w) {
+            self.last_root_width = Some(root_w);
+            if self.expanded {
+                // `rightLayer.ClearTransforms(targetMember: nameof(Width)); rightLayer.Width = computeRightLayerWidth()`
+                tree.clear_transforms(self.right_layer, Some(Member::Width));
+                tree.set_width(self.right_layer, compute_right_layer_width(root_w));
+            }
+            changed = true;
         }
         let width = tree.node(self.right_layer).size.x;
+        if self.last_layer_width != Some(width) {
+            self.last_layer_width = Some(width);
+            changed = true;
+        }
         let show_accuracy_and_combo = width >= ACCURACY_COMBO_WIDTH_CUTOFF;
-        tree.set_alpha(self.accuracy_text, if show_accuracy_and_combo { 1.0 } else { 0.0 });
-        tree.set_alpha(self.combo_text, if show_accuracy_and_combo { 1.0 } else { 0.0 });
         let show_username_and_score = width >= USERNAME_SCORE_WIDTH_CUTOFF;
-        tree.set_alpha(self.username, if show_username_and_score { 1.0 } else { 0.0 });
-        tree.set_alpha(self.score_text, if show_username_and_score { 1.0 } else { 0.0 });
-        true
+        for (node, show) in [(self.accuracy_text, show_accuracy_and_combo), (self.combo_text, show_accuracy_and_combo), (self.username, show_username_and_score), (self.score_text, show_username_and_score)] {
+            let alpha = if show { 1.0 } else { 0.0 };
+            if tree.node(node).alpha != alpha {
+                tree.set_alpha(node, alpha);
+                changed = true;
+            }
+        }
+        changed
     }
+}
+
+/// `computeRightLayerWidth`: `Math.Max(0, DrawWidth - extended_left_panel_width - avatar_size / 2)`
+fn compute_right_layer_width(draw_width: f32) -> f32 {
+    (draw_width - EXTENDED_LEFT_PANEL_WIDTH - AVATAR_SIZE / 2.0).max(0.0)
 }
 
 /// The text of the username: the oracle's replay user is "Autoplay".
@@ -307,4 +352,68 @@ fn grid_row(tree: &mut Tree, parent: NodeId, bottom_anchored: bool, left: (&'sta
         tree.set_origin(grid, Anchor::BOTTOM_LEFT);
     }
     (grid, l, r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(tree: &mut Tree, board: &mut GameplayLeaderboard, at: f64) {
+        tree.set_clock_time(ClockId(0), at);
+        tree.update();
+        if board.post_update(tree) {
+            tree.update();
+        }
+    }
+
+    fn score_alpha(tree: &Tree, board: &GameplayLeaderboard) -> f32 {
+        tree.node(board.score.score_text).alpha
+    }
+
+    /// lazer: DrawableGameplayLeaderboard.updateState: the panel is expanded (the score shows) unless a play is running, and Control
+    /// (HoldForHUD) expands it again; the panel animates between the states over 500 ms.
+    #[test]
+    fn the_score_shows_when_not_playing_or_holding_control_and_hides_in_active_play() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let mut board = GameplayLeaderboard::add(&mut tree, root, &HudSetup::default(), &HudTextures::default());
+        // two frames to lay the panel out
+        frame(&mut tree, &mut board, 0.0);
+        let mut t = 16.0;
+        frame(&mut tree, &mut board, t);
+        assert_eq!(score_alpha(&tree, &board), 0.0, "an active play starts collapsed: avatar and position only");
+
+        for (playing, holding, shows) in [(false, false, true), (true, false, false), (true, true, true), (true, false, false)] {
+            board.set_play_state(&mut tree, playing, holding);
+            // mid-transition the panel is neither
+            t += 100.0;
+            frame(&mut tree, &mut board, t);
+            t += 700.0;
+            frame(&mut tree, &mut board, t);
+            assert_eq!(score_alpha(&tree, &board) == 1.0, shows, "playing {playing}, holding {holding}");
+            let width = tree.node(board.score.right_layer).size.x;
+            if shows {
+                assert!(width >= USERNAME_SCORE_WIDTH_CUTOFF, "right layer {width}");
+            } else {
+                assert_eq!(width, AVATAR_SIZE / 2.0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_right_layer_grows_over_500_ms() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let mut board = GameplayLeaderboard::add(&mut tree, root, &HudSetup::default(), &HudTextures::default());
+        frame(&mut tree, &mut board, 0.0);
+        frame(&mut tree, &mut board, 16.0);
+        board.set_play_state(&mut tree, false, false);
+        frame(&mut tree, &mut board, 116.0);
+        let early = tree.node(board.score.right_layer).size.x;
+        frame(&mut tree, &mut board, 716.0);
+        let done = tree.node(board.score.right_layer).size.x;
+        assert!(early > AVATAR_SIZE / 2.0 && early < done, "{early} < {done}");
+    }
 }

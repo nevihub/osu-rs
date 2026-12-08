@@ -178,6 +178,9 @@ impl LazerListing {
     }
 
     pub fn play_samples(&mut self, engine: &osu_audio::AudioEngine) {
+        for (name, frequency) in self.overlay.take_search_samples() {
+            self.samples.borrow_mut().push(HostSample { name, frequency, volume: 1.0, balance: 0.0 });
+        }
         let pending = std::mem::take(&mut *self.samples.borrow_mut());
         for s in &pending {
             self.bank.play(engine, s);

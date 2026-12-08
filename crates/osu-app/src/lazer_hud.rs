@@ -804,6 +804,14 @@ impl LazerHud {
         b.hud.frame(&mut self.tree, &HudFrame { time: v.t, state, cursor: v2(p[0], p[1]), judgements: &self.judgements });
     }
 
+    /// lazer: `LocalUserPlayingState` and `HoldForHUD` as `DrawableGameplayLeaderboard` reads them: it is expanded (the score shows) unless a
+    /// play is running. `playing` is false in a replay, a pause, a fail and a break; `holding_for_hud` is Control held.
+    pub fn set_leaderboard_state(&mut self, playing: bool, holding_for_hud: bool) {
+        if let Some(b) = self.built.as_mut() {
+            b.hud.gameplay_leaderboard.set_play_state(&mut self.tree, playing, holding_for_hud);
+        }
+    }
+
     pub fn player_transform(&mut self, window: [f32; 2], scale: f32, alpha: f32) {
         let origin = [0.0; 2];
         crate::frame::set_player_transform(&mut self.tree, window, origin, scale, alpha);

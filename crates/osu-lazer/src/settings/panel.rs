@@ -14,8 +14,10 @@ use super::sections::{build_sections, Section, SectionCtx};
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
 use crate::player_loader::widgets::{LoadingLayer, PURPLE};
 use crate::results::scroll::{Scroll, ScrollCmd};
-use crate::song_select::filter_control::osu_text_box;
+use crate::report::{Pending, Reporter};
 use crate::song_select::ui::*;
+use crate::text_box_view::{TextBoxCfg, TextBoxView};
+use crate::text_edit::{EditKey, KeyMods};
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
@@ -82,8 +84,11 @@ pub struct SettingsPanel {
     pub keys: KeyPanel,
     non_masked: NodeId,
     shown: bool,
-    search_text: String,
     search: SearchParts,
+    /// the key samples the search box played, until `take_search_samples`
+    search_pending: Pending,
+    /// the panel's clock, from the frames' elapsed times (the caret's beat)
+    now: f64,
     sections_height: Rc<Cell<f32>>,
     footer_height: f32,
     events: Rc<RefCell<Vec<PanelEvent>>>,
@@ -105,16 +110,15 @@ pub struct SettingsPanel {
 
 struct SearchParts {
     fixed: NodeId,
-    placeholder: NodeId,
-    flow: NodeId,
+    /// lazer: `SettingsSearchTextBox` (an `OsuTextBox` with `HoldFocus`)
+    view: TextBoxView,
 }
 
-fn osu_text_char(tree: &mut Tree, parent: NodeId, ch: char, size: f32) -> NodeId {
-    let c = tree.add(parent, Kind::Container);
-    tree.set_type_name(c, "FallingDownContainer");
-    tree.set_auto_size_axes(c, Axes::BOTH);
-    crate::hud::util::osu_text(tree, c, &ch.to_string(), font(Typeface::Torus, size, FontWeight::Regular));
-    c
+/// A reporter that drops everything (a change the program made, not the player's typing: no sample plays).
+struct Silent;
+
+impl Reporter for Silent {
+    fn report(&mut self, _kind: &str, _event: &str, _details: &[(&str, String)]) {}
 }
 
 impl SettingsPanel {
@@ -267,8 +271,9 @@ impl SettingsPanel {
             keys,
             non_masked,
             shown: false,
-            search_text: String::new(),
             search,
+            search_pending: Pending::default(),
+            now: 0.0,
             sections_height: Rc::default(),
             footer_height: FOOTER_HEIGHT,
             events,
@@ -336,12 +341,7 @@ impl SettingsPanel {
     /// lazer: `SettingsOverlay.ShowAtControl<AudioOffsetAdjustControl>()`: clears search, opens the panel, and scrolls to Audio offset.
     pub fn show_at_offset(&mut self, tree: &mut Tree) {
         // lazer: SearchTextBox.Current.SetDefault()
-        if !self.search_text.is_empty() {
-            self.search_text.clear();
-            let kids: Vec<NodeId> = tree.node(self.search.flow).children.clone();
-            for k in kids {
-                tree.remove(k);
-            }
+        if self.search.view.set_text(tree, "", &mut Silent) {
             self.apply_search(tree);
         }
         self.show(tree);
@@ -434,6 +434,9 @@ impl SettingsPanel {
 
     /// `ScrollContainer.UpdateAfterChildren`
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) -> bool {
+        self.now += elapsed;
+        self.search.view.update(tree, self.now);
+        self.search.view.update_after_children(tree);
         let expected_h = HEADER_HEIGHT + tree.draw_size(self.search_container).y + self.footer_height;
         if (tree.draw_size(self.scroll_content).y - expected_h).abs() <= 1.0
             && let Some(target) = self.pending_scroll_target.take()
@@ -547,30 +550,37 @@ impl SettingsPanel {
 
     /// Typed characters for the search box.
     pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
-        for ch in s.chars().filter(|c| !c.is_control()) {
-            self.search_text.push(ch);
-            osu_text_char(tree, self.search.flow, ch, 17.5);
+        let s: String = s.chars().filter(|c| !c.is_control()).collect();
+        self.search.view.set_clock(self.now);
+        if self.search.view.insert(tree, &s, &mut self.search_pending) {
+            self.apply_search(tree);
         }
-        self.apply_search(tree);
     }
 
     pub fn backspace(&mut self, tree: &mut Tree) {
-        if self.search_text.pop().is_some() {
-            if let Some(&last) = tree.node(self.search.flow).children.last() {
-                tree.remove(last);
-            }
+        self.search.view.set_clock(self.now);
+        let (_, changed) = self.search.view.edit_key(tree, EditKey::BackSpace, KeyMods::default(), &mut self.search_pending);
+        if changed {
             self.apply_search(tree);
         }
     }
 
     pub fn search_text(&self) -> &str {
-        &self.search_text
+        self.search.view.text()
+    }
+
+    /// The key samples the search box played since the last call: `(name, frequency)`.
+    pub fn take_search_samples(&mut self) -> Vec<(String, f64)> {
+        std::mem::take(&mut self.search_pending.0)
+            .into_iter()
+            .filter(|e| e.kind == "sample")
+            .map(|e| (e.event, e.details.iter().find(|(k, _)| k == "frequency").and_then(|(_, v)| v.parse().ok()).unwrap_or(1.0)))
+            .collect()
     }
 
     /// lazer: SettingsPanel's `SearchContainer` filtering: items whose terms contain every word stay; a section with nothing left hides.
     fn apply_search(&mut self, tree: &mut Tree) {
-        tree.set_alpha(self.search.placeholder, if self.search_text.is_empty() { 1.0 } else { 0.0 });
-        let words: Vec<String> = self.search_text.to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
+        let words: Vec<String> = self.search.view.text().to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
         let terms = self.sx.terms.borrow().clone();
         let mut section_visible = vec![false; self.sections.len()];
         let mut sub_visible: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
@@ -665,17 +675,41 @@ fn build_search(tree: &mut Tree, sx: &Sx, parent: NodeId) -> SearchParts {
     tree.set_padding(fixed, pad(6.0, 22.0, 6.0, 12.0));
     let root = tree.add(fixed, Kind::Container);
     anchor_origin(tree, root, Anchor::TOP_CENTRE);
-    let tb = osu_text_box(tree, root, "SettingsSearchTextBox", sx.p.background5(), 17.5, font(Typeface::Torus, 17.5, FontWeight::Regular), "type to search", sx.p.foreground1(), true);
-    anchor_origin(tree, tb.root, Anchor::TOP_CENTRE);
-    tree.set_relative_size_axes(tb.root, Axes::X);
-    tree.set_width(tb.root, 1.0);
-    tree.set_height(tb.root, 35.0);
-    tree.set_padding(tb.text_flow, pad(0.0, 35.0, 0.0, 0.0));
-    tree.set_margin(tb.placeholder, pad(0.0, 0.0, 0.0, 2.0));
-    let icon = sprite_icon(tree, tb.root, sx.glyphs.search.clone(), 20.0);
+    // lazer: SettingsSearchTextBox is an OsuTextBox with `HoldFocus`: the caret shows from the start
+    let box_root = root;
+    tree.set_type_name(box_root, "SettingsSearchTextBox");
+    tree.set_masking(box_root, true);
+    tree.set_corner_radius(box_root, 5.0);
+    anchor_origin(tree, box_root, Anchor::TOP_CENTRE);
+    tree.set_relative_size_axes(box_root, Axes::X);
+    tree.set_width(box_root, 1.0);
+    tree.set_height(box_root, 35.0);
+    let view = TextBoxView::build(
+        tree,
+        box_root,
+        TextBoxCfg {
+            font: font(Typeface::Torus, 17.5, FontWeight::Regular),
+            font_size: 17.5,
+            background: sx.p.background5(),
+            background_focused: sx.p.background5(),
+            selection_colour: sx.p.background1(),
+            commit_colour: sx.p.highlight1(),
+            placeholder_text: "type to search".to_string(),
+            placeholder_font: font(Typeface::Torus, 17.5, FontWeight::Regular),
+            placeholder_colour: sx.p.foreground1(),
+            placeholder_margin: 2.0,
+            placeholder_type: None,
+            placeholder_tween: false,
+            focused: true,
+            text_shear: 0.0,
+            caret_start_width: 0.0,
+        },
+    );
+    tree.set_padding(view.text_container, pad(0.0, 35.0, 0.0, 0.0));
+    let icon = sprite_icon(tree, box_root, sx.glyphs.search.clone(), 20.0);
     anchor_origin(tree, icon, Anchor::CENTRE_RIGHT);
     tree.set_margin(icon, pad(0.0, 10.0, 0.0, 0.0));
-    SearchParts { fixed, placeholder: tb.placeholder, flow: tb.text_flow }
+    SearchParts { fixed, view }
 }
 
 /// A `ConstrainedIconContainer` of the given size around a `SpriteIcon` at its texture's size, scaled to fit.

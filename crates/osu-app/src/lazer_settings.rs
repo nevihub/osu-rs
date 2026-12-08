@@ -490,9 +490,7 @@ impl LazerSettings {
 
     /// Plays the sounds the overlay made since the last call (hover, click, toggle, the panel's pop in and out).
     pub fn play_samples(&mut self, engine: &osu_audio::AudioEngine) {
-        for (name, balance) in self.panel.take_pop_samples() {
-            self.samples.borrow_mut().push(HostSample { name: name.to_string(), frequency: 1.0, volume: 1.0, balance });
-        }
+        self.collect_panel_samples();
         let pending = std::mem::take(&mut *self.samples.borrow_mut());
         for s in &pending {
             self.bank.play(engine, s);
@@ -501,10 +499,18 @@ impl LazerSettings {
 
     /// The sounds not played yet, taken (what [`play_samples`](Self::play_samples) would play).
     pub fn take_samples(&mut self) -> Vec<HostSample> {
+        self.collect_panel_samples();
+        std::mem::take(&mut *self.samples.borrow_mut())
+    }
+
+    /// The panel's own samples: its pop in and out, and the key samples of the search box.
+    fn collect_panel_samples(&mut self) {
         for (name, balance) in self.panel.take_pop_samples() {
             self.samples.borrow_mut().push(HostSample { name: name.to_string(), frequency: 1.0, volume: 1.0, balance });
         }
-        std::mem::take(&mut *self.samples.borrow_mut())
+        for (name, frequency) in self.panel.take_search_samples() {
+            self.samples.borrow_mut().push(HostSample { name, frequency, volume: 1.0, balance: 0.0 });
+        }
     }
 
     /// Open (taking the input), not merely sliding away.

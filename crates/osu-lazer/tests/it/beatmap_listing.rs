@@ -205,3 +205,38 @@ fn a_status_tab_searches_at_once_and_covers_land_on_their_card() {
         assert_eq!(r.overlay.cards_without_cover(), vec![1]);
     }
 }
+
+/// The screen-space quads `[tl.x, tl.y, tr.x, ...]` of the caret and of each typed character under the box of type `box_type`, from a dump.
+fn caret_and_glyphs(lines: &[String], box_type: &str) -> (Option<f64>, Vec<(f64, f64)>) {
+    let nodes: Vec<serde_json::Value> = lines.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let Some(path) = nodes.iter().find(|n| n["type"] == box_type).and_then(|n| n["path"].as_str()) else { return (None, Vec::new()) };
+    let prefix = format!("{path}.");
+    let under = || nodes.iter().filter(|n| n["path"].as_str().is_some_and(|p| p.starts_with(&prefix)));
+    // the caret's centre: its left edge plus half its width
+    let caret = under().find(|n| n["type"] == "OsuCaret").map(|c| (c["quad"][0].as_f64().unwrap() + c["quad"][2].as_f64().unwrap()) / 2.0);
+    // each character's left and right edge
+    let glyphs = under().filter(|n| n["type"] == "FallingDownContainer").map(|g| (g["quad"][0].as_f64().unwrap(), g["quad"][2].as_f64().unwrap())).collect();
+    (caret, glyphs)
+}
+
+/// Typing in the listing's search box moves the caret to the right edge of the typed text.
+#[test]
+fn the_search_caret_follows_the_typed_text() {
+    let Some(mut r) = rig() else { return };
+    let dump = |r: &mut Rig| {
+        r.tree.read_all();
+        let state = |id: NodeId| (r.tree.node(id).load_state.name(), r.tree.node(id).is_alive);
+        let mut lines = Vec::new();
+        osu_ui::dump::dump_node(&r.tree, r.overlay.root, &state, &mut lines);
+        lines
+    };
+    let (caret0, _) = caret_and_glyphs(&dump(&mut r), "BeatmapSearchTextBox");
+    let caret0 = caret0.expect("caret");
+    r.overlay.type_text(&mut r.tree, "free");
+    r.run(400.0);
+    let (caret, glyphs) = caret_and_glyphs(&dump(&mut r), "BeatmapSearchTextBox");
+    assert_eq!(glyphs.len(), 4);
+    let last_right = glyphs.last().unwrap().1;
+    assert!(caret.unwrap() > caret0 + 5.0, "caret moved right of the start");
+    assert!((caret.unwrap() - last_right).abs() < 1.0, "caret {caret:?} stands at the last glyph's right edge {last_right}");
+}

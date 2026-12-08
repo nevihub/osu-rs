@@ -306,3 +306,48 @@ fn show_at_offset_opens_clears_search_and_scrolls_to_audio_offset() {
     let screen_y = s.tree.to_screen_space(target, osu_ui::Vec2::ZERO).y;
     assert!((0.0..=500.0).contains(&screen_y), "Audio offset item should be scrolled into the upper viewport, got screen_y={screen_y}");
 }
+
+/// The screen-space quads `[tl.x, tl.y, tr.x, ...]` of the caret and of each typed character under the box of type `box_type`, from a dump.
+fn caret_and_glyphs(lines: &[String], box_type: &str) -> (Option<f64>, Vec<(f64, f64)>) {
+    let nodes: Vec<serde_json::Value> = lines.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let Some(path) = nodes.iter().find(|n| n["type"] == box_type).and_then(|n| n["path"].as_str()) else { return (None, Vec::new()) };
+    let prefix = format!("{path}.");
+    let under = || nodes.iter().filter(|n| n["path"].as_str().is_some_and(|p| p.starts_with(&prefix)));
+    // the caret's centre: its left edge plus half its width
+    let caret = under().find(|n| n["type"] == "OsuCaret").map(|c| (c["quad"][0].as_f64().unwrap() + c["quad"][2].as_f64().unwrap()) / 2.0);
+    // each character's left and right edge
+    let glyphs = under().filter(|n| n["type"] == "FallingDownContainer").map(|g| (g["quad"][0].as_f64().unwrap(), g["quad"][2].as_f64().unwrap())).collect();
+    (caret, glyphs)
+}
+
+/// Typing in the search box moves the caret along with the text: it stands at the right edge of the last character, not at the left edge.
+#[test]
+fn the_search_caret_follows_the_typed_text() {
+    let Some(mut s) = slice(vec![], serde_json::Value::Null) else { return };
+    // the panel has slid in
+    s.run(1500.0);
+    let (caret0, glyphs0) = caret_and_glyphs(&s.dump(), "SettingsSearchTextBox");
+    assert!(glyphs0.is_empty());
+    let caret0 = caret0.expect("the focused box shows its caret");
+    s.panel.type_text(&mut s.tree, "dim");
+    let mut t = 1504.0;
+    while t < 2000.0 {
+        s.step(t);
+        t += 16.0;
+    }
+    let (caret, glyphs) = caret_and_glyphs(&s.dump(), "SettingsSearchTextBox");
+    let caret = caret.expect("caret");
+    assert_eq!(glyphs.len(), 3);
+    let last_right = glyphs.last().unwrap().1;
+    assert!(caret > caret0 + 5.0, "caret moved right of the start: {caret} vs {caret0}");
+    assert!((caret - last_right).abs() < 1.0, "caret {caret} stands at the last glyph's right edge {last_right}");
+    s.panel.backspace(&mut s.tree);
+    let mut t2 = t;
+    while t2 < t + 500.0 {
+        s.step(t2);
+        t2 += 16.0;
+    }
+    let (caret2, glyphs2) = caret_and_glyphs(&s.dump(), "SettingsSearchTextBox");
+    assert_eq!(glyphs2.len(), 2);
+    assert!((caret2.unwrap() - glyphs2.last().unwrap().1).abs() < 1.0, "the caret moves back with a backspace");
+}
