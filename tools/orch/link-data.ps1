@@ -1,9 +1,11 @@
 # Gives a helper's fresh worktree the data git does not hold, so its tests can run.
 # Usage (from anywhere):  powershell -NoProfile -File tools/orch/link-data.ps1 <worktree path>
 #
-# Big read-only folders become directory junctions to the main checkout. Golden answer files are copied, not linked, so a
-# helper can never change main's copies. Remove a worktree only with tools/orch/remove-helper.ps1: deleting through a junction
-# deletes the real folder in main.
+# Big read-only folders become directory junctions to the main checkout. Golden answer files become hard links (no disk
+# space per helper; 51 copies once filled C:). Every linked golden is marked read-only, which marks main's file too: an
+# oracle run that overwrites one fails loudly instead of changing main's copy. To write a new version, delete the file in the
+# worktree first (that removes the link only), then run the oracle. In main, clear the flag (attrib -r) before regenerating.
+# Remove a worktree only with tools/orch/remove-helper.ps1: deleting through a junction deletes the real folder in main.
 param([Parameter(Mandatory)] [string] $Worktree)
 $ErrorActionPreference = 'Stop'
 $main = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -23,11 +25,17 @@ foreach ($rel in $links) {
 
 $golden = Join-Path $main 'reference\golden'
 $wg = Join-Path $wt 'reference\golden'
-New-Item -ItemType Directory -Force $wg | Out-Null
 $n = 0
-Get-ChildItem $golden -File | Where-Object { $_.Extension -in '.json', '.osr' } | ForEach-Object { Copy-Item $_.FullName $wg -Force; $n++ }
-"copied: $n golden files"
-# Every other golden folder (mod-select-search, mod-select-dropdown, ...) is copied too; ui and ui-framework are linked above.
-Get-ChildItem $golden -Directory | Where-Object { $_.Name -notin 'ui', 'ui-framework' } | ForEach-Object {
-    Copy-Item $_.FullName $wg -Recurse -Force; "copied: reference\golden\$($_.Name)"
+# Every golden file except the linked ui and ui-framework folders; files git already checked out (SCHEMA.md, tracked .osr) stay.
+Get-ChildItem $golden -File -Recurse | Where-Object {
+    $rel = $_.FullName.Substring($golden.Length + 1)
+    -not ($rel -like 'ui\*' -or $rel -like 'ui-framework\*') -and -not (Test-Path (Join-Path $wg $rel))
+} | ForEach-Object {
+    $rel = $_.FullName.Substring($golden.Length + 1)
+    $dst = Join-Path $wg $rel
+    New-Item -ItemType Directory -Force (Split-Path $dst) | Out-Null
+    $_.IsReadOnly = $true
+    New-Item -ItemType HardLink -Path $dst -Target $_.FullName | Out-Null
+    $n++
 }
+"hard-linked (read-only): $n golden files"

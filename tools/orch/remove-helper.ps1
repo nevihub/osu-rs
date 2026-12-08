@@ -8,7 +8,8 @@ $ErrorActionPreference = 'Stop'
 $main = (Resolve-Path "$PSScriptRoot\..\..").Path
 $wt = (Resolve-Path $Worktree).Path
 if ($wt -eq $main) { throw "that is the main checkout, not a worktree" }
-if (-not $wt.StartsWith((Join-Path $main '.claude\worktrees'))) { throw "not under .claude\worktrees: $wt" }
+$roots = (Join-Path $main '.claude\worktrees'), (Join-Path $env:USERPROFILE '.t3\worktrees\osu-rs')   # Agent tool and T3 delegate_task worktrees
+if (-not ($roots | Where-Object { $wt.StartsWith($_) })) { throw "not a helper worktree: $wt" }
 
 $mapsBefore = (Get-ChildItem "$main\reference\maps").Count
 $goldenBefore = (Get-ChildItem "$main\reference\golden" -Filter *.json).Count
