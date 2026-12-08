@@ -188,8 +188,13 @@ pub struct ResultsScore {
     pub position: Option<i32>,
     /// `ScoreInfo.HitEvents` (empty without a replay)
     pub hit_events: Vec<HitEvent>,
-    /// What `PerformanceBreakdownChart` shows once its calculation finished; `None` leaves the chart empty.
+    /// What `PerformanceBreakdownChart` shows once its calculation finished; `None` shows the loading spinner while `breakdown_pending` and
+    /// leaves the chart empty otherwise.
     pub breakdown: Option<PerformanceBreakdown>,
+    /// The chart's calculation runs in the background: the chart shows its spinner until the host calls `ResultsScreen::set_performance`
+    /// (lazer's `computePerformance` task finishing). shortcut: a score with no calculation at all (`breakdown` `None`, not pending) leaves
+    /// the chart empty where lazer would spin for ever; upgrade when the host can tell a failed calculation from one never asked for.
+    pub breakdown_pending: bool,
     /// `playableBeatmap.Difficulty.CircleSize` (the accuracy heatmap's object radius)
     pub circle_size: f32,
     /// `User.IsBot` (an autoplay score): no flair
@@ -291,6 +296,7 @@ mod tests {
             position: None,
             hit_events: vec![],
             breakdown: None,
+            breakdown_pending: false,
             circle_size: 5.0,
             is_bot: false,
         };

@@ -41,6 +41,8 @@ pub struct Built {
     pub flow: NodeId,
     pub graph: Option<TimingGraph>,
     pub heatmap: Option<super::heatmap::Heatmap>,
+    /// the performance chart, waiting for its calculation unless the score came with it
+    pub perf: super::perf_chart::PerfChart,
 }
 
 /// lazer: StatisticsPanel.populateStatistics, the part that fills `flow` for a score.
@@ -55,7 +57,10 @@ pub fn build(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &ResultsScor
 
     // OsuRuleset.CreateStatisticsForScore
     let content = item_container(tree, flow, "Performance Breakdown", true);
-    super::perf_chart::build(tree, content, score.breakdown.as_ref());
+    let mut perf = super::perf_chart::build(tree, content, score.breakdown.is_some() || score.breakdown_pending);
+    if let Some(b) = &score.breakdown {
+        perf.set_performance(tree, b);
+    }
 
     let mut any_required = false;
     if hit_events_available {
@@ -80,7 +85,7 @@ pub fn build(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &ResultsScor
         anchor_origin(tree, t, Anchor::TOP_CENTRE);
         tree.set_colour(t, col(gray_byte(0x88)));
     }
-    Built { flow, graph, heatmap }
+    Built { flow, graph, heatmap, perf }
 }
 
 /// `StatisticItemContainer` of an item with `name` and the width of `full_width`. Returns the node the item's content goes in.

@@ -10,6 +10,7 @@ namespace LazerOracle
             lazer-oracle: runs osu!lazer's own code and writes its answers as JSON.
 
               objects       <map.osu> [--mods HR+DT] -o <out.json>
+              string-compare <strings.txt> -o <out.json>   (the sign of Comparer<string>.Default for every pair of the lines: the group title tie-break of song select)
               mod-probe     -o <out.json>   (System.Random streams and OsuPlayfield.BASE_SIZE.LengthFast, for the Random/Target Practice ports)
               samples       <map.osu> [--mods HR+DT] -o <out.json>
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
@@ -122,6 +123,10 @@ namespace LazerOracle
             {
                 case "objects":
                     ObjectsCommand.Run(onePositional("map file"), mods(), outPath());
+                    return 0;
+
+                case "string-compare":
+                    StringCompareCommand.Run(onePositional("strings file"), outPath());
                     return 0;
 
                 case "mod-probe":

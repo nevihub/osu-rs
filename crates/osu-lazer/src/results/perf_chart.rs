@@ -9,8 +9,12 @@
 //! tree is compared with `ui-tree results`. The rows of a real play are STRONG (read in the source, unit tests); the numbers come from
 //! `osu_pp::performance_breakdown`, PROVEN against the oracle's `perf` command.
 //!
-//! shortcut: the values arrive with the score (`ResultsScore::breakdown`), computed before the screen is built; lazer asks the
-//! difficulty cache and the calculator in the background and shows the spinner meanwhile. A missing breakdown leaves an empty chart.
+//! Timing as in lazer: the chart is built with its spinner shown (`LoadComplete`'s `spinner.Show()`), and `PerfChart::set_performance` is
+//! what `computePerformance`'s continuation calls once the calculation has finished (`setPerformance`: the spinner hides, the content
+//! fades in over 200 ms). A score that arrives with its breakdown gets it at once, which is what the oracle's tree shows (its made-up
+//! play's calculation is done by the first frame); one that does not (`ResultsScore::breakdown_pending`) keeps the spinner until the host
+//! calls `ResultsScreen::set_performance`. shortcut: with no breakdown and nothing pending the chart stays empty, where lazer spins for
+//! ever (`ResultsScore::breakdown_pending`).
 
 use super::data::PerformanceBreakdown;
 use super::stat_items::FONT_SIZE;
@@ -102,14 +106,68 @@ fn grid_text(tree: &mut Tree, grid: NodeId, row: usize, column: usize, s: &str, 
     t
 }
 
-/// `new PerformanceBreakdownChart(score) { RelativeSizeAxes = X, AutoSizeAxes = Y }`.
-pub fn build(tree: &mut Tree, parent: NodeId, breakdown: Option<&PerformanceBreakdown>) -> NodeId {
+/// The chart's drawables that `setPerformance` fills.
+pub struct PerfChart {
+    pub root: NodeId,
+    parts: Option<Parts>,
+}
+
+struct Parts {
+    spinner: NodeId,
+    content: NodeId,
+    chart: NodeId,
+    achieved_value: NodeId,
+    maximum_value: NodeId,
+}
+
+impl PerfChart {
+    /// lazer: `PerformanceBreakdownChart.setPerformance`: hide the spinner, fade the content in and fill it. Does nothing for a chart built
+    /// without a spinner (an unavailable breakdown) and when called a second time (the calculation finishes once).
+    pub fn set_performance(&mut self, tree: &mut Tree, breakdown: &PerformanceBreakdown) {
+        let Some(p) = self.parts.take() else { return };
+        // computePerformance finished: setPerformance
+        tree.apply_op(p.spinner, Op::FadeOut { duration: 500.0, easing: Easing::None });
+        tree.apply_op(p.content, Op::FadeIn { duration: 200.0, easing: Easing::None });
+        tree.set_text(p.achieved_value, &rounded(breakdown.total));
+        tree.set_text(p.maximum_value, &rounded(breakdown.perfect_total));
+        let rows: Vec<&(String, f64, f64)> = breakdown.attributes.iter().filter(|(_, _, perfect)| !almost_eq(*perfect, 0.0, 1e-3)).collect();
+        tree.set_grid_dimensions(p.chart, &vec![Dimension::AUTO_SIZE; rows.len()], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED, Dimension::AUTO_SIZE]);
+        for (r, (name, value, perfect)) in rows.into_iter().enumerate() {
+            let percentage = (value / perfect) as f32;
+            grid_text(tree, p.chart, r, 0, name, FontWeight::Regular, Color4::WHITE, Anchor::CENTRE_LEFT);
+            let bar_cell = tree.add_grid_cell(p.chart, r, 1, Kind::Container);
+            tree.set_relative_size_axes(bar_cell, Axes::BOTH);
+            tree.set_padding(bar_cell, MarginPadding { left: 10.0, right: 10.0, top: 0.0, bottom: 0.0 });
+            bar(tree, bar_cell, percentage);
+            grid_text(tree, p.chart, r, 2, &format!("{}%", (percentage * 100.0).round()), FontWeight::SemiBold, Color4::WHITE, Anchor::CENTRE_RIGHT);
+        }
+    }
+
+    /// Whether the calculation's result is still awaited (the spinner shows).
+    pub fn waiting(&self) -> bool {
+        self.parts.is_some()
+    }
+}
+
+/// `new PerformanceBreakdownChart(score) { RelativeSizeAxes = X, AutoSizeAxes = Y }` and its `load`. `with_spinner`: false builds the bare
+/// container (a score with no calculation, see the module's shortcut). Fill it with `PerfChart::set_performance`.
+pub fn build(tree: &mut Tree, parent: NodeId, with_spinner: bool) -> PerfChart {
     let root = class(tree, parent, "PerformanceBreakdownChart");
     tree.set_relative_size_axes(root, Axes::X);
     tree.set_auto_size_axes(root, Axes::Y);
 
-    let Some(breakdown) = breakdown else { return root };
+    if !with_spinner {
+        return PerfChart { root, parts: None };
+    }
     let spinner = loading_spinner_with_box(tree, root);
+    // lazer: PerformanceBreakdownChart.LoadComplete `spinner.Show()`, LoadingSpinner.PopIn: the contents scale to 1 and the spinner
+    // fades to 0.01 over 50 ms, then in over TRANSITION_DURATION (500 ms)
+    let main = tree.node(spinner).children[0];
+    tree.apply_op(main, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 500.0, easing: Easing::OutQuint });
+    tree.apply_op(spinner, Op::FadeTo { alpha: 0.01, duration: 50.0, easing: Easing::None });
+    tree.begin_delayed_sequence(spinner, 50.0, false);
+    tree.apply_op(spinner, Op::FadeIn { duration: 500.0, easing: Easing::OutQuint });
+    tree.end_delayed_sequence(spinner, 50.0, false);
     let content = tree.add(root, Kind::Grid);
     tree.set_alpha(content, 0.0);
     tree.set_relative_size_axes(content, Axes::X);
@@ -138,24 +196,7 @@ pub fn build(tree: &mut Tree, parent: NodeId, breakdown: Option<&PerformanceBrea
     grid_text(tree, totals, 1, 0, "Maximum", FontWeight::Regular, gray7, Anchor::CENTRE_LEFT);
     // lazer's `maximumPerformance` has `Anchor = Origin = CentreLeft` (not the right side, as the achieved value)
     let maximum_value = grid_text(tree, totals, 1, 1, "", FontWeight::Regular, gray7, Anchor::CENTRE_LEFT);
-
-    // computePerformance finished: setPerformance
-    tree.apply_op(spinner, Op::FadeOut { duration: 500.0, easing: Easing::None });
-    tree.apply_op(content, Op::FadeIn { duration: 200.0, easing: Easing::None });
-    tree.set_text(achieved_value, &rounded(breakdown.total));
-    tree.set_text(maximum_value, &rounded(breakdown.perfect_total));
-    let rows: Vec<&(String, f64, f64)> = breakdown.attributes.iter().filter(|(_, _, perfect)| !almost_eq(*perfect, 0.0, 1e-3)).collect();
-    tree.set_grid_dimensions(chart, &vec![Dimension::AUTO_SIZE; rows.len()], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED, Dimension::AUTO_SIZE]);
-    for (r, (name, value, perfect)) in rows.into_iter().enumerate() {
-        let percentage = (value / perfect) as f32;
-        grid_text(tree, chart, r, 0, name, FontWeight::Regular, Color4::WHITE, Anchor::CENTRE_LEFT);
-        let bar_cell = tree.add_grid_cell(chart, r, 1, Kind::Container);
-        tree.set_relative_size_axes(bar_cell, Axes::BOTH);
-        tree.set_padding(bar_cell, MarginPadding { left: 10.0, right: 10.0, top: 0.0, bottom: 0.0 });
-        bar(tree, bar_cell, percentage);
-        grid_text(tree, chart, r, 2, &format!("{}%", (percentage * 100.0).round()), FontWeight::SemiBold, Color4::WHITE, Anchor::CENTRE_RIGHT);
-    }
-    root
+    PerfChart { root, parts: Some(Parts { spinner, content, chart, achieved_value, maximum_value }) }
 }
 
 #[cfg(test)]
@@ -166,7 +207,23 @@ mod tests {
     fn unavailable_breakdown_has_no_loading_spinner() {
         let mut tree = Tree::new();
         let parent = tree.root();
-        let chart = build(&mut tree, parent, None);
-        assert!(tree.node(chart).children.is_empty());
+        let chart = build(&mut tree, parent, false);
+        assert!(tree.node(chart.root).children.is_empty());
+        assert!(!chart.waiting());
+    }
+
+    #[test]
+    fn chart_waits_with_its_spinner_until_the_performance_arrives() {
+        let mut tree = Tree::new();
+        let parent = tree.root();
+        let mut chart = build(&mut tree, parent, true);
+        assert!(chart.waiting());
+        assert_eq!(tree.node(chart.root).children.len(), 2, "the spinner and the hidden content");
+        chart.set_performance(&mut tree, &PerformanceBreakdown { total: 123.5, perfect_total: 200.0, attributes: vec![("Aim".into(), 50.0, 100.0), ("Flashlight Bonus".into(), 0.0, 0.0)] });
+        assert!(!chart.waiting());
+        // a second call changes nothing
+        let nodes = tree.node_count();
+        chart.set_performance(&mut tree, &PerformanceBreakdown::default());
+        assert_eq!(tree.node_count(), nodes);
     }
 }

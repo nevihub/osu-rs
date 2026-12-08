@@ -12,6 +12,7 @@ osu-core = { path = "../osu-core" }
 osu-judge = { path = "../osu-judge" }
 serde_json = { workspace = true }
 memchr = { workspace = true }
+icu_collator = { workspace = true }
 image = { workspace = true }
 
 [dev-dependencies]

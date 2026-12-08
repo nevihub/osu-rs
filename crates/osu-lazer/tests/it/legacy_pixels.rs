@@ -115,12 +115,11 @@ fn legacy_missing_slider_pieces_fall_back_like_lazer() {
 }
 
 /// A user skin with `spinner-background` (old style spinner: `LegacyOldStyleSpinner`, whose metre blinks with `RNG.NextBool`). 16
-/// snapshots over the spin (`legacy-user-skin-a/oldspin`, two identical oracle runs). Everything but the metre's blink matches; the blink
-/// differs because the framework `RNG` stream is at another index here than in lazer (the oracle seeds it, `rng.rs`, but lazer's other
-/// drawables draw before and between the spinner's frames: not all are ported), and with predraws of 0, 1 and 2 it still fails. Run with
-/// `--run-ignored all` to see the numbers.
+/// snapshots over the spin (`legacy-user-skin-a/oldspin`, two identical oracle runs). The blink draws from the shared framework `RNG`, so the
+/// stream index when the spinner starts has to be lazer's: the oracle's `ORACLE_RNG_LOG` run of this capture lists every draw (10 from the
+/// smoke segments at load, the cursor's break particles, 4 from the skip overlay's triangles, 28800 from 192 judgement bursts), all ported
+/// now; the spinner's first draw is number 29062 in both, and every later draw lands on the same pass time.
 #[test]
-#[ignore = "the metre's blink uses RNG draws whose stream index is not known (see the doc comment)"]
 fn legacy_old_style_spinner_matches_lazer() {
     check_in("legacy-user-skin-a", "spinner_heavy", "oldspin", Some("old-spinner"));
 }

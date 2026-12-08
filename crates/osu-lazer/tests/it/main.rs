@@ -9,6 +9,7 @@ mod fail_drop;
 mod hold_button;
 mod hit_object_order;
 mod hold_oracle;
+mod grouping_collation;
 mod hud_pixels;
 mod intro_pixels;
 mod intro_slice;

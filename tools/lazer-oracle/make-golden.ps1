@@ -14,9 +14,12 @@
 # Needs the built tool: .tools\dotnet\dotnet.exe build -c Release -o bin  (in tools\lazer-oracle)
 #   -Stage pp-mods  `pp-mods` (star rating and performance of every osu!standard mod, alone and combined) on ten maps, into golden\pp-mods.
 #                 Never touches another kind of file.
+#   -Stage string-compare  `string-compare` (the sign of `Comparer<string>.Default` for every pair of `golden\string-compare\strings.txt`: song select's group title
+#                 tie-break) into golden\string-compare\string-compare.json. Runs with the system's globalization (ICU/NLS) on, which the tool's own
+#                 runtimeconfig turns off (InvariantGlobalization, so culture compares would be ordinal). Never touches another kind of file.
 #   -Stage pp-replay  `pp-replay` (per-judgement live pp of a replay) into golden\.
 #                 Never touches another kind of file.
-param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars', 'mods', 'pp-mods', 'pp-replay')][string]$Stage = 'base')
+param([ValidateSet('base', 'judge', 'classic', 'assist', 'samples', 'stars', 'mods', 'pp-mods', 'pp-replay', 'string-compare')][string]$Stage = 'base')
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $dotnet = Join-Path $root '.tools\dotnet\dotnet.exe'
@@ -246,6 +249,22 @@ if ($Stage -eq 'stars') {
     Write-Host "make-golden stars: $written files written, $($failed.Count) failed"
     $failed | ForEach-Object { Write-Host "FAILED: $_" }
     if ($failed.Count) { exit 1 }
+    exit 0
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# string-compare stage: lazer's group title tie-break (`Comparer<string>.Default` on the system culture) for every pair of a list of strings
+# ---------------------------------------------------------------------------------------------------------------------
+if ($Stage -eq 'string-compare') {
+    $config = Get-Content (Join-Path $PSScriptRoot 'bin\lazer-oracle.runtimeconfig.json') -Raw | ConvertFrom-Json
+    $config.runtimeOptions.configProperties.'System.Globalization.Invariant' = $false
+    $temp = Join-Path ([IO.Path]::GetTempPath()) "lazer-oracle-string-compare-$PID.runtimeconfig.json"
+    $config | ConvertTo-Json -Depth 8 | Set-Content $temp -Encoding utf8
+    try {
+        $dir = Join-Path $golden 'string-compare'
+        & $dotnet exec --runtimeconfig $temp --depsfile (Join-Path $PSScriptRoot 'bin\lazer-oracle.deps.json') $dll string-compare (Join-Path $dir 'strings.txt') -o (Join-Path $dir 'string-compare.json')
+        if ($LASTEXITCODE -ne 0) { Write-Host 'FAILED: string-compare.json'; exit 1 }
+    } finally { Remove-Item $temp -ErrorAction SilentlyContinue }
     exit 0
 }
 

@@ -532,6 +532,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     /// The md5 of the difficulty the results screen shows (its scores are looked up by it).
     results_md5: String,
     comparisons: Option<results_comparisons::Comparisons>,
+    /// the played score's performance chart, being calculated (`results_comparisons::spawn_played_breakdown`)
+    played_breakdown: Option<std::sync::mpsc::Receiver<Option<osu_lazer::results::data::PerformanceBreakdown>>>,
     comparison_worker: results_comparisons::Worker,
     /// lazer's `SessionStatics.LastLocalUserScore` as the offset control reads it: the beatmap's md5 and the hit events of the last play
     last_play: Option<(String, Vec<osu_lazer::results::data::HitEvent>)>,
@@ -598,6 +600,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             flow: Flow::new(lazer_select::wanted().then(crate::skin::asset_dir).flatten()),
             results_md5: String::new(),
             comparisons: None,
+            played_breakdown: None,
             comparison_worker: results_comparisons::Worker::default(),
             last_play: None,
             pending_offset: None,
@@ -855,6 +858,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     /// scores as contracted panels.
     pub(crate) fn show_results(&mut self, handoff: ResultsHandoff, launch: Launch) -> bool {
         self.comparisons = None;
+        self.played_breakdown = None;
         let Some(r) = self.renderer.as_ref() else { return false };
         let (w, h) = r.size();
         if !self.lazer_on() {
@@ -878,6 +882,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let classic = crate::settings::classic_score();
         let map = results_comparisons::MapSnapshot::new(handoff.map_bytes.clone());
         let played_path = crate::replays::path_of(rec);
+        let chart_input = map.shared_bytes_for(rec);
         let played = results_comparisons::played_score(&handoff, &beatmap, &map, classic, played_path.as_deref(), launch.replay.is_some(), &mut self.last_play);
         let records = crate::scores::records_for(&rec.md5);
         let mut replays = std::collections::HashSet::new();
@@ -897,6 +902,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             return false;
         }
         self.comparisons = self.comparison_worker.start(map, beatmap, handoff.od, comparisons);
+        // lazer: the performance chart's calculation runs in the background while its spinner shows
+        self.played_breakdown = chart_input.and_then(|bytes| results_comparisons::spawn_played_breakdown(rec.clone(), bytes));
         if let Some(run) = self.flow.results.as_mut() {
             run.track_primary_total(crate::lazer_flow::results_totals(rec), classic);
             run.mouse_move(self.cursor[0], self.cursor[1]);
@@ -907,12 +914,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     pub(crate) fn results_unavailable(&mut self) {
         self.comparisons = None;
+        self.played_breakdown = None;
         Self::moved(self.screens.results_unavailable());
         self.select_arrives(true);
     }
 
     fn retire_results(&mut self) {
         self.comparisons = None;
+        self.played_breakdown = None;
         self.flow.retire_results();
     }
 
@@ -935,8 +944,20 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             {
                 self.comparisons = None;
             }
+            // `computePerformance`'s continuation: `setPerformance` (a failed calculation leaves the spinner, as lazer's)
+            if let Some(rx) = self.played_breakdown.as_ref() {
+                match rx.try_recv() {
+                    Ok(Some(breakdown)) => {
+                        run.set_performance(breakdown);
+                        self.played_breakdown = None;
+                    }
+                    Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => self.played_breakdown = None,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
         } else {
             self.comparisons = None;
+            self.played_breakdown = None;
         }
         if let Some(l) = self.lazer.as_mut() {
             // lazer: `PlayerLoader.BACKGROUND_BLUR` and `ResultsScreen.BACKGROUND_BLUR`

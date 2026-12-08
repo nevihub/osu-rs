@@ -57,6 +57,9 @@ pub struct SpinnerFrame {
     pub time_completed: Option<f64>,
     /// `DrawableHitObject.HitStateUpdateTime`
     pub hit_state_update_time: f64,
+    /// Whether the pieces' `Drawable.IsPresent` holds in this frame's `UpdateSubTree`: `FadeInFromZero` starts at `StartTime - TimeFadeIn` with
+    /// alpha 0, and a drawable that is not present is not updated (so the old-style metre's blink draws no random number before that).
+    pub present: bool,
 }
 
 /// What `updateStateTransforms` of the disc reads of the spinner.

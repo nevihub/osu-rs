@@ -342,6 +342,9 @@ impl Playfield {
     /// `Player.IsBreakTime` at this frame's time: the legacy cursor's break particles spew while it is true.
     pub fn set_break_time(&mut self, in_break: bool) {
         self.break_time = in_break;
+        // the break tracker's bindable changes before the frame's input arrives: the spewer's `Active` reset (a new activation clears its
+        // cursor position) comes before the first move event, which then sets the position
+        self.cursor.set_break_active(in_break);
     }
 
     /// The replay's input of the pass (the cursor's position and keys), at the clock's time: the input phase of the frame.

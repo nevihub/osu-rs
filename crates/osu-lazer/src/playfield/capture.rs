@@ -216,6 +216,10 @@ pub struct Capture {
     pub driver: ReplayPasses,
     pub out: Vec<Judgement>,
     pub passes: u64,
+    /// A file skin's capture: the skip overlay's four triangle draws follow the first pass (`pass`).
+    legacy_draws: bool,
+    /// Whether the last pass ended its host frame (`ReplayPass::time == reference`): the oracle's snapshot comes after the whole frame.
+    frame_done: bool,
     /// The Flashlight mod (`--mods FL`): updated by every pass; the caller draws it with `Flashlight::draw`.
     pub flashlight: Option<crate::playfield::flashlight::Flashlight>,
     /// The flashlight's node and the shaders the emit walk reads (`Emitter::shaders`): the caller copies them to its emitter.
@@ -316,7 +320,11 @@ impl Capture {
         crate::rng::reseed(crate::rng::ORACLE_SEED);
         // (the Triangles skin's pieces draw from seeded generators, and its judgements from none)
         let predraws = match (kind, map) {
-            (SkinKind::Triangles | SkinKind::Legacy, _) => 0,
+            (SkinKind::Triangles, _) => 0,
+            // PROVEN (`ORACLE_RNG_LOG` of the old-style spinner run): the file skin's smoke trail takes ten draws when its `SmokeSegment`s are
+            // built at load (`OsuLegacySkinTransformer.GetDrawableComponent`); the skip overlay's triangles take four more after the cursor's first
+            // particle (`pass`)
+            (SkinKind::Legacy, _) => 10,
             (_, "linear" | "spinner_heavy") => 14,
             (_, "repeat_sliders") => 10,
             _ => 10,
@@ -343,7 +351,7 @@ impl Capture {
         });
         let flashlight = codes.contains("FL").then(|| crate::playfield::flashlight::Flashlight::new(crate::playfield::flashlight::FlashlightSettings::default()));
         let breaks = BreakTracker::new(gameplay_start_time(Some((first.start_time, first.time_preempt))), playable.breaks.iter().map(|b| (b.start_time, b.end_time)));
-        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, flashlight, flashlight_node, shaders: QuadShaders::default(), breaks, window: [width as f32, height as f32], live: Vec::new(), stale: HashMap::new(), only: None }
+        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, legacy_draws: matches!(kind, SkinKind::Legacy), frame_done: true, flashlight, flashlight_node, shaders: QuadShaders::default(), breaks, window: [width as f32, height as f32], live: Vec::new(), stale: HashMap::new(), only: None }
     }
 
     /// One replay pass: judge, clock, playfield update. Returns the pass time; the caller ends it with `finish_frame`.
@@ -352,10 +360,12 @@ impl Capture {
         let from = self.out.len();
         self.judge.update(pass.time, osu_core::Vec2::new(pass.input.x, pass.input.y), pass.input.left, pass.input.right, &mut self.out);
         self.playfield.set_clock(&mut self.tree, pass.time);
+        // lazer: Player.IsBreakTime (BreakTracker.Update on the gameplay clock; ScoreProcessor.HasCompleted once every object is judged); the
+        // cursor's break particles follow it, and it changes before the frame's input
+        let break_time = self.breaks.update(pass.time, self.judge.all_judged());
+        self.playfield.set_break_time(break_time);
         self.playfield.set_input(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right);
         self.playfield.begin_frame(&mut self.tree, &self.judge, &self.out[from..]);
-        // lazer: Player.IsBreakTime (BreakTracker.Update on the gameplay clock; ScoreProcessor.HasCompleted once every object is judged)
-        let break_time = self.breaks.update(pass.time, self.judge.all_judged());
         if let Some(f) = self.flashlight.as_mut() {
             self.playfield.live_sliders(&mut self.live);
             let at = Playfield::to_window(self.window, pass.input.x, pass.input.y);
@@ -375,16 +385,30 @@ impl Capture {
                 f.apply(&mut self.shaders, node, Playfield::pixels_per_osu_pixel(self.window));
             }
         }
+        if self.passes == 0 && self.legacy_draws {
+            // lazer: `TrianglesV2.LoadComplete` of the skip overlay's button: `addTriangles` draws four numbers for its first triangle, right after the
+            // cursor's first particle (the break spewer spawns it in the first update; PROVEN: the oracle's draws 10 to 13, then 14 to 17)
+            for _ in 0..4 {
+                crate::rng::next_single();
+            }
+        }
         self.passes += 1;
+        self.frame_done = pass.time == pass.reference;
         pass.time
     }
 
-    /// Passes up to the first one at or after `gameplay` (ms); returns the oracle-shaped lines of the hit object subtrees there
-    /// (the frame is finished, so the tree is ready to emit).
+    /// Passes up to the first one at or after `gameplay` (ms); a file skin's capture goes on to the end of that host frame. lazer's host frame
+    /// repeats its playfield pass for every replay frame it passes over (a replay frame at 43780, then the frame's own pass at
+    /// 43780.000000000007), and the oracle's snapshot comes after the last of them: PROVEN for the old-style spinner's blink (`oldspin` at
+    /// gameplay 43780: the metre draws in both passes and the golden shows the second's). shortcut: the argon captures stop after the first
+    /// (`cursor-ripples/ripples-on` at 6016 shows a ripple that has had one update, which suggests lazer's cursor is updated once per host
+    /// frame, not per pass; ours is updated per pass), so the rule is kept to the captures that need it; upgrade when the cursor's update is
+    /// moved to once per host frame. Returns the oracle-shaped lines of the hit object subtrees there (the frame is finished, so the tree is
+    /// ready to emit).
     pub fn advance_to(&mut self, gameplay: f64) -> Vec<String> {
         loop {
             let time = self.pass();
-            if time >= gameplay - 1e-6 {
+            if time >= gameplay - 1e-6 && (self.frame_done || !self.legacy_draws) {
                 if (time - gameplay).abs() > 1e-3 {
                     eprintln!("note: wanted gameplay time {gameplay}, the passes went to {time}");
                 }

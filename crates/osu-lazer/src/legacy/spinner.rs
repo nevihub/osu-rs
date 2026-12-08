@@ -305,7 +305,8 @@ impl LegacySpinner {
             Style::Old(o) => {
                 tree.set_rotation(o.disc, f.tracker_rotation);
                 // careful: need to call this exactly once for all calculations in a frame as the function has a random factor in it
-                let height = metre_height(f.progress, o.blink);
+                // (a drawable that is not present is not updated: no draw before the fade-in starts)
+                let height = if f.present { metre_height(f.progress, o.blink) } else { 0.0 };
                 // hack to make the metre blink up from below than down from above: move down the container to be able to apply masking
                 // for the metre, and then move the sprite back up the same amount to keep its position absolute.
                 let y = FINAL_METRE_HEIGHT - height;
@@ -384,9 +385,7 @@ impl LegacySpinner {
 
 /// lazer: LegacyOldStyleSpinner.getMetreHeight
 // `RNG.NextBool(chance)` is `RNG.NextDouble() < chance` on the shared generator (`crate::rng`), which the oracle seeds, so lazer's blink is
-// reproducible. shortcut: the generator's index when the spinner starts is not lazer's (its other drawables draw first; test
-// `legacy_pixels::legacy_old_style_spinner_matches_lazer`, ignored: everything but the blink matches the oracle's pictures); upgrade when
-// the draws between the player's load and the spinner (cursor, judgement particles, triangles) are all ported.
+// reproducible. PROVEN: `legacy_pixels::legacy_old_style_spinner_matches_lazer` (the stream index and the metre match at every snapshot).
 fn metre_height(progress: f32, blink: bool) -> f32 {
     let mut progress = progress * 100.0;
     // the spinner should still blink at 100% progress.

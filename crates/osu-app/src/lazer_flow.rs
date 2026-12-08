@@ -484,6 +484,11 @@ impl ResultsRun {
         self.totals.insert(self.selected, totals);
     }
 
+    /// `PerformanceBreakdownChart`'s calculation finished (`setPerformance`).
+    pub(crate) fn set_performance(&mut self, breakdown: PerformanceBreakdown) {
+        self.screen.set_performance(&mut self.stage.tree, breakdown);
+    }
+
     pub(crate) fn set_classic_score(&mut self, classic: bool) {
         if self.classic != classic {
             self.classic = classic;
@@ -917,13 +922,11 @@ fn local_offset_secs(_utc_now: i64) -> i64 {
     0
 }
 
-/// lazer: `PerformanceBreakdownChart.computePerformance` for a saved play of the map `osu` (the bytes of its `.osu`): the pp of the play and of
-/// a perfect play with its mods, and the map's circle size after the mods (the accuracy heatmap's radius). `None` when the map cannot be
-/// calculated.
+/// The mods and the score the pp calculators take, from a saved play.
 // The mods' settings come from the record's `mod_specs` (Hidden's "only fade approach circles", Classic, Magnetised, Deflate, the seeds of
 // Random and Target Practice, Mirror's axes). shortcut: a record with no spec for a mod (a line saved before the specs, an import without
 // settings) gets lazer's defaults, and Mirror, Random and Target Practice without their settings rate the plain map.
-pub fn performance_breakdown(rec: &ScoreRecord, osu: &[u8]) -> Option<(PerformanceBreakdown, f32)> {
+fn pp_inputs(rec: &ScoreRecord) -> (osu_pp::Mods, PerfScore) {
     let mut mods = osu_pp::Mods::NOMOD;
     for code in &rec.mods {
         // a difficulty override is written `AR9.3`, `CS4`, `OD8`, `HP5`
@@ -962,6 +965,20 @@ pub fn performance_breakdown(rec: &ScoreRecord, osu: &[u8]) -> Option<(Performan
         large_tick_miss: rec.tick_miss as i32,
         ..mods.perf_score()
     };
+    (mods, score)
+}
+
+/// The map's circle size after the mods of `rec` (`playableBeatmap.Difficulty.CircleSize`, the accuracy heatmap's object radius), without the
+/// calculation of `performance_breakdown`. `None` when the map cannot be loaded.
+pub fn circle_size(rec: &ScoreRecord, osu: &[u8]) -> Option<f32> {
+    osu_pp::circle_size(osu, &pp_inputs(rec).0).ok()
+}
+
+/// lazer: `PerformanceBreakdownChart.computePerformance` for a saved play of the map `osu` (the bytes of its `.osu`): the pp of the play and of
+/// a perfect play with its mods, and the map's circle size after the mods (the accuracy heatmap's radius). `None` when the map cannot be
+/// calculated.
+pub fn performance_breakdown(rec: &ScoreRecord, osu: &[u8]) -> Option<(PerformanceBreakdown, f32)> {
+    let (mods, score) = pp_inputs(rec);
     let b = osu_pp::performance_breakdown(osu, &mods, &score).ok()?;
     let attributes = |p: &osu_pp::diff::perf::PerfAttributes| [p.aim, p.speed, p.accuracy, p.flashlight, p.reading];
     let rows = osu_lazer::results::perf_chart::ATTRIBUTE_NAMES.iter().zip(attributes(&b.performance).into_iter().zip(attributes(&b.perfect))).map(|(n, (v, p))| (n.to_string(), v, p)).collect();
@@ -1015,6 +1032,7 @@ pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>
         pp: None,
         pp_calculated: None,
         breakdown: None,
+        breakdown_pending: false,
         circle_size: 5.0,
         position: None,
         hit_events,

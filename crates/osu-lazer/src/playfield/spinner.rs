@@ -493,6 +493,7 @@ impl DrawableSpinner {
             time_started: self.time_started,
             time_completed: self.time_completed,
             hit_state_update_time: self.hit_state_update_time(),
+            present: now > self.start_time - self.time_fade_in,
         };
         self.piece.update(tree, &frame);
 

@@ -341,6 +341,13 @@ impl Cursor {
         self.particles.is_some()
     }
 
+    /// The break spewer's `Active` alone (`Player.IsBreakTime`).
+    pub fn set_break_active(&mut self, in_break: bool) {
+        if let Some(p) = self.particles.as_mut() {
+            p.set_break_time(in_break);
+        }
+    }
+
     /// `Player.IsBreakTime` (the break spewer's `Active`) and `LegacyCursorParticles.Update`'s kiai result (the kiai spewer's).
     pub fn set_particle_state(&mut self, in_break: bool, kiai_tracked: bool) {
         if let Some(p) = self.particles.as_mut() {

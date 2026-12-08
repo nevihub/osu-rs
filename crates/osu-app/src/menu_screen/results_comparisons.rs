@@ -24,6 +24,11 @@ impl MapSnapshot {
     fn bytes_for(&self, record: &ScoreRecord) -> Option<&[u8]> {
         self.bytes.as_deref().filter(|_| self.md5.as_deref() == Some(record.md5.as_str()))
     }
+
+    /// The map's bytes for the calculation of the played score's chart, when they are the map of `record`.
+    pub(super) fn shared_bytes_for(&self, record: &ScoreRecord) -> Option<Arc<[u8]>> {
+        self.bytes_for(record).and(self.bytes.clone())
+    }
 }
 
 struct ReplaySnapshot {
@@ -76,6 +81,22 @@ fn add_breakdown(score: &mut ResultsScore, record: &ScoreRecord, map: Option<&[u
     }
 }
 
+/// lazer: `PerformanceBreakdownChart.computePerformance` of the played score on a worker thread: the chart shows its spinner until the receiver
+/// has the result (`None` when the calculation is impossible: lazer's chart spins on). The receiver ends with the screen.
+pub(super) fn spawn_played_breakdown(record: ScoreRecord, map: Arc<[u8]>) -> Option<Receiver<Option<osu_lazer::results::data::PerformanceBreakdown>>> {
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("results-pp-chart".into()).spawn(move || {
+        let _ = tx.send(lazer_flow::performance_breakdown(&record, &map).map(|(breakdown, _)| breakdown));
+    });
+    match spawned {
+        Ok(_) => Some(rx),
+        Err(e) => {
+            crate::diag_warn!("osu-app: could not start the performance chart's calculation: {e}");
+            None
+        }
+    }
+}
+
 pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, map: &MapSnapshot, classic: bool, replay: Option<&Path>, watching_replay: bool, last_play: &mut LastPlay) -> ResultsScore {
     let record = &handoff.record;
     let bytes = map.bytes_for(record);
@@ -90,7 +111,11 @@ pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, m
         *last_play = Some((record.md5.clone(), events.clone()));
     }
     let mut score = lazer_flow::results_score_in_mode(record, events, beatmap, handoff.auto, handoff.auto, classic);
-    add_breakdown(&mut score, record, bytes);
+    // the heatmap's radius is known at once; the chart's pp arrives later (`spawn_played_breakdown`), so it shows its spinner meanwhile
+    if let Some(cs) = bytes.and_then(|b| lazer_flow::circle_size(record, b)) {
+        score.circle_size = cs;
+        score.breakdown_pending = true;
+    }
     score
 }
 
@@ -230,8 +255,13 @@ mod tests {
         let beatmap = BeatmapDisplay::default();
         let original = MapSnapshot::new(handoff.map_bytes.clone());
         let changed = MapSnapshot::new(Some(std::fs::read(path).unwrap().into()));
-        assert!(played_score(&handoff, &beatmap, &original, false, None, false, &mut None).breakdown.is_some());
-        assert!(played_score(&handoff, &beatmap, &changed, false, None, false, &mut None).breakdown.is_none());
+        assert!(played_score(&handoff, &beatmap, &original, false, None, false, &mut None).breakdown_pending);
+        assert!(!played_score(&handoff, &beatmap, &changed, false, None, false, &mut None).breakdown_pending);
+        // the chart's calculation takes the original map's bytes only
+        assert!(original.shared_bytes_for(&handoff.record).is_some());
+        assert!(changed.shared_bytes_for(&handoff.record).is_none());
+        let late = spawn_played_breakdown(handoff.record.clone(), original.shared_bytes_for(&handoff.record).unwrap()).unwrap().recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert!(late.is_some_and(|b| b.perfect_total > 0.0));
     }
 
     #[test]
@@ -324,7 +354,7 @@ mod tests {
         println!("results primary with live hit events: {:.3} ms", ms(live_primary));
         assert_eq!(baseline.hit_events, played.hit_events);
         assert_eq!(live.hit_events, played.hit_events);
-        assert_eq!(baseline.breakdown, played.breakdown);
+        assert_eq!((baseline.breakdown_pending, baseline.circle_size), (played.breakdown_pending, played.circle_size));
         assert_eq!(actual.len(), 20);
         for (a, b) in actual.iter().zip(&expected) {
             assert_eq!((a.id, a.total_score), (b.id, b.total_score));

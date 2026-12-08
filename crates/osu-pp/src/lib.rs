@@ -419,6 +419,12 @@ pub fn performance_breakdown(osu: &[u8], mods: &Mods, score: &diff::perf::PerfSc
     Ok(Breakdown { performance, perfect, circle_size: beatmap.difficulty.cs })
 }
 
+/// The map's circle size after `mods` (`playableBeatmap.Difficulty.CircleSize`: the accuracy heatmap's object radius), without the difficulty
+/// calculation that [`performance_breakdown`] runs.
+pub fn circle_size(osu: &[u8], mods: &Mods) -> Result<f32, PpError> {
+    Ok(load(osu, &mods.diff_mods())?.difficulty.cs)
+}
+
 /// The difficulty attributes of the map in `osu` with `mods`, from lazer's `OsuDifficultyCalculator` (see [`diff`]).
 pub fn attributes(osu: &[u8], mods: &Mods) -> Result<Attributes, PpError> {
     let d = mods.diff_mods();

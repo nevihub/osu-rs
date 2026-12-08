@@ -218,6 +218,11 @@ impl ResultsScreen {
         self.list.set_total_scores(tree, now, total_for);
     }
 
+    /// The performance chart's calculation of the played score finished (see `ResultsScore::breakdown_pending`).
+    pub fn set_performance(&mut self, tree: &mut Tree, breakdown: super::data::PerformanceBreakdown) {
+        self.stats.set_performance(tree, breakdown);
+    }
+
     /// The other scores of the beatmap's local leaderboard (`addScores`).
     pub fn add_scores(&mut self, tree: &mut Tree, env: &mut Env, scores: Vec<Rc<ResultsScore>>, now: f64) {
         for s in scores {

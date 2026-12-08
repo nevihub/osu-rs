@@ -48,6 +48,7 @@ pub fn oracle_score() -> ResultsScore {
         pp_calculated: Some(0.0),
         // the oracle's made-up play: `performanceCalculator.CalculateAsync` returns an empty `PerformanceAttributes` (a total of 0 and no rows)
         breakdown: Some(super::data::PerformanceBreakdown::default()),
+        breakdown_pending: false,
         circle_size: 5.0,
         position: None,
         hit_events: Vec::new(),

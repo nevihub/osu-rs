@@ -353,3 +353,8 @@ Oracle command `pp-state <map.osu>`: what lazer's pp counter shows. For 15 mod s
 ## results-heatmap (`<map>.results-heatmap.json`)
 
 Made by `tools/lazer-oracle/scripts/make-results-heatmap-golden.py` from `ui-tree results --hit-events`: `points[]` (the heatmap points somebody hit: `row`, `column`, `type`, `alpha`, `colour`) and `chart_texts` (the breakdown chart's texts).
+
+## string-compare (`string-compare/string-compare.json`)
+
+Oracle command `string-compare <strings.txt>`: the sign of `Comparer<string>.Default.Compare` (the tie-break of song select's groups, `BeatmapCarouselFilterGrouping`: `.ThenBy(g => g.Group.Title.ToString())`) for every pair of the lines of `string-compare/strings.txt` (397 strings: hand-made cases of accents, symbols, digits, kana, CJK, full width and mixed case, and the titles, artists, creators and sources of the maps in `reference/maps` and of lazer's test resources; made by `tools/lazer-oracle/make_string_list.py`, never from the player's library). Fields: `culture` (the system culture the framework gives the thread, `en-US` here), `globalization_invariant_mode` (`false`: the oracle's own runtimeconfig turns globalization off, which would make every culture compare ordinal; the stage runs it with a copy that leaves it on), `compare_info_version`, `strings[]`, `matrix[i]` (a string of one character per string j: `-`, `0` or `1`, the sign of the comparison of string i against string j) and `matrix_invariant` (the same on `CultureInfo.InvariantCulture`; identical to `matrix` on en-US). Written by `make-golden.ps1 -Stage string-compare`. The result depends on the PC's ICU, so make it again on another machine before trusting it there. Test: `crates/osu-lazer/tests/it/grouping_collation.rs` (every pair).
+

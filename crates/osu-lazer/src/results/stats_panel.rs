@@ -38,6 +38,10 @@ pub struct StatsPanel {
     stage: Stage,
     graph: Option<super::stat_items::TimingGraph>,
     heatmap: Option<super::heatmap::Heatmap>,
+    /// the performance chart, once the content is built
+    perf: Option<super::perf_chart::PerfChart>,
+    /// a calculation that finished before the content was built
+    late_performance: Option<super::data::PerformanceBreakdown>,
     score: Option<Rc<ResultsScore>>,
     clicks: Rc<RefCell<u32>>,
 }
@@ -72,7 +76,7 @@ impl StatsPanel {
                 }),
             );
         }
-        let mut p = StatsPanel { root, content, spinner, spinner_main, visible: false, was_opened: false, stage: Stage::Done, graph: None, heatmap: None, score, clicks };
+        let mut p = StatsPanel { root, content, spinner, spinner_main, visible: false, was_opened: false, stage: Stage::Done, graph: None, heatmap: None, perf: None, late_performance: None, score, clicks };
         // populateStatistics: `spinner.Show()` (the panel is not present yet, so none of it runs before the first show)
         if p.score.is_some() {
             p.stage = Stage::WaitPresent;
@@ -82,6 +86,15 @@ impl StatsPanel {
             tree.seq_append_op(s, Op::FadeIn { duration: 500.0, easing: Easing::OutQuint });
         }
         p
+    }
+
+    /// lazer: the continuation of `PerformanceBreakdownChart.computePerformance` (`setPerformance`). A result that comes before the content is built
+    /// waits for it.
+    pub fn set_performance(&mut self, tree: &mut Tree, breakdown: super::data::PerformanceBreakdown) {
+        match &mut self.perf {
+            Some(chart) => chart.set_performance(tree, &breakdown),
+            None => self.late_performance = Some(breakdown),
+        }
     }
 
     pub fn is_visible(&self) -> bool {
@@ -136,6 +149,11 @@ impl StatsPanel {
                 let flow = built.flow;
                 self.graph = built.graph;
                 self.heatmap = built.heatmap;
+                let mut perf = built.perf;
+                if let Some(b) = self.late_performance.take() {
+                    perf.set_performance(tree, &b);
+                }
+                self.perf = Some(perf);
                 // spinner.Hide(); content.Add(d); d.FadeIn(250, Easing.OutQuint)
                 tree.apply_op(self.spinner_main, Op::ScaleTo { scale: v2(0.6, 0.6), duration: 500.0, easing: Easing::OutQuint });
                 tree.apply_op(self.spinner, Op::FadeOut { duration: 250.0, easing: Easing::OutQuint });
