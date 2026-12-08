@@ -185,6 +185,7 @@ impl ResumeHarness {
             resume_wait: self.resume_wait,
             in_pause_phase: self.paused && !self.resume_wait,
             pause_key: self.pause_key,
+            fail_animating: false,
         };
         match route_overlay_key(Some(&mut self.menus), state, code, pressed, false) {
             OverlayKeyAction::PassThrough => {
@@ -194,6 +195,7 @@ impl ResumeHarness {
             }
             OverlayKeyAction::Consumed => {}
             OverlayKeyAction::CancelResumeToPause => self.open_pause(),
+            OverlayKeyAction::ShowFailNow => {}
         }
     }
 

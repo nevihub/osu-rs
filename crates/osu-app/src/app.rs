@@ -1857,12 +1857,18 @@ impl App {
             resume_wait: self.resume_wait,
             in_pause_phase: self.screen == PlayPhase::Pause,
             pause_key: crate::keys::active().pause,
+            fail_animating: self.screen == PlayPhase::Fail && self.fail_started.is_some() && !self.lazer_play.as_ref().is_some_and(|m| m.fail_visible()),
         };
         match route_overlay_key(self.lazer_play.as_mut(), state, code, pressed, repeat) {
             OverlayKeyAction::PassThrough => false,
             OverlayKeyAction::Consumed => true,
             OverlayKeyAction::CancelResumeToPause => {
                 self.open_pause();
+                true
+            }
+            OverlayKeyAction::ShowFailNow => {
+                // Player.OnExiting: the fail animation completes and the overlay shows (`tick_lazer_overlays` waits 2500 ms)
+                self.fail_started = Some(Instant::now() - Duration::from_millis(2500));
                 true
             }
         }

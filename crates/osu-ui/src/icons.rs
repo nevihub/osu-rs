@@ -121,3 +121,15 @@ pub fn init_sprite_icon(tree: &mut Tree, n: NodeId, glyph: Option<Texture>) {
     }
     tree.set_texture(n, glyph);
 }
+
+impl Tree {
+    /// `SpriteIcon.Shadow = shadow` (its colour and offset keep their defaults, `ShadowColour` and `ShadowOffset`).
+    pub fn set_sprite_icon_shadow(&mut self, id: NodeId, shadow: bool) {
+        let sp = self.sprite_mut(id);
+        if sp.icon_shadow == shadow {
+            return;
+        }
+        sp.icon_shadow = shadow;
+        self.inv_geo(id);
+    }
+}

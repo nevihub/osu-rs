@@ -123,3 +123,14 @@ fn legacy_missing_slider_pieces_fall_back_like_lazer() {
 fn legacy_old_style_spinner_matches_lazer() {
     check_in("legacy-user-skin-a", "spinner_heavy", "oldspin", Some("old-spinner"));
 }
+
+/// The cursor's kiai stars (`LegacyCursorParticles` + `LegacyCursorParticleSpewer`, `--setting StarFountains=off` so the fountains stay out): linear.osu's
+/// kiai section at eight times over 58816 to 59556 ms, the cursor box included (goldens `legacy-pixels-a/kiai-stars`, two identical oracle runs).
+/// The spewer's velocity, gravity and rate show in where each star is (planted `GRAVITY` 120 and `KIAI_PER_SECOND` 50 change the counts), but the
+/// frames still differ: 608 pixels over 24 at 59016 ms in the cursor box, mostly along the cursor trail's stars and the judgement burst, not
+/// separated from the spewer's own stars yet. Ignored until they are (row "Playfield: particles").
+#[test]
+#[ignore = "kiai stars: cursor box still differs (608 px at 59016), see the checklist row"]
+fn legacy_kiai_stars_match_lazer() {
+    check("linear", "kiai-stars");
+}

@@ -832,6 +832,7 @@ fn mouse_releases_after_pause_never_allocate() {
                 resume_wait: false,
                 in_pause_phase: false,
                 pause_key: KeyCode::Escape,
+                fail_animating: false,
             };
             let _ = route_overlay_key(Some(&mut menus), state, KeyCode::KeyZ, false, false);
             if menus.needs_frame() {

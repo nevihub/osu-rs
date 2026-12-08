@@ -369,7 +369,7 @@ impl Capture {
         // cursor's break particles follow it, and it changes before the frame's input
         let break_time = self.breaks.update(pass.time, self.judge.all_judged());
         self.playfield.set_break_time(break_time);
-        self.playfield.set_input(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right);
+        self.playfield.set_input_events(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right, FLASHLIGHT_EVENTS_PER_PASS);
         self.playfield.begin_frame(&mut self.tree, &self.judge, &self.out[from..]);
         if let Some(f) = self.flashlight.as_mut() {
             self.playfield.live_sliders(&mut self.live);

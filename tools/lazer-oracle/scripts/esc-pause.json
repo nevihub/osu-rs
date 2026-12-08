@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "note": "Escape in a live play (target fail: no input, no mods, linear.osu): Esc pauses (PauseOverlay shows, the clock stops), Esc on the pause overlay resumes at once (its first button, Continue: OsuResumeOverlay.PopIn finds the gameplay cursor hidden and resumes without the orange cursor), and so on",
+  "events": [
+    { "t": 200, "type": "move", "x": 700, "y": 420, "note": "the gameplay cursor, inside the playfield" },
+    { "t": 1000, "type": "key", "key": "Escape", "note": "Player pauses" },
+    { "t": 1600, "type": "key", "key": "Escape", "note": "pause overlay: resume" },
+    { "t": 2200, "type": "key", "key": "Escape", "note": "pause again" },
+    { "t": 2800, "type": "key", "key": "Escape", "note": "resume again" }
+  ]
+}

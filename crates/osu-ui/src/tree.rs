@@ -1300,7 +1300,7 @@ impl Tree {
 
     // ---- Sprite ----
 
-    fn sprite_mut(&mut self, id: NodeId) -> &mut SpriteState {
+    pub(crate) fn sprite_mut(&mut self, id: NodeId) -> &mut SpriteState {
         let n = &mut self.nodes[id.0 as usize];
         assert!(matches!(n.kind, Kind::Sprite | Kind::Box), "not a Sprite");
         n.sprite.get_or_insert_with(Default::default)

@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "note": "skip button (target player, autoplay of linear.osu): the pointer moves onto the overlay's strip and clicks the button while it is in its skip period (the play jumps to the gameplay start minus a second), then clicks again after the skip period is over (nothing happens)",
+  "events": [
+    { "t": 400, "type": "move", "to": "SkipOverlay", "nth": 0, "note": "over the strip" },
+    { "t": 700, "type": "click", "button": "left", "note": "Skip: Player.RequestIntroSkip" },
+    { "t": 1500, "type": "click", "button": "left", "note": "after the jump: not in the skip period, the button is disabled" }
+  ]
+}

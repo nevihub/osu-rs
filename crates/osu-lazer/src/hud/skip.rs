@@ -5,7 +5,7 @@
 //!
 //! Pointer: a move of the cursor shows the faded button again (`OnMouseMove`) and a cursor over the strip keeps it from hiding (`FadeContainer.
 //! TriggerShow`'s `IsHovered`); [`SkipOverlay::hit`] says where a click skips. Shortcuts: the `SkipCutscene` key and `SkipWhenReady` are the host's,
-//! the hover and press animations of the button are not modelled (`HoverClickSounds` is a node without a handler), the chevron glyphs are not drawn (`SpriteIcon`), and the outro overlay (`GameplayState.Storyboard.LatestEventTime` is
+//! the hover and press animations of the button are not modelled (`HoverClickSounds` is a node without a handler), and the outro overlay (`GameplayState.Storyboard.LatestEventTime` is
 //! absent offline, so it expires at once) is not built. Upgrade with input.
 
 use super::util::*;
@@ -74,7 +74,9 @@ impl SkipOverlay {
         tree.set_colour(triangles, ColourInfo::gradient_vertical(SrgbColour(lighten(normal, 0.2)), SrgbColour(normal)));
         let flow = tree.add(aspect, Kind::FillFlow);
         for _ in 0..3 {
-            sprite_icon(tree, flow, 15.0, Icon::ChevronRight);
+            // SpriteIcon { Size = (15), Shadow = true, Icon = ChevronRight }
+            let icon = sprite_icon(tree, flow, 15.0, Icon::ChevronRight);
+            tree.set_sprite_icon_shadow(icon, true);
         }
         tree.set_anchor(flow, Anchor::TOP_CENTRE);
         tree.set_relative_position_axes(flow, Axes::Y);

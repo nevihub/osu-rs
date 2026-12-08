@@ -558,3 +558,15 @@ fn hud_fade_in_matches_oracle() {
     let bad = tree_unexpected_n(&golden, &out.join("linear-argon-1080.json"), &out, 6, &|_, path, line| !(line.contains("[alpha]") && ["0.4", "0.5", "0.7", "0.9"].contains(&path)));
     assert!(bad.is_empty(), "the HUD's alphas differ from lazer's:\n{}", bad.join("\n"));
 }
+
+/// The skip button's pixels at host t=1000 (the button is fully shown, the `FadeContainer` still at alpha 1): the region of the whole
+/// `SkipOverlay` (`TrianglesV2` outline and the chevrons' `SpriteIcon.Shadow` included), mean 2/255 like every other region.
+#[test]
+fn skip_button_pixels_match_oracle() {
+    let Some(py) = python() else { panic!("python is missing") };
+    let Some(ours) = our_frames() else { skipped!("our frames are missing"); return };
+    let golden = root().join("reference/golden/ui/hud-only");
+    let regions = [("skip".to_string(), "0.0.1.1.0.0.0.2.2.4".to_string())];
+    run_compare(py, &golden.join("linear-argon-1080.t1000.png"), &ours.join("linear-argon-1080.t1000.png"), &golden.join("linear-argon-1080.json"), 0, &regions)
+        .unwrap_or_else(|e| panic!("{e}"));
+}

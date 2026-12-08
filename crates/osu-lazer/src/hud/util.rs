@@ -66,7 +66,6 @@ pub fn update_circulars(tree: &mut Tree, circulars: &[NodeId]) {
 
 /// framework: `SpriteIcon` (a drawable with a glyph of an icon font; `size` is its `Size`). The glyph comes from the icon store the
 /// host loaded (`HudTextures::icons`); without one the node has the icon's place and size and draws nothing.
-// shortcut: `SpriteIcon.Shadow` is not drawn (the skip overlay's chevrons), upgrade with a shadow flag on the sprite node.
 pub fn sprite_icon(tree: &mut Tree, parent: NodeId, size: f32, icon: super::textures::Icon) -> NodeId {
     let n = osu_ui::icons::add_sprite_icon(tree, parent, super::textures::icon(icon));
     tree.set_size(n, v2(size, size));

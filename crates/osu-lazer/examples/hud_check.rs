@@ -255,6 +255,13 @@ pub fn run(args: impl IntoIterator<Item = String>) {
         other => panic!("unknown set {other}"),
     };
     std::fs::create_dir_all(&out_dir).expect("out dir");
+    // shortcut: the framework `RNG` stream the oracle's skip overlay draws from starts after ten draws that are not ours: the cursor's
+    // `DefaultSmokeSegment`s (PROVEN, `ORACLE_RNG_LOG` of `ui-tree player --hud-only --trace`: draws 0 to 9 are `SmokeSegment..ctor`, the
+    // skip button's `TrianglesV2` takes 10 to 13); upgrade when the cursor smoke is ported and draws for itself.
+    osu_lazer::rng::reseed(osu_lazer::rng::ORACLE_SEED);
+    for _ in 0..10 {
+        osu_lazer::rng::next_single();
+    }
     let (golden, times, layer) = golden_snapshots(&golden_path.unwrap_or_else(|| root.join(format!("reference/golden/ui/hud/{set}-{height}.json"))));
     let play = simulate(map_name, &root);
     if dump_passes {

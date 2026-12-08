@@ -245,10 +245,14 @@ pub(crate) struct TextRec {
 
 /// A leaf's record: what it draws, or nothing.
 #[derive(Clone, Copy, Debug)]
+// (the shadowed icon is two quads inline: a record stays `Copy`, and a boxed pair would not)
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Rec {
     /// Draws nothing (no texture, an empty rectangle, or not computed yet).
     None,
     Quad(UiQuad),
+    /// A `SpriteIcon` with `Shadow`: the shadow's quad, then the glyph's.
+    ShadowedQuad(UiQuad, UiQuad),
     Text(TextRec),
     /// A `TrianglesV2`: its quads are the node's own (`TrianglesState::quads`).
     Triangles,
@@ -324,6 +328,19 @@ pub(crate) fn sprite_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColour
         *approx |= approximated;
         let mut q = UiQuad::new(UiTexture::Image(t.image()), quad_corners(&quad), corners(&ci.colour));
         q.blend = blend;
+        if sp.icon_shadow {
+            // framework: SpriteIcon.SpriteIconDrawNode.ApplyState: the shadow is the glyph's rectangle moved by `ShadowOffset`, coloured by the
+            // draw colour with the shadow colour applied as a child
+            let mut offset_rect = fitted;
+            offset_rect.x += sp.icon_shadow_offset.x;
+            offset_rect.y += sp.icon_shadow_offset.y;
+            let shadow_quad = Quad::from_rect(offset_rect).mul(&di.matrix);
+            let mut c = ci.colour;
+            c.apply_child(ColourInfo::from_color4(sp.icon_shadow_colour).multiply_alpha(shadow_alpha(&ci.colour)));
+            let mut s = UiQuad::new(UiTexture::Image(t.image()), quad_corners(&shadow_quad), corners(&c));
+            s.blend = blend;
+            return Rec::ShadowedQuad(s, q);
+        }
         return Rec::Quad(q);
     }
     // InflationAmount, ComputeScreenSpaceDrawQuad
@@ -383,6 +400,18 @@ pub(crate) fn text_parts_into(chars: &[TextBuilderGlyph], di: &DrawInfo, out: &m
     }
 }
 
+/// The shadow's alpha factor of a text or icon: the squared highest component of the average colour, to avoid a muddy shadow of a dark
+/// glyph (SpriteText.DrawNode.cs `Draw`, SpriteIcon.cs `ApplyState`).
+fn shadow_alpha(colour: &ColourInfo) -> f32 {
+    let avg = if colour.has_single_colour {
+        colour.tl.0.to_array()
+    } else {
+        let (a, b, c, d) = (colour.tl.to_vector(), colour.tr.to_vector(), colour.bl.to_vector(), colour.br.to_vector());
+        [(a[0] + b[0] + c[0] + d[0]) / 4.0, (a[1] + b[1] + c[1] + d[1]) / 4.0, (a[2] + b[2] + c[2] + d[2]) / 4.0, (a[3] + b[3] + c[3] + d[3]) / 4.0]
+    };
+    avg[0].max(avg[1]).max(avg[2]).powi(2)
+}
+
 /// framework: SpriteText.DrawNode.cs `Draw`: the colours, the shadow and the blending of a run.
 pub(crate) fn text_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourInfo, strict: bool, approx: &mut bool) -> TextRec {
     let n = tree.node(id);
@@ -390,14 +419,7 @@ pub(crate) fn text_rec(tree: &Tree, id: NodeId, di: &DrawInfo, ci: &DrawColourIn
     let (blend, approximated) = blend_of(&ci.blending, strict, &n.name);
     *approx |= approximated;
     let shadow = if st.shadow {
-        // adjust shadow alpha based on highest component intensity to avoid muddy display of darker text
-        let avg = if ci.colour.has_single_colour {
-            ci.colour.tl.0.to_array()
-        } else {
-            let (a, b, c, d) = (ci.colour.tl.to_vector(), ci.colour.tr.to_vector(), ci.colour.bl.to_vector(), ci.colour.br.to_vector());
-            [(a[0] + b[0] + c[0] + d[0]) / 4.0, (a[1] + b[1] + c[1] + d[1]) / 4.0, (a[2] + b[2] + c[2] + d[2]) / 4.0, (a[3] + b[3] + c[3] + d[3]) / 4.0]
-        };
-        let shadow_alpha = avg[0].max(avg[1]).max(avg[2]).powi(2);
+        let shadow_alpha = shadow_alpha(&ci.colour);
         let mut c = ci.colour;
         c.apply_child(ColourInfo::from_color4(st.shadow_colour).multiply_alpha(shadow_alpha));
         // premultipliedShadowOffset = ToScreenSpace(shadowOffset * Font.Size) - ToScreenSpace(Vector2.Zero)
@@ -559,6 +581,11 @@ fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut Emi
                 }
                 None => sink.quad(q),
             }
+        }
+        Rec::ShadowedQuad(shadow, glyph) => {
+            stats.quads += 2;
+            sink.quad(shadow);
+            sink.quad(glyph);
         }
         Rec::Text(t) => {
             stats.texts += 1;

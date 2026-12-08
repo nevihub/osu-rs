@@ -4,7 +4,7 @@
 use crate::easing::Easing;
 use crate::colour::{BlendingParameters, Color4, ColourInfo};
 use crate::input::KeyBindingSet;
-use crate::math::{Anchor, Axes, FillMode, MarginPadding, RectF, Vec2};
+use crate::math::{v2, Anchor, Axes, FillMode, MarginPadding, RectF, Vec2};
 use crate::text::TextState;
 use crate::texture::Texture;
 use crate::transform::Tracker;
@@ -185,6 +185,12 @@ pub struct SpriteState {
     pub edge_smoothness: Vec2,
     /// A `SpriteIcon`: the texture is scaled to fit the draw rectangle and centred in it (`SpriteIconDrawNode.ApplyState`).
     pub icon: bool,
+    /// `SpriteIcon.Shadow`: a second, offset quad of the glyph in `icon_shadow_colour` behind it.
+    pub icon_shadow: bool,
+    /// `SpriteIcon.ShadowColour` (default `(0, 0, 0, 0.2)`)
+    pub icon_shadow_colour: Color4,
+    /// `SpriteIcon.ShadowOffset` (default `(0, 2)`)
+    pub icon_shadow_offset: Vec2,
     /// framework `Triangle` (a `Sprite` drawn as the triangle top-centre, bottom-left, bottom-right through `IRenderer.DrawTriangle`).
     pub triangle: bool,
     /// osu.Game `LogoAnimation.AnimationProgress`: the sprite draws through `sh_LogoAnimation` (`None`: the plain texture shader).
@@ -199,6 +205,9 @@ impl Default for SpriteState {
             texture_relative_size_axes: Axes::BOTH,
             edge_smoothness: Vec2::ZERO,
             icon: false,
+            icon_shadow: false,
+            icon_shadow_colour: Color4::new(0.0, 0.0, 0.0, 0.2),
+            icon_shadow_offset: v2(0.0, 2.0),
             triangle: false,
             logo_progress: None,
         }

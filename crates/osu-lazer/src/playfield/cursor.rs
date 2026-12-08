@@ -176,6 +176,14 @@ impl Cursor {
     /// The replay's input at the pass: `CursorContainer.OnMouseMove` (the position) and `OsuCursorContainer.OnPressed` / `OnReleased`
     /// for the left and right button. Call it in the input phase of the pass, with the clock at the pass's time.
     pub fn set_input(&mut self, tree: &mut Tree, x: f32, y: f32, left: bool, right: bool) {
+        self.set_input_events(tree, x, y, left, right, 1);
+    }
+
+    /// `set_input` for a frame in which the cursor, when it moved, had `mouse_events` mouse events at its new position (lazer calls
+    /// `OnMouseMove` once per event, each with the frame's `ElapsedFrameTime`: `LegacyCursorParticleSpewer` adds that time to the velocity's
+    /// window for every one of them, so two events at one place halve the speed it reads).
+    // lazer: LegacyCursorParticleSpewer.OnMouseMove
+    pub fn set_input_events(&mut self, tree: &mut Tree, x: f32, y: f32, left: bool, right: bool, mouse_events: u32) {
         tree.set_position(self.cursor, v2(x, y));
         // CursorTrail.OnMouseMove (IRequireHighFrequencyMousePosition): a move event comes when the mouse position changed, with the
         // position in window pixels (the cursor container's own space, `GameplayCursorContainer`, in screen space)
@@ -184,7 +192,9 @@ impl Cursor {
             let screen = tree.to_screen_space(self.fade, v2(x, y));
             self.trail.on_mouse_move(tree, screen);
             if let Some(p) = self.particles.as_mut() {
-                p.on_mouse_move(screen);
+                for _ in 0..mouse_events.max(1) {
+                    p.on_mouse_move(screen);
+                }
             }
         }
         if let Some(p) = self.particles.as_mut() {

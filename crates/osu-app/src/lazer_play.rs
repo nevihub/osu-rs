@@ -45,6 +45,10 @@ pub enum OverlayKeyAction {
     Consumed,
     /// Escape or the pause key was pressed while `OsuResumeOverlay` is up: re-open the pause overlay.
     CancelResumeToPause,
+    /// Escape (or the pause key) while the fail animation runs: the `FailOverlay` shows at once.
+    // lazer: Player.OnExiting (`GameplayState.HasFailed`: `failAnimationContainer` completes and `onFailComplete` shows the overlay).
+    // PROVEN: `reference/golden/ui/events/esc-fail.json` (the overlay shows at the key's time, 2 s before it does by itself).
+    ShowFailNow,
 }
 
 /// State needed to route a key edge for `PlayMenus`.
@@ -54,6 +58,8 @@ pub struct OverlayKeyState {
     pub resume_wait: bool,
     pub in_pause_phase: bool,
     pub pause_key: KeyCode,
+    /// The fail animation is running (the fail screen before its overlay shows).
+    pub fail_animating: bool,
 }
 
 /// Routes a key edge for `PlayMenus` while an overlay is up or a key is still held there.
@@ -84,6 +90,9 @@ pub fn route_overlay_key(
             return OverlayKeyAction::CancelResumeToPause;
         }
         return OverlayKeyAction::Consumed;
+    }
+    if !m.is_active() && state.fail_animating && pressed && !repeat && (code == KeyCode::Escape || code == state.pause_key) {
+        return OverlayKeyAction::ShowFailNow;
     }
     if !m.is_active() || repeat {
         return OverlayKeyAction::Consumed;

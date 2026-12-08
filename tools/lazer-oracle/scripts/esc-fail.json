@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "note": "Escape while the play fails (target fail, no input: health runs out at gameplay ~7.6 s, the fail animation runs, the FailOverlay shows at host ~10.1 s by itself): Esc during the animation shows the FailOverlay at once; Esc on the FailOverlay quits (the screen exits)",
+  "events": [
+    { "t": 200, "type": "move", "x": 700, "y": 420 },
+    { "t": 8000, "type": "key", "key": "Escape", "note": "during the fail animation" },
+    { "t": 12000, "type": "key", "key": "Escape", "note": "on the fail overlay" }
+  ]
+}

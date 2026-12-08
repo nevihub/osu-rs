@@ -352,6 +352,11 @@ impl Playfield {
         self.cursor.set_input(tree, x, y, left, right);
     }
 
+    /// `set_input` with the number of mouse events a moved cursor had in the frame (see `Cursor::set_input_events`).
+    pub fn set_input_events(&mut self, tree: &mut Tree, x: f32, y: f32, left: bool, right: bool, mouse_events: u32) {
+        self.cursor.set_input_events(tree, x, y, left, right, mouse_events);
+    }
+
     /// The time (ms) of the cursor trail's own clock for this frame. lazer's `CursorTrail` fades its parts with a stopwatch (`new
     /// FramedClock()`), so the trail keeps fading while the gameplay clock is paused or runs at another rate. Without a call the trail
     /// takes the gameplay clock.
