@@ -279,6 +279,36 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
     Ok(Some(Picked { user, fallback, index }))
 }
 
+/// Loads the active user skin's `menu-background` texture (`SkinBackground`) as straight RGBA,
+/// or `None` when the skin is built-in or lacks a readable `menu-background` image.
+// lazer: osu.Game/Graphics/Backgrounds/SkinBackground.cs SkinBackground.load
+pub(crate) fn menu_background_texture(choice: Option<&str>) -> Option<(Vec<u8>, [u32; 2])> {
+    if choice.is_some_and(|c| c.trim().eq_ignore_ascii_case("argon")) {
+        return None;
+    }
+    let skin = if let Some(dir) = choice.and_then(crate::own_skins::path_of).as_deref().or(choice.map(Path::new).filter(|p| p.is_dir())) {
+        Skin::from_folder(dir, SkinOptions::default()).ok()?
+    } else {
+        let index = cached_index().ok()?;
+        let entry = match choice {
+            Some(c) => {
+                let words: Vec<String> = c.split_whitespace().map(str::to_lowercase).collect();
+                index.skins.iter().filter(|s| !s.delete_pending).find(|s| {
+                    let n = s.name.to_lowercase();
+                    words.iter().all(|w| n.contains(w))
+                })?
+            }
+            None => index.selected()?,
+        };
+        if osu_lazer::main_menu::background::is_default_skin_class(&entry.class) || !entry.is_file_skin() {
+            return None;
+        }
+        index.open_entry(entry).ok()?
+    };
+    let tex = skin.texture("menu-background").ok().flatten()?;
+    Some((tex.rgba.clone(), [tex.width, tex.height]))
+}
+
 /// Opens the skin and uploads its images (see [`pick`]).
 pub fn load(r: &mut Renderer, choice: Option<&str>) -> Result<Selection, String> {
     load_with_map(r, choice, None)

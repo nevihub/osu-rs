@@ -274,7 +274,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Beatmap colours, hitsounds, skins | PORTED | `settings/sections.rs` |
 | Setting: Background dim | PORTED | `settings/sections.rs`; `lazer_menu.rs` |
 | Setting: Background blur | PORTED | the blur it turns on is PROVEN; sigma matches lazer at 1366x768 and 1920x1080: `lazer_select.rs` `the_background_matches_lazers_blurred_background` against `ui/background-blur-{768,big}` |
-| Setting: Background source | PARTIAL | `lazer_settings.rs` (beatmap background only) |
+| Setting: Background source | PORTED | `main_menu/background.rs`, `osu-app/src/menu_bg.rs` (`BackgroundScreenDefault`): skin or beatmap picture, 500 ms change delay, 800 ms fade; with storyboard = beatmap (storyboards out of scope); tests `menu_bg.rs` |
 | Setting: Gameplay cursor size | PORTED | `settings/sections.rs` |
 | Setting: Show gameplay cursor during touch input | PARTIAL | `tooltip.rs:12`: touch not modelled |
 | Setting: Adjust gameplay cursor size automatically | PORTED | `settings/sections.rs` |

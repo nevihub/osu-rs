@@ -963,6 +963,7 @@ static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
 static MENU_VOICE: AtomicBool = AtomicBool::new(true);
 static MENU_MUSIC: AtomicBool = AtomicBool::new(true);
 static INTRO_SEQUENCE: AtomicU32 = AtomicU32::new(2);
+static BACKGROUND_SOURCE: AtomicU32 = AtomicU32::new(0);
 static INTRO_FLASH: AtomicU32 = AtomicU32::new(1);
 static STATS_STYLE: AtomicU32 = AtomicU32::new(0);
 static STAR_FOUNTAINS: AtomicBool = AtomicBool::new(true);
@@ -1015,6 +1016,7 @@ fn publish(s: &Settings) {
     MENU_MUSIC.store(s.menu_music, Ordering::Relaxed);
     INTRO_FLASH.store(u32::from(s.intro_flash), Ordering::Relaxed);
     INTRO_SEQUENCE.store(u32::from(s.intro_sequence), Ordering::Relaxed);
+    BACKGROUND_SOURCE.store(u32::from(s.background_source), Ordering::Relaxed);
     STATS_STYLE.store(u32::from(s.stats_style), Ordering::Relaxed);
     STAR_FOUNTAINS.store(s.star_fountains, Ordering::Relaxed);
     SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
@@ -1251,6 +1253,12 @@ pub fn intro_flash() -> u8 {
 pub fn intro_sequence() -> u8 {
     let _ = cell();
     INTRO_SEQUENCE.load(Ordering::Relaxed) as u8
+}
+
+/// The main menu background source (lazer: `OsuSetting.MenuBackgroundSource`): Skin 0, Beatmap 1, BeatmapWithStoryboard 2.
+pub fn background_source() -> u8 {
+    let _ = cell();
+    BACKGROUND_SOURCE.load(Ordering::Relaxed) as u8
 }
 
 /// Whether the stats overlay shows its detail rows beside the playfield (the default) rather than as lazer's FPS box with the rows on hover.

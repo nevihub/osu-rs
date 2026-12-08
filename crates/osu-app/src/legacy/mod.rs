@@ -19,6 +19,7 @@ mod skin_tests;
 
 pub use draw::{follow_state, PieceArgs, SpinnerArgs};
 pub use load::{builtin_hud, builtin_of_class, chosen_class, classic_dir, classic_skin, load, load_skins, load_skins_with_map, load_with_map, pick, pick_classic_for_builtin, BuiltinHud, Picked, Selection};
+pub(crate) use load::menu_background_texture;
 
 use osu_render::{Blend, Color, Scene, SpriteFont, SpriteId};
 

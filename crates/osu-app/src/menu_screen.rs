@@ -1,6 +1,9 @@
 //! The menu in a window: turns window events into menu events, draws the menu, plays the music preview.
 
+mod keys;
 mod results_comparisons;
+
+pub use keys::{map_key, script_key};
 
 use crate::app::Kit;
 use crate::args::Args;
@@ -27,7 +30,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 use winit::window::Window;
 
 /// A step of `--menu-script` is taken this often.
@@ -44,63 +47,6 @@ pub const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 pub const PREVIEW_MS: f64 = 30_000.0;
 /// How much of the preview is decoded before it starts playing; the rest is decoded behind it while it plays.
 pub const PREVIEW_HEAD_MS: f64 = 2000.0;
-
-/// The key a script word stands for, or `None` for text to type.
-pub fn script_key(word: &str) -> Option<Key> {
-    Some(match word.to_ascii_lowercase().as_str() {
-        "enter" => Key::Enter,
-        "esc" | "escape" => Key::Escape,
-        "up" => Key::Up,
-        "down" => Key::Down,
-        "left" => Key::Left,
-        "right" => Key::Right,
-        "pgup" => Key::PageUp,
-        "pgdn" => Key::PageDown,
-        "home" => Key::Home,
-        "end" => Key::End,
-        "tab" => Key::Tab,
-        "backspace" => Key::Backspace,
-        w => {
-            let n: u8 = w.strip_prefix('f')?.parse().ok()?;
-            if !(1..=10).contains(&n) {
-                return None;
-            }
-            Key::F(n)
-        }
-    })
-}
-
-/// The menu key for a window key, if it is one the menu uses.
-pub fn map_key(code: KeyCode) -> Option<Key> {
-    Some(match code {
-        KeyCode::ArrowUp => Key::Up,
-        KeyCode::ArrowDown => Key::Down,
-        KeyCode::ArrowLeft => Key::Left,
-        KeyCode::ArrowRight => Key::Right,
-        KeyCode::PageUp => Key::PageUp,
-        KeyCode::PageDown => Key::PageDown,
-        KeyCode::Home => Key::Home,
-        KeyCode::End => Key::End,
-        KeyCode::Enter | KeyCode::NumpadEnter => Key::Enter,
-        KeyCode::Escape => Key::Escape,
-        KeyCode::Backspace => Key::Backspace,
-        KeyCode::Delete => Key::Delete,
-        KeyCode::Tab => Key::Tab,
-        KeyCode::F1 => Key::F(1),
-        KeyCode::F2 => Key::F(2),
-        KeyCode::F3 => Key::F(3),
-        KeyCode::F4 => Key::F(4),
-        KeyCode::F5 => Key::F(5),
-        KeyCode::F6 => Key::F(6),
-        KeyCode::F7 => Key::F(7),
-        KeyCode::F8 => Key::F(8),
-        KeyCode::F9 => Key::F(9),
-        KeyCode::F10 => Key::F(10),
-        KeyCode::F11 => Key::F(11),
-        KeyCode::F12 => Key::F(12),
-        _ => return None,
-    })
-}
 
 /// A decode for the worker thread.
 struct Job {
@@ -753,6 +699,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.preview.looping = false;
         m.resume();
         m.mouse_move(self.cursor[0], self.cursor[1]);
+        if let Some(l) = self.lazer.as_mut() {
+            l.menu_bg_next();
+        }
     }
 
     // ---- lazer's player loader and results screen (see `crate::lazer_flow`) ----
@@ -1459,6 +1408,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 // the ratings that came before this screen existed
                 l.apply_stars(&self.stars_seen);
                 // the game opens on lazer's main menu (no intro sequence yet)
+                l.set_menu_intro_welcome(menu.intro_kind() == osu_lazer::main_menu::intro_any::IntroKind::Welcome);
                 self.lazer_menu = Some(menu);
                 self.leaving = None;
                 Self::moved(self.screens.main_menu_ready());

@@ -24,6 +24,7 @@
 //! the supporter display, the seasonal lighting, `ConfirmExitDialog` (an event), the login overlay, the mobile disclaimer, the icon
 //! shadow, `PresentBeatmap`, the toolbar.
 
+pub mod background;
 pub mod beat;
 pub mod button;
 pub mod button_system;

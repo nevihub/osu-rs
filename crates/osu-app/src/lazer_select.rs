@@ -243,7 +243,6 @@ impl SelectionCache {
 
 /// The ids of the buffered containers of the two backgrounds (two slots each).
 const BG_BUFFER_ID: u64 = 0x4247_5345_4c00_0000;
-const MENU_BG_BUFFER_ID: u64 = 0x4247_4d45_4e00_0000;
 
 struct BgJob {
     id: u64,
@@ -552,10 +551,9 @@ pub struct LazerSelect {
     pub host: SongSelectHost,
     lib: Arc<Library>,
     bg: Background,
-    /// the main menu's picture: lazer's `BackgroundScreenDefault` one, `Menu/menu-background-N`, sharp
-    menu_bg: Background,
-    /// `BackgroundScreenDefault.currentDisplay` (picture `currentDisplay % 8 + 1`); `None` until the main menu first shows
-    menu_display: Option<u32>,
+    /// the main menu's picture: lazer's `BackgroundScreenDefault`
+    pub menu_bg: crate::menu_bg::MenuBackground,
+    menu_intro_welcome: bool,
     beat: BeatTracker,
     map: Rc<RefCell<MapRead>>,
     pub samples: SampleBank,
@@ -630,8 +628,8 @@ impl LazerSelect {
             host,
             lib,
             bg: Background::new(BG_BUFFER_ID),
-            menu_bg: Background::new(MENU_BG_BUFFER_ID),
-            menu_display: None,
+            menu_bg: crate::menu_bg::MenuBackground::new(),
+            menu_intro_welcome: false,
             beat: BeatTracker::default(),
             map: Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None, numbers: None, max_combo: None, md5: None })),
             samples: SampleBank::new(Some(assets.clone())),
@@ -646,8 +644,6 @@ impl LazerSelect {
             stars_seen: None,
             own_presets_while_loading: Some(crate::mod_presets::without_fun_mods(crate::mod_presets::load_own())),
         };
-        // lazer's main menu does not blur the beatmap's picture
-        s.menu_bg.set_blur(0.0);
         s.follow_settings();
         s.install_loader();
         s.host.set_options_caps(OPTIONS_CAPS);
@@ -845,8 +841,7 @@ impl LazerSelect {
         self.bg.asked = None;
         self.bg.cover = None;
         self.bg.asked_id = 0;
-        self.menu_bg.shown = None;
-        self.menu_bg.asked = None;
+        self.menu_bg.reset();
         if let Some(md5) = md5
             && let Some((s, d)) = find_md5(&lib, &md5)
         {
@@ -988,33 +983,54 @@ impl LazerSelect {
         self.bg.set_blur(sigma);
     }
 
-    /// The main menu's picture at the grey level `b`: the selected beatmap's, sharp (lazer's main menu does not blur it).
+    /// The main menu's picture at the grey level `b` (lazer's main menu does not blur it).
     pub fn draw_menu_picture(&mut self, scene: &mut Scene, w: f32, h: f32, b: f32) {
-        self.menu_bg.draw_with(scene, w, h, b);
+        self.menu_bg.draw(scene, w, h, b);
     }
 
-    /// The main menu's picture: a guest has no supporter background source, so lazer's `BackgroundScreenDefault` shows
-    /// `Textures/Menu/menu-background-{currentDisplay % 8 + 1}` whatever the beatmap is (seasonal backgrounds need the online
-    /// config). Picks `currentDisplay` on the first call (`RNG.Next(0, 8)`) and loads the picture when it is not shown.
-    // lazer: BackgroundScreenDefault.LoadComplete / createBackground / getBackgroundTextureName
-    // shortcut: the new picture replaces the old at once (lazer loads it 500 ms later and fades the old one out over 800 ms),
-    // and `Next()` (on returning to the menu) is not ported; upgrade with the background fade work.
+    fn menu_bg_inputs(&self) -> crate::menu_bg::MenuBgInputs {
+        let beatmap = self.host.screen.model.current_beatmap().and_then(|(s, d)| {
+            let (set, diff) = self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize })?;
+            let file = if diff.background_file.is_empty() {
+                set.difficulties.iter().map(|x| x.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or("").to_string()
+            } else {
+                diff.background_file.clone()
+            };
+            Some((s as usize, file))
+        });
+        crate::menu_bg::MenuBgInputs {
+            source: osu_lazer::main_menu::background::BackgroundSource::from_setting(crate::settings::background_source()),
+            skin: crate::settings::current().skin,
+            beatmap,
+            intro_is_welcome: self.menu_intro_welcome,
+        }
+    }
+
+    /// Updates the main menu's picture according to `OsuSetting.MenuBackgroundSource`,
+    /// the active skin, and the selected beatmap (`BackgroundScreenDefault`).
+    // lazer: BackgroundScreenDefault.LoadComplete / createBackground / getBackgroundTextureName / displayNext
     pub fn pump_menu_picture(&mut self, host: &mut crate::render_thread::RenderHost) {
         let (_, dt) = self.lap();
-        let display = *self.menu_display.get_or_insert_with(|| osu_lazer::rng::next_int_range(0, 8) as u32);
-        if self.menu_bg.shown.is_none()
-            && let Some((px, size)) = menu_background_picture(&self.assets, display)
-        {
-            self.menu_bg.show_now(host, &px, size);
-        }
-        self.menu_bg.pump_host(host, dt);
+        let inputs = self.menu_bg_inputs();
+        self.menu_bg.pump(host, &self.lib, &self.assets, &inputs, dt);
         self.follow_settings();
         self.bg.pump_host(host, dt);
     }
 
+    /// Requests the next main menu background (`MainMenu.OnResuming` -> `BackgroundScreenDefault.Next`).
+    pub fn menu_bg_next(&mut self) {
+        let inputs = self.menu_bg_inputs();
+        self.menu_bg.next(&inputs);
+    }
+
+    /// Records whether the active intro sequence is `IntroSequence.Welcome`.
+    pub fn set_menu_intro_welcome(&mut self, welcome: bool) {
+        self.menu_intro_welcome = welcome;
+    }
+
     /// Sets `BackgroundScreenDefault.currentDisplay` (the offscreen pictures show the oracle's).
     pub fn set_menu_display(&mut self, display: u32) {
-        self.menu_display = Some(display);
+        self.menu_bg.set_display(display);
     }
 
     /// Advances the picture's loading and cross-fade while another screen is on top (the main menu).

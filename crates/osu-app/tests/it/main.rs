@@ -12,6 +12,7 @@ mod input_stall;
 mod lazer_field;
 mod lazer_flashlight;
 mod lazer_hud;
+mod menu_bg;
 mod menu_flow;
 mod screen_flow;
 mod screen_scaling;
