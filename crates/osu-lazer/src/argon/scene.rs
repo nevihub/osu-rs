@@ -8,6 +8,7 @@
 
 use super::circle::{DrawableHitCircle, HitResult};
 use super::skin::ArgonSkin;
+use crate::hit_object_order::HitObjectOrder;
 use osu_core::{HitObject, HitObjectKind};
 use osu_ui::{v2, Anchor, Axes, ClockId, FillMode, Kind, NodeId, Tree};
 
@@ -143,6 +144,7 @@ pub struct HitCircleScene {
     clock: ClockId,
     objects: Vec<HitObject>,
     slots: Vec<Slot>,
+    order: HitObjectOrder,
     time: f64,
 }
 
@@ -153,7 +155,8 @@ impl HitCircleScene {
         let stage = Stage::new(tree, parent);
         let circles: Vec<HitObject> = objects.iter().filter(|o| matches!(o.kind, HitObjectKind::Circle)).cloned().collect();
         let slots = circles.iter().map(|_| Slot::Pending).collect();
-        HitCircleScene { stage, skin, clock, objects: circles, slots, time: f64::MIN }
+        let order = HitObjectOrder::new(stage.hit_object_container);
+        HitCircleScene { stage, skin, clock, objects: circles, slots, order, time: f64::MIN }
     }
 
     pub fn objects(&self) -> &[HitObject] {
@@ -204,9 +207,9 @@ impl HitCircleScene {
             if let Slot::Pending = slot {
                 let o = &self.objects[i];
                 if time >= o.start_time - o.time_preempt {
-                    // HitObjectContainer.Compare: later hit objects are earlier in the list (drawn behind)
-                    // shortcut: ties in StartTime are not ordered by reverse child id, when a map has two circles on one time.
-                    let c = DrawableHitCircle::add(tree, container, o, &self.skin, o.start_time as f32);
+                    // lazer: osu.Game/Rulesets/UI/HitObjectContainer.cs HitObjectContainer.Compare (start time, then reverse child id)
+                    let c = DrawableHitCircle::add(tree, container, o, &self.skin, 0.0);
+                    self.order.added(tree, c.root, o.start_time);
                     *slot = Slot::Alive(Box::new(c));
                 }
             }

@@ -161,8 +161,8 @@ impl SearchIndex {
                                 set_bit(&mut out, i);
                             }
                         } else {
-                            for i in a..b {
-                                if finder.find(self.diff_names[i].as_bytes()).is_some() {
+                            for (i, name) in self.diff_names.iter().enumerate().take(b).skip(a) {
+                                if finder.find(name.as_bytes()).is_some() {
                                     set_bit(&mut out, i);
                                 }
                             }

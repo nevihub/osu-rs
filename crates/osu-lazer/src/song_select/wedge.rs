@@ -531,8 +531,8 @@ impl TitleWedge {
         self.star.update(tree, now);
         self.title.update(tree);
         self.artist.update(tree);
-        for i in 0..self.wrappers.len() {
-            update_shear_aligning(tree, self.wrappers[i]);
+        for &wrapper in &self.wrappers {
+            update_shear_aligning(tree, wrapper);
         }
         for bars in [&self.counts, &self.diffs] {
             let width = bars.iter().map(|b| tree.draw_size(b.label).x).fold(65.0f32, f32::max);
