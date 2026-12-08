@@ -249,7 +249,10 @@ impl Scroll {
     }
 
     /// `UpdateAfterChildren` of the container: the scroll commands of the frame's input, the animation toward `Target`, the scrollbar.
-    pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) {
+    /// Returns whether the tree needs another refresh to show this frame's scroll changes.
+    pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) -> bool {
+        let bar_before = tree.node(self.scrollbar).position;
+        let content_before = tree.node(self.content).position;
         self.refresh_geo(tree);
         for c in self.handle.take() {
             scroll_drag::apply(self, c);
@@ -264,7 +267,8 @@ impl Scroll {
         }
         self.update_position(tree, elapsed);
 
-        if !self.scrollbar_valid {
+        let scrollbar_changed = !self.scrollbar_valid;
+        if scrollbar_changed {
             let size = if self.horizontal { tree.draw_size(self.root).x } else { tree.draw_size(self.root).y };
             if size > 0.0 {
                 let min = (SCROLL_BAR_WIDTH * 3.0 / size).min(1.0);
@@ -290,6 +294,7 @@ impl Scroll {
         } else {
             tree.set_y(self.content, (-self.current + extent * ra.y as f64) as f32);
         }
+        scrollbar_changed || bar_before != tree.node(self.scrollbar).position || content_before != tree.node(self.content).position
     }
 
     fn update_position(&mut self, tree: &Tree, elapsed: f64) {

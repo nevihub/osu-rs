@@ -17,6 +17,7 @@ pub struct Hub {
     pub options: Options,
     /// Presentation=Lazer: lazer's settings overlay in place of `options` (built the first time it is asked for).
     pub lazer_options: Option<crate::lazer_settings::LazerSettings>,
+    pub pending_skin_names: Option<Vec<String>>,
     /// Presentation=Lazer: lazer's beatmap listing (built the first time it is opened, with the downloads setting on).
     pub lazer_listing: Option<crate::lazer_listing::LazerListing>,
     /// Presentation=Lazer: lazer's toolbar over the lazer screens (built the first time a screen wants it).
@@ -51,7 +52,7 @@ pub fn since_start_ms() -> f64 {
 }
 
 thread_local! {
-    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, lazer_listing: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
+    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, pending_skin_names: None, lazer_listing: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
 }
 
 /// Runs `f` on the hub (one per thread: the window thread uses it).
@@ -113,9 +114,12 @@ fn paint_cursor(target: &mut Scene, split: bool) {
 
 /// Like [`paint`], for screens owning a [`crate::render_thread::RenderHost`]. Never touches the render thread while
 /// the options panel is closed and GPU timing has not toggled.
-pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost) {
+pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost, prepare_settings: bool) {
     let split = crate::scaling::overlays_unscaled();
     let size = if split { host.window_size() } else { host.size() };
+    if prepare_settings {
+        crate::lazer_settings::prepare_panel(size);
+    }
     crate::scaling::paint_preview(scene, host.window_size());
     crate::scaling::paint_backdrop(scene, host.window_size(), |px, w, h| host.with_renderer(|r| r.create_picture(px, w, h)));
     let target: &mut Scene = if split { scene.over_scene() } else { &mut *scene };

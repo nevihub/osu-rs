@@ -4,7 +4,7 @@
 //! lazer: osu.Game/Graphics/UserInterfaceV2/FormDropdown.cs, osu.Game/Overlays/Settings/SettingsButtonV2.cs,
 //! osu.Game/Overlays/Settings/Sections/Input/InputSubsection.cs
 //!
-//! shortcut: the dropdown's menu is a plain list of rows (no search, no keyboard navigation), built once with the dropdown; it closes on a
+//! shortcut: the dropdown's menu is a plain list of rows (no search, no keyboard navigation), it closes on a
 //! selection or when a click elsewhere takes the focus.
 
 use super::form::*;
@@ -110,48 +110,63 @@ pub fn dropdown_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent:
     tree.set_colour(menu_bg, col(sx.p.background5()));
     let rows_flow = vflow(tree, menu);
     tree.set_padding(rows_flow, pad(4.0, 4.0, 4.0, 4.0));
-    let open = Rc::new(Cell::new(false));
+    let open = choice.menu_open.clone();
     let hovered = Rc::new(Cell::new(false));
     let rows: Rc<RefCell<Vec<NodeId>>> = Rc::default();
-    for (i, item) in choice.items().iter().enumerate() {
-        let row = named(tree, rows_flow, "DropdownMenuItem");
-        tree.set_relative_size_axes(row, Axes::X);
-        tree.set_width(row, 1.0);
-        tree.set_height(row, 32.0);
-        tree.set_masking(row, true);
-        tree.set_corner_radius(row, 4.0);
-        let hl = fill_box(tree, row);
-        tree.set_colour(hl, col(sx.p.dark4()));
-        tree.set_alpha(hl, 0.0);
-        let t = text(tree, row, item, font(Typeface::Torus, 16.0, FontWeight::Regular));
-        tree.set_anchor(t, Anchor::CENTRE_LEFT);
-        tree.set_origin(t, Anchor::CENTRE_LEFT);
-        tree.set_x(t, 9.0);
-        tree.set_input(row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-        rows.borrow_mut().push(hl);
-        let (ch, op) = (choice.clone(), open.clone());
-        input.set_handler(
-            row,
-            Box::new(move |tree, ctx, ev| match &ev.kind {
-                EventKind::Hover => {
-                    tree.set_alpha(hl, 1.0);
-                    true
-                }
-                EventKind::HoverLost => {
-                    tree.set_alpha(hl, if ch.get() == i { 0.5 } else { 0.0 });
-                    false
-                }
-                EventKind::Click { button: MouseButton::Left, .. } => {
-                    if ch.set(i) {
-                        ctx.report("sample", "UI/select", &[]);
-                    }
-                    op.set(false);
-                    true
-                }
-                _ => false,
-            }),
-        );
-    }
+    let rebuild = {
+        let (rows, open, p) = (rows.clone(), open.clone(), sx.p);
+        move |tree: &mut Tree, input: &mut InputManager, choice: &Rc<Choice>| {
+            open.set(false);
+            tree.set_alpha(menu, 0.0);
+            let mut rows = rows.borrow_mut();
+            for hl in rows.drain(..) {
+                let row = tree.node(hl).parent.expect("dropdown row");
+                input.clear_handler(row);
+                tree.remove(row);
+            }
+            for (i, item) in choice.items().iter().enumerate() {
+                let row = named(tree, rows_flow, "DropdownMenuItem");
+                tree.set_relative_size_axes(row, Axes::X);
+                tree.set_width(row, 1.0);
+                tree.set_height(row, 32.0);
+                tree.set_masking(row, true);
+                tree.set_corner_radius(row, 4.0);
+                let hl = fill_box(tree, row);
+                tree.set_colour(hl, col(p.dark4()));
+                tree.set_alpha(hl, 0.0);
+                let t = text(tree, row, item, font(Typeface::Torus, 16.0, FontWeight::Regular));
+                tree.set_anchor(t, Anchor::CENTRE_LEFT);
+                tree.set_origin(t, Anchor::CENTRE_LEFT);
+                tree.set_x(t, 9.0);
+                tree.set_input(row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+                rows.push(hl);
+                let (ch, op) = (choice.clone(), open.clone());
+                input.set_handler(
+                    row,
+                    Box::new(move |tree, ctx, ev| match &ev.kind {
+                        EventKind::Hover => {
+                            tree.set_alpha(hl, 1.0);
+                            true
+                        }
+                        EventKind::HoverLost => {
+                            tree.set_alpha(hl, if ch.get() == i { 0.5 } else { 0.0 });
+                            false
+                        }
+                        EventKind::Click { button: MouseButton::Left, .. } => {
+                            if ch.set(i) {
+                                ctx.report("sample", "UI/select", &[]);
+                            }
+                            op.set(false);
+                            true
+                        }
+                        _ => false,
+                    }),
+                );
+            }
+        }
+    };
+    rebuild(tree, input, &choice);
+    choice.on_items_changed(Box::new(rebuild));
     // header interaction
     tree.set_input(click, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     {

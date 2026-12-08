@@ -10,6 +10,63 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 const REALM_FILE: &str = "client.realm";
+const TEMP_PREFIX: &str = "osu-rs-realm-";
+
+/// Removes temporary copies abandoned by an earlier Windows process.
+#[cfg(windows)]
+pub fn clean_abandoned_realm_copies() {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+    clean_temp_copies(&std::env::temp_dir(), |pid| unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return GetLastError() == ERROR_INVALID_PARAMETER;
+        }
+        let exited = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        CloseHandle(handle);
+        exited
+    });
+}
+
+#[cfg(any(windows, test))]
+fn clean_temp_copies(temp: &Path, owner_exited: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(temp) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((pid, stamp)) = name.to_str().and_then(|s| s.strip_prefix(TEMP_PREFIX)).and_then(|s| s.split_once('-')) else { continue };
+        if !pid.bytes().all(|b| b.is_ascii_digit()) || !stamp.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let (Ok(pid), Ok(_)) = (pid.parse::<u32>(), u128::from_str_radix(stamp, 16)) else { continue };
+        if pid == 0 || !owner_exited(pid) {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else { continue };
+        if !kind.is_dir() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            // A directory junction can be reported as a directory. Never follow a reparse point.
+            if entry.metadata().map_or(true, |m| m.file_attributes() & 0x400 != 0) {
+                continue;
+            }
+        }
+        let dir = entry.path();
+        let Ok(mut files) = std::fs::read_dir(&dir) else { continue };
+        match (files.next(), files.next()) {
+            (Some(Ok(file)), None) if file.file_name() == REALM_FILE && file.file_type().is_ok_and(|kind| kind.is_file()) => {
+                let _ = std::fs::remove_file(file.path());
+            }
+            (None, None) => {}
+            _ => continue,
+        }
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
 
 /// A copy of `client.realm` in its own temporary folder, removed when dropped. Only the file and the folder this
 /// value created are removed, never recursively.
@@ -21,7 +78,7 @@ struct TempCopy {
 impl TempCopy {
     fn make(src: &Path) -> std::io::Result<Self> {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("osu-rs-realm-{}-{nanos:x}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("{TEMP_PREFIX}{}-{nanos:x}", std::process::id()));
         // `create_dir` (not `_all`) fails when the folder exists, so a copy never lands in someone else's folder.
         std::fs::create_dir(&dir)?;
         let file = dir.join(REALM_FILE);
@@ -203,6 +260,15 @@ fn setting_value(text: &str) -> serde_json::Value {
         return if d.fract() == 0.0 && d.abs() < 9.0e15 { Value::from(d as i64) } else { Value::from(d) };
     }
     Value::String(text.to_string())
+}
+
+/// Reads only the names for the settings dropdown, from a temporary copy of `client.realm`.
+pub fn read_lazer_skin_names(dir: &Path) -> Result<Vec<String>, LibraryError> {
+    let names = read_with(dir, realm::read_skin_names)?;
+    if names.is_empty() {
+        return Err(LibraryError::Realm { path: dir.join(REALM_FILE), reason: "the database has no skins".into() });
+    }
+    Ok(names)
 }
 
 /// Reads the skins of the lazer data folder `dir` (its `client.realm`, from a temporary copy, and `game.ini`).
@@ -463,6 +529,33 @@ mod tests {
     }
 
     #[test]
+    fn temp_cleanup_only_removes_abandoned_realm_copies() {
+        let temp = tempfile::tempdir().unwrap();
+        let copy = |name: &str| {
+            let dir = temp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let file = dir.join(REALM_FILE);
+            std::fs::write(&file, b"sample").unwrap();
+            file
+        };
+        let old = copy("osu-rs-realm-42-abc");
+        let lone = copy("osu-rs-realm-42-def");
+        let live = copy("osu-rs-realm-43-abc");
+        let other = copy("other-42-abc");
+        let malformed = copy("osu-rs-realm-42-not-a-copy");
+        let extra = old.with_file_name("keep");
+        std::fs::write(&extra, b"keep").unwrap();
+
+        clean_temp_copies(temp.path(), |pid| pid == 42);
+        assert!(old.exists());
+        assert!(!lone.parent().unwrap().exists());
+        assert!(extra.exists());
+        for file in [live, other, malformed] {
+            assert!(file.exists());
+        }
+    }
+
+    #[test]
     fn a_file_that_is_not_a_realm_is_an_error_and_the_copy_is_gone() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("client.realm"), vec![7u8; 4096]).unwrap();
@@ -634,6 +727,7 @@ mod tests {
         let t = std::time::Instant::now();
         let got = read_lazer_skins(&data).expect("the Rust reader reads the skins");
         eprintln!("skins read in {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(read_lazer_skin_names(&data).unwrap(), got.skins.iter().map(|s| s.name.clone()).collect::<Vec<_>>());
 
         let mut n = 0usize;
         let mut first: Vec<String> = Vec::new();

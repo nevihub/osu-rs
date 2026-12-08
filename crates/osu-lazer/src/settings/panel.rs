@@ -399,8 +399,8 @@ impl SettingsPanel {
     }
 
     /// `ScrollContainer.UpdateAfterChildren`
-    pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) {
-        self.scroll.update_after_children(tree, elapsed);
+    pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) -> bool {
+        self.scroll.update_after_children(tree, elapsed)
     }
 
     /// lazer: SectionsContainer.ScrollTo(section): the section's position in the content less a tenth of the visible height; past the end, the end.

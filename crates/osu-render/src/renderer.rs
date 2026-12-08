@@ -1509,11 +1509,16 @@ impl Renderer {
                         }
                     }
                 }
-                // Inside a validation scope too, so a `NotConfigured` report cannot reach the default handler.
+                // Native acquisition reports validation through the device's uncaptured error handler.
+                #[cfg(not(target_arch = "wasm32"))]
+                let get = || surface.get_current_texture();
+                #[cfg(target_arch = "wasm32")]
                 let get = || {
                     let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
                     let t = surface.get_current_texture();
-                    drop(pollster::block_on(scope.pop()));
+                    // Dropping the guard pops immediately and discards the validation error.
+                    // get_current_texture already reports it as Validation.
+                    drop(scope);
                     t
                 };
                 let mut tex = get();
@@ -2283,6 +2288,25 @@ mod configure_tests {
     }
 
     /// A validation error inside the scope comes back as text instead of reaching wgpu's panicking default handler.
+    #[test]
+    #[ignore = "validation scope CPU timing"]
+    fn acquire_scope_timing() {
+        let r = pollster::block_on(Renderer::new_offscreen(8, 8, RenderConfig::default())).expect("offscreen renderer");
+        let run = |wait| {
+            let start = Instant::now();
+            for _ in 0..500_000 {
+                let scope = r.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                if wait {
+                    drop(pollster::block_on(scope.pop()));
+                } else {
+                    drop(scope);
+                }
+            }
+            start.elapsed().as_secs_f64() * 2_000.0
+        };
+        println!("validation scope: {:.1} ns blocking pop, {:.1} ns guard drop", run(true), run(false));
+    }
+
     #[test]
     fn failures_skip_until_the_limit_and_a_lost_device_never_skips() {
         assert_eq!(failure_verdict(false, 1, ACQUIRE_FAIL_LIMIT), Verdict::Skip);

@@ -171,13 +171,13 @@ fn shared_file_page(path: std::path::PathBuf) -> Arc<SharedPage> {
 /// Where a font's glyph bitmaps are registered and under which names.
 type TextureNaming = (UiStore, fn(char) -> String);
 
+#[derive(Clone)]
 struct Font {
     /// `GlyphStore.FontName`: the last path segment of the asset name, for example `Torus-Regular`.
     name: String,
     /// The metrics, characters, kerning and pages; for a font added from files, read the first time one is asked for and shared by
     /// every store of the same font.
     source: Arc<FontSource>,
-    glyphs: HashMap<char, TexturedGlyph>,
     /// See `FontStore::name_last_font_textures`.
     texture_name: Option<TextureNaming>,
 }
@@ -359,17 +359,46 @@ fn page_file_name(asset: &str, page: u32, pages: u16) -> String {
 }
 
 /// The fonts of a framework `FontStore`, in the order they were added.
+#[derive(Clone)]
 pub struct FontStore {
     /// `1 / ScaleAdjust`, as the framework computes it (`float`).
     scale: f32,
-    fonts: Vec<Font>,
+    fonts: Option<Arc<Vec<Font>>>,
+    glyphs: Vec<HashMap<char, TexturedGlyph>>,
+}
+
+/// A reusable catalogue that stays alive while a screen owns a store. Glyph caches belong to the individual stores.
+pub struct WeakFontStore {
+    scale: f32,
+    fonts: Weak<Vec<Font>>,
+}
+
+impl WeakFontStore {
+    pub fn upgrade(&self) -> Option<FontStore> {
+        let fonts = self.fonts.upgrade()?;
+        let glyphs = vec![HashMap::new(); fonts.len()];
+        Some(FontStore { scale: self.scale, fonts: Some(fonts), glyphs })
+    }
 }
 
 impl FontStore {
     /// `scale_adjust` is the store's `ScaleAdjust`: the raw pixel height of the fonts, 100 for the framework's default
     /// and for lazer's.
     pub fn new(scale_adjust: f32) -> Self {
-        FontStore { scale: 1.0 / scale_adjust, fonts: Vec::new() }
+        FontStore { scale: 1.0 / scale_adjust, fonts: None, glyphs: Vec::new() }
+    }
+
+    pub fn downgrade(&self) -> WeakFontStore {
+        WeakFontStore { scale: self.scale, fonts: self.fonts.as_ref().map_or_else(Weak::new, Arc::downgrade) }
+    }
+
+    fn fonts(&self) -> &[Font] {
+        self.fonts.as_deref().map_or(&[], Vec::as_slice)
+    }
+
+    fn push_font(&mut self, font: Font) {
+        Arc::make_mut(self.fonts.get_or_insert_with(Arc::default)).push(font);
+        self.glyphs.push(HashMap::new());
     }
 
     /// Adds a font: the `.bin` bytes and the PNG bytes of its pages in page order. `asset_name` is the asset path the
@@ -388,10 +417,9 @@ impl FontStore {
         }
         let loaded = OnceLock::new();
         let _ = loaded.set(Loaded::new(parsed.line_height, parsed.base, parsed.chars, parsed.kerning, pages));
-        self.fonts.push(Font {
+        self.push_font(Font {
             name: asset_name.rsplit('/').next().unwrap_or(asset_name).to_string(),
             source: Arc::new(FontSource { files: None, loaded }),
-            glyphs: HashMap::new(),
             texture_name: None,
         });
         Ok(())
@@ -401,7 +429,9 @@ impl FontStore {
     /// font atlas. For stores that build a font out of whole textures (lazer's `argon-counter`: `Gameplay/Fonts/argon-counter-<name>` of the
     /// texture store), so a recorded atlas script finds them under the names lazer used.
     pub fn name_last_font_textures(&mut self, store: UiStore, namer: fn(char) -> String) {
-        if let Some(f) = self.fonts.last_mut() {
+        if let Some(fonts) = &mut self.fonts
+            && let Some(f) = Arc::make_mut(fonts).last_mut()
+        {
             f.texture_name = Some((store, namer));
         }
     }
@@ -421,10 +451,9 @@ impl FontStore {
         if ![1u16, 11, 101].iter().any(|&n| dir.join(page_file_name(prefix, 0, n)).exists()) {
             return Err(FontError(format!("{prefix}: no page 0 beside the .bin")));
         }
-        self.fonts.push(Font {
+        self.push_font(Font {
             name: prefix.replace('.', "/").rsplit('/').next().unwrap_or(prefix).to_string(),
             source: FontSource::of_files(dir, prefix),
-            glyphs: HashMap::new(),
             texture_name: None,
         });
         Ok(())
@@ -432,17 +461,17 @@ impl FontStore {
 
     /// Names of the fonts, in order.
     pub fn font_names(&self) -> impl Iterator<Item = &str> {
-        self.fonts.iter().map(|f| f.name.as_str())
+        self.fonts().iter().map(|f| f.name.as_str())
     }
 
     /// `GlyphStore.HasGlyph` of the font called exactly `name`.
     pub fn has_glyph(&self, name: &str, character: char) -> bool {
-        self.fonts.iter().any(|f| f.name == name && f.source.get().glyph(character).is_some())
+        self.fonts().iter().any(|f| f.name == name && f.source.get().glyph(character).is_some())
     }
 
     /// The font's `Common.Base` (the baseline) and `LineHeight`, in font pixels (unscaled).
     pub fn common(&self, name: &str) -> Option<(u16, u16)> {
-        self.fonts.iter().find(|f| f.name == name).map(|f| {
+        self.fonts().iter().find(|f| f.name == name).map(|f| {
             let l = f.source.get();
             (l.base, l.line_height)
         })
@@ -452,12 +481,13 @@ impl FontStore {
     /// character gives it; `None` when no font does. The glyph's bitmap is registered as a UI picture the first time.
     pub fn get(&mut self, font_name: &str, character: char) -> Option<TexturedGlyph> {
         let scale = self.scale;
-        for (index, font) in self.fonts.iter_mut().enumerate() {
+        let fonts = self.fonts.as_deref()?;
+        for (index, (font, glyphs)) in fonts.iter().zip(&mut self.glyphs).enumerate() {
             if !font.name.ends_with(font_name) {
                 continue;
             }
             // `glyphs` holds only characters this font has, so a hit needs no lookup in the font's tables
-            if let Some(g) = font.glyphs.get(&character) {
+            if let Some(g) = glyphs.get(&character) {
                 return Some(*g);
             }
             let loaded = font.source.get();
@@ -473,7 +503,7 @@ impl FontStore {
                 height: raw.h as f32 * scale,
                 texture: load_character(font.texture_name, loaded, &font.name, character, &raw),
             };
-            font.glyphs.insert(character, glyph);
+            glyphs.insert(character, glyph);
             return Some(glyph);
         }
         None
@@ -495,7 +525,7 @@ impl FontStore {
     /// framework: TexturedCharacterGlyph.GetKerning(lastGlyph): the kerning between `last` and `glyph` from the font `glyph`
     /// came from, scaled.
     pub fn kerning(&self, glyph: &TexturedGlyph, last: char) -> f32 {
-        let amount = self.fonts.get(glyph.font as usize).and_then(|f| f.source.get().kern(last, glyph.character)).unwrap_or(0);
+        let amount = self.fonts().get(glyph.font as usize).and_then(|f| f.source.get().kern(last, glyph.character)).unwrap_or(0);
         amount as f32 * self.scale
     }
 }

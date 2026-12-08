@@ -439,9 +439,15 @@ impl Game<'_, '_, '_> {
                 self.stars = loader::StarFeed::start(Arc::clone(&lib));
                 self.lib = Some(lib);
             }
-            // The settings overlay lists new skins at once.
+            // Keep the imported names for the Skin menu, even if Settings is still warming up.
             if let Some(names) = done.skin_names {
-                hub::with(|h| h.lazer_options.as_mut().map(|o| o.refresh_skins(names)));
+                hub::with(|h| {
+                    if let Some(panel) = &mut h.lazer_options {
+                        panel.refresh_skins(names);
+                    } else {
+                        h.pending_skin_names = Some(names);
+                    }
+                });
             }
             println!("import: {}", done.message);
             menu.screens.notice = Some(crate::notice::Notice::new(done.message));

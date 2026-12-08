@@ -7,11 +7,13 @@
 //! drains [`SettingsModel::take_changes`] after each frame (one [`SettingChange`] per value the player changed).
 
 use crate::player_loader::widgets::{Flag, Num};
+use osu_ui::{InputManager, Tree};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 type Listener = Box<dyn Fn(usize)>;
+type ItemsListener = Box<dyn Fn(&mut Tree, &mut InputManager, &Rc<Choice>)>;
 
 /// A `Bindable<T>` over a list of items (`Dropdown<T>.Current`): the selected index, the default index, and a listener.
 pub struct Choice {
@@ -19,8 +21,10 @@ pub struct Choice {
     value: Cell<usize>,
     default: Cell<usize>,
     pub disabled: Cell<bool>,
+    pub(super) menu_open: Rc<Cell<bool>>,
     version: Cell<u64>,
     listener: RefCell<Option<Listener>>,
+    items_listener: RefCell<Option<ItemsListener>>,
 }
 
 impl Choice {
@@ -30,8 +34,10 @@ impl Choice {
             value: Cell::new(value),
             default: Cell::new(default),
             disabled: Cell::new(false),
+            menu_open: Rc::default(),
             version: Cell::new(0),
             listener: RefCell::new(None),
+            items_listener: RefCell::new(None),
         })
     }
 
@@ -48,13 +54,27 @@ impl Choice {
     }
 
     /// Replaces the item list (`Dropdown.Items = ...`); the selected index is kept when it is still there.
-    pub fn set_items(&self, items: Vec<String>) {
+    pub fn set_items(self: &Rc<Self>, tree: &mut Tree, input: &mut InputManager, items: Vec<String>) {
+        if *self.items.borrow() == items {
+            return;
+        }
         let n = items.len();
         *self.items.borrow_mut() = items;
         if self.value.get() >= n {
             self.value.set(0);
         }
         self.version.set(self.version.get() + 1);
+        if let Some(listener) = self.items_listener.borrow().as_ref() {
+            listener(tree, input, self);
+        }
+    }
+
+    pub(super) fn on_items_changed(&self, listener: ItemsListener) {
+        *self.items_listener.borrow_mut() = Some(listener);
+    }
+
+    pub fn is_menu_open(&self) -> bool {
+        self.menu_open.get()
     }
 
     pub fn get(&self) -> usize {

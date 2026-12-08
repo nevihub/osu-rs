@@ -22,7 +22,7 @@ use osu_ui::*;
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Instant;
 use winit::event::{ElementState, MouseButton as WinMouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
@@ -285,12 +285,6 @@ fn sync_scaling_rows(m: &SettingsModel, mode: usize) {
     m.num("scaling_dim").disabled.set(!dim);
 }
 
-/// Gives the skin dropdown `skins` (an imported skin appears) and puts the current selection back.
-pub fn refresh_skin_items(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[FrameLimit]) {
-    m.skin.set_items(skins.to_vec());
-    load_model(m, s, skins, frames);
-}
-
 /// The model the overlay shows: lazer's ranges, osu-rs's own defaults (what the revert buttons put back).
 pub fn build_model(s: &Settings, skins: &[String], frames: &[FrameLimit]) -> Rc<SettingsModel> {
     let d = Settings::default();
@@ -339,11 +333,13 @@ pub struct LazerSettings {
     /// The position and size rows' changes held back while a slider is dragged in `Everything` mode (lazer: `TransferValueOnCommit`).
     deferred: Vec<SettingChange>,
     skins: Vec<String>,
+    skin_refresh: Option<mpsc::Receiver<Vec<String>>>,
+    pending_skins: Option<Vec<String>>,
     frames: Vec<FrameLimit>,
     /// `settings::generation()` as this overlay left it (a different value: somebody else changed the settings)
     own_generation: u64,
     /// Changes are in memory but not in the file yet (a slider drag saves when the button comes up).
-    dirty: bool,
+    changed_since_release: bool,
     /// the samples the input manager reported and the panel's pop in and out, not played yet
     samples: Rc<RefCell<Vec<HostSample>>>,
     bank: crate::lazer_select::SampleBank,
@@ -352,9 +348,12 @@ pub struct LazerSettings {
 impl LazerSettings {
     /// Builds the overlay (about the cost of the other lazer screens' build: fonts and glyphs are read from `assets`).
     pub fn new(fonts: FontStore, assets: &Path, size: [f32; 2]) -> LazerSettings {
+        Self::build(fonts, assets, size, initial_skin_names(), SettingsGlyphs::load(assets))
+    }
+
+    fn build(fonts: FontStore, assets: &Path, size: [f32; 2], skins: Vec<String>, glyphs: SettingsGlyphs) -> LazerSettings {
         let size = v2(size[0], size[1]);
         let s = settings::current();
-        let skins = settings::skin_names();
         let frames = frame_choices(s.frame_limit);
         let model = build_model(&s, &skins, &frames);
         let mut tree = Tree::new();
@@ -382,7 +381,7 @@ impl LazerSettings {
             content,
             model,
             PanelOptions {
-                glyphs: SettingsGlyphs::load(assets),
+                glyphs,
                 version: env!("CARGO_PKG_VERSION").into(),
                 app_extras: true,
                 key_resolver: resolver,
@@ -407,9 +406,11 @@ impl LazerSettings {
             mouse_down: false,
             deferred: Vec::new(),
             skins,
+            skin_refresh: None,
+            pending_skins: None,
             frames,
             own_generation: settings::generation(),
-            dirty: false,
+            changed_since_release: false,
             samples,
             bank: crate::lazer_select::SampleBank::new(Some(assets.to_path_buf())),
         }
@@ -445,7 +446,16 @@ impl LazerSettings {
     }
 
     pub fn open(&mut self) {
+        if self.is_open() {
+            return;
+        }
+        if self.skin_refresh.is_none() && self.pending_skins.is_none() {
+            self.skin_refresh = take_warm_skin_refresh().or_else(start_skin_refresh);
+        }
+        self.apply_pending_skins();
         self.reload_values();
+        // The hidden panel does not tick. Start PopIn on the current clock, even after a long wait.
+        self.tree.set_clock_time(ClockId(0), self.now());
         self.panel.show(&mut self.tree);
     }
 
@@ -472,17 +482,37 @@ impl LazerSettings {
         set_scaling(&mut self.tree, self.content, size);
     }
 
-    /// Skins were imported (a dropped file, the file association, the browser's downloads): the dropdown lists them and the
-    /// current skin stays selected.
+    /// Imports supply the next list. Keep the rows and indices stable while the Skin menu is open.
     pub fn refresh_skins(&mut self, names: Vec<String>) {
-        self.skins = names;
-        refresh_skin_items(&self.panel.model, &settings::current(), &self.skins, &self.frames);
+        self.skin_refresh = None;
+        self.pending_skins = Some(names);
+    }
+
+    fn apply_pending_skins(&mut self) {
+        use mpsc::TryRecvError;
+        if self.is_open() && self.panel.model.skin.is_menu_open() {
+            return;
+        }
+        if let Some(refresh) = &self.skin_refresh {
+            match refresh.try_recv() {
+                Ok(names) => self.refresh_skins(names),
+                Err(TryRecvError::Disconnected) => self.skin_refresh = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(names) = self.pending_skins.take() {
+            let skin = &self.panel.model.skin;
+            let index = settings::current().skin.as_ref().and_then(|name| names.iter().position(|item| item.eq_ignore_ascii_case(name)));
+            skin.set_items(&mut self.tree, &mut self.input, names.clone());
+            skin.set_silent(index.unwrap_or(0));
+            self.skins = names;
+        }
     }
 
     fn reload_values(&mut self) {
         let s = settings::current();
         self.frames = frame_choices(s.frame_limit);
-        self.panel.model.frame_limit.set_items(self.frames.iter().map(|f| f.label()).collect());
+        self.panel.model.frame_limit.set_items(&mut self.tree, &mut self.input, self.frames.iter().map(|f| f.label()).collect());
         load_model(&self.panel.model, &s, &self.skins, &self.frames);
         self.own_generation = settings::generation();
     }
@@ -556,14 +586,17 @@ impl LazerSettings {
             self.first = false;
             self.tree.update();
         }
+        self.apply_pending_skins();
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, t, &inputs);
         self.tooltips.update(&mut self.tree, &self.input, t);
         self.panel.update(&mut self.tree);
         self.tree.update();
-        self.panel.update_after_children(&mut self.tree, dt);
-        self.tree.update();
+        if self.panel.update_after_children(&mut self.tree, dt) {
+            self.tree.update();
+        }
         self.apply_changes();
+        self.apply_pending_skins();
         for e in self.panel.take_events() {
             match e {
                 // lazer: the Installation section's "Open osu! folder" shows osu-rs's own data folder (settings, caches, offsets) in Explorer
@@ -585,9 +618,9 @@ impl LazerSettings {
             load_model(&self.panel.model, &s, &self.skins, &self.frames);
             self.own_generation = settings::generation();
         }
-        if self.dirty && !self.mouse_down {
+        if self.changed_since_release && !self.mouse_down {
             settings::save_now();
-            self.dirty = false;
+            self.changed_since_release = false;
         }
     }
 
@@ -614,7 +647,7 @@ impl LazerSettings {
             }
         });
         self.own_generation = settings::generation();
-        self.dirty = true;
+        self.changed_since_release = true;
         let mode = settings::current().scaling_mode.min(3) as usize;
         sync_scaling_rows(&self.panel.model, mode);
         // lazer: LayoutSettings.bindPreviewEvent: the position and size sliders show the preview box in Gameplay mode
@@ -649,25 +682,91 @@ pub fn is_listening_for_key() -> bool {
     crate::hub::with(|h| h.lazer_options.as_ref().is_some_and(|l| l.panel.keys.is_listening()))
 }
 
-/// Builds the overlay the first time it is wanted (reads the fonts: about 100 ms once). `size` is the window size.
+struct SettingsAssets {
+    path: std::path::PathBuf,
+    fonts: std::sync::Mutex<Option<FontStore>>,
+    glyphs: SettingsGlyphs,
+}
+
+impl SettingsAssets {
+    fn take_fonts(&self) -> Result<FontStore, String> {
+        let warmed = self.fonts.lock().unwrap_or_else(|e| e.into_inner()).take();
+        warmed.map_or_else(|| crate::lazer_select::read_fonts(&self.path), Ok)
+    }
+}
+
+static SETTINGS_ASSETS: OnceLock<Result<SettingsAssets, String>> = OnceLock::new();
+static WARM_SKINS: Mutex<Option<mpsc::Receiver<Vec<String>>>> = Mutex::new(None);
+
+fn take_warm_skin_refresh() -> Option<mpsc::Receiver<Vec<String>>> {
+    WARM_SKINS.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+fn start_skin_refresh() -> Option<mpsc::Receiver<Vec<String>>> {
+    let (send, recv) = mpsc::channel();
+    match std::thread::Builder::new().name("lazer-skin-names".into()).spawn(move || {
+        let _ = send.send(settings::skin_names());
+    }) {
+        Ok(_) => Some(recv),
+        Err(e) => {
+            crate::diag_warn!("skin names worker: {e}");
+            None
+        }
+    }
+}
+
+fn initial_skin_names() -> Vec<String> {
+    let mut names = vec!["argon".to_string()];
+    if let Some(name) = settings::current().skin.filter(|name| !name.eq_ignore_ascii_case("argon")) {
+        names.push(name);
+    }
+    names
+}
+
+fn load_assets() -> Result<SettingsAssets, String> {
+    let path = crate::skin::asset_dir().ok_or("no .assets/lazer folder")?;
+    let fonts = crate::lazer_select::read_fonts(&path)?;
+    let glyphs = SettingsGlyphs::load(&path);
+    Ok(SettingsAssets { path, fonts: Mutex::new(Some(fonts)), glyphs })
+}
+
+pub fn warm_up() {
+    *WARM_SKINS.lock().unwrap_or_else(|e| e.into_inner()) = start_skin_refresh();
+    std::thread::Builder::new().name("lazer-settings-assets".into()).spawn(|| {
+        SETTINGS_ASSETS.get_or_init(load_assets);
+    }).ok();
+}
+
+fn build_panel(size: [f32; 2], assets: &SettingsAssets) -> Result<(), String> {
+    let fonts = assets.take_fonts()?;
+    let imported = crate::hub::with(|h| h.pending_skin_names.take());
+    let mut built = LazerSettings::build(fonts, &assets.path, size, initial_skin_names(), assets.glyphs.clone());
+    built.skin_refresh = take_warm_skin_refresh();
+    if let Some(names) = imported {
+        built.refresh_skins(names);
+    }
+    built.apply_pending_skins();
+    built.tree.update();
+    crate::hub::with(|h| h.lazer_options = Some(built));
+    Ok(())
+}
+
 fn ensure(size: [f32; 2]) -> bool {
     if crate::hub::with(|h| h.lazer_options.is_some()) {
         return true;
     }
-    let Some(assets) = crate::skin::asset_dir() else {
-        crate::diag_warn!("lazer settings unavailable, the old panel is shown: no .assets/lazer folder");
-        return false;
+    let result = match SETTINGS_ASSETS.get() {
+        Some(Ok(assets)) => build_panel(size, assets),
+        Some(Err(e)) => Err(e.clone()),
+        None => load_assets().and_then(|assets| build_panel(size, &assets)),
     };
-    let fonts = match crate::lazer_select::read_fonts(&assets) {
-        Ok(f) => f,
+    match result {
+        Ok(()) => true,
         Err(e) => {
             crate::diag_warn!("lazer settings unavailable, the old panel is shown: {e}");
-            return false;
+            false
         }
-    };
-    let built = LazerSettings::new(fonts, &assets, size);
-    crate::hub::with(|h| h.lazer_options = Some(built));
-    true
+    }
 }
 
 /// Ctrl+O, the menu's gear, song select's Options: opens or closes the overlay. False: it is not available (the old panel should be used).
@@ -682,6 +781,15 @@ pub fn toggle(window: [f32; 2]) -> bool {
         }
     });
     true
+}
+
+/// Finishes warming Settings on a menu frame or after play ends.
+pub fn prepare_panel(window: (u32, u32)) {
+    if let Some(Ok(assets)) = SETTINGS_ASSETS.get()
+        && !crate::hub::with(|h| h.lazer_options.is_some())
+    {
+        let _ = build_panel([window.0 as f32, window.1 as f32], assets);
+    }
 }
 
 /// Draws the overlay on top of `scene` (a frame costs nothing while it is closed and gone).
@@ -794,18 +902,6 @@ mod tests {
         let skins = vec!["argon".to_string(), "Classic".to_string()];
         let frames = frame_choices(s.frame_limit);
         (build_model(s, &skins, &frames), skins, frames)
-    }
-
-    /// An imported skin shows in the dropdown at once and the current skin stays selected.
-    #[test]
-    fn an_imported_skin_appears_in_the_dropdown() {
-        let s = Settings { skin: Some("Classic".into()), ..Settings::default() };
-        let (m, mut skins, frames) = model_for(&s);
-        skins.insert(0, "Fresh".to_string());
-        refresh_skin_items(&m, &s, &skins, &frames);
-        let items = m.skin.items();
-        assert!(items.iter().any(|i| i == "Fresh"));
-        assert_eq!(items[m.skin.get()], "Classic");
     }
 
     /// What the overlay's controls write goes to the `Settings` struct, value for value.
@@ -1004,14 +1100,52 @@ mod tests {
         assert!(s.screenshot_png && s.background_source == 2 && s.seasonal == 0);
     }
 
+    #[test]
+    #[ignore = "overlay timings with local resources"]
+    fn settings_panel_timing() {
+        let size = [1280.0, 720.0];
+        let start = Instant::now();
+        let assets = load_assets().expect("local settings assets");
+        let assets_time = start.elapsed();
+        let start = Instant::now();
+        let mut panel = LazerSettings::build(assets.take_fonts().unwrap(), &assets.path, size, initial_skin_names(), assets.glyphs);
+        panel.tree.update();
+        let build = start.elapsed();
+        let start = Instant::now();
+        panel.open();
+        panel.frame();
+        let first_frame = start.elapsed();
+        println!("settings panel: assets {:.2} ms, build {:.2} ms, open and first frame {:.2} ms", assets_time.as_secs_f64() * 1000.0, build.as_secs_f64() * 1000.0, first_frame.as_secs_f64() * 1000.0);
+        panel.started -= std::time::Duration::from_secs(1);
+        for _ in 0..10 {
+            panel.frame();
+        }
+        let run = |panel: &mut LazerSettings, refresh_again| {
+            let start = Instant::now();
+            for _ in 0..1000 {
+                panel.frame();
+                if refresh_again {
+                    panel.tree.update();
+                }
+            }
+            start.elapsed().as_secs_f64() * 1000.0
+        };
+        println!("settings idle frame: {:.2} us with unconditional extra update, {:.2} us with conditional update", run(&mut panel, true), run(&mut panel, false));
+    }
+
     /// The overlay's pop in and pop out sounds are handed to the host, panned left as lazer's `SettingsPanel` does (skipped without `.assets/lazer`).
     #[test]
     fn opening_and_closing_make_their_sounds() {
         let Some(assets) = crate::skin::asset_dir() else { return };
         let Ok(fonts) = crate::lazer_select::read_fonts(&assets) else { return };
         let mut l = LazerSettings::new(fonts, &assets, [1920.0, 1080.0]);
+        l.tree.update();
+        l.started -= std::time::Duration::from_secs(10);
         assert!(l.take_samples().is_empty(), "building plays nothing");
         l.open();
+        let opened_at = l.tree.clock_time(ClockId(0));
+        assert!(opened_at >= 10_000.0);
+        assert!(l.tree.latest_transform_end_time(l.panel.root) > opened_at);
         let opened = l.take_samples();
         assert_eq!(opened.iter().map(|s| (s.name.as_str(), s.balance)).collect::<Vec<_>>(), vec![("UI/settings-pop-in", -0.6)]);
         l.close();
@@ -1072,6 +1206,74 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(17));
             l.frame();
         }
+    }
+
+    #[test]
+    fn late_skin_names_keep_open_rows_and_rebuild_labels_and_clicks_on_reopen() {
+        let assets = crate::skin::asset_dir().expect("assets");
+        let mut l = LazerSettings::build(
+            crate::lazer_select::read_fonts(&assets).unwrap(),
+            &assets,
+            [1920.0, 1080.0],
+            vec!["argon".into(), "Zulu".into()],
+            SettingsGlyphs::load(&assets),
+        );
+        settings::update_live(|s| s.skin = None);
+
+        fn has_label(tree: &Tree, id: NodeId, label: &str) -> bool {
+            let node = tree.node(id);
+            node.text.as_ref().is_some_and(|t| t.text == label)
+                || node.children.iter().any(|child| has_label(tree, *child, label))
+        }
+        fn position(l: &LazerSettings, name: &str, label: &str) -> Option<Vec2> {
+            present_with_name(l, name).into_iter().find(|(id, _)| has_label(&l.tree, *id, label)).map(|(_, p)| p)
+        }
+        fn click(l: &mut LazerSettings, p: Vec2) {
+            l.mouse_move([p.x, p.y]);
+            l.frame();
+            l.mouse_button(MouseButton::Left, true, [p.x, p.y]);
+            l.frame();
+            l.mouse_button(MouseButton::Left, false, [p.x, p.y]);
+            l.frame();
+        }
+        let show_dropdown = |l: &mut LazerSettings| {
+            l.open();
+            frames(l, 32);
+            l.panel.scroll_to_section_now(&mut l.tree, 1);
+            l.frame();
+            let header = position(l, "FormDropdownHeader", &l.panel.model.skin.text()).expect("skin header");
+            click(l, header);
+        };
+
+        let (send, recv) = mpsc::channel();
+        l.skin_refresh = Some(recv);
+        show_dropdown(&mut l);
+        assert!(l.panel.model.skin.is_menu_open());
+        send.send(vec!["argon".into(), "Alpha".into(), "Zulu".into()]).unwrap();
+        l.frame();
+        assert_eq!(l.panel.model.skin.items(), ["argon", "Zulu"]);
+        assert!(position(&l, "DropdownMenuItem", "Alpha").is_none());
+        let zulu = position(&l, "DropdownMenuItem", "Zulu").expect("original Zulu row");
+        click(&mut l, zulu);
+        assert_eq!(settings::current().skin.as_deref(), Some("Zulu"));
+
+        assert!(l.is_open());
+        let header = position(&l, "FormDropdownHeader", &l.panel.model.skin.text()).unwrap();
+        click(&mut l, header);
+        assert_eq!(l.panel.model.skin.items(), ["argon", "Alpha", "Zulu"]);
+        assert_eq!(l.panel.model.skin.text(), "Zulu");
+        let alpha = position(&l, "DropdownMenuItem", "Alpha").expect("new Alpha row");
+        let zulu = position(&l, "DropdownMenuItem", "Zulu").expect("rebuilt Zulu row");
+        assert!(alpha.y < zulu.y);
+        click(&mut l, alpha);
+        assert_eq!(settings::current().skin.as_deref(), Some("Alpha"));
+        l.refresh_skins(vec!["argon".into(), "Alpha".into(), "Zulu".into(), "Imported".into()]);
+        let header = position(&l, "FormDropdownHeader", &l.panel.model.skin.text()).unwrap();
+        click(&mut l, header);
+        assert!(position(&l, "DropdownMenuItem", "Imported").is_some());
+        let zulu = position(&l, "DropdownMenuItem", "Zulu").unwrap();
+        click(&mut l, zulu);
+        assert_eq!(settings::current().skin.as_deref(), Some("Zulu"));
     }
 
     /// Real pointer path: move onto a dropdown header, click to open, glide to a menu row, click: the choice changes and is applied.

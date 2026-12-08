@@ -1190,17 +1190,9 @@ pub fn button_of_key(key: winit::keyboard::KeyCode) -> Option<bool> {
 /// The skin names the player can pick: `argon`, then every skin of lazer's database (else of `skins.json`).
 pub fn skin_names() -> Vec<String> {
     let mut out = vec!["argon".to_string()];
-    if let Ok(index) = crate::lazer_db::skin_index() {
-        for s in &index.skins {
-            if !out.contains(&s.name) {
-                out.push(s.name.clone());
-            }
-        }
-    }
-    // Skins imported from `.osk` files dropped on the window (this program's own folder).
-    for n in crate::own_skins::names() {
-        if !out.contains(&n) {
-            out.push(n);
+    for name in crate::lazer_db::skin_names().into_iter().chain(crate::own_skins::names()) {
+        if !out.contains(&name) {
+            out.push(name);
         }
     }
     out

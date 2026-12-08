@@ -101,12 +101,13 @@ impl TooltipProvider {
 impl Tree {
     /// Sets (or clears) the tooltip of a node. The node must take positional input to be found.
     pub fn set_tooltip(&mut self, id: NodeId, tooltip: Option<TooltipProvider>) {
-        let n = self.n(id);
         // `HandleInputCache`: an `IHasTooltip` / `IHasCustomTooltip` drawable handles positional input
         if tooltip.is_some() {
-            n.input.handle_positional_input = true;
+            let mut input = self.node(id).input;
+            input.handle_positional_input = true;
+            self.set_input(id, input);
         }
-        n.tooltip = tooltip;
+        self.n(id).tooltip = tooltip;
     }
 
     /// `drawable.TooltipText = text`

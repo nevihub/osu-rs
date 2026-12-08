@@ -317,6 +317,14 @@ impl Renderer {
         trace.lap("caps");
         trace.lap("device");
         let device_lost = super::watch_device_lost(&device);
+        #[cfg(not(target_arch = "wasm32"))]
+        device.on_uncaptured_error(std::sync::Arc::new(|error| {
+            if matches!(&error, wgpu::Error::Validation { description, .. } if description.contains("In Surface::get_current_texture_view")) {
+                eprintln!("gfx: {error}");
+            } else {
+                panic!("{error}");
+            }
+        }));
         if let Err(first) = super::configure_checked(&device, &surface, &config) {
             // One more try (the display mode switch of an exclusive fullscreen window may not have settled).
             std::thread::sleep(std::time::Duration::from_millis(100));

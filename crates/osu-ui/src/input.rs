@@ -493,6 +493,8 @@ type Sink = Box<dyn FnMut(&TraceEvent)>;
 struct ButtonMgr {
     /// `ButtonDownInputQueue`
     down_queue: Option<Vec<NodeId>>,
+    /// The tree and generation at press time, before a handler can replace a queued node.
+    down_tree: (u64, u64),
     // mouse only
     mouse_down_position: Option<Vec2>,
     last_click_time: Option<f64>,
@@ -500,6 +502,12 @@ struct ButtonMgr {
     drag_started: bool,
     dragged: Option<NodeId>,
     block_next_click: bool,
+}
+
+impl ButtonMgr {
+    fn retains_target(&self, tree: &Tree, id: NodeId) -> bool {
+        self.down_tree.0 == tree.input_id && tree.is_rooted(id) && tree.node(id).input_birth <= self.down_tree.1
+    }
 }
 
 const DOUBLE_CLICK_TIME: f64 = 250.0;
@@ -515,6 +523,10 @@ pub struct InputManager {
     focused: Option<NodeId>,
     focused_this_click: Option<NodeId>,
     hovered: Vec<NodeId>,
+    hover_scratch: Vec<NodeId>,
+    positional: Vec<NodeId>,
+    positional_key: Option<(u64, u64, Vec2)>,
+    focus_scratch: Vec<NodeId>,
     hover_handled: Option<NodeId>,
     mouse: [ButtonMgr; 5],
     keys: HashMap<Key, ButtonMgr>,
@@ -544,6 +556,10 @@ impl InputManager {
             focused: None,
             focused_this_click: None,
             hovered: Vec::new(),
+            hover_scratch: Vec::new(),
+            positional: Vec::new(),
+            positional_key: None,
+            focus_scratch: Vec::new(),
             hover_handled: None,
             mouse: Default::default(),
             keys: HashMap::new(),
@@ -642,7 +658,7 @@ impl InputManager {
         if !self.hover_updated {
             self.update_hover_events(tree);
         }
-        if self.focused.is_none() {
+        if self.focused.is_none() && tree.focus_requests != 0 {
             self.focus_top_most_requesting(tree);
         }
     }
@@ -742,9 +758,10 @@ impl InputManager {
         self.repeat_time -= elapsed;
         while self.repeat_time < 0.0 {
             // KeyEventManager.HandleRepeat: only drawables that can still handle input
-            let queue = self.keys.get(&key).and_then(|m| m.down_queue.clone()).unwrap_or_default();
             let current = self.non_positional_queue_vec(tree);
-            let targets: Vec<NodeId> = queue.into_iter().filter(|d| current.contains(d)).collect();
+            let targets: Vec<NodeId> = self.keys.get(&key).into_iter().flat_map(|mgr| {
+                mgr.down_queue.iter().flatten().copied().filter(|d| mgr.retains_target(tree, *d) && current.contains(d))
+            }).collect();
             self.propagate_button(tree, &targets, || EventKind::KeyDown { key, repeat: true });
             self.repeat_time += REPEAT_TICK_RATE;
         }
@@ -763,6 +780,7 @@ impl InputManager {
     /// framework: ButtonEventManager.handleButtonDown
     fn button_down(&mut self, tree: &mut Tree, mouse: Option<MouseButton>, key: Option<Key>) {
         let mut queue = if mouse.is_some() { self.positional_queue_vec(tree) } else { self.non_positional_queue_vec(tree) };
+        let down_tree = (tree.input_id, tree.input_generation);
         let handled_by = if let Some(b) = mouse { self.mouse_button_down(tree, b, &queue) } else { self.propagate_button(tree, &queue, || EventKind::KeyDown { key: key.expect("key"), repeat: false }) };
         if let Some(h) = handled_by {
             // only drawables up to the one that handled the press handle the release
@@ -770,13 +788,16 @@ impl InputManager {
                 queue.truncate(i + 1);
             }
         }
-        self.mgr(mouse, key).down_queue = Some(queue);
+        let mgr = self.mgr(mouse, key);
+        mgr.down_queue = Some(queue);
+        mgr.down_tree = down_tree;
     }
 
     /// framework: ButtonEventManager.handleButtonUp
     fn button_up(&mut self, tree: &mut Tree, mouse: Option<MouseButton>, key: Option<Key>) {
-        let Some(queue) = self.mgr(mouse, key).down_queue.take() else { return };
-        let targets: Vec<NodeId> = queue.into_iter().filter(|d| tree.is_rooted(*d)).collect();
+        let mgr = self.mgr(mouse, key);
+        let Some(queue) = mgr.down_queue.take() else { return };
+        let targets: Vec<NodeId> = queue.into_iter().filter(|d| mgr.retains_target(tree, *d)).collect();
         if let Some(b) = mouse {
             self.mouse_button_up(tree, b, targets);
         } else {
@@ -814,7 +835,8 @@ impl InputManager {
         let down_position = self.mouse[button as usize].mouse_down_position;
         self.propagate_button(tree, &targets, || EventKind::MouseUp { button, down_position });
         let (enable_click, enable_drag) = (button == MouseButton::Left, button == MouseButton::Left);
-        let dragged = self.mouse[button as usize].dragged;
+        let mgr = &self.mouse[button as usize];
+        let dragged = mgr.dragged.filter(|d| mgr.retains_target(tree, *d));
         if enable_click && dragged.is_none_or(|d| !tree.node(d).input.drag_blocks_click) && !self.mouse[button as usize].block_next_click {
             self.mouse[button as usize].last_click_time = Some(self.time);
             self.handle_click(tree, button, &targets);
@@ -834,7 +856,7 @@ impl InputManager {
         self.focused_this_click = None;
         let mut clicked = None;
         for t in targets {
-            if !queue.contains(t) {
+            if !queue.contains(t) || !self.mouse[button as usize].retains_target(tree, *t) {
                 continue;
             }
             let n = tree.node(*t);
@@ -868,8 +890,9 @@ impl InputManager {
         }
         if self.mouse[button as usize].drag_started {
             // handleDrag
-            if let Some(d) = self.mouse[button as usize].dragged {
-                let down_position = self.mouse[button as usize].mouse_down_position;
+            let mgr = &self.mouse[button as usize];
+            if let Some(d) = mgr.dragged.filter(|d| mgr.retains_target(tree, *d)) {
+                let down_position = mgr.mouse_down_position;
                 self.propagate_button(tree, &[d], || EventKind::Drag { button, down_position, last });
             }
         }
@@ -880,7 +903,8 @@ impl InputManager {
         assert!(self.mouse[button as usize].dragged.is_none(), "The DraggedDrawable was not set to null by handleDragDrawableEnd.");
         assert!(down_position.is_some());
         self.mouse[button as usize].drag_started = true;
-        let drawables: Vec<NodeId> = self.mouse[button as usize].down_queue.clone().unwrap_or_default().into_iter().filter(|d| tree.is_rooted(*d)).collect();
+        let mgr = &self.mouse[button as usize];
+        let drawables: Vec<NodeId> = mgr.down_queue.iter().flatten().copied().filter(|d| mgr.retains_target(tree, *d)).collect();
         if let Some(d) = self.propagate_button(tree, &drawables, || EventKind::DragStart { button, down_position }) {
             self.mouse[button as usize].dragged = Some(d);
             tree.n(d).input.is_dragged = true;
@@ -888,9 +912,12 @@ impl InputManager {
     }
 
     fn handle_drag_drawable_end(&mut self, tree: &mut Tree, button: MouseButton, send: bool) {
-        let Some(prev) = self.mouse[button as usize].dragged else { return };
+        let mgr = &mut self.mouse[button as usize];
+        let Some(prev) = mgr.dragged.take() else { return };
+        if mgr.down_tree.0 != tree.input_id || tree.node(prev).input_birth > mgr.down_tree.1 {
+            return;
+        }
         tree.n(prev).input.is_dragged = false;
-        self.mouse[button as usize].dragged = None;
         if send {
             let down_position = self.mouse[button as usize].mouse_down_position;
             self.propagate_button(tree, &[prev], || EventKind::DragEnd { button, down_position });
@@ -899,10 +926,17 @@ impl InputManager {
 
     // ---- queues ----
 
-    fn positional_queue_vec(&self, tree: &Tree) -> Vec<NodeId> {
-        let mut q = Vec::new();
-        tree.positional_input_queue(self.state.mouse_position, &mut q);
-        q
+    fn refresh_positional_queue(&mut self, tree: &Tree) {
+        let key = (tree.input_id, tree.input_generation, self.state.mouse_position);
+        if self.positional_key != Some(key) {
+            let cacheable = tree.fill_positional_input_queue(self.state.mouse_position, &mut self.positional);
+            self.positional_key = cacheable.then_some(key);
+        }
+    }
+
+    fn positional_queue_vec(&mut self, tree: &Tree) -> Vec<NodeId> {
+        self.refresh_positional_queue(tree);
+        self.positional.clone()
     }
 
     fn non_positional_queue_vec(&mut self, tree: &mut Tree) -> Vec<NodeId> {
@@ -923,12 +957,12 @@ impl InputManager {
     fn update_hover_events(&mut self, tree: &mut Tree) {
         let last_handled = self.hover_handled;
         self.hover_handled = None;
-        let mut last_hovered = std::mem::take(&mut self.hovered);
-        let q = self.positional_queue_vec(tree);
-        let mut hovered = Vec::new();
-        for d in q {
-            hovered.push(d);
-            last_hovered.retain(|x| *x != d);
+        self.refresh_positional_queue(tree);
+        std::mem::swap(&mut self.hovered, &mut self.hover_scratch);
+        for i in 0..self.positional.len() {
+            let d = self.positional[i];
+            self.hovered.push(d);
+            self.hover_scratch.retain(|x| *x != d);
             if tree.node(d).input.is_hovered {
                 if Some(d) == last_handled {
                     self.hover_handled = last_handled;
@@ -942,11 +976,12 @@ impl InputManager {
                 break;
             }
         }
-        self.hovered = hovered;
-        for d in last_hovered {
+        for i in 0..self.hover_scratch.len() {
+            let d = self.hover_scratch[i];
             tree.n(d).input.is_hovered = false;
             self.trigger(tree, d, EventKind::HoverLost);
         }
+        self.hover_scratch.clear();
         self.hover_updated = true;
     }
 
@@ -1041,14 +1076,11 @@ impl InputManager {
     }
 
     fn focus_top_most_requesting(&mut self, tree: &mut Tree) {
-        let q = self.non_positional_queue_vec(tree);
-        for d in q {
-            if tree.node(d).input.requests_focus {
-                self.change_focus_inner(tree, Some(d));
-                return;
-            }
-        }
-        self.change_focus_inner(tree, None);
+        // Called only when there is no focused drawable to move to the front.
+        self.focus_scratch.clear();
+        tree.build_non_positional_children(tree.root(), &mut self.focus_scratch);
+        let target = self.focus_scratch.iter().rev().copied().find(|&id| tree.node(id).input.requests_focus);
+        self.change_focus_inner(tree, target);
     }
 
     // ---- event delivery ----
@@ -1488,31 +1520,50 @@ impl Tree {
     /// framework: InputManager.buildPositionalInputQueue (+ Drawable/CompositeDrawable.BuildPositionalInputQueue). Fills `queue` with the
     /// drawables that handle positional input and contain `screen`, topmost first (the order input is offered in).
     pub fn positional_input_queue(&self, screen: Vec2, queue: &mut Vec<NodeId>) {
+        self.fill_positional_input_queue(screen, queue);
+    }
+
+    fn fill_positional_input_queue(&self, screen: Vec2, queue: &mut Vec<NodeId>) -> bool {
         queue.clear();
+        let mut cacheable = true;
         for c in &self.node(self.root()).alive {
             if self.node(*c).loaded() {
-                self.build_positional_queue(*c, screen, queue);
+                self.build_positional_queue(*c, screen, queue, &mut cacheable);
             }
         }
         queue.reverse();
+        cacheable
     }
 
-    fn build_positional_queue(&self, id: NodeId, screen: Vec2, queue: &mut Vec<NodeId>) -> bool {
+    fn positional_hit_is_cacheable(&self, id: NodeId) -> bool {
+        let node = self.node(id);
+        node.input.receive_positional_everywhere || match node.hit_test {
+            crate::HitTest::Custom(_) => false, // The closure may read state outside the tree.
+            crate::HitTest::Delegate(target) => self.positional_hit_is_cacheable(target),
+            _ => true,
+        }
+    }
+
+    fn build_positional_queue(&self, id: NodeId, screen: Vec2, queue: &mut Vec<NodeId>, cacheable: &mut bool) {
         let n = self.node(id);
         if !n.is_present() || !n.input.propagate_input {
-            return false;
+            return;
         }
-        if Self::handles_positional(n) && self.receive_positional_input_at(id, screen) {
+        let positional = Self::handles_positional(n);
+        let masked = n.kind.is_composite() && n.masking;
+        if (positional || masked) && *cacheable {
+            *cacheable = self.positional_hit_is_cacheable(id);
+        }
+        if positional && self.receive_positional_input_at(id, screen) {
             queue.push(id);
         }
         if n.kind.is_composite() {
-            // ReceivePositionalInputAtSubTree: !Masking || ReceivePositionalInputAt
-            if n.masking && !self.receive_positional_input_at(id, screen) {
-                return false;
+            if masked && !self.receive_positional_input_at(id, screen) {
+                return;
             }
             for c in &n.alive {
                 if self.node(*c).loaded() {
-                    self.build_positional_queue(*c, screen, queue);
+                    self.build_positional_queue(*c, screen, queue, cacheable);
                 }
             }
         }
@@ -1523,7 +1574,6 @@ impl Tree {
             }
             queue.push(id);
         }
-        true
     }
 
     /// The children of `id`, as `InputManager.buildNonPositionalInputQueue` visits them (back to front, not reversed).
@@ -1560,11 +1610,17 @@ impl Tree {
     /// Puts a `KeyBindingContainer`'s bindings on a container.
     pub fn set_key_bindings(&mut self, id: NodeId, set: Option<KeyBindingSet>) {
         assert!(self.node(id).kind.is_composite(), "only containers can have key bindings");
+        self.input_generation += 1;
         self.n(id).key_bindings = set.map(Box::new);
     }
 
     /// Input properties of a node (`HandlePositionalInput`, `RequestsFocus`, ...).
     pub fn set_input(&mut self, id: NodeId, input: InputProps) {
-        self.n(id).input = input;
+        let old = self.node(id).input;
+        if old != input {
+            self.focus_requests = self.focus_requests + usize::from(input.requests_focus && input.propagate_input) - usize::from(old.requests_focus && old.propagate_input);
+            self.input_generation += 1;
+            self.n(id).input = input;
+        }
     }
 }

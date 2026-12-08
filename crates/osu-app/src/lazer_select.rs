@@ -493,8 +493,8 @@ pub struct LazerSelect {
     stars_shown: std::collections::HashSet<(u32, u16)>,
     /// what the last `tick_stars` looked at: the cache's generation, the mods, the difficulties on show and the selected one
     stars_seen: Option<StarsSeen>,
-    /// the mod presets were read (on the first open of the mod select: the copy of lazer's database costs a moment)
-    presets_loaded: bool,
+    /// Local edits to preserve until the background Realm read is available.
+    own_presets_while_loading: Option<Vec<osu_lazer::mod_select::presets::ModPreset>>,
 }
 
 type StarsSeen = (u64, osu_library::ModsKey, Vec<(u32, u16)>, Option<(u32, u16)>);
@@ -563,13 +563,19 @@ impl LazerSelect {
             mods_now: (osu_pp::Mods::NOMOD, false),
             stars_shown: std::collections::HashSet::new(),
             stars_seen: None,
-            presets_loaded: false,
+            own_presets_while_loading: Some(crate::mod_presets::without_fun_mods(crate::mod_presets::load_own())),
         };
         // lazer's main menu does not blur the beatmap's picture
         s.menu_bg.set_blur(0.0);
         s.follow_settings();
         s.install_loader();
         s.host.set_options_caps(OPTIONS_CAPS);
+        s.refresh_lazer_presets();
+        if let Some(own) = &s.own_presets_while_loading {
+            s.host.set_presets(own.clone());
+        }
+        let map = s.mods_map();
+        s.host.prepare_mods(map);
         s
     }
 
@@ -696,14 +702,24 @@ impl LazerSelect {
         }
     }
 
+    fn refresh_lazer_presets(&mut self) {
+        if let Some(lazer) = crate::mod_presets::cached_lazer()
+            && let Some(mut own) = self.own_presets_while_loading.take()
+        {
+            own.extend_from_slice(lazer);
+            self.host.set_presets(own);
+        }
+    }
+
     /// Opens lazer's mod select with the mods the practice `options` stand for.
     pub fn open_mods(&mut self, options: &osu_menu::PlayOptions) {
+        if self.host.mods_open() {
+            return;
+        }
+        crate::mod_presets::warm_up();
+        self.refresh_lazer_presets();
         let mods = crate::lazer_mods::mods_from_options(options);
         let map = self.mods_map();
-        if !self.presets_loaded {
-            self.presets_loaded = true;
-            self.host.set_presets(crate::mod_presets::load_all());
-        }
         self.host.open_mods(&mods, map);
     }
 
@@ -791,6 +807,13 @@ impl LazerSelect {
         self.host.cursor_rotation = crate::settings::cursor_rotation();
         self.bg.pump_host(host, dt);
         let events = self.host.frame(now);
+        if let Some(own) = &mut self.own_presets_while_loading {
+            for event in &events {
+                if let HostEvent::PresetsChanged(presets) = event {
+                    own.clone_from(presets);
+                }
+            }
+        }
         self.tick_stars();
         if let Some(t) = track_ms {
             let m = self.map.borrow();
@@ -1011,6 +1034,23 @@ pub fn draw_practice_line(scene: &mut Scene, line: &str, w: f32, h: f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "font loading timing with local resources"]
+    fn overlay_fonts_timing() {
+        let assets = crate::skin::asset_dir().expect("local assets");
+        let first = std::time::Instant::now();
+        let cold = super::read_fonts(&assets).unwrap();
+        let cold_ms = first.elapsed().as_secs_f64() * 1000.0;
+        let warm = std::time::Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(super::read_fonts(&assets).unwrap());
+        }
+        let warm_us = warm.elapsed().as_secs_f64() * 1000.0;
+        let cached = super::read_fonts(&assets).unwrap();
+        assert!(cold.font_names().eq(cached.font_names()));
+        println!("overlay fonts: {cold_ms:.2} ms initial store, {warm_us:.2} us cached store");
+    }
+
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
     use super::*;
     use osu_lazer::song_select::carousel::Carousel;

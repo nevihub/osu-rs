@@ -17,6 +17,46 @@ fn easings_start_at_zero_and_end_at_one() {
 }
 
 #[test]
+fn releasing_a_press_does_not_reach_a_reused_node_slot() {
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(100.0, 100.0));
+    let add_row = |tree: &mut Tree| {
+        let row = tree.add(root, Kind::Box);
+        tree.set_size(row, v2(100.0, 100.0));
+        tree.set_input(row, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        tree.update();
+        row
+    };
+
+    let old = add_row(&mut tree);
+    let mut input = InputManager::new();
+    input.set_handler(old, Box::new(|_, _, e| matches!(e.kind, EventKind::MouseDown { .. })));
+    input.update(&mut tree, 0.0, &[Input::MouseMove(v2(20.0, 20.0)), Input::MouseButton(MouseButton::Left, true)]);
+
+    tree.remove(old);
+    let replacement = add_row(&mut tree);
+    assert_eq!(old, replacement);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = events.clone();
+    input.set_handler(replacement, Box::new(move |_, _, e| {
+        match e.kind {
+            EventKind::MouseUp { .. } => recorded.borrow_mut().push("release"),
+            EventKind::Click { .. } => recorded.borrow_mut().push("click"),
+            _ => return false,
+        }
+        true
+    }));
+    input.update(&mut tree, 20.0, &[Input::MouseButton(MouseButton::Left, false)]);
+    assert!(events.borrow().is_empty());
+
+    input.update(&mut tree, 400.0, &[Input::MouseButton(MouseButton::Left, true), Input::MouseButton(MouseButton::Left, false)]);
+    assert_eq!(*events.borrow(), ["release", "click"]);
+}
+
+#[test]
 fn contains_follows_rotation_and_scale() {
     let mut tree = Tree::new();
     let root = tree.root();
@@ -285,4 +325,126 @@ fn masked_away_flag_follows_a_growing_masking_ancestor() {
     tree.set_height(menu, 0.0);
     tree.update();
     assert!(tree.is_masked_away(row), "and masked away again when the menu shrinks");
+}
+
+#[test]
+#[ignore = "stationary input timing"]
+fn stationary_input_timing() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(1280.0, 720.0));
+    for i in 0..1500 {
+        let n = tree.add(root, Kind::Box);
+        tree.set_size(n, v2(16.0, 16.0));
+        tree.set_position(n, v2((i % 60) as f32 * 20.0, (i / 60) as f32 * 20.0));
+        tree.set_input(n, InputProps { handle_positional_input: true, handle_non_positional_input: true, ..InputProps::DEFAULT });
+    }
+    tree.update();
+    let mut input = InputManager::new();
+    input.update(&mut tree, 0.0, &[Input::MouseMove(v2(3.0, 3.0))]);
+    let start = std::time::Instant::now();
+    for i in 1..=20_000 {
+        input.update(&mut tree, f64::from(i), &[]);
+    }
+    println!("stationary input: {:.3} us/frame", start.elapsed().as_secs_f64() * 50.0);
+    assert_eq!(input.hovered().len(), 1);
+}
+
+#[test]
+fn stationary_pointer_refreshes_on_hover_and_focus_changes() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(200.0, 100.0));
+    let first = tree.add(root, Kind::Box);
+    let second = tree.add(root, Kind::Box);
+    let props = InputProps {
+        handle_positional_input: true,
+        handle_non_positional_input: true,
+        accepts_focus: true,
+        ..InputProps::DEFAULT
+    };
+    for id in [first, second] {
+        tree.set_size(id, v2(30.0, 30.0));
+        tree.set_input(id, props);
+    }
+    tree.set_x(second, 60.0);
+    tree.update();
+
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut input = InputManager::new();
+    for id in [first, second] {
+        let events = events.clone();
+        input.set_handler(id, Box::new(move |_, _, e| {
+            events.borrow_mut().push((id, e.kind.name()));
+            true
+        }));
+    }
+
+    input.update(&mut tree, 1.0, &[Input::MouseMove(v2(15.0, 15.0))]);
+    events.borrow_mut().clear();
+    input.update(&mut tree, 2.0, &[]);
+    assert!(events.borrow().is_empty());
+    assert_eq!(input.hovered(), [first]);
+    assert_eq!(input.focused(), None);
+
+    tree.set_x(second, 0.0);
+    tree.set_input(second, InputProps { requests_focus: true, ..props });
+    tree.update();
+    input.update(&mut tree, 3.0, &[]);
+    assert_eq!(*events.borrow(), [(second, "Hover"), (first, "HoverLost"), (second, "Focus")]);
+    assert_eq!(input.focused(), Some(second));
+
+    let active = std::rc::Rc::new(std::cell::Cell::new(true));
+    let hit = tree.register_hit_fn({
+        let active = active.clone();
+        move |_, _, _| active.get()
+    });
+    tree.set_hit_test(second, HitTest::Custom(hit));
+    input.update(&mut tree, 4.0, &[]);
+    events.borrow_mut().clear();
+    active.set(false);
+    input.update(&mut tree, 5.0, &[]);
+    assert_eq!(*events.borrow(), [(first, "Hover"), (second, "HoverLost")]);
+
+    tree.remove(second);
+    input.update(&mut tree, 6.0, &[]);
+    assert_eq!(input.focused(), None);
+    assert_eq!(input.hovered(), [first]);
+}
+
+#[test]
+fn stationary_pointer_refreshes_when_a_delegated_target_is_attached() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(200.0, 100.0));
+    let parent = tree.add(root, Kind::Container);
+    tree.set_x(parent, 60.0);
+    let target = tree.new_detached(Kind::Box);
+    tree.set_size(target, v2(30.0, 30.0));
+    let delegate = tree.add(root, Kind::Box);
+    tree.set_input(delegate, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    tree.set_hit_test(delegate, HitTest::Delegate(target));
+    tree.update();
+
+    let mut input = InputManager::new();
+    input.update(&mut tree, 1.0, &[Input::MouseMove(v2(65.0, 15.0))]);
+    assert!(input.hovered().is_empty());
+
+    tree.attach(parent, target);
+    // An attached delegate target changes coordinates even before its parent checks child lifetime.
+    assert!(tree.receive_positional_input_at(delegate, v2(65.0, 15.0)));
+    input.update(&mut tree, 2.0, &[]);
+    assert_eq!(input.hovered(), [delegate]);
+
+    tree.set_padding(parent, MarginPadding { left: 40.0, ..MarginPadding::ZERO });
+    input.update(&mut tree, 3.0, &[]);
+    assert!(input.hovered().is_empty(), "the target moved while it was outside the alive list");
+
+    tree.set_padding(parent, MarginPadding::ZERO);
+    input.update(&mut tree, 4.0, &[]);
+    assert_eq!(input.hovered(), [delegate]);
+
+    tree.detach(target);
+    input.update(&mut tree, 5.0, &[]);
+    assert!(input.hovered().is_empty());
 }

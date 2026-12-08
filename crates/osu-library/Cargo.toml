@@ -13,6 +13,9 @@ md5 = { workspace = true }
 osu-pp = { path = "../osu-pp" }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 # Exact (correctly rounded) float parsing, so the oracle compare is bit-exact; the library itself keeps the fast parser.

@@ -128,6 +128,12 @@ impl PresetColumn {
 
     /// `asyncLoadPanels`: the panels for `presets` (best loaded at once here), the column wide when there are any.
     pub(super) fn set_presets(&mut self, tree: &mut Tree, input: &mut InputManager, presets: Vec<ModPreset>) {
+        // Drop any command that still points into the outgoing list.
+        if self.menu_target.take().is_some() {
+            self.menu.take_chosen();
+            self.menu.show(tree, input, Vec2::ZERO, &[]);
+            self.menu.update(tree);
+        }
         for e in self.entries.drain(..) {
             tree.remove(e.panel.root);
         }

@@ -127,19 +127,15 @@ pub fn load_fonts(assets: &Path) -> FontStore {
 
 /// `load_fonts` for a caller that reports a missing font instead of stopping.
 pub fn try_load_fonts(assets: &Path) -> Result<FontStore, String> {
-    let mut fonts = FontStore::new(100.0);
-    // framework: Game.cs `addFont(Fonts, Resources, "Fonts/FontAwesome5/FontAwesome-Solid"|"-Regular"|"-Brands")` come before lazer's fonts: a glyph the text's
-    // own font lacks (`TextFlowContainer.AddIcon` is a text with the icon's character) is found there, as `FontStore.Get(null, character)` does
-    for family in ["FontAwesome-Solid", "FontAwesome-Regular", "FontAwesome-Brands"] {
-        let stem = format!("osu.Framework.Resources.Fonts.FontAwesome5.{family}");
-        let fnt = std::fs::read(assets.join(format!("{stem}.fnt"))).map_err(|e| format!("{stem}.fnt: {e}"))?;
-        let mut pages = Vec::new();
-        while let Ok(b) = std::fs::read(assets.join(format!("{stem}_{}.png", pages.len()))) {
-            pages.push(b);
-        }
-        let refs: Vec<&[u8]> = pages.iter().map(Vec::as_slice).collect();
-        fonts.add_font(&format!("Fonts/FontAwesome5/{family}"), &fnt, &refs).map_err(|e| e.to_string())?;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(PathBuf, osu_render::WeakFontStore)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(fonts) = cache.as_ref().filter(|(path, _)| path == assets).and_then(|(_, fonts)| fonts.upgrade()) {
+        return Ok(fonts);
     }
+    // Game.cs adds FontAwesome before lazer's fonts, also used by text fallback.
+    let mut fonts = osu_ui::icons::font_awesome_store(assets)?;
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
         fonts.add_font_files(assets, &format!("Fonts.Torus.Torus-{w}")).map_err(|e| e.to_string())?;
         fonts.add_font_files(assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).map_err(|e| e.to_string())?;
@@ -155,5 +151,6 @@ pub fn try_load_fonts(assets: &Path) -> Result<FontStore, String> {
     for w in ["Light", "Bold", "Black"] {
         fonts.add_font_files(assets, &format!("Fonts.Venera.Venera-{w}")).map_err(|e| e.to_string())?;
     }
+    *cache = Some((assets.to_path_buf(), fonts.downgrade()));
     Ok(fonts)
 }

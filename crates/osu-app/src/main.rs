@@ -31,7 +31,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(args) {
+    let result = run(args);
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("osu-app: {msg}");
@@ -47,6 +48,8 @@ fn run(mut args: args::Args) -> Result<(), String> {
         eprintln!("import: handed to the running game");
         return Ok(());
     }
+    #[cfg(windows)]
+    osu_library::clean_abandoned_realm_copies();
     // A start that opens a window arms the crash guard before the GPU is touched: a marker from a start that never
     // reached its first frame makes Auto use DX12.
     if !(args.list_only || args.offscreen() || args.sound_report) {
@@ -80,6 +83,12 @@ fn run(mut args: args::Args) -> Result<(), String> {
         let files: Vec<std::path::PathBuf> = words.iter().map(std::path::PathBuf::from).collect();
         let out = osu_app::dropped::import_all(&files, || loader::open_library(&args), osu_app::own_skins::dir().as_deref());
         eprintln!("import: {}", out.message);
+    }
+    if !(args.list_only || args.offscreen() || args.sound_report)
+        && osu_app::settings::presentation() == osu_app::settings::Presentation::Lazer
+    {
+        osu_app::mod_presets::warm_up();
+        osu_app::lazer_settings::warm_up();
     }
     if args.words.is_empty() && args.osz.is_none() && args.osu.is_none() {
         // The song menu will open a window: start the GPU, the fonts and the skin pictures now, beside the library open.

@@ -831,6 +831,21 @@ pub(crate) struct SkinRow {
 
 /// Every skin of `client.realm`, in object-key order.
 ///
+/// Skin names in the same object-key order as the full index.
+pub(crate) fn read_skin_names(file: &[u8]) -> R<Vec<String>> {
+    let db = Db::open(file)?;
+    let skins = db.table("class_Skin")?;
+    let name = skins.col("Name", T_STRING, false, None)?;
+    let mut out = Vec::with_capacity(skins.rows());
+    for (i, leaf) in skins.leaves.iter().enumerate() {
+        let names = skins.strings(i, name)?;
+        for row in 0..leaf.rows {
+            out.push(names.string(row)?);
+        }
+    }
+    Ok(out)
+}
+
 /// lazer: SkinIndexCommand.cs build (tools/lazer-oracle): `Skin` rows with `ID`, `Name`, `Creator`, `Protected`,
 /// `DeletePending`, `InstantiationInfo` and the `Files` list of `RealmNamedFileUsage` (`Filename`, `File.Hash`).
 pub(crate) fn read_skins(file: &[u8]) -> R<Vec<SkinRow>> {

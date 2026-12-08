@@ -306,6 +306,8 @@ pub struct HitObjectInfo {
 }
 
 pub struct Node {
+    /// The tree's input generation when this slot was allocated.
+    pub(crate) input_birth: u64,
     pub kind: Kind,
     pub name: String,
     /// The C# class name the oracle writes as `type` when it is not the one of `kind` (`OsuSpriteText`, `GridContainer`, ...). Set it
@@ -474,6 +476,7 @@ pub struct Node {
 impl Node {
     pub(crate) fn new(kind: Kind) -> Node {
         Node {
+            input_birth: 0,
             kind,
             name: String::new(),
             type_name: None,

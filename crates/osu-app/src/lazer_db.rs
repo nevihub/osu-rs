@@ -115,6 +115,51 @@ pub fn skin_index_in(data_dir: Option<&Path>) -> Result<Arc<SkinIndex>, String> 
     }
 }
 
+type SkinNamesCache = Mutex<Option<(Stamp, Vec<String>)>>;
+
+fn cached_skin_names(cache: &SkinNamesCache, path: &Path, load: impl FnOnce() -> Result<Vec<String>, String>) -> Result<Vec<String>, String> {
+    let stamp = stamp_of(path);
+    let mut slot = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached, names)) = slot.as_ref()
+        && *cached == stamp
+        && stamp.2.is_some()
+    {
+        return Ok(names.clone());
+    }
+    let names = load()?;
+    *slot = Some((stamp, names.clone()));
+    Ok(names)
+}
+
+/// The dropdown only needs names. The gameplay skin loader maintains its own full index.
+pub(crate) fn skin_names() -> Vec<String> {
+    static DATABASE_NAMES: SkinNamesCache = Mutex::new(None);
+    static JSON_NAMES: SkinNamesCache = Mutex::new(None);
+    let data_dir = osu_library::find_lazer_data_dir();
+    if let Some(dir) = &data_dir {
+        let path = dir.join("client.realm");
+        match cached_skin_names(&DATABASE_NAMES, &path, || osu_library::read_lazer_skin_names(dir).map_err(|e| e.to_string())) {
+            Ok(names) => return names,
+            Err(e) => crate::diag_warn!("skins: cannot read lazer's skin names ({e}); trying skins.json"),
+        }
+    }
+    match crate::paths::skin_index() {
+        Ok(path) => match cached_skin_names(&JSON_NAMES, &path, || SkinIndex::load(&path).map(names_from_index).map_err(|e| e.to_string())) {
+            Ok(names) => names,
+            Err(e) => {
+                crate::diag_warn!("skins: {e}");
+                Vec::new()
+            }
+        },
+        Err(_) if data_dir.is_none() => names_from_index(builtin_index()),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn names_from_index(index: SkinIndex) -> Vec<String> {
+    index.skins.into_iter().map(|skin| skin.name).collect()
+}
+
 /// The same offsets as `offsets.json`, from the database.
 pub fn offsets_from_database(d: &osu_library::LazerOffsets) -> crate::offsets::LazerOffsets {
     crate::offsets::LazerOffsets {
@@ -293,6 +338,22 @@ pub fn lazer_offsets_in(data_dir: Option<&Path>) -> (crate::offsets::LazerOffset
 mod tests {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
     use super::*;
+
+    #[test]
+    fn skin_dropdown_names_refresh_when_source_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("skin-names");
+        let cache = Mutex::new(None);
+        let read = || cached_skin_names(&cache, &path, || {
+            std::fs::read_to_string(&path).map(|name| vec![name]).map_err(|e| e.to_string())
+        });
+
+        std::fs::write(&path, "first").unwrap();
+        assert_eq!(read().unwrap(), ["first"]);
+        assert_eq!(cached_skin_names(&cache, &path, || panic!("unchanged source")).unwrap(), ["first"]);
+        std::fs::write(&path, "second skin").unwrap();
+        assert_eq!(read().unwrap(), ["second skin"]);
+    }
 
     /// The index made from the database is the index `skins.json` gives, entry by entry.
     #[test]

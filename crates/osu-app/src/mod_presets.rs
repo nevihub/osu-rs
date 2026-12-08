@@ -5,6 +5,8 @@
 
 use osu_lazer::mod_select::presets::{lazer_preset, own_presets_from_json, own_presets_to_json, ModPreset};
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Where osu-rs's own presets are: beside the settings file, `None` for a test binary with no settings file.
 pub fn own_file() -> Option<PathBuf> {
@@ -30,23 +32,58 @@ pub fn save_own(presets: &[ModPreset]) {
     }
 }
 
-/// lazer's osu!standard presets of the user's database (read only; none when there is no lazer data or it cannot be read).
-pub fn load_lazer() -> Vec<ModPreset> {
-    let Some(dir) = osu_library::find_lazer_data_dir() else { return Vec::new() };
+/// lazer's osu!standard presets, read only from a temporary database copy.
+fn load_lazer() -> Option<Vec<ModPreset>> {
+    let dir = osu_library::find_lazer_data_dir()?;
     match osu_library::read_lazer_mod_presets(&dir, "osu") {
-        Ok(rows) => rows.iter().filter_map(|r| lazer_preset(&r.name, &r.description, &r.mods_json)).collect(),
+        Ok(rows) => Some(rows.iter().filter_map(|r| lazer_preset(&r.name, &r.description, &r.mods_json)).collect()),
         Err(e) => {
             crate::diag_warn!("mod presets: {e}");
-            Vec::new()
+            None
         }
     }
 }
 
-/// Both lists together, as the column shows them (it sorts them by name).
-pub fn load_all() -> Vec<ModPreset> {
-    let mut all = load_lazer();
-    all.extend(load_own());
-    without_fun_mods(all)
+struct PresetCache {
+    ready: OnceLock<Vec<ModPreset>>,
+    loading: AtomicBool,
+}
+
+impl PresetCache {
+    const fn new() -> Self {
+        Self { ready: OnceLock::new(), loading: AtomicBool::new(false) }
+    }
+
+    fn start(&'static self, load: impl FnOnce() -> Option<Vec<ModPreset>> + Send + 'static) -> Option<std::thread::JoinHandle<()>> {
+        if self.ready.get().is_some() || self.loading.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        match std::thread::Builder::new().name("lazer-mod-presets".into()).spawn(move || {
+            if self.ready.get().is_none()
+                && let Some(presets) = load()
+            {
+                let _ = self.ready.set(without_fun_mods(presets));
+            }
+            self.loading.store(false, Ordering::Release);
+        }) {
+            Ok(worker) => Some(worker),
+            Err(e) => {
+                self.loading.store(false, Ordering::Release);
+                crate::diag_warn!("mod presets worker: {e}");
+                None
+            }
+        }
+    }
+}
+
+static LAZER_PRESETS: PresetCache = PresetCache::new();
+
+pub fn warm_up() {
+    LAZER_PRESETS.start(load_lazer);
+}
+
+pub(crate) fn cached_lazer() -> Option<&'static [ModPreset]> {
+    LAZER_PRESETS.ready.get().map(Vec::as_slice)
 }
 
 /// osu-rs: a preset loses its Fun mods (user decision 2026-12-07: a practice client has none), and one left with no mod is dropped.
@@ -66,6 +103,51 @@ mod tests {
     use super::*;
     use osu_lazer::mod_select::model::{Mod, ModDef};
     use osu_lazer::mod_select::presets::PresetSource;
+
+    #[test]
+    fn failed_preset_warmup_can_retry_on_open() {
+        static CACHE: PresetCache = PresetCache::new();
+        CACHE.start(|| None).unwrap().join().unwrap();
+        assert!(CACHE.ready.get().is_none());
+        CACHE.start(|| Some(vec![preset("recovered", &["HD"])])).unwrap().join().unwrap();
+        assert_eq!(CACHE.ready.get().unwrap()[0].name, "recovered");
+        assert!(CACHE.start(|| panic!("successful reads are cached")).is_none());
+    }
+
+    #[test]
+    #[ignore = "mod select timings with local resources"]
+    fn mod_open_timing() {
+        use osu_lazer::mod_select::footer::MapInfo;
+        use osu_lazer::song_select::host::SongSelectHost;
+        use std::time::Instant;
+        let assets = crate::skin::asset_dir().expect("local resources");
+        let fonts = crate::lazer_select::read_fonts(&assets).unwrap();
+        let make_host = || SongSelectHost::new(fonts.clone(), &assets, [1280.0, 720.0], Vec::new());
+        let map = MapInfo { stars: 0.0, bpm: 0.0, cs: 5.0, ar: 5.0, od: 5.0, hp: 5.0 };
+        let mut cold = make_host();
+        cold.frame(0.0);
+        let start = Instant::now();
+        let presets = without_fun_mods(load_lazer().unwrap_or_default().into_iter().chain(load_own()).collect());
+        cold.set_presets(presets.clone());
+        cold.open_mods(&[], map);
+        let cold_open = start.elapsed();
+        let start = Instant::now();
+        cold.frame(16.0);
+        let cold_frame = start.elapsed();
+
+        let mut warm = make_host();
+        warm.set_presets(presets);
+        warm.prepare_mods(map);
+        warm.frame(0.0);
+        let start = Instant::now();
+        warm.open_mods(&[], map);
+        let warm_open = start.elapsed();
+        let start = Instant::now();
+        warm.frame(16.0);
+        let warm_frame = start.elapsed();
+        assert!(cold.mods_open() && warm.mods_open());
+        println!("mod open: {:.2} -> {:.2} ms; first frame {:.2} -> {:.2} ms", cold_open.as_secs_f64() * 1000.0, warm_open.as_secs_f64() * 1000.0, cold_frame.as_secs_f64() * 1000.0, warm_frame.as_secs_f64() * 1000.0);
+    }
 
     fn preset(name: &str, codes: &[&str]) -> ModPreset {
         ModPreset {

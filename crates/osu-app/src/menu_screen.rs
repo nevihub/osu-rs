@@ -2153,7 +2153,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if let Some(e) = self.preview.engine.as_ref() {
             crate::hub::feed_audio(e, e.clock().now_ms(), 1.0, e.is_playing());
         }
-        crate::hub::paint_host(&mut self.scene, host);
+        crate::hub::paint_host(&mut self.scene, host, true);
         match host {
             RenderHost::Direct(r) => {
                 let image = image.expect("acquired frame on direct path");

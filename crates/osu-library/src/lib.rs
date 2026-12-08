@@ -21,8 +21,10 @@ mod stars;
 
 pub use cache::default_cache_dir;
 pub use error::LibraryError;
+#[cfg(windows)]
+pub use lazer_data::clean_abandoned_realm_copies;
 pub use lazer_data::{
-    find_lazer_data_dir, lazer_data_dir_in, read_ini_allowlisted, read_lazer_mod_presets, read_lazer_offsets, read_lazer_scores, read_lazer_skins, LazerModPreset, LazerOffsets, LazerScore,
+    find_lazer_data_dir, lazer_data_dir_in, read_ini_allowlisted, read_lazer_mod_presets, read_lazer_offsets, read_lazer_scores, read_lazer_skin_names, read_lazer_skins, LazerModPreset, LazerOffsets, LazerScore,
     LazerSkin, LazerSkins,
 };
 pub use mod_stars::{ModStarCache, ModsKey, Rated, Wanted, DIFFICULTY_CALCULATION_DEBOUNCE};

@@ -350,16 +350,19 @@ impl SongSelectHost {
 
     // ---- the mod select ----
 
-    /// Opens lazer's mod select with `mods` selected; `map` gives the footer's numbers. Built on the first call.
-    // shortcut: the overlay (1300 nodes) is built when first opened, which costs one frame of a few tens of ms; build it at start-up
-    // in the background when that hitch matters
-    pub fn open_mods(&mut self, mods: &[Mod], map: MapInfo) {
+    /// Builds the hidden mod overlay during song-select setup.
+    pub fn prepare_mods(&mut self, map: MapInfo) {
         if self.mods.is_none() {
             let env = ModSelectEnv::load(&self.assets, self.playback.clone(), self.circulars.clone());
             let mut layer = ModsLayer::build(&mut self.tree, &mut self.input, self.mods_node, self.footer.root, env, map);
             layer.set_presets(&mut self.tree, &mut self.input, self.presets.clone());
             self.mods = Some(layer);
         }
+    }
+
+    /// Opens lazer's mod select with `mods` selected; `map` gives the footer's numbers.
+    pub fn open_mods(&mut self, mods: &[Mod], map: MapInfo) {
+        self.prepare_mods(map);
         // lazer: ShearedOverlayContainer.PopIn -> ScreenFooter.RegisterActiveOverlayContainer (the buttons after Mods slide away)
         let footer_delay = self.footer.register_active_overlay(&mut self.tree);
         if let Some(m) = self.mods.as_mut() {
@@ -415,8 +418,11 @@ impl SongSelectHost {
         out.extend(samples.into_iter().map(popover_sample));
     }
 
-    /// The mod presets the mod select's preset column lists: lazer's (read-only) and osu-rs's own.
+    /// Sets the list before opening. Open context menus address the rows by index.
     pub fn set_presets(&mut self, presets: Vec<crate::mod_select::presets::ModPreset>) {
+        if self.mods_open() {
+            return;
+        }
         self.presets = presets;
         if let Some(m) = self.mods.as_mut() {
             m.set_presets(&mut self.tree, &mut self.input, self.presets.clone());

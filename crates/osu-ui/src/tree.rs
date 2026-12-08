@@ -21,6 +21,10 @@ use osu_render::FontStore;
 type HitFn = Box<dyn Fn(&Tree, NodeId, Vec2) -> bool>;
 
 pub struct Tree {
+    pub(crate) input_id: u64,
+    pub(crate) input_generation: u64,
+    /// Detached nodes are included; this makes zero a cheap, conservative test.
+    pub(crate) focus_requests: usize,
     pub(crate) nodes: Vec<Node>,
     free: Vec<u32>,
     clocks: Vec<f64>,
@@ -98,7 +102,11 @@ impl Tree {
         root.ever_alive = true;
         let mut root_hot = Hot::new(false);
         root_hot.set_alive(true);
+        static NEXT_INPUT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Tree {
+            input_id: NEXT_INPUT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            input_generation: 0,
+            focus_requests: 0,
             nodes: vec![root],
             hot: vec![root_hot],
             draw_cache: vec![CachedDraw::INITIAL],
@@ -243,7 +251,9 @@ impl Tree {
 
     /// A new node of `kind` in a free slot, with no parent.
     pub(crate) fn alloc_node(&mut self, kind: Kind, depth: f32) -> NodeId {
+        self.input_generation += 1;
         let mut node = Node::new(kind);
+        node.input_birth = self.input_generation;
         node.depth = depth;
         let hot = Hot::new(!kind.is_composite());
         if let Some(i) = self.free.pop() {
@@ -293,6 +303,7 @@ impl Tree {
     }
 
     pub(crate) fn add_internal(&mut self, parent: NodeId, child: NodeId) {
+        self.input_generation += 1;
         let p = &mut self.nodes[parent.0 as usize];
         p.next_child_id += 1;
         let child_id = p.next_child_id;
@@ -362,6 +373,7 @@ impl Tree {
     /// The bookkeeping of a child that left its parent's `children` and `alive` lists (`RemoveInternal`: `Parent = null`,
     /// `IsAlive = false`); the subtree stays as it is.
     pub(crate) fn unlink(&mut self, parent: NodeId, child: NodeId) {
+        self.input_generation += 1;
         let b = self.hot[child.0 as usize].busy;
         if b != 0 {
             self.busy_adjust(parent, (b as i32).wrapping_neg());
@@ -384,10 +396,13 @@ impl Tree {
     }
 
     pub(crate) fn free_subtree(&mut self, id: NodeId) {
+        self.input_generation += 1;
         let kids = std::mem::take(&mut self.nodes[id.0 as usize].children);
         for k in kids {
             self.free_subtree(k);
         }
+        let input = self.node(id).input;
+        self.focus_requests -= usize::from(input.requests_focus && input.propagate_input);
         self.nodes[id.0 as usize] = Node::new(Kind::Container);
         let mut h = Hot::new(false);
         h.set_present(false);
@@ -427,11 +442,13 @@ impl Tree {
     }
 
     fn insert_sorted_children(&mut self, parent: NodeId, child: NodeId) {
+        self.input_generation += 1;
         let pos = self.nodes[parent.0 as usize].children.partition_point(|c| self.before(*c, child));
         self.nodes[parent.0 as usize].children.insert(pos, child);
     }
 
     fn insert_alive(&mut self, parent: NodeId, child: NodeId) {
+        self.input_generation += 1;
         let pos = self.nodes[parent.0 as usize].alive.partition_point(|c| self.before(*c, child));
         self.nodes[parent.0 as usize].alive.insert(pos, child);
     }
@@ -778,9 +795,13 @@ impl Tree {
     }
     pub fn set_lifetime(&mut self, id: NodeId, start: f64, end: f64) {
         let n = self.n(id);
+        if n.lifetime_start == start && n.lifetime_end == end {
+            return;
+        }
         let was_timed = n.lifetime_start != f64::MIN || n.lifetime_end != f64::MAX;
         n.lifetime_start = start;
         n.lifetime_end = end;
+        self.input_generation += 1;
         let is_timed = start != f64::MIN || end != f64::MAX;
         if let Some(p) = self.nodes[id.0 as usize].parent {
             if was_timed != is_timed {
@@ -826,6 +847,10 @@ impl Tree {
         self.n(id).auto_size_easing = easing;
     }
     pub fn set_masking(&mut self, id: NodeId, m: bool) {
+        if self.node(id).masking == m {
+            return;
+        }
+        self.input_generation += 1;
         self.n(id).masking = m;
         self.sync_cflags(id);
         self.inv_geo(id);
@@ -836,6 +861,7 @@ impl Tree {
             return;
         }
         n.corner_radius = r;
+        self.input_generation += 1;
         self.inv_geo(id);
         // CompositeDrawable.BoundingBox grows with the radius
         self.child_changed(id, None);
@@ -848,6 +874,10 @@ impl Tree {
     }
     pub fn set_corner_exponent(&mut self, id: NodeId, e: f32) {
         assert!(e > 0.0 && e <= 10.0, "CornerExponent may not be <=0 or >10 for numerical correctness.");
+        if self.node(id).corner_exponent == e {
+            return;
+        }
+        self.input_generation += 1;
         self.n(id).corner_exponent = e;
         self.inv_geo(id);
     }
@@ -1858,7 +1888,10 @@ impl Tree {
 
     /// Sets what `ReceivePositionalInputAt` does for `id` (the default is `Contains`). Cheap: call it whenever the margin changes.
     pub fn set_hit_test(&mut self, id: NodeId, hit_test: HitTest) {
-        self.n(id).hit_test = hit_test;
+        if self.node(id).hit_test != hit_test {
+            self.input_generation += 1;
+            self.n(id).hit_test = hit_test;
+        }
     }
 
     /// Registers an owner-supplied `ReceivePositionalInputAt` for `HitTest::Custom`.
@@ -1979,6 +2012,7 @@ impl Tree {
 
     /// `loadComplete` of `id`, then of every alive child of it while it is present.
     fn make_loaded(&mut self, id: NodeId) {
+        self.input_generation += 1;
         self.nodes[id.0 as usize].load_state = LoadState::Loaded;
         if !self.nodes[id.0 as usize].is_present() {
             return;
@@ -2124,6 +2158,7 @@ impl Tree {
             i += 1;
         }
         if changed {
+            self.input_generation += 1;
             // FlowContainer.UpdateChildrenLife -> InvalidateLayout; the auto size follows the alive children
             // (`Invalidate(Invalidation.Presence, InvalidationSource.Child)` of MakeChildAlive / MakeChildDead)
             self.mark_layout(id);

@@ -155,6 +155,43 @@ fn preset_panels_select_add_and_delete() {
     assert_eq!(find(&h.tree, h.tree.root(), "ModPresetPanel").len(), 2);
 }
 
+#[test]
+fn late_presets_cannot_retarget_an_open_delete_menu() {
+    let Some(mut h) = host() else { return };
+    let make = |name| lazer_preset(name, "", r#"[{"acronym":"HD"}]"#).unwrap();
+    let own = |name| ModPreset { source: PresetSource::Own, ..make(name) };
+    let (beta, zulu) = (own("Beta"), own("Zulu"));
+    h.set_presets(vec![beta.clone(), zulu.clone()]);
+    let mut t = 0.0;
+    run(&mut h, &mut t, 500.0);
+    h.open_mods(&[], ORACLE_MAP);
+    run(&mut h, &mut t, 2500.0);
+
+    let row = panel_of(&h, "Zulu");
+    click(&mut h, &mut t, row, MouseButton::Right);
+    let delete = find(&h.tree, h.tree.root(), "DrawableOsuMenuItem")[1];
+    assert_eq!(text_of(&h.tree, delete), ["Delete"]);
+
+    // A background load returns a read-only preset that would shift both own rows.
+    h.set_presets(vec![beta.clone(), zulu, make("Alpha")]);
+    run(&mut h, &mut t, 40.0);
+    assert_eq!(find(&h.tree, h.tree.root(), "ModPresetPanel").len(), 2);
+    let events = click(&mut h, &mut t, delete, MouseButton::Left);
+    assert_eq!(own_names(&events), Some(vec!["Beta".into()]));
+
+    let row = panel_of(&h, "Beta");
+    click(&mut h, &mut t, row, MouseButton::Right);
+    assert_eq!(find(&h.tree, h.tree.root(), "DrawableOsuMenuItem").len(), 2);
+    h.close_mods();
+    h.set_presets(vec![beta, make("Alpha")]);
+    h.open_mods(&[], ORACLE_MAP);
+    run(&mut h, &mut t, 2500.0);
+    panel_of(&h, "Alpha");
+    panel_of(&h, "Beta");
+    assert!(find(&h.tree, h.tree.root(), "DrawableOsuMenuItem").is_empty());
+    assert_eq!(find(&h.tree, h.tree.root(), "ModPresetPanel").len(), 2);
+}
+
 /// Escape hides the popover and saves nothing; a name made of blanks cannot be created.
 #[test]
 fn the_add_preset_popover_closes_with_escape() {

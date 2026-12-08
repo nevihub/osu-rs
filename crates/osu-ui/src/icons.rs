@@ -29,6 +29,33 @@ pub mod fa {
     pub const STAR: char = '\u{f005}';
 }
 
+/// Process-wide FontAwesome sources. Each caller keeps its own lazy glyph registration.
+pub fn font_awesome_store(assets: &Path) -> Result<FontStore, String> {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(PathBuf, FontStore)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, fonts)) = cache.as_ref().filter(|(path, _)| path == assets) {
+        return Ok(fonts.clone());
+    }
+    let mut fonts = FontStore::new(100.0);
+    for family in ["FontAwesome-Solid", "FontAwesome-Regular", "FontAwesome-Brands"] {
+        let stem = format!("osu.Framework.Resources.Fonts.FontAwesome5.{family}");
+        let fnt = std::fs::read(assets.join(format!("{stem}.fnt"))).map_err(|e| format!("{stem}.fnt: {e}"))?;
+        let mut pages = Vec::new();
+        for p in 0.. {
+            match std::fs::read(assets.join(format!("{stem}_{p}.png"))) {
+                Ok(b) => pages.push(b),
+                Err(_) => break,
+            }
+        }
+        let refs: Vec<&[u8]> = pages.iter().map(Vec::as_slice).collect();
+        fonts.add_font(&format!("Fonts/FontAwesome5/{family}"), &fnt, &refs).map_err(|e| e.to_string())?;
+    }
+    *cache = Some((assets.to_path_buf(), fonts.clone()));
+    Ok(fonts)
+}
+
 /// framework's `FontStore` for the FontAwesome fonts plus lazer's `OsuIconStore`, as `SpriteIcon` reads them.
 pub struct IconStore {
     fonts: FontStore,
@@ -40,20 +67,7 @@ pub struct IconStore {
 impl IconStore {
     /// Reads `FontAwesome-Solid`, `-Regular` and `-Brands` from the extracted resources in `assets`. A missing font is an error.
     pub fn load(assets: &Path) -> Result<IconStore, String> {
-        let mut fonts = FontStore::new(100.0);
-        for family in ["FontAwesome-Solid", "FontAwesome-Regular", "FontAwesome-Brands"] {
-            let stem = format!("osu.Framework.Resources.Fonts.FontAwesome5.{family}");
-            let fnt = std::fs::read(assets.join(format!("{stem}.fnt"))).map_err(|e| format!("{stem}.fnt: {e}"))?;
-            let mut pages = Vec::new();
-            for p in 0.. {
-                match std::fs::read(assets.join(format!("{stem}_{p}.png"))) {
-                    Ok(b) => pages.push(b),
-                    Err(_) => break,
-                }
-            }
-            let refs: Vec<&[u8]> = pages.iter().map(Vec::as_slice).collect();
-            fonts.add_font(&format!("Fonts/FontAwesome5/{family}"), &fnt, &refs).map_err(|e| e.to_string())?;
-        }
+        let fonts = font_awesome_store(assets)?;
         // lazer: `Fonts.AddStore(new OsuIcon.OsuIconStore(Textures))`, textures from the resource store (scale adjust 2)
         Ok(IconStore { fonts, osu_icons: TextureStore::new(assets, "resources", 2.0), cache: HashMap::new(), osu_cache: HashMap::new() })
     }

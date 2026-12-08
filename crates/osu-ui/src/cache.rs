@@ -123,6 +123,7 @@ impl Tree {
 
     /// `Drawable.DrawInfo` of `id` and of every alive descendant is stale.
     pub(crate) fn inv_di(&mut self, id: NodeId) {
+        self.input_generation += 1;
         // maskingBacking / childMaskingBoundsBacking: DrawInfo
         self.inv_mask(id);
         let h = &mut self.hot[id.0 as usize];
@@ -230,6 +231,8 @@ impl Tree {
     /// The space the children live in (`ChildSize`, `ChildOffset`, `RelativeChildSize/Offset`) changed:
     /// `CompositeDrawable.OnInvalidate` for `Invalidation.DrawSize`.
     pub(crate) fn inv_children_space(&mut self, id: NodeId) {
+        // Delegates can hit an attached child before it joins the alive list.
+        self.input_generation += 1;
         self.size_epoch += 1;
         let mut i = 0;
         while i < self.nodes[id.0 as usize].alive.len() {
@@ -310,6 +313,7 @@ impl Tree {
         if now == self.hot[id.0 as usize].present() {
             return;
         }
+        self.input_generation += 1;
         self.hot[id.0 as usize].set_present(now);
         // Invalidation.Presence
         self.inv_mask_presence(id);
