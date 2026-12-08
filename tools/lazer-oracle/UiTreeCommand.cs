@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -1055,6 +1055,26 @@ namespace LazerOracle
                         ready = () => background.LoadState >= LoadState.Loaded;
                         onStart = () => background.BlurTo(new osuTK.Vector2(sigma), 0);
                         RootDescription = $"Background with {Path.GetFileName(texPath)}, BlurTo({sigma}), colour {grey}";
+                        break;
+                    }
+
+                    case "break-dim":
+                    {
+                        // lazer's BackgroundScreenBeatmap.DimmableBackground (a UserDimContainer) with a white box as its content: `DimLevel` from OsuSetting.DimLevel
+                        // (ORACLE_DIM, default 0.5) and LightenDuringBreaks (ORACLE_LIGHTEN=off turns it off); IsBreakTime goes true at --pause-at (default 1500 ms).
+                        // The dump root is the container, whose `dimContent` child carries the FadeColour(Gray(1 - DimLevel), 800, OutQuint).
+                        double dim = double.Parse(Environment.GetEnvironmentVariable("ORACLE_DIM") ?? "0.5", System.Globalization.CultureInfo.InvariantCulture);
+                        LocalConfig.SetValue(OsuSetting.DimLevel, dim);
+                        LocalConfig.SetValue(OsuSetting.LightenDuringBreaks, !string.Equals(Environment.GetEnvironmentVariable("ORACLE_LIGHTEN"), "off", StringComparison.OrdinalIgnoreCase));
+                        var dimmable = new osu.Game.Screens.Backgrounds.BackgroundScreenBeatmap.DimmableBackground { RelativeSizeAxes = Axes.Both };
+                        dimmable.Add(new osu.Framework.Graphics.Shapes.Box { RelativeSizeAxes = Axes.Both, Colour = osuTK.Graphics.Color4.White });
+                        Add(new osu.Framework.Graphics.Shapes.Box { RelativeSizeAxes = Axes.Both, Colour = osuTK.Graphics.Color4.Black });
+                        Add(dimmable);
+                        root = dimmable;
+                        ready = () => dimmable.LoadState >= LoadState.Loaded;
+                        pauseAt = PauseAt ?? 1500;
+                        pauseAction = () => ((osu.Framework.Bindables.Bindable<bool>)dimmable.IsBreakTime).Value = true;
+                        RootDescription = $"DimmableBackground, DimLevel {dim}, IsBreakTime true at --pause-at";
                         break;
                     }
 

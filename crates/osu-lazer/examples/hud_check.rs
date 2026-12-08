@@ -320,6 +320,8 @@ pub fn run(args: impl IntoIterator<Item = String>) {
             // some) before each, so the counter has settled by then
             let settle = if skin == HudSkin::Triangles { 520.0 } else { f64::INFINITY };
             state.performance_points = Some(if g + settle > gameplay { pps[snap_i] } else { snap_i.checked_sub(1).map_or(pps[0], |p| pps[p]) });
+            // `HUDOverlay.LoadComplete`'s 300 ms fade of the four targets runs from the HUD's load (`load_at` on the tree's clock)
+            hud.update_entry_fade(&mut tree, host_t - CLOCK_OFFSET - load_at);
             hud.frame(&mut tree, &HudFrame { time: g, state, cursor: Vec2::ZERO, judgements: &buf });
             host_t += STEP_MS;
         }

@@ -537,3 +537,24 @@ fn triangles_hud_regions_match_oracle() {
     }
     assert!(errors.is_empty(), "pixel regions differ from lazer:\n{}", errors.join("\n"));
 }
+
+/// The HUD's entry fade (`HUDOverlay.LoadComplete`: `hideTargets.ForEach(d => d.Hide())`, then `d.FadeIn(FADE_DURATION = 300, Easing.OutQuint)` on
+/// `mainComponents`, `rulesetComponents`, `TopRightElements`, `TopLeftElements`) against lazer's at the six snapshots of
+/// `reference/golden/ui/hud-skip/linear-argon-1080.json` (gameplay 47, 165, 300, 500, 1000 and 1200 ms; the dump holds the whole player):
+/// the own alpha of the four targets (`HUDComponentsContainer` x2 and the two `FillFlowContainer`s, children 4, 5, 7 and 9 of the `HUDOverlay`),
+/// mid-fade at the first two snapshots (0.5818 at 47 ms, 0.9815 at 165 ms). The components inside them have fades of their own (the song progress,
+/// the health bar, the avatar), which are not this row.
+#[test]
+fn hud_fade_in_matches_oracle() {
+    let golden = root().join("reference/golden/ui/hud-skip/linear-argon-1080.json");
+    if !golden.exists() {
+        skipped!("{} is missing (check/capture_hud_skip.sh)", golden.display());
+        return;
+    }
+    let out = std::env::temp_dir().join(format!("osu-lazer-hud-fade-{}", std::process::id()));
+    std::fs::create_dir_all(&out).expect("temp dir");
+    let args = [out.to_str().expect("utf8"), "linear-argon", "1080", "--golden", golden.to_str().expect("utf8")];
+    hud_check::run(args.map(String::from));
+    let bad = tree_unexpected_n(&golden, &out.join("linear-argon-1080.json"), &out, 6, &|_, path, line| !(line.contains("[alpha]") && ["0.4", "0.5", "0.7", "0.9"].contains(&path)));
+    assert!(bad.is_empty(), "the HUD's alphas differ from lazer's:\n{}", bad.join("\n"));
+}

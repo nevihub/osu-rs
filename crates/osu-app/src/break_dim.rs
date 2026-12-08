@@ -59,6 +59,9 @@ pub fn with_intro(normal: f32, user_dim: f32, level: f32) -> f32 {
 pub struct BreakDim {
     /// `(from, to, since)` of the running fade, brightness 0..1.
     fade: Option<(f32, f32, f64)>,
+    /// Lazer's presentation: the colour fades through linear space like the framework's (`Interpolation.ValueAt(Color4)`), set by
+    /// [`BreakDim::brightness_from_white`]. Stable's measured curve mixes the brightness as it is.
+    linear: bool,
 }
 
 impl BreakDim {
@@ -72,6 +75,7 @@ impl BreakDim {
     /// `start` (the play's first map time); later calls are [`BreakDim::brightness`].
     // lazer: PlayerLoader.ContentIn (FadeColour White 800 OutQuint), UserDimContainer.UpdateVisuals
     pub fn brightness_from_white(&mut self, t: f64, dim: f32, start: f64) -> f32 {
+        self.linear = true;
         if self.fade.is_none() {
             self.fade = Some((1.0, 1.0 - dim, start.min(t)));
         }
@@ -89,7 +93,14 @@ impl BreakDim {
                 return to;
             }
         };
-        let now = from + (cur_to - from) * out_quint(((t - since) / FADE_MS).clamp(0.0, 1.0)) as f32;
+        let progress = out_quint(((t - since) / FADE_MS).clamp(0.0, 1.0)) as f32;
+        let now = if self.linear {
+            // lazer: `FadeColour(Gray(..), 800, OutQuint)`: osu-framework Interpolation.ValueAt(Color4) mixes in linear space (PROVEN: `break-dim/dim-05.json`)
+            let grey = |v: f32| osu_ui::Color4::new(v, v, v, 1.0);
+            osu_ui::colour::lerp_color4(f64::from(progress), grey(from), grey(cur_to), 0.0, 1.0, |x| x).r
+        } else {
+            from + (cur_to - from) * progress
+        };
         if (to - cur_to).abs() > 1e-6 {
             self.fade = Some((now, to, t));
         }
@@ -100,6 +111,12 @@ impl BreakDim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A grey fade the way the framework mixes it: `p` of the way from `from` to `to` through linear space.
+    fn mix(from: f32, to: f32, p: f32) -> f32 {
+        let c = |v: f32| osu_ui::Color4::new(v, v, v, 1.0);
+        osu_ui::colour::lerp_color4(f64::from(p), c(from), c(to), 0.0, 1.0, |x| x).r
+    }
 
     #[test]
     fn intro_curve_matches_the_measured_stable_shape() {
@@ -140,7 +157,7 @@ mod tests {
             assert_eq!(b.brightness_from_white(start, dim, start), 1.0);
             let mid = b.brightness_from_white(start + 400.0, dim, start);
             let to = 1.0 - dim;
-            assert!((mid - (1.0 + (to - 1.0) * out_quint(0.5) as f32)).abs() < 1e-6, "dim {dim}: {mid}");
+            assert!((mid - mix(1.0, to, out_quint(0.5) as f32)).abs() < 1e-6, "dim {dim}: {mid}");
             assert!((b.brightness_from_white(start + 800.0, dim, start) - to).abs() < 1e-6);
             assert!((b.brightness_from_white(5000.0, dim, start) - to).abs() < 1e-6);
         }
@@ -154,12 +171,12 @@ mod tests {
             let normal = dim_level(user_dim, true, false);
             b.brightness_from_white(start, normal, start);
             // a break begins 300 ms in: the target moves to the lightened dim, from where the colour is
-            let at_300 = 1.0 + ((1.0 - normal) - 1.0) * out_quint(300.0 / 800.0) as f32;
+            let at_300 = mix(1.0, 1.0 - normal, out_quint(300.0 / 800.0) as f32);
             let lightened = dim_level(user_dim, true, true);
             let v = b.brightness_from_white(300.0, lightened, start);
             assert!((v - at_300).abs() < 1e-6, "dim {user_dim}: {v} vs {at_300}");
             let later = b.brightness_from_white(500.0, lightened, start);
-            let want = at_300 + ((1.0 - lightened) - at_300) * out_quint(200.0 / 800.0) as f32;
+            let want = mix(at_300, 1.0 - lightened, out_quint(200.0 / 800.0) as f32);
             assert!((later - want).abs() < 1e-6, "dim {user_dim}: {later} vs {want}");
             // the lightening is the full 0.3 only when the dim has that much to give
             assert!((normal - lightened - user_dim.min(0.3)).abs() < 1e-6);

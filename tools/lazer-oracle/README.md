@@ -178,3 +178,5 @@ Known limits: PNGs depend on the GPU and driver that drew them; only English tex
 ## Safety rule
 
 `client.realm` is the user's real game data. The tool copies that one file to a temp folder and opens the copy in Realm's dynamic, read-only mode (no schema declared, no migration). It never opens the original and never opens anything writable. If the read-only open fails, the command stops with an error.
+
+Target added 2026-12-08: `break-dim` (`BackgroundScreenBeatmap.DimmableBackground`, a `UserDimContainer`, with a white box as content; `ORACLE_DIM` sets `OsuSetting.DimLevel` (default 0.5), `ORACLE_LIGHTEN=off` turns `LightenDuringBreaks` off, `IsBreakTime` becomes true at `--pause-at` (default 1500 ms); the content container's `colour` is the `FadeColour(Gray(1 - DimLevel), 800, OutQuint)`). Golden `reference/golden/break-dim/`: `ui-tree break-dim --only-present --step-ms 4 --size 1920x1080 --pause-at 1500 --times 0,100,400,800,1200,1496,1500,1600,1900,2300,2700,3500`.

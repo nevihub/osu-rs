@@ -130,3 +130,12 @@ fn kiai_flash_matches_lazer() {
 fn animated_judgement_matches_lazer() {
     check_with_skin("legacy-user-skin-anim", "linear", "judgement", Some(&["JudgementContainer"]), Some("anim-judgements"));
 }
+
+/// The classic skin's `LegacyCursor` alone (the `OsuCursorContainer` subtree of `legacy-playfield/linear`, 8 snapshots over autoplay of linear.osu):
+/// the `ExpandTarget` turns `Spin(10000, Clockwise)` (36 degrees a second: 201.6 at 5600 ms gameplay, 236.16 at 6560) and expands to 1.3 on a
+/// key press (`Expand`: 100 ms `Easing.Out`), with the trail and the particle spewer under it. Planted `LEGACY_REVOLUTION_DURATION` 9000 fails it
+/// (geometry 30 px); planted `LEGACY_PRESSED_SCALE` 1.35 fails it at the press frames.
+#[test]
+fn legacy_cursor_rotation_and_expansion_match_lazer() {
+    check("linear", "linear", Some(&["OsuCursorContainer"]));
+}
