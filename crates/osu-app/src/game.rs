@@ -815,6 +815,8 @@ impl Game<'_, '_, '_> {
 
     /// Ends the run: the window goes first, the teardown after.
     fn quit(&self, el: &ActiveEventLoop) {
+        // a clean end (also an error shown to the player) is not a driver crash
+        crate::gpu_guard::clean_exit();
         if let Some(w) = &self.window {
             vanish(w);
         }
@@ -1201,6 +1203,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         // The first frame (the screen's own background colour) is presented before the window is shown, so the
         // window never appears white. The window was created in its final mode, so it never shows at the wrong size.
         let _ = r.render(&osu_render::Scene::new());
+        crate::gpu_guard::first_frame(r.adapter_name(), r.adapter_driver());
         black_background(&window);
         window.set_visible(true);
         self.started = true;

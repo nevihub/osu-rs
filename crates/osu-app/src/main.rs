@@ -47,6 +47,11 @@ fn run(mut args: args::Args) -> Result<(), String> {
         eprintln!("import: handed to the running game");
         return Ok(());
     }
+    // A start that opens a window arms the crash guard before the GPU is touched: a marker from a start that never
+    // reached its first frame makes Auto use DX12.
+    if !(args.list_only || args.offscreen() || args.sound_report) {
+        args.backend = osu_app::gpu_guard::arm(args.backend);
+    }
     // lazer's fonts, pictures, sounds and shaders come from the player's own lazer install (nothing of ppy's is
     // bundled): copied to a cache folder on the first launch and after a lazer update. A run that opens no window
     // goes on without them (its screens say what is missing); a window needs them.
@@ -58,6 +63,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
             if !osu_app::firstrun::run(&msg, &args)? {
                 return Ok(());
             }
+            osu_app::gpu_guard::rearm();
             let src = osu_app::skin::prepare_assets().map_err(|e| format!("the download finished but the resources are not usable: {e}"))?;
             eprintln!("lazer resources: {src:?}");
         }
