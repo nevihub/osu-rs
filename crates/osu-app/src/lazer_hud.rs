@@ -413,6 +413,7 @@ impl LazerHud {
     pub fn begin_play(&mut self, skin: HudSkin) {
         self.end_play();
         self.skin = skin;
+        crate::overlay::set_classic_hud(skin == HudSkin::Legacy);
     }
 
     /// The mods of the play about to start that `Mods` does not hold (call before the first `update` of the play).

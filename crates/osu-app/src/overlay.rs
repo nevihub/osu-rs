@@ -432,6 +432,13 @@ fn playfield_rect(size: (u32, u32)) -> ([f32; 4], [f32; 2]) {
     ([l.offset[0], l.offset[1], 512.0 * l.scale, 384.0 * l.scale], origin)
 }
 
+/// Whether the play's HUD is the classic one (its key counter is on the side, so the detail box needs no lift).
+static CLASSIC_HUD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_classic_hud(on: bool) {
+    CLASSIC_HUD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The box for `rows` rows (`em` characters wide, `gaps` group gaps) in a window of `win` pixels with the playfield at `field`
 /// (x, y, w, h; `origin` is added to put it in window pixels), `u` lazer's UI scale at this size.
 ///
@@ -455,8 +462,8 @@ pub fn place_box(win: [f32; 2], field: [f32; 4], origin: [f32; 2], u: f32, size:
     let by_height = ((win[1] - 2.0 * m) / high(1.0)).min(base);
     let fit = |room: f32| (base * (room / want(base)).min(1.0)).min(by_height);
     let min = (0.75 * base).min(by_height);
-    // above the HUD's key counter and song progress in the bottom right (they reach about 160 px up at 1080 p), never off the top
-    let lift = 160.0 * (win[1] / 1080.0);
+    // above the HUD's key counter and song progress in the bottom right (they reach about 160 px up at 1080 p), never off the top; the classic HUD's key counter is on the side, so there it sits in the corner
+    let lift = if CLASSIC_HUD.load(std::sync::atomic::Ordering::Relaxed) { 0.0 } else { 160.0 * (win[1] / 1080.0) };
     let at = |k: f32, x: f32| Placement { rect: [x, (win[1] - high(k) - m - lift).max(m), want(k), high(k)], k };
     // first clear of the strip circles reach into, then (a narrower window) only clear of the playfield itself
     for margin in [reach, 0.0] {
