@@ -18,7 +18,30 @@ fn backend_attempts(pref: BackendPreference) -> Vec<Attempt> {
     if let Some(b) = wgpu::Backends::from_env() {
         return vec![Attempt::hardware(b)];
     }
+    let pref = if pref == BackendPreference::Auto && cfg!(windows) && only_intel_gpus() { BackendPreference::Dx12 } else { pref };
     backend_attempts_for(pref)
+}
+
+/// Whether every hardware GPU DXGI lists is Intel's. Intel's Vulkan driver (igvk64.dll) crashed the very first start
+/// on a T480s (UHD 620, 2026-12-08: the process died before its first frame, and only the next start fell back to DX12
+/// through `gpu_guard`), so `Auto` starts such PCs on DX12. A PC with any other GPU keeps Vulkan first. Asked once per
+/// process; DXGI's list needs no Vulkan driver loaded.
+fn only_intel_gpus() -> bool {
+    static ONCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ONCE.get_or_init(|| {
+        const INTEL: u32 = 0x8086;
+        let instance = make_instance(wgpu::Backends::DX12);
+        let infos: Vec<wgpu::AdapterInfo> = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12))
+            .iter()
+            .map(|a| a.get_info())
+            .filter(|i| matches!(i.device_type, wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu))
+            .collect();
+        let intel = !infos.is_empty() && infos.iter().all(|i| i.vendor == INTEL);
+        if intel {
+            eprintln!("gfx: only Intel graphics found ({}); starting with DX12", infos[0].name);
+        }
+        intel
+    })
 }
 
 /// One go at finding an adapter: the backends to look in, and whether it is the last resort of a software renderer.

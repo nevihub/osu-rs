@@ -18,7 +18,7 @@ pub enum PresentPreference {
 /// overrides this. When the first choice gives no adapter every backend is tried.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BackendPreference {
-    /// DX12 on Windows, else every backend.
+    /// On Windows Vulkan first, or DX12 when every GPU is Intel's; elsewhere every backend.
     #[default]
     Auto,
     Dx12,
