@@ -248,7 +248,7 @@ impl BeatmapAttributeTooltip {
         tree.set_spacing(flow, v2(10.0, 10.0));
         let description = add_osu_text_flow(tree, flow);
         tree.set_text_flow_auto_size_axes(description, Axes::BOTH);
-        tree.set_maximum_size(description.outer, v2(380.0, 0.0));
+        tree.set_maximum_size(description.inner, v2(380.0, 0.0));
         // starts hidden: a `VisibilityContainer` that was not shown yet
         tree.set_alpha(root, 0.0);
         let mut t = BeatmapAttributeTooltip { root, visible: false, content, flow, description, rebuilt: Vec::new(), attribute: None };
@@ -263,43 +263,52 @@ impl BeatmapAttributeTooltip {
         }
         tree.text_flow_clear(self.description);
         let mut should_show = false;
+        // `metricsGrid` and `adjustedByModsText` are always there (a grid with the cells of the metrics; the text with an alpha); made again here
+        // because the tree has no way to empty a grid, in the same place of the flow
+        let grid = tree.add(self.flow, Kind::Grid);
+        tree.set_auto_size_axes(grid, Axes::BOTH);
+        let rows = vec![Dimension::AUTO_SIZE; attribute.map_or(0, |a| a.metrics.len())];
+        tree.set_grid_dimensions(grid, &rows, &[Dimension::AUTO_SIZE, Dimension::new(GridSizeMode::Distributed, 0.0, 10.0, f32::MAX), Dimension::AUTO_SIZE]);
+        let adjusted = tree.add(self.flow, Kind::Text);
+        init_sprite(tree, adjusted, "", font(Typeface::Torus, 14.0, FontWeight::Bold));
+        self.rebuilt.push(grid);
+        self.rebuilt.push(adjusted);
         if let Some(a) = attribute {
             if let Some(d) = a.description {
                 osu_text_flow_add_text(tree, self.description, d, &style_body(), None);
                 should_show = true;
             }
-            if !a.metrics.is_empty() {
-                // GridContainer { AutoSizeAxes = Both, columns = [AutoSize, minSize 10, AutoSize], rows = AutoSize each }
-                let grid = tree.add(self.flow, Kind::Grid);
-                tree.set_auto_size_axes(grid, Axes::BOTH);
-                let rows = vec![Dimension::AUTO_SIZE; a.metrics.len()];
-                tree.set_grid_dimensions(grid, &rows, &[Dimension::AUTO_SIZE, Dimension::new(GridSizeMode::Distributed, 0.0, 10.0, f32::MAX), Dimension::AUTO_SIZE]);
-                for (i, m) in a.metrics.iter().enumerate() {
-                    let name = tree.add_grid_cell(grid, i, 0, Kind::Text);
-                    init_sprite(tree, name, &m.name, font(Typeface::Torus, 14.0, FontWeight::SemiBold));
-                    // `metric.Colour ?? colourProvider?.Content2 ?? Colour4.White`
-                    let c = m.colour.unwrap_or(Color4::WHITE);
-                    tree.set_colour(name, col(c));
-                    tree.set_anchor(name, Anchor::CENTRE_LEFT);
-                    tree.set_origin(name, Anchor::CENTRE_LEFT);
-                    let value = tree.add_grid_cell(grid, i, 2, Kind::Text);
-                    init_sprite(tree, value, &m.value, style_caption1());
-                    // `Interpolation.ValueAt(0.85f, Content1 ?? White, metric.Colour ?? Content1 ?? White, 0, 1)`
-                    let white = Color4::WHITE;
-                    let target = m.colour.unwrap_or(white);
-                    let mix = |a: f32, b: f32| a + (b - a) * 0.85;
-                    tree.set_colour(value, col(Color4::new(mix(white.r, target.r), mix(white.g, target.g), mix(white.b, target.b), mix(white.a, target.a))));
-                    tree.set_anchor(value, Anchor::CENTRE_RIGHT);
-                    tree.set_origin(value, Anchor::CENTRE_RIGHT);
-                }
-                self.rebuilt.push(grid);
-                should_show = true;
+            for (i, m) in a.metrics.iter().enumerate() {
+                let name = tree.add_grid_cell(grid, i, 0, Kind::Text);
+                init_sprite(tree, name, &m.name, font(Typeface::Torus, 14.0, FontWeight::SemiBold));
+                // `metric.Colour ?? colourProvider?.Content2 ?? Colour4.White`
+                let c = m.colour.unwrap_or(Color4::WHITE);
+                tree.set_colour(name, col(c));
+                tree.set_anchor(name, Anchor::CENTRE_LEFT);
+                tree.set_origin(name, Anchor::CENTRE_LEFT);
+                // `Empty()`
+                let empty = tree.add_grid_cell(grid, i, 1, Kind::Container);
+                tree.set_type_name(empty, "EmptyDrawable");
+                let value = tree.add_grid_cell(grid, i, 2, Kind::Text);
+                init_sprite(tree, value, &m.value, style_caption1());
+                // `Interpolation.ValueAt(0.85f, Content1 ?? White, metric.Colour ?? Content1 ?? White, 0, 1)`
+                let white = Color4::WHITE;
+                let target = m.colour.unwrap_or(white);
+                // framework: Interpolation.ValueAt<Colour4> mixes the linear colours (the oracle's dump: 0.5497 for the mix of white and 66ccff's red)
+                let (w, t) = (white.to_linear(), target.to_linear());
+                let mix = |a: f32, b: f32| a + (b - a) * 0.85;
+                let mixed = Color4::new(mix(w.r, t.r), mix(w.g, t.g), mix(w.b, t.b), mix(w.a, t.a)).to_srgb();
+                tree.set_colour(value, col(mixed));
+                tree.set_anchor(value, Anchor::CENTRE_RIGHT);
+                tree.set_origin(value, Anchor::CENTRE_RIGHT);
             }
+            tree.set_alpha(grid, if a.metrics.is_empty() { 0.0 } else { 1.0 });
+            should_show |= !a.metrics.is_empty();
             if let Some(text) = adjusted_by_mods_text(a) {
-                let t = tree.add(self.flow, Kind::Text);
-                init_sprite(tree, t, &text, font(Typeface::Torus, 14.0, FontWeight::Bold));
-                self.rebuilt.push(t);
+                tree.set_text(adjusted, &text);
                 should_show = true;
+            } else {
+                tree.set_alpha(adjusted, 0.0);
             }
         }
         // content.Show() / content.Hide()
@@ -428,7 +437,8 @@ mod tests {
         assert_eq!(tree.node(t.content).alpha, 1.0);
         let none: Rc<dyn Any> = Rc::new(None::<BeatmapAttribute>);
         t.set_content(&mut tree, &none);
-        assert_eq!(tree.node(t.flow).children.len(), 1);
+        // the grid and the adjusted line are always there (the oracle's tree); only the content is hidden
+        assert_eq!(tree.node(t.flow).children.len(), 3);
         assert_eq!(tree.node(t.content).alpha, 0.0);
     }
 

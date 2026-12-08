@@ -44,12 +44,24 @@ pub struct SliceConfig {
     pub map: MapInfo,
 }
 
+/// The star rating of the map for the selected mods (`describe` text).
+pub type StarsFor = Box<dyn Fn(&str) -> Option<f64>>;
+
 pub struct ModSelectSlice {
     pub tree: Tree,
     pub input: InputManager,
     pub overlay: ModSelect,
     pub footer: ModFooter,
     pub map: MapInfo,
+    /// The star rating of the map for the selected mods (the app's difficulty cache answers; a test gives a table), keyed by `describe(mods)`.
+    /// The answer reaches the footer `star_delay` ms after a change of a mod's setting (`BeatmapDifficultyCache` waits 100 ms after a
+    /// `ModSettingChangeTracker` event; a change of the list of mods is rated in the next frame).
+    /// lazer: the mod select under an `OsuTooltipContainer` (the oracle's `ORACLE_MOD_TOOLTIPS=1`); `enable_tooltips` adds it
+    pub tooltips: Option<crate::tooltip::OsuTooltipContainer>,
+    pub stars_for: Option<StarsFor>,
+    pub star_delay: f64,
+    star_mods: String,
+    star_due: Option<(f64, f64)>,
     pub snapshots: Vec<Snapshot>,
     /// `(time, selected mods as the oracle's trace writes them)` at every change
     pub selected_log: Vec<(f64, String)>,
@@ -123,6 +135,11 @@ impl ModSelectSlice {
             overlay,
             footer,
             map: cfg.map,
+            tooltips: None,
+            stars_for: None,
+            star_delay: 0.0,
+            star_mods: String::new(),
+            star_due: None,
             snapshots: Vec::new(),
             selected_log: Vec::new(),
             pending: Pending::default(),
@@ -143,6 +160,11 @@ impl ModSelectSlice {
             closed: false,
             hidden: false,
         }
+    }
+
+    /// An `OsuTooltipContainer` without a cursor over the overlay and footer (the last child of the host), so hovering shows tooltips.
+    pub fn enable_tooltips(&mut self) {
+        self.tooltips = Some(crate::tooltip::OsuTooltipContainer::new(&mut self.tree, self.host, None));
     }
 
     pub fn time(&self) -> f64 {
@@ -271,9 +293,28 @@ impl ModSelectSlice {
         let mods = self.overlay.selected();
         if self.footer_version != version || t == 0.0 {
             self.footer_version = version;
+            if let Some(f) = &self.stars_for {
+                let key = describe(&mods);
+                let acronyms: String = key.split(',').map(|m| m.split('(').next().unwrap_or("")).collect::<Vec<_>>().join(",");
+                let delay = if acronyms == self.star_mods { self.star_delay } else { 0.0 };
+                self.star_mods = acronyms;
+                if let Some(stars) = f(&key) {
+                    self.star_due = Some((t + delay, stars));
+                }
+            }
             self.footer.set_state(&mut self.tree, &self.map, &mods, t);
         }
+        if let Some((due, stars)) = self.star_due
+            && t >= due
+        {
+            self.star_due = None;
+            self.map.stars = stars;
+            self.footer.set_stars(&mut self.tree, stars, t);
+        }
         self.footer.update(&mut self.tree, t);
+        if let Some(tooltips) = &mut self.tooltips {
+            tooltips.update(&mut self.tree, &self.input, t);
+        }
         if self.footer.take_deselect() {
             self.overlay.deselect_all();
         }

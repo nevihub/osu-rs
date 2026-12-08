@@ -122,6 +122,11 @@ impl StarRatingDisplay {
         s
     }
 
+    /// `Current.Value.Stars`
+    pub fn current(&self) -> f64 {
+        self.current
+    }
+
     /// `Current.Value = new StarDifficulty(stars, ...)`; animated displays move there over `min(1000, 100 + 80 * |delta|)` ms (OutQuint).
     pub fn set_current(&mut self, tree: &mut Tree, stars: f64, now: f64) {
         let old = self.current;

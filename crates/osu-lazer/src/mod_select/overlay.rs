@@ -1324,7 +1324,12 @@ fn build_section(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env:
                     s.states[index].values[si] = SettingValue::Double(x);
                     s.changed();
                 });
-                controls.push(Control::Slider(SliderItem::new(tree, input, &env.widgets, flow, "ModSettingsSlider", "ModSliderBar", def.label, num, 0.05)));
+                let item = SliderItem::new(tree, input, &env.widgets, flow, "ModSettingsSlider", "ModSliderBar", def.label, num, 0.05);
+                // lazer: `SettingControlType = typeof(MultiplierSettingsSlider)` on the rate settings; its bar's `TooltipText => $"{base.TooltipText}x"`
+                if matches!(def.property, "SpeedChange" | "InitialRate" | "FinalRate") {
+                    item.slider.set_tooltip_format(|v| format!("{}x", crate::number_format::to_standard_formatted_string(v, false, false, 5, false)));
+                }
+                controls.push(Control::Slider(item));
             }
             (SettingKind::Difficulty, SettingValue::Difficulty(v)) => {
                 // DifficultyBindable: a number 0..10 whose default is "not overridden"; the slider starts at the map's value, so it

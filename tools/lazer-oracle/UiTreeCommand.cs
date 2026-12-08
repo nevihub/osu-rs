@@ -1081,14 +1081,51 @@ namespace LazerOracle
                             },
                             Children = new Drawable[] { notifications, host },
                         };
-                        Add(wrapper);
+                        // ORACLE_MOD_TOOLTIPS=1: the whole thing under an OsuTooltipContainer without a cursor (as OsuGame wraps its screens in one), dumped from there so the tooltip is in the tree
+                        osu.Game.Graphics.Cursor.OsuTooltipContainer? modTooltips = null;
+                        if (Environment.GetEnvironmentVariable("ORACLE_MOD_TOOLTIPS") == "1")
+                        {
+                            modTooltips = new osu.Game.Graphics.Cursor.OsuTooltipContainer(null!) { RelativeSizeAxes = Axes.Both };
+                            modTooltips.Add(wrapper);
+                            Add(modTooltips);
+                        }
+                        else
+                            Add(wrapper);
                         overlay.Beatmap.BindTo(Beatmap);
                         overlay.Ruleset.BindTo(Ruleset);
                         overlay.SelectedMods.Disabled = false;
                         overlay.SelectedMods.BindTo(SelectedMods);
                         modOverlay = overlay;
+                        if (Environment.GetEnvironmentVariable("ORACLE_MOD_IMPORT") == "1")
+                        {
+                            // the map imported into the scratch realm (as the song select has it), so BeatmapInfo has its BPM and the difficulty cache its star rating
+                            syncDifficulty = true;
+                            string modOsz = Path.Combine(Environment.CurrentDirectory, "oracle-mod.osz");
+                            using (var zip = System.IO.Compression.ZipFile.Open(modOsz, System.IO.Compression.ZipArchiveMode.Create))
+                                System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, mapFile!, "map.osu");
+                            var modImport = BeatmapManager.Import(new ImportTask(modOsz));
+                            osu.Framework.Bindables.IBindable<StarDifficulty>? modStars = null;
+                            setImportDone = () =>
+                            {
+                                if (modStars == null)
+                                {
+                                    if (!modImport.IsCompleted) return false;
+                                    if (modImport.IsFaulted) throw modImport.Exception!;
+                                    var setId = modImport.Result?.ID ?? throw new InvalidOperationException("mod-select: the import produced no beatmap set");
+                                    var set = BeatmapManager.GetAllUsableBeatmapSets().FirstOrDefault(x => x.ID == setId) ?? throw new InvalidOperationException("mod-select: the import produced no beatmap set");
+                                    var wb = BeatmapManager.GetWorkingBeatmap(set.Beatmaps.First());
+                                    var stepped = new SteppedTrack(Clock, 60000);
+                                    tracks.Add(stepped);
+                                    typeof(osu.Game.Beatmaps.WorkingBeatmap).GetField("track", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(wb, stepped);
+                                    Beatmap.Value = wb;
+                                    modStars = Dependencies.Get<BeatmapDifficultyCache>().GetBindableDifficulty(wb.BeatmapInfo);
+                                }
+                                // the star rating is computed on a background thread: the run starts when it is there
+                                return modStars.Value.Stars > 0;
+                            };
+                        }
                         root = wrapper;
-                        dumpRoot = () => host;
+                        dumpRoot = modTooltips != null ? () => modTooltips : () => host;
                         ready = () => overlay.LoadState >= LoadState.Loaded && footer.LoadState >= LoadState.Loaded && overlay.State.Value == Visibility.Visible && settled(wrapper);
                         deferredPush = () => overlay.Show();
                         RootDescription = "UserModSelectOverlay (the song select's mod overlay) shown over a ScreenFooter, the map's beatmap bound, no mods selected";
@@ -1760,8 +1797,29 @@ namespace LazerOracle
                 isolated.Clear();
             }
 
+            /// <summary>mod-select with ORACLE_MOD_IMPORT: waits until the difficulty cache's thread has finished what the last frame queued, so a star rating arrives in the same frame in every run.</summary>
+            private void waitForDifficultyCache()
+            {
+                var cache = Dependencies.Get<BeatmapDifficultyCache>();
+                var scheduler = (osu.Framework.Threading.ThreadedTaskScheduler)typeof(BeatmapDifficultyCache).GetField("updateScheduler", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(cache)!;
+                bool idle() => scheduler.GetStatusString().Contains("running:0 pending:0");
+                var limit = System.Diagnostics.Stopwatch.StartNew();
+                while (limit.ElapsedMilliseconds < 20000)
+                {
+                    if (idle())
+                    {
+                        System.Threading.Thread.Sleep(15); // the continuation that hands the value to the update thread runs just after the task
+                        if (idle()) return;
+                    }
+                    else System.Threading.Thread.Sleep(2);
+                }
+            }
+
+            private bool syncDifficulty;
+
             protected override void Update()
             {
+                if (syncDifficulty && setImportDone == null) waitForDifficultyCache();
                 restoreIsolated();
                 base.Update();
 

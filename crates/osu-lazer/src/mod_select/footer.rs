@@ -370,7 +370,10 @@ impl ModFooter {
     }
 
     fn apply_map(&mut self, tree: &mut Tree, map: &MapInfo, mods: &[Mod], first: bool, now: f64) {
-        self.star.set_current(tree, map.stars, now);
+        // a bindable only fires when its value changes
+        if first || self.star.current() != map.stars {
+            self.star.set_current(tree, map.stars, now);
+        }
         if first {
             self.star.update(tree, now);
         }
@@ -402,6 +405,11 @@ impl ModFooter {
             let _ = d.root;
             d.tooltip.set(Some(a));
         }
+    }
+
+    /// `starDifficulty.BindValueChanged`: the cache's answer for the selected mods reaches the star rating display.
+    pub fn set_stars(&mut self, tree: &mut Tree, stars: f64, now: f64) {
+        self.star.set_current(tree, stars, now);
     }
 
     /// `ModSelectFooterContent.updateInformation` and the button's enabled state, for the current `mods` and `map`.

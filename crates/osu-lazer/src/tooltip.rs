@@ -15,7 +15,6 @@
 
 use crate::colour::{from_hex, opacity};
 use crate::song_select::ui::{fill_box, named, style_caption1};
-use crate::text::osu_text_flow_add_text;
 use osu_ui::tooltip::{mouse_tooltip_position, osu_appear_delay, NO_CURSOR_RADIUS};
 use osu_ui::*;
 use std::any::Any;
@@ -66,7 +65,8 @@ impl OsuTooltip {
             return;
         }
         tree.text_flow_clear(self.flow);
-        osu_text_flow_add_text(tree, self.flow, content, &style_caption1(), None);
+        // `OsuTooltip`'s `TextFlowContainer` makes plain `SpriteText`s (not an `OsuSpriteText`: no shadow), `Font = OsuFont.GetFont(size: 14)`
+        tree.text_flow_add_text(self.flow, "SpriteText", content, &mut |tree, t| tree.set_font(t, style_caption1()));
         if tree.node(self.root).is_present() {
             tree.set_auto_size_duration(self.root, 250.0);
             // background.FlashColour(colour.Gray3, 1000, Easing.OutQuint)
