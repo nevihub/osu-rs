@@ -45,7 +45,7 @@ pub struct Tree {
     /// `settle_loaded` has something new to look at: a node became `Ready`, alive or present, or was attached.
     pub(crate) load_dirty: bool,
     /// `HitTest::Custom` functions.
-    hit_fns: Vec<HitFn>,
+    pub(crate) hit_fns: Vec<HitFn>,
     /// Object pools (`pool.rs`).
     pub(crate) pools: Vec<crate::pool::PoolData>,
     /// The hot, dense per-node data (`cache.rs`, 12 bytes/node), indexed like `nodes`.
@@ -1844,60 +1844,6 @@ impl Tree {
         let br1 = bottom_right_offset * ratio1;
         let br2 = -bottom_right_offset * ratio2;
         Vec2::component_max(Vec2::component_max(tl1, tl2), Vec2::component_max(br1, br2))
-    }
-
-    // ---- hit testing ----
-
-    /// framework: Drawable.ToLocalSpace(Vector2)
-    pub fn to_local_space(&self, id: NodeId, screen: Vec2) -> Vec2 {
-        self.draw_info(id).inverse.transform(screen)
-    }
-
-    /// framework: Drawable.ToScreenSpace(Vector2)
-    pub fn to_screen_space(&self, id: NodeId, local: Vec2) -> Vec2 {
-        self.draw_info(id).matrix.transform(local)
-    }
-
-    /// framework: Drawable.Contains / CompositeDrawable.Contains (rounded corners)
-    pub fn contains(&self, id: NodeId, screen: Vec2) -> bool {
-        let n = &self.nodes[id.0 as usize];
-        let c_radius = if n.kind.is_composite() { n.corner_radius * 0.8 * n.corner_exponent / 2.0 + 0.2 * n.corner_radius } else { 0.0 };
-        let local = self.to_local_space(id, screen);
-        if c_radius == 0.0 {
-            return self.draw_rectangle(id).contains(local);
-        }
-        self.draw_rectangle(id).shrink(c_radius).distance_exponentiated(local, n.corner_exponent) <= c_radius.powf(n.corner_exponent)
-    }
-
-    /// framework: Drawable.ReceivePositionalInputAt (the default: `Contains`; a node's `HitTest` stands for an override)
-    pub fn receive_positional_input_at(&self, id: NodeId, screen: Vec2) -> bool {
-        let n = &self.nodes[id.0 as usize];
-        if n.input.receive_positional_everywhere {
-            return true;
-        }
-        match n.hit_test {
-            HitTest::Contains => self.contains(id, screen),
-            HitTest::Delegate(other) => self.receive_positional_input_at(other, screen),
-            HitTest::Inflated { target, margin } => {
-                let t = target.unwrap_or(id);
-                self.draw_rectangle(t).inflate_mp(margin).contains(self.to_local_space(t, screen))
-            }
-            HitTest::Custom(f) => (self.hit_fns[f.0 as usize])(self, id, screen),
-        }
-    }
-
-    /// Sets what `ReceivePositionalInputAt` does for `id` (the default is `Contains`). Cheap: call it whenever the margin changes.
-    pub fn set_hit_test(&mut self, id: NodeId, hit_test: HitTest) {
-        if self.node(id).hit_test != hit_test {
-            self.input_generation += 1;
-            self.n(id).hit_test = hit_test;
-        }
-    }
-
-    /// Registers an owner-supplied `ReceivePositionalInputAt` for `HitTest::Custom`.
-    pub fn register_hit_fn(&mut self, f: impl Fn(&Tree, NodeId, Vec2) -> bool + 'static) -> HitFnId {
-        self.hit_fns.push(Box::new(f));
-        HitFnId(self.hit_fns.len() as u32 - 1)
     }
 
     // ---- per-frame update ----
