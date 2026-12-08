@@ -472,3 +472,32 @@ fn matching_the_new_keywords() {
     assert!(!check_criteria_match(&index, &sets, 0, 0, &c, 0, false));
     assert!(check_criteria_match(&index, &sets, 1, 0, &c, 0, false));
 }
+
+/// lazer: BeatmapInfoExtensions.AllowGameplayWithRuleset (read in source; the oracle has no carousel target). With osu! as the ruleset,
+/// `AllowConvertedBeatmaps` changes nothing: other-mode maps never convert into osu!, osu! maps always match.
+#[test]
+fn converted_beatmaps_setting_changes_nothing_for_osu() {
+    use super::filter::allow_gameplay_with_ruleset;
+    for allow in [false, true] {
+        assert!(allow_gameplay_with_ruleset(0, 0, allow));
+        for other in 1..=3 {
+            assert!(!allow_gameplay_with_ruleset(other, 0, allow), "mode {other} into osu! (allow {allow})");
+        }
+    }
+    // the part of the rule this client never reaches: an osu! map is playable in another ruleset only with conversion on
+    assert!(!allow_gameplay_with_ruleset(0, 1, false) && allow_gameplay_with_ruleset(0, 1, true));
+    assert!(!allow_gameplay_with_ruleset(3, 1, true));
+
+    let mut a = SetInfo::new(1, "a", "", "");
+    a.difficulties.push(DifficultyInfo { name: "std".into(), ..Default::default() });
+    let mut b = SetInfo::new(2, "b", "", "");
+    b.difficulties.push(DifficultyInfo { name: "taiko".into(), ruleset: 1, ..Default::default() });
+    let sets = vec![a, b];
+    let index = SearchIndex::new(&sets);
+    for allow in [false, true] {
+        let mut c = apply("");
+        c.allow_converted_beatmaps = allow;
+        let visible: Vec<usize> = (0..2).filter(|&i| check_criteria_match(&index, &sets, i, 0, &c, 0, false)).collect();
+        assert_eq!(visible, [0], "allow {allow}");
+    }
+}

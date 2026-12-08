@@ -307,7 +307,7 @@ impl ResultsScreen {
         if self.replay_button
             && let Some(b) = self.bottom_buttons.first()
         {
-            b.set_enabled(tree, available);
+            b.set_replay_local(tree, available);
         }
     }
 

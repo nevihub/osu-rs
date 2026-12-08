@@ -901,6 +901,8 @@ impl LazerSelect {
 
     /// Song select's picture follows `SongSelectBackgroundBlur` (lazer: `SongSelect.updateBackgroundDim`).
     fn follow_settings(&mut self) {
+        // lazer: FilterControl `config.BindWith(ShowConvertedBeatmaps, showConvertedBeatmapsButton.Active)`; a change refilters
+        self.host.set_show_converts(crate::settings::show_converted_beatmaps());
         self.bg.set_blur(if crate::settings::song_select_blur() { background::BLUR_AMOUNT } else { 0.0 });
     }
 

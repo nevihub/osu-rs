@@ -409,6 +409,11 @@ impl SongSelectHost {
         self.screen.filter.set_collection_filter(&mut self.tree, id);
     }
 
+    /// `OsuSetting.ShowConvertedBeatmaps` (the filter control's `showConvertedBeatmapsButton.Active`); a change refilters.
+    pub fn set_show_converts(&mut self, v: bool) {
+        self.screen.filter.set_show_converts(v);
+    }
+
     /// Sets the persisted star difficulty bounds (`OsuSetting.DisplayStarsMinimum` / `DisplayStarsMaximum`).
     pub fn set_star_bounds(&mut self, min: f64, max: f64) {
         self.screen.filter.set_star_difficulty(&mut self.tree, min, max);

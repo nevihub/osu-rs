@@ -8,7 +8,10 @@
 //! added): the host calls [`IntroTriangles::set_time`] with the milliseconds since then before each `Tree::update`, and
 //! [`IntroTriangles::after_update`] after it (`GlitchingTriangles.Update` runs after the frame's transforms).
 //!
-//! shortcut: the ruleset icons are the ones the host passes (the oracle has osu! only, a real lazer four); the outline triangles are drawn
+//! The ruleset icons are one per available ruleset (`RulesetFlow.load`); this client has osu! only, so the app passes `["RulesetOsu"]`,
+//! the oracle's own case (tree golden `intro-triangles`, `tests/it/intro_slice.rs`).
+//!
+//! shortcut: the outline triangles are drawn
 //! by `Triangle` (`DrawTriangle`: a quad whose top corners are the apex, no edge smoothing). Not ported: `GameWideFlash` is added by the host (`MainMenuScreen` hosts it above
 //! the screens, see `osu-app::lazer_menu`).
 

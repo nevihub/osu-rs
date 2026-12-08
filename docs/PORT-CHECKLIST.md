@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 122, PORTED 125, PARTIAL 9, MISSING 0 (256 rows); OUT 27 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 123, PORTED 128, PARTIAL 5, MISSING 0 (256 rows); OUT 27 rows, not counted.
 
-**PROVEN share of in-scope rows:** 47.7 % (122 of 256). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 48.0 % (123 of 256). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -14,7 +14,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 |---|---|---|
 | Intro: welcome triangles | PROVEN | `intro_pixels.rs` (golden `ui/intro-px`, `intro-px-late`) |
 | Intro: circles phase | PROVEN | `intro_slice.rs` (`intro-circles-a.json`) |
-| Intro: ruleset icons | PARTIAL | `main_menu/intro.rs`: "the ruleset icons are the ones the host passes (the oracle has osu! only)" |
+| Intro: ruleset icons | PROVEN | `RulesetFlow` holds one icon per available ruleset; osu! only here, the oracle's own case: `intro_slice.rs` (tree golden, `RulesetOsu`), `lazer_menu.rs` `intro_ruleset_flow_holds_the_osu_icon_only` (the app passes the same one) |
 | Intro: skip and sound timing | PORTED | `lazer_menu.rs` (`IntroScreen`) |
 | Main menu: logo | PROVEN | `main_menu_slice.rs` (`ui/mm-a`, `ui/events`) |
 | Main menu: logo beat visualisation | PORTED | `main_menu/logo.rs`; golden `ui/events/main-menu-vis.json` is not on disk (`ui/mm-vis` is) |
@@ -61,7 +61,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Beatmap background | PROVEN | blur sigma matches lazer at 1366x768 and 1920x1080: `lazer_select.rs` `the_background_matches_lazers_blurred_background` against `ui/background-blur-{768,big}` |
 | Beatmap pulse box (beat sync) | PORTED | `song_select/slice.rs` (`PulsatingBox`) |
 | No-results placeholder | PORTED | `song_select/placeholder.rs`: lazer's text and links with hover colours; local links change the criteria, "searching online" does nothing offline; test `offline_suggestions_dispatch_only_their_own_action` |
-| Preview music after selection rests | PARTIAL | `menu_screen.rs:50`: "stable's own rest time was not measured; 150 ms" (stable path; lazer path not separately checked) |
+| Preview music after selection rests | PORTED | lazer path: no rest of its own, the screen's 150 ms `SELECTION_DEBOUNCE` (300 ms with a key held) is it, then `MusicController.changeBeatmap` (source read; `menu_screen/tests.rs` `lazer_preview_starts_without_a_second_rest`). Stable menu keeps its unmeasured 150 ms (`shortcut:` in `menu_screen.rs`) |
 | Clear scores dialog | PORTED | index: `BeatmapClearScoresDialog.cs` to `menu_screen.rs` |
 | Collections screen | PORTED | `song_select_collections.rs` (no golden) |
 | Start a play from select | PORTED | `lazer_flow.rs` |
@@ -241,7 +241,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Results: statistics unranked mods | PROVEN | `results_slice::performance_statistic_is_dimmed_by_unranked_mods_only` (golden `results-flair/m` RX, `h` HD, two runs each); mod settings still assumed default |
 | Results: hit error distribution graph | PORTED | index `HitEventTimingDistributionGraph.cs` to `stat_items.rs` |
 | Results: heatmap | PROVEN | `results/heatmap.rs`: an unhit point is not present (`GridPoint.IsPresent => Count > 0`, osu-ui `set_presence_override`); `results_slice.rs` `the_heatmap_and_the_chart_match_the_oracle` compares the present points with the oracle |
-| Results: replay download button | PARTIAL | `results/buttons.rs:6`: "disabled unless the host says the selected score has a local replay" |
+| Results: replay download button | PORTED | `NotAvailable` is oracle-compared (results dump); `LocallyAvailable` (tooltip "watch replay", green, icon -8, check mark 13, click = watch) follows `ReplayDownloadButton`/`DownloadButton` source, tested in `results_slice.rs` `the_replay_button_follows_the_local_replay`. Export is a hotkey in lazer, not ported |
 | Results: pp chart | PORTED | `results/perf_chart.rs` (`PerfChart`): the chart is built with its spinner shown and `set_performance` is `computePerformance`'s continuation (spinner hides over 500 ms, content fades in over 200 ms); a score with no breakdown yet and `breakdown_pending` keeps the spinner. The app calculates the played score's chart on a worker thread (`results_comparisons::spawn_played_breakdown`, `ResultsRun::set_performance`) and the heatmap's circle size at once (`osu_pp::circle_size`). Values: the pp numbers are PROVEN (`pp_mods_golden.rs`, every attribute of the score and the perfect play); the chart's own tree is compared with the oracle only for its made-up play (0 pp, no rows, `ui-tree results`); no golden of a chart with real pp exists (the oracle's results target has no calculated play). A failed calculation leaves the spinner as lazer's does; a score with no calculation at all shows an empty chart (shortcut note in `data.rs`) |
 | Results: retry and back buttons | PORTED | `lazer_flow.rs` |
 | Results: expanded panel | PORTED | index `PanelState.cs` to `panel.rs`; `results/` |
@@ -311,7 +311,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Interface voices | PORTED | `settings/sections.rs` |
 | Setting: Menu tips | PORTED | `settings/sections.rs`; `main_menu/tips.rs` |
 | Setting: Seasonal backgrounds | PORTED | `settings/sections.rs` |
-| Setting: Song Select: show converted beatmaps | PARTIAL | `song_select/filter_control.rs:1338`: "FilterCriteria has no AllowConvertedBeatmaps" |
+| Setting: Song Select: show converted beatmaps | PORTED | setting saved, `AllowConvertedBeatmaps` in the criteria, `AllowGameplayWithRuleset` ported (`query_tests.rs` `converted_beatmaps_setting_changes_nothing_for_osu`, source read); nothing converts into osu!, so no list changes and the switch stays greyed out like the oracle's panel |
 | Setting: Song Select: random selection algorithm | PORTED | `settings/sections.rs` |
 | Setting: Prefer metadata in original language | PORTED | `settings/sections.rs` |
 | Setting: Prefer 24-hour time | PORTED | default = `!ShortTimePattern.Contains("tt")` of the system culture (`OsuConfigManager.InitialiseDefaults`): `osu-app/src/settings.rs` `system_prefers_24_hour` reads the OS short time pattern (`GetLocaleInfoEx`, `LOCALE_SSHORTTIME`), `osu-lazer/src/settings/model.rs` `prefers_24_hour_for_pattern`; the settings panel's revert arrow goes back to it; a saved choice wins. Toolbar clock follows via `Toolbar::set_prefer_24_hour` (`DigitalClockDisplay.Use24HourDisplay`). Test `prefer_24_hour_default_follows_the_system_pattern_and_a_saved_choice_wins` (en-US `h:mm tt` = 12 h, `HH:mm` = 24 h). Non-Windows: 24 h (shortcut) |

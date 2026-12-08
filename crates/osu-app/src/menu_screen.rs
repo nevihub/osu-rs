@@ -40,8 +40,9 @@ const SCRIPT_STEP: Duration = Duration::from_millis(400);
 fn script_step() -> Duration {
     std::env::var("OSU_RS_MENU_SCRIPT_MS").ok().and_then(|v| v.parse().ok()).map_or(SCRIPT_STEP, Duration::from_millis)
 }
-/// The preview starts when the selection has rested this long. // shortcut: stable's own rest time was not measured; 150 ms
-/// is a guess that keeps fast scrolling quiet, change it with `--preview-delay` once measured.
+/// The stable menu's preview starts when the selection has rested this long. // shortcut: stable's own rest time was not measured; 150 ms
+/// is a guess that keeps fast scrolling quiet, change it with `--preview-delay` once measured. Lazer's song select does not use it:
+/// its own 150 ms selection debounce (doubled while a key is held, `SongSelect.updateDebounce`) is the rest (see `preview_rest`).
 pub const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 /// How much of the song is decoded for the preview, from the preview point. It plays on a loop.
 pub const PREVIEW_MS: f64 = 30_000.0;
@@ -115,6 +116,12 @@ fn preview_needs_restart(playing: Option<&PreviewKey>, want: &PreviewKey, set_ch
     set_changed || playing != Some(want)
 }
 
+/// How long a selection must rest before its preview starts. lazer's song select has debounced it already (`SongSelect.SELECTION_DEBOUNCE`,
+/// then `MusicController` changes the track in the same frame): none. The stable menu waits `stable_delay`.
+fn preview_rest(lazer: bool, stable_delay: Duration) -> Duration {
+    if lazer { Duration::ZERO } else { stable_delay }
+}
+
 /// What was asked for last, to say how long it took.
 struct Asked {
     id: u64,
@@ -133,6 +140,8 @@ struct Preview {
     engine: Option<Rc<AudioEngine>>,
     settings: AudioSettings,
     want: Option<(DifficultyRef, Instant)>,
+    /// How long the selection must rest before `want` starts (the stable menu's `delay`, nothing for lazer's song select)
+    want_rest: Duration,
     playing: Option<PreviewKey>,
     jobs: Option<Sender<Job>>,
     done: Receiver<Done>,
@@ -250,6 +259,7 @@ impl Preview {
             engine,
             settings,
             want: None,
+            want_rest: Duration::ZERO,
             playing: None,
             jobs: Some(jtx),
             done: drx,
@@ -308,9 +318,20 @@ impl Preview {
     }
 
     fn selected(&mut self, d: DifficultyRef, set_changed: bool) {
+        self.selected_with(d, set_changed, preview_rest(false, self.delay));
+    }
+
+    /// lazer's song select: `Beatmap.Value` changes once its own `SELECTION_DEBOUNCE` has run, and `MusicController.changeBeatmap`
+    /// restarts the track at once, so the preview starts without another rest.
+    fn selected_lazer(&mut self, d: DifficultyRef, set_changed: bool) {
+        self.selected_with(d, set_changed, preview_rest(true, self.delay));
+    }
+
+    fn selected_with(&mut self, d: DifficultyRef, set_changed: bool, rest: Duration) {
         let key = self.key_of(d);
         if self.engine.is_some() && preview_needs_restart(self.playing.as_ref(), &key, set_changed) {
             self.want = Some((d, Instant::now()));
+            self.want_rest = rest;
             // Whatever is being decoded for an earlier selection is stale.
             self.next_id += 1;
             self.latest.store(self.next_id, Ordering::Release);
@@ -364,7 +385,7 @@ impl Preview {
 
     fn start_wanted(&mut self) {
         let Some((d, at)) = self.want else { return };
-        if at.elapsed() < self.delay || self.engine.is_none() || self.not_before.is_some_and(|t| Instant::now() < t) {
+        if at.elapsed() < self.want_rest || self.engine.is_none() || self.not_before.is_some_and(|t| Instant::now() < t) {
             return;
         }
         self.not_before = None;
@@ -1685,7 +1706,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     self.lazer_set = Some(s);
                     // the stable menu follows, for the overlay's base values and the practice options' map
                     self.list.menu.select(d_ref);
-                    self.preview.selected(d_ref, set_changed);
+                    self.preview.selected_lazer(d_ref, set_changed);
                 }
                 if let Some(l) = self.lazer.as_mut() {
                     l.beatmap_changed(sel);

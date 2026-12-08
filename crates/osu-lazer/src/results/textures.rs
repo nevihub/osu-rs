@@ -15,6 +15,8 @@ pub struct ResultsTextures {
     /// `Mod.Icon` (`OsuIcon.Mod*`) by acronym, of every mod of lazer's osu! table
     pub mods: Vec<(&'static str, Option<Texture>)>,
     pub download: Option<Texture>,
+    /// `FontAwesome.Solid.Check` (the replay button's check mark)
+    pub check: Option<Texture>,
     pub play: Option<Texture>,
     pub redo: Option<Texture>,
     pub book: Option<Texture>,
@@ -38,6 +40,7 @@ impl ResultsTextures {
             t.ruleset_osu = icons.osu_icon("RulesetOsu");
             t.mods = crate::mod_select::model::ModDef::all().iter().map(|d| (d.acronym, icons.osu_icon(d.icon))).collect();
             t.download = icons.solid('\u{f019}');
+            t.check = icons.solid('\u{f00c}');
             t.play = icons.solid('\u{f04b}');
             t.redo = icons.solid('\u{f01e}');
             t.book = icons.solid('\u{f02d}');

@@ -284,7 +284,9 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("menu_voice", true, true),
     // the intro's music theme (osu! theme tracks) is not in the resources osu-rs reads
     flag_spec("menu_music", true, true),
-    // only osu! maps are listed
+    // lazer: `ShowConvertedBeatmaps` -> `FilterCriteria.AllowConvertedBeatmaps`. Only osu! maps are listed and nothing converts into osu!
+    // (`AllowGameplayWithRuleset`), so the switch changes no list here and stays greyed out (the oracle's panel golden has it off, `Oracle.Off`);
+    // a saved value still reaches the filter (`SongSelectHost::set_show_converts`).
     flag_spec("show_converted", true, false),
     // the mod select overlay's search box takes the focus when it opens (not modelled)
     flag_spec("mod_search_active", true, true),

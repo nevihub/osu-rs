@@ -247,6 +247,8 @@ pub struct Settings {
     pub star_fountains: bool,
     /// Song select blurs the map's picture behind it (lazer: `SongSelectBackgroundBlur`; lazer's default is off, osu-rs always blurred it).
     pub song_select_blur: bool,
+    /// lazer: `OsuSetting.ShowConvertedBeatmaps` (default on); song select's `FilterCriteria.AllowConvertedBeatmaps`
+    pub show_converted_beatmaps: bool,
     /// Saved song select collection filter GUID (`""` for "All beatmaps"; lazer: `OsuConfigManager.cs` `OsuSetting.SongSelectCollectionFilter`).
     pub song_select_collection_filter: String,
     /// Saved song select minimum star difficulty filter (`0.0`..=`10.0`; lazer: `OsuConfigManager.cs` `OsuSetting.DisplayStarsMinimum`).
@@ -377,6 +379,7 @@ impl Default for Settings {
             gameplay_leaderboard: true,
             star_fountains: true,
             song_select_blur: true,
+            show_converted_beatmaps: true,
             song_select_collection_filter: String::new(),
             display_stars_minimum: 0.0,
             display_stars_maximum: 10.1,
@@ -485,6 +488,7 @@ impl Settings {
             "gameplay_leaderboard": self.gameplay_leaderboard,
             "star_fountains": self.star_fountains,
             "song_select_background_blur": self.song_select_blur,
+            "show_converted_beatmaps": self.show_converted_beatmaps,
             "song_select_collection_filter": self.song_select_collection_filter,
             "display_stars_minimum": self.display_stars_minimum,
             "display_stars_maximum": self.display_stars_maximum,
@@ -671,6 +675,9 @@ impl Settings {
         }
         if let Some(b) = flag("song_select_background_blur") {
             s.song_select_blur = b;
+        }
+        if let Some(b) = flag("show_converted_beatmaps") {
+            s.show_converted_beatmaps = b;
         }
         if let Some(c) = v.get("song_select_collection_filter").and_then(Value::as_str) {
             s.song_select_collection_filter = c.to_string();
@@ -1332,6 +1339,11 @@ pub fn song_select_blur() -> bool {
     SONG_BLUR.load(Ordering::Relaxed)
 }
 
+/// Whether song select lists converted beatmaps (lazer: `ShowConvertedBeatmaps`, default on).
+pub fn show_converted_beatmaps() -> bool {
+    cell().lock().expect("settings lock").show_converted_beatmaps
+}
+
 /// The saved song select collection filter GUID (`""` for "All beatmaps"; lazer: `OsuSetting.SongSelectCollectionFilter`).
 pub fn song_select_collection_filter() -> String {
     cell().lock().expect("settings lock").song_select_collection_filter.clone()
@@ -1476,6 +1488,7 @@ mod tests {
             hold_delay: 350.0,
             menu_voice: false,
             song_select_blur: false,
+            show_converted_beatmaps: false,
             song_select_collection_filter: "11111111-2222-3333-4444-555555555555".into(),
             display_stars_minimum: 3.4,
             display_stars_maximum: 6.7,
@@ -1489,6 +1502,7 @@ mod tests {
         let back = Settings::from_json(&s.to_json(), &Settings::default());
         assert_eq!((back.menu_cursor_size, back.hold_delay, back.positional), (1.8, 350.0, Some(0.6)));
         assert!(!back.menu_voice && !back.song_select_blur && back.true_random && back.classic_score);
+        assert!(!back.show_converted_beatmaps);
         assert_eq!(back.song_select_collection_filter, "11111111-2222-3333-4444-555555555555");
         assert_eq!((back.display_stars_minimum, back.display_stars_maximum), (3.4, 6.7));
         assert_eq!(s.to_json()["score_display_mode"], "Classic");

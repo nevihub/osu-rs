@@ -177,8 +177,10 @@ impl BackgroundFade {
 
 /// `IntroScreen.exit_delay`: the game fades to 1 % over this long once the menu is left for good.
 const EXIT_DELAY_MS: f64 = 3000.0;
-/// The menu's intro: the ruleset icons it shows (`RulesetStore.AvailableRulesets` of lazer's standard four).
-const INTRO_ICONS: [&str; 4] = ["RulesetOsu", "RulesetTaiko", "RulesetCatch", "RulesetMania"];
+/// The menu's intro: the ruleset icons it shows. lazer: IntroTriangles.cs `RulesetFlow` adds one icon per
+/// `RulesetStore.AvailableRulesets`; this client has the osu! ruleset only, so the flow holds the one icon, the same as the oracle's
+/// run (the golden `intro-triangles` slices) where only osu! is installed.
+pub(crate) const INTRO_ICONS: [&str; 1] = ["RulesetOsu"];
 
 /// What the app does after a frame of the main menu.
 #[derive(Debug, PartialEq)]
@@ -666,6 +668,12 @@ const MENU_CURSOR_BASE_SCALE: f32 = 0.15;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// lazer: IntroTriangles.cs `RulesetFlow.load`: one icon per available ruleset; osu! only here, as in the oracle's golden run.
+    #[test]
+    fn intro_ruleset_flow_holds_the_osu_icon_only() {
+        assert_eq!(INTRO_ICONS, ["RulesetOsu"]);
+    }
 
     #[test]
     fn control_points_split_timing_and_kiai() {

@@ -240,14 +240,25 @@ fn match_terms(terms: &[OptionalTextFilter], t: &Texts) -> bool {
     terms.iter().all(|f| f.matches_folded(t.diff_name) || t.metadata_matches(f))
 }
 
+/// lazer: osu.Game/Beatmaps/BeatmapInfoExtensions.cs `BeatmapInfoExtensions.AllowGameplayWithRuleset` (ruleset ids are `OnlineID`s, 0 = osu!;
+/// the equal-`ShortName` test is an equal-id test for the four built-in rulesets).
+///
+/// Conversion only goes from an osu! map to another ruleset, so with `ruleset` = 0 (the only one this client has) the flag changes nothing.
+pub fn allow_gameplay_with_ruleset(beatmap_ruleset: i32, ruleset: i32, allow_conversion: bool) -> bool {
+    if beatmap_ruleset == ruleset {
+        return true;
+    }
+    allow_conversion && beatmap_ruleset == 0 && ruleset != 0
+}
+
 /// lazer: BeatmapCarouselFilterMatching.CheckCriteriaMatch. `ruleset` is `criteria.Ruleset` (osu!standard here).
 ///
 /// `terms_checked`: the search terms were already matched through [`SearchIndex::terms_bits`] (the numeric id fallback needs `false`).
 pub fn check_criteria_match(index: &SearchIndex, sets: &[SetInfo], set: usize, diff: usize, criteria: &FilterCriteria, ruleset: i32, terms_checked: bool) -> bool {
     let s = &sets[set];
     let d = &s.difficulties[diff];
-    // criteria.Ruleset == null || AllowGameplayWithRuleset(...)  (conversion only applies to a non-osu! ruleset)
-    let mut matched = d.ruleset == ruleset;
+    // criteria.Ruleset == null || beatmap.AllowGameplayWithRuleset(criteria.Ruleset, criteria.AllowConvertedBeatmaps)
+    let mut matched = allow_gameplay_with_ruleset(d.ruleset, ruleset, criteria.allow_converted_beatmaps);
     if let Some(sel) = criteria.selected_beatmap_set {
         // only check ruleset equality or convertability for selected beatmap
         return s.id == sel && matched;

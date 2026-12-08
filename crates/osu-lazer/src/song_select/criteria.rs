@@ -299,6 +299,8 @@ pub struct FilterCriteria {
     pub sort: SortMode,
     /// `SelectedBeatmapSet` (scoping to one set): the set's id
     pub selected_beatmap_set: Option<u64>,
+    /// `AllowConvertedBeatmaps` (`ShowConvertedBeatmaps`)
+    pub allow_converted_beatmaps: bool,
     pub star_difficulty: OptionalRange<f64>,
     pub user_star_difficulty: OptionalRange<f64>,
     pub approach_rate: OptionalRange<f32>,

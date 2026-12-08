@@ -325,3 +325,53 @@ fn performance_statistic_is_dimmed_by_unranked_mods_only() {
         assert_eq!(want, if mods == "RX" { 0.5 } else { 1.0 });
     }
 }
+
+/// lazer: Screens/Ranking/ReplayDownloadButton.cs `updateState` (tooltip, `Enabled`) and Graphics/UserInterface/DownloadButton.cs `updateState`
+/// (`LocallyAvailable`: green, icon at -8, check mark at 13; `NotDownloaded`: grey, icon at 0, no check mark), both read in the source: the
+/// oracle's results dump covers only the `NotAvailable` state the button has offline.
+#[test]
+fn the_replay_button_follows_the_local_replay() {
+    use osu_ui::NodeId;
+    fn below(tree: &osu_ui::Tree, id: NodeId, out: &mut Vec<NodeId>) {
+        for &c in &tree.node(id).children {
+            out.push(c);
+            below(tree, c, out);
+        }
+    }
+    let Some(mut s) = slice(false, false, serde_json::Value::Null, vec![]) else { return };
+    let mut all = Vec::new();
+    below(&s.tree, s.screen.node(), &mut all);
+    let button = *all.iter().find(|&&n| s.tree.node(n).type_name == Some("DownloadButton")).expect("the replay button");
+    let tip = |s: &ResultsSlice| format!("{:?}", s.tree.valid_tooltip_content(button));
+    // what the button shows in its parts: (the icon's x, the biggest scale of a part)
+    let look = |s: &ResultsSlice| {
+        let mut parts = Vec::new();
+        below(&s.tree, button, &mut parts);
+        let x = parts.iter().map(|&p| s.tree.node(p).position.x).fold(0.0f32, f32::min);
+        let scale = parts.iter().map(|&p| s.tree.node(p).scale.x).fold(0.0f32, f32::max);
+        (x, scale)
+    };
+    // frames go on from where the last run stopped (`run` starts over at 0)
+    let advance = |s: &mut ResultsSlice, ms: f64| {
+        let end = s.time() + ms;
+        let mut t = s.time();
+        while t < end {
+            t += osu_lazer::results::slice::STEP_MS;
+            s.step(t);
+        }
+    };
+    s.run(2000.0);
+    assert_eq!(tip(&s), "Some(Text(\"replay unavailable\"))");
+    let (x0, scale0) = look(&s);
+    assert!(x0 > -8.0 && scale0 < 13.0, "{x0} {scale0}");
+
+    s.screen.set_replay_available(&mut s.tree, true);
+    advance(&mut s, 1000.0);
+    assert_eq!(tip(&s), "Some(Text(\"watch replay\"))");
+    assert_eq!(look(&s), (-8.0, 13.0), "the icon moved left and the check mark grew");
+
+    s.screen.set_replay_available(&mut s.tree, false);
+    advance(&mut s, 1000.0);
+    assert_eq!(tip(&s), "Some(Text(\"replay unavailable\"))");
+    assert_eq!(look(&s), (x0, scale0), "back to the unavailable look");
+}

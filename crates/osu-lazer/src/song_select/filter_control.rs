@@ -1422,7 +1422,8 @@ impl FilterControl {
         c.group = self.group;
         // lazer: FilterControl.CreateCriteria `CollectionBeatmapMD5Hashes = collectionDropdown.Current.Value.Collection?.PerformRead(c => c.BeatmapMD5Hashes)`
         c.collection_md5 = self.collection_hashes.clone();
-        // shortcut: FilterCriteria has no AllowConvertedBeatmaps; the library lists no converts, upgrade with the library
+        // AllowConvertedBeatmaps = showConvertedBeatmapsButton.Active.Value
+        c.allow_converted_beatmaps = self.show_converts;
         c.user_star_difficulty = self.user_star_difficulty();
         c.apply_queries(self.search.text());
         c

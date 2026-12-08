@@ -122,6 +122,7 @@ pub fn apply_change_with_devices(
             "star_fountains" => s.star_fountains = *v,
             "mod_search_active" => s.mod_search_active = *v,
             "song_select_blur" => s.song_select_blur = *v,
+            "show_converted" => s.show_converted_beatmaps = *v,
             "show_unicode" => s.show_unicode = *v,
             "prefer_24_hour" => s.prefer_24_hour = *v,
             "check_updates" => s.check_updates = *v,
@@ -289,6 +290,7 @@ pub fn load_model_with_devices(
     m.flag("fade_playfield").set_silent(s.fade_playfield);
     m.choice("playfield_border").set_silent(s.playfield_border.min(2) as usize);
     m.flag("song_select_blur").set_silent(s.song_select_blur);
+    m.flag("show_converted").set_silent(s.show_converted_beatmaps);
     m.flag("show_unicode").set_silent(s.show_unicode);
     m.flag("prefer_24_hour").set_silent(s.prefer_24_hour);
     m.flag("check_updates").set_silent(s.check_updates);

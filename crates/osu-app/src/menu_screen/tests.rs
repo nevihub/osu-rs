@@ -78,3 +78,12 @@ fn a_preview_restarts_when_the_audio_file_changes_inside_a_set() {
     assert!(preview_needs_restart(None, &a, false));
     assert!(preview_needs_restart(Some(&a), &a, true), "set changed");
 }
+
+/// lazer: SongSelect.cs `updateDebounce` (150 ms, 300 ms with a key held) then `Beatmap.Value = ...` -> MusicController.cs `changeBeatmap`
+/// (read in source): the lazer path adds no rest of its own; the stable menu keeps its delay.
+#[test]
+fn lazer_preview_starts_without_a_second_rest() {
+    assert_eq!(preview_rest(true, PREVIEW_DELAY), Duration::ZERO);
+    assert_eq!(preview_rest(false, PREVIEW_DELAY), Duration::from_millis(150));
+    assert_eq!(osu_lazer::song_select::screen::SELECTION_DEBOUNCE, 150.0);
+}

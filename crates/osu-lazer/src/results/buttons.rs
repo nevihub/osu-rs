@@ -3,8 +3,13 @@
 //! lazer: osu.Game/Graphics/UserInterface/OsuAnimatedButton.cs OsuAnimatedButton, GrayButton.cs GrayButton, DownloadButton.cs DownloadButton,
 //! LoadingLayer.cs LoadingLayer, osu.Game/Screens/Ranking/ReplayDownloadButton.cs, RetryButton.cs, CollectionButton.cs, FavouriteButton.cs
 //!
-//! shortcut: `ReplayDownloadButton` is disabled unless the host says the selected score has a local replay ([`super::screen::ResultsScreen::set_replay_available`]:
-//! lazer's `DownloadState.LocallyAvailable`, whose button also shows the check mark and moves the icon 8 px left; neither is drawn), the
+//! `ReplayDownloadButton` is disabled unless the host says the selected score has a local replay ([`super::screen::ResultsScreen::set_replay_available`]:
+//! lazer's `DownloadState.LocallyAvailable`): then it reads "watch replay", its background turns green, the icon moves 8 px left and the
+//! check mark grows (`DownloadButton.updateState`); a click is `game.PresentScore(score, Gameplay)`, which here is `ResultsEvent::WatchReplay`.
+//! Without a replay it reads "replay unavailable". `HasOnlineReplay` (the "download replay" state) does not exist offline. Exporting the
+//! replay is a hotkey of lazer's (`GlobalAction.ExportReplay`), not the button's click; it is not ported.
+//!
+//! shortcut: the
 //! collection button's popover and the favourite button's request are online or database features that this client does not have; both
 //! are drawn and play their sounds but do nothing (the favourite button is disabled as it is without a logged in user). Retry works.
 //! Upgrade when the app can watch a replay (`ResultsEvent::WatchReplay`) or manage collections.
@@ -35,6 +40,12 @@ pub struct AnimatedButton {
     check: Cell<Option<NodeId>>,
     /// the `LoadingLayer` whose `LoadingSpinnerBeatSyncer` is added when the button loads (the layer's `LoadComplete`)
     syncer: Cell<Option<NodeId>>,
+    /// the replay button's background box and icon (`DownloadButton.Background`, `Icon`)
+    replay_parts: Cell<Option<(NodeId, NodeId)>>,
+    /// `ReplayDownloadButton.State == LocallyAvailable` as the host last said
+    replay_local: Cell<bool>,
+    /// the local-replay look is what the tweens last went to
+    replay_shown: Cell<bool>,
 }
 
 /// What a button does a few frames after it loaded (the oracle's request callbacks: the favourite lookup fails offline, the replay
@@ -119,7 +130,7 @@ impl AnimatedButton {
                 }),
             );
         }
-        AnimatedButton { root, content, hover, hover_alive, enabled, clicks, loaded_frames: Cell::new(None), late: Cell::new(Late::Nothing), check: Cell::new(None), syncer: Cell::new(None) }
+        AnimatedButton { root, content, hover, hover_alive, enabled, clicks, loaded_frames: Cell::new(None), late: Cell::new(Late::Nothing), check: Cell::new(None), syncer: Cell::new(None), replay_parts: Cell::new(None), replay_local: Cell::new(false), replay_shown: Cell::new(false) }
     }
 
     /// `Children = ...` on the button: the content's own children (the hover layer) are cleared before the subclass's are added.
@@ -165,7 +176,9 @@ impl AnimatedButton {
                         Late::Nothing => {}
                         Late::Disable => {}
                         Late::HideCheck => {
-                            if let Some(c) = self.check.get() {
+                            if self.replay_local.get() {
+                                self.show_replay(tree, true);
+                            } else if let Some(c) = self.check.get() {
                                 tree.apply_op(c, Op::ScaleTo { scale: v2(0.0, 0.0), duration: 500.0, easing: Easing::InOutExpo });
                             }
                         }
@@ -181,6 +194,30 @@ impl AnimatedButton {
         if self.loaded_frames.get().is_some() {
             self.dim(tree);
         }
+    }
+
+    /// `ReplayDownloadButton.updateState` and the `DownloadState` change behind it: the replay of the selected score is (not) a local one.
+    pub fn set_replay_local(&self, tree: &mut Tree, local: bool) {
+        self.set_enabled(tree, local);
+        self.replay_local.set(local);
+        // `ReplayAvailability.Local` / `NotAvailable`
+        tree.set_tooltip_text(self.root, if local { "watch replay" } else { "replay unavailable" });
+        // before the tracker's first state change the late step above does it
+        if self.loaded_frames.get().is_some_and(|n| n >= LATE_FRAMES) {
+            self.show_replay(tree, local);
+        }
+    }
+
+    /// `DownloadButton.updateState`: `LocallyAvailable` (Green, icon at -8, check mark at 13) or `NotDownloaded` (Gray4, icon at 0, no check mark).
+    fn show_replay(&self, tree: &mut Tree, local: bool) {
+        let (Some((bg, icon)), Some(check)) = (self.replay_parts.get(), self.check.get()) else { return };
+        if self.replay_shown.replace(local) == local {
+            return;
+        }
+        let (colour, x, size) = if local { (hex("#88b300"), -8.0, 13.0) } else { (gray_byte(0x44), 0.0, 0.0) };
+        tree.apply_op(bg, Op::FadeColour { colour: col(colour), duration: 500.0, easing: Easing::InOutExpo });
+        tree.apply_op(icon, Op::MoveToX { x, duration: 500.0, easing: Easing::InOutExpo });
+        tree.apply_op(check, Op::ScaleTo { scale: v2(size, size), duration: 500.0, easing: Easing::InOutExpo });
     }
 
     pub fn take_clicks(&self) -> usize {
@@ -216,16 +253,18 @@ pub fn replay_download_button(tree: &mut Tree, env: &mut Env, parent: NodeId, wi
     tree.set_size(root, v2(width, 30.0));
     let shake = class(tree, root, "ShakeContainer");
     rel_both(tree, shake);
-    let (b, _bg, _ic) = gray_button(tree, env, shake, "DownloadButton", env.textures.download.clone(), v2(1.0, 1.0), gray_byte(0x44));
+    let (b, bg, ic) = gray_button(tree, env, shake, "DownloadButton", env.textures.download.clone(), v2(1.0, 1.0), gray_byte(0x44));
+    b.replay_parts.set(Some((bg, ic)));
     // the check mark: `Size = Vector2.Zero`, `X = 8`
-    // shortcut: `Size = Vector2.Zero` leaves the glyph's fitted size (0.9 x 0.7, read from the oracle's dump); no glyph is loaded for it
-    let check = osu_ui::icons::add_sprite_icon(tree, b.content, None);
+    // shortcut: `Size = Vector2.Zero` leaves the glyph's fitted size (0.9 x 0.7, read from the oracle's dump); it is scaled to 13 when the replay is local
+    let check = osu_ui::icons::add_sprite_icon(tree, b.content, env.textures.check.clone());
     centre(tree, check);
     tree.set_size(check, v2(0.9, 0.7));
     tree.set_x(check, 8.0);
     class(tree, root, "ScoreDownloadTracker");
     // replayAvailability is `NotAvailable`: `button.Enabled.Value = false`, and the tracker's state hides the check mark
     b.enabled.set(false);
+    tree.set_tooltip_text(b.root, "replay unavailable");
     b.check.set(Some(check));
     b.late.set(Late::HideCheck);
     b
