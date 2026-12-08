@@ -32,10 +32,16 @@ fn check(map: &str, golden: &str, only: Option<&[&str]>) {
 
 /// `check` with the golden in `reference/golden/ui/<folder>`.
 fn check_in(folder: &str, map: &str, golden: &str, only: Option<&[&str]>) {
+    check_with_skin(folder, map, golden, only, None);
+}
+
+/// `check_in` with, for `Some(name)`, the user skin `.assets/test-skins/<name>` in front of the classic skin (the oracle's `--skin-folder`).
+fn check_with_skin(folder: &str, map: &str, golden: &str, only: Option<&[&str]>, user_skin: Option<&str>) {
     let dump = root().join(format!("reference/golden/ui/{folder}/{golden}.json"));
     let ok = dump.exists()
         && assets().join("Fonts.Torus.Torus-Regular.bin").exists()
         && root().join(".assets/lazer-classic/hitcircle@2x.png").exists()
+        && user_skin.is_none_or(|n| root().join(format!(".assets/test-skins/{n}/skin.ini")).exists())
         && root().join(format!("reference/maps/{map}.osu")).exists()
         && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
     let Some(py) = python().filter(|_| ok) else {
@@ -53,7 +59,9 @@ fn check_in(folder: &str, map: &str, golden: &str, only: Option<&[&str]>) {
     assert!(made.status.success(), "subset of the golden: {}", String::from_utf8_lossy(&made.stderr));
 
     let snaps = oracle_snaps(&dump);
+    osu_lazer::playfield::capture::set_user_skin_dir(user_skin.map(|n| root().join(format!(".assets/test-skins/{n}"))));
     let mut cap = Capture::with_skin(map, 1920, 1080, SkinKind::Legacy);
+    osu_lazer::playfield::capture::set_user_skin_dir(None);
     cap.only = only.map(|o| o.iter().map(|t| t.to_string()).collect());
     let mut json = String::new();
     for (i, s) in snaps.iter().enumerate() {
@@ -111,4 +119,14 @@ fn slider_ticks_match_lazer() {
 fn kiai_flash_matches_lazer() {
     // the cursor container is left out: its `LegacyCursorParticleSpewer` has a star texture in lazer once the clock is in kiai, ours none yet
     check_in("legacy-pixels-a", "linear", "kiai", Some(&["DrawableHitCircle", "JudgementContainer", "DrawableSlider", "DrawableSpinner", "FollowPointRenderer"]));
+}
+
+/// A user skin with `hit300-0` ... `hit300-5` and `AnimationFramerate: 5` (`check/make_test_skins.py`, `check/capture_legacy_user_skin_anim.sh`, two
+/// identical oracle runs): `getJudgementAnimation` is `GetAnimation("hit300", true, false)`, so the judgement is a non-looping
+/// `SkinnableTextureAnimation` of 1000 / 60 ms frames (the skin's rate is not read), on the judgement's clock from its `PlayAnimation`, in the main
+/// piece and in the temporary old piece of a `LegacyJudgementPieceNew`; the pieces skip their transforms for it, except the old one's
+/// (`forceTransforms`). Linear.osu's circle at 6410 over 310 ms. The particles are in the compare: our `RNG` draws the same stream here.
+#[test]
+fn animated_judgement_matches_lazer() {
+    check_with_skin("legacy-user-skin-anim", "linear", "judgement", Some(&["JudgementContainer"]), Some("anim-judgements"));
 }

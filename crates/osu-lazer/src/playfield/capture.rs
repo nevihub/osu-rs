@@ -299,9 +299,14 @@ impl Capture {
                 // lazer's DefaultLegacySkin ("classic"): the pictures are the skin's files in `.assets/lazer-classic`
                 // (`set_user_skin_dir`: a user skin of image files in front of it, as the oracle's `--skin-folder`)
                 let mut dirs: Vec<std::path::PathBuf> = USER_SKIN_DIR.with(|d| d.borrow().clone()).into_iter().collect();
+                // the oracle names every texture's store after the selected skin: `skin:<Name> [oracle-skin]` for an imported user skin
+                let user_name = dirs.first().and_then(|d| std::fs::read_to_string(d.join("skin.ini")).ok()).and_then(|ini| {
+                    ini.lines().find_map(|l| l.strip_prefix("Name:").map(|n| n.trim().to_string()))
+                });
+                let label = user_name.map_or_else(|| "skin:osu! \"classic\" (2013)".to_string(), |n| format!("skin:{n} [oracle-skin]"));
                 dirs.push(root.join(".assets/lazer-classic"));
                 let folder = crate::hud::legacy::FolderSkinStack::new(&dirs);
-                let legacy = crate::legacy::LegacyFieldSkin::load(&mut tree, &folder, "skin:osu! \"classic\" (2013)").expect("the classic skin's pictures");
+                let legacy = crate::legacy::LegacyFieldSkin::load(&mut tree, &folder, &label).expect("the classic skin's pictures");
                 ArgonSkin::legacy(approach, Arc::new(legacy))
             }
         };

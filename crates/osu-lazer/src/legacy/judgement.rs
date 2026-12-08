@@ -7,10 +7,20 @@
 //!
 //! (the particles are one `Kind::Quads` leaf filled by `Particles::build_quads` each frame, as `ParticleExplosionDrawNode.Blit` does)
 //!
-//! shortcut: a judgement whose skin has numbered frames (`hit300-0`, ...) shows its first frame (no `TextureAnimation` clock), and
-//! plays none of the pieces' transforms, as lazer does for an animation; upgrade with a frame clock.
+//! A judgement whose skin has numbered frames (`hit300-0`, ...) is `GetAnimation(name, animatable: true, looping: false)`: a
+//! `SkinnableTextureAnimation` with frames of `SIXTY_FRAME_TIME` (`applyConfigFrameRate` is false, so `AnimationFramerate` is not read),
+//! which goes to its first frame in `PlayAnimation` (`GotoFrame(0)`), runs on the judgement's clock and stays on the last frame. A judgement
+//! drawable is not a child of its hit object, so there is no `IAnimationTimeReference`. The pieces skip their transforms for it (below).
+//! PROVEN for `LegacyJudgementPieceNew` with a `Great` (main drawable and temporary old piece): `tests/it/legacy_playfield.rs`
+//! `animated_judgement_matches_lazer` (oracle `legacy-user-skin-anim`, tree at 18 times over three judgements: frames, sizes, transforms).
+//! STRONG (read in the source, no oracle capture: autoplay only hits `Great`): the `Old` piece and the `Meh`/`Ok`/miss results use the same code.
+//!
+//! shortcut: `OsuLegacySkinTransformer` stops a `LargeTickMiss`/`IgnoreMiss` lookup at its own skin when the skin is older than version 2 and
+//! has a `sliderpoint` picture (it returns `Drawable.Empty()` rather than a later skin's miss picture); `style_for` takes the first skin of the
+//! chain that has one. Upgrade when a skin like that turns up (needs the transformer's own skin, not the chain).
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use super::animation::TextureAnimation;
 use super::skin::LegacyFieldSkin;
 use osu_judge::HitResult;
 use osu_render::{Blend, Corners, UiQuad, UiTexture};
@@ -134,6 +144,10 @@ pub struct LegacyBody {
     pub above: NodeId,
     /// more than one frame: no transforms (the animation plays them)
     pub animated: bool,
+    /// the main drawable's animation, and the temporary old piece's: their frame clocks (`animated`)
+    anims: Vec<TextureAnimation>,
+    /// a new judgement's animations have not had their `LoadComplete`: the clock time of `PlayAnimation`, which it waits to pass
+    anim_wait: Option<f64>,
     /// `LoadComplete` has run (the judgement was in the tree once)
     loaded: bool,
 }
@@ -173,15 +187,30 @@ fn result_name(result: HitResult) -> &'static str {
     }
 }
 
-/// `new LegacyJudgementPieceOld(result, createMainDrawable, finalScale, forceTransforms)`: its node and the main sprite.
-fn add_old(tree: &mut Tree, parent: NodeId, frame: &Texture) -> (NodeId, NodeId) {
+/// `lazer: LegacySkinExtensions.SIXTY_FRAME_TIME`: the frame length of `GetAnimation` without `applyConfigFrameRate`
+const FRAME_LENGTH: f64 = 1000.0 / 60.0;
+
+/// `createMainDrawable()` = `getJudgementAnimation`: a `Sprite` of the one picture, or a `SkinnableTextureAnimation` (`looping: false`)
+/// of the numbered frames. Its node, and the animation when it is one.
+fn add_main(tree: &mut Tree, parent: NodeId, frames: &[Texture]) -> (NodeId, Option<TextureAnimation>) {
+    if frames.len() > 1 {
+        let anim = TextureAnimation::add(tree, parent, frames, FRAME_LENGTH, 0.0).once();
+        (anim.root, Some(anim))
+    } else {
+        let main = tree.add(parent, Kind::Sprite);
+        tree.set_texture(main, Some(frames[0].clone()));
+        (main, None)
+    }
+}
+
+/// `new LegacyJudgementPieceOld(result, createMainDrawable, finalScale, forceTransforms)`: its node, the main drawable and its animation.
+fn add_old(tree: &mut Tree, parent: NodeId, frames: &[Texture]) -> (NodeId, NodeId, Option<TextureAnimation>) {
     let piece = tree.add(parent, Kind::Container);
     tree.set_type_name(piece, "LegacyJudgementPieceOld");
     tree.set_auto_size_axes(piece, Axes::BOTH);
     centre(tree, piece);
-    let main = tree.add(piece, Kind::Sprite);
-    tree.set_texture(main, Some(frame.clone()));
-    (piece, main)
+    let (main, anim) = add_main(tree, piece, frames);
+    (piece, main, anim)
 }
 
 /// Builds the body of `result` under `parent` (the `SkinnableDrawable`), or `None` when the skin gives none.
@@ -193,36 +222,39 @@ pub fn create(tree: &mut Tree, parent: NodeId, skin: &LegacyFieldSkin, result: H
         tree.set_type_name(sprite, "LegacyJudgementPieceSliderTickHit");
         tree.set_texture(sprite, tex);
         centre(tree, sprite);
-        return Some(LegacyBody { style, piece: sprite, main: sprite, temporary: None, particles: None, above: sprite, animated: false, loaded: true });
+        return Some(LegacyBody { style, piece: sprite, main: sprite, temporary: None, particles: None, above: sprite, animated: false, anims: Vec::new(), anim_wait: None, loaded: true });
     }
     let pics = skin.judgement(result_name(result))?;
-    let frame = pics.frames.first()?.clone();
-    let animated = pics.frames.len() > 1;
+    let frames = pics.frames.as_slice();
+    frames.first()?;
+    let animated = frames.len() > 1;
     if style == PieceStyle::Old {
-        let (piece, main) = add_old(tree, parent, &frame);
-        return Some(LegacyBody { style, piece, main, temporary: None, particles: None, above: piece, animated, loaded: true });
+        let (piece, main, anim) = add_old(tree, parent, frames);
+        // (an animation's `LoadComplete` starts its clock: see `load_complete`)
+        return Some(LegacyBody { style, piece, main, temporary: None, particles: None, above: piece, animated, anims: anim.into_iter().collect(), anim_wait: None, loaded: !animated });
     }
     // LegacyJudgementPieceNew
     let piece = tree.add(parent, Kind::Container);
     tree.set_type_name(piece, "LegacyJudgementPieceNew");
     tree.set_auto_size_axes(piece, Axes::BOTH);
     centre(tree, piece);
-    let main = tree.add(piece, Kind::Sprite);
-    tree.set_texture(main, Some(frame.clone()));
+    let (main, main_anim) = add_main(tree, piece, frames);
     centre(tree, main);
+    let mut anims: Vec<TextureAnimation> = main_anim.into_iter().collect();
     if !PARTICLES.load(Ordering::Relaxed) {
         // osu-rs on purpose (the player's choice, 2026-12-07): with hit lighting off the explosion is left out; lazer draws it whatever
         // `OsuSetting.HitLighting` says. The piece is otherwise lazer's new style.
         let mut temporary = None;
         let mut above = piece;
         if !is_miss(result) {
-            let (old, old_main) = add_old(tree, piece, &frame);
+            let (old, old_main, old_anim) = add_old(tree, piece, frames);
             tree.set_blending(old, BlendingParameters::ADDITIVE);
             centre(tree, old);
+            anims.extend(old_anim);
             temporary = Some((old, old_main));
             above = old;
         }
-        return Some(LegacyBody { style, piece, main, temporary, particles: None, above, animated, loaded: false });
+        return Some(LegacyBody { style, piece, main, temporary, particles: None, above, animated, anims, anim_wait: None, loaded: false });
     }
     let particle_texture = pics.particle.clone().expect("a new-style piece has a particle texture");
     // `ParticleExplosion(particleTexture, 150, 1600) { Size = 140, Depth = float.MaxValue, Anchor/Origin = Centre }`, additive
@@ -249,13 +281,14 @@ pub fn create(tree: &mut Tree, parent: NodeId, skin: &LegacyFieldSkin, result: H
     let mut above = piece;
     if !is_miss(result) {
         // `temporaryOldStyle = new LegacyJudgementPieceOld(result, createMainDrawable, 1.05f, true) { Blending = Additive, Centre }`
-        let (old, old_main) = add_old(tree, piece, &frame);
+        let (old, old_main, old_anim) = add_old(tree, piece, frames);
         tree.set_blending(old, BlendingParameters::ADDITIVE);
         centre(tree, old);
+        anims.extend(old_anim);
         temporary = Some((old, old_main));
         above = old;
     }
-    Some(LegacyBody { style, piece, main, temporary, particles: Some(particles), above, animated, loaded: false })
+    Some(LegacyBody { style, piece, main, temporary, particles: Some(particles), above, animated, anims, anim_wait: None, loaded: false })
 }
 
 /// `LegacyJudgementPieceOld.PlayAnimation`, inside the sequence the caller began at the result's time.
@@ -310,6 +343,14 @@ fn play_old(tree: &mut Tree, piece: NodeId, result: HitResult, version: Option<f
 /// `IAnimatableJudgement.PlayAnimation` of the body, inside the absolute sequence the caller began at the result's time.
 pub fn play(tree: &mut Tree, body: &mut LegacyBody, skin: &LegacyFieldSkin, result: HitResult) {
     let version = skin.config.version;
+    // `animation?.GotoFrame(0)` (of the piece, and of the temporary old piece's own): the first frame, position 0 from now (`Seek` of a
+    // loaded animation consumes the clock). A judgement that is new counts again from its animation's `LoadComplete`: see
+    // `update_animations`.
+    let now = tree.time_of(body.piece);
+    for a in body.anims.iter_mut() {
+        a.goto_first_frame(tree, now);
+    }
+    body.anim_wait = (!body.loaded && !body.anims.is_empty()).then_some(now);
     match body.style {
         PieceStyle::TickHit => {
             // LegacyJudgementPieceSliderTickHit.PlayAnimation
@@ -359,6 +400,28 @@ pub fn load_complete(tree: &mut Tree, body: &mut LegacyBody) {
     }
     if let Some(p) = body.particles.as_mut() {
         p.restart(tree);
+    }
+}
+
+/// `Animation.Update` of the body's animations: the frame for the clock's time. Call it in the pass's judgement layer update (after `load_complete`).
+pub fn update_animations(tree: &mut Tree, body: &mut LegacyBody) {
+    if body.anims.is_empty() {
+        return;
+    }
+    let now = tree.time_of(body.piece);
+    // `AnimationClockComposite.LoadComplete` consumes the clock: the position is 0 from there. A new judgement's animations load in the
+    // first pass after `PlayAnimation` whose clock time is later (PROVEN: oracle `legacy-user-skin-anim`: hits at 6410, 6608 and 6805 map
+    // time, frames 4 ms after the first later pass; a pass at the same clock time, as a replay frame's, is not a frame of lazer's).
+    if let Some(played) = body.anim_wait
+        && now > played + 0.001
+    {
+        body.anim_wait = None;
+        for a in body.anims.iter_mut() {
+            a.goto_first_frame(tree, now);
+        }
+    }
+    for a in body.anims.iter_mut() {
+        a.update(tree, now);
     }
 }
 

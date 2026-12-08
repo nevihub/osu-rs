@@ -269,8 +269,9 @@ impl LegacyFieldSkin {
         for (result, name, particle) in [("Miss", "hit0", None), ("LargeTickMiss", "slidertickmiss", None), ("IgnoreMiss", "sliderendmiss", None), ("Meh", "hit50", Some("particle50")), ("Ok", "hit100", Some("particle100")), ("Great", "hit300", Some("particle300"))] {
             // `GetAnimation(name, animatable: true, looping: false)`: the first source that has the frames or the plain picture
             let frames = animation_frames(src, name, store);
-            if let Some((frames, frame_length_ms)) = frames {
-                judgements.push((result, JudgementPics { frames, frame_length_ms, particle: particle.and_then(|p| tex(p, None)) }));
+            if let Some((frames, _)) = frames {
+                // `applyConfigFrameRate` is false for `getJudgementAnimation`: `SIXTY_FRAME_TIME`, whatever the skin's `AnimationFramerate`
+                judgements.push((result, JudgementPics { frames, frame_length_ms: 1000.0 / 60.0, particle: particle.and_then(|p| tex(p, None)) }));
             }
         }
         // `OsuLegacySkinTransformer.MAX_FOLLOW_CIRCLE_AREA_SIZE` and `OBJECT_DIMENSIONS`

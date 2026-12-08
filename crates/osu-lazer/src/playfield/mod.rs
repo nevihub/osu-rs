@@ -654,6 +654,7 @@ impl Playfield {
         }
         self.flush_judgements(tree);
         self.judgements.start_pending(tree);
+        self.judgements.update_animations(tree);
         self.create_due(tree);
         // lazer: PooledDrawableWithLifetimeContainer.CheckChildrenLife of the `FollowPointRenderer`, at the start of its update
         self.follow_points.update(tree, &self.map.objects, time);

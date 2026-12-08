@@ -17,6 +17,8 @@ pub struct TextureAnimation {
     frame_length: f64,
     /// `IAnimationTimeReference.AnimationStartTime`
     start: f64,
+    /// `Loop` (`GetAnimation(..., looping)`): off, the position stops at the duration and the last frame stays
+    looping: bool,
     shown: usize,
 }
 
@@ -33,7 +35,7 @@ impl TextureAnimation {
         tree.set_relative_size_axes(sprite, Axes::BOTH);
         tree.set_anchor(sprite, Anchor::CENTRE);
         tree.set_origin(sprite, Anchor::CENTRE);
-        let mut a = TextureAnimation { root, sprite, frames: frames.to_vec(), frame_length, start, shown: usize::MAX };
+        let mut a = TextureAnimation { root, sprite, frames: frames.to_vec(), frame_length, start, looping: true, shown: usize::MAX };
         a.show(tree, 0);
         a
     }
@@ -46,6 +48,20 @@ impl TextureAnimation {
         tree.set_size(self.root, v2(t.display_width(), t.display_height()));
     }
 
+    /// `Loop = false` (`GetAnimation(name, animatable, looping: false)`, as a judgement's): the last frame stays once the frames have all been shown.
+    pub fn once(mut self) -> TextureAnimation {
+        self.looping = false;
+        self
+    }
+
+    /// `Animation.GotoFrame(0)` (`Seek(0)`): the playback position is 0 at the clock time `now`, and the first frame shows at once.
+    pub fn goto_first_frame(&mut self, tree: &mut Tree, now: f64) {
+        self.start = now;
+        if self.shown != 0 {
+            self.show(tree, 0);
+        }
+    }
+
     /// `ballAnimation.ClearFrames()` and the frames again with a new length (`onHitObjectApplied`).
     pub fn set_frame_length(&mut self, frame_length: f64) {
         self.frame_length = frame_length;
@@ -55,7 +71,7 @@ impl TextureAnimation {
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         let duration = self.frame_length * self.frames.len() as f64;
         let mut position = now - self.start;
-        if position > 0.0 && duration > 0.0 {
+        if self.looping && position > 0.0 && duration > 0.0 {
             position %= duration;
         }
         let position = position.clamp(0.0, duration);

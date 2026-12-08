@@ -346,6 +346,15 @@ impl Judgements {
         }
     }
 
+    /// `Animation.Update` of the legacy pieces' numbered frames, in the judgement layer's update of the pass (after `start_pending`).
+    pub fn update_animations(&mut self, tree: &mut Tree) {
+        for s in self.shown.iter_mut() {
+            if let Some(body) = s.item.lbody.as_mut() {
+                crate::legacy::judgement::update_animations(tree, body);
+            }
+        }
+    }
+
     /// `ParticleExplosionDrawNode.Blit` of the legacy pieces on screen (after the frame's update and `Tree::refresh`).
     pub fn build_quads(&self, tree: &mut Tree) {
         for s in &self.shown {
