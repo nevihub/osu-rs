@@ -6,10 +6,32 @@
 //! after the toolbar, the settings, the volume and the update overlays, the options panel and the stats overlay ([`paint`]).
 
 use osu_render::{Scene, UiQuad};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 thread_local! {
     static PENDING: RefCell<Option<UiQuad>> = const { RefCell::new(None) };
+    /// While an overlay (lazer's settings, the beatmap listing) takes the pointer, the screen under it stops getting moves and its
+    /// cursor would stay put: (where the screen last saw the pointer, where it is now). Cleared on the screen's next move.
+    static HELD: Cell<Option<([f32; 2], [f32; 2])>> = const { Cell::new(None) };
+}
+
+/// An overlay took a pointer move the screen did not see: `screen_last` is where the screen last saw the pointer, `now` where it is.
+/// lazer: `MenuCursorContainer` is global, so the cursor follows the mouse over every overlay.
+pub fn overlay_moved(screen_last: [f32; 2], now: [f32; 2]) {
+    HELD.with(|h| {
+        let from = h.get().map_or(screen_last, |(f, _)| f);
+        h.set(Some((from, now)));
+    });
+}
+
+/// How far the pointer went while an overlay held it (zero when none does).
+fn held_offset() -> [f32; 2] {
+    HELD.with(|h| h.get()).map_or([0.0, 0.0], |(from, now)| [now[0] - from[0], now[1] - from[1]])
+}
+
+/// The screen got a pointer move again: its own cursor is where the pointer is.
+pub fn screen_moved() {
+    HELD.with(|h| h.set(None));
 }
 
 /// The quad of this frame's menu cursor in the screen's pixels (`None`: no cursor is shown). A screen calls it each time it draws.
@@ -21,6 +43,8 @@ pub fn submit(quad: Option<UiQuad>) {
 /// `scene`'s (the frame rectangle's corner when the overlays are drawn over the whole window). Returns whether it drew one.
 pub fn paint(scene: &mut Scene, offset: [f32; 2]) -> bool {
     let Some(mut q) = PENDING.with(|p| p.borrow_mut().take()) else { return false };
+    let held = held_offset();
+    let offset = [offset[0] + held[0], offset[1] + held[1]];
     for c in [&mut q.quad.tl, &mut q.quad.tr, &mut q.quad.bl, &mut q.quad.br] {
         c[0] += offset[0];
         c[1] += offset[1];
@@ -62,6 +86,17 @@ mod tests {
         assert!(tooltip[0] > 200 && tooltip[1] < 40, "the tooltip shows where the cursor is not: {tooltip:?}");
         assert!(cursor[1] > 200 && cursor[0] < 40, "the cursor is over the tooltip: {cursor:?}");
         assert!(!paint(&mut scene, [0.0, 0.0]), "a cursor is drawn once");
+    }
+
+    /// While an overlay holds the pointer the cursor moves by how far the pointer went since the screen last saw it, and stays there
+    /// until the screen sees a move of its own.
+    #[test]
+    fn the_cursor_follows_the_pointer_over_an_overlay() {
+        overlay_moved([100.0, 100.0], [110.0, 90.0]);
+        overlay_moved([999.0, 999.0], [130.0, 95.0]);
+        assert_eq!(held_offset(), [30.0, -5.0], "moved by the pointer's way since the overlay took it");
+        screen_moved();
+        assert_eq!(held_offset(), [0.0, 0.0], "the screen's own place once it sees moves again");
     }
 
     /// `hub::paint` and `paint_host` end with the cursor, after the toolbar, the settings, the volume and the stats overlay (the order is

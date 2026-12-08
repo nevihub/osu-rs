@@ -507,11 +507,19 @@ impl Game<'_, '_, '_> {
         }
         // Presentation=Lazer: lazer's settings overlay, while it is open, takes the pointer and the keys
         // the beatmap listing is an overlay of its own; it takes the pointer and keys while it is open
+        let before = hub::with(|h| h.pointer);
+        let moved = |event: &WindowEvent| {
+            if let WindowEvent::CursorMoved { position, .. } = event {
+                crate::menu_cursor::overlay_moved(before, [position.x as f32, position.y as f32]);
+            }
+        };
         if crate::lazer_listing::route(event, self.mods) {
+            moved(event);
             self.sync_options_cursor();
             return true;
         }
         if crate::lazer_settings::route(event, self.mods) {
+            moved(event);
             self.sync_settings();
             self.sync_options_cursor();
             return true;
@@ -522,6 +530,7 @@ impl Game<'_, '_, '_> {
                 false
             }
             WindowEvent::CursorMoved { position, .. } => hub::with(|h| {
+                crate::menu_cursor::screen_moved();
                 h.pointer = [position.x as f32, position.y as f32];
                 h.options.pointer_moved(h.pointer);
                 h.options.is_open()
@@ -656,7 +665,10 @@ impl Game<'_, '_, '_> {
             open
         };
         if open {
-            if let Some(w) = &self.window {
+            // lazer's settings over a menu screen: the drawn menu cursor follows the pointer over it (`menu_cursor`), the system one stays hidden
+            if let Some(w) = &self.window
+                && !(lazer && self.menu.is_some() && self.play.is_none())
+            {
                 w.set_cursor_visible(true);
             }
             // every opening pauses a running play, also when another overlay (the beatmap listing) is up already
@@ -689,12 +701,8 @@ impl Game<'_, '_, '_> {
             [s.width as f32, s.height as f32]
         });
         let known = self.lib.as_ref().map(|l| l.sets().iter().filter_map(|s| s.online_id).collect()).unwrap_or_default();
-        if crate::lazer_listing::toggle(size, || known)
-            && crate::lazer_listing::is_open()
-            && let Some(w) = &self.window
-        {
-            w.set_cursor_visible(true);
-        }
+        // the listing opens only over menus: the drawn menu cursor follows the pointer over it, the system one stays hidden
+        let _ = crate::lazer_listing::toggle(size, || known);
         self.sync_options_cursor();
     }
 
