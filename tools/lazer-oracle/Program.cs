@@ -11,6 +11,7 @@ namespace LazerOracle
 
               objects       <map.osu> [--mods HR+DT] -o <out.json>
               breaks        <map.osu> -o <out.json>   (Player.IsBreakTime: BreakTracker's periods and PeriodTracker on probe times, the gameplay start)
+              break-fail-audio <map.osu> -o <out.json>   (the fail tape, the pause loop and the hold-to-retry fade: constants and Interpolation series from lazer's own objects)
               string-compare <strings.txt> -o <out.json>   (the sign of Comparer<string>.Default for every pair of the lines: the group title tie-break of song select)
               filter-query  <queries.txt> -o <out.json>   (FilterQueryParser.ApplyQueries on every line: the criteria the song select search box makes)
               song-select-probe -o <out.json>   (Panel.PulsatingBox flash intervals, personal best height, selection debounce, leaderboard scopes and song select strings)
@@ -132,6 +133,10 @@ namespace LazerOracle
 
                 case "breaks":
                     BreaksCommand.Run(onePositional("map file"), outPath());
+                    return 0;
+
+                case "break-fail-audio":
+                    BreakFailAudioCommand.Run(onePositional("map file"), outPath());
                     return 0;
 
                 case "string-compare":

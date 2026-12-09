@@ -135,6 +135,10 @@ pub struct PlayMenus {
     loop_sample: Option<(Option<SampleId>, Option<LoopHandle>)>,
     /// A pause loop that was started (`Gameplay/pause-loop`).
     loop_playing: bool,
+    /// When the running loop started fading in (`GameplayMenuOverlay.startPauseLoop`: `VolumeTo(1, 200, InQuint)`).
+    loop_started_at: Option<f64>,
+    /// When the overlay hid while its loop was still fading out, and the volume then (`stopPauseLoop`: `VolumeTo(0, 200, OutQuad)`).
+    loop_hiding: Option<(f64, f32)>,
     pending_samples: Vec<HostSample>,
     pending_samples_scratch: Vec<HostSample>,
     found_scratch: Vec<(String, Vec<(String, String)>)>,
@@ -248,6 +252,8 @@ impl PlayMenus {
             assets: assets.to_path_buf(),
             loop_sample: None,
             loop_playing: false,
+            loop_started_at: None,
+            loop_hiding: None,
             pending_samples: Vec::new(),
             pending_samples_scratch: Vec::new(),
             found_scratch: Vec::new(),
@@ -565,29 +571,55 @@ impl PlayMenus {
         out.extend(self.events.borrow_mut().drain(..));
     }
 
-    /// `Gameplay/pause-loop` plays while the pause overlay says it does (`pauseLoop.IsPlaying`).
+    /// `Gameplay/pause-loop` plays while a menu overlay says it does (`pauseLoop.IsPlaying`, on the pause and on the
+    /// fail overlay alike), fading in over the 200 ms transition (`startPauseLoop`'s `VolumeTo(1, 200, InQuint)`)
+    /// and out over the same (`stopPauseLoop`'s `VolumeTo(0, 200, OutQuad)`, stopped when the fade completes: the
+    /// tree's `pause_loop_playing` stays up until then).
     fn update_pause_loop(&mut self, audio: &AudioEngine) {
-        let want = self.pause.pause_loop_playing();
-        if want == self.loop_playing {
-            return;
-        }
-        self.loop_playing = want;
+        const TRANSITION_MS: f64 = 200.0;
+        let want = self.pause.pause_loop_playing() || self.fail.pause_loop_playing();
+        let now = self.now();
         let (id, handle) = self.loop_sample.get_or_insert_with(|| {
             let id = ["mp3", "wav"].iter()
                 .find_map(|ext| audio.load_ui_sample(&self.assets.join(format!("Samples.Gameplay.pause-loop.{ext}"))).ok());
             (id, None)
         });
-        if want {
+        if want && !self.loop_playing {
+            self.loop_playing = true;
+            self.loop_started_at = Some(now);
+            self.loop_hiding = None;
             if let (Some(id), None) = (*id, handle.as_ref()) {
-                *handle = audio.start_loop(id, 1.0, 0.0, 1.0);
+                *handle = audio.start_loop(id, 0.0, 0.0, 1.0);
             }
-        } else if let Some(h) = handle.take() {
-            audio.stop_loop(h);
+        } else if !want && self.loop_playing {
+            self.loop_playing = false;
+            self.loop_started_at = None;
+            self.loop_hiding = None;
+            if let Some(h) = handle.take() {
+                audio.stop_loop(h);
+            }
+            return;
+        }
+        let Some(h) = handle.as_ref() else { return };
+        let visible = self.pause.is_visible() || self.fail.is_visible();
+        if visible {
+            self.loop_hiding = None;
+            let from = self.loop_started_at.unwrap_or(now);
+            let v = Easing::InQuint.apply(((now - from) / TRANSITION_MS).clamp(0.0, 1.0)) as f32;
+            audio.set_loop_volume(*h, v);
+        } else if self.loop_playing {
+            let started = self.loop_started_at.unwrap_or(now);
+            let in_vol = Easing::InQuint.apply(((now - started) / TRANSITION_MS).clamp(0.0, 1.0)) as f32;
+            let (at, from) = *self.loop_hiding.get_or_insert((now, in_vol));
+            let v = from * (1.0 - Easing::OutQuad.apply(((now - at) / TRANSITION_MS).clamp(0.0, 1.0)) as f32);
+            audio.set_loop_volume(*h, v.max(0.0));
         }
     }
 
     pub(crate) fn stop_pause_loop(&mut self, audio: &AudioEngine) {
         self.loop_playing = false;
+        self.loop_started_at = None;
+        self.loop_hiding = None;
         if let Some((_, handle)) = self.loop_sample.as_mut()
             && let Some(handle) = handle.take()
         {
