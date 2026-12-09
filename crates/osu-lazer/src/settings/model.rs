@@ -315,9 +315,10 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("show_hold_button", false, true),
     flag_spec("health_when_cant_fail", true, false),
     flag_spec("auto_cursor_size", false, true),
-    // there is no touch input; the Windows key is not taken over
+    // there is no touch input
     flag_spec("cursor_during_touch", false, false),
-    flag_spec("win_key", true, false),
+    // while playing (not paused, a break or a replay), focused: a low-level keyboard hook takes the Windows key
+    flag_spec("win_key", true, true),
     // the first-object visibility of Hidden is fixed on
     flag_spec("first_object_vis", true, true),
     // GameplayScrollWheelHandling: the play's wheel adjusts the volume unless this is on (then only while paused, or with Alt)
@@ -355,7 +356,8 @@ pub const NUMS: &[NumSpec] = &[
     // the play's picture is not blurred
     num_spec("blur", 0.0, 0.0, 1.0, 0.01, false, false),
     num_spec("combo_norm", 0.2, 0.0, 1.0, 0.01, true, true),
-    // the pointer is read raw: there is no sensitivity (lazer's range is the mouse handler's 0.1 to 10)
+    // framework MouseHandler.Sensitivity (0.1 to 10). Held back (not drawn): the play's scaled virtual cursor is not
+    // yet what the HUD's Skip and hold-to-quit buttons and the resume target hit-test (review 2026-12-09).
     num_spec("sensitivity", 1.0, 0.1, 10.0, 0.01, false, false),
     // lazer: `UIScale` (1, 0.8, 1.6, 0.01), `osu_lazer::ui_scale`
     num_spec("ui_scale", 1.0, 0.8, 1.6, 0.01, true, true),
@@ -382,7 +384,7 @@ pub const CHOICES: &[ChoiceSpec] = &[
     choice_spec("hotkey_style", &["Sequential", "Classic"], 0, true),
     choice_spec("score_display", &["Standardised", "Classic"], 0, true),
     choice_spec("hud_mode", &["Never", "Hide during gameplay", "Always"], 2, true),
-    choice_spec("confine_mouse", &["Never", "During Gameplay", "Always"], 1, false),
+    choice_spec("confine_mouse", &["Never", "During Gameplay", "Always"], 1, true),
     choice_spec("screen_scaling", &["Off", "Everything", "Excluding overlays", "Gameplay"], 0, true),
     choice_spec("threading", &["Single thread", "Multithreaded"], 1, false),
     choice_spec("screenshot_format", &["JPG (web-friendly)", "PNG (lossless)"], 0, true),

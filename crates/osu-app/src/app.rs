@@ -354,7 +354,6 @@ pub(crate) struct App {
 /// a frame (1.5 ms used to be, against 1 ms at a 1000 fps cap) spins the whole time and keeps a core at 100 %.
 const SPIN: Duration = Duration::from_micros(300);
 
-
 /// Plays one map in a window of its own, as `main` does for song words.
 pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
     crate::game::run_play(args, loaded)
@@ -1144,7 +1143,7 @@ impl App {
                     }
                     // The menus use winit's pointer; only the play and resume overlay judge the cursor from here.
                     RawKind::Move { .. } if !in_play_or_resume => continue,
-                    RawKind::Move { client } => {
+                    RawKind::Move { client, .. } => {
                         let Some(r) = self.renderer.as_ref() else { continue };
                         InputKind::Move { cursor: r.screen_to_playfield(osu_render::window_to_view([client[0] as f32, client[1] as f32])) }
                     }
@@ -3836,5 +3835,6 @@ mod restart_tests {
     }
 }
 
+mod input_state;
 #[cfg(test)]
 mod resume_tests;

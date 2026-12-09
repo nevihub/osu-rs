@@ -30,6 +30,7 @@ pub mod icon;
 pub mod hud;
 pub mod hud_anim;
 pub mod input;
+pub mod input_modes;
 pub mod keys;
 pub mod latency_view;
 pub mod tablet_view;

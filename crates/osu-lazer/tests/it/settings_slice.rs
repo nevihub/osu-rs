@@ -24,12 +24,12 @@ type Node = (String, String, String);
 /// `(subsection type, item positions in its flow)`; `usize::MAX` means the subsection itself.
 const LEFT_OUT: &[(&str, &[usize])] = &[
     ("QuickActionSettings", &[usize::MAX]),
+    // cursor sensitivity (held back: built, not drawn)
+    ("OracleMouseSettings", &[1]),
     // the language dropdown (the two switches stay)
     ("OracleLanguageSettings", &[0]),
     // "Change folder location..." and its note
     ("OracleInstallationSettings", &[1, 2]),
-    // sensitivity, confine mouse cursor
-    ("OracleMouseSettings", &[1, 2]),
     // parallax
     ("OracleUiGeneral", &[2]),
     // menu tips
@@ -42,8 +42,8 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     ("OracleGameplayBeatmap", &[3]),
     // health when you can't fail (the HUD visibility mode, key overlay, leaderboard and replay settings overlay are wired now)
     ("OracleGameplayHud", &[6]),
-    // gameplay cursor during touch, Windows key
-    ("OracleGameplayInput", &[2, 3]),
+    // gameplay cursor during touch
+    ("OracleGameplayInput", &[2]),
     // legacy audio mode (output device dropdown is wired now)
     ("OracleAudioDevices", &[1]),
     // automatic beatmap offset
@@ -251,7 +251,7 @@ fn settings_without_a_feature_are_not_in_the_panel() {
     s.run(3000.0);
     let nodes: Vec<serde_json::Value> = s.dump().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
     let words: std::collections::HashSet<&str> = nodes.iter().filter_map(|n| n["text"].as_str()).flat_map(|t| t.split_whitespace()).collect();
-    for gone in ["Tablet", "Maintenance", "Parallax", "Threading", "Storyboard", "Leaderboard", "Sensitivity", "Rename...", "Export"] {
+    for gone in ["Tablet", "Maintenance", "Parallax", "Threading", "Storyboard", "Leaderboard", "Rename...", "Export"] {
         assert!(!words.contains(gone), "{gone} is still in the panel");
     }
     for kept in ["Language", "Installation", "Gameplay", "Graphics", "overlay", "lighting"] {

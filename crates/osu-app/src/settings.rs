@@ -202,6 +202,14 @@ pub struct Settings {
     /// Selected audio output device endpoint ID (`None` = system default).
     pub output_device: Option<String>,
     pub raw_input: bool,
+    /// The Windows key does nothing during gameplay (lazer: `OsuSetting.GameplayDisableWinKey`, default on).
+    pub disable_win_key: bool,
+    /// Confine the mouse cursor to the window (lazer: `OsuSetting.ConfineMouseMode` as an index: Never 0,
+    /// DuringGameplay 1 (default), Always 2).
+    pub confine_mouse: u8,
+    /// Relative-mouse sensitivity, 0.1 to 10, default 1 (framework: `MouseHandler.Sensitivity`); applied only with
+    /// high precision mouse on.
+    pub sensitivity: f64,
     /// The mouse buttons do not hit in play; F10 flips it (lazer: `OsuSetting.MouseDisableButtons`, default off).
     pub disable_mouse_buttons: bool,
     pub display: DisplayMode,
@@ -372,6 +380,9 @@ impl Default for Settings {
             exclusive_audio: false,
             output_device: None,
             raw_input: true,
+            disable_win_key: true,
+            confine_mouse: 1,
+            sensitivity: 1.0,
             disable_mouse_buttons: false,
             // Like the real osu!: the whole screen, no border.
             // Exclusive, as stable: the frame skips the desktop compositor (PresentMon 2026-12-05, Vulkan, 280 Hz:
@@ -489,6 +500,9 @@ impl Settings {
             "exclusive_audio": self.exclusive_audio,
             "output_device": self.output_device,
             "raw_input": self.raw_input,
+            "gameplay_disable_windows_key": self.disable_win_key,
+            "confine_mouse_mode": name_at(&["Never", "DuringGameplay", "Always"], self.confine_mouse),
+            "cursor_sensitivity": self.sensitivity,
             "mouse_disable_buttons": self.disable_mouse_buttons,
             "display_mode": self.display.name(),
             "hit_lighting": self.hit_lighting,
@@ -621,6 +635,15 @@ impl Settings {
         }
         if let Some(b) = v.get("raw_input").and_then(Value::as_bool) {
             s.raw_input = b;
+        }
+        if let Some(b) = v.get("gameplay_disable_windows_key").and_then(Value::as_bool) {
+            s.disable_win_key = b;
+        }
+        if let Some(m) = v.get("confine_mouse_mode").and_then(Value::as_str) {
+            s.confine_mouse = ["never", "duringgameplay", "always"].iter().position(|n| m.eq_ignore_ascii_case(n)).unwrap_or(usize::from(s.confine_mouse)) as u8;
+        }
+        if let Some(x) = f("cursor_sensitivity") {
+            s.sensitivity = clamp(x, 0.1, 10.0);
         }
         if let Some(b) = v.get("mouse_disable_buttons").and_then(Value::as_bool) {
             s.disable_mouse_buttons = b;
@@ -913,13 +936,14 @@ fn lazer_skin_name(dir: &Path) -> Option<String> {
 
 /// Our settings with the values lazer has for them. Reads only these keys: `VolumeUniversal`, `VolumeMusic`,
 /// `VolumeEffect`, `HitsoundVolume` (through [`AudioSettings`]), `FrameSync`, `WindowMode` (framework.ini),
-/// `AudioOffset`, `GameplayCursorSize`, `DimLevel`, `HitLighting`, `LightenDuringBreaks` (game.ini) and the selected skin's name.
+/// `AudioOffset`, `GameplayCursorSize`, `DimLevel`, `HitLighting`, `LightenDuringBreaks`, `GameplayDisableWinKey`,
+/// `ConfineMouseMode` (game.ini) and the selected skin's name.
 pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     // game.ini holds a login token: only the keys below are streamed out of it (osu-library's allowlisted reader), never the file
     let mut framework_keys = AudioSettings::FRAMEWORK_KEYS.to_vec();
     framework_keys.extend(["FrameSync", "WindowMode", "WindowedSize", "SizeFullscreen", "HardwareVideoDecoder"]);
     let mut game_keys = AudioSettings::GAME_KEYS.to_vec();
-    game_keys.extend(["AudioOffset", "GameplayCursorSize", "DimLevel", "HitLighting", "LightenDuringBreaks", "ShowFpsDisplay"]);
+    game_keys.extend(["AudioOffset", "GameplayCursorSize", "DimLevel", "HitLighting", "LightenDuringBreaks", "ShowFpsDisplay", "GameplayDisableWinKey", "ConfineMouseMode"]);
     let framework = osu_library::read_ini_allowlisted(&dir.join("framework.ini"), &framework_keys);
     let game = osu_library::read_ini_allowlisted(&dir.join("game.ini"), &game_keys);
     let a = AudioSettings::from_text(&framework, &game);
@@ -944,6 +968,18 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     }
     if let Some(v) = ini_value(&game, "LightenDuringBreaks") {
         s.lighten_during_breaks = v.eq_ignore_ascii_case("true");
+    }
+    if let Some(v) = ini_value(&game, "GameplayDisableWinKey") {
+        s.disable_win_key = v.eq_ignore_ascii_case("true");
+    }
+    if let Some(v) = ini_value(&game, "ConfineMouseMode") {
+        s.confine_mouse = if v.eq_ignore_ascii_case("Never") {
+            0
+        } else if v.eq_ignore_ascii_case("Always") {
+            2
+        } else {
+            1
+        };
     }
     match ini_value(&framework, "FrameSync") {
         // lazer: `VSync`, `Limit2x`, `Limit4x`, `Limit8x` (multiples of the refresh rate), `Unlimited`.
@@ -1130,6 +1166,12 @@ static PLAYFIELD_BORDER: AtomicU32 = AtomicU32::new(0);
 static SAMPLE_VOLUME: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static HITSOUND_VOLUME: AtomicU32 = AtomicU32::new(0x3F19_999A);
 static FRAME_LIMIT: AtomicU64 = AtomicU64::new(FRAME_LIMIT_UNLIMITED);
+/// The input modes the window owner reads every settle: high precision mouse, the Windows-key block, the confine
+/// mode (index) and the cursor sensitivity (f64 bits).
+static RAW_INPUT: AtomicBool = AtomicBool::new(true);
+static DISABLE_WIN_KEY: AtomicBool = AtomicBool::new(true);
+static CONFINE_MOUSE: AtomicU32 = AtomicU32::new(1);
+static SENSITIVITY: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000);
 
 /// The name at `i` (the last one for an index past the end).
 fn name_at<'a>(names: &[&'a str], i: u8) -> &'a str {
@@ -1182,6 +1224,10 @@ fn publish(s: &Settings) {
     FADE_PLAYFIELD.store(s.fade_playfield, Ordering::Relaxed);
     PLAYFIELD_BORDER.store(s.playfield_border as u32, Ordering::Relaxed);
     FRAME_LIMIT.store(s.frame_limit.bits(), Ordering::Relaxed);
+    RAW_INPUT.store(s.raw_input, Ordering::Relaxed);
+    DISABLE_WIN_KEY.store(s.disable_win_key, Ordering::Relaxed);
+    CONFINE_MOUSE.store(u32::from(s.confine_mouse.min(2)), Ordering::Relaxed);
+    SENSITIVITY.store(s.sensitivity.clamp(0.1, 10.0).to_bits(), Ordering::Relaxed);
     SAMPLE_VOLUME.store(s.sample.to_bits(), Ordering::Relaxed);
     HITSOUND_VOLUME.store(s.hitsound.to_bits(), Ordering::Relaxed);
     online_switch().store(s.online_downloads, Ordering::Relaxed);
@@ -1385,6 +1431,30 @@ pub fn hold_delay() -> f64 {
 pub fn frame_limit() -> FrameLimit {
     let _ = cell();
     FrameLimit::from_bits(FRAME_LIMIT.load(Ordering::Relaxed))
+}
+
+/// Whether high precision (raw) mouse is on (framework: `MouseHandler.UseRelativeMode`).
+pub fn raw_input() -> bool {
+    let _ = cell();
+    RAW_INPUT.load(Ordering::Relaxed)
+}
+
+/// Whether the Windows key is disabled during gameplay (lazer: `OsuSetting.GameplayDisableWinKey`).
+pub fn disable_win_key() -> bool {
+    let _ = cell();
+    DISABLE_WIN_KEY.load(Ordering::Relaxed)
+}
+
+/// The confine-mouse mode index now: Never 0, DuringGameplay 1, Always 2 (lazer: `OsuSetting.ConfineMouseMode`).
+pub fn confine_mouse_mode() -> u8 {
+    let _ = cell();
+    CONFINE_MOUSE.load(Ordering::Relaxed) as u8
+}
+
+/// The cursor sensitivity now (framework: `MouseHandler.Sensitivity`, 0.1 to 10, default 1).
+pub fn cursor_sensitivity() -> f64 {
+    let _ = cell();
+    f64::from_bits(SENSITIVITY.load(Ordering::Relaxed)).clamp(0.1, 10.0)
 }
 
 /// Whether the star fountains shoot at kiai time in play (lazer: `StarFountains`).
@@ -1920,6 +1990,21 @@ mod tests {
         let m = osu_lazer::settings::model::SettingsModel::new(&["a"], &["b"], (osu_lazer::settings::model::KeyChoice::none(), osu_lazer::settings::model::KeyChoice::none()));
         assert_eq!(m.flag("prefer_24_hour").get(), sys);
         assert!(m.flag("prefer_24_hour").is_default());
+    }
+
+    /// lazer defaults: the Windows key is disabled in play, the cursor is confined during gameplay, sensitivity 1;
+    /// each survives the file (the confine mode under its enum name) and old files keep the defaults.
+    #[test]
+    fn the_input_modes_default_to_lazers_and_round_trip() {
+        let d = Settings::default();
+        assert_eq!((d.disable_win_key, d.confine_mouse, d.sensitivity), (true, 1, 1.0));
+        let s = Settings { disable_win_key: false, confine_mouse: 2, sensitivity: 2.5, ..Settings::default() };
+        assert_eq!(Settings::from_json(&s.to_json(), &d), s);
+        assert_eq!(s.to_json()["confine_mouse_mode"], "Always");
+        let old = Settings::from_json(&json!({"confine_mouse_mode": "never", "cursor_sensitivity": 99.0}), &d);
+        assert_eq!((old.confine_mouse, old.sensitivity, old.disable_win_key), (0, 10.0, true));
+        let absent = Settings::from_json(&json!({"volume_master": 0.5}), &d);
+        assert_eq!((absent.confine_mouse, absent.sensitivity, absent.disable_win_key), (1, 1.0, true));
     }
 
     #[test]

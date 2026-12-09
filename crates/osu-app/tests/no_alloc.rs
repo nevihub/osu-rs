@@ -707,13 +707,13 @@ fn raw_input_queue_and_drain_buffer_never_allocate() {
     let cap = buf.capacity();
     let (_, calls) = count(|| {
         for i in 0..1022 {
-            push_event(&mut p, &o, RawEvent { qpc: i, kind: RawKind::Move { client: [i as i32, 0] } });
+            push_event(&mut p, &o, RawEvent { qpc: i, kind: RawKind::Move { client: [i as i32, 0], delta: None } });
         }
         push_event(&mut p, &o, RawEvent { qpc: 2000, kind: RawKind::Button { button: Button::Z, down: true, client: [5, 6] } });
         while buf.len() + 2 <= DRAIN_BATCH {
             let Ok(e) = c.pop() else { break };
             if let RawKind::Button { client, .. } = e.kind {
-                buf.push(RawEvent { qpc: e.qpc, kind: RawKind::Move { client } });
+                buf.push(RawEvent { qpc: e.qpc, kind: RawKind::Move { client, delta: None } });
             }
             buf.push(e);
         }

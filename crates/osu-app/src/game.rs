@@ -24,6 +24,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Fullscreen, Window, WindowId};
+#[cfg(not(windows))]
+use winit::window::CursorGrabMode;
 
 mod skin_panel;
 
@@ -72,6 +74,12 @@ struct Game<'r, 's, 'a> {
     loader_pick: Option<Instant>,
     /// Exclusive fullscreen lost and regained with the focus; the window size the frame was last given.
     focus: FocusGuard,
+    /// The Windows-key hook (installed only while a play blocks the key; removed otherwise and on exit).
+    win_key: crate::input_modes::WinKeyBlocker,
+    /// The cursor confinement (our own `ClipCursor` on Windows; see `input_modes::CursorConfiner`).
+    cursor_confiner: crate::input_modes::CursorConfiner,
+    /// Whether the window has the focus, as last reported (winit 0.30 has no query for it).
+    focused: bool,
 }
 
 /// What to do with the window when its focus changes.
@@ -290,6 +298,9 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         pending: None,
         loader_pick: None,
         focus: FocusGuard::default(),
+        win_key: crate::input_modes::WinKeyBlocker::new(),
+        cursor_confiner: crate::input_modes::CursorConfiner::new(),
+        focused: true,
     };
     crate::clipboard::install();
     let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
@@ -421,6 +432,9 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
         pending: None,
         loader_pick: None,
         focus: FocusGuard::default(),
+        win_key: crate::input_modes::WinKeyBlocker::new(),
+        cursor_confiner: crate::input_modes::CursorConfiner::new(),
+        focused: true,
     };
     crate::clipboard::install();
     let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
@@ -521,6 +535,11 @@ impl Game<'_, '_, '_> {
         let Some(w) = self.window.clone() else { return };
         match event {
             WindowEvent::Focused(focused) => {
+                self.focused = *focused;
+                if !focused {
+                    // Off at once, not at the next settle: the clip and the hook belong to the focused window.
+                    self.release_input_blocking();
+                }
                 let current = w.fullscreen().filter(|f| matches!(f, Fullscreen::Exclusive(_)));
                 match self.focus.on_focus(*focused, current.is_some(), Instant::now()) {
                     FocusAction::Minimise => {
@@ -923,9 +942,12 @@ impl Game<'_, '_, '_> {
     }
 
     /// Ends the run: the window goes first, the teardown after.
-    fn quit(&self, el: &ActiveEventLoop) {
+    fn quit(&mut self, el: &ActiveEventLoop) {
         // a clean end (also an error shown to the player) is not a driver crash
         crate::gpu_guard::clean_exit();
+        // Before the window hides: `exiting` runs only after the loop winds down, and a clip left on until then
+        // would trap the desktop pointer behind a hidden window.
+        self.release_input_blocking();
         if let Some(w) = &self.window {
             vanish(w);
         }
@@ -1019,7 +1041,69 @@ impl Game<'_, '_, '_> {
     }
 
     /// Acts on what the screen that just handled an event decided: a play ended, or the menu chose.
+    /// The Windows-key block and the cursor confinement for the state the game is in now: re-derived every settle
+    /// (after every window event and frame), so a pause, a break, the results, the settings panel, a focus loss or
+    /// the end of the play releases both at once, and the settings apply mid-play. The hook and the grab are only
+    /// touched when the answer changes.
+    fn sync_input_modes(&mut self) {
+        let state = self
+            .play
+            .as_mut()
+            .map_or(crate::input_modes::LocalUserPlayingState::NotPlaying, |p| p.local_user_playing_state());
+        // The hook's foreground check needs the window's handle before it installs.
+        crate::input_modes::note_game_window(self.window.as_ref().and_then(|w| crate::rawinput::window_id(w)));
+        self.win_key.set_blocked(crate::input_modes::win_key_should_block(settings::disable_win_key(), self.focused, state));
+        let want_grab = crate::input_modes::confine_grab_wanted(
+            crate::input_modes::OsuConfineMouseMode::from_index(settings::confine_mouse_mode()),
+            state,
+            self.applied.display,
+            self.focused,
+        );
+        #[cfg(windows)]
+        {
+            // Our own clip to the client rect, not winit's grab: winit's Confined clips a hidden cursor to one
+            // pixel at the centre (freezing the absolute position the play reads), and never clears a clip it set
+            // once the window lost the focus. `set_confined` re-checks the clip every settle and removes it at once
+            // when it is not wanted (a break, the menus, or no focus).
+            let hwnd = self.window.as_ref().and_then(|w| crate::rawinput::window_id(w));
+            if !self.cursor_confiner.set_confined(want_grab, hwnd) {
+                crate::diag_warn!("input: clipping the cursor to the window failed");
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if want_grab != self.cursor_confiner.is_confined()
+                && let Some(w) = &self.window
+            {
+                // winit confirms no grab on some platforms in Confined form: fall back to Locked, as winit's own example does.
+                let result = if want_grab {
+                    w.set_cursor_grab(CursorGrabMode::Confined).or_else(|_| w.set_cursor_grab(CursorGrabMode::Locked))
+                } else {
+                    w.set_cursor_grab(CursorGrabMode::None)
+                };
+                match result {
+                    Ok(()) => self.cursor_confiner.note_confined(want_grab),
+                    Err(e) => crate::diag_warn!("input: setting the cursor grab ({want_grab}) failed: {e}"),
+                }
+            }
+        }
+    }
+
+    /// Takes the Windows-key block and the cursor confinement off at once (a focus loss, the window hiding on the
+    /// way out): neither may outlive the focused, visible window it belongs to.
+    fn release_input_blocking(&mut self) {
+        self.win_key.set_blocked(false);
+        #[cfg(not(windows))]
+        if self.cursor_confiner.is_confined()
+            && let Some(w) = &self.window
+        {
+            let _ = w.set_cursor_grab(CursorGrabMode::None);
+        }
+        self.cursor_confiner.release();
+    }
+
     fn settle(&mut self, el: &ActiveEventLoop) {
+        self.sync_input_modes();
         self.sync_toolbar();
         self.sync_updater(el);
         if self.menu.as_mut().is_some_and(|m| std::mem::take(&mut m.want_listing)) || std::mem::take(&mut self.listing_wanted) {
@@ -1428,6 +1512,8 @@ impl ApplicationHandler for Game<'_, '_, '_> {
     /// Hides the window before the renderer and the window are dropped: without it, leaving fullscreen showed the
     /// window's empty (white) client area for a moment on the way out.
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        // Never leave the hook (or the clip) behind: the key works again from here.
+        self.release_input_blocking();
         println!("timing: event loop exiting at {:.0} ms of the run", hub::since_start_ms());
         if let Some(w) = &self.window {
             vanish(w);
@@ -1675,7 +1761,7 @@ mod prepare_play_tests {
             mods: ModifiersState::empty(), ui_script: Vec::new(), ui_next: Instant::now(),
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
-            loader_pick: None, focus: FocusGuard::default(),
+            loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
         };
         for (index, (name, _)) in maps.iter().enumerate() {
             let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None };
@@ -1737,7 +1823,7 @@ mod prepare_play_tests {
             mods: ModifiersState::empty(), ui_script: Vec::new(), ui_next: Instant::now(),
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
-            loader_pick: None, focus: FocusGuard::default(),
+            loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
         };
         let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None };
         let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");
@@ -1825,7 +1911,7 @@ mod prepare_play_tests {
             mods: ModifiersState::empty(), ui_script: Vec::new(), ui_next: Instant::now(),
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
-            loader_pick: None, focus: FocusGuard::default(),
+            loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
         };
         let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None };
         let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");

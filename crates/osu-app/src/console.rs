@@ -81,6 +81,10 @@ pub fn install_panic_box() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         previous(info);
+        // The dialog below pumps messages of its own: the Windows-key hook and any cursor clip must come off
+        // first, or the dialog's owner cannot use the key or move the pointer freely.
+        crate::input_modes::disable_win_key_blocking_now();
+        crate::input_modes::release_cursor_clip_now();
         if SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed) {
             return;
         }

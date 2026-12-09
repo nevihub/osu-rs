@@ -210,6 +210,7 @@ pub fn apply_change_with_devices(
             "cursor_rotation" => s.cursor_rotation = *v,
             "require_hold" => s.require_hold = *v,
             "mouse_disable_wheel" => s.mouse_disable_wheel = *v,
+            "win_key" => s.disable_win_key = *v,
             "beatmap_colours" => s.beatmap_colours = *v,
             "beatmap_skins" => s.beatmap_skins = *v,
             "fade_playfield" => s.fade_playfield = *v,
@@ -235,6 +236,7 @@ pub fn apply_change_with_devices(
             "scaling_size_y" => s.scaling_size[1] = (*v as f32).clamp(0.2, 1.0),
             "scaling_dim" => s.scaling_dim = (*v as f32).clamp(0.5, 1.0),
             "combo_norm" => s.combo_norm = (*v as f32).clamp(0.0, 1.0),
+            "sensitivity" => s.sensitivity = v.clamp(0.1, 10.0),
             "positional" => s.positional = Some((*v as f32).clamp(0.0, 1.0)),
             other => debug_assert!(false, "no setting behind the slider {other}"),
         },
@@ -265,6 +267,8 @@ pub fn apply_change_with_devices(
             "background_source" => s.background_source = (*i).min(2) as u8,
             // lazer: SeasonalBackgroundMode: Always, Sometimes, Never
             "seasonal" => s.seasonal = (*i).min(2) as u8,
+            // lazer: OsuConfineMouseMode: Never, DuringGameplay, Always
+            "confine_mouse" => s.confine_mouse = (*i).min(2) as u8,
             other => debug_assert!(false, "no setting behind the dropdown {other}"),
         },
     }
@@ -365,6 +369,9 @@ pub fn load_model_with_devices(
     m.flag("cursor_rotation").set_silent(s.cursor_rotation);
     m.flag("require_hold").set_silent(s.require_hold);
     m.flag("mouse_disable_wheel").set_silent(s.mouse_disable_wheel);
+    m.flag("win_key").set_silent(s.disable_win_key);
+    m.num("sensitivity").set_silent(s.sensitivity);
+    m.choice("confine_mouse").set_silent(usize::from(s.confine_mouse.min(2)));
     m.flag("beatmap_colours").set_silent(s.beatmap_colours);
     m.flag("beatmap_skins").set_silent(s.beatmap_skins);
     m.flag("fade_playfield").set_silent(s.fade_playfield);
@@ -407,6 +414,8 @@ pub fn load_model_with_devices(
     m.flag("first_object_vis").set_silent(s.first_object_vis);
     m.num("combo_norm").set_silent(s.combo_norm as f64);
     sync_scaling_rows(m, s.scaling_mode.min(3) as usize);
+    sync_sensitivity_row(m, s);
+    sync_confine_row(m, s);
     m.num("positional").set_silent(s.positional.unwrap_or(base.positional) as f64);
     m.choice("random_algorithm").set_silent(usize::from(s.true_random));
     m.choice("score_display").set_silent(usize::from(s.classic_score));
@@ -420,6 +429,19 @@ fn sync_scaling_rows(m: &SettingsModel, mode: usize) {
         m.num(key).disabled.set(!rows);
     }
     m.num("scaling_dim").disabled.set(!dim);
+}
+
+/// lazer: `MouseSettings.LoadComplete` (`localSensitivity.Disabled = !relativeMode`): the sensitivity slider is
+/// greyed while high precision mouse is off (the sensitivity then does nothing).
+fn sync_sensitivity_row(m: &SettingsModel, s: &Settings) {
+    m.num("sensitivity").disabled.set(!s.raw_input);
+}
+
+/// lazer: `MouseSettings.updateConfineMouseModeSettingVisibility`: in exclusive fullscreen, where osu-rs minimises
+/// on focus loss as lazer's `MinimiseOnFocusLossInFullscreen` default does, the confine tracker overrides the
+/// dropdown, so the row is greyed there.
+fn sync_confine_row(m: &SettingsModel, s: &Settings) {
+    m.choice("confine_mouse").disabled.set(s.display == DisplayMode::Fullscreen);
 }
 
 /// The model the overlay shows: lazer's ranges, osu-rs's own defaults (what the revert buttons put back).
@@ -460,6 +482,9 @@ pub fn build_model_with_devices(
     model.output_device.set_items_silent(devices.iter().map(|d| d.name.clone()).collect());
     // osu-rs blurs song select's picture unless told otherwise (lazer: off); every other default is lazer's (the registry's)
     model.flag("song_select_blur").set_default_value(d.song_select_blur);
+    model.flag("win_key").set_default_value(d.disable_win_key);
+    model.num("sensitivity").set_default_value(d.sensitivity);
+    model.choice("confine_mouse").set_default_index(usize::from(d.confine_mouse));
     load_model_with_devices(&model, s, skins, frames, devices);
     model
 }
@@ -890,7 +915,8 @@ impl LazerSettings {
         }
         self.own_generation = settings::generation();
         self.changed_since_release = true;
-        let mode = settings::current().scaling_mode.min(3) as usize;
+        let cur = settings::current();
+        let mode = cur.scaling_mode.min(3) as usize;
         sync_scaling_rows(&self.panel.model, mode);
         // lazer: `LayoutSettings` swaps the resolution list with the screen mode (the windowed sizes, or
         // "Default" plus the display's modes in fullscreen)
@@ -898,6 +924,8 @@ impl LazerSettings {
             let s = settings::current();
             sync_resolution_items(&self.panel.model, s.display, &s);
         }
+        sync_sensitivity_row(&self.panel.model, &cur);
+        sync_confine_row(&self.panel.model, &cur);
         // lazer: LayoutSettings.bindPreviewEvent: the position and size sliders show the preview box in Gameplay mode
         if changes.iter().any(|c| matches!(c, SettingChange::Num(k, _) if k.starts_with("scaling_") && *k != "scaling_dim")) {
             osu_lazer::screen_scaling::show_preview();

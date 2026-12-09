@@ -26,8 +26,9 @@ pub enum RawKind {
     /// `client` is the cursor (window pixels) when the button changed, so a press is judged where it happened
     /// even when the `Move` events before it were dropped.
     Button { button: Button, down: bool, client: [i32; 2] },
-    /// The cursor, in window pixels (client coordinates).
-    Move { client: [i32; 2] },
+    /// The cursor, in window pixels (client coordinates). `delta` is the report's own raw movement (`lLastX/Y`);
+    /// `None` for an absolute report, whose coordinates are not a movement.
+    Move { client: [i32; 2], delta: Option<[i32; 2]> },
 }
 
 /// One stamped event: `qpc` is the `QueryPerformanceCounter` value when it arrived.
@@ -392,12 +393,14 @@ mod imp {
                 return;
             }
             let Some(client) = cursor_client(shared) else { return };
+            // MOUSE_MOVE_ABSOLUTE is bit 0 of usFlags: an absolute report's lastX/lastY are coordinates, not a movement.
+            let absolute = u32::from(m.usFlags.0) & 1 != 0;
             if moved {
-                // Pen timing (tablet_view): one stamp per report that moved the cursor; MOUSE_MOVE_ABSOLUTE is bit 0 of usFlags.
-                crate::tablet_view::RING.note(qpc, u32::from(m.usFlags.0) & 1 != 0);
+                // Pen timing (tablet_view): one stamp per report that moved the cursor.
+                crate::tablet_view::RING.note(qpc, absolute);
             }
             // The position first: a report's movement happens before its click.
-            push(out, shared, RawEvent { qpc, kind: RawKind::Move { client } });
+            push(out, shared, RawEvent { qpc, kind: RawKind::Move { client, delta: (!absolute).then_some([m.lLastX, m.lLastY]) } });
             for (f, button, down) in buttons {
                 if flags & f != 0 {
                     push(out, shared, RawEvent { qpc, kind: RawKind::Button { button, down, client } });
@@ -502,7 +505,7 @@ mod queue_tests {
     use std::sync::atomic::Ordering;
 
     fn mv(i: i32) -> RawEvent {
-        RawEvent { qpc: i64::from(i), kind: RawKind::Move { client: [i, i] } }
+        RawEvent { qpc: i64::from(i), kind: RawKind::Move { client: [i, i], delta: None } }
     }
     fn btn(button: Button, down: bool, at: [i32; 2]) -> RawEvent {
         RawEvent { qpc: 0, kind: RawKind::Button { button, down, client: at } }

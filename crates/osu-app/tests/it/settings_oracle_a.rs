@@ -5,9 +5,11 @@
 //!
 //! Kept differences (each pinned here, not hidden): the frame limiter's options and default (osu-rs: Unlimited / fps
 //! caps / VSync, default 1000 fps — docs/DECISIONS.md; lazer: refresh-rate multiples, default 2x), and the screen-mode
-//! default (osu-rs Fullscreen, lazer Windowed — docs/LAZER-PORT.md). Song-select blur is off like lazer's. Rows osu-rs has no feature for (the gameplay blur slider, the Windows key, cursor
-//! sensitivity, confine cursor) have the spec only; Show FPS, hardware acceleration and resolution are in `settings_oracle_fps`: the panel draws no row,
-//! which the caption test pins. Skips when the golden or the fonts are missing.
+//! default (osu-rs Fullscreen, lazer Windowed — docs/LAZER-PORT.md). Song-select blur is off like lazer's. Rows osu-rs has no feature for (the gameplay blur slider)
+//! have the spec only; Show FPS, hardware acceleration and resolution are in `settings_oracle_fps`. The Windows-key and
+//! confine-cursor rows are drawn and wired (their app defaults are pinned below; the behaviour is unit-tested in
+//! `osu_app::input_modes`); cursor sensitivity is held back, not drawn, which the caption test pins. Skips when the
+//! golden or the fonts are missing.
 
 use crate::common::root;
 use osu_app::settings::{DisplayMode, FrameLimit, Settings};
@@ -143,6 +145,11 @@ fn kept_defaults_are_the_documented_ones() {
     flag("disable_buttons", s.disable_mouse_buttons);
     flag("cursor_rotation", s.cursor_rotation);
     flag("mod_search_active", s.mod_search_active);
+    flag("win_key", s.disable_win_key);
+    assert!((s.sensitivity - fnum(&by_id["sensitivity"], "default")).abs() < 1e-9, "cursor sensitivity app default");
+    let confine_text = by_id["confine_mouse"]["options"][s.confine_mouse as usize]["text"].as_str().unwrap();
+    let confine_default = by_id["confine_mouse"]["options"].as_array().unwrap().iter().find(|o| o["value"] == by_id["confine_mouse"]["default"]).expect("default is an option")["text"].as_str().unwrap();
+    assert_eq!(confine_text, confine_default, "confine mouse app default is lazer's default option");
     assert!((s.menu_cursor_size as f64 - fnum(&by_id["menu_cursor_size"], "default")).abs() < 1e-9, "menu cursor size app default");
     let bg = by_id["background_source"]["options"][s.background_source as usize]["text"].as_str().unwrap();
     assert_eq!(bg, by_id["background_source"]["options"][0]["text"].as_str().unwrap(), "background source app default is lazer's default option");
@@ -184,9 +191,9 @@ fn panel_captions_match_the_oracle() {
     let mut union: Vec<String> = Vec::new();
     // (sidebar button y at 1920x1080, the first-half ids built in that section; `blur` shares its caption with the built song-select check box)
     for (y, ids) in [
-        (161.71875, &["raw_input", "mouse_disable_wheel", "disable_buttons"][..]),
+        (161.71875, &["raw_input", "confine_mouse", "mouse_disable_wheel", "disable_buttons"][..]),
         (226.40625, &["cursor_rotation", "menu_cursor_size", "background_source", "hotkey_style", "mod_search_active", "song_select_blur"][..]),
-        (291.09375, &["beatmap_skins", "beatmap_colours", "beatmap_hitsounds"][..]),
+        (291.09375, &["beatmap_skins", "beatmap_colours", "beatmap_hitsounds", "win_key"][..]),
         (407.53125, &["frame_limit", "window_mode"][..]),
     ] {
         let texts = section_texts(y);
@@ -196,8 +203,7 @@ fn panel_captions_match_the_oracle() {
             assert!(texts.contains(caption), "{id}: caption {caption:?} is not drawn by our panel in its section");
         }
     }
-    for id in ["win_key", "sensitivity", "confine_mouse"] {
-        let caption = by_id[id]["caption"].as_str().unwrap();
-        assert!(!union.iter().any(|t| t.contains(caption)), "{id}: caption {caption:?} is drawn but osu-rs has no feature behind it");
-    }
+    // cursor sensitivity is held back (docs/PORT-CHECKLIST.md): its row is not drawn
+    let caption = by_id["sensitivity"]["caption"].as_str().unwrap();
+    assert!(!union.iter().any(|t| t.contains(caption)), "sensitivity: caption {caption:?} is drawn but the row is held back");
 }
