@@ -308,7 +308,7 @@ RX_BUILT = re.compile(r"startup: main menu built at (\d+) ms")
 RX_FIRST_PICK = re.compile(r"timing: first gameplay frame ([\d.]+) ms after the menu pick \(at (\d+) ms of the run\)")
 RX_FIRST_MUSIC = re.compile(r"timing: first music sample ([\d.]+) ms after the menu pick")
 RX_FIRST_RUN = re.compile(r"timing: first gameplay frame at (\d+) ms of the run")
-RX_ADAPTER = re.compile(r"adapter: (.*) \((\w+)\), present mode: (\S+?),? render thread: (\w+)")
+RX_ADAPTER = re.compile(r"adapter: (.*) \((\w+)\), present mode: (\S+?), frame latency: (\d+)")
 RX_AUDIO = re.compile(r"audio: callbacks (\d+), max callback gap ([\d.]+) ms")
 RX_AUDIO_GLITCH = re.compile(r"audio: underruns (\d+)")  # printed once osu-audio counts them (see the README proposal)
 
@@ -652,7 +652,7 @@ def run_osurs(exe, workload, args, run_dir, label, cpu_limit, refresh):
         metrics["audio_glitches"] = float(m[1][0])
     m = out.get("adapter")
     if m:
-        detail["gpu"] = {"adapter": m[1][0], "backend": m[1][1], "present_mode": m[1][2], "render_thread": m[1][3]}
+        detail["gpu"] = {"adapter": m[1][0], "backend": m[1][1], "present_mode": m[1][2], "frame_latency": int(m[1][3])}
     return {"metrics": {k: metrics.get(k) for k in METRIC_KEYS}, "detail": detail}
 
 

@@ -798,7 +798,7 @@ fn a_focus_loss_pause_during_a_break_is_deferred_until_the_break_ends() {
 fn continue_without_a_resume_cursor_syncs_the_gameplay_cursor_to_the_pointer() {
     let (mut app, _dev) = test_app();
     let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
-    app.renderer = Some(RenderHost::new(renderer, false));
+    app.renderer = Some(renderer);
     app.input.cursor = [100.0, 120.0];
     app.input.mouse_seen = true;
     app.open_pause();

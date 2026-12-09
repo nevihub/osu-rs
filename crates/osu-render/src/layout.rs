@@ -58,8 +58,8 @@ pub struct ViewState {
     pub corner_radius: f32,
 }
 
-/// The process-wide state as a seqlock of plain words: the host writes it once a frame, the main thread and the render thread read it
-/// many times a frame (every pointer event too) and never wait for each other or take a lock.
+/// The process-wide state as a seqlock of plain words: the host writes it once a frame, and readers take it
+/// many times a frame (every pointer event too) without waiting for each other or taking a lock.
 mod shared {
     use super::ViewState;
     use std::sync::atomic::{fence, AtomicU32, Ordering};

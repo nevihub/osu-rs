@@ -565,52 +565,6 @@ fn pitched_ui_sounds_and_the_music_meter_never_allocate() {
     assert_eq!(callback, 0, "the sound callback touched the heap with pitched voices and the meter");
 }
 
-/// The render-thread double-buffered handover (`ThreadedRenderer::submit`) swaps two `Scene` buffers in place and
-/// must not touch the heap on the main thread in steady state.
-#[test]
-fn render_thread_handover_never_allocates() {
-    use osu_app::render_thread::RenderHost;
-    use osu_render::{RenderConfig, Renderer, Scene};
-
-    let Ok(r) = pollster::block_on(Renderer::new_offscreen(128, 128, RenderConfig::default())) else {
-        return;
-    };
-    let mut host = RenderHost::new(r, true);
-    let RenderHost::Threaded(t) = &mut host else { unreachable!() };
-    let mut scene = Scene::new();
-    // Warm up both double-buffered Scene capacities (two swaps so both scenes have grown).
-    for _ in 0..6 {
-        scene.clear();
-        scene.set_window_space(true);
-        for i in 0..32 {
-            let x = (i * 3) as f32;
-            scene.rect([x, x], [16.0, 16.0], [0.2, 0.6, 0.9, 1.0]);
-        }
-        let _ = t.submit(&mut scene, Some(100), false);
-    }
-
-    let (frames, heap) = count(|| {
-        let mut ok = 0usize;
-        for i in 0..200u64 {
-            scene.clear();
-            scene.set_window_space(true);
-            for k in 0..32 {
-                let x = ((k + (i as usize % 8)) * 3) as f32;
-                scene.rect([x, x], [16.0, 16.0], [0.2, 0.6, 0.9, 1.0]);
-            }
-            if let Some(out) = t.submit(&mut scene, Some(i as i64), false) {
-                assert!(out.stats.is_ok());
-                ok += 1;
-            }
-        }
-        ok
-    });
-    println!("render thread handover: {frames} frames completed, {heap} main-thread heap calls");
-    assert_eq!(frames, 200);
-    assert_eq!(heap, 0, "render-thread handover touched the heap on the main thread");
-    drop(host);
-}
-
 /// The per-frame settings reads on `App::frame` (`tick_retry_hold`, `retry_hold_fade`, `compose`) and
 /// `MenuApp::pace_cap` (`pace_cap_of`) must stay lock-free and heap-free: cloning `Settings` on any of them
 /// allocates its `String` fields and fails this test.

@@ -11,7 +11,6 @@ use crate::menu_images::{self, MenuImages};
 use crate::lazer_menu::{self, LazerMenu, MenuAction};
 use crate::lazer_flow::{Flow, LoaderAction, ResultsAction, ResultsHandoff};
 use crate::lazer_select::{self, LazerSelect};
-use crate::render_thread::RenderHost;
 use crate::screen_flow::{Build, Launch, Loading, Refused, Screen as Shown, ScreenFlow, StableMenu};
 use crate::sounds::AudioSettings;
 use osu_audio::{AudioEngine, DecodedMusic};
@@ -23,7 +22,7 @@ use osu_lazer::song_select::host::{HostEvent, HostKey};
 use osu_lazer::song_select::options_popover::OptionsAction;
 use osu_lazer::song_select::screen::ScreenEvent;
 use osu_menu::{Event, Key};
-use osu_render::Scene;
+use osu_render::{Renderer, Scene};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::rc::Rc;
@@ -498,7 +497,7 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     loader: Option<Loading>,
     args: &'r Args,
     window: Option<Arc<Window>>,
-    renderer: Option<RenderHost>,
+    renderer: Option<Renderer>,
     scene: Scene,
     last: Instant,
     start: Instant,
@@ -1705,7 +1704,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// Takes over the window and its renderer. The fonts and pictures of the menu are put on the renderer the first
     /// time (`kit.ui` is made by the owner of the window) and stay there while a play uses the window.
-    pub(crate) fn attach(&mut self, window: Arc<Window>, host: RenderHost, kit: &mut Kit) {
+    pub(crate) fn attach(&mut self, window: Arc<Window>, host: Renderer, kit: &mut Kit) {
         // The cursor is hidden: the menu draws the skin's cursor itself.
         window.set_cursor_visible(false);
         self.attach_inner(Some(window), host, kit);
@@ -1713,15 +1712,15 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// `attach` without a window, for the start-up probe test (the same steps, the same `startup:` laps).
     #[cfg(test)]
-    pub(crate) fn attach_headless(&mut self, host: RenderHost, kit: &mut Kit) {
+    pub(crate) fn attach_headless(&mut self, host: Renderer, kit: &mut Kit) {
         self.attach_inner(None, host, kit);
     }
 
-    fn attach_inner(&mut self, window: Option<Arc<Window>>, mut host: RenderHost, kit: &mut Kit) {
+    fn attach_inner(&mut self, window: Option<Arc<Window>>, mut host: Renderer, kit: &mut Kit) {
         let mut t = Instant::now();
         let stable = crate::settings::presentation() == crate::settings::Presentation::Stable;
         if stable && kit.ui.is_none() {
-            host.with_renderer(|r| kit.ui = Some(crate::ui_assets::UiAssets::load(r)));
+            kit.ui = Some(crate::ui_assets::UiAssets::load(&mut host));
         }
         // The stable menu's fonts, thumbnail and background slots and skin pictures are what the stable menu draws; under
         // Presentation=Lazer lazer's screens draw instead and none of it is made (a 64 MB image page and the skin's art).
@@ -1756,13 +1755,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     }
 
     /// Gives the stable menu its fonts, pictures and image slots (once per renderer).
-    fn set_up_stable_menu(&mut self, host: &mut RenderHost, kit: &Kit) {
+    fn set_up_stable_menu(&mut self, host: &mut Renderer, kit: &Kit) {
         if !self.images.slots_reserved {
             self.list.menu.clear_ui();
             if let Some(u) = kit.ui.as_ref().and_then(|u| u.menu_ui()) {
                 self.list.menu.set_ui(u);
             }
-            host.with_renderer(|r| menu_images::reserve_slots(r, &mut self.list.menu));
+            menu_images::reserve_slots(host, &mut self.list.menu);
             self.images.slots_reserved = true;
         }
         crate::ui_assets::install_menu_pictures();
@@ -1771,7 +1770,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     /// The player switched to Presentation=Stable with the menu up: loads the stable art and gives the menu its use.
     pub(crate) fn load_stable_ui(&mut self, kit: &mut Kit) {
         let Some(mut host) = self.renderer.take() else { return };
-        host.with_renderer(|r| kit.ui = Some(crate::ui_assets::UiAssets::load(r)));
+        kit.ui = Some(crate::ui_assets::UiAssets::load(&mut host));
         self.set_up_stable_menu(&mut host, kit);
         self.renderer = Some(host);
     }
@@ -1795,7 +1794,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     }
 
     /// Gives the window and renderer to the play: the music preview stops and lets go of the sound device.
-    pub(crate) fn detach(&mut self) -> Option<(Arc<Window>, RenderHost)> {
+    pub(crate) fn detach(&mut self) -> Option<(Arc<Window>, Renderer)> {
         self.comparisons = None;
         self.preview.suspend();
         Some((self.window.take()?, self.renderer.take()?))
@@ -2242,10 +2241,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if self.exit.is_some() {
             return;
         }
-        // On the single-thread path, the swap chain's wait (frame latency, vsync) comes first; what the frame shows
-        // is worked out after it. On the render-thread path, the render thread acquires on its own.
+        // The swap chain's wait (frame latency, vsync) comes first; what the frame shows
+        // is worked out after it.
         let image = match self.renderer.as_ref() {
-            Some(RenderHost::Direct(r)) => match r.acquire() {
+            Some(r) => match r.acquire() {
                 Ok(f) => Some(f),
                 Err(e) => {
                     crate::diag_warn!("render error: {e}");
@@ -2253,7 +2252,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     return;
                 }
             },
-            Some(RenderHost::Threaded(_)) | None => None,
+            None => None,
         };
         fl!("swap chain acquire");
         // The time step is read after the wait, so the motion it drives matches the moment the frame is shown.
@@ -2298,8 +2297,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let main_on = self.main_active();
         let flow_on = self.flow_active();
         let Some(host) = self.renderer.as_mut() else { return };
-        // Minimised or hidden on the single-thread path: nothing can be drawn.
-        if !host.is_threaded() && !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
+        // Minimised or hidden: nothing can be drawn.
+        if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
             return;
         }
         let (w, h) = host.size();
@@ -2383,37 +2382,18 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         // the Settings overlay is built (on this thread, 90 ms or more) from the second frame on: the first one is not kept waiting for it
         crate::hub::paint_host(&mut self.scene, host, self.first_frame_noted);
         fl!("overlay paint");
-        match host {
-            RenderHost::Direct(r) => {
-                let image = image.expect("acquired frame on direct path");
-                crate::screenshot::before_frame(r);
-                let rendered = r.render_to(image, &self.scene);
-                crate::screenshot::after_frame(r);
-                if let Ok(s) = &rendered {
-                    crate::hub::feed_gpu(s.gpu_time);
-                }
-                if let Err(e) = rendered {
-                    crate::diag_warn!("render error: {e}");
-                    self.exit = Some(self.screens.quit());
-                }
+        {
+            let r = host;
+            let image = image.expect("acquired frame");
+            crate::screenshot::before_frame(r);
+            let rendered = r.render_to(image, &self.scene);
+            crate::screenshot::after_frame(r);
+            if let Ok(s) = &rendered {
+                crate::hub::feed_gpu(s.gpu_time);
             }
-            RenderHost::Threaded(t) => {
-                let capture = crate::screenshot::take_wanted();
-                if let Some(out) = t.submit(&mut self.scene, None, capture) {
-                    if out.capture_unsupported {
-                        crate::screenshot::report_unsupported();
-                    }
-                    if let Some(cap) = out.capture {
-                        crate::screenshot::spawn_save(cap);
-                    }
-                    match out.stats {
-                        Ok(s) => crate::hub::feed_gpu(s.gpu_time),
-                        Err(e) => {
-                            crate::diag_warn!("render error: {e}");
-                            self.exit = Some(self.screens.quit());
-                        }
-                    }
-                }
+            if let Err(e) = rendered {
+                crate::diag_warn!("render error: {e}");
+                self.exit = Some(self.screens.quit());
             }
         }
         fl!("render (scene to GPU, present)");

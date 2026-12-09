@@ -344,7 +344,7 @@ impl Renderer {
             config.usage |= wgpu::TextureUsages::COPY_SRC;
         }
         config.present_mode = present_mode;
-        config.desired_maximum_frame_latency = super::clamp_frame_latency(cfg.frame_latency);
+        config.desired_maximum_frame_latency = 1;
         trace.lap("caps");
         trace.lap("device");
         let device_lost = super::watch_device_lost(&device);

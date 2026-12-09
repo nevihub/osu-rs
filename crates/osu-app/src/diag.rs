@@ -262,7 +262,7 @@ pub struct PlayDiag {
     mem_start: Mem,
     mem_end: Mem,
     peak: Mem,
-    /// Reads process memory once a second on its own thread (a system call that does not belong on the render thread).
+    /// Reads process memory once a second on its own thread (a system call that does not belong on the frame's thread).
     mem_sampler: Option<MemSampler>,
     cpu_start_ms: f64,
     began: Option<Instant>,
@@ -753,7 +753,6 @@ fn settings_json() -> Value {
         "exclusive_audio": s.exclusive_audio,
         "raw_input": s.raw_input,
         "hit_lighting": s.hit_lighting,
-        "render_thread": s.render_thread,
     })
 }
 

@@ -2,7 +2,6 @@
 
 use crate::common::root;
 use osu_app::menu_bg::{MenuBackground, MenuBgInputs, load_target_picture};
-use osu_app::render_thread::RenderHost;
 use osu_lazer::main_menu::background::{BackgroundSource, MenuBackgroundTarget, NEXT_DELAY_MS};
 use osu_library::Library;
 use osu_render::Renderer;
@@ -181,7 +180,7 @@ fn song_change_under_beatmap_setting_waits_500ms_and_fades_out_old_over_800ms() 
     let Ok(renderer) = pollster::block_on(Renderer::new_offscreen(64, 64, osu_render::RenderConfig::default())) else {
         return;
     };
-    let mut host = RenderHost::new(renderer, false);
+    let mut host = renderer;
     let mut bg = MenuBackground::new();
     bg.set_display(6);
 

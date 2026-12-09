@@ -65,7 +65,6 @@ pub enum Field {
     Offset,
     Exclusive,
     FrameLimit,
-    RenderThread,
     Display,
     Presentation,
     Controls,
@@ -122,10 +121,7 @@ const SECTIONS: &[SectionDef] = &[
         &[
             (
                 "RENDERER",
-                &[
-                    (Field::FrameLimit, Kind::Dropdown, "Frame limiter:", "VSync: restart"),
-                    (Field::RenderThread, Kind::Check, "Render thread", "restart"),
-                ],
+                &[(Field::FrameLimit, Kind::Dropdown, "Frame limiter:", "VSync: restart")],
             ),
             ("LAYOUT", &[(Field::Display, Kind::Dropdown, "Display mode:", "")]),
             // osu-rs's own choice (docs/LAZER-PORT.md): lazer's screens and HUD, or what was copied from stable.
@@ -678,7 +674,6 @@ impl Options {
                 Kind::Check => {
                     match it.field {
                         Field::Exclusive => settings::update(|s| s.exclusive_audio = !s.exclusive_audio),
-                        Field::RenderThread => settings::update(|s| s.render_thread = !s.render_thread),
                         Field::HitLighting => settings::update(|s| s.hit_lighting = !s.hit_lighting),
                         Field::LightenBreaks => settings::update(|s| s.lighten_during_breaks = !s.lighten_during_breaks),
                         Field::DisableMouse => settings::update(|s| s.disable_mouse_buttons = !s.disable_mouse_buttons),
@@ -962,7 +957,6 @@ impl Options {
                 }
                 let on = match it.field {
                     Field::Exclusive => set.exclusive_audio,
-                    Field::RenderThread => set.render_thread,
                     Field::HitLighting => set.hit_lighting,
                     Field::LightenBreaks => set.lighten_during_breaks,
                     Field::DisableMouse => set.disable_mouse_buttons,

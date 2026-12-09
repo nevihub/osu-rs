@@ -303,8 +303,6 @@ pub struct Settings {
     pub playfield_border: u8,
     /// The first combo break of a play always makes its sound (lazer: `AlwaysPlayFirstComboBreak`); `None`: lazer's `game.ini`.
     pub first_combo_break: Option<bool>,
-    /// Run GPU submit and present on a second thread (default off; adds ~1 frame of visual latency; restart to apply).
-    pub render_thread: bool,
     /// Titles, artists and the like show in their original (unicode) language (lazer: framework `ShowUnicode`, default off).
     pub show_unicode: bool,
     /// Look for a newer release when osu-rs starts, and download it in the background (lazer: always, for a deployed build; the
@@ -415,7 +413,6 @@ impl Default for Settings {
             positional: None,
             beatmap_hitsounds: None,
             first_combo_break: None,
-            render_thread: false,
             show_unicode: false,
             prefer_24_hour: system_prefers_24_hour(),
             check_updates: true,
@@ -528,7 +525,6 @@ impl Settings {
             "positional_hitsounds_level": self.positional,
             "beatmap_hitsounds": self.beatmap_hitsounds,
             "always_play_first_combo_break": self.first_combo_break,
-            "render_thread": self.render_thread,
             "show_unicode": self.show_unicode,
             "prefer_24_hour_time": self.prefer_24_hour,
             "check_for_updates": self.check_updates,
@@ -777,9 +773,6 @@ impl Settings {
         if let Some(m) = v.get("display_mode").and_then(Value::as_str).and_then(DisplayMode::from_name) {
             s.display = m;
         }
-        if let Some(b) = flag("render_thread") {
-            s.render_thread = b;
-        }
         if let Some(b) = flag("check_for_updates") {
             s.check_updates = b;
         }
@@ -848,7 +841,6 @@ impl Settings {
         }
         a.exclusive_in_play |= self.exclusive_audio;
         a.no_raw_input |= !self.raw_input;
-        a.render_thread |= self.render_thread;
     }
 }
 
@@ -1842,17 +1834,19 @@ mod tests {
     }
 
     #[test]
-    fn render_thread_defaults_false_and_round_trips() {
-        assert!(!Settings::default().render_thread);
-        let s = Settings { render_thread: true, ..Settings::default() };
-        let back = Settings::from_json(&s.to_json(), &Settings::default());
-        assert!(back.render_thread);
+    fn a_settings_file_with_a_removed_key_still_loads() {
+        // The threaded-renderer key was removed (2026-12-09): old files that still carry it must load fine (it is ignored).
+        let key = ["render", "_thread"].concat();
+        let mut v = serde_json::json!({ "schema": 2, "volume_master": 0.5 });
+        v.as_object_mut().unwrap().insert(key.clone(), serde_json::Value::Bool(true));
         let out = tempfile::tempdir().unwrap();
         let file = out.path().join("settings.json");
+        std::fs::write(&file, v.to_string()).unwrap();
+        let s = load_from(&file, None, None);
+        assert_eq!(s.master, 0.5);
+        // and saving writes no such key back out
         save_to(&file, &s).unwrap();
-        assert!(load_from(&file, None, None).render_thread);
-        // An older file without the key keeps the default (false).
-        std::fs::write(&file, r#"{"schema": 2, "volume_master": 0.5}"#).unwrap();
-        assert!(!load_from(&file, None, None).render_thread);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains(&key), "the removed key is not written again: {text}");
     }
 }

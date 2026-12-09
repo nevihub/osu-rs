@@ -68,11 +68,6 @@ pub(crate) fn failure_verdict(device_lost: bool, streak_started: Instant, now: I
     if device_lost || now.saturating_duration_since(streak_started) >= limit { Verdict::Fail } else { Verdict::Skip }
 }
 
-/// The swap chain's frame latency for a requested value: 1 to 3.
-pub(crate) fn clamp_frame_latency(n: u32) -> u32 {
-    n.clamp(1, 3)
-}
-
 /// A picture of `create_picture`: its texture and the UI shader's bind group showing it.
 struct PictureGpu {
     _mem: Tracked,
@@ -789,11 +784,6 @@ impl Renderer {
     /// The surface's size in pixels.
     pub fn surface_size(&self) -> (u32, u32) {
         (self.width, self.height)
-    }
-
-    /// The frame latency the swap chain was asked for (1 to 3).
-    pub fn frame_latency(&self) -> u32 {
-        clamp_frame_latency(self.cfg.frame_latency)
     }
 
     /// Present mode actually in use (`None` for offscreen renderers).
@@ -2428,11 +2418,6 @@ mod timer_tests {
 #[cfg(test)]
 mod configure_tests {
     use super::*;
-
-    #[test]
-    fn frame_latency_is_clamped_to_one_to_three() {
-        assert_eq!([0, 1, 2, 3, 9].map(clamp_frame_latency), [1, 1, 2, 3, 3]);
-    }
 
     /// A validation error inside the scope comes back as text instead of reaching wgpu's panicking default handler.
     #[test]

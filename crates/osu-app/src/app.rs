@@ -19,10 +19,9 @@ use crate::offscreen::{load_replay_checked, Replay};
 use crate::timed::{Button, Feeder, InputKind, TimedInput};
 use crate::sounds::{make_plan, AudioSettings, SoundPlan, SoundPlayer, TimedSound};
 use crate::music_gate::{MusicGate, Poll};
-use crate::render_thread::RenderHost;
 use osu_audio::{AudioEngine, Clock, SpeedMode};
 use osu_core::{Mods, PlayableBeatmap};
-use osu_render::Scene;
+use osu_render::{Renderer, Scene};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -296,7 +295,7 @@ pub(crate) struct App {
     resume_left_down_balance: i32,
     resume_left_down_at: Option<Instant>,
     window: Option<Arc<Window>>,
-    renderer: Option<RenderHost>,
+    renderer: Option<Renderer>,
     scene: Scene,
     input: InputFrame,
     rate: f64,
@@ -406,7 +405,7 @@ struct HudPreload {
 
 impl Kit {
     /// Only global assets are warmed here. The skin and settings are resolved by attach.
-    pub(crate) fn prewarm_loader_atlas(&mut self, host: &mut RenderHost) {
+    pub(crate) fn prewarm_loader_atlas(&mut self, host: &mut Renderer) {
         if crate::settings::presentation() != crate::settings::Presentation::Lazer {
             return;
         }
@@ -424,7 +423,8 @@ impl Kit {
         if self.hud_uploaded >= hud.len() && self.field_uploaded >= field.len() && self.text_upload.is_none() {
             return;
         }
-        host.with_renderer(|r| {
+        {
+            let r = &mut *host;
             let started = Instant::now();
             for _ in 0..12 {
                 if let Some(&image) = hud.get(self.hud_uploaded) {
@@ -449,7 +449,7 @@ impl Kit {
                     break;
                 }
             }
-        });
+        }
     }
     /// [`Kit::preload_lazer_hud`] for lazer's playfield (the Torus fonts and the FontAwesome pages take about as long to read).
     pub(crate) fn preload_lazer_field(&mut self) {
@@ -1877,7 +1877,7 @@ impl App {
     /// Continue on the pause overlay: `Player.Resume` -> `DrawableRuleset.RequestResume`. The orange cursor asks for a click where the gameplay
     /// cursor was; without a mouse cursor in the window (autoplay, a replay, the pointer outside) the play goes on at once.
     fn begin_resume(&mut self) {
-        let size = self.renderer.as_ref().map(RenderHost::size);
+        let size = self.renderer.as_ref().map(Renderer::size);
         let at = self.renderer.as_ref().map(|r| r.playfield_to_screen(self.input.cursor));
         // lazer: Player.Resume: a break resumes at once (`breakTracker.IsBreakTime` -> completeResume), without the orange cursor
         let in_break = self.pf.is_break_time(self.map_time());
@@ -2191,19 +2191,6 @@ impl App {
     fn schedule_next_frame(&mut self) {
         if let Some(cap) = self.args.fps_cap.filter(|c| *c > 0.0) {
             let period = Duration::from_secs_f64(1.0 / cap);
-            if self.args.blocking_pace {
-                // The old pacing, for comparison: sleep, then spin, inside the handler.
-                let target = self.next_frame;
-                let left = target.saturating_duration_since(Instant::now());
-                if left > Duration::from_millis(2) {
-                    std::thread::sleep(left - Duration::from_millis(1));
-                }
-                while Instant::now() < target {
-                    std::hint::spin_loop();
-                }
-                self.next_frame = (target + period).max(Instant::now());
-                return;
-            }
             self.next_frame = (self.next_frame + period).max(Instant::now());
         }
     }
@@ -2284,11 +2271,11 @@ impl App {
             return;
         }
         self.schedule_next_frame();
-        // On the single-thread path, the swap chain's wait (frame latency, vsync) happens here, before input and the
+        // The swap chain's wait (frame latency, vsync) happens here, before input and the
         // clock are read: the frame is then drawn from data as fresh as it can be and presented as soon as it is
-        // composed. On the render-thread path, the render thread calls acquire() itself while we build the next frame.
+        // composed.
         let image = match self.renderer.as_ref() {
-            Some(RenderHost::Direct(r)) => match r.acquire() {
+            Some(r) => match r.acquire() {
                 Ok(f) => Some(f),
                 Err(e) => {
                     crate::diag_warn!("render error: {e}");
@@ -2296,7 +2283,7 @@ impl App {
                     return;
                 }
             },
-            Some(RenderHost::Threaded(_)) | None => None,
+            None => None,
         };
         self.scripted_keys();
         self.tick_lazer_overlays();
@@ -2541,8 +2528,8 @@ impl App {
         let mod_list = self.mod_list;
         let kind_now = self.menu_kind();
         let Some(host) = self.renderer.as_mut() else { return };
-        // Minimised or hidden on the single-thread path: nothing can be drawn (the play itself went on above).
-        if !host.is_threaded() && !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
+        // Minimised or hidden: nothing can be drawn (the play itself went on above).
+        if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
             return;
         }
         let (w, h) = host.size();
@@ -2691,62 +2678,29 @@ impl App {
         }
         // hook (options/overlay): the stats overlay and the options panel go on top
         crate::hub::paint_host(&mut self.scene, host, self.screen == PlayPhase::Results);
-        match host {
-            RenderHost::Direct(r) => {
-                let image = image.expect("acquired frame on direct path");
-                crate::screenshot::before_frame(r);
-                let render_started = Instant::now();
-                let rendered = r.render_to(image, &self.scene);
-                self.stats.d.render_us(render_started.elapsed().as_micros() as u64);
-                crate::screenshot::after_frame(r);
-                let presented = rawinput::qpc_now();
-                if let Ok(s) = &rendered {
-                    crate::hub::feed_gpu(s.gpu_time);
-                    self.stats.d.render_phases(s);
-                }
-                if let Err(e) = rendered {
-                    crate::diag_warn!("render error: {e}");
-                    self.finish(PlayEnd::Closed);
-                }
-                if let Some(stamp) = self.stats.pending_stamp.take() {
-                    let d = self.qpc.ms_between(stamp, presented);
-                    self.stats.present_frames += 1;
-                    self.stats.present_delay_sum_ms += d;
-                    self.stats.present_delay_max_ms = self.stats.present_delay_max_ms.max(d);
-                    self.stats.d.present.record_ms(d);
-                }
+        {
+            let r = host;
+            let image = image.expect("acquired frame");
+            crate::screenshot::before_frame(r);
+            let render_started = Instant::now();
+            let rendered = r.render_to(image, &self.scene);
+            self.stats.d.render_us(render_started.elapsed().as_micros() as u64);
+            crate::screenshot::after_frame(r);
+            let presented = rawinput::qpc_now();
+            if let Ok(s) = &rendered {
+                crate::hub::feed_gpu(s.gpu_time);
+                self.stats.d.render_phases(s);
             }
-            RenderHost::Threaded(t) => {
-                let capture = crate::screenshot::take_wanted();
-                let pending_stamp = self.stats.pending_stamp.take();
-                let handover_started = Instant::now();
-                let outcome = t.submit(&mut self.scene, pending_stamp, capture);
-                self.stats.d.render_us(handover_started.elapsed().as_micros() as u64);
-                if let Some(out) = outcome {
-                    if out.capture_unsupported {
-                        crate::screenshot::report_unsupported();
-                    }
-                    if let Some(cap) = out.capture {
-                        crate::screenshot::spawn_save(cap);
-                    }
-                    match out.stats {
-                        Ok(s) => {
-                            crate::hub::feed_gpu(s.gpu_time);
-                            self.stats.d.render_phases(&s);
-                        }
-                        Err(e) => {
-                            crate::diag_warn!("render error: {e}");
-                            self.finish(PlayEnd::Closed);
-                        }
-                    }
-                    if let Some(stamp) = out.pending_stamp {
-                        let d = self.qpc.ms_between(stamp, out.presented_qpc);
-                        self.stats.present_frames += 1;
-                        self.stats.present_delay_sum_ms += d;
-                        self.stats.present_delay_max_ms = self.stats.present_delay_max_ms.max(d);
-                        self.stats.d.present.record_ms(d);
-                    }
-                }
+            if let Err(e) = rendered {
+                crate::diag_warn!("render error: {e}");
+                self.finish(PlayEnd::Closed);
+            }
+            if let Some(stamp) = self.stats.pending_stamp.take() {
+                let d = self.qpc.ms_between(stamp, presented);
+                self.stats.present_frames += 1;
+                self.stats.present_delay_sum_ms += d;
+                self.stats.present_delay_max_ms = self.stats.present_delay_max_ms.max(d);
+                self.stats.d.present.record_ms(d);
             }
         }
         if self.practice_entry.ready(player) && !self.over {
@@ -2934,7 +2888,7 @@ impl App {
 
     /// Uploads the map's picture once its decode thread is done. The picture is always decoded (the intro shows it even
     /// at 100 % dim), off the frame path.
-    fn upload_background(&mut self, host: &mut RenderHost) {
+    fn upload_background(&mut self, host: &mut Renderer) {
         let Some(rx) = self.background_rx.as_ref() else { return };
         let px = match rx.try_recv() {
             Ok(px) => px,
@@ -2943,7 +2897,7 @@ impl App {
         };
         self.background_rx = None;
         if let Some(px) = px {
-            self.background = self.background_slot.filter(|s| host.with_renderer(|r| r.update_image(s.id, &px, 1280, 720)));
+            self.background = self.background_slot.filter(|s| host.update_image(s.id, &px, 1280, 720));
             crate::hub::set_background(self.background);
         }
     }
@@ -3059,10 +3013,11 @@ impl App {
 
     /// Takes over the window and its renderer and starts the play. The pictures in `kit` are used if they are there
     /// and uploaded (into `kit`) if not. Fails when the skin cannot be drawn.
-    pub(crate) fn attach(&mut self, window: Arc<Window>, mut host: RenderHost, kit: &mut Kit) -> Result<(), String> {
+    pub(crate) fn attach(&mut self, window: Arc<Window>, mut host: Renderer, kit: &mut Kit) -> Result<(), String> {
         let assets_started = Instant::now();
         self.assets = kit.assets.take().unwrap_or_default();
-        let attach_res: Result<(), String> = host.with_renderer(|r| {
+        let attach_res: Result<(), String> = (|| {
+            let r = &mut host;
             // Under lazer's screens the stable pause, fail and results art is never drawn (see `lazer_menus` in the frame):
             // its pictures (a 64 MB image page and the skin's art) are not loaded then.
             self.ui = kit.ui.take().or_else(|| (!self.lazer_results()).then(|| UiAssets::load(r)));
@@ -3169,7 +3124,7 @@ impl App {
             r.settle();
             println!("startup: play attach: settled the renderer in {:.1} ms", settle_started.elapsed().as_secs_f64() * 1000.0);
             Ok(())
-        });
+        })();
         if let Err(e) = attach_res {
             // The owner takes the window and renderer back with `detach` and shows the menu again.
             self.renderer = Some(host);
@@ -3291,7 +3246,7 @@ impl App {
     }
 
     /// Gives the window and renderer back (the play has ended) and puts what was uploaded into `kit`.
-    pub(crate) fn detach(&mut self, kit: &mut Kit) -> Option<(Arc<Window>, RenderHost)> {
+    pub(crate) fn detach(&mut self, kit: &mut Kit) -> Option<(Arc<Window>, Renderer)> {
         kit.assets = Some(std::mem::take(&mut self.assets));
         if let Some(mut h) = self.lazer_hud.take() {
             h.end_play();
@@ -3314,10 +3269,8 @@ impl App {
         self.audio.pause();
         let (w, mut host) = (self.window.take()?, self.renderer.take()?);
         // The map's slider meshes are not wanted in the menu.
-        host.with_renderer(|r| {
-            r.clear_slider_meshes();
-            r.set_clear_color(crate::game::MENU_BACKGROUND);
-        });
+        host.clear_slider_meshes();
+        host.set_clear_color(crate::game::MENU_BACKGROUND);
         w.set_cursor_visible(true);
         Some((w, host))
     }
@@ -3540,7 +3493,7 @@ impl App {
     pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.drain_input();
         let Some(w) = self.window.clone() else { return };
-        if self.args.fps_cap.is_some_and(|c| c > 0.0) && !self.args.blocking_pace {
+        if self.args.fps_cap.is_some_and(|c| c > 0.0) {
             let now = Instant::now();
             if self.next_frame > now + SPIN {
                 el.set_control_flow(ControlFlow::WaitUntil(self.next_frame - SPIN));
@@ -3584,9 +3537,9 @@ mod loader_atlas_tests {
             ..Kit::default()
         };
         assert!(kit.text_upload.is_some());
-        let mut host = RenderHost::new(renderer(), false);
+        let mut host = renderer();
         // Song select has already used the UI pipelines by the time the loader appears.
-        host.with_renderer(|r| r.prewarm_ui_images(&[image]));
+        host.prewarm_ui_images(&[image]);
         let mut frames = 0;
         let mut worst = Duration::ZERO;
         while kit.hud_uploaded + kit.field_uploaded < total || kit.text_upload.is_some() {
@@ -3601,7 +3554,7 @@ mod loader_atlas_tests {
 
         let started = Instant::now();
         let mut actual = kit.assets.take().unwrap();
-        host.with_renderer(|r| actual.ensure(r, false, false, false));
+        actual.ensure(&mut host, false, false, false);
         let attach = started.elapsed();
         assert!(frames > 1);
         let width = |assets: &Assets| assets.torus_bold.as_ref().unwrap().width("LOOP 1.0s", 16.0, 0.0);
@@ -3609,7 +3562,7 @@ mod loader_atlas_tests {
         assert!(actual.approach.is_none() && actual.repeat_edge.is_none() && actual.counter.is_none() && actual.blinds_panel.is_none());
         let available = |assets: &Assets| [assets.approach.is_some(), assets.repeat_edge.is_some(), assets.counter.is_some(), assets.blinds_panel.is_some()];
         assert!(available(&old).into_iter().any(|v| v));
-        host.with_renderer(|r| actual.ensure(r, true, true, true));
+        actual.ensure(&mut host, true, true, true);
         assert_eq!(available(&actual), available(&old));
         println!("attach pictures and uploads: old {:.3} ms, new remaining {:.3} ms, {frames} loader slices, largest slice {:.3} ms", baseline.as_secs_f64() * 1e3, attach.as_secs_f64() * 1e3, worst.as_secs_f64() * 1e3);
     }

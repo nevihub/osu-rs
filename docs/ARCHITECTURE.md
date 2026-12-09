@@ -49,7 +49,7 @@ osu-ui is a small copy of the parts of osu-framework the osu!standard screens ne
 3. **Judging.** The `Feeder` in [timed.rs](../crates/osu-app/src/timed.rs) hands presses to `PlayMode` ([play.rs](../crates/osu-app/src/play.rs)) in time order. `PlayMode` calls `Judge::update_stepped` in [judge.rs](../crates/osu-judge/src/judge.rs), which runs lazer's frame-stable passes and its hit policy. This is the only place results are decided.
 4. **Drawables.** [lazer_field.rs](../crates/osu-app/src/lazer_field.rs) passes the judgements to the osu-lazer `Playfield`, which applies them to the drawables and updates the tree. [lazer_hud.rs](../crates/osu-app/src/lazer_hud.rs) does the same for the HUD.
 5. **Scene.** `compose` in [frame.rs](../crates/osu-app/src/frame.rs) clears the `Scene` and adds the background, playfield, HUD and cursor. Overlays (pause, results, settings) are added after it.
-6. **Present.** `Renderer::render_to` in [renderer.rs](../crates/osu-render/src/renderer.rs) draws the scene and presents. A render thread exists as an option and is off by default, because one thread gives lower latency.
+6. **Present.** `Renderer::render_to` in [renderer.rs](../crates/osu-render/src/renderer.rs) draws the scene and presents, on the same thread that built the frame.
 
 ## Things that look duplicated
 

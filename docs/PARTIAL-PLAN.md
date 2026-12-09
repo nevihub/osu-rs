@@ -170,9 +170,9 @@ Ranked by how often players encounter the gap, how much it affects play, and the
     Change `osu-lazer/src/settings/sections.rs` and add an input settings backend at `osu-app/src/input.rs` before presenting functioning tablet-area controls. `tablet_view.rs` is diagnostics.\
     Use a known device and mapping. Compare corner mapping, aspect-lock behavior and hotplug state against lazer, with a fake device for reproducible settings tests.
 42. **Setting: Threading mode** · **L** for execution parity\
-    Framework `FrameworkConfigManager.cs`, `FrameworkSetting.ExecutionMode`, selects single- or multithreaded framework execution (verify the scheduler class upstream). Rust has a separate render-thread feature, off by default, and no equivalent execution-mode control.\
-    Scope any change to `osu-app/src/game.rs`, `render_thread.rs` and `lazer_settings.rs` after checking which framework responsibilities the modes change.\
-    The settings oracle shows the control only. Compare input/update/draw ordering and timing in each mode, alongside Rust's existing threaded renderer tests.
+    Framework `FrameworkConfigManager.cs`, `FrameworkSetting.ExecutionMode`, selects single- or multithreaded framework execution (verify the scheduler class upstream). Rust draws on the one thread and has no equivalent execution-mode control.\
+    Scope any change to `osu-app/src/game.rs` and `lazer_settings.rs` after checking which framework responsibilities the modes change.\
+    The settings oracle shows the control only. Compare input/update/draw ordering and timing in each mode.
 43. **Spinner: legacy blinking bar** · **L**\
     `LegacyOldStyleSpinner.cs`, `LegacyOldStyleSpinner.getMetreHeight`, draws from framework `RNG.NextBool`. Rust ports the formula but reaches a different position in the shared RNG stream at spinner entry.\
     Trace the prior draws feeding `osu-lazer/src/legacy/spinner.rs` and `osu-lazer/src/rng.rs` before changing their ordering.\

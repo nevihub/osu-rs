@@ -8,10 +8,10 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--auto] [--offset MS] [--start-at MS] [--mute] [--no-hitsounds]
                [--volume 0..1] [--music-volume 0..1] [--effects-volume 0..1] [--exclusive]
                [--skin <name words|argon>]
-               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--no-fail-practice] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
+               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--no-fail-practice] [--no-mouse-buttons] [--no-raw-input] [--preview-delay MS]
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
                [--screen main-menu|song-select|mod-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
-               [--windowed] [--display windowed|borderless|fullscreen] [--stats] [--render-thread] [--backend auto|dx12|vulkan] [--frame-latency 1..3] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
+               [--windowed] [--display windowed|borderless|fullscreen] [--stats] [--backend auto|dx12|vulkan] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
@@ -90,9 +90,6 @@ pub struct Args {
     /// `--no-raw-input`: stamp Z, X, mouse buttons and the cursor when the window handles them (winit), not when
     /// Windows reports them (the raw input thread). For comparing the two.
     pub no_raw_input: bool,
-    /// `--blocking-pace`: test-only. The frame-rate cap sleeps and spins inside the redraw handler, as the app did
-    /// before; for measuring what the event loop wait gained.
-    pub blocking_pace: bool,
     /// `--preview-delay MS`: how long the menu's selection rests before the music preview starts.
     pub preview_delay: Option<std::time::Duration>,
     /// Pictures: play the section loop through this many attempts before the picture (needs `--loop` and `--replay`).
@@ -127,12 +124,8 @@ pub struct Args {
     pub display: Option<crate::settings::DisplayMode>,
     /// `--stats`: the stats overlay (Ctrl+F11) shows from the first frame, so test and benchmark runs show their numbers.
     pub stats: bool,
-    /// `--render-thread`: run GPU submit and present on a second thread (restart-level choice; adds ~1 frame of visual latency).
-    pub render_thread: bool,
     /// `--backend <auto|dx12|vulkan>`: graphics backend preference (overridden by `WGPU_BACKEND`).
     pub backend: osu_render::BackendPreference,
-    /// `--frame-latency <1..3>`: frames the swap chain may queue (test runs; the default of 1 is lowest latency).
-    pub frame_latency: Option<u32>,
 }
 
 impl Args {
@@ -223,16 +216,13 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         no_mouse_buttons: false,
         no_raw_input: false,
         preview_delay: None,
-        blocking_pace: false,
         loop_cycles: 0,
         menu_script: None,
         play_keys: Vec::new(),
         windowed: false,
         display: None,
         stats: false,
-        render_thread: false,
         backend: osu_render::BackendPreference::Auto,
-        frame_latency: None,
         fixture: None,
         fixture_name: None,
         osu_set_dir: None,
@@ -297,7 +287,6 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                     v => return Err(format!("--display takes windowed, borderless or fullscreen, not {v:?}")),
                 })
             }
-            "--render-thread" => a.render_thread = true,
             "--backend" => {
                 let v = value(&mut it, "--backend")?;
                 a.backend = match v.to_ascii_lowercase().as_str() {
@@ -307,13 +296,6 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                     "any" => osu_render::BackendPreference::Any,
                     _ => return Err(format!("--backend: expected auto, dx12, or vulkan, got {v:?}")),
                 };
-            }
-            "--frame-latency" => {
-                let v = value(&mut it, "--frame-latency")?;
-                a.frame_latency = Some(match v.parse::<u32>() {
-                    Ok(n @ 1..=3) => n,
-                    _ => return Err(format!("--frame-latency takes 1, 2 or 3, not {v:?}")),
-                });
             }
             "--no-hitsounds" => a.no_hitsounds = true,
             "--volume" => a.volume = Some(fraction(&mut it, "--volume")?),
@@ -350,7 +332,6 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--no-fail-practice" => a.fail = false,
             "--no-mouse-buttons" => a.no_mouse_buttons = true,
             "--no-raw-input" => a.no_raw_input = true,
-            "--blocking-pace" => a.blocking_pace = true,
             "--preview-delay" => a.preview_delay = Some(std::time::Duration::from_secs_f64(number(&mut it, "--preview-delay")?.max(0.0) / 1000.0)),
             "--menu-script" => {
                 let v = value(&mut it, "--menu-script")?;
@@ -484,15 +465,6 @@ mod tests {
         }
         assert!(parse_words("song --offset NaN").is_err());
         assert!(parse_words("song --start-at inf").is_err());
-    }
-
-    #[test]
-    fn frame_latency_flag_takes_one_to_three() {
-        assert_eq!(parse_words("song").unwrap().frame_latency, None);
-        assert_eq!(parse_words("song --frame-latency 2").unwrap().frame_latency, Some(2));
-        assert!(parse_words("song --frame-latency 0").is_err());
-        assert!(parse_words("song --frame-latency 4").is_err());
-        assert!(parse_words("song --frame-latency x").is_err());
     }
 
     #[test]

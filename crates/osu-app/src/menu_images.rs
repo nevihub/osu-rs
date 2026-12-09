@@ -126,9 +126,9 @@ impl MenuImages {
         }
     }
 
-    /// Like [`pump`](Self::pump), for a [`crate::render_thread::RenderHost`]: only touches the render thread when a
+    /// Like [`pump`](Self::pump), for the window's [`Renderer`]: only uploads when a
     /// finished image is ready to upload.
-    pub fn pump_host(&mut self, menu: &mut Menu, host: &mut crate::render_thread::RenderHost) {
+    pub fn pump_host(&mut self, menu: &mut Menu, host: &mut Renderer) {
         let wants = menu.take_image_wants();
         if !wants.is_empty() {
             let (lock, cv) = &*self.queue;
@@ -152,7 +152,7 @@ impl MenuImages {
                 Some(px) => {
                     if menu.accept_image(d.want.key, d.want.ticket) {
                         let [w, h] = [d.want.slot.size[0] as u32, d.want.slot.size[1] as u32];
-                        host.with_renderer(|r| r.update_image(d.want.slot.id, &px, w, h));
+                        host.update_image(d.want.slot.id, &px, w, h);
                         budget = budget.saturating_sub(px.len());
                     }
                 }

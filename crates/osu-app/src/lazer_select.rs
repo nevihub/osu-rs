@@ -15,9 +15,7 @@ use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
 use osu_lazer::song_select::host::{HostEvent, HostKey, HostSample, SongSelectHost};
 use osu_lazer::song_select::options_popover::{OptionsBeatmap, OptionsCaps};
 use osu_lazer::song_select::screen::MapNumbers;
-use osu_render::{Align, Blend, BufferedBegin, Corners, FontStore, PictureId, Scene, UiQuad, UiTexture};
-#[cfg(test)]
-use osu_render::Renderer;
+use osu_render::{Align, Blend, BufferedBegin, Corners, FontStore, PictureId, Renderer, Scene, UiQuad, UiTexture};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -367,19 +365,19 @@ impl Background {
     }
 
     /// Shows a picture at once (no cross-fade), whatever the library says.
-    fn show_now(&mut self, host: &mut crate::render_thread::RenderHost, rgba: &[u8], size: [u32; 2]) {
-        let Some(id) = host.with_renderer(|r| r.create_picture(rgba, size[0], size[1])) else { return };
+    fn show_now(&mut self, host: &mut Renderer, rgba: &[u8], size: [u32; 2]) {
+        let Some(id) = host.create_picture(rgba, size[0], size[1]) else { return };
         let slot = self.fade.show_new();
         if let Some(old) = self.slots[slot].replace(Picture { id, size }) {
-            host.with_renderer(|r| r.remove_picture(old.id));
+            host.remove_picture(old.id);
         }
         self.fade.advance(background::CROSSFADE_MS);
         self.shown = Some((usize::MAX, String::new()));
     }
 
     /// Uploads a finished picture (one per frame) and advances the cross-fade and the blur.
-    /// Only touches the render thread when a finished picture has actually arrived.
-    fn pump_host(&mut self, host: &mut crate::render_thread::RenderHost, dt_ms: f64) {
+    /// Only uploads when a finished picture has actually arrived.
+    fn pump_host(&mut self, host: &mut Renderer, dt_ms: f64) {
         self.fade.advance(dt_ms);
         while let Ok(done) = self.rx.try_recv() {
             if done.id != self.asked_id {
@@ -392,7 +390,7 @@ impl Background {
                 continue;
             };
             self.cover = key.clone().map(|key| (key, px.cover));
-            let id = host.with_renderer(|r| r.create_picture(&px.rgba, px.size[0], px.size[1]));
+            let id = host.create_picture(&px.rgba, px.size[0], px.size[1]);
             let Some(id) = id else {
                 self.shown = key;
                 self.fade.fade_out();
@@ -403,7 +401,7 @@ impl Background {
                 self.slots.push(None);
             }
             if let Some(old) = self.slots[slot].replace(Picture { id, size: px.size }) {
-                host.with_renderer(|r| r.remove_picture(old.id));
+                host.remove_picture(old.id);
             }
             self.shown = key;
             break;
@@ -415,7 +413,7 @@ impl Background {
             if self.fade.is_idle(slot)
                 && let Some(old) = self.slots[slot].take()
             {
-                host.with_renderer(|r| r.remove_picture(old.id));
+                host.remove_picture(old.id);
             }
         }
     }
@@ -930,7 +928,7 @@ impl LazerSelect {
 
     /// One frame: the screen's logic, the beat from the preview track (`track_ms`: where the music is in the song, `None` when nothing
     /// plays), the picture's cross-fade. Returns what the app has to do.
-    pub fn frame(&mut self, track_ms: Option<f64>, host: &mut crate::render_thread::RenderHost) -> Vec<HostEvent> {
+    pub fn frame(&mut self, track_ms: Option<f64>, host: &mut Renderer) -> Vec<HostEvent> {
         let (now, dt) = self.lap();
         self.follow_settings();
         // a play was saved, scores were cleared or lazer's were imported since the ranks were fed: refilter with them
@@ -997,7 +995,7 @@ impl LazerSelect {
 
     /// Shows `px` (straight RGBA, `size` pixels) as the song select's picture: the default background of the oracle's hosts, which
     /// have no beatmap picture.
-    pub fn set_default_picture(&mut self, host: &mut crate::render_thread::RenderHost, rgba: &[u8], size: [u32; 2]) {
+    pub fn set_default_picture(&mut self, host: &mut Renderer, rgba: &[u8], size: [u32; 2]) {
         self.bg.show_now(host, rgba, size);
     }
 
@@ -1054,7 +1052,7 @@ impl LazerSelect {
     /// Updates the main menu's picture according to `OsuSetting.MenuBackgroundSource`,
     /// the active skin, and the selected beatmap (`BackgroundScreenDefault`).
     // lazer: BackgroundScreenDefault.LoadComplete / createBackground / getBackgroundTextureName / displayNext
-    pub fn pump_menu_picture(&mut self, host: &mut crate::render_thread::RenderHost) {
+    pub fn pump_menu_picture(&mut self, host: &mut Renderer) {
         let (_, dt) = self.lap();
         let inputs = self.menu_bg_inputs();
         self.menu_bg.pump(host, &self.lib, &self.assets, &inputs, dt);
@@ -1079,7 +1077,7 @@ impl LazerSelect {
     }
 
     /// Advances the picture's loading and cross-fade while another screen is on top (the main menu).
-    pub fn pump_picture(&mut self, host: &mut crate::render_thread::RenderHost) {
+    pub fn pump_picture(&mut self, host: &mut Renderer) {
         let (_, dt) = self.lap();
         self.bg.pump_host(host, dt);
     }
@@ -1644,7 +1642,7 @@ mod tests {
             skipped!("no usable GPU adapter");
             return;
         };
-        let mut render_host = crate::render_thread::RenderHost::new(r, false);
+        let mut render_host = r;
         let (_tmp, lib) = two_difficulty_library();
         let mut rec = crate::scores::tests::sample("md5-a", 900_000, 1, true);
         rec.rank = "S".to_string();
@@ -1677,7 +1675,7 @@ mod tests {
             skipped!("no usable GPU adapter");
             return;
         };
-        let mut render_host = crate::render_thread::RenderHost::new(r, false);
+        let mut render_host = r;
         crate::settings::update_live(|s| s.show_converted_beatmaps = true);
         let (_tmp, lib) = two_difficulty_library();
         let mut select = LazerSelect::new(lib, FontStore::new(100.0), std::path::PathBuf::new(), [1280.0, 720.0]);

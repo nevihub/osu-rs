@@ -7,7 +7,7 @@ use osu_lazer::main_menu::background::{
     DefaultFade, MenuBackgroundTarget, NEXT_DELAY_MS, PendingNext, BackgroundSource,
 };
 use osu_library::{Library, SetId};
-use osu_render::{Blend, Corners, PictureId, Scene, UiQuad, UiTexture};
+use osu_render::{Blend, Corners, PictureId, Renderer, Scene, UiQuad, UiTexture};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -198,7 +198,7 @@ impl MenuBackground {
     /// Advances the 500 ms queue, uploads finished pictures, and advances the 800 ms fade-out.
     pub fn pump(
         &mut self,
-        host: &mut crate::render_thread::RenderHost,
+        host: &mut Renderer,
         lib: &Arc<Library>,
         assets: &Path,
         inputs: &MenuBgInputs,
@@ -215,7 +215,7 @@ impl MenuBackground {
             if self.fade.is_idle(slot)
                 && let Some(old) = self.slots[slot].take()
             {
-                host.with_renderer(|r| r.remove_picture(old.id));
+                host.remove_picture(old.id);
             }
         }
 
@@ -290,12 +290,12 @@ impl MenuBackground {
 
     fn show_loaded(
         &mut self,
-        host: &mut crate::render_thread::RenderHost,
+        host: &mut Renderer,
         target: MenuBackgroundTarget,
         rgba: &[u8],
         size: [u32; 2],
     ) {
-        let Some(id) = host.with_renderer(|r| r.create_picture(rgba, size[0], size[1])) else {
+        let Some(id) = host.create_picture(rgba, size[0], size[1]) else {
             return;
         };
         let slot = self.fade.show_new();
@@ -303,7 +303,7 @@ impl MenuBackground {
             self.slots.push(None);
         }
         if let Some(old) = self.slots[slot].replace(Picture { id, size }) {
-            host.with_renderer(|r| r.remove_picture(old.id));
+            host.remove_picture(old.id);
         }
         self.active = Some(target);
         *self.current_display.get_or_insert(0) += 1;

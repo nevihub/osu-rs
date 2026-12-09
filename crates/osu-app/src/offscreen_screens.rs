@@ -21,7 +21,6 @@ use crate::args::Args;
 use crate::lazer_flow::Flow;
 use crate::lazer_menu::LazerMenu;
 use crate::lazer_select::{self, LazerSelect};
-use crate::render_thread::RenderHost;
 use osu_library::Library;
 use osu_lazer::main_menu::BeatSource;
 use osu_render::{RenderConfig, Renderer, Scene};
@@ -69,15 +68,13 @@ fn default_picture(assets: &Path) -> Result<(Vec<u8>, [u32; 2]), String> {
     Ok((img.into_raw(), size))
 }
 
-fn save(host: &mut RenderHost, scene: &Scene, path: &Path) -> Result<(), String> {
-    host.with_renderer(|r| -> Result<(), String> {
-        let stats = r.render(scene).map_err(|e| e.to_string())?;
-        if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
-            println!("{}", crate::diag::gpu_report_line(&stats, r.size()));
-        }
-        let img = r.read_pixels().map_err(|e| e.to_string())?;
-        img.save(path).map_err(|e| format!("cannot save {}: {e}", path.display()))
-    })
+fn save(r: &mut Renderer, scene: &Scene, path: &Path) -> Result<(), String> {
+    let stats = r.render(scene).map_err(|e| e.to_string())?;
+    if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
+        println!("{}", crate::diag::gpu_report_line(&stats, r.size()));
+    }
+    let img = r.read_pixels().map_err(|e| e.to_string())?;
+    img.save(path).map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
 
 /// The frame times to run for the pictures at `times`: every 4 ms step before a picture, then the picture's own time.
@@ -107,7 +104,7 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
     // one renderer in this process, as in the window: the registry's pixel copies go once uploaded (what the game holds)
     osu_render::release_ui_pixels_after_upload(true);
     println!("adapter: {}", r.adapter_name());
-    let mut host = RenderHost::new(r, false);
+    let mut host = r;
     let size = [w as f32, h as f32];
     osu_lazer::rng::reseed(osu_lazer::rng::ORACLE_SEED);
     let lib = one_map_library(osu, work)?;

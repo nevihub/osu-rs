@@ -79,7 +79,6 @@ pub fn apply_change_with_devices(
         SettingChange::HighPrecisionMouse(v) => s.raw_input = *v,
         SettingChange::DisableMouseButtons(v) => s.disable_mouse_buttons = *v,
         SettingChange::ExclusiveAudio(v) => s.exclusive_audio = *v,
-        SettingChange::RenderThread(v) => s.render_thread = *v,
         SettingChange::StableRules(v) => s.stable_rules = *v,
         SettingChange::ShowPlayerLoader(v) => s.show_loader = *v,
         SettingChange::WindowMode(i) => {
@@ -258,7 +257,6 @@ pub fn load_model_with_devices(
     m.raw_input.set_silent(s.raw_input);
     m.disable_buttons.set_silent(s.disable_mouse_buttons);
     m.exclusive_audio.set_silent(s.exclusive_audio);
-    m.render_thread.set_silent(s.render_thread);
     m.stable_rules.set_silent(s.stable_rules);
     m.show_loader.set_silent(s.show_loader);
     m.window_mode.set_silent(index_of(&MODES, &s.display));
@@ -371,7 +369,6 @@ pub fn build_model_with_devices(
     model.raw_input.set_default_value(d.raw_input);
     model.disable_buttons.set_default_value(d.disable_mouse_buttons);
     model.exclusive_audio.set_default_value(d.exclusive_audio);
-    model.render_thread.set_default_value(d.render_thread);
     model.stable_rules.set_default_value(d.stable_rules);
     model.show_loader.set_default_value(d.show_loader);
     model.window_mode.set_default_index(index_of(&MODES, &d.display));

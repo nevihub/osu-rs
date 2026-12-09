@@ -152,18 +152,18 @@ pub fn startup_scope(what: impl FnOnce() -> String) -> Option<StartupScope> {
     (!FIRST_FRAME_DONE.load(std::sync::atomic::Ordering::Relaxed)).then(|| StartupScope(what(), Instant::now()))
 }
 
-/// Like [`paint`], for screens owning a [`crate::render_thread::RenderHost`]. Never touches the render thread while
-/// the options panel is closed and GPU timing has not toggled.
-pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost, prepare_settings: bool) {
+/// Like [`paint`], for screens owning the window's [`Renderer`]. Uploads no picture while the options panel is
+/// closed and GPU timing has not toggled.
+pub fn paint_host(scene: &mut Scene, host: &mut Renderer, prepare_settings: bool) {
     let mut t = Instant::now();
     let split = crate::scaling::overlays_unscaled();
-    let size = if split { host.window_size() } else { host.size() };
+    let size = if split { host.surface_size() } else { host.size() };
     if prepare_settings {
         crate::lazer_settings::prepare_panel(size);
     }
     startup_lap("paint_host: settings panel prepared", &mut t);
-    crate::scaling::paint_preview(scene, host.window_size());
-    crate::scaling::paint_backdrop(scene, host.window_size(), |px, w, h| host.with_renderer(|r| r.create_picture(px, w, h)));
+    crate::scaling::paint_preview(scene, host.surface_size());
+    crate::scaling::paint_backdrop(scene, host.surface_size(), |px, w, h| host.create_picture(px, w, h));
     let target: &mut Scene = if split { scene.over_scene() } else { &mut *scene };
     crate::lazer_listing::paint(target, size);
     startup_lap("paint_host: scaling preview, backdrop, listing", &mut t);
@@ -185,7 +185,7 @@ pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost
             h.gpu_on = host.set_gpu_timing(want);
         }
         if h.options.visible() {
-            host.with_renderer(|r| h.options.paint(target, r, h.pointer));
+            h.options.paint(target, host, h.pointer);
         }
         if h.overlay.visible() {
             h.overlay.paint(target, size, h.pointer);

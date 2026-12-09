@@ -13,7 +13,6 @@ use crate::hub;
 use crate::settings::{self, DisplayMode, FrameLimit, Settings};
 use crate::ui_assets::UiAssets;
 use osu_library::Library;
-use crate::render_thread::RenderHost;
 use osu_render::{PresentPreference, RenderConfig, Renderer};
 
 use std::sync::Arc;
@@ -220,7 +219,7 @@ fn hide_now(window: &Window) {
     window.set_visible(false);
 }
 
-/// Takes the window off the screen before the slow teardown (sound engine, render thread, library): leaves exclusive
+/// Takes the window off the screen before the slow teardown (sound engine, library): leaves exclusive
 /// fullscreen first, so the display's mode switch back starts at once instead of when the window is destroyed, and then
 /// hides the window.
 fn vanish(window: &Window) {
@@ -897,7 +896,7 @@ impl Game<'_, '_, '_> {
     }
 
     /// The window and renderer of whichever screen is up have to move: takes them out.
-    fn take_gfx(&mut self) -> Option<(Arc<Window>, RenderHost)> {
+    fn take_gfx(&mut self) -> Option<(Arc<Window>, Renderer)> {
         if let Some(p) = self.play.as_mut() {
             return p.detach(&mut self.kit);
         }
@@ -905,7 +904,7 @@ impl Game<'_, '_, '_> {
     }
 
     /// Starts `play` on the window and renderer that were taken out.
-    fn start_play(&mut self, el: &ActiveEventLoop, mut play: Box<App>, gfx: (Arc<Window>, RenderHost)) {
+    fn start_play(&mut self, el: &ActiveEventLoop, mut play: Box<App>, gfx: (Arc<Window>, Renderer)) {
         self.close_skin_browser();
         match play.attach(gfx.0, gfx.1, &mut self.kit) {
             Ok(()) => {
@@ -1298,10 +1297,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         let background = if self.first_play.is_some() { BLACK } else { MENU_BACKGROUND };
         // VSync is a swap chain mode: it is chosen here and a change of it waits for the next start.
         let present = if set.frame_limit == FrameLimit::VSync { PresentPreference::Vsync } else { PresentPreference::LowestLatency };
-        let mut cfg = RenderConfig { backend: self.args.backend, present, background, ..Default::default() };
-        if let Some(n) = self.args.frame_latency {
-            cfg.frame_latency = n;
-        }
+        let cfg = RenderConfig { backend: self.args.backend, present, background, ..Default::default() };
         let mut r = match pollster::block_on(Renderer::new_for_window(window.clone(), cfg.clone())) {
             Ok(r) => r,
             // Exclusive fullscreen can make the swap chain refuse (DX12 "Invalid surface"): the same window goes
@@ -1321,9 +1317,8 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         osu_render::release_ui_pixels_after_upload(true);
         // the overdraw numbers of the diagnostics: a walk over the frame's instances on every 32nd frame only
         r.set_fill_sampling(32);
-        let use_render_thread = self.args.render_thread || set.render_thread;
         println!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
-        println!("adapter: {} ({:?}), present mode: {:?}, frame latency: {}, render thread: {}", r.adapter_name(), r.backend(), r.present_mode(), r.frame_latency(), if use_render_thread { "on" } else { "off" });
+        println!("adapter: {} ({:?}), present mode: {:?}, frame latency: 1", r.adapter_name(), r.backend(), r.present_mode());
         crate::startup_tips::adapter_ready(r.adapter_name());
         diag::session_set(
             "gfx",
@@ -1333,8 +1328,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 "driver": r.adapter_driver(),
                 "present_mode": r.present_mode().map(|m| format!("{m:?}")),
                 "surface_format": format!("{:?}", r.surface_format()),
-                "frame_latency": r.frame_latency(),
-                "render_thread": use_render_thread,
+                "frame_latency": 1,
                 "gpu_timestamps_supported": r.gpu_timing_supported(),
                 "renderer_ready_ms": hub::since_start_ms(),
             }),
@@ -1371,7 +1365,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             self.kit.ui = Some(UiAssets::load(&mut r));
         }
         println!("startup: ui assets {:.0} ms (done at {:.0} ms)", ui_started.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
-        let host = RenderHost::new(r, use_render_thread);
+        let host = r;
         self.window = Some(Arc::clone(&window));
         if let Some((args, loaded)) = self.first_play.take() {
             match app::new_play(self.proxy.clone(), args, loaded, false, &mut self.kit, false) {
@@ -1794,7 +1788,7 @@ mod prepare_play_tests {
         assert!(!audio.is_playing(), "the preview stopped as the loader suspended");
         let window = Arc::new(el.create_window(Window::default_attributes().with_visible(false).with_title("osu-rs test")).expect("a window"));
         let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).expect("an offscreen renderer");
-        play.attach(window, RenderHost::new(renderer, false), &mut game.kit).expect("the play attaches");
+        play.attach(window, renderer, &mut game.kit).expect("the play attaches");
         let progress = audio.music_progress().expect("the play's music is installed");
         assert!(progress.duration_ms > 60_000.0, "the map's track (not the 3 s preview) is installed: {} ms", progress.duration_ms);
         assert!(audio.is_playing(), "the play's music is playing from its start");

@@ -293,8 +293,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Mod select hotkey style | PORTED | `settings/sections.rs` |
 | Setting: Automatically focus search box in mod select | PORTED | `settings/sections.rs` |
 | Setting: Frame limiter | PORTED | `settings/sections.rs`; `app.rs` |
-| Setting: Threading mode | OUT | kept different on purpose: drawing on its own thread is off by default (decision 2026-12-06), the setting is a label only; user decision 2026-12-08 |
-| Setting: Render thread | PORTED | `settings/sections.rs` |
+| Setting: Threading mode | OUT | kept different on purpose: drawing stays on the one thread (user decision 2026-12-09, which also removed the separate renderer-thread setting), the setting is a label only; user decision 2026-12-08 |
 | Setting: Use hardware acceleration | PORTED | `settings/sections.rs` |
 | Setting: Screen mode | PORTED | `settings/sections.rs` dropdown (Windowed, Borderless, Fullscreen) -> `SettingChange::WindowMode` -> `Settings.display` (`lazer_settings.rs` `apply_change` test) -> `sync_settings` calls `set_fullscreen` when it changes (`game.rs` `display_changed`, `fullscreen_on` mapping tests); exclusive fullscreen with no video mode falls back to borderless. Not opened in a window. Not ported: lazer's resolution / display dropdowns and `FullscreenCapability` note |
 | Setting: Resolution and aspect ratio | PORTED | `settings/sections.rs` |

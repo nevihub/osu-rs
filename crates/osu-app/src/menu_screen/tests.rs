@@ -31,7 +31,7 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     let assets = crate::skin::asset_dir().unwrap();
     menu.lazer = Some(lazer_select::LazerSelect::new(Arc::clone(&lib), osu_render::FontStore::new(100.0), assets, [1280.0, 720.0]));
     let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
-    menu.renderer = Some(RenderHost::new(renderer, false));
+    menu.renderer = Some(renderer);
     menu.screens.song_select_ready().unwrap();
     let score = crate::scores::tests::sample(&md5, 1_000_000, 1, true);
     let edited = crate::scores::tests::sample(&edited_md5, 500_000, 1, true);
@@ -121,7 +121,7 @@ fn menu_on_song_select<'a>(lib: &'a Arc<Library>, list: &'a mut StableMenu<'a>, 
     let assets = crate::skin::asset_dir().unwrap();
     menu.lazer = Some(lazer_select::LazerSelect::new(Arc::clone(lib), osu_render::FontStore::new(100.0), assets, [1280.0, 720.0]));
     let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
-    menu.renderer = Some(RenderHost::new(renderer, false));
+    menu.renderer = Some(renderer);
     menu.screens.song_select_ready().unwrap();
     menu
 }
@@ -269,7 +269,7 @@ fn startup_probe() {
     println!("probe: StableMenu::new {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
     let mut menu = MenuApp::new(&lib, &mut list, args.mods, &args, None, None, None);
     let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
-    let host = RenderHost::new(renderer, false);
+    let host = renderer;
     let t = Instant::now();
     menu.prebuild_lazer([1280.0, 720.0]);
     println!("probe: prebuild_lazer {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);

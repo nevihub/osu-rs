@@ -81,7 +81,6 @@ pub mod prewarm;
 pub mod probe;
 pub mod qos;
 pub mod rawinput;
-pub mod render_thread;
 pub mod lazer_scores;
 pub mod replays;
 pub mod scores;
