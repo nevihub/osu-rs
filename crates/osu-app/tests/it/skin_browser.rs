@@ -221,3 +221,10 @@ fn the_watcher_picks_up_a_file_that_appears_after_it_started() {
     assert_eq!(got, vec![tmp.path().join("after.osk")]);
     assert!(w.is_running());
 }
+
+#[test]
+fn the_title_shows_download_progress_and_speed() {
+    assert_eq!(progress_title("a.osk", 4_000_000, 16_000_000, 2.0), "Browse skins - Downloading a.osk: 25% (4.0 of 16.0 MB, 2.0 MB/s)");
+    assert_eq!(progress_title("a.osk", 3_000_000, -1, 1.5), "Browse skins - Downloading a.osk: 3.0 MB (2.0 MB/s)", "no total from the site");
+    assert_eq!(progress_title("a.osk", 0, 0, 0.0), "Browse skins - Downloading a.osk: 0.0 MB (0.0 MB/s)");
+}

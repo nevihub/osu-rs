@@ -27,6 +27,8 @@ struct Shared {
     /// Files whose download began / stopped short, not yet taken (the browser's own download list is hidden, the game says it).
     started: Vec<PathBuf>,
     interrupted: Vec<PathBuf>,
+    /// Downloads begun and not yet completed or stopped.
+    in_progress: usize,
 }
 
 thread_local! {
@@ -155,6 +157,11 @@ impl Panel {
         std::mem::take(&mut self.shared.borrow_mut().started)
     }
 
+    /// Whether a download is still running.
+    pub fn downloading(&self) -> bool {
+        self.shared.borrow().in_progress > 0
+    }
+
     /// The files whose download stopped short (cancelled or failed) since the last call.
     pub fn take_interrupted(&self) -> Vec<PathBuf> {
         std::mem::take(&mut self.shared.borrow_mut().interrupted)
@@ -209,6 +216,14 @@ fn guard(args: Option<ICoreWebView2NavigationStartingEventArgs>) -> windows::cor
         }
     }
     Ok(())
+}
+
+/// The browser window's title.
+fn set_title(hwnd: HWND, title: &str) {
+    // SAFETY: a plain window call; a window that is gone makes it fail, which is ignored.
+    unsafe {
+        let _ = SetWindowTextW(hwnd, &HSTRING::from(title));
+    }
 }
 
 /// Sets the new browser up: size, download folder, the guards, then the page.
@@ -281,11 +296,35 @@ fn setup(w: &Weakly, controller: &ICoreWebView2Controller, hwnd: HWND, downloads
                 args.SetHandled(true)?; // no flyout; the download itself goes on
                 let mut p = PWSTR::null();
                 args.ResultFilePath(&mut p)?;
+                let path = PathBuf::from(text(p));
+                let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 if let Some(s) = wc.upgrade() {
-                    s.borrow_mut().started.push(PathBuf::from(text(p)));
+                    let mut s = s.borrow_mut();
+                    s.started.push(path);
+                    s.in_progress += 1;
                 }
+                set_title(hwnd, &format!("Browse skins - Downloading {name}"));
+                let op = args.DownloadOperation()?;
+                // The game's own lines are hidden behind this window, so the title bar shows the progress and speed.
+                let (began, last) = (std::time::Instant::now(), std::cell::Cell::new(None::<std::time::Instant>));
+                let (pname, mut t) = (name.clone(), 0i64);
+                op.add_BytesReceivedChanged(
+                    &BytesReceivedChangedEventHandler::create(Box::new(move |op, _| {
+                        let Some(op) = op else { return Ok(()) };
+                        if last.get().is_some_and(|l| l.elapsed().as_millis() < 200) {
+                            return Ok(());
+                        }
+                        last.set(Some(std::time::Instant::now()));
+                        let (mut got, mut total) = (0i64, 0i64);
+                        op.BytesReceived(&mut got)?;
+                        op.TotalBytesToReceive(&mut total)?;
+                        set_title(hwnd, &progress_title(&pname, got, total, began.elapsed().as_secs_f64()));
+                        Ok(())
+                    })),
+                    &mut t,
+                )?;
                 let (wc, mut t) = (wc.clone(), 0i64);
-                args.DownloadOperation()?.add_StateChanged(
+                op.add_StateChanged(
                     &StateChangedEventHandler::create(Box::new(move |op, _| {
                         let Some(op) = op else { return Ok(()) };
                         let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
@@ -296,7 +335,10 @@ fn setup(w: &Weakly, controller: &ICoreWebView2Controller, hwnd: HWND, downloads
                             let path = PathBuf::from(text(p));
                             if let Some(s) = wc.upgrade() {
                                 let mut s = s.borrow_mut();
-                                if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED { s.completed.push(path) } else { s.interrupted.push(path) }
+                                s.in_progress = s.in_progress.saturating_sub(1);
+                                let done = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
+                                set_title(hwnd, &format!("Browse skins - {} {name}", if done { "Downloaded" } else { "Download stopped:" }));
+                                if done { s.completed.push(path) } else { s.interrupted.push(path) }
                             }
                         }
                         Ok(())

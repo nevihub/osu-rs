@@ -108,12 +108,20 @@ impl Game<'_, '_, '_> {
         for f in interrupted {
             self.say(format!("Download of {} did not finish", name(&f)));
         }
+        let mut imported = false;
         for f in completed {
             if crate::dropped::kind_of(&f) == crate::dropped::Kind::Other {
                 self.say(format!("Downloaded {}: only .osk and .osz files are imported", name(&f)));
             } else {
+                self.say(format!("Downloaded {}: importing", name(&f)));
                 crate::dropped::drop_file(f, &self.args);
+                imported = true;
             }
+        }
+        // A skin or map came in and nothing else is downloading: the browser closes, so the game (and its "Imported" line)
+        // is in view again. "Browse skins" opens it where it was.
+        if imported && self.skin_panel.panel.as_ref().is_some_and(|p| !p.downloading()) {
+            self.close_skin_browser();
         }
     }
 

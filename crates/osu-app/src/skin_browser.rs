@@ -183,6 +183,18 @@ pub fn centred(monitor: (i32, i32, u32, u32), want: (u32, u32)) -> (i32, i32, u3
     (monitor.0 + ((monitor.2 - w) / 2) as i32, monitor.1 + ((monitor.3 - h) / 2) as i32, w, h)
 }
 
+/// The browser window's title while a download runs: the file, MB received of the total (when the site sends one) and the speed.
+pub fn progress_title(name: &str, received: i64, total: i64, seconds: f64) -> String {
+    let mb = |b: i64| b.max(0) as f64 / 1e6;
+    let speed = if seconds > 0.05 { mb(received) / seconds } else { 0.0 };
+    if total > 0 {
+        let pct = (received as f64 / total as f64 * 100.0).clamp(0.0, 100.0);
+        format!("Browse skins - Downloading {name}: {pct:.0}% ({:.1} of {:.1} MB, {speed:.1} MB/s)", mb(received), mb(total))
+    } else {
+        format!("Browse skins - Downloading {name}: {:.1} MB ({speed:.1} MB/s)", mb(received))
+    }
+}
+
 /// The browser profile (cookies, cache): next to the game's other caches, never in the settings folder.
 pub fn user_data_dir(local_appdata: Option<&Path>) -> Option<PathBuf> {
     Some(local_appdata?.join("osu-rs").join("webview"))

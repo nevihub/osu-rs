@@ -8,7 +8,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--auto] [--offset MS] [--start-at MS] [--mute] [--no-hitsounds]
                [--volume 0..1] [--music-volume 0..1] [--effects-volume 0..1] [--exclusive]
                [--skin <name words|argon>]
-               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--fail] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
+               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--no-fail-practice] [--no-mouse-buttons] [--no-raw-input] [--blocking-pace] [--preview-delay MS]
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
                [--screen main-menu|song-select|mod-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
                [--windowed] [--display windowed|borderless|fullscreen] [--stats] [--render-thread] [--backend auto|dx12|vulkan] [--frame-latency 1..3] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
@@ -82,7 +82,8 @@ pub struct Args {
     pub skin: Option<String>,
     /// `--loop a,b`: the practice section from map ms `a` to `b`.
     pub loop_points: Option<(f64, f64)>,
-    /// `--fail`: the play really stops when lazer's health runs out (off: it only notes when it would have).
+    /// The play really stops when lazer's health runs out, as in lazer (the No Fail mod turns it off). On by default;
+    /// `--no-fail-practice` turns it off for a run (it then only notes when it would have); `--fail` is kept and does nothing new.
     pub fail: bool,
     /// `--no-mouse-buttons`: only Z and X hit.
     pub no_mouse_buttons: bool,
@@ -218,7 +219,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         replay: None,
         skin: None,
         loop_points: None,
-        fail: false,
+        fail: true,
         no_mouse_buttons: false,
         no_raw_input: false,
         preview_delay: None,
@@ -346,6 +347,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                 a.loop_points = Some((x, y));
             }
             "--fail" => a.fail = true,
+            "--no-fail-practice" => a.fail = false,
             "--no-mouse-buttons" => a.no_mouse_buttons = true,
             "--no-raw-input" => a.no_raw_input = true,
             "--blocking-pace" => a.blocking_pace = true,
