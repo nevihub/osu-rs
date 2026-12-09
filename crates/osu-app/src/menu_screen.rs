@@ -2447,7 +2447,21 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     pub(crate) fn window_event(&mut self, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => self.exit = Some(self.screens.quit()),
+            // lazer: OsuGame.AttemptExit -> MainMenu.OnExiting: in the Lazer presentation the close asks for
+            // confirmation on the main menu (from song select the menu first becomes current again, as
+            // PerformFromMenuRunner makes it current); a second close with the dialog up presses its Ok button.
+            WindowEvent::CloseRequested => {
+                if self.lazer_on() && self.lazer_menu.is_some() && matches!(self.screens.screen(), Shown::MainMenu | Shown::SongSelect) {
+                    if self.screens.screen() == Shown::SongSelect {
+                        self.back_to_main();
+                    }
+                    if let Some(m) = self.lazer_menu.as_mut() {
+                        m.request_exit();
+                    }
+                } else {
+                    self.exit = Some(self.screens.quit());
+                }
+            }
             WindowEvent::Resized(s) => {
                 self.refresh_monitor_hz();
                 crate::diag::window_resized(s.width, s.height);

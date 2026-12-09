@@ -280,6 +280,12 @@ pub(crate) struct App {
     input: InputFrame,
     rate: f64,
     paused: bool,
+    /// Gameplay time (ms) of the last successful pause (`Player.lastPauseActionTime`): a further pause
+    /// inside the 1 s cooldown after it is ignored while the play is actually playing.
+    last_pause_at: Option<f64>,
+    /// The window lost the focus while a pause was not yet allowed (a break, or the pause cooldown):
+    /// lazer reschedules the focus-loss pause until it can happen (`Player.updatePauseOnFocusLostState`).
+    focus_pause_pending: bool,
     lead_in: f64,
     start: Instant,
     last_frame: Instant,
@@ -826,6 +832,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         input: InputFrame::default(),
         rate,
         paused: false,
+        last_pause_at: None,
+        focus_pause_pending: false,
         lead_in,
         start: now,
         last_frame: now,
@@ -1352,6 +1360,10 @@ impl App {
             self.audio.pause();
         }
         self.paused = !self.paused;
+        if self.paused {
+            // lazer: Player.Pause (`lastPauseActionTime = GameplayClockContainer.CurrentTime`)
+            self.last_pause_at = Some(self.map_time());
+        }
         self.judge.set_paused(self.paused);
         // A paused play is what an export made now should show; resuming takes it back.
         crate::diag::set_live(self.paused.then(|| self.diag_record("paused")));
@@ -1506,7 +1518,7 @@ impl App {
             return;
         }
         if self.screen != PlayPhase::Play {
-            return self.menu_key(code);
+            return self.menu_key(code, repeat);
         }
         // The two hit keys are not hotkeys, whatever they are bound to.
         if crate::settings::button_of_key(code).is_some() {
@@ -1553,6 +1565,10 @@ impl App {
             }
             // stable: opens the pause menu (Continue, Retry, Back); leaving is from there.
             if live {
+                // lazer: Player.Pause (`!IsResuming && PauseCooldownActive` refuses the pause)
+                if self.pause_cooldown_active() {
+                    return;
+                }
                 self.hold_confirm = Some(0.0);
             }
             return self.open_pause();
@@ -1657,13 +1673,24 @@ impl App {
         }
     }
 
-    /// Z, X, the mouse buttons and Alt count as released (the window lost the focus, or an overlay took the keys).
+    /// Z, X, the mouse buttons, Alt and Ctrl count as released (the window lost the focus, or an overlay took the keys);
+    /// the quick-retry and pause holds abort, and a replay's Shift fast-forward gives its rate back.
+    // lazer: Player.updatePauseOnFocusLostState's focus loss: the framework releases every held key, so the hold
+    // overlays abort their confirm (`HoldToConfirmContainer.AbortConfirm`) and no key stays down over the alt-tab.
     fn forget_held_keys(&mut self) {
         self.input.z = false;
         self.input.x = false;
         self.input.mouse_left = false;
         self.input.mouse_right = false;
         self.alt = false;
+        self.ctrl = false;
+        self.hold_mouse = None;
+        if let Some(r) = self.before_fast_forward.take() {
+            self.set_rate(r);
+        }
+        let now = self.clock_ms();
+        self.retry_hold.release_with(now, crate::settings::hold_delay());
+        self.pause_hold.release_with(now, crate::settings::hold_delay());
         self.resume_cursor = None;
         self.resume_left_down_balance = 0;
         self.resume_left_down_at = None;
@@ -1703,6 +1730,43 @@ impl App {
         }
         if let Some(w) = &self.window {
             w.set_cursor_visible(true);
+        }
+    }
+
+    /// Whether the play is in a break at its current time.
+    // lazer: BreakTracker.IsBreakTime (`Player.IsBreakTime`)
+    fn in_break(&mut self) -> bool {
+        let t = self.map_time();
+        self.pf.is_break_time(t)
+    }
+
+    /// Whether a pause now would fall inside the cooldown after the last pause.
+    // lazer: Player.PauseCooldownActive (the `Playing` state excludes breaks, replays and a failed or passed play)
+    fn pause_cooldown_active(&mut self) -> bool {
+        let t = self.map_time();
+        let playing = self.screen == PlayPhase::Play && self.replay.is_none() && self.fail_at.is_none() && !self.pf.is_break_time(t);
+        pause_cooldown_active_at(playing, self.last_pause_at, t)
+    }
+
+    /// A focus-loss pause that had to wait (a break, or the pause cooldown) happens as soon as it may.
+    // lazer: Player.updatePauseOnFocusLostState (`if (!paused) Scheduler.AddOnce(updatePauseOnFocusLostState)`)
+    fn tick_focus_pause(&mut self) {
+        if !self.focus_pause_pending {
+            return;
+        }
+        if self.paused || self.screen != PlayPhase::Play {
+            self.focus_pause_pending = false;
+            return;
+        }
+        if self.in_break() || self.pause_cooldown_active() {
+            return;
+        }
+        self.focus_pause_pending = false;
+        if self.lazer_overlays() {
+            self.open_pause();
+        } else {
+            self.toggle_pause();
+            self.notify("paused: the window lost the focus");
         }
     }
 
@@ -1867,6 +1931,22 @@ impl App {
     /// A key while a lazer overlay is up. True when the overlay took it.
     fn lazer_overlay_key(&mut self, code: KeyCode, pressed: bool, repeat: bool) -> bool {
         use crate::lazer_play::{route_overlay_key, OverlayKeyAction, OverlayKeyState};
+        // lazer: HotkeyRetryOverlay.OnPressed/OnReleased is a child of the gameplay clock and stays live while the fail
+        // animation runs (`Player.onFailComplete` stops the clock only after its 2.5 s); `route_overlay_key` would
+        // consume the quick-retry key here because the sweep counts as the overlay being up. Let the press and the
+        // release through to the retry hold instead (Escape and the pause key keep their ShowFailNow path).
+        let keys = crate::keys::active();
+        if self.fail_sweep_live()
+            && code == keys.quick_retry
+            && code != KeyCode::Escape
+            && code != keys.pause
+            && self.lazer_play.as_ref().is_some_and(|m| !m.is_active())
+        {
+            if !pressed && let Some(m) = self.lazer_play.as_mut() {
+                m.key(code, false);
+            }
+            return false;
+        }
         let state = OverlayKeyState {
             overlay_up: self.lazer_overlay_up(),
             resume_wait: self.resume_wait,
@@ -1890,7 +1970,6 @@ impl App {
     }
 
     fn close_menu(&mut self) {
-        let was_resume = self.resume_wait;
         if let Some(m) = self.lazer_play.as_mut() {
             m.hide_all();
         }
@@ -1899,10 +1978,10 @@ impl App {
             self.resume_left_down_balance = 0;
             self.resume_left_down_at = None;
         }
+        // With an orange-cursor resume the cursor synced while it was up; a plain Continue (no resume cursor)
+        // syncs to the real pointer here instead, so the first hit after resuming is where the mouse is.
         let synced_cursor = self.resume_cursor.take().or_else(|| {
-            (was_resume && self.input.mouse_seen)
-                .then(|| self.renderer.as_ref().map(|r| r.screen_to_playfield(self.pointer)))
-                .flatten()
+            self.input.mouse_seen.then(|| self.renderer.as_ref().map(|r| r.screen_to_playfield(self.pointer))).flatten()
         });
         if self.screen == PlayPhase::Pause && self.paused {
             if let Some(c) = synced_cursor {
@@ -1940,8 +2019,9 @@ impl App {
         }
     }
 
-    /// Keys while the pause, fail or results screen is up.
-    fn menu_key(&mut self, code: KeyCode) {
+    /// Keys while the pause, fail or results screen is up. A repeat of the held Escape or pause key is
+    /// ignored: it would close the pause menu and a further repeat open it again, flickering it.
+    fn menu_key(&mut self, code: KeyCode, repeat: bool) {
         let Some(kind) = self.menu_kind() else {
             // Results.
             match results_key(crate::settings::controls(), code, crate::keys::active().quick_retry) {
@@ -1963,7 +2043,7 @@ impl App {
             KeyCode::ArrowDown => self.sel = (self.sel + 1) % n,
             KeyCode::Enter => self.choose(kind.choices()[self.sel]),
             KeyCode::KeyR if overlay_retry_key(crate::settings::controls()) => self.choose(crate::screens::Choice::Retry),
-            code if code == KeyCode::Escape || code == crate::keys::active().pause => {
+            code if !repeat && (code == KeyCode::Escape || code == crate::keys::active().pause) => {
                 if kind == crate::screens::PauseKind::Pause {
                     self.close_menu();
                 } else {
@@ -2078,6 +2158,17 @@ pub fn tick_retry_hold(retry_hold: &mut crate::play_keys::RetryHold, holdable: b
     }
 }
 
+/// lazer: `Player.PauseCooldownDuration`: the amount of gameplay time after a pause in which a second pause is refused.
+const PAUSE_COOLDOWN_MS: f64 = 1000.0;
+
+/// Whether a pause at gameplay time `now` falls inside the cooldown after the pause at `last_pause_at`.
+/// Only an actually playing play has a cooldown (lazer's `PlayingState`); the time is gameplay time, so the
+/// pause itself (which stops the clock) does not count towards it.
+// lazer: Player.PauseCooldownActive
+fn pause_cooldown_active_at(playing: bool, last_pause_at: Option<f64>, now: f64) -> bool {
+    playing && last_pause_at.is_some_and(|t| now < t + PAUSE_COOLDOWN_MS)
+}
+
 /// Whether lazer's fail animation is still running: the fail screen, less than 2.5 s after it started.
 fn fail_sweep_live_at(screen: PlayPhase, since_fail: Option<Duration>) -> bool {
     screen == PlayPhase::Fail && since_fail.is_some_and(|s| s < Duration::from_millis(2500))
@@ -2158,9 +2249,13 @@ impl App {
         // adjustments (dialog, loader) move with this frame's clock
         if tick_retry_hold(&mut self.pause_hold, self.screen == PlayPhase::Play, hold_now) {
             self.pause_hold = crate::play_keys::RetryHold::default();
-            self.hold_confirm = Some(1.0);
-            self.open_pause();
+            // lazer: Player.Pause (`PauseCooldownActive` refuses a completed hold's pause too)
+            if !self.pause_cooldown_active() {
+                self.hold_confirm = Some(1.0);
+                self.open_pause();
+            }
         }
+        self.tick_focus_pause();
         crate::track_fx::set_hold_progress(Some(f64::from(retry_hold_fade(&self.retry_hold, hold_now))).filter(|p| *p > 0.0));
         crate::track_fx::apply(&self.audio);
         self.audio.set_volumes(self.settings.master, self.settings.music, crate::track_fx::effects_gain());
@@ -3119,6 +3214,9 @@ impl App {
         // below never gets in front of a press that came earlier.
         self.drain_input();
         match event {
+            // During a play the close still ends the program at once (as before). Lazer's AttemptExit instead
+            // walks back to the main menu and confirms there (`PerformFromMenuRunner` + `MainMenu.OnExiting`);
+            // that needs the window owner's play-ended handling, a proposal in the report.
             WindowEvent::CloseRequested => self.finish(PlayEnd::Closed),
             WindowEvent::Resized(s) => {
                 crate::diag::window_resized(s.width, s.height);
@@ -3170,13 +3268,25 @@ impl App {
                 if self.resume_wait {
                     // lazer: Player.Pause while IsResuming: CancelResume, then the PauseOverlay again
                     self.open_pause();
-                } else if !self.paused && self.screen == PlayPhase::Play && self.lazer_overlays() {
-                    // lazer: Player.OnDeactivated pauses and shows the PauseOverlay
-                    self.open_pause();
+                } else if !self.paused && self.screen == PlayPhase::Play {
+                    // lazer: Player.updatePauseOnFocusLostState: no pause during a break, and a pause the
+                    // cooldown refuses is rescheduled until it can happen (see `tick_focus_pause`)
+                    if self.in_break() || self.pause_cooldown_active() {
+                        self.focus_pause_pending = true;
+                    } else if self.lazer_overlays() {
+                        // lazer: Player.OnDeactivated pauses and shows the PauseOverlay
+                        self.open_pause();
+                    } else {
+                        self.toggle_pause();
+                        self.notify("paused: the window lost the focus");
+                    }
                 } else if !self.paused {
                     self.toggle_pause();
                     self.notify("paused: the window lost the focus");
                 }
+            }
+            WindowEvent::Focused(true) => {
+                self.focus_pause_pending = false;
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.handle_winit_mouse_input(button, state == ElementState::Pressed, self.raw.is_some());
@@ -3489,7 +3599,7 @@ fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
 
 #[cfg(test)]
 mod restart_tests {
-    use super::{fail_sweep_live_at, overlay_retry_key, results_due, results_key, scorable_after_restart, skin_reusable, tick_retry_hold, PlayPhase, ResultsKey, RESULTS_OPEN_MS};
+    use super::{fail_sweep_live_at, overlay_retry_key, pause_cooldown_active_at, results_due, results_key, scorable_after_restart, skin_reusable, tick_retry_hold, PlayPhase, ResultsKey, RESULTS_OPEN_MS};
     use std::time::Duration;
     use crate::settings::Controls;
     use winit::keyboard::KeyCode;
@@ -3584,6 +3694,17 @@ mod restart_tests {
         hold.press(0.0);
         assert!(!tick_retry_hold(&mut hold, false, 10_000.0));
         assert!(!hold.active());
+    }
+
+    #[test]
+    fn the_pause_cooldown_lasts_1s_of_gameplay_and_only_while_playing() {
+        // lazer: Player.PauseCooldownActive in gameplay time: paused time does not count, because the
+        // clock stands still while paused, so `now` here is the gameplay time after resuming.
+        assert!(!pause_cooldown_active_at(true, None, 0.0));
+        assert!(pause_cooldown_active_at(true, Some(5000.0), 5000.0));
+        assert!(pause_cooldown_active_at(true, Some(5000.0), 5999.0));
+        assert!(!pause_cooldown_active_at(true, Some(5000.0), 6000.0), "exactly 1 s later the pause is allowed again");
+        assert!(!pause_cooldown_active_at(false, Some(5000.0), 5000.0), "no cooldown outside the Playing state (break, replay, failed)");
     }
 
     #[test]

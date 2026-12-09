@@ -378,3 +378,65 @@ fn leaving_by_back_and_starting_a_map_play_lazers_sounds_once() {
     assert_eq!(plays(&menu, SCREEN_BACK), 3);
     crate::scores::import_lazer(Vec::new());
 }
+
+/// Item 2: closing the window (X / Alt+F4) in the Lazer presentation on song select does not
+/// quit at once: it goes back to the main menu and asks for exit confirmation there; a second
+/// close request while the dialog is up presses its Ok button and the goodbye ends in a quit.
+// lazer: OsuGame.AttemptExit (`PerformFromScreen(menu => menu.Exit(), MainMenu)`),
+// MainMenu.OnExiting (the confirm dialog, or its Ok button when it is already open)
+#[test]
+fn closing_the_window_on_song_select_asks_for_exit_confirmation_instead_of_quitting() {
+    crate::settings::update_live(|s| {
+        s.presentation = crate::settings::Presentation::Lazer;
+        s.menu_voice = false;
+    });
+    let fx = fixture();
+    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let mut list = StableMenu::new(&fx.lib);
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    let assets = crate::skin::asset_dir().unwrap();
+    menu.lazer_menu = Some(LazerMenu::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0]));
+    menu.lazer_menu.as_mut().unwrap().skip_intro();
+    menu.lazer_menu.as_mut().unwrap().set_manual_clock(0.0);
+    assert_eq!(menu.screens.screen(), Shown::SongSelect);
+
+    menu.window_event(WindowEvent::CloseRequested);
+    assert!(menu.exit.is_none(), "the first close must not quit at once: {:?}", menu.exit);
+    assert_eq!(menu.screens.screen(), Shown::MainMenu, "closing on song select returns to the main menu first");
+
+    for _ in 0..5 {
+        menu.update_main();
+    }
+    assert!(menu.exit.is_none(), "the open confirm dialog must not quit yet: {:?}", menu.exit);
+
+    menu.window_event(WindowEvent::CloseRequested);
+    assert!(menu.exit.is_none(), "the second close presses Ok; the goodbye still runs: {:?}", menu.exit);
+
+    let mut t = 0.0;
+    for _ in 0..100 {
+        if menu.exit.is_some() {
+            break;
+        }
+        t += 100.0;
+        if let Some(m) = menu.lazer_menu.as_mut() {
+            m.set_manual_clock(t);
+        }
+        menu.update_main();
+    }
+    assert_eq!(menu.exit, Some(Build::Quit), "after the goodbye the confirmed exit quits");
+    crate::scores::import_lazer(Vec::new());
+}
+
+/// Item 2, the other side: without the lazer main menu (the stable presentation) a window
+/// close still quits at once, as today.
+#[test]
+fn closing_the_window_without_the_lazer_main_menu_still_quits_at_once() {
+    let fx = fixture();
+    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let mut list = StableMenu::new(&fx.lib);
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    assert!(menu.lazer_menu.is_none());
+    menu.window_event(WindowEvent::CloseRequested);
+    assert_eq!(menu.exit, Some(Build::Quit));
+    crate::scores::import_lazer(Vec::new());
+}

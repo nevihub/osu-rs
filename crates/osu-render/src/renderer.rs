@@ -12,7 +12,7 @@ use crate::text::{TextAtlas, make_texture};
 use crate::ui_gpu::UiGpu;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 mod startup;
 
@@ -34,10 +34,12 @@ pub(crate) fn catch_validation(device: &wgpu::Device, f: impl FnOnce()) -> Resul
     }
 }
 
-/// Acquires in a row that may fail after a successful configure before the error is returned.
-pub(crate) const ACQUIRE_FAIL_LIMIT: u32 = 3;
-/// Frames in a row whose configure may fail before the error is returned (a few seconds).
-pub(crate) const CONFIGURE_FAIL_LIMIT: u32 = 300;
+/// How long acquires in a row may fail after a successful configure before the error is returned,
+/// in wall time: a display mode switch (or an alt-tab) may lose the surface for a few seconds, and
+/// at this app's frame rates a frame count would give up in milliseconds.
+pub(crate) const ACQUIRE_FAIL_LIMIT: Duration = Duration::from_secs(3);
+/// How long configures in a row may fail before the error is returned, in wall time (a few seconds).
+pub(crate) const CONFIGURE_FAIL_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -47,7 +49,9 @@ pub(crate) enum Verdict {
     Fail,
 }
 
-/// What a failed acquire or configure leads to: a lost device or `limit` failures in a row are errors, else the frame is skipped.
+/// What a failed acquire or configure leads to: a lost device or failures for `limit` of wall time in a row
+/// are errors, else the frame is skipped. The time is measured from the streak's first failure, so how many
+/// frames it spans does not matter (at 1000 fps the old frame counts were a few milliseconds).
 /// The lost-device report comes through a callback, not an error scope: `acquire` reads this flag. Registered before
 /// the first surface configure, so a device removed during start-up is seen too.
 pub(crate) fn watch_device_lost(device: &wgpu::Device) -> Arc<std::sync::atomic::AtomicBool> {
@@ -60,8 +64,8 @@ pub(crate) fn watch_device_lost(device: &wgpu::Device) -> Arc<std::sync::atomic:
     lost
 }
 
-pub(crate) fn failure_verdict(device_lost: bool, streak: u32, limit: u32) -> Verdict {
-    if device_lost || streak >= limit { Verdict::Fail } else { Verdict::Skip }
+pub(crate) fn failure_verdict(device_lost: bool, streak_started: Instant, now: Instant, limit: Duration) -> Verdict {
+    if device_lost || now.saturating_duration_since(streak_started) >= limit { Verdict::Fail } else { Verdict::Skip }
 }
 
 /// The swap chain's frame latency for a requested value: 1 to 3.
@@ -247,8 +251,8 @@ pub struct Renderer {
     surface_ok: std::sync::atomic::AtomicBool,
     /// Set by the device-lost callback.
     device_lost: Arc<std::sync::atomic::AtomicBool>,
-    /// Acquires or configures in a row that failed.
-    bad_streak: std::sync::atomic::AtomicU32,
+    /// When the current run of failed acquires or configures started (`None` when the last one worked).
+    bad_since: std::sync::Mutex<Option<Instant>>,
     /// The copy of the last drawn frame, until [`Renderer::take_capture`].
     capture: Option<Capture>,
     globals_buf: wgpu::Buffer,
@@ -704,7 +708,7 @@ impl Renderer {
             configure_warned: std::sync::atomic::AtomicBool::new(false),
             surface_ok: std::sync::atomic::AtomicBool::new(true),
             device_lost,
-            bad_streak: std::sync::atomic::AtomicU32::new(0),
+            bad_since: std::sync::Mutex::new(None),
             capture: None,
             globals_buf,
             sets: Vec::new(),
@@ -1526,6 +1530,17 @@ impl Renderer {
         written
     }
 
+    /// The start of the current run of surface failures, starting it at `now` when this failure is its first.
+    fn bad_streak_started(&self, now: Instant) -> Instant {
+        let mut since = self.bad_since.lock().unwrap_or_else(|p| p.into_inner());
+        *since.get_or_insert(now)
+    }
+
+    /// A surface worked again: the failure run is over.
+    fn clear_bad_streak(&self) {
+        *self.bad_since.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
     /// Gets the image the next frame is drawn into. For a window this is where the swap chain waits (frame latency,
     /// vsync), so call it BEFORE reading input and the clock: the time the wait takes is then spent before the
     /// frame's data is sampled, and the frame is presented as soon as it is drawn.
@@ -1552,11 +1567,12 @@ impl Renderer {
                     match configure_checked(&self.device, surface, config) {
                         Ok(()) => self.surface_ok.store(true, Relaxed),
                         Err(e) => {
-                            let n = self.bad_streak.fetch_add(1, Relaxed) + 1;
+                            let now = Instant::now();
+                            let started = self.bad_streak_started(now);
                             if !self.configure_warned.swap(true, Relaxed) {
                                 eprintln!("gfx: surface configure failed ({e}); frames are skipped until it works");
                             }
-                            return match failure_verdict(lost(), n, CONFIGURE_FAIL_LIMIT) {
+                            return match failure_verdict(lost(), started, now, CONFIGURE_FAIL_LIMIT) {
                                 Verdict::Skip => skip(),
                                 Verdict::Fail => Err(RenderError::Surface(format!("surface configure keeps failing: {e}"))),
                             };
@@ -1586,7 +1602,7 @@ impl Renderer {
                 }
                 let tex = match tex {
                     C::Success(t) | C::Suboptimal(t) => {
-                        self.bad_streak.store(0, Relaxed);
+                        self.clear_bad_streak();
                         self.configure_warned.store(false, Relaxed);
                         t
                     }
@@ -1594,8 +1610,9 @@ impl Renderer {
                     C::Timeout | C::Occluded => return skip(),
                     C::Outdated | C::Lost | C::Validation => {
                         self.surface_ok.store(false, Relaxed);
-                        let n = self.bad_streak.fetch_add(1, Relaxed) + 1;
-                        return match failure_verdict(lost(), n, ACQUIRE_FAIL_LIMIT) {
+                        let now = Instant::now();
+                        let started = self.bad_streak_started(now);
+                        return match failure_verdict(lost(), started, now, ACQUIRE_FAIL_LIMIT) {
                             Verdict::Skip => skip(),
                             Verdict::Fail => Err(RenderError::Surface("surface validation error".into())),
                         };
@@ -2438,13 +2455,20 @@ mod configure_tests {
     }
 
     #[test]
-    fn failures_skip_until_the_limit_and_a_lost_device_never_skips() {
-        assert_eq!(failure_verdict(false, 1, ACQUIRE_FAIL_LIMIT), Verdict::Skip);
-        assert_eq!(failure_verdict(false, 2, ACQUIRE_FAIL_LIMIT), Verdict::Skip);
-        assert_eq!(failure_verdict(false, 3, ACQUIRE_FAIL_LIMIT), Verdict::Fail);
-        assert_eq!(failure_verdict(true, 1, CONFIGURE_FAIL_LIMIT), Verdict::Fail);
-        assert_eq!(failure_verdict(false, 299, CONFIGURE_FAIL_LIMIT), Verdict::Skip);
-        assert_eq!(failure_verdict(false, 300, CONFIGURE_FAIL_LIMIT), Verdict::Fail);
+    fn failures_skip_until_the_time_limit_and_a_lost_device_never_skips() {
+        // The limits are wall time, not frames: at 1000 fps a streak started 299 ms ago has already
+        // produced ~299 failing frames, far past the old frame-count limits (3 and 300), and must
+        // still be skipped while a mode switch or an alt-tab recovers.
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        assert_eq!(failure_verdict(false, t0, t0, ACQUIRE_FAIL_LIMIT), Verdict::Skip);
+        assert_eq!(failure_verdict(false, t0, t0 + ms(299), ACQUIRE_FAIL_LIMIT), Verdict::Skip);
+        assert_eq!(failure_verdict(false, t0, t0 + ACQUIRE_FAIL_LIMIT - ms(1), ACQUIRE_FAIL_LIMIT), Verdict::Skip);
+        assert_eq!(failure_verdict(false, t0, t0 + ACQUIRE_FAIL_LIMIT, ACQUIRE_FAIL_LIMIT), Verdict::Fail);
+        assert_eq!(failure_verdict(true, t0, t0, ACQUIRE_FAIL_LIMIT), Verdict::Fail, "a lost device never skips");
+        assert_eq!(failure_verdict(false, t0, t0 + CONFIGURE_FAIL_LIMIT - ms(1), CONFIGURE_FAIL_LIMIT), Verdict::Skip);
+        assert_eq!(failure_verdict(false, t0, t0 + CONFIGURE_FAIL_LIMIT, CONFIGURE_FAIL_LIMIT), Verdict::Fail);
+        assert_eq!(failure_verdict(true, t0, t0, CONFIGURE_FAIL_LIMIT), Verdict::Fail);
     }
 
     #[test]

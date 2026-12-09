@@ -92,6 +92,8 @@ fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
         input: InputFrame::default(),
         rate: 1.0,
         paused: false,
+        last_pause_at: None,
+        focus_pause_pending: false,
         lead_in,
         start: now,
         last_frame: now,
@@ -649,4 +651,159 @@ fn a_rebind_keeps_the_mouse_buttons_held() {
     app.input.z = true;
     app.release_hit_buttons();
     assert!(app.input.mouse_left && !app.input.z);
+}
+
+// ---- the six fixes: quick retry in the fail sweep, focus loss, breaks, repeats, cooldown, cursor sync ----
+
+/// Item 1, through the real key path (`App::key` -> `lazer_overlay_key` -> `route_overlay_key`):
+/// during lazer's 2.5 s fail animation the overlay routing must let the quick-retry press and
+/// release reach the retry hold, while Escape still brings the fail overlay up at once.
+// lazer: Player.cs onFailComplete (the gameplay clock stops only when the animation completes),
+// HotkeyRetryOverlay.cs OnPressed/OnReleased (a child of that clock, so it stays live until then)
+#[test]
+fn quick_retry_reaches_the_hold_during_the_fail_sweep_through_the_lazer_overlay() {
+    let (mut app, _dev) = test_app();
+    let assets = crate::skin::asset_dir().expect("lazer assets");
+    let menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
+    assert!(!menus.is_active(), "no overlay is up yet: the fail animation is running");
+    app.lazer_play = Some(menus);
+    app.screen = PlayPhase::Fail;
+    app.fail_started = Some(Instant::now());
+    assert!(app.lazer_overlay_up(), "the fail sweep counts as the overlay being up");
+    assert!(app.fail_sweep_live());
+
+    let retry = crate::keys::active().quick_retry;
+    // a repeat first: it must not start the hold (HotkeyRetryOverlay ignores repeats)
+    app.key(retry, true, true);
+    assert!(!matches!(app.retry_hold, crate::play_keys::RetryHold::Holding { .. }), "a repeat must not start the hold");
+    app.key(retry, true, false);
+    assert!(matches!(app.retry_hold, crate::play_keys::RetryHold::Holding { .. }), "press during the fail sweep must start the retry hold");
+    app.key(retry, false, false);
+    assert!(matches!(app.retry_hold, crate::play_keys::RetryHold::Released { .. }), "release during the fail sweep must abort the hold, got {:?}", app.retry_hold);
+
+    // Escape still completes the animation at once (the existing ShowFailNow path)
+    app.key(KeyCode::Escape, true, false);
+    assert!(app.fail_started.is_some_and(|s| s.elapsed() >= Duration::from_millis(2500)), "Escape during the sweep shows the fail overlay at once");
+}
+
+/// Item 3 (holds): focus loss counts every held key as released, including the retry and pause
+/// holds, Ctrl, and a replay's Shift fast-forward (its doubled rate is given back).
+#[test]
+fn focus_loss_releases_holds_ctrl_and_the_replay_fast_forward() {
+    let (mut app, _dev) = test_app();
+    app.retry_hold.press(0.0);
+    app.pause_hold.press(0.0);
+    app.ctrl = true;
+    app.alt = true;
+    app.before_fast_forward = Some(1.25);
+    app.rate = 2.5;
+    app.window_event(WindowEvent::Focused(false));
+    assert!(!matches!(app.retry_hold, crate::play_keys::RetryHold::Holding { .. }), "retry hold must not stay held: {:?}", app.retry_hold);
+    assert!(!matches!(app.pause_hold, crate::play_keys::RetryHold::Holding { .. }), "pause hold must not stay held: {:?}", app.pause_hold);
+    assert!(!app.ctrl && !app.alt, "Ctrl and Alt must count as released");
+    assert_eq!(app.before_fast_forward, None, "the fast-forward must be given back");
+    assert_eq!(app.rate, 1.25, "the rate before the fast-forward is restored");
+}
+
+/// Item 3 (break): no pause on focus loss during a break.
+// lazer: Player.updatePauseOnFocusLostState (`breakTracker.IsBreakTime.Value` returns early)
+#[test]
+fn focus_loss_during_a_break_does_not_pause() {
+    // One object at 10 s: at map time 0 the play is before its gameplay start, i.e. in a break.
+    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
+    let (mut app, _dev) = test_app_with_map(osu_text);
+    assert!(app.pf.is_break_time(app.map_time()), "the test moment must be a break (map_time={})", app.map_time());
+    app.window_event(WindowEvent::Focused(false));
+    assert!(!app.paused, "focus loss during a break must not pause");
+    assert_eq!(app.screen, PlayPhase::Play);
+}
+
+/// Item 4 (cooldown): a pause within 1 s of gameplay time after the last pause is ignored, in
+/// both presentations (the shared pause-key path); after the cooldown a pause works again.
+// lazer: Player.PauseCooldownActive (`CurrentTime < lastPauseActionTime + 1000`, set by `Pause`)
+#[test]
+fn a_pause_inside_the_cooldown_is_ignored_and_a_later_one_works() {
+    crate::settings::update_live(|s| s.require_hold = false);
+    // one early circle: its gameplay start is before 0, so map time 0 is already Playing (no cooldown
+    // would apply in the lead-in break, and the test would prove nothing)
+    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,1000,1,0,0:0:0:0:\n";
+    for with_menus in [false, true] {
+        let (mut app, _dev) = test_app_with_map(osu_text);
+        assert!(!app.in_break(), "the test must start in gameplay, not in a break");
+        if with_menus {
+            let assets = crate::skin::asset_dir().expect("lazer assets");
+            app.lazer_play = Some(crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None));
+        }
+        app.open_pause();
+        assert!(app.paused, "menus={with_menus}");
+        app.close_menu();
+        assert!(!app.paused && app.screen == PlayPhase::Play, "resumed at once (menus={with_menus})");
+        app.key(KeyCode::Escape, true, false);
+        assert!(!app.paused, "a pause <1 s of gameplay after the last pause must be ignored (menus={with_menus})");
+        assert_eq!(app.screen, PlayPhase::Play, "menus={with_menus}");
+        app.seek_to(10_000.0);
+        app.key(KeyCode::Escape, true, false);
+        assert!(app.paused, "a pause after the cooldown must work (menus={with_menus})");
+    }
+}
+
+/// Item 4 (repeats): a held Escape repeating into the stable pause menu must not flicker it
+/// closed and open again; a real press still continues.
+#[test]
+fn held_escape_repeats_do_not_close_the_stable_pause_menu() {
+    let (mut app, _dev) = test_app();
+    app.open_pause();
+    assert!(app.paused && app.screen == PlayPhase::Pause);
+    app.key(KeyCode::Escape, true, true);
+    assert!(app.paused && app.screen == PlayPhase::Pause, "a repeat of the held Escape must be ignored");
+    app.key(KeyCode::Escape, true, false);
+    assert!(!app.paused && app.screen == PlayPhase::Play, "a fresh press still continues");
+}
+
+/// Item 3 (deferred): a focus-loss pause refused during a break is rescheduled, not dropped, and
+/// happens when the break ends while the window is still unfocused; regaining focus cancels it.
+// lazer: Player.updatePauseOnFocusLostState (`Scheduler.AddOnce` until the pause can be achieved;
+// onBreakTimeChanged re-runs it when the break ends)
+#[test]
+fn a_focus_loss_pause_during_a_break_is_deferred_until_the_break_ends() {
+    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
+    let (mut app, _dev) = test_app_with_map(osu_text);
+    app.window_event(WindowEvent::Focused(false));
+    assert!(!app.paused && app.focus_pause_pending, "the pause waits out the break");
+    app.tick_focus_pause();
+    assert!(!app.paused, "still in the break: no pause yet");
+    app.seek_to(9_000.0);
+    assert!(!app.in_break(), "9000 ms is gameplay for this map");
+    app.tick_focus_pause();
+    assert!(app.paused, "the deferred focus-loss pause happens once the break is over");
+    assert!(!app.focus_pause_pending);
+
+    let (mut app, _dev) = test_app_with_map(osu_text);
+    app.window_event(WindowEvent::Focused(false));
+    assert!(app.focus_pause_pending);
+    app.window_event(WindowEvent::Focused(true));
+    assert!(!app.focus_pause_pending, "regaining focus cancels the deferred pause");
+    app.seek_to(9_000.0);
+    app.tick_focus_pause();
+    assert!(!app.paused);
+}
+
+/// Item 5: Continue without the resume cursor (no orange cursor was shown) syncs the gameplay
+/// cursor to the real pointer, as the resume-cursor path does.
+#[test]
+fn continue_without_a_resume_cursor_syncs_the_gameplay_cursor_to_the_pointer() {
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
+    app.renderer = Some(RenderHost::new(renderer, false));
+    app.input.cursor = [100.0, 120.0];
+    app.input.mouse_seen = true;
+    app.open_pause();
+    // the pointer moves over the pause menu; the gameplay cursor must not follow until Continue
+    let pointer_b = [900.0_f32, 500.0];
+    app.pointer = pointer_b;
+    assert_eq!(app.input.cursor, [100.0, 120.0]);
+    let expected = app.renderer.as_ref().unwrap().screen_to_playfield(pointer_b);
+    app.key(KeyCode::Escape, true, false);
+    assert!(!app.paused && app.screen == PlayPhase::Play);
+    assert_eq!(app.input.cursor, expected, "Continue must sync the gameplay cursor to the real pointer");
 }
