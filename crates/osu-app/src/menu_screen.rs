@@ -1254,11 +1254,15 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             return;
         };
         let (w, h) = r.size();
+        let mut t = Instant::now();
         m.resize(w as f32, h as f32);
+        crate::hub::startup_lap("update_main: menu resize", &mut t);
         if let Some(l) = self.lazer.as_mut() {
             l.pump_menu_picture(r);
         }
+        crate::hub::startup_lap("update_main: pump_menu_picture", &mut t);
         let actions = m.frame(&self.beat);
+        crate::hub::startup_lap("update_main: menu frame", &mut t);
         self.lazer_menu = Some(m);
         for a in actions {
             self.main_action(a);
@@ -1444,13 +1448,17 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         let Some(r) = self.renderer.as_ref() else { return };
         let (w, h) = r.size();
+        let mut t = Instant::now();
         let built = match self.prebuilt.take() {
             Some(p) => Ok(p),
             None => self.build_lazer([w as f32, h as f32]),
         };
+        lap("ensure_lazer: screens (prebuilt taken or built)", &mut t);
         match built {
             Ok((mut l, menu)) => {
                 self.scores_seen = (None, None, 0);
+                // the window's first menu picture is read on the worker (the intro hides it for seconds); the first frame does not wait
+                l.menu_bg.set_first_load_async(true);
                 // the ratings that came before this screen existed
                 l.apply_stars(&self.stars_seen);
                 // the game opens on lazer's main menu (no intro sequence yet)
@@ -1462,20 +1470,26 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 // lazer: IntroScreen.LoadComplete with MenuMusic on: a random usable set (`RNG.Next`) is the first beatmap, its
                 // picture behind the main menu (background source Beatmap)
                 self.select_random_start();
+                lap("ensure_lazer: select_random_set", &mut t);
                 if let Some(d) = self.list.menu.selection() {
                     l.select(d.set.0 as u32, d.index as u16);
+                    lap("ensure_lazer: lazer select", &mut t);
                     self.preview.selected(d, true);
+                    lap("ensure_lazer: preview.selected (random set)", &mut t);
                 }
                 // lazer: `IntroScreen.load` with `MenuMusic` on: the themed beatmap of the intro is the first track (its set is hidden from the lists)
                 if crate::settings::menu_music()
                     && let Some(kind) = self.lazer_menu.as_ref().map(|m| m.intro_kind())
-                    && let Some(t) = self.themed_track(kind)
+                    && let Some(track) = self.themed_track(kind)
                 {
-                    self.preview.selected(t, true);
+                    lap("ensure_lazer: themed_track", &mut t);
+                    self.preview.selected(track, true);
+                    lap("ensure_lazer: preview.selected (themed)", &mut t);
                 }
                 // the practice options of an earlier run are the selected mods the footer shows
                 let options = *self.list.menu.options();
                 l.mods_changed(&options);
+                lap("ensure_lazer: mods_changed", &mut t);
                 self.lazer = Some(l);
             }
             Err(e) => {
@@ -1578,7 +1592,20 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// Takes over the window and its renderer. The fonts and pictures of the menu are put on the renderer the first
     /// time (`kit.ui` is made by the owner of the window) and stay there while a play uses the window.
-    pub(crate) fn attach(&mut self, window: Arc<Window>, mut host: RenderHost, kit: &mut Kit) {
+    pub(crate) fn attach(&mut self, window: Arc<Window>, host: RenderHost, kit: &mut Kit) {
+        // The cursor is hidden: the menu draws the skin's cursor itself.
+        window.set_cursor_visible(false);
+        self.attach_inner(Some(window), host, kit);
+    }
+
+    /// `attach` without a window, for the start-up probe test (the same steps, the same `startup:` laps).
+    #[cfg(test)]
+    pub(crate) fn attach_headless(&mut self, host: RenderHost, kit: &mut Kit) {
+        self.attach_inner(None, host, kit);
+    }
+
+    fn attach_inner(&mut self, window: Option<Arc<Window>>, mut host: RenderHost, kit: &mut Kit) {
+        let mut t = Instant::now();
         let stable = crate::settings::presentation() == crate::settings::Presentation::Stable;
         if stable && kit.ui.is_none() {
             host.with_renderer(|r| kit.ui = Some(crate::ui_assets::UiAssets::load(r)));
@@ -1588,12 +1615,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if stable {
             self.set_up_stable_menu(&mut host, kit);
         }
-        // The menu draws the skin's cursor itself.
-        window.set_cursor_visible(false);
+        lap("attach: stable menu art", &mut t);
         self.list.menu.draw_cursor = true;
         let (w, h) = host.size();
         self.renderer = Some(host);
-        self.window = Some(window);
+        self.window = window;
         self.refresh_monitor_hz();
         self.exit = None;
         // The window may have been resized during a play.
@@ -1603,13 +1629,17 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.start = now;
         self.script_next = now + script_step();
         self.preview.resume(kit.audio.clone());
+        lap("attach: resize, preview resume", &mut t);
         self.ensure_lazer();
+        lap("attach: ensure_lazer (whole)", &mut t);
         if self.screens.screen() == Shown::SongSelect {
             self.select_arrives(true);
         }
+        lap("attach: select_arrives", &mut t);
         if let Some(d) = self.list.menu.selection() {
             self.preview.selected(d, true);
         }
+        lap("attach: preview.selected", &mut t);
     }
 
     /// Gives the stable menu its fonts, pictures and image slots (once per renderer).
@@ -1985,6 +2015,12 @@ pub fn pace_cap_of(fps_cap: Option<f64>, monitor_hz: f64) -> Option<f64> {
     Some((monitor_hz * 2.0).clamp(120.0, 600.0))
 }
 
+/// One `startup:` line for a step of the span between the toolbar and the first frame; restarts the lap timer.
+fn lap(what: &str, t: &mut Instant) {
+    println!("startup: {what} {:.1} ms (at {:.0} ms)", t.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
+    *t = Instant::now();
+}
+
 impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     fn frame(&mut self) {
@@ -1997,6 +2033,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.frame_inner();
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let st = &mut self.frame_stats;
+        if st.0 == 0 {
+            println!("startup: first frame() (update, draw, present) {ms:.1} ms (at {:.0} ms)", crate::hub::since_start_ms());
+        }
         st.0 += 1;
         st.1 += ms;
         // The first frames pay for start-up (pipelines, first upload); they are not the scroll.
@@ -2050,6 +2089,15 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     }
 
     fn frame_inner(&mut self) {
+        // the first frame is timed in steps (`startup:` laps); later frames are not
+        let mut ft = (!self.first_frame_noted).then(Instant::now);
+        macro_rules! fl {
+            ($what:expr) => {
+                if let Some(t) = ft.as_mut() {
+                    lap(concat!("first frame: ", $what), t);
+                }
+            };
+        }
         let script_done = self.script_at >= self.script.len();
         if let Some(limit) = self.args.exit_after
             && (self.script.is_empty() || script_done)
@@ -2061,6 +2109,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             return;
         }
         self.ensure_lazer();
+        fl!("ensure_lazer");
         self.script_step();
         if self.exit.is_some() {
             return;
@@ -2078,6 +2127,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             },
             Some(RenderHost::Threaded(_)) | None => None,
         };
+        fl!("swap chain acquire");
         // The time step is read after the wait, so the motion it drives matches the moment the frame is shown.
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32();
@@ -2092,7 +2142,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             let next = self.list.update(&mut self.screens, dt);
             self.after(next);
         }
+        fl!("update (menu, lazer, flow)");
         self.preview.tick();
+        fl!("preview.tick");
         // lazer: the track mixer's filters and volume adjustments (a dialog's duck, the loader's fade), moved by this frame's clock
         if let Some(e) = self.flow_engine() {
             crate::track_fx::apply(&e);
@@ -2102,6 +2154,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         self.sync_scores();
         self.open_clicked_scores();
+        fl!("sync_scores, open_clicked_scores");
         if self.leaving.is_some_and(|at| at.elapsed() >= MAIN_FADE_OUT) {
             if let Some(m) = self.lazer_menu.as_mut() {
                 m.tick_outgoing();
@@ -2188,6 +2241,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             self.list.menu.build(&mut self.scene, w, h);
             self.images.pump_host(&mut self.list.menu, host);
         }
+        fl!("build the scene");
         if lazer_on && !flow_on {
             self.flow.draw_outgoing(&mut self.scene, [w as f32, h as f32]);
         }
@@ -2198,7 +2252,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if let Some(e) = self.preview.engine.as_ref() {
             crate::hub::feed_audio(e, e.clock().now_ms(), 1.0, e.is_playing());
         }
-        crate::hub::paint_host(&mut self.scene, host, true);
+        // the Settings overlay is built (on this thread, 90 ms or more) from the second frame on: the first one is not kept waiting for it
+        crate::hub::paint_host(&mut self.scene, host, self.first_frame_noted);
+        fl!("overlay paint");
         match host {
             RenderHost::Direct(r) => {
                 let image = image.expect("acquired frame on direct path");
@@ -2232,8 +2288,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
         }
+        fl!("render (scene to GPU, present)");
         if !self.first_frame_noted {
             self.first_frame_noted = true;
+            crate::hub::first_frame_done();
             let mb = crate::overlay::working_set_mb().unwrap_or(0.0);
             println!("startup: first menu frame {:.0} ms after process start, working set {mb:.0} MB", crate::hub::since_start_ms());
             crate::diag::session_set("first_menu_frame_ms", serde_json::json!(crate::hub::since_start_ms().round()));

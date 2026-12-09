@@ -221,3 +221,112 @@ fn watching_a_replay_from_results_returns_to_song_select_both_ways() {
     }
     crate::scores::import_lazer(Vec::new());
 }
+
+/// The start-up probe: the span between the toolbar and the first frame at a library of `OSU_PROBE_DIFFS` difficulties
+/// (default 1000), with no window. Prints the `startup:` laps of `attach` and the first frame.
+/// `OSU_PROBE_DIFFS=80000 cargo nextest run --cargo-profile fasttest -p osu-app --run-ignored only startup_probe --no-capture`
+#[test]
+#[ignore = "a timing probe, run by hand"]
+fn startup_probe() {
+    // the run's own early threads: the skin index is read while the library opens and the screens are built (`game::warm_skin_index`)
+    let warm = (std::env::var_os("OSU_PROBE_NO_WARM").is_none()).then(|| std::thread::spawn(|| drop(crate::lazer_db::skin_index())));
+    let n: usize = std::env::var("OSU_PROBE_DIFFS").ok().and_then(|v| v.parse().ok()).unwrap_or(1000);
+    let dir = tempfile::tempdir().unwrap();
+    let per_set = 4;
+    // one real-size picture (1920x1080 JPEG, noisy like a photo) every set's background points at
+    let bg_hash = format!("ab{}", "0".repeat(62));
+    {
+        let mut x = 12345u32;
+        let img = image::RgbImage::from_fn(1920, 1080, |px, py| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            let n = (x >> 24) as u8 / 8;
+            image::Rgb([((px / 8) as u8).wrapping_add(n), ((py / 5) as u8).wrapping_add(n), (((px + py) / 11) as u8).wrapping_add(n)])
+        });
+        let folder = dir.path().join("a").join("ab");
+        std::fs::create_dir_all(&folder).unwrap();
+        img.save_with_format(folder.join(&bg_hash), image::ImageFormat::Jpeg).unwrap();
+    }
+    let sets: Vec<_> = (0..n.div_ceil(per_set))
+        .map(|i| {
+            let diffs: Vec<_> = (0..per_set)
+                .map(|j| {
+                    serde_json::json!({"difficulty_name": format!("Diff {j}"), "md5": format!("{:032x}", i * 8 + j), "osu_sha256": format!("{:064x}", i * 8 + j),
+                        "audio_file": "audio.mp3", "background_file": "bg.jpg", "length_ms": 120000.0, "bpm": 180.0, "star_rating": 1.0 + j as f64})
+                })
+                .collect();
+            serde_json::json!({"title": format!("Song number {i}"), "artist": format!("Artist {}", i % 977), "creator": format!("Mapper {}", i % 331),
+                "online_id": i + 1, "files": {"bg.jpg": bg_hash}, "difficulties": diffs, "date_added_ms": 1_700_000_000_000i64 + i as i64 * 1000})
+        })
+        .collect();
+    let index = dir.path().join("index.json");
+    std::fs::write(&index, serde_json::json!({"schema": 1, "files_root": dir.path(), "sets": sets}).to_string()).unwrap();
+    let t = Instant::now();
+    let lib = Arc::new(Library::open_with_cache(Some(&index), dir.path(), None).unwrap());
+    println!("probe: library of {} sets / {} difficulties open in {:.0} ms", lib.sets().len(), lib.sets().iter().map(|s| s.difficulties.len()).sum::<usize>(), t.elapsed().as_secs_f64() * 1000.0);
+    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let t = Instant::now();
+    let mut list = StableMenu::new(&lib);
+    println!("probe: StableMenu::new {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    let mut menu = MenuApp::new(&lib, &mut list, args.mods, &args, None, None, None);
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
+    let host = RenderHost::new(renderer, false);
+    let t = Instant::now();
+    menu.prebuild_lazer([1280.0, 720.0]);
+    println!("probe: prebuild_lazer {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    let mut kit = Kit::default();
+    // the window is created and the renderer built before `attach`: a few hundred ms on a PC, more on a laptop
+    if let Some(w) = warm {
+        w.join().unwrap();
+    }
+    // main.rs starts the settings overlay's assets on a thread; they are ready long before the first frame
+    crate::lazer_settings::warm_up();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let t = Instant::now();
+    menu.attach_headless(host, &mut kit);
+    println!("probe: attach (whole) {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    menu.frame();
+    menu.frame();
+}
+
+/// How long each read of lazer's `client.realm` takes on this PC (each makes its own copy of the file and parses it).
+#[test]
+#[ignore = "a timing probe, run by hand"]
+fn realm_reads_probe() {
+    let Some(dir) = osu_library::find_lazer_data_dir() else { return };
+    let size = std::fs::metadata(dir.join("client.realm")).map_or(0, |m| m.len());
+    println!("probe: client.realm is {:.1} MB", size as f64 / 1e6);
+    let songs = tempfile::tempdir().unwrap();
+    for round in 0..2 {
+        let t = Instant::now();
+        let lib = Library::open_lazer_data(&dir, songs.path(), None, None).unwrap();
+        println!("probe[{round}]: library ({} sets) {:.0} ms", lib.sets().len(), t.elapsed().as_secs_f64() * 1000.0);
+        let t = Instant::now();
+        let _ = osu_library::read_lazer_skins(&dir);
+        println!("probe[{round}]: read_lazer_skins {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        let t = Instant::now();
+        let _ = osu_library::read_lazer_offsets(&dir);
+        println!("probe[{round}]: read_lazer_offsets {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        let t = Instant::now();
+        let _ = osu_library::read_lazer_scores(&dir);
+        println!("probe[{round}]: read_lazer_scores {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+    }
+    // the start of the game: the four readers at once
+    for round in 0..2 {
+        let t = Instant::now();
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                let _ = Library::open_lazer_data(&dir, songs.path(), None, None);
+            });
+            sc.spawn(|| {
+                let _ = osu_library::read_lazer_skins(&dir);
+            });
+            sc.spawn(|| {
+                let _ = osu_library::read_lazer_offsets(&dir);
+            });
+            sc.spawn(|| {
+                let _ = osu_library::read_lazer_scores(&dir);
+            });
+        });
+        println!("probe[{round}]: library, skins, offsets and scores read at once, wall {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+    }
+}

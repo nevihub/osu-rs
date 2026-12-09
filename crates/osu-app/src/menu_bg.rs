@@ -56,7 +56,16 @@ pub struct MenuBackground {
     active: Option<MenuBackgroundTarget>,
     in_flight: Option<MenuBackgroundTarget>,
     last_inputs: Option<MenuBgInputs>,
+    first_load_async: bool,
+    /// When the first picture was asked of the worker (async first load only): past [`FIRST_WAIT_AFTER`] with nothing shown,
+    /// the window thread waits for it, so the intro never reveals a black menu.
+    first_asked: Option<std::time::Instant>,
 }
+
+/// The intro reveals the menu about 2.9 s after it starts; a first picture still loading by then is waited for (up to
+/// [`FIRST_WAIT_MAX`]) instead of revealing black.
+const FIRST_WAIT_AFTER: std::time::Duration = std::time::Duration::from_millis(2500);
+const FIRST_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl MenuBackground {
     pub fn new() -> Self {
@@ -101,7 +110,16 @@ impl MenuBackground {
             active: None,
             in_flight: None,
             last_inputs: None,
+            first_load_async: false,
+            first_asked: None,
         }
+    }
+
+    /// The window reads and decodes the first picture on the worker like every later one, so the first frame does not wait for
+    /// it: the intro keeps the picture hidden (`background_level` 0) for its first seconds. Offscreen pictures (the default)
+    /// have it on the first frame.
+    pub fn set_first_load_async(&mut self, on: bool) {
+        self.first_load_async = on;
     }
 
     pub fn set_display(&mut self, display: u32) {
@@ -203,17 +221,26 @@ impl MenuBackground {
 
         if self.active.is_none()
             && self.in_flight.is_none()
+            && !self.first_load_async
             && let Some(target) = self.pending.target().cloned()
         {
             self.pending.cancel();
-            if let Some((rgba, size)) = load_target_picture(&target, lib, assets) {
+            let mut t = std::time::Instant::now();
+            let loaded = load_target_picture(&target, lib, assets);
+            crate::hub::startup_lap("menu background: first picture read and decoded on the window thread", &mut t);
+            if let Some((rgba, size)) = loaded {
                 self.show_loaded(host, target, &rgba, size);
+                crate::hub::startup_lap("menu background: first picture uploaded", &mut t);
             }
-        } else if let Some(target) = self.pending.advance(dt_ms) {
+        } else if let Some(target) = self.pending.advance(if self.first_load_async && self.active.is_none() && self.first_asked.is_none() { f64::INFINITY } else { dt_ms }) {
+            // the first picture goes to the worker at once (no 500 ms queue): it has the whole intro to load
             self.next_id += 1;
             self.latest.store(self.next_id, Ordering::Release);
             self.asked_id = self.next_id;
             self.in_flight = Some(target.clone());
+            if self.first_load_async && self.active.is_none() && self.first_asked.is_none() {
+                self.first_asked = Some(std::time::Instant::now());
+            }
             if let Some(tx) = &self.tx {
                 let _ = tx.send(MenuBgJob {
                     id: self.next_id,
@@ -224,6 +251,30 @@ impl MenuBackground {
             }
         }
 
+        if self.active.is_none()
+            && self.in_flight.is_some()
+            && let Some(at) = self.first_asked
+            && at.elapsed() > FIRST_WAIT_AFTER
+        {
+            // the intro is about to reveal the menu and its first picture is not in yet (a slow drive): wait for it here
+            let mut t = std::time::Instant::now();
+            let deadline = std::time::Instant::now() + FIRST_WAIT_MAX;
+            while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+                match self.rx.recv_timeout(left) {
+                    Ok(done) if done.id == self.asked_id => {
+                        self.in_flight = None;
+                        if let Some((rgba, size)) = done.picture {
+                            self.show_loaded(host, done.target, &rgba, size);
+                        }
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
+            self.first_asked = None; // waited once; a later picture streams in as usual
+            crate::hub::startup_lap("menu background: waited for the first picture at the intro's end", &mut t);
+        }
         while let Ok(done) = self.rx.try_recv() {
             if done.id != self.asked_id {
                 continue;

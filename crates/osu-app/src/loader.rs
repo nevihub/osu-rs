@@ -92,6 +92,9 @@ pub fn open_library(args: &Args) -> Result<Library, String> {
         .map_err(|e| format!("cannot open library ({}): {e}", index.display()))
 }
 
+/// How long a start-up scan or rater waits for the first menu frame before it starts anyway.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// The background scan of the stable Songs folder: its progress handle and the library opened once it has found
 /// something new (opened on the scan thread, so the window thread only swaps it in).
 struct StableScan {
@@ -113,6 +116,8 @@ pub fn refresh_stable_in_background(args: &Args) {
     }
     let args = args.clone();
     let _ = std::thread::Builder::new().name("stable-scan".into()).spawn(move || {
+        // after the first menu frame: the scan reads thousands of folders, and the window's first frame is waiting for the same disk
+        crate::hub::wait_first_frame(START_WAIT);
         let t = std::time::Instant::now();
         match osu_library::refresh_stable_cache_with(&songs, &cache, &progress) {
             Ok(s) => {
@@ -216,6 +221,7 @@ impl StarFeed {
         std::thread::Builder::new()
             .name("star-start".into())
             .spawn(move || {
+                crate::hub::wait_first_frame(START_WAIT);
                 let w = osu_library::StarWorker::start(&lib, &dir);
                 *put.lock().unwrap_or_else(|e| e.into_inner()) = Some(w);
             })

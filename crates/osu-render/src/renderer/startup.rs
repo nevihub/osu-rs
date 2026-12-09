@@ -236,6 +236,14 @@ fn take_warm() -> Option<Warm> {
     h.join().ok()
 }
 
+/// Puts a built instance, adapter and device back where `take_warm` finds them, for a second `new_for_window` on the same window.
+fn keep_for_retry(w: Warm) {
+    let mut slot = WARM.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        *slot = std::thread::Builder::new().name("gpu-retry".into()).spawn(move || w).ok();
+    }
+}
+
 fn make_instance(backends: wgpu::Backends) -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = backends;
@@ -301,13 +309,13 @@ impl Renderer {
                 && adapter.is_surface_supported(&surface)
             {
                 trace.lap("adapter and device (prewarmed)");
-                found = Some((surface, adapter, dq));
+                found = Some((instance, backends, surface, adapter, dq));
                 break;
             }
             // An adapter whose device cannot be made ends only this attempt: the next backend still gets its go.
             match Self::adapter_and_device(&instance, attempt, Some(&surface), Some(&mut trace)).await {
                 Ok((adapter, dq)) => {
-                    found = Some((surface, adapter, dq));
+                    found = Some((instance, backends, surface, adapter, dq));
                     break;
                 }
                 Err(e) => {
@@ -316,7 +324,7 @@ impl Renderer {
                 }
             }
         }
-        let Some((surface, adapter, (device, queue))) = found else { return Err(last_err.with_tried(&tried)) };
+        let Some((instance, backends, surface, adapter, (device, queue))) = found else { return Err(last_err.with_tried(&tried)) };
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -354,8 +362,16 @@ impl Renderer {
             let size = window.inner_size();
             config.width = size.width.max(1);
             config.height = size.height.max(1);
-            super::configure_checked(&device, &surface, &config)
-                .map_err(|second| RenderError::Surface(format!("the swap chain cannot be configured at {}x{}: {first}; again at {}x{}: {second}", w, h, config.width, config.height)))?;
+            if let Err(second) = super::configure_checked(&device, &surface, &config) {
+                // The swap chain is what failed (exclusive fullscreen: "Invalid surface"), not the GPU: the instance, adapter and device
+                // wait for the caller's next try on the same window (it falls back to borderless) instead of being made again.
+                let err = RenderError::Surface(format!("the swap chain cannot be configured at {}x{}: {first}; again at {}x{}: {second}", w, h, config.width, config.height));
+                drop(surface);
+                if !device_lost.load(std::sync::atomic::Ordering::Relaxed) {
+                    keep_for_retry(Warm { backends, instance, adapter: Some(adapter), device: Some((device, queue)) });
+                }
+                return Err(err);
+            }
         }
         if device_lost.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(RenderError::Surface("the GPU device was lost while the swap chain was set up".into()));

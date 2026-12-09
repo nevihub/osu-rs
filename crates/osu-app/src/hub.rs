@@ -9,6 +9,7 @@ use crate::tablet_view::Tablet;
 use osu_audio::AudioEngine;
 use osu_render::{Renderer, Scene};
 use std::cell::RefCell;
+use std::time::Instant;
 
 pub struct Hub {
     /// The pointer in window pixels.
@@ -112,22 +113,67 @@ fn paint_cursor(target: &mut Scene, split: bool) {
     crate::menu_cursor::paint(target, offset);
 }
 
+static FIRST_FRAME_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The first menu frame is on the GPU: `startup_lap` stops printing.
+pub fn first_frame_done() {
+    FIRST_FRAME_DONE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Blocks a background thread until the first menu frame is on the screen (or `max` has passed, for a run that never gets one):
+/// the scans and raters of the start-up wait their turn, so they do not take the disk and the cores from the window's first frame.
+pub fn wait_first_frame(max: std::time::Duration) {
+    let t = Instant::now();
+    while !FIRST_FRAME_DONE.load(std::sync::atomic::Ordering::Relaxed) && t.elapsed() < max {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A `startup:` line for a step that takes 1 ms or more before the first menu frame has been presented; restarts the lap timer.
+pub fn startup_lap(what: &str, t: &mut Instant) {
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    if ms >= 1.0 && !FIRST_FRAME_DONE.load(std::sync::atomic::Ordering::Relaxed) {
+        println!("startup: {what} {ms:.1} ms (at {:.0} ms)", since_start_ms());
+    }
+    *t = Instant::now();
+}
+
+/// Prints a `startup:` line for the scope it lives in (see `startup_lap`).
+pub struct StartupScope(String, Instant);
+
+impl Drop for StartupScope {
+    fn drop(&mut self) {
+        startup_lap(&self.0, &mut self.1);
+    }
+}
+
+/// `StartupScope` for an event handler of the window loop; costs nothing once the first frame is out.
+pub fn startup_scope(what: impl FnOnce() -> String) -> Option<StartupScope> {
+    (!FIRST_FRAME_DONE.load(std::sync::atomic::Ordering::Relaxed)).then(|| StartupScope(what(), Instant::now()))
+}
+
 /// Like [`paint`], for screens owning a [`crate::render_thread::RenderHost`]. Never touches the render thread while
 /// the options panel is closed and GPU timing has not toggled.
 pub fn paint_host(scene: &mut Scene, host: &mut crate::render_thread::RenderHost, prepare_settings: bool) {
+    let mut t = Instant::now();
     let split = crate::scaling::overlays_unscaled();
     let size = if split { host.window_size() } else { host.size() };
     if prepare_settings {
         crate::lazer_settings::prepare_panel(size);
     }
+    startup_lap("paint_host: settings panel prepared", &mut t);
     crate::scaling::paint_preview(scene, host.window_size());
     crate::scaling::paint_backdrop(scene, host.window_size(), |px, w, h| host.with_renderer(|r| r.create_picture(px, w, h)));
     let target: &mut Scene = if split { scene.over_scene() } else { &mut *scene };
     crate::lazer_listing::paint(target, size);
+    startup_lap("paint_host: scaling preview, backdrop, listing", &mut t);
     crate::lazer_settings::paint(target, size);
+    startup_lap("paint_host: settings paint", &mut t);
     crate::lazer_toolbar::paint(target, size);
+    startup_lap("paint_host: toolbar paint", &mut t);
     crate::lazer_volume::paint(target, size);
     crate::updater::paint(target, size);
+    startup_lap("paint_host: volume, updater paint", &mut t);
     with(|h| {
         if !std::mem::take(&mut h.tablet_fed) {
             h.feed_tablet(crate::rawinput::qpc_now());

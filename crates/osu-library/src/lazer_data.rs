@@ -124,13 +124,50 @@ pub(crate) fn load(dir: &Path) -> Result<Loaded, LibraryError> {
     Ok(Loaded { root: dir.join("files"), sets: lib.sets, collections: lib.collections, themed: lib.themed })
 }
 
-/// Runs `read` on a fresh temporary copy of `dir/client.realm`, again on a new copy (up to [`ATTEMPTS`] times) when
-/// it does not parse.
+/// The copy of `client.realm` the readers that start together share: whoever asks while another read still holds the bytes
+/// gets those (the start of the game opens the library, the skins, the offsets and the scores at once, and each used to
+/// copy and read the whole file on its own). Weak: nothing is kept once the last reader is done, and a reader that starts
+/// later makes a fresh copy, so a file lazer changed in between is read as it is.
+/// The file's version a snapshot was copied from: its size and modified time, taken before the copy.
+type Version = (u64, Option<std::time::SystemTime>);
+
+/// Keyed by the folder and the file's version: a reader that comes in after lazer wrote the file (a skin imported while
+/// another reader still holds the old bytes) makes a fresh copy instead of taking the old one.
+#[allow(clippy::type_complexity)]
+static SHARED_SNAPSHOT: std::sync::Mutex<(PathBuf, Option<Version>, std::sync::Weak<Vec<u8>>)> =
+    std::sync::Mutex::new((PathBuf::new(), None, std::sync::Weak::new()));
+
+fn version_of(file: &Path) -> Option<Version> {
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.len(), m.modified().ok()))
+}
+
+fn shared_snapshot(dir: &Path) -> Result<std::sync::Arc<Vec<u8>>, LibraryError> {
+    // held while the copy is made: a reader that comes in meanwhile waits for it, and takes it
+    let mut slot = SHARED_SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner());
+    let src = dir.join(REALM_FILE);
+    let before = version_of(&src);
+    if slot.0 == dir && before.is_some() && slot.1 == before && let Some(bytes) = slot.2.upgrade() {
+        return Ok(bytes);
+    }
+    let bytes = std::sync::Arc::new(snapshot(dir)?);
+    // shared only when the file did not change while it was copied; otherwise this reader keeps its copy to itself
+    let after = version_of(&src);
+    *slot = if before.is_some() && before == after {
+        (dir.to_path_buf(), before, std::sync::Arc::downgrade(&bytes))
+    } else {
+        (PathBuf::new(), None, std::sync::Weak::new())
+    };
+    Ok(bytes)
+}
+
+/// Runs `read` on a temporary copy of `dir/client.realm` (shared with the readers running at the same time), again on
+/// a new copy of its own (up to [`ATTEMPTS`] times) when it does not parse.
 fn read_with<T>(dir: &Path, read: impl Fn(&[u8]) -> Result<T, realm::RealmError>) -> Result<T, LibraryError> {
     let src = dir.join(REALM_FILE);
     let mut last = None;
     for attempt in 0..ATTEMPTS {
-        let bytes = snapshot(dir)?;
+        let bytes = if attempt == 0 { shared_snapshot(dir)? } else { std::sync::Arc::new(snapshot(dir)?) };
         match read(&bytes) {
             Ok(v) => return Ok(v),
             Err(e) => {

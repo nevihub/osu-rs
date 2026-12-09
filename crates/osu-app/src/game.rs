@@ -280,11 +280,27 @@ pub struct RunPrep {
     early: Option<(osu_render::FontStore, crate::lazer_menu::LazerMenu)>,
 }
 
+/// Reads lazer's skin index on a thread of its own: the first menu frame asks for it (`menu_bg` resolves the skin class), and
+/// read there it made the window thread copy and parse the whole database. Whoever asks while the thread still reads
+/// waits for it (`lazer_db::cached` holds its lock), so nothing is read twice. Test builds read nothing.
+fn warm_skin_index() {
+    if settings::built_for_tests() {
+        return;
+    }
+    let started = std::thread::Builder::new().name("skin-index".into()).spawn(|| {
+        let t = Instant::now();
+        let _ = crate::lazer_db::skin_index();
+        println!("startup: skin index read on its thread in {:.0} ms (at {:.0} ms)", t.elapsed().as_secs_f64() * 1000.0, hub::since_start_ms());
+    });
+    drop(started);
+}
+
 /// Opens the sound engine of the whole run (and starts the reads of the lazer HUD and playfield pictures).
 pub fn prepare_run(args: &Args) -> RunPrep {
     crate::ui_assets::warm_up_menu(args.backend);
     crate::lazer_db::warm_offsets();
     crate::lazer_scores::start();
+    warm_skin_index();
     // The menu keeps a reference to its arguments for the whole run: one small value, leaked once per run.
     let with: &'static Args = Box::leak(Box::new(with_settings(args)));
     // The sound engine of the whole run: the preview uses it here, and every play after it. Opened once.
@@ -331,10 +347,15 @@ pub fn run(args: Args) -> Result<(), String> {
     println!("startup: library open at {:.0} ms", hub::since_start_ms());
     loader::refresh_stable_in_background(&args);
     if let (Some(songs), Some(ledger)) = (loader::stable_songs_dir(&args), crate::stable_osz::ledger_path()) {
-        let n = crate::stable_osz::offer_new(&songs, &ledger, &args);
-        if n > 0 {
-            println!("stable songs: {n} .osz file(s) stable has not extracted yet, importing a copy");
-        }
+        // listing the top of a big Songs folder is a disk read the window does not wait for: after the first menu frame, on a thread
+        let args = args.clone();
+        let _ = std::thread::Builder::new().name("stable-osz".into()).spawn(move || {
+            hub::wait_first_frame(Duration::from_secs(20));
+            let n = crate::stable_osz::offer_new(&songs, &ledger, &args);
+            if n > 0 {
+                println!("stable songs: {n} .osz file(s) stable has not extracted yet, importing a copy");
+            }
+        });
     }
     let mut list = StableMenu::new(&lib);
     run_menu(&lib, &mut list, &args, prep)
@@ -1206,6 +1227,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         if self.started {
             return;
         }
+        let _scope = hub::startup_scope(|| "resumed (whole)".into());
         let games = crate::qos::join_games_class();
         let q = crate::qos::report();
         println!("qos: power throttling off {}, high priority class {}, window thread in MMCSS Games {games}", q.power_throttling_off, q.high_priority);
@@ -1326,6 +1348,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
                 Err(e) => self.fail(el, e),
             }
         } else if let Some(menu) = self.menu.as_mut() {
+            let _scope = hub::startup_scope(|| "resumed: menu.attach (whole)".into());
             menu.attach(window, host, &mut self.kit);
         }
     }
@@ -1340,6 +1363,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let _scope = hub::startup_scope(|| format!("window_event {}", format!("{event:?}").chars().take(40).collect::<String>()));
         if let Some(msg) = crate::screenshot::take_message() {
             // lazer's toast (`INotificationOverlay.Post(new SimpleNotification ...)`); the stable presentation keeps its own notice
             let toast = crate::settings::current().presentation == crate::settings::Presentation::Lazer
@@ -1418,6 +1442,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, _event: ()) {
+        let _scope = hub::startup_scope(|| "user_event".into());
         if let Some(p) = self.play.as_mut() {
             p.user_event();
         }
@@ -1425,6 +1450,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let _scope = hub::startup_scope(|| "about_to_wait".into());
         self.tick_scan();
         self.skin_panel_tick();
         if let Some(p) = self.play.as_mut() {
