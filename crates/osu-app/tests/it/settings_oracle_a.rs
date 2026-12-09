@@ -4,9 +4,8 @@
 //! builds), the app defaults where they differ on purpose, and the panel captions our panel actually draws.
 //!
 //! Kept differences (each pinned here, not hidden): the frame limiter's options and default (osu-rs: Unlimited / fps
-//! caps / VSync, default 1000 fps — docs/DECISIONS.md; lazer: refresh-rate multiples, default 2x), the screen-mode
-//! default (osu-rs Fullscreen, lazer Windowed — docs/LAZER-PORT.md), and song-select background blur (osu-rs on by
-//! default, lazer off). Rows osu-rs has no feature for (Show FPS, the gameplay blur slider, the Windows key, cursor
+//! caps / VSync, default 1000 fps — docs/DECISIONS.md; lazer: refresh-rate multiples, default 2x), and the screen-mode
+//! default (osu-rs Fullscreen, lazer Windowed — docs/LAZER-PORT.md). Song-select blur is off like lazer's. Rows osu-rs has no feature for (Show FPS, the gameplay blur slider, the Windows key, cursor
 //! sensitivity, confine cursor, hardware video acceleration, resolution) have the spec only: the panel draws no row,
 //! which the caption test pins. Skips when the golden or the fonts are missing.
 
@@ -129,7 +128,7 @@ fn settings_controls_match_the_oracle() {
 }
 
 /// PROVEN: the app defaults that follow lazer match the golden, and the three kept differences are exactly the documented
-/// ones (frame limiter 1000 fps, screen mode Fullscreen, song-select blur on).
+/// ones (frame limiter 1000 fps, screen mode Fullscreen).
 #[test]
 fn kept_defaults_are_the_documented_ones() {
     let Some(by_id) = golden() else {
@@ -158,9 +157,8 @@ fn kept_defaults_are_the_documented_ones() {
     assert_eq!(by_id["window_mode"]["default"], "Windowed", "lazer screen mode default");
     assert_eq!(s.display, DisplayMode::Fullscreen, "osu-rs screen mode default is the kept Fullscreen");
     assert_eq!(DisplayMode::CHOICES.iter().map(|d| d.label()).collect::<Vec<_>>(), vec!["Windowed", "Borderless", "Fullscreen"], "screen mode options are lazer's");
-    // kept: song-select background blur (osu-rs has always blurred; lazer's default is off)
-    assert_eq!(by_id["song_select_blur"]["default"], false, "lazer song-select blur default");
-    assert!(s.song_select_blur, "osu-rs song-select blur default is on (kept)");
+    // song-select background blur: off by default like lazer (user decision 2026-12-09, docs/DECISIONS.md)
+    flag("song_select_blur", s.song_select_blur);
 }
 
 /// PROVEN: the panel draws the built rows under lazer's captions and none of the rows osu-rs has no feature for

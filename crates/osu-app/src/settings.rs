@@ -205,7 +205,8 @@ pub struct Settings {
     /// The mouse buttons do not hit in play; F10 flips it (lazer: `OsuSetting.MouseDisableButtons`, default off).
     pub disable_mouse_buttons: bool,
     pub display: DisplayMode,
-    /// The glow behind each hit judgement (lazer: `HitLighting`, default on; stable: Graphics > Detail settings).
+    /// The glow behind each hit judgement (lazer: `HitLighting`, default on; stable: Graphics > Detail settings). osu-rs defaults it off
+    /// (user decision 2026-12-09, docs/DECISIONS.md).
     pub hit_lighting: bool,
     /// Scale the gameplay cursor with circle size (lazer: `AutoCursorSize`, off by default).
     pub auto_cursor_size: bool,
@@ -364,7 +365,7 @@ impl Default for Settings {
             // Exclusive, as stable: the frame skips the desktop compositor (PresentMon 2026-12-05, Vulkan, 280 Hz:
             // 0.27 ms present to display, against 7.8 ms borderless).
             display: DisplayMode::Fullscreen,
-            hit_lighting: true,
+            hit_lighting: false,
             auto_cursor_size: false,
             lighten_during_breaks: true,
             presentation: Presentation::Lazer,
@@ -385,7 +386,7 @@ impl Default for Settings {
             menu_music: true,
             gameplay_leaderboard: true,
             star_fountains: true,
-            song_select_blur: true,
+            song_select_blur: false,
             show_converted_beatmaps: true,
             song_select_collection_filter: String::new(),
             display_stars_minimum: 0.0,

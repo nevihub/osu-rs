@@ -253,7 +253,7 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Item | Status | Evidence |
 |---|---|---|
 | Settings overlay: layout and sidebar | PROVEN | `settings_slice.rs` (`ui/settings`); `settings_pixels.rs` (`settings-iso/1080`) |
-| Setting: Hit lighting | PROVEN | `settings_effects.rs` (`hit-lighting-off.json`); osu-rs on purpose: off also leaves out classic skins' judgement particles (lazer keeps them), player's choice 2026-12-07 |
+| Setting: Hit lighting | PROVEN | `settings_effects.rs` (`hit-lighting-off.json`); osu-rs on purpose: off also leaves out classic skins' judgement particles (lazer keeps them), player's choice 2026-12-07; and new installs start with it off (lazer: on), user decision 2026-12-09 |
 | Setting: Snaking in sliders | PROVEN | `settings_effects.rs` (`snaking-off.json`) |
 | Setting: Snaking out sliders | PROVEN | `settings_effects.rs` (`snaking-off.json`) |
 | Setting: Hit animations | PROVEN | `settings_effects.rs` (`hit-animations-off.json`) |

@@ -64,6 +64,8 @@ if [ -d "$SRC_GOLDEN" ]; then
     case "$rel" in
       ui/* | ui-framework/*) continue ;;
     esac
+    # A tracked file (SCHEMA.md) comes through the merge itself; copying the helper's older copy would undo main's edits.
+    git -C "$ROOT" ls-files --error-unmatch "reference/golden/$rel" >/dev/null 2>&1 && continue
     dst="$DST_GOLDEN/$rel"
     if [ -f "$dst" ] && cmp -s "$f" "$dst"; then
       continue
