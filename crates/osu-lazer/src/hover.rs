@@ -88,7 +88,16 @@ pub(crate) fn play_hover_sample(ctx: &mut dyn crate::report::Reporter, time: f64
     });
     // lazer: HoverSounds.PlayHoverSample (`if (!Enabled.Value) return;` runs after the debounce has taken its slot)
     if claimed && enabled {
-        play_with_random_pitch(&format!("UI/{set}-hover"), 0.02, ctx);
+        // lazer: HoverSounds.load gets `UI/{set}-hover` and falls back to `UI/default-hover` when the set has no file; the
+        // dialog-ok, dialog-cancel, menu-open and tabselect hover files are not in lazer's resources (PROVEN by the oracle
+        // dialog trace: hovering the Ok button plays `UI/default-hover`), so those sets play the default. Their select files
+        // exist. shortcut: a user skin's own `dialog-ok-hover` etc. is not looked up first (that needs the name chain in the
+        // app's sample resolution); upgrade when a skin provides one.
+        let hover_set = match sample_set {
+            HoverSampleSet::DialogOk | HoverSampleSet::DialogCancel | HoverSampleSet::MenuOpen | HoverSampleSet::TabSelect => "default",
+            _ => set,
+        };
+        play_with_random_pitch(&format!("UI/{hover_set}-hover"), 0.02, ctx);
     }
 }
 
@@ -101,8 +110,8 @@ pub(crate) fn play_click_sample(ctx: &mut dyn crate::report::Reporter, sample_se
 /// Adds a `HoverClickSounds` (`click` true) or `HoverSounds` to `parent` and gives it its handler.
 ///
 /// The sample files exist in `Resources/Samples/UI`; the trace only names them (`UI/{set}-hover`, `-select`, `-select-disabled`). A
-/// set without its own files falls back to `default` in lazer; every set used by the slice has files, so the fallback is not modelled
-/// (`shortcut:` add it when a screen uses a set without files, the oracle's `sample` name shows which store entry played).
+/// set without its own hover file falls back to `default` in lazer (modelled in `play_hover_sample`); a skin's own file for such
+/// a set is a `shortcut:` there.
 ///
 /// `enabled` is the `Enabled` bindable (bound to the button's); a disabled component plays no hover sample and the `-select-disabled`
 /// click sample.

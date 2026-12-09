@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "note": "dialog (target dialog, ConfirmExitDialog pushed at t=0): Escape presses the last (Cancel) button",
+  "events": [
+    { "t": 1200, "type": "key", "key": "Escape", "note": "Back: hide the overlay, which presses the last button" }
+  ]
+}

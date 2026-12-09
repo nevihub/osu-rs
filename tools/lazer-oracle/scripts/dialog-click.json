@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "note": "dialog (target dialog, ConfirmExitDialog pushed at t=0): hover the Ok button, then click it",
+  "events": [
+    { "t": 800, "type": "move", "to": "PopupDialogOkButton", "nth": 0, "note": "hover Ok" },
+    { "t": 1200, "type": "click", "button": "left", "note": "click Ok: confirm" }
+  ]
+}

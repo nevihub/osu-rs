@@ -16,6 +16,7 @@
 //! source, not PROVEN. The effect meter has no `VolumeEffect` option in the settings panel (the setting exists and is saved).
 
 use crate::colour::{from_hex, opacity};
+use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
 use crate::hud::util::{col, composite, osu_text};
 use crate::results::util::centre;
 use crate::report::SamplePlay;
@@ -516,7 +517,7 @@ impl VolumeOverlay {
         tree.set_margin(outer, MarginPadding { left: OFFSET, ..MarginPadding::ZERO });
 
         let flow = tree.add(outer, Kind::FillFlow);
-        tree.set_type_name(flow, "SelectionCycleFillFlowContainer`1");
+        tree.set_type_name(flow, "SelectionCycleFillFlowContainer");
         tree.set_direction(flow, FillDirection::Vertical);
         tree.set_auto_size_axes(flow, Axes::BOTH);
         tree.set_anchor(flow, Anchor::CENTRE_LEFT);
@@ -525,8 +526,9 @@ impl VolumeOverlay {
 
         let mut nodes = Vec::new();
         let (mut mute_icon, mut mute_border) = (root, root);
+        let last_hover = LastHoverPlayback::default();
         for (i, kind) in METERS.into_iter().enumerate() {
-            let (n, icon, border) = Self::meter(tree, input, flow, kind, i, &model, &circulars, &glyphs);
+            let (n, icon, border) = Self::meter(tree, input, flow, kind, i, &model, &circulars, &glyphs, &last_hover);
             if let Some(icon) = icon {
                 mute_icon = icon;
                 mute_border = border.expect("mute border");
@@ -567,7 +569,7 @@ impl VolumeOverlay {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn meter(tree: &mut Tree, input: &mut InputManager, parent: NodeId, kind: MeterKind, index: usize, model: &Rc<RefCell<Model>>, circulars: &Circulars, glyphs: &VolumeGlyphs) -> (MeterNodes, Option<NodeId>, Option<NodeId>) {
+    fn meter(tree: &mut Tree, input: &mut InputManager, parent: NodeId, kind: MeterKind, index: usize, model: &Rc<RefCell<Model>>, circulars: &Circulars, glyphs: &VolumeGlyphs, last_hover: &LastHoverPlayback) -> (MeterNodes, Option<NodeId>, Option<NodeId>) {
         let cs = kind.circle_size();
         let meter_colour = kind.colour();
         let background = gray1();
@@ -720,15 +722,24 @@ impl VolumeOverlay {
             tree.set_size(button, v2(30.0, 30.0));
             tree.set_input(button, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
             let content = composite(tree, button, "Container");
+            tree.set_anchor(content, Anchor::CENTRE);
+            tree.set_origin(content, Anchor::CENTRE);
             tree.set_relative_size_axes(content, Axes::BOTH);
             tree.set_masking(content, true);
             tree.set_corner_radius(content, 15.0);
             tree.set_corner_exponent(content, 2.0);
-            let bgb = fill_box(tree, content);
+            // lazer: MuteButton : OsuButton — the icon and border are added to the button, which lands them in OsuButton's
+            // Content (after its Background, in draw order before its empty SpriteText and the hover/flash boxes at
+            // Depth MinValue), and OsuButton adds its HoverClickSounds beside the Content.
+            let bgb = tree.add_with_depth(content, Kind::Box, f32::MAX);
+            tree.set_relative_size_axes(bgb, Axes::BOTH);
+            tree.set_size(bgb, v2(1.0, 1.0));
+            tree.set_anchor(bgb, Anchor::CENTRE);
+            tree.set_origin(bgb, Anchor::CENTRE);
             tree.set_colour(bgb, col(gray1()));
-            let icon = add_sprite_icon(tree, button, glyphs.volume_up.clone());
+            let icon = add_sprite_icon(tree, content, glyphs.volume_up.clone());
             centre(tree, icon);
-            let border = composite(tree, button, "CircularContainer");
+            let border = composite(tree, content, "CircularContainer");
             circulars.add(border);
             tree.set_relative_size_axes(border, Axes::BOTH);
             tree.set_masking(border, true);
@@ -737,6 +748,27 @@ impl VolumeOverlay {
             let ib = fill_box(tree, border);
             tree.set_alpha(ib, 0.0);
             tree.set_always_present(ib, true);
+            let sprite_text = tree.add(content, Kind::Text);
+            tree.set_type_name(sprite_text, "OsuSpriteText");
+            crate::text::init_osu_sprite_text(tree, sprite_text);
+            tree.set_text(sprite_text, "");
+            tree.set_anchor(sprite_text, Anchor::CENTRE);
+            tree.set_origin(sprite_text, Anchor::CENTRE);
+            let hover_box = tree.add_with_depth(content, Kind::Box, f32::MIN);
+            tree.set_relative_size_axes(hover_box, Axes::BOTH);
+            tree.set_size(hover_box, v2(1.0, 1.0));
+            tree.set_alpha(hover_box, 0.0);
+            tree.set_anchor(hover_box, Anchor::CENTRE);
+            tree.set_origin(hover_box, Anchor::CENTRE);
+            tree.set_colour(hover_box, col(Color4::WHITE));
+            tree.set_blending(hover_box, BlendingParameters::ADDITIVE);
+            let flash = tree.add_with_depth(content, Kind::Box, f32::MIN);
+            tree.set_relative_size_axes(flash, Axes::BOTH);
+            tree.set_size(flash, v2(1.0, 1.0));
+            tree.set_alpha(flash, 0.0);
+            tree.set_colour(flash, col(opacity(Color4::WHITE, 0.5)));
+            tree.set_blending(flash, BlendingParameters::ADDITIVE);
+            add_hover_sounds(tree, input, button, HoverSampleSet::Button, true, last_hover.clone(), std::rc::Rc::new(std::cell::Cell::new(true)));
             let m = model.clone();
             input.set_handler(
                 button,

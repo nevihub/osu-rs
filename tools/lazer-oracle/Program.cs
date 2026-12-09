@@ -258,6 +258,12 @@ namespace LazerOracle
 
                 case "framework-fixtures": FrameworkFixturesCommand.Run(onePositional("spec file"), outPath()); return 0;
 
+                case "overlays-volume": OverlaysCommand.Run("volume", outPath()); return 0;
+
+                case "overlays-wheel": OverlaysCommand.Run("wheel", outPath()); return 0;
+
+                case "overlays-tooltip": OverlaysCommand.Run("tooltip", outPath()); return 0;
+
                 case "ui-tree":
                     UiTreeCommand.ExtraMods = mods();
                     UiTreeCommand.ReplayFile = options.GetValueOrDefault("--replay");

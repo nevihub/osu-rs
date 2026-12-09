@@ -736,6 +736,9 @@ impl DialogOverlay {
     fn refresh_presence(&self, tree: &mut Tree) {
         let present = !self.i.scheduled.borrow().is_empty() || !tree.node(self.i.dialog_container).children.is_empty();
         tree.set_always_present(self.i.node, present);
+        // lazer: VisibilityContainer.IsPresent is false while hidden even though the overlay's own alpha stays 1 (only the dim
+        // layer fades); PROVEN by the oracle dialog dumps at 2400 ms, where the empty DialogOverlay is not present.
+        tree.set_presence_override(self.i.node, if present { None } else { Some(false) });
     }
 
     /// One frame, before `Tree::update`: the scheduled pushes run, the dialogs added the frame before complete loading.
