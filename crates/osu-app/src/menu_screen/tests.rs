@@ -69,6 +69,40 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     crate::scores::import_lazer(Vec::new());
 }
 
+/// lazer: WorkingBeatmapCache.GetBeatmapTrack returns null for the `virtual` filename, and
+/// WorkingBeatmap.LoadTrack falls back to a virtual (silent) track, so the song select preview of such a
+/// map is silence of the map's length instead of a failed decode.
+#[test]
+fn a_virtual_audio_preview_is_silent_music_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let map = include_bytes!("../../../../reference/maps/long_hard.osu");
+    let folder = dir.path().join("a").join("aa");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("aa"), map).unwrap();
+    let index = dir.path().join("index.json");
+    let library = serde_json::json!({
+        "schema": 1, "files_root": dir.path(), "sets": [{
+            "title": "Silent preview", "artist": "Tester", "creator": "Tester", "files": {},
+            "difficulties": [{"difficulty_name": "Virtual", "md5": "m", "osu_sha256": "aa",
+                "audio_file": "virtual", "background_file": "", "length_ms": 400000.0, "bpm": 120.0}]
+        }]
+    });
+    std::fs::write(&index, library.to_string()).unwrap();
+    let lib = Arc::new(Library::open_with_cache(Some(&index), dir.path(), None).unwrap());
+    let job = Job {
+        id: 1,
+        lib: Arc::clone(&lib),
+        d: osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 },
+        max_ms: FULL_TRACK_MS,
+        start: TrackStart::Preview(0.0),
+    };
+    let (music, _) = prepare_preview(&job, &|| false).expect("a virtual preview is silent music, not an error");
+    assert!(music.is_complete(), "the silent track knows its length at once");
+    // The test map's PreviewTime is 288695 ms; the silent track is the stored length (400000) + 1000 ms excess.
+    assert!((music.starts_at_ms() - 288_695.0).abs() < 1.0, "starts at the preview point, got {}", music.starts_at_ms());
+    assert!((music.duration_ms() - (401_000.0 - 288_695.0)).abs() < 1.0, "the rest of the silent track, got {}", music.duration_ms());
+}
+
 #[test]
 fn a_preview_restarts_when_the_audio_file_changes_inside_a_set() {
     let a: PreviewKey = (3, "a.mp3".into());

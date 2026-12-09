@@ -691,6 +691,29 @@ pub(crate) fn load_whole(bytes: &Bytes, plan: Plan, cancel: &dyn Fn() -> bool) -
     Ok(Loaded { buffer: buf, info })
 }
 
+/// A virtual track (lazer: WorkingBeatmap.cs WorkingBeatmap.GetVirtualTrack): silence of `length_ms` from
+/// `start_ms` on, bounded by `max_ms` when given. No chunk is ever made: a missing chunk reads as silence,
+/// and the finished state already knows the exact length, so the clock runs over the whole stretch while
+/// nothing is held in memory.
+pub(crate) fn load_virtual(length_ms: f64, start_ms: f64, max_ms: Option<f64>, shift: u32) -> Loaded {
+    const RATE: u32 = 44_100;
+    let length_ms = if length_ms.is_finite() && length_ms > 0.0 { length_ms } else { 0.0 };
+    let start_ms = if start_ms.is_finite() && start_ms > 0.0 { start_ms } else { 0.0 };
+    let mut stretch_ms = (length_ms - start_ms).max(0.0);
+    if let Some(max) = max_ms {
+        stretch_ms = stretch_ms.min(if max.is_finite() && max > 0.0 { max } else { 0.0 });
+    }
+    let frames = (stretch_ms * f64::from(RATE) / 1000.0).round() as usize;
+    // Past the chunk table a real track is dropped too (see `MAX_CHUNKS`).
+    let frames = frames.min(MAX_CHUNKS.checked_shl(shift).unwrap_or(usize::MAX));
+    let buf = MusicBuffer::new(shift, MAX_CHUNKS, RATE);
+    let start_frame = (start_ms * f64::from(RATE) / 1000.0).round() as usize;
+    buf.origin_frame.store(start_frame, Ordering::Release);
+    buf.state.finish(frames, None);
+    let info = ProbeInfo { rate: RATE, channels: 2, delay: None, frames: Some(frames as u64) };
+    Loaded { buffer: buf, info }
+}
+
 /// What the first decode of the worker starts from.
 struct FirstRun {
     gapless: bool,

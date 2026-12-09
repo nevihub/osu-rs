@@ -51,7 +51,7 @@ pub const SAMPLE_CONCURRENCY: usize = 6;
 use crate::backend::{OpenedDeviceInfo, OutputBackend, StreamErrorSlot, open_real_device};
 use crate::clock::{ClockShared, ClockSnapshot, StatsShared, TimeSource};
 use crate::decode::{Bytes, ProbeInfo, decode_sample_bytes, resample_stereo_offline};
-use crate::stream::{CHUNK_SHIFT, Loaded, MusicBuffer, Plan, WINDOW_SHIFT, WindowCfg, load_streaming, load_whole};
+use crate::stream::{CHUNK_SHIFT, Loaded, MusicBuffer, Plan, WINDOW_SHIFT, WindowCfg, load_streaming, load_virtual, load_whole};
 use crate::mixer::{
     CMD_QUEUE_CAPACITY, Cmd, GARBAGE_QUEUE_CAPACITY, Garbage, MAX_SAMPLES, Mixer, SAMPLE_SLOTS,
     SampleBuffer,
@@ -879,6 +879,18 @@ impl AudioEngine {
         let plan = Plan { gapless, start_ms: Some(start_ms), max_ms: Some(max_ms), shift: CHUNK_SHIFT, window: None };
         let loaded = load_whole(&Bytes::new(bytes), plan, cancel)?;
         Ok(DecodedMusic { buffer: loaded.buffer, info: loaded.info, max_ms: Some(max_ms), bytes_len })
+    }
+
+    /// A virtual track: the silent clock of a beatmap with no usable audio file.
+    // lazer: WorkingBeatmapCache.cs BeatmapManagerWorkingBeatmap.GetBeatmapTrack returns null for the
+    // `virtual` filename, an empty name and a file that is not there; WorkingBeatmap.LoadTrack
+    // (WorkingBeatmap.cs) then falls back to GetVirtualTrack(1000), a silent track of
+    // BeatmapInfo.Length + 1000 ms. Nothing is decoded and no samples are held: the stretch from
+    // `start_ms`, bounded by `max_ms` when given, reads as silence while the clock runs over it.
+    // With `start_ms` 0 it is the whole track, so an absolute seek lands as usual.
+    pub fn decode_virtual_music(length_ms: f64, start_ms: f64, max_ms: Option<f64>) -> DecodedMusic {
+        let loaded = load_virtual(length_ms, start_ms, max_ms, CHUNK_SHIFT);
+        DecodedMusic { buffer: loaded.buffer, info: loaded.info, max_ms, bytes_len: 0 }
     }
 
     /// Installs a decoded segment as the active music buffer (paused at `0.0` ms, which is the segment's first

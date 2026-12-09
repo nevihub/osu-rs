@@ -7,13 +7,60 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// The audio of a play: the map's own file, or silence of the map's length when it has none.
+#[derive(Debug)]
+pub enum LoadedAudio {
+    File(Vec<u8>),
+    /// A virtual track's length in ms (see [`virtual_track_length_ms`]).
+    Virtual(f64),
+}
+
+/// lazer: WorkingBeatmapCache.cs (`virtual_track_filename`): a beatmap file may specify this filename to
+/// denote that it does not have an audio track.
+pub(crate) const VIRTUAL_TRACK_FILENAME: &str = "virtual";
+
+/// How much longer than the map a virtual track is.
+// lazer: WorkingBeatmap.cs WorkingBeatmap.GetVirtualTrack: `excess_length = 1000`.
+const VIRTUAL_TRACK_EXCESS_MS: f64 = 1000.0;
+
+/// True when the filename alone says there is no audio file to look for: empty, or `virtual`.
+// lazer: WorkingBeatmapCache.cs BeatmapManagerWorkingBeatmap.GetBeatmapTrack returns null for both
+// (a missing file returns null there too, so callers fall back the same way).
+pub(crate) fn audio_file_is_virtual(name: &str) -> bool {
+    name.is_empty() || name == VIRTUAL_TRACK_FILENAME
+}
+
+/// The length of the virtual (silent) track of a difficulty, in ms.
+// lazer: WorkingBeatmap.cs WorkingBeatmap.LoadTrack passes 1000 to GetVirtualTrack, which makes a track of
+// BeatmapInfo.Length + 1000 ms. The library's stored length is that Length; where it is unknown (0 for old
+// lazer imports), the length of the loaded map is the same value by definition
+// (lazer: IBeatmap.cs IBeatmapExtensions.CalculatePlayableLength).
+pub(crate) fn virtual_track_length_ms(stored_length_ms: f64, playable_length_ms: f64) -> f64 {
+    let base = if stored_length_ms.is_finite() && stored_length_ms > 0.0 {
+        stored_length_ms
+    } else if playable_length_ms.is_finite() && playable_length_ms > 0.0 {
+        playable_length_ms
+    } else {
+        0.0
+    };
+    base + VIRTUAL_TRACK_EXCESS_MS
+}
+
+/// lazer: IBeatmap.cs IBeatmapExtensions.CalculatePlayableLength: the last object end minus the first
+/// object start, 0 with no objects.
+fn playable_length_ms(map: &PlayableBeatmap) -> f64 {
+    let Some(first) = map.objects.first() else { return 0.0 };
+    let last = map.objects.iter().map(|o| o.end_time).fold(first.end_time, f64::max);
+    (last - first.start_time).max(0.0)
+}
+
 pub struct Loaded {
     pub map: PlayableBeatmap,
     /// The `.osu` file the map was built from, to build it again with other difficulty values.
     pub osu_bytes: Vec<u8>,
     /// "Artist - Title [Difficulty]"
     pub title: String,
-    pub audio: Option<Vec<u8>>,
+    pub audio: Option<LoadedAudio>,
     /// Reads a file of the map's own folder by name (for the map's own hit sounds); `None` for `--osu`.
     pub set_files: Option<SetFiles>,
     /// The names of the files of the map's folder (for its own skin pictures); empty for `--osu`.
@@ -334,8 +381,26 @@ pub fn load_difficulty<L: std::ops::Deref<Target = Library> + 'static>(lib: L, r
     let map = load_playable(&bytes, &args.mods).map_err(|e| format!("cannot load map: {e}"))?;
     let (set, d) = lib.difficulty(r).ok_or("bad library id")?;
     let title = format!("{} - {} [{}]", set.artist, set.title, d.name);
+    // lazer: WorkingBeatmapCache.cs BeatmapManagerWorkingBeatmap.GetBeatmapTrack returns null for an empty
+    // AudioFilename, for `virtual` and for a file that is not there; WorkingBeatmap.LoadTrack then falls
+    // back to a virtual (silent) track. So a map with no usable audio plays on silence instead of failing.
+    let virtual_length = virtual_track_length_ms(d.length_ms, playable_length_ms(&map));
     let audio = if with_audio {
-        Some(lib.read_file(set_id, &d.audio_file).map_err(|e| format!("cannot read audio {:?}: {e}", d.audio_file))?)
+        if audio_file_is_virtual(&d.audio_file) {
+            Some(LoadedAudio::Virtual(virtual_length))
+        } else {
+            match lib.read_file(set_id, &d.audio_file) {
+                Ok(bytes) if bytes.is_empty() => {
+                    println!("audio: {:?} is empty; playing on a silent track", d.audio_file);
+                    Some(LoadedAudio::Virtual(virtual_length))
+                }
+                Ok(bytes) => Some(LoadedAudio::File(bytes)),
+                Err(e) => {
+                    println!("audio: {:?} is not in the set ({e}); playing on a silent track", d.audio_file);
+                    Some(LoadedAudio::Virtual(virtual_length))
+                }
+            }
+        }
     } else {
         None
     };
@@ -346,4 +411,63 @@ pub fn load_difficulty<L: std::ops::Deref<Target = Library> + 'static>(lib: L, r
     let set_names = lib.file_names(set_id).unwrap_or_default();
     let set_files: SetFiles = Box::new(move |name| lib.read_file(set_id, name).ok());
     Ok(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files), set_names, creator, difficulty, set_id: online_id, background })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A one-set library whose difficulties name no usable audio file
+    /// (`virtual`, empty, a file the set does not have, and a file that is empty).
+    fn library_without_audio() -> (tempfile::TempDir, Rc<Library>) {
+        let dir = tempfile::tempdir().unwrap();
+        let map = include_bytes!("../../../reference/maps/long_hard.osu");
+        let folder = dir.path().join("a").join("aa");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("aa"), map).unwrap();
+        // An audio file that is there but holds nothing.
+        let empty_folder = dir.path().join("b").join("bb");
+        std::fs::create_dir_all(&empty_folder).unwrap();
+        std::fs::write(empty_folder.join("bb"), b"").unwrap();
+        let difficulty = |name: &str, audio_file: &str| {
+            serde_json::json!({"difficulty_name": name, "md5": "m", "osu_sha256": "aa",
+                "audio_file": audio_file, "background_file": "", "length_ms": 20000.0, "bpm": 120.0})
+        };
+        let index = dir.path().join("index.json");
+        let library = serde_json::json!({
+            "schema": 1, "files_root": dir.path(), "sets": [{
+                "title": "Silent test", "artist": "Tester", "creator": "Tester",
+                "files": {"empty.mp3": "bb"},
+                "difficulties": [
+                    difficulty("Virtual", "virtual"),
+                    difficulty("Empty", ""),
+                    difficulty("Missing", "missing.mp3"),
+                    difficulty("EmptyFile", "empty.mp3"),
+                ]
+            }]
+        });
+        std::fs::write(&index, library.to_string()).unwrap();
+        let lib = Library::open_with_cache(Some(&index), dir.path(), None).unwrap();
+        (dir, Rc::new(lib))
+    }
+
+    /// lazer: WorkingBeatmapCache.GetBeatmapTrack returns null for the `virtual` filename, an empty name and a
+    /// file that is not there, and WorkingBeatmap.LoadTrack then falls back to a virtual (silent) track: the
+    /// difficulty loads instead of failing with `cannot read audio "virtual"`.
+    #[test]
+    fn a_difficulty_without_usable_audio_loads_instead_of_failing() {
+        let (_dir, lib) = library_without_audio();
+        let args = crate::args::parse(std::iter::empty()).unwrap();
+        for index in 0..4 {
+            let r = DifficultyRef { set: SetId(0), index };
+            let loaded = load_difficulty(Rc::clone(&lib), r, &args, true)
+                .unwrap_or_else(|e| panic!("difficulty {index} must load on a silent track: {e}"));
+            // lazer: WorkingBeatmap.GetVirtualTrack: the stored length (20000 ms) plus the 1000 ms excess.
+            assert!(
+                matches!(loaded.audio, Some(LoadedAudio::Virtual(ms)) if (ms - 21_000.0).abs() < 1e-9),
+                "difficulty {index} carries a silent track of its length, got {:?}",
+                loaded.audio
+            );
+        }
+    }
 }

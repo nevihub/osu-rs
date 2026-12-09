@@ -690,6 +690,36 @@ fn streamed_music_plays_the_same_samples_as_a_full_load() {
     }
 }
 
+/// lazer: WorkingBeatmap.LoadTrack falls back to a virtual (silent) track when the beatmap has no usable
+/// audio file; the play runs on that silent clock for the track's length.
+#[test]
+fn a_virtual_track_is_silent_and_its_clock_runs() {
+    let (engine, mut dev) = fake(44_100, 441);
+    let music = AudioEngine::decode_virtual_music(2_000.0, 0.0, None);
+    assert!(music.is_complete(), "a virtual track knows its length at once");
+    assert!((music.duration_ms() - 2_000.0).abs() < 0.1, "length {}", music.duration_ms());
+    assert_eq!(music.starts_at_ms(), 0.0);
+    let info = engine.install_music(music).unwrap();
+    assert!(info.complete);
+    assert!((info.duration_ms - 2_000.0).abs() < 0.1, "length {}", info.duration_ms);
+    engine.seek(500.0);
+    engine.play();
+    let out = render(&mut dev, 22_050); // 500 ms of device frames
+    assert!(out.iter().all(|&s| s == 0.0), "a virtual track is silent");
+    let now = engine.clock().now_ms();
+    assert!((850.0..=1_150.0).contains(&now), "the clock ran from the 500 ms seek over 500 ms of frames, at {now:.0} ms");
+}
+
+#[test]
+fn a_virtual_preview_starts_at_its_point_and_is_bounded() {
+    let music = AudioEngine::decode_virtual_music(10_000.0, 3_000.0, Some(2_000.0));
+    assert!(music.is_complete());
+    assert!((music.starts_at_ms() - 3_000.0).abs() < 0.1, "starts at {}", music.starts_at_ms());
+    assert!((music.duration_ms() - 2_000.0).abs() < 0.1, "bounded to {}, got {}", 2_000.0, music.duration_ms());
+    let past_the_end = AudioEngine::decode_virtual_music(1_000.0, 5_000.0, None);
+    assert_eq!(past_the_end.duration_ms(), 0.0, "nothing is left past the end");
+}
+
 #[test]
 fn a_preview_head_is_ready_and_plays_like_the_segment_decode() {
     let mp3 = data_file("gap_info_cbr.mp3");

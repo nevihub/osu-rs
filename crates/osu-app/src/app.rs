@@ -6,7 +6,7 @@ use crate::frame::compose_with_loader;
 use crate::screens::{black_after_end, since_end_ms, RESULTS_OPEN_MS};
 use crate::hud::{HudInfo, PracticeView};
 use crate::input::{InputFrame, Judging};
-use crate::loader::Loaded;
+use crate::loader::{Loaded, LoadedAudio};
 use crate::offsets::{self, LazerOffsets, OffsetStore, Offsets};
 use crate::play::PlayMode;
 use crate::probe;
@@ -567,7 +567,7 @@ impl Kit {
 /// lazer: PlayerLoader.cs prepareNewPlayer (loads the player beside the still-playing preview track), OnSuspending.
 pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, from_menu: bool, kit: &mut Kit, defer_music: bool) -> Result<Box<App>, String> {
     let started = Instant::now();
-    let audio_bytes = loaded.audio.ok_or("no audio loaded")?;
+    let loaded_audio = loaded.audio.ok_or("no audio loaded")?;
     // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
     let settings = {
         let own = crate::settings::current();
@@ -625,12 +625,20 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let music_load_started = Instant::now();
     let mut pending_music: Option<PendingMusic> = None;
     let (music_complete, music_ms) = if defer_music {
-        let music = audio.decode_music_streaming(audio_bytes, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?;
+        // lazer: WorkingBeatmap.cs WorkingBeatmap.LoadTrack: a map with no usable audio file plays on a
+        // virtual (silent) track of its length, decoded here as what it is: no samples, the right length.
+        let music = match loaded_audio {
+            LoadedAudio::File(bytes) => audio.decode_music_streaming(bytes, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?,
+            LoadedAudio::Virtual(length_ms) => AudioEngine::decode_virtual_music(length_ms, 0.0, None),
+        };
         let (complete, duration_ms) = (music.is_complete(), music.duration_ms());
         pending_music = Some(PendingMusic { music, audio_first: audio_first.max(0.0), rate, mode: args.extras.speed_mode(rate), switch_exclusive });
         (complete, duration_ms)
     } else {
-        let info = audio.load_music_streaming(audio_bytes, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?;
+        let info = match loaded_audio {
+            LoadedAudio::File(bytes) => audio.load_music_streaming(bytes, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?,
+            LoadedAudio::Virtual(length_ms) => audio.install_music(AudioEngine::decode_virtual_music(length_ms, 0.0, None)).map_err(|e| format!("the map's audio cannot be played: {e}"))?,
+        };
         (info.complete, info.duration_ms)
     };
     println!(
