@@ -5,13 +5,15 @@
 //!
 //! This file holds the pure rules (tested in `tests/it/skin_browser.rs`); the window is [`webview`] (Windows only), the game's
 //! side is `game/skin_panel.rs`. Without WebView2, off Windows, with the setting off, or under exclusive fullscreen (which hides
-//! other windows) the system browser opens instead, and the `.osk` file association ([`crate::handoff`]) finishes the import.
+//! other windows) the system browser opens instead, and [`watch`] imports the new `.osk` / `.osz` files that appear in the player's Downloads folder (the
+//! `.osk` file association often belongs to another program, so the player is never asked to open the file).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(windows)]
 pub mod webview;
+pub mod watch;
 
 /// The skin listing the button opens.
 pub const SKINS_URL: &str = "https://skins.osuck.net/";
@@ -148,11 +150,11 @@ pub fn window_size(width: u32, height: u32) -> (u32, u32) {
 /// is in exclusive fullscreen, which hides other windows. `runtime` (a registry probe) is asked only when the window is in use.
 pub fn system_reason(in_game: bool, runtime: impl FnOnce() -> bool, exclusive: bool) -> Option<&'static str> {
     if !in_game {
-        Some("Skin site opened in your browser. Open the downloaded .osk file to import it.")
+        Some("Skin site opened in your browser.")
     } else if !runtime() {
-        Some("WebView2 is not installed: the skin site opened in your browser. Open the downloaded .osk file to import it.")
+        Some("WebView2 is not installed: the skin site opened in your browser.")
     } else if exclusive {
-        Some("Exclusive fullscreen hides other windows: the skin site opened in your browser. Open the downloaded .osk file to import it.")
+        Some("Exclusive fullscreen hides other windows: the skin site opened in your browser.")
     } else {
         None
     }
@@ -195,6 +197,16 @@ pub fn downloads_dir(local_appdata: Option<&Path>) -> Option<PathBuf> {
 pub fn open_on(screen: crate::screen_flow::Screen) -> bool {
     use crate::screen_flow::Screen;
     matches!(screen, Screen::MainMenu | Screen::SongSelect)
+}
+
+/// What follows the "opened in your browser" line: the game picks the download up by itself, or (no Downloads folder to watch)
+/// the player drops the file on the game window.
+pub fn after_browser(watching: bool) -> &'static str {
+    if watching {
+        "Downloaded .osk and .osz files are imported by the game itself."
+    } else {
+        "Drop the downloaded .osk file on the game window to import it."
+    }
 }
 
 /// Opens `url` in the system browser.

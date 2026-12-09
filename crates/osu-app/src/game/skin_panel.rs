@@ -7,8 +7,6 @@ use crate::skin_browser as sb;
 use std::path::PathBuf;
 use winit::window::Fullscreen;
 
-const OSK: &str = "Open the downloaded .osk file to import it.";
-
 #[derive(Default)]
 pub struct State {
     #[cfg(windows)]
@@ -18,6 +16,8 @@ pub struct State {
     /// The exclusive fullscreen the window left so the browser window could show above it; put back when it closes.
     #[cfg(windows)]
     left_exclusive: Option<Fullscreen>,
+    /// Watches the Downloads folder while the system browser is in use (see [`sb::watch`]).
+    watcher: Option<sb::watch::Watcher>,
 }
 
 impl Game<'_, '_, '_> {
@@ -46,6 +46,15 @@ impl Game<'_, '_, '_> {
         if let Some(line) = sb::take_cleared() {
             self.say(line);
         }
+        if let Some(w) = &self.skin_panel.watcher {
+            let running = w.is_running();
+            for f in w.take_ready() {
+                crate::dropped::drop_file(f, &self.args);
+            }
+            if !running {
+                self.skin_panel.watcher = None;
+            }
+        }
         let ok = self.skin_screen_ok();
         #[cfg(windows)]
         if ok {
@@ -66,7 +75,7 @@ impl Game<'_, '_, '_> {
             if let Some(why) = failed {
                 crate::diag_warn!("skin browser: {why}");
                 match sb::fallback(true, was_open, ok) {
-                    sb::Fallback::SystemBrowser => self.system_browser(&format!("{why}: the skin site opened in your browser. {OSK}")),
+                    sb::Fallback::SystemBrowser => self.system_browser(&format!("{why}: the skin site opened in your browser.")),
                     sb::Fallback::SayLater => self.skin_panel.owed = Some(format!("{why}: use \"Browse skins\" again")),
                     sb::Fallback::Nothing => {}
                 }
@@ -89,8 +98,20 @@ impl Game<'_, '_, '_> {
     /// Queues the downloads the browser completed for the import worker, like dropped files.
     #[cfg(windows)]
     fn import_downloads(&mut self) {
-        for f in self.skin_panel.panel.iter().flat_map(|p| p.take_completed()) {
-            if crate::dropped::kind_of(&f) != crate::dropped::Kind::Other {
+        let name = |f: &std::path::Path| f.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let Some(panel) = &self.skin_panel.panel else { return };
+        let (started, completed, interrupted) = (panel.take_started(), panel.take_completed(), panel.take_interrupted());
+        // The browser's own download list is hidden, so the game says what it does with each file.
+        for f in started {
+            self.say(format!("Downloading {}", name(&f)));
+        }
+        for f in interrupted {
+            self.say(format!("Download of {} did not finish", name(&f)));
+        }
+        for f in completed {
+            if crate::dropped::kind_of(&f) == crate::dropped::Kind::Other {
+                self.say(format!("Downloaded {}: only .osk and .osz files are imported", name(&f)));
+            } else {
                 crate::dropped::drop_file(f, &self.args);
             }
         }
@@ -113,8 +134,19 @@ impl Game<'_, '_, '_> {
         }
     }
 
+    /// Opens the skin site in the system browser and watches Downloads, so the finished file is imported without the player opening
+    /// it (its owner may be osu! stable). `said`: the first half of the line (why the browser opened).
     fn system_browser(&mut self, said: &str) {
-        let line = sb::open_in_browser(sb::SKINS_URL).map_or_else(|e| e, |()| said.to_string());
+        // Watching starts first, so its look at the folder is before any download the browser can make.
+        if let Some(w) = &self.skin_panel.watcher
+            && w.is_running()
+        {
+            w.extend();
+        } else {
+            self.skin_panel.watcher = sb::watch::downloads_folder().and_then(sb::watch::Watcher::start);
+        }
+        let watching = self.skin_panel.watcher.is_some();
+        let line = sb::open_in_browser(sb::SKINS_URL).map_or_else(|e| e, |()| format!("{said} {}", sb::after_browser(watching)));
         self.say(line);
     }
 
@@ -143,13 +175,13 @@ impl Game<'_, '_, '_> {
         {
             let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
             let (Some(w), Some(profile), Some(downloads)) = (w, sb::user_data_dir(local.as_deref()), sb::downloads_dir(local.as_deref())) else {
-                return self.system_browser(&format!("The skin site opened in your browser. {OSK}"));
+                return self.system_browser("The skin site opened in your browser.");
             };
             let Some(hwnd) = crate::rawinput::window_id(&w) else {
                 if let Some(fs) = self.skin_panel.left_exclusive.take() {
                     w.set_fullscreen(Some(fs));
                 }
-                return self.system_browser(&format!("The skin site opened in your browser. {OSK}"));
+                return self.system_browser("The skin site opened in your browser.");
             };
             let monitor = w.current_monitor().map_or((0, 0, 1920, 1080), |m| (m.position().x, m.position().y, m.size().width, m.size().height));
             match sb::webview::Panel::open(hwnd, sb::centred(monitor, sb::window_size(monitor.2, monitor.3)), &profile, &downloads, sb::SKINS_URL) {
@@ -159,7 +191,7 @@ impl Game<'_, '_, '_> {
                     if let Some(fs) = self.skin_panel.left_exclusive.take() {
                         w.set_fullscreen(Some(fs));
                     }
-                    self.system_browser(&format!("The in-game browser did not start: the skin site opened in your browser. {OSK}"));
+                    self.system_browser("The in-game browser did not start: the skin site opened in your browser.");
                 }
             }
         }

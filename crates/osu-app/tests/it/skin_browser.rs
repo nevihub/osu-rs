@@ -68,7 +68,7 @@ fn the_window_opens_over_the_menus_only() {
 #[test]
 fn window_fallback_and_places() {
     assert_eq!(system_reason(true, || true, false), None);
-    assert!(system_reason(false, || true, false).is_some_and(|m| m.contains(".osk")));
+    assert!(system_reason(false, || true, false).is_some_and(|m| m.contains("browser") && !m.contains("Open the downloaded")));
     assert!(system_reason(true, || false, false).is_some_and(|m| m.contains("WebView2")));
     assert!(system_reason(true, || true, true).is_some_and(|m| m.contains("fullscreen")));
     // the runtime probe runs only when the window is in use
@@ -159,4 +159,65 @@ fn window_opens_closes_and_its_processes_exit() {
     unsafe {
         let _ = DestroyWindow(owner);
     }
+}
+
+#[test]
+fn only_finished_skin_and_beatmap_names_count() {
+    use osu_app::skin_browser::watch::counts;
+    for ok in ["a.osk", "B.OSZ", "skin (1).osk", "C:/Users/x/Downloads/2 - song.osz"] {
+        assert!(counts(Path::new(ok)), "{ok}");
+    }
+    for bad in ["a.osk.crdownload", "a.osk.part", "a.osz.tmp", "a.crdownload", "Unconfirmed 123.crdownload", "a.osk.download", "a.zip", "osk", "a.osk.opdownload", "notes.txt", ""] {
+        assert!(!counts(Path::new(bad)), "{bad}");
+    }
+}
+
+fn entry(name: &str, len: u64, t: u64) -> osu_app::skin_browser::watch::Entry {
+    (name.into(), len, Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(t)))
+}
+
+#[test]
+fn a_download_is_imported_once_after_its_size_holds_for_a_second() {
+    use osu_app::skin_browser::watch::{STABLE_FOR, Tracker};
+    use std::time::{Duration, Instant};
+    let t0 = Instant::now();
+    let mut tr = Tracker::new(&[entry("old.osk", 10, 1), entry("old.osz", 20, 1)]);
+    // already there: never imported, however long it sits
+    assert!(tr.observe(t0 + Duration::from_secs(10), &[entry("old.osk", 10, 1), entry("old.osz", 20, 1)]).is_empty());
+    // a partial name is ignored; the finished name appears and grows
+    assert!(tr.observe(t0, &[entry("new.osk.crdownload", 100, 5)]).is_empty());
+    assert!(tr.observe(t0 + STABLE_FOR * 3, &[entry("new.osk.crdownload", 100, 5)]).is_empty());
+    assert!(tr.observe(t0 + Duration::from_secs(4), &[entry("new.osk", 100, 6)]).is_empty(), "first sight");
+    assert!(tr.observe(t0 + Duration::from_millis(4500), &[entry("new.osk", 200, 6)]).is_empty(), "still growing: the wait restarts");
+    assert!(tr.observe(t0 + Duration::from_millis(5400), &[entry("new.osk", 200, 6)]).is_empty(), "stable for under a second");
+    let ready = tr.observe(t0 + Duration::from_millis(5500), &[entry("new.osk", 200, 6)]);
+    assert_eq!(ready, vec![std::path::PathBuf::from("new.osk")]);
+    // once only
+    assert!(tr.observe(t0 + Duration::from_secs(60), &[entry("new.osk", 200, 6)]).is_empty());
+    // an empty file never counts; a file the same name but changed since the start does
+    assert!(tr.observe(t0 + Duration::from_secs(70), &[entry("zero.osz", 0, 7)]).is_empty());
+    assert!(tr.observe(t0 + Duration::from_secs(80), &[entry("zero.osz", 0, 7)]).is_empty());
+    assert!(tr.observe(t0 + Duration::from_secs(80), &[entry("old.osk", 11, 9)]).is_empty(), "first sight of the changed file");
+    assert_eq!(tr.observe(t0 + Duration::from_secs(82), &[entry("old.osk", 11, 9)]).len(), 1, "an overwritten old name is new");
+}
+
+#[test]
+fn the_watcher_picks_up_a_file_that_appears_after_it_started() {
+    use osu_app::skin_browser::watch::Watcher;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("before.osk"), "x").unwrap();
+    let w = Watcher::start(tmp.path().to_path_buf()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(600)); // its first look at the folder
+    std::fs::write(tmp.path().join("after.osk"), "hello").unwrap();
+    std::fs::write(tmp.path().join("other.txt"), "hello").unwrap();
+    let mut got = Vec::new();
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        got.extend(w.take_ready());
+        if !got.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(got, vec![tmp.path().join("after.osk")]);
+    assert!(w.is_running());
 }

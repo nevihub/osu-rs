@@ -24,6 +24,9 @@ struct Shared {
     bounds: (i32, i32),
     /// Files the browser reported as completely downloaded, not yet taken.
     completed: Vec<PathBuf>,
+    /// Files whose download began / stopped short, not yet taken (the browser's own download list is hidden, the game says it).
+    started: Vec<PathBuf>,
+    interrupted: Vec<PathBuf>,
 }
 
 thread_local! {
@@ -147,6 +150,16 @@ impl Panel {
         std::mem::take(&mut self.shared.borrow_mut().completed)
     }
 
+    /// The files whose download began since the last call.
+    pub fn take_started(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.shared.borrow_mut().started)
+    }
+
+    /// The files whose download stopped short (cancelled or failed) since the last call.
+    pub fn take_interrupted(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.shared.borrow_mut().interrupted)
+    }
+
     /// Keeps the browser the size of the window; call it now and then.
     pub fn resize(&self) {
         let mut s = self.shared.borrow_mut();
@@ -245,22 +258,45 @@ fn setup(w: &Weakly, controller: &ICoreWebView2Controller, hwnd: HWND, downloads
             })),
             &mut token,
         )?;
-        // Downloads are left to the browser (they land in the folder set above); the game only hears when one is complete.
+        // Skins and maps open in whatever owns their file type (often osu! stable), so a link that launches another program is
+        // refused. `osu://` and the like arrive here, not in NavigationStarting. An older runtime lacks the event: logged.
+        match wv.cast::<ICoreWebView2_18>() {
+            Ok(wv18) => wv18.add_LaunchingExternalUriScheme(
+                &LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
+                    if let Some(args) = args {
+                        args.SetCancel(true)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?,
+            Err(e) => crate::diag_warn!("skin browser: cannot block external links on this WebView2 runtime: {e}"),
+        }
+        // Downloads land in the folder set above. The browser's own download list (whose "open file" runs the file's owner, often
+        // osu! stable) is hidden; the game says when one starts, stops short, or completes, and queues it for its own import.
         let wc = w.clone();
         wv.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
             &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };
+                args.SetHandled(true)?; // no flyout; the download itself goes on
+                let mut p = PWSTR::null();
+                args.ResultFilePath(&mut p)?;
+                if let Some(s) = wc.upgrade() {
+                    s.borrow_mut().started.push(PathBuf::from(text(p)));
+                }
                 let (wc, mut t) = (wc.clone(), 0i64);
                 args.DownloadOperation()?.add_StateChanged(
                     &StateChangedEventHandler::create(Box::new(move |op, _| {
                         let Some(op) = op else { return Ok(()) };
                         let mut state = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
                         op.State(&mut state)?;
-                        if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                        if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
                             let mut p = PWSTR::null();
                             op.ResultFilePath(&mut p)?;
+                            let path = PathBuf::from(text(p));
                             if let Some(s) = wc.upgrade() {
-                                s.borrow_mut().completed.push(PathBuf::from(text(p)));
+                                let mut s = s.borrow_mut();
+                                if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED { s.completed.push(path) } else { s.interrupted.push(path) }
                             }
                         }
                         Ok(())
