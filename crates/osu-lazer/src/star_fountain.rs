@@ -406,6 +406,21 @@ impl KiaiFountains {
     pub fn left_particles(&self) -> &[FallingParticle] {
         &self.left.particles
     }
+
+    /// The particle slots of the right fountain (tests).
+    pub fn right_particles(&self) -> &[FallingParticle] {
+        &self.right.particles
+    }
+
+    /// Whether the left spewer is spawning (`Active.Value`, tests).
+    pub fn left_active(&self) -> bool {
+        self.left.active
+    }
+
+    /// Whether the right spewer is spawning (`Active.Value`, tests).
+    pub fn right_active(&self) -> bool {
+        self.right.active
+    }
 }
 
 #[cfg(test)]

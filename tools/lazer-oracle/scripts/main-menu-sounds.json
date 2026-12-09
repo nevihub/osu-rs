@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "note": "main-menu: hover and click samples across the states. Top level: browse (button-default-select), play (button-play-select). Play submenu: multi (button-default-select, Multi state), playlists hovered only. Multi: ranked hovered, Escape back (back-to-top). Last: ranked clicked (button-daily-select) - with the oracle's dummy API reporting online it pushes the ranked intro, so nothing may follow it. Solo is not clicked (it pushes the song select); its sample is the same button-default-select browse/multi play. The exit button's click sample is covered by scripts/main-menu-exit.json.",
+  "events": [
+    { "t": 0, "type": "move", "x": 1700, "y": 900, "note": "pointer starts in an empty corner" },
+    { "t": 1000, "type": "move", "to": "OsuLogo", "note": "hover the logo" },
+    { "t": 1400, "type": "click", "button": "left", "note": "click the logo: osu-logo-select, TopLevel" },
+    { "t": 2000, "type": "move", "to": "MainMenuButton", "nth": 1, "note": "hover browse" },
+    { "t": 2200, "type": "click", "button": "left", "note": "click browse: button-default-select" },
+    { "t": 2600, "type": "move", "to": "MainMenuButton", "nth": 3, "note": "hover play" },
+    { "t": 2800, "type": "click", "button": "left", "note": "click play: button-play-select, Play state" },
+    { "t": 3400, "type": "move", "to": "MainMenuButton", "nth": 1, "note": "hover multi (present order in Play: playlists, multi, solo, back, settings)" },
+    { "t": 3600, "type": "click", "button": "left", "note": "click multi: button-default-select, Multi state" },
+    { "t": 4200, "type": "move", "to": "MainMenuButton", "nth": 0, "note": "hover ranked play (present order in Multi: ranked, lounge, back, settings)" },
+    { "t": 4600, "type": "key", "key": "Escape", "note": "Back from Multi: back-to-top via the back button, Play state" },
+    { "t": 5200, "type": "move", "to": "MainMenuButton", "nth": 0, "note": "hover playlists" },
+    { "t": 5400, "type": "key", "key": "Escape", "note": "Back from Play: back-to-top, TopLevel" },
+    { "t": 5900, "type": "move", "to": "MainMenuButton", "nth": 3, "note": "hover play again" },
+    { "t": 6100, "type": "click", "button": "left", "note": "click play again: button-play-select, Play state" },
+    { "t": 6600, "type": "move", "to": "MainMenuButton", "nth": 1, "note": "hover multi again" },
+    { "t": 6800, "type": "click", "button": "left", "note": "click multi again: button-default-select, Multi state" },
+    { "t": 7200, "type": "move", "to": "MainMenuButton", "nth": 0, "note": "hover ranked play again" },
+    { "t": 7400, "type": "click", "button": "left", "note": "click ranked: button-daily-select (last event: it pushes a screen)" }
+  ]
+}

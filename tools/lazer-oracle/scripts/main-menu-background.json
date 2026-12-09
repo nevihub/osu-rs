@@ -1,0 +1,12 @@
+{
+  // main-menu-bg: click the logo (TopLevel: the background dims to Gray(0.8) over 500 ms OutSine), Escape back
+  // (Initial: back to white), then click the logo again (TopLevel again).
+  "schema": 1,
+  "events": [
+    { "t": 1000, "type": "move", "to": "OsuLogo", "note": "hover the logo" },
+    { "t": 1400, "type": "click", "button": "left", "note": "TopLevel: background dims" },
+    { "t": 3300, "type": "key", "key": "Escape", "note": "back to Initial: background undims" },
+    { "t": 4600, "type": "move", "to": "OsuLogo", "note": "hover the logo again" },
+    { "t": 5000, "type": "click", "button": "left", "note": "TopLevel again: background dims again" }
+  ]
+}

@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -1090,6 +1090,24 @@ namespace LazerOracle
                         pauseAt = PauseAt ?? 1500;
                         pauseAction = () => ((osu.Framework.Bindables.Bindable<bool>)dimmable.IsBreakTime).Value = true;
                         RootDescription = $"DimmableBackground, DimLevel {dim}, IsBreakTime true at --pause-at";
+                        break;
+                    }
+
+                    case "menu-beat":
+                    {
+                        SetupMenuBeatTarget();
+                        break;
+                    }
+
+                    case "menu-cursor":
+                    {
+                        SetupMenuCursorTarget();
+                        break;
+                    }
+
+                    case "main-menu-bg":
+                    {
+                        SetupMainMenuBackgroundTarget();
                         break;
                     }
 

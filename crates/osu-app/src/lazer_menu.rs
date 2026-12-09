@@ -170,8 +170,10 @@ impl BackgroundFade {
 
     fn at(&self, now: f64) -> f32 {
         let t = ((now - self.start) / self.ms).clamp(0.0, 1.0);
-        let e = if self.sine { Easing::OutSine.apply(t) as f32 } else { t as f32 };
-        self.from + (self.to - self.from) * e
+        let e = if self.sine { Easing::OutSine.apply(t) } else { t };
+        // lazer: `FadeColour` mixes through linear space (osu-framework `Interpolation.ValueAt<Colour4>`)
+        let grey = |v: f32| Color4::new(v, v, v, 1.0);
+        osu_ui::colour::lerp_color4(e, grey(self.from), grey(self.to), 0.0, 1.0, |x| x).r
     }
 }
 
@@ -653,10 +655,16 @@ impl LazerMenu {
             self.tree.set_position(self.cursor, local);
         }
         self.drag.tick(self.now());
-        // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize` (re-read each frame, the setting is live)
-        self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_BASE_SCALE));
+        // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize` (re-read each frame, the setting is live),
+        // times the press shrink (`OnMouseDown` ScaleTo(0.9, 800, OutQuint), springing back on release)
+        self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_BASE_SCALE * self.drag.press_scale()));
         // `MenuCursorContainer.IsPresent` follows `ScreenshotManager.CursorVisibility`
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible && crate::screenshot::cursor_visible() { 1.0 } else { 0.0 });
+    }
+
+    /// The quad the menu cursor sprite draws now (the oracle cursor checks read it after a frame).
+    pub fn menu_cursor_quad(&self) -> Option<osu_render::UiQuad> {
+        osu_lazer::cursor::menu_cursor_quad(&self.tree, self.cursor)
     }
 
     /// The black of the whole game's fade after the goodbye started (`Game.FadeTo(0.01, 3000)`): the alpha to draw over everything.

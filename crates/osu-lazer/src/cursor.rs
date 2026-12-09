@@ -104,11 +104,16 @@ pub struct DragRotation {
     held: u32,
     /// the clock of the last `tick`
     last_tick: Option<f64>,
+    /// `MenuCursorContainer.OnMouseDown`: `activeCursor.Scale = Vector2.One`, then `ScaleTo(0.90f, 800, OutQuint)`;
+    /// on release `ScaleTo(1, 500, OutElastic)`. The host multiplies its cursor scale by this factor.
+    press_scale: f32,
+    press_anim: Option<(f64, f32, f32, f64, Easing)>,
+    last_held: u32,
 }
 
 impl Default for DragRotation {
     fn default() -> Self {
-        DragRotation { state: DragRotationState::NotDragging, position_mouse_down: Vec2::ZERO, last_move_position: Vec2::ZERO, held: 0, last_tick: None }
+        DragRotation { state: DragRotationState::NotDragging, position_mouse_down: Vec2::ZERO, last_move_position: Vec2::ZERO, held: 0, last_tick: None, press_scale: 1.0, press_anim: None, last_held: 0 }
     }
 }
 
@@ -122,6 +127,24 @@ impl DragRotation {
         let elapsed = self.last_tick.map_or(0.0, |l| (now - l).max(0.0));
         self.last_tick = Some(now);
         self.update(elapsed);
+        // the press shrink: a press seen since the last tick starts it (from 1, as lazer resets the scale first);
+        // the release springs back from wherever it had reached
+        if self.held > self.last_held {
+            self.press_scale = 1.0;
+            self.press_anim = Some((now, 1.0, 0.9, 800.0, Easing::OutQuint));
+        } else if self.held == 0 && self.last_held > 0 {
+            self.press_anim = Some((now, self.press_scale, 1.0, 500.0, Easing::OutElastic));
+        }
+        self.last_held = self.held;
+        if let Some((start, from, to, duration, easing)) = self.press_anim {
+            let x = ((now - start) / duration).clamp(0.0, 1.0);
+            self.press_scale = (f64::from(from) + (f64::from(to) - f64::from(from)) * easing.apply(x)) as f32;
+        }
+    }
+
+    /// The press animation's scale factor now (`OnMouseDown`/`OnMouseUp` above): 1 normally, 0.9 held down.
+    pub fn press_scale(&self) -> f32 {
+        self.press_scale
     }
 
     /// `MenuCursorContainer.Update`: the centre floats toward the pointer once it is more than 60 away. `elapsed` is the frame's ms.
@@ -173,6 +196,9 @@ impl DragRotation {
         if enabled && self.state != DragRotationState::Rotating {
             self.state = DragRotationState::DragStarted;
             self.position_mouse_down = pos;
+            // lazer: the high-frequency mouse position has `lastMovePosition` at the press point by now; without
+            // it the centre would float toward the stale last move (the origin before the first drag move)
+            self.last_move_position = pos;
         }
     }
 

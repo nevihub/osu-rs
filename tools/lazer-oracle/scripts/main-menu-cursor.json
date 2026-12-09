@@ -1,0 +1,14 @@
+{
+  // menu-cursor (target menu-cursor): move, press, a short move (no rotation under 80), a long move down (rotation
+  // faces the pointer: 24.3 degrees), a diagonal move (rotation -20.7), release (spring back to 0).
+  // Coordinates are window pixels at 1920x1080; distances in the cursor's own (UI) units are window * 768/1080.
+  "schema": 1,
+  "events": [
+    { "t": 100, "type": "move", "x": 600, "y": 400, "note": "move the cursor" },
+    { "t": 1000, "type": "mouse_down", "button": "left", "note": "press" },
+    { "t": 1200, "type": "move", "x": 600, "y": 500, "note": "71 UI units away: no rotation yet" },
+    { "t": 1400, "type": "move", "x": 600, "y": 720, "note": "227 UI units down: rotation 24.3" },
+    { "t": 1600, "type": "move", "x": 920, "y": 720, "note": "diagonal: rotation atan2(-dx, dy) + 24.3 = -20.7" },
+    { "t": 2000, "type": "mouse_up", "button": "left", "note": "release: spring back to 0" }
+  ]
+}
