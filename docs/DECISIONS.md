@@ -56,3 +56,6 @@ Settled decisions only, by date. Do not ask for these again. Where a line says r
 - Releases publish GitHub's signed draft, built by the release workflow from the tag. No local build upload.
 - Push `main` to origin after each checked merge.
 - Keys never press a dangerous dialog button (Enter, Space, 1-9): only the mouse hold deletes. A deliberate difference from lazer, which lets Enter press it.
+- Build the six lazer settings that had no feature behind them: Show FPS (lazer's FPS counter), disable the Windows key during gameplay, confine mouse cursor, cursor sensitivity, resolution, and use hardware acceleration. Hardware acceleration only affects video in lazer, and video is out of scope, so its toggle is shown like lazer's and changes nothing.
+- The game starts fullscreen (lazer starts windowed). A kept difference.
+- Song select's background blur defaults to off, like lazer. Saved settings are unchanged.
