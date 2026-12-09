@@ -270,6 +270,12 @@ pub(crate) struct App {
     map_skin: Option<Arc<crate::legacy::beatmap::MapSkin>>,
     /// The map's own `failsound` files (`BeatmapHitsounds` on).
     map_fail_sound: Vec<(String, Vec<u8>)>,
+    /// The three beatmap toggles this play was made with (`BeatmapSkins`, `BeatmapColours`, effective `BeatmapHitsounds`):
+    /// lazer binds them live to the play's skin container, so the window owner rebuilds a prepared play when they moved
+    /// after `Prepare` (see [`App::loader_toggles_changed`]).
+    built_skins: bool,
+    built_colours: bool,
+    built_hitsounds: bool,
     /// lazer's HUD, when this play draws it (Presentation=Lazer with an Argon or Triangles skin); its fonts live in the `Kit`.
     lazer_hud: Option<crate::lazer_hud::LazerHud>,
     /// lazer's playfield, when this play draws it (Presentation=Lazer with the Argon skin); its fonts live in the `Kit`.
@@ -798,6 +804,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     println!("startup: play prepared in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     crate::diag::load_stage("prepare_ms", started.elapsed().as_secs_f64() * 1000.0);
     crate::diag::load_stage("music_head_ms", music_load_started.elapsed().as_secs_f64() * 1000.0);
+    // The beatmap toggles this play is made with, for the loader's `Start` rebuild check (see `built_skins`).
+    let (built_skins, built_colours, built_hitsounds) = (crate::settings::beatmap_skins(), crate::settings::beatmap_colours(), settings.beatmap_hitsounds);
     let app = App {
         args,
         pf,
@@ -871,6 +879,9 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         legacy: None,
         map_skin,
         map_fail_sound,
+        built_skins,
+        built_colours,
+        built_hitsounds,
         lazer_hud: None,
         lazer_field: None,
         fountain_audio: Default::default(),
@@ -1563,7 +1574,7 @@ impl App {
         // stops the clock only after its 2.5 s), so the quick-retry key starts its hold there too.
         if code == keys.quick_retry && self.fail_sweep_live() {
             if !repeat {
-                self.retry_hold.press(self.clock_ms());
+                self.retry_hold.press(self.clock_ms(), crate::settings::hold_delay());
             }
             return;
         }
@@ -1609,7 +1620,7 @@ impl App {
             // at once (Confirm). Held down, a repeat does not start over.
             if live && crate::play_keys::pause_key_action(crate::settings::require_hold()) == crate::play_keys::PauseKeyAction::BeginHold {
                 if !repeat {
-                    self.pause_hold.press(self.clock_ms());
+                    self.pause_hold.press(self.clock_ms(), crate::settings::hold_delay());
                 }
                 return;
             }
@@ -1631,7 +1642,7 @@ impl App {
         }
         if code == keys.quick_retry {
             if !repeat && live {
-                self.retry_hold.press(self.clock_ms());
+                self.retry_hold.press(self.clock_ms(), crate::settings::hold_delay());
             }
             return;
         }
@@ -2082,7 +2093,7 @@ impl App {
                     self.restart();
                     self.close_menu();
                 }
-                Some(ResultsKey::RetryHold) => self.retry_hold.press(self.clock_ms()),
+                Some(ResultsKey::RetryHold) => self.retry_hold.press(self.clock_ms(), crate::settings::hold_delay()),
                 None => {}
             }
             return;
@@ -2208,6 +2219,12 @@ pub fn tick_retry_hold(retry_hold: &mut crate::play_keys::RetryHold, holdable: b
     }
 }
 
+/// Whether the loader's beatmap toggles now (`skins`, `colours`, effective `hitsounds`) differ from the triple a
+/// prepared play was made with: any one moved means the window owner makes the play again at `Start`.
+fn beatmap_toggles_differ(built: (bool, bool, bool), now: (bool, bool, bool)) -> bool {
+    built != now
+}
+
 /// lazer: `Player.PauseCooldownDuration`: the amount of gameplay time after a pause in which a second pause is refused.
 const PAUSE_COOLDOWN_MS: f64 = 1000.0;
 
@@ -2247,7 +2264,7 @@ fn hold_mouse_event(hud: Option<&crate::lazer_hud::LazerHud>, playing: bool, poi
     }
     if started.is_none() && !held.0 && !held.1 {
         *started = Some(button);
-        hold.press(now_ms);
+        hold.press(now_ms, crate::settings::hold_delay());
     }
     true
 }
@@ -2956,6 +2973,17 @@ impl App {
         self.results_handoff.take()
     }
 
+    /// Whether the loader's beatmap toggles (`BeatmapSkins`, `BeatmapColours`, `BeatmapHitsounds`) differ from the
+    /// ones this prepared play was made with.
+    // lazer: Player.load binds OsuSetting.BeatmapSkins / BeatmapColours / BeatmapHitsounds to the
+    // `BeatmapSkinProvidingContainer` (`config.BindWith`), so a toggle on the loader reaches the play live; ours is
+    // made once at `Prepare`, so the window owner makes it again at `Start` when this says they moved.
+    pub(crate) fn loader_toggles_changed(&self) -> bool {
+        let own = crate::settings::current();
+        let hitsounds = AudioSettings::load().with_overrides(own.positional, own.beatmap_hitsounds, own.first_combo_break).beatmap_hitsounds;
+        beatmap_toggles_differ((self.built_skins, self.built_colours, self.built_hitsounds), (crate::settings::beatmap_skins(), crate::settings::beatmap_colours(), hitsounds))
+    }
+
     /// The beatmap offset the loader's slider chose (ms): applied to this play and kept for the map.
     pub(crate) fn set_beatmap_offset(&mut self, ms: f64) {
         let ms = (ms * 10.0).round() / 10.0;
@@ -2976,6 +3004,20 @@ impl App {
             self.audio.pause();
         }
         self.release(kit);
+    }
+
+    /// [`App::abandon`] for a play replaced by one prepared after it (the loader's toggles changed): the map samples
+    /// stay loaded, because the replacement's were loaded after them and `end_play` unloads everything past the skin's.
+    pub(crate) fn abandon_keeping_samples(&mut self, kit: &mut Kit) {
+        if let Some(p) = self.sounds.as_mut() {
+            p.stop_all(&self.audio);
+        }
+        stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
+        self.sounds = None;
+        if let Some(r) = self.raw.take() {
+            r.set_window(0);
+            kit.raw = Some(r);
+        }
     }
 
     /// How the play ended, once it has.
@@ -3337,6 +3379,20 @@ impl App {
                     self.winit_event(InputKind::Move { cursor });
                 }
             }
+            // framework: `CursorInWindow` going false clears hover in every tree the window feeds (the replay
+            // overlay's always, the play menus' while an overlay is up, as their CursorMoved arms above)
+            WindowEvent::CursorLeft { .. } => {
+                if let Some(m) = self.replay_menus.as_mut() {
+                    m.mouse_leave();
+                }
+                if self.screen != PlayPhase::Play
+                    && !self.resume_wait
+                    && self.lazer_overlay_up()
+                    && let Some(m) = self.lazer_play.as_mut()
+                {
+                    m.mouse_leave();
+                }
+            }
             // lazer: Screens/Play/GameplayScrollWheelHandling. While the gameplay clock is paused the wheel adjusts the volume; while it runs it
             // does too, unless `MouseDisableWheel` is on (then the scroll is swallowed; Alt+scroll was taken by the global handler already).
             WindowEvent::MouseWheel { delta, .. } if matches!(self.screen, PlayPhase::Play | PlayPhase::Pause | PlayPhase::Fail) => {
@@ -3690,7 +3746,7 @@ fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
 
 #[cfg(test)]
 mod restart_tests {
-    use super::{fail_sweep_live_at, overlay_retry_key, pause_cooldown_active_at, results_due, results_key, scorable_after_restart, skin_reusable, tick_retry_hold, PlayPhase, ResultsKey, RESULTS_OPEN_MS};
+    use super::{beatmap_toggles_differ, fail_sweep_live_at, overlay_retry_key, pause_cooldown_active_at, results_due, results_key, scorable_after_restart, skin_reusable, tick_retry_hold, PlayPhase, ResultsKey, RESULTS_OPEN_MS};
     use std::time::Duration;
     use crate::settings::Controls;
     use winit::keyboard::KeyCode;
@@ -3780,11 +3836,23 @@ mod restart_tests {
         assert!(!fail_sweep_live_at(PlayPhase::Play, Some(ms(10))));
         // the hold fires through `tick_retry_hold` while the sweep is live, and is dropped when it is not
         let mut hold = crate::play_keys::RetryHold::default();
-        hold.press(0.0);
+        hold.press(0.0, crate::settings::hold_delay());
         assert!(tick_retry_hold(&mut hold, true, crate::settings::hold_delay() + 1.0));
-        hold.press(0.0);
+        hold.press(0.0, crate::settings::hold_delay());
         assert!(!tick_retry_hold(&mut hold, false, 10_000.0));
         assert!(!hold.active());
+    }
+
+    /// lazer: Player binds `BeatmapSkins` / `BeatmapColours` / `BeatmapHitsounds` live to the play's skin container:
+    /// a play prepared at `Prepare` with any of them different from now is made again at `Start`.
+    #[test]
+    fn any_moved_beatmap_toggle_remakes_the_prepared_play() {
+        let built = (true, true, true);
+        assert!(!beatmap_toggles_differ(built, built), "nothing moved: the prepared play stands");
+        assert!(beatmap_toggles_differ(built, (false, true, true)), "BeatmapSkins moved");
+        assert!(beatmap_toggles_differ(built, (true, false, true)), "BeatmapColours moved");
+        assert!(beatmap_toggles_differ(built, (true, true, false)), "BeatmapHitsounds moved");
+        assert!(beatmap_toggles_differ((false, false, false), built), "toggles turned on after Prepare count too");
     }
 
     #[test]

@@ -36,7 +36,7 @@ fn ours_pause_at(require_hold: bool) -> f64 {
     match pause_key_action(require_hold) {
         PauseKeyAction::Immediate => PRESS_AT,
         PauseKeyAction::BeginHold => {
-            hold.press(PRESS_AT);
+            hold.press(PRESS_AT, HOLD_MS);
             let mut t = PRESS_AT;
             while !hold.fired_with(t, HOLD_MS) {
                 t += 4.0;

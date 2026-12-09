@@ -58,6 +58,11 @@ impl ReplayMenus {
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
 
+    /// The cursor left the window: hover clears (framework: `UserInputManager.HandleHoverEvents` with `CursorInWindow` false).
+    pub fn mouse_leave(&mut self) {
+        self.inputs.push(Input::CursorLeft);
+    }
+
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
         self.inputs.push(Input::MouseButton(b, down));
     }
@@ -106,6 +111,21 @@ mod tests {
 
     fn message() -> ReplayMessage {
         ReplayMessage { username: "autoplay".into(), title: "Artist - Title [Insane]".into(), date: "7 December 2026 8:05 PM".into() }
+    }
+
+    /// The cursor leaving the window (winit `CursorLeft`) reaches the framework input: hover clears
+    /// (framework: `UserInputManager.HandleHoverEvents` with `CursorInWindow` false).
+    #[test]
+    fn the_cursor_leaving_clears_hover() {
+        let mut m = ReplayMenus::new(FontStore::new(100.0), Path::new("no-such-assets"), [1366.0, 768.0], &message(), true);
+        m.frame(Some(60.0));
+        m.mouse_move(100.0, 100.0);
+        m.frame(Some(60.0));
+        assert!(m.input.state.cursor_in_window, "the cursor is in the window after a move");
+        m.mouse_leave();
+        m.frame(Some(60.0));
+        assert!(!m.input.state.cursor_in_window, "the cursor left the window");
+        assert!(m.input.hovered().is_empty(), "nothing stays hovered after the cursor left: {:?}", m.input.hovered());
     }
 
     #[test]

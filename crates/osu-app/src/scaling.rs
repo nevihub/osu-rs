@@ -72,10 +72,12 @@ pub fn overlays_unscaled() -> bool {
     ss::mode() == ss::ScalingMode::ExcludeOverlays && osu_render::view_state().view.is_some()
 }
 
-/// A copy of a pointer move, for the overlays to see in window pixels when the screens' event is remapped.
+/// A copy of a pointer move (or the cursor leaving, which has no position to remap), for the overlays to see in
+/// window pixels when the screens' event is remapped.
 pub fn copy_pointer(event: &WindowEvent) -> Option<WindowEvent> {
     match event {
         WindowEvent::CursorMoved { device_id, position } => Some(WindowEvent::CursorMoved { device_id: *device_id, position: *position }),
+        WindowEvent::CursorLeft { device_id } => Some(WindowEvent::CursorLeft { device_id: *device_id }),
         _ => None,
     }
 }
@@ -136,6 +138,16 @@ mod tests {
         assert_eq!(radius(ss::ScalingMode::Everything, rect), 10.0);
         assert_eq!(radius(ss::ScalingMode::ExcludeOverlays, rect), 10.0 * 0.9375);
         assert_eq!(radius(ss::ScalingMode::Everything, None), 0.0, "a frame that fills the window is not masked");
+    }
+
+    #[test]
+    fn the_cursor_leaving_is_copied_for_the_overlays_too() {
+        // `ExcludeOverlays`: the overlays see the window's pointer (copy_pointer), the screens the remapped one; a
+        // leave has no position to remap, so both copies are the leave itself.
+        let id = winit::event::DeviceId::dummy();
+        let left = WindowEvent::CursorLeft { device_id: id };
+        assert!(matches!(copy_pointer(&left), Some(WindowEvent::CursorLeft { .. })), "the overlays never hear the cursor left");
+        assert!(matches!(remap_with(left, Some([20.0, 10.0, 400.0, 300.0])), WindowEvent::CursorLeft { .. }));
     }
 
     #[test]

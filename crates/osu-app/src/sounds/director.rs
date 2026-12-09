@@ -14,7 +14,8 @@
 //!   goes to 1 over 300 ms when spinning starts and to 0 over 240 ms when it stops, the volume snaps to 0 when the
 //!   spinner is judged (the hit state clears the children's transforms) and the loop stops 240 ms after, and the frequency follows the spin progress (`DrawableSpinner.Update`).
 //! - The combo break sound plays when the combo drops to 0 from more than 20, or the first time it drops at all
-//!   when `AlwaysPlayFirstComboBreak` is on (`ComboEffects`).
+//!   when `AlwaysPlayFirstComboBreak` is on (`ComboEffects`); while the judge catches up (samples disabled) the
+//!   break is noted but not played, and rewinding before the first break's time (or a seek) makes the next one first again.
 //! - While play is paused, loops are stopped (`PausableSkinnableSound.SamplePlaybackDisabledChanged`); one-shots
 //!   already started play out.
 
@@ -154,7 +155,8 @@ pub struct Director {
     /// Objects with a running loop.
     running: Vec<u32>,
     combo: u32,
-    first_break_done: bool,
+    /// lazer: `ComboEffects.firstBreakTime`.
+    first_break_time: Option<f64>,
     last_time: f64,
     /// Judgements that named a part the map does not have (a bug if not 0).
     pub unmatched: u32,
@@ -194,7 +196,7 @@ impl Director {
             spins: vec![Spin::default(); n],
             running: Vec::with_capacity(8),
             combo: 0,
-            first_break_done: false,
+            first_break_time: None,
             last_time: f64::NEG_INFINITY,
             unmatched: 0,
         }
@@ -231,7 +233,7 @@ impl Director {
         self.free_balances.clear();
         self.spins.iter_mut().for_each(|s| *s = Spin::default());
         self.combo = 0;
-        self.first_break_done = false;
+        self.first_break_time = None;
         self.last_time = time;
     }
 
@@ -248,7 +250,7 @@ impl Director {
                 self.judged(time, j, judge, out);
             }
             // lazer: ComboEffects uses SkinnableSound for combo breaks.
-            self.combo_result(time, j.combo, out);
+            self.combo_result(time, j.combo, samples_disabled, out);
         }
         self.update_spinners(time, dt, judge, raised, out, samples_disabled);
         self.update_sliders(time, judge, raised, out, samples_disabled);
@@ -288,12 +290,22 @@ impl Director {
     }
 
     /// lazer: `ComboEffects.onComboChange`, fed with the combo the score processor holds after each result.
-    fn combo_result(&mut self, time: f64, new: u32, out: &mut Vec<TimedSound>) {
+    /// `samples_disabled` is the judge catching up (or a seek's passes): the break is noted as the first one
+    /// but not played, as lazer's `onComboChange` under `SamplePlaybackDisabled` does. A seek resets the flag
+    /// outright ([`Director::reset`]); rewinding before the first break's time clears it here.
+    fn combo_result(&mut self, time: f64, new: u32, samples_disabled: bool, out: &mut Vec<TimedSound>) {
+        // lazer: ComboEffects.onComboChange: `if (gameplayClock.CurrentTime < firstBreakTime) firstBreakTime = null;`
+        if self.first_break_time.is_some_and(|t| time < t) {
+            self.first_break_time = None;
+        }
         let old = self.combo;
         self.combo = new;
-        if old != new && new == 0 && (old > COMBO_BREAK_ABOVE || (self.plan.always_play_first_combo_break && !self.first_break_done)) {
-            self.first_break_done = true;
-            if let Some(c) = self.plan.combo_break {
+        if old != new && new == 0 && (old > COMBO_BREAK_ABOVE || (self.plan.always_play_first_combo_break && self.first_break_time.is_none())) {
+            self.first_break_time = Some(time);
+            // lazer: ComboEffects.onComboChange: `if (samplePlaybackDisabler?.SamplePlaybackDisabled.Value == true) return;`
+            if !samples_disabled
+                && let Some(c) = self.plan.combo_break
+            {
                 out.push(TimedSound { time, event: SoundEvent::Shot { cue: c } });
             }
         }
@@ -467,5 +479,107 @@ impl Director {
                 out.push(TimedSound { time, event: SoundEvent::LoopSet { key, volume, balance: 0.0, ratio } });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sounds::plan::{Cue, CueKind, ObjectCues, Outcome, PlanStats};
+    use osu_judge::{HitResult, JudgementScore};
+
+    /// A map of three circles and a plan whose only cue (0) is the combo break sound.
+    fn director(always_first: bool) -> (Director, Judge) {
+        let map = Arc::new(osu_core::load_playable(
+            b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0\n256,192,2000,1,0\n256,192,3000,1,0\n",
+            &osu_core::Mods::none(),
+        ).unwrap());
+        let plan = Arc::new(SoundPlan {
+            cues: vec![Cue { kind: CueKind::ComboBreak, outcome: Outcome::NotFound, file: None, lookup: "Gameplay/combobreak".into(), volume: 1.0, balance: 0.0 }],
+            files: Vec::new(),
+            objects: (0..3).map(|_| ObjectCues::default()).collect(),
+            combo_break: Some(0),
+            positional: 0.0,
+            hitsound: 1.0,
+            always_play_first_combo_break: always_first,
+            spinner_frequency_modulate: false,
+            stats: PlanStats::default(),
+        });
+        let judge = Judge::new(Arc::clone(&map));
+        (Director::new(map, plan), judge)
+    }
+
+    fn judgement(index: usize, result: HitResult, combo: u32) -> Judgement {
+        Judgement {
+            index,
+            nested: None,
+            nested_index: None,
+            time: 0.0,
+            end_time: 0.0,
+            time_offset: 0.0,
+            result,
+            max_result: result,
+            total_score: 0,
+            combo,
+            health_before: 0.0,
+            health_change: 0.0,
+            health: 0.0,
+            gameplay_rate: 1.0,
+            position: None,
+            score: JudgementScore::default(),
+        }
+    }
+
+    fn breaks(out: &[TimedSound]) -> usize {
+        out.iter().filter(|s| s.event == SoundEvent::Shot { cue: 0 }).count()
+    }
+
+    /// lazer: ComboEffects.onComboChange does not play while sample playback is disabled (the judge catching up,
+    /// Player.updateSampleDisabledState), but the break still counts as the first one.
+    #[test]
+    fn a_break_during_catchup_is_not_played_but_counts_as_first() {
+        let (mut d, judge) = director(true);
+        let mut out = Vec::new();
+        // a live small combo builds, then breaks: the first break plays (AlwaysPlayFirstComboBreak)
+        d.on_pass(100.0, &judge, &[judgement(0, HitResult::Great, 5)], &mut out, false);
+        d.on_pass(200.0, &judge, &[judgement(1, HitResult::Miss, 0)], &mut out, false);
+        assert_eq!(breaks(&out), 1, "the live first break plays");
+        out.clear();
+        // catch-up (samples disabled): a combo of 30 breaks without a sound
+        d.on_pass(300.0, &judge, &[judgement(1, HitResult::Great, 30)], &mut out, true);
+        d.on_pass(400.0, &judge, &[judgement(2, HitResult::Miss, 0)], &mut out, true);
+        assert_eq!(breaks(&out), 0, "no combo-break sound while catching up: {out:?}");
+        out.clear();
+        // live again: a small combo breaks, but the first break is spent (even though it was silent)
+        d.on_pass(500.0, &judge, &[judgement(2, HitResult::Great, 3)], &mut out, false);
+        d.on_pass(600.0, &judge, &[judgement(2, HitResult::Miss, 0)], &mut out, false);
+        assert_eq!(breaks(&out), 0, "the silent catch-up break was the first break");
+        out.clear();
+        // a big combo still breaks out loud
+        d.on_pass(700.0, &judge, &[judgement(2, HitResult::Great, 25)], &mut out, false);
+        d.on_pass(800.0, &judge, &[judgement(2, HitResult::Miss, 0)], &mut out, false);
+        assert_eq!(breaks(&out), 1, "combo over 20 always breaks out loud");
+    }
+
+    /// lazer: ComboEffects.onComboChange clears `firstBreakTime` when the clock is before it (rewinding), and a
+    /// seek (Director::reset) starts the first-break flag afresh.
+    #[test]
+    fn rewinding_before_the_first_break_and_seeking_reset_it() {
+        let (mut d, judge) = director(true);
+        let mut out = Vec::new();
+        d.on_pass(900.0, &judge, &[judgement(0, HitResult::Great, 5)], &mut out, false);
+        d.on_pass(1000.0, &judge, &[judgement(1, HitResult::Miss, 0)], &mut out, false);
+        assert_eq!(breaks(&out), 1, "the first break at 1000 plays");
+        out.clear();
+        // rewound to before 1000: the next break is the first again
+        d.on_pass(400.0, &judge, &[judgement(1, HitResult::Great, 4)], &mut out, false);
+        d.on_pass(500.0, &judge, &[judgement(2, HitResult::Miss, 0)], &mut out, false);
+        assert_eq!(breaks(&out), 1, "rewinding before the first break time makes the next break the first again");
+        out.clear();
+        // a seek resets it too
+        d.reset(0.0, &mut out);
+        d.on_pass(100.0, &judge, &[judgement(0, HitResult::Great, 2)], &mut out, false);
+        d.on_pass(200.0, &judge, &[judgement(1, HitResult::Miss, 0)], &mut out, false);
+        assert_eq!(breaks(&out), 1, "after a seek the next small break is the first again");
     }
 }

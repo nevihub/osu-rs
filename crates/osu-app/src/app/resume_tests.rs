@@ -84,6 +84,9 @@ fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
         legacy: None,
         map_skin: None,
         map_fail_sound: Vec::new(),
+        built_skins: true,
+        built_colours: true,
+        built_hitsounds: true,
         lazer_hud: None,
         lazer_field: None,
         fountain_audio: Default::default(),
@@ -692,8 +695,8 @@ fn quick_retry_reaches_the_hold_during_the_fail_sweep_through_the_lazer_overlay(
 #[test]
 fn focus_loss_releases_holds_ctrl_and_the_replay_fast_forward() {
     let (mut app, _dev) = test_app();
-    app.retry_hold.press(0.0);
-    app.pause_hold.press(0.0);
+    app.retry_hold.press(0.0, crate::settings::hold_delay());
+    app.pause_hold.press(0.0, crate::settings::hold_delay());
     app.ctrl = true;
     app.alt = true;
     app.before_fast_forward = Some(1.25);

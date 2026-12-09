@@ -229,6 +229,11 @@ impl LazerListing {
         self.inputs.push(Input::MouseMove(v2(p[0], p[1])));
     }
 
+    /// The cursor left the window: hover clears (framework: `UserInputManager.HandleHoverEvents` with `CursorInWindow` false).
+    pub fn mouse_leave(&mut self) {
+        self.inputs.push(Input::CursorLeft);
+    }
+
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
         self.inputs.push(Input::MouseButton(b, down));
     }
@@ -518,6 +523,12 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
                 h.pointer = p;
                 l.mouse_move(p);
                 true
+            }
+            WindowEvent::CursorLeft { .. } => {
+                l.mouse_leave();
+                // not used up: the screen under the overlay hears the cursor leave too (framework `HandleHoverEvents`
+                // follows `CursorInWindow` for every input manager), so its hover does not come back stale on close
+                false
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if let Some(b) = ui_button(*button) {

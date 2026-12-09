@@ -53,12 +53,13 @@ pub fn pause_key_action(require_hold: bool) -> PauseKeyAction {
 }
 
 impl RetryHold {
-    /// The key went down (a repeat is the caller's to ignore).
+    /// The key went down (a repeat is the caller's to ignore), with the player's own hold time (`UIHoldActivationDelay`).
     // lazer: HoldToConfirmContainer.BeginConfirm: `TransformBindableTo(progress, 1, delay * (1 - progress), Easing.Out)` replaces the
-    // drain's transforms, so a press during the release's black or fade-out goes on from the level it has reached.
-    pub fn press(&mut self, now: f64) {
+    // drain's transforms, so a press during the release's black or fade-out goes on from the level it has reached,
+    // measured over the player's delay, not the fixed default.
+    pub fn press(&mut self, now: f64, hold_ms: f64) {
         if !matches!(self, RetryHold::Holding { .. }) {
-            let from = self.progress_with(now, RETRY_HOLD_MS);
+            let from = self.progress_with(now, hold_ms);
             *self = RetryHold::Holding { since: now, from };
         }
     }
@@ -264,11 +265,11 @@ mod tests {
     #[test]
     fn a_press_during_the_release_drain_goes_on_from_the_level_reached() {
         let mut h = RetryHold::default();
-        h.press(0.0);
+        h.press(0.0, RETRY_HOLD_MS);
         h.release_with(100.0, 200.0);
         let at_release = h.progress_with(100.0, 200.0);
         // still inside the 200 ms of black after the release: the level is where it was
-        h.press(250.0);
+        h.press(250.0, RETRY_HOLD_MS);
         assert!((h.progress_with(250.0, 200.0) - at_release).abs() < 1e-9);
         assert!(matches!(h, RetryHold::Holding { from, .. } if (from - at_release).abs() < 1e-9));
         // the rest takes `delay * (1 - progress)`, not the whole delay
@@ -277,16 +278,16 @@ mod tests {
         assert!(h.fired_with(250.0 + rest, 200.0));
         // pressed halfway down the fade-out: starts from the faded level
         let mut h = RetryHold::default();
-        h.press(0.0);
+        h.press(0.0, RETRY_HOLD_MS);
         h.release_with(100.0, 200.0);
         let mid = 100.0 + RETRY_RELEASE_HOLD_MS + RETRY_FADE_OUT_MS / 2.0;
         let level = h.progress_with(mid, 200.0);
         assert!(level > 0.0 && level < h.progress_with(100.0, 200.0));
-        h.press(mid);
+        h.press(mid, RETRY_HOLD_MS);
         assert!((h.progress_with(mid, 200.0) - level).abs() < 1e-9);
         // a fresh press from idle still takes the whole delay
         let mut h = RetryHold::default();
-        h.press(0.0);
+        h.press(0.0, RETRY_HOLD_MS);
         assert!(!h.fired_with(199.0, 200.0));
         assert!(h.fired_with(200.0, 200.0));
     }
@@ -296,20 +297,41 @@ mod tests {
     #[test]
     fn the_players_own_hold_time_is_used() {
         let mut h = RetryHold::default();
-        h.press(0.0);
+        h.press(0.0, RETRY_HOLD_MS);
         assert!((h.progress_with(100.0, 400.0) - 0.4375).abs() < 1e-12);
         assert!(!h.fired_with(399.0, 400.0));
         assert!(h.fired_with(400.0, 400.0));
         let mut z = RetryHold::default();
-        z.press(10.0);
+        z.press(10.0, 0.0);
         assert_eq!(z.progress_with(10.0, 0.0), 1.0);
         assert!(z.fired_with(10.0, 0.0), "a delay of 0 fires at once");
+    }
+
+    // lazer: HoldToConfirmContainer.BeginConfirm transforms to 1 over `UIHoldActivationDelay * (1 - progress)`: the
+    // re-press continues from the level the player's own delay (400 here, not the 200 default) had reached.
+    #[test]
+    fn a_repress_continues_from_the_level_the_players_delay_reached() {
+        let mut h = RetryHold::default();
+        h.press(0.0, 400.0);
+        h.release_with(100.0, 400.0);
+        let level = h.progress_with(100.0, 400.0);
+        assert!((level - 0.4375).abs() < 1e-12, "ease_out(100/400) is 0.4375, got {level}");
+        h.press(100.0, 400.0);
+        assert!(
+            (h.progress_with(100.0, 400.0) - level).abs() < 1e-12,
+            "the re-press starts at {}, not the level the fixed 200 ms reached",
+            h.progress_with(100.0, 400.0)
+        );
+        // and the rest takes the player's delay scaled by what is left, not the fixed one
+        let rest = 400.0 * (1.0 - level);
+        assert!(!h.fired_with(100.0 + rest - 1.0, 400.0));
+        assert!(h.fired_with(100.0 + rest, 400.0));
     }
 
     #[test]
     fn a_hold_fires_after_the_delay_and_not_before() {
         let mut h = RetryHold::default();
-        h.press(1000.0);
+        h.press(1000.0, RETRY_HOLD_MS);
         assert!(!h.fired(1100.0));
         assert!(!h.fired(1199.9));
         assert!(h.fired(1200.0));
@@ -320,7 +342,7 @@ mod tests {
     #[test]
     fn the_fade_follows_the_ease_out_curve() {
         let mut h = RetryHold::default();
-        h.press(0.0);
+        h.press(0.0, RETRY_HOLD_MS);
         assert_eq!(h.progress(0.0), 0.0);
         // Easing.Out at half time is 0.75.
         assert!((h.progress(100.0) - 0.75).abs() < 1e-12);
@@ -330,7 +352,7 @@ mod tests {
     #[test]
     fn letting_go_early_cancels_and_the_fade_goes_out_later() {
         let mut h = RetryHold::default();
-        h.press(0.0);
+        h.press(0.0, RETRY_HOLD_MS);
         h.release(100.0);
         assert!(!h.fired(150.0), "no restart after an early release");
         // It stays for 200 ms, then fades out over 200 ms.
@@ -346,8 +368,8 @@ mod tests {
         let mut h = RetryHold::default();
         h.release(5.0);
         assert!(!h.active());
-        h.press(0.0);
-        h.press(50.0);
+        h.press(0.0, RETRY_HOLD_MS);
+        h.press(50.0, RETRY_HOLD_MS);
         assert!(h.fired(200.0), "a second press does not restart the hold");
     }
 

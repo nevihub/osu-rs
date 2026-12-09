@@ -413,6 +413,12 @@ impl LazerMenu {
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
 
+    /// The cursor left the window: hover clears and the cursor sprite hides (framework: `CursorInWindow` false).
+    pub fn mouse_leave(&mut self) {
+        self.mouse = None;
+        self.inputs.push(Input::CursorLeft);
+    }
+
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
         if let Some(m) = self.mouse {
             let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);

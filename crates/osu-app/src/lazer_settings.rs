@@ -195,7 +195,7 @@ pub fn apply_change_with_devices(
 }
 
 /// What lazer's own `game.ini` holds for the sound settings the overlay can override (read once: the file is lazer's, read only).
-fn lazer_audio() -> AudioSettings {
+pub(crate) fn lazer_audio() -> AudioSettings {
     static BASE: OnceLock<AudioSettings> = OnceLock::new();
     *BASE.get_or_init(AudioSettings::load)
 }
@@ -661,6 +661,11 @@ impl LazerSettings {
         self.inputs.push(Input::MouseMove(v2(p[0], p[1])));
     }
 
+    /// The cursor left the window: hover clears (framework: `UserInputManager.HandleHoverEvents` with `CursorInWindow` false).
+    pub fn mouse_leave(&mut self) {
+        self.inputs.push(Input::CursorLeft);
+    }
+
     /// A press outside the panel closes it (lazer: the dismiss container); it does not reach the screen below.
     pub fn mouse_button(&mut self, b: MouseButton, down: bool, at: [f32; 2]) {
         if down && b == MouseButton::Left && !self.panel.contains(&self.tree, v2(at[0], at[1])) {
@@ -1013,6 +1018,12 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
                 h.pointer = p;
                 l.mouse_move(p);
                 true
+            }
+            WindowEvent::CursorLeft { .. } => {
+                l.mouse_leave();
+                // not used up: the screen under the overlay hears the cursor leave too (framework `HandleHoverEvents`
+                // follows `CursorInWindow` for every input manager), so its hover does not come back stale on close
+                false
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if let Some(b) = ui_button(*button) {

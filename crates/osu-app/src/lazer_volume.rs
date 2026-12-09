@@ -96,6 +96,11 @@ impl LazerVolume {
         set_scaling(&mut self.tree, n, size);
     }
 
+    /// The cursor left the window: hover clears (framework: `UserInputManager.HandleHoverEvents` with `CursorInWindow` false).
+    pub fn mouse_leave(&mut self) {
+        self.inputs.push(Input::CursorLeft);
+    }
+
     /// One frame: the settings the panel changed, the pointer, the clock, and what the meters changed.
     fn frame(&mut self) {
         let t = self.now();
@@ -252,6 +257,14 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
             crate::hub::with(|h| {
                 if let Some(v) = h.lazer_volume.as_mut().filter(|v| v.present()) {
                     v.inputs.push(Input::MouseMove(v2(position.x as f32, position.y as f32)));
+                }
+            });
+            false
+        }
+        WindowEvent::CursorLeft { .. } => {
+            crate::hub::with(|h| {
+                if let Some(v) = h.lazer_volume.as_mut().filter(|v| v.present()) {
+                    v.mouse_leave();
                 }
             });
             false

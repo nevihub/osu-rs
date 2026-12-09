@@ -551,6 +551,12 @@ pub fn route(event: &WindowEvent) -> bool {
                 ui.inputs.push(Input::MouseMove(v2(position.x as f32, position.y as f32)));
                 false
             }
+            // framework: `CursorInWindow` false clears hover, so a toast the cursor left the window from dismisses on time
+            // (`NotificationOverlayToastTray.scheduleDismissal` waits while one is hovered)
+            WindowEvent::CursorLeft { .. } => {
+                ui.inputs.push(Input::CursorLeft);
+                false
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let b = match button {
                     WinMouseButton::Left => MouseButton::Left,

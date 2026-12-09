@@ -844,6 +844,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             disable_clicks: settings.disable_mouse_buttons,
             beatmap_colours: settings.beatmap_colours,
             beatmap_skins: settings.beatmap_skins,
+            // lazer: PlayerSettings/AudioSettings.cs binds the checkbox to `OsuSetting.BeatmapHitsounds` (ours: the setting, else lazer's game.ini)
+            beatmap_hitsounds: settings.beatmap_hitsounds.unwrap_or_else(|| crate::lazer_settings::lazer_audio().beatmap_hitsounds),
             offset,
             ..Default::default()
         };
@@ -1178,6 +1180,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             LoaderAction::BeatmapColours(b) => {
                 crate::settings::update_live(|s| s.beatmap_colours = b);
             }
+            LoaderAction::BeatmapHitsounds(b) => {
+                crate::settings::update_live(|s| s.beatmap_hitsounds = Some(b));
+            }
             LoaderAction::DisableClicks(b) => {
                 crate::settings::update_live(|s| s.disable_mouse_buttons = b);
             }
@@ -1283,7 +1288,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if code == crate::keys::active().quick_retry && self.screens.screen() == Shown::Results && self.flow.results.as_ref().is_some_and(|r| r.has_hotkey_retry()) {
             let now = self.start.elapsed().as_secs_f64() * 1000.0;
             if event.state == ElementState::Pressed {
-                self.retry_hold.press(now);
+                self.retry_hold.press(now, crate::settings::hold_delay());
             } else {
                 self.retry_hold.release_with(now, crate::settings::hold_delay());
             }
@@ -2548,6 +2553,25 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     if !open && on_select {
                         l.host.mouse_move(self.cursor[0], self.cursor[1]);
                     }
+                }
+            }
+            // framework: `CursorInWindow` going false clears hover in every tree the window feeds, as the
+            // CursorMoved arm above feeds them (the loader's and results' own screens included)
+            WindowEvent::CursorLeft { .. } => {
+                let on_select = matches!(self.screens.screen(), Shown::SongSelect | Shown::Intro);
+                if let Some(m) = self.lazer_menu.as_mut().filter(|_| !on_select) {
+                    m.mouse_leave();
+                }
+                if let Some(run) = self.flow.loader.as_mut() {
+                    run.mouse_leave();
+                }
+                if let Some(run) = self.flow.results.as_mut() {
+                    run.mouse_leave();
+                }
+                if on_select
+                    && let Some(l) = self.lazer.as_mut()
+                {
+                    l.host.mouse_leave();
                 }
             }
             WindowEvent::Focused(active) => {

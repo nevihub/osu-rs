@@ -1111,6 +1111,25 @@ impl Game<'_, '_, '_> {
             // The loader pushed the play: the window goes to it.
             Some(Build::Start) => {
                 let Some(mut play) = self.pending.take() else { return };
+                // lazer: Player binds BeatmapSkins / BeatmapColours / BeatmapHitsounds live, so a toggle on the loader
+                // after `Prepare` still reaches the play; ours was made at `Prepare`, so make it again with the values
+                // now (the prepared play is kept if making it again fails).
+                if play.loader_toggles_changed() {
+                    let launch = self.menu.as_ref().and_then(|m| m.screens.launch().cloned());
+                    if let Some(launch) = launch {
+                        let picked = self.loader_pick.unwrap_or_else(Instant::now);
+                        match self.prepare_play(launch, picked, true) {
+                            Ok(fresh) => {
+                                println!("timing: play remade at the loader's push for its beatmap toggles");
+                                // the fresh play's map samples were loaded after the old one's: unloading the old play's
+                                // would unload them too, so the old play only stops (its samples go with the fresh play's)
+                                play.abandon_keeping_samples(&mut self.kit);
+                                play = fresh;
+                            }
+                            Err(e) => crate::diag_warn!("osu-app: the play could not be remade for the loader's beatmap toggles, keeping the prepared play: {e}"),
+                        }
+                    }
+                }
                 let Some(menu) = self.menu.as_mut() else { return };
                 if let Some(ms) = menu.pending_offset.take() {
                     play.set_beatmap_offset(ms);

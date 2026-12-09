@@ -113,6 +113,11 @@ impl LazerToolbar {
         }
     }
 
+    /// The cursor left the window: hover clears (framework: `UserInputManager.HandleHoverEvents` with `CursorInWindow` false).
+    pub fn mouse_leave(&mut self) {
+        self.inputs.push(Input::CursorLeft);
+    }
+
     fn resize(&mut self, w: f32, h: f32) {
         let size = v2(w, h);
         if size == self.size {
@@ -287,6 +292,10 @@ pub fn route(event: &WindowEvent) -> bool {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 t.inputs.push(Input::MouseMove(v2(position.x as f32, position.y as f32)));
+                false
+            }
+            WindowEvent::CursorLeft { .. } => {
+                t.mouse_leave();
                 false
             }
             WindowEvent::MouseInput { state, button, .. } => {

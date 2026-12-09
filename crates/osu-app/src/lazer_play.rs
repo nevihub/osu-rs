@@ -421,6 +421,11 @@ impl PlayMenus {
         self.inputs.push(PlayInput::Ui(Input::MouseMove(v2(x, y))));
     }
 
+    /// The cursor left the window: hover clears (framework: `UserInputManager.HandleHoverEvents` with `CursorInWindow` false).
+    pub fn mouse_leave(&mut self) {
+        self.inputs.push(PlayInput::Ui(Input::CursorLeft));
+    }
+
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
         self.inputs.push(PlayInput::Ui(Input::MouseButton(b, down)));
     }

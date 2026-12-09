@@ -146,6 +146,12 @@ impl Stage {
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
 
+    /// The cursor left the window: hover clears and the cursor sprite hides (framework: `CursorInWindow` false).
+    fn mouse_leave(&mut self) {
+        self.mouse = None;
+        self.inputs.push(Input::CursorLeft);
+    }
+
     fn mouse_button(&mut self, b: MouseButton, down: bool) {
         if let Some(m) = self.mouse {
             let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);
@@ -267,6 +273,8 @@ pub enum LoaderAction {
     BeatmapColours(bool),
     /// `OsuSetting.BeatmapSkins`
     BeatmapSkins(bool),
+    /// `OsuSetting.BeatmapHitsounds`
+    BeatmapHitsounds(bool),
     AdjustVolume { delta: f32, precise: bool },
     /// `PlayerLoader.volumeAdjustment` on the track (a fade, or the adjustment added or removed at 1)
     TrackVolume { value: f64, duration: f64, easing: osu_ui::Easing },
@@ -323,6 +331,11 @@ impl LoaderRun {
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         self.stage.mouse_move(x, y);
+    }
+
+    /// The cursor left the window: hover clears (framework: `CursorInWindow` false).
+    pub fn mouse_leave(&mut self) {
+        self.stage.mouse_leave();
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
@@ -413,6 +426,7 @@ impl LoaderRun {
                 PlayerLoaderEvent::DisableClicksChanged(v) => out.push(LoaderAction::DisableClicks(v)),
                 PlayerLoaderEvent::BeatmapColoursChanged(v) => out.push(LoaderAction::BeatmapColours(v)),
                 PlayerLoaderEvent::BeatmapSkinsChanged(v) => out.push(LoaderAction::BeatmapSkins(v)),
+                PlayerLoaderEvent::BeatmapHitsoundsChanged(v) => out.push(LoaderAction::BeatmapHitsounds(v)),
                 PlayerLoaderEvent::AdjustVolume { delta, precise } => out.push(LoaderAction::AdjustVolume { delta, precise }),
                 PlayerLoaderEvent::Background(BackgroundRequest::Settings { ignore_user_settings, blur }) => {
                     // lazer: PlayerLoader.Update `b.BlurAmount.Value`; the one picture moves to it on the renderer (`Background.BlurTo`)
@@ -426,13 +440,12 @@ impl LoaderRun {
                 // `loader_started`, before the filters come off (lazer's order), and the prepared play's
                 // music — decoded beside the preview — installs at attach. The events of this same frame
                 // (the volume back at 1, the filters removed) still reach `track_fx` below/above in order.
-                // Blur is taken above; storyboard, combo colour normalisation and the loader's beatmap hit sounds toggle have no live setting in
+                // Blur is taken above; storyboard and combo colour normalisation have no live setting in
                 // osu-rs (they stay at what lazer's defaults do); `UserBlocked` needs no host answer. Upgrade with the settings.
                 PlayerLoaderEvent::TrackStop
                 | PlayerLoaderEvent::BlurChanged(_)
                 | PlayerLoaderEvent::ShowStoryboardChanged(_)
                 | PlayerLoaderEvent::ComboColourNormalisationChanged(_)
-                | PlayerLoaderEvent::BeatmapHitsoundsChanged(_)
                 | PlayerLoaderEvent::UserBlocked(_) => {}
             }
         }
@@ -526,6 +539,11 @@ impl ResultsRun {
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         self.stage.mouse_move(x, y);
+    }
+
+    /// The cursor left the window: hover clears (framework: `CursorInWindow` false).
+    pub fn mouse_leave(&mut self) {
+        self.stage.mouse_leave();
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
@@ -1354,6 +1372,58 @@ mod tests {
         run.key(minus, true);
         let actions = run.frame();
         assert!(actions.contains(&LoaderAction::Offset(0.0)), "- moved the offset back: {actions:?}");
+    }
+
+    /// The loader's "Beatmap hitsounds" checkbox (`OsuSetting.BeatmapHitsounds`, lazer: `AudioSettings`):
+    /// toggling it reaches the app as a `LoaderAction`, where it used to be dropped.
+    #[test]
+    fn toggling_beatmap_hitsounds_on_the_loader_reaches_the_app() {
+        fn find(tree: &Tree, id: NodeId, needle: &str) -> Option<NodeId> {
+            let n = tree.node(id);
+            if n.name.contains(needle) || n.text.as_ref().is_some_and(|t| t.text.contains(needle)) {
+                return Some(id);
+            }
+            tree.node(id).children.iter().find_map(|&c| find(tree, c, needle))
+        }
+
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        flow.begin_loader([1280.0, 720.0], &LoaderBeatmap::default(), &LoaderSettings::default(), LoaderConfig::default(), None, 0.0).unwrap();
+        let run = flow.loader.as_mut().unwrap();
+        // step past the entrance fade/scale so the settings rows are present and laid out (a clock jump in one
+        // frame leaves the groups' auto-size rects behind their contents)
+        for t in (0..=2000).step_by(50) {
+            run.set_manual_clock(f64::from(t));
+            run.frame();
+        }
+        // the text flow splits the label into word nodes, so the word itself is the landmark
+        let node = find(&run.stage.tree, run.stage.tree.root(), "hitsounds").expect("the hitsounds checkbox label is in the loader tree");
+        let quad = run.stage.tree.screen_space_draw_quad(node);
+        let (x, y) = ((quad.tl.x + quad.br.x) / 2.0, (quad.tl.y + quad.br.y) / 2.0);
+        run.mouse_move(x, y);
+        let mut actions = run.frame();
+        run.mouse_button(MouseButton::Left, true);
+        actions.extend(run.frame());
+        run.mouse_button(MouseButton::Left, false);
+        actions.extend(run.frame());
+        assert!(actions.contains(&LoaderAction::BeatmapHitsounds(false)), "the hitsounds toggle reached the app: {actions:?}");
+    }
+
+    /// The cursor leaving the window reaches the loader's framework input: hover clears
+    /// (framework: `CursorInWindow` false), and the menu cursor sprite hides with no pointer position.
+    #[test]
+    fn the_cursor_leaving_the_loader_clears_hover() {
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        flow.begin_loader([1280.0, 720.0], &LoaderBeatmap::default(), &LoaderSettings::default(), LoaderConfig::default(), None, 0.0).unwrap();
+        let run = flow.loader.as_mut().unwrap();
+        run.mouse_move(640.0, 360.0);
+        run.frame();
+        assert!(run.stage.input.state.cursor_in_window, "the cursor is in the window after a move");
+        assert!(run.stage.mouse.is_some());
+        run.mouse_leave();
+        run.frame();
+        assert!(!run.stage.input.state.cursor_in_window, "the cursor left the window");
+        assert!(run.stage.input.hovered().is_empty(), "nothing stays hovered after the cursor left");
+        assert!(run.stage.mouse.is_none(), "no pointer position remains for the cursor sprite");
     }
 
     #[test]

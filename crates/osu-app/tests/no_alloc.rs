@@ -648,7 +648,7 @@ fn gameplay_frame_settings_and_compose_never_allocate() {
             let t = (*t * end / 60_000.0).min(end + 500.0);
             trail.push(t, input.cursor);
             if n == 10 {
-                retry_hold.press(t);
+                retry_hold.press(t, osu_app::settings::hold_delay());
             } else if n == 12 {
                 retry_hold.release_with(t, osu_app::settings::hold_delay());
             }
