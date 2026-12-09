@@ -1764,19 +1764,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             self.preview.selected(d, true);
         }
         lap("attach: preview.selected", &mut t);
-        crate::hub::prebuild_overlays((w, h), self.toolbar_wanted());
-        // The Triangles intro logo's two standalone pictures (1295x1295) upload here, not on the frame the logo first draws
-        // (`LOGO_1`, about 2.09 s in), where their upload cost a 20-30 ms render submit in the idle probe. Their PNG decode
-        // happened on the warm-up thread (`Assets::warm_intro_logos`); only the GPU upload (with its CPU mip levels) is here.
-        // The lap restarts so it measures this upload alone, not the settings build above it.
-        t = Instant::now();
-        let intro_images = self.lazer_menu.as_ref().map_or_else(Vec::new, |menu| menu.intro_prewarm_images());
-        if !intro_images.is_empty()
-            && let Some(host) = self.renderer.as_mut()
-        {
-            host.prewarm_ui_images(&intro_images);
-            lap("attach: intro logo pictures uploaded", &mut t);
-        }
+        let (toolbar, menu, host) = (self.toolbar_wanted(), self.lazer_menu.as_ref(), self.renderer.as_mut());
+        crate::hub::prebuild_overlays((w, h), toolbar, menu, host);
     }
 
     /// Gives the stable menu its fonts, pictures and image slots (once per renderer).
@@ -2174,7 +2163,6 @@ fn lap(what: &str, t: &mut Instant) {
 }
 
 impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
-
     fn frame(&mut self) {
         let t0 = Instant::now();
         let gap = (t0 - self.last).as_secs_f64() * 1000.0;

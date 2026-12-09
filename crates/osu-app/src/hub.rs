@@ -154,13 +154,24 @@ pub fn startup_scope(what: impl FnOnce() -> String) -> Option<StartupScope> {
 
 /// The settings panel and (when `toolbar`) the toolbar, built before any frame is presented so an idle menu never
 /// pays for them. No-ops once built; a panel whose assets are not warm yet is built by its first open instead.
-pub fn prebuild_overlays(size: (u32, u32), toolbar: bool) {
+///
+/// Also uploads the Triangles intro logo's two standalone pictures (1295x1295) here, not on the frame the logo first
+/// draws (`LOGO_1`, about 2.09 s in), where their upload cost a 20-30 ms render submit in the idle probe. Their PNG
+/// decode ran on the warm-up thread (`Assets::warm_intro_logos`); only the GPU upload (with its CPU mip levels) is here.
+pub fn prebuild_overlays(size: (u32, u32), toolbar: bool, menu: Option<&crate::lazer_menu::LazerMenu>, host: Option<&mut Renderer>) {
     let mut t = Instant::now();
     crate::lazer_settings::prepare_panel(size);
     if toolbar {
         crate::lazer_toolbar::set_wanted(true, [size.0 as f32, size.1 as f32]);
     }
     startup_lap("attach: settings panel and toolbar built", &mut t);
+    let intro_images = menu.map_or_else(Vec::new, |menu| menu.intro_prewarm_images());
+    if !intro_images.is_empty()
+        && let Some(host) = host
+    {
+        host.prewarm_ui_images(&intro_images);
+        startup_lap("attach: intro logo pictures uploaded", &mut t);
+    }
 }
 
 /// Like [`paint`], for screens owning the window's [`Renderer`]. Uploads no picture while the options panel is

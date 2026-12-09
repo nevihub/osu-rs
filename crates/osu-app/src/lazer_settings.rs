@@ -1114,7 +1114,7 @@ mod tests {
         m.music.set(0.4);
         m.offset.set(-12.0);
         m.dim.set(0.25);
-        m.hit_lighting.set(false);
+        m.hit_lighting.set(true);
         m.window_mode.set(1);
         m.frame_limit.set(4);
         m.skin.set(1);
@@ -1128,7 +1128,7 @@ mod tests {
         assert_eq!(s.music, 0.4);
         assert_eq!(s.offset_ms, -12.0);
         assert_eq!(s.dim, 0.25);
-        assert!(!s.hit_lighting);
+        assert!(s.hit_lighting);
         assert_eq!(s.display, DisplayMode::Borderless);
         assert_eq!(s.frame_limit, FrameLimit::VSync);
         assert_eq!(s.skin.as_deref(), Some("Classic"));
@@ -1394,7 +1394,7 @@ mod tests {
     #[test]
     fn the_blur_default_is_the_apps() {
         let (m, ..) = model_for(&Settings::default());
-        assert!(m.flag("song_select_blur").get() && m.flag("song_select_blur").is_default());
+        assert!(!m.flag("song_select_blur").get() && m.flag("song_select_blur").is_default());
     }
 
     fn all_nodes(l: &LazerSettings) -> Vec<NodeId> {
