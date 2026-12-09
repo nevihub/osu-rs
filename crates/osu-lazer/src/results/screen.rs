@@ -37,11 +37,13 @@ pub struct ScreenConfig {
     pub is_local_play: bool,
     /// the screen follows a `Player` (a play just ended): the panel flairs and the retry button exist
     pub has_player: bool,
+    /// the `Player` the screen follows is a `ReplayPlayer` (`player is ReplayPlayer`)
+    pub replay_player: bool,
 }
 
 impl Default for ScreenConfig {
     fn default() -> Self {
-        ScreenConfig { allow_retry: false, allow_watching_replay: true, is_local_play: false, has_player: false }
+        ScreenConfig { allow_retry: false, allow_watching_replay: true, is_local_play: false, has_player: false, replay_player: false }
     }
 }
 
@@ -148,10 +150,11 @@ impl ResultsScreen {
         }
         let mut retry = None;
         if cfg.has_player && cfg.allow_retry {
-            retry = Some(RetryButton::new(tree, env, buttons, 300.0));
+            retry = Some(RetryButton::new(tree, env, buttons, 300.0, cfg.replay_player));
         }
-        // `allowHotkeyRetry`: a `ReplayPlayer` (not modelled: no replay player here) or `player != null && AllowRetry`; added after the popover
-        let hotkey_retry = (cfg.has_player && cfg.allow_retry).then(|| HotkeyRetryOverlay::add(tree, root));
+        // `allowHotkeyRetry`: (`AllowWatchingReplay` and `player is ReplayPlayer`) or (`player != null && AllowRetry`); added after the popover
+        // lazer: osu.Game/Screens/Ranking/ResultsScreen.cs ResultsScreen.load
+        let hotkey_retry = ((cfg.allow_watching_replay && cfg.has_player && cfg.replay_player) || (cfg.has_player && cfg.allow_retry)).then(|| HotkeyRetryOverlay::add(tree, root));
         bottom_buttons.push(collection_button(tree, env, buttons));
         if score.beatmap.set_online_id > 0 {
             bottom_buttons.push(favourite_button(tree, env, buttons));
@@ -209,7 +212,7 @@ impl ResultsScreen {
             return;
         }
         self.entered = true;
-        env.out.push(ResultsEvent::Background { blur: BACKGROUND_BLUR, dim_gray: 0.5, duration: 250.0 });
+        env.out.push(ResultsEvent::Background { blur: BACKGROUND_BLUR, dim_gray: 0.5, duration: 250.0, easing: Easing::None });
         tree.apply_op(self.bottom, Op::FadeTo { alpha: 1.0, duration: 250.0, easing: Easing::None });
         env.out.play(&mut *env.rep, "UI/overlay-pop-in", 1.0);
     }
@@ -221,6 +224,11 @@ impl ResultsScreen {
     /// The performance chart's calculation of the played score finished (see `ResultsScore::breakdown_pending`).
     pub fn set_performance(&mut self, tree: &mut Tree, breakdown: super::data::PerformanceBreakdown) {
         self.stats.set_performance(tree, breakdown);
+    }
+
+    /// `ScorePanelList.SelectedScore.Value = id`
+    pub fn select_score(&mut self, tree: &mut Tree, env: &mut Env, id: u64, now: f64) {
+        self.list.select(tree, env, Some(id), now);
     }
 
     /// The other scores of the beatmap's local leaderboard (`addScores`).
@@ -277,7 +285,7 @@ impl ResultsScreen {
             }
             self.list.set_handle_input(tree, false);
             // Dim background.
-            env.out.push(ResultsEvent::Background { blur: BACKGROUND_BLUR, dim_gray: 0.4, duration: 400.0 });
+            env.out.push(ResultsEvent::Background { blur: BACKGROUND_BLUR, dim_gray: 0.4, duration: 400.0, easing: Easing::OutQuint });
             self.detached_panel = Some(idx);
         } else if let Some(idx) = self.detached_panel.take() {
             let panel_root = self.list.panels[idx].root;
@@ -299,7 +307,7 @@ impl ResultsScreen {
             }
             self.list.set_handle_input(tree, true);
             // Un-dim background.
-            env.out.push(ResultsEvent::Background { blur: BACKGROUND_BLUR, dim_gray: 0.5, duration: 250.0 });
+            env.out.push(ResultsEvent::Background { blur: BACKGROUND_BLUR, dim_gray: 0.5, duration: 250.0, easing: Easing::OutQuint });
         }
         let _ = now;
     }

@@ -110,6 +110,7 @@ pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, m
     if !handoff.auto && !watching_replay {
         *last_play = Some((record.md5.clone(), events.clone()));
     }
+    let beatmap = &BeatmapDisplay { stars: lazer_flow::stars_with_mods(record, bytes, beatmap.stars), ..beatmap.clone() };
     let mut score = lazer_flow::results_score_in_mode(record, events, beatmap, handoff.auto, handoff.auto, classic);
     // the heatmap's radius is known at once; the chart's pp arrives later (`spawn_played_breakdown`), so it shows its spinner meanwhile
     if let Some(cs) = bytes.and_then(|b| lazer_flow::circle_size(record, b)) {
@@ -179,7 +180,8 @@ impl Job {
             let record = &input.record;
             let bytes = self.map.bytes_for(record);
             let events = hit_events(record, self.od, bytes, input.replay.as_ref());
-            let mut score = lazer_flow::results_score_in_mode(record, events, &self.beatmap, false, false, false);
+            let beatmap = BeatmapDisplay { stars: lazer_flow::stars_with_mods(record, bytes, self.beatmap.stars), ..self.beatmap.clone() };
+            let mut score = lazer_flow::results_score_in_mode(record, events, &beatmap, false, false, false);
             // Retain the four comparison charts previously calculated at screen open.
             if i < 4 {
                 add_breakdown(&mut score, record, bytes);

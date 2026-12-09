@@ -19,7 +19,7 @@ const PERFORMANCE_FRAMES: u32 = 2;
 enum Kind_ {
     Accuracy { counter: RollingCounter, value: f64 },
     Counter { counter: RollingCounter, count: i32, perfect: Option<(NodeId, bool)> },
-    Performance { counter: RollingCounter, performance: Option<i32>, pending: Option<(i32, f32)>, frames: Option<u32> },
+    Performance { counter: RollingCounter, performance: Option<i32>, pending: Option<(i32, f32, Option<&'static str>)>, frames: Option<u32> },
 }
 
 pub struct StatisticDisplay {
@@ -130,14 +130,27 @@ impl StatisticDisplay {
         let content = counter.root;
         // setPerformanceValue: the value rounds away from zero; the beatmap's status, the mods and a fail dim it
         let mut performance = score.pp.map(|pp| pp.round() as i32);
-        let dim = !score.beatmap.grants_performance_points || has_unranked_mods(&score.mods) || score.rank == ScoreRank::F;
-        let alpha = if dim { 0.5 } else { 1.0 };
+        // lazer: osu.Game/Screens/Ranking/Expanded/Statistics/PerformanceStatistic.cs PerformanceStatistic.setPerformanceValue
+        // (first matching reason wins; `ResultsScreenStrings.NoPPFor...`)
+        let tip: Option<&'static str> = if !score.beatmap.grants_performance_points {
+            Some("Performance points are not granted for this score because the beatmap is not ranked.")
+        } else if has_unranked_mods(&score.mods) {
+            Some("Performance points are not granted for this score because of unranked mods.")
+        } else if score.rank == ScoreRank::F {
+            Some("Performance points are not granted for failed scores.")
+        } else {
+            None
+        };
+        let alpha = if tip.is_some() { 0.5 } else { 1.0 };
         let mut pending = None;
         if performance.is_some() {
             tree.set_alpha(root, alpha);
+            if let Some(t) = tip {
+                tree.set_tooltip_text(root, t);
+            }
         } else if let Some(pp) = score.pp_calculated {
             // `Task.Run(... CalculateAsync ...)` then `Schedule(() => setPerformanceValue(...))`
-            pending = Some((pp.round() as i32, alpha));
+            pending = Some((pp.round() as i32, alpha, tip));
         }
         let _ = &mut performance;
         StatisticDisplay { root, header, content, kind: Kind_::Performance { counter, performance, pending, frames: None } }
@@ -172,7 +185,7 @@ impl StatisticDisplay {
     pub fn update_late(&mut self, tree: &mut Tree) {
         let root = self.root;
         if let Kind_::Performance { performance, pending, frames, .. } = &mut self.kind
-            && let Some((value, alpha)) = pending.filter(|_| tree.node(root).loaded())
+            && let Some((value, alpha, tip)) = pending.filter(|_| tree.node(root).loaded())
         {
             let n = frames.map_or(0, |n| n + 1);
             *frames = Some(n);
@@ -180,6 +193,9 @@ impl StatisticDisplay {
                 *pending = None;
                 *performance = Some(value);
                 tree.set_alpha(root, alpha);
+                if let Some(t) = tip {
+                    tree.set_tooltip_text(root, t);
+                }
             }
         }
     }

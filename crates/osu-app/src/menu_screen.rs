@@ -498,6 +498,9 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     start: Instant,
     /// lazer: `HotkeyRetryOverlay` of the results screen: the held quick-retry key and its black fill.
     retry_hold: crate::play_keys::RetryHold,
+    /// lazer: `player.Restart(true)` from the results screen's `HotkeyRetryOverlay`: the next loader is a quick restart
+    /// (`PlayerLoader.QuickRestart`) and the results screen leaves without its exit fade (`skipExitTransition`).
+    quick_restart: bool,
     /// Set when the menu is done: a play was chosen or the player quit. The window's owner takes it.
     pub(crate) exit: Option<Build>,
     script: Vec<String>,
@@ -595,6 +598,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             last: now,
             start: now,
             retry_hold: crate::play_keys::RetryHold::default(),
+            quick_restart: false,
             exit: None,
             script: script.unwrap_or_default(),
             script_next: now,
@@ -773,6 +777,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             self.loader = Some(loading);
             Ok(())
         } else {
+            self.quick_restart = false;
             Err(loading)
         }
     }
@@ -828,7 +833,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             ..Default::default()
         };
         // a scripted run has no focused window to wait for
-        let config = osu_lazer::player_loader::LoaderConfig { skip_waiting: skip, require_active_window: self.args.menu_script.is_none(), ..Default::default() };
+        // lazer: ResultsScreen.cs (HotkeyRetryOverlay.Action) `player?.Restart(true)` -> PlayerLoader `QuickRestart`
+        let quick = std::mem::take(&mut self.quick_restart);
+        let config = osu_lazer::player_loader::LoaderConfig { skip_waiting: skip, require_active_window: self.args.menu_script.is_none(), quick_restart: quick, ..Default::default() };
         if let Err(e) = self.flow.begin_loader([w as f32, h as f32], &beatmap, &values, config, cover, settings.dim) {
             crate::diag_warn!("lazer's player loader is unavailable, the play starts without it: {e}");
             return false;
@@ -845,7 +852,14 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             }
         }
         if self.flow.results.is_some() {
-            self.retire_results();
+            // lazer: ResultsScreen.OnExiting: `if (!skipExitTransition) this.FadeOut(100)`
+            if quick {
+                self.comparisons = None;
+                self.played_breakdown = None;
+                self.flow.drop_results();
+            } else {
+                self.retire_results();
+            }
         } else if self.select_leaving.is_none() {
             self.select_leaves(true);
         }
@@ -913,7 +927,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             stars,
             online_id: 0,
             set_online_id: set.online_id.map_or(0, |o| o as i32),
-            grants_performance_points: false,
+            // lazer: BeatmapOnlineStatus.GrantsPerformancePoints (ranked or approved).
+            // shortcut: osu-library keeps no online status, so a set with an online ID counts as ranked and one without (local only, as
+            // lazer's `LocalOnly`) as unranked; a loved or graveyard map shows an undimmed pp row. Upgrade when the library reads
+            // `BeatmapSetInfo.Status`.
+            grants_performance_points: set.online_id.is_some_and(|o| o > 0),
         };
         let rec = &handoff.record;
         let classic = crate::settings::classic_score();
@@ -934,7 +952,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             results_comparisons::Input::read(record, path)
         }).collect();
         self.results_md5 = rec.md5.clone();
-        if let Err(e) = self.flow.begin_results([w as f32, h as f32], played, Vec::new(), replays) {
+        if let Err(e) = self.flow.begin_results([w as f32, h as f32], played, Vec::new(), replays, launch.replay.is_some() || launch.auto, launch.auto) {
             crate::diag_warn!("lazer's results screen is unavailable: {e}");
             return false;
         }
@@ -1033,6 +1051,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if self.screens.screen() != Shown::Results || !self.flow.results.as_ref().is_some_and(|r| r.has_hotkey_retry()) {
             self.retry_hold = crate::play_keys::RetryHold::default();
         } else if self.retry_hold.fired_with(now, crate::settings::hold_delay()) {
+            self.quick_restart = true;
             self.results_action(ResultsAction::Retry);
         }
         crate::track_fx::set_hold_progress(Some(self.retry_hold.progress_with(now, crate::settings::hold_delay())).filter(|p| *p > 0.0));

@@ -276,7 +276,8 @@ pub struct RetryButton {
 }
 
 impl RetryButton {
-    pub fn new(tree: &mut Tree, env: &mut Env, parent: NodeId, width: f32) -> RetryButton {
+    /// `replay_player`: the button follows a `ReplayPlayer`.
+    pub fn new(tree: &mut Tree, env: &mut Env, parent: NodeId, width: f32, replay_player: bool) -> RetryButton {
         let b = AnimatedButton::new(tree, env, parent, "RetryButton");
         tree.set_size(b.root, v2(width, 30.0));
         // `Children = new Drawable[] { background, icon }` replaces the hover layer
@@ -289,6 +290,8 @@ impl RetryButton {
         let ic = osu_ui::icons::add_sprite_icon(tree, b.content, env.textures.redo.clone());
         centre(tree, ic);
         tree.set_size(ic, v2(13.0, 13.0));
+        // lazer: RetryButton.cs RetryButton.load: `TooltipText = player is ReplayPlayer ? "replay" : "retry"`
+        tree.set_tooltip_text(b.root, if replay_player { "replay" } else { "retry" });
         RetryButton { button: b }
     }
 

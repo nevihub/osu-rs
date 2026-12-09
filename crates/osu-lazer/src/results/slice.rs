@@ -247,6 +247,18 @@ impl ResultsSlice {
         self.time
     }
 
+    /// `ResultsScreen.addScores` (the other scores of the beatmap's leaderboard, as contracted panels).
+    pub fn add_scores(&mut self, scores: Vec<ResultsScore>) {
+        let mut env = Env { input: &mut self.input, out: &self.out, rep: &mut self.pending, circulars: &self.circulars, textures: &self.textures, hover: self.hover.clone(), config: &self.config };
+        self.screen.add_scores(&mut self.tree, &mut env, scores.into_iter().map(Rc::new).collect(), self.time);
+    }
+
+    /// Selects the panel of the score `id` (`ScorePanelList.SelectedScore`, a click on its panel).
+    pub fn select_score(&mut self, id: u64) {
+        let mut env = Env { input: &mut self.input, out: &self.out, rep: &mut self.pending, circulars: &self.circulars, textures: &self.textures, hover: self.hover.clone(), config: &self.config };
+        self.screen.select_score(&mut self.tree, &mut env, id, self.time);
+    }
+
     /// Runs frames `0, step, 2 * step ... end` (inclusive).
     pub fn run(&mut self, end: f64) {
         let mut i = 0i64;

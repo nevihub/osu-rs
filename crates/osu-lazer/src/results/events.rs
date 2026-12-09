@@ -2,6 +2,7 @@
 
 use super::data::ScoreRank;
 use crate::report::{Reporter, SamplePlay};
+use osu_ui::Easing;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -24,7 +25,7 @@ pub enum ResultsEvent {
     /// `Results/applause-*`: lazer plays the applause of the rank (`AccuracyCircle.applauseSample`); the file is chosen by the rank.
     Applause(ScoreRank),
     /// `ApplyToBackground`: the screen's background blur (`Background.BlurAmount`, `BlurTo`) and dim colour.
-    Background { blur: f32, dim_gray: f32, duration: f64 },
+    Background { blur: f32, dim_gray: f32, duration: f64, easing: Easing },
 }
 
 /// The events a handler or an update produced, until the host takes them.

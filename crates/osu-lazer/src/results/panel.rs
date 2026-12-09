@@ -3,6 +3,7 @@
 //! lazer: osu.Game/Screens/Ranking/ScorePanel.cs ScorePanel, ScorePanelTrackingContainer.cs ScorePanelTrackingContainer,
 //! osu.Game/Screens/Ranking/Contracted/ContractedPanelTopContent.cs, ContractedPanelMiddleContent.cs
 
+use crate::report::SamplePlay;
 use super::accuracy::DrawableRank;
 use super::data::{HitResultDisplayStatistic, ResultsScore};
 use super::expanded::{clickable_username, Avatar, Cover, ExpandedMiddle, ExpandedTop};
@@ -240,16 +241,30 @@ impl ScorePanel {
         if self.loaded {
             self.update_state(tree, env, now);
             if value == PanelState::Expanded {
-                self.play_appear_sample(env);
+                self.play_appear_sample(tree, env);
             }
         }
         true
     }
 
-    fn play_appear_sample(&self, env: &mut Env) {
+    fn play_appear_sample(&self, tree: &Tree, env: &mut Env) {
         // channel.Frequency.Value = 0.99 + RNG.NextDouble(0.2)
         let f = 0.99 + rng::next_double_max(0.2);
-        env.out.play(env.rep, "Results/score-panel-focus", f);
+        let mut p = SamplePlay::new("Results/score-panel-focus");
+        p.frequency = f;
+        p.balance = self.stereo_balance(tree);
+        env.out.play_sample(env.rep, p);
+    }
+
+    /// `audioContent.Balance.Value` of `Update`: the panel's place across the game's width, as lazer's
+    /// `(Math.Clamp(ScreenSpaceDrawQuad.Centre.X / game.ScreenSpaceDrawQuad.Width, -1, 1) * 2 - 1) * SFX_STEREO_STRENGTH`.
+    // lazer: osu.Game/Screens/Ranking/ScorePanel.cs ScorePanel.Update; osu.Game/OsuGameBase.cs SFX_STEREO_STRENGTH
+    pub fn stereo_balance(&self, tree: &Tree) -> f64 {
+        const SFX_STEREO_STRENGTH: f32 = 0.6;
+        let q = tree.screen_space_draw_quad(self.root);
+        let centre_x = (q.tl.x + q.br.x) / 2.0;
+        let game = tree.screen_space_draw_quad(tree.root()).width();
+        f64::from(((centre_x / game).clamp(-1.0, 1.0) * 2.0 - 1.0) * SFX_STEREO_STRENGTH)
     }
 
     /// `ScorePanel.Size = size` (the tracking container follows)

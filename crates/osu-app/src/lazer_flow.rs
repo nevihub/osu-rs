@@ -594,9 +594,9 @@ impl ResultsRun {
                 ResultsEvent::Applause(rank) => {
                     out.push(ResultsAction::Sound(HostSample { name: format!("Results/applause-{}", rank.name().to_ascii_lowercase()), frequency: 1.0, volume: 1.0, balance: 0.0 }));
                 }
-                ResultsEvent::Background { blur, dim_gray, duration } => {
+                ResultsEvent::Background { blur, dim_gray, duration, easing } => {
                     self.blur = blur;
-                    self.level.go(t, dim_gray, duration, Easing::OutQuint);
+                    self.level.go(t, dim_gray, duration, easing);
                 }
                 ResultsEvent::StatisticsToggled { .. } => {}
             }
@@ -629,6 +629,17 @@ fn results_exit_runs_for_100_ms() {
         tree.set_clock_time(ClockId(0), time);
         tree.update();
         assert_eq!(tree.node(results).alpha, alpha);
+    }
+}
+
+/// The properties a finished play gives the results screen.
+// lazer: Player.CreateResults `{ AllowRetry = true, IsLocalPlay = true }`; ReplayPlayer.CreateResults
+// `{ AllowWatchingReplay = !isAutoplayPlayback, AllowRetry = isAutoplayPlayback }` (isAutoplayPlayback: the Autoplay mod)
+pub fn results_config(replay_player: bool, autoplay: bool) -> ScreenConfig {
+    if replay_player {
+        ScreenConfig { allow_retry: autoplay, allow_watching_replay: !autoplay, is_local_play: false, has_player: true, replay_player: true }
+    } else {
+        ScreenConfig { allow_retry: true, allow_watching_replay: true, is_local_play: true, has_player: true, replay_player: false }
     }
 }
 
@@ -731,9 +742,10 @@ impl Flow {
     }
 
     /// Builds the results screen for a play (`new SoloResultsScreen(score)`), with the other local scores of the map as contracted panels.
-    pub fn begin_results(&mut self, size: [f32; 2], score: ResultsScore, others: Vec<ResultsScore>, replays: std::collections::HashSet<u64>) -> Result<(), String> {
-        // lazer: a finished play pushes `new SoloResultsScreen(score) { AllowRetry = true, IsLocalPlay = true }` after its `Player`
-        let screen_config = ScreenConfig { allow_retry: true, allow_watching_replay: true, is_local_play: true, has_player: true };
+    ///
+    /// `replay_player`: the play was a `ReplayPlayer` (a watched replay or Auto); `autoplay`: it had the Auto mod.
+    pub fn begin_results(&mut self, size: [f32; 2], score: ResultsScore, others: Vec<ResultsScore>, replays: std::collections::HashSet<u64>, replay_player: bool, autoplay: bool) -> Result<(), String> {
+        let screen_config = results_config(replay_player, autoplay);
         self.begin_results_with(size, score, others, replays, screen_config)
     }
 
@@ -783,6 +795,11 @@ impl Flow {
             let end = now + 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION;
             self.exiting_loader = Some((run, end));
         }
+    }
+
+    /// `skipExitTransition`: the results screen is gone at once, with no exit fade.
+    pub fn drop_results(&mut self) {
+        self.results = None;
     }
 
     pub fn retire_results(&mut self) {
@@ -974,6 +991,19 @@ pub fn circle_size(rec: &ScoreRecord, osu: &[u8]) -> Option<f32> {
     osu_pp::circle_size(osu, &pp_inputs(rec).0).ok()
 }
 
+/// The star rating the expanded panel shows for the score: the beatmap's stored rating with no mods, else the rating for the score's mods
+/// (`beatmapDifficultyCache.GetDifficultyAsync(beatmap, ruleset, score.Mods) ?? starDifficulty`, which is the stored rating when the
+/// calculation is impossible).
+// lazer: osu.Game/Screens/Ranking/Expanded/ExpandedPanelMiddleContent.cs ExpandedPanelMiddleContent.load
+// shortcut: calculated on the calling thread, as lazer's `GetResultSafely` does; a map the cache would hold already is rated again. Upgrade
+// to the song select's `ModStarCache` when a rating on the window thread shows up in the speed budget.
+pub fn stars_with_mods(rec: &ScoreRecord, osu: Option<&[u8]>, stored: f64) -> f64 {
+    if rec.mods.is_empty() && (rec.rate - 1.0).abs() < 1e-9 {
+        return stored;
+    }
+    osu.and_then(|bytes| osu_pp::stars(bytes, &pp_inputs(rec).0).ok()).filter(|s| s.is_finite() && *s >= 0.0).unwrap_or(stored)
+}
+
 /// lazer: `PerformanceBreakdownChart.computePerformance` for a saved play of the map `osu` (the bytes of its `.osu`): the pp of the play and of
 /// a perfect play with its mods, and the map's circle size after the mods (the accuracy heatmap's radius). `None` when the map cannot be
 /// calculated.
@@ -1049,13 +1079,40 @@ pub fn key_of(code: KeyCode) -> Option<Key> {
 mod tests {
     use super::*;
 
+    /// `Player.CreateResults` and `ReplayPlayer.CreateResults` (`AllowWatchingReplay = !isAutoplayPlayback, AllowRetry = isAutoplayPlayback`).
+    #[test]
+    fn a_watched_replay_has_no_retry_button_but_keeps_the_hotkey() {
+        let played = results_config(false, false);
+        assert!(played.allow_retry && played.allow_watching_replay && played.is_local_play);
+        let watched = results_config(true, false);
+        assert!(!watched.allow_retry && watched.allow_watching_replay && watched.replay_player && watched.has_player);
+        let auto = results_config(true, true);
+        assert!(auto.allow_retry && !auto.allow_watching_replay);
+    }
+
+    /// A score with no mods keeps the stored rating; one with mods is rated for them (DT is harder than the nomod rating).
+    #[test]
+    fn expanded_panel_stars_follow_the_scores_mods() {
+        const OSU: &[u8] = include_bytes!("../../../reference/maps/long_hard.osu");
+        let mut rec = crate::scores::tests::sample("map", 900_000, 1, true);
+        rec.mods.clear();
+        rec.rate = 1.0;
+        let nomod = osu_pp::stars(OSU, &osu_pp::Mods::NOMOD).unwrap();
+        assert_eq!(stars_with_mods(&rec, Some(OSU), 123.0), 123.0, "no mods: the stored rating");
+        rec.mods = vec!["DT".into()];
+        rec.rate = 1.5;
+        let dt = stars_with_mods(&rec, Some(OSU), nomod);
+        assert!(dt > nomod * 1.2, "DT {dt} vs nomod {nomod}");
+        assert_eq!(stars_with_mods(&rec, None, 4.5), 4.5, "an unreadable map falls back to the stored rating");
+    }
+
     #[test]
     fn changing_results_score_scale_updates_existing_and_late_panels() {
         let beatmap = BeatmapDisplay::default();
         let score = crate::scores::tests::sample("map", 900_000, 1, true);
         let mut flow = Flow::new(crate::skin::asset_dir());
         let primary = results_score_in_mode(&score, Vec::new(), &beatmap, false, false, false);
-        flow.begin_results([1280.0, 720.0], primary, Vec::new(), Default::default()).unwrap();
+        flow.begin_results([1280.0, 720.0], primary, Vec::new(), Default::default(), false, false).unwrap();
         let run = flow.results.as_mut().unwrap();
         run.track_primary_total(results_totals(&score), false);
         let second = crate::scores::tests::sample("map", 800_000, 2, true);
