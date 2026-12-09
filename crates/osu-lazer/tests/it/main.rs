@@ -15,6 +15,7 @@ mod hold_oracle;
 mod input_oracle_cursor;
 mod playfield_border;
 mod grouping_collation;
+mod hud_legacy_layout;
 mod hud_pixels;
 mod intro_pixels;
 mod intro_slice;

@@ -51,6 +51,63 @@ fn message_scrolls_left_at_50_px_per_second_and_wraps() {
     assert_eq!(scrolling_message_x(-299.9, 300.0, 1000.0, 0.0), -299.9);
 }
 
+/// The scrolling message's screen X: it resets to the container's right edge + 10 and moves left at
+/// `ScrollingMessage`'s 0.05 px/ms in scaling units (lazer: `reference/golden/ui/hud/linear-argon-1080.json`,
+/// the flow at x=1881.5 at t=1000 of a 1920x1080 window, moving 70.3 px in the next 1000 ms).
+#[test]
+fn the_scrolling_message_starts_off_the_right_edge_and_scrolls_left() {
+    let assets = crate::common::root().join(".assets/lazer");
+    if !assets.exists() {
+        skipped!("{} is missing", assets.display());
+        return;
+    }
+    let (w, h) = (1920.0f32, 1128.0f32);
+    let mut tree = Tree::new();
+    tree.set_fonts(osu_lazer::results::slice::load_results_fonts(&assets));
+    let mut input = InputManager::new();
+    let root = tree.root();
+    tree.set_size(root, v2(w, h));
+    let content = osu_lazer::song_select::host::scaling_content(&mut tree, root);
+    let msg = ReplayMessage { username: "autoplay".into(), title: "Chroma - sink to the deep sea world [helloisuck's Sunken EX]".into(), date: "9 December 2026 3:00 PM".into() };
+    let mut ov = ReplayOverlay::new(&mut tree, &mut input, content, &ReplayGlyphs::default(), &msg, true);
+    let scale = osu_lazer::song_select::host::ui_scale(v2(w, h));
+    let flow_left = |tree: &Tree, ov: &ReplayOverlay| -> f64 {
+        let nodes = crate::common::present_nodes(tree, ov.root);
+        let i = nodes.iter().position(|n| n["type"] == "ScrollingMessage").expect("the message");
+        let q = nodes[i + 1]["quad"].as_array().expect("quad");
+        q[0].as_f64().expect("quad x")
+    };
+    let frame = |tree: &mut Tree, input: &mut InputManager, ov: &mut ReplayOverlay, t: f64| {
+        tree.set_clock_time(ClockId(0), t);
+        input.update(tree, t, &[]);
+        ov.update(tree, input, t, Some(60.0));
+        tree.update();
+        ov.update_after_children(tree);
+        tree.update();
+    };
+    frame(&mut tree, &mut input, &mut ov, 0.0);
+    frame(&mut tree, &mut input, &mut ov, 250.0);
+    let x250 = flow_left(&tree, &ov);
+    assert!(x250 > (w - 80.0) as f64, "at 250 ms the message is just entering from the right edge, got x={x250}");
+    frame(&mut tree, &mut input, &mut ov, 5250.0);
+    let x5250 = flow_left(&tree, &ov);
+    let travelled = 5000.0 * f64::from(MESSAGE_SPEED) * f64::from(scale);
+    assert!((x250 - x5250 - travelled).abs() < 30.0, "in 5000 ms the message travelled {} px, expected {travelled} (x250={x250}, x5250={x5250})", x250 - x5250);
+    // and it wraps: within 60 s it is back at the right edge at least once
+    let mut wrapped = false;
+    let mut t = 5500.0;
+    while t <= 60_000.0 {
+        frame(&mut tree, &mut input, &mut ov, t);
+        let x = flow_left(&tree, &ov);
+        if x > (w - 80.0) as f64 {
+            wrapped = true;
+            break;
+        }
+        t += 250.0;
+    }
+    assert!(wrapped, "the message never wrapped back to the right edge within 60 s");
+}
+
 #[test]
 fn played_on_text_formats() {
     assert_eq!(played_on_text(2026, 12, 7, 20, 5, false), "7 December 2026 8:05 PM");

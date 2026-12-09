@@ -420,6 +420,12 @@ impl Hud {
     pub fn post_update(&mut self, tree: &mut Tree) {
         if !self.layout_applied {
             self.layout_applied = true;
+            // framework: reading a drawable's size (`DrawSize`, `ScreenSpaceDrawQuad` in `applyDefaults`) settles its
+            // children's size dependencies even when the subtree is not present, so the counters have their sizes here
+            // even on a frame the whole player is hidden (the entry fade's first frames, alpha 0 at the root): without
+            // this the legacy layout placed the accuracy counter on the score counter's row for the whole play.
+            tree.settle_auto_size(self.main_content);
+            tree.settle_auto_size(self.ruleset_content);
             match self.skin {
                 HudSkin::Argon => self.apply_argon_layout(tree),
                 HudSkin::Triangles => self.apply_triangles_layout(tree),

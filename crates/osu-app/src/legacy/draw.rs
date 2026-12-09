@@ -254,7 +254,8 @@ impl Legacy {
         let t = e + 100.0;
         crate::drawlog::layer("judgement-particle");
         let sprite_alpha = 1.0 - progress(t, 0.0, DURATION);
-        for i in 0..PARTICLES {
+        // osu-rs choice (as 43e2ca0 in the lazer painter): hit lighting off leaves the particles out.
+        for i in 0..if self.hit_lighting { PARTICLES } else { 0 } {
             let distance = unit(seed, i, 0) * 0.5;
             let life = DURATION / 3.0 + f64::from(unit(seed, i, 1)) * (DURATION - DURATION / 3.0);
             let direction = unit(seed, i, 2) * std::f32::consts::TAU;
