@@ -51,10 +51,18 @@ struct Rig {
     /// the host time a pause overlay starts to take the pointer, if any
     block_at: f64,
     press_at: f64,
+    /// `OsuSetting.AlwaysShowHoldForMenuButton`
+    always_show: bool,
+    /// whether the press at `press_at` landed on the button
+    pressed: Option<bool>,
 }
 
 impl Rig {
     fn new() -> Rig {
+        Rig::with_always_show(true)
+    }
+
+    fn with_always_show(always_show: bool) -> Rig {
         let mut tree = Tree::new();
         tree.set_fonts(osu_lazer::results::slice::load_results_fonts(&root().join(".assets/lazer")));
         let root_id = tree.root();
@@ -74,7 +82,7 @@ impl Rig {
         let hold = HoldForMenuButton::add(&mut tree, flow, &mut circulars);
         osu_lazer::hud::util::update_circulars(&mut tree, &circulars);
         tree.update();
-        Rig { tree, hold, t0: Instant::now(), confirmed: None, time: 0.0, content, block_at: f64::INFINITY, press_at: PRESS_AT }
+        Rig { tree, hold, t0: Instant::now(), confirmed: None, time: 0.0, content, block_at: f64::INFINITY, press_at: PRESS_AT, always_show, pressed: None }
     }
 
     /// One 4 ms frame of the host at `time`.
@@ -85,7 +93,12 @@ impl Rig {
                 pointer = Some(v2(x, y));
             }
         }
-        let held = time - self.press_at;
+        // the press only begins a hold when it lands on the button (`HoldForMenuButton.hit`: the app's own test of its pointer press)
+        let on_button = pointer.is_some_and(|p| self.hold.hit(&self.tree, p, self.always_show));
+        if time >= self.press_at && self.pressed.is_none() {
+            self.pressed = Some(on_button);
+        }
+        let held = if self.pressed == Some(true) { time - self.press_at } else { -1.0 };
         let progress = if held < 0.0 {
             0.0
         } else {
@@ -103,7 +116,7 @@ impl Rig {
         let pointer = pointer.filter(|_| since.is_none_or(|s| s <= 0.0));
         let fade = since.map_or(1.0, |s| (1.0 - s / 250.0).clamp(0.0, 1.0) as f32);
         self.tree.set_alpha(self.content, fade);
-        let frame = HoldFrame { progress: if self.confirmed.is_some() { 0.0 } else { progress }, pointer, always_show: true, hold_delay: HOLD_MS, confirm, blocked: time >= self.block_at };
+        let frame = HoldFrame { progress: if self.confirmed.is_some() { 0.0 } else { progress }, pointer, always_show: self.always_show, hold_delay: HOLD_MS, confirm, blocked: time >= self.block_at };
         self.hold.update(&mut self.tree, &frame, self.t0 + Duration::from_secs_f64(time / 1000.0));
         self.tree.update();
         self.time = time;
@@ -117,7 +130,11 @@ impl Rig {
 }
 
 fn golden() -> Option<Value> {
-    let path = dir().join("hold.json");
+    golden_named("hold")
+}
+
+fn golden_named(name: &str) -> Option<Value> {
+    let path = dir().join(format!("{name}.json"));
     if !path.exists() || !dir().join("script.json").exists() || !root().join(".assets/lazer/Fonts.Torus.Torus-Bold.bin").exists() {
         skipped!("{} or .assets/lazer is missing (see this file's header)", path.display());
         return None;
@@ -178,9 +195,28 @@ fn snapshots(g: &Value) -> Vec<(&Value, f64)> {
 /// alpha and colour 1/255, type, text, order).
 #[test]
 fn button_tree_matches_lazer_over_a_hold() {
-    let Some(g) = golden() else { return };
+    check_tree("hold", true);
+}
+
+/// Row "Setting: Always show hold for menu button", PROVEN with the setting off: the same script (pointer moves, the press at 2800) against
+/// `ui-tree player` without `--hold-button` (`hold-off.json`, tree only, 18 snapshots, two runs with identical snapshots): the button never fades
+/// in or shows its text, and the press does nothing (its `HoldButton` is not hovered at alpha 0). The on case above is the other half.
+#[test]
+fn button_stays_hidden_with_always_show_off_as_in_lazer() {
+    check_tree("hold-off", false);
+}
+
+/// Planted fault, kept as a test: a button that shows itself regardless of the setting fails the setting-off compare.
+#[test]
+#[should_panic(expected = "the button's tree differs")]
+fn a_button_that_ignores_the_setting_fails_the_off_compare() {
+    check_tree("hold-off", true);
+}
+
+fn check_tree(name: &str, always_show: bool) {
+    let Some(g) = golden_named(name) else { panic!("{name}.json is missing") };
     let Some(py) = python() else { panic!("python is missing") };
-    let mut rig = Rig::new();
+    let mut rig = Rig::with_always_show(always_show);
     let out = std::env::temp_dir().join(format!("osu-lazer-hold-oracle-{}", std::process::id()));
     std::fs::create_dir_all(&out).expect("temp dir");
     let (mut theirs, mut ours) = (Vec::new(), Vec::new());

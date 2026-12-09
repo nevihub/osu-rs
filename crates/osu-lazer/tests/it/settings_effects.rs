@@ -100,3 +100,33 @@ fn cursor_trail_off_matches_lazer() {
 fn cursor_ripples_on_match_lazer() {
     check_in("cursor-ripples", "ripples-on", "", PlaySettings { cursor_ripples: true, ..Default::default() });
 }
+
+/// Row "Setting: Gameplay cursor size": `OsuSetting.GameplayCursorSize=1.5` (`OsuCursor.CalculateCursorScale`), golden `settings-effects/cursor-size-1.5.json`
+/// (`ui-tree player --map reference/maps/linear.osu --only-present --skin argon --size 1920x1080 --step-ms 4 --setting GameplayCursorSize=1.5 --times
+/// 5856,6156,6272,6356,6556,6676,6816,6956,7300,7600`, two runs with identical snapshots). The cursor container's subtree (scale, the trail and the
+/// rest) is part of the compare.
+#[test]
+fn gameplay_cursor_size_matches_lazer() {
+    check("cursor-size-1.5", "", PlaySettings { cursor_size: 1.5, ..Default::default() });
+}
+
+/// Row "Setting: Adjust gameplay cursor size automatically": `OsuSetting.AutoCursorSize=on` scales the cursor by `GetScaleForCircleSize(CS)`
+/// (`linear.osu`'s circle size); golden `settings-effects/auto-cursor-size.json`, made as above with `--setting AutoCursorSize=on`, twice.
+#[test]
+fn auto_cursor_size_matches_lazer() {
+    check("auto-cursor-size", "", PlaySettings { auto_cursor_size: true, ..Default::default() });
+}
+
+/// Planted fault, kept as a test: a cursor that ignores the size setting fails the compare against the size-1.5 golden.
+#[test]
+#[should_panic(expected = "tree check against")]
+fn a_cursor_that_ignores_its_size_setting_fails_the_compare() {
+    check("cursor-size-1.5", "", PlaySettings::default());
+}
+
+/// Planted fault, kept as a test: the same for the automatic size.
+#[test]
+#[should_panic(expected = "tree check against")]
+fn a_cursor_that_ignores_the_auto_size_setting_fails_the_compare() {
+    check("auto-cursor-size", "", PlaySettings::default());
+}

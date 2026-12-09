@@ -49,6 +49,7 @@ mod results_sounds;
 mod screen_scaling;
 mod scroll_drag;
 mod settings_effects;
+mod settings_hud;
 mod settings_pixels;
 mod settings_keys;
 mod settings_slice;

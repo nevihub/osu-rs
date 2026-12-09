@@ -915,6 +915,7 @@ namespace LazerOracle
                     case "resume":
                     {
                         // a normal (not replay) player with no input at all: every object is missed until health reaches zero and lazer's own fail sequence runs
+                        applySettings(LocalConfig);
                         SelectedMods.Value = Array.Empty<osu.Game.Rulesets.Mods.Mod>();
                         Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
                         var player = new TestPlayer(allowPause: true, showResults: false);

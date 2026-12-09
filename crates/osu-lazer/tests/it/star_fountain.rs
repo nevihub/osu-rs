@@ -17,7 +17,26 @@ const KIAI_START: f64 = 58516.0;
 
 #[test]
 fn gameplay_spewers_are_present_and_placed_as_in_lazer() {
-    let golden = root().join("reference/golden/fountains/linear-argon-1080.json");
+    check("linear-argon-1080", true);
+}
+
+/// Row "Setting: Star fountains", PROVEN with the setting off: `KiaiGameplayFountains.Update` returns at once without `OsuSetting.StarFountains`,
+/// so lazer's tree has no spewer at any of the same six times (golden `fountains/linear-argon-1080-off.json`, the command above plus `--setting
+/// StarFountains=off`, run twice with the same result); the default golden has two from 58536 ms on. Ours is fed the setting as `enabled`.
+#[test]
+fn no_spewers_with_star_fountains_off_as_in_lazer() {
+    check("linear-argon-1080-off", false);
+}
+
+/// Planted fault, kept as a test: fountains that ignore the setting still show spewers and fail the setting-off compare.
+#[test]
+#[should_panic(expected = "spewers present")]
+fn fountains_that_ignore_the_setting_fail_the_off_compare() {
+    check("linear-argon-1080-off", true);
+}
+
+fn check(name: &str, enabled: bool) {
+    let golden = root().join(format!("reference/golden/fountains/{name}.json"));
     let assets = root().join(".assets/lazer");
     if !golden.exists() || !assets.exists() {
         skipped!("no golden {} or no .assets/lazer", golden.display());
@@ -37,7 +56,7 @@ fn gameplay_spewers_are_present_and_placed_as_in_lazer() {
         // 60 fps frames, the last one at the snapshot's time
         while now < target {
             now = (now + 1000.0 / 60.0).min(target);
-            f.update(&mut tree, now, now >= KIAI_START, KIAI_START, now, true, true);
+            f.update(&mut tree, now, now >= KIAI_START, KIAI_START, now, enabled, true);
             tree.update();
         }
         let spewers: Vec<&Value> = snap["nodes"].as_array().expect("nodes").iter().filter(|n| n["type"] == "GameplayStarFountainSpewer").collect();
@@ -58,7 +77,7 @@ fn gameplay_spewers_are_present_and_placed_as_in_lazer() {
             checked += spewers.len();
         }
     }
-    assert!(checked > 0, "the golden has no present spewer to compare");
+    assert!(checked > 0 || !enabled, "the golden has no present spewer to compare");
 }
 
 fn collect(tree: &Tree, node: NodeId, out: &mut Vec<NodeId>) {

@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 152, PORTED 101, PARTIAL 0, MISSING 0 (253 rows); OUT 31 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 161, PORTED 92, PARTIAL 0, MISSING 0 (253 rows); OUT 31 rows, not counted.
 
-**PROVEN share of in-scope rows:** 60.1 % (152 of 253). Recount: `python -I tools/checklist_count.py`.
+**PROVEN share of in-scope rows:** 63.6 % (161 of 253). Recount: `python -I tools/checklist_count.py`.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` and compares our output with it; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes, and the statuses for mods and settings rows are judged from the names and notes, not from each code path.
 
@@ -261,24 +261,24 @@ Status meanings: PROVEN = oracle golden compare; PORTED = `// lazer:` mark, no o
 | Setting: Combo colour normalisation | PROVEN | `settings_effects.rs` (`combo-norm-80.json`) |
 | Setting: Increase first object visibility | PROVEN | `settings_effects.rs` (`first-object-vis-off.json`) |
 | Setting: Cursor ripples | PROVEN | `settings_effects.rs` `cursor_ripples_on_match_lazer` (`cursor-ripples/ripples-on.json`) |
-| Setting: Always show key overlay | PORTED | `settings/sections.rs` |
-| Setting: Always show gameplay leaderboard | PORTED | settings slice compares it against the oracle (`settings_slice.rs`) |
-| Setting: Always show hold for menu button | PORTED | `settings/sections.rs` |
-| Setting: Require holding key to pause gameplay | PORTED | `settings/sections.rs` |
-| Setting: Show replay settings overlay | PORTED | `settings/sections.rs` |
+| Setting: Always show key overlay | PROVEN | `settings_hud.rs` (`fail.json` off, `fail-key-overlay-on.json` on: live play, 21 present nodes and 161.5 x 45 on, none off; in a replay lazer shows it always). osu-rs defaults it on, lazer off (chosen, `settings/model.rs`) |
+| Setting: Always show gameplay leaderboard | PROVEN | `settings_hud.rs` (`fail.json` on: 16 present nodes; `fail-leaderboard-off.json`: 3); the settings panel row is compared in `settings_slice.rs` |
+| Setting: Always show hold for menu button | PROVEN | `hold_oracle.rs` `button_stays_hidden_with_always_show_off_as_in_lazer` (`hold-button/hold-off.json`) beside the on compare (`hold.json`) |
+| Setting: Require holding key to pause gameplay | PORTED | `settings/sections.rs`; no oracle compare: lazer reads it in `HoldForMenuButton.HoldButton` on a key press, which the oracle's `--script` cannot send to a live play |
+| Setting: Show replay settings overlay | PORTED | `settings/sections.rs`; the setting is not wired: the panel row is greyed out and `app.rs` builds the overlay always visible (lazer: `ReplayOverlay.updateVisibility`, default on); wire it before an oracle compare (`ui-tree player --setting ReplaySettingsOverlay=off`) |
 | Setting: Show FPS | PORTED | `settings/sections.rs`; `diag.rs` |
 | Setting: Score display mode | PORTED | `settings/sections.rs`; `lazer_hud.rs` |
-| Setting: Fade playfield to red at low health | PORTED | `settings/sections.rs`; `lazer_field.rs` |
-| Setting: Lighten playfield during breaks | PORTED | `settings/sections.rs`; `break_dim.rs` |
-| Setting: Star fountains | PORTED | `settings/sections.rs`; `lazer_field.rs` |
+| Setting: Fade playfield to red at low health | PROVEN | `failing_layer.rs` `the_failing_layer_is_gone_with_the_setting_off_as_in_lazer` (`fail-layer/fail-off.json`) beside the on compare (`fail.json`) |
+| Setting: Lighten playfield during breaks | PROVEN | `break_dim_oracle.rs` (`break-dim/dim-05.json` on, `dim-off.json` off, `dim-02.json` at low dim) |
+| Setting: Star fountains | PROVEN | `star_fountain.rs` `no_spewers_with_star_fountains_off_as_in_lazer` (`fountains/linear-argon-1080-off.json`) beside the on compare |
 | Setting: Always play first combo break sound | PORTED | `settings/sections.rs` |
-| Setting: Beatmap colours, hitsounds, skins | PORTED | `settings/sections.rs` |
-| Setting: Background dim | PORTED | `settings/sections.rs`; `lazer_menu.rs` |
+| Setting: Beatmap colours, hitsounds, skins | PORTED | `settings/sections.rs`; colours and skins on and off are compared (`map_skin_compare.rs`, goldens in `mapskin` and `mapskin-partial`), hitsounds are not: the oracle has no run that lists which sample a hit plays |
+| Setting: Background dim | PROVEN | `break_dim_oracle.rs` (the gameplay dim at 0.5 and 0.2 against lazer's `DimmableBackground` colour, 1e-4); applied in `frame.rs` |
 | Setting: Background blur | PORTED | the blur it turns on is PROVEN; sigma matches lazer at 1366x768 and 1920x1080: `lazer_select.rs` `the_background_matches_lazers_blurred_background` against `ui/background-blur-{768,big}` |
 | Setting: Background source | PORTED | `main_menu/background.rs`, `osu-app/src/menu_bg.rs` (`BackgroundScreenDefault`): skin or beatmap picture, 500 ms change delay, 800 ms fade; with storyboard = beatmap (storyboards out of scope); tests `menu_bg.rs` |
-| Setting: Gameplay cursor size | PORTED | `settings/sections.rs` |
+| Setting: Gameplay cursor size | PROVEN | `settings_effects.rs` `gameplay_cursor_size_matches_lazer` (`settings-effects/cursor-size-1.5.json`) |
 | Setting: Show gameplay cursor during touch input | OUT | touch input is not used by this client; user decision 2026-12-08 |
-| Setting: Adjust gameplay cursor size automatically | PORTED | `settings/sections.rs` |
+| Setting: Adjust gameplay cursor size automatically | PROVEN | `settings_effects.rs` `auto_cursor_size_matches_lazer` (`settings-effects/auto-cursor-size.json`) |
 | Setting: Disable Windows key during gameplay | PORTED | `settings/sections.rs` |
 | Setting: Disable clicks during gameplay | PORTED | `settings/sections.rs` |
 | Setting: Disable mouse wheel volume adjust | PORTED | `settings.rs` (`mouse_disable_wheel`), `lazer_settings.rs`, rule in `app.rs` `window_event` (STRONG: `GameplayScrollWheelHandling.cs`: swallowed while the clock runs, Alt and a paused clock still adjust) |

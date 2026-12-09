@@ -200,11 +200,15 @@ pub struct PlaySettings {
     pub cursor_trail: bool,
     /// `OsuRulesetSetting.ShowCursorRipples` (lazer's default is off)
     pub cursor_ripples: bool,
+    /// `OsuSetting.GameplayCursorSize` (lazer's default is 1)
+    pub cursor_size: f32,
+    /// `OsuSetting.AutoCursorSize` (lazer's default is off)
+    pub auto_cursor_size: bool,
 }
 
 impl Default for PlaySettings {
     fn default() -> Self {
-        PlaySettings { hit_lighting: true, hit_animations: true, snaking_in: true, snaking_out: true, first_object_vis: true, combo_norm: 0.2, display_judgements: true, cursor_trail: true, cursor_ripples: false }
+        PlaySettings { hit_lighting: true, hit_animations: true, snaking_in: true, snaking_out: true, first_object_vis: true, combo_norm: 0.2, display_judgements: true, cursor_trail: true, cursor_ripples: false, cursor_size: 1.0, auto_cursor_size: false }
     }
 }
 
@@ -347,6 +351,11 @@ impl Capture {
         playfield.display_judgements = cfg.display_judgements;
         playfield.set_show_cursor_trail(&mut tree, cfg.cursor_trail);
         playfield.set_show_cursor_ripples(cfg.cursor_ripples);
+        // `OsuCursor.CalculateCursorScale` (the app sets it each frame from the settings; lazer applies it at load)
+        let cursor_scale = Playfield::cursor_scale_for(cfg.cursor_size, cfg.auto_cursor_size, playable.difficulty.cs);
+        if cursor_scale != 1.0 {
+            playfield.set_cursor_scale(&mut tree, cursor_scale);
+        }
         // DrawableRuleset: the flashlight is an overlay above the ruleset; the cursor draws above it (a proxy, as the golden's pixels show)
         let flashlight_node = codes.contains("FL").then(|| {
             let node = crate::playfield::flashlight::add_node(&mut tree, tree_root);
