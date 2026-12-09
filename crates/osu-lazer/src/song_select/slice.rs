@@ -245,6 +245,7 @@ impl SongSelectSlice {
                     super::carousel::Sound::ToggleGroup => ("SongSelect/select-group", 1.0),
                     super::carousel::Sound::RandomSpin(f) => ("SongSelect/random-spin", *f),
                     super::carousel::Sound::RandomSelect => ("SongSelect/select-random", 1.0),
+                    super::carousel::Sound::GenericError => ("UI/generic-error", 1.0),
                 };
                 entries.push(json!({ "t": sound_t, "kind": "sample", "name": name, "store": "resources", "volume": 1, "balance": 0, "frequency": num(frequency), "looping": false, "global_volume": 1 }));
             }

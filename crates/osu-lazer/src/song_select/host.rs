@@ -721,10 +721,15 @@ impl SongSelectHost {
             HostKey::Escape => self.screen.key(&mut self.tree, ScreenKey::Escape),
             HostKey::F(1) => self.screen.key(&mut self.tree, ScreenKey::F1),
             HostKey::F(2) if self.shift => {
+                // FooterButtonRandom.OnPressed: `TriggerClick()` (flash, then the rewind `Action`)
+                self.footer.flash_random(&mut self.tree);
                 self.footer.rewind_action(&mut self.tree);
                 self.screen.key(&mut self.tree, ScreenKey::ShiftF2)
             }
-            HostKey::F(2) => self.screen.key(&mut self.tree, ScreenKey::F2),
+            HostKey::F(2) => {
+                self.footer.flash_random(&mut self.tree);
+                self.screen.key(&mut self.tree, ScreenKey::F2)
+            }
             HostKey::F(3) => self.screen.key(&mut self.tree, ScreenKey::F3),
             _ => false,
         };
@@ -858,6 +863,8 @@ impl SongSelectHost {
                     self.screen.key(&mut self.tree, ScreenKey::F2);
                 }
                 FooterEvent::PreviousRandom => {
+                    // the right button's `OnMouseUp` -> `TriggerClick()`
+                    self.footer.flash_random(&mut self.tree);
                     self.footer.rewind_action(&mut self.tree);
                     self.screen.key(&mut self.tree, ScreenKey::ShiftF2);
                 }
@@ -938,6 +945,7 @@ pub fn sound_sample(sound: Sound) -> HostSample {
         Sound::ToggleGroup => ("SongSelect/select-group", 1.0),
         Sound::RandomSpin(f) => ("SongSelect/random-spin", f),
         Sound::RandomSelect => ("SongSelect/select-random", 1.0),
+        Sound::GenericError => ("UI/generic-error", 1.0),
     };
     HostSample { name: name.to_string(), frequency, volume: 1.0, balance: 0.0 }
 }
@@ -950,6 +958,25 @@ const MENU_CURSOR_SIZE: f32 = 1.0;
 #[cfg(test)]
 mod transition_tests {
     use super::*;
+
+    // lazer: SongSelect.CreateFooterButtons (`errorSample`), ScreenFooterButton.OnClick -> Flash, FooterButtonRandom.OnPressed -> TriggerClick
+    #[test]
+    fn a_failed_random_or_rewind_plays_the_error_sample_and_the_keys_flash_the_button() {
+        for shift in [false, true] {
+            let mut host = SongSelectHost::new(FontStore::new(100.0), Path::new(""), [1366.0, 768.0], Vec::new());
+            host.frame(100.0);
+            host.frame(2000.0);
+            assert_eq!(host.footer.random_flash_alpha(&host.tree), 0.0);
+            if shift {
+                host.key(HostKey::Shift, true);
+            }
+            host.key(HostKey::F(2), true);
+            let events = host.frame(2010.0);
+            let errors = events.iter().filter(|e| matches!(e, HostEvent::Sample(s) if s.name == "UI/generic-error")).count();
+            assert_eq!(errors, 1, "nothing to pick (shift {shift})");
+            assert!(host.footer.random_flash_alpha(&host.tree) > 0.5, "the key flashes the button (shift {shift})");
+        }
+    }
 
     #[test]
     fn clear_scores_confirms_the_ranking_revision_visible_when_the_dialog_opened() {

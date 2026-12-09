@@ -1497,6 +1497,14 @@ impl App {
             }
             return;
         }
+        // lazer: `HotkeyRetryOverlay` is a child of the gameplay clock and stays live while the fail animation runs (`Player.onFailComplete`
+        // stops the clock only after its 2.5 s), so the quick-retry key starts its hold there too.
+        if code == keys.quick_retry && self.fail_sweep_live() {
+            if !repeat {
+                self.retry_hold.press(self.clock_ms());
+            }
+            return;
+        }
         if self.screen != PlayPhase::Play {
             return self.menu_key(code);
         }
@@ -1611,6 +1619,12 @@ impl App {
     }
 
     /// Milliseconds on a steady clock, for the quick-retry hold.
+    /// True while lazer's fail animation runs (the gameplay clock has not stopped yet).
+    // lazer: Player.cs onFailComplete (`GameplayClockContainer.Stop()` ends the sweep, 2.5 s after `FailAnimationContainer.Start`)
+    fn fail_sweep_live(&self) -> bool {
+        fail_sweep_live_at(self.screen, self.fail_started.map(|s| s.elapsed()))
+    }
+
     fn clock_ms(&self) -> f64 {
         self.start.elapsed().as_secs_f64() * 1000.0
     }
@@ -2064,6 +2078,11 @@ pub fn tick_retry_hold(retry_hold: &mut crate::play_keys::RetryHold, holdable: b
     }
 }
 
+/// Whether lazer's fail animation is still running: the fail screen, less than 2.5 s after it started.
+fn fail_sweep_live_at(screen: PlayPhase, since_fail: Option<Duration>) -> bool {
+    screen == PlayPhase::Fail && since_fail.is_some_and(|s| s < Duration::from_millis(2500))
+}
+
 /// The HUD's hold-for-menu button takes a mouse press on it while `AlwaysShowHoldForMenuButton` is on: the press begins the hold (the same
 /// `Progress` the pause key moves) and neither it nor its release reaches the judge, as `HoldButton.OnMouseDown` returns true. A press needs
 /// no other button held (`Buttons.Count() == 1`). Returns whether the event was taken.
@@ -2128,7 +2147,8 @@ impl App {
         let hold_now = self.clock_ms();
         // The results screen of the stable look takes the hold too (lazer: `HotkeyRetryOverlay` of the results screen).
         let on_results = self.screen == PlayPhase::Results && !self.lazer_results();
-        if tick_retry_hold(&mut self.retry_hold, self.screen == PlayPhase::Play || on_results, hold_now) {
+        let retry_holdable = self.screen == PlayPhase::Play || on_results || self.fail_sweep_live();
+        if tick_retry_hold(&mut self.retry_hold, retry_holdable, hold_now) {
             self.restart();
             if on_results {
                 self.close_menu();
@@ -3469,7 +3489,8 @@ fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
 
 #[cfg(test)]
 mod restart_tests {
-    use super::{overlay_retry_key, results_due, results_key, scorable_after_restart, skin_reusable, ResultsKey, RESULTS_OPEN_MS};
+    use super::{fail_sweep_live_at, overlay_retry_key, results_due, results_key, scorable_after_restart, skin_reusable, tick_retry_hold, PlayPhase, ResultsKey, RESULTS_OPEN_MS};
+    use std::time::Duration;
     use crate::settings::Controls;
     use winit::keyboard::KeyCode;
 
@@ -3546,6 +3567,23 @@ mod restart_tests {
         assert!(skin_reusable(None, None));
         assert!(!skin_reusable(Some("a"), Some("b")));
         assert!(!skin_reusable(Some("a"), None));
+    }
+
+    #[test]
+    fn quick_retry_stays_live_during_the_fail_sweep_only() {
+        let ms = Duration::from_millis;
+        assert!(fail_sweep_live_at(PlayPhase::Fail, Some(ms(0))));
+        assert!(fail_sweep_live_at(PlayPhase::Fail, Some(ms(2499))));
+        assert!(!fail_sweep_live_at(PlayPhase::Fail, Some(ms(2500))), "the clock has stopped, the fail overlay is up");
+        assert!(!fail_sweep_live_at(PlayPhase::Fail, None), "the stable look has no sweep");
+        assert!(!fail_sweep_live_at(PlayPhase::Play, Some(ms(10))));
+        // the hold fires through `tick_retry_hold` while the sweep is live, and is dropped when it is not
+        let mut hold = crate::play_keys::RetryHold::default();
+        hold.press(0.0);
+        assert!(tick_retry_hold(&mut hold, true, crate::settings::hold_delay() + 1.0));
+        hold.press(0.0);
+        assert!(!tick_retry_hold(&mut hold, false, 10_000.0));
+        assert!(!hold.active());
     }
 
     #[test]

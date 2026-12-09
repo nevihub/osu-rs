@@ -88,6 +88,8 @@ pub enum Sound {
     RandomSpin(f64),
     /// `SongSelect/select-random`, played right after the spin sample
     RandomSelect,
+    /// `UI/generic-error`: a random or rewind that found nothing to go to (`SongSelect.CreateFooterButtons`' `errorSample`)
+    GenericError,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1468,6 +1470,14 @@ impl Carousel {
         self.events.push(Event::Sound(Sound::RandomSelect));
     }
 
+    /// lazer: BeatmapCarousel.NextRandom `ScheduleAfterChildren`: `if (selectionBefore != null && CurrentSelectionItem != null) playSpinSample(..)`;
+    /// with nothing selected before, the spin and select samples stay silent.
+    fn play_spin_after_next(&mut self, from: Option<f64>, to: Model) {
+        if from.is_some() {
+            self.play_spin(from, to);
+        }
+    }
+
     fn selection_y(&self) -> Option<f64> {
         self.selection.model.and_then(|m| self.item_of(m)).map(|i| self.items[i].y)
     }
@@ -1501,7 +1511,7 @@ impl Carousel {
             }
             let pick = visible[self.rng.next(visible.len())];
             let from = self.selection_y();
-            self.play_spin(from, Model::Set(pick.0, pick.2));
+            self.play_spin_after_next(from, Model::Set(pick.0, pick.2));
             self.events.push(Event::RequestSelection(pick.0, pick.1, pick.2));
             return true;
         }
@@ -1520,7 +1530,7 @@ impl Carousel {
         }
         let pick = not_visited[self.rng.next(not_visited.len())];
         let from = self.selection_y();
-        self.play_spin(from, Model::Set(pick.0, pick.2));
+        self.play_spin_after_next(from, Model::Set(pick.0, pick.2));
         self.events.push(Event::RequestSelection(pick.0, pick.1, pick.2));
         true
     }
@@ -1539,7 +1549,7 @@ impl Carousel {
             }
             let (s, g) = sets[self.rng.next(sets.len())];
             let from = self.selection_y();
-            self.play_spin(from, Model::Set(s, g));
+            self.play_spin_after_next(from, Model::Set(s, g));
             self.select_recommended_difficulty_for_set(s, g);
             return true;
         }
@@ -1558,7 +1568,7 @@ impl Carousel {
         }
         let (s, g) = not_visited[self.rng.next(not_visited.len())];
         let from = self.selection_y();
-        self.play_spin(from, Model::Set(s, g));
+        self.play_spin_after_next(from, Model::Set(s, g));
         self.select_recommended_difficulty_for_set(s, g);
         true
     }
@@ -1575,9 +1585,11 @@ impl Carousel {
             if let Some(cur) = self.current_beatmap() {
                 self.visited.remove(&cur);
             }
-            // PreviousRandom reads the distance immediately; with no current item it is 0
+            // PreviousRandom reads the distance immediately; with no current item it is 0, and it plays only when a beatmap is selected
             let from = self.selection_y();
-            self.play_spin(from, Model::Set(s, key));
+            if matches!(self.selection.model, Some(Model::Beatmap(..))) {
+                self.play_spin(from, Model::Set(s, key));
+            }
             self.events.push(Event::RequestSelection(s, d, key));
             return true;
         }

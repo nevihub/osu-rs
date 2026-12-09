@@ -341,12 +341,17 @@ impl SongSelectScreen {
                 self.out.push(ScreenEvent::OpenMods);
                 true
             }
+            // lazer: SongSelect.CreateFooterButtons `NextRandom` / `PreviousRandom`: `if (!carousel.NextRandom()) errorSample?.Play()`
             ScreenKey::F2 => {
-                self.model.next_random();
+                if !self.model.next_random() {
+                    self.out.push(ScreenEvent::Sound(super::carousel::Sound::GenericError));
+                }
                 true
             }
             ScreenKey::ShiftF2 => {
-                self.model.previous_random();
+                if !self.model.previous_random() {
+                    self.out.push(ScreenEvent::Sound(super::carousel::Sound::GenericError));
+                }
                 true
             }
             ScreenKey::F3 => {

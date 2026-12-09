@@ -46,6 +46,22 @@ fn true_random_may_pick_the_beatmap_already_selected() {
     assert!(c.take_events().iter().any(|e| matches!(e, Event::RequestSelection(0, 0, _))));
 }
 
+/// lazer: BeatmapCarousel.NextRandom: the spin sample plays only when a beatmap was selected before the pick.
+#[test]
+fn random_spin_stays_silent_without_a_prior_selection() {
+    let sets = || vec![set(1, "a", "Zed", "bob", &[("Hard", 4.0)]), set(2, "b", "Zed", "bob", &[("Hard", 4.0)])];
+    let spins = |c: &mut Carousel| c.take_events().iter().filter(|e| matches!(e, Event::Sound(Sound::RandomSpin(_) | Sound::RandomSelect))).count();
+    let mut c = carousel(sets());
+    c.take_events();
+    assert!(c.next_random());
+    assert_eq!(spins(&mut c), 0);
+    let mut c = carousel(sets());
+    c.set_current_beatmap(Some((0, 0)));
+    c.take_events();
+    assert!(c.next_random());
+    assert_eq!(spins(&mut c), 2, "spin then select-random");
+}
+
 fn titles(c: &Carousel) -> Vec<String> {
     c.items.iter().filter_map(|i| if let Model::Set(s, _) = i.model { Some(c.sets[s as usize].title.clone()) } else { None }).collect()
 }

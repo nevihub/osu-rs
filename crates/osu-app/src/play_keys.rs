@@ -31,7 +31,8 @@ fn ease_in_sine(t: f64) -> f64 {
 pub enum RetryHold {
     #[default]
     Idle,
-    Holding { since: f64 },
+    /// Held since `since`; `from` is where the fade stood when the hold began (0, or the drain's level after a quick re-press).
+    Holding { since: f64, from: f64 },
     /// Let go early at `at`, when the fade stood at `progress`.
     Released { at: f64, progress: f64 },
 }
@@ -53,11 +54,12 @@ pub fn pause_key_action(require_hold: bool) -> PauseKeyAction {
 
 impl RetryHold {
     /// The key went down (a repeat is the caller's to ignore).
-    // shortcut: a press while the fade of an earlier release is still going starts from nothing (lazer goes on from the
-    // fade's level); upgrade if a quick double tap should add up.
+    // lazer: HoldToConfirmContainer.BeginConfirm: `TransformBindableTo(progress, 1, delay * (1 - progress), Easing.Out)` replaces the
+    // drain's transforms, so a press during the release's black or fade-out goes on from the level it has reached.
     pub fn press(&mut self, now: f64) {
         if !matches!(self, RetryHold::Holding { .. }) {
-            *self = RetryHold::Holding { since: now };
+            let from = self.progress_with(now, RETRY_HOLD_MS);
+            *self = RetryHold::Holding { since: now, from };
         }
     }
 
@@ -82,12 +84,9 @@ impl RetryHold {
     pub fn progress_with(&self, now: f64, hold_ms: f64) -> f64 {
         match *self {
             RetryHold::Idle => 0.0,
-            RetryHold::Holding { since } => {
-                if hold_ms <= 0.0 {
-                    1.0
-                } else {
-                    ease_out((now - since) / hold_ms)
-                }
+            RetryHold::Holding { since, from } => {
+                let span = hold_ms * (1.0 - from);
+                if span <= 0.0 { 1.0 } else { from + (1.0 - from) * ease_out((now - since) / span) }
             }
             RetryHold::Released { at, progress } => {
                 let after = now - at - RETRY_RELEASE_HOLD_MS;
@@ -107,8 +106,8 @@ impl RetryHold {
 
     /// [`fired`](Self::fired) with the player's own hold time.
     pub fn fired_with(&mut self, now: f64, hold_ms: f64) -> bool {
-        if let RetryHold::Holding { since } = *self
-            && now - since >= hold_ms
+        if let RetryHold::Holding { since, from } = *self
+            && now - since >= hold_ms * (1.0 - from)
         {
             *self = RetryHold::Idle;
             return true;
@@ -261,6 +260,37 @@ pub fn toggle_mod(o: &mut PlayOptions, m: ModKey) -> bool {
 
 #[cfg(test)]
 mod tests {
+    // lazer: HoldToConfirmContainer.BeginConfirm / AbortConfirm
+    #[test]
+    fn a_press_during_the_release_drain_goes_on_from_the_level_reached() {
+        let mut h = RetryHold::default();
+        h.press(0.0);
+        h.release_with(100.0, 200.0);
+        let at_release = h.progress_with(100.0, 200.0);
+        // still inside the 200 ms of black after the release: the level is where it was
+        h.press(250.0);
+        assert!((h.progress_with(250.0, 200.0) - at_release).abs() < 1e-9);
+        assert!(matches!(h, RetryHold::Holding { from, .. } if (from - at_release).abs() < 1e-9));
+        // the rest takes `delay * (1 - progress)`, not the whole delay
+        let rest = 200.0 * (1.0 - at_release);
+        assert!(!h.fired_with(250.0 + rest - 1.0, 200.0));
+        assert!(h.fired_with(250.0 + rest, 200.0));
+        // pressed halfway down the fade-out: starts from the faded level
+        let mut h = RetryHold::default();
+        h.press(0.0);
+        h.release_with(100.0, 200.0);
+        let mid = 100.0 + RETRY_RELEASE_HOLD_MS + RETRY_FADE_OUT_MS / 2.0;
+        let level = h.progress_with(mid, 200.0);
+        assert!(level > 0.0 && level < h.progress_with(100.0, 200.0));
+        h.press(mid);
+        assert!((h.progress_with(mid, 200.0) - level).abs() < 1e-9);
+        // a fresh press from idle still takes the whole delay
+        let mut h = RetryHold::default();
+        h.press(0.0);
+        assert!(!h.fired_with(199.0, 200.0));
+        assert!(h.fired_with(200.0, 200.0));
+    }
+
     use super::*;
 
     #[test]

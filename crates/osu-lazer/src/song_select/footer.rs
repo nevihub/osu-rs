@@ -477,6 +477,20 @@ impl Footer {
         }
     }
 
+    /// lazer: `ScreenFooterButton.OnClick` -> `Flash()` for a click that is not a left press on the button: the random button's right-button
+    /// `OnMouseUp` and its `OnPressed` (F2, Shift+F2) both end in `TriggerClick`.
+    pub fn flash_random(&self, tree: &mut Tree) {
+        if let Some(b) = self.buttons.iter().find(|b| b.random.is_some()) {
+            button_flash(tree, b.flash);
+        }
+    }
+
+    /// The alpha of the random button's flash layer (tests).
+    #[cfg(test)]
+    pub(super) fn random_flash_alpha(&self, tree: &Tree) -> f32 {
+        self.buttons.iter().find(|b| b.random.is_some()).map_or(0.0, |b| tree.node(b.flash).alpha)
+    }
+
     /// lazer: FooterButtonRandom `Action` when `rewindSearch` is set: a copy of the "Rewind" text falls and fades out over 500 ms while the
     /// persistent text fades in from zero.
     pub fn rewind_action(&self, tree: &mut Tree) {
