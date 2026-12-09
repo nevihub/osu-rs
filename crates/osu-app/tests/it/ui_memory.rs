@@ -191,3 +191,64 @@ fn an_argon_play_after_a_file_skin_play_releases_the_file_skin() {
     assert!(!hud.has_file_skin() && !field.has_file_skin());
     assert_eq!(osu_render::ui_registry_stats().0, before, "the file skin's pictures are freed");
 }
+
+/// Three plays in one session, each the way the game shows one (the player loader, the playfield, the results screen), drawn by a real
+/// renderer: the GPU's atlas pages after play 3 are the bytes they were after play 2, (the CPU keeps no copy of a page: see osu-render's `the_gpus_mip_levels_are_the_cpus_levels_of_the_whole_page`). The titles
+/// alternate, so play 2 has drawn every glyph play 3 draws (a glyph new to the session takes its place in a page, as in the framework).
+///
+/// lazer: TextureAtlas (a page never gives space back, so a glyph seen again takes none).
+#[test]
+fn three_plays_keep_the_atlas_pages_flat_after_the_second() {
+    use osu_app::lazer_flow::Flow;
+    use osu_lazer::player_loader::{LoaderBeatmap, LoaderConfig, LoaderSettings};
+    let Some(assets) = osu_app::skin::asset_dir() else {
+        skipped!("lazer's extracted resources are not here");
+        return;
+    };
+    let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(1280, 720, RenderConfig::default())) else {
+        skipped!("no GPU adapter");
+        return;
+    };
+    osu_render::release_ui_pixels_after_upload(true);
+    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let t = map.objects[0].start_time - 400.0;
+    let mut flow = Flow::new(Some(assets.clone()));
+    let mut field = LazerField::load(&assets).expect("lazer's playfield fonts and textures");
+    let mut after = Vec::new();
+    for (play, title) in ["Alpha Song", "Beta Tune", "Alpha Song"].into_iter().enumerate() {
+        let beatmap = LoaderBeatmap { title: title.into(), artist: "Fixture".into(), difficulty_name: "Standard".into(), mapper: "Fixture".into(), ..Default::default() };
+        flow.begin_loader([1280.0, 720.0], &beatmap, &LoaderSettings::default(), LoaderConfig { require_active_window: false, ..Default::default() }, None, 0.0).expect("loader");
+        let run = flow.loader.as_mut().expect("loader run");
+        for time in (0..=1500).step_by(250) {
+            let mut scene = Scene::new();
+            run.set_manual_clock(f64::from(time));
+            run.frame();
+            run.draw(&mut scene);
+            r.render(&scene).expect("loader frame");
+        }
+        flow.loader = None;
+        field.begin_play();
+        let mut mode = PlayMode::new(Arc::clone(&map));
+        mode.frame(t, &InputFrame::default());
+        field.update(&mut mode, &FieldView { map: &map, mesh_id_base: 0, t, window: [1280.0, 720.0], origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+        field.end_play();
+        flow.begin_results_with([1280.0, 720.0], osu_lazer::results::slice::oracle_score(), Vec::new(), Default::default(), osu_lazer::results::screen::ScreenConfig::default()).expect("results");
+        let run = flow.results.as_mut().expect("results run");
+        for time in (0..=1500).step_by(250) {
+            let mut scene = Scene::new();
+            run.set_manual_clock(f64::from(time));
+            run.frame();
+            run.draw(&mut scene);
+            r.render(&scene).expect("results frame");
+        }
+        flow.results = None;
+        r.settle();
+        let (pages, own) = r.ui_atlas_counts();
+        let gpu = osu_render::gpu_memory().ui_pages;
+        let (pictures, registry_bytes) = osu_render::ui_registry_stats();
+        println!("ui memory: after play {}: atlas pages {pages}, own textures {own}, gpu ui pages {gpu} bytes, registry pictures {pictures} ({registry_bytes} bytes)", play + 1);
+        after.push((pages, own, gpu));
+    }
+    assert_eq!(after[2], after[1], "play 3 draws nothing play 2 did not, so the pages stay as they were: {after:?}");
+}

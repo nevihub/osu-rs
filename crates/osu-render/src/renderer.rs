@@ -897,6 +897,7 @@ impl Renderer {
                 ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, h);
             }
         }
+        ui.atlas.flush(&self.queue);
     }
 
     /// Uploads every UI picture registered by a synchronous asset load before returning.
@@ -917,6 +918,12 @@ impl Renderer {
         }
     }
 
+    /// The device and queue, for the tests that look at a texture the renderer's parts made.
+    #[cfg(test)]
+    pub(crate) fn gpu_for_tests(&self) -> (&wgpu::Device, &wgpu::Queue) {
+        (&self.device, &self.queue)
+    }
+
     /// (atlas pages made, pictures with a texture of their own made) of the UI atlas now.
     pub fn ui_atlas_counts(&self) -> (usize, usize) {
         self.ui_gpu.as_ref().map_or((0, 0), |ui| ui.atlas.counts())
@@ -935,6 +942,7 @@ impl Renderer {
                 ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, h);
             }
         }
+        ui.atlas.flush(&self.queue);
     }
 
     /// Makes the frame buffers the frame's buffered containers need (and drops the ones nobody drew for a while).

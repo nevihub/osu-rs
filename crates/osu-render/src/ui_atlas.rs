@@ -11,8 +11,9 @@
 //!   with its (opaque, `Repeat`) padding when the page is made.
 //! * framework: Graphics/Veldrid/Textures/VeldridTexture.cs Upload: after any upload the whole mip chain is made from level 0
 //!   by the GPU (`CommandList.GenerateMipmaps`); the sampler reads levels 0 to `IRenderer.MAX_MIPMAP_LEVELS` (3). The chain
-//!   is made here on the CPU for the part of the page that changed (a mip texel depends on its 2x2 cell only, so a changed
-//!   region needs only the cells it touches, in every level), with the rule Direct3D11 on the oracle's GPU follows: a plain
+//!   is made here by three small render passes (`mip.wgsl`) over the part of the page that changed (a mip texel depends on its
+//!   2x2 cell only, so a changed region needs only the cells it touches, in every level), so no copy of the page's pixels
+//!   stays in memory. The rule is the one Direct3D11 on the oracle's GPU follows: a plain
 //!   average of the four straight RGBA texels, rounded to nearest; an exact tie goes down, except for the values 15, 31, ...,
 //!   111 (below 127) of a tie `k + 0.5`, which go up (`avg4`; PROVEN on an RTX 2060 by `lazer-oracle atlas-mip-probe`, 87040
 //!   texels of random data and every tie value 0..254, no exception).
@@ -49,10 +50,10 @@ pub(crate) struct UiPage {
     pub view: wgpu::TextureView,
     /// The page number the registry's placement gave it.
     global: u32,
-    /// Levels 0 to 2 as they are on the GPU (level 3 is written without a copy kept): the pixels the next level is made from.
-    levels: [Vec<u8>; 3],
-    /// Width and height of level 0 of `levels` (what the page needs, powers of two like the GPU window; level k is `>> k`).
-    cpu: [usize; 2],
+    /// One view per mip level (the target of the pass that makes it), and for levels 0 to 2 the group that shows the level as the
+    /// source of the pass that makes the next one.
+    mip_views: Vec<wgpu::TextureView>,
+    mip_groups: Vec<wgpu::BindGroup>,
     /// Pictures on the page not yet removed.
     live: u32,
 }
@@ -61,8 +62,44 @@ pub(crate) struct UiPage {
 pub(crate) struct UiAtlas {
     pub pages: Vec<Option<UiPage>>,
     by_global: HashMap<u32, usize>,
-    scratch: Vec<u8>,
-    level3: Vec<u8>,
+    mip: Option<MipGen>,
+    /// The mip passes of the pictures written since the last [`UiAtlas::flush`]: one submission for a whole load or frame.
+    pending: Option<wgpu::CommandEncoder>,
+}
+
+/// The pipeline that makes a mip level from the one above it, and the layout of its one source texture.
+struct MipGen {
+    pipeline: wgpu::RenderPipeline,
+    bgl: wgpu::BindGroupLayout,
+}
+
+impl MipGen {
+    fn new(device: &wgpu::Device) -> Self {
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("osu-render ui mip source"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("osu-render ui mip layout"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("ui mip"), source: wgpu::ShaderSource::Wgsl(include_str!("mip.wgsl").into()) });
+        let target = [Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL })];
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("osu-render ui mip"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_main"), compilation_options: Default::default(), targets: &target }),
+            multiview_mask: None,
+            cache: None,
+        });
+        MipGen { pipeline, bgl }
+    }
 }
 
 /// A rectangle in whole pixels: left, top, right, bottom (exclusive).
@@ -81,7 +118,9 @@ fn avg4(a: u8, b: u8, c: u8, d: u8) -> u8 {
     (k + up as u32) as u8
 }
 
-/// The texels of `dst` (a level of `dw` x `dh`) inside `rect` made from `src` (the level above, `2 * dw` wide).
+/// The texels of `dst` (a level of `dw` x `dh`) inside `rect` made from `src` (the level above, `2 * dw` wide). The CPU form of
+/// `mip.wgsl`, kept for the tests that compare the two.
+#[cfg(test)]
 fn downsample(src: &[u8], dst: &mut [u8], dw: usize, rect: Rect) {
     let sw = dw * 2;
     for y in rect[1]..rect[3] {
@@ -97,7 +136,9 @@ fn downsample(src: &[u8], dst: &mut [u8], dw: usize, rect: Rect) {
 
 /// framework: BackingAtlasTexture.SetData on the level-0 copy of a page: the padding of the `w` x `h` picture at (`x`, `y`),
 /// then the picture. Returns the rectangle written (the picture and its padding, clipped to the page).
-fn write_block(l0: &mut [u8], stride: usize, rgba: &[u8], (x, y, w, h): (usize, usize, usize, usize), wrap: (Wrap, Wrap)) -> Rect {
+///
+/// `l0` holds the rows of the returned rectangle only, `stride` pixels wide, its top left texel at page position `origin`.
+fn write_block(l0: &mut [u8], stride: usize, origin: (usize, usize), rgba: &[u8], (x, y, w, h): (usize, usize, usize, usize), wrap: (Wrap, Wrap)) -> Rect {
     let (alpha_s, alpha_t) = (keeps_alpha(wrap.0), keeps_alpha(wrap.1));
     let pad = PAD as usize;
     let src = |sx: usize, sy: usize| -> [u8; 4] { rgba[(sy * w + sx) * 4..(sy * w + sx) * 4 + 4].try_into().expect("4 bytes") };
@@ -109,7 +150,7 @@ fn write_block(l0: &mut [u8], stride: usize, rgba: &[u8], (x, y, w, h): (usize, 
         if cx1 <= cx0 || cy1 <= cy0 { [0, 0, 0, 0] } else { [cx0 as usize, cy0 as usize, cx1 as usize, cy1 as usize] }
     };
     let put = |l0: &mut [u8], px: usize, py: usize, p: [u8; 4]| {
-        let i = (py * stride + px) * 4;
+        let i = ((py - origin.1) * stride + (px - origin.0)) * 4;
         l0[i..i + 4].copy_from_slice(&p);
     };
     let (xi, yi, wi, hi, padi) = (x as i64, y as i64, w as i64, h as i64, pad as i64);
@@ -153,10 +194,16 @@ fn write_block(l0: &mut [u8], stride: usize, rgba: &[u8], (x, y, w, h): (usize, 
     }
     // the picture itself
     for row in 0..h {
-        let d = ((y + row) * stride + x) * 4;
+        let d = ((y + row - origin.1) * stride + (x - origin.0)) * 4;
         l0[d..d + w * 4].copy_from_slice(&rgba[row * w * 4..(row + 1) * w * 4]);
     }
     clip(xi - padi, yi - padi, xi + wi + padi, yi + hi + padi)
+}
+
+/// The rectangle [`write_block`] writes for a picture: it and its padding, clipped to the page.
+fn block_rect((x, y, w, h): (usize, usize, usize, usize)) -> Rect {
+    let pad = PAD as usize;
+    [x.saturating_sub(pad), y.saturating_sub(pad), (x + w + pad).min(PAGE_PX), (y + h + pad).min(PAGE_PX)]
 }
 
 fn make_page_texture(device: &wgpu::Device, size: [u32; 2]) -> (wgpu::Texture, wgpu::TextureView) {
@@ -167,32 +214,12 @@ fn make_page_texture(device: &wgpu::Device, size: [u32; 2]) -> (wgpu::Texture, w
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        // the passes that make the mip levels draw into them and read the level above; a bigger window copies the old one
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     (texture, view)
-}
-
-impl UiPage {
-    /// Makes the CPU levels cover texels up to `need` (x, y): the next powers of two, as the GPU window; rows are laid out again.
-    fn reshape_cpu(&mut self, need: [usize; 2]) {
-        let [w, h] = need.map(|v| v.min(PAGE_PX).next_power_of_two().clamp(MIN_WINDOW as usize, PAGE_PX));
-        let [ow, oh] = self.cpu;
-        if w <= ow && h <= oh {
-            return;
-        }
-        let (nw, nh) = (w.max(ow), h.max(oh));
-        for (k, lv) in self.levels.iter_mut().enumerate() {
-            let (sw, sh, dw, dh) = (ow >> k, oh >> k, nw >> k, nh >> k);
-            let mut n = vec![0u8; dw * dh * 4];
-            for y in 0..sh {
-                n[y * dw * 4..(y * dw + sw) * 4].copy_from_slice(&lv[y * sw * 4..(y * sw + sw) * 4]);
-            }
-            *lv = n;
-        }
-        self.cpu = [nw, nh];
-    }
 }
 
 impl UiAtlas {
@@ -204,22 +231,101 @@ impl UiAtlas {
         }
     }
 
-    /// Makes the page's texture cover the block just written (`rect`, in page texels) and what it reaches, writing it to the GPU;
-    /// true when the texture was made again (the bind group set must be made again).
+    /// Makes the page's texture cover the block about to be written (`rect`, in page texels) and what it reaches; true when the
+    /// texture was made again (the bind group set must be made again). A bigger window starts as a copy of the old one, all levels.
     fn fit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, rect: Rect) -> bool {
         let page = self.pages[slot].as_mut().expect("page");
         let reach = REACH as usize;
         page.bounds = [0, 0, page.bounds[2].max((rect[2] + reach).min(PAGE_PX) as u32), page.bounds[3].max((rect[3] + reach).min(PAGE_PX) as u32)];
         let [w, h] = [page.bounds[2], page.bounds[3]].map(|v| v.next_power_of_two().clamp(MIN_WINDOW, UI_PAGE));
         if page.size[0] >= w && page.size[1] >= h {
-            self.commit(queue, slot, rect);
             return false;
         }
-        (page.texture, page.view) = make_page_texture(device, [w, h]);
+        let mip = self.mip.get_or_insert_with(|| MipGen::new(device));
+        let (texture, view) = make_page_texture(device, [w, h]);
+        let old = std::mem::replace(&mut page.texture, texture);
+        let old_size = std::mem::replace(&mut page.size, [w, h]);
+        page.view = view;
         page._mem.set(crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS));
-        page.size = [w, h];
-        self.commit(queue, slot, [0, 0, w as usize, h as usize]);
+        page.mip_views = (0..MIP_LEVELS)
+            .map(|level| page.texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: level, mip_level_count: Some(1), ..Default::default() }))
+            .collect();
+        page.mip_groups = (0..MIP_LEVELS as usize - 1)
+            .map(|level| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("osu-render ui mip source"),
+                    layout: &mip.bgl,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&page.mip_views[level]) }],
+                })
+            })
+            .collect();
+        if old_size != [0; 2] {
+            // the old texture's waiting mip passes run first, and the copy runs before the next picture's level 0 write
+            // (`write_texture` goes ahead of every command buffer of the next submission)
+            if let Some(pending) = self.pending.take() {
+                queue.submit([pending.finish()]);
+            }
+            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("osu-render ui page grows") });
+            for level in 0..MIP_LEVELS {
+                let extent = wgpu::Extent3d { width: (old_size[0] >> level).max(1), height: (old_size[1] >> level).max(1), depth_or_array_layers: 1 };
+                fn at(texture: &wgpu::Texture, mip_level: u32) -> wgpu::TexelCopyTextureInfo<'_> {
+                    wgpu::TexelCopyTextureInfo { texture, mip_level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }
+                }
+                encoder.copy_texture_to_texture(at(&old, level), at(&page.texture, level), extent);
+            }
+            queue.submit([encoder.finish()]);
+        } else {
+            // framework: TextureAtlas.Reset writes a white pixel with Repeat padding at (0, 0)
+            let white = block_rect((0, 0, 1, 1));
+            let mut block = vec![0u8; (white[2] - white[0]) * (white[3] - white[1]) * 4];
+            write_block(&mut block, white[2] - white[0], (0, 0), &[255; 4], (0, 0, 1, 1), (Wrap::Repeat, Wrap::Repeat));
+            self.write_region(device, queue, slot, white, &block);
+        }
         true
+    }
+
+    /// Writes `block` (the rows of `rect`) to level 0 of a page, then makes the three levels below it for the cells it touches: one
+    /// pass per level, over the cells of that level the changed texels of the level above fall in.
+    /// The passes wait in `pending` until [`UiAtlas::flush`].
+    fn write_region(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, rect: Rect, block: &[u8]) {
+        let page = self.pages[slot].as_ref().expect("page");
+        let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &page.texture, mip_level: 0, origin: wgpu::Origin3d { x: rect[0] as u32, y: rect[1] as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
+            block,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w as u32 * 4), rows_per_image: Some(h as u32) },
+            wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+        );
+        let mip = self.mip.get_or_insert_with(|| MipGen::new(device));
+        let encoder = self.pending.get_or_insert_with(|| device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("osu-render ui mips") }));
+        let mut r = rect;
+        for level in 1..MIP_LEVELS as usize {
+            r = [r[0] / 2, r[1] / 2, r[2].div_ceil(2), r[3].div_ceil(2)];
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("osu-render ui mip"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &page.mip_views[level],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&mip.pipeline);
+            pass.set_bind_group(0, &page.mip_groups[level - 1], &[]);
+            pass.set_scissor_rect(r[0] as u32, r[1] as u32, (r[2] - r[0]) as u32, (r[3] - r[1]) as u32);
+            pass.draw(0..3, 0..1);
+        }
+    }
+
+    /// Submits the mip passes of the pictures written since the last call; before any frame draws them.
+    pub fn flush(&mut self, queue: &wgpu::Queue) {
+        if let Some(pending) = self.pending.take() {
+            queue.submit([pending.finish()]);
+        }
     }
 
     /// (atlas pages made, own textures made) now.
@@ -239,10 +345,9 @@ impl UiAtlas {
         if let Some(&slot) = self.by_global.get(&global) {
             return (slot, false);
         }
+        // no window yet: the first picture makes the texture its size (`fit`)
         let (texture, view) = make_page_texture(device, [MIN_WINDOW; 2]);
-        let m = MIN_WINDOW as usize;
-        let levels = [vec![0u8; m * m * 4], vec![0u8; m * m], vec![0u8; m * m / 4]];
-        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(MIN_WINDOW, MIN_WINDOW, 4, MIP_LEVELS)), size: [0; 2], bounds: [0, 0, 0, 0], texture, view, global, levels, cpu: [m, m], live: 0 });
+        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(MIN_WINDOW, MIN_WINDOW, 4, MIP_LEVELS)), size: [0; 2], bounds: [0, 0, 0, 0], texture, view, global, mip_views: Vec::new(), mip_groups: Vec::new(), live: 0 });
         let slot = match self.pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.pages[i] = page;
@@ -254,51 +359,7 @@ impl UiAtlas {
             }
         };
         self.by_global.insert(global, slot);
-        // framework: TextureAtlas.Reset writes a white pixel with Repeat padding at (0, 0)
-        // (only the page's copy: a window that reaches (0, 0) is written whole from the copy)
-        write_block(&mut self.pages[slot].as_mut().expect("just made").levels[0], m, &[255; 4], (0, 0, 1, 1), (Wrap::Repeat, Wrap::Repeat));
         (slot, true)
-    }
-
-    /// Writes the changed rectangle of level 0 to the GPU and makes the three levels below it for the cells it touches.
-    fn commit(&mut self, queue: &wgpu::Queue, slot: usize, rect: Rect) {
-        let page = self.pages[slot].as_mut().expect("page");
-        let write = |queue: &wgpu::Queue, level: u32, r: Rect, row_stride: usize, data: &[u8], scratch: &mut Vec<u8>| {
-            let (w, h) = (r[2] - r[0], r[3] - r[1]);
-            scratch.clear();
-            for y in r[1]..r[3] {
-                scratch.extend_from_slice(&data[(y * row_stride + r[0]) * 4..(y * row_stride + r[2]) * 4]);
-            }
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &page.texture,
-                    mip_level: level,
-                    origin: wgpu::Origin3d { x: r[0] as u32, y: r[1] as u32, z: 0 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                scratch,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w as u32 * 4), rows_per_image: Some(h as u32) },
-                wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
-            );
-        };
-        let [cw, ch] = page.cpu;
-        write(queue, 0, rect, cw, &page.levels[0], &mut self.scratch);
-        let mut r = rect;
-        for level in 1..MIP_LEVELS as usize {
-            // the cells of this level that the changed texels of the level above fall in
-            r = [r[0] / 2, r[1] / 2, r[2].div_ceil(2), r[3].div_ceil(2)];
-            let dw = cw >> level;
-            if level < 3 {
-                let (above, here) = page.levels.split_at_mut(level);
-                downsample(&above[level - 1], &mut here[0], dw, r);
-                write(queue, level as u32, r, dw, &page.levels[level], &mut self.scratch);
-            } else {
-                // level 3 is written without a copy kept; its scratch is reused from upload to upload
-                self.level3.resize(dw * (ch >> 3) * 4, 0);
-                downsample(&page.levels[2], &mut self.level3, dw, r);
-                write(queue, 3, r, dw, &self.level3, &mut self.scratch);
-            }
-        }
     }
 
     /// Writes a registered picture (with its padding and mipmap levels) at the place its registration gave it, and returns
@@ -313,10 +374,11 @@ impl UiAtlas {
         let (x, y) = (data.place.x as usize, data.place.y as usize);
         let page = self.pages[slot].as_mut()?;
         page.live += 1;
-        page.reshape_cpu([x + w + PAD as usize + REACH as usize, y + h + PAD as usize + REACH as usize]);
-        let stride = page.cpu[0];
-        let rect = write_block(&mut page.levels[0], stride, &data.rgba, (x, y, w, h), (data.wrap_s, data.wrap_t));
+        let rect = block_rect((x, y, w, h));
         let remade = self.fit(device, queue, slot, rect);
+        let mut block = vec![0u8; (rect[2] - rect[0]) * (rect[3] - rect[1]) * 4];
+        write_block(&mut block, rect[2] - rect[0], (rect[0], rect[1]), &data.rgba, (x, y, w, h), (data.wrap_s, data.wrap_t));
+        self.write_region(device, queue, slot, rect, &block);
         let s = UI_PAGE as f32;
         let (fx, fy) = (x as f32, y as f32);
         let page_px = self.window(slot as u32);
@@ -373,7 +435,7 @@ impl UiAtlas {
             upload(level, nw as u32, nh as u32, &out);
             (lw, lh, above) = (nw, nh, out);
         }
-        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS)), size: [w, h], bounds: [0; 4], texture, view, global: STANDALONE, levels: [Vec::new(), Vec::new(), Vec::new()], cpu: [0; 2], live: 1 });
+        let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS)), size: [w, h], bounds: [0; 4], texture, view, global: STANDALONE, mip_views: Vec::new(), mip_groups: Vec::new(), live: 1 });
         let slot = match self.pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.pages[i] = page;
@@ -430,7 +492,7 @@ mod tests {
             }
         }
         let mut page = vec![0u8; PAGE_PX * PAGE_PX * 4];
-        let r = write_block(&mut page, PAGE_PX, &rgba, (30, 40, 4, 2), (Wrap::None, Wrap::None));
+        let r = write_block(&mut page, PAGE_PX, (0, 0), &rgba, (30, 40, 4, 2), (Wrap::None, Wrap::None));
         assert_eq!(r, [18, 28, 46, 54]);
         let px = |x: usize, y: usize| -> [u8; 4] { page[(y * PAGE_PX + x) * 4..(y * PAGE_PX + x) * 4 + 4].try_into().unwrap() };
         // left padding: the left edge colour, alpha 0
@@ -446,7 +508,103 @@ mod tests {
         assert_eq!(px(31, 41), [10, 20, 30, 255]);
         // with Repeat the padding keeps alpha
         let mut page = vec![0u8; PAGE_PX * PAGE_PX * 4];
-        write_block(&mut page, PAGE_PX, &rgba, (30, 40, 4, 2), (Wrap::Repeat, Wrap::Repeat));
+        write_block(&mut page, PAGE_PX, (0, 0), &rgba, (30, 40, 4, 2), (Wrap::Repeat, Wrap::Repeat));
         assert_eq!(page[(40 * PAGE_PX + 25) * 4 + 3], 255);
+    }
+
+    /// The page window of every level read back from the GPU: the four levels, tightly packed.
+    fn read_levels(device: &wgpu::Device, queue: &wgpu::Queue, page: &UiPage) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for level in 0..MIP_LEVELS {
+            let (w, h) = ((page.size[0] >> level) as usize, (page.size[1] >> level) as usize);
+            let row = (w * 4).next_multiple_of(256);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo { texture: &page.texture, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: Some(h as u32) } },
+                wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+            );
+            queue.submit([encoder.finish()]);
+            buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            let data = buffer.slice(..).get_mapped_range().expect("range");
+            let mut px = Vec::with_capacity(w * h * 4);
+            for y in 0..h {
+                px.extend_from_slice(&data[y * row..y * row + w * 4]);
+            }
+            out.push(px);
+        }
+        out
+    }
+
+    /// The GPU's mip chain (three small passes over what changed, the page grown by copies) is the CPU's of the full page, texel for
+    /// texel, after pictures of every kind went in one after another: different sizes, wrap modes, edge colours, and enough of them to
+    /// make the window grow several times.
+    #[test]
+    fn the_gpus_mip_levels_are_the_cpus_levels_of_the_whole_page() {
+        let Ok(r) = pollster::block_on(crate::Renderer::new_offscreen(16, 16, crate::RenderConfig::default())) else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let (device, queue) = r.gpu_for_tests();
+        let mut atlas = UiAtlas::default();
+        // the page as the old CPU path kept it
+        let mut cpu = vec![0u8; PAGE_PX * PAGE_PX * 4];
+        write_block(&mut cpu, PAGE_PX, (0, 0), &[255; 4], (0, 0, 1, 1), (Wrap::Repeat, Wrap::Repeat));
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let (mut x, mut y, mut row_h) = (25usize, 24usize, 0usize);
+        for n in 0..60 {
+            let (w, h) = (1 + (next() % 70) as usize, 1 + (next() % 50) as usize);
+            if x + w + 24 > PAGE_PX {
+                (x, y, row_h) = (24, y + row_h + 24, 0);
+            }
+            let rgba: Vec<u8> = (0..w * h * 4)
+                .map(|i| match i % 4 {
+                    3 => if n % 3 == 0 { 255 } else { (next() % 256) as u8 },
+                    _ if n % 5 == 0 => 0,
+                    _ => (next() % 256) as u8,
+                })
+                .collect();
+            let wrap = [Wrap::None, Wrap::Repeat, Wrap::ClampToEdge][n % 3];
+            let data = UiImageData { rgba, w: w as u32, h: h as u32, wrap_s: wrap, wrap_t: [Wrap::None, Wrap::Repeat][n % 2], place: crate::ui_place::Placement { page: 7, x: x as u32, y: y as u32 } };
+            atlas.add(device, queue, &data).expect("added");
+            let rect = block_rect((x, y, w, h));
+            let mut block = vec![0u8; (rect[2] - rect[0]) * (rect[3] - rect[1]) * 4];
+            write_block(&mut block, rect[2] - rect[0], (rect[0], rect[1]), &data.rgba, (x, y, w, h), (data.wrap_s, data.wrap_t));
+            for ry in rect[1]..rect[3] {
+                let from = ((ry - rect[1]) * (rect[2] - rect[0])) * 4;
+                cpu[(ry * PAGE_PX + rect[0]) * 4..(ry * PAGE_PX + rect[2]) * 4].copy_from_slice(&block[from..from + (rect[2] - rect[0]) * 4]);
+            }
+            x += w + 24;
+            row_h = row_h.max(h);
+        }
+        atlas.flush(queue);
+        let page = atlas.pages.iter().flatten().next().expect("one page");
+        assert!(page.size[0] > MIN_WINDOW, "the window grew: {:?}", page.size);
+        let gpu = read_levels(device, queue, page);
+        // the whole window's chain from level 0, made the old way
+        let [ww, wh] = [page.size[0] as usize, page.size[1] as usize];
+        let mut level0 = vec![0u8; ww * wh * 4];
+        for yy in 0..wh {
+            level0[yy * ww * 4..(yy + 1) * ww * 4].copy_from_slice(&cpu[yy * PAGE_PX * 4..yy * PAGE_PX * 4 + ww * 4]);
+        }
+        let mut above = level0;
+        for (level, got) in gpu.iter().enumerate() {
+            if level > 0 {
+                let (dw, dh) = (ww >> level, wh >> level);
+                let mut here = vec![0u8; dw * dh * 4];
+                downsample(&above, &mut here, dw, [0, 0, dw, dh]);
+                above = here;
+            }
+            let bad = got.iter().zip(&above).position(|(a, b)| a != b);
+            assert!(bad.is_none(), "level {level} differs at byte {:?} of {} (gpu {:?}, cpu {:?})", bad, got.len(), bad.map(|i| got[i]), bad.map(|i| above[i]));
+        }
     }
 }

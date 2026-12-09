@@ -97,19 +97,19 @@
   "margin_pct": 20
  },
  "play_peak_working_set_mb": {
-  "budget": 190,
+  "budget": 188,
   "unit": "MB",
-  "min10": 167.75,
-  "median10": 168.1953,
-  "max10": 169.5586,
+  "min10": 170.8,
+  "median10": 171.0,
+  "max10": 171.0,
   "margin_pct": 10
  },
  "play_peak_private_mb": {
-  "budget": 425,
+  "budget": 405,
   "unit": "MB",
-  "min10": 410.7344,
-  "median10": 411.4688,
-  "max10": 412.1133,
-  "margin_pct": 4
+  "min10": 368.1,
+  "median10": 368.7,
+  "max10": 368.7,
+  "margin_pct": 10
  }
 }

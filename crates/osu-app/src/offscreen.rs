@@ -123,6 +123,8 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     }
     let (w, h) = args.size;
     let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
+    // one renderer in this process, as in the window: the registry's pixel copies go once uploaded (what the game holds)
+    osu_render::release_ui_pixels_after_upload(true);
     println!("adapter: {}", r.adapter_name());
     r.set_fill_stats(true);
     // lazer's screen scaling (the settings file's): the frame is laid out for the rectangle, the picture shows the whole surface

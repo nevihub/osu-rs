@@ -104,6 +104,8 @@ pub fn run(args: &Args, screen: &str) -> Result<(), String> {
 
 fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h): (u32, u32)) -> Result<(), String> {
     let r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: crate::app::BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
+    // one renderer in this process, as in the window: the registry's pixel copies go once uploaded (what the game holds)
+    osu_render::release_ui_pixels_after_upload(true);
     println!("adapter: {}", r.adapter_name());
     let mut host = RenderHost::new(r, false);
     let size = [w as f32, h as f32];

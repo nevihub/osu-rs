@@ -136,18 +136,25 @@ unsafe impl GlobalAlloc for Prof {
 pub fn start() {
     let Ok(v) = std::env::var("OSU_RS_MEMPROF") else { return };
     let (secs, file) = v.split_once(',').unwrap_or((&v, "memprof.txt"));
-    let secs: u64 = secs.parse().unwrap_or(10);
+    let secs: f64 = secs.parse().unwrap_or(10.0);
     let file = file.to_string();
+    // A start-up shorter than 3 s (an offscreen run) is sampled every 0.25 s, and the file keeps the snapshot with the most live memory.
+    let every = if secs < 3.0 { 0.25 } else { 3.0 };
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(secs));
+        std::thread::sleep(std::time::Duration::from_secs_f64(secs));
+        let mut best = 0usize;
         loop {
-            dump(&file);
-            std::thread::sleep(std::time::Duration::from_secs(3));
+            let live = LIVE.load(Ordering::Relaxed);
+            if every > 3.0 - 1e-9 || live >= best {
+                best = live;
+                dump(&file);
+            }
+            std::thread::sleep(std::time::Duration::from_secs_f64(every));
         }
     });
 }
 
-fn dump(file: &str) {
+pub fn dump(file: &str) {
     let mut by: HashMap<String, (usize, usize)> = HashMap::new();
     let mut big = 0usize;
     BUSY.with(|b| b.set(true));
