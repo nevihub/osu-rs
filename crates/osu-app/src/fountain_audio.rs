@@ -3,7 +3,7 @@
 //!
 //! lazer: osu.Game/Screens/Menu/StarFountainSounds.cs
 
-use crate::sounds::plan::Builtin;
+use crate::sounds::plan::{Builtin, Layer};
 use osu_audio::{AudioEngine, LoopHandle, SampleId};
 use osu_lazer::star_fountain::FountainSound;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,23 @@ fn sample_cache_key(name: &str, bytes: &[u8]) -> PathBuf {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     PathBuf::from(format!("skin/{hash:016x}-{}/{name}", bytes.len()))
+}
+
+/// One place a fountain sound may come from (see [`FountainAudio::candidates`]).
+#[derive(Clone, Debug)]
+pub struct FountainCandidate {
+    /// The skin layer, or lazer's resources.
+    pub layer: Layer,
+    /// The file as listed in the skin, or the flat resource file name (`Samples.Gameplay.…`).
+    pub file: String,
+    /// The lookup name that matched (the skin piece, or the resource spelling).
+    pub lookup: String,
+    /// The skin file's bytes (`None` for a resource file).
+    pub bytes: Option<Vec<u8>>,
+    /// The resource file's path (`None` for a skin file).
+    pub path: Option<PathBuf>,
+    /// A skin file with no sound in it: lazer stops looking and plays nothing.
+    pub silent: bool,
 }
 
 #[derive(Default)]
@@ -34,6 +51,58 @@ impl FountainAudio {
         Self::load_with(audio, picked.as_ref().map(|p| &p.user), picked.as_ref().and_then(|p| p.fallback.as_ref()), builtin, dir.as_deref())
     }
 
+    /// Every place `lookup` may come from, in the order [`load_with`](Self::load_with) tries them: the user
+    /// skin, then the fallback skin (each at most one file: the first lookup name it has), then lazer's
+    /// resources (every existing `wav`/`mp3` for each resource spelling, in order). A silent skin file is
+    /// still listed (`silent` set): lazer stops looking there. PROVEN against the oracle's `sound-skin`
+    /// target (`tests/it/sound_oracle_skin.rs`): the first candidate is the file lazer's
+    /// `SkinManager.GetSample(SampleInfo)` chain resolves to. One difference remains: a file that exists
+    /// but does not decode is skipped here by the load, while lazer's store still hands it out (and plays
+    /// nothing); no test skin has such a file.
+    pub fn candidates(
+        user_skin: Option<&osu_skin::Skin>,
+        fallback_skin: Option<&osu_skin::Skin>,
+        builtin: Option<Builtin>,
+        asset_dir: Option<&Path>,
+        lookup: &str,
+    ) -> Vec<FountainCandidate> {
+        let mut out = Vec::new();
+        for (layer, skin) in [(Layer::Skin, user_skin), (Layer::Fallback, fallback_skin)] {
+            let Some(skin) = skin else { continue };
+            if let Ok(Some(sample)) = skin.sample(&[lookup]) {
+                out.push(FountainCandidate {
+                    layer,
+                    file: sample.file.clone().unwrap_or_else(|| lookup.to_string()),
+                    lookup: sample.lookup.clone(),
+                    bytes: Some(sample.bytes),
+                    path: None,
+                    silent: sample.silent,
+                });
+            }
+        }
+        if let Some(dir) = asset_dir {
+            let names = builtin.map_or_else(|| vec![lookup.to_string()], |b| b.resource_names(lookup));
+            for name in names {
+                let flat = name.replace('/', ".");
+                for ext in ["wav", "mp3"] {
+                    let file = format!("Samples.{flat}.{ext}");
+                    let path = dir.join(&file);
+                    if path.is_file() {
+                        out.push(FountainCandidate {
+                            layer: Layer::Resources,
+                            file,
+                            lookup: name.clone(),
+                            bytes: None,
+                            path: Some(path),
+                            silent: false,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Resolves `Gameplay/fountain-shoot` and `Gameplay/fountain-loop`: user skin first, then fallback skin, then lazer resources.
     fn load_with(
         audio: &AudioEngine,
@@ -43,23 +112,22 @@ impl FountainAudio {
         asset_dir: Option<&Path>,
     ) -> (Option<SampleId>, Option<SampleId>) {
         let read = |lookup: &str| {
-            for layer in [user_skin, fallback_skin].into_iter().flatten() {
-                if let Ok(Some(sample)) = layer.sample(&[lookup]) {
-                    if sample.silent {
-                        return None;
-                    }
-                    let key = sample_cache_key(sample.file.as_deref().unwrap_or(lookup), &sample.bytes);
-                    if let Ok(id) = audio.load_ui_sample_bytes(&key, sample.bytes) {
+            for c in Self::candidates(user_skin, fallback_skin, builtin, asset_dir, lookup) {
+                if c.silent {
+                    return None;
+                }
+                if let Some(bytes) = &c.bytes {
+                    let key = sample_cache_key(&c.file, bytes);
+                    if let Ok(id) = audio.load_ui_sample_bytes(&key, bytes.clone()) {
                         return Some(id);
                     }
+                } else if let Some(path) = &c.path
+                    && let Ok(id) = audio.load_ui_sample(path)
+                {
+                    return Some(id);
                 }
             }
-            let dir = asset_dir?;
-            let names = builtin.map_or_else(|| vec![lookup.to_string()], |b| b.resource_names(lookup));
-            names.iter().find_map(|name| {
-                let flat = name.replace('/', ".");
-                ["wav", "mp3"].iter().find_map(|ext| audio.load_ui_sample(&dir.join(format!("Samples.{flat}.{ext}"))).ok())
-            })
+            None
         };
         (read("Gameplay/fountain-shoot"), read("Gameplay/fountain-loop"))
     }

@@ -15,6 +15,7 @@ namespace LazerOracle
               string-compare <strings.txt> -o <out.json>   (the sign of Comparer<string>.Default for every pair of the lines: the group title tie-break of song select)
               filter-query  <queries.txt> -o <out.json>   (FilterQueryParser.ApplyQueries on every line: the criteria the song select search box makes)
               song-select-probe -o <out.json>   (Panel.PulsatingBox flash intervals, personal best height, selection debounce, leaderboard scopes and song select strings)
+              sound-probe     -o <out.json>   (beat sync defaults and control point lookups, intro themed tracks, music constants and duck defaults)
               mod-probe     -o <out.json>   (System.Random streams and OsuPlayfield.BASE_SIZE.LengthFast, for the Random/Target Practice ports)
               settings-a    -o <out.json>   (the first half of the Settings overlay rows: caption, control, default, range/options from lazer's own config managers)
               settings-b    -o <out.json>   (the settings overlay's second half: captions, controls, defaults, ranges, options, default key bindings)
@@ -153,6 +154,10 @@ namespace LazerOracle
 
                 case "mod-probe":
                     ModProbeCommand.RunProbe(outPath());
+                    return 0;
+
+                case "sound-probe":
+                    SoundProbeCommand.Run(outPath());
                     return 0;
 
                 case "intro-pick":

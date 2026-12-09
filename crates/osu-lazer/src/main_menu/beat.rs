@@ -31,8 +31,8 @@ pub struct EffectPoint {
 }
 
 impl EffectPoint {
-    /// `EffectControlPoint.DEFAULT`
-    pub const DEFAULT: EffectPoint = EffectPoint { time: f64::MIN, kiai: false };
+    /// `EffectControlPoint.DEFAULT` (`Time` is the `ControlPoint` default 0; PROVEN by `sound-probe`)
+    pub const DEFAULT: EffectPoint = EffectPoint { time: 0.0, kiai: false };
 }
 
 /// `ChannelAmplitudes` (the maximum and the two channels' peak).

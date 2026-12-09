@@ -35,6 +35,7 @@ mod practice;
 mod replay_roundtrip;
 mod resume_input;
 mod skin_sounds;
+mod sound_oracle_skin;
 mod skip_click;
 mod spinner_display;
 mod stable_classic;
