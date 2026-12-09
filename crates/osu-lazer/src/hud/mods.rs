@@ -6,7 +6,8 @@
 //! Shortcuts: hover expansion is not modelled (`ExpansionMode.ExpandOnHover` stays contracted; the expansion the icons' extended
 //! content follows is `ModDisplay::set_show_extended_information`). Upgrade when the host feeds pointer input to the HUD.
 //! The mods a display is built from carry their acronym only on the `add` path; `add_with_mods` also takes each mod's
-//! `ExtendedIconInformation` and whether it has non-default settings (lazer: `Mod.ExtendedIconInformation`, `Mod.HasNonDefaultSettings`).
+//! `ExtendedIconInformation` (owned: a rate mod's speed is built, not a literal) and whether it has non-default settings
+//! (lazer: `Mod.ExtendedIconInformation`, `Mod.HasNonDefaultSettings`).
 
 use super::textures::HudTextures;
 use super::util::*;
@@ -72,17 +73,17 @@ pub fn as_ordered<'a>(mods: &[&'a str]) -> Vec<&'a str> {
 
 /// What a HUD `ModIcon` shows of its mod beyond the glyph: its acronym, its `ExtendedIconInformation` (e.g. a rate mod's
 /// speed, empty for most mods) and whether it has non-default settings (`ModIcon.updateExtendedInformation`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HudMod<'a> {
     pub acronym: &'a str,
-    pub extended: &'a str,
+    pub extended: String,
     pub has_non_default_settings: bool,
 }
 
 impl<'a> From<&'a str> for HudMod<'a> {
     /// A mod with no extended information and default settings.
     fn from(acronym: &'a str) -> HudMod<'a> {
-        HudMod { acronym, extended: "", has_non_default_settings: false }
+        HudMod { acronym, extended: String::new(), has_non_default_settings: false }
     }
 }
 
@@ -184,7 +185,7 @@ fn mod_icon(tree: &mut Tree, parent: NodeId, m: &HudMod, textures: &HudTextures,
     // `updateColour`: `extendedBackground.Colour = Selected ? backgroundColour.Darken(2.4f) : backgroundColour.Darken(2.8f)` (not selected here)
     tree.set_colour(extended_background, col(darken(background_colour, 2.8)));
     // extendedText: OsuSpriteText (Torus, 34, Bold), UseFullGlyphHeight = false, X = 6
-    let extended_text = osu_text(tree, extended, m.extended, OsuFont::get_font(Typeface::Torus, 34.0, FontWeight::Bold, false, false));
+    let extended_text = osu_text(tree, extended, &m.extended, OsuFont::get_font(Typeface::Torus, 34.0, FontWeight::Bold, false, false));
     tree.set_use_full_glyph_height(extended_text, false);
     tree.set_x(extended_text, 6.0);
     tree.set_anchor(extended_text, Anchor::CENTRE);
@@ -277,8 +278,8 @@ mod tests {
         let mut tree = Tree::new();
         let root = tree.root();
         let mods = [
-            HudMod { acronym: "DT", extended: "1.50x", has_non_default_settings: true },
-            HudMod { acronym: "HD", extended: "", has_non_default_settings: false },
+            HudMod { acronym: "DT", extended: "1.50x".to_string(), has_non_default_settings: true },
+            HudMod { acronym: "HD", extended: String::new(), has_non_default_settings: false },
         ];
         let display = ModDisplay::add_with_mods(&mut tree, root, &mods, &HudTextures::default(), true, true);
         let shown = display.icons.iter().find(|i| i.has_extended_text).expect("the DT icon's extended text");

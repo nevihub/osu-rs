@@ -18,6 +18,7 @@ use osu_lazer::hud::counter_text::CounterStores;
 use osu_lazer::hud::fonts::CounterFonts;
 use osu_lazer::hud::legacy::{LegacyHudConfig, LegacyHudSkin, LegacySkinSource, SkinAnimation, SkinImage};
 use osu_lazer::hud::overlay::HudConfig;
+use osu_lazer::hud::mods::HudMod;
 use osu_lazer::hud::{Hud, HudFrame, HudJudgement, HudSetup, HudSkin, HudTextures, KeyState};
 use osu_render::{FontStore, Scene, UiImage};
 use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Tree, Vec2};
@@ -199,6 +200,102 @@ fn judged_of(score: osu_judge::JudgementScore) -> osu_pp::Judged {
         accuracy: Some(score.accuracy),
         legacy_total_score: None,
     }
+}
+
+/// The play's mods as a HUD `ModIcon` shows them: each mod rebuilt with the settings the play
+/// carries, then its `ExtendedIconInformation` text and whether it has non-default settings.
+///
+/// lazer: osu.Game/Rulesets/UI/ModIcon.cs ModIcon.updateExtendedInformation (`mod.ExtendedIconInformation`,
+/// `mod.HasNonDefaultSettings` — every setting at its default is `Mod.UsesDefaultConfiguration`),
+/// ModRateAdjust / OsuModDifficultyAdjust `ExtendedIconInformation` (`footer_mods::extended_information`).
+/// Difficulty Adjust is rebuilt when the play carries an override (`Mods::codes` does not name it).
+/// shortcut: a DA with only `ExtendedLimits` set rebuilds to nothing, because `osu_core::Mods` carries
+/// no such flag; upgrade when it does (or when the play keeps its `Vec<Mod>`).
+pub(crate) fn hud_mods(mods: &Mods, extras: &ModExtras, auto: bool) -> Vec<HudMod<'static>> {
+    use osu_lazer::mod_select::model::{Mod, ModDef, SettingValue};
+    let mut codes = extras.play_codes(mods);
+    if !mods.overrides.is_empty() && !codes.contains(&"DA") {
+        codes.push("DA");
+    }
+    if auto && !codes.contains(&"AT") {
+        codes.push("AT");
+    }
+    codes
+        .iter()
+        .map(|code| {
+            let def = ModDef::find(code).expect("a code the play carries is a mod of the table");
+            let mut m = Mod::new(def);
+            let set = |m: &mut Mod, property: &str, value: SettingValue| {
+                m.set_setting(property, value);
+            };
+            match def.acronym {
+                "DT" | "NC" | "HT" | "DC" => {
+                    set(&mut m, "SpeedChange", SettingValue::Double(mods.rate));
+                    if matches!(def.acronym, "DT" | "HT") {
+                        set(&mut m, "AdjustPitch", SettingValue::Bool(extras.adjust_pitch));
+                    }
+                }
+                "DA" => {
+                    for (property, value) in [("CircleSize", mods.overrides.cs), ("ApproachRate", mods.overrides.ar), ("OverallDifficulty", mods.overrides.od), ("DrainRate", mods.overrides.hp)] {
+                        if let Some(v) = value {
+                            set(&mut m, property, SettingValue::Difficulty(Some(v)));
+                        }
+                    }
+                }
+                "EZ" => set(&mut m, "Retries", SettingValue::Int(mods.easy_retries as i32)),
+                "HD" => set(&mut m, "OnlyFadeApproachCircles", SettingValue::Bool(mods.only_fade_approach_circles || extras.only_fade_approach_circles)),
+                "FL" => {
+                    if let Some(fl) = extras.flashlight.or_else(|| mods.flashlight.map(|f| osu_lazer::playfield::flashlight::FlashlightSettings { size_multiplier: f.size_multiplier, combo_based_size: f.combo_based_size, follow_delay: f.follow_delay })) {
+                        set(&mut m, "SizeMultiplier", SettingValue::Float(fl.size_multiplier));
+                        set(&mut m, "ComboBasedSize", SettingValue::Bool(fl.combo_based_size));
+                        set(&mut m, "FollowDelay", SettingValue::Double(fl.follow_delay));
+                    }
+                }
+                "CL" => {
+                    if let Some(c) = mods.classic {
+                        set(&mut m, "NoSliderHeadAccuracy", SettingValue::Bool(c.no_slider_head_accuracy));
+                        set(&mut m, "ClassicNoteLock", SettingValue::Bool(c.classic_note_lock));
+                        set(&mut m, "AlwaysPlayTailSample", SettingValue::Bool(c.always_play_tail_sample));
+                        set(&mut m, "FadeHitCircleEarly", SettingValue::Bool(c.fade_hit_circle_early));
+                        set(&mut m, "ClassicHealth", SettingValue::Bool(c.classic_health));
+                    }
+                }
+                "AC" => {
+                    if let Some(c) = mods.assist.accuracy_challenge {
+                        set(&mut m, "MinimumAccuracy", SettingValue::Double(c.minimum_accuracy));
+                        set(&mut m, "AccuracyJudgeMode", SettingValue::Enum(match c.mode { osu_core::AccuracyMode::MaximumAchievable => 0, osu_core::AccuracyMode::Standard => 1 }));
+                        set(&mut m, "Restart", SettingValue::Bool(c.restart));
+                    }
+                }
+                "MR" => {
+                    if let Some(mr) = mods.mirror {
+                        set(&mut m, "Reflection", SettingValue::Enum(match mr.reflection { osu_core::MirrorType::Horizontal => 0, osu_core::MirrorType::Vertical => 1, osu_core::MirrorType::Both => 2 }));
+                    }
+                }
+                "RD" => {
+                    if let Some(r) = mods.random {
+                        set(&mut m, "AngleSharpness", SettingValue::Float(r.angle_sharpness));
+                        set(&mut m, "Seed", SettingValue::Seed(Some(r.seed)));
+                    }
+                }
+                "TP" => {
+                    if let Some(tp) = mods.target_practice {
+                        set(&mut m, "Seed", SettingValue::Seed(Some(tp.seed)));
+                        set(&mut m, "Metronome", SettingValue::Bool(tp.metronome));
+                    } else if extras.target_practice {
+                        set(&mut m, "Metronome", SettingValue::Bool(extras.metronome));
+                    }
+                }
+                "SD" => {
+                    set(&mut m, "Restart", SettingValue::Bool(extras.restart_on_fail));
+                    set(&mut m, "FailOnSliderTail", SettingValue::Bool(extras.sudden_death_slider_tail));
+                }
+                "PF" => set(&mut m, "Restart", SettingValue::Bool(extras.restart_on_fail)),
+                _ => {}
+            }
+            HudMod { acronym: def.acronym, extended: osu_lazer::song_select::footer_mods::extended_information(&m), has_non_default_settings: !m.uses_default_configuration() }
+        })
+        .collect()
 }
 
 /// lazer: `osu.Game/Screens/Play/HUD/PerformancePointsCounter.cs` `PerformancePointsCounter.getAttributeAtTime`
@@ -860,10 +957,7 @@ impl LazerHud {
     fn build(&mut self, v: &PlayView, epoch: u64) {
         let pf = v.pf;
         let objects: Vec<(f64, f64)> = pf.map.objects.iter().map(|o| (o.start_time, o.end_time)).collect();
-        let mut mods = self.extras.play_codes(v.mods);
-        if v.auto {
-            mods.push("AT");
-        }
+        let hud_mods = hud_mods(v.mods, &self.extras, v.auto);
         let setup = HudSetup {
             replay_loaded: v.auto,
             key_overlay: crate::settings::key_overlay(),
@@ -871,7 +965,7 @@ impl LazerHud {
             last_hit_time: pf.end_ms(),
             objects,
             clock_start_time: pf.lead_in_ms(),
-            mods,
+            hud_mods,
             breaks: pf.map.breaks.iter().map(|b| (b.start_time, b.end_time)).collect(),
             hit_windows: pf.hit_windows().unwrap_or_else(|| osu_core::HitWindows::for_overall_difficulty(f64::from(pf.map.difficulty.od))),
             username: if v.auto { "Autoplay".to_string() } else { GUEST.to_string() },
@@ -1000,6 +1094,39 @@ mod tests {
         assert_eq!(m.clock_rate, Some(1.3));
         assert!(m.plain_rate);
         assert_eq!(pp_mods(&Mods::none(), &ModExtras::default(), 1.0).clock_rate, None);
+    }
+
+    /// lazer: `ModIcon.updateExtendedInformation`: a rate mod whose speed is not its default shows
+    /// that speed (`Mod.ExtendedIconInformation`) and the adjustment marker
+    /// (`Mod.HasNonDefaultSettings`); a default speed shows neither. Difficulty Adjust with one
+    /// override shows that override (`OsuModDifficultyAdjust.ExtendedIconInformation`).
+    #[test]
+    fn hud_mods_carry_extended_information_and_the_non_default_marker() {
+        let mut mods = Mods::from_codes("DT").unwrap();
+        mods.rate = 1.25;
+        let hud = hud_mods(&mods, &ModExtras::default(), false);
+        assert_eq!(hud.len(), 1);
+        assert_eq!(hud[0].acronym, "DT");
+        assert_eq!(hud[0].extended, "1.25x");
+        assert!(hud[0].has_non_default_settings);
+
+        let mods = Mods::from_codes("DT").unwrap();
+        let hud = hud_mods(&mods, &ModExtras::default(), false);
+        assert_eq!(hud[0].extended, "", "the default 1.50x is not written out");
+        assert!(!hud[0].has_non_default_settings);
+
+        let mut mods = Mods::none();
+        mods.overrides.ar = Some(9.5);
+        let hud = hud_mods(&mods, &ModExtras::default(), false);
+        assert_eq!((hud[0].acronym, hud[0].extended.as_str()), ("DA", "AR9.5"));
+        assert!(hud[0].has_non_default_settings);
+
+        // Nightcore is the Double Time code the play carries when the menu picked NC.
+        let mut mods = Mods::from_codes("DT").unwrap();
+        mods.rate = 1.3;
+        let extras = ModExtras { nightcore: true, ..ModExtras::default() };
+        let hud = hud_mods(&mods, &extras, false);
+        assert_eq!((hud[0].acronym, hud[0].extended.as_str()), ("NC", "1.30x"));
     }
 
     #[test]

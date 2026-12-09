@@ -8,6 +8,7 @@
 //! A host fills a [`HudFrame`] from `osu-judge`'s `Judge` with [`HudState::from_judge`] and the `Judgement`s its `update` returned;
 //! nothing here changes `osu-judge`.
 
+use super::mods::HudMod;
 use osu_core::{HitObject, HitObjectKind, HitWindows};
 use osu_judge::{HitResult, Judge, Judgement, JudgementScore, NestedKind};
 
@@ -31,6 +32,10 @@ pub struct HudState {
     pub accuracy: f64,
     /// `ScoreProcessor.Combo`
     pub combo: i32,
+    /// `ScoreProcessor.HighestCombo`: the gameplay leaderboard's tracked score shows this one
+    /// (lazer's solo provider builds it with `ComboDisplayMode.Highest`).
+    // lazer: osu.Game/Screens/Play/Leaderboards/GameplayLeaderboardScore.cs GameplayLeaderboardScore
+    pub max_combo: i32,
     /// `HealthProcessor.Health`, 0..1.
     pub health: f64,
     /// The performance points the play is worth now (`PerformancePointsCounter`), `None` while the host has none (the counter then
@@ -46,7 +51,7 @@ pub struct HudState {
 
 impl Default for HudState {
     fn default() -> Self {
-        HudState { total_score: 0, classic_score: 0, accuracy: 1.0, combo: 0, health: 1.0, performance_points: None, miss_count: 0, keys: [KeyState::default(); 3] }
+        HudState { total_score: 0, classic_score: 0, accuracy: 1.0, combo: 0, max_combo: 0, health: 1.0, performance_points: None, miss_count: 0, keys: [KeyState::default(); 3] }
     }
 }
 
@@ -54,7 +59,7 @@ impl HudState {
     /// The score, accuracy, combo and health of an `osu-judge` judge (keys and performance points are the host's).
     pub fn from_judge(judge: &Judge) -> HudState {
         let s = judge.score();
-        HudState { total_score: s.total_score(), classic_score: s.classic_score(), accuracy: s.accuracy(), combo: s.combo as i32, health: judge.health(), miss_count: s.count(HitResult::Miss), ..HudState::default() }
+        HudState { total_score: s.total_score(), classic_score: s.classic_score(), accuracy: s.accuracy(), combo: s.combo as i32, max_combo: s.max_combo as i32, health: judge.health(), miss_count: s.count(HitResult::Miss), ..HudState::default() }
     }
 
     /// The state at the frame `to` when the judge last ran a pass at `from`: lazer's `DrainingHealthProcessor` is a component that
@@ -132,8 +137,11 @@ pub struct HudSetup {
     pub objects: Vec<(f64, f64)>,
     /// `IGameplayClock.StartTime`: where the clock began (the intro of the progress bar runs from here to the first object).
     pub clock_start_time: f64,
-    /// The mods' acronyms (`ModDisplay` orders them itself: `AsOrdered`).
-    pub mods: Vec<&'static str>,
+    /// The play's mods with what a `ModIcon` shows of each beyond the glyph: its
+    /// `ExtendedIconInformation` text and whether it has non-default settings
+    /// (`ModDisplay` orders them itself: `AsOrdered`).
+    // lazer: osu.Game/Rulesets/UI/ModIcon.cs ModIcon.updateExtendedInformation, osu.Game/Screens/Play/HUD/ModDisplay.cs ModDisplay.updateDisplay
+    pub hud_mods: Vec<HudMod<'static>>,
     /// `Beatmap.Breaks`: `(StartTime, EndTime)`.
     pub breaks: Vec<(f64, f64)>,
     /// `DrawableRuleset.FirstAvailableHitWindows` (the hit error meter's bars and positions).
@@ -144,6 +152,42 @@ pub struct HudSetup {
 
 impl Default for HudSetup {
     fn default() -> Self {
-        HudSetup { replay_loaded: false, key_overlay: false, first_hit_time: 0.0, last_hit_time: 0.0, objects: Vec::new(), clock_start_time: 0.0, mods: Vec::new(), breaks: Vec::new(), hit_windows: HitWindows::for_overall_difficulty(5.0), username: String::new() }
+        HudSetup { replay_loaded: false, key_overlay: false, first_hit_time: 0.0, last_hit_time: 0.0, objects: Vec::new(), clock_start_time: 0.0, hud_mods: Vec::new(), breaks: Vec::new(), hit_windows: HitWindows::for_overall_difficulty(5.0), username: String::new() }
+    }
+}
+
+impl HudSetup {
+    /// The mods' acronyms (what the break overlay's rank reads).
+    pub fn mod_acronyms(&self) -> Vec<&'static str> {
+        self.hud_mods.iter().map(|m| m.acronym).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osu_core::{Mods, Vec2};
+    use std::sync::Arc;
+
+    /// lazer: `ScoreProcessor.HighestCombo` (the gameplay leaderboard's tracked score binds its
+    /// `Combo` to it in the solo provider): after a miss the current combo is 0 but the highest stays.
+    #[test]
+    fn hud_state_carries_the_highest_combo_not_only_the_current_one() {
+        let map = Arc::new(osu_core::load_playable(
+            b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0\n256,192,1200,1,0\n256,192,1400,1,0\n",
+            &Mods::none(),
+        ).unwrap());
+        let mut judge = Judge::new(map);
+        let mut out = Vec::new();
+        let pos = Vec2::new(256.0, 192.0);
+        judge.update(900.0, pos, false, false, &mut out);
+        judge.update(1000.0, pos, true, false, &mut out);
+        judge.update(1100.0, pos, false, false, &mut out);
+        judge.update(1200.0, pos, true, false, &mut out);
+        judge.update(1300.0, pos, false, false, &mut out);
+        judge.update(1700.0, pos, false, false, &mut out);
+        let state = HudState::from_judge(&judge);
+        assert_eq!(state.combo, 0, "the third circle was missed");
+        assert_eq!(state.max_combo, 2, "the highest combo of the two hits before it");
     }
 }

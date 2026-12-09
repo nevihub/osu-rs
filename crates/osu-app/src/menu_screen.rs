@@ -808,11 +808,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let Some((set, diff)) = self.lib.difficulty(launch.difficulty) else { return false };
         let md5 = diff.md5.clone().or_else(|| osu.as_deref().map(osu_core::golden::md5_hex)).unwrap_or_default();
         let epilepsy = osu.as_deref().is_some_and(|b| String::from_utf8_lossy(&b[..b.len().min(16_384)]).lines().any(|l| l.trim() == "EpilepsyWarning: 1"));
-        let mut mods: Vec<String> = Vec::new();
-        if launch.auto {
-            mods.push("AT".into());
-        }
-        mods.extend(launch.extras.play_codes(&launch.mods).into_iter().map(str::to_string));
+        // the loader's `ModDisplay` icons, with each mod's extended information and marker (as in the play's HUD)
+        let mods = crate::lazer_hud::hud_mods(&launch.mods, &launch.extras, launch.auto);
         let beatmap = osu_lazer::player_loader::LoaderBeatmap {
             title: set.title.clone(),
             artist: set.artist.clone(),

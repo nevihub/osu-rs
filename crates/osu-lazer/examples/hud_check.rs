@@ -108,7 +108,7 @@ fn simulate(map_name: &str, root: &Path) -> Play {
         last_hit_time: objects.last().map(|o| o.1).unwrap_or(0.0),
         objects,
         clock_start_time: 0.0,
-        mods: vec!["AT"],
+        hud_mods: vec![osu_lazer::hud::mods::HudMod::from("AT")],
         username: "Autoplay".to_string(),
         breaks: playable.breaks.iter().map(|b| (b.start_time, b.end_time)).collect(),
         hit_windows: osu_core::HitWindows::for_overall_difficulty(f64::from(playable.difficulty.od)),

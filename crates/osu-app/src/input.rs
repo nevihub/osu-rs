@@ -363,7 +363,7 @@ pub trait Judging {
     /// host's). Health has drained to `time_ms`, as lazer's `DrainingHealthProcessor` does at every frame.
     fn hud_state(&self, time_ms: f64) -> osu_lazer::hud::HudState {
         let s = self.stats(time_ms);
-        osu_lazer::hud::HudState { total_score: s.score as i64, accuracy: s.accuracy, combo: s.combo as i32, health: s.health, ..Default::default() }
+        osu_lazer::hud::HudState { total_score: s.score as i64, accuracy: s.accuracy, combo: s.combo as i32, max_combo: s.max_combo as i32, health: s.health, ..Default::default() }
     }
 
     /// Appends the hits made in the `window_ms` before `time_ms`, oldest first.

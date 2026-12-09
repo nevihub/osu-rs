@@ -145,8 +145,8 @@ impl MetadataDisplay {
             tree.set_text(i, info);
         }
         // `new ModDisplay { Current = mods }`: the icons are added when the display loads (`Current` is bound in its `LoadComplete`)
-        let md = ModDisplay::add(tree, flow, &[], textures, true);
-        Self::style_mod_display(tree, &md, env, &[]);
+        let md = ModDisplay::add_with_mods(tree, flow, &[], textures, true, true);
+        Self::style_mod_display(tree, &md, env);
         MetadataDisplay {
             root,
             flow,
@@ -166,7 +166,7 @@ impl MetadataDisplay {
 
     /// The placement the metadata display gives its `ModDisplay` (`Anchor = Origin = TopCentre`, `Margin = { Top = 20 }`), and the
     /// contracted spacing of `ModDisplay.LoadComplete` (the HUD's expand and contract animations do not apply here).
-    fn style_mod_display(tree: &mut Tree, md: &ModDisplay, _env: &Env, _mods: &[&str]) {
+    fn style_mod_display(tree: &mut Tree, md: &ModDisplay, _env: &Env) {
         // `new ModDisplay { ... }` shows the extended information: the extender behind the text and the two icons of the
         // settings marker are built by the icons themselves (`hud::mods::mod_icon`, lazers ModIcon), so nothing is added here.
         tree.set_anchor(md.root, Anchor::TOP_CENTRE);
@@ -193,9 +193,10 @@ impl MetadataDisplay {
         let old = self.mod_display;
         env.circulars.forget_subtree(tree, old);
         tree.remove(old);
-        let mods: Vec<&str> = self.beatmap.mods.iter().map(|s| s.as_str()).collect();
-        let md = ModDisplay::add(tree, self.flow, &mods, textures, true);
-        Self::style_mod_display(tree, &md, env, &mods);
+        // lazer: ModDisplay.updateDisplay adds a `ModIcon` per mod, each carrying its
+        // `ExtendedIconInformation` and non-default-settings marker.
+        let md = ModDisplay::add_with_mods(tree, self.flow, &self.beatmap.mods.clone(), textures, true, true);
+        Self::style_mod_display(tree, &md, env);
         self.mod_display = md.root;
     }
 
@@ -249,5 +250,42 @@ impl MetadataDisplay {
         if self.loaded {
             self.loading.update_after_children(tree);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hud::mods::HudMod;
+    use crate::player_loader::events::Outbox;
+    use crate::player_loader::widgets::{LoaderGlyphs, PURPLE};
+    use crate::song_select::ui::Glyphs;
+
+    /// lazer: `BeatmapMetadataDisplay`'s `ModDisplay` keeps each mod's `ExtendedIconInformation`
+    /// (`ModDisplay`/`ModIcon.updateExtendedInformation`), so a 1.25x Double Time shows its speed
+    /// in the loader, not only its acronym in the HUD.
+    #[test]
+    fn the_loaders_mod_display_shows_a_mods_extended_information() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let env = Env { circulars: Circulars::default(), glyphs: LoaderGlyphs::default(), playback: Default::default(), out: Outbox::default(), provider: PURPLE };
+        let beatmap = LoaderBeatmap {
+            title: "Title".into(),
+            mods: vec![HudMod { acronym: "DT", extended: "1.25x".to_string(), has_non_default_settings: true }],
+            ..Default::default()
+        };
+        let mut display = MetadataDisplay::new(&mut tree, &env, root, &beatmap, &Glyphs::default(), &HudTextures::default(), None);
+        display.load_complete(&mut tree, &env, &HudTextures::default());
+        tree.update();
+        let mut texts = Vec::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if let Some(t) = tree.node(id).text.as_ref() {
+                texts.push(t.text.clone());
+            }
+            stack.extend(tree.node(id).children.iter().copied());
+        }
+        assert!(texts.iter().any(|t| t == "1.25x"), "the loader shows the DT speed: {texts:?}");
     }
 }

@@ -2,8 +2,9 @@
 //!
 //! lazer: osu.Game/Screens/Play/HUD/DrawableGameplayLeaderboard.cs, osu.Game/Screens/Play/HUD/DrawableGameplayLeaderboardScore.cs
 //!
-//! Offline there is one row: the player's own (tracked) score, fed by the same values as the score, accuracy and combo counters
-//! (`GameplayLeaderboardScore.TotalScore`, `Accuracy`, `Combo`), without the rolling the counters add.
+//! Offline there is one row: the player's own (tracked) score, fed by the same values as the score and accuracy counters
+//! (`GameplayLeaderboardScore.TotalScore`, `Accuracy`) and, for its combo, the highest combo
+//! (`ScoreProcessor.HighestCombo`: the solo provider's `ComboDisplayMode.Highest`), without the rolling the counters add.
 //!
 //! Shortcuts: only the tracked score exists (no online or replay-cohort rows, so no `ScorePosition`, no sorting and no quit state;
 //! the position text is "-" as lazer shows for a score without a position), the panel is in its final state at once (lazer's
@@ -125,7 +126,8 @@ impl GameplayLeaderboard {
         self.score.set_expanded(tree, !playing || holding_for_hud);
     }
 
-    /// The tracked score's values (`GameplayLeaderboardScore.TotalScore`, `Accuracy`, `Combo`), before `Tree::update`.
+    /// The tracked score's values (`GameplayLeaderboardScore.TotalScore`, `Accuracy`, `Combo` — the
+    /// highest combo, see the file head), before `Tree::update`.
     pub fn update(&mut self, tree: &mut Tree, total_score: i64, accuracy: f64, combo: i32) {
         self.score.set_values(tree, total_score, accuracy, combo);
     }
@@ -399,6 +401,21 @@ mod tests {
                 assert_eq!(width, AVATAR_SIZE / 2.0);
             }
         }
+    }
+
+    /// lazer: `GameplayLeaderboardScore` in the solo provider is built with
+    /// `ComboDisplayMode.Highest`, so its `Combo` binds to `ScoreProcessor.HighestCombo`:
+    /// the value the HUD hands the leaderboard is the highest combo, shown as-is.
+    #[test]
+    fn the_tracked_score_shows_the_combo_it_is_handed() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let mut board = GameplayLeaderboard::add(&mut tree, root, &HudSetup::default(), &HudTextures::default());
+        board.update(&mut tree, 123_456, 1.0, 123);
+        tree.update();
+        let shown = tree.node(board.score.combo_text).text.as_ref().map(|t| t.text.as_str());
+        assert_eq!(shown, Some("123x"));
     }
 
     #[test]

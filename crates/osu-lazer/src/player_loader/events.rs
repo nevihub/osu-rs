@@ -109,8 +109,9 @@ pub struct LoaderBeatmap {
     pub epilepsy_warning: bool,
     /// `BeatmapInfo.Status`: the loved / qualified disclaimers
     pub status: BeatmapStatus,
-    /// The mods' acronyms in the metadata display (`ModDisplay`), e.g. `["AT"]`
-    pub mods: Vec<String>,
+    /// The mods in the metadata display (`ModDisplay`), with each mod's extended information and
+    /// non-default-settings marker (`ModIcon.updateExtendedInformation`), e.g. an `AT` icon.
+    pub mods: Vec<crate::hud::mods::HudMod<'static>>,
 }
 
 /// `BeatmapOnlineStatus` as the loader uses it: only Loved and Qualified add a disclaimer.

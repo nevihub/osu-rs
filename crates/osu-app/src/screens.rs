@@ -168,6 +168,13 @@ pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, h
     scene.set_window_space(false);
 }
 
+/// Stable's "Perfect" (full combo): nothing missed — no circle/slider miss, no tick miss and no
+/// slider-end miss. `Summary::tail_miss` counts a Classic play's missed tails too (they are judged
+/// `SmallTickMiss` there, `SliderTailCircle.LegacyTailJudgement`), so such a play is not perfect either.
+fn is_full_combo(sm: &Summary) -> bool {
+    sm.miss == 0 && sm.tick_miss == 0 && sm.tail_miss == 0
+}
+
 /// lazer: ScoreProcessor.RankFromScore and OsuScoreProcessor (a miss caps S at A), with ModHidden's silver ranks.
 pub fn rank_of(accuracy: f64, misses: u32, hidden: bool) -> &'static str {
     let r = if accuracy >= 1.0 {
@@ -337,7 +344,7 @@ fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVi
     // The performance graph's panel (under the "Perfect" picture). Its numbers show only while the pointer is over it.
     draw_graph_panel(scene, ui, graph_rect(v), s, sm);
     // "Full combo" where stable says Perfect.
-    if sm.miss == 0 && sm.tick_miss == 0 && sm.tail_miss == 0 {
+    if is_full_combo(sm) {
         match ui.tex.get("ranking-perfect") {
             Some(img) => scene.image(img.id, [v.x(570.0), v.y(965.0)], [520.0 * s, 520.0 * s * img.size[1] / img.size[0]], 0.0, WHITE, Blend::Alpha),
             None => shadowed(scene, ui, v.x(570.0), v.y(965.0), 150.0 * s, rgb8(255, 175, 30), Align::Center, W::Regular, "Perfect", 3.0 * s),
@@ -581,7 +588,7 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
         pic_tl(scene, v, *img, GRAPH_AT, SKIN_K, WHITE);
     }
     draw_life(scene, v, r.life, r.since_open_ms);
-    if sm.miss == 0 && sm.tick_miss == 0 && sm.tail_miss == 0
+    if is_full_combo(sm)
         && let Some(img) = ui.tex.get("ranking-perfect")
     {
         pic_c(scene, v, *img, PERFECT_AT, SKIN_K, WHITE);
@@ -829,6 +836,39 @@ mod tests {
         assert_eq!(rank_of(0.96, 0, true), "SH");
         assert_eq!(rank_of(0.85, 0, false), "B");
         assert_eq!(rank_of(0.5, 3, false), "D");
+    }
+
+    /// A missed slider tail (a Classic play's `SmallTickMiss`, counted in `tail_miss` by the
+    /// snapshot) breaks the full combo just like a missed tick or circle does.
+    #[test]
+    fn a_missed_tail_breaks_the_full_combo() {
+        let summary = |miss: u32, tick_miss: u32, tail_miss: u32| Summary {
+            accuracy: 1.0,
+            max_combo: 3,
+            great: 3,
+            ok: 0,
+            meh: 0,
+            miss,
+            tick_hit: 0,
+            tick_miss,
+            tail_hit: 0,
+            tail_miss,
+            spinner: Default::default(),
+            max_basic: 0,
+            mean_error_ms: None,
+            unstable_rate: None,
+            total_score: 1,
+            would_fail_ms: None,
+            hit_errors: std::sync::Arc::from([]),
+            hit_events: std::sync::Arc::from([]),
+            early_ms: None,
+            late_ms: None,
+            span_ms: (0.0, 100.0),
+        };
+        assert!(is_full_combo(&summary(0, 0, 0)));
+        assert!(!is_full_combo(&summary(1, 0, 0)));
+        assert!(!is_full_combo(&summary(0, 1, 0)));
+        assert!(!is_full_combo(&summary(0, 0, 1)), "one missed (classic) tail is not a full combo");
     }
 
     #[test]

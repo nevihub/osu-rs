@@ -92,7 +92,7 @@ pub fn read_beatmap(path: &Path) -> LoaderBeatmap {
         stars: 0.0,
         epilepsy_warning: text.lines().any(|l| l.trim() == "EpilepsyWarning: 1"),
         status: Default::default(),
-        mods: vec!["AT".to_string()],
+        mods: vec![crate::hud::mods::HudMod::from("AT")],
     }
 }
 

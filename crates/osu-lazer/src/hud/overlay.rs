@@ -208,7 +208,7 @@ impl Hud {
         tree.set_spacing(top_left, v2(5.0, 5.0));
 
         // TopRightElements: `ModDisplay = CreateModsContainer()`
-        let mod_display = ModDisplay::add(tree, top_right, &cfg.setup.mods, &cfg.textures, cfg.setup.replay_loaded || cfg.setup.key_overlay);
+        let mod_display = ModDisplay::add_with_mods(tree, top_right, &cfg.setup.hud_mods, &cfg.textures, cfg.setup.replay_loaded || cfg.setup.key_overlay, true);
 
         // the skin's containers: SkinnableContainer.Reload wraps the skin's `DefaultSkinComponentsContainer`
         let main_content = composite(tree, main_components, "DefaultSkinComponentsContainer");
@@ -393,7 +393,10 @@ impl Hud {
                 l.hit_error.update(tree, frame.judgements);
             }
         }
-        self.gameplay_leaderboard.update(tree, shown_score, s.accuracy, s.combo);
+        // lazer: SoloGameplayLeaderboardProvider builds the tracked score with ComboDisplayMode.Highest, so its
+        // Combo binds to ScoreProcessor.HighestCombo, not the current combo the counters show.
+        // lazer: osu.Game/Screens/Play/Leaderboards/GameplayLeaderboardScore.cs GameplayLeaderboardScore
+        self.gameplay_leaderboard.update(tree, shown_score, s.accuracy, s.max_combo);
         for m in &mut self.hit_errors {
             m.update(tree, now, frame.judgements);
         }

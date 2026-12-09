@@ -225,7 +225,7 @@ impl BreakOverlay {
             current: None,
             count_run: None,
             count: 0.0,
-            mods: setup.mods.clone(),
+            mods: setup.mod_acronyms(),
             last_accuracy: None,
             last_rank: None,
             now: 0.0,

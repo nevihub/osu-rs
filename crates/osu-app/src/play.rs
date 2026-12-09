@@ -860,9 +860,13 @@ impl Judging for PlayMode {
             miss: s.count(HitResult::Miss),
             tick_hit: s.count(HitResult::LargeTickHit),
             tick_miss: s.count(HitResult::LargeTickMiss),
-            tail_hit: s.count(HitResult::SliderTailHit),
+            // lazer: SliderTailCircle.CreateJudgement: a Classic play (`NoSliderHeadAccuracy` on) judges its
+            // tails `LegacyTailJudgement` (`SmallTickHit`, missing as `SmallTickMiss`) instead of
+            // `SliderTailHit` (missing as `IgnoreMiss`); both are this play's tail hits/misses.
+            // lazer: osu.Game.Rulesets.Osu/Objects/SliderTailCircle.cs LegacyTailJudgement, OsuModClassic.cs NoSliderHeadAccuracy
+            tail_hit: s.count(HitResult::SliderTailHit) + s.count(HitResult::SmallTickHit),
             // Only the slider tails: the result `IgnoreMiss` also stands for other ignored misses.
-            tail_miss: self.tail_misses,
+            tail_miss: self.tail_misses + s.count(HitResult::SmallTickMiss),
             spinner: crate::scores::SpinnerCounts {
                 small_hit: s.count(HitResult::SmallBonus),
                 small_max: self.judge.score_setup().maximum_statistics[HitResult::SmallBonus.index()],
@@ -917,5 +921,40 @@ mod tests {
         assert!(play.played.iter().all(|judgement| judgement.result.is_hit()));
         assert_eq!(play.sound_out.len(), 1);
         assert!(matches!(play.sound_out[0].event, SoundEvent::Shot { cue: 2 }));
+    }
+
+    /// lazer: `SliderTailCircle.LegacyTailJudgement` (`MaxResult` `SmallTickHit`) when `OsuModClassic`'s
+    /// `NoSliderHeadAccuracy` sets `ClassicSliderBehaviour`: a Classic play's tails are judged
+    /// `SmallTickHit`/`SmallTickMiss`, and the saved score counts them as its tail hits/misses
+    /// (as `lazer_scores::record_of` reads an imported Classic score).
+    #[test]
+    fn classic_slider_tails_count_as_small_ticks_in_snapshot() {
+        let mods = osu_core::Mods::from_codes("CL").unwrap();
+        let map = Arc::new(osu_core::load_playable(
+            b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,2,0,L|240:100,1,140\n340,100,3000,2,0,L|480:100,1,140\n",
+            &mods,
+        ).unwrap());
+        let mut play = PlayMode::new(map);
+        let mut t = 900.0;
+        while t <= 3600.0 {
+            let cursor: [f32; 2] = if t < 1000.0 {
+                [100.0, 100.0]
+            } else if t <= 1500.0 {
+                // follow the first slider to its tail, button held
+                [100.0 + 140.0 * ((t - 1000.0) / 500.0) as f32, 100.0]
+            } else if t < 3000.0 {
+                [340.0, 100.0]
+            } else if t <= 3250.0 {
+                // hit the second slider's head, then leave before its tail
+                [340.0, 100.0]
+            } else {
+                [512.0, 384.0]
+            };
+            play.feed(t, &InputFrame { cursor, z: true, mouse_seen: true, ..Default::default() });
+            t += 25.0;
+        }
+        let results: Vec<String> = play.played.iter().map(|j| format!("{:?}/{:?}", j.nested, j.result)).collect();
+        let sm = play.snapshot().expect("the play's numbers");
+        assert_eq!((sm.tail_hit, sm.tail_miss), (1, 1), "one classic tail hit, one missed; judgements: {results:?}");
     }
 }

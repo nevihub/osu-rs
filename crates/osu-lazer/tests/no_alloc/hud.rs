@@ -144,6 +144,7 @@ fn changing_values(skin: HudSkin) {
             total_score: i64::from(i) * 1237 % 1_000_000_000,
             classic_score: i64::from(i) * 1237 % 1_000_000_000 * 3,
             combo: (i % 1200) as i32,
+            max_combo: (i % 1200) as i32,
             accuracy: 0.5 + f64::from(i % 500) / 1000.0,
             health: f64::from(i % 100) / 100.0,
             performance_points: Some(f64::from(i % 3000) / 3.0),
