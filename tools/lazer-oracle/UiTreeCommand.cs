@@ -105,7 +105,9 @@ namespace LazerOracle
                     pendingRulesetSettings.Add(cache =>
                     {
                         var rc = (osu.Game.Rulesets.Osu.Configuration.OsuRulesetConfigManager)cache.GetConfigFor(new OsuRuleset())!;
-                        if (value2 is bool b2) rc.SetValue(setting, b2); else rc.SetValue(setting, (float)value2);
+                        if (value2 is bool b2) rc.SetValue(setting, b2);
+                        else if (value2 is string e2 && setting == osu.Game.Rulesets.Osu.Configuration.OsuRulesetSetting.PlayfieldBorderStyle) rc.SetValue(setting, Enum.Parse<osu.Game.Rulesets.UI.PlayfieldBorderStyle>(e2, true));
+                        else rc.SetValue(setting, (float)value2);
                     });
                 }
                 else
@@ -118,7 +120,12 @@ namespace LazerOracle
                         config.SetValue(setting, Enum.Parse<osu.Game.Rulesets.Scoring.ScoringMode>(e, true));
                     }
                     else if (typed is bool b) config.SetValue(setting, b);
-                    else config.SetValue(setting, (float)typed);
+                    else
+                    {
+                        // a double-typed setting (UIHoldActivationDelay, AudioOffset) is a Bindable<double>: SetValue<float> throws on it
+                        try { config.SetValue(setting, (float)typed); }
+                        catch (Exception) { config.SetValue(setting, (double)(float)typed); }
+                    }
                 }
             }
         }
@@ -1232,6 +1239,7 @@ namespace LazerOracle
                     {
                         // lazer's Toolbar with the settings panel (no screen is pushed, see below), placed as OsuGame places them (UiToolbarLayout.cs); the overlays the toolbar buttons
                         // belong to are made but not loaded (the buttons only read their state, title and icon)
+                        applySettings(LocalConfig);
                         ToolbarClockPin.Install();
                         var logo = new osu.Game.Screens.Menu.OsuLogo { Alpha = 0 };
                         var notifications = new osu.Game.Overlays.NotificationOverlay { Anchor = Anchor.TopRight, Origin = Anchor.TopRight };

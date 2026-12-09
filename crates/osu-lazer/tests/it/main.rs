@@ -11,6 +11,7 @@ mod hit_order;
 mod hold_button;
 mod hit_object_order;
 mod hold_oracle;
+mod playfield_border;
 mod grouping_collation;
 mod hud_pixels;
 mod intro_pixels;

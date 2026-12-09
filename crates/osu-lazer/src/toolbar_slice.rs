@@ -36,6 +36,8 @@ pub struct SliceConfig {
     /// The game clock when the run's t = 0 happens (the oracle's host clock, a multiple of 4000 ms).
     pub clock_at_zero: f64,
     pub grey_offline: bool,
+    /// `OsuSetting.Prefer24HourTime`.
+    pub prefer_24_hour: bool,
 }
 
 pub struct ToolbarSlice {
@@ -77,7 +79,7 @@ impl ToolbarSlice {
             &mut tree,
             &mut input,
             content,
-            ToolbarOptions { glyphs: ToolbarGlyphs::load(&cfg.assets), playback: LastHoverPlayback::default(), grey_offline: cfg.grey_offline, prefer_24_hour: true, display_mode: ClockDisplayMode::Full, show_hotkeys: true },
+            ToolbarOptions { glyphs: ToolbarGlyphs::load(&cfg.assets), playback: LastHoverPlayback::default(), grey_offline: cfg.grey_offline, prefer_24_hour: cfg.prefer_24_hour, display_mode: ClockDisplayMode::Full, show_hotkeys: true },
         );
         ToolbarSlice {
             tree,

@@ -41,6 +41,21 @@ fn reduce(golden: &Path, out: &Path) {
 }
 
 fn slice(golden_doc: &Value) -> Option<ToolbarSlice> {
+    slice_with(golden_doc, true, 1.0)
+}
+
+/// `OsuSetting.UIScale` is process-wide in `osu_lazer::ui_scale`: slices that set it take turns.
+static UI_SCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn slice_with(golden_doc: &Value, prefer_24_hour: bool, ui_scale: f32) -> Option<ToolbarSlice> {
+    let _turn = UI_SCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    osu_lazer::ui_scale::set(ui_scale);
+    let s = build_slice(golden_doc, prefer_24_hour);
+    osu_lazer::ui_scale::set(1.0);
+    s
+}
+
+fn build_slice(golden_doc: &Value, prefer_24_hour: bool) -> Option<ToolbarSlice> {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
         skipped!(".assets/lazer has no fonts");
@@ -51,13 +66,17 @@ fn slice(golden_doc: &Value) -> Option<ToolbarSlice> {
     let first = golden_doc["snapshots"][0]["nodes"].as_array().expect("nodes");
     let running = first.iter().filter_map(|n| n["text"].as_str()).find(|t| t.starts_with("00:00:")).expect("the running time text");
     let clock_at_zero = running[6..].parse::<f64>().expect("seconds") * 1000.0;
-    let mut s = ToolbarSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: TIMES.to_vec(), assets, script, clock_at_zero, grey_offline: false });
+    let mut s = ToolbarSlice::new(SliceConfig { width: 1920, height: 1080, snapshot_times: TIMES.to_vec(), assets, script, clock_at_zero, grey_offline: false, prefer_24_hour });
     s.run(6000.0);
     Some(s)
 }
 
 fn golden() -> Option<(PathBuf, Value)> {
-    let path = root().join("reference/golden/ui/toolbar/toolbar.json");
+    golden_at("reference/golden/ui/toolbar/toolbar.json")
+}
+
+fn golden_at(rel: &str) -> Option<(PathBuf, Value)> {
+    let path = root().join(rel);
     let Ok(text) = std::fs::read_to_string(&path) else {
         skipped!("{} is missing", path.display());
         return None;
@@ -67,15 +86,54 @@ fn golden() -> Option<(PathBuf, Value)> {
 
 #[test]
 fn toolbar_tree_matches_the_oracle() {
+    check_tree("reference/golden/ui/toolbar/toolbar.json", true, 1.0);
+}
+
+/// Row "Setting: Prefer 24-hour time", PROVEN: `--setting Prefer24HourTime=off` on the same `ui-tree toolbar` run (`reference/golden/toolbar-12h/toolbar.json`,
+/// two runs with identical toolbar subtrees) shows the clock as "3:42:25 PM"; the whole toolbar tree (the clock's width moves its neighbours) equals ours with
+/// `prefer_24_hour` off. Made with: `ui-tree toolbar --skin argon --size 1920x1080 --step-ms 4 --script tools/lazer-oracle/scripts/toolbar.json
+/// --times 0,700,1500,2300,3000,4500,6000 --setting Prefer24HourTime=off`.
+#[test]
+fn toolbar_clock_in_12_hour_time_matches_the_oracle() {
+    check_tree("reference/golden/toolbar-12h/toolbar.json", false, 1.0);
+}
+
+/// Planted fault, kept as a test: a clock that ignores the setting fails the 12-hour compare.
+#[test]
+#[should_panic(expected = "FAIL")]
+fn a_clock_that_ignores_the_setting_fails_the_12_hour_compare() {
+    check_tree("reference/golden/toolbar-12h/toolbar.json", true, 1.0);
+}
+
+/// Row "Setting: UI scaling", PROVEN at a scale other than 1: `ui-tree toolbar --setting UIScale=1.25` (`reference/golden/toolbar-uiscale/toolbar.json`; the
+/// toolbar subtree and the screen nodes of two runs are identical but for the Triangles particles) puts lazer's `ScalingDrawSizePreservingFillContainer` at
+/// scale 1.25 and size 0.8, which scales the toolbar (its height 56.25 px becomes 70.3), the screen area under it and every node beneath; the whole toolbar
+/// tree equals ours with `ui_scale::set(1.25)`. (The 500 ms OutQuart change is read in `ScalingContainer.cs` and unit-tested in `ui_scale.rs`; the oracle's
+/// value is set before the clock starts.) Made with: `ui-tree toolbar --only-present --skin argon --size 1920x1080 --step-ms 4 --script
+/// tools/lazer-oracle/scripts/toolbar.json --times 0,700,1500,2300,3000,4500,6000 --setting UIScale=1.25`.
+#[test]
+fn toolbar_at_ui_scale_1_25_matches_the_oracle() {
+    check_tree("reference/golden/toolbar-uiscale/toolbar.json", true, 1.25);
+}
+
+/// Planted fault, kept as a test: a UI that ignores the setting fails the 1.25 compare.
+#[test]
+#[should_panic(expected = "FAIL")]
+fn a_ui_that_ignores_the_scale_fails_the_1_25_compare() {
+    check_tree("reference/golden/toolbar-uiscale/toolbar.json", true, 1.0);
+}
+
+fn check_tree(golden_rel: &str, prefer_24_hour: bool, ui_scale: f32) {
     let Some(py) = python() else {
         skipped!("python is missing");
         return;
     };
-    let Some((path, doc)) = golden() else { return };
-    let Some(s) = slice(&doc) else { return };
+    let Some((path, doc)) = golden_at(golden_rel) else { return };
+    let Some(s) = slice_with(&doc, prefer_24_hour, ui_scale) else { return };
     let pid = std::process::id();
-    let reduced = std::env::temp_dir().join(format!("osu-lazer-toolbar-golden-{pid}.json"));
-    let ours = std::env::temp_dir().join(format!("osu-lazer-toolbar-{pid}.json"));
+    let tag = format!("{pid}-{}", std::thread::current().name().unwrap_or("t").replace("::", "-"));
+    let reduced = std::env::temp_dir().join(format!("osu-lazer-toolbar-golden-{tag}.json"));
+    let ours = std::env::temp_dir().join(format!("osu-lazer-toolbar-{tag}.json"));
     reduce(&path, &reduced);
     s.write_document(&ours, "toolbar").expect("write the dump");
     let out = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(&reduced).arg(&ours).output().expect("python runs");

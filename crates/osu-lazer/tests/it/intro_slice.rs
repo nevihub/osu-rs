@@ -130,3 +130,37 @@ fn welcome_visualiser_amplitudes_match_the_oracle() {
     assert!(lit > 10, "the golden has bars in only {lit} snapshots");
     eprintln!("welcome visualiser: {} snapshots x 200 bars, worst difference {worst:e}", times.len());
 }
+
+/// Row "Setting: Intro sequence", PROVEN: lazer's own `Loader.getIntroSequence` (oracle `intro-pick`, `reference/golden/intro-pick/intro-pick.json`, two runs
+/// byte-identical) builds IntroCircles for Circles, IntroWelcome for Welcome and IntroTriangles for Triangles; Random draws `RNG.Next(0, 3)` from the
+/// framework generator seeded with 20261204: 12 consecutive draws give the same intros as `IntroKind::from_setting(3)` on our port of that generator.
+#[test]
+fn the_intro_sequence_setting_picks_the_same_intro_as_lazer() {
+    let path = root().join("reference/golden/intro-pick/intro-pick.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        skipped!("{} is missing (oracle command intro-pick)", path.display());
+        return;
+    };
+    let g: Value = serde_json::from_str(&text).expect("golden json");
+    let name = |k: IntroKind| match k {
+        IntroKind::Circles => "IntroCircles",
+        IntroKind::Welcome => "IntroWelcome",
+        IntroKind::Triangles => "IntroTriangles",
+    };
+    let picks = g["picks"].as_array().expect("picks");
+    assert_eq!(picks.len(), 4);
+    for p in &picks[..3] {
+        let index = p["index"].as_u64().expect("index") as u8;
+        assert_eq!(name(IntroKind::from_setting(index)), p["intro"].as_str().expect("intro"), "setting {}", p["setting"]);
+    }
+    osu_lazer::rng::reseed(p_seed(&picks[3]));
+    let draws: Vec<&str> = picks[3]["draws"].as_array().expect("draws").iter().map(|d| d.as_str().expect("draw")).collect();
+    assert_eq!(draws.len(), 12);
+    for (i, want) in draws.iter().enumerate() {
+        assert_eq!(name(IntroKind::from_setting(3)), *want, "Random draw {i}");
+    }
+}
+
+fn p_seed(p: &Value) -> i32 {
+    p["seed"].as_i64().expect("seed") as i32
+}

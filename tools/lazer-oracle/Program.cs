@@ -143,6 +143,10 @@ namespace LazerOracle
                     ModProbeCommand.RunProbe(outPath());
                     return 0;
 
+                case "intro-pick":
+                    IntroPickCommand.Run(outPath());
+                    return 0;
+
                 case "samples":
                     SamplesCommand.Run(onePositional("map file"), mods(), outPath());
                     return 0;

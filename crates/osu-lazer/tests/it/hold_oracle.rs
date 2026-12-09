@@ -51,6 +51,8 @@ struct Rig {
     /// the host time a pause overlay starts to take the pointer, if any
     block_at: f64,
     press_at: f64,
+    /// `OsuSetting.UIHoldActivationDelay`
+    hold_ms: f64,
     /// `OsuSetting.AlwaysShowHoldForMenuButton`
     always_show: bool,
     /// whether the press at `press_at` landed on the button
@@ -82,7 +84,7 @@ impl Rig {
         let hold = HoldForMenuButton::add(&mut tree, flow, &mut circulars);
         osu_lazer::hud::util::update_circulars(&mut tree, &circulars);
         tree.update();
-        Rig { tree, hold, t0: Instant::now(), confirmed: None, time: 0.0, content, block_at: f64::INFINITY, press_at: PRESS_AT, always_show, pressed: None }
+        Rig { tree, hold, t0: Instant::now(), confirmed: None, time: 0.0, content, block_at: f64::INFINITY, press_at: PRESS_AT, hold_ms: HOLD_MS, always_show, pressed: None }
     }
 
     /// One 4 ms frame of the host at `time`.
@@ -102,11 +104,11 @@ impl Rig {
         let progress = if held < 0.0 {
             0.0
         } else {
-            let x = (held / HOLD_MS).min(1.0);
+            let x = (held / self.hold_ms).min(1.0);
             1.0 - (1.0 - x) * (1.0 - x)
         };
         // BeginConfirm's transform completes: Confirm runs once, the host's progress is gone with it
-        let confirm = (held >= HOLD_MS && self.confirmed.is_none()).then(|| {
+        let confirm = (held >= self.hold_ms && self.confirmed.is_none()).then(|| {
             self.confirmed = Some(time);
             1.0
         });
@@ -116,7 +118,7 @@ impl Rig {
         let pointer = pointer.filter(|_| since.is_none_or(|s| s <= 0.0));
         let fade = since.map_or(1.0, |s| (1.0 - s / 250.0).clamp(0.0, 1.0) as f32);
         self.tree.set_alpha(self.content, fade);
-        let frame = HoldFrame { progress: if self.confirmed.is_some() { 0.0 } else { progress }, pointer, always_show: self.always_show, hold_delay: HOLD_MS, confirm, blocked: time >= self.block_at };
+        let frame = HoldFrame { progress: if self.confirmed.is_some() { 0.0 } else { progress }, pointer, always_show: self.always_show, hold_delay: self.hold_ms, confirm, blocked: time >= self.block_at };
         self.hold.update(&mut self.tree, &frame, self.t0 + Duration::from_secs_f64(time / 1000.0));
         self.tree.update();
         self.time = time;
@@ -134,8 +136,12 @@ fn golden() -> Option<Value> {
 }
 
 fn golden_named(name: &str) -> Option<Value> {
-    let path = dir().join(format!("{name}.json"));
-    if !path.exists() || !dir().join("script.json").exists() || !root().join(".assets/lazer/Fonts.Torus.Torus-Bold.bin").exists() {
+    golden_in(&dir(), name)
+}
+
+fn golden_in(dir: &std::path::Path, name: &str) -> Option<Value> {
+    let path = dir.join(format!("{name}.json"));
+    if !path.exists() || !dir.join("script.json").exists() || !root().join(".assets/lazer/Fonts.Torus.Torus-Bold.bin").exists() {
         skipped!("{} or .assets/lazer is missing (see this file's header)", path.display());
         return None;
     }
@@ -188,7 +194,11 @@ fn present_nodes(rig: &Rig) -> Vec<Value> {
 /// time in the oracle (the clock is pinned to the host's steps only while the player is the current screen), so the animations that follow it
 /// advance at a different rate (its overlay circle's fade-in is at 0.296, not 0.4) and the gameplay time is not repeatable between oracle runs.
 fn snapshots(g: &Value) -> Vec<(&Value, f64)> {
-    g["snapshots"].as_array().expect("snapshots").iter().map(|s| (s, s["host_time"].as_f64().expect("host_time"))).filter(|(_, t)| *t <= 3200.0).collect()
+    snapshots_to(g, 3200.0)
+}
+
+fn snapshots_to(g: &Value, last: f64) -> Vec<(&Value, f64)> {
+    g["snapshots"].as_array().expect("snapshots").iter().map(|s| (s, s["host_time"].as_f64().expect("host_time"))).filter(|(_, t)| *t <= last).collect()
 }
 
 /// PROVEN against the oracle: every node of the button's subtree matches at the 18 snapshots up to 3200 ms (`ui_compare.py tree`: geometry 0.5 px at 1920 px,
@@ -215,12 +225,37 @@ fn a_button_that_ignores_the_setting_fails_the_off_compare() {
 
 fn check_tree(name: &str, always_show: bool) {
     let Some(g) = golden_named(name) else { panic!("{name}.json is missing") };
+    check_tree_of(&g, always_show, HOLD_MS, 3200.0);
+}
+
+/// Row "Setting: Hold-to-confirm activation time", PROVEN: the same script (pointer moves, the press at 2800) against `ui-tree player --hold-button
+/// --setting UIHoldActivationDelay=400` (`reference/golden/hold-delay/hold.json`, tree only, 17 snapshots, two runs with identical button subtrees): the
+/// hold completes at 3200 ms, not 3000, and the button's tree matches lazer's at every snapshot up to 3252 (the confirm and 52 ms after; the later
+/// snapshots are after the player's exit, whose clock is not repeatable, see `snapshots`). Made with: `ui-tree player --only-present --map
+/// reference/maps/linear.osu --skin argon --size 1280x720 --hold-button --setting UIHoldActivationDelay=400 --times
+/// 1900,2000,2200,2400,2600,2800,2820,2840,2880,2940,3000,3100,3200,3220,3252,3300,3400 --script reference/golden/hold-delay/script.json`.
+#[test]
+fn a_400_ms_hold_confirms_at_3200_as_in_lazer() {
+    let Some(g) = golden_in(&root().join("reference/golden/hold-delay"), "hold") else { panic!("hold-delay/hold.json is missing") };
+    check_tree_of(&g, true, 400.0, 3252.0);
+}
+
+/// Planted fault, kept as a test: a hold that ignores the setting (200 ms) confirms 200 ms early and fails the 400 ms compare.
+#[test]
+#[should_panic(expected = "the button's tree differs")]
+fn a_hold_that_ignores_the_delay_fails_the_400_ms_compare() {
+    let Some(g) = golden_in(&root().join("reference/golden/hold-delay"), "hold") else { panic!("hold-delay/hold.json is missing") };
+    check_tree_of(&g, true, 200.0, 3252.0);
+}
+
+fn check_tree_of(g: &Value, always_show: bool, hold_ms: f64, last: f64) {
     let Some(py) = python() else { panic!("python is missing") };
     let mut rig = Rig::with_always_show(always_show);
+    rig.hold_ms = hold_ms;
     let out = std::env::temp_dir().join(format!("osu-lazer-hold-oracle-{}", std::process::id()));
     std::fs::create_dir_all(&out).expect("temp dir");
     let (mut theirs, mut ours) = (Vec::new(), Vec::new());
-    for (snap, time) in snapshots(&g) {
+    for (snap, time) in snapshots_to(g, last) {
         rig.advance_to(time);
         let doc = |nodes: Vec<Value>| serde_json::json!({ "time": snap["time"], "gameplay_time": snap["gameplay_time"], "node_count": nodes.len(), "nodes": nodes });
         theirs.push(doc(button_nodes(snap)));
