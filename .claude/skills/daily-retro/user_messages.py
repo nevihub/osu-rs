@@ -23,7 +23,10 @@ def texts(content):
                 yield part.get("text", "")
 
 
-MACHINE = ("The user linked ", "Linking ", "Note: the T3 server restarted", "You are in a side chat")
+MACHINE = (
+    "The user linked ", "Linking ", "Note: the T3 server restarted", "You are in a side chat",
+    "Note: Stop on this thread",
+)
 
 MID_TASK = re.compile(r"The user sent a new message while you were working:\s*(.*?)\s*This is how Claude Code surfaces", re.S)
 
@@ -48,6 +51,11 @@ def own_words(text):
         return None
     # T3 Code notes and agent-to-agent briefs are not the user's words
     if t.startswith(MACHINE) or "sent this message, not the user." in t[:200] or t.startswith("[Request interrupted"):
+        return None
+    # attachment and thread context blocks T3 Code appends after the user's words
+    t = re.sub(r"<t3_context.*?(</t3_context>|$)", "", t, flags=re.S)
+    t = re.sub(r"\[Attached (image|file) [^\]]*\]", "", t).strip()
+    if not t:
         return None
     comments = re.findall(r'"comment":\s*"((?:[^"\\]|\\.)*)"', t)
     head = re.sub(r"<assistant_citations>.*?</assistant_citations>", "", t, flags=re.S)
