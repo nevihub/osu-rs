@@ -375,3 +375,25 @@ fn the_replay_button_follows_the_local_replay() {
     assert_eq!(tip(&s), "Some(Text(\"replay unavailable\"))");
     assert_eq!(look(&s), (x0, scale0), "back to the unavailable look");
 }
+
+/// lazer: OsuScreen.OnExiting plays `UI/screen-back` when the results screen is left by Back: once, just before the exit, and not for the
+/// press that only closes the statistics. STRONG: read in the source, no oracle trace of a results exit.
+#[test]
+fn leaving_by_back_plays_the_screen_back_sound_once() {
+    let script = serde_json::json!({ "events": [
+        { "t": 500, "type": "key", "key": "Enter" },
+        { "t": 1500, "type": "key", "key": "Escape" },
+        { "t": 2500, "type": "key", "key": "Escape" },
+    ] });
+    let Some(mut s) = slice(false, false, script, vec![]) else { return };
+    s.run(3000.0);
+    let backs: Vec<(f64, &str)> = s.events.iter().filter_map(|(t, e)| match e {
+        ResultsEvent::Sound(p) if p.name == "UI/screen-back" => Some((*t, "sound")),
+        ResultsEvent::Back => Some((*t, "back")),
+        _ => None,
+    }).collect();
+    assert_eq!(backs.len(), 2, "{backs:?}");
+    assert_eq!((backs[0].1, backs[1].1), ("sound", "back"));
+    assert_eq!(backs[0].0, backs[1].0, "the same frame");
+    assert!(backs[0].0 >= 2500.0, "the first Escape only closed the statistics");
+}

@@ -538,3 +538,27 @@ fn global_offset_link_hover_click_and_offset_volume_controls_work() {
     assert!((s.screen.groups.hitsound_volume.get() - 0.42).abs() < 1e-6);
     assert!(s.events.iter().any(|(_, e)| matches!(e, PlayerLoaderEvent::HitsoundVolumeChanged(v) if (*v - 0.42).abs() < 1e-6)));
 }
+
+/// lazer: OsuScreen.OnExiting plays `UI/screen-back` for a loader left by Back (it is still `ValidForResume`), once, before the exit
+/// itself; a load that failed leaves through `exit` alone and plays nothing (`ValidForResume = false`). STRONG: read in the source, no
+/// oracle trace of a loader exit.
+#[test]
+fn back_plays_the_screen_back_sound_once_and_a_failed_load_plays_none() {
+    let sound = |s: &PlayerLoaderSlice| s.events.iter().filter(|(_, e)| matches!(e, PlayerLoaderEvent::Sound(p) if p.name == "UI/screen-back")).count();
+    let Some(mut s) = quick(LoaderConfig::default(), 0.0) else { return };
+    s.run(400.0);
+    let at = s.time();
+    s.screen.back(&mut s.tree, at);
+    s.screen.back(&mut s.tree, at);
+    s.step(at + 4.0);
+    assert_eq!(sound(&s), 1, "{:?}", s.events.iter().map(|(_, e)| e).collect::<Vec<_>>());
+    let order: Vec<bool> = s.events.iter().filter_map(|(_, e)| match e { PlayerLoaderEvent::Sound(_) => Some(true), PlayerLoaderEvent::Back => Some(false), _ => None }).collect();
+    assert_eq!(order, vec![true, false], "the sound comes first, then the exit");
+
+    let Some(mut s) = quick(LoaderConfig::default(), 0.0) else { return };
+    s.run(400.0);
+    let at = s.time();
+    s.screen.exit(&mut s.tree, at);
+    s.step(at + 4.0);
+    assert_eq!(sound(&s), 0);
+}

@@ -500,6 +500,9 @@ impl PlayerLoaderScreen {
     /// The user asks to leave (the Back action): lazer's `ScreenStack` exits the loader.
     pub fn back(&mut self, tree: &mut Tree, now: f64) {
         if self.is_current {
+            // lazer: OsuScreen.cs OsuScreen.OnExiting: the loader is still `ValidForResume` while it waits (a failed load clears it
+            // first and goes through `exit` alone, with no sound)
+            self.out.push(PlayerLoaderEvent::Sound(crate::report::screen_back()));
             self.exit(tree, now);
         }
     }

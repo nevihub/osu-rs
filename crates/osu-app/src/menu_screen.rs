@@ -566,6 +566,9 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     flow_engine: Option<Rc<AudioEngine>>,
     /// The sets the menu music played, oldest first (the random permutation).
     track_history: Vec<usize>,
+    /// Test only: the names of the screen sounds that were played, in order.
+    #[cfg(test)]
+    cues: Vec<String>,
 }
 
 impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
@@ -628,6 +631,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             window_active: true,
             flow_engine: None,
             track_history: Vec::new(),
+            #[cfg(test)]
+            cues: Vec::new(),
         };
         if let Some(e) = &app.preview.engine {
             let skin = crate::settings::current().skin;
@@ -719,6 +724,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
 
     /// Back from the song select (Esc or the footer's Back): the main menu returns (`MainMenu.OnResuming`).
     fn back_to_main(&mut self) {
+        // lazer: OsuScreen.cs OsuScreen.OnExiting: song select plays the exit sound when it is the last screen before the main menu
+        // (the results screen's own exit is not "arriving at the final destination" when Home purges the stack from there)
+        if self.lazer_on() && self.lazer_menu.is_some() && matches!(self.screens.screen(), Shown::SongSelect | Shown::Results) {
+            self.cue(osu_lazer::report::SCREEN_BACK);
+        }
         if self.screens.screen() == Shown::SongSelect {
             self.select_leaves(false);
         }
@@ -1022,7 +1032,23 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         crate::track_fx::set_hold_progress(Some(self.retry_hold.progress_with(now, crate::settings::hold_delay())).filter(|p| *p > 0.0));
     }
 
+    /// A screen's own sound (`OsuScreen`'s exit sound, song select's confirm sound) on the sample path of the lazer screens.
+    fn cue(&mut self, name: &str) {
+        self.flow_sample(&osu_lazer::song_select::host::HostSample { name: name.to_string(), frequency: 1.0, volume: 1.0, balance: 0.0 });
+    }
+
+    /// lazer: OsuScreen.cs OsuScreen.OnExiting: a play left by Back (the pause or fail overlay's Quit, the hold-to-exit button, Esc)
+    /// plays the exit sound. A play that ended into the results (`ValidForResume = false`), a retry (`PlayExitSound => !isRestarting`)
+    /// and a play that failed to start do not come here.
+    pub(crate) fn play_left_by_back(&mut self) {
+        if self.lazer_on() {
+            self.cue(osu_lazer::report::SCREEN_BACK);
+        }
+    }
+
     fn flow_sample(&mut self, s: &osu_lazer::song_select::host::HostSample) {
+        #[cfg(test)]
+        self.cues.push(s.name.clone());
         let engine = self.flow_engine();
         if let (Some(l), Some(e)) = (self.lazer.as_mut(), engine) {
             l.samples.play(&e, s);
@@ -1750,6 +1776,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             HostEvent::Screen(ScreenEvent::Play(s, d)) => {
                 let difficulty = DifficultyRef { set: osu_library::SetId(s as usize), index: d as usize };
                 let next = self.screens.play(&osu_menu::PlayRequest { difficulty, options: *self.list.menu.options() }).unwrap_or(Build::Nothing);
+                // lazer: SoloSongSelect.cs SoloSongSelect.OnStart: `sampleConfirmSelection?.Play()` right before `this.Push(playerLoader)`
+                if matches!(next, Build::Loader(_)) {
+                    self.cue(osu_lazer::report::CONFIRM_SELECTION);
+                }
                 self.after(next);
             }
             // lazer's mod select (the stable overlay is kept for Presentation=Stable); its mods become the practice options

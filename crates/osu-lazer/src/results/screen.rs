@@ -247,6 +247,8 @@ impl ResultsScreen {
             self.stats.set_visible(tree, env, false);
             self.on_statistics_state_changed(tree, env, false, now);
         } else {
+            // lazer: OsuScreen.cs OsuScreen.OnExiting (`sampleExit`): ResultsScreen is `ValidForResume` and plays the exit sound
+            env.out.push(ResultsEvent::Sound(crate::report::screen_back()));
             env.out.push(ResultsEvent::Back);
         }
     }

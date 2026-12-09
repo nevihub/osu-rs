@@ -1003,6 +1003,8 @@ impl Game<'_, '_, '_> {
             play.release(&mut self.kit);
             self.shared_audio_for_menu();
             let failure = play.take_failure();
+            // lazer: a play that failed to start is left with `ValidForResume = false`: no exit sound
+            let by_back = end == PlayEnd::Esc && failure.is_none();
             let ended = PlayEnded { end, results: handoff.is_some(), failure };
             let Some(menu) = self.menu.as_mut() else { return self.quit(el) };
             let built = match menu.screens.play_ended(ended) {
@@ -1014,7 +1016,12 @@ impl Game<'_, '_, '_> {
             };
             match built {
                 Build::Quit => self.quit(el),
-                Build::Menu => menu.attach(gfx.0, gfx.1, &mut self.kit),
+                Build::Menu => {
+                    menu.attach(gfx.0, gfx.1, &mut self.kit);
+                    if by_back {
+                        menu.play_left_by_back();
+                    }
+                }
                 // Retry on lazer's pause or fail overlay: the same map again through the loader (the menu is attached first)
                 Build::Loader(loading) => {
                     menu.attach(gfx.0, gfx.1, &mut self.kit);

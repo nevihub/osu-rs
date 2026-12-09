@@ -330,3 +330,51 @@ fn realm_reads_probe() {
         println!("probe[{round}]: library, skins, offsets and scores read at once, wall {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     }
 }
+
+fn plays(menu: &MenuApp, name: &str) -> usize {
+    menu.cues.iter().filter(|c| c.as_str() == name).count()
+}
+
+/// lazer: OsuScreen.OnExiting (`UI/screen-back`) for song select left by Back, the results screen left by Back, and a play left by Back;
+/// SoloSongSelect.OnStart (`SongSelect/confirm-selection`) for a map started from song select. No oracle trace has these screens' exits,
+/// so the test checks the count and the moment: STRONG, not PROVEN.
+#[test]
+fn leaving_by_back_and_starting_a_map_play_lazers_sounds_once() {
+    use osu_lazer::report::{CONFIRM_SELECTION, SCREEN_BACK};
+    let fx = fixture();
+    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let mut list = StableMenu::new(&fx.lib);
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    let assets = crate::skin::asset_dir().unwrap();
+    menu.lazer_menu = Some(LazerMenu::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0]));
+
+    // Enter on the selected map: the confirm sound, and the loader is asked for
+    menu.lazer_event(HostEvent::Screen(ScreenEvent::Play(0, 0)));
+    assert_eq!(plays(&menu, CONFIRM_SELECTION), 1, "{:?}", menu.cues);
+    let Some(Build::Loader(loading)) = menu.exit.take() else { panic!("the pick asks for the loader") };
+    assert_eq!(plays(&menu, SCREEN_BACK), 0, "starting a map is not a Back");
+    let _ = menu.screens.loader_back(loading).unwrap();
+
+    // the play ends into the results: no exit sound (`ValidForResume = false`)
+    let launch = start_play(&mut menu, &fx, true);
+    assert!(matches!(play_ends(&mut menu, &fx, crate::app::PlayEnd::Results, &launch), Build::Results(_)));
+    frames(&mut menu, 3);
+    assert_eq!(plays(&menu, SCREEN_BACK), 0, "a play that ends into the results is not a Back");
+
+    // Esc on the results: one exit sound
+    menu.flow_script_word("esc");
+    frames(&mut menu, 3);
+    assert_eq!(menu.screens.screen(), Shown::SongSelect);
+    assert_eq!(plays(&menu, SCREEN_BACK), 1, "{:?}", menu.cues);
+
+    // Back on song select: one more, and the main menu returns
+    menu.lazer_event(HostEvent::Footer(FooterEvent::Back));
+    assert_eq!(plays(&menu, SCREEN_BACK), 2, "{:?}", menu.cues);
+    assert_eq!(menu.screens.screen(), Shown::MainMenu);
+    assert_eq!(plays(&menu, CONFIRM_SELECTION), 1);
+
+    // a play left by Back (the window owner calls this for `PlayEnd::Esc` without a failure)
+    menu.play_left_by_back();
+    assert_eq!(plays(&menu, SCREEN_BACK), 3);
+    crate::scores::import_lazer(Vec::new());
+}

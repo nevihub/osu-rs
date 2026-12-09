@@ -71,6 +71,18 @@ impl SamplePlay {
     }
 }
 
+/// lazer: osu.Game/Screens/OsuScreen.cs OsuScreen.load `sampleExit`: the sound of leaving a screen with Back.
+pub const SCREEN_BACK: &str = "UI/screen-back";
+
+/// lazer: osu.Game/Screens/Select/SoloSongSelect.cs SoloSongSelect.load `sampleConfirmSelection`: the sound of starting a map.
+pub const CONFIRM_SELECTION: &str = "SongSelect/confirm-selection";
+
+/// lazer: osu.Game/Screens/OsuScreen.cs OsuScreen.OnExiting: `sampleExit?.Play()`. The caller has checked `ValidForResume && PlayExitSound`
+/// and that this screen is the last one of the exit sequence.
+pub fn screen_back() -> SamplePlay {
+    SamplePlay::new(SCREEN_BACK)
+}
+
 /// lazer: osu.Game/Audio/SamplePlaybackHelper.cs SamplePlaybackHelper.PlayWithRandomPitch: `RNG.NextDouble(1 - v, 1 + v)` as the channel's
 /// frequency, then Play.
 pub fn play_with_random_pitch(name: &str, pitch_variation: f64, to: &mut dyn Reporter) {
