@@ -61,7 +61,7 @@ impl PulsatingBox {
 }
 
 /// `PulsatingBox.getFlashInterval`: the interval between flashes of a depth layer, as a number of beats.
-pub(crate) fn flash_interval(depth_layer: i32, beats_per_bar: i32) -> i64 {
+pub fn flash_interval(depth_layer: i32, beats_per_bar: i32) -> i64 {
     fn smallest_prime_factor(value: i32) -> i32 {
         let mut i = 2;
         while i <= value / i {

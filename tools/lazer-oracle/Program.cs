@@ -13,6 +13,7 @@ namespace LazerOracle
               breaks        <map.osu> -o <out.json>   (Player.IsBreakTime: BreakTracker's periods and PeriodTracker on probe times, the gameplay start)
               string-compare <strings.txt> -o <out.json>   (the sign of Comparer<string>.Default for every pair of the lines: the group title tie-break of song select)
               filter-query  <queries.txt> -o <out.json>   (FilterQueryParser.ApplyQueries on every line: the criteria the song select search box makes)
+              song-select-probe -o <out.json>   (Panel.PulsatingBox flash intervals, personal best height, selection debounce, leaderboard scopes and song select strings)
               mod-probe     -o <out.json>   (System.Random streams and OsuPlayfield.BASE_SIZE.LengthFast, for the Random/Target Practice ports)
               samples       <map.osu> [--mods HR+DT] -o <out.json>
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
@@ -137,6 +138,10 @@ namespace LazerOracle
 
                 case "filter-query":
                     FilterQueryCommand.Run(onePositional("queries file"), outPath());
+                    return 0;
+
+                case "song-select-probe":
+                    SongSelectProbeCommand.Run(outPath());
                     return 0;
 
                 case "mod-probe":

@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "note": "song select with no matching beatmaps (target song-select, one set): type a search text nothing matches (the box has the focus), sleep so the carousel's background filter lands, then snapshot the NoResultsPlaceholder (PopIn 600 ms OutQuint, the scale bounce and the text fade have settled by 4500 ms)",
+  "events": [
+    { "t": 1000, "type": "text", "text": "zzznomatch" },
+    { "t": 1200, "type": "sleep", "ms": 1000 }
+  ]
+}

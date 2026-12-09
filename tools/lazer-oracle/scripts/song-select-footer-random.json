@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "note": "song select footer (target song-select-footer, mods HD+DT): hover the random button, hold Shift (the Rewind text replaces Random), click while Shift is held (a falling copy of Rewind fades over 500 ms), release Shift, then hover the mod display (AlwaysContracted: nothing expands)",
+  "events": [
+    { "t": 1000, "type": "move", "to": "FooterButtonRandom", "note": "pointer over the random button" },
+    { "t": 1500, "type": "key_down", "key": "ShiftLeft", "note": "Shift held: updateText(true)" },
+    { "t": 2000, "type": "click", "button": "left", "note": "rewind click: falling Rewind copy, persistent text fades in over 500 ms" },
+    { "t": 3000, "type": "key_up", "key": "ShiftLeft", "note": "Shift released: Random is back" },
+    { "t": 3500, "type": "move", "to": "ModDisplay", "note": "pointer over the mod display" }
+  ]
+}

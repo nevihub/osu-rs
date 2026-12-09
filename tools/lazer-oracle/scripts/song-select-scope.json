@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "note": "song select, Ranking tab with no local scores (target song-select, one set, offline): open the leaderboard scope dropdown (the fifth ShearedDropdownHeader: Sort, Group, Collection, leaderboard Sort, Scope) and snapshot the open menu (Local, Global, Country, Friend, Team)",
+  "events": [
+    { "t": 1000, "type": "move", "to": "ShearedDropdownHeader", "nth": 4, "note": "pointer over the Scope dropdown header" },
+    { "t": 1300, "type": "click", "button": "left", "note": "open the scope menu" }
+  ]
+}

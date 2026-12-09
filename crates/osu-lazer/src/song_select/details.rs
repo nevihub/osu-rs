@@ -28,7 +28,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// lazer: BeatmapLeaderboardWedge `personal_best_height`
-const PERSONAL_BEST_HEIGHT: f32 = 112.0;
+pub const PERSONAL_BEST_HEIGHT: f32 = 112.0;
 /// lazer: BeatmapLeaderboardWedge `scores_scroll_top_padding` / `scores_scroll_left_padding`
 const SCORES_SCROLL_TOP_PADDING: f32 = 5.0;
 const SCORES_SCROLL_LEFT_PADDING: f32 = 80.0;
