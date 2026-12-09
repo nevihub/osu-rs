@@ -1,4 +1,5 @@
-use super::*;
+use osu_app::stable::*;
+use std::path::{Path, PathBuf};
 
 const SECRET: &str = "hunter2-never-printed";
 
@@ -88,8 +89,8 @@ fn stable_skins_are_listed_and_found_in_place() {
     let tmp = tempfile::tempdir().unwrap();
     let install = fake_install(tmp.path(), "Songs");
     let skins = skins_dir_of(&install);
-    assert_eq!(crate::own_skins::names_in(Some(&skins)), ["Cool Skin"]);
-    assert_eq!(crate::own_skins::path_in(Some(&skins), "cool skin"), Some(skins.join("Cool Skin")));
+    assert_eq!(osu_app::own_skins::names_in(Some(&skins)), ["Cool Skin"]);
+    assert_eq!(osu_app::own_skins::path_in(Some(&skins), "cool skin"), Some(skins.join("Cool Skin")));
 }
 
 #[test]
@@ -110,5 +111,5 @@ fn a_moved_install_is_no_error() {
     std::fs::remove_dir_all(&install).unwrap();
     assert_eq!(install_in(&candidate_roots(vec![install.clone()], None)).filter(|p| p.starts_with(tmp.path())), None);
     assert_eq!(songs_dir_of(&install, Some("tester")), install.join("Songs"));
-    assert!(crate::own_skins::names_in(Some(&skins_dir_of(&install))).is_empty());
+    assert!(osu_app::own_skins::names_in(Some(&skins_dir_of(&install))).is_empty());
 }

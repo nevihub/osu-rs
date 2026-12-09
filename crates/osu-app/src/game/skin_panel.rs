@@ -100,7 +100,7 @@ impl Game<'_, '_, '_> {
     fn import_downloads(&mut self) {
         let name = |f: &std::path::Path| f.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let Some(panel) = &self.skin_panel.panel else { return };
-        let (started, completed, interrupted) = (panel.take_started(), panel.take_completed(), panel.take_interrupted());
+        let crate::skin_browser::webview::Downloads { started, interrupted, completed } = panel.take_downloads();
         // The browser's own download list is hidden, so the game says what it does with each file.
         for f in started {
             self.say(format!("Downloading {}", name(&f)));

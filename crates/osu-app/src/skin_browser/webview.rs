@@ -22,13 +22,21 @@ struct Shared {
     /// The browser could not start or its process died.
     failed: Option<String>,
     bounds: (i32, i32),
-    /// Files the browser reported as completely downloaded, not yet taken.
-    completed: Vec<PathBuf>,
-    /// Files whose download began / stopped short, not yet taken (the browser's own download list is hidden, the game says it).
-    started: Vec<PathBuf>,
-    interrupted: Vec<PathBuf>,
+    /// Download events not yet taken.
+    downloads: Downloads,
     /// Downloads begun and not yet completed or stopped.
     in_progress: usize,
+}
+
+/// What the browser's downloads did since the last [`Panel::take_downloads`] (its own download list is hidden, the game says it).
+#[derive(Default)]
+pub struct Downloads {
+    /// Files whose download began.
+    pub started: Vec<PathBuf>,
+    /// Files whose download stopped short (cancelled or failed).
+    pub interrupted: Vec<PathBuf>,
+    /// Files the browser reported as completely downloaded.
+    pub completed: Vec<PathBuf>,
 }
 
 thread_local! {
@@ -147,24 +155,14 @@ impl Panel {
         self.shared.borrow_mut().failed.take()
     }
 
-    /// The files the browser finished downloading since the last call.
-    pub fn take_completed(&self) -> Vec<PathBuf> {
-        std::mem::take(&mut self.shared.borrow_mut().completed)
-    }
-
-    /// The files whose download began since the last call.
-    pub fn take_started(&self) -> Vec<PathBuf> {
-        std::mem::take(&mut self.shared.borrow_mut().started)
+    /// The download events since the last call.
+    pub fn take_downloads(&self) -> Downloads {
+        std::mem::take(&mut self.shared.borrow_mut().downloads)
     }
 
     /// Whether a download is still running.
     pub fn downloading(&self) -> bool {
         self.shared.borrow().in_progress > 0
-    }
-
-    /// The files whose download stopped short (cancelled or failed) since the last call.
-    pub fn take_interrupted(&self) -> Vec<PathBuf> {
-        std::mem::take(&mut self.shared.borrow_mut().interrupted)
     }
 
     /// Keeps the browser the size of the window; call it now and then.
@@ -300,7 +298,7 @@ fn setup(w: &Weakly, controller: &ICoreWebView2Controller, hwnd: HWND, downloads
                 let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 if let Some(s) = wc.upgrade() {
                     let mut s = s.borrow_mut();
-                    s.started.push(path);
+                    s.downloads.started.push(path);
                     s.in_progress += 1;
                 }
                 set_title(hwnd, &format!("Browse skins - Downloading {name}"));
@@ -338,7 +336,7 @@ fn setup(w: &Weakly, controller: &ICoreWebView2Controller, hwnd: HWND, downloads
                                 s.in_progress = s.in_progress.saturating_sub(1);
                                 let done = state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED;
                                 set_title(hwnd, &format!("Browse skins - {} {name}", if done { "Downloaded" } else { "Download stopped:" }));
-                                if done { s.completed.push(path) } else { s.interrupted.push(path) }
+                                if done { s.downloads.completed.push(path) } else { s.downloads.interrupted.push(path) }
                             }
                         }
                         Ok(())

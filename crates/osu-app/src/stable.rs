@@ -60,7 +60,7 @@ pub fn exe_dir_from_command(command: &str) -> Option<PathBuf> {
 fn registry_roots() -> Vec<PathBuf> {
     ["osu", "osustable.File.osz", "osu!"]
         .iter()
-        .filter_map(|prog| classes_root_default(&format!(r"{prog}\shell\open\command")))
+        .filter_map(|prog| reg_string(windows::Win32::System::Registry::HKEY_CLASSES_ROOT, &format!(r"{prog}\shell\open\command"), None))
         .filter_map(|cmd| exe_dir_from_command(&cmd))
         .collect()
 }
@@ -70,22 +70,24 @@ fn registry_roots() -> Vec<PathBuf> {
     Vec::new()
 }
 
-/// The default value of `HKEY_CLASSES_ROOT\<sub>`; a missing key or value is `None`, not an error.
+/// The string value `name` (`None`: the key's default value) of `hive\sub`; a missing key or value is `None`, not an error.
 #[cfg(windows)]
-fn classes_root_default(sub: &str) -> Option<String> {
+pub(crate) fn reg_string(hive: windows::Win32::System::Registry::HKEY, sub: &str, name: Option<&str>) -> Option<String> {
     use windows::core::PCWSTR;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_REG_SZ};
-    let sub: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
+    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let (sub, name) = (wide(sub), name.map(wide));
+    let name = name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
     let mut len = 0u32;
-    // SAFETY: `sub` is NUL-terminated UTF-16 that outlives both calls; a null value name reads the key's default
-    // value; `len` receives the byte size first, then a buffer of that size receives the text.
+    // SAFETY: `sub` and `name` are NUL-terminated UTF-16 (or null: the default value) that outlive both calls; `len`
+    // receives the byte size first, then a buffer of that size receives the text.
     unsafe {
-        if RegGetValueW(HKEY_CLASSES_ROOT, PCWSTR(sub.as_ptr()), PCWSTR::null(), RRF_RT_REG_SZ, None, None, Some(&mut len)).0 != 0 || len == 0 {
+        if RegGetValueW(hive, PCWSTR(sub.as_ptr()), name, RRF_RT_REG_SZ, None, None, Some(&mut len)).0 != 0 || len == 0 {
             return None;
         }
         let mut buf = vec![0u16; (len as usize).div_ceil(2)];
         let mut len2 = (buf.len() * 2) as u32;
-        if RegGetValueW(HKEY_CLASSES_ROOT, PCWSTR(sub.as_ptr()), PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len2)).0 != 0 {
+        if RegGetValueW(hive, PCWSTR(sub.as_ptr()), name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len2)).0 != 0 {
             return None;
         }
         let chars = (len2 as usize / 2).min(buf.len());
@@ -145,6 +147,3 @@ pub fn songs_dir() -> Option<PathBuf> {
 pub fn skins_dir() -> Option<PathBuf> {
     Some(skins_dir_of(install()?)).filter(|p| p.is_dir())
 }
-
-#[cfg(test)]
-mod tests;

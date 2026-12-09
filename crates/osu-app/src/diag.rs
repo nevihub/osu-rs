@@ -778,26 +778,7 @@ pub fn utc_parts(unix_secs: u64) -> (i64, u32, u32, u32, u32, u32) {
 
 #[cfg(windows)]
 fn reg_string(sub: &str, name: &str) -> Option<String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
-    let (sub, name) = (wide(sub), wide(name));
-    let mut len = 0u32;
-    // SAFETY: both names are NUL-terminated UTF-16 that outlive the calls; `len` receives the byte size first, then
-    // the buffer of that size receives the text.
-    unsafe {
-        if RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, None, Some(&mut len)).0 != 0 || len == 0 {
-            return None;
-        }
-        let mut buf = vec![0u16; (len as usize).div_ceil(2)];
-        let mut len2 = (buf.len() * 2) as u32;
-        if RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len2)).0 != 0 {
-            return None;
-        }
-        let chars = (len2 as usize / 2).min(buf.len());
-        let end = buf[..chars].iter().position(|c| *c == 0).unwrap_or(chars);
-        Some(String::from_utf16_lossy(&buf[..end]).trim().to_string())
-    }
+    crate::stable::reg_string(windows::Win32::System::Registry::HKEY_LOCAL_MACHINE, sub, Some(name)).map(|s| s.trim().to_string())
 }
 
 #[cfg(windows)]

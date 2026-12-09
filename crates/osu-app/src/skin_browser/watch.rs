@@ -21,8 +21,7 @@ const PARTIAL: [&str; 6] = ["crdownload", "part", "tmp", "download", "partial", 
 /// True for a finished-looking `.osk` / `.osz` name: right extension, not a partial-download name (`x.osk.crdownload`,
 /// `x.osk.part` and the like end in another extension, so they fail the first test; the list is a second guard).
 pub fn counts(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    if !matches!(ext.as_deref(), Some("osk" | "osz")) {
+    if crate::dropped::kind_of(path) == crate::dropped::Kind::Other {
         return false;
     }
     let name = path.file_name().and_then(|n| n.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
