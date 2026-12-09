@@ -317,12 +317,14 @@ const TWO_PI: f32 = 6.28318530718;
 
 fn dst_to_line(start: vec2<f32>, end: vec2<f32>, pixel_pos: vec2<f32>) -> f32 {
     let line_length = distance(end, start);
-    if (line_length < 0.001) {
-        return distance(pixel_pos, start);
+    // one exit: FXC (DX12 without dxcompiler.dll) compiles a chain of early returns very slowly
+    var r = distance(pixel_pos, start);
+    if (line_length >= 0.001) {
+        let a = (end - start) / line_length;
+        let closest = clamp(dot(a, pixel_pos - start), 0.0, distance(end, start)) * a + start;
+        r = distance(closest, pixel_pos);
     }
-    let a = (end - start) / line_length;
-    let closest = clamp(dot(a, pixel_pos - start), 0.0, distance(end, start)) * a + start;
-    return distance(closest, pixel_pos);
+    return r;
 }
 
 // framework: sh_CircularProgressUtils.h dstToLine (the circular progress' own, not the Argon bar's)
@@ -373,12 +375,11 @@ fn smooth_step(edge0: f32, edge1: f32, x: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// framework: sh_CircularProgressUtils.h progressAlphaAt
-fn progress_alpha_at(pixel_pos: vec2<f32>, progress: f32, inner_radius_in: f32, rounded_caps: bool, texel_size: f32) -> f32 {
+// framework: sh_CircularProgressUtils.h progressAlphaAt, given the distance `distance_to_progress` found (with the radius max(inner_radius_in, 2 texels))
+fn progress_alpha_from(dst: f32, inner_radius_in: f32, texel_size: f32) -> f32 {
     // a progress thinner than a texel is made more transparent, with its thickness kept
     let sub_aa_multiplier = clamp(inner_radius_in / (texel_size * 2.0), 0.1, 1.0);
-    let inner_radius = max(inner_radius_in, texel_size * 2.0);
-    return smooth_step(texel_size, 0.0, distance_to_progress(pixel_pos, progress, inner_radius, rounded_caps, texel_size)) * sub_aa_multiplier;
+    return smooth_step(texel_size, 0.0, dst) * sub_aa_multiplier;
 }
 
 
@@ -397,68 +398,77 @@ fn dst_to_arc(arc_pos: vec2<f32>, radius: f32, angle: f32, pixel_pos_in: vec2<f3
 }
 
 fn dst_to_top_line(progress_range: vec2<f32>, p1: vec2<f32>, arc1_start: vec2<f32>, progress_arc1_start: f32, pixel_abs: vec2<f32>) -> f32 {
-    if (progress_range.x > progress_arc1_start) {
-        return 1000.0;
+    var r = 1000.0;
+    if (progress_range.x <= progress_arc1_start) {
+        if (progress_arc1_start < 0.001) {
+            r = distance(pixel_abs, arc1_start);
+        } else {
+            let range_y = min(progress_range.y, progress_arc1_start);
+            let start_pos = mix(p1, arc1_start, progress_range.x / progress_arc1_start);
+            let end_pos = mix(p1, arc1_start, range_y / progress_arc1_start);
+            r = dst_to_line(start_pos, end_pos, pixel_abs);
+        }
     }
-    if (progress_arc1_start < 0.001) {
-        return distance(pixel_abs, arc1_start);
-    }
-    let range_y = min(progress_range.y, progress_arc1_start);
-    let start_pos = mix(p1, arc1_start, progress_range.x / progress_arc1_start);
-    let end_pos = mix(p1, arc1_start, range_y / progress_arc1_start);
-    return dst_to_line(start_pos, end_pos, pixel_abs);
+    return r;
 }
 
 fn dst_to_top_arc(progress_range: vec2<f32>, radius: f32, progress_arc1_start: f32, progress_arc1_end: f32, arc_centre: vec2<f32>, slash_angle: f32, full_arc_angle: f32, pixel_abs: vec2<f32>) -> f32 {
-    if (progress_range.x > progress_arc1_end || progress_range.y < progress_arc1_start) {
-        return 1000.0;
+    var r = 1000.0;
+    if (!(progress_range.x > progress_arc1_end || progress_range.y < progress_arc1_start)) {
+        if (progress_arc1_end - progress_arc1_start < 0.001) {
+            r = distance(pixel_abs, vec2<f32>(arc_centre.x, arc_centre.y - radius));
+        } else {
+            let rx = max(progress_range.x, progress_arc1_start);
+            let ry = min(progress_range.y, progress_arc1_end);
+            let current_arc_angle = full_arc_angle * (ry - rx) / (progress_arc1_end - progress_arc1_start);
+            let rotation_offset = full_arc_angle * (rx - progress_arc1_start) / (progress_arc1_end - progress_arc1_start);
+            r = dst_to_arc(arc_centre, radius, current_arc_angle, pixel_abs, HALF_PI + (slash_angle + full_arc_angle - current_arc_angle) * 0.5 - rotation_offset);
+        }
     }
-    if (progress_arc1_end - progress_arc1_start < 0.001) {
-        return distance(pixel_abs, vec2<f32>(arc_centre.x, arc_centre.y - radius));
-    }
-    let rx = max(progress_range.x, progress_arc1_start);
-    let ry = min(progress_range.y, progress_arc1_end);
-    let current_arc_angle = full_arc_angle * (ry - rx) / (progress_arc1_end - progress_arc1_start);
-    let rotation_offset = full_arc_angle * (rx - progress_arc1_start) / (progress_arc1_end - progress_arc1_start);
-    return dst_to_arc(arc_centre, radius, current_arc_angle, pixel_abs, HALF_PI + (slash_angle + full_arc_angle - current_arc_angle) * 0.5 - rotation_offset);
+    return r;
 }
 
 fn dst_to_slash(progress_range: vec2<f32>, arc1_end: vec2<f32>, arc2_start: vec2<f32>, progress_arc1_end: f32, progress_arc2_start: f32, pixel_abs: vec2<f32>) -> f32 {
-    if (progress_range.x > progress_arc2_start || progress_range.y < progress_arc1_end) {
-        return 1000.0;
+    var r = 1000.0;
+    if (!(progress_range.x > progress_arc2_start || progress_range.y < progress_arc1_end)) {
+        let rx = max(progress_range.x, progress_arc1_end);
+        let ry = min(progress_range.y, progress_arc2_start);
+        let start_pos = mix(arc1_end, arc2_start, (rx - progress_arc1_end) / (progress_arc2_start - progress_arc1_end));
+        let end_pos = mix(arc1_end, arc2_start, (ry - progress_arc1_end) / (progress_arc2_start - progress_arc1_end));
+        r = dst_to_line(start_pos, end_pos, pixel_abs);
     }
-    let rx = max(progress_range.x, progress_arc1_end);
-    let ry = min(progress_range.y, progress_arc2_start);
-    let start_pos = mix(arc1_end, arc2_start, (rx - progress_arc1_end) / (progress_arc2_start - progress_arc1_end));
-    let end_pos = mix(arc1_end, arc2_start, (ry - progress_arc1_end) / (progress_arc2_start - progress_arc1_end));
-    return dst_to_line(start_pos, end_pos, pixel_abs);
+    return r;
 }
 
 fn dst_to_bottom_arc(progress_range: vec2<f32>, radius: f32, progress_arc2_start: f32, progress_arc2_end: f32, arc_centre: vec2<f32>, slash_angle: f32, full_arc_angle: f32, pixel_abs: vec2<f32>) -> f32 {
-    if (progress_range.x > progress_arc2_end || progress_range.y < progress_arc2_start) {
-        return 1000.0;
+    var r = 1000.0;
+    if (!(progress_range.x > progress_arc2_end || progress_range.y < progress_arc2_start)) {
+        if (progress_arc2_end - progress_arc2_start < 0.001) {
+            r = distance(pixel_abs, vec2<f32>(arc_centre.x, arc_centre.y + radius));
+        } else {
+            let rx = max(progress_range.x, progress_arc2_start);
+            let ry = min(progress_range.y, progress_arc2_end);
+            let current_arc_angle = full_arc_angle * (ry - rx) / (progress_arc2_end - progress_arc2_start);
+            let rotation_offset = full_arc_angle * (rx - progress_arc2_start) / (progress_arc2_end - progress_arc2_start);
+            r = dst_to_arc(arc_centre, radius, current_arc_angle, pixel_abs, PI + HALF_PI + (slash_angle - full_arc_angle + current_arc_angle) * 0.5 + rotation_offset);
+        }
     }
-    if (progress_arc2_end - progress_arc2_start < 0.001) {
-        return distance(pixel_abs, vec2<f32>(arc_centre.x, arc_centre.y + radius));
-    }
-    let rx = max(progress_range.x, progress_arc2_start);
-    let ry = min(progress_range.y, progress_arc2_end);
-    let current_arc_angle = full_arc_angle * (ry - rx) / (progress_arc2_end - progress_arc2_start);
-    let rotation_offset = full_arc_angle * (rx - progress_arc2_start) / (progress_arc2_end - progress_arc2_start);
-    return dst_to_arc(arc_centre, radius, current_arc_angle, pixel_abs, PI + HALF_PI + (slash_angle - full_arc_angle + current_arc_angle) * 0.5 + rotation_offset);
+    return r;
 }
 
 fn dst_to_bottom_line(progress_range: vec2<f32>, arc2_end: vec2<f32>, p4: vec2<f32>, progress_arc2_end: f32, pixel_abs: vec2<f32>) -> f32 {
-    if (progress_range.y < progress_arc2_end) {
-        return 1000.0;
+    var r = 1000.0;
+    if (progress_range.y >= progress_arc2_end) {
+        if (1.0 - progress_arc2_end < 0.001) {
+            r = distance(pixel_abs, arc2_end);
+        } else {
+            let rx = max(progress_range.x, progress_arc2_end);
+            let start_pos = mix(arc2_end, p4, (rx - progress_arc2_end) / (1.0 - progress_arc2_end));
+            let end_pos = mix(arc2_end, p4, (progress_range.y - progress_arc2_end) / (1.0 - progress_arc2_end));
+            r = dst_to_line(start_pos, end_pos, pixel_abs);
+        }
     }
-    if (1.0 - progress_arc2_end < 0.001) {
-        return distance(pixel_abs, arc2_end);
-    }
-    let rx = max(progress_range.x, progress_arc2_end);
-    let start_pos = mix(arc2_end, p4, (rx - progress_arc2_end) / (1.0 - progress_arc2_end));
-    let end_pos = mix(arc2_end, p4, (progress_range.y - progress_arc2_end) / (1.0 - progress_arc2_end));
-    return dst_to_line(start_pos, end_pos, pixel_abs);
+    return r;
 }
 
 fn get_bar_texture_position(size: vec2<f32>, progress_range: vec2<f32>, path_radius: f32, pixel_abs: vec2<f32>) -> f32 {
@@ -596,106 +606,157 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let mp = cur.row0 * frag.x + cur.row1 * frag.y + cur.row2;
     let masking_pos = mp.xy / mp.z;
 
-    // lazer: Shaders/sh_SpinnerGlow.fs main (flag bit 6 = 64); the block's row 0 is (innerRadius, progress, texelSize, glowSize)
+    // One path through the shader, not one early-returning branch per special case: FXC (the DX12 compiler the players have, as
+    // there is no dxcompiler.dll) compiled every inlined copy of `get_rounded_color`, `sample_ui`, `page_px`,
+    // `distance_to_progress` and `get_bar_texture_position` separately, 1.75 s for the whole shader on a T480s. Each case below
+    // only prepares its texel, and the cases that need the masking share one `get_rounded_color` call at the end.
+    // kind: 1 spinner glow (flag bit 6 = 64), 2 logo animation (bit 3 = 8), 3 flashlight (bit 4 = 16), 4 Argon bar path (bits 1, 2 = 6),
+    // 5 triangle border (bit 0 = 1), 0 the plain quad (with the circular progress's bit 5 = 32).
+    var kind = 0u;
     if ((flags & 64u) != 0u) {
-        let b = masks[u32(i.triangle.x)];
-        let inner_radius = b.row0.x;
+        kind = 1u;
+    } else if ((flags & 8u) != 0u) {
+        kind = 2u;
+    } else if ((flags & 16u) != 0u) {
+        kind = 3u;
+    } else if ((flags & 6u) != 0u) {
+        kind = 4u;
+    } else if ((flags & 1u) != 0u) {
+        kind = 5u;
+    }
+    // the block of the mask table (every special case but the triangle border reads one, through the quad's `triangle.x`; the
+    // triangle border's `triangle.x` is its thickness, not an index)
+    var b: Mask;
+    if (flags != 0u && kind != 5u) {
+        b = masks[u32(i.triangle.x)];
+    }
+    let resolution = i.tex_rect.zw - i.tex_rect.xy;
+    let pp = page_px(slot);
+
+    // The spinner glow and the circular progress share one call of `distance_to_progress`.
+    var cp_dst = 0.0;
+    if (kind == 1u || (kind == 0u && (flags & 32u) != 0u)) {
+        let spin = kind == 1u;
         let glow_size = b.row0.w;
-        let resolution = i.tex_rect.zw - i.tex_rect.xy;
-        // inflate the coordinate space, so it is (-glowSize -> 0 -> 1 -> glowSize): everything stays in place while the quad is inflated
-        let pixel_pos = (i.uv - i.tex_rect.xy) / resolution * (vec2<f32>(1.0) + glow_size * 2.0) - glow_size;
-        let dst = distance_to_progress(pixel_pos, b.row0.y, inner_radius, true, b.row0.z);
-        let progress_thickness = inner_radius * 0.25;
-        let relative_texture_height = glow_size + progress_thickness;
-        if (dst > relative_texture_height) {
-            return vec4<f32>(0.0);
-        }
-        let texture_y = 1.0 - (dst / relative_texture_height);
-        let coord = i.tex_rect.xy + vec2<f32>(0.0, texture_y) * resolution;
-        // the texture's rows per pixel of the screen: the distance moves by at most the gradient of the position, mapped onto the texture's height
-        let per_pixel = max(length(ddx / resolution), length(ddy / resolution)) * (1.0 + glow_size * 2.0);
-        let rho = resolution.y * page_px(slot).y * per_pixel / relative_texture_height;
-        let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
-        let texel = sample_ui(slot, coord, lod);
-        return get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
+        let unit_pos = (i.uv - i.tex_rect.xy) / resolution;
+        // spinner glow: inflate the coordinate space, so it is (-glowSize -> 0 -> 1 -> glowSize): everything stays in place while the quad is inflated
+        let pixel_pos = select(unit_pos, unit_pos * (vec2<f32>(1.0) + glow_size * 2.0) - glow_size, spin);
+        // circular progress: progressAlphaAt thickens a progress thinner than two texels
+        let radius = select(max(b.row0.x, b.row0.z * 2.0), b.row0.x, spin);
+        cp_dst = distance_to_progress(pixel_pos, b.row0.y, radius, spin || b.row0.w > 0.5, b.row0.z);
     }
 
-    // lazer: Shaders/sh_LogoAnimation.fs main (flag bit 3 = 8): the texel's red channel is the time a pixel appears, its green channel the
-    // alpha; the block's `progress` is the first number of row 2
-    if ((flags & 8u) != 0u) {
-        let b = masks[u32(i.triangle.x)];
-        let rho = max(length(ddx * page_px(slot)), length(ddy * page_px(slot)));
+    // What the one texture sample reads: the plain quad's wrapped position, the glow's and the logo's own.
+    let wrap_s = (i.ids >> 20u) & 3u;
+    let wrap_t = (i.ids >> 22u) & 3u;
+    let wrapped = vec2<f32>(
+        wrap1(i.uv.x, wrap_s, i.tex_rect.x, i.tex_rect.z),
+        wrap1(i.uv.y, wrap_t, i.tex_rect.y, i.tex_rect.w));
+    var sample_uv = wrapped;
+    var rho = max(length(ddx * pp), length(ddy * pp));
+    var do_sample = kind == 0u || kind == 2u;
+    var mask_uv = i.uv;
+    var clear = false;
+    if (kind == 0u) {
+        mask_uv = wrapped;
+        // outside the border of a clamp-to-border wrap: no texel at all
+        if ((wrap_s == 2u && (wrapped.x < i.tex_rect.x || wrapped.x > i.tex_rect.z))
+            || (wrap_t == 2u && (wrapped.y < i.tex_rect.y || wrapped.y > i.tex_rect.w))) {
+            do_sample = false;
+        }
+    } else if (kind == 2u) {
+        sample_uv = i.uv;
+    }
+
+    // lazer: Shaders/sh_SpinnerGlow.fs main; the block's row 0 is (innerRadius, progress, texelSize, glowSize)
+    if (kind == 1u) {
+        let inner_radius = b.row0.x;
+        let glow_size = b.row0.w;
+        let progress_thickness = inner_radius * 0.25;
+        let relative_texture_height = glow_size + progress_thickness;
+        clear = cp_dst > relative_texture_height;
+        let texture_y = 1.0 - (cp_dst / relative_texture_height);
+        sample_uv = i.tex_rect.xy + vec2<f32>(0.0, texture_y) * resolution;
+        // the texture's rows per pixel of the screen: the distance moves by at most the gradient of the position, mapped onto the texture's height
+        let per_pixel = max(length(ddx / resolution), length(ddy / resolution)) * (1.0 + glow_size * 2.0);
+        rho = resolution.y * pp.y * per_pixel / relative_texture_height;
+        do_sample = !clear;
+    }
+
+    var texel = vec4<f32>(0.0);
+    if (do_sample) {
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
-        let texel = sample_ui(slot, i.uv, lod);
+        texel = sample_ui(slot, sample_uv, lod);
+    }
+
+    // lazer: Shaders/sh_LogoAnimation.fs main: the texel's red channel is the time a pixel appears, its green channel the
+    // alpha; the block's `progress` is the first number of row 2
+    if (kind == 2u) {
         if (texel.r < b.row2.x) {
             return vec4<f32>(i.colour.rgb, i.colour.a * texel.g);
         }
         return vec4<f32>(0.0);
     }
 
-    // lazer: Shaders/sh_CircularFlashlight.fs getColourAt and sh_Flashlight.h main (flag bit 4 = 16): the block is a record of the mask table
-    // (row0: position (window pixels), radius = length(flashlightSize), dim; row1.x: smoothness)
-    if ((flags & 16u) != 0u) {
-        let b = masks[u32(i.triangle.x)];
+    // lazer: Shaders/sh_CircularFlashlight.fs getColourAt and sh_Flashlight.h main: the block is (row0: position (window pixels),
+    // radius = length(flashlightSize), dim; row1.x: smoothness)
+    var cover = 1.0;
+    if (kind == 3u) {
+        texel = vec4<f32>(1.0);
         let radius = b.row0.z;
-        let smoothness = b.row1.x;
-        let dist = length(b.row0.xy - frag.xy);
-        var cover = 1.0;
         if (radius > 0.0) {
-            cover = smoothstep(radius, radius * smoothness, dist);
+            cover = smoothstep(radius, radius * b.row1.x, length(b.row0.xy - frag.xy));
         }
-        let col = get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, vec4<f32>(1.0), i.uv);
-        return mix(col * vec4<f32>(1.0, 1.0, 1.0, cover), vec4<f32>(0.0, 0.0, 0.0, col.a), b.row0.w);
     }
 
-    // lazer: Shaders/sh_ArgonBarPath.fs and sh_ArgonBarPathBackground.fs main (flag bits 1 and 2 = 6); the block is a record of the mask table
-    if ((flags & 6u) != 0u) {
-        let b = masks[u32(i.triangle.x)];
-        let resolution = i.tex_rect.zw - i.tex_rect.xy;
+    // lazer: Shaders/sh_ArgonBarPath.fs and sh_ArgonBarPathBackground.fs main
+    if (kind == 4u) {
         let pixel_pos = (i.uv - i.tex_rect.xy) / resolution;
         let size = b.row2.xy;
-        var texel: vec4<f32>;
-        if ((flags & 2u) != 0u) {
-            let tex_pos = get_bar_texture_position(size, b.row2.zw, b.rect.x, size * pixel_pos);
+        // one call of the path maths for both shaders
+        let is_bar = (flags & 2u) != 0u;
+        let tex_pos = get_bar_texture_position(size, select(vec2<f32>(0.0, 1.0), b.row2.zw, is_bar), select(10.0, b.rect.x, is_bar), size * pixel_pos);
+        if (is_bar) {
             texel = argon_bar_colour(b.row0, b.row1, b.rect.x, b.rect.y, tex_pos);
         } else {
-            let tex_pos = get_bar_texture_position(size, vec2<f32>(0.0, 1.0), 10.0, size * pixel_pos);
             texel = argon_bar_background_colour(tex_pos, 10.0);
         }
-        return get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, i.uv);
     }
 
-    // lazer: Shaders/sh_TriangleBorder.fs main (flag bit 0 = 1 selects it)
-    if ((flags & 1u) != 0u) {
+    // lazer: Shaders/sh_TriangleBorder.fs main
+    var tri_alpha = 1.0;
+    if (kind == 5u) {
+        texel = vec4<f32>(1.0);
         let thickness = i.triangle.x;
         let texel_size = i.triangle.y;
-        var pixel_pos = i.uv / (i.tex_rect.zw - i.tex_rect.xy);
+        var pixel_pos = i.uv / resolution;
         pixel_pos.x = 0.5 - abs(pixel_pos.x - 0.5);
         if (pixel_pos.y < 1.0 - 2.0 * pixel_pos.x) {
-            return vec4<f32>(0.0);
+            clear = true;
         }
         let dst = min(1.0 - pixel_pos.y, dst_to_side_line(pixel_pos));
-        var alpha = 0.0;
         if (texel_size == 0.0) {
-            alpha = step(dst, thickness);
+            tri_alpha = step(dst, thickness);
         } else if (dst < texel_size) {
-            alpha = smoothstep(0.0, texel_size, dst);
+            tri_alpha = smoothstep(0.0, texel_size, dst);
         } else {
-            alpha = smoothstep(texel_size, 0.0, dst - thickness);
+            tri_alpha = smoothstep(texel_size, 0.0, dst - thickness);
         }
-        let col = get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, vec4<f32>(1.0), i.uv);
-        return vec4<f32>(col.rgb, col.a * alpha);
     }
 
-    // framework: sh_CircularProgress.fs main (flag bit 5 = 32): the texel as drawn, its alpha times the progress' coverage of the quad's own position
-    let circular = (flags & 32u) != 0u;
-    var out = shade_plain(i, mask_idx, masking_pos, ddx, ddy);
-    if (circular) {
-        let b = masks[u32(i.triangle.x)];
-        let pixel_pos = (i.uv - i.tex_rect.xy) / (i.tex_rect.zw - i.tex_rect.xy);
-        out.a = out.a * progress_alpha_at(pixel_pos, b.row0.y, b.row0.x, b.row0.w > 0.5, b.row0.z);
+    if (clear) {
+        return vec4<f32>(0.0);
     }
-    return out;
+    var col = get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, mask_uv);
+    if (kind == 3u) {
+        col = mix(col * vec4<f32>(1.0, 1.0, 1.0, cover), vec4<f32>(0.0, 0.0, 0.0, col.a), b.row0.w);
+    } else if (kind == 5u) {
+        col = vec4<f32>(col.rgb, col.a * tri_alpha);
+    } else if (kind == 0u && (flags & 32u) != 0u) {
+        // framework: sh_CircularProgress.fs main (flag bit 5 = 32): the texel as drawn, its alpha times the progress' coverage of the quad's own position
+        col.a = col.a * progress_alpha_from(cp_dst, b.row0.x, b.row0.z);
+    }
+    return col;
 }
 
 // The quads that have none of the special cases above (no flag bit set): the same as the end of `fs_main`, in a pipeline of its own.
