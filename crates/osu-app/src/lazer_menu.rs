@@ -177,6 +177,8 @@ impl BackgroundFade {
 
 /// `IntroScreen.exit_delay`: the game fades to 1 % over this long once the menu is left for good.
 const EXIT_DELAY_MS: f64 = 3000.0;
+/// `IntroScreen.OnResuming` with `MenuVoice` off: `fadeOutTime = 500`, a plain fade of the track and the game.
+const EXIT_DELAY_NO_VOICE_MS: f64 = 500.0;
 /// The menu's intro: the ruleset icons it shows. lazer: IntroTriangles.cs `RulesetFlow` adds one icon per
 /// `RulesetStore.AvailableRulesets`; this client has the osu! ruleset only, so the flow holds the one icon, the same as the oracle's
 /// run (the golden `intro-triangles` slices) where only osu! is installed.
@@ -245,6 +247,10 @@ pub struct LazerMenu {
     game: NodeId,
     /// When the goodbye started (ms on this menu's clock): the whole game fades to 1 % over [`EXIT_DELAY_MS`].
     exit_at: Option<f64>,
+    /// the game's fade before the exit: [`EXIT_DELAY_MS`], or [`EXIT_DELAY_NO_VOICE_MS`] with `MenuVoice` off
+    exit_ms: f64,
+    /// the `ConfirmExitDialog` this menu pushed
+    exit_dialog: Option<osu_lazer::dialog::PopupDialog>,
 }
 
 impl LazerMenu {
@@ -330,6 +336,8 @@ impl LazerMenu {
             scene_node: scene,
             game,
             exit_at: None,
+            exit_ms: EXIT_DELAY_MS,
+            exit_dialog: None,
             assets: assets.to_path_buf(),
             dialog,
             fixups: Fixups::default(),
@@ -428,7 +436,20 @@ impl LazerMenu {
     // ---- frames ----
 
     /// `MainMenu.exitConfirmed`: lazer pushes `ConfirmExitDialog` to the dialog overlay; its buttons answer in a later frame.
-    fn push_confirm_exit(&mut self) {
+    fn push_confirm_exit(&mut self, p: &mut Pending) {
+        // lazer: MainMenu.OnExiting: `dialogOverlay.CurrentDialog is ConfirmExitDialog`: `PerformOkAction()`, or `Flash()` without an Ok button
+        // shortcut: lazer presses the button on the dialog's next update (`Scheduler.AddOnce`); here at once, the same frame
+        if let (Some(open), Some(cur)) = (self.exit_dialog.clone(), self.dialog.current_dialog())
+            && open.node() == cur.node()
+        {
+            match cur.ok_button() {
+                Some(b) => {
+                    b.trigger_click(&mut self.tree, p);
+                }
+                None => cur.flash(&mut self.tree, p),
+            }
+            return;
+        }
         let (yes, no) = (self.answers.clone(), self.answers.clone());
         let content = confirm_exit_content(
             self.icon.clone(),
@@ -437,6 +458,15 @@ impl LazerMenu {
         );
         let dialog = self.dialog.create_dialog(&mut self.tree, &mut self.input, content, LastHoverPlayback::default(), &self.fixups);
         self.dialog.push(&dialog);
+        self.exit_dialog = Some(dialog);
+    }
+
+    /// lazer: `ScreenStack.Exit()` on the main menu from outside the screen's own input (`MainMenu.OnExiting` with a non-hold, non-click request):
+    /// the confirm dialog opens, or, with the dialog already open, its Ok button is pressed.
+    pub fn request_exit(&mut self) {
+        let t = self.now();
+        let mut p = Pending::default();
+        self.screen.request_exit(&mut self.tree, &mut p, false, t);
     }
 
     /// The screen is shown again after the song select (`MainMenu.OnResuming`).
@@ -506,13 +536,14 @@ impl LazerMenu {
                     outro_logo(self.screen.logo(), t);
                     self.fade = BackgroundFade { from: self.fade.at(t), to: 0.0, start: t, ms: 100.0, sine: false };
                     self.exit_at = Some(t);
+                    self.exit_ms = if crate::settings::menu_voice() { EXIT_DELAY_MS } else { EXIT_DELAY_NO_VOICE_MS };
+                    self.screen.set_exit_delay(self.exit_ms);
                     // `MenuVoice` off: no goodbye voice
                     if crate::settings::menu_voice() {
                         out.push(MenuAction::Sound(HostSample { name: self.intro_kind.seeya_sample().into(), frequency: 1.0, volume: 1.0, balance: 0.0 }));
                     }
                 }
-                MainMenuEvent::ExitConfirmRequested => self.push_confirm_exit(),
-                MainMenuEvent::Sound(s) => out.push(MenuAction::Sound(HostSample { name: s.name, frequency: s.frequency, volume: s.volume, balance: s.balance })),
+                MainMenuEvent::ExitConfirmRequested => self.push_confirm_exit(&mut p),
                 MainMenuEvent::Fountain(f) => out.push(MenuAction::Fountain(f)),
                 MainMenuEvent::AdjustVolume { delta, precise } => out.push(MenuAction::AdjustVolume { delta, precise }),
                 MainMenuEvent::HoldVolume(v) => out.push(MenuAction::HoldVolume(v)),
@@ -542,10 +573,10 @@ impl LazerMenu {
         let number = |d: &[(String, String)], k: &str, default: f64| d.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse().ok()).unwrap_or(default);
         let mut samples: Vec<HostSample> = Vec::new();
         for e in p.0.drain(..).filter(|e| e.kind == "sample") {
-            samples.push(HostSample { name: e.event, frequency: number(&e.details, "frequency", 1.0), volume: number(&e.details, "volume", 1.0), balance: number(&e.details, "balance", 0.0) });
+            samples.push(HostSample { name: e.event, frequency: number(&e.details, "frequency", 1.0), volume: number(&e.details, "volume", 1.0) * number(&e.details, "global_volume", 1.0), balance: number(&e.details, "balance", 0.0) });
         }
         for e in self.sink.borrow_mut().drain(..).filter(|e| e.kind == "sample") {
-            samples.push(HostSample { name: e.event, frequency: number(&e.details, "frequency", 1.0), volume: number(&e.details, "volume", 1.0), balance: number(&e.details, "balance", 0.0) });
+            samples.push(HostSample { name: e.event, frequency: number(&e.details, "frequency", 1.0), volume: number(&e.details, "volume", 1.0) * number(&e.details, "global_volume", 1.0), balance: number(&e.details, "balance", 0.0) });
         }
         out.extend(samples.into_iter().map(MenuAction::Sound));
         out
@@ -625,7 +656,7 @@ impl LazerMenu {
     /// The black of the whole game's fade after the goodbye started (`Game.FadeTo(0.01, 3000)`): the alpha to draw over everything.
     pub fn exit_black(&self) -> f32 {
         match self.exit_at {
-            Some(at) => (((self.now() - at) / EXIT_DELAY_MS).clamp(0.0, 1.0) * 0.99) as f32,
+            Some(at) => (((self.now() - at) / self.exit_ms).clamp(0.0, 1.0) * 0.99) as f32,
             None => 0.0,
         }
     }

@@ -448,7 +448,7 @@ impl OffsetControl {
                             }
                             // lazer: HoverSounds.OnHover
                             if ev.mouse_buttons.is_empty() {
-                                crate::hover::play_hover_sample(ctx, ev.time, &last_playback, HoverSampleSet::Default);
+                                crate::hover::play_hover_sample(ctx, ev.time, &last_playback, HoverSampleSet::Default, true);
                             }
                         }
                         true

@@ -24,8 +24,6 @@ pub enum MainMenuEvent {
     /// `MainMenu.OnExiting` wants `ConfirmExitDialog` (an exit by Esc press that was not a full hold, or with notifications busy). The dialog
     /// is not ported (`PopupDialog`); the app confirms with `MainMenuScreen::exit_confirmed` or cancels with `exit_cancelled`.
     ExitConfirmRequested,
-    /// A sample of lazer's resources (`Menu/...`, `UI/...`) to play: name, volume, frequency as lazer's `SampleChannel` had them.
-    Sound(SamplePlay),
     /// `StarFountainSounds`: a call on the fountains' shoot or loop sample.
     Fountain(crate::star_fountain::FountainSound),
     /// `ScrollAdjustsVolume`: the volume overlay's `Adjust(IncreaseVolume, delta, precise)`.
@@ -64,8 +62,8 @@ impl Outbox {
         let mut p = SamplePlay::new(name);
         p.frequency = frequency;
         p.global_volume = self.volume.get().unwrap_or(1.0);
+        // the report is the one hand-over: the host plays what the reporter collected (a second `MainMenuEvent` copy played every sample twice)
         p.report(rep);
-        self.push(MainMenuEvent::Sound(p));
     }
 }
 

@@ -168,6 +168,8 @@ struct Preview {
     fade_in: Option<(Instant, f64, bool)>,
     /// The goodbye: the time it started (the track dims to 3 % in 200 ms, then to 0 over the rest of 3 s, `Easing.In`).
     outro: Option<Instant>,
+    /// the goodbye has its voice (`MenuVoice`): the track dims to 3 % then fades over 3 s; without it a plain 500 ms `Out` fade
+    outro_voice: bool,
     /// The volume factor the hold-to-exit overlay asks for.
     hold: f64,
     /// The factor last given to the engine.
@@ -186,7 +188,10 @@ impl Preview {
         }
         if let Some(at) = self.outro {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
-            f *= if ms < 200.0 {
+            // lazer: IntroScreen.cs IntroScreen.OnResuming: `track.VolumeTo(0, 500, Easing.Out)` without the voice
+            f *= if !self.outro_voice {
+                1.0 - osu_ui::Easing::Out.apply((ms / 500.0).clamp(0.0, 1.0))
+            } else if ms < 200.0 {
                 1.0 + (0.03 - 1.0) * ms / 200.0
             } else {
                 let u = ((ms - 200.0) / 2800.0).clamp(0.0, 1.0);
@@ -277,6 +282,7 @@ impl Preview {
             pending_fade: None,
             fade_in: None,
             outro: None,
+            outro_voice: true,
             hold: 1.0,
             applied: 1.0,
             ended: false,
@@ -1309,6 +1315,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 self.preview.looping = false;
                 self.preview.ended = false;
                 self.preview.outro = Some(Instant::now());
+                self.preview.outro_voice = crate::settings::menu_voice();
                 self.preview.apply_volumes();
             }
             MenuAction::Exit => self.exit = Some(self.screens.quit()),

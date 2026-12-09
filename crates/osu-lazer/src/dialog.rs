@@ -8,8 +8,7 @@
 //! lazer: osu.Game/Overlays/Dialog/PopupDialogDangerousButton.cs, DeletionDialog.cs, osu.Game/Graphics/Containers/HoldToConfirmContainer.cs
 //! (the hold-to-confirm: STRONG, read in the source; the oracle has no deletion dialog target).
 //!
-//! Not modelled (`shortcut:`): the dangerous button's confirm sound of a number-key or Enter press (those clicks do nothing here: only a
-//! hold confirms), localisation (the English strings), the music duck of `DialogOverlay.PopIn` (the host gets
+//! Not modelled (`shortcut:`): localisation (the English strings), the music duck of `DialogOverlay.PopIn` (the host gets
 //! [`DialogEvent::Duck`]), the focus change of `FocusedOverlayContainer.PopIn` (key input reaches the overlay by its key-binding handler, as
 //! lazer's does without a focused drawable), and `BlockNonPositionalInput` of the overlay (every key and every key action is taken by the
 //! overlay while it is visible, which has the same effect for the screens under it).
@@ -425,10 +424,14 @@ fn add_popup_dialog(tree: &mut Tree, input: &mut InputManager, parent: NodeId, c
             }
         });
         if spec.kind == PopupButtonKind::Dangerous {
-            // PopupDialogDangerousButton: the action runs when the hold completes; a plain click does nothing.
-            let hold = add_dangerous_hold(tree, input, &button, wrapped);
+            // lazer: PopupDialogDangerousButton: the hold container's `Action = () => Action()` runs the button's action when the hold completes;
+            // a programmatic click (Enter or a number key: `TriggerClick` -> `OnClick` -> `Action`) runs it at once, with no hold and no
+            // `dialog-dangerous-select`. The hold container covers the button, so a mouse click never reaches the button's own `OnClick`.
+            let shared = Rc::new(RefCell::new(wrapped));
+            let for_hold = shared.clone();
+            let hold = add_dangerous_hold(tree, input, &button, Box::new(move |tree, rep| (for_hold.borrow_mut())(tree, rep)));
             dialog.i.holds.borrow_mut().push(hold);
-            button.set_action(tree, Some(Box::new(|_, _| {})));
+            button.set_action(tree, Some(Box::new(move |tree, rep| (shared.borrow_mut())(tree, rep))));
         } else {
             // `b.Action = () => { ... }` is set even when the button had no action: it is then enabled
             button.set_action(tree, Some(wrapped));
@@ -477,6 +480,8 @@ struct DangerHold {
     /// `fired` (`AllowMultipleFires` is false)
     fired: Cell<bool>,
     last_tick: Cell<f64>,
+    /// lazer: `mouseDown` of `DangerousConfirmContainer`
+    mouse_down: Cell<bool>,
     /// `progressBox`
     bar: NodeId,
     action: RefCell<Option<ButtonAction>>,
@@ -484,7 +489,8 @@ struct DangerHold {
 
 impl DangerHold {
     fn begin(&self, now: f64) {
-        if self.fired.get() {
+        // lazer: HoldToConfirmContainer.BeginConfirm: no effect while already confirming
+        if self.fired.get() || matches!(self.phase.get(), HoldPhase::Confirm { .. }) {
             return;
         }
         self.phase.set(HoldPhase::Confirm { start: now, p0: self.progress.get() });
@@ -503,8 +509,9 @@ impl DangerHold {
         let old = self.progress.get();
         self.progress.set(p);
         tree.set_width(self.bar, p as f32);
-        // `Math.Round(new * 10) > Math.Round(old * 10)`: a tick per tenth, throttled
-        if (p * 10.0).round() > (old * 10.0).round() && now - self.last_tick.get() >= TICK_GAP {
+        // lazer: PopupDialogDangerousButton.cs DangerousConfirmContainer.progressChanged: a rise or no fall of the value (the bindable only
+        // fires on a change), at least 40 ms after the last tick
+        if p > old && now - self.last_tick.get() >= TICK_GAP {
             self.last_tick.set(now);
             let mut s = SamplePlay::new("UI/dialog-dangerous-tick");
             s.frequency = 1.0 + p;
@@ -561,17 +568,32 @@ fn add_dangerous_hold(tree: &mut Tree, input: &mut InputManager, button: &Dialog
     tree.set_type_name(confirm, "DangerousConfirmContainer");
     rel_both(tree, confirm);
     tree.set_input(confirm, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    let hold = Rc::new(DangerHold { phase: Cell::new(HoldPhase::Idle), progress: Cell::new(0.0), fired: Cell::new(false), last_tick: Cell::new(f64::NEG_INFINITY), bar, action: RefCell::new(Some(action)) });
+    let hold = Rc::new(DangerHold { phase: Cell::new(HoldPhase::Idle), progress: Cell::new(0.0), fired: Cell::new(false), last_tick: Cell::new(f64::NEG_INFINITY), mouse_down: Cell::new(false), bar, action: RefCell::new(Some(action)) });
     let h = hold.clone();
     input.set_handler(
         confirm,
         Box::new(move |tree, _ctx, ev| match &ev.kind {
+            // lazer: PopupDialogDangerousButton.cs DangerousConfirmContainer.OnMouseDown / OnMouseUp / OnHover / OnHoverLost
             EventKind::MouseDown { button: MouseButton::Left, .. } => {
                 h.begin(tree.clock_time(ClockId(0)));
+                h.mouse_down.set(true);
                 true
             }
             EventKind::MouseUp { button: MouseButton::Left, .. } => {
                 h.abort(tree.clock_time(ClockId(0)));
+                h.mouse_down.set(false);
+                false
+            }
+            EventKind::Hover => {
+                if h.mouse_down.get() {
+                    h.begin(tree.clock_time(ClockId(0)));
+                }
+                false
+            }
+            EventKind::HoverLost => {
+                if h.mouse_down.get() {
+                    h.abort(tree.clock_time(ClockId(0)));
+                }
                 false
             }
             _ => false,
@@ -621,6 +643,17 @@ pub fn local_score_delete_content(icon: Option<Texture>, user: &str, accuracy: &
     deletion_dialog_content("LocalScoreDeleteDialog", icon, &format!("{user} ({accuracy}, {rank})"), on_confirm, None)
 }
 
+/// lazer: BeatmapInfoExtensions.cs BeatmapInfoExtensions.GetDisplayTitle and BeatmapMetadataInfoExtensions.cs GetDisplayTitle:
+/// `{artist} - {title} ({author}) [{difficulty}]`, with "unknown artist" / "unknown title" for empty fields and no author or version part
+/// when those are empty.
+pub fn beatmap_display_title(artist: &str, title: &str, author: &str, difficulty: &str) -> String {
+    let author = if author.is_empty() { String::new() } else { format!(" ({author})") };
+    let artist = if artist.is_empty() { "unknown artist" } else { artist };
+    let title = if title.is_empty() { "unknown title" } else { title };
+    let version = if difficulty.is_empty() { String::new() } else { format!("[{difficulty}]") };
+    format!("{artist} - {title}{author} {version}").trim().to_string()
+}
+
 /// lazer: BeatmapClearScoresDialog: `BodyText = $@"All local scores on {beatmapInfo.GetDisplayTitle()}"`.
 pub fn beatmap_clear_scores_content(icon: Option<Texture>, title: &str, on_confirm: ButtonAction) -> DialogContent {
     deletion_dialog_content("BeatmapClearScoresDialog", icon, &format!("All local scores on {title}"), on_confirm, None)
@@ -642,6 +675,8 @@ struct OverlayInner {
     events: RefCell<Vec<DialogEvent>>,
     /// Dialogs that were added and wait for their `LoadComplete` (the first update of the next frame).
     loading: RefCell<Vec<PopupDialog>>,
+    /// lazer: `DialogOverlay.closeOnMouseUp`
+    close_on_mouse_up: Cell<bool>,
 }
 
 /// A `DialogOverlay` in the tree. Cloning gives another handle to the same overlay.
@@ -883,13 +918,26 @@ pub fn add_dialog_overlay(tree: &mut Tree, input: &mut InputManager, parent: Nod
             scheduled: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
             loading: RefCell::new(Vec::new()),
+            close_on_mouse_up: Cell::new(false),
         }),
     };
     let o = overlay.clone();
     input.set_handler(
         node,
         Box::new(move |tree, ctx, ev| match &ev.kind {
-            EventKind::Hover | EventKind::MouseDown { .. } | EventKind::MouseMove { .. } | EventKind::Click { .. } => true,
+            // lazer: DialogOverlay.cs DialogOverlay.OnMouseDown / OnMouseUp: a press and release both outside the dialog hide the overlay
+            // (PopOut then presses the dialog's last button)
+            EventKind::MouseDown { .. } => {
+                o.i.close_on_mouse_up.set(!tree.receive_positional_input_at(o.i.dialog_container, ev.mouse_position));
+                true
+            }
+            EventKind::MouseUp { .. } => {
+                if o.i.close_on_mouse_up.get() && !tree.receive_positional_input_at(o.i.dialog_container, ev.mouse_position) {
+                    o.set_visible_inner(tree, false, ctx);
+                }
+                false
+            }
+            EventKind::Hover | EventKind::MouseMove { .. } | EventKind::Click { .. } => true,
             EventKind::Scroll { .. } => true,
             EventKind::KeyDown { .. } | EventKind::KeyUp { .. } => true,
             EventKind::KeyBindingPress { action, repeat } => o.on_pressed(tree, ctx, *action, *repeat),

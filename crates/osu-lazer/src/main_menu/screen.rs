@@ -69,6 +69,8 @@ struct Inner {
     /// the exit began from the exit button's click or key (lazer: inside the input pass), not from the hold overlay
     exit_from_button: Cell<bool>,
     exit_sent: Cell<bool>,
+    /// how long the game's fade takes before the exit (lazer: `IntroScreen.OnResuming` `fadeOutTime`: 3000, or 500 with `MenuVoice` off)
+    exit_delay: Cell<f64>,
     last_activity: Cell<f64>,
     is_idle: Cell<bool>,
     last_time: Cell<Option<f64>>,
@@ -157,6 +159,7 @@ impl MainMenuScreen {
             exiting: Cell::new(None),
             exit_from_button: Cell::new(false),
             exit_sent: Cell::new(false),
+            exit_delay: Cell::new(3000.0),
             last_activity: Cell::new(0.0),
             is_idle: Cell::new(false),
             last_time: Cell::new(None),
@@ -381,18 +384,17 @@ impl MainMenuScreen {
         i.is_idle.set(false);
     }
 
-    /// `MainMenu.OnExiting`: the exit request of the exit button or of a full hold.
-    fn request_exit(&self, tree: &mut Tree, rep: &mut dyn Reporter, via_hold_or_click: bool, time: f64) {
+    /// `MainMenu.OnExiting`: the exit request of the exit button or of a full hold (a host without its own quit path may call it too).
+    pub fn request_exit(&self, tree: &mut Tree, rep: &mut dyn Reporter, via_hold_or_click: bool, time: f64) {
         let i = &self.0;
         i.exit_confirmed_via_hold_or_click.set(via_hold_or_click);
         // `notifications.HasOngoingOperations` is false: this client has no notifications
         let requires = i.config.has_dialog_overlay && !i.exit_confirmed_via_dialog.get() && !via_hold_or_click;
         if requires {
-            if !i.confirm_pending.get() {
-                i.confirm_pending.set(true);
-                i.out.push(MainMenuEvent::ExitConfirmRequested);
-            }
-            // else: `exitDialog.Flash()` (the dialog is the app's)
+            // lazer: MainMenu.cs MainMenu.OnExiting: a request with the exit dialog already open presses its Ok button (or flashes a dialog
+            // without one); the dialog is the app's, so every request goes to it
+            i.confirm_pending.set(true);
+            i.out.push(MainMenuEvent::ExitConfirmRequested);
             return;
         }
         self.begin_exit(tree, rep, time);
@@ -419,6 +421,12 @@ impl MainMenuScreen {
         tree.set_input(i.root, InputProps { propagate_input: false, ..cur });
         i.exiting.set(Some(time));
         i.out.push(MainMenuEvent::ExitStarted);
+    }
+
+    /// lazer: IntroScreen.cs IntroScreen.OnResuming: `fadeOutTime` is `exit_delay` (3000 ms) with `MenuVoice` on, 500 ms without it; the app sets it
+    /// before the goodbye starts.
+    pub fn set_exit_delay(&self, ms: f64) {
+        self.0.exit_delay.set(ms);
     }
 
     /// The app showed `ConfirmExitDialog` and the player accepted it (`exitConfirmedViaDialog = true; this.Exit()`).
@@ -482,7 +490,7 @@ impl MainMenuScreen {
         }
         if let Some(start) = i.exiting.get()
             && !i.exit_sent.get()
-            && time >= start + 3000.0
+            && time >= start + i.exit_delay.get()
         {
             i.exit_sent.set(true);
             i.out.push(MainMenuEvent::Exit);

@@ -78,15 +78,16 @@ fn claim_hover(time: f64, last_playback: &Cell<Option<f64>>) -> bool {
     true
 }
 
-pub(crate) fn play_hover_sample(ctx: &mut dyn crate::report::Reporter, time: f64, last_playback: &LastHoverPlayback, sample_set: HoverSampleSet) {
+/// `enabled` is `HoverSounds.Enabled`: the debounce slot is taken either way, a disabled component only plays nothing.
+pub(crate) fn play_hover_sample(ctx: &mut dyn crate::report::Reporter, time: f64, last_playback: &LastHoverPlayback, sample_set: HoverSampleSet, enabled: bool) {
     let set = sample_set.resource_name();
     // lazer: osu.Game/Graphics/UserInterface/HoverSampleDebounceComponent.cs HoverSampleDebounceComponent.load
     let claimed = SESSION.with_borrow(|session| match session {
         Some(session) => claim_hover((session.time)(), &session.last_playback),
         None => claim_hover(time, last_playback),
     });
-    // lazer: HoverSounds.PlayHoverSample
-    if claimed {
+    // lazer: HoverSounds.PlayHoverSample (`if (!Enabled.Value) return;` runs after the debounce has taken its slot)
+    if claimed && enabled {
         play_with_random_pitch(&format!("UI/{set}-hover"), 0.02, ctx);
     }
 }
@@ -123,9 +124,7 @@ pub fn add_hover_sounds(tree: &mut Tree, input: &mut InputManager, parent: NodeI
                     if !ev.mouse_buttons.is_empty() {
                         return false;
                     }
-                    if enabled.get() {
-                        play_hover_sample(ctx, ev.time, &last_playback, sample_set);
-                    }
+                    play_hover_sample(ctx, ev.time, &last_playback, sample_set, enabled.get());
                     false
                 }
                 // lazer: HoverClickSounds.OnClick (left button only)
@@ -170,5 +169,19 @@ mod tests {
                 assert_eq!(samples.get(), if session_time < 120.0 { 1 } else { 2 });
             }
         });
+    }
+
+    /// lazer: HoverSampleDebounceComponent.OnHover takes the debounce slot before `HoverSounds.PlayHoverSample` checks `Enabled`: a disabled
+    /// component's hover still blocks an enabled one 20 ms after it, on the same playback record.
+    #[test]
+    fn a_disabled_hover_takes_the_debounce_slot() {
+        let last = LastHoverPlayback::default();
+        let mut p = crate::report::Pending::default();
+        play_hover_sample(&mut p, 100.0, &last, HoverSampleSet::Default, false);
+        assert!(p.0.is_empty(), "a disabled hover plays nothing");
+        play_hover_sample(&mut p, 110.0, &last, HoverSampleSet::Default, true);
+        assert!(p.0.is_empty(), "an enabled hover 10 ms later is debounced");
+        play_hover_sample(&mut p, 130.0, &last, HoverSampleSet::Default, true);
+        assert_eq!(p.0.len(), 1);
     }
 }

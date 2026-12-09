@@ -327,7 +327,7 @@ impl SongSelectHost {
             .and_then(|(s, d)| {
                 let set = self.screen.model.sets.get(s as usize)?;
                 let diff = set.difficulties.get(d as usize)?;
-                Some(format!("{} - {} [{}]", set.artist, set.title, diff.name))
+                Some(crate::dialog::beatmap_display_title(&set.artist, &set.title, &set.creator, &diff.name))
             })
             .unwrap_or_default();
         let events = self.dialog_events.clone();
