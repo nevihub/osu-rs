@@ -30,7 +30,7 @@ pub use lazer_data::{
 };
 pub use mod_stars::{ModStarCache, ModsKey, Rated, Wanted, DIFFICULTY_CALCULATION_DEBOUNCE};
 pub use stars::{star_cache_file, StarUpdate, StarWorker};
-pub use safe_path::{enclosed_agrees, is_windows_invalid_component, safe_relative_parts, safe_relative_path};
+pub use safe_path::{enclosed_agrees, is_windows_invalid_component, safe_relative_parts};
 pub use stable::{refresh_stable_cache, refresh_stable_cache_with, stable_cache_file, ScanProgress, StableRefresh};
 
 use std::sync::OnceLock;

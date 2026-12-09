@@ -7,7 +7,7 @@
 //! `evil.txt.`), DOS device names (`CON.txt`, `COM1`, ...), illegal characters or an
 //! over-long component — is refused everywhere, not only where the archive is unpacked.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 /// Whether `name` is a DOS reserved device name (`CON`, `PRN`, `AUX`, `NUL`,
 /// `COM1`..=`COM9`, `LPT1`..=`LPT9`, `CONIN$`, `CONOUT$`, `CLOCK$`, `CONFIG$`), with
@@ -71,11 +71,6 @@ pub fn safe_relative_parts(name: &str) -> Option<Vec<String>> {
         }
     }
     Some(parts)
-}
-
-/// [`safe_relative_parts`] as a [`PathBuf`].
-pub fn safe_relative_path(name: &str) -> Option<PathBuf> {
-    safe_relative_parts(name).map(|parts| parts.iter().collect())
 }
 
 /// Whether the zip crate's `enclosed_name` for an entry agrees with the components

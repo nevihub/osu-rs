@@ -83,16 +83,9 @@ pub fn offer_new(songs: &Path, ledger: &Path, args: &crate::args::Args) -> usize
             return 0;
         }
     };
-    let mut any = false;
-    let imported = offer_new_with(songs, ledger, |f| match lib.import_osz(f) {
-        Ok(_) => {
-            any = true;
-            Ok(())
-        }
-        Err(e) => Err(e.to_string()),
-    });
+    let imported = offer_new_with(songs, ledger, |f| lib.import_osz(f).map(drop).map_err(|e| e.to_string()));
     drop(_io);
-    if any {
+    if imported != 0 {
         crate::loader::reopen_in_background(args);
     }
     imported
