@@ -374,10 +374,20 @@ impl SongSelectScreen {
         self.view.refresh_visible(tree, &self.model);
     }
 
+    /// The user's top local ranks changed (a play was saved, scores were cleared, lazer's were imported): the
+    /// carousel takes them and refilters at once, so `GroupMode.RankAchieved` groups by them now (lazer:
+    /// `BeatmapCarousel.GetBeatmapInfoGuidToTopRankMapping`, read on every filter pass there).
+    pub fn set_local_ranks(&mut self, tree: &mut Tree, ranks: std::collections::HashMap<String, super::grouping::ScoreRank>) {
+        self.model.set_local_ranks(ranks);
+        self.apply_criteria(tree);
+    }
+
     /// The library was reopened (the stable scan found sets): the carousel takes the new sets, keeping the search and the sort.
     pub fn replace_sets(&mut self, tree: &mut Tree, sets: Vec<SetInfo>) {
         self.view.clear_panels(tree);
+        let ranks = self.model.local_ranks().clone();
         let mut model = Carousel::new(sets);
+        model.set_local_ranks(ranks);
         model.bleed_top = self.model.bleed_top;
         model.bleed_bottom = self.model.bleed_bottom;
         self.model = model;

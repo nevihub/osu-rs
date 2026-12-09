@@ -1365,6 +1365,8 @@ pub struct FilterControl {
     config_collection_filter: String,
     collection_filter_dirty: bool,
     star_bounds_dirty: bool,
+    /// the user clicked the converts toggle since the last call (its new value is saved like the star bounds)
+    show_converts_dirty: bool,
 }
 
 /// The rows of the sort dropdown, in the order the oracle lists them (the enum's order).
@@ -1613,6 +1615,7 @@ impl FilterControl {
             config_collection_filter: String::new(),
             collection_filter_dirty: false,
             star_bounds_dirty: false,
+            show_converts_dirty: false,
             show_converts: true,
             provider: env.provider,
             toggle,
@@ -1841,6 +1844,15 @@ impl FilterControl {
         }
     }
 
+    /// Returns the new converts value when the user clicked the toggle since the last call (lazer's
+    /// `config.BindWith(ShowConvertedBeatmaps, ...)`: the click writes the config, the app saves it here).
+    pub fn take_show_converts_change(&mut self) -> Option<bool> {
+        self.show_converts_dirty.then(|| {
+            self.show_converts_dirty = false;
+            self.show_converts
+        })
+    }
+
     /// Replaces the search text (the text box's `Current`).
     pub fn set_search_text(&mut self, tree: &mut Tree, s: &str) {
         if self.search.set_text(tree, s, &mut Silent) {
@@ -1946,6 +1958,7 @@ impl FilterControl {
         if self.toggle_state.toggled.take() {
             self.show_converts = self.toggle_state.active.get();
             self.dirty = true;
+            self.show_converts_dirty = true;
         }
         self.toggle.sync_toggle(tree, self.provider, &self.toggle_state);
         // lazer: ShearedDropdownHeader.Update

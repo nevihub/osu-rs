@@ -359,10 +359,15 @@ impl ScoreStore {
     /// written again without them (a temp file, then a rename), so a failure leaves the old file whole. Returns how many plays went.
     pub fn clear_map(&mut self, md5: &str) -> Result<usize, String> {
         let md5 = md5.to_ascii_lowercase();
+        // as `delete` hides an imported play of the player's lazer (read-only, this session only): clearing a
+        // difficulty leaves nothing of it listed, imported plays included
+        let imported_before = self.imported.len();
+        self.imported.retain(|r| !r.md5.eq_ignore_ascii_case(&md5));
+        let imported_removed = imported_before - self.imported.len();
         let kept: Vec<&ScoreRecord> = self.records.iter().filter(|r| r.md5 != md5).collect();
         let removed = self.records.len() - kept.len();
         if removed == 0 {
-            return Ok(0);
+            return Ok(imported_removed);
         }
         if let Some(path) = &self.path {
             let mut text = String::new();
@@ -375,7 +380,20 @@ impl ScoreStore {
             std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
         }
         self.records.retain(|r| r.md5 != md5);
-        Ok(removed)
+        Ok(removed + imported_removed)
+    }
+
+    /// Each difficulty's top rank, by lazer's rule (`BeatmapCarousel.GetBeatmapInfoGuidToTopRankMapping`): the
+    /// highest score's rank wins (ties: the earlier play), fails included, imported lazer plays included.
+    /// Keys are the difficulties' MD5s (lowercase).
+    pub fn top_ranks(&self) -> std::collections::HashMap<String, String> {
+        let mut v: Vec<&ScoreRecord> = self.records.iter().chain(&self.imported).collect();
+        v.sort_by(|a, b| better(a, b));
+        let mut out = std::collections::HashMap::new();
+        for r in v {
+            out.entry(r.md5.to_ascii_lowercase()).or_insert_with(|| r.rank.clone());
+        }
+        out
     }
 
     /// lazer: `ScoreManager.Delete(score)` from the leaderboard's context menu: the play of this difficulty made at `date_ms` goes. A
@@ -501,6 +519,11 @@ pub fn rows_for(md5: &str) -> Vec<ScoreRow> {
     store().lock().map(|g| g.for_map(md5, true).into_iter().map(ScoreRecord::row).collect()).unwrap_or_default()
 }
 
+/// Each difficulty's top rank over all local plays (saved and imported), for song select's Rank Achieved grouping.
+pub fn top_ranks() -> std::collections::HashMap<String, String> {
+    store().lock().map(|g| g.top_ranks()).unwrap_or_default()
+}
+
 /// The saved scores of a difficulty as the in-play scoreboard compares them: `(standardised score, combo)`, best first. The scoreboard
 /// ranks the play's own standardised score against them, whatever the display mode.
 pub fn board_for(md5: &str) -> Vec<(u64, u32)> {
@@ -603,6 +626,44 @@ pub(crate) mod tests {
         let again = ScoreStore::open(Some(p));
         assert_eq!(again.len(), 1);
         assert_eq!(again.best("bbbb").map(|r| r.score), Some(200));
+    }
+
+    /// "Clear all local scores" also hides the imported lazer plays of the difficulty (as `delete` hides one), so the
+    /// list is empty afterwards; other difficulties keep theirs.
+    #[test]
+    fn clearing_a_difficulty_hides_its_imported_lazer_plays() {
+        let mut store = ScoreStore::default();
+        store.add(sample("aaaa", 100, 1, true)).unwrap();
+        store.imported = vec![sample("aaaa", 900, 2, true), sample("bbbb", 800, 3, true)];
+        assert_eq!(store.for_map("aaaa", true).len(), 2);
+        assert_eq!(store.clear_map("aaaa"), Ok(2), "the saved play and the imported one went");
+        assert!(store.for_map("aaaa", true).is_empty(), "nothing of the difficulty is listed any more");
+        assert_eq!(store.for_map("bbbb", true).len(), 1, "the other difficulty keeps its imported play");
+        assert_eq!(store.clear_map("aaaa"), Ok(0));
+    }
+
+    /// lazer: `GetBeatmapInfoGuidToTopRankMapping`: by total score (then date), the first play of each difficulty
+    /// gives its rank - a lower score's better rank does not win, fails count, imported plays count.
+    #[test]
+    fn top_ranks_follow_the_highest_score() {
+        let mut s = ScoreStore::default();
+        let mut low = sample("aaaa", 500, 5, true);
+        low.rank = "X".into();
+        let mut high = sample("aaaa", 900, 9, true);
+        high.rank = "S".into();
+        let mut fail = sample("bbbb", 100, 1, false);
+        fail.rank = "F".into();
+        s.add(low).unwrap();
+        s.add(high).unwrap();
+        s.add(fail).unwrap();
+        let mut imported = sample("cccc", 10, 1, true);
+        imported.rank = "XH".into();
+        s.imported = vec![imported];
+        let ranks = s.top_ranks();
+        assert_eq!(ranks.get("aaaa").map(String::as_str), Some("S"), "the highest score's rank, not the best rank");
+        assert_eq!(ranks.get("bbbb").map(String::as_str), Some("F"));
+        assert_eq!(ranks.get("cccc").map(String::as_str), Some("XH"), "imported plays count");
+        assert!(!ranks.contains_key("dddd"));
     }
 
     #[test]

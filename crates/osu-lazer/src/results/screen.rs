@@ -312,6 +312,16 @@ impl ResultsScreen {
         let _ = now;
     }
 
+    /// lazer: `ReplayDownloadButton.OnPressed` (`GlobalAction.SaveReplay`, F1): trigger the bottom replay button
+    /// as its hotkey does (a click; without a local replay the button is disabled and nothing happens).
+    pub fn trigger_replay_button(&self, tree: &mut Tree) {
+        if self.replay_button
+            && let Some(b) = self.bottom_buttons.first()
+        {
+            b.trigger_click(tree);
+        }
+    }
+
     /// Whether the selected score has a replay to watch (`ReplayDownloadButton.State` is `LocallyAvailable`): the button works then.
     pub fn set_replay_available(&self, tree: &mut Tree, available: bool) {
         if self.replay_button

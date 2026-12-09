@@ -804,7 +804,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             title: set.title.clone(),
             artist: set.artist.clone(),
             difficulty_name: diff.name.clone(),
-            source: String::new(),
+            source: set.song_source.clone(),
             mapper: set.creator.clone(),
             stars: 0.0,
             epilepsy_warning: epilepsy,
@@ -1232,7 +1232,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 self.retry_hold.release_with(now, crate::settings::hold_delay());
             }
         }
-        let Some(k) = lazer_menu::ui_key(code) else { return };
+        let Some(k) = crate::lazer_flow::key_of(code) else { return };
         let down = event.state == ElementState::Pressed;
         if let Some(run) = self.flow.loader.as_mut() {
             run.key(k, down);

@@ -573,6 +573,8 @@ pub struct LazerSelect {
     stars_seen: Option<StarsSeen>,
     /// Local edits to preserve until the background Realm read is available.
     own_presets_while_loading: Option<Vec<osu_lazer::mod_select::presets::ModPreset>>,
+    /// the score store's version the carousel's local ranks were last fed from
+    ranks_seen: u64,
 }
 
 type StarsSeen = (u64, osu_library::ModsKey, Vec<(u32, u16)>, Option<(u32, u16)>);
@@ -645,7 +647,9 @@ impl LazerSelect {
             stars_shown: std::collections::HashSet::new(),
             stars_seen: None,
             own_presets_while_loading: Some(crate::mod_presets::without_fun_mods(crate::mod_presets::load_own())),
+            ranks_seen: 0,
         };
+        s.refresh_local_ranks();
         s.follow_settings();
         s.install_loader();
         s.host.set_options_caps(OPTIONS_CAPS);
@@ -899,6 +903,17 @@ impl LazerSelect {
         }
     }
 
+    /// Feeds the carousel the local scores' top ranks (lazer: `BeatmapCarousel.GetBeatmapInfoGuidToTopRankMapping`,
+    /// read for every filter pass there) and refilters, so Rank Achieved grouping is right at once.
+    fn refresh_local_ranks(&mut self) {
+        let ranks: HashMap<String, osu_lazer::song_select::grouping::ScoreRank> = crate::scores::top_ranks()
+            .into_iter()
+            .filter_map(|(md5, rank)| osu_lazer::song_select::grouping::ScoreRank::from_code(&rank).map(|r| (md5, r)))
+            .collect();
+        self.host.screen.set_local_ranks(&mut self.host.tree, ranks);
+        self.ranks_seen = crate::scores::version();
+    }
+
     /// Song select's picture follows `SongSelectBackgroundBlur` (lazer: `SongSelect.updateBackgroundDim`).
     fn follow_settings(&mut self) {
         // lazer: FilterControl `config.BindWith(ShowConvertedBeatmaps, showConvertedBeatmapsButton.Active)`; a change refilters
@@ -911,11 +926,23 @@ impl LazerSelect {
     pub fn frame(&mut self, track_ms: Option<f64>, host: &mut crate::render_thread::RenderHost) -> Vec<HostEvent> {
         let (now, dt) = self.lap();
         self.follow_settings();
+        // a play was saved, scores were cleared or lazer's were imported since the ranks were fed: refilter with them
+        if crate::scores::version() != self.ranks_seen {
+            self.refresh_local_ranks();
+        }
         self.host.screen.model.true_random = crate::settings::true_random();
         self.host.menu_cursor_size = crate::settings::menu_cursor_size();
         self.host.cursor_rotation = crate::settings::cursor_rotation();
         self.bg.pump_host(host, dt);
         let events = self.host.frame(now);
+        // the converts toggle was clicked: save it (like the star bounds), so `follow_settings` keeps the new value
+        if let Some(v) = self.host.take_show_converts_change() {
+            crate::settings::update(|s| s.show_converted_beatmaps = v);
+        }
+        // the speed hotkeys' toast (`SpeedChangeToast`): a menu notice here, as the screenshot's toast goes through it
+        if let Some(speed) = self.host.take_speed_toast() {
+            crate::session::post_plain_notice(osu_lazer::mod_select::model::speed_toast_text(speed));
+        }
         if let Some(own) = &mut self.own_presets_while_loading {
             for event in &events {
                 if let HostEvent::PresetsChanged(presets) = event {
@@ -1094,6 +1121,7 @@ pub fn host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
         K::F2 => HostKey::F(2),
         K::F3 => HostKey::F(3),
         K::ShiftLeft | K::ShiftRight => HostKey::Shift,
+        K::ControlLeft | K::ControlRight => HostKey::Ctrl,
         _ => return None,
     })
 }
@@ -1567,6 +1595,109 @@ mod tests {
             assert!(mean < mean_limit, "{w}x{h} blur {sigma}: differs from lazer's by {mean:.3}/255 on average");
             assert!(over <= over_limit, "blur {sigma}: {over} pixels differ by more than 8/255");
         }
+    }
+
+    /// One set of two difficulties in a temporary library index (md5s `md5-a` / `md5-b`).
+    fn two_difficulty_library() -> (tempfile::TempDir, Arc<Library>) {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let hash = "a".repeat(64);
+        let diff = |name: &str, md5: &str| {
+            serde_json::json!({
+                "difficulty_name": name, "md5": md5, "osu_sha256": hash, "audio_file": "a.mp3", "background_file": "",
+                "length_ms": 90000.0, "bpm": 180.0, "star_rating": 5.0,
+                "approach_rate": 9.0, "circle_size": 4.0, "overall_difficulty": 8.0, "drain_rate": 5.0,
+            })
+        };
+        let index = serde_json::json!({
+            "schema": 1, "files_root": tmp.path(), "collections": [],
+            "sets": [{ "online_id": null, "title": "T", "artist": "A", "creator": "C", "date_added_ms": 0, "files": {},
+                "difficulties": [diff("Normal", "md5-a"), diff("Insane", "md5-b")] }],
+        });
+        let path = tmp.path().join("index.json");
+        std::fs::write(&path, serde_json::to_vec(&index).expect("json")).expect("write index");
+        let lib = Library::open_with_cache(Some(&path), &tmp.path().join("songs"), None).expect("library");
+        (tmp, Arc::new(lib))
+    }
+
+    /// Grouping by Rank Achieved reads the local scores (lazer: `BeatmapCarousel.GetBeatmapInfoGuidToTopRankMapping`):
+    /// the difficulty with a saved S groups under S, the other stays Unplayed; clearing its scores puts it back.
+    #[test]
+    fn grouping_by_rank_achieved_reads_the_local_scores() {
+        use osu_lazer::song_select::carousel::Model;
+        use osu_lazer::song_select::criteria::GroupMode;
+
+        let Ok(r) = pollster::block_on(Renderer::new_offscreen(1280, 720, Default::default())) else {
+            skipped!("no usable GPU adapter");
+            return;
+        };
+        let mut render_host = crate::render_thread::RenderHost::new(r, false);
+        let (_tmp, lib) = two_difficulty_library();
+        let mut rec = crate::scores::tests::sample("md5-a", 900_000, 1, true);
+        rec.rank = "S".to_string();
+        crate::scores::import_lazer(vec![rec]);
+        let mut select = LazerSelect::new(lib, FontStore::new(100.0), std::path::PathBuf::new(), [1280.0, 720.0]);
+        select.host.screen.filter.set_group(&mut select.host.tree, GroupMode::RankAchieved);
+        for t in [0.0, 400.0, 800.0] {
+            select.set_manual_clock(t);
+            select.frame(None, &mut render_host);
+        }
+        let titles = |select: &LazerSelect| -> Vec<String> {
+            select.host.screen.model.items.iter().filter_map(|it| match it.model { Model::Group(k) => Some(select.host.screen.model.group_def(k).title.clone()), _ => None }).collect()
+        };
+        assert_eq!(titles(&select), ["S", "Unplayed"], "the scored difficulty groups under its rank");
+
+        assert_eq!(crate::scores::clear_map("md5-a"), Ok(1));
+        for t in [1200.0, 1600.0] {
+            select.set_manual_clock(t);
+            select.frame(None, &mut render_host);
+        }
+        assert_eq!(titles(&select), ["Unplayed"], "after clearing, no difficulty has a rank");
+        crate::scores::import_lazer(Vec::new());
+    }
+
+    /// The "Show converts" toggle saves its new value (like the star bounds), so `follow_settings` does not snap
+    /// it back on the next frame.
+    #[test]
+    fn the_show_converts_toggle_saves_its_value() {
+        let Ok(r) = pollster::block_on(Renderer::new_offscreen(1280, 720, Default::default())) else {
+            skipped!("no usable GPU adapter");
+            return;
+        };
+        let mut render_host = crate::render_thread::RenderHost::new(r, false);
+        crate::settings::update_live(|s| s.show_converted_beatmaps = true);
+        let (_tmp, lib) = two_difficulty_library();
+        let mut select = LazerSelect::new(lib, FontStore::new(100.0), std::path::PathBuf::new(), [1280.0, 720.0]);
+        for t in [0.0, 100.0] {
+            select.set_manual_clock(t);
+            select.frame(None, &mut render_host);
+        }
+        assert!(select.host.screen.filter.create_criteria().allow_converted_beatmaps, "converts on at first");
+
+        // click the toggle (the `ShearedToggleButton` of the filter control), through the host's mouse routing
+        let mut toggle = None;
+        let mut stack = vec![select.host.screen.filter.root];
+        while let Some(n) = stack.pop() {
+            let node = select.host.tree.node(n);
+            if node.type_name == Some("ShearedToggleButton") && node.is_present() {
+                toggle = Some(n);
+                break;
+            }
+            stack.extend(node.children.iter().rev().copied());
+        }
+        let toggle = toggle.expect("the show converts toggle");
+        let quad = select.host.tree.screen_space_draw_quad(toggle);
+        select.host.mouse_move((quad.tl.x + quad.br.x) / 2.0, (quad.tl.y + quad.br.y) / 2.0);
+        select.host.mouse_button(osu_ui::MouseButton::Left, true);
+        select.set_manual_clock(200.0);
+        select.frame(None, &mut render_host);
+        select.host.mouse_button(osu_ui::MouseButton::Left, false);
+        for t in [300.0, 400.0] {
+            select.set_manual_clock(t);
+            select.frame(None, &mut render_host);
+        }
+        assert!(!crate::settings::show_converted_beatmaps(), "the toggle saved its new value");
+        assert!(!select.host.screen.filter.create_criteria().allow_converted_beatmaps, "and stays off (no snap back)");
+        crate::settings::update_live(|s| s.show_converted_beatmaps = true);
     }
 
     #[test]

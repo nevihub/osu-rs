@@ -220,6 +220,19 @@ impl AnimatedButton {
         tree.apply_op(check, Op::ScaleTo { scale: v2(size, size), duration: 500.0, easing: Easing::InOutExpo });
     }
 
+    /// lazer: `ReplayDownloadButton.OnPressed` (`GlobalAction.SaveReplay`) -> `button.TriggerClick()`: a click of
+    /// the button without the pointer (its flash and, when enabled, its action: here the recorded click the
+    /// screen reads, which watches the replay when the replay is a local one).
+    pub fn trigger_click(&self, tree: &mut Tree) {
+        if !self.enabled.get() {
+            return;
+        }
+        if self.hover_alive.get() {
+            tree.apply_op(self.hover, Op::FlashColour { colour: col(Color4::new(1.0, 1.0, 1.0, 0.3)), duration: 800.0, easing: Easing::OutQuint });
+        }
+        self.clicks.borrow_mut().push(());
+    }
+
     pub fn take_clicks(&self) -> usize {
         let mut c = self.clicks.borrow_mut();
         let n = c.len();

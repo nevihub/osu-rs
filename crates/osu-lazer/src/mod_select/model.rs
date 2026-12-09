@@ -510,6 +510,76 @@ pub fn rate_of(mods: &[Mod]) -> Option<f64> {
     rate
 }
 
+/// Whether `m` is a `ModRateAdjust` (DT, NC, HT or DC: the mods `ModSpeedHotkeyHandler` creates and removes).
+pub fn is_rate_mod(m: &Mod) -> bool {
+    matches!(m.def.acronym, "DT" | "NC" | "HT" | "DC")
+}
+
+/// lazer: `ModSpeedHotkeyHandler.ChangeSpeed` (the handler of `GlobalAction.IncreaseModSpeed` / `DecreaseModSpeed`,
+/// ±0.05 a press, from `SongSelect.OnPressed` and `UserModSelectOverlay.OnPressed`).
+///
+/// `mods` is the current selection, `last_rate_mod` the last rate adjust mod seen selected (with its latest settings:
+/// lazer's `lastActiveRateAdjustMod`, kept by `storeLastActiveRateAdjustMod` and the setting-change tracker; a single
+/// rate mod in `mods` refreshes it here, which is what those callbacks amount to between two presses). Returns the new
+/// selection, the speed the toast shows (`SpeedChangeToast`), and the new last rate mod to keep; `None` when the
+/// intended set would be incompatible (lazer's `CheckCompatibleSet` refuses it and the selection is unchanged).
+pub fn change_speed(mods: &[Mod], delta: f64, last_rate_mod: Option<&Mod>) -> Option<(Vec<Mod>, f64, Option<Mod>)> {
+    let rates: Vec<&Mod> = mods.iter().filter(|m| is_rate_mod(m)).collect();
+    let last = if rates.len() == 1 { Some(rates[0].clone()) } else { last_rate_mod.cloned() };
+    let current = if rates.len() == 1 { rates[0].double("SpeedChange") } else { 1.0 };
+    let target_speed = current + delta;
+
+    // lazer: `Precision.AlmostEquals(targetSpeed, 1, 0.005)`: the rate mods go away, the toast still shows.
+    if (target_speed - 1.0).abs() <= 0.005 {
+        let kept: Vec<Mod> = mods.iter().filter(|m| !is_rate_mod(m)).cloned().collect();
+        return Some((kept, target_speed, last));
+    }
+
+    let acronym = match last.as_ref().map(|m| m.def.acronym) {
+        // lazer: a Daycore or Nightcore was last active: stay within that pair
+        Some("DC" | "NC") => {
+            if target_speed < 1.0 { "DC" } else { "NC" }
+        }
+        _ => {
+            if target_speed < 1.0 { "HT" } else { "DT" }
+        }
+    };
+    let def = ModDef::find(acronym)?;
+    let mut target = Mod::new(def);
+    // lazer: preserve the other settings of the last rate adjust mod (e.g. DT's AdjustPitch on the HT it becomes)
+    if let Some(last) = &last {
+        for (i, s) in target.def.settings.iter().enumerate() {
+            if s.property == "SpeedChange" {
+                continue;
+            }
+            if let Some(v) = last.setting(s.property)
+                && std::mem::discriminant(&v) == std::mem::discriminant(&target.values[i])
+            {
+                target.values[i] = v;
+            }
+        }
+    }
+    // lazer: the setting's bindable clamps to its range (HT 0.5..0.99, DT 1.01..2.0)
+    let speed = match target.def.settings.iter().find(|s| s.property == "SpeedChange").map(|s| s.kind) {
+        Some(SettingKind::Double { min, max, .. }) => target_speed.clamp(min, max),
+        _ => target_speed,
+    };
+    target.set_setting("SpeedChange", SettingValue::Double(speed));
+
+    let mut intended: Vec<Mod> = mods.iter().filter(|m| !is_rate_mod(m)).cloned().collect();
+    intended.push(target.clone());
+    let refs: Vec<&Mod> = intended.iter().collect();
+    if check_compatible_set(&refs).is_some() {
+        return None;
+    }
+    Some((intended, speed, Some(target)))
+}
+
+/// lazer: `SpeedChangeToast`'s text (`ToastStrings.SpeedChangedTo`: "Speed changed to {0:N2}x").
+pub fn speed_toast_text(speed: f64) -> String {
+    format!("Speed changed to {speed:.2}x")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,5 +675,59 @@ mod tests {
         dt.set_setting("SpeedChange", SettingValue::Double(1.25));
         assert_eq!(rate_of(&[dt.clone()]), Some(1.25));
         assert!((score_multiplier(&[dt], &D) - ((1.2 - 1.0) * 0.46 + 1.0 - 0.01)).abs() < 1e-12);
+    }
+
+    /// lazer: `ModSpeedHotkeyHandler.ChangeSpeed` (±0.05 a press): creates DT/HT from nothing, moves an existing
+    /// rate mod, removes it at 1x, stays in the NC/DC pair when one was last active, copies the other settings
+    /// across, clamps to the mod's range and refuses an incompatible set.
+    #[test]
+    fn change_speed_follows_the_hotkey_handler() {
+        let rate = |mods: &[Mod]| -> Option<(&'static str, f64)> { mods.iter().find(|x| is_rate_mod(x)).map(|x| (x.def.acronym, x.double("SpeedChange"))) };
+        let rate_is = |mods: &[Mod], acronym: &str, speed: f64| { rate(mods).is_some_and(|(a, s)| a == acronym && (s - speed).abs() < 1e-12) };
+        // from no mods: +0.05 makes DT 1.05, -0.05 makes HT 0.95
+        let (mods, toast, _) = change_speed(&[], 0.05, None).unwrap();
+        assert!(rate_is(&mods, "DT", 1.05), "{:?}", rate(&mods));
+        assert!((toast - 1.05).abs() < 1e-12);
+        let (mods, toast, _) = change_speed(&[], -0.05, None).unwrap();
+        assert!(rate_is(&mods, "HT", 0.95), "{:?}", rate(&mods));
+        assert!((toast - 0.95).abs() < 1e-12);
+        // an existing DT moves with the press, other mods stay
+        let mut dt = m("DT");
+        dt.set_setting("SpeedChange", SettingValue::Double(1.25));
+        let (mods, _, last) = change_speed(&[dt, m("HD")], 0.05, None).unwrap();
+        assert!(rate_is(&mods, "DT", 1.30), "{:?}", rate(&mods));
+        assert_eq!(mods.iter().map(|x| x.def.acronym).collect::<Vec<_>>(), ["HD", "DT"], "the rate mod is appended, as lazer's");
+        assert_eq!(last.map(|x| x.def.acronym), Some("DT"));
+        // at 1x the rate mod goes away (toast 1.0)
+        let mut dt = m("DT");
+        dt.set_setting("SpeedChange", SettingValue::Double(1.05));
+        let (mods, toast, _) = change_speed(&[dt], -0.05, None).unwrap();
+        assert!(rate(&mods).is_none() && mods.is_empty());
+        assert!((toast - 1.0).abs() < 1e-12);
+        // Nightcore last active: below 1x becomes Daycore, not Half Time
+        let mut nc = m("NC");
+        nc.set_setting("SpeedChange", SettingValue::Double(1.05));
+        let (mods, _, _) = change_speed(&[nc.clone()], -0.10, None).unwrap();
+        assert!(rate_is(&mods, "DC", 0.95), "{:?}", rate(&mods));
+        // ... and the pair is remembered after the mod was taken away by hand (last active kept)
+        let (mods, _, _) = change_speed(&[m("HD")], -0.05, Some(&nc)).unwrap();
+        assert!(rate_is(&mods, "DC", 0.95), "{:?}", rate(&mods));
+        // DT's AdjustPitch is copied to the HT it becomes
+        let mut dt = m("DT");
+        dt.set_setting("SpeedChange", SettingValue::Double(1.01));
+        dt.set_setting("AdjustPitch", SettingValue::Bool(true));
+        let (mods, _, _) = change_speed(&[dt], -0.05, None).unwrap();
+        let ht = mods.iter().find(|x| x.def.acronym == "HT").unwrap();
+        assert!(ht.bool("AdjustPitch"));
+        assert!((ht.double("SpeedChange") - 0.96).abs() < 1e-12);
+        // clamped at the top of DT's range
+        let mut dt = m("DT");
+        dt.set_setting("SpeedChange", SettingValue::Double(2.0));
+        let (mods, toast, _) = change_speed(&[dt], 0.05, None).unwrap();
+        assert!(rate_is(&mods, "DT", 2.0), "{:?}", rate(&mods));
+        assert!((toast - 2.0).abs() < 1e-12);
+        // incompatible with a selected mod (Wind Up cannot be with DT): refused, nothing changes
+        assert!(change_speed(&[m("WU")], 0.05, None).is_none());
+        assert_eq!(speed_toast_text(1.3), "Speed changed to 1.30x");
     }
 }

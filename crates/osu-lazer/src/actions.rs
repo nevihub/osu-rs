@@ -66,7 +66,7 @@ pub fn global_action_bindings() -> KeyBindingSet {
 
 /// lazer: the `GlobalAction`s of the keys the song select uses (the numbers are this slice's; `GlobalActionContainer` binds Right and Left to the editor
 /// and replay seeks before the carousel's `ActivateNextSet` / `ActivatePreviousSet`).
-pub const SONG_SELECT_ACTIONS: [(&str, Option<Action>); 10] = [
+pub const SONG_SELECT_ACTIONS: [(&str, Option<Action>); 15] = [
     ("SelectPrevious", Some(Action::SelectPrevious)),
     ("SelectNext", Some(Action::SelectNext)),
     ("Select", Some(Action::Select)),
@@ -77,6 +77,12 @@ pub const SONG_SELECT_ACTIONS: [(&str, Option<Action>); 10] = [
     ("SeekReplayForward", None),
     ("EditorSeekBackwards", None),
     ("SeekReplayBackward", None),
+    // lazer: GlobalActionContainer.songSelectKeyBindings (appended: the indices above are stored ids too)
+    ("ExpandPreviousGroup", Some(Action::ExpandPreviousGroup)),
+    ("ExpandNextGroup", Some(Action::ExpandNextGroup)),
+    ("ToggleCurrentGroup", Some(Action::ToggleCurrentGroup)),
+    ("IncreaseModSpeed", Some(Action::IncreaseModSpeed)),
+    ("DecreaseModSpeed", Some(Action::DecreaseModSpeed)),
 ];
 
 pub fn song_select_action_name(id: u32) -> &'static str {
@@ -92,6 +98,8 @@ pub fn song_select_action_of(id: u32) -> Option<Action> {
 pub fn song_select_bindings() -> KeyBindingSet {
     let key = |name: &str| InputKey::Key(Key::parse(name));
     let b = |name: &str, a: u32| KeyBinding::new(&[key(name)], a);
+    // lazer: GlobalActionContainer.songSelectKeyBindings (Shift+arrows and Control+arrows combinations)
+    let with = |modifier: InputKey, name: &str, a: u32| KeyBinding::new(&[modifier, key(name)], a);
     let mut set = KeyBindingSet::new(
         vec![
             b("Up", 0),
@@ -102,9 +110,14 @@ pub fn song_select_bindings() -> KeyBindingSet {
             b("Right", 6),
             b("Right", 7),
             b("Right", 4),
+            with(InputKey::Shift, "Right", 11),
             b("Left", 8),
             b("Left", 9),
             b("Left", 5),
+            with(InputKey::Shift, "Left", 10),
+            with(InputKey::Shift, "Enter", 12),
+            with(InputKey::Control, "Up", 13),
+            with(InputKey::Control, "Down", 14),
         ],
         SimultaneousBindingMode::None,
         KeyCombinationMatchingMode::Modifiers,

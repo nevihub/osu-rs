@@ -118,6 +118,11 @@ pub fn record_of(s: &LazerScore) -> Option<ScoreRecord> {
     let basic = ["great", "ok", "meh", "miss", "large_tick_hit", "large_tick_miss", "slider_tail_hit", "small_tick_hit", "perfect"];
     let max_basic: u32 = basic.iter().map(|k| count(&max, k)).sum();
     let rank = rank_name(s.rank_int);
+    // a Classic play's tails are `small_tick_hit` in lazer's statistics (`SliderTailCircle.LegacyTailJudgement`),
+    // a plain play's are `slider_tail_hit`: both are this record's tail hits (the results screen puts them back
+    // under the result the play's mods were judged with)
+    let tail_hit = count(&stats, "slider_tail_hit") + count(&stats, "small_tick_hit");
+    let tail_miss = (count(&max, "slider_tail_hit") + count(&max, "small_tick_hit")).saturating_sub(tail_hit);
     Some(ScoreRecord {
         md5: s.beatmap_md5.to_ascii_lowercase(),
         set_id: None,
@@ -133,8 +138,8 @@ pub fn record_of(s: &LazerScore) -> Option<ScoreRecord> {
         miss: count(&stats, "miss"),
         tick_hit: count(&stats, "large_tick_hit"),
         tick_miss: count(&stats, "large_tick_miss"),
-        tail_hit: count(&stats, "slider_tail_hit"),
-        tail_miss: count(&max, "slider_tail_hit").saturating_sub(count(&stats, "slider_tail_hit")),
+        tail_hit,
+        tail_miss,
         max_basic,
         mods: codes,
         mod_specs,
@@ -192,6 +197,17 @@ mod tests {
         let mut seen = crate::scores::spec_settings(&r.mod_specs, "RD").unwrap();
         seen.sort();
         assert_eq!(seen, [("AngleSharpness", "9.0"), ("Seed", "5")]);
+    }
+
+    /// A Classic play's slider tails are `small_tick_hit` in lazer's statistics (`LegacyTailJudgement`), not
+    /// `slider_tail_hit`: they are the tail hits (and misses) of the record.
+    #[test]
+    fn a_classic_lazer_scores_tails_are_its_small_ticks() {
+        let mut s = row(r#"[{"acronym":"CL","settings":{}}]"#);
+        s.statistics_json = r#"{"great":200,"small_tick_hit":18}"#.into();
+        s.maximum_statistics_json = r#"{"great":205,"small_tick_hit":20}"#.into();
+        let r = record_of(&s).unwrap();
+        assert_eq!((r.tail_hit, r.tail_miss), (18, 2));
     }
 
     #[test]

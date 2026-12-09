@@ -340,6 +340,15 @@ impl LoaderRun {
             self.screen.back(&mut self.stage.tree, t);
             return;
         }
+        // lazer: BeatmapOffsetControl.OnPressed (IncreaseOffset / DecreaseOffset: 1 ms a press)
+        if down && key == INCREASE_OFFSET {
+            self.screen.adjust_offset(1.0);
+            return;
+        }
+        if down && key == DECREASE_OFFSET {
+            self.screen.adjust_offset(-1.0);
+            return;
+        }
         self.stage.key(key, down);
     }
 
@@ -528,6 +537,11 @@ impl ResultsRun {
     }
 
     pub fn key(&mut self, key: Key, down: bool) {
+        // lazer: ReplayDownloadButton.OnPressed (SaveReplay: F1 triggers the replay button)
+        if down && key == Key::parse("F1") {
+            self.screen.trigger_replay_button(&mut self.stage.tree);
+            return;
+        }
         self.stage.key(key, down);
     }
 
@@ -1024,11 +1038,27 @@ pub(crate) fn results_totals(record: &ScoreRecord) -> [i64; 2] {
     [record.display_score(false) as i64, record.display_score(true) as i64]
 }
 
+/// Whether the play's slider tails were judged `SmallTickHit`: the Classic mod with `NoSliderHeadAccuracy` on
+/// (lazer's default for the mod) sets `ClassicSliderBehaviour`, and `SliderTailCircle.LegacyTailJudgement`'s
+/// maximum result is `SmallTickHit` there instead of `SliderTailHit`. A record with no Classic spec (an older
+/// line, an imported score whose settings omit the default) reads as on.
+fn classic_slider_tails(rec: &ScoreRecord) -> bool {
+    if !rec.mods.iter().any(|m| m == "CL") {
+        return false;
+    }
+    match crate::scores::spec_settings(&rec.mod_specs, "CL") {
+        Some(settings) => settings.iter().find(|(k, _)| *k == "NoSliderHeadAccuracy").is_none_or(|(_, v)| *v != "false"),
+        None => true,
+    }
+}
+
 pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &BeatmapDisplay, is_bot: bool, auto: bool, classic_score: bool) -> ResultsScore {
     let n = |v: u32| v as i32;
     let judged = n(rec.great) + n(rec.ok) + n(rec.meh) + n(rec.miss);
     let mods = acronyms(&rec.mods, auto);
     let rank = adjust_rank(&mods, rank_of(&rec.rank));
+    // under Classic the tails are SmallTickHit (see `classic_slider_tails`): the "slider end" row reads them there
+    let tail_result = if classic_slider_tails(rec) { HitResult::SmallTickHit } else { HitResult::SliderTailHit };
     ResultsScore {
         id: rec.date_ms.max(0) as u64,
         username: "osu-rs".into(),
@@ -1045,7 +1075,7 @@ pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>
             (HitResult::Meh, n(rec.meh)),
             (HitResult::Miss, n(rec.miss)),
             (HitResult::LargeTickHit, n(rec.tick_hit)),
-            (HitResult::SliderTailHit, n(rec.tail_hit)),
+            (tail_result, n(rec.tail_hit)),
             (HitResult::SmallBonus, n(rec.spinner.small_hit)),
             (HitResult::LargeBonus, n(rec.spinner.large_hit)),
         ]),
@@ -1053,7 +1083,7 @@ pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>
         maximum_statistics: stats(&[
             (HitResult::Great, judged),
             (HitResult::LargeTickHit, n(rec.tick_hit) + n(rec.tick_miss)),
-            (HitResult::SliderTailHit, n(rec.tail_hit) + n(rec.tail_miss)),
+            (tail_result, n(rec.tail_hit) + n(rec.tail_miss)),
             (HitResult::SmallBonus, n(rec.spinner.small_max)),
             (HitResult::LargeBonus, n(rec.spinner.large_max)),
         ]),
@@ -1070,9 +1100,20 @@ pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>
     }
 }
 
+/// The framework key of `+` (`GlobalAction.IncreaseOffset`'s `InputKey.Plus` in lazer). osu-ui's `Key` has no
+/// name for the Equal/Minus keys yet (proposal: add them to `KEY_NAMES` there), so the loader's two keys are
+/// these sentinels, matched in [`LoaderRun::key`] before the framework's input sees them.
+pub const INCREASE_OFFSET: Key = Key(1000);
+/// The framework key of `-` (`GlobalAction.DecreaseOffset`'s `InputKey.Minus` in lazer); see [`INCREASE_OFFSET`].
+pub const DECREASE_OFFSET: Key = Key(1001);
+
 /// The window key of the results screen's and loader's keyboard (the mapping of the main menu).
 pub fn key_of(code: KeyCode) -> Option<Key> {
-    ui_key(code)
+    match code {
+        KeyCode::Equal | KeyCode::NumpadAdd => Some(INCREASE_OFFSET),
+        KeyCode::Minus | KeyCode::NumpadSubtract => Some(DECREASE_OFFSET),
+        other => ui_key(other),
+    }
 }
 
 #[cfg(test)]
@@ -1254,6 +1295,54 @@ mod tests {
         // great/ok/meh/miss + large ticks + slider tails (21) all increase combo
         assert_eq!(s.maximum_achievable_combo(), 313 + 42 + 21);
         assert!(s.date.is_some());
+    }
+
+    /// Under Classic (`NoSliderHeadAccuracy`, lazer: `OsuModClassic.ApplyToHitObject` sets `ClassicSliderBehaviour`)
+    /// a slider tail is judged `SmallTickHit` (`SliderTailCircle.LegacyTailJudgement`), so the results row for the
+    /// tails is the SmallTickHit one, with the tails as its maximum.
+    #[test]
+    fn a_classic_plays_slider_tails_show_as_small_tick_hits() {
+        let mut rec = crate::scores::tests::sample("map", 900_000, 1, true);
+        rec.mods = vec!["CL".into()];
+        rec.mod_specs = vec!["CL:NoSliderHeadAccuracy=true;ClassicNoteLock=false;AlwaysPlayTailSample=false;FadeHitCircleEarly=false;ClassicHealth=false".into()];
+        let s = results_score_in_mode(&rec, Vec::new(), &BeatmapDisplay::default(), false, false, false);
+        let rows: Vec<_> = s.statistics_for_display().iter().map(|d| (d.result, d.count, d.max_count)).collect();
+        assert!(rows.contains(&(HitResult::SmallTickHit, 20, Some(21))), "slider end row from the tails: {rows:?}");
+        assert!(!rows.iter().any(|(r, _, _)| *r == HitResult::SliderTailHit), "no SliderTailHit row under Classic: {rows:?}");
+    }
+
+    /// F1 is `GlobalAction.SaveReplay` (lazer: `ReplayDownloadButton.OnPressed` triggers the button): on the results
+    /// screen it watches the replay, through `ResultsRun::key` as the window sends it.
+    #[test]
+    fn f1_on_the_results_screen_watches_the_replay() {
+        let score = crate::scores::tests::sample("map", 900_000, 1, true);
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        let primary = results_score(&score, Vec::new(), &BeatmapDisplay::default(), false, false);
+        let id = primary.id;
+        flow.begin_results([1280.0, 720.0], primary, Vec::new(), std::collections::HashSet::from([id]), false, false).unwrap();
+        let run = flow.results.as_mut().unwrap();
+        run.key(Key::parse("F1"), true);
+        let mut actions = run.frame();
+        actions.extend(run.frame());
+        assert!(actions.contains(&ResultsAction::WatchReplay(id)), "F1 watched the replay: {actions:?}");
+    }
+
+    /// `+` and `-` on the loader are `GlobalAction.IncreaseOffset` / `DecreaseOffset` (lazer:
+    /// `BeatmapOffsetControl.OnPressed` moves the offset by 1 ms), through `key_of` and `LoaderRun::key`.
+    #[test]
+    fn plus_and_minus_on_the_loader_move_the_beatmap_offset() {
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        let beatmap = LoaderBeatmap::default();
+        flow.begin_loader([1280.0, 720.0], &beatmap, &LoaderSettings::default(), LoaderConfig::default(), None, 0.0).unwrap();
+        let run = flow.loader.as_mut().unwrap();
+        let plus = key_of(KeyCode::Equal).expect("the + key reaches the loader");
+        run.key(plus, true);
+        let actions = run.frame();
+        assert!(actions.contains(&LoaderAction::Offset(1.0)), "+ moved the offset by 1 ms: {actions:?}");
+        let minus = key_of(KeyCode::Minus).expect("the - key reaches the loader");
+        run.key(minus, true);
+        let actions = run.frame();
+        assert!(actions.contains(&LoaderAction::Offset(0.0)), "- moved the offset back: {actions:?}");
     }
 
     #[test]

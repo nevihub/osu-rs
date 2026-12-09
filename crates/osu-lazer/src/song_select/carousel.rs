@@ -114,6 +114,10 @@ pub enum Action {
     ExpandPreviousGroup,
     ExpandNextGroup,
     ToggleCurrentGroup,
+    /// lazer: `GlobalAction.IncreaseModSpeed` / `DecreaseModSpeed`, handled by the host's `ModSpeedHotkeyHandler`
+    /// port (song select's mods are the host's, not the model's); the model does nothing with them.
+    IncreaseModSpeed,
+    DecreaseModSpeed,
     PageUp,
     PageDown,
     ListStart,
@@ -502,6 +506,11 @@ impl Carousel {
     pub fn set_local_ranks(&mut self, ranks: HashMap<String, ScoreRank>) {
         self.local_ranks = ranks;
         self.group_keys_for = None;
+    }
+
+    /// The top local ranks last fed in (`set_local_ranks`), kept when the sets are replaced.
+    pub fn local_ranks(&self) -> &HashMap<String, ScoreRank> {
+        &self.local_ranks
     }
 
     /// Forgets the matches of recent search terms (a measuring aid: the next search of a term is a cold one).
@@ -1085,6 +1094,9 @@ impl Carousel {
                 self.toggle_current_group();
                 true
             }
+            // lazer: SongSelect.OnPressed (Increase/DecreaseModSpeed) -> ModSpeedHotkeyHandler.ChangeSpeed: the
+            // host owns the selected mods, so it intercepts these before the model (see `song_select::host`).
+            Action::IncreaseModSpeed | Action::DecreaseModSpeed => false,
             Action::PageUp => {
                 self.traverse(Traversal::Page, -1);
                 true

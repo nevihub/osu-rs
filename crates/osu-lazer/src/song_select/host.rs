@@ -200,6 +200,15 @@ pub struct SongSelectHost {
     playback: crate::hover::LastHoverPlayback,
     /// built on the first `open_mods`
     mods: Option<ModsLayer>,
+    /// the selected mods as the app last reported them (`FooterButtonMods.Current`): what Control+Up/Down change
+    /// while the overlay is closed (`ModSpeedHotkeyHandler`'s `selectedMods`)
+    mods_current: Vec<Mod>,
+    /// `ModSpeedHotkeyHandler.lastActiveRateAdjustMod` (the last rate adjust mod seen, settings kept)
+    last_rate_mod: Option<Mod>,
+    /// a speed-key change to report as `ModsChanged` on the next frame
+    speed_pending: Option<Vec<Mod>>,
+    /// the speed the last speed-key toast showed, until the app takes it
+    speed_toast: Option<f64>,
     /// the mod presets the preset column lists (lazer's and osu-rs's own)
     presets: Vec<crate::mod_select::presets::ModPreset>,
     mods_close: bool,
@@ -291,6 +300,10 @@ impl SongSelectHost {
             assets: assets.to_path_buf(),
             playback: env.hover_playback.clone(),
             mods: None,
+            mods_current: Vec::new(),
+            last_rate_mod: None,
+            speed_pending: None,
+            speed_toast: None,
             presets: Vec::new(),
             mods_close: false,
             dialogs,
@@ -367,8 +380,43 @@ impl SongSelectHost {
         }
     }
 
+    /// `ModSpeedHotkeyHandler.storeLastActiveRateAdjustMod`: a single rate mod in `mods` becomes the last active one.
+    fn note_mods(&mut self, mods: &[Mod]) {
+        self.mods_current = mods.to_vec();
+        let mut rates = mods.iter().filter(|m| crate::mod_select::model::is_rate_mod(m));
+        if let (Some(one), None) = (rates.next(), rates.next()) {
+            self.last_rate_mod = Some(one.clone());
+        }
+    }
+
+    /// lazer: `ModSpeedHotkeyHandler.ChangeSpeed` (±0.05): applies to the open overlay's selection, else to the
+    /// mods the app last reported; the change is reported as `ModsChanged` and its toast speed kept for the app.
+    fn apply_mod_speed(&mut self, delta: f64) {
+        let (base, open) = if self.mods_open() { (self.mods.as_ref().unwrap().selected().to_vec(), true) } else { (self.mods_current.clone(), false) };
+        let Some((new_mods, toast, new_last)) = crate::mod_select::model::change_speed(&base, delta, self.last_rate_mod.as_ref()) else { return };
+        self.last_rate_mod = new_last;
+        self.mods_current = new_mods.clone();
+        if open && let Some(m) = self.mods.as_mut() {
+            m.set_selected(&new_mods);
+        }
+        self.speed_pending = Some(new_mods);
+        self.speed_toast = Some(toast);
+    }
+
+    /// The speed of the last speed-key change (`SpeedChangeToast`'s value), for the app to show as a toast.
+    pub fn take_speed_toast(&mut self) -> Option<f64> {
+        self.speed_toast.take()
+    }
+
+    /// The "Show converts" toggle's new value since the last call (the user clicked it; the app saves it like the
+    /// star bounds so `follow_settings` does not snap it back).
+    pub fn take_show_converts_change(&mut self) -> Option<bool> {
+        self.screen.filter.take_show_converts_change()
+    }
+
     /// Opens lazer's mod select with `mods` selected; `map` gives the footer's numbers.
     pub fn open_mods(&mut self, mods: &[Mod], map: MapInfo) {
+        self.note_mods(mods);
         self.prepare_mods(map);
         // lazer: ShearedOverlayContainer.PopIn -> ScreenFooter.RegisterActiveOverlayContainer (the buttons after Mods slide away)
         let footer_delay = self.footer.register_active_overlay(&mut self.tree);
@@ -460,6 +508,7 @@ impl SongSelectHost {
 
     /// The mods the footer's Mods button shows (`ScreenFooter`'s `FooterButtonMods.Current`, bound to the game's selected mods).
     pub fn set_footer_mods(&mut self, mods: &[Mod], map: MapInfo) {
+        self.note_mods(mods);
         self.footer.set_mods(mods, map);
     }
 
@@ -583,7 +632,13 @@ impl SongSelectHost {
         }
         if self.mods_open() {
             // `ModSelectOverlay`: `GlobalAction.ToggleModSelection` (F1) hides it; Back, Select, Tab, Backspace, the letters (text and the column
-            // hotkeys) go to its own key handling; the screen under it gets nothing
+            // hotkeys) go to its own key handling; the screen under it gets nothing.
+            // lazer: UserModSelectOverlay.OnPressed (Increase/DecreaseModSpeed) -> its ModSpeedHotkeyHandler, before
+            // the overlay's own keys (the prioritised GlobalActionContainer takes Control+Up/Down first).
+            if down && self.ctrl && matches!(key, HostKey::Up | HostKey::Down) {
+                self.apply_mod_speed(if key == HostKey::Up { 0.05 } else { -0.05 });
+                return;
+            }
             if down && key == HostKey::F(1) {
                 self.mods_close = true;
             } else if let Some(m) = self.mods.as_mut() {
@@ -628,6 +683,12 @@ impl SongSelectHost {
         // an open dropdown menu has the focus (its search text box): the keys that move its preselection, commit it or go `Back`
         // (`DropdownMenu.OnKeyDown`, `TextBox.OnCommit`, `Dropdown.Back`) go to it and not to the carousel
         if self.screen.filter.dropdown_open() {
+            // lazer: the prioritised `GlobalActionContainer` takes Control+Up/Down (the speed hotkeys) before the
+            // dropdown's own arrow keys; queue the action for this frame's action pass like the bindings do.
+            if down && self.ctrl && matches!(key, HostKey::Up | HostKey::Down) {
+                self.actions.borrow_mut().push(if key == HostKey::Up { Action::IncreaseModSpeed } else { Action::DecreaseModSpeed });
+                return;
+            }
             let nav = match key {
                 HostKey::Up => Some(NavKey::Up),
                 HostKey::Down => Some(NavKey::Down),
@@ -745,9 +806,17 @@ impl SongSelectHost {
         self.tree.set_clock_time(ClockId(0), now);
         // the toolbar's push down, the side shift and the dim (`OsuGame.ScreenOffsetContainer`); the default changes nothing
         crate::screen_fx::apply_layout(&mut self.tree, self.content);
-        // what the handlers took last frame reaches the model now (the carousel acts on a press in its next update)
-        for a in std::mem::take(&mut *self.actions.borrow_mut()) {
-            self.screen.model.on_action(a);
+        // what the handlers took last frame reaches the model now (the carousel acts on a press in its next update);
+        // the speed hotkeys are the host's (`SongSelect.OnPressed` -> `ModSpeedHotkeyHandler`), not the model's
+        let taken: Vec<Action> = std::mem::take(&mut *self.actions.borrow_mut());
+        for a in taken {
+            match a {
+                Action::IncreaseModSpeed => self.apply_mod_speed(0.05),
+                Action::DecreaseModSpeed => self.apply_mod_speed(-0.05),
+                other => {
+                    self.screen.model.on_action(other);
+                }
+            }
         }
         let inputs = std::mem::take(&mut self.inputs);
         self.input.update(&mut self.tree, now, &inputs);
@@ -843,10 +912,17 @@ impl SongSelectHost {
         }
         for e in mod_events {
             match e {
-                ModsEvent::Changed(v) => out.push(HostEvent::ModsChanged(v)),
+                ModsEvent::Changed(v) => {
+                    self.note_mods(&v);
+                    out.push(HostEvent::ModsChanged(v));
+                }
                 ModsEvent::Closed => self.mods_close = true,
                 ModsEvent::PresetsChanged(own) => out.push(HostEvent::PresetsChanged(own)),
             }
+        }
+        // a speed-key change since the last frame (`SelectedMods.Value = intendedMods` in lazer)
+        if let Some(mods) = self.speed_pending.take() {
+            out.push(HostEvent::ModsChanged(mods));
         }
         let was_open = self.mods_open();
         for f in footer_events {
@@ -1072,5 +1148,86 @@ mod transition_tests {
         host.tick_suspended(2250.0);
         assert_eq!(host.tree.node(footer).position.y, shown_y);
         assert_eq!(host.tree.node(footer).alpha, 1.0);
+    }
+
+    /// lazer: `GlobalActionContainer.songSelectKeyBindings` (Shift+Left / Shift+Right / Shift+Enter expand groups,
+    /// Control+Up / Control+Down change the speed mod), driven through `SongSelectHost::key` as the window drives it.
+    #[test]
+    fn shift_group_keys_and_ctrl_speed_keys_reach_the_carousel_and_the_mods() {
+        use super::super::carousel::Model;
+        use super::super::criteria::GroupMode;
+        use super::super::data::DifficultyInfo;
+        use crate::mod_select::model::{Mod, ModDef, SettingValue};
+
+        let sets: Vec<SetInfo> = ["Alpha", "Alpha", "Beta", "Beta"]
+            .iter()
+            .enumerate()
+            .map(|(i, artist)| {
+                let mut s = SetInfo::new(i as u64 + 1, &format!("Title {i}"), artist, "Creator");
+                s.difficulties = vec![DifficultyInfo { name: "Normal".into(), md5: format!("md5-{i}"), star_rating: 1.0, ..DifficultyInfo::default() }];
+                s
+            })
+            .collect();
+        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.assets/lazer"));
+        let mut host = SongSelectHost::new(FontStore::new(100.0), assets, [1366.0, 768.0], sets);
+        host.frame(0.0);
+        host.frame(100.0);
+        host.screen.filter.set_group(&mut host.tree, GroupMode::Artist);
+        host.frame(200.0);
+        host.frame(500.0);
+        let group_titles = |host: &SongSelectHost| -> Vec<String> {
+            host.screen.model.items.iter().filter_map(|it| match it.model { Model::Group(k) => Some(host.screen.model.group_def(k).title.clone()), _ => None }).collect()
+        };
+        let expanded = |host: &SongSelectHost| -> Vec<String> {
+            host.screen.model.items.iter().filter_map(|it| match it.model { Model::Group(k) if it.expanded => Some(host.screen.model.group_def(k).title.clone()), _ => None }).collect()
+        };
+        assert_eq!(group_titles(&host), ["A", "B"], "grouped by artist (first letter)");
+        assert!(expanded(&host).is_empty(), "no group expanded at first: {:?}", expanded(&host));
+
+        // Shift+Right expands the next group.
+        host.key(HostKey::Shift, true);
+        host.key(HostKey::Right, true);
+        host.key(HostKey::Right, false);
+        host.key(HostKey::Shift, false);
+        host.frame(600.0);
+        host.frame(700.0);
+        assert_eq!(expanded(&host).len(), 1, "Shift+Right expanded a group: {:?}", expanded(&host));
+
+        // Shift+Enter toggles the current group closed again.
+        host.key(HostKey::Shift, true);
+        host.key(HostKey::Enter, true);
+        host.key(HostKey::Enter, false);
+        host.key(HostKey::Shift, false);
+        host.frame(800.0);
+        host.frame(900.0);
+        assert!(expanded(&host).is_empty(), "Shift+Enter toggled the group closed: {:?}", expanded(&host));
+
+        // Control+Up raises the speed mod (DT 1.25 -> 1.30) and reports the new mods, as `SelectedMods` does in lazer.
+        let map = crate::mod_select::footer::MapInfo { stars: 1.0, bpm: 120.0, cs: 4.0, ar: 5.0, od: 5.0, hp: 5.0 };
+        let mut dt = Mod::new(ModDef::find("DT").unwrap());
+        dt.set_setting("SpeedChange", SettingValue::Double(1.25));
+        host.set_footer_mods(std::slice::from_ref(&dt), map);
+        host.key(HostKey::Ctrl, true);
+        host.key(HostKey::Up, true);
+        host.key(HostKey::Up, false);
+        host.key(HostKey::Ctrl, false);
+        let mut events = host.frame(1000.0);
+        events.extend(host.frame(1100.0));
+        let changed = events.iter().find_map(|e| match e { HostEvent::ModsChanged(m) => Some(m.clone()), _ => None }).expect("Control+Up reported the changed mods");
+        let dt = changed.iter().find(|m| m.def.acronym == "DT").expect("DT still selected");
+        assert!((dt.double("SpeedChange") - 1.30).abs() < 1e-9, "DT speed 1.30, got {}", dt.double("SpeedChange"));
+
+        // Control+Down in the open mod select lowers it again and updates the overlay's selection.
+        host.open_mods(&changed, map);
+        host.frame(1200.0);
+        host.key(HostKey::Ctrl, true);
+        host.key(HostKey::Down, true);
+        host.key(HostKey::Down, false);
+        host.key(HostKey::Ctrl, false);
+        let mut events = host.frame(1300.0);
+        events.extend(host.frame(1400.0));
+        let changed = events.iter().find_map(|e| match e { HostEvent::ModsChanged(m) => Some(m.clone()), _ => None }).expect("Control+Down in mod select reported the changed mods");
+        let dt = changed.iter().find(|m| m.def.acronym == "DT").expect("DT still selected");
+        assert!((dt.double("SpeedChange") - 1.25).abs() < 1e-9, "DT speed 1.25, got {}", dt.double("SpeedChange"));
     }
 }
