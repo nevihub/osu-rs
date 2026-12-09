@@ -1113,6 +1113,8 @@ impl App {
         self.new_best = false;
         self.screen = PlayPhase::Play;
         self.fail_at = None;
+        // lazer: a retry makes a new `Player`, whose pause cooldown starts unset
+        self.last_pause_at = None;
         self.fail_started = None;
         self.resume_wait = false;
         self.resume_cursor = None;

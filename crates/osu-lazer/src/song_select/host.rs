@@ -613,6 +613,12 @@ impl SongSelectHost {
             HostKey::Ctrl => self.ctrl = down,
             _ => {}
         }
+        // framework: a key's release reaches every handler its press reached (`KeyBindingContainer.handleNewReleased`), so a modifier
+        // released while the mod overlay, a dialog or a dropdown has the keys still leaves the song select bindings (a release of a key
+        // that is not held is ignored there)
+        if !down && matches!(key, HostKey::Shift | HostKey::Ctrl) {
+            self.inputs.push(Input::Key(if key == HostKey::Shift { Key::LSHIFT } else { Key::LCONTROL }, false));
+        }
         self.screen.filter.set_mods(crate::text_edit::KeyMods { shift: self.shift, ctrl: self.ctrl, alt: false });
         // `DialogOverlay` (`BlockNonPositionalInput`): the dialog takes every key while it is shown
         if self.dialogs.is_visible() {
@@ -1229,5 +1235,25 @@ mod transition_tests {
         let changed = events.iter().find_map(|e| match e { HostEvent::ModsChanged(m) => Some(m.clone()), _ => None }).expect("Control+Down in mod select reported the changed mods");
         let dt = changed.iter().find(|m| m.def.acronym == "DT").expect("DT still selected");
         assert!((dt.double("SpeedChange") - 1.25).abs() < 1e-9, "DT speed 1.25, got {}", dt.double("SpeedChange"));
+
+        // Control pressed in song select and released inside mod select is released for the bindings too: a plain Up afterwards
+        // moves the selection and does not change the speed (`KeyBindingContainer.handleNewReleased`).
+        host.key(HostKey::F(1), true);
+        host.key(HostKey::F(1), false);
+        host.frame(1500.0);
+        host.frame(2500.0);
+        host.key(HostKey::Ctrl, true);
+        host.open_mods(&changed, map);
+        host.frame(2600.0);
+        host.key(HostKey::Ctrl, false);
+        host.key(HostKey::F(1), true);
+        host.key(HostKey::F(1), false);
+        host.frame(2700.0);
+        host.frame(3700.0);
+        host.key(HostKey::Up, true);
+        host.key(HostKey::Up, false);
+        let mut events = host.frame(3800.0);
+        events.extend(host.frame(3900.0));
+        assert!(!events.iter().any(|e| matches!(e, HostEvent::ModsChanged(_))), "Up after Control was released in mod select changed the mods");
     }
 }

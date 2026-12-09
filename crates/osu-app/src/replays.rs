@@ -173,10 +173,14 @@ pub struct Setup {
 /// The mods of a replay file: osu-core's and the extras', with the speed the file's speed mod names (a Double Time or Half Time without
 /// a `speed_change` is lazer's default 1.5 or 0.75; Nightcore and Daycore are the same speeds with the sound of the mod).
 pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
-    let list: Vec<ApiMod> = match &osr.info {
+    let mut list: Vec<ApiMod> = match &osr.info {
         Some(i) if !i.mods.is_empty() || osr.legacy_mods == 0 => i.mods.clone(),
         _ => legacy_mod_codes(osr.legacy_mods).into_iter().map(|c| ApiMod { acronym: c.to_string(), settings: BTreeMap::new() }).collect(),
     };
+    // lazer: LegacyScoreDecoder.Parse appends ModClassic to a stable replay's mods (as `Osr::mod_codes` does)
+    if osr.version < osu_replay::FIRST_LAZER_VERSION && !list.iter().any(|m| m.acronym == "CL") {
+        list.push(ApiMod { acronym: "CL".to_string(), settings: BTreeMap::new() });
+    }
     let mut codes: Vec<String> = Vec::new();
     let (mut rate, mut nightcore, mut only_fade) = (None, false, false);
     for m in &list {
@@ -304,7 +308,8 @@ mod tests {
         stable.legacy_mods = legacy_mod_bits(&["FL"]);
         let s = setup_of(&stable).expect("stable FL replay opens");
         let m = osu_judge::score_multiplier(&s.mods, &d);
-        assert!((m - 1.2).abs() < 1e-12, "stable FL replay multiplier {m}, extras {:?}", s.extras.flashlight);
+        // a stable replay also gains Classic (LegacyScoreDecoder.Parse), 0.985x with its default ClassicNoteLock
+        assert!((m - 1.2 * 0.985).abs() < 1e-12, "stable FL replay multiplier {m}, extras {:?}", s.extras.flashlight);
 
         let mut lazer = Osr::new("a".repeat(32).as_str(), "tester");
         lazer.info = Some(SoloScoreInfo {
@@ -339,6 +344,27 @@ mod tests {
         let s = setup_of(&stable).expect("stable replay with TD/AT/SV2/EZ+HR opens");
         assert!(s.mods.hidden);
         assert!(!(s.mods.easy && s.mods.hard_rock));
+        // lazer: LegacyScoreDecoder.Parse appends Classic to a stable replay's mods
+        assert!(s.mods.classic.is_some(), "a stable replay plays with Classic");
+        let mut lazer = Osr::new("a".repeat(32).as_str(), "tester");
+        lazer.version = osu_replay::FIRST_LAZER_VERSION;
+        assert!(setup_of(&lazer).unwrap().mods.classic.is_none(), "a lazer replay gets no Classic it did not have");
+    }
+
+    #[test]
+    fn a_saved_replay_keeps_the_flashlight_settings() {
+        let mods = osu_core::Mods { flashlight: Some(osu_core::FlashlightMod { size_multiplier: 1.5, combo_based_size: false, follow_delay: 120.0 }), ..osu_core::Mods::default() };
+        let specs = crate::scores::mod_specs_of(&mods, false);
+        let api = api_mods(&["FL".to_string()], 1.0, &specs);
+        let fl = api.iter().find(|m| m.acronym == "FL").expect("FL in the replay's mods");
+        assert_eq!(fl.settings.get("size_multiplier").and_then(serde_json::Value::as_f64), Some(1.5));
+        assert_eq!(fl.settings.get("combo_based_size").and_then(serde_json::Value::as_bool), Some(false));
+        let mut osr = Osr::new("a".repeat(32).as_str(), "tester");
+        osr.version = osu_replay::FIRST_LAZER_VERSION;
+        osr.info = Some(SoloScoreInfo { mods: api, ..SoloScoreInfo::default() });
+        let s = setup_of(&osr).expect("the replay opens");
+        let fl = s.mods.flashlight.expect("Flashlight restored");
+        assert!((fl.size_multiplier - 1.5).abs() < 1e-6 && !fl.combo_based_size);
     }
 
     #[test]

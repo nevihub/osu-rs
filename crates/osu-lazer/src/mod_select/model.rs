@@ -561,7 +561,15 @@ pub fn change_speed(mods: &[Mod], delta: f64, last_rate_mod: Option<&Mod>) -> Op
     }
     // lazer: the setting's bindable clamps to its range (HT 0.5..0.99, DT 1.01..2.0)
     let speed = match target.def.settings.iter().find(|s| s.property == "SpeedChange").map(|s| s.kind) {
-        Some(SettingKind::Double { min, max, .. }) => target_speed.clamp(min, max),
+        // lazer: `BindableNumber.Value` set: clamped, then rounded to the setting's precision (0.01)
+        Some(SettingKind::Double { min, max, precision, .. }) => {
+            let mut v = target_speed.clamp(min, max);
+            if precision > 0.0 {
+                v = (v / precision).round_ties_even() * precision;
+                v = ((v * 1e9).round() / 1e9).clamp(min, max);
+            }
+            v
+        }
         _ => target_speed,
     };
     target.set_setting("SpeedChange", SettingValue::Double(speed));
@@ -729,5 +737,9 @@ mod tests {
         // incompatible with a selected mod (Wind Up cannot be with DT): refused, nothing changes
         assert!(change_speed(&[m("WU")], 0.05, None).is_none());
         assert_eq!(speed_toast_text(1.3), "Speed changed to 1.30x");
+        // rounded to the setting's 0.01 precision as the bindable does: HT 0.75 down twice is 0.65, not 0.6499999999999999
+        let (mods, _, _) = change_speed(&[m("HT")], -0.05, None).unwrap();
+        let (mods, _, _) = change_speed(&mods, -0.05, None).unwrap();
+        assert_eq!(rate(&mods), Some(("HT", 0.65)));
     }
 }

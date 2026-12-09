@@ -116,6 +116,10 @@ pub fn mod_specs_of(mods: &osu_core::Mods, only_fade_approach_circles: bool) -> 
             c.no_slider_head_accuracy, c.classic_note_lock, c.always_play_tail_sample, c.fade_hit_circle_early, c.classic_health
         ));
     }
+    if let Some(f) = mods.flashlight {
+        // lazer: the replay keeps the mod's settings (`LegacyReplaySoloScoreInfo.FromScore`), so a watched replay scores with the same multiplier
+        v.push(format!("FL:SizeMultiplier={};ComboBasedSize={};FollowDelay={}", f.size_multiplier, f.combo_based_size, f.follow_delay));
+    }
     if let Some(m) = mods.mirror {
         let name = match m.reflection {
             osu_core::MirrorType::Horizontal => "Horizontal",
