@@ -39,6 +39,8 @@ pub struct DropState {
     filter_changed: Cell<bool>,
     /// the row `PreselectItem` moved to, for the owner to scroll into view (`ContentContainer.ScrollIntoView`)
     scroll_to: Cell<Option<usize>>,
+    /// lazer: `DrawableCollectionMenuItem.addOrRemoveButton` clicks (row indices; only the collection dropdown has them)
+    collection_toggles: RefCell<Vec<usize>>,
 }
 
 /// The keys a dropdown takes while its menu is open (`DropdownMenu.OnKeyDown`, the search bar's commit, `Back`).
@@ -125,6 +127,16 @@ impl DropState {
     /// The row to scroll into view since the last call.
     pub fn take_scroll_to(&self) -> Option<usize> {
         self.scroll_to.take()
+    }
+
+    /// A click on a collection row's +/- button (`NoFocusChangeIconButton.Action`).
+    pub fn push_collection_toggle(&self, row: usize) {
+        self.collection_toggles.borrow_mut().push(row);
+    }
+
+    /// The +/- clicks since the last call, oldest first.
+    pub fn take_collection_toggles(&self) -> Vec<usize> {
+        std::mem::take(&mut *self.collection_toggles.borrow_mut())
     }
 
     pub fn is_disabled(&self, i: usize) -> bool {

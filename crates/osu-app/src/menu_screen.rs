@@ -1860,9 +1860,15 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
             // Enter, a click on the selected panel, a double activation: the same start as the stable menu's Enter
-            HostEvent::Screen(ScreenEvent::Play(s, d)) => {
+            HostEvent::Screen(ScreenEvent::Play(s, d, autoplay)) => {
                 let difficulty = DifficultyRef { set: osu_library::SetId(s as usize), index: d as usize };
-                let next = self.screens.play(&osu_menu::PlayRequest { difficulty, options: *self.list.menu.options() }).unwrap_or(Build::Nothing);
+                let mut options = *self.list.menu.options();
+                // lazer: SoloSongSelect.OnStart (Ctrl+Enter): this play starts with autoplay added (the selection
+                // itself is unchanged, as lazer's `revertMods` restores it on the way back)
+                if autoplay {
+                    options = crate::lazer_mods::autoplay_options(&options);
+                }
+                let next = self.screens.play(&osu_menu::PlayRequest { difficulty, options }).unwrap_or(Build::Nothing);
                 // lazer: SoloSongSelect.cs SoloSongSelect.OnStart: `sampleConfirmSelection?.Play()` right before `this.Push(playerLoader)`
                 if matches!(next, Build::Loader(_)) {
                     self.cue(osu_lazer::report::CONFIRM_SELECTION);
@@ -1907,6 +1913,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             // the collection dropdown's selection changed or a missing saved collection fell back to "All beatmaps"
             HostEvent::CollectionFilterChanged(id) => {
                 crate::settings::update(|s| s.song_select_collection_filter = id);
+            }
+            // the collection dropdown's +/- button changed a membership: save it as osu-rs's own (lazer's realm
+            // write in `addOrRemove` stays offline; its collections are read-only here)
+            HostEvent::CollectionToggled(collection) => {
+                crate::own_collections::upsert_and_save(&collection);
             }
             // the star difficulty range slider's bounds changed
             HostEvent::StarBoundsChanged(min, max) => {
@@ -1986,7 +1997,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         let Some(sel) = self.lazer.as_ref().and_then(|l| l.host.screen.selected) else { return };
         match action {
             // lazer: `SelectAndRun(beatmap, OnStart)`: the same start as Enter
-            OptionsAction::Play => self.lazer_event(HostEvent::Screen(ScreenEvent::Play(sel.0, sel.1))),
+            OptionsAction::Play => self.lazer_event(HostEvent::Screen(ScreenEvent::Play(sel.0, sel.1, false))),
             // `Clear all local scores` is asked by the host's dialog overlay (`HostEvent::ClearScores` when confirmed)
             OptionsAction::ClearScores => {}
             // not offered by this client: the popover shows them disabled, so no click reaches here

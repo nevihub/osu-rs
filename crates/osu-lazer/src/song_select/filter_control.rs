@@ -4,7 +4,8 @@
 //! osu.Game/Graphics/UserInterfaceV2/ShearedSearchTextBox.cs, ShearedDropdown.cs, osu.Game/Graphics/UserInterface/ShearedButton.cs,
 //! ShearedToggleButton.cs, ShearedRangeSlider.cs, ShearedSliderBar.cs, ShearedNub.cs, osu.Game/Graphics/UserInterface/OsuTextBox.cs.
 //!
-//! The controls are the offline set: no collections (the collection dropdown shows "All beatmaps"), no scoped beatmap set (its display stays
+//! The controls are the offline set: the collection dropdown lists the given collections and its rows' +/- buttons report
+//! membership changes for the app to keep as its own (lazer's realm is never written); no scoped beatmap set (its display stays
 //! hidden), no ruleset or mods in the criteria.
 
 use super::criteria::{FilterCriteria, GroupMode, OptionalRange, SortMode};
@@ -308,6 +309,9 @@ struct RowParts {
     row: NodeId,
     highlight: NodeId,
     text: NodeId,
+    /// collection rows only: the +/- button (`DrawableCollectionMenuItem.addOrRemoveButton`) and its glyph icon
+    toggle_button: Option<NodeId>,
+    toggle_glyph: Option<NodeId>,
 }
 
 pub(super) struct Dropdown {
@@ -338,6 +342,8 @@ pub(super) struct Dropdown {
     scroll: RefCell<Scroll>,
     /// the row `PreselectItem` moved to: scrolled into view once laid out
     scroll_row: Cell<Option<usize>>,
+    /// collection dropdown only: whether the selected beatmap is in each row's collection (the +/- buttons' minus side)
+    collection_in: RefCell<Vec<bool>>,
     chevron: NodeId,
     /// the menu has been open once (`OsuDropdownMenu.wasOpened`)
     was_opened: Cell<bool>,
@@ -560,6 +566,14 @@ impl Dropdown {
             };
             tree.set_alpha(r.highlight, a);
             tree.set_alpha(r.text, if disabled.get(i).copied().unwrap_or(false) { 0.4 } else { 1.0 });
+            // lazer: DrawableCollectionMenuItem.updateButtonVisibility: shown while hovered, preselected or the
+            // selected beatmap is in the collection (only a real collection row has a button to show)
+            if i >= 1 && i + 1 < self.rows.len()
+                && let Some(btn) = r.toggle_button
+            {
+                let show = self.collection_in.borrow().get(i).copied().unwrap_or(false) || st.hovered.get() == Some(i) || st.preselected.get() == Some(i);
+                tree.set_alpha(btn, if show { 1.0 } else { 0.0 });
+            }
         }
         if let Some(label) = self.labels.get(st.selected.get()) {
             let mut shown = self.shown_text.borrow_mut();
@@ -638,6 +652,26 @@ fn build_rows(tree: &mut Tree, input: &mut InputManager, env: &Env, items: NodeI
                 _ => false,
             }),
         );
+        // lazer: `NoFocusChangeIconButton.Action = addOrRemove` (`ChangeFocusOnClick => false`): a click on a real
+        // collection row's +/- button toggles the selected beatmap there and does not choose the row (the button
+        // handles the click, so it never reaches the row). Row 0 ("All beatmaps") and the last ("Manage...") have
+        // no collection in lazer, so their buttons stay inert.
+        if collection && i >= 1 && i + 1 < n
+            && let Some(btn) = parts.toggle_button
+        {
+            tree.set_input(btn, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+            let st = state.clone();
+            input.set_handler(
+                btn,
+                Box::new(move |_tree, _ctx, ev| match &ev.kind {
+                    EventKind::Click { button: MouseButton::Left, .. } => {
+                        st.push_collection_toggle(i);
+                        true
+                    }
+                    _ => false,
+                }),
+            );
+        }
         rows.push(parts);
     }
     rows
@@ -854,6 +888,7 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
         scroll_content: menu_scroll,
         scroll: RefCell::new(scroll),
         scroll_row: Cell::new(None),
+        collection_in: RefCell::new(Vec::new()),
         chevron,
         was_opened: Cell::new(false),
         max_height: 200.0,
@@ -898,8 +933,9 @@ fn menu_item(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeI
     rel(tree, t, Axes::X);
     tree.set_truncate(t, true);
     add_hover_sounds(tree, input, row, HoverSampleSet::Default, false, env.hover_playback.clone(), Rc::new(Cell::new(true)));
-    if collection {
-        // NoFocusChangeIconButton (IconButton): 30 x 30 at 0.65 scale, the foreground's shear undone
+    let (toggle_button, toggle_glyph) = if collection {
+        // NoFocusChangeIconButton (IconButton): 30 x 30 at 0.65 scale, the foreground's shear undone. Its plus/minus
+        // glyph and visibility follow the selected beatmap (`updateButtonVisibility`); hidden until then.
         let btn = named(tree, row, "NoFocusChangeIconButton");
         tree.set_size(btn, v2(30.0, 30.0));
         tree.set_anchor(btn, Anchor::CENTRE_RIGHT);
@@ -907,6 +943,10 @@ fn menu_item(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeI
         tree.set_position(btn, v2(-10.0, 0.0));
         tree.set_scale(btn, v2(0.65, 0.65));
         tree.set_shear(btn, v2(-SHEAR.x, 0.0));
+        // lazer's closed menu, as its dump shows: the last row's button is still at alpha 1 (its item's
+        // `LoadComplete` never hid it: `updateButtonVisibility` sets 0 only for a null collection, and the manage
+        // item's drawable is never loaded while the menu stays closed); the other rows start hidden and the
+        // collection rows follow the selected beatmap from there
         tree.set_alpha(btn, if last { 1.0 } else { 0.0 });
         add_hover_sounds(tree, input, btn, HoverSampleSet::Default, true, env.hover_playback.clone(), Rc::new(Cell::new(true)));
         let holder = tree.add(btn, Kind::Container);
@@ -921,10 +961,14 @@ fn menu_item(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeI
         let hover = fill_box(tree, chip);
         tree.set_colour(hover, col(white_a(0.1)));
         tree.set_alpha(hover, 0.0);
-        let glyph = sprite_icon(tree, chip, None, 18.0);
+        let glyph = sprite_icon(tree, chip, env.glyphs.plus_square.clone(), 18.0);
         centre(tree, glyph);
-    }
-    RowParts { row, highlight: bg, text: t }
+        (Some(btn), Some(glyph))
+    } else {
+        (None, None)
+    };
+    let _ = last;
+    RowParts { row, highlight: bg, text: t, toggle_button, toggle_glyph }
 }
 
 /// A grid cell's content whose own row is a relative-axes widget.
@@ -1364,6 +1408,14 @@ pub struct FilterControl {
     /// lazer: `OsuSetting.SongSelectCollectionFilter` (`""` for "All beatmaps", otherwise `BeatmapCollection.ID.ToString()`)
     config_collection_filter: String,
     collection_filter_dirty: bool,
+    /// the user chose a sort mode in the dropdown since the last call (lazer's bound `SongSelectSortingMode`)
+    sort_dirty: bool,
+    /// the user chose a group mode in the dropdown since the last call (lazer's bound `SongSelectGroupMode`)
+    group_dirty: bool,
+    /// the selected beatmap's MD5 for the collection rows' +/- buttons (`DrawableCollectionMenuItem`'s bound beatmap)
+    collection_beatmap_md5: Option<String>,
+    /// collections whose membership the +/- buttons changed since the last call (handed to the app to save as its own)
+    toggled_collections: Vec<CollectionInfo>,
     star_bounds_dirty: bool,
     /// the user clicked the converts toggle since the last call (its new value is saved like the star bounds)
     show_converts_dirty: bool,
@@ -1614,6 +1666,10 @@ impl FilterControl {
             collection_hashes: None,
             config_collection_filter: String::new(),
             collection_filter_dirty: false,
+            sort_dirty: false,
+            group_dirty: false,
+            collection_beatmap_md5: None,
+            toggled_collections: Vec::new(),
             star_bounds_dirty: false,
             show_converts_dirty: false,
             show_converts: true,
@@ -1710,6 +1766,24 @@ impl FilterControl {
         std::mem::take(&mut self.dirty)
     }
 
+    /// Returns the sort mode the user chose in the dropdown since the last call (lazer's
+    /// `config.BindWith(OsuSetting.SongSelectSortingMode, sortDropdown.Current)`: the choice writes the config, the
+    /// app saves it here). A mode set from outside ([`Self::set_sort`]) is not reported back.
+    pub fn take_sort_change(&mut self) -> Option<SortMode> {
+        self.sort_dirty.then(|| {
+            self.sort_dirty = false;
+            self.sort
+        })
+    }
+
+    /// Returns the group mode the user chose in the dropdown since the last call (lazer's bound `SongSelectGroupMode`).
+    pub fn take_group_change(&mut self) -> Option<GroupMode> {
+        self.group_dirty.then(|| {
+            self.group_dirty = false;
+            self.group
+        })
+    }
+
     pub fn set_sort(&mut self, tree: &mut Tree, m: SortMode) {
         if let Some(i) = SORT_MODES.iter().position(|s| *s == m) {
             self.dropdowns[0].select(tree, i);
@@ -1772,6 +1846,75 @@ impl FilterControl {
             .then(|| self.collections.iter().position(|c| c.id == self.config_collection_filter))
             .flatten();
         self.choose_collection(tree, index);
+        self.sync_collection_buttons(tree);
+    }
+
+    /// The selected beatmap the collection rows' +/- buttons are about (`DrawableCollectionMenuItem`'s bound
+    /// `WorkingBeatmap`; `None` while there is no selected beatmap, when the buttons are disabled there).
+    ///
+    /// lazer: CollectionDropdown.DrawableCollectionMenuItem (the `beatmap.BindValueChanged` in its `LoadComplete`)
+    pub fn set_collection_beatmap(&mut self, tree: &mut Tree, md5: Option<String>) {
+        if self.collection_beatmap_md5 != md5 {
+            self.collection_beatmap_md5 = md5;
+            self.sync_collection_buttons(tree);
+        }
+    }
+
+    /// lazer: DrawableCollectionMenuItem `beatmap.BindValueChanged` + `updateButtonVisibility`: each collection row's
+    /// button is a minus square while the selected beatmap is in it, a plus square otherwise, and shown then at once
+    /// (hover and preselection take over in the dropdown's own update while the menu is open).
+    fn sync_collection_buttons(&self, tree: &mut Tree) {
+        let dd = &self.dropdowns[2];
+        let mut in_collection = vec![false; dd.rows.len()];
+        for (i, r) in dd.rows.iter().enumerate() {
+            // rows: 0 is "All beatmaps", 1..=collections.len() are the collections, the last is "Manage collections..."
+            let inside = (1..=self.collections.len()).contains(&i)
+                && self.collection_beatmap_md5.as_ref().is_some_and(|md5| self.collections[i - 1].md5s.iter().any(|m| m == md5));
+            in_collection[i] = inside;
+            if let Some(glyph) = r.toggle_glyph {
+                tree.set_texture(glyph, if inside { self.env.glyphs.minus_square.clone() } else { self.env.glyphs.plus_square.clone() });
+            }
+            // only a real collection row's button follows the beatmap; "All beatmaps" (no collection) and
+            // "Manage collections..." keep the alpha they were built with
+            if (1..=self.collections.len()).contains(&i)
+                && let Some(btn) = r.toggle_button
+            {
+                tree.set_alpha(btn, if inside { 1.0 } else { 0.0 });
+            }
+        }
+        *dd.collection_in.borrow_mut() = in_collection;
+    }
+
+    // lazer: CollectionDropdown.DrawableCollectionMenuItem.addOrRemove
+    // (`BeatmapMD5Hashes.Remove(...)` else `Add(...)`): toggle the selected beatmap in the row's collection. Offline
+    // the changed collection is handed to the app (lazer's realm write); it keeps it as osu-rs's own.
+    fn toggle_collection_beatmap(&mut self, tree: &mut Tree, row: usize) {
+        let Some(md5) = self.collection_beatmap_md5.clone() else { return };
+        if row == 0 || row > self.collections.len() {
+            return;
+        }
+        let idx = row - 1;
+        let coll = &mut self.collections[idx];
+        if let Some(pos) = coll.md5s.iter().position(|m| *m == md5) {
+            coll.md5s.remove(pos);
+        } else {
+            coll.md5s.push(md5);
+        }
+        self.toggled_collections.push(self.collections[idx].clone());
+        self.dirty = true;
+        if self.collection_selected == Some(idx) {
+            self.collection_hashes = Some(Rc::new(self.collections[idx].md5s.iter().cloned().collect()));
+        }
+        self.sync_collection_buttons(tree);
+    }
+
+    /// The next collection whose membership the +/- buttons changed since the last call (the app saves it as its own).
+    pub fn take_toggled_collection(&mut self) -> Option<CollectionInfo> {
+        if self.toggled_collections.is_empty() {
+            None
+        } else {
+            Some(self.toggled_collections.remove(0))
+        }
     }
 
     // lazer: CollectionDropdown.selectionChanged (`configCollectionFilter.Value = ...`)
@@ -1802,11 +1945,14 @@ impl FilterControl {
             && let Some(m) = SORT_MODES.get(i)
         {
             self.set_sort(tree, *m);
+            // lazer: the bound config value follows the dropdown's `Current`
+            self.sort_dirty = true;
         }
         if let Some(i) = self.dropdowns[1].take_changed()
             && let Some(m) = GROUP_MODES.get(i)
         {
             self.set_group(tree, *m);
+            self.group_dirty = true;
         }
         if let Some(i) = self.dropdowns[2].take_changed() {
             // row 0 is "All beatmaps"; the last row ("Manage collections...") is greyed out and never chosen
@@ -1815,6 +1961,9 @@ impl FilterControl {
             } else if i == 0 {
                 self.choose_collection(tree, None);
             }
+        }
+        for row in self.dropdowns[2].state.take_collection_toggles() {
+            self.toggle_collection_beatmap(tree, row);
         }
     }
 

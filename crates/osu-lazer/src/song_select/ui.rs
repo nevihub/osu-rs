@@ -37,6 +37,9 @@ pub struct Glyphs {
     pub metronome: Option<Texture>,
     /// `FontAwesome.Regular.Heart` (the favourite button)
     pub heart_regular: Option<Texture>,
+    /// `FontAwesome.Solid.PlusSquare`, `MinusSquare` (the collection rows' add/remove buttons)
+    pub plus_square: Option<Texture>,
+    pub minus_square: Option<Texture>,
 }
 
 impl Glyphs {
@@ -65,6 +68,8 @@ impl Glyphs {
             clock: store.osu_icon("clock"),
             metronome: store.osu_icon("metronome"),
             heart_regular: store.font_awesome("FontAwesome-Regular", '\u{f004}'),
+            plus_square: store.solid('\u{f0fe}'),
+            minus_square: store.solid('\u{f146}'),
         }
     }
 }

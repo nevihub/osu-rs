@@ -108,8 +108,9 @@ pub const FILTER_DELAY: f64 = 250.0;
 pub enum ScreenEvent {
     /// the global beatmap changed (after the selection debounce): the wedge, the details and the background follow it
     BeatmapChanged(Option<(u32, u16)>),
-    /// start the map (`SelectAndRun(b, OnStart)`)
-    Play(u32, u16),
+    /// start the map (`SelectAndRun(b, OnStart)`); the flag is lazer's `SoloSongSelect.OnStart` Ctrl check: the play
+    /// starts with autoplay added (the host stamps it, it holds the keyboard state)
+    Play(u32, u16, bool),
     /// F1
     OpenMods,
     /// F3
@@ -333,7 +334,7 @@ impl SongSelectScreen {
             ScreenKey::Enter => {
                 self.perform_debounce_selection();
                 if let Some((s, d)) = self.selected {
-                    self.out.push(ScreenEvent::Play(s, d));
+                    self.out.push(ScreenEvent::Play(s, d, false));
                 }
                 true
             }
@@ -392,6 +393,7 @@ impl SongSelectScreen {
         model.bleed_bottom = self.model.bleed_bottom;
         self.model = model;
         self.selected = None;
+        self.filter.set_collection_beatmap(tree, None);
         self.queued = None;
         self.queued_wedge = None;
         self.stars_dirty = false;
@@ -432,6 +434,17 @@ impl SongSelectScreen {
     /// `Beatmap.Value = ...`: the wedge and the details follow the global beatmap.
     pub fn set_global_beatmap(&mut self, tree: &mut Tree, sel: Option<(u32, u16)>) {
         self.selected = sel;
+        // lazer: DrawableCollectionMenuItem's bound beatmap follows the global beatmap (its +/- buttons are about it)
+        let collection_md5 = match sel {
+            Some((s, d)) => self
+                .model
+                .sets
+                .get(s as usize)
+                .and_then(|set| set.difficulties.get(d as usize))
+                .and_then(|diff| (!diff.md5.is_empty()).then(|| diff.md5.clone())),
+            None => None,
+        };
+        self.filter.set_collection_beatmap(tree, collection_md5);
         let mut counts = None;
         if let Some((s, d)) = sel
             && let Some(load) = self.load_map.as_mut()
@@ -512,7 +525,7 @@ impl SongSelectScreen {
                 super::carousel::Event::RequestPresent(s, d) => {
                     self.queued = Some((s, d));
                     self.perform_debounce_selection();
-                    self.out.push(ScreenEvent::Play(s, d));
+                    self.out.push(ScreenEvent::Play(s, d, false));
                 }
                 super::carousel::Event::NewItemsPresented => self.new_items_presented(tree),
                 super::carousel::Event::Sound(s) => self.out.push(ScreenEvent::Sound(s)),

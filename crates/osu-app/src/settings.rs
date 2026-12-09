@@ -257,6 +257,10 @@ pub struct Settings {
     pub display_stars_minimum: f64,
     /// Saved song select maximum star difficulty filter (`0.0`..=`10.1`, `10.1` = no limit; lazer: `OsuConfigManager.cs` `OsuSetting.DisplayStarsMaximum`).
     pub display_stars_maximum: f64,
+    /// Saved song select sorting mode (lazer's `SortMode` ordinal, default Title = 10; lazer: `OsuConfigManager.cs` `OsuSetting.SongSelectSortingMode`).
+    pub song_select_sorting_mode: u8,
+    /// Saved song select group mode (lazer's `GroupMode` ordinal, default None = 0; lazer: `OsuConfigManager.cs` `OsuSetting.SongSelectGroupMode`).
+    pub song_select_group_mode: u8,
     /// lazer: `ModSelectHotkeyStyle.Classic` (default `Sequential`): the mod select's hotkeys are stable's letters.
     pub mod_hotkeys_classic: bool,
     /// lazer: `ModSelectTextSearchStartsActive` (default on): the mod select's search box has the focus when it opens.
@@ -342,10 +346,12 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             offset_ms: 0.0,
-            master: 1.0,
-            music: 1.0,
+            // lazer: OsuGame.GetFrameworkConfigDefaults overrides the framework's VolumeUniversal, VolumeMusic and
+            // VolumeEffect defaults (1.0 in FrameworkConfigManager) with 0.6; OsuConfigManager defaults HitsoundVolume to 0.6.
+            master: 0.6,
+            music: 0.6,
             hitsound: 0.6,
-            sample: 1.0,
+            sample: 0.6,
             skin: None,
             cursor_size: 1.0,
             dim: 1.0,
@@ -386,6 +392,8 @@ impl Default for Settings {
             song_select_collection_filter: String::new(),
             display_stars_minimum: 0.0,
             display_stars_maximum: 10.1,
+            song_select_sorting_mode: 10,
+            song_select_group_mode: 0,
             true_random: false,
             mod_hotkeys_classic: false,
             mod_search_active: true,
@@ -496,6 +504,8 @@ impl Settings {
             "song_select_collection_filter": self.song_select_collection_filter,
             "display_stars_minimum": self.display_stars_minimum,
             "display_stars_maximum": self.display_stars_maximum,
+            "song_select_sorting_mode": self.song_select_sorting_mode,
+            "song_select_group_mode": self.song_select_group_mode,
             "random_select_true_random": self.true_random,
             "mod_select_hotkeys_classic": self.mod_hotkeys_classic,
             "mod_select_text_search_starts_active": self.mod_search_active,
@@ -695,6 +705,12 @@ impl Settings {
         if let Some(m) = v.get("display_stars_maximum").and_then(Value::as_f64).filter(|v| v.is_finite()) {
             s.display_stars_maximum = (m.clamp(0.1, 10.1) * 10.0).round() / 10.0;
         }
+        if let Some(m) = v.get("song_select_sorting_mode").and_then(Value::as_u64) {
+            s.song_select_sorting_mode = m.min(10) as u8;
+        }
+        if let Some(m) = v.get("song_select_group_mode").and_then(Value::as_u64) {
+            s.song_select_group_mode = m.min(16) as u8;
+        }
         if let Some(b) = flag("mod_select_hotkeys_classic") {
             s.mod_hotkeys_classic = b;
         }
@@ -863,7 +879,12 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     let framework = osu_library::read_ini_allowlisted(&dir.join("framework.ini"), &framework_keys);
     let game = osu_library::read_ini_allowlisted(&dir.join("game.ini"), &game_keys);
     let a = AudioSettings::from_text(&framework, &game);
-    let mut s = Settings { master: a.master, music: a.music, hitsound: a.hitsound, skin, ..Settings::default() };
+    // a volume lazer's files do not name keeps our default, lazer's own (`OsuGame.GetFrameworkConfigDefaults`: 0.6),
+    // not `AudioSettings`' framework-only fallback of 1.0
+    let d = Settings::default();
+    let master = if ini_value(&framework, "VolumeUniversal").is_some() { a.master } else { d.master };
+    let music = if ini_value(&framework, "VolumeMusic").is_some() { a.music } else { d.music };
+    let mut s = Settings { master, music, hitsound: a.hitsound, skin, ..d };
     let num = |t: &str, k: &str| ini_value(t, k).and_then(|v| v.parse::<f64>().ok());
     if let Some(x) = num(&game, "AudioOffset") {
         s.offset_ms = clamp(x, -500.0, 500.0);
@@ -1360,6 +1381,16 @@ pub fn song_select_collection_filter() -> String {
     cell().lock().expect("settings lock").song_select_collection_filter.clone()
 }
 
+/// The saved song select sorting mode (lazer's `SortMode` ordinal, default Title = 10; lazer: `OsuSetting.SongSelectSortingMode`).
+pub fn song_select_sorting_mode() -> u8 {
+    cell().lock().expect("settings lock").song_select_sorting_mode
+}
+
+/// The saved song select group mode (lazer's `GroupMode` ordinal, default None = 0; lazer: `OsuSetting.SongSelectGroupMode`).
+pub fn song_select_group_mode() -> u8 {
+    cell().lock().expect("settings lock").song_select_group_mode
+}
+
 /// The saved song select star difficulty bounds (`(min, max)`, defaults `(0.0, 10.1)`; lazer: `OsuSetting.DisplayStarsMinimum` / `DisplayStarsMaximum`).
 pub fn display_stars_bounds() -> (f64, f64) {
     let s = cell().lock().expect("settings lock");
@@ -1533,6 +1564,31 @@ mod tests {
         assert_eq!((wild.menu_cursor_size, wild.hold_delay), (2.0, 0.0));
     }
 
+    /// lazer: `OsuGame.GetFrameworkConfigDefaults` sets `VolumeUniversal`, `VolumeMusic` and `VolumeEffect` to 0.6, and
+    /// `OsuConfigManager.InitialiseDefaults` sets `HitsoundVolume` to 0.6.
+    #[test]
+    fn volume_defaults_are_lazers() {
+        let d = Settings::default();
+        assert_eq!((d.master, d.music, d.hitsound, d.sample), (0.6, 0.6, 0.6, 0.6));
+        // Only the defaults change: a saved value stays as it is.
+        let old = Settings::from_json(&json!({"volume_master": 0.5, "volume_music": 0.4, "volume_hitsound": 0.3, "volume_sample": 0.2}), &d);
+        assert_eq!((old.master, old.music, old.hitsound, old.sample), (0.5, 0.4, 0.3, 0.2));
+    }
+
+    /// lazer: `OsuConfigManager.InitialiseDefaults` defaults `SongSelectSortingMode` to `SortMode.Title` and
+    /// `SongSelectGroupMode` to `GroupMode.None`; the stored numbers are the enums' ordinals.
+    #[test]
+    fn song_select_sort_and_group_modes_default_and_round_trip() {
+        let d = Settings::default();
+        assert_eq!((d.song_select_sorting_mode, d.song_select_group_mode), (10, 0));
+        let s = Settings { song_select_sorting_mode: 6, song_select_group_mode: 4, ..Settings::default() };
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert_eq!((back.song_select_sorting_mode, back.song_select_group_mode), (6, 4));
+        // A file without them keeps the defaults; out-of-range numbers clamp to the enums' ranges.
+        let old = Settings::from_json(&json!({"song_select_sorting_mode": 99, "song_select_group_mode": 99}), &d);
+        assert_eq!((old.song_select_sorting_mode, old.song_select_group_mode), (10, 16));
+    }
+
     #[test]
     fn json_round_trip() {
         let s = Settings {
@@ -1613,7 +1669,7 @@ mod tests {
     fn bad_values_keep_the_base() {
         let v = json!({"volume_master": "loud", "cursor_size": 99.0, "frame_limit": 3, "key_left": {"scan": 0xE01C, "label": "x"}});
         let s = Settings::from_json(&v, &Settings::default());
-        assert_eq!(s.master, 1.0);
+        assert_eq!(s.master, 0.6);
         assert_eq!(s.cursor_size, 2.0);
         assert_eq!(s.frame_limit, Settings::default().frame_limit);
         assert_eq!(s.key_left.scan, 0x2C);

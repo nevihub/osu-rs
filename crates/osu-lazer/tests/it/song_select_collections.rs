@@ -115,6 +115,67 @@ fn choosing_a_collection_filters_the_carousel() {
     assert_eq!(h.screen.model.displayable_items(), 3);
 }
 
+/// lazer: `CollectionDropdown.DrawableCollectionMenuItem`: the `NoFocusChangeIconButton` on a collection's row
+/// shows a plus (or a minus while the selected beatmap is in the collection); clicking it adds or removes the
+/// selected beatmap's MD5 (`addOrRemove`) without choosing the row.
+#[test]
+fn the_plus_button_adds_and_removes_the_selected_beatmap() {
+    let Some(mut h) = host() else { return };
+    let collections = [
+        CollectionInfo { id: "id-alpha".into(), name: "Alpha".into(), md5s: vec!["B".into()] },
+        CollectionInfo { id: "id-zeta".into(), name: "zeta".into(), md5s: vec!["A".into(), "C".into()] },
+    ];
+    h.set_collections(&collections);
+    let mut t = 0.0;
+    run(&mut h, &mut t, 1500.0);
+    // the selected beatmap is set "A": in zeta, not in Alpha
+    h.screen.set_global_beatmap(&mut h.tree, Some((0, 0)));
+    run(&mut h, &mut t, 200.0);
+
+    let dd = find(&h.tree, h.screen.filter.root, "CollectionDropdown")[0];
+    let header = find(&h.tree, dd, "ClickHandler")[0];
+    click(&mut h, &mut t, header);
+    run(&mut h, &mut t, 500.0);
+    let rows = find(&h.tree, dd, "DrawableCollectionMenuItem");
+    assert_eq!(rows.len(), 4);
+    let buttons = find(&h.tree, rows[1], "NoFocusChangeIconButton");
+    assert_eq!(buttons.len(), 1, "Alpha's row has the +/- button");
+    let mut events = click_events(&mut h, &mut t, buttons[0]);
+    events.extend(run_events(&mut h, &mut t, 200.0));
+    let toggled = events.iter().find_map(|e| match e {
+        HostEvent::CollectionToggled(c) => Some(c.clone()),
+        _ => None,
+    });
+    let toggled = toggled.expect("the click reported the toggled collection for saving");
+    assert_eq!(toggled.id, "id-alpha");
+    assert!(toggled.md5s.contains(&"A".to_string()) && toggled.md5s.contains(&"B".to_string()), "{:?}", toggled.md5s);
+    assert_eq!(h.screen.filter.selected_collection(), None, "the button does not choose the row");
+    assert!(h.screen.filter.dropdown_open(), "the menu stays open");
+
+    // Alpha now holds A and B: choosing it shows both.
+    let rows = find(&h.tree, dd, "DrawableCollectionMenuItem");
+    click(&mut h, &mut t, rows[1]);
+    run(&mut h, &mut t, 1500.0);
+    assert_eq!(h.screen.filter.selected_collection(), Some("Alpha"));
+    assert_eq!(h.screen.model.matched_beatmaps, 2, "Alpha holds A and B now");
+
+    // Clicking the button again removes A.
+    click(&mut h, &mut t, header);
+    run(&mut h, &mut t, 500.0);
+    let rows = find(&h.tree, dd, "DrawableCollectionMenuItem");
+    let buttons = find(&h.tree, rows[1], "NoFocusChangeIconButton");
+    let mut events = click_events(&mut h, &mut t, buttons[0]);
+    events.extend(run_events(&mut h, &mut t, 200.0));
+    let toggled = events.iter().find_map(|e| match e {
+        HostEvent::CollectionToggled(c) => Some(c.clone()),
+        _ => None,
+    });
+    let toggled = toggled.expect("the second click reported the toggled collection");
+    assert_eq!(toggled.md5s, vec!["B".to_string()], "{:?}", toggled.md5s);
+    run(&mut h, &mut t, 1500.0);
+    assert_eq!(h.screen.model.matched_beatmaps, 1, "Alpha holds only B again");
+}
+
 fn run_events(h: &mut SongSelectHost, t: &mut f64, ms: f64) -> Vec<HostEvent> {
     let mut out = Vec::new();
     let until = *t + ms;

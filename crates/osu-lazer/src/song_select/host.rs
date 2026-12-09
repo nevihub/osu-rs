@@ -62,6 +62,9 @@ pub enum HostEvent {
     CollectionFilterChanged(String),
     /// the song select star difficulty bounds changed (`OsuSetting.DisplayStarsMinimum` / `DisplayStarsMaximum`)
     StarBoundsChanged(f64, f64),
+    /// the collection dropdown's +/- button changed a membership: the whole collection now, for the app to save as
+    /// its own (lazer's `BeatmapCollection.PerformWrite` writes its realm; the app never writes lazer's files)
+    CollectionToggled(super::data::CollectionInfo),
 }
 
 /// lazer: ScalingContainer scale: `DrawSizePreservingFillContainer` with a 1366 x 768 target fills the window.
@@ -412,6 +415,17 @@ impl SongSelectHost {
     /// star bounds so `follow_settings` does not snap it back).
     pub fn take_show_converts_change(&mut self) -> Option<bool> {
         self.screen.filter.take_show_converts_change()
+    }
+
+    /// The sort mode the user chose in the dropdown since the last call (`OsuSetting.SongSelectSortingMode`, bound in
+    /// lazer's `FilterControl.load`); the app saves it (like the star bounds).
+    pub fn take_sort_change(&mut self) -> Option<super::criteria::SortMode> {
+        self.screen.filter.take_sort_change()
+    }
+
+    /// The group mode the user chose in the dropdown since the last call (`OsuSetting.SongSelectGroupMode`).
+    pub fn take_group_change(&mut self) -> Option<super::criteria::GroupMode> {
+        self.screen.filter.take_group_change()
     }
 
     /// Opens lazer's mod select with `mods` selected; `map` gives the footer's numbers.
@@ -770,6 +784,13 @@ impl SongSelectHost {
         } else {
             self.keys_down.retain(|k| *k != key);
         }
+        // lazer: Carousel.OnKeyDown: Enter is hard-coded there because the binding container matches modifiers
+        // exactly ("Ctrl+Enter would be ignored" in its `OnPressed`): it activates the selection whatever modifiers
+        // are held, and `SoloSongSelect.OnStart` then sees Ctrl held and starts the map with autoplay.
+        if down && key == HostKey::Enter && self.ctrl {
+            self.actions.borrow_mut().push(Action::Select);
+            return;
+        }
         let named = match key {
             HostKey::Up => Some("Up"),
             HostKey::Down => Some("Down"),
@@ -895,6 +916,21 @@ impl SongSelectHost {
                 ScreenEvent::Sound(s) => out.push(HostEvent::Sample(sound_sample(s))),
                 // F3: `GlobalAction.ToggleBeatmapOptions` is the Options button's hotkey: the same as clicking it
                 ScreenEvent::OpenOptions => self.toggle_options(&mut out),
+                // lazer: SoloSongSelect.OnStart: "Ctrl+Enter should start map with autoplay enabled" (the Ctrl key
+                // held when the play starts marks it; the app adds the autoplay mod the way lazer sets `Mods.Value`)
+                ScreenEvent::Play(s, d, _) => {
+                    out.push(HostEvent::Screen(ScreenEvent::Play(s, d, self.ctrl)));
+                    // the loader takes the keyboard now and gets the modifiers' releases: let them go here, so a Ctrl
+                    // released behind the loader is not still held when song select comes back (lazer reads the
+                    // keyboard's state at `OnStart`)
+                    for (held, key) in [(self.ctrl, Key::LCONTROL), (self.shift, Key::LSHIFT)] {
+                        if held {
+                            self.inputs.push(Input::Key(key, false));
+                        }
+                    }
+                    self.ctrl = false;
+                    self.shift = false;
+                }
                 e => out.push(HostEvent::Screen(e)),
             }
         }
@@ -976,6 +1012,9 @@ impl SongSelectHost {
         }
         if let Some((min, max)) = self.screen.filter.take_star_bounds_change() {
             out.push(HostEvent::StarBoundsChanged(min, max));
+        }
+        while let Some(c) = self.screen.filter.take_toggled_collection() {
+            out.push(HostEvent::CollectionToggled(c));
         }
         out
     }

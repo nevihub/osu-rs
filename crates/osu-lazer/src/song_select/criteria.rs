@@ -31,6 +31,33 @@ pub enum SortMode {
     Title,
 }
 
+impl SortMode {
+    /// The modes in declaration order: the ordinal `OsuConfigManager` stores for `SongSelectSortingMode`.
+    pub const ALL: [SortMode; 11] = [
+        SortMode::Artist,
+        SortMode::Author,
+        SortMode::Bpm,
+        SortMode::DateAdded,
+        SortMode::DateRanked,
+        SortMode::DateSubmitted,
+        SortMode::Difficulty,
+        SortMode::LastPlayed,
+        SortMode::Length,
+        SortMode::Source,
+        SortMode::Title,
+    ];
+
+    /// The enum ordinal (`OsuSetting.SongSelectSortingMode`).
+    pub fn index(self) -> u8 {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(Self::ALL.len() - 1) as u8
+    }
+
+    /// The mode of a stored ordinal; an unknown one is the default (`SortMode.Title`).
+    pub fn from_index(i: u8) -> SortMode {
+        Self::ALL.get(usize::from(i)).copied().unwrap_or_default()
+    }
+}
+
 /// lazer: osu.Game/Screens/Select/Filter/GroupMode.cs
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum GroupMode {
@@ -52,6 +79,39 @@ pub enum GroupMode {
     Source,
     Title,
     Variant,
+}
+
+impl GroupMode {
+    /// The modes in declaration order: the ordinal `OsuConfigManager` stores for `SongSelectGroupMode`.
+    pub const ALL: [GroupMode; 17] = [
+        GroupMode::None,
+        GroupMode::Artist,
+        GroupMode::Author,
+        GroupMode::Bpm,
+        GroupMode::Collections,
+        GroupMode::DateAdded,
+        GroupMode::DateRanked,
+        GroupMode::Difficulty,
+        GroupMode::Favourites,
+        GroupMode::LastPlayed,
+        GroupMode::Length,
+        GroupMode::MyMaps,
+        GroupMode::RankAchieved,
+        GroupMode::RankedStatus,
+        GroupMode::Source,
+        GroupMode::Title,
+        GroupMode::Variant,
+    ];
+
+    /// The enum ordinal (`OsuSetting.SongSelectGroupMode`).
+    pub fn index(self) -> u8 {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(0) as u8
+    }
+
+    /// The mode of a stored ordinal; an unknown one is the default (`GroupMode.None`).
+    pub fn from_index(i: u8) -> GroupMode {
+        Self::ALL.get(usize::from(i)).copied().unwrap_or_default()
+    }
 }
 
 /// lazer: FilterCriteria.MatchMode
@@ -695,6 +755,22 @@ mod tests {
         let mut c = FilterCriteria::new();
         c.apply_queries(text);
         c
+    }
+
+    #[test]
+    fn sort_and_group_indices_follow_lazers_enum_order() {
+        // lazer: SortMode.cs / GroupMode.cs declaration order (the config stores the enum ordinal).
+        assert_eq!(SortMode::Artist.index(), 0);
+        assert_eq!(SortMode::Difficulty.index(), 6);
+        assert_eq!(SortMode::Title.index(), 10);
+        assert_eq!(SortMode::from_index(10), SortMode::Title);
+        assert_eq!(SortMode::from_index(99), SortMode::Title);
+        assert_eq!(GroupMode::None.index(), 0);
+        assert_eq!(GroupMode::Collections.index(), 4);
+        assert_eq!(GroupMode::Title.index(), 15);
+        assert_eq!(GroupMode::Variant.index(), 16);
+        assert_eq!(GroupMode::from_index(4), GroupMode::Collections);
+        assert_eq!(GroupMode::from_index(99), GroupMode::None);
     }
 
     #[test]

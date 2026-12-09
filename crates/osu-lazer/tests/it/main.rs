@@ -75,6 +75,7 @@ mod song_select_scores;
 mod song_select_search;
 mod song_select_volume;
 mod song_select_search_keys;
+mod song_select_sort_group;
 mod song_select_star_slider;
 mod spinner_pool;
 mod star_fountain;

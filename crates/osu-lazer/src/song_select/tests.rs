@@ -144,7 +144,7 @@ fn function_keys_become_events() {
     let events = s.screen.update(&mut s.tree, 4.0, false);
     assert!(events.contains(&ScreenEvent::OpenMods));
     assert!(events.contains(&ScreenEvent::OpenOptions));
-    assert!(events.contains(&ScreenEvent::Play(100, 0)), "{events:?}");
+    assert!(events.contains(&ScreenEvent::Play(100, 0, false)), "{events:?}");
 }
 
 /// The shown star rating is the mod-adjusted one once it arrived, the stored one before and after; the order keeps the stored one.

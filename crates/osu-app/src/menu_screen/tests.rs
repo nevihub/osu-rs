@@ -349,7 +349,7 @@ fn leaving_by_back_and_starting_a_map_play_lazers_sounds_once() {
     menu.lazer_menu = Some(LazerMenu::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0]));
 
     // Enter on the selected map: the confirm sound, and the loader is asked for
-    menu.lazer_event(HostEvent::Screen(ScreenEvent::Play(0, 0)));
+    menu.lazer_event(HostEvent::Screen(ScreenEvent::Play(0, 0, false)));
     assert_eq!(plays(&menu, CONFIRM_SELECTION), 1, "{:?}", menu.cues);
     let Some(Build::Loader(loading)) = menu.exit.take() else { panic!("the pick asks for the loader") };
     assert_eq!(plays(&menu, SCREEN_BACK), 0, "starting a map is not a Back");

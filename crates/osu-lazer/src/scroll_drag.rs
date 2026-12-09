@@ -297,14 +297,24 @@ impl DragHandle {
 
     /// The events of the scrollbar's node (`ScrollbarContainer`): a press, a drag and a click on it never reach the content.
     /// `position` reads the bar's position along the scroll axis; `drag_offset` is the bar's own `dragOffset`.
+    ///
+    /// framework: osu.Framework/Graphics/Containers/ScrollContainer.cs ScrollbarContainer (`OnDragStart`, `OnMouseDown`, `OnDrag`).
+    /// Its `e.MousePosition` is the mouse in the target's *parent* space (`UIEvent.MousePosition`: `Target.Parent.ToLocalSpace`),
+    /// and `Position` is in that same parent space, so `dragOffset` and the dragged value are parent-space numbers. Reading the
+    /// mouse in the bar's own space instead makes the thumb slip whenever it is not at the start of the track.
     pub fn handle_scrollbar(&self, tree: &mut Tree, e: &UiEvent, drag_offset: &Cell<f32>) -> bool {
         let bar = e.target;
         let position = self.dim(tree.node(bar).position);
+        // `UIEvent.MousePosition` (`Target.Parent.ToLocalSpace`); the bar's own space would subtract its position a second time.
+        let mouse_parent = |tree: &Tree| match tree.node(bar).parent {
+            Some(parent) => tree.to_local_space(parent, e.mouse_position),
+            None => e.mouse_position,
+        };
         match e.kind {
             // OnClick => true
             EventKind::Click { .. } => true,
             EventKind::DragStart { button: MouseButton::Left, .. } => {
-                let local = self.dim(tree.to_local_space(bar, e.mouse_position));
+                let local = self.dim(mouse_parent(tree));
                 drag_offset.set(local - position);
                 true
             }
@@ -314,7 +324,7 @@ impl DragHandle {
                 true
             }
             EventKind::Drag { button: MouseButton::Left, .. } => {
-                let local = self.dim(tree.to_local_space(bar, e.mouse_position));
+                let local = self.dim(mouse_parent(tree));
                 self.push(ScrollCmd::Scrollbar { value: local - drag_offset.get() });
                 false
             }

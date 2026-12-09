@@ -2,7 +2,7 @@
 //! beatmap listing): the content follows the pointer, a release while moving flicks on, a drag is no click, a tap still is, and the
 //! scrollbar can be dragged. The numbers behind them are `scroll_drag`'s unit tests (framework `ScrollContainer.OnDrag*`).
 
-use osu_lazer::results::scroll::Scroll;
+use osu_lazer::results::scroll::{Scroll, ScrollCmd};
 use osu_ui::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -139,6 +139,38 @@ fn the_scrollbar_can_be_dragged() {
     // the bar goes 30 px down: ScrollbarMovementExtent = 300 - bar height, the content by extent / movement
     let bar_h = r.tree.draw_size(r.scroll.scrollbar).y as f64;
     let expected = 1200.0 * (30.0 / (300.0 - bar_h));
+    assert!((r.scroll.current - expected).abs() < 1.0, "{} vs {expected}", r.scroll.current);
+    r.release();
+    assert_eq!(r.clicks.get(), 0);
+}
+
+/// framework: `ScrollbarContainer.OnDragStart` measures `dragOffset` in the parent's space
+/// (`e.MousePosition` is in the target's parent space, `Position` is in the parent's space too), so grabbing the
+/// thumb halfway down the track and dragging must move the thumb by exactly the pointer's movement, with no slip
+/// at the grab or while it travels.
+#[test]
+fn dragging_the_scrollbar_from_the_middle_does_not_slip() {
+    let mut r = rig(None);
+    r.idle(400.0);
+    // put the content (and the thumb) in the middle: a scrollbar position of 120 px of the 240 px of movement
+    r.scroll.handle.push(ScrollCmd::Scrollbar { value: 120.0 });
+    r.idle(400.0);
+    assert!((r.scroll.current - 600.0).abs() < 1.0, "{}", r.scroll.current);
+    let bar = r.tree.screen_space_draw_quad(r.scroll.scrollbar);
+    let x = (bar.tl.x + bar.br.x) / 2.0;
+    let y = bar.tl.y + 10.0;
+    r.move_to(x, y);
+    r.press();
+    assert!((r.scroll.current - 600.0).abs() < 1.0, "the press does not move it: {}", r.scroll.current);
+    // past the click distance the drag starts; it must not slip there either
+    r.move_to(x, y + 20.0);
+    assert!((r.scroll.current - 600.0).abs() < 1.0, "no slip when the drag starts: {}", r.scroll.current);
+    for dy in [35.0, 50.0, 65.0, 80.0] {
+        r.move_to(x, y + dy);
+    }
+    // 60 px of pointer movement past the drag start: the thumb follows by the same 60 px
+    let bar_h = r.tree.draw_size(r.scroll.scrollbar).y as f64;
+    let expected = 600.0 + 1200.0 * (60.0 / (300.0 - bar_h));
     assert!((r.scroll.current - expected).abs() < 1.0, "{} vs {expected}", r.scroll.current);
     r.release();
     assert_eq!(r.clicks.get(), 0);

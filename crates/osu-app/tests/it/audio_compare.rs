@@ -41,7 +41,11 @@ impl Render {
 fn render(dir: &Path, name: &str, map: &str, extra: &[&str], to: u32) -> Render {
     let root = root();
     let wav = dir.join(format!("{name}.wav"));
-    let (mut game, _settings) = crate::common::game_command_with(r#"{"presentation":"lazer"}"#);
+    // The golden's volumes are the oracle host's: `UiGame` extends `OsuGameBase`, whose framework volumes are the
+    // framework defaults (1.0; `OsuGame.GetFrameworkConfigDefaults`' 0.6 overrides are `OsuGame`'s alone, and
+    // `HitsoundVolume` is 0.6 in `OsuConfigManager` either way). Pin them here so the renders compare at the
+    // golden's levels whatever the game's own defaults are.
+    let (mut game, _settings) = crate::common::game_command_with(r#"{"presentation":"lazer","volume_master":1.0,"volume_music":1.0,"volume_sample":1.0,"volume_hitsound":0.6}"#);
     let out = game
         .current_dir(&root)
         .args(["--mute", "--osu", root.join("reference/maps").join(map).to_str().unwrap(), "--skin", "argon", "--audio-wav", wav.to_str().unwrap()])

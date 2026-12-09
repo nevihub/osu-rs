@@ -626,7 +626,14 @@ impl LazerSelect {
         host.set_collection_filter(&crate::settings::song_select_collection_filter());
         let (min_stars, max_stars) = crate::settings::display_stars_bounds();
         host.set_star_bounds(min_stars, max_stars);
-        host.set_collections(&collections_of(&lib));
+        // lazer: FilterControl.load `config.BindWith(OsuSetting.SongSelectSortingMode, ...)` and
+        // `config.BindWith(OsuSetting.SongSelectGroupMode, ...)`: the saved modes are the dropdowns' values at startup
+        let sort = osu_lazer::song_select::criteria::SortMode::from_index(crate::settings::song_select_sorting_mode());
+        host.screen.filter.set_sort(&mut host.tree, sort);
+        let group = osu_lazer::song_select::criteria::GroupMode::from_index(crate::settings::song_select_group_mode());
+        host.screen.filter.set_group(&mut host.tree, group);
+        // lazer's collections from its (read-only) library, osu-rs's own memberships over them by ID
+        host.set_collections(&crate::own_collections::merged(&collections_of(&lib), &crate::own_collections::load_own()));
         let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
         let mut s = LazerSelect {
             host,
@@ -938,6 +945,13 @@ impl LazerSelect {
         // the converts toggle was clicked: save it (like the star bounds), so `follow_settings` keeps the new value
         if let Some(v) = self.host.take_show_converts_change() {
             crate::settings::update(|s| s.show_converted_beatmaps = v);
+        }
+        // the sort and group dropdowns were chosen in: save them (lazer's bound song select config values)
+        if let Some(sort) = self.host.take_sort_change() {
+            crate::settings::update(|s| s.song_select_sorting_mode = sort.index());
+        }
+        if let Some(group) = self.host.take_group_change() {
+            crate::settings::update(|s| s.song_select_group_mode = group.index());
         }
         // the speed hotkeys' toast (`SpeedChangeToast`): a menu notice here, as the screenshot's toast goes through it
         if let Some(speed) = self.host.take_speed_toast() {

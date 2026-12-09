@@ -19,7 +19,7 @@
 //! Every other mod can be selected and counts in the score multiplier shown, but changes nothing in the game ([`unwired`] lists them so
 //! the app can say so).
 
-use osu_lazer::mod_select::model::{rate_of, Mod, ModDef, SettingValue};
+use osu_lazer::mod_select::model::{check_compatible_set, rate_of, Mod, ModDef, SettingValue};
 use osu_menu::{MapModOptions, Override, PlayOptions, RandomOptions, TargetPracticeOptions};
 
 // `osu_menu::options::SPEED_MIN/MAX` (not exported by osu-menu)
@@ -257,6 +257,24 @@ pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
     mods
 }
 
+/// The options with autoplay on, as a Ctrl+Enter start has them.
+///
+/// lazer: osu.Game/Screens/Select/SoloSongSelect.cs SoloSongSelect.OnStart: the autoplay mod is appended to the
+/// selected mods; if that set is not compatible, the incompatible mods come out and autoplay is appended again.
+/// Only this play gets it: the selection the next song select shows is unchanged (lazer's `revertMods` on resuming).
+pub fn autoplay_options(options: &PlayOptions) -> PlayOptions {
+    let mut mods: Vec<Mod> = mods_from_options(options).into_iter().filter(|m| m.def.acronym != "AT").collect();
+    let at = Mod::new(ModDef::find("AT").expect("autoplay is in the mod table"));
+    mods.push(at.clone());
+    let refs: Vec<&Mod> = mods.iter().collect();
+    if let Some(bad) = check_compatible_set(&refs) {
+        let bad_acronyms: Vec<&str> = bad.iter().map(|&i| mods[i].def.acronym).collect();
+        mods.retain(|m| !bad_acronyms.contains(&m.def.acronym));
+        mods.push(at);
+    }
+    options_from_mods(&mods)
+}
+
 /// The selected mods that are out of reach (the Fun mods, greyed out in mod select), by name: a play with one is refused.
 // osu-rs: lazer plays them.
 pub fn unavailable(mods: &[Mod]) -> Vec<&'static str> {
@@ -311,6 +329,19 @@ mod tests {
             assert_eq!(conditions.slider_tail, enabled);
             assert_eq!(mods_from_options(&options)[0].bool("FailOnSliderTail"), enabled);
         }
+    }
+
+    /// lazer: SoloSongSelect.OnStart (Ctrl+Enter): the autoplay mod joins the play's mods; a set that does not allow
+    /// it drops the incompatible mods and keeps autoplay.
+    #[test]
+    fn autoplay_options_adds_autoplay_and_drops_incompatible_mods() {
+        let o = autoplay_options(&options_from_mods(&[m("DT"), m("RX"), m("AP")]));
+        assert!(o.auto && !o.cinema && !o.assist.relax && !o.assist.autopilot, "{o:?}");
+        assert_eq!(o.speed, 1.5);
+        let o = autoplay_options(&options_from_mods(&[m("CN")]));
+        assert!(o.auto && !o.cinema, "{o:?}");
+        let o = autoplay_options(&PlayOptions::default());
+        assert!(o.auto && !o.cinema);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! The game window: joins rules, sound and drawing. See AGENTS.md.
-#![recursion_limit = "256"] // the settings file is one `json!` literal with many keys
+#![recursion_limit = "512"] // the settings file is one `json!` literal with many keys
 
 pub mod anim;
 #[cfg(feature = "memprof")]
@@ -38,6 +38,7 @@ pub mod lazer_field;
 pub mod legacy_flashlight;
 pub mod lazer_flow;
 pub mod mod_presets;
+pub mod own_collections;
 pub mod own_skins;
 pub mod stable;
 pub mod stable_osz;
