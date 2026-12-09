@@ -30,6 +30,7 @@ fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
         pitch_manual: false,
         gate: MusicGate::new(true, 0.0),
         music_load_started: now,
+        pending_music: None,
         pick_at: None,
         first_frame_noted: false,
         first_music_noted: false,

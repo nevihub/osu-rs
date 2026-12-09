@@ -440,3 +440,25 @@ fn closing_the_window_without_the_lazer_main_menu_still_quits_at_once() {
     assert_eq!(menu.exit, Some(Build::Quit));
     crate::scores::import_lazer(Vec::new());
 }
+
+/// The beatmap offset changed on the loader is saved at once (lazer:
+/// `BeatmapOffsetControl.currentChanged` writes `BeatmapInfo.UserSettings.Offset` through
+/// `writeOffsetToBeatmap`), so leaving the loader by Back keeps it.
+#[test]
+fn an_offset_changed_on_the_loader_survives_back() {
+    let fx = fixture();
+    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let mut list = StableMenu::new(&fx.lib);
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    let store_path = fx._dir.path().join("osu-rs").join("beatmap-offsets.json");
+    menu.offset_store = crate::offsets::OffsetStore::open(Some(store_path.clone()));
+    let difficulty = osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 };
+    let options = *menu.list.menu.options();
+    let Ok(Build::Loader(loading)) = menu.screens.play(&osu_menu::PlayRequest { difficulty, options }) else { panic!("a pick asks for the loader") };
+    menu.loader = Some(loading);
+    menu.loader_md5 = fx.md5.clone();
+    menu.loader_action(LoaderAction::Offset(7.5));
+    menu.loader_cancelled(&crate::app::Kit::default());
+    assert_eq!(crate::offsets::OffsetStore::open(Some(store_path)).get(&fx.md5), Some(7.5), "Back kept the offset changed on the loader");
+    crate::scores::import_lazer(Vec::new());
+}

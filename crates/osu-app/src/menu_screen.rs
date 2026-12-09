@@ -313,6 +313,12 @@ impl Preview {
         self.engine = engine;
     }
 
+    /// The preview track is still installed and wanted: a loader that kept it playing (its music was decoded
+    /// off the engine) hands it straight back to song select on Back, filters reopening, no restart.
+    fn still_playing(&self) -> bool {
+        self.engine.is_some() && self.playing.is_some()
+    }
+
     /// Where the music is in the song (ms) while the preview plays: the beat of the carousel follows it.
     fn track_time_ms(&self) -> Option<f64> {
         let e = self.engine.as_ref()?;
@@ -569,6 +575,11 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     last_play: Option<(String, Vec<osu_lazer::results::data::HitEvent>)>,
     /// The beatmap offset the loader's slider was left at (ms), applied by the window's owner when the play starts.
     pub(crate) pending_offset: Option<f64>,
+    /// Our own per-map offsets, kept for the run: the loader's slider writes here the moment it moves
+    /// (lazer writes `BeatmapInfo.UserSettings.Offset` at once), so Back keeps the change.
+    offset_store: crate::offsets::OffsetStore,
+    /// The md5 of the difficulty on the loader now (the key its offset is saved under); empty with no loader.
+    loader_md5: String,
     /// Whether the window has the focus (the loader waits for it before the play starts).
     window_active: bool,
     /// The sound engine the flow screens' samples play on after the preview let go of it.
@@ -638,6 +649,8 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             comparison_worker: results_comparisons::Worker::default(),
             last_play: None,
             pending_offset: None,
+            offset_store: crate::offsets::OffsetStore::open(crate::offsets::OffsetStore::default_path()),
+            loader_md5: String::new(),
             window_active: true,
             flow_engine: None,
             track_history: Vec::new(),
@@ -822,7 +835,12 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                     .or_else(|| crate::menu_images::prepare(&bytes, 600, 120)))
                 .and_then(|px| osu_ui::Texture::from_rgba_large("cover", "beatmap", px, 600, 120, 2.0))
         };
-        let offset = crate::offsets::OffsetStore::open(crate::offsets::OffsetStore::default_path()).get(&md5).unwrap_or(0.0);
+        // The slider starts from the offset in force for the map: ours if saved, else lazer's own per-map
+        // offset (`BeatmapInfo.UserSettings.Offset`, read-only from its library), else 0.
+        let (lazer_offsets, _) = crate::offsets::LazerOffsets::load_cached();
+        // a play may have saved offsets since the menu opened the file
+        self.offset_store.refresh();
+        let offset = crate::offsets::beatmap_offset(&md5, &lazer_offsets, &self.offset_store);
         let values = osu_lazer::player_loader::LoaderSettings {
             dim: f64::from(settings.dim),
             hitsound_volume: f64::from(settings.hitsound),
@@ -865,14 +883,18 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         self.flow_engine = self.preview.engine.clone();
         self.pending_offset = None;
+        self.loader_md5 = md5;
         true
     }
 
     /// The loader pushed the play: the loader is done and the window goes to the play.
     pub(crate) fn loader_started(&mut self) -> Option<(crate::lazer_flow::LoaderRun, f64)> {
-        // lazer: `PlayerLoader.OnSuspending` removes its volume adjustment and its filters
+        // lazer: `PlayerLoader.OnSuspending` stops the track before removing its volume adjustment and its
+        // filters, "to avoid a volume spike": the preview the loader filtered stops first, here.
+        self.preview.suspend();
         crate::track_fx::loader_suspended();
         self.loader = None;
+        self.loader_md5.clear();
         crate::settings::save_now();
         self.flow.take_loader()
     }
@@ -885,10 +907,16 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             println!("flow: loader exiting while song select resumes");
         }
         self.loader = None;
+        self.loader_md5.clear();
         crate::settings::save_now();
-        self.preview.resume(kit.audio.clone());
-        if let Some(d) = self.list.menu.selection() {
-            self.preview.selected(d, true);
+        // lazer: `PlayerLoader.OnExiting`/`ContentOut` — the track never stopped, only its filters reopen
+        // (their events reached `track_fx` with the leaving frame): a preview still installed here simply
+        // carries on under song select. One that was let go (no loader, or a replaced engine) restarts.
+        if !self.preview.still_playing() {
+            self.preview.resume(kit.audio.clone());
+            if let Some(d) = self.list.menu.selection() {
+                self.preview.selected(d, true);
+            }
         }
     }
 
@@ -1080,6 +1108,34 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
     }
 
+    /// Saves the loader's beatmap offset the moment it changes, to our own per-map store: lazer's
+    /// `BeatmapOffsetControl.currentChanged` writes the beatmap's user settings at once (Back cannot lose it).
+    // lazer: BeatmapOffsetControl.cs currentChanged -> writeOffsetToBeatmap (every difficulty of the set
+    // sharing the audio: `AudioEquals` compares the audio file).
+    fn save_loader_offset(&mut self, ms: f64) {
+        if self.loader_md5.is_empty() {
+            return;
+        }
+        let mut targets = vec![self.loader_md5.clone()];
+        if let Some(loading) = self.loader.as_ref()
+            && let Some((set, diff)) = self.lib.difficulty(loading.launch().difficulty)
+        {
+            for d in &set.difficulties {
+                if d.audio_file == diff.audio_file
+                    && let Some(m) = d.md5.as_ref()
+                    && !targets.iter().any(|t| t == m)
+                {
+                    targets.push(m.clone());
+                }
+            }
+        }
+        for md5 in targets {
+            self.offset_store.set_deferred(&md5, ms);
+        }
+        // Written now (one write for the whole set), not when the menu next idles: Back may come at once.
+        self.offset_store.flush();
+    }
+
     fn loader_action(&mut self, a: LoaderAction) {
         match a {
             LoaderAction::Prepare => {
@@ -1101,7 +1157,10 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
             LoaderAction::Sound(s) => self.flow_sample(&s),
-            LoaderAction::Offset(ms) => self.pending_offset = Some(ms),
+            LoaderAction::Offset(ms) => {
+                self.pending_offset = Some(ms);
+                self.save_loader_offset(ms);
+            }
             LoaderAction::OpenGlobalOffset => self.want_options = Some(OptionsTarget::AudioOffset),
             // lazer: PlayerLoader's `volumeAdjustment` on the track and its `lowPassFilter` / `highPassFilter` on the track mixer
             LoaderAction::TrackVolume { value, duration, easing } => crate::track_fx::loader_volume(value, duration, easing),

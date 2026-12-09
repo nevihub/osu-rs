@@ -422,10 +422,10 @@ impl LoaderRun {
                 PlayerLoaderEvent::Background(BackgroundRequest::Brightness { value, duration, easing }) => self.level.go(t, value, duration, easing),
                 PlayerLoaderEvent::TrackVolume { value, duration, easing } => out.push(LoaderAction::TrackVolume { value, duration, easing }),
                 PlayerLoaderEvent::Filters(request) => out.push(LoaderAction::TrackFilter(request)),
-                // shortcut: no track stop here: the menu's preview already let go of the engine when the loader asked for the play to be loaded
-                // (`Build::Load`, the play's own decode takes the one sound engine), where lazer's `Track.Stop()` of `OnSuspending` comes
-                // when the play is pushed, so the loader's music (with its volume fade and filters) goes silent early. Upgrade by keeping the
-                // preview playing during the load, which needs the play's decode to run beside it (more than an hour: engine ownership).
+                // `TrackStop` (`OnSuspending`) needs no action here: the menu stops the preview track in
+                // `loader_started`, before the filters come off (lazer's order), and the prepared play's
+                // music — decoded beside the preview — installs at attach. The events of this same frame
+                // (the volume back at 1, the filters removed) still reach `track_fx` below/above in order.
                 // Blur is taken above; storyboard, combo colour normalisation and the loader's beatmap hit sounds toggle have no live setting in
                 // osu-rs (they stay at what lazer's defaults do); `UserBlocked` needs no host answer. Upgrade with the settings.
                 PlayerLoaderEvent::TrackStop
@@ -806,6 +806,17 @@ impl Flow {
             // Back has already called OnExiting. A failed load has not.
             run.stage.tree.set_clock_time(ClockId(0), now);
             run.screen.exit(&mut run.stage.tree, now);
+            // Back's exit events arrived with its frame; a failed load's are still in the outbox (the
+            // filters reopening over CONTENT_OUT_DURATION, the volume adjustment coming off). The retiring
+            // screen is only drawn now, never framed again, so give them to the track fx here or the
+            // preview would stay muffled under the loader's low-pass.
+            for e in run.screen.take_events() {
+                match e {
+                    PlayerLoaderEvent::Filters(request) => crate::track_fx::loader_filter(request),
+                    PlayerLoaderEvent::TrackVolume { value, duration, easing } => crate::track_fx::loader_volume(value, duration, easing),
+                    _ => {}
+                }
+            }
             let end = now + 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION;
             self.exiting_loader = Some((run, end));
         }

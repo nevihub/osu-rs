@@ -136,6 +136,9 @@ impl LazerOffsets {
 pub struct OffsetStore {
     path: Option<PathBuf>,
     offsets: BTreeMap<String, f64>,
+    /// The values set since the last successful save. A save merges only these over the file as it is now, so two stores
+    /// (the menu's and a play's) never write back each other's old values.
+    pending: BTreeMap<String, f64>,
     /// When the in-memory values last changed without being saved (a key held down changes them every repeat).
     dirty_since: Option<std::time::Instant>,
     /// Failed saves in a row, and when the next try may be (the dirty flag stays set until a save succeeds).
@@ -148,6 +151,23 @@ pub const SAVE_IDLE: std::time::Duration = std::time::Duration::from_millis(500)
 
 /// The longest wait between two tries to save offsets that could not be written.
 pub const MAX_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The offsets in the file at `p` (no file: none). An error when the file exists but cannot be read or parsed.
+fn read_file(p: &Path) -> Result<BTreeMap<String, f64>, String> {
+    let mut offsets = BTreeMap::new();
+    if !p.exists() {
+        return Ok(offsets);
+    }
+    let text = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+    let doc = serde_json::from_str::<serde_json::Value>(&text).map_err(|e| e.to_string())?;
+    let m = doc.get("offsets_ms").and_then(serde_json::Value::as_object).ok_or_else(|| "no \"offsets_ms\" object".to_string())?;
+    for (k, v) in m {
+        if let Some(v) = v.as_f64().filter(|v| v.is_finite()) {
+            offsets.insert(k.to_ascii_lowercase(), v);
+        }
+    }
+    Ok(offsets)
+}
 
 /// Moves a file that cannot be parsed to `<name>.bad` (`.bad-2`, ... when that exists) so a later save does not
 /// destroy it. Returns where it went.
@@ -178,28 +198,27 @@ impl OffsetStore {
     /// does not destroy it.
     pub fn open(path: Option<PathBuf>) -> Self {
         let mut offsets = BTreeMap::new();
-        if let Some(p) = &path
-            && p.exists()
-        {
-            let parsed = std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|text| {
-                let doc = serde_json::from_str::<serde_json::Value>(&text).map_err(|e| e.to_string())?;
-                doc.get("offsets_ms").and_then(serde_json::Value::as_object).cloned().ok_or_else(|| "no \"offsets_ms\" object".to_string())
-            });
-            match parsed {
-                Ok(m) => {
-                    for (k, v) in m {
-                        if let Some(v) = v.as_f64().filter(|v| v.is_finite()) {
-                            offsets.insert(k.to_ascii_lowercase(), v);
-                        }
-                    }
-                }
+        if let Some(p) = &path {
+            match read_file(p) {
+                Ok(m) => offsets = m,
                 Err(why) => match move_aside(p) {
                     Some(to) => crate::diag_warn!("offsets: {} is damaged ({why}); moved to {}, starting empty", p.display(), to.display()),
                     None => crate::diag_warn!("offsets: {} is damaged ({why}) and could not be moved aside", p.display()),
                 },
             }
         }
-        Self { path, offsets, dirty_since: None, failed_saves: 0, retry_at: None }
+        Self { path, offsets, pending: BTreeMap::new(), dirty_since: None, failed_saves: 0, retry_at: None }
+    }
+
+    /// Reads the file again (values another store saved since this one opened), keeping this store's unsaved values over it.
+    /// A file that cannot be read now leaves the values as they are.
+    pub fn refresh(&mut self) {
+        if let Some(p) = &self.path
+            && let Ok(mut m) = read_file(p)
+        {
+            m.extend(self.pending.iter().map(|(k, v)| (k.clone(), *v)));
+            self.offsets = m;
+        }
     }
 
     pub fn get(&self, md5: &str) -> Option<f64> {
@@ -209,6 +228,7 @@ impl OffsetStore {
     /// Sets the offset of a map and saves the file (whole, through a temporary file).
     pub fn set(&mut self, md5: &str, ms: f64) -> Result<(), String> {
         self.offsets.insert(md5.to_ascii_lowercase(), ms);
+        self.pending.insert(md5.to_ascii_lowercase(), ms);
         self.save()
     }
 
@@ -216,6 +236,7 @@ impl OffsetStore {
     /// so a held key does not write the file on every repeat.
     pub fn set_deferred(&mut self, md5: &str, ms: f64) {
         self.offsets.insert(md5.to_ascii_lowercase(), ms);
+        self.pending.insert(md5.to_ascii_lowercase(), ms);
         self.dirty_since = Some(std::time::Instant::now());
     }
 
@@ -258,16 +279,23 @@ impl OffsetStore {
         self.dirty_since.is_some()
     }
 
-    fn save(&self) -> Result<(), String> {
+    /// Writes the file as it is on disk now with this store's unsaved values over it (a file that cannot be read now is
+    /// replaced by this store's values), then forgets the unsaved values.
+    fn save(&mut self) -> Result<(), String> {
         let Some(path) = &self.path else { return Err("no place to save offsets (APPDATA is not set)".into()) };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         }
-        let doc = serde_json::json!({ "schema": 1, "offsets_ms": self.offsets });
+        let mut merged = read_file(path).unwrap_or_else(|_| self.offsets.clone());
+        merged.extend(self.pending.iter().map(|(k, v)| (k.clone(), *v)));
+        let doc = serde_json::json!({ "schema": 1, "offsets_ms": merged });
         let tmp = path.with_extension("json.tmp");
         let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
         std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
+        std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
+        self.offsets = merged;
+        self.pending.clear();
+        Ok(())
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -402,6 +430,30 @@ mod tests {
         store.set_deferred("bb", 3.0);
         drop(store);
         assert_eq!(OffsetStore::open(Some(path)).get("bb"), Some(3.0));
+    }
+
+    #[test]
+    fn two_stores_never_write_back_each_others_old_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("o.json");
+        // the menu's store and a play's store, both opened before either saves
+        let mut menu = OffsetStore::open(Some(path.clone()));
+        let mut play = OffsetStore::open(Some(path.clone()));
+        play.set_deferred("aa", 5.0);
+        play.flush();
+        menu.set_deferred("bb", 7.0);
+        menu.flush();
+        let file = OffsetStore::open(Some(path.clone()));
+        assert_eq!((file.get("aa"), file.get("bb")), (Some(5.0), Some(7.0)), "the menu's save kept the play's value");
+        // and the other way: the play saves after the menu changed a sibling difficulty
+        play.set_deferred("aa", 6.0);
+        play.flush();
+        let file = OffsetStore::open(Some(path.clone()));
+        assert_eq!((file.get("aa"), file.get("bb")), (Some(6.0), Some(7.0)), "the play's save kept the menu's value");
+        // a refresh sees the other store's saves
+        assert_eq!(menu.get("aa"), Some(5.0));
+        menu.refresh();
+        assert_eq!(menu.get("aa"), Some(6.0));
     }
 
     #[test]

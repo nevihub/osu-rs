@@ -139,6 +139,18 @@ fn hud_mod_list(auto: bool, mods: &Mods, extras: &crate::mod_extras::ModExtras) 
     list
 }
 
+/// A play prepared behind the player loader: its music is decoded off the shared engine (the menu preview
+/// keeps playing under the loader's filters, as lazer's `PlayerLoader.prepareNewPlayer` loads the player
+/// beside the preview track) and installed, with the rate, pitch mode and first seek, when the play attaches
+/// and the loader suspends (`PlayerLoader.OnSuspending` stops the preview track).
+struct PendingMusic {
+    music: osu_audio::DecodedMusic,
+    audio_first: f64,
+    rate: f64,
+    mode: SpeedMode,
+    switch_exclusive: bool,
+}
+
 pub(crate) struct App {
     args: Args,
     pf: Playfield,
@@ -164,6 +176,9 @@ pub(crate) struct App {
     gate: MusicGate,
     /// When the music load started, for the line printed when the rest is decoded.
     music_load_started: Instant,
+    /// The music decoded off the engine for the loader, installed at [`App::attach`] (`None` for a play
+    /// started without the loader, whose music is already in the engine).
+    pending_music: Option<PendingMusic>,
     /// The menu pick (or process start) this play began from, for the first-frame line.
     pick_at: Option<Instant>,
     first_frame_noted: bool,
@@ -540,7 +555,11 @@ impl Kit {
 
 /// Makes a play ready to attach to the window. With `from_menu` the end of the map also ends the play (see [`PlayEnd`]).
 /// The sound engine, the skin's hit sounds and the raw input thread come from `kit` (they live for the whole run).
-pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, from_menu: bool, kit: &mut Kit) -> Result<Box<App>, String> {
+/// With `defer_music` (the player loader prepared this play) the engine is left exactly as the menu left it:
+/// the preview keeps playing under the loader's filters and the play's music, rate, pitch mode and exclusive
+/// switch wait for [`App::attach`], when the loader suspends.
+/// lazer: PlayerLoader.cs prepareNewPlayer (loads the player beside the still-playing preview track), OnSuspending.
+pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, from_menu: bool, kit: &mut Kit, defer_music: bool) -> Result<Box<App>, String> {
     let started = Instant::now();
     let audio_bytes = loaded.audio.ok_or("no audio loaded")?;
     // lazer's own volume settings, read only; the flags replace single values; `--mute` silences everything.
@@ -550,14 +569,18 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         if args.mute { s.muted() } else { s }
     };
     // One engine for the run (the menu's preview used it, the device stays open); back to a fresh one's state.
+    // Behind the loader none of that may touch the engine yet (reset pauses it): it all happens at attach.
     let audio = kit.engine(&args)?;
-    crate::session::reset_engine(&audio, &settings);
-    // "Exclusive audio output" is for play only: the device switches now (the menus stay shared).
-    if args.exclusive_in_play && !args.exclusive {
-        let t = Instant::now();
-        match audio.set_exclusive(true) {
-            Ok(_) => println!("audio: exclusive for the play ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
-            Err(e) => crate::session::post_notice(crate::session::exclusive_refused_notice(&e.to_string())),
+    let switch_exclusive = args.exclusive_in_play && !args.exclusive;
+    if !defer_music {
+        crate::session::reset_engine(&audio, &settings);
+        // "Exclusive audio output" is for play only: the device switches now (the menus stay shared).
+        if switch_exclusive {
+            let t = Instant::now();
+            match audio.set_exclusive(true) {
+                Ok(_) => println!("audio: exclusive for the play ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
+                Err(e) => crate::session::post_notice(crate::session::exclusive_refused_notice(&e.to_string())),
+            }
         }
     }
     // Watch mode is a perfect play through the real judge: the same score, health and sounds as a flawless player.
@@ -592,18 +615,31 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let audio_first = offsets.audio_time(first, rate);
     // The track is decoded from where the play starts: the first seconds are there when this returns, the rest is
     // decoded behind them on a worker (a seek to a part not decoded yet waits for it, see `App::audio_seek`).
+    // Behind the loader the decode stays off the engine (the preview keeps playing); attach installs it.
     let music_load_started = Instant::now();
-    let info = audio.load_music_streaming(audio_bytes, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?;
+    let mut pending_music: Option<PendingMusic> = None;
+    let (music_complete, music_ms) = if defer_music {
+        let music = audio.decode_music_streaming(audio_bytes, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?;
+        let (complete, duration_ms) = (music.is_complete(), music.duration_ms());
+        pending_music = Some(PendingMusic { music, audio_first: audio_first.max(0.0), rate, mode: args.extras.speed_mode(rate), switch_exclusive });
+        (complete, duration_ms)
+    } else {
+        let info = audio.load_music_streaming(audio_bytes, audio_first.max(0.0)).map_err(|e| format!("the map's audio cannot be played: {e}"))?;
+        (info.complete, info.duration_ms)
+    };
     println!(
-        "music: streamed load from {:.1} s, head ready in {:.1} ms ({}; length {}{:.1} s)",
+        "music: streamed load from {:.1} s, head ready in {:.1} ms ({}; length {}{:.1} s){}",
         audio_first.max(0.0) / 1000.0,
         music_load_started.elapsed().as_secs_f64() * 1000.0,
-        if info.complete { "complete" } else { "rest decoding" },
-        if info.complete { "" } else { "about " },
-        info.duration_ms / 1000.0
+        if music_complete { "complete" } else { "rest decoding" },
+        if music_complete { "" } else { "about " },
+        music_ms / 1000.0,
+        if defer_music { " (decoded beside the preview, installed when the play starts)" } else { "" }
     );
     // The effects bus stays at 1: the hit sound volume (and lazer's effect volume for the combo break) is in each cue.
-    audio.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
+    if !defer_music {
+        audio.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
+    }
     println!(
         "volumes: master {:.2}, music {:.2}, hit sounds {:.2}, effects {:.2}, positional {:.2}, map's own hit sounds {}{}",
         settings.master,
@@ -705,18 +741,29 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let (mods, mouse_buttons) = (args.mods, !(args.no_mouse_buttons || crate::settings::current().disable_mouse_buttons));
     let mod_list = hud_mod_list(args.auto, &mods, &args.extras);
     let mut judge: Box<dyn Judging> = Box::new(play_mode);
-    audio.set_rate(rate);
+    // Behind the loader the preview keeps the engine's rate and position: the play's rate, pitch
+    // mode and first seek happen at attach with its music.
+    if !defer_music {
+        audio.set_rate(rate);
+    }
     // lazer: Nightcore and Daycore change the pitch, Double Time and Half Time with "Adjust pitch" follow the speed
     let music_mode = args.extras.speed_mode(rate);
-    let pitch_kept = match audio.set_speed_mode(music_mode) {
-        Ok(()) => music_mode == SpeedMode::PreservePitch,
-        Err(e) => {
-            crate::diag_warn!("osu-app: the music pitch mode {music_mode:?} was not set: {e}");
-            audio.speed_mode() == SpeedMode::PreservePitch
+    let pitch_kept = if defer_music {
+        // Provisional: `install_pending_music` sets it for real when the mode is applied at attach.
+        music_mode == SpeedMode::PreservePitch
+    } else {
+        match audio.set_speed_mode(music_mode) {
+            Ok(()) => music_mode == SpeedMode::PreservePitch,
+            Err(e) => {
+                crate::diag_warn!("osu-app: the music pitch mode {music_mode:?} was not set: {e}");
+                audio.speed_mode() == SpeedMode::PreservePitch
+            }
         }
     };
     judge.set_rate(rate);
-    audio.seek(audio_first);
+    if !defer_music {
+        audio.seek(audio_first);
+    }
     if first > lead_in {
         judge.seek(first);
     }
@@ -767,8 +814,9 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         notice: startup_notice.map(|t: String| (t.into(), Instant::now())),
         pitch_kept,
         pitch_manual: false,
-        gate: MusicGate::new(info.complete, audio_first.max(0.0)),
+        gate: MusicGate::new(music_complete, audio_first.max(0.0)),
         music_load_started,
+        pending_music,
         pick_at: kit.pick_at.take(),
         first_frame_noted: false,
         first_music_noted: false,
@@ -804,7 +852,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         ctrl: false,
         replay_menus: None,
         replay_message,
-        music_ms: info.duration_ms,
+        music_ms,
         prewarm,
         skin_failed: false,
         result_shown: false,
@@ -2921,7 +2969,12 @@ impl App {
             p.stop_all(&self.audio);
         }
         stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
-        self.audio.pause();
+        // A loader-prepared play that never installed its music never touched the engine's music: what is
+        // playing is the menu preview, which Back hands straight back to song select (lazer: `ContentOut`
+        // only reopens the loader's filters). An installed play pauses as before.
+        if self.pending_music.is_none() {
+            self.audio.pause();
+        }
         self.release(kit);
     }
 
@@ -2933,6 +2986,33 @@ impl App {
     /// The error that stopped the play at its start, if there was one.
     pub(crate) fn take_failure(&mut self) -> Option<String> {
         self.failed.take()
+    }
+
+    /// Puts the loader-decoded music into the engine with everything `new_play` deferred for it: the exclusive
+    /// switch, a fresh engine's state, the play's rate and pitch mode, and the first seek. The preview track
+    /// was already stopped by the menu (`PlayerLoader.OnSuspending` stops it before its filters come off).
+    // lazer: PlayerLoader.cs OnSuspending (Track.Stop, filters removed) as the prepared Player takes over.
+    fn install_pending_music(&mut self, pending: PendingMusic) -> Result<(), String> {
+        if pending.switch_exclusive {
+            let t = Instant::now();
+            match self.audio.set_exclusive(true) {
+                Ok(_) => println!("audio: exclusive for the play ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
+                Err(e) => crate::session::post_notice(crate::session::exclusive_refused_notice(&e.to_string())),
+            }
+        }
+        crate::session::reset_engine(&self.audio, &self.settings);
+        self.audio.install_music(pending.music).map_err(|e| format!("the map's audio cannot be played: {e}"))?;
+        self.audio.set_rate(pending.rate);
+        self.pitch_kept = match self.audio.set_speed_mode(pending.mode) {
+            Ok(()) => pending.mode == SpeedMode::PreservePitch,
+            Err(e) => {
+                crate::diag_warn!("osu-app: the music pitch mode {:?} was not set: {e}", pending.mode);
+                self.audio.speed_mode() == SpeedMode::PreservePitch
+            }
+        };
+        self.audio.seek(pending.audio_first);
+        self.clock = self.audio.clock();
+        Ok(())
     }
 
     /// Takes over the window and its renderer and starts the play. The pictures in `kit` are used if they are there
@@ -3070,6 +3150,15 @@ impl App {
         // lazer: Player.StartGameplay starts at MasterGameplayClockContainer.StartTime, with its normal lead-in.
         // A forced practice start skips that lead-in. Hold its clock and inputs until a visible frame is submitted.
         self.practice_entry.holding &= self.lazer_results();
+        // The loader is gone (the menu stopped the preview track as it suspended): the play's own music,
+        // decoded beside it, takes the engine now.
+        if let Some(pending) = self.pending_music.take()
+            && let Err(e) = self.install_pending_music(pending)
+        {
+            // The window and renderer are already in `self`: the owner takes them back with `detach`, as for
+            // a skin that cannot be drawn above.
+            return Err(e);
+        }
         if !self.practice_entry.holding && !self.gate.waiting() {
             self.audio.play();
         }

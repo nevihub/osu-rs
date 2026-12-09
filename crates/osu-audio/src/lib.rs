@@ -818,10 +818,22 @@ impl AudioEngine {
     /// decodes from there (a few ms: [`seek`](Self::seek) waits for it), and the samples are the same as a full
     /// decode's. Like osu!lazer's `TrackBass`, which streams from the file and holds no decoded music.
     pub fn load_music_streaming(&self, bytes: Vec<u8>, start_ms: f64) -> Result<MusicInfo, AudioError> {
+        let music = self.decode_music_streaming(bytes, start_ms)?;
+        self.install_music(music)
+    }
+
+    /// Like [`load_music_streaming`](Self::load_music_streaming) but decodes without installing: the engine's
+    /// current music (the menu preview under the player loader) keeps playing untouched, and the caller
+    /// installs the result later with [`install_music`](Self::install_music). The head from `start_ms` is
+    /// decoded before this returns ([`STREAM_HEAD_MS`]); the rest fills in behind it, exactly as a streamed
+    /// load's does, whether or not it is installed yet (the decode worker ends when the result is dropped).
+    // lazer: PlayerLoader.prepareNewPlayer loads the Player (its track decoded) while the preview track keeps
+    // playing under the loader's filters; the player's track takes over when the loader suspends.
+    pub fn decode_music_streaming(&self, bytes: Vec<u8>, start_ms: f64) -> Result<DecodedMusic, AudioError> {
         let bytes_len = bytes.len();
         let plan = Plan { gapless: self.cfg.gapless, start_ms: Some(start_ms.max(0.0)), max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
         let loaded = load_streaming(&Bytes::new(bytes), plan, false, STREAM_HEAD_MS, &|| false)?;
-        self.install_loaded(loaded, None, bytes_len)
+        Ok(DecodedMusic { buffer: loaded.buffer, info: loaded.info, max_ms: None, bytes_len })
     }
 
     /// For a song preview: decodes the track from `start_ms` on a worker thread and returns once `head_ms` of
@@ -2617,6 +2629,35 @@ mod tests {
         let (engine, _dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(0));
         let info = engine.load_music(bytes).expect("loads");
         assert!((info.duration_ms - 20_000.0).abs() < 1.0);
+    }
+
+    /// The player loader's play is decoded while the menu preview keeps playing on the same engine
+    /// (lazer: `PlayerLoader.prepareNewPlayer` loads the player beside the filtered preview track):
+    /// decoding alone must not touch what is playing; installing later takes over, paused at 0.
+    #[test]
+    fn a_streamed_decode_installs_later_without_disturbing_the_engine() {
+        let (engine, _dev) = AudioEngine::new_fake(AudioConfig::default(), fake_cfg(0));
+        engine.load_music(sine_wav(44_100, 440.0, 30)).expect("preview loads");
+        engine.play();
+        let music = engine.decode_music_streaming(sine_wav(44_100, 880.0, 20), 5_000.0).expect("streamed decode");
+        assert!(music.duration_ms() > 0.0, "a length is decoded, got {}", music.duration_ms());
+        // Decoding alone changed nothing: the preview is still the music on the engine, still playing.
+        assert!(engine.is_playing(), "the preview keeps playing");
+        let progress = engine.music_progress().expect("the preview is still installed");
+        assert!((progress.duration_ms - 30_000.0).abs() < 1.0, "still the 30 s preview, got {}", progress.duration_ms);
+        // Installing (the loader suspends) takes over, paused at the segment's start.
+        engine.install_music(music).expect("installs");
+        assert!(!engine.is_playing(), "installed paused, as load_music_streaming leaves it");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let p = engine.music_progress().expect("the new track is installed");
+            if p.complete {
+                assert!((p.duration_ms - 20_000.0).abs() < 1.0, "the whole 20 s track, got {}", p.duration_ms);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the streamed decode finishes");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Frequency of a signal from its rising zero crossings (left channel of interleaved stereo).
