@@ -180,7 +180,7 @@ fn a_note_hit_at_the_right_audio_time_has_offset_zero_at_any_rate() {
 
 // ---- the sound director after a stall ----
 
-fn skin_names(samples: &Value) -> std::collections::BTreeSet<String> {
+pub(crate) fn skin_names(samples: &Value) -> std::collections::BTreeSet<String> {
     let base = |n: &str| n.strip_prefix("Gameplay/").unwrap_or(n).to_string();
     let mut names = std::collections::BTreeSet::new();
     let mut add = |s: &Value| {

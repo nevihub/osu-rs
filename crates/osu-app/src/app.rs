@@ -1537,7 +1537,7 @@ impl App {
         if code == keys.pause {
             // lazer: HoldButton.OnPressed: with `AlwaysRequireHoldingForPause` the pause waits for `UIHoldActivationDelay` (BeginConfirm), else it is
             // at once (Confirm). Held down, a repeat does not start over.
-            if crate::settings::require_hold() && live {
+            if live && crate::play_keys::pause_key_action(crate::settings::require_hold()) == crate::play_keys::PauseKeyAction::BeginHold {
                 if !repeat {
                     self.pause_hold.press(self.clock_ms());
                 }
@@ -1815,11 +1815,12 @@ impl App {
                     return;
                 }
             };
-            // lazer: OsuSetting.ReplaySettingsOverlay defaults to true
-            self.replay_menus = Some(crate::lazer_replay::ReplayMenus::new(fonts, &assets, [w as f32, h as f32], message, true));
+            // lazer: OsuSetting.ReplaySettingsOverlay
+            self.replay_menus = Some(crate::lazer_replay::ReplayMenus::new(fonts, &assets, [w as f32, h as f32], message, crate::settings::replay_overlay()));
         }
         let Some(mut m) = self.replay_menus.take() else { return };
         m.sync(self.rate, self.paused);
+        m.set_settings_visible(crate::settings::replay_overlay());
         let events = m.frame(self.lazer_hud.as_ref().and_then(|h| h.top_right_bottom()));
         self.replay_menus = Some(m);
         if self.screen != PlayPhase::Play {

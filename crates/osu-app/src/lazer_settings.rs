@@ -140,6 +140,7 @@ pub fn apply_change_with_devices(
             "fade_playfield" => s.fade_playfield = *v,
             "show_hold_button" => s.show_hold_button = *v,
             "key_overlay" => s.key_overlay = *v,
+            "replay_overlay" => s.replay_overlay = *v,
             "snaking_in" => s.snaking_in = *v,
             "snaking_out" => s.snaking_out = *v,
             "hit_animations" => s.hit_animations = *v,
@@ -318,6 +319,7 @@ pub fn load_model_with_devices(
     m.num("scaling_dim").set_silent(s.scaling_dim as f64);
     m.flag("show_hold_button").set_silent(s.show_hold_button);
     m.flag("key_overlay").set_silent(s.key_overlay);
+    m.flag("replay_overlay").set_silent(s.replay_overlay);
     m.flag("snaking_in").set_silent(s.snaking_in);
     m.flag("snaking_out").set_silent(s.snaking_out);
     m.flag("hit_animations").set_silent(s.hit_animations);
@@ -1237,6 +1239,30 @@ mod tests {
         let old = Settings::from_json(&serde_json::json!({"volume_master": 0.5}), &Settings::default());
         assert!(old.key_overlay, "saved settings without the key take the new default");
         assert!(!model_for(&back).0.flag("key_overlay").get());
+    }
+
+    /// `OsuSetting.ReplaySettingsOverlay` (default on): its panel row is live, the choice is saved under its own key, and the replay's overlay
+    /// follows it (the overlay's fade is compared against lazer in osu-lazer's `replay_overlay.rs`).
+    #[test]
+    fn the_replay_settings_overlay_setting_is_wired() {
+        let s = Settings::default();
+        assert!(s.replay_overlay);
+        let (m, skins, frames) = model_for(&s);
+        let f = m.flag("replay_overlay");
+        assert!(f.get() && !f.disabled.get());
+        assert!(f.set(false));
+        let mut s2 = s.clone();
+        for c in m.take_changes() {
+            assert!(apply_change(&mut s2, &c, &skins, &frames));
+        }
+        assert!(!s2.replay_overlay);
+        let json = s2.to_json();
+        assert_eq!(json["replay_settings_overlay"], false);
+        let back = Settings::from_json(&json, &Settings::default());
+        assert!(!back.replay_overlay, "the choice is saved");
+        assert!(!model_for(&back).0.flag("replay_overlay").get());
+        let old = Settings::from_json(&serde_json::json!({"volume_master": 0.5}), &Settings::default());
+        assert!(old.replay_overlay, "saved settings without the key take lazer's default");
     }
 
     /// A control of a feature osu-rs lacks shows disabled and cannot change anything.

@@ -133,3 +133,100 @@ fn leaderboard_off_hides_the_score_as_in_lazer() {
 fn a_leaderboard_that_ignores_the_setting_fails_the_off_compare() {
     check_leaderboard("fail-leaderboard-off.json", true);
 }
+
+// ---- Score display mode ----------------------------------------------------------------------------------------------------------------
+
+/// The score counter in each snapshot of `reference/golden/score-display/{standardised,classic}.json`: (time, current, text, wireframe). Made with
+/// `ui-tree player --only-present --max-depth 1 --step-ms 4 --skin argon --size 1920x1080 --map reference/maps/linear.osu --times
+/// 3000,12000,16000,20000,30000 --setting ScoreDisplayMode=Standardised|Classic` (the probe's `score_counter`; each captured twice, identical but
+/// for `wall_ms`). `current` is the display score the counter was given by `ScoreProcessor.GetDisplayScore(mode)`; the counter rolls to it, so
+/// the text equals it only where it has settled (30000 ms).
+fn golden_score_counter(file: &str) -> Option<Vec<(f64, i64, String, usize)>> {
+    let path = root().join("reference/golden/score-display").join(file);
+    if !path.exists() {
+        skipped!("{} is missing", path.display());
+        return None;
+    }
+    let g: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("golden")).expect("golden json");
+    Some(
+        g["snapshots"]
+            .as_array()
+            .expect("snapshots")
+            .iter()
+            .map(|s| {
+                let c = &s["player"]["score_counter"];
+                assert_eq!(c["type"], "ArgonScoreCounter");
+                (s["time"].as_f64().expect("time"), c["current"].as_i64().expect("current"), c["text"].as_str().expect("text").to_string(), c["wireframe"].as_str().expect("wireframe").len())
+            })
+            .collect(),
+    )
+}
+
+/// Ours: an Argon HUD in the given mode, fed a standardised and a classic score (as `HudState` carries both), run for 2 s; what its counter
+/// shows. `None` without `.assets/lazer`.
+fn ours_score_counter(classic: bool, total: i64, classic_score: i64) -> Option<(String, usize)> {
+    use osu_lazer::hud::fonts::CounterFonts;
+    use osu_lazer::hud::{overlay, Hud, HudFrame, HudSetup, HudSkin, HudState};
+    let assets = root().join(".assets/lazer");
+    let (Ok(fonts), Ok(counter_fonts)) = (osu_lazer::results::slice::try_load_results_fonts(&assets), CounterFonts::load(&assets)) else {
+        skipped!(".assets/lazer has no fonts or counter textures");
+        return None;
+    };
+    let mut tree = Tree::new();
+    tree.set_fonts(fonts);
+    let stores = osu_lazer::hud::counter_text::CounterStores { text: tree.add_font_store(counter_fonts.text), wireframes: tree.add_font_store(counter_fonts.wireframes) };
+    let r = tree.root();
+    tree.set_size(r, v2(1366.0, 768.0));
+    let content = tree.add(r, Kind::Container);
+    let clock = tree.add_clock(0.0);
+    let textures = HudTextures::load(&assets);
+    let mut hud = Hud::new(&mut tree, content, overlay::HudConfig { skin: HudSkin::Argon, setup: HudSetup::default(), counter_stores: stores, textures, clock, playfield_skin_layer: (v2(0.0, 0.0), v2(1366.0, 768.0)), legacy: None });
+    hud.set_score_display_classic(&mut tree, classic);
+    let state = HudState { total_score: total, classic_score, ..HudState::default() };
+    let mut t = -4.0;
+    while t < 2000.0 {
+        t += 4.0;
+        tree.set_clock_time(clock, t);
+        hud.frame(&mut tree, &HudFrame { time: t, state, cursor: Vec2::ZERO, judgements: &[] });
+    }
+    hud.argon_score_text(&tree)
+}
+
+/// Row "Setting: Score display mode": lazer's HUD shows `GetDisplayScore(mode)` in the counter and pads its wireframe to 6 digits (Standardised)
+/// or 8 (Classic). Fed the two goldens' scores, ours shows the same text and wireframe in each mode.
+fn check_score_mode(classic: bool) {
+    let (Some(std_g), Some(cl_g)) = (golden_score_counter("standardised.json"), golden_score_counter("classic.json")) else { return };
+    let want = if classic { &cl_g } else { &std_g };
+    // the last snapshot is the settled one
+    let (_, std_now, _, _) = std_g.last().expect("a snapshot");
+    let (_, cl_now, _, _) = cl_g.last().expect("a snapshot");
+    assert!(*cl_now > *std_now, "the classic score is the larger one at this point of the play");
+    let (_, _, text, wire) = want.last().expect("a snapshot");
+    let Some((ours_text, ours_wire)) = ours_score_counter(classic, *std_now, *cl_now) else { return };
+    assert_eq!(&ours_text, text, "score text (classic={classic})");
+    assert_eq!(ours_wire, *wire, "wireframe digits (classic={classic})");
+    // before the first hit: "0" over a 6 or 8 digit wireframe
+    let (_, _, text0, wire0) = &want[0];
+    let Some((zero_text, zero_wire)) = ours_score_counter(classic, 0, 0) else { return };
+    assert_eq!((&zero_text, zero_wire), (text0, *wire0), "score text and wireframe at 0 (classic={classic})");
+}
+
+#[test]
+fn score_display_standardised_shows_the_standardised_score_as_in_lazer() {
+    check_score_mode(false);
+}
+
+#[test]
+fn score_display_classic_shows_the_classic_score_as_in_lazer() {
+    check_score_mode(true);
+}
+
+/// Planted fault, kept as a test: a counter that ignores the mode fails the classic compare.
+#[test]
+#[should_panic(expected = "classic=true")]
+fn a_counter_that_ignores_the_mode_fails_the_classic_compare() {
+    let (Some(std_g), Some(cl_g)) = (golden_score_counter("standardised.json"), golden_score_counter("classic.json")) else { return };
+    let Some((text, wire)) = ours_score_counter(false, std_g.last().expect("a snapshot").1, cl_g.last().expect("a snapshot").1) else { return };
+    let (_, _, want_text, want_wire) = cl_g.last().expect("a snapshot");
+    assert_eq!((&text, wire), (want_text, *want_wire), "classic=true: the counter in Standardised mode against lazer's Classic");
+}

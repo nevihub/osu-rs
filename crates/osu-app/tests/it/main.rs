@@ -39,3 +39,5 @@ mod watch_mode;
 
 #[path = "../common/mod.rs"]
 mod common;
+mod require_hold;
+mod combo_break_sound;

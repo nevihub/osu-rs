@@ -95,7 +95,7 @@ namespace LazerOracle
                 {
                     "on" or "true" => true,
                     "off" or "false" => false,
-                    _ => float.Parse(value, inv),
+                    _ => float.TryParse(value, System.Globalization.NumberStyles.Float, inv, out float f) ? f : value,
                 };
 
                 if (name.StartsWith("osu:", StringComparison.OrdinalIgnoreCase))
@@ -111,7 +111,14 @@ namespace LazerOracle
                 else
                 {
                     var setting = Enum.Parse<OsuSetting>(name, true);
-                    if (typed is bool b) config.SetValue(setting, b); else config.SetValue(setting, (float)typed);
+                    // an enum setting is named by its member: ScoreDisplayMode=Classic
+                    if (typed is string e)
+                    {
+                        if (setting != OsuSetting.ScoreDisplayMode) throw new ArgumentException($"--setting {name}={e}: no enum parser for this setting.");
+                        config.SetValue(setting, Enum.Parse<osu.Game.Rulesets.Scoring.ScoringMode>(e, true));
+                    }
+                    else if (typed is bool b) config.SetValue(setting, b);
+                    else config.SetValue(setting, (float)typed);
                 }
             }
         }

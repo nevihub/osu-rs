@@ -136,3 +136,67 @@ fn rate_slider_reports_a_change_once_and_host_writes_are_silent() {
     frame(&mut tree, &mut input, &mut ov, 48.0, &[]);
     assert!(ov.take_events().is_empty());
 }
+
+/// The types of the present nodes of lazer's `ReplayOverlay` subtree down to three levels (an alpha-0 node hides everything under it), per
+/// snapshot of an oracle golden (`ui-tree player --only-present --step-ms 4 --skin argon --size 1920x1080 --map reference/maps/linear.osu
+/// --times 1400,1600`, plus `--setting ReplaySettingsOverlay=on|off`: `reference/golden/replay-overlay/{on,off}.json`; each captured twice,
+/// identical but for `wall_ms`). Deeper levels are the drawer's own widgets, compared elsewhere.
+fn golden_overlay_types(file: &str) -> Option<Vec<Vec<String>>> {
+    let path = crate::common::root().join("reference/golden/replay-overlay").join(file);
+    if !path.exists() {
+        skipped!("{} is missing", path.display());
+        return None;
+    }
+    let g: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).expect("golden")).expect("golden json");
+    Some(
+        g["snapshots"]
+            .as_array()
+            .expect("snapshots")
+            .iter()
+            .map(|snap| {
+                let nodes = snap["nodes"].as_array().expect("nodes");
+                let head = nodes.iter().find(|n| n["type"] == "ReplayOverlay").expect("a ReplayOverlay")["path"].as_str().expect("path").to_string();
+                let under = |p: &str| p == head || p.starts_with(&format!("{head}."));
+                nodes
+                    .iter()
+                    .filter(|n| n["path"].as_str().is_some_and(|p| under(p) && p.matches('.').count() - head.matches('.').count() <= 3))
+                    .map(|n| n["type"].as_str().expect("type").to_string())
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// Ours with `OsuSetting.ReplaySettingsOverlay` as given: the same list once the overlay's 200 ms fade is over.
+fn ours_overlay_types(configured: bool) -> Vec<String> {
+    let mut tree = Tree::new();
+    let mut input = InputManager::new();
+    let root = tree.root();
+    tree.set_size(root, v2(W, H));
+    let msg = ReplayMessage { username: "autoplay".into(), title: "Artist - Title [Insane]".into(), date: played_on_text(2026, 12, 4, 12, 0, false) };
+    let mut ov = ReplayOverlay::new(&mut tree, &mut input, root, &ReplayGlyphs::default(), &msg, configured);
+    for i in 0..60 {
+        frame(&mut tree, &mut input, &mut ov, i as f64 * 16.0, &[]);
+    }
+    let head = crate::common::present_nodes(&tree, ov.root);
+    head.iter().filter(|n| n["path"].as_str().expect("path").matches('.').count() <= 3).map(|n| n["type"].as_str().expect("type").to_string()).collect()
+}
+
+/// `ReplayOverlay.updateVisibility`: with the setting off the content (message and drawer) fades out and nothing under it is present.
+#[test]
+fn the_replay_settings_overlay_setting_matches_lazer_on_and_off() {
+    let (Some(on), Some(off)) = (golden_overlay_types("on.json"), golden_overlay_types("off.json")) else { return };
+    assert!(on.iter().all(|t| *t == on[0]) && off.iter().all(|t| *t == off[0]), "the golden changes between snapshots");
+    assert_eq!(off[0], ["ReplayOverlay"]);
+    assert_eq!(ours_overlay_types(false), off[0], "ours with the setting off");
+    assert_eq!(on[0][..5], ["ReplayOverlay", "Container", "Container", "ScrollingMessage", "ReplaySettingsOverlay"]);
+    assert_eq!(ours_overlay_types(true), on[0], "ours with the setting on");
+}
+
+/// Planted fault, kept as a test: an overlay that ignores the setting (built hidden for a lazer that shows it) fails the on compare.
+#[test]
+#[should_panic(expected = "ours with the setting on")]
+fn an_overlay_that_ignores_the_setting_fails_the_on_compare() {
+    let Some(on) = golden_overlay_types("on.json") else { return };
+    assert_eq!(ours_overlay_types(false), on[0], "ours with the setting on");
+}

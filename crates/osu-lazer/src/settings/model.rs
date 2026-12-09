@@ -304,8 +304,8 @@ pub const FLAGS: &[FlagSpec] = &[
     // BeatmapSkinProvidingContainer: the map's own hit sound files
     flag_spec("beatmap_hitsounds", true, true),
     flag_spec("storyboard", true, false),
-    // the HUD's options are fixed at lazer's defaults
-    flag_spec("replay_overlay", true, false),
+    // lazer: `OsuSetting.ReplaySettingsOverlay`: the replay's playback drawer
+    flag_spec("replay_overlay", true, true),
     // lazer: `OsuSetting.KeyOverlay` (default off in lazer; osu-rs's default is on, the player's choice): the key counter shows in every play
     flag_spec("key_overlay", true, true),
     flag_spec("leaderboard", true, true),

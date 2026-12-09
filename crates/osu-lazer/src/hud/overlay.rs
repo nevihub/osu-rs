@@ -679,6 +679,14 @@ impl Hud {
         }
     }
 
+    /// What the Argon score counter shows now: its text and the length of its wireframe (`None` in the other skins). For the settings checks.
+    pub fn argon_score_text(&self, tree: &Tree) -> Option<(String, usize)> {
+        match &self.parts {
+            Parts::Argon(a) => Some((tree.node(a.score.text.text).text.as_ref().map(|t| t.text.clone()).unwrap_or_default(), a.score.text.wireframe_len())),
+            _ => None,
+        }
+    }
+
     // lazer: HUDOverlay.cs HUDOverlay.load / LoadComplete
     pub fn update_entry_fade(&self, tree: &mut Tree, elapsed_ms: f64) {
         let alpha = Easing::OutQuint.apply((elapsed_ms / FADE_DURATION).clamp(0.0, 1.0)) as f32;

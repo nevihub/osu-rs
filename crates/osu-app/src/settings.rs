@@ -235,6 +235,8 @@ pub struct Settings {
     pub show_hold_button: bool,
     /// lazer: `OsuSetting.KeyOverlay` (lazer's default is off; osu-rs's is on, the player's choice): the HUD's key counter shows in every play, not only a replay.
     pub key_overlay: bool,
+    /// lazer: `OsuSetting.ReplaySettingsOverlay` (default on): the replay's playback settings drawer shows; Ctrl+H toggles it.
+    pub replay_overlay: bool,
     /// How long a hold-to-confirm button is held, in ms (lazer: `UIHoldActivationDelay`, default 200).
     pub hold_delay: f64,
     /// The "welcome" voice of the intro (lazer: `MenuVoice`, default on).
@@ -374,6 +376,7 @@ impl Default for Settings {
             scaling_dim: 0.9,
             show_hold_button: false,
             key_overlay: true,
+            replay_overlay: true,
             menu_voice: true,
             menu_music: true,
             gameplay_leaderboard: true,
@@ -483,6 +486,7 @@ impl Settings {
             "scaling_background_dim": self.scaling_dim,
             "always_show_hold_for_menu_button": self.show_hold_button,
             "key_overlay": self.key_overlay,
+            "replay_settings_overlay": self.replay_overlay,
             "menu_voice": self.menu_voice,
             "menu_music": self.menu_music,
             "gameplay_leaderboard": self.gameplay_leaderboard,
@@ -641,6 +645,9 @@ impl Settings {
         }
         if let Some(b) = v.get("key_overlay").and_then(Value::as_bool) {
             s.key_overlay = b;
+        }
+        if let Some(b) = v.get("replay_settings_overlay").and_then(Value::as_bool) {
+            s.replay_overlay = b;
         }
         if let Some(x) = f("ui_hold_activation_delay") {
             s.hold_delay = clamp(x, 0.0, 500.0);
@@ -1027,6 +1034,7 @@ static REQUIRE_HOLD: AtomicBool = AtomicBool::new(false);
 static MOUSE_DISABLE_WHEEL: AtomicBool = AtomicBool::new(false);
 static SHOW_HOLD_BUTTON: AtomicBool = AtomicBool::new(false);
 static KEY_OVERLAY: AtomicBool = AtomicBool::new(true);
+static REPLAY_OVERLAY: AtomicBool = AtomicBool::new(true);
 static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
 static FADE_PLAYFIELD: AtomicBool = AtomicBool::new(true);
 static PLAYFIELD_BORDER: AtomicU32 = AtomicU32::new(0);
@@ -1078,6 +1086,7 @@ fn publish(s: &Settings) {
     MOUSE_DISABLE_WHEEL.store(s.mouse_disable_wheel, Ordering::Relaxed);
     SHOW_HOLD_BUTTON.store(s.show_hold_button, Ordering::Relaxed);
     KEY_OVERLAY.store(s.key_overlay, Ordering::Relaxed);
+    REPLAY_OVERLAY.store(s.replay_overlay, Ordering::Relaxed);
     BEATMAP_COLOURS.store(s.beatmap_colours, Ordering::Relaxed);
     BEATMAP_SKINS.store(s.beatmap_skins, Ordering::Relaxed);
     FADE_PLAYFIELD.store(s.fade_playfield, Ordering::Relaxed);
@@ -1420,6 +1429,12 @@ pub fn beatmap_skins() -> bool {
 pub fn key_overlay() -> bool {
     let _ = cell();
     KEY_OVERLAY.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuSetting.ReplaySettingsOverlay` (default on): the replay's settings drawer shows.
+pub fn replay_overlay() -> bool {
+    let _ = cell();
+    REPLAY_OVERLAY.load(Ordering::Relaxed)
 }
 
 /// lazer: `AlwaysShowHoldForMenuButton`

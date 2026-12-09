@@ -58,6 +58,22 @@ namespace LazerOracle
                 text += ", \"flashlight\": {\"size\": [" + num(size.X) + ", " + num(size.Y) + "], \"position\": [" + num(position.X) + ", " + num(position.Y) + "], \"dim\": " + num(dim) + "}";
             }
 
+            // the HUD's score counter (`GameplayScoreCounter`): the display score it was given (`GetDisplayScore(ScoreDisplayMode)`), the digits
+            // `ScoreDisplayMode` requires, the count it shows now (a rolling counter, so `current` is where it ends up) and, for the Argon one, its
+            // text and wireframe
+            osu.Game.Graphics.UserInterface.ScoreCounter? scoreCounter = null;
+            UiTreeDump.Visit(player, d => { if (scoreCounter == null && d is osu.Game.Screens.Play.HUD.GameplayScoreCounter c) scoreCounter = c; });
+            if (scoreCounter != null)
+            {
+                text += ", \"score_counter\": {\"type\": \"" + scoreCounter.GetType().Name + "\", \"required_digits\": " + scoreCounter.RequiredDisplayDigits.Value
+                        + ", \"current\": " + scoreCounter.Current.Value + ", \"displayed\": " + scoreCounter.DisplayedCount;
+                osu.Game.Screens.Play.HUD.ArgonCounterTextComponent? argonText = null;
+                UiTreeDump.Visit(scoreCounter, d => { if (argonText == null && d is osu.Game.Screens.Play.HUD.ArgonCounterTextComponent a) argonText = a; });
+                if (argonText != null)
+                    text += ", \"text\": \"" + argonText.Text + "\", \"wireframe\": \"" + argonText.WireframeTemplate + "\"";
+                text += "}";
+            }
+
             return text + "}";
         }
     }

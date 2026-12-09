@@ -62,9 +62,14 @@ impl ReplayMenus {
         self.inputs.push(Input::MouseButton(b, down));
     }
 
-    /// `GlobalAction.ToggleReplaySettings`
+    /// `GlobalAction.ToggleReplaySettings`: flips `OsuSetting.ReplaySettingsOverlay` itself, as lazer's `ReplayOverlay.OnPressed` does.
     pub fn toggle_settings(&mut self) {
-        self.overlay.toggle_settings();
+        crate::settings::update(|s| s.replay_overlay = !s.replay_overlay);
+    }
+
+    /// `OsuSetting.ReplaySettingsOverlay` now; the overlay fades to it (`ReplayOverlay.updateVisibility`).
+    pub fn set_settings_visible(&mut self, visible: bool) {
+        self.overlay.config_visible.set(visible);
     }
 
     /// The play's rate and pause state, as the playback group shows them.

@@ -36,6 +36,21 @@ pub enum RetryHold {
     Released { at: f64, progress: f64 },
 }
 
+/// What the pause key does when it goes down in a live play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PauseKeyAction {
+    /// The hold starts and the pause comes when `UIHoldActivationDelay` has passed with the key still down (`BeginConfirm`).
+    BeginHold,
+    /// The pause comes at once (`Confirm`).
+    Immediate,
+}
+
+/// lazer: `HoldForMenuButton.HoldButton.OnPressed` (`GlobalAction.Back` and `PauseGameplay`): with `AlwaysRequireHoldingForPause` the press
+/// begins the hold, otherwise it confirms at once.
+pub fn pause_key_action(require_hold: bool) -> PauseKeyAction {
+    if require_hold { PauseKeyAction::BeginHold } else { PauseKeyAction::Immediate }
+}
+
 impl RetryHold {
     /// The key went down (a repeat is the caller's to ignore).
     // shortcut: a press while the fade of an earlier release is still going starts from nothing (lazer goes on from the
