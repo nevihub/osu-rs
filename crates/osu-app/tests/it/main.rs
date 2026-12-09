@@ -23,6 +23,7 @@ mod screen_scaling;
 mod skin_browser;
 mod stable_install;
 mod stable_osz_ledger;
+mod stable_osz_offer;
 mod dropped_import;
 mod mod_typing_sounds;
 mod notification_panel;

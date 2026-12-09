@@ -3,7 +3,9 @@
 //! Scanning ~25k folders cold is slow, so the result is kept in a cache file (`stable-index-v1.bin` in the cache
 //! folder). [`Library::open_with_stable`](crate::Library::open_with_stable) only reads that file (fast);
 //! [`refresh_stable_cache`] brings it up to date by re-reading the folders whose modified time changed (a folder's
-//! time changes when a file is added, removed or renamed in it), and is meant to run on a background thread.
+//! time changes when a file is added, removed or renamed in it) or whose `.osu` files' size or modified time
+//! changed (saving a `.osu` in place does not change its folder's time on NTFS), and is meant to run on a
+//! background thread.
 
 use crate::cache::{checksum, In, Out};
 use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
@@ -14,8 +16,18 @@ use std::sync::{Condvar, Mutex};
 use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSSTB\0";
-const VERSION: u32 = 3; // 2: AR, CS, OD, HP; 3: tags and source
+const VERSION: u32 = 4; // 2: AR, CS, OD, HP; 3: tags and source; 4: per-.osu size and modified time
 const END: u64 = 0x4F53_5253_5354_4221;
+
+/// What identifies one `.osu` file of a set folder: its name, size and modified time
+/// (nanoseconds since 1970). Compared on every refresh, so editing a `.osu` in place —
+/// which leaves the folder's modified time unchanged on NTFS — is still seen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OsuStamp {
+    pub name: String,
+    pub len: u64,
+    pub mtime_ns: u64,
+}
 
 /// What was read from one set folder.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +35,8 @@ pub(crate) struct FolderRec {
     pub name: String,
     /// Folder modified time, nanoseconds since 1970.
     pub mtime_ns: u64,
+    /// Size and modified time of each `.osu` file read, in file-name order.
+    pub osu_stamps: Vec<OsuStamp>,
     pub title: String,
     pub artist: String,
     pub creator: String,
@@ -38,7 +52,7 @@ pub(crate) struct FolderRec {
 pub struct StableRefresh {
     /// Set folders found in the Songs folder.
     pub folders: usize,
-    /// Folders read again (new, or their modified time changed).
+    /// Folders read again (new, their modified time changed, or a `.osu` file's size or time changed).
     pub rescanned: usize,
     /// Cached folders that no longer exist.
     pub removed: usize,
@@ -113,9 +127,9 @@ fn mtime_ns(m: &std::fs::Metadata) -> u64 {
 }
 
 /// Reads the `.osu` files directly in the folder. Unreadable files are skipped. Read-only.
-fn scan_folder(songs: &Path, name: &str, mtime_ns: u64) -> FolderRec {
+fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64) -> FolderRec {
     let dir = songs.join(name);
-    let mut rec = FolderRec { name: name.to_string(), mtime_ns, title: String::new(), artist: String::new(), creator: String::new(), tags: String::new(), song_source: String::new(), online_id: None, diffs: Vec::new() };
+    let mut rec = FolderRec { name: name.to_string(), mtime_ns: folder_mtime_ns, osu_stamps: Vec::new(), title: String::new(), artist: String::new(), creator: String::new(), tags: String::new(), song_source: String::new(), online_id: None, diffs: Vec::new() };
     let Ok(rd) = std::fs::read_dir(&dir) else { return rec };
     let mut files: Vec<String> = rd
         .filter_map(Result::ok)
@@ -125,7 +139,9 @@ fn scan_folder(songs: &Path, name: &str, mtime_ns: u64) -> FolderRec {
         .collect();
     files.sort();
     for f in files {
+        let Ok(meta) = std::fs::metadata(dir.join(&f)) else { continue };
         let Ok(bytes) = std::fs::read(dir.join(&f)) else { continue };
+        rec.osu_stamps.push(OsuStamp { name: f.clone(), len: meta.len(), mtime_ns: mtime_ns(&meta) });
         let h = osu_header::parse(&bytes);
         if h.mode != 0 {
             continue;
@@ -173,6 +189,32 @@ fn list_folders(songs: &Path) -> Result<Vec<(String, u64)>, LibraryError> {
         .collect();
     v.sort();
     Ok(v)
+}
+
+/// Size and modified time of each `.osu` file directly in `dir`, in file-name order (a cheap
+/// `stat` per file, no reading). `None` when the folder or a file cannot be stated, which the
+/// caller treats as changed.
+fn osu_stamps_of(dir: &Path) -> Option<Vec<OsuStamp>> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut v = Vec::new();
+    for e in rd.filter_map(Result::ok) {
+        if !e.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.to_ascii_lowercase().ends_with(".osu") {
+            continue;
+        }
+        let m = std::fs::metadata(e.path()).ok()?;
+        v.push(OsuStamp { name, len: m.len(), mtime_ns: mtime_ns(&m) });
+    }
+    v.sort_by(|a, b| a.name.cmp(&b.name));
+    Some(v)
+}
+
+/// Whether the `.osu` files of `songs/<name>` are exactly the ones a cached record was read from.
+fn osu_stamps_match(songs: &Path, name: &str, cached: &[OsuStamp]) -> bool {
+    osu_stamps_of(&songs.join(name)).is_some_and(|cur| cur == cached)
 }
 
 /// Reads the listed folders on several threads, results in the order given.
@@ -230,7 +272,7 @@ fn refresh_inner(songs: &Path, cache_dir: &Path, progress: &ScanProgress) -> Res
     let mut todo: Vec<(String, u64)> = Vec::new();
     for (name, t) in &listed {
         match old.remove(name) {
-            Some(r) if r.mtime_ns == *t => keep.push(Some(r)),
+            Some(r) if r.mtime_ns == *t && osu_stamps_match(songs, name, &r.osu_stamps) => keep.push(Some(r)),
             _ => {
                 keep.push(None);
                 todo.push((name.clone(), *t));
@@ -311,6 +353,12 @@ fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
             o.f32(d.drain_rate);
             o.str(&d.osu_ref);
         }
+        o.u32(r.osu_stamps.len() as u32);
+        for s in &r.osu_stamps {
+            o.str(&s.name);
+            o.u64(s.len);
+            o.u64(s.mtime_ns);
+        }
     }
     let sum = checksum(&o.0);
     o.u64(sum);
@@ -354,7 +402,12 @@ fn decode(b: &[u8], songs: &Path) -> Option<Vec<FolderRec>> {
                 osu_ref: i.str()?,
             });
         }
-        recs.push(FolderRec { name, mtime_ns, title, artist, creator, tags, song_source, online_id, diffs });
+        let ns = i.count(20)?;
+        let mut osu_stamps = Vec::with_capacity(ns);
+        for _ in 0..ns {
+            osu_stamps.push(OsuStamp { name: i.str()?, len: i.u64()?, mtime_ns: i.u64()? });
+        }
+        recs.push(FolderRec { name, mtime_ns, osu_stamps, title, artist, creator, tags, song_source, online_id, diffs });
     }
     (i.at == i.b.len()).then_some(recs)
 }

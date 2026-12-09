@@ -11,6 +11,7 @@
 mod cache;
 mod error;
 mod import;
+pub mod safe_path;
 mod lazer;
 mod lazer_data;
 mod osu_header;
@@ -29,6 +30,7 @@ pub use lazer_data::{
 };
 pub use mod_stars::{ModStarCache, ModsKey, Rated, Wanted, DIFFICULTY_CALCULATION_DEBOUNCE};
 pub use stars::{star_cache_file, StarUpdate, StarWorker};
+pub use safe_path::{enclosed_agrees, is_windows_invalid_component, safe_relative_parts, safe_relative_path};
 pub use stable::{refresh_stable_cache, refresh_stable_cache_with, stable_cache_file, ScanProgress, StableRefresh};
 
 use std::sync::OnceLock;
@@ -543,11 +545,13 @@ fn read_path(p: &Path) -> Result<Vec<u8>, LibraryError> {
 /// case-insensitive walk. A name that would leave the folder is not found.
 fn read_in_folder(dir: &Path, name: &str) -> Result<Vec<u8>, LibraryError> {
     let missing = || LibraryError::FileNotFound { name: name.to_string() };
-    let rel = name.replace('\\', "/");
-    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-    if parts.is_empty() || parts.iter().any(|p| *p == ".." || p.contains(':')) {
+    // The shared strict check: a `.. ` or `...`, a device name or a trailing dot would
+    // be normalised by Windows into a different file, possibly outside `dir`.
+    let parts = safe_relative_parts(name).ok_or_else(missing)?;
+    if parts.is_empty() {
         return Err(missing());
     }
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     let direct = parts.iter().fold(dir.to_path_buf(), |p, part| p.join(part));
     if let Ok(b) = std::fs::read(&direct) {
         return Ok(b);

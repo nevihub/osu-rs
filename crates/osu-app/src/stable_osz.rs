@@ -1,9 +1,11 @@
 //! `.osz` files that osu! stable has downloaded into its Songs folder but not extracted yet (stable does that on its next
-//! run). The song list cannot see them, so each one is offered once to the normal import ([`crate::dropped`]), which
-//! unpacks a copy into this program's own songs folder. Stable's folder is only read.
+//! run). The song list cannot see them, so each one is imported into this program's own songs folder. Stable's
+//! folder is only read.
 //!
-//! "Once": the files already offered are kept in a small ledger next to the settings file, one line per file
-//! (`name<TAB>size<TAB>modified seconds`), so a file is not imported again on every start. A file that changes is new.
+//! "Once": the files already imported are kept in a small ledger next to the settings file, one line per file
+//! (`name<TAB>size<TAB>modified seconds`), so a file is not imported again on every start. A file that changes is
+//! new. A file is recorded only after its import succeeded: quitting before it ran, or a locked or broken file,
+//! means it is offered again on the next start.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -48,12 +50,50 @@ pub fn ledger_path() -> Option<PathBuf> {
     crate::settings::file_path().and_then(|f| f.parent().map(|d| d.join("stable-osz-seen.txt")))
 }
 
-/// At start-up: offers the not-yet-extracted `.osz` files of stable's Songs folder to the import, once each. Returns how many.
-pub fn offer_new(songs: &Path, ledger: &Path, args: &crate::args::Args) -> usize {
-    let files = pending(songs, ledger);
-    mark(ledger, &files);
-    for f in &files {
-        crate::dropped::drop_file(f.clone(), args);
+/// Offers each pending `.osz` to `import_one`, recording a file in the ledger only after
+/// `import_one` succeeded for it. A failure is left pending for the next start. Returns how
+/// many were imported.
+pub fn offer_new_with(songs: &Path, ledger: &Path, mut import_one: impl FnMut(&Path) -> Result<(), String>) -> usize {
+    let mut imported = 0;
+    for f in pending(songs, ledger) {
+        match import_one(&f) {
+            Ok(()) => {
+                mark(ledger, std::slice::from_ref(&f));
+                imported += 1;
+            }
+            Err(e) => eprintln!("stable songs: {} was not imported, so it will be offered again: {e}", f.display()),
+        }
     }
-    files.len()
+    imported
+}
+
+/// At start-up: imports the not-yet-extracted `.osz` files of stable's Songs folder, once each
+/// (see [`offer_new_with`]), then has the library reopened in the background so the menu lists the
+/// new sets without a restart. Returns how many were imported.
+pub fn offer_new(songs: &Path, ledger: &Path, args: &crate::args::Args) -> usize {
+    if pending(songs, ledger).is_empty() {
+        return 0;
+    }
+    // Serialised with dropped-file imports and downloads (the same lock the drop worker holds).
+    let _io = crate::dropped::IO.lock().unwrap_or_else(|e| e.into_inner());
+    let mut lib = match crate::loader::open_library(args) {
+        Ok(lib) => lib,
+        Err(e) => {
+            eprintln!("stable songs: the library could not be opened, so no .osz was imported: {e}");
+            return 0;
+        }
+    };
+    let mut any = false;
+    let imported = offer_new_with(songs, ledger, |f| match lib.import_osz(f) {
+        Ok(_) => {
+            any = true;
+            Ok(())
+        }
+        Err(e) => Err(e.to_string()),
+    });
+    drop(_io);
+    if any {
+        crate::loader::reopen_in_background(args);
+    }
+    imported
 }

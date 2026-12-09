@@ -131,6 +131,58 @@ fn import_osz_lists_standard_only_and_guards_escape() {
 }
 
 #[test]
+fn import_refuses_windows_invalid_entry_names_through_the_real_import() {
+    let bad: Vec<String> = [
+        ".. /evil.txt",
+        ".. ./evil.txt",
+        ".../evil.txt",
+        "a/.../evil.txt",
+        "../evil.txt",
+        "a/../evil.txt",
+        "/evil.txt",
+        "C:/evil.txt",
+        "..\\evil.txt",
+        "CON.txt",
+        "con",
+        "a/NUL",
+        "aux.json",
+        "PRN.txt",
+        "COM1.txt",
+        "com9",
+        "LPT1.dat",
+        "lpt9.txt",
+        "evil.txt.",
+        "evil.txt ",
+        "a/evil.txt.",
+        "file:stream.txt",
+        "bad<name>.txt",
+        "bad|name.txt",
+        "bad?name.txt",
+        "bad*name.txt",
+        "bad\"name.txt",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain(std::iter::once(format!("{}.txt", "a".repeat(260))))
+    .collect();
+    for name in &bad {
+        let tmp = tempfile::tempdir().unwrap();
+        let songs = tmp.path().join("songs");
+        let osz = tmp.path().join("evil.osz");
+        write_osz(&osz, &[("std.osu", osu_text(0, "X").into_bytes()), (name.as_str(), b"x".to_vec())]);
+        let mut lib = Library::open(None, &songs).unwrap();
+        let err = lib.import_osz(&osz).unwrap_err();
+        assert!(matches!(err, LibraryError::UnsafeEntry(_)), "{name:?}: {err}");
+        assert!(!tmp.path().join("evil.txt").exists(), "{name:?}: wrote outside songs");
+        assert!(!songs.join("evil.txt").exists(), "{name:?}");
+        if songs.exists() {
+            assert_eq!(std::fs::read_dir(&songs).unwrap().count(), 0, "{name:?}: nothing was unpacked");
+        }
+        assert!(lib.sets().is_empty(), "{name:?}");
+    }
+}
+
+#[test]
 fn real_index() {
     let index = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json");
     if !index.exists() {

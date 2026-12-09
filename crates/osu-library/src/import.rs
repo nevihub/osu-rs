@@ -5,25 +5,12 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// Returns the relative path (`/` separated) of a zip entry, or `None` if it would escape.
-fn safe_entry_name(name: &str) -> Option<String> {
-    if name.contains('\0') {
-        return None;
-    }
-    let n = name.replace('\\', "/");
-    if n.starts_with('/') {
-        return None;
-    }
-    let mut parts = Vec::new();
-    for p in n.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => return None,
-            p if p.contains(':') => return None, // drive letters, streams
-            p => parts.push(p),
-        }
-    }
-    Some(parts.join("/"))
+/// Renames the unpacked temp folder into place; when the rename fails the temp folder is
+/// removed first, so a failed import leaves no `.import-<pid>-<name>` folder behind.
+fn move_into_place(tmp: &Path, dest: &Path, rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>) -> Result<(), std::io::Error> {
+    rename(tmp, dest).inspect_err(|_| {
+        let _ = fs::remove_dir_all(tmp);
+    })
 }
 
 fn folder_name(osz: &Path) -> String {
@@ -49,7 +36,15 @@ pub(crate) fn import_osz(songs_dir: &Path, osz: &Path) -> Result<BeatmapSet, Lib
     for i in 0..zip.len() {
         let f = zip.by_index(i).map_err(zerr)?;
         let raw = f.name().map_err(zerr)?.into_owned();
-        let rel = safe_entry_name(&raw).ok_or(LibraryError::UnsafeEntry(raw))?;
+        // Both must accept the entry and agree: the zip crate's enclosed_name (escape and,
+        // on Windows, invalid components) and the shared strict check in crate::safe_path
+        // (refuses `.. `, `...`, device names and other Windows-invalid components on the raw name).
+        let enclosed = f.enclosed_name();
+        let parts = crate::safe_relative_parts(&raw);
+        let rel = match (&enclosed, &parts) {
+            (Some(e), Some(p)) if crate::enclosed_agrees(p, e) => p.join("/"),
+            _ => return Err(LibraryError::UnsafeEntry(raw)),
+        };
         if !f.is_dir() && !rel.is_empty() {
             entries.push((i, rel));
         }
@@ -82,7 +77,7 @@ pub(crate) fn import_osz(songs_dir: &Path, osz: &Path) -> Result<BeatmapSet, Lib
         dest = songs_dir.join(format!("{name} ({n})"));
         n += 1;
     }
-    fs::rename(&tmp, &dest).map_err(|e| LibraryError::io(&dest, e))?;
+    move_into_place(&tmp, &dest, &|a, b| fs::rename(a, b)).map_err(|e| LibraryError::io(&dest, e))?;
     scan_set_dir(&dest)?.ok_or_else(|| LibraryError::NoStandardDifficulty(osz.to_path_buf()))
 }
 
@@ -294,6 +289,58 @@ mod tests {
     fn the_total_over_the_cap_is_refused() {
         let (r, _d) = run(&[("a", 900), ("b", 900)], SMALL);
         assert!(matches!(r, Err(LibraryError::TooLarge { .. })), "{r:?}");
+    }
+
+    #[test]
+    fn safe_entry_name_refuses_windows_invalid_components() {
+        let safe = |n: &str| crate::safe_relative_parts(n).map(|p| p.join("/"));
+        for good in ["a.osu", "sub dir/Song.MP3", "a/./b.osu", "contact.txt", "com0.txt", "sb\\bg.jpg"] {
+            assert!(safe(good).is_some(), "{good:?}");
+        }
+        assert_eq!(safe("a/./b.osu").unwrap(), "a/b.osu");
+        for bad in [
+            ".. /evil.txt",
+            ".. ./evil.txt",
+            ".../evil.txt",
+            "../evil.txt",
+            "a/../evil.txt",
+            "/evil.txt",
+            "C:/evil.txt",
+            "..\\evil.txt",
+            "CON.txt",
+            "con",
+            "a/NUL",
+            "aux.json",
+            "COM1.txt",
+            "lpt9.dat",
+            "evil.txt.",
+            "evil.txt ",
+            "file:stream.txt",
+            "bad<name>.txt",
+        ] {
+            assert_eq!(safe(bad), None, "{bad:?}");
+        }
+        assert_eq!(safe(&format!("{}.txt", "a".repeat(260))), None);
+    }
+
+    #[test]
+    fn a_failed_rename_into_place_removes_the_temp_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".import-1-set");
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("a.osu"), b"x").unwrap();
+        let dest = dir.path().join("set");
+        // The rename the real import uses (`move_into_place`) with a failing rename, as in
+        // own_skins' swap_in test: a real rename onto a free name in the same folder cannot fail.
+        let err = move_into_place(&tmp, &dest, &|_, _| Err(std::io::Error::other("boom")));
+        assert!(err.is_err());
+        assert!(!tmp.exists(), "the temp folder is gone");
+        assert!(!dest.exists());
+        // A working rename leaves the set in place and no temp folder.
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(tmp.join("a.osu"), b"x").unwrap();
+        move_into_place(&tmp, &dest, &|a, b| fs::rename(a, b)).unwrap();
+        assert!(dest.join("a.osu").is_file() && !tmp.exists());
     }
 
     #[test]

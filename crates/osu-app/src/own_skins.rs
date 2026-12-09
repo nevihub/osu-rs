@@ -53,27 +53,6 @@ pub fn path_in(dir: Option<&Path>, name: &str) -> Option<PathBuf> {
     names_in(Some(dir)).into_iter().find(|n| n.eq_ignore_ascii_case(name.trim())).map(|n| dir.join(n))
 }
 
-/// A zip entry's path relative to the skin, or `None` when it would leave the folder.
-fn safe_name(name: &str) -> Option<String> {
-    if name.contains('\0') {
-        return None;
-    }
-    let n = name.replace('\\', "/");
-    if n.starts_with('/') {
-        return None;
-    }
-    let mut parts = Vec::new();
-    for p in n.split('/') {
-        match p {
-            "" | "." => {}
-            ".." => return None,
-            p if p.contains(':') => return None,
-            p => parts.push(p),
-        }
-    }
-    Some(parts.join("/"))
-}
-
 /// A folder name from a skin's name: letters, digits and a few marks; the rest becomes `_`.
 fn folder_name(name: &str) -> String {
     let clean: String = name.chars().map(|c| if c.is_alphanumeric() || " ._-()[]!,'&+".contains(c) { c } else { '_' }).collect();
@@ -110,7 +89,14 @@ pub fn import_osk(osk: &Path, into: &Path) -> Result<String, String> {
     for i in 0..zip.len() {
         let f = zip.by_index(i).map_err(|e| format!("{}: {e}", osk.display()))?;
         let raw = f.name().map_err(|e| format!("{}: {e}", osk.display()))?.into_owned();
-        let rel = safe_name(&raw).ok_or_else(|| format!("{}: the entry {raw:?} would leave the skin's folder", osk.display()))?;
+        // Both must accept the entry and agree: the zip crate's enclosed_name and the
+        // shared strict component check on the raw name.
+        let enclosed = f.enclosed_name();
+        let parts = osu_library::safe_relative_parts(&raw);
+        let rel = match (&enclosed, &parts) {
+            (Some(e), Some(p)) if osu_library::enclosed_agrees(p, e) => p.join("/"),
+            _ => return Err(format!("{}: the entry {raw:?} would leave the skin's folder", osk.display())),
+        };
         if f.is_dir() || rel.is_empty() {
             continue;
         }

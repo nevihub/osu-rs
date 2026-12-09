@@ -94,6 +94,45 @@ fn bad_archives_are_refused_and_leave_nothing() {
 }
 
 #[test]
+fn windows_invalid_entry_names_are_refused_and_write_nothing_outside() {
+    let bad = [
+        ".. /evil.txt",
+        ".. ./evil.txt",
+        ".../evil.txt",
+        "CON.txt",
+        "con",
+        "a/NUL",
+        "aux.json",
+        "COM1.txt",
+        "lpt9.dat",
+        "evil.txt.",
+        "evil.txt ",
+        "file:stream.txt",
+        "../evil.txt",
+        "/evil.txt",
+    ];
+    for name in bad {
+        let tmp = tempfile::tempdir().unwrap();
+        let skins = tmp.path().join("skins");
+        let f = write(tmp.path(), "e.osk", &osk(&[("skin.ini", b"[General]\nName: S\n"), (name, b"x")]));
+        let err = import_osk(&f, &skins).unwrap_err();
+        assert!(err.contains("leave the skin's folder"), "{name:?}: {err}");
+        assert!(!tmp.path().join("evil.txt").exists(), "{name:?}");
+        assert!(names_in(Some(&skins)).is_empty(), "{name:?}");
+        if skins.exists() {
+            assert_eq!(std::fs::read_dir(&skins).unwrap().count(), 0, "{name:?}");
+        }
+    }
+    // A long component and an illegal character are refused too.
+    let long = format!("{}.png", "a".repeat(260));
+    let tmp = tempfile::tempdir().unwrap();
+    let skins = tmp.path().join("skins");
+    let f = write(tmp.path(), "e.osk", &osk(&[("skin.ini", b"[General]\nName: S\n"), (long.as_str(), b"x")]));
+    assert!(import_osk(&f, &skins).is_err());
+    assert!(names_in(Some(&skins)).is_empty());
+}
+
+#[test]
 fn folder_names_are_made_safe() {
     assert_eq!(folder_name("a/b:c*"), "a_b_c_");
     assert_eq!(folder_name("  .. "), "skin");

@@ -140,6 +140,46 @@ fn a_map_in_both_libraries_shows_once_and_lazer_wins() {
 }
 
 #[test]
+fn edited_in_place_osu_is_reread_even_when_the_folder_time_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    set(&songs, "editme", &[("a.osu", osu("Before", "Easy", 0, 2000))]);
+    let s = refresh_stable_cache(&songs, &cache).unwrap();
+    assert_eq!((s.rescanned, s.written), (1, true));
+    // Edited in place (same file, longer): the folder's modified time does not change on NTFS,
+    // but the file's size and modified time do.
+    let edited = osu("After A Much Longer Title", "Hard", 0, 9000);
+    fs::write(songs.join("editme").join("a.osu"), &edited).unwrap();
+    let s = refresh_stable_cache(&songs, &cache).unwrap();
+    assert_eq!((s.rescanned, s.written), (1, true), "the edited .osu is read again");
+    let lib = Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(&songs)).unwrap();
+    assert_eq!(lib.sets().len(), 1);
+    assert_eq!(lib.sets()[0].title, "After A Much Longer Title");
+    assert_eq!(lib.sets()[0].difficulties[0].name, "Hard");
+    assert_eq!(lib.sets()[0].difficulties[0].length_ms, 8000.0);
+    assert_eq!(lib.sets()[0].difficulties[0].md5.as_deref(), Some(md5_hex(&edited).as_str()));
+    assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().rescanned, 0, "unchanged again");
+}
+
+#[test]
+fn stable_read_file_refuses_windows_invalid_names_that_would_escape_or_alias() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    set(&songs, "setfolder", &[("a.osu", osu("Song", "Easy", 0, 2000))]);
+    fs::write(songs.join("outside.txt"), b"secret").unwrap();
+    refresh_stable_cache(&songs, &cache).unwrap();
+    let lib = Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(&songs)).unwrap();
+    let set = lib.sets()[0].clone();
+    let id = lib.search("easy")[0].set;
+    // Legitimate reads still work.
+    assert_eq!(lib.read_file(id, "a.mp3").unwrap(), b"audio");
+    assert_eq!(lib.read_file(id, "BG.jpg").unwrap(), b"pic");
+    for bad in [".. /outside.txt", ".. ./outside.txt", ".../outside.txt", "../outside.txt", "bg.jpg.", "BG.JPG ", "CON.txt", "a/NUL", "file:stream"] {
+        assert!(lib.read_file(id, bad).is_err(), "{bad:?} must not be read (set title {})", set.title);
+    }
+}
+
+#[test]
 fn progress_counts_and_result() {
     use osu_library::{refresh_stable_cache_with, ScanProgress};
     let tmp = tempfile::tempdir().unwrap();
