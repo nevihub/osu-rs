@@ -1,0 +1,8 @@
+{
+  // Hold Control (GlobalAction.HoldForHUD) during active play on the live `fail` target: the leaderboard expands while held.
+  "schema": 1,
+  "events": [
+    { "t": 4800, "type": "key_down", "key": "ControlLeft", "note": "hold for HUD" },
+    { "t": 5600, "type": "key_up", "key": "ControlLeft", "note": "release" }
+  ]
+}

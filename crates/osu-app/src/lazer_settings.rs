@@ -249,6 +249,8 @@ pub fn apply_change_with_devices(
             "hotkey_style" => s.mod_hotkeys_classic = *i == 1,
             // lazer: ScoringMode: Standardised, Classic
             "score_display" => s.classic_score = *i == 1,
+            // lazer: HUDVisibilityMode: Never, HideDuringGameplay, Always
+            "hud_mode" => s.hud_visibility = (*i).min(2) as u8,
             // lazer: ReleaseStream: Release, Beta
             "release_stream" => s.release_beta = *i == 1,
             // lazer: ScreenshotFormat: Jpg, Png
@@ -408,6 +410,7 @@ pub fn load_model_with_devices(
     m.num("positional").set_silent(s.positional.unwrap_or(base.positional) as f64);
     m.choice("random_algorithm").set_silent(usize::from(s.true_random));
     m.choice("score_display").set_silent(usize::from(s.classic_score));
+    m.choice("hud_mode").set_silent(usize::from(s.hud_visibility.min(2)));
 }
 
 /// lazer: `LayoutSettings.updateScalingModeVisibility` (greyed here, see `osu_lazer::settings::model::scaling_rows_enabled`).
@@ -1375,7 +1378,7 @@ mod tests {
         assert!(menu_tips.disabled.get());
         assert!(!menu_tips.set(!menu_tips.get()));
         assert!(!m.num("ui_scale").disabled.get() && m.num("ui_scale").set(1.2));
-        assert!(m.choice("hud_mode").disabled.get());
+        assert!(!m.choice("hud_mode").disabled.get(), "the HUD visibility mode is wired now");
         // the gameplay settings that are wired now: they are enabled and apply_change stores them
         for key in ["cursor_rotation", "fade_playfield", "require_hold", "beatmap_colours", "mouse_disable_wheel", "leaderboard"] {
             assert!(!m.flag(key).disabled.get(), "{key}");

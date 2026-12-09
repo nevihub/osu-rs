@@ -381,7 +381,7 @@ pub const CHOICES: &[ChoiceSpec] = &[
     choice_spec("random_algorithm", &["Never repeat", "True random"], 0, true),
     choice_spec("hotkey_style", &["Sequential", "Classic"], 0, true),
     choice_spec("score_display", &["Standardised", "Classic"], 0, true),
-    choice_spec("hud_mode", &["Never", "Hide during gameplay", "Always"], 2, false),
+    choice_spec("hud_mode", &["Never", "Hide during gameplay", "Always"], 2, true),
     choice_spec("confine_mouse", &["Never", "During Gameplay", "Always"], 1, false),
     choice_spec("screen_scaling", &["Off", "Everything", "Excluding overlays", "Gameplay"], 0, true),
     choice_spec("threading", &["Single thread", "Multithreaded"], 1, false),

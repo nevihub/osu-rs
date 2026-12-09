@@ -5,9 +5,10 @@
 //! TrianglesSkin.GetDrawableComponent (`GlobalSkinnableContainers.MainHUDComponents`, with and without a ruleset),
 //! osu.Game/Skinning/SkinnableContainer.cs, osu.Game/Skinning/DefaultSkinComponentsContainer.cs
 //!
-//! Not modelled: `ShouldBeConsideredForInput` (no input here yet), the `HUDVisibilityMode` setting (fixed `HideDuringGameplay`, whose
-//! result for a replay is `ShowHud = true`), `ToggleInGameInterface` / hold-for-HUD keys, `ScheduleAfterChildren` of the
-//! `DefaultSkinComponentsContainer` (the layout is applied in the first `post_update`, which is the same moment, one frame in).
+//! Not modelled: `ShouldBeConsideredForInput` (no input here yet), the `ToggleInGameInterface` key (Shift+Tab; the host's Tab is
+//! osu-rs's scoreboard), `ScheduleAfterChildren` of the `DefaultSkinComponentsContainer` (the layout is applied in the first
+//! `post_update`, which is the same moment, one frame in). The `HUDVisibilityMode` setting and the hold-for-HUD key are
+//! [`Hud::set_visibility`]'s inputs, fed by the host each frame.
 
 use super::breaks::BreakOverlay;
 use super::counter_text::CounterStores;
@@ -47,6 +48,14 @@ pub enum HudSkin {
 /// `HUDOverlay.FADE_DURATION` and `FADE_EASING`.
 pub const FADE_DURATION: f64 = 300.0;
 pub const FADE_EASING: Easing = Easing::OutQuint;
+
+/// `HUDVisibilityMode` (`OsuSetting.HUDVisibilityMode`, default `Always`): whether the HUD's hide targets show during a play.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HudVisibilityMode {
+    Never,
+    HideDuringGameplay,
+    Always,
+}
 
 /// What the host chooses when it builds a HUD.
 pub struct HudConfig {
@@ -709,6 +718,31 @@ impl Hud {
         self.show_hud
     }
 
+    /// `HUDOverlay.updateVisibility` (bound to `holdingForHUD`, `IsPlaying`, the mode setting and `replayLoaded` in lazer): while
+    /// Control is held (`HoldForHUD`) the HUD shows; otherwise `Never` hides it, `Always` shows it, and `HideDuringGameplay` shows
+    /// it in a replay or whenever the play is not actively running (a break, a pause, a fail). A change fades the hide targets
+    /// (`mainComponents`, `rulesetComponents`, `TopRightElements`, `TopLeftElements`) over `FADE_DURATION` with `FADE_EASING` on
+    /// the HUD's clock; the hold-for-menu button (`BottomRightElements`) is never hidden.
+    // lazer: osu.Game/Screens/Play/HUDOverlay.cs HUDOverlay.updateVisibility / LoadComplete
+    pub fn set_visibility(&mut self, tree: &mut Tree, mode: HudVisibilityMode, playing: bool, holding_for_hud: bool) {
+        let show = if holding_for_hud {
+            true
+        } else {
+            match mode {
+                HudVisibilityMode::Never => false,
+                // always show during replay as we want the seek bar to be visible
+                HudVisibilityMode::HideDuringGameplay => self.setup.replay_loaded || !playing,
+                HudVisibilityMode::Always => true,
+            }
+        };
+        if self.show_hud != show {
+            self.show_hud = show;
+            for node in [self.main_components, self.ruleset_components, self.top_right, self.top_left] {
+                tree.apply_op(node, Op::FadeTo { alpha: if show { 1.0 } else { 0.0 }, duration: FADE_DURATION, easing: FADE_EASING });
+            }
+        }
+    }
+
     /// Disposes detached pooled drawables owned by HUD components. Call before removing the HUD's host node if `tree` lives on.
     pub fn dispose_pools(&mut self, tree: &mut Tree) {
         for m in &mut self.hit_errors {
@@ -798,6 +832,46 @@ mod transition_tests {
                 assert_eq!(tree.node(node).alpha, alpha);
             }
             assert_eq!(tree.node(hud.bottom_right).alpha, 1.0);
+        }
+    }
+
+    /// lazer: `HUDOverlay.updateVisibility`: `Never` hides, `Always` shows, `HideDuringGameplay` hides only in active play (a
+    /// replay always shows), and holding Control for the HUD shows it in every mode. The hold-for-menu button never hides.
+    #[test]
+    fn hud_visibility_modes_follow_update_visibility() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let clock = tree.add_clock(0.0);
+        let text = tree.add_font_store(osu_render::FontStore::new(100.0));
+        let wireframes = tree.add_font_store(osu_render::FontStore::new(100.0));
+        let mut hud = Hud::new(&mut tree, root, HudConfig {
+            skin: HudSkin::Argon, setup: HudSetup::default(),
+            counter_stores: CounterStores { text, wireframes }, textures: HudTextures::default(),
+            clock, playfield_skin_layer: (Vec2::ZERO, v2(1366.0, 768.0)), legacy: None,
+        });
+        let targets = [hud.main_components, hud.ruleset_components, hud.top_right, hud.top_left];
+        let mut t = 0.0;
+        for (mode, playing, holding, want_show) in [
+            (HudVisibilityMode::Always, true, false, true),
+            (HudVisibilityMode::HideDuringGameplay, true, false, false),
+            (HudVisibilityMode::HideDuringGameplay, true, true, true),
+            (HudVisibilityMode::HideDuringGameplay, true, false, false),
+            (HudVisibilityMode::HideDuringGameplay, false, false, true),
+            (HudVisibilityMode::Never, false, false, false),
+            (HudVisibilityMode::Never, true, true, true),
+        ] {
+            hud.set_visibility(&mut tree, mode, playing, holding);
+            tree.set_clock_time(clock, t);
+            tree.update();
+            t += 400.0;
+            tree.set_clock_time(clock, t);
+            tree.update();
+            assert_eq!(hud.show_hud(), want_show, "{mode:?} playing={playing} holding={holding}");
+            for node in targets {
+                assert_eq!(tree.node(node).alpha, if want_show { 1.0 } else { 0.0 }, "{mode:?} playing={playing} holding={holding}");
+            }
+            assert_eq!(tree.node(hud.bottom_right).alpha, 1.0, "the hold-to-quit button stays");
         }
     }
 }

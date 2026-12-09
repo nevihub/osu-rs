@@ -40,8 +40,8 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     ("OracleGameplayBackground", &[1]),
     // storyboard / video
     ("OracleGameplayBeatmap", &[3]),
-    // HUD overlay visibility mode, health when you can't fail (the key overlay, leaderboard and replay settings overlay are wired now)
-    ("OracleGameplayHud", &[0, 6]),
+    // health when you can't fail (the HUD visibility mode, key overlay, leaderboard and replay settings overlay are wired now)
+    ("OracleGameplayHud", &[6]),
     // gameplay cursor during touch, Windows key
     ("OracleGameplayInput", &[2, 3]),
     // legacy audio mode (output device dropdown is wired now)

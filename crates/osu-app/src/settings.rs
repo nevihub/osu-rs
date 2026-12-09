@@ -270,6 +270,8 @@ pub struct Settings {
     pub true_random: bool,
     /// Scores show as stable's classic score (lazer: `OsuSetting.ScoreDisplayMode` is `ScoringMode.Classic`); off: `Standardised`, lazer's default.
     pub classic_score: bool,
+    /// Whether the HUD shows during a play (lazer: `OsuSetting.HUDVisibilityMode`: 0 Never, 1 Hide during gameplay, 2 Always; default Always).
+    pub hud_visibility: u8,
     /// The left-right spread of hit sounds (lazer: `PositionalHitsoundsLevel`); `None`: the value in lazer's own `game.ini`.
     pub positional: Option<f32>,
     /// The map's own hit sound files take part (lazer: `BeatmapHitsounds`); `None`: lazer's `game.ini`.
@@ -407,6 +409,7 @@ impl Default for Settings {
             mod_hotkeys_classic: false,
             mod_search_active: true,
             classic_score: false,
+            hud_visibility: 2,
             cursor_rotation: true,
             fade_playfield: true,
             snaking_in: true,
@@ -523,6 +526,8 @@ impl Settings {
             "mod_select_text_search_starts_active": self.mod_search_active,
             // lazer: game.ini's ScoreDisplayMode, the `ScoringMode` name
             "score_display_mode": if self.classic_score { "Classic" } else { "Standardised" },
+            // lazer: game.ini's HUDVisibilityMode, the enum name
+            "hud_visibility_mode": HUD_VISIBILITY_NAMES[self.hud_visibility.min(2) as usize],
             "cursor_rotation": self.cursor_rotation,
             "always_require_holding_for_pause": self.require_hold,
             "mouse_disable_wheel": self.mouse_disable_wheel,
@@ -779,6 +784,9 @@ impl Settings {
         }
         if let Some(m) = v.get("score_display_mode").and_then(Value::as_str) {
             s.classic_score = m.eq_ignore_ascii_case("Classic");
+        }
+        if let Some(m) = v.get("hud_visibility_mode").and_then(Value::as_str) {
+            s.hud_visibility = HUD_VISIBILITY_NAMES.iter().position(|n| m.eq_ignore_ascii_case(n)).unwrap_or(2) as u8;
         }
         if v.get("positional_hitsounds_level").is_some() {
             s.positional = f("positional_hitsounds_level").map(|x| clamp(x, 0.0, 1.0) as f32);
@@ -1099,6 +1107,9 @@ static SHOW_UNICODE: AtomicBool = AtomicBool::new(false);
 static PREFER_24: AtomicBool = AtomicBool::new(true);
 static TRUE_RANDOM: AtomicBool = AtomicBool::new(false);
 static CLASSIC_SCORE: AtomicBool = AtomicBool::new(false);
+/// lazer: `HUDVisibilityMode` names (the `HUDVisibilityMode` setting in the file).
+pub const HUD_VISIBILITY_NAMES: [&str; 3] = ["Never", "HideDuringGameplay", "Always"];
+static HUD_VISIBILITY: AtomicU32 = AtomicU32::new(2);
 /// lazer: `ScalingMode` names (the `Scaling` setting in the file).
 pub const SCALING_NAMES: [&str; 4] = ["Off", "Everything", "ExcludeOverlays", "Gameplay"];
 
@@ -1158,6 +1169,7 @@ fn publish(s: &Settings) {
     PREFER_24.store(s.prefer_24_hour, Ordering::Relaxed);
     TRUE_RANDOM.store(s.true_random, Ordering::Relaxed);
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
+    HUD_VISIBILITY.store(u32::from(s.hud_visibility.min(2)), Ordering::Relaxed);
     CURSOR_ROTATION.store(s.cursor_rotation, Ordering::Relaxed);
     SHOW_FPS.store(s.show_fps, Ordering::Relaxed);
     REQUIRE_HOLD.store(s.require_hold, Ordering::Relaxed);
@@ -1571,6 +1583,12 @@ pub fn playfield_border() -> u8 {
 pub fn classic_score() -> bool {
     let _ = cell();
     stable_rules() || CLASSIC_SCORE.load(Ordering::Relaxed)
+}
+
+/// Whether the HUD hides during a play (lazer: `OsuSetting.HUDVisibilityMode`: 0 Never, 1 Hide during gameplay, 2 Always).
+pub fn hud_visibility() -> u8 {
+    let _ = cell();
+    HUD_VISIBILITY.load(Ordering::Relaxed) as u8
 }
 
 /// Whether the play uses stable's rules: Presentation=Stable and the "Stable rules" setting on (the Classic mod is added to the play's

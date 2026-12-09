@@ -17,6 +17,8 @@ mod playfield_border;
 mod grouping_collation;
 mod hud_legacy_layout;
 mod hud_pixels;
+mod hud_legacy_pie;
+mod hud_visibility;
 mod intro_pixels;
 mod intro_slice;
 mod legacy_pixels;

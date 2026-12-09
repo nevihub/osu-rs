@@ -137,6 +137,16 @@ impl GameplayLeaderboard {
     pub fn post_update(&mut self, tree: &mut Tree) -> bool {
         self.score.post_update(tree)
     }
+
+    /// The tracked score's right layer: its width is the panel's expansion (19 collapsed, the rest of the row expanded).
+    pub fn right_layer(&self) -> NodeId {
+        self.score.right_layer
+    }
+
+    /// The tracked score's text components: they fade with the panel's expansion.
+    pub fn score_components(&self) -> NodeId {
+        self.score.components
+    }
 }
 
 impl LeaderboardScore {

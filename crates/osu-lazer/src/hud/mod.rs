@@ -34,5 +34,5 @@ pub mod triangles;
 pub mod util;
 
 pub use feed::{HudFrame, HudJudgement, HudSetup, HudState, KeyState};
-pub use overlay::{Hud, HudSkin};
+pub use overlay::{Hud, HudSkin, HudVisibilityMode};
 pub use textures::HudTextures;

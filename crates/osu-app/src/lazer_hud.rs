@@ -678,6 +678,9 @@ pub struct LazerHud {
     judgements: Vec<HudJudgement>,
     /// Glyph UI images to upload into the renderer's atlas before the first frame of play.
     prewarm_images: Vec<UiImage>,
+    /// The last play state the host reported (`LocalUserPlayingState.Playing` and Control held), for the HUD visibility mode.
+    hud_playing: bool,
+    hud_holding: bool,
 }
 
 impl LazerHud {
@@ -697,7 +700,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), judgements: Vec::with_capacity(64), prewarm_images }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), judgements: Vec::with_capacity(64), prewarm_images, hud_playing: false, hud_holding: false }
     }
 
     /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
@@ -918,6 +921,13 @@ impl LazerHud {
         let Some(b) = self.built.as_mut() else { return };
         // lazer: GameplayScoreCounter's scoreDisplayMode binding (the setting can change under the open settings overlay)
         b.hud.set_score_display_classic(&mut self.tree, crate::settings::classic_score());
+        // lazer: HUDOverlay.updateVisibility (`HUDVisibilityMode`, `IsPlaying`, `HoldForHUD`)
+        let hud_mode = match crate::settings::hud_visibility() {
+            0 => osu_lazer::hud::HudVisibilityMode::Never,
+            1 => osu_lazer::hud::HudVisibilityMode::HideDuringGameplay,
+            _ => osu_lazer::hud::HudVisibilityMode::Always,
+        };
+        b.hud.set_visibility(&mut self.tree, hud_mode, self.hud_playing, self.hud_holding);
         b.hud.set_fade_playfield(&mut self.tree, crate::settings::fade_playfield());
         // lazer: SoloPlayer.cs SoloPlayer and ReplayPlayer.cs ReplayPlayer enable ShowLeaderboard.
         b.hud.gameplay_leaderboard.set_visibility(&mut self.tree, crate::settings::gameplay_leaderboard(), true, false);
@@ -927,7 +937,11 @@ impl LazerHud {
 
     /// lazer: `LocalUserPlayingState` and `HoldForHUD` as `DrawableGameplayLeaderboard` reads them: it is expanded (the score shows) unless a
     /// play is running. `playing` is false in a replay, a pause, a fail and a break; `holding_for_hud` is Control held.
-    pub fn set_leaderboard_state(&mut self, playing: bool, holding_for_hud: bool) {
+    pub fn set_leaderboard_state(&mut self, t: f64, playing: bool, holding_for_hud: bool) {
+        self.hud_playing = playing;
+        self.hud_holding = holding_for_hud;
+        // the panel's transitions start at this frame's gameplay time (the clock is set to `t` again in `update_for_player`)
+        self.tree.set_clock_time(self.clock, t);
         if let Some(b) = self.built.as_mut() {
             b.hud.gameplay_leaderboard.set_play_state(&mut self.tree, playing, holding_for_hud);
         }

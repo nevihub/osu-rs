@@ -119,6 +119,7 @@ namespace LazerOracle
                         // a string setting (SongSelectCollectionFilter holds a collection's GUID): set it as written
                         if (setting == OsuSetting.SongSelectCollectionFilter) config.SetValue(setting, e);
                         else if (setting == OsuSetting.ScoreDisplayMode) config.SetValue(setting, Enum.Parse<osu.Game.Rulesets.Scoring.ScoringMode>(e, true));
+                        else if (setting == OsuSetting.HUDVisibilityMode) config.SetValue(setting, Enum.Parse<osu.Game.Configuration.HUDVisibilityMode>(e, true));
                         else throw new ArgumentException($"--setting {name}={e}: no enum parser for this setting.");
                     }
                     else if (typed is bool b) config.SetValue(setting, b);

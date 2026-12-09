@@ -10,7 +10,8 @@ use osu_ui::*;
 
 pub struct LegacySongProgress {
     pub root: NodeId,
-    progress: NodeId,
+    /// The `CircularProgress` pie (the holder's child).
+    pub progress: NodeId,
     first_hit_time: f64,
     last_hit_time: f64,
     clock_start_time: f64,
