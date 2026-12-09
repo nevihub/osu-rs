@@ -166,39 +166,9 @@ impl MetadataDisplay {
 
     /// The placement the metadata display gives its `ModDisplay` (`Anchor = Origin = TopCentre`, `Margin = { Top = 20 }`), and the
     /// contracted spacing of `ModDisplay.LoadComplete` (the HUD's expand and contract animations do not apply here).
-    fn style_mod_display(tree: &mut Tree, md: &ModDisplay, env: &Env, mods: &[&str]) {
-        // `new ModDisplay { ... }` shows the extended information (the HUD's does not): the extender behind the text, the text, and the
-        // two icons of the settings marker. The icons are in the flow last-added first.
-        for (icon, acronym) in tree.node(md.flow).children.clone().into_iter().zip(mods.iter().rev()) {
-            let bg = crate::hud::mods::colour_for_mod_type(crate::hud::mods::mod_type(acronym));
-            let children = tree.node(icon).children.clone();
-            let (extended, main) = (children[0], children[1]);
-            let background = tree.add(extended, Kind::Sprite);
-            tree.set_relative_size_axes(background, Axes::BOTH);
-            tree.set_size(background, v2(1.0, 1.0));
-            tree.set_fill_mode(background, FillMode::Fit);
-            tree.set_texture(background, env.glyphs.mod_extender.clone());
-            tree.set_anchor(background, Anchor::CENTRE);
-            tree.set_origin(background, Anchor::CENTRE);
-            // `Colour4.Darken(2.8f)`
-            let d = 1.0 / 3.8;
-            tree.set_colour(background, ColourInfo::from_color4(Color4::new(bg.r * d, bg.g * d, bg.b * d, bg.a)));
-            let extended_text = text(tree, extended, "", font(Typeface::Torus, 34.0, FontWeight::Bold));
-            tree.set_anchor(extended_text, Anchor::CENTRE);
-            tree.set_origin(extended_text, Anchor::CENTRE);
-            tree.set_x(extended_text, 6.0);
-            tree.set_colour(extended_text, ColourInfo::from_color4(bg));
-            let marker = tree.node(main).children[3];
-            let dark = osu_ui::colour::lerp_color4(0.1f32 as f64, Color4::BLACK, bg, 0.0, 1.0, |x| x);
-            for (size, colour) in [(1.0, dark), (0.6, bg)] {
-                let g = sprite_icon(tree, marker, None, 0.0);
-                tree.set_relative_size_axes(g, Axes::BOTH);
-                tree.set_size(g, v2(size, size));
-                tree.set_anchor(g, Anchor::CENTRE);
-                tree.set_origin(g, Anchor::CENTRE);
-                tree.set_colour(g, ColourInfo::from_color4(colour));
-            }
-        }
+    fn style_mod_display(tree: &mut Tree, md: &ModDisplay, _env: &Env, _mods: &[&str]) {
+        // `new ModDisplay { ... }` shows the extended information: the extender behind the text and the two icons of the
+        // settings marker are built by the icons themselves (`hud::mods::mod_icon`, lazers ModIcon), so nothing is added here.
         tree.set_anchor(md.root, Anchor::TOP_CENTRE);
         tree.set_origin(md.root, Anchor::TOP_CENTRE);
         tree.set_margin(md.root, MarginPadding { top: 20.0, ..MarginPadding::default() });

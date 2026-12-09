@@ -493,3 +493,54 @@ fn stationary_pointer_refreshes_when_a_delegated_target_is_attached() {
     input.update(&mut tree, 5.0, &[]);
     assert!(input.hovered().is_empty());
 }
+
+/// framework: `UserInputManager.HandleHoverEvents => Host.Window?.CursorInWindow.Value` and
+/// `InputManager.updateHoverEvents` (new drawables are not hovered while the cursor is out of the window; previously
+/// hovered ones lose hover). Before the first mouse move the cursor counts as in the window at the origin, as the
+/// framework's `MouseState` starts valid (the framework fixtures hover their container at t=0 with no move).
+#[test]
+fn cursor_leaving_the_window_clears_hover() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(200.0, 100.0));
+    let button = tree.add(root, Kind::Box);
+    tree.set_size(button, v2(30.0, 30.0));
+    tree.set_input(button, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    tree.update();
+
+    let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut input = InputManager::new();
+    let recorded = events.clone();
+    input.set_handler(button, Box::new(move |_, _, e| {
+        recorded.borrow_mut().push(e.kind.name());
+        true
+    }));
+
+    // no mouse move yet: the button under the origin is hovered, as in the framework (valid position at the origin)
+    input.update(&mut tree, 1.0, &[]);
+    assert_eq!(input.hovered(), [button], "hovered before the first mouse move");
+    assert_eq!(*events.borrow(), ["Hover"]);
+    events.borrow_mut().clear();
+
+    input.update(&mut tree, 2.0, &[Input::MouseMove(v2(15.0, 15.0))]);
+    assert_eq!(input.hovered(), [button]);
+    assert!(tree.node(button).input.is_hovered);
+    events.borrow_mut().clear();
+
+    // the cursor leaves the window: hover is lost at once and stays lost
+    input.update(&mut tree, 3.0, &[Input::CursorLeft]);
+    assert!(input.hovered().is_empty(), "still hovered after CursorLeft: {:?}", input.hovered());
+    assert!(!input.state.mouse_position_valid);
+    assert!(!input.state.cursor_in_window);
+    assert!(!tree.node(button).input.is_hovered);
+    assert_eq!(*events.borrow(), ["HoverLost"]);
+    events.borrow_mut().clear();
+    input.update(&mut tree, 4.0, &[]);
+    assert!(input.hovered().is_empty());
+    assert!(events.borrow().is_empty(), "hover rebuilt at the last position after CursorLeft: {:?}", events.borrow());
+
+    // coming back re-hovers
+    input.update(&mut tree, 5.0, &[Input::MouseMove(v2(15.0, 15.0))]);
+    assert_eq!(input.hovered(), [button]);
+    assert_eq!(*events.borrow(), ["MouseMove", "Hover"]);
+}

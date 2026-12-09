@@ -113,6 +113,11 @@ impl MainCirclePiece {
         textures.pools.put(self.pool_kind, std::mem::take(&mut self.kept));
     }
 
+    /// The `BeatSyncedContainer` update of the piece's `KiaiFlash`.
+    pub fn update_beat(&mut self, tree: &mut Tree, src: &crate::main_menu::beat::BeatSource, time: f64) {
+        self.kiai_flash.update_beat(tree, src, time);
+    }
+
     /// lazer: `indexInCurrentCombo.BindValueChanged(index => number.Text = (index.NewValue + 1).ToString(), true)`
     pub fn set_index_in_combo(&self, tree: &mut Tree, index: i32) {
         tree.set_text(self.number_text, &(index + 1).to_string());

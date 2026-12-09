@@ -22,12 +22,16 @@ pub enum Icon {
     Hare,
     /// `OsuIcon.Tortoise`
     Tortoise,
+    /// `FontAwesome.Solid.Circle` (the ModIcon adjustment marker's background)
+    Circle,
+    /// `FontAwesome.Solid.Cog` (the ModIcon adjustment marker)
+    Cog,
 }
 
 /// The glyph textures of [`Icon`]. A glyph that could not be loaded is `None` (the `SpriteIcon` then draws nothing).
 #[derive(Clone, Default)]
 pub struct HudIcons {
-    glyphs: [Option<Texture>; 5],
+    glyphs: [Option<Texture>; 7],
     /// `Mod.Icon` (`OsuIcon.Mod*`) by acronym, of every mod of lazer's osu! table (`mod_select::ModDef`)
     mods: Vec<(&'static str, Option<Texture>)>,
 }
@@ -45,6 +49,8 @@ impl HudIcons {
                 store.solid(fa::TIMES),
                 store.osu_icon("hare"),
                 store.osu_icon("tortoise"),
+                store.solid(fa::CIRCLE),
+                store.solid(fa::COG),
             ],
         }
     }
@@ -84,6 +90,8 @@ pub struct HudTextures {
     pub key_up: Option<Texture>,
     pub key_glow: Option<Texture>,
     pub mod_icon: Option<Texture>,
+    /// `Icons/BeatmapDetails/mod-icon-extender` (the ModIcon extended content's background)
+    pub mod_extender: Option<Texture>,
     /// store `resources/large` (the avatar store: scale adjust 1)
     pub avatar_guest: Option<Texture>,
     pub icons: HudIcons,
@@ -98,6 +106,7 @@ impl HudTextures {
             key_up: resources.get("KeyCounter/key-up"),
             key_glow: resources.get("KeyCounter/key-glow"),
             mod_icon: resources.get("Icons/BeatmapDetails/mod-icon"),
+            mod_extender: resources.get("Icons/BeatmapDetails/mod-icon-extender"),
             avatar_guest: large.get("Online/avatar-guest"),
             icons: HudIcons::load(assets),
         }
@@ -105,7 +114,7 @@ impl HudTextures {
 
     /// Appends every loaded HUD texture's `UiImage` handle to `out` for atlas prewarming ahead of play.
     pub fn ui_images(&self, out: &mut Vec<osu_render::UiImage>) {
-        for tex in [&self.key_up, &self.key_glow, &self.mod_icon, &self.avatar_guest].into_iter().flatten() {
+        for tex in [&self.key_up, &self.key_glow, &self.mod_icon, &self.mod_extender, &self.avatar_guest].into_iter().flatten() {
             out.push(tex.image());
         }
         for tex in self.icons.glyphs.iter().flatten() {

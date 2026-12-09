@@ -3,10 +3,10 @@
 //! lazer: osu.Game/Screens/Play/HUD/ModDisplay.cs ModDisplay, osu.Game/Rulesets/UI/ModIcon.cs ModIcon, osu.Game/Screens/Play/HUDOverlay.cs
 //! HUDOverlay.LoadComplete (the replay-loaded fade and the expansion mode), osu.Game/Graphics/OsuColour.cs OsuColour.ForModType
 //!
-//! Shortcuts: the glyph inside the icon (`SpriteIcon` of `OsuIcon.Mod*`) and the acronym text of a mod without an icon are not drawn, the
-//! `extended content` (a mod's `ExtendedIconInformation`, e.g. the speed of a rate mod) and the settings marker are not built (both start
-//! hidden for the mods listed here that have no extended information, so they are not in the dump); hover expansion is not modelled
-//! (`ExpansionMode.ExpandOnHover` stays contracted). Upgrade when the glyph stores exist and the host feeds pointer input.
+//! Shortcuts: hover expansion is not modelled (`ExpansionMode.ExpandOnHover` stays contracted; the expansion the icons' extended
+//! content follows is `ModDisplay::set_show_extended_information`). Upgrade when the host feeds pointer input to the HUD.
+//! The mods a display is built from carry their acronym only on the `add` path; `add_with_mods` also takes each mod's
+//! `ExtendedIconInformation` and whether it has non-default settings (lazer: `Mod.ExtendedIconInformation`, `Mod.HasNonDefaultSettings`).
 
 use super::textures::HudTextures;
 use super::util::*;
@@ -70,15 +70,49 @@ pub fn as_ordered<'a>(mods: &[&'a str]) -> Vec<&'a str> {
     v
 }
 
+/// What a HUD `ModIcon` shows of its mod beyond the glyph: its acronym, its `ExtendedIconInformation` (e.g. a rate mod's
+/// speed, empty for most mods) and whether it has non-default settings (`ModIcon.updateExtendedInformation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HudMod<'a> {
+    pub acronym: &'a str,
+    pub extended: &'a str,
+    pub has_non_default_settings: bool,
+}
+
+impl<'a> From<&'a str> for HudMod<'a> {
+    /// A mod with no extended information and default settings.
+    fn from(acronym: &'a str) -> HudMod<'a> {
+        HudMod { acronym, extended: "", has_non_default_settings: false }
+    }
+}
+
+/// The nodes of one `ModIcon` that `updateExtendedInformation` drives.
+#[derive(Clone, Copy, Debug)]
+struct IconNodes {
+    extended: NodeId,
+    marker: NodeId,
+    has_extended_text: bool,
+    has_non_default_settings: bool,
+}
+
 /// `ModDisplay`: the flow of icons.
 pub struct ModDisplay {
     pub root: NodeId,
     pub flow: NodeId,
+    icons: Vec<IconNodes>,
 }
 
 impl ModDisplay {
     /// `HUDOverlay.CreateModsContainer()` with `Current.Value = mods`, loaded, and the `LoadComplete` calls of `HUDOverlay` on it.
+    /// The mods carry no extended information here (see `add_with_mods`).
     pub fn add(tree: &mut Tree, parent: NodeId, mods: &[&str], textures: &HudTextures, replay_loaded: bool) -> ModDisplay {
+        let mods: Vec<HudMod> = mods.iter().copied().map(HudMod::from).collect();
+        Self::add_with_mods(tree, parent, &mods, textures, replay_loaded, true)
+    }
+
+    /// `new ModDisplay(showExtendedInformation)` with `Current.Value = mods`, loaded, and the `LoadComplete` calls of
+    /// `HUDOverlay` on it. `show_extended` is `ModDisplay.ShowExtendedInformation` (the HUD's default is true).
+    pub fn add_with_mods(tree: &mut Tree, parent: NodeId, mods: &[HudMod], textures: &HudTextures, replay_loaded: bool, show_extended: bool) -> ModDisplay {
         let root = composite(tree, parent, "ModDisplay");
         tree.set_anchor(root, Anchor::TOP_RIGHT);
         tree.set_origin(root, Anchor::TOP_RIGHT);
@@ -88,11 +122,15 @@ impl ModDisplay {
         tree.set_auto_size_axes(flow, Axes::BOTH);
         tree.set_auto_size_axes(root, Axes::BOTH);
 
-        // `foreach (Mod mod in mods.AsOrdered()) iconsContainer.Add(new ModIcon(mod) { Scale = new Vector2(MOD_ICON_SCALE) })`. The
-        // `ReverseChildIDFillFlowContainer` lays its children out last-added first, so they are added in reverse here.
-        for acronym in as_ordered(mods).iter().rev() {
-            let icon = mod_icon(tree, flow, acronym, textures);
+        // `foreach (Mod mod in mods.AsOrdered()) iconsContainer.Add(new ModIcon(mod, showExtendedInformation: ...) { Scale = ... })`.
+        // The `ReverseChildIDFillFlowContainer` lays its children out last-added first, so they are added in reverse here.
+        let mut icons = Vec::new();
+        let mut ordered: Vec<&HudMod> = mods.iter().collect();
+        ordered.sort_by(|a, b| type_rank(mod_type(a.acronym)).cmp(&type_rank(mod_type(b.acronym))).then_with(|| a.acronym.cmp(b.acronym)));
+        for m in ordered.iter().rev() {
+            let (icon, nodes) = mod_icon(tree, flow, m, textures, show_extended);
             tree.set_scale(icon, v2(MOD_ICON_SCALE, MOD_ICON_SCALE));
+            icons.push(nodes);
         }
 
         // ModDisplay.LoadComplete: `updateExpansionMode(0)` with the default ExpandOnHover (not hovered): contract(0)
@@ -111,23 +149,50 @@ impl ModDisplay {
             let s = tree.delay(root, 2000.0);
             tree.seq_append_op(s, Op::FadeOut { duration: 200.0, easing: Easing::None });
         }
-        ModDisplay { root, flow }
+        ModDisplay { root, flow, icons }
+    }
+
+    /// lazer: `ModDisplay.ShowExtendedInformation`'s setter, which sets it on every icon (`ModIcon.updateExtendedInformation`).
+    pub fn set_show_extended_information(&self, tree: &mut Tree, show: bool) {
+        for icon in &self.icons {
+            tree.set_alpha(icon.extended, if show && icon.has_extended_text { 1.0 } else { 0.0 });
+            tree.set_alpha(icon.marker, if icon.has_non_default_settings { 1.0 } else { 0.0 });
+        }
     }
 }
 
-/// `new ModIcon(mod)`, loaded.
-fn mod_icon(tree: &mut Tree, parent: NodeId, acronym: &str, textures: &HudTextures) -> NodeId {
+/// `new ModIcon(mod, showExtendedInformation)`, loaded, and the nodes `updateExtendedInformation` drives.
+fn mod_icon(tree: &mut Tree, parent: NodeId, m: &HudMod, textures: &HudTextures, show_extended: bool) -> (NodeId, IconNodes) {
+    let acronym = m.acronym;
     let background_colour = colour_for_mod_type(mod_type(acronym));
     let icon = composite(tree, parent, "ModIcon");
 
-    // extended content (hidden without `ExtendedIconInformation`)
+    // extended content: the extender sprite and the `ExtendedIconInformation` text, shown when extended information
+    // is shown and the text is not empty (`ModIcon.updateExtendedInformation`)
     let extended = composite(tree, icon, "Container");
     tree.set_name(extended, "extended content");
     tree.set_anchor(extended, Anchor::CENTRE_LEFT);
     tree.set_origin(extended, Anchor::CENTRE_LEFT);
     tree.set_size(extended, v2(116.0, MOD_ICON_SIZE));
     tree.set_x(extended, MOD_ICON_SIZE - 22.0);
-    tree.set_alpha(extended, 0.0);
+    let extended_background = tree.add(extended, Kind::Sprite);
+    fill_parent(tree, extended_background);
+    tree.set_fill_mode(extended_background, FillMode::Fit);
+    tree.set_texture(extended_background, textures.mod_extender.clone());
+    tree.set_anchor(extended_background, Anchor::CENTRE);
+    tree.set_origin(extended_background, Anchor::CENTRE);
+    // `updateColour`: `extendedBackground.Colour = Selected ? backgroundColour.Darken(2.4f) : backgroundColour.Darken(2.8f)` (not selected here)
+    tree.set_colour(extended_background, col(darken(background_colour, 2.8)));
+    // extendedText: OsuSpriteText (Torus, 34, Bold), UseFullGlyphHeight = false, X = 6
+    let extended_text = osu_text(tree, extended, m.extended, OsuFont::get_font(Typeface::Torus, 34.0, FontWeight::Bold, false, false));
+    tree.set_use_full_glyph_height(extended_text, false);
+    tree.set_x(extended_text, 6.0);
+    tree.set_anchor(extended_text, Anchor::CENTRE);
+    tree.set_origin(extended_text, Anchor::CENTRE);
+    // `updateColour`: `extendedText.Colour = background.Colour = Selected ? lighten : backgroundColour` (not selected here)
+    tree.set_colour(extended_text, col(background_colour));
+    let has_extended_text = !m.extended.is_empty();
+    tree.set_alpha(extended, if show_extended && has_extended_text { 1.0 } else { 0.0 });
 
     let main = composite(tree, icon, "Container");
     tree.set_name(main, "main content");
@@ -161,18 +226,35 @@ fn mod_icon(tree: &mut Tree, parent: NodeId, acronym: &str, textures: &HudTextur
     let dark = lerp_color4(0.1f32 as f64, Color4::BLACK, background_colour, 0.0, 1.0, |x| x);
     tree.set_colour(glyph, col(dark));
 
-    // adjustmentMarker: Container { Size = 20, Origin = Centre, Position = (64, 14) }, hidden without non-default settings
+    // adjustmentMarker: Container { Size = 20, Origin = Centre, Position = (64, 14) } with the cog background (a filled
+    // circle, in the icon's dark colour) and the cog (in the background colour); shown when the mod has non-default
+    // settings (`updateExtendedInformation`: `if (mod.HasNonDefaultSettings) adjustmentMarker.Show(); else Hide()`)
     let marker = composite(tree, main, "Container");
     tree.set_size(marker, v2(20.0, 20.0));
     tree.set_origin(marker, Anchor::CENTRE);
     tree.set_position(marker, v2(64.0, 14.0));
-    tree.set_alpha(marker, 0.0);
+    let cog_background = osu_ui::icons::add_sprite_icon(tree, marker, textures.icons.get(Icon::Circle));
+    tree.set_anchor(cog_background, Anchor::CENTRE);
+    tree.set_origin(cog_background, Anchor::CENTRE);
+    fill_parent(tree, cog_background);
+    tree.set_size(cog_background, v2(1.0, 1.0));
+    // `updateColour`: `cogBackground.Colour = Interpolation.ValueAt<Colour4>(0.1f, Colour4.Black, backgroundColour, 0, 1)`
+    tree.set_colour(cog_background, col(dark));
+    let cog = osu_ui::icons::add_sprite_icon(tree, marker, textures.icons.get(Icon::Cog));
+    tree.set_anchor(cog, Anchor::CENTRE);
+    tree.set_origin(cog, Anchor::CENTRE);
+    fill_parent(tree, cog);
+    tree.set_size(cog, v2(0.6, 0.6));
+    // `updateColour`: `cog.Colour = backgroundColour`
+    tree.set_colour(cog, col(background_colour));
+    tree.set_alpha(marker, if m.has_non_default_settings { 1.0 } else { 0.0 });
 
     // `AutoSizeAxes = Axes.X; Height = MOD_ICON_SIZE.Y` and `Size = MOD_ICON_SIZE` of the main content, after the children
     tree.set_size(main, v2(MOD_ICON_SIZE, MOD_ICON_SIZE));
     tree.set_auto_size_axes(icon, Axes::X);
     tree.set_height(icon, MOD_ICON_SIZE);
-    icon
+    let nodes = IconNodes { extended, marker, has_extended_text, has_non_default_settings: m.has_non_default_settings };
+    (icon, nodes)
 }
 
 #[cfg(test)]
@@ -185,6 +267,37 @@ mod tests {
         let shown = as_ordered(&["TC", "AT", "SD", "NF", "HD", "FL", "DT", "HR", "EZ", "HT"]);
         assert_eq!(shown, ["EZ", "HT", "NF", "DT", "FL", "HD", "HR", "SD", "TC", "AT"]);
         assert_eq!(as_ordered(&["PF", "FL"]), ["FL", "PF"]);
+    }
+
+    /// lazer: ModIcon.updateExtendedInformation: the extended content shows the mod's `ExtendedIconInformation` when
+    /// extended information is shown (and the text is not empty); the adjustment marker shows when the mod has
+    /// non-default settings. `ModDisplay.ShowExtendedInformation` sets it on every icon.
+    #[test]
+    fn non_default_mod_shows_its_marker_and_extended_text_when_expanded() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let mods = [
+            HudMod { acronym: "DT", extended: "1.50x", has_non_default_settings: true },
+            HudMod { acronym: "HD", extended: "", has_non_default_settings: false },
+        ];
+        let display = ModDisplay::add_with_mods(&mut tree, root, &mods, &HudTextures::default(), true, true);
+        let shown = display.icons.iter().find(|i| i.has_extended_text).expect("the DT icon's extended text");
+        let plain = display.icons.iter().find(|i| !i.has_extended_text).expect("the HD icon");
+        assert_eq!(tree.node(shown.extended).alpha, 1.0, "extended content alpha when expanded");
+        assert_eq!(tree.node(shown.marker).alpha, 1.0, "adjustment marker alpha for a mod with non-default settings");
+        assert_eq!(tree.node(plain.extended).alpha, 0.0, "extended content alpha without extended information");
+        assert_eq!(tree.node(plain.marker).alpha, 0.0, "adjustment marker alpha with default settings");
+        // the extended content holds the extender sprite and the text, the marker the two cog icons
+        let ext_children = &tree.node(shown.extended).children;
+        assert_eq!(ext_children.len(), 2, "extender sprite and extended text");
+        assert!(ext_children.iter().any(|&c| tree.node(c).text.as_ref().is_some_and(|t| t.text == "1.50x")), "the extended text is the mod's");
+        assert_eq!(tree.node(shown.marker).children.len(), 2, "cog background and cog");
+
+        display.set_show_extended_information(&mut tree, false);
+        assert_eq!(tree.node(shown.extended).alpha, 0.0, "contracted: extended content hidden");
+        assert_eq!(tree.node(shown.marker).alpha, 1.0, "the marker does not follow the expansion");
+        display.set_show_extended_information(&mut tree, true);
+        assert_eq!(tree.node(shown.extended).alpha, 1.0, "expanded again: extended content shown");
     }
 
     #[test]

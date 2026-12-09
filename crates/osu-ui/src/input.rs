@@ -315,6 +315,9 @@ pub enum Input {
     Key(Key, bool),
     /// `MouseScrollRelativeInput`
     Scroll { delta: Vec2, precise: bool },
+    /// The cursor left the window (winit `CursorLeft`): framework `MouseState.IsPositionValid = false` /
+    /// `UserInputManager.HandleHoverEvents => Host.Window?.CursorInWindow.Value` going false.
+    CursorLeft,
 }
 
 /// framework: InputState (the mouse and keyboard parts)
@@ -322,6 +325,8 @@ pub enum Input {
 pub struct InputState {
     pub mouse_position: Vec2,
     pub mouse_position_valid: bool,
+    /// framework: `UserInputManager.HandleHoverEvents => Host.Window?.CursorInWindow.Value` (true until the cursor leaves)
+    pub cursor_in_window: bool,
     pub mouse_buttons: Vec<MouseButton>,
     pub scroll: Vec2,
     pub keys: Vec<Key>,
@@ -329,7 +334,7 @@ pub struct InputState {
 
 impl InputState {
     fn new() -> InputState {
-        InputState { mouse_position: Vec2::ZERO, mouse_position_valid: false, mouse_buttons: Vec::new(), scroll: Vec2::ZERO, keys: Vec::new() }
+        InputState { mouse_position: Vec2::ZERO, mouse_position_valid: false, cursor_in_window: true, mouse_buttons: Vec::new(), scroll: Vec2::ZERO, keys: Vec::new() }
     }
 
     pub fn is_pressed(&self, b: MouseButton) -> bool {
@@ -698,6 +703,7 @@ impl InputManager {
     fn apply(&mut self, tree: &mut Tree, input: Input) {
         match input {
             Input::MouseMove(p) => {
+                self.state.cursor_in_window = true;
                 if !self.state.mouse_position_valid || self.state.mouse_position != p {
                     let last = if self.state.mouse_position_valid { self.state.mouse_position } else { p };
                     self.state.mouse_position_valid = true;
@@ -728,6 +734,15 @@ impl InputManager {
                     self.state.keys.retain(|x| *x != k);
                 }
                 self.handle_key_change(tree, k, down);
+            }
+            Input::CursorLeft => {
+                // framework: `CursorInWindow` false: the position stops being valid and hover is cleared
+                // (`InputManager.updateHoverEvents` hovers nothing new; everything hovered loses hover)
+                if self.state.cursor_in_window || self.state.mouse_position_valid {
+                    self.state.cursor_in_window = false;
+                    self.state.mouse_position_valid = false;
+                    self.update_hover_events(tree);
+                }
             }
             Input::Scroll { mut delta, precise } => {
                 if delta != Vec2::ZERO {
@@ -983,27 +998,31 @@ impl InputManager {
 
     // ---- hover ----
 
-    /// framework: InputManager.updateHoverEvents
+    /// framework: InputManager.updateHoverEvents. New drawables are not hovered while the cursor is out of the window
+    /// (`HandleHoverEvents` false: `CursorInWindow` false). Before the first move the position counts as valid, as in
+    /// the framework (its `MouseState` starts valid at the manager's origin; the framework fixtures' hover at t=0).
     fn update_hover_events(&mut self, tree: &mut Tree) {
         let last_handled = self.hover_handled;
         self.hover_handled = None;
-        self.refresh_positional_queue(tree);
         std::mem::swap(&mut self.hovered, &mut self.hover_scratch);
-        for i in 0..self.positional.len() {
-            let d = self.positional[i];
-            self.hovered.push(d);
-            self.hover_scratch.retain(|x| *x != d);
-            if tree.node(d).input.is_hovered {
-                if Some(d) == last_handled {
-                    self.hover_handled = last_handled;
+        if self.state.cursor_in_window {
+            self.refresh_positional_queue(tree);
+            for i in 0..self.positional.len() {
+                let d = self.positional[i];
+                self.hovered.push(d);
+                self.hover_scratch.retain(|x| *x != d);
+                if tree.node(d).input.is_hovered {
+                    if Some(d) == last_handled {
+                        self.hover_handled = last_handled;
+                        break;
+                    }
+                    continue;
+                }
+                tree.n(d).input.is_hovered = true;
+                if self.trigger(tree, d, EventKind::Hover) {
+                    self.hover_handled = Some(d);
                     break;
                 }
-                continue;
-            }
-            tree.n(d).input.is_hovered = true;
-            if self.trigger(tree, d, EventKind::Hover) {
-                self.hover_handled = Some(d);
-                break;
             }
         }
         for i in 0..self.hover_scratch.len() {

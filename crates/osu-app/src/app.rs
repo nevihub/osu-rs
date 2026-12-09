@@ -618,7 +618,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let mut sounds = None;
     let mut plan_used = None;
     let mut startup_notice = None;
-    let mut beats = if args.mute { None } else { crate::beat_sounds::BeatSounds::new(&pf.map, args.extras.nightcore, args.extras.metronome) };
+    let mut beats = if args.mute { None } else { crate::beat_sounds::BeatSounds::new_with_skin(&pf.map, args.extras.nightcore, args.extras.metronome, args.skin.as_deref()) };
     if let Some(b) = beats.as_mut() {
         b.preload(&audio);
     }

@@ -706,15 +706,14 @@ impl Playfield {
                 _ => {}
             }
         }
-        // lazer: `BeatSyncedContainer.Update` of the file skin's `LegacyKiaiFlashingDrawable`s (a live hit object's pieces)
-        if self.skin.legacy.is_some() {
-            self.beat_source.clock_time = time;
-            for &i in &self.live {
-                match &mut self.slots[i] {
-                    Slot::Circle(c) => c.piece.update_beat(tree, &self.beat_source, time),
-                    Slot::Slider(s) => s.update_beat(tree, &self.beat_source, time),
-                    _ => {}
-                }
+        // lazer: `BeatSyncedContainer.Update` of the hit objects' kiai pieces: a file skin's `LegacyKiaiFlashingDrawable`,
+        // the Argon/Triangles `KiaiFlash` (a live hit object's pieces; a slider's tail and repeats have no default piece)
+        self.beat_source.clock_time = time;
+        for &i in &self.live {
+            match &mut self.slots[i] {
+                Slot::Circle(c) => c.piece.update_beat(tree, &self.beat_source, time),
+                Slot::Slider(s) => s.update_beat(tree, &self.beat_source, time),
+                _ => {}
             }
         }
         // lazer: LegacyCursorParticles.Update: the kiai spewer is active while the clock is in a kiai section and a live object of a kiai

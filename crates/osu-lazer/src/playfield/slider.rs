@@ -688,11 +688,8 @@ impl DrawableSlider {
     }
 
     /// `LoadComplete` of the nested objects that came alive in this pass (see `Nested::load_complete`); before the tree's update.
-    /// The `BeatSyncedContainer` update of the file skin's circle pieces (head, tail, repeats).
+    /// The `BeatSyncedContainer` update of the circle pieces: the head's (every skin's) and, for a file skin, the tail's and repeats'.
     pub fn update_beat(&mut self, tree: &mut Tree, src: &crate::main_menu::beat::BeatSource, time: f64) {
-        if self.legacy.is_none() {
-            return;
-        }
         self.head.piece.update_beat(tree, src, time);
         self.tail.update_beat(tree, src, time);
         for r in &mut self.repeats {

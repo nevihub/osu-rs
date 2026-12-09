@@ -105,10 +105,12 @@ impl CirclePieceKind {
         }
     }
 
-    /// The beat-synced part of a file skin's piece (`LegacyKiaiFlashingDrawable`); the other skins' `KiaiFlash` is not driven yet.
+    /// The beat-synced part of the piece: a file skin's `LegacyKiaiFlashingDrawable`, the Argon and Triangles pieces' `KiaiFlash`.
     pub fn update_beat(&mut self, tree: &mut Tree, src: &crate::main_menu::beat::BeatSource, time: f64) {
-        if let CirclePieceKind::Legacy(p) = self {
-            p.update_beat(tree, src, time);
+        match self {
+            CirclePieceKind::Argon(p) => p.update_beat(tree, src, time),
+            CirclePieceKind::Triangles(p) => p.update_beat(tree, src, time),
+            CirclePieceKind::Legacy(p) => p.update_beat(tree, src, time),
         }
     }
 

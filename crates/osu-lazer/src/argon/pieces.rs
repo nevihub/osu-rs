@@ -5,6 +5,7 @@
 //! the size 1 (the framework sets the axes before the drawable is parented, where the conversion factor is 1). So every relative child
 //! is added before its parent gets its size.
 
+use crate::main_menu::beat::{BeatSource, BeatSynced};
 use osu_ui::{v2, Anchor, Axes, BlendingParameters, Color4, ColourInfo, EdgeEffect, EdgeEffectType, Kind, NodeId, SrgbColour, Texture, Tree, Vec2};
 
 pub const OBJECT_RADIUS: f32 = 64.0;
@@ -70,11 +71,13 @@ pub fn add_ring_piece(tree: &mut Tree, parent: NodeId, thickness: f32, circulars
     r
 }
 
-/// lazer: osu.Game.Rulesets.Osu/Skinning/Default/KiaiFlash.cs KiaiFlash (a BeatSyncedContainer: `on_new_beat` is what it does on a
-/// beat; the beat clock that calls it is not ported, see `KiaiFlash::on_new_beat`).
+/// lazer: osu.Game.Rulesets.Osu/Skinning/Default/KiaiFlash.cs KiaiFlash (a `BeatSyncedContainer` with
+/// `EarlyActivationMilliseconds = 80`: `update_beat` is its `Update`, `on_new_beat` its `OnNewBeat`).
 pub struct KiaiFlash {
     pub node: NodeId,
     pub child: NodeId,
+    /// the `BeatSyncedContainer` state
+    beat: BeatSynced,
 }
 
 impl KiaiFlash {
@@ -92,7 +95,17 @@ impl KiaiFlash {
         tree.set_alpha(child, 0.0);
         tree.set_relative_size_axes(child, Axes::BOTH);
         tree.set_relative_size_axes(node, Axes::BOTH);
-        KiaiFlash { node, child }
+        KiaiFlash { node, child, beat: BeatSynced::new(Self::EARLY_ACTIVATION) }
+    }
+
+    /// lazer: `BeatSyncedContainer.Update`, with its `OnNewBeat` under `BeginDelayedSequence(-TimeSinceLastBeat)`;
+    /// `time` is the gameplay clock's time, `src` the `GameplayClockContainer`'s beat source (the map's control points).
+    /// Called for a drawable that is in the update tree (a live hit object's piece), as the legacy pieces are.
+    pub fn update_beat(&mut self, tree: &mut Tree, src: &BeatSource, time: f64) {
+        let Some(beat) = self.beat.update(src, time, 1.0) else { return };
+        tree.begin_delayed_sequence(self.node, beat.sequence_delay, true);
+        self.on_new_beat(tree, beat.effect.kiai, beat.timing.beat_length);
+        tree.end_delayed_sequence(self.node, beat.sequence_delay, true);
     }
 
     /// lazer: KiaiFlash.OnNewBeat. `beat_length` is the timing point's beat length in ms.
