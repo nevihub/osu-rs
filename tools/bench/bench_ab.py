@@ -539,13 +539,14 @@ def run_osurs(exe, workload, args, run_dir, label, cpu_limit, refresh):
         cold_note = "warm: files read by an earlier run stay in the OS cache"
     start_only = workload in ("cold-start", "warm-start", "map-switch")
     csv_path = os.path.join(run_dir, "presentmon.csv")
-    proc = pm = sampler = faults = None
+    proc = pm = sampler = faults = job = None
     out = None
     detail = {"label": label, "exe": exe, "cmd": cmd[1:], "cache": cold_note}
     metrics = {}
     window_s = 0 if start_only else args.seconds
     try:
-        proc = cpu_limit.spawn(cmd, cwd=os.path.dirname(exe), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        job = rb.proctree.Job()  # the game and anything it starts live in this job; the finally ends it
+        proc = job.spawn(cpu_limit.spawn, cmd, cwd=os.path.dirname(exe), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         t_spawn = time.perf_counter()
         out = Output(proc.stdout)
         pid = proc.pid
@@ -603,8 +604,9 @@ def run_osurs(exe, workload, args, run_dir, label, cpu_limit, refresh):
     finally:
         if sampler:
             sampler.close()
-        if proc and proc.poll() is None:
-            rb.kill_pid(proc.pid)
+        if job:
+            job.kill()
+            job.close()
         if out:
             time.sleep(0.3)
             with open(os.path.join(run_dir, "stdout.txt"), "w", encoding="utf-8") as f:
@@ -615,7 +617,7 @@ def run_osurs(exe, workload, args, run_dir, label, cpu_limit, refresh):
             try:
                 pm.communicate(timeout=30)
             except subprocess.TimeoutExpired:
-                rb.kill_pid(pm.pid)
+                pm.kill()
             rb.stop_session(args)
     if not os.path.isfile(csv_path):
         raise rb.Skip("PresentMon wrote no CSV (ETW needs an elevated shell or the Performance Log Users group)")
@@ -701,9 +703,7 @@ def run_session(args):
         raise SystemExit(f"--workload: one of {', '.join(WORKLOADS)}")
     ab = bool(args.ab)
     exes = {"A": args.ab[0], "B": args.ab[1]} if ab else {"A": args.exe or args.osu_rs}
-    out = os.path.abspath(args.out or os.path.join(tempfile.gettempdir(), "osu-rs-bench"))
-    if os.path.commonpath([out, rb.REPO]) == rb.REPO:
-        raise SystemExit("--out must not be inside the repo")
+    out = rb.resolve_out(args.out, lambda: os.path.join(tempfile.gettempdir(), "osu-rs-bench"))
     stamp = time.strftime("%Y%m%d-%H%M%S")
     sess_dir = os.path.join(out, f"{stamp}-{args.workload}")
     os.makedirs(sess_dir, exist_ok=True)

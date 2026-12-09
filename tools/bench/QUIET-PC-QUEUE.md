@@ -28,25 +28,26 @@ The method is in `tools/bench/README.md` ("How the comparison is kept fair"): in
 same map, window mode and cap, an incomplete scenario says so. `docs/LAUNCH-AUDIT.md` gaps 3 and 4 and the limits in
 `docs/LAZER-PORT.md` ("Speed limits": exclusive fullscreen, 1080p, 280 Hz) are what this answers.
 
-Before starting (once, by hand; the script never edits stable's cfg):
-1. Quiet PC, an administrator shell (PresentMon ETW needs it: on 2026-12-07 a normal shell in Performance Log Users recorded nothing,
-   and `run_bench.py` now refuses to start without elevation; RAMMap for cold start), nothing else open, no `osu!.exe` running, hands off the
-   keyboard and mouse while it runs. About 50 minutes per gameplay scenario (9 rounds x 3 clients, ~110 s each).
-2. Rebuild osu-rs release and copy it to the repo root `osu-rs.exe` (see the desktop-exe note); same build for all scenarios.
-3. Stable: Options > Graphics, frame limiter Unlimited, layout Fullscreen. Lazer's portable copy on its default skin; stable on its default skin.
+## Run the benchmark
+
+Before leaving the PC (once, by hand; nothing edits stable's cfg):
+1. Quiet PC, nothing else open, no `osu!.exe` or `osu-rs.exe` running, hands off the keyboard and mouse while it runs.
+2. Rebuild osu-rs release and copy it to the repo root `osu-rs.exe` (`bash tools/install-local.sh`; same build for all scenarios).
+3. Stable: Options > Graphics, frame limiter Unlimited, and the layout you want the stable column from (Fullscreen for exclusive,
+   Borderless for borderless and launch). Stable runs only in the scenarios its layout fits; the others run without it and the
+   summary says so. Lazer's portable copy stays on its default skin; stable on its default skin.
 4. Write `D:/bench-out/assets.json` with the release asset sizes: `{"install_mb": {"osu-rs": N, "lazer": N, "stable": N}, "download_mb": {"osu-rs": N, "lazer": N}, "source": "release 0.x assets"}`.
 
-Sequence (each line is one scenario; same `--out`, so they land in one `bench-results.json`; exit code 2 means incomplete):
+The command, from an administrator PowerShell in the repo root (about 3 hours; the method is in `tools/bench/README.md`, "Run the benchmark"):
 ```
-python tools/bench/run_bench.py --scenario exclusive  --rounds 9 --out D:/bench-out --assets D:/bench-out/assets.json
-# switch stable to Borderless in Options > Graphics, then:
-python tools/bench/run_bench.py --scenario borderless --rounds 9 --out D:/bench-out
-python tools/bench/run_bench.py --scenario launch --start warm --rounds 9 --out D:/bench-out
-python tools/bench/run_bench.py --scenario launch --start cold --cold-cmd "<RAMMap64.exe -Et>" --rounds 9 --out D:/bench-out
-# optional, the late-frame counts mean most with vsync (stable's frame limiter to vsync first):
-python tools/bench/run_bench.py --scenario exclusive --cap vsync --rounds 9 --out D:/bench-out
-python tools/readme/bench_chart.py D:/bench-out/bench-results.json --scenario exclusive-unlimited --out D:/bench-out/svg
+cd C:\Users\nevi\Documents\osu-rs
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\bench\run-all.ps1
 ```
+It runs exclusive, borderless, warm launch and (only when RAMMap64.exe is found; `-RamMap <path>`) cold launch, all into
+`D:/bench-out` (one `bench-results.json`; 9 rounds each, about 50 minutes per gameplay scenario), then
+`python tools/readme/bench_chart.py ... --out D:/bench-out/svg`, and prints the summary with INCOMPLETE scenarios named. Not run: the
+optional vsync scenario (`run_bench.py --scenario exclusive --cap vsync`, after setting stable's frame limiter to vsync by hand).
+
 Then look at the SVGs in `D:/bench-out/svg` (INCOMPLETE and "not measured" show on the chart; a scenario that is incomplete is
 rerun or its gap stays printed). Only when the chart is right, run `bench_chart.py` again without `--out` to write `docs/bench/`. Keep
 `bench-results.json` and the run folders (PresentMon CSVs) as the accepted raw results.

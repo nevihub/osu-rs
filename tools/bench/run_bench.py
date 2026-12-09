@@ -31,6 +31,8 @@ from ctypes import wintypes
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_core as core  # noqa: E402  (pure parts: order, statistics, CSV analysis, completeness)
+import pm_client  # noqa: E402  (PresentMon: started by this process, which must be elevated)
+import proctree  # noqa: E402  (which processes a client we started created: a re-launch is still ours)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 DEFAULT_MAP = "gaster blaster"  # Toby Fox - Megalovania (Camellia Remix) [Gaster Blaster], set 1049699
@@ -124,15 +126,17 @@ def foreground_pid():
 
 
 def focus(hwnd, pid):
-    """Try to bring the window to the front (Alt tap trick); True when the foreground window is the client's."""
+    """Try to bring the window to the front (Alt tap trick); True when the foreground window is the client's.
+    `pid` is one pid or a set of the client's pids."""
+    pids = pid if isinstance(pid, (set, frozenset, list, tuple)) else {pid}
     for _ in range(3):
-        if foreground_pid() == pid:
+        if foreground_pid() in pids:
             return True
         u32.keybd_event(0x12, 0, 0, 0)  # Alt down/up lets SetForegroundWindow through
         u32.keybd_event(0x12, 0, 2, 0)
         u32.SetForegroundWindow(hwnd)
         time.sleep(0.3)
-    return foreground_pid() == pid
+    return foreground_pid() in pids
 
 
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -209,17 +213,29 @@ class KeyAborted(Exception):
 
 
 class Keys:
-    """Sends keys to one process only: the foreground window is checked before every single key event."""
+    """Sends keys to the client's processes only: the foreground window is checked before every single key event.
+    `pid` is one pid or a function returning the set of the client's live pids (a client that re-launches itself)."""
 
     def __init__(self, pid, hwnd_fn, guard=None):
-        self.pid, self.hwnd_fn, self.guard = pid, hwnd_fn, guard  # guard() true: a sign-in field may have the focus
+        self.pids = pid if callable(pid) else (lambda: {pid})
+        self.hwnd_fn, self.guard = hwnd_fn, guard  # guard() true: a sign-in field may have the focus
 
     def _check(self, closing=False):
         if self.guard and not closing and self.guard():
-            raise KeyAborted("the sign-in panel is open; no key was sent")
-        if foreground_pid() != self.pid:
+            # the panel can re-open a moment after it was closed: close it with Escape (never typing into it) and look again
+            for _ in range(3):
+                self._event("esc", False, closing=True)
+                time.sleep(0.05)
+                self._event("esc", True, closing=True)
+                time.sleep(1.2)
+                if not self.guard():
+                    break
+            else:
+                raise KeyAborted("the sign-in panel is open; no key was sent")
+        fg = foreground_pid()
+        if fg not in self.pids():
             w = self.hwnd_fn()
-            if not (w and focus(w, self.pid)):
+            if not (w and focus(w, self.pids())):
                 raise KeyAborted("client lost the focus; no key was sent")
 
     def _event(self, name, up, closing=False):
@@ -262,18 +278,9 @@ def desktop_size():
 
 
 def other_osu_processes():
-    """Running osu! processes (lazer and stable are both osu!.exe): [(pid, name, path)] (PowerShell, read only)."""
-    ps = "Get-Process | Where-Object { $_.ProcessName -eq 'osu!' } | ForEach-Object { \"$($_.Id)`t$($_.ProcessName)`t$($_.Path)\" }"
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=30).stdout
-    except Exception:
-        return []
-    rows = []
-    for line in out.splitlines():
-        parts = line.split("\t")
-        if len(parts) >= 2 and parts[0].strip().isdigit():
-            rows.append((int(parts[0]), parts[1], parts[2] if len(parts) > 2 else ""))
-    return rows
+    """Running osu! processes (lazer and stable are both osu!.exe): [(pid, name, parent_pid)] (a process table snapshot,
+    read only). Called before a client starts, so anything found is not ours (ours are ended with their lineage)."""
+    return [(pid, "osu!", ppid) for pid, (ppid, name) in proctree.snapshot().items() if name.lower() == "osu!.exe"]
 
 
 def norm(p):
@@ -310,9 +317,72 @@ class Sampler:
             k32.CloseHandle(self.h)
 
 
-def kill_pid(pid):
-    """Stop one process tree we started (by PID)."""
-    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30)
+class Client:
+    """One client process we started plus everything it spawned: it lives in its own Windows Job Object, so a child, a
+    re-launch (stable's updater) or a helper is part of it from its first instruction. Windows, live pids and teardown go
+    through the job (see proctree.py)."""
+
+    def __init__(self, cmd, cwd, env, stdout, stderr, registry=None, text=False, resume=True):
+        """resume=False leaves the process suspended inside the job until resume(): the caller arms its monitors first."""
+        self.job = proctree.Job()
+        self.t_resume = None
+        try:
+            self.proc = self.job.spawn(subprocess.Popen, cmd, cwd=cwd, env=env, stdout=stdout, stderr=stderr, text=text, resume=False)
+        except BaseException:
+            self.job.close()
+            raise
+        self.pid = self.proc.pid  # the pid we started; the window may belong to a child (stable re-launches itself)
+        self.lineage = proctree.Lineage(self.job, self.pid, registry=registry)
+        self.root_created = self.lineage.members[self.pid]["created"]
+        if resume:
+            self.resume()
+
+    def resume(self):
+        """Let the process run. Its launch time starts here, on the time.perf_counter clock, so a start that waited for a
+        monitor to be armed is not timed as slow."""
+        self.t_resume = time.perf_counter()
+        proctree.Job.resume(self.proc)
+
+    def pids(self):
+        return {pid for pid, _ in self.lineage.alive()}
+
+    def alive(self):
+        return bool(self.lineage.alive())
+
+    def exit_text(self):
+        """Why the lineage is gone, for the report: the exit code of the process we started (hex) and the helper processes seen."""
+        code = self.proc.poll()
+        names = sorted({i["name"] for i in self.lineage.report().values() if i["name"] != "(root)"})
+        return (f"exit code {code & 0xFFFFFFFF:#x}" if code is not None else "exit code unknown (the process was gone or being reported)") +                (f"; it started {', '.join(names)}" if names else "")
+
+    def windows(self):
+        found = []
+        for pid in self.pids():
+            found += [(hwnd, title, size, pid) for hwnd, title, size in windows_of(pid)]
+        return found
+
+    def biggest_window(self):
+        """(hwnd, title, (w, h), pid) of the biggest visible window of any live member, or None."""
+        ws = self.windows()
+        return max(ws, key=lambda x: x[2][0] * x[2][1]) if ws else None
+
+    def creation_perf(self):
+        """When the process started running, on the time.perf_counter clock (PresentMon --qpc_time_ms shares it): the resume
+        instant when we resumed it, else its creation time."""
+        if self.t_resume is not None:
+            return self.t_resume
+        wall = (self.root_created - 116444736000000000) / 1e7
+        return time.perf_counter() - (time.time() - wall)
+
+    def stop(self):
+        """End every process of the job. Returns what was still running: [(pid, name)]."""
+        ended = self.lineage.stop()
+        try:
+            self.proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        self.job.close()
+        return ended
 
 
 def read_ini_keys(path, wanted):
@@ -334,32 +404,60 @@ class Skip(Exception):
     pass
 
 
+class ClientCrashed(Skip):
+    """The client died before it could be driven (osu! stable fails at start with a stack overflow, 0xC00000FD in clr.dll, now and then:
+    Application log of 2026-12-08). The round retries the start; the attempts are recorded."""
+
+
 def session_name():
     return f"osurs-bench-{os.getpid()}"
 
 
 def stop_session(args):
     """End our own ETW trace session (a PresentMon that was killed leaves it running; 64 sessions is the system limit)."""
-    subprocess.run([args.presentmon, "--terminate_existing_session", "--session_name", session_name()], capture_output=True, timeout=30)
+    args._pm.end_session(session_name())
 
 
-def start_capture(args, pid, csv_path, timed):
-    session = session_name()
-    cmd = [args.presentmon, "--process_id", str(pid), "--output_file", csv_path, "--qpc_time_ms", "--no_console_stats",
-           "--session_name", session, "--stop_existing_session", "--terminate_on_proc_exit",
-           "--timed", str(int(timed)), "--terminate_after_timed"]
-    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+def start_capture(args, pid, csv_path, timed, target=None):
+    """Start PresentMon on `pid` (or `target` = ("name", "osu") for a client that may re-launch itself under a new pid).
+    Returns an object with communicate(timeout) (pm_client.DirectCapture; a no-op object with --presentmon-mode off)."""
+    return args._pm.start(session_name(), csv_path, target or ("pid", pid), timed)
 
 
-def wait_window(proc, timeout):
+def pm_tail(text):
+    return (text or "").strip()[:300]
+
+
+def finish_capture(args, pm, timeout=30):
+    """Wait for a capture to end (flushes the CSV). Returns PresentMon's own text. Never raises: a missing CSV is reported
+    by the caller with this text, and a hung terminate call must not stall the run."""
+    if not pm:
+        return ""
+    try:
+        return pm.communicate(timeout=timeout)[0] or ""
+    except subprocess.TimeoutExpired:
+        pm.kill()
+        return "PresentMon did not end within the timeout"
+    except pm_client.PresentMonError as e:
+        return f"PresentMon: {e}"
+    finally:
+        try:
+            stop_session(args)
+        except (pm_client.PresentMonError, OSError, subprocess.SubprocessError):
+            pass
+
+
+def wait_window(client, timeout):
+    """First visible window of the client or anything it spawned. The process we started may exit while a re-launched
+    child carries on (stable does this), so an exit of the root alone is not a failure."""
     t_end = time.time() + timeout
     while time.time() < t_end:
-        if proc.poll() is not None:
-            raise Skip(f"process exited early with code {proc.returncode}")
-        w = windows_of(proc.pid)
+        w = client.biggest_window()
         if w:
-            return max(w, key=lambda x: x[2][0] * x[2][1])
-        time.sleep(0.5)
+            return w
+        if not client.alive():
+            raise ClientCrashed(f"process exited early ({client.exit_text()}) and left nothing running")
+        time.sleep(0.25)
     raise Skip(f"no window within {timeout:.0f} s")
 
 
@@ -435,6 +533,17 @@ def stable_cfg(args):
     return read_ini_keys(os.path.join(os.path.dirname(exe), cfgs[0]), keys) if cfgs else {}
 
 
+def stable_layout(args):
+    """Stable's window layout from its cfg (read only): exclusive, borderless, windowed or unknown.
+    LEAD: osu!.<user>.cfg keys Fullscreen and Borderless, 1 or 0; checked against the real cfg's values on this PC only."""
+    cfg = stable_cfg(args)
+    if not cfg or "Fullscreen" not in cfg:
+        return "unknown"
+    if cfg.get("Borderless") == "1":
+        return "borderless"
+    return "exclusive" if cfg.get("Fullscreen") == "1" else "windowed"
+
+
 def prepare_client(name, args, sc, run_dir):
     """Command, cwd, env, notes, key plan for one client in one scenario. Raises Skip when the client cannot run it fairly."""
     env = os.environ.copy()
@@ -498,6 +607,18 @@ def setup_record(name, args, sc, notes):
             "desktop": args._pc.get("desktop")}
 
 
+def pm_target(name, pid):
+    """What PresentMon follows. lazer and stable are followed by exe name: stable may re-launch itself under a new pid
+    (the benchmark refuses to start while another osu!.exe runs, so the name is unambiguous); osu-rs by pid."""
+    return ("pid", pid) if name == "osu-rs" else ("name", "osu!.exe")
+
+
+def pm_target_before_start(name, args):
+    """The same target for a capture that starts before the client exists (no pid yet): always by exe file name. The benchmark
+    refuses to start while another osu process is running, so the name is unambiguous."""
+    return ("name", os.path.basename(client_exe(name, args)))
+
+
 def run_one(name, args, sc, run_dir, idx):
     """One gameplay run of one client. Returns the result dict. Raises Skip when the client cannot be driven."""
     res = {"client": name, "round": idx}
@@ -506,34 +627,43 @@ def run_one(name, args, sc, run_dir, idx):
     res["setup"] = setup_record(name, args, sc, notes)
     seconds = args.seconds
     csv_path = os.path.join(run_dir, f"{name}-run{idx}.presentmon.csv")
-    proc = None
+    client = None
     pm = None
     pm_out = ""
     sampler = None
+    t0 = t1 = None
     try:
-        t_launch = time.time()
-        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        pid = proc.pid
+        # created suspended: PresentMon is following it before its first instruction. The capture runs from launch to the
+        # end; the window is cut afterwards by time
+        client = Client(cmd, cwd, env, subprocess.DEVNULL, subprocess.DEVNULL, registry=args._registry, resume=False)
+        pid = client.pid
         res["pid"] = pid
+        pm = start_capture(args, pid, csv_path, timed=args.startup_timeout + 120 + seconds + 30, target=pm_target(name, pid))
+        client.resume()
         log(f"{name}: started pid {pid}")
-        # the capture runs from launch to the end, filtered by this pid; the window is cut afterwards by time
-        pm = start_capture(args, pid, csv_path, timed=args.startup_timeout + 120 + seconds + 30)
-        hwnd, title, size = wait_window(proc, 60)
-        res["window"] = {"title": title, "size": list(size), "desktop": list(desktop_size())}
-        hw = lambda: (windows_of(pid) or [(None,)])[0][0]
+        hwnd, title, size, wpid = wait_window(client, 60)
+        res["window"] = {"title": title, "size": list(size), "desktop": list(desktop_size()), "pid": wpid}
+        if wpid != pid:
+            log(f"{name}: the window belongs to pid {wpid}, a process started by pid {pid} (it re-launched itself)")
+        hw = lambda: (client.biggest_window() or (None,))[0]
         if keys_plan:
-            keyer = Keys(pid, hw, guard=login_overlay_open if name == "lazer" else stable_options_open)
-            drive(name, args, keyer, hwnd, pid, proc, run_dir)
+            keyer = Keys(client.pids, hw, guard=login_overlay_open if name == "lazer" else stable_options_open)
+            drive(name, args, keyer, client, run_dir)
         else:
             time.sleep(args.osu_rs_load)
         time.sleep(args.settle)
-        if proc.poll() is not None:
-            raise Skip(f"{name} exited before the window started (code {proc.returncode})")
+        if not client.alive():
+            raise Skip(f"{name} exited before the window started ({client.exit_text()})")
+        w = client.biggest_window()
+        if not w:
+            raise Skip(f"{name} has no window when the measured window should start")
+        pid = w[3]  # the process that owns the game window now (a re-launch changes it)
+        res["measured_pid"] = pid
         sampler = Sampler(pid)
         t0 = time.perf_counter()
         t_end = t0 + seconds
         while time.perf_counter() < t_end:
-            if proc.poll() is not None:
+            if pid not in client.pids():
                 raise Skip(f"{name} exited during the window")
             sampler.poll()
             time.sleep(max(0.0, 1.0 - ((time.perf_counter() - t0) % 1.0)))
@@ -541,29 +671,27 @@ def run_one(name, args, sc, run_dir, idx):
         sampler.poll()
         res["memory_cpu"] = sampler.summary()
         res["window_seconds"] = t1 - t0
-        h = open_proc(pid)
-        creation = (proc_times(h)[0] if h else t_launch)  # process creation (FILETIME) moved onto the perf_counter clock
-        creation = time.perf_counter() - (time.time() - creation)
-        if h:
-            k32.CloseHandle(h)
-        res["foreground_at_end"] = foreground_pid() == pid
-        wl = windows_of(pid)
+        creation = client.creation_perf()
+        res["foreground_at_end"] = foreground_pid() in client.pids()
+        wl = client.windows()
         res["window_at_end"] = {"size": list(max(wl, key=lambda x: x[2][0] * x[2][1])[2]) if wl else None}
     finally:
         if sampler:
             sampler.close()
-        if proc and proc.poll() is None:
-            kill_pid(proc.pid)  # our own PID only
-        if pm:
-            try:
-                pm_out = pm.communicate(timeout=30)[0]
-            except subprocess.TimeoutExpired:
-                kill_pid(pm.pid)
-            stop_session(args)
+        if client:
+            res["lineage"] = client.lineage.report()
+            res["ended_at_cleanup"] = [list(e) for e in client.stop()]
+        pm_out = finish_capture(args, pm)
         if name == "lazer":
             restore_ini(os.path.join(args.lazer_dir, "framework.ini"), os.path.join(run_dir, "lazer-framework.ini.bak"))
+    if args._pm.mode == "off":
+        res["presentmon"] = "off"
+        res["window_mode_check"] = {"ok": True, "note": "not checked: PresentMon was off"}
+        res["resolution"] = {"window": (res.get("window_at_end") or {}).get("size"), "desktop": list(desktop_size())}
+        res["click_to_photon"] = NOT_MEASURED
+        return res
     if not os.path.isfile(csv_path):
-        raise Skip("PresentMon wrote no CSV: " + (pm_out or "").strip()[:300] + " (ETW needs an elevated shell or Performance Log Users)")
+        raise Skip("PresentMon wrote no CSV: " + pm_tail(pm_out) + " (PresentMon needs an administrator terminal: see tools/bench/README.md, \"Run the benchmark\")")
     stats = analyse_presents(csv_path, t0, t1, refresh_hz=args._pc.get("refresh_hz"))
     res.update(stats)
     res["resolution"] = {"window": (res.get("window_at_end") or {}).get("size"), "desktop": list(desktop_size())}
@@ -593,53 +721,76 @@ def screen_lit_fraction(grid=12):
     return lit / total
 
 
+def window_covers_desktop(client, share=0.9):
+    """True while a window of the client (or of a process it started) is on top and about the size of the desktop. The pixel
+    milestone reads the whole desktop, so it may only run while the client's own window is what the desktop shows: before
+    that the samples are of the user's desktop and say nothing about the client (this is what made lazer and stable
+    'launch' in 7 to 14 ms in the 2026-12-08 run)."""
+    dw, dh = desktop_size()
+    if foreground_pid() not in client.pids():
+        return False
+    return any(ww * wh >= share * dw * dh for _, _, (ww, wh), _ in client.windows())
+
+
+def arm_menu_reader(client, marks):
+    """Start reading osu-rs's stdout for the interactive-menu line. Called before the client is resumed, so a fast launch is
+    timed when its line arrives and not when the harness got round to reading it."""
+    def reader():
+        for line in client.proc.stdout:
+            if "startup: interactive main menu" in line and "menu" not in marks:
+                marks["menu"] = time.perf_counter()
+                marks["game_ms"] = line.split("menu", 1)[1].split("ms", 1)[0].strip()
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    return t
+
+
 def run_launch(name, args, sc, run_dir, idx):
     """Start the client and measure process creation to the first frame of the usable main menu.
     osu-rs: the game's own stdout line `startup: interactive main menu N ms after process start` (the moment its menu takes
-    input), timed on this script's clock when the line arrives. lazer and stable have no hook: the screen is sampled every 50 ms
-    and the milestone is the first of three consecutive samples with at least 80 % of a 12x12 point grid not near black
-    (the intro of both is mostly black; their menus draw a background over the whole screen). Borderless only: GDI cannot
-    read an exclusive fullscreen surface."""
+    input), timed on this script's clock when the line arrives. lazer and stable have no hook: while the client's own
+    window covers the desktop, the screen is sampled every 50 ms and the milestone is the first of three consecutive samples
+    with at least 80 % of a 12x12 point grid not near black, after a first dark sample (the intro of both is mostly black;
+    their menus draw a background over the whole screen). Borderless only: GDI cannot read an exclusive fullscreen surface."""
     res = {"client": name, "round": idx}
     cmd, cwd, env, notes, _ = prepare_client(name, args, sc, run_dir)
     res["notes"] = notes
     res["setup"] = setup_record(name, args, sc, notes)
     csv_path = os.path.join(run_dir, f"{name}-launch{idx}.presentmon.csv")
-    proc = pm = None
+    client = pm = None
     marks = {}
     samples = []
+    skipped_samples = 0
     try:
-        t_launch = time.time()
         piped = name == "osu-rs"
-        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE if piped else subprocess.DEVNULL,
-                                stderr=subprocess.STDOUT if piped else subprocess.DEVNULL, text=True)
-        pid = proc.pid
-        res["pid"] = pid
-        pm = start_capture(args, pid, csv_path, timed=args.startup_timeout + 30)
+        # 1. PresentMon first, before the client exists (by exe name: there is no pid yet).
+        pm = start_capture(args, None, csv_path, timed=args.startup_timeout + 30, target=pm_target_before_start(name, args))
+        # 2. The client is created suspended inside its job: nothing of it runs yet.
+        client = Client(cmd, cwd, env, subprocess.PIPE if piped else subprocess.DEVNULL,
+                        subprocess.STDOUT if piped else subprocess.DEVNULL, registry=args._registry, text=piped, resume=False)
+        res["pid"] = client.pid
+        # 3. Arm the milestone monitor: the stdout reader (osu-rs) is running before the first instruction, and the pixel
+        #    sampler (lazer, stable) starts in the very next statement after the resume. Nothing that can block sits between.
         if piped:
-            def reader():
-                for line in proc.stdout:
-                    if "startup: interactive main menu" in line and "menu" not in marks:
-                        marks["menu"] = time.perf_counter()
-                        marks["game_ms"] = line.split("menu", 1)[1].split("ms", 1)[0].strip()
-            threading.Thread(target=reader, daemon=True).start()
-        h = open_proc(pid)
-        creation = proc_times(h)[0] if h else t_launch
-        creation = time.perf_counter() - (time.time() - creation)
-        if h:
-            k32.CloseHandle(h)
+            arm_menu_reader(client, marks)
+        # 4. Only now let the client run; its launch clock starts at this instant.
+        client.resume()
+        creation = client.creation_perf()
         deadline = time.perf_counter() + args.startup_timeout
         while time.perf_counter() < deadline:
-            if proc.poll() is not None:
-                raise Skip(f"{name} exited during launch with code {proc.returncode}")
+            if not client.alive():
+                raise ClientCrashed(f"{name} exited during launch ({client.exit_text()}) and left nothing running")
             if piped:
                 if "menu" in marks:
                     break
                 time.sleep(0.02)
             else:
-                samples.append((time.perf_counter(), screen_lit_fraction()))
-                if core.first_stable_lit(samples) is not None:
-                    break
+                if window_covers_desktop(client):
+                    samples.append((time.perf_counter(), screen_lit_fraction()))
+                    if core.first_stable_lit(samples) is not None:
+                        break
+                else:
+                    skipped_samples += 1
                 time.sleep(0.05)
         if piped:
             if "menu" not in marks:
@@ -650,22 +801,24 @@ def run_launch(name, args, sc, run_dir, idx):
         else:
             t = core.first_stable_lit(samples)
             if t is None:
-                raise Skip("the screen never showed a lit menu (pixel milestone) before the timeout")
+                raise Skip("the client's window never showed a lit menu (pixel milestone) before the timeout"
+                           + ("" if samples else "; its window never covered the desktop"))
             res["launch_to_menu_s"] = t - creation
-            res["milestone"] = "pixel: 3 consecutive samples with >= 80 % of a 12x12 grid not near black"
+            res["milestone"] = "pixel: the client's window on top, then a dark sample, then 3 consecutive samples with >= 80 % of a 12x12 grid not near black"
             res["pixel_samples"] = len(samples)
+            res["samples_before_window_covered"] = skipped_samples
+            res["first_window_sample_s"] = samples[0][0] - creation if samples else None
+            shot(args, run_dir, "launch-menu")
     finally:
-        if proc and proc.poll() is None:
-            kill_pid(proc.pid)
-        if pm:
-            try:
-                pm.communicate(timeout=30)
-            except subprocess.TimeoutExpired:
-                kill_pid(pm.pid)
-            stop_session(args)
+        if client:
+            res["lineage"] = client.lineage.report()
+            res["ended_at_cleanup"] = [list(e) for e in client.stop()]
+        pm_out = finish_capture(args, pm)
         if name == "lazer":
             restore_ini(os.path.join(args.lazer_dir, "framework.ini"), os.path.join(run_dir, "lazer-framework.ini.bak"))
-    if os.path.isfile(csv_path):
+    if args._pm.mode == "off":
+        res["presentmon"] = "off"
+    elif os.path.isfile(csv_path):
         try:
             st = analyse_presents(csv_path, 0, float("inf"), refresh_hz=args._pc.get("refresh_hz"))
             if st.get("first_present_qpc_s"):
@@ -673,6 +826,8 @@ def run_launch(name, args, sc, run_dir, idx):
             res["present_mode"] = st.get("present_mode")
         except (RuntimeError, OSError) as e:
             res["presentmon_note"] = str(e)
+    else:
+        res["presentmon_note"] = "no CSV: " + pm_tail(pm_out)
     return res
 
 
@@ -706,15 +861,17 @@ def restore_ini(path, backup):
             f.write(text)
 
 
-def drive(name, args, keyer, hwnd, pid, proc, run_dir):
+def drive(name, args, keyer, client, run_dir):
     """Unattended start of autoplay in lazer or stable with key presses (focus checked before every key)."""
     try:
         time.sleep(args.startup_wait[name])
-        ws = windows_of(pid)  # stable's first window is a small loading window; take the biggest one now
-        if not ws:
-            raise Skip(f"{name}: no window after the startup wait")
-        hwnd = max(ws, key=lambda x: x[2][0] * x[2][1])[0]
-        if not focus(hwnd, pid):
+        # stable's first window is a small loading window, and stable may re-launch itself (the window then belongs to a
+        # child of the process we started): take the biggest window of the whole lineage now
+        w = client.biggest_window()
+        if not w:
+            raise ClientCrashed(f"{name}: no window after the startup wait (processes alive: {sorted(client.pids())}; {client.exit_text()})")
+        hwnd = w[0]
+        if not focus(hwnd, client.pids()):
             raise Skip(f"{name}: could not get the focus; not sending keys")
         shot(args, run_dir, "1-before-keys")
         if screen_lit_fraction() < 0.3:
@@ -796,8 +953,14 @@ def build_parser():
     ap.add_argument("--lazer-dir", default="V:/lazer-bench/pkg/lib/app", help="portable lazer folder (has framework.ini)")
     ap.add_argument("--stable", default=r"C:\Games\osu!\osu!.exe")
     ap.add_argument("--presentmon", default=os.path.join(REPO, ".tools", "presentmon", "PresentMon.exe"))
+    ap.add_argument("--presentmon-mode", choices=("auto", "direct", "off"), default="auto",
+                    help="auto/direct: this process starts PresentMon itself and must be elevated (an administrator terminal; it refuses otherwise); "
+                         "off: no PresentMon, no frame numbers (a check of the automation; the scenario is marked incomplete)")
+    ap.add_argument("--print-stable-layout", action="store_true", help="print stable's window layout from its cfg (exclusive, borderless, windowed or unknown; read only) and exit")
+    ap.add_argument("--pm-check", action="store_true", help="start osu-rs muted, record 3 s of PresentMon by pid and by name, print the row counts, exit")
     ap.add_argument("--settle", type=float, default=5, help="seconds after gameplay starts before the window opens")
     ap.add_argument("--startup-timeout", type=float, default=60)
+    ap.add_argument("--start-attempts", type=int, default=3, help="a client that dies at start (stable now and then crashes in clr.dll) is started again, up to this many times per round; the crashes are recorded")
     ap.add_argument("--lazer-startup-wait", type=float, default=14)
     ap.add_argument("--stable-startup-wait", type=float, default=12)
     ap.add_argument("--shots", action="store_true", help="debug: save screenshots of the key steps into the run folder")
@@ -853,6 +1016,23 @@ def write_results(out, results):
     return path
 
 
+def run_with_retries(fn, name, args, sc, run_dir, idx):
+    """Run one client once; when it crashes at start (ClientCrashed) start it again, up to --start-attempts times. A crashed
+    start is never measured; the crashes are kept in the result (`start_crashes`) so a flaky client shows."""
+    crashes = []
+    for attempt in range(1, args.start_attempts + 1):
+        try:
+            r = fn(name, args, sc, run_dir, idx)
+        except ClientCrashed as e:
+            crashes.append(str(e))
+            log(f"{name}: crashed at start (attempt {attempt}/{args.start_attempts}): {e}")
+            time.sleep(args.pause)
+            continue
+        r["start_crashes"] = crashes
+        return r
+    raise Skip(f"crashed at start in all {args.start_attempts} attempts: {crashes[-1]}")
+
+
 def run_scenario(args, out, clients):
     sc = {"id": scenario_id(args), "kind": "launch" if args.scenario == "launch" else "play",
           "window_mode": "borderless" if args.scenario == "launch" else args.scenario, "cap": args.cap}
@@ -878,7 +1058,7 @@ def run_scenario(args, out, clients):
             if sc["kind"] == "launch" and args.start == "cold" and args.cold_cmd:
                 subprocess.run(args.cold_cmd, shell=True, timeout=120)
             try:
-                r = (run_launch if sc["kind"] == "launch" else run_one)(name, args, sc, run_dir, rnd)
+                r = run_with_retries(run_launch if sc["kind"] == "launch" else run_one, name, args, sc, run_dir, rnd)
             except Skip as e:
                 failures.append({"client": name, "round": rnd, "reason": str(e)})
                 log(f"{name}: SKIPPED round {rnd}: {e}")
@@ -903,12 +1083,86 @@ def run_scenario(args, out, clients):
             time.sleep(args.pause)
     mode_problems = sorted(set(mode_problems))
     fixed = {"window_mode": sc["window_mode"], "cap": sc["cap"], "map_search": args.map_search, "seconds": args.seconds,
-             "settle_seconds": args.settle}
+             "settle_seconds": args.settle, "presentmon_mode": args._pm.mode}
+    if args._pm.mode == "off":
+        mode_problems.append(("all", "PresentMon was off: this run checks the automation and holds no frame numbers"))
     if sc["kind"] == "launch":
         fixed["start"] = args.start
         fixed["start_note"] = ("file cache emptied before every launch by --cold-cmd" if args.start == "cold"
                                else "one unmeasured priming launch per client, then measured launches (files in the OS cache)")
     return core.build_scenario(sc["id"], sc["kind"], clients, args.rounds, orders, runs, failures, setup, mode_problems, **fixed)
+
+
+def resolve_out(out, default):
+    """The one place that turns --out into a folder, for every entry point (the lazer/stable rounds, --pm-check, --ab and
+    --workload). `default` is called when --out is not given. Any folder on any drive does; it only must not be inside the repo."""
+    path = os.path.abspath(out) if out else os.path.abspath(default())
+    # commonpath raises on two drives (D:/bench-out against a repo on C:), which cannot be inside the repo anyway
+    if os.path.splitdrive(path)[0].lower() == os.path.splitdrive(REPO)[0].lower() and os.path.commonpath([path, REPO]) == REPO:
+        sys.exit("--out must not be inside the repo")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def check_no_foreign_osu(registry=None):
+    """Refuse to start while an osu process is running that this run does not own (nothing has been started yet, so all of
+    them are somebody else's; this script ends only what it started, through its job objects). A registry left by an earlier
+    run is only reported, never used to end anything."""
+    if registry:
+        left = proctree.registry_leftovers(registry)
+        if left:
+            log("diagnostic: an earlier run recorded these processes and they are still running: " + ", ".join(f"{n}:{p}" for p, n in left))
+    foreign = proctree.foreign_osu_processes()
+    if foreign:
+        sys.exit("refusing to start: osu processes are running that this script did not start (" + ", ".join(f"{n} pid {p}" for p, n in foreign)
+                 + "). Close them yourself; the script ends only what it started, and a quiet PC is part of the measurement.")
+
+
+def pm_service(args):
+    """The PresentMon access of this run (see pm_client.py); exits with the instruction when it cannot work (not elevated)."""
+    try:
+        mode = pm_client.choose_mode(args.presentmon_mode)
+        svc = pm_client.Service(mode, args.presentmon)
+    except pm_client.PresentMonError as e:
+        sys.exit(f"PresentMon is not available: {e}")
+    log(f"PresentMon mode: {mode}" + (" (no frame numbers are recorded)" if mode == "off" else ""))
+    return svc
+
+
+def pm_check(args, out):
+    """The PresentMon probe: start osu-rs muted on autoplay and record 3 s by pid and 3 s by process name."""
+    work = os.path.join(out, "pm-check")
+    os.makedirs(work, exist_ok=True)
+    sc = {"window_mode": "borderless", "cap": "unlimited", "kind": "play"}
+    cmd, cwd, env, _, _ = prepare_client("osu-rs", args, sc, work)
+    client = Client(cmd, cwd, env, subprocess.DEVNULL, subprocess.DEVNULL, registry=args._registry)
+    code = 0
+    try:
+        log(f"osu-rs started pid {client.pid}; waiting {args.osu_rs_load:.0f} s for the map")
+        wait_window(client, 60)
+        time.sleep(args.osu_rs_load)
+        for label, target in (("by-pid", ("pid", client.pid)), ("by-name", ("name", "osu-rs.exe"))):
+            csv_path = os.path.join(work, f"pm-check-{label}.csv")
+            if os.path.isfile(csv_path):
+                os.remove(csv_path)
+            try:
+                cap = args._pm.start(session_name() + "-chk", csv_path, target, 3)
+                time.sleep(4.5)
+                text = finish_capture(args, cap)
+            except pm_client.PresentMonError as e:
+                log(f"{label}: FAILED: {e}")
+                code = 1
+                continue
+            rows = 0
+            if os.path.isfile(csv_path):
+                with open(csv_path, "r", encoding="utf-8-sig", errors="replace") as f:
+                    rows = max(0, sum(1 for _ in f) - 1)
+            log(f"{label}: {rows} rows in {csv_path}" + ("" if rows else f"  ({pm_tail(text)})"))
+            code = code or (0 if rows else 1)
+    finally:
+        client.stop()
+    log("PresentMon check " + ("passed" if code == 0 else "FAILED"))
+    return code
 
 
 def main():
@@ -921,6 +1175,8 @@ def main():
             sys.exit("Windows only")
         if not os.path.isfile(args.presentmon):
             sys.exit(f"PresentMon not found: {args.presentmon} (pass --presentmon; see tools/bench/README.md)")
+        check_no_foreign_osu()
+        args._pm = pm_service(args)
         if str(args.frame_limit).isdigit():
             args.frame_limit = int(args.frame_limit)
         sys.modules.setdefault("run_bench", sys.modules[__name__])
@@ -939,15 +1195,17 @@ def main():
         sys.exit("Windows only")
     if not os.path.isfile(args.presentmon):
         sys.exit(f"PresentMon not found: {args.presentmon} (pass --presentmon)")
-    # PresentMon's ETW session writes nothing without an elevated shell: on 2026-12-07 a shell in Performance Log Users still got
-    # "Started recording", ~77,000 lost events and no CSV; a run without elevation opens every game window for nothing
-    if not ctypes.windll.shell32.IsUserAnAdmin():
-        sys.exit("PresentMon needs an elevated shell: start this from an administrator terminal")
-    out = os.path.abspath(args.out or tempfile.mkdtemp(prefix="osu-bench-"))
-    # commonpath raises on two drives (D:/bench-out against a repo on C:), which cannot be inside the repo anyway
-    if os.path.splitdrive(out)[0].lower() == os.path.splitdrive(REPO)[0].lower() and os.path.commonpath([out, REPO]) == REPO:
-        sys.exit("--out must not be inside the repo")
-    os.makedirs(out, exist_ok=True)
+    if args.print_stable_layout:
+        print(stable_layout(args))
+        return
+    # PresentMon's ETW session writes nothing without administrator rights (on 2026-12-07 a shell in Performance Log Users
+    # still got "Started recording", ~77,000 lost events and no CSV): this script must run from an administrator terminal.
+    args._pm = pm_service(args)
+    out = resolve_out(args.out, lambda: tempfile.mkdtemp(prefix="osu-bench-"))
+    args._registry = os.path.join(out, "started-processes.jsonl")
+    check_no_foreign_osu(args._registry)
+    if args.pm_check:
+        sys.exit(pm_check(args, out))
     clients = [c.strip() for c in args.clients.split(",") if c.strip()]
     args._pc = pc_info()
     log(f"output folder: {out}")

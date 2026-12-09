@@ -28,29 +28,65 @@ chart script without starting a game.
   with two failures and no good run is not tried again that scenario. There is no summary file that leaves it out.
 - **Median and spread.** Every metric is the median over the rounds with p25, p75, min and max and the round count.
 
-## Run it
+## Run the benchmark
+
+One command, from an administrator terminal (Start, type `powershell`, right-click, "Run as administrator"), before you leave the PC:
+
+```
+cd C:\Users\nevi\Documents\osu-rs
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\bench\run-all.ps1
+```
+
+It takes about 3 hours and needs nothing from you until the summary. The script is elevated, so the harness starts PresentMon
+(`.tools\presentmon\PresentMon.exe`) itself: there is no scheduled task, job queue or second privilege level. A harness that is
+not elevated refuses with "run this from an administrator terminal" before it starts anything (`--presentmon-mode off` still
+runs everything except PresentMon, to test the automation; the scenario is then marked incomplete and holds no frame numbers).
+
+`run-all.ps1`:
+
+1. checks that it is elevated, that PresentMon, the osu-rs exe, portable lazer and stable exist, and that no `osu!`, `osu-rs` or
+   `osu-app` process runs (it ends only what it started, through a job object per client);
+2. removes the old background task `osu-rs-bench` and the folder `C:\ProgramData\osu-rs-bench` if they are there (a link is
+   removed with `rmdir` as the link, never followed);
+3. runs the scenarios into `D:/bench-out` (change with `-Out`; `-Rounds 9`): exclusive, borderless, warm launch, and cold launch
+   only when `RAMMap64.exe` is found (`-RamMap <path>`; start RAMMap once by hand to accept its licence; the cold command is
+   `RAMMap64.exe -Et`);
+4. ends with `python tools/readme/bench_chart.py D:/bench-out/bench-results.json --out D:/bench-out/svg` and prints a one-screen
+   summary with every INCOMPLETE scenario named and why (also in `D:/bench-out/run-all-summary.txt`; the whole log is
+   `run-all.log`). Exit code 0: all complete; 2: some incomplete or failed.
+
+**Stable is never changed.** The script never edits stable's cfg and reads only its window layout (`run_bench.py
+--print-stable-layout`: exclusive, borderless, windowed or unknown). Stable is run in the scenarios that layout fits (exclusive
+for an exclusive layout; borderless, warm launch and cold launch for a borderless one), and those scenarios are run first. In the
+others the scenario runs with osu-rs and lazer only, and the summary says "stable skipped". Set stable's layout in Options >
+Graphics (frame limiter Unlimited) before starting, to the layout you want the stable column from; `-StableLayout exclusive|borderless`
+overrides the reading, `-PlanOnly` prints the plan and exits (no elevation needed, nothing started).
+
+The single scenarios, by hand from an administrator terminal (same `--out` for all, so they land in one `bench-results.json`):
 
 ```
 python tools/bench/run_bench.py --scenario exclusive  --rounds 9 --out D:/bench-out      # gameplay, exclusive fullscreen
-python tools/bench/run_bench.py --scenario borderless --rounds 9 --out D:/bench-out      # gameplay, borderless (set stable to Borderless first)
+python tools/bench/run_bench.py --scenario borderless --rounds 9 --out D:/bench-out      # gameplay, borderless
 python tools/bench/run_bench.py --scenario launch --start warm --rounds 9 --out D:/bench-out
 python tools/bench/run_bench.py --scenario launch --start cold --cold-cmd "<empty the file cache>" --rounds 9 --out D:/bench-out
 python tools/readme/bench_chart.py D:/bench-out/bench-results.json --assets assets.json
 ```
 
-`--out` defaults to a new temp folder and must not be inside the repo. Invocations with the same `--out` add their
+`--out` defaults to a new temp folder (`--ab`/`--workload`: `%TEMP%\osu-rs-bench`), may be on any drive, and must not be inside the repo (one resolver, `run_bench.resolve_out`, for every entry point). Invocations with the same `--out` add their
 scenario to one `bench-results.json` (a rerun of a scenario replaces it); per-run folders hold the PresentMon CSV and
 `run.json`. `--cap vsync` runs the same scenarios with every client on vsync (the late-frame counts mean most there: with
-an unlimited cap most frames are never displayed). `--clients osu-rs,stable` runs a subset, which is then not the
-three-client comparison. The exact sequence for the quiet-PC session is in `QUIET-PC-QUEUE.md`.
+an unlimited cap most frames are never displayed); `run-all.ps1` does not run it (stable's frame limiter would need a manual change).
+`--clients osu-rs,stable` runs a subset, which is then not the three-client comparison. `--pm-check` records 3 s of PresentMon on
+a muted osu-rs by pid and by name. The sequence and its background are in `QUIET-PC-QUEUE.md`.
 
-Before a real run:
+Before a real run (`run-all.ps1` checks what it can):
 
 1. Quiet PC: close everything else, no other osu process running (lazer allows one instance, and the script refuses to
-   start a client while an `osu!.exe` is running; it only ever stops processes it started, by PID). Keyboard and mouse
+   start a client while an `osu!.exe` is running; it ends only what it started, through a job object per client). Keyboard and mouse
    stay untouched: keys go to the client window and the script stops a run if it loses the focus.
-2. PresentMon needs ETW access: an administrator shell, or the "Performance Log Users" group.
-   `.tools/presentmon/PresentMon.exe` (2.6.1) is the default; `--presentmon` overrides.
+2. PresentMon needs administrator rights (ETW tracing; a normal shell in "Performance Log Users" recorded nothing on 2026-12-07), so
+   the harness runs from an administrator terminal and starts `.tools/presentmon/PresentMon.exe` (2.6.1) itself. `--presentmon`
+   overrides the path.
 3. osu-rs: a release build at the repo root `osu-rs.exe` (or `--osu-rs path`). osu-rs runs with `--mute` unless `--osu-rs-sound` is
    given. The public run needs sound in all three (lazer and stable play it) and the user's yes, because it makes noise.
 4. Stable: in Options > Graphics set the frame limiter to Unlimited (or vsync for `--cap vsync`) and the layout to
@@ -93,9 +129,11 @@ Gameplay scenarios, per run, over `--seconds` (default 60) of gameplay, starting
 | Client | How the milestone is detected |
 |---|---|
 | osu-rs | The game's own stdout line `startup: interactive main menu N ms after process start` (printed when the menu takes input). The script times the moment the line arrives on its own clock; the game's own N is stored as `game_reported_menu_ms`. |
-| lazer, stable | They have no hook. The desktop is sampled about every 50 ms and the milestone is the first of three consecutive samples in which at least 80 % of a 12x12 point grid is not near black (their intros are mostly black, their menus draw a background over the whole screen). A pixel milestone is up to one sample late and reads the first drawn menu, not a signed-in one. It has not been checked against a real run yet: look at the first launch of each with a screenshot before trusting the numbers. |
+| lazer, stable | They have no hook. Only while the client's own window (or a window of a process it started) is on top and about the size of the desktop, the screen is sampled about every 50 ms; the milestone is the first of three consecutive samples in which at least 80 % of a 12x12 point grid is not near black, after one dark sample (their intros are mostly black, their menus draw a background over the whole screen). A pixel milestone is up to one sample late and reads the first drawn menu, not a signed-in one. Checked on 2026-12-08 with `--shots` against real launches of both: the screenshot taken at the milestone shows the main menu (lazer 7.5 to 16.5 s, stable 12 to 26 s on a busy PC). The first version sampled the whole desktop from process creation, so the user's own desktop counted as "lit": every lazer and stable launch read 0.007 to 0.014 s. `--shots` adds `shot-launch-menu.png` to each launch folder. |
 
-`launch_to_first_present_s` (process creation to the first present PresentMon saw) is stored next to it for reference.
+Order of a launch: PresentMon starts first (by exe name, before the client exists), then the client is created suspended inside its job, then the stdout reader (osu-rs) is armed, and only then the client is resumed; the pixel sampler starts in the next statement. The launch clock starts at the resume, so a fast launch is not timed late by the harness's own set-up (the earlier version resumed the client first and read stdout and sampled pixels only after the capture was acknowledged).
+
+`launch_to_first_present_s` (the resume to the first present PresentMon saw) is stored next to it for reference.
 Launch runs in borderless only: GDI cannot read an exclusive fullscreen surface. **Cold** needs `--cold-cmd`, a command
 that empties the Windows file cache (needs admin, e.g. RAMMap `-Et`), which runs before every launch; without it the script
 refuses `--start cold` instead of measuring a warm start. **Warm** runs one unmeasured launch per client first so its files
@@ -105,7 +143,7 @@ are in the cache.
 
 - osu-rs: started with `<search words> --pick N --auto --skin argon`, with `OSU_RS_SETTINGS` pointing at a temp file
   (window mode and cap of the scenario, volumes as lazer's). Your `%APPDATA%\osu-rs\settings.json` is not touched. No
-  `--exit-after` (that flag forces a window); the script stops osu-rs by PID.
+  `--exit-after` (that flag forces a window); the script ends osu-rs through its job object.
 - lazer: only the portable copy `--lazer-dir` (default `V:/lazer-bench/pkg/lib/app`). It keeps all its data in that
   folder because a `framework.ini` sits next to `osu!.exe` (osu-framework `DesktopGameHost`), so `%APPDATA%\osu` is never
   opened. The script sets `WindowMode` (Fullscreen or Borderless) and `FrameSync` (Unlimited or VSync) in that folder's
@@ -117,10 +155,39 @@ are in the cache.
   skipped and the scenario is incomplete.
 - stable: `C:\Games\osu!\osu!.exe` (`--stable`). Its `osu!.<user>.cfg` is never changed; a few non-secret keys are
   read and recorded under `notes`. Driving: Escape closes the Options/sign-in panel that stable opens when nobody is signed
-  in (only while seen open), then P, P, P to song select, search words, Ctrl+Enter (autoplay), with the same pixel guard.
+  in (only while seen open; if the panel opens again a moment later, the next key first closes it again, three tries, and
+  no key is sent while it stays open), then P, P, P to song select, search words, Ctrl+Enter (autoplay), with the same pixel guard.
+  The `osu!.exe` that the script starts is stable's updater ("osu! updater" window): after its update check it starts the
+  real game as a child and exits. See "Process lineage" for what that means for stopping it.
 
 Timing knobs (`--lazer-startup-wait`, `--stable-startup-wait`, `--lazer-play-wait`, `--stable-play-wait`,
 `--osu-rs-load`, `--settle`) exist because the menus have no hook to wait on; raise them on a slow disk.
+
+## Process lineage and crashes at start (unattended runs)
+
+Found on 2026-12-08 (borderless run, 02:00; reproduced with `proctree.py`): the `osu!.exe` the script starts for stable is an
+updater that starts the real game as a child (pid 15964 below a started pid 14276) and exits. A kill of the started pid with
+`taskkill /T` follows parent links that exist at that moment, so once the updater has exited the game is an orphan and
+survives. In the 02:00 run that orphan (PID 17016, not a pid the script had started) held the single-instance slot: stable
+rounds 4 and 5 found "no window" (the started pid had only the updater's window, then none), and every later stable and lazer
+round refused with "another osu process is running". Every client the script starts now lives in its own Windows Job Object (`proctree.Job`): the process is created suspended, put
+into the job, and only then resumed, so nothing it starts can escape, and every child, grandchild and updater hand-off joins the
+job by itself. Windows, focus and the measured pid come from the job's members; the end of a run (and any crash of a round)
+terminates the job, which ends exactly those processes. A reused pid is not a member of anything, so it can never be touched, and
+nothing is matched by parent link or by name (the first version, a 50 ms process-table watch, could adopt the child of an
+unrelated new process that reused a dead member's pid). The job is set to kill its members when its last handle closes, so a driver
+that is killed takes its clients with it. Every member is also appended to `<out>\started-processes.jsonl`, but that file is a
+diagnostic record only: it is writable by anyone, so it is never a reason to end a process. At start the script reports what the
+file lists as still running and **refuses to start while any `osu!.exe`, `osu-rs.exe` or `osu-app.exe` is alive** (it ends only what it
+started; close those yourself). Each `run.json` has the members (`lineage`) and what was still running at cleanup
+(`ended_at_cleanup`). PresentMon follows lazer and stable by exe name (`osu!.exe`), osu-rs by pid (in a launch run by exe name too, because PresentMon is started before the client exists).
+
+osu! stable also fails at start now and then with a stack overflow (exit code 0xC00000FD in `clr.dll`, Windows Application log
+event 1000; on 2026-12-08 at 01:12, 02:00, 09:46, 10:01 and in about every other start of the tests for this change). Its
+`update.log` of such a start ends at "Requesting update information..." without a result, so the cause is in stable's update check, not
+in the script. A round whose client dies before it can be driven is started again, up to `--start-attempts` (3) times; the
+crashes are kept in the run (`start_crashes`) and a crashed start is never measured. A client that crashes in all attempts fails
+the round (the scenario is incomplete).
 
 ## Known limits
 
