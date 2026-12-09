@@ -54,7 +54,8 @@ fn compare(fail_on_known: bool) -> Option<(i32, String)> {
         dump["snapshots"].as_array().unwrap().iter().filter(|s| s["time"].as_f64() != Some(1000.0)).map(|s| format!("{:.4}", s["gameplay_time"].as_f64().unwrap())).collect();
     assert!(times.len() >= 20, "the golden has {} snapshots", times.len());
     let out = tempfile::tempdir().unwrap();
-    let ours = Command::new(env!("CARGO_BIN_EXE_osu-app"))
+    let (mut game, _settings) = crate::common::game_command();
+    let ours = game
         .current_dir(&root)
         .args(["--osu", map.to_str().unwrap(), "--skin", "classic", "--size", "1920x1080", "--fixture", out.path().to_str().unwrap(), "--fixture-name", "ours", "--mods", "CL"])
         .args(["--replay", frames.to_str().unwrap(), "--times", &times.join(",")])

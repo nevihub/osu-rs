@@ -9,6 +9,7 @@
 # Then: read the printed file list, run clippy and the tests, and `git commit`.
 set -euo pipefail
 W="${1:?usage: merge-helper.sh <worktree path>}"
+W="${W%/}"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 [ "$(git branch --show-current)" = main ] || { echo "error: the main checkout is not on main"; exit 1; }
@@ -49,5 +50,32 @@ if [ -n "$ignored" ]; then
   echo "$ignored" | git rm -q --cached --pathspec-from-file=-
   echo "kept out of the commit (gitignored, left on disk): $(echo "$ignored" | wc -l) file(s)"
 fi
+# Golden answers are gitignored, so the merge does not bring the helper's new or changed ones: copy them from the
+# worktree into main by hand. The ui and ui-framework folders are junctions to main (see link-data.ps1), so files
+# there are already main's. An unchanged file is the same hard link and is skipped; a changed one is newer than
+# main's read-only link, so unlink main's link first, then copy (the helper's file keeps its own storage). A golden
+# file main has and the helper does not is never deleted.
+SRC_GOLDEN="$W/reference/golden"
+DST_GOLDEN="$ROOT/reference/golden"
+copied=0
+if [ -d "$SRC_GOLDEN" ]; then
+  while IFS= read -r -d '' f; do
+    rel="${f#"$SRC_GOLDEN"/}"
+    case "$rel" in
+      ui/* | ui-framework/*) continue ;;
+    esac
+    dst="$DST_GOLDEN/$rel"
+    if [ -f "$dst" ] && cmp -s "$f" "$dst"; then
+      continue
+    fi
+    mkdir -p "$(dirname "$dst")"
+    chmod u+w "$dst" 2>/dev/null || true
+    rm -f "$dst"
+    cp "$f" "$dst"
+    echo "golden: $rel"
+    copied=$((copied + 1))
+  done < <(find "$SRC_GOLDEN" -type f -print0 | sort -z)
+fi
+echo "copied $copied golden file(s) from $W into reference/golden"
 echo "staged:"
 git diff --cached --stat | tail -n 40

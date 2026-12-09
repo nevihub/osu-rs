@@ -11,7 +11,6 @@
 
 use crate::common::{read_json, root};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn missing(what: &str) -> bool {
     skipped!("{what}");
@@ -42,11 +41,9 @@ impl Render {
 fn render(dir: &Path, name: &str, map: &str, extra: &[&str], to: u32) -> Render {
     let root = root();
     let wav = dir.join(format!("{name}.wav"));
-    let settings = dir.join("settings.json");
-    std::fs::write(&settings, r#"{"presentation":"lazer"}"#).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_osu-app"))
+    let (mut game, _settings) = crate::common::game_command_with(r#"{"presentation":"lazer"}"#);
+    let out = game
         .current_dir(&root)
-        .env("OSU_RS_SETTINGS", &settings)
         .args(["--mute", "--osu", root.join("reference/maps").join(map).to_str().unwrap(), "--skin", "argon", "--audio-wav", wav.to_str().unwrap()])
         .args(["--audio-step", "1", "--to", &to.to_string()])
         .args(extra)

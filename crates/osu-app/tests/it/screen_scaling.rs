@@ -5,20 +5,16 @@
 //!
 //! Needs a GPU adapter and `.assets/lazer`; a test without them fails (`OSU_RS_ALLOW_SKIP=1` skips).
 
-use std::process::Command;
-
 use crate::common::root;
 
 /// Our linear.osu frame at 6500 ms in Argon, size 1280x720; `settings` is the settings file's JSON.
 fn frame(settings: &str) -> Option<image::RgbaImage> {
     let root = root();
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("settings.json");
-    std::fs::write(&file, settings).unwrap();
     let png = dir.path().join("out.png");
-    let out = Command::new(env!("CARGO_BIN_EXE_osu-app"))
+    let (mut game, _settings) = crate::common::game_command_with(settings);
+    let out = game
         .current_dir(&root)
-        .env("OSU_RS_SETTINGS", &file)
         .args(["--mute", "--auto", "--osu", "reference/maps/linear.osu", "--skin", "argon", "--png", png.to_str().unwrap(), "--at", "6500"])
         .output()
         .unwrap();

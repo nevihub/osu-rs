@@ -13,6 +13,7 @@ Measures (each exits 1 when over its budget):
 Usage:
     bash tools/check/bloat-budget.sh               # verdict
     bash tools/check/bloat-budget.sh --calibrate   # print the numbers only, to set a budget
+    bash tools/check/bloat-budget.sh --base <ref>  # a file over 2,500 lines that grew since <ref> fails (default HEAD)
 Raise a budget only with a reason in the commit message.
 """
 import argparse
@@ -58,7 +59,7 @@ def measure():
         n = text.count("\n")
         crate = f.relative_to(ROOT / "crates").parts[0]
         if n > BIG:
-            big.append(f"{f.relative_to(ROOT).as_posix()} ({n})")
+            big.append((f.relative_to(ROOT).as_posix(), n))
         if "// lazer:" not in text:
             key = f"own_lines.{crate}"
             out[key] = out.get(key, 0) + n
@@ -73,16 +74,35 @@ def measure():
     return out, big
 
 
+def grew_files(base, big):
+    """Files already over BIG lines that are bigger than at `base` ref: (path, before, after).
+
+    A file that did not exist at `base` counts as 0 lines there, so a new big file grew too.
+    """
+    if run(["git", "rev-parse", "--verify", f"{base}^{{commit}}"]).returncode != 0:
+        sys.exit(f"error: --base {base!r} is not a commit in this repository")
+    grew = []
+    for path, after in big:
+        r = run(["git", "show", f"{base}:{path}"])
+        before = r.stdout.count("\n") if r.returncode == 0 else 0
+        if after > before:
+            grew.append((path, before, after))
+    return grew
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--calibrate", action="store_true")
+    ap.add_argument("--base", default="HEAD", help="git ref big files are compared with: a file over 2,500 lines that grew since it fails (default HEAD)")
     ap.add_argument("--budgets", default=str(Path(__file__).with_name("bloat-budgets.json")))
     a = ap.parse_args()
     vals, big = measure()
     if a.calibrate:
         print(json.dumps(vals, indent=2, sort_keys=True))
-        for b in big:
-            print("big file:", b)
+        for path, n in big:
+            print(f"big file: {path} ({n})")
+        for path, before, after in grew_files(a.base, big):
+            print(f"grew: {path} {before} -> {after}")
         return 0
     budgets = json.loads(Path(a.budgets).read_text(encoding="utf-8"))["budgets"]
     bad = 0
@@ -101,8 +121,13 @@ def main():
         else:
             verdict = "ok"
         print(f"{k:28} {'' if v is None else v:>10} {'' if b is None else b:>10}  {verdict}")
-    for b in big:
-        print("big file:", b)
+    for path, n in big:
+        print(f"big file: {path} ({n})")
+    grew = grew_files(a.base, big)
+    for path, before, after in grew:
+        print(f"grew: {path} {before} -> {after}")
+    if grew:
+        bad += 1
     if bad:
         print(f"{bad} measure(s) over budget or without one")
     return 1 if bad else 0

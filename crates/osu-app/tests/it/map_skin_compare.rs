@@ -21,7 +21,6 @@
 
 use crate::common::root;
 use serde_json::Value;
-use std::process::Command;
 
 fn missing(what: &str) -> bool {
     skipped!("{what}");
@@ -86,9 +85,10 @@ fn compare_case(skin: &str, case: &Case) -> Option<()> {
     let out = tempfile::tempdir().unwrap();
     let dir = root().join("reference/test-sets").join(case.dir);
     let map = dir.join("linear.osu");
-    let ours = Command::new(env!("CARGO_BIN_EXE_osu-app"))
+    let (mut game, _settings) = crate::common::game_command();
+    let ours = game
         .current_dir(root())
-        .args(["--mute", "--osu", map.to_str().unwrap(), "--osu-set-dir", dir.to_str().unwrap(), "--skin", skin, "--size", "1920x1080"])
+        .args(["--osu", map.to_str().unwrap(), "--osu-set-dir", dir.to_str().unwrap(), "--skin", skin, "--size", "1920x1080"])
         .args(["--fixture", out.path().to_str().unwrap(), "--fixture-name", "ours", "--mods", "CL", "--replay", frames.to_str().unwrap(), "--times", &times.join(",")])
         .output()
         .expect("run osu-app");

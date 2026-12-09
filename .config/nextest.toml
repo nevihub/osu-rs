@@ -16,6 +16,28 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 # test-group = 'render'
 
 # Wall-clock budget tests take every thread, so no other test runs beside them and their limits stay as written.
+# A wall-clock budget test asserts a measured Instant duration (or a clock's movement against real time) against a
+# limit; polling timeouts that only guard against a hang are not budgets and get no override.
 [[profile.default.overrides]]
 filter = 'test(live_pp_backward_lookup_on_long_map_is_fast)'
+threads-required = "num-cpus"
+
+[[profile.default.overrides]]
+filter = 'test(cached_offsets_never_block_on_an_unreadable_database)'
+threads-required = "num-cpus"
+
+[[profile.default.overrides]]
+filter = 'test(the_windows_checks_run_and_are_fast)'
+threads-required = "num-cpus"
+
+[[profile.default.overrides]]
+filter = 'test(a_silent_engine_runs_its_clock_in_real_time)'
+threads-required = "num-cpus"
+
+[[profile.default.overrides]]
+filter = 'test(a_silent_clock_does_not_jump_when_the_thread_is_late_across_a_seek)'
+threads-required = "num-cpus"
+
+[[profile.default.overrides]]
+filter = 'test(a_pc_with_no_output_device_still_gets_an_engine_whose_clock_runs)'
 threads-required = "num-cpus"

@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// The repository root.
 pub fn root() -> PathBuf {
@@ -17,4 +18,26 @@ pub fn read_json(p: &Path) -> serde_json::Value {
 /// The bytes of `reference/maps/<name>.osu`.
 pub fn map_bytes(name: &str) -> Vec<u8> {
     std::fs::read(root().join("reference/maps").join(format!("{name}.osu"))).unwrap()
+}
+
+/// A command that runs the real game muted (`--mute`), on a settings file of its own in a fresh temp folder, never
+/// the player's: a test must not read (or be changed by) the player's settings. `settings_json` is explicit JSON;
+/// `"beatmap_skins": true` is added unless the JSON sets it. Returns the command and the temp folder guarding the
+/// settings file: keep the guard alive until the run is done, dropping it deletes the file.
+pub fn game_command_with(settings_json: &str) -> (Command, tempfile::TempDir) {
+    let mut value: serde_json::Value = serde_json::from_str(settings_json).expect("the game's settings JSON parses");
+    if let Some(obj) = value.as_object_mut() {
+        obj.entry("beatmap_skins").or_insert_with(|| serde_json::Value::Bool(true));
+    }
+    let dir = tempfile::tempdir().expect("a temp folder for the game's settings");
+    let file = dir.path().join("settings.json");
+    std::fs::write(&file, value.to_string()).unwrap_or_else(|e| panic!("cannot write {}: {e}", file.display()));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_osu-app"));
+    cmd.arg("--mute").env("OSU_RS_SETTINGS", &file);
+    (cmd, dir)
+}
+
+/// [`game_command_with`] with only the default explicit setting: `"beatmap_skins": true`.
+pub fn game_command() -> (Command, tempfile::TempDir) {
+    game_command_with("{}")
 }

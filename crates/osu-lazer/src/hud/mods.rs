@@ -55,7 +55,10 @@ pub fn mod_type(acronym: &str) -> ModType {
             T::Fun => ModType::Fun,
             T::System => ModType::System,
         },
-        None => todo!("Mod.Type of the mod {acronym:?}, which is not in lazer's osu! mod table"),
+        None => {
+            eprintln!("hud mods: mod {acronym:?} is not in lazer's osu! mod table; showing it as System");
+            ModType::System
+        }
     }
 }
 
@@ -299,6 +302,13 @@ mod tests {
         assert_eq!(tree.node(shown.marker).alpha, 1.0, "the marker does not follow the expansion");
         display.set_show_extended_information(&mut tree, true);
         assert_eq!(tree.node(shown.extended).alpha, 1.0, "expanded again: extended content shown");
+    }
+
+    /// A mod acronym missing from lazer's table must not stop the HUD: it is shown as a System mod.
+    #[test]
+    fn a_mod_missing_from_the_table_is_system_not_a_panic() {
+        assert_eq!(mod_type("ZZ"), ModType::System);
+        assert_eq!(mod_type("DT"), ModType::DifficultyIncrease);
     }
 
     #[test]
