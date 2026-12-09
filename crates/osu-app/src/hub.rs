@@ -152,16 +152,24 @@ pub fn startup_scope(what: impl FnOnce() -> String) -> Option<StartupScope> {
     (!FIRST_FRAME_DONE.load(std::sync::atomic::Ordering::Relaxed)).then(|| StartupScope(what(), Instant::now()))
 }
 
+/// The settings panel and (when `toolbar`) the toolbar, built before any frame is presented so an idle menu never
+/// pays for them. No-ops once built; a panel whose assets are not warm yet is built by its first open instead.
+pub fn prebuild_overlays(size: (u32, u32), toolbar: bool) {
+    let mut t = Instant::now();
+    crate::lazer_settings::prepare_panel(size);
+    if toolbar {
+        crate::lazer_toolbar::set_wanted(true, [size.0 as f32, size.1 as f32]);
+    }
+    startup_lap("attach: settings panel and toolbar built", &mut t);
+}
+
 /// Like [`paint`], for screens owning the window's [`Renderer`]. Uploads no picture while the options panel is
-/// closed and GPU timing has not toggled.
-pub fn paint_host(scene: &mut Scene, host: &mut Renderer, prepare_settings: bool) {
+/// closed and GPU timing has not toggled. Builds nothing: the settings panel is built at attach, before the
+/// first frame (see `MenuApp::attach_inner`), not on a presented frame.
+pub fn paint_host(scene: &mut Scene, host: &mut Renderer) {
     let mut t = Instant::now();
     let split = crate::scaling::overlays_unscaled();
     let size = if split { host.surface_size() } else { host.size() };
-    if prepare_settings {
-        crate::lazer_settings::prepare_panel(size);
-    }
-    startup_lap("paint_host: settings panel prepared", &mut t);
     crate::scaling::paint_preview(scene, host.surface_size());
     crate::scaling::paint_backdrop(scene, host.surface_size(), |px, w, h| host.create_picture(px, w, h));
     let target: &mut Scene = if split { scene.over_scene() } else { &mut *scene };

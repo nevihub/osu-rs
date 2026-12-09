@@ -2685,7 +2685,7 @@ impl App {
             self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, fade]);
         }
         // hook (options/overlay): the stats overlay and the options panel go on top
-        crate::hub::paint_host(&mut self.scene, host, self.screen == PlayPhase::Results);
+        crate::hub::paint_host(&mut self.scene, host);
         {
             let r = host;
             let image = image.expect("acquired frame");

@@ -322,6 +322,137 @@ fn startup_probe() {
     menu.frame();
 }
 
+/// Idle main-menu frame probe: drives the windowed main-menu frame steps (toolbar sync, `update_main` with the
+/// picture pump, scene build, `paint_host`, render + GPU idle) headless for `IDLE_PROBE_SECS` seconds (default 20)
+/// at a 60 fps pace and prints the worst frames by total work with their phase split, and the frame each once-only
+/// build (settings panel, toolbar) landed on. Run one test per process (nextest does):
+/// `cargo nextest run --cargo-profile fasttest -p osu-app --run-ignored only idle_main_menu_probe --no-capture`
+#[test]
+#[ignore = "a timing probe, run by hand"]
+fn idle_main_menu_probe() {
+    let fx = fixture();
+    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let mut list = StableMenu::new(&fx.lib);
+    let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
+    // like `main.rs` under Presentation=Lazer, and the skin index thread of `startup_probe`
+    crate::lazer_settings::warm_up();
+    let warm = std::thread::spawn(|| drop(crate::lazer_db::skin_index()));
+    menu.prebuild_lazer([1920.0, 1080.0]);
+    let _ = warm.join();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1920, 1080, Default::default())).unwrap();
+    let mut kit = Kit::default();
+    menu.attach_headless(renderer, &mut kit);
+    println!(
+        "idle-probe: attached, main_active={}, settings built={}, toolbar built={}",
+        menu.main_active(),
+        crate::hub::with(|h| h.lazer_options.is_some()),
+        crate::hub::with(|h| h.lazer_toolbar.is_some())
+    );
+    let secs: f64 = std::env::var("IDLE_PROBE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(20.0);
+    let began = Instant::now();
+    let deadline = began + Duration::from_secs_f64(secs);
+    // (total, toolbar sync, update, paint_host, render submit, render cpu, seconds since attach)
+    let mut frames: Vec<(f64, f64, f64, f64, f64, f64, f64)> = Vec::new();
+    let (mut settings_at, mut toolbar_at) = (None::<usize>, None::<usize>);
+    let mut i = 0usize;
+    while Instant::now() < deadline {
+        let period_start = Instant::now();
+        let t0 = Instant::now();
+        crate::lazer_toolbar::set_wanted(menu.toolbar_wanted(), [1920.0, 1080.0]);
+        let toolbar_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let t1 = Instant::now();
+        if menu.main_active() {
+            menu.update_main();
+        }
+        menu.preview.tick();
+        let update_ms = t1.elapsed().as_secs_f64() * 1e3;
+        menu.scene.clear();
+        let mut host = menu.renderer.take().expect("the renderer");
+        let (w, h) = host.size();
+        if let (Some(mut l), Some(mut m)) = (menu.lazer.take(), menu.lazer_menu.take()) {
+            l.draw_menu_picture(&mut menu.scene, w as f32, h as f32, m.background_level());
+            m.draw(&mut menu.scene);
+            menu.lazer = Some(l);
+            menu.lazer_menu = Some(m);
+        }
+        let t2 = Instant::now();
+        crate::hub::paint_host(&mut menu.scene, &mut host);
+        let paint_ms = t2.elapsed().as_secs_f64() * 1e3;
+        let t3 = Instant::now();
+        let stats = host.render(&menu.scene).unwrap();
+        let render_ms = t3.elapsed().as_secs_f64() * 1e3;
+        let render_cpu_ms = stats.cpu_time.as_secs_f64() * 1e3;
+        menu.renderer = Some(host);
+        menu.first_frame_noted = true;
+        if settings_at.is_none() && crate::hub::with(|h| h.lazer_options.is_some()) {
+            settings_at = Some(i);
+        }
+        if toolbar_at.is_none() && crate::hub::with(|h| h.lazer_toolbar.is_some()) {
+            toolbar_at = Some(i);
+        }
+        frames.push((t0.elapsed().as_secs_f64() * 1e3, toolbar_ms, update_ms, paint_ms, render_ms, render_cpu_ms, period_start.duration_since(began).as_secs_f64()));
+        i += 1;
+        if let Some(left) = (period_start + Duration::from_secs_f64(1.0 / 60.0)).checked_duration_since(Instant::now()) {
+            std::thread::sleep(left);
+        }
+    }
+    let mut by_total: Vec<f64> = frames.iter().map(|f| f.0).collect();
+    by_total.sort_by(f64::total_cmp);
+    let median = by_total.get(by_total.len() / 2).copied().unwrap_or(0.0);
+    println!(
+        "idle-probe: {} frames over {:.1} s, median work {:.3} ms, settings panel built at frame {:?}, toolbar built at frame {:?}",
+        frames.len(),
+        secs,
+        median,
+        settings_at,
+        toolbar_at
+    );
+    let mut worst: Vec<&(f64, f64, f64, f64, f64, f64, f64)> = frames.iter().collect();
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (rank, f) in worst.iter().take(5).enumerate() {
+        println!(
+            "idle-probe: worst{} frame total {:.3} ms (toolbar sync {:.3}, update {:.3}, paint_host {:.3}, render submit {:.3}, render cpu {:.3}) at {:.2} s",
+            rank + 1,
+            f.0,
+            f.1,
+            f.2,
+            f.3,
+            f.4,
+            f.5,
+            f.6
+        );
+    }
+}
+
+/// The settings panel and the toolbar are once-only builds (tens of ms): they must be built at attach,
+/// before the first frame, never on a presented frame (an idle Lazer main menu showed one 68-110 ms frame
+/// from the settings build landing in `paint_host`). Guard: after `attach`, with no frame run yet, both exist.
+#[test]
+fn attach_builds_the_settings_panel_and_toolbar_before_the_first_frame() {
+    let fx = fixture();
+    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let mut list = StableMenu::new(&fx.lib);
+    let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
+    crate::lazer_settings::warm_up();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !crate::lazer_settings::assets_ready() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(crate::lazer_settings::assets_ready(), "the warmed settings assets never became ready");
+    menu.prebuild_lazer([1280.0, 720.0]);
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
+    let mut kit = Kit::default();
+    menu.attach_headless(renderer, &mut kit);
+    assert!(
+        crate::hub::with(|h| h.lazer_options.is_some()),
+        "the settings panel must be built at attach, before any frame"
+    );
+    assert!(
+        crate::hub::with(|h| h.lazer_toolbar.is_some()),
+        "the toolbar must be built at attach, before any frame"
+    );
+}
+
 /// How long each read of lazer's `client.realm` takes on this PC (each makes its own copy of the file and parses it).
 #[test]
 #[ignore = "a timing probe, run by hand"]

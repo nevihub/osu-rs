@@ -1764,6 +1764,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             self.preview.selected(d, true);
         }
         lap("attach: preview.selected", &mut t);
+        crate::hub::prebuild_overlays((w, h), self.toolbar_wanted());
     }
 
     /// Gives the stable menu its fonts, pictures and image slots (once per renderer).
@@ -2391,8 +2392,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         if let Some(e) = self.preview.engine.as_ref() {
             crate::hub::feed_audio(e, e.clock().now_ms(), 1.0, e.is_playing());
         }
-        // the Settings overlay is built (on this thread, 90 ms or more) from the second frame on: the first one is not kept waiting for it
-        crate::hub::paint_host(&mut self.scene, host, self.first_frame_noted);
+        crate::hub::paint_host(&mut self.scene, host);
         fl!("overlay paint");
         {
             let r = host;

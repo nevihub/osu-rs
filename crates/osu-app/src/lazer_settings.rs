@@ -971,13 +971,21 @@ pub fn open_at_offset(window: [f32; 2]) -> bool {
     true
 }
 
-/// Finishes warming Settings on a menu frame or after play ends.
+/// Finishes warming Settings at attach, before the first frame: the build itself (tens of ms) must not land
+/// on a presented frame. Called again at every attach; built once. When the warmed assets are not ready yet
+/// it does nothing and the first open builds instead ([`ensure`]).
 pub fn prepare_panel(window: (u32, u32)) {
     if let Some(Ok(assets)) = SETTINGS_ASSETS.get()
         && !crate::hub::with(|h| h.lazer_options.is_some())
     {
         let _ = build_panel([window.0 as f32, window.1 as f32], assets);
     }
+}
+
+/// Whether the warmed assets are in (tests poll this instead of building the panel to find out).
+#[cfg(test)]
+pub(crate) fn assets_ready() -> bool {
+    matches!(SETTINGS_ASSETS.get(), Some(Ok(_)))
 }
 
 /// Draws the overlay on top of `scene` (a frame costs nothing while it is closed and gone).
