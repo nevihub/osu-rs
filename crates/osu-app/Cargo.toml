@@ -6,8 +6,6 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-# A sampling profiler for the frame thread (`OSU_RS_SAMPLE=after,until[,file]`); see src/sampler.rs.
-sample = ["windows/Win32_System_Diagnostics_Debug"]
 # A heap profiler grouping big live allocations by call site (`OSU_RS_MEMPROF=secs,file`); see src/memprof.rs.
 memprof = ["windows/Win32_System_Diagnostics_Debug"]
 

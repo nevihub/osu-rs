@@ -1,4 +1,4 @@
-//! A measuring hook for input timing (used by `examples/input_latency.rs`; off in normal runs).
+//! A measuring hook for input timing (off in normal runs).
 //!
 //! When enabled, the game thread notes for each Z, X or mouse button event the time it was stamped at, and the time
 //! it handed the event to the judge, both as `QueryPerformanceCounter` values.

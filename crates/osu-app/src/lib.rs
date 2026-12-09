@@ -81,8 +81,6 @@ pub mod probe;
 pub mod qos;
 pub mod rawinput;
 pub mod render_thread;
-#[cfg(all(feature = "sample", windows))]
-pub mod sampler;
 pub mod lazer_scores;
 pub mod replays;
 pub mod scores;
