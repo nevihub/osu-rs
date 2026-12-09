@@ -59,3 +59,5 @@ Settled decisions only, by date. Do not ask for these again. Where a line says r
 - Build the six lazer settings that had no feature behind them: Show FPS (lazer's FPS counter), disable the Windows key during gameplay, confine mouse cursor, cursor sensitivity, resolution, and use hardware acceleration. Hardware acceleration only affects video in lazer, and video is out of scope, so its toggle is shown like lazer's and changes nothing.
 - The game starts fullscreen (lazer starts windowed). A kept difference.
 - Song select's background blur defaults to off, like lazer. Saved settings are unchanged.
+- Add a fast mode for quick map hopping: one setting, off by default. It skips the intro, makes screen changes, song select and overlays instant, starts the loader as soon as the map has loaded, and shows results without the count-up. Gameplay is unchanged.
+- Maintenance, Language and Exclusive audio stay in scope; do not mark them OUT. Maintenance acts only on osu-rs's own data (its scores and imported maps), never on the lazer library, which stays read-only.
