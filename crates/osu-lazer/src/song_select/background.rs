@@ -7,7 +7,8 @@
 //! `frame_buffer_blur` below, with the numbers of lazer's source in the tests.
 //!
 //! lazer: osu.Game/Screens/Select/SongSelect.cs SongSelect.updateBackgroundDim (`IgnoreUserSettings = true`,
-//! `DimWhenUserSettingsIgnored = 0.1`, `BlurAmount = 20` when `SongSelectBackgroundBlur` is on, which it is by default)
+//! `DimWhenUserSettingsIgnored = 0.1`, `BlurAmount = 20` when `SongSelectBackgroundBlur` is on; lazer's default is off,
+//! osu-rs's own default is on (its settings' choice, pinned against the oracle in `settings_oracle_a`)
 //! lazer: osu.Game/Screens/Play/PlayerLoader.cs `BACKGROUND_BLUR = 15`, osu.Game/Screens/Ranking/ResultsScreen.cs `BACKGROUND_BLUR = 10`
 //! lazer: osu.Game/Graphics/Containers/UserDimContainer.cs UserDimContainer (`DimContainer` colour = `Colour4.Gray(1 - dim)`)
 //! lazer: osu.Game/Screens/Backgrounds/BackgroundScreenBeatmap.cs DimmableBackground.UpdateVisuals (`BlurTo(blurTarget, 800 ms,

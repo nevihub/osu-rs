@@ -15,6 +15,7 @@ namespace LazerOracle
               filter-query  <queries.txt> -o <out.json>   (FilterQueryParser.ApplyQueries on every line: the criteria the song select search box makes)
               song-select-probe -o <out.json>   (Panel.PulsatingBox flash intervals, personal best height, selection debounce, leaderboard scopes and song select strings)
               mod-probe     -o <out.json>   (System.Random streams and OsuPlayfield.BASE_SIZE.LengthFast, for the Random/Target Practice ports)
+              settings-a    -o <out.json>   (the first half of the Settings overlay rows: caption, control, default, range/options from lazer's own config managers)
               samples       <map.osu> [--mods HR+DT] -o <out.json>
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
@@ -239,6 +240,8 @@ namespace LazerOracle
                 case "mods": ModsCommand.Run(outPath()); return 0;
 
                 case "mod-text": ModTextCommand.Run(outPath()); return 0;
+
+                case "settings-a": SettingsACommand.Run(outPath()); return 0;
 
                 case "stars": StarsCommand.Run(onePositional("map file"), outPath()); return 0;
 
