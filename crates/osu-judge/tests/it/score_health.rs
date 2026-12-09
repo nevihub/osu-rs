@@ -17,6 +17,10 @@ fn judge_for(hp: f32, objects: &str) -> Judge {
     Judge::new(Arc::new(load_playable(map_text(hp, objects).as_bytes(), &Mods::default()).expect("test map loads")))
 }
 
+fn judge_with_mods(hp: f32, objects: &str, codes: &str) -> Judge {
+    Judge::new(Arc::new(load_playable(map_text(hp, objects).as_bytes(), &Mods::from_codes(codes).expect("mods parse")).expect("test map loads")))
+}
+
 fn step(j: &mut Judge, time: f64, left: bool) -> Vec<Judgement> {
     let mut out = Vec::new();
     j.update(time, Vec2::new(256.0, 192.0), left, false, &mut out);
@@ -196,6 +200,38 @@ fn score_multipliers_of_the_mods() {
     assert_eq!(m("DT"), 1.23);
     assert!((m("HT") - 0.55).abs() < 1e-12);
     assert_eq!(m("HR+DT"), 1.09 * 1.23);
+    // lazer: OsuScoreMultiplierCalculatorV2.hiddenMultiplier: Hidden with OnlyFadeApproachCircles is 1.02, not 1.04
+    assert!((m("HD:OnlyFadeApproachCircles=true") - 1.02).abs() < 1e-12, "HD only-fade: {}", m("HD:OnlyFadeApproachCircles=true"));
+    assert_eq!(m("HD:OnlyFadeApproachCircles=false"), 1.04);
+    // lazer: OsuScoreMultiplierCalculatorV2.flashlightMultiplier: 1.2 at defaults, less for a bigger flashlight or without combo-based size.
+    // No FL golden exists in reference/golden, so these numbers are lazer's formula read in the source (see the report).
+    assert!((m("FL") - 1.2).abs() < 1e-12, "FL default: {}", m("FL"));
+    assert!((m("FL:ComboBasedSize=false") - 1.04).abs() < 1e-12, "FL no combo size: {}", m("FL:ComboBasedSize=false"));
+    assert!((m("FL:SizeMultiplier=1.5") - 1.1).abs() < 1e-12, "FL size 1.5: {}", m("FL:SizeMultiplier=1.5"));
+    assert!((m("FL:SizeMultiplier=1.5;ComboBasedSize=false") - 1.02).abs() < 1e-12, "FL size 1.5 no combo: {}", m("FL:SizeMultiplier=1.5;ComboBasedSize=false"));
+    assert!((m("FL:SizeMultiplier=2") - 1.02).abs() < 1e-12, "FL size 2 clamps: {}", m("FL:SizeMultiplier=2"));
+    assert!((m("FL:SizeMultiplier=0.5") - 1.2).abs() < 1e-12, "FL size 0.5 clamps: {}", m("FL:SizeMultiplier=0.5"));
+    assert!((m("FL:SizeMultiplier=0.5;ComboBasedSize=false") - 1.04).abs() < 1e-12);
+    // Blinds still wins over Hidden (lazer: Combination<Hidden, Blinds> 1.24)
+    assert_eq!(m("HD:OnlyFadeApproachCircles=true+BL"), 1.24);
+}
+
+#[test]
+fn no_fail_spends_no_easy_life_but_easy_alone_does() {
+    // lazer: Player.CheckModsAllowFailure runs IApplicableFailOverride.PerformFail in mod order with All():
+    // ModNoFail.PerformFail is false, so with No Fail the Easy mod's PerformFail never runs and no life is spent.
+    let mut nf = judge_with_mods(5.0, &circles(30), "EZ+NF");
+    advance(&mut nf, 0.0, 31_000.0);
+    assert_eq!(nf.extra_lives_left(), 2, "EZ+NF spent an Easy life, health {}", nf.health());
+    assert_eq!(nf.health(), 0.0, "EZ+NF health should stay drained, not refilled by a spent life");
+    // but the fail moment is still recorded (lazer's NF golden: would_fail Some(...)): No Fail stops the fail, not the trigger
+    assert!(nf.would_have_failed().is_some(), "EZ+NF should still record the fail moment");
+
+    // control: Easy alone spends its lives at the fail condition and then fails for real
+    let mut ez = judge_with_mods(5.0, &circles(30), "EZ");
+    advance(&mut ez, 0.0, 31_000.0);
+    assert_eq!(ez.extra_lives_left(), 0, "EZ alone should have spent both lives");
+    assert!(ez.would_have_failed().is_some(), "EZ alone should record the fail moment once lives are gone");
 }
 
 #[test]

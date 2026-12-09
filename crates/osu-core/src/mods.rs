@@ -46,6 +46,41 @@ impl Default for ClassicMod {
     }
 }
 
+/// The settings of the Flashlight mod (`FL`).
+///
+/// lazer: OsuModFlashlight.cs (`SizeMultiplier` 0.5 to 2, `ComboBasedSize` default true, `FollowDelay` 120 to 1200).
+/// Only `SizeMultiplier` and `ComboBasedSize` change the score multiplier; `FollowDelay` is carried so the visuals and
+/// the judge see the same mod.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct FlashlightMod {
+    pub size_multiplier: f32,
+    pub combo_based_size: bool,
+    pub follow_delay: f64,
+}
+
+impl Default for FlashlightMod {
+    fn default() -> Self {
+        Self { size_multiplier: 1.0, combo_based_size: true, follow_delay: 120.0 }
+    }
+}
+
+impl FlashlightMod {
+    /// Sets the setting named like lazer's property (`SizeMultiplier`, `ComboBasedSize`, `FollowDelay`) from text.
+    pub fn set(&mut self, property: &str, value: &str) -> Result<(), Error> {
+        match property {
+            "SizeMultiplier" => {
+                self.size_multiplier = value.parse::<f32>().map_err(|_| Error::InvalidMods(format!("Flashlight SizeMultiplier needs a number, got {value:?}")))?;
+            }
+            "ComboBasedSize" => self.combo_based_size = parse_bool("Flashlight", property, value)?,
+            "FollowDelay" => {
+                self.follow_delay = value.parse::<f64>().map_err(|_| Error::InvalidMods(format!("Flashlight FollowDelay needs a number, got {value:?}")))?;
+            }
+            other => return Err(Error::InvalidMods(format!("the Flashlight mod has no setting {other:?}"))),
+        }
+        Ok(())
+    }
+}
+
 impl ClassicMod {
     /// Sets the setting named like lazer's property (`NoSliderHeadAccuracy`, ...) from `"true"` or `"false"`.
     pub fn set(&mut self, property: &str, value: &str) -> Result<(), Error> {
@@ -163,6 +198,11 @@ pub struct Mods {
     /// lazer: `ModEasyWithExtraLives.Retries` (default 2): the extra lives of Easy. Read only with `easy`.
     pub easy_retries: u32,
     pub hidden: bool,
+    /// lazer: `OsuModHidden.OnlyFadeApproachCircles`. Read only with `hidden`; it lowers Hidden's score multiplier to 1.02.
+    pub only_fade_approach_circles: bool,
+    /// The Flashlight mod, with its settings, when it is on. Like `no_fail` and `blinds` below it is here for the score
+    /// multiplier (the game keeps the drawable with its other play-only mods, so it is not part of [`Mods::codes`]).
+    pub flashlight: Option<FlashlightMod>,
     pub rate: f64,
     pub overrides: DifficultyOverrides,
     /// The Classic mod, with its settings, when it is on.
@@ -196,6 +236,8 @@ impl Mods {
             easy: false,
             easy_retries: 2,
             hidden: false,
+            only_fade_approach_circles: false,
+            flashlight: None,
             rate: 1.0,
             overrides: DifficultyOverrides { cs: None, ar: None, od: None, hp: None },
             classic: None,
@@ -208,8 +250,9 @@ impl Mods {
         }
     }
 
-    /// Parses codes such as `"HR+DT"`, `"NM"` or `"EZ HT"`. Accepted: NM, HR, EZ, HD, DT, HT, CL and the assist mods RX, AP, SO, ST, AL,
-    /// SG and AC. `CL` and `AC` take settings: `CL:ClassicNoteLock=false;ClassicHealth=false`, `AC:MinimumAccuracy=0.95;Restart=true`
+    /// Parses codes such as `"HR+DT"`, `"NM"` or `"EZ HT"`. Accepted: NM, HR, EZ, HD, FL, DT, HT, CL and the assist mods RX, AP, SO, ST, AL,
+    /// SG and AC. `CL` and `AC` take settings: `CL:ClassicNoteLock=false;ClassicHealth=false`, `AC:MinimumAccuracy=0.95;Restart=true`;
+    /// `HD` and `FL` take theirs: `HD:OnlyFadeApproachCircles=true`, `FL:SizeMultiplier=1.5;ComboBasedSize=false`
     /// The map mods take settings too: `MR:Reflection=Both`, `RD:Seed=1234;AngleSharpness=5`, `TP:Seed=1234;Metronome=false`,
     /// `DA:ExtendedLimits=true;ApproachRate=11`, `EZ:Retries=5`. A Random or Target Practice code without `Seed` draws a seed
     /// (lazer: `Seed.Value ??= RNG.Next()`).
@@ -223,7 +266,7 @@ impl Mods {
             };
             let acronym = acronym.to_ascii_uppercase();
 
-            if settings.is_some() && !matches!(acronym.as_str(), "CL" | "AC" | "MR" | "RD" | "TP" | "DA" | "EZ") {
+            if settings.is_some() && !matches!(acronym.as_str(), "CL" | "AC" | "MR" | "RD" | "TP" | "DA" | "EZ" | "HD" | "FL") {
                 return Err(Error::InvalidMods(format!("mod {acronym:?} has no settings here")));
             }
 
@@ -332,7 +375,22 @@ impl Mods {
                         }
                     }
                 }
-                "HD" => m.hidden = true,
+                "HD" => {
+                    m.hidden = true;
+                    for (k, v) in assigned.iter().copied() {
+                        match k {
+                            "OnlyFadeApproachCircles" => m.only_fade_approach_circles = parse_bool("Hidden", k, v)?,
+                            other => return Err(Error::InvalidMods(format!("the Hidden mod has no setting {other:?}"))),
+                        }
+                    }
+                }
+                "FL" => {
+                    let mut f = FlashlightMod::default();
+                    for (k, v) in assigned.iter().copied() {
+                        f.set(k, v)?;
+                    }
+                    m.flashlight = Some(f);
+                }
                 "NF" => m.no_fail = true,
                 "BL" => m.blinds = true,
                 "DT" => m.rate = 1.5,
@@ -436,6 +494,15 @@ impl Mods {
         }
         if !(self.rate > 0.0 && self.rate.is_finite()) {
             return Err(Error::InvalidMods(format!("rate must be positive, got {}", self.rate)));
+        }
+        // lazer: OsuModFlashlight SizeMultiplier (0.5 to 2) and FollowDelay (120 to 1200)
+        if let Some(f) = &self.flashlight {
+            if !(0.5..=2.0).contains(&f.size_multiplier) {
+                return Err(Error::InvalidMods(format!("Flashlight SizeMultiplier must be 0.5 to 2, got {}", f.size_multiplier)));
+            }
+            if !(120.0..=1200.0).contains(&f.follow_delay) {
+                return Err(Error::InvalidMods(format!("Flashlight FollowDelay must be 120 to 1200, got {}", f.follow_delay)));
+            }
         }
         // lazer: OsuModRelax.IncompatibleMods (Autopilot, Alternate, Single Tap), OsuModAutopilot (Spun Out, Relax),
         // ModAccuracyChallenge (Easy with extra lives, Perfect), OsuModStrictTracking (Classic).
@@ -620,6 +687,22 @@ mod tests {
         assert!(Mods::from_codes("XX").is_err());
         let m = Mods { hard_rock: true, overrides: DifficultyOverrides { cs: Some(3.0), ..Default::default() }, ..Mods::none() };
         assert!(m.check().is_err());
+    }
+
+    #[test]
+    fn flashlight_and_only_fade_hidden_parse_with_lazer_defaults() {
+        let fl = Mods::from_codes("FL").unwrap().flashlight.expect("flashlight");
+        assert_eq!((fl.size_multiplier, fl.combo_based_size, fl.follow_delay), (1.0, true, 120.0));
+        let fl = Mods::from_codes("FL:SizeMultiplier=1.5;ComboBasedSize=false;FollowDelay=240").unwrap().flashlight.unwrap();
+        assert_eq!((fl.size_multiplier, fl.combo_based_size, fl.follow_delay), (1.5, false, 240.0));
+        assert!(Mods::from_codes("FL:Nope=1").is_err());
+        assert!(Mods::from_codes("FL:SizeMultiplier=3").is_err());
+        assert!(Mods::from_codes("FL:SizeMultiplier=fast").is_err());
+
+        let m = Mods::from_codes("HD:OnlyFadeApproachCircles=true").unwrap();
+        assert!(m.hidden && m.only_fade_approach_circles);
+        assert!(!Mods::from_codes("HD").unwrap().only_fade_approach_circles);
+        assert!(Mods::from_codes("HD:Nope=true").is_err());
     }
 
     #[test]

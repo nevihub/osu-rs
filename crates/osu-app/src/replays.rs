@@ -181,7 +181,10 @@ pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
     let (mut rate, mut nightcore, mut only_fade) = (None, false, false);
     for m in &list {
         match m.acronym.as_str() {
-            // osu-core's Hidden has no settings: this one is the playfield's (`ModExtras`)
+            // lazer's Touch Device, Autoplay and ScoreV2 mods have no play in this game: drop them (the legacy-bits
+            // path drops them in `legacy_mod_codes` already) so the replay still opens
+            "TD" | "AT" | "SV2" => eprintln!("replay: dropping the {} mod, which this game does not play", m.acronym),
+            // Hidden's only-fade setting is the playfield's (`ModExtras`); `apply_score_flags` below puts it in `Mods` too
             "HD" => {
                 only_fade = m.settings.get("only_fade_approach_circles").and_then(serde_json::Value::as_bool).unwrap_or(false);
                 codes.push("HD".to_string());
@@ -202,6 +205,8 @@ pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
     if let Some(r) = rate {
         mods.rate = r;
     }
+    // No Fail, Blinds, Flashlight and only-fade Hidden reach the judge's mods (the score multiplier) from the extras
+    extras.apply_score_flags(&mut mods);
     Ok(Setup { mods, extras })
 }
 
@@ -286,6 +291,54 @@ mod tests {
         mirrored.mod_specs = vec!["MR:Reflection=Vertical".into()];
         let again = Osr::decode(&osr_of(&mirrored, &[ReplayFrame { time: 0.0, x: 1.0, y: 2.0, left: false, right: false }], 14).encode().unwrap()).unwrap();
         assert_eq!(setup_of(&again).unwrap().mods.mirror.map(|m| m.reflection), Some(osu_core::MirrorType::Vertical));
+    }
+
+    #[test]
+    fn a_replays_flashlight_and_only_fade_hidden_reach_the_judges_multiplier() {
+        // lazer: OsuScoreMultiplierCalculatorV2 - FL defaults to 1.2x, HD with OnlyFadeApproachCircles to 1.02x.
+        // This goes through setup_of, the path a watched replay really takes.
+        let d = osu_core::Difficulty::default();
+
+        let mut stable = Osr::new("a".repeat(32).as_str(), "tester");
+        stable.version = 20140721;
+        stable.legacy_mods = legacy_mod_bits(&["FL"]);
+        let s = setup_of(&stable).expect("stable FL replay opens");
+        let m = osu_judge::score_multiplier(&s.mods, &d);
+        assert!((m - 1.2).abs() < 1e-12, "stable FL replay multiplier {m}, extras {:?}", s.extras.flashlight);
+
+        let mut lazer = Osr::new("a".repeat(32).as_str(), "tester");
+        lazer.info = Some(SoloScoreInfo {
+            mods: vec![ApiMod { acronym: "HD".into(), settings: BTreeMap::from([("only_fade_approach_circles".to_string(), serde_json::json!(true))]) }],
+            ..SoloScoreInfo::default()
+        });
+        let s = setup_of(&lazer).expect("lazer HD replay opens");
+        assert!(s.extras.only_fade_approach_circles);
+        let m = osu_judge::score_multiplier(&s.mods, &d);
+        assert!((m - 1.02).abs() < 1e-12, "HD only-fade replay multiplier {m}");
+
+        // an FL play with lazer's settings (size 1.5, no combo-based size): 1 + (1.1 - 1)/5 = 1.02
+        let mut sized = Osr::new("a".repeat(32).as_str(), "tester");
+        sized.info = Some(SoloScoreInfo {
+            mods: vec![ApiMod {
+                acronym: "FL".into(),
+                settings: BTreeMap::from([("size_multiplier".to_string(), serde_json::json!(1.5)), ("combo_based_size".to_string(), serde_json::json!(false))]),
+            }],
+            ..SoloScoreInfo::default()
+        });
+        let s = setup_of(&sized).expect("sized FL replay opens");
+        let m = osu_judge::score_multiplier(&s.mods, &d);
+        assert!((m - 1.02).abs() < 1e-12, "sized FL replay multiplier {m}");
+    }
+
+    #[test]
+    fn a_stable_replay_with_unsupported_mods_still_opens() {
+        // TD + AT + SV2 (and EZ+HR together) must not make setup_of refuse the replay.
+        let mut stable = Osr::new("a".repeat(32).as_str(), "tester");
+        stable.version = 20140721;
+        stable.legacy_mods = legacy_mod_bits(&["TD", "AT", "SV2", "EZ", "HR", "HD"]);
+        let s = setup_of(&stable).expect("stable replay with TD/AT/SV2/EZ+HR opens");
+        assert!(s.mods.hidden);
+        assert!(!(s.mods.easy && s.mods.hard_rock));
     }
 
     #[test]

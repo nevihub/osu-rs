@@ -37,7 +37,7 @@ pub use error::Error;
 pub use legacy::BreakPeriod;
 pub use dotnet_random::DotNetRandom;
 pub use generate::{MirrorMod, MirrorType, RandomMod, TargetPracticeMod};
-pub use mods::{fresh_seed, AccuracyChallenge, AccuracyMode, AssistMods, ClassicMod, DifficultyOverrides, InputBlock, Mods};
+pub use mods::{fresh_seed, AccuracyChallenge, AccuracyMode, AssistMods, ClassicMod, DifficultyOverrides, FlashlightMod, InputBlock, Mods};
 pub use path::{approximate_segment, PathControlPoint, PathType, SliderPath};
 pub use samples::{Bank, HitSample, LookupName, LookupNames, SampleClass, SampleName, SamplePoint};
 pub use stacking::STACK_DISTANCE;

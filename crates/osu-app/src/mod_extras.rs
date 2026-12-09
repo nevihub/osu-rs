@@ -1,5 +1,6 @@
-//! The mods of a play that osu-core's `Mods` does not hold: Traceable, Flashlight, No Fail, Sudden Death, Perfect and Hidden's
-//! "only fade approach circles". They come from the mod select (`PlayOptions`) or from `--mods`, and reach the lazer playfield
+//! The mods of a play that osu-core's `Mods` does not hold: Traceable, No Fail, Sudden Death and Perfect. Flashlight and
+//! Hidden's "only fade approach circles" are held by `Mods` too (for the score multiplier) and by these extras (for the
+//! lazer playfield). They come from the mod select (`PlayOptions`) or from `--mods`, and reach the lazer playfield
 //! (`osu_lazer::playfield`) and the judge's fail rule.
 
 use osu_judge::FailConditions;
@@ -104,7 +105,39 @@ impl ModExtras {
             }
             match code.to_ascii_uppercase().as_str() {
                 "TC" => extras.traceable = true,
-                "FL" => extras.flashlight = Some(FlashlightSettings::default()),
+                up if up == "FL" || up.starts_with("FL:") => {
+                    // `--mods FL:SizeMultiplier=1.5;ComboBasedSize=false;FollowDelay=240`: the playfield takes the settings
+                    // here, and the code also goes to osu-core, which carries them for the score multiplier
+                    let mut fl = FlashlightSettings::default();
+                    for a in code.split_once(':').map_or("", |(_, s)| s).split(';').filter(|s| !s.is_empty()) {
+                        match a.split_once('=') {
+                            Some((k, v)) if k.eq_ignore_ascii_case("SizeMultiplier") => {
+                                fl.size_multiplier = v.parse::<f32>().map_err(|_| format!("{up}: SizeMultiplier needs a number, got {v:?}"))?;
+                            }
+                            Some((k, v)) if k.eq_ignore_ascii_case("ComboBasedSize") => {
+                                fl.combo_based_size = v.parse::<bool>().map_err(|_| format!("{up}: ComboBasedSize needs true or false, got {v:?}"))?;
+                            }
+                            Some((k, v)) if k.eq_ignore_ascii_case("FollowDelay") => {
+                                fl.follow_delay = v.parse::<f64>().map_err(|_| format!("{up}: FollowDelay needs a number, got {v:?}"))?;
+                            }
+                            _ => return Err(format!("{up}: unknown setting {a:?}")),
+                        }
+                    }
+                    extras.flashlight = Some(fl);
+                    core.push(code);
+                }
+                up if up.starts_with("HD:") => {
+                    // `HD:OnlyFadeApproachCircles=true`: the playfield takes it here, osu-core carries it for the multiplier below
+                    for a in code.split_once(':').map_or("", |(_, s)| s).split(';').filter(|s| !s.is_empty()) {
+                        match a.split_once('=') {
+                            Some((k, v)) if k.eq_ignore_ascii_case("OnlyFadeApproachCircles") => {
+                                extras.only_fade_approach_circles = v.parse::<bool>().map_err(|_| format!("{up}: OnlyFadeApproachCircles needs true or false, got {v:?}"))?;
+                            }
+                            _ => return Err(format!("{up}: unknown setting {a:?}")),
+                        }
+                    }
+                    core.push(code);
+                }
                 "NF" => extras.no_fail = true,
                 up if up == "SD" || up.starts_with("SD:") || up == "PF" || up.starts_with("PF:") => {
                     // `--mods SD:Restart=true` (lazer's property names; PF restarts by default, SD does not)
@@ -154,10 +187,19 @@ impl ModExtras {
         VisibilityMods { hidden, only_fade_approach_circles: self.only_fade_approach_circles, traceable: self.traceable, increase_first_object_visibility: true, target_practice: self.target_practice }
     }
 
-    /// Puts No Fail and Blinds into the play's [`osu_core::Mods`], which only reads them for the score multiplier.
+    /// Puts No Fail, Blinds, Flashlight and Hidden's "only fade approach circles" into the play's [`osu_core::Mods`],
+    /// which reads them for the score multiplier (lazer's `OsuScoreMultiplierCalculatorV2`). This is where a play's
+    /// judge mods are built from the extras: `prepare_play` and the `--replay` path call it, as does `replays::setup_of`.
+    /// A Flashlight or only-fade already parsed into `mods` from codes is kept when the extras do not carry it.
     pub fn apply_score_flags(&self, mods: &mut osu_core::Mods) {
         mods.no_fail = self.no_fail;
         mods.blinds = self.blinds;
+        if self.only_fade_approach_circles {
+            mods.only_fade_approach_circles = true;
+        }
+        if let Some(fl) = self.flashlight {
+            mods.flashlight = Some(osu_core::FlashlightMod { size_multiplier: fl.size_multiplier, combo_based_size: fl.combo_based_size, follow_delay: fl.follow_delay });
+        }
     }
 
     pub fn fail_conditions(&self) -> FailConditions {
@@ -204,7 +246,8 @@ mod tests {
     #[test]
     fn the_codes_split() {
         let (core, e) = ModExtras::split_codes("HD+FL+NF+DT").unwrap();
-        assert_eq!(core, "HD+DT");
+        // FL also stays in the core codes now: osu-core carries its settings for the score multiplier
+        assert_eq!(core, "HD+FL+DT");
         assert!(e.flashlight.is_some() && e.no_fail && !e.traceable);
         assert!(ModExtras::split_codes("HD+TC").is_err());
         assert!(ModExtras::split_codes("SD+PF").is_err());
@@ -240,6 +283,26 @@ mod tests {
         assert!(!ModExtras::from_options(&o).restart_on_fail);
         // the setting of a mod that is off does nothing
         assert!(!ModExtras::from_options(&osu_menu::PlayOptions::default()).restart_on_fail);
+    }
+
+    #[test]
+    fn the_judge_mods_carry_flashlight_and_only_fade_hidden() {
+        // The place that builds the judge's mods for a play: Populated from the menu's options (ModExtras::from_options),
+        // the Flashlight settings and Hidden's OnlyFadeApproachCircles must reach osu_core::Mods, so the score multiplier
+        // is lazer's: HD only-fade 1.02 x FL (size 1.5, no combo size) 1.02 = 1.0404.
+        let o = osu_menu::PlayOptions { hidden: true, only_fade_approach_circles: true, flashlight: true, flashlight_size: 1.5, flashlight_combo_size: false, ..osu_menu::PlayOptions::default() };
+        let extras = ModExtras::from_options(&o);
+        let mut mods = osu_core::Mods::from_codes("HD").unwrap();
+        extras.apply_score_flags(&mut mods);
+        let m = osu_judge::score_multiplier(&mods, &osu_core::Difficulty::default());
+        assert!((m - 1.02 * 1.02).abs() < 1e-12, "multiplier {m} through apply_score_flags");
+
+        // --mods carries the same through split_codes: FL stays in the core codes with its settings.
+        let (core, e) = ModExtras::split_codes("HD:OnlyFadeApproachCircles=true+FL:SizeMultiplier=1.5;ComboBasedSize=false").unwrap();
+        let mut mods = osu_core::Mods::from_codes(&core).unwrap();
+        e.apply_score_flags(&mut mods);
+        let m = osu_judge::score_multiplier(&mods, &osu_core::Difficulty::default());
+        assert!((m - 1.02 * 1.02).abs() < 1e-12, "multiplier {m} through split_codes (core {core:?})");
     }
 
     #[test]

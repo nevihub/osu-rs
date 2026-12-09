@@ -178,11 +178,17 @@ impl Osr {
     }
 
     /// The mods as a `+`-joined code string for `osu_core::Mods::from_codes`: the JSON's mods (lazer's replays), else the legacy bits.
+    /// A file older than `FIRST_LAZER_VERSION` also gains the Classic mod (lazer's `LegacyScoreDecoder.Parse` appends it
+    /// to stable replays' mods).
     pub fn mod_codes(&self) -> String {
-        match &self.info {
-            Some(i) if !i.mods.is_empty() || self.legacy_mods == 0 => i.mods.iter().map(ApiMod::to_code).collect::<Vec<_>>().join("+"),
-            _ => legacy_mod_codes(self.legacy_mods).join("+"),
+        let mut codes: Vec<String> = match &self.info {
+            Some(i) if !i.mods.is_empty() || self.legacy_mods == 0 => i.mods.iter().map(ApiMod::to_code).collect(),
+            _ => legacy_mod_codes(self.legacy_mods).into_iter().map(str::to_string).collect(),
+        };
+        if self.version < FIRST_LAZER_VERSION && !codes.iter().any(|c| c == "CL" || c.starts_with("CL:")) {
+            codes.push("CL".to_string());
         }
+        codes.join("+")
     }
 
     /// The frames shifted by `beatmap_offset_ms` (lazer: `LegacyBeatmapDecoder.EARLY_VERSION_TIMING_OFFSET` for maps older than version 5).
@@ -197,12 +203,17 @@ pub fn early_version_offset(format_version: i32) -> f64 {
     if format_version < 5 { 24.0 } else { 0.0 }
 }
 
-/// lazer: `OsuRuleset.ConvertFromLegacyMods` as acronyms.
+/// lazer: `OsuRuleset.ConvertFromLegacyMods` as acronyms, mapped to what this game plays.
+///
+/// The legacy mods this game does not play are dropped (with a log line) instead of failing the replay:
+/// Touch Device (`TD`), Autoplay (`AT`, unless Cinema's bit is set) and ScoreV2 (`SV2`) have no mod here.
+/// Easy and Hard Rock together are refused by `osu_core::Mods`, so only Hard Rock survives: lazer yields
+/// Easy before Hard Rock, and the later mod is the one kept. Everything else follows lazer's conversion:
+/// Nightcore replaces Double Time, Perfect replaces Sudden Death and Cinema replaces Autoplay.
 pub fn legacy_mod_codes(bits: i32) -> Vec<&'static str> {
     const TABLE: &[(i32, &str)] = &[
         (1 << 0, "NF"),
         (1 << 1, "EZ"),
-        (1 << 2, "TD"),
         (1 << 3, "HD"),
         (1 << 4, "HR"),
         (1 << 5, "SD"),
@@ -210,23 +221,36 @@ pub fn legacy_mod_codes(bits: i32) -> Vec<&'static str> {
         (1 << 7, "RX"),
         (1 << 8, "HT"),
         (1 << 10, "FL"),
-        (1 << 11, "AT"),
+        (1 << 22, "CN"),
         (1 << 12, "SO"),
         (1 << 13, "AP"),
         (1 << 23, "TP"),
-        (1 << 29, "SV2"),
     ];
     let has = |b: i32| bits & b != 0;
+    // lazer: LegacyMods TouchDevice (bit 2), Autoplay (bit 11, without Cinema) and ScoreV2 (bit 29) - not ported here
+    if has(1 << 2) {
+        eprintln!("replay: dropping Touch Device (TD), which this game does not play");
+    }
+    if has(1 << 11) && !has(1 << 22) {
+        eprintln!("replay: dropping Autoplay (AT), which this game does not play (the recorded frames play the replay)");
+    }
+    if has(1 << 29) {
+        eprintln!("replay: dropping ScoreV2 (SV2), which this game does not play");
+    }
+    if has(1 << 1) && has(1 << 4) {
+        eprintln!("replay: dropping Easy (EZ) because Hard Rock (HR) is also set and this game cannot combine them");
+    }
     let mut v = Vec::new();
     for &(bit, name) in TABLE {
         if !has(bit) {
             continue;
         }
         match name {
-            // Nightcore replaces Double Time, Perfect replaces Sudden Death, Cinema replaces Autoplay
+            // Nightcore replaces Double Time, Perfect replaces Sudden Death
             "DT" => v.push(if has(1 << 9) { "NC" } else { "DT" }),
             "SD" => v.push(if has(1 << 14) { "PF" } else { "SD" }),
-            "AT" => v.push(if has(1 << 22) { "CN" } else { "AT" }),
+            // EZ+HR together: keep HR (see above)
+            "EZ" if has(1 << 4) => {}
             other => v.push(other),
         }
     }
@@ -361,14 +385,15 @@ fn parse_frames(text: &str) -> R<Vec<ReplayFrame>> {
         }
         // lazer: LegacyScoreDecoder.readLegacyReplay: `int diff` (int.TryParse, else (int)Math.Round(ParseFloat)) added to a `long`
         // lastTime, so a delta never leaves the i32 range and the sum cannot overflow within MAX_FRAMES frames.
+        // ParseFloat is a float (f32) and Math.Round rounds half to even, so the delta is parsed as f32 and rounded that way.
         let diff = match split[0].parse::<i32>() {
             Ok(d) => i64::from(d),
             Err(_) => {
-                let v = split[0].parse::<f64>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")))?;
+                let v = split[0].parse::<f32>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")))?;
                 if !v.is_finite() {
                     return Err(OsrError::Frames(format!("{part:?}: not a finite number")));
                 }
-                i64::from(v.round() as i32)
+                i64::from(f64::from(v).round_ties_even() as i32)
             }
         };
         let float = |s: &str| s.parse::<f32>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")));
@@ -512,7 +537,8 @@ impl Osr {
         let mut text = String::with_capacity(self.frames.len() * 16 + 16);
         let mut last = 0i64;
         for f in &self.frames {
-            let t = f.time.round() as i64;
+            // lazer: LegacyScoreEncoder.replayStringContent: (int)Math.Round(time) - half to even
+            let t = f.time.round_ties_even() as i64;
             let state = i32::from(f.left) | (i32::from(f.right) << 1);
             text.push_str(&format!("{}|{}|{}|{},", t - last, f.x, f.y, state));
             last = t;
@@ -611,5 +637,60 @@ mod tests {
     fn legacy_mods_map_both_ways() {
         assert_eq!(legacy_mod_codes(legacy_mod_bits(&["HD", "NC", "PF"])), vec!["HD", "PF", "NC"]);
         assert_eq!(legacy_mod_codes(0), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn stable_replays_gain_the_classic_mod() {
+        // lazer: LegacyScoreDecoder.Parse appends ModClassic when version < FIRST_LAZER_VERSION (30000000)
+        let mut stable = Osr::new("0123456789abcdef0123456789abcdef", "tester");
+        stable.version = 20140721;
+        stable.legacy_mods = legacy_mod_bits(&["HD"]);
+        assert_eq!(stable.mod_codes(), "HD+CL");
+        stable.legacy_mods = 0;
+        assert_eq!(stable.mod_codes(), "CL");
+        // a lazer file (version >= 30000000) does not gain it
+        stable.version = LATEST_VERSION;
+        stable.legacy_mods = legacy_mod_bits(&["HD"]);
+        assert_eq!(stable.mod_codes(), "HD");
+    }
+
+    #[test]
+    fn unsupported_legacy_mods_are_dropped_so_the_replay_still_opens() {
+        // TD (TouchDevice), AT (Autoplay) and SV2 (ScoreV2) have no osu-rs mod: lazer's ConvertFromLegacyMods
+        // yields them, but here they must not reach Mods::from_codes, which would refuse the whole replay.
+        let bits = legacy_mod_bits(&["TD", "AT", "SV2", "HD"]);
+        let codes = legacy_mod_codes(bits);
+        assert_eq!(codes, vec!["HD"], "dropped codes leaked: {codes:?}");
+        assert!(osu_core::Mods::from_codes(&codes.join("+")).is_ok());
+
+        // EZ+HR together: Mods refuses the combination, so exactly one of them survives.
+        let codes = legacy_mod_codes(legacy_mod_bits(&["EZ", "HR", "HD"]));
+        assert!(codes.contains(&"HD"));
+        assert!(!(codes.contains(&"EZ") && codes.contains(&"HR")), "EZ+HR both emitted: {codes:?}");
+        assert!(osu_core::Mods::from_codes(&codes.join("+")).is_ok(), "EZ/HR codes refused: {codes:?}");
+
+        // everything supported still maps
+        let codes = legacy_mod_codes(legacy_mod_bits(&["NF", "EZ", "HD", "DT", "FL", "SO", "RX"]));
+        assert!(osu_core::Mods::from_codes(&codes.join("+")).is_ok(), "supported codes refused: {codes:?}");
+    }
+
+    #[test]
+    fn fractional_frame_deltas_round_half_to_even_as_floats() {
+        // lazer: LegacyScoreDecoder.readLegacyReplay: diff = (int)Math.Round(Parsing.ParseFloat(...)) - float (f32) first, ties to even.
+        // 0.5 -> 0 and 2.5 -> 2 (half away from zero would give 1 and 3, cumulative 4)
+        let f = parse_frames("0.5|1|2|0,2.5|1|2|0").unwrap();
+        assert_eq!(f.iter().map(|x| x.time).collect::<Vec<_>>(), vec![0.0, 2.0]);
+        // 3.5 -> 4 either way, and 5.4 -> 5
+        let f = parse_frames("3.5|1|2|0,5.4|1|2|0").unwrap();
+        assert_eq!(f.iter().map(|x| x.time).collect::<Vec<_>>(), vec![4.0, 9.0]);
+    }
+
+    #[test]
+    fn encoding_rounds_frame_times_half_to_even() {
+        // lazer: LegacyScoreEncoder.replayStringContent: time = (int)Math.Round(frame.Time) - ties to even.
+        let mut o = Osr::new("0123456789abcdef0123456789abcdef", "tester");
+        o.frames = [0.5, 2.5, 3.5].iter().map(|&t| ReplayFrame { time: t, x: 1.0, y: 2.0, left: false, right: false }).collect();
+        let back = Osr::decode(&o.encode().unwrap()).unwrap();
+        assert_eq!(back.frames.iter().map(|f| f.time).collect::<Vec<_>>(), vec![0.0, 2.0, 4.0]);
     }
 }

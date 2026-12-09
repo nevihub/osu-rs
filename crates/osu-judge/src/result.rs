@@ -4,7 +4,7 @@
 //! osu.Game/Rulesets/Scoring/ScoreProcessor.cs (`ApplyResultInternal`, `GetBaseScoreForResult`, `updateScore`,
 //! `ComputeTotalScore`), osu.Game.Rulesets.Osu/Scoring/OsuScoreMultiplierCalculatorV2.cs.
 
-use osu_core::{Difficulty, HitObject, HitObjectKind, Mods, NestedKind as CoreNested, PlayableBeatmap};
+use osu_core::{Difficulty, FlashlightMod, HitObject, HitObjectKind, Mods, NestedKind as CoreNested, PlayableBeatmap};
 
 /// lazer: `HitResult`. `None` is not a variant: an object without a result holds `Option::None`.
 ///
@@ -368,7 +368,8 @@ pub(crate) fn max_results_of(o: &HitObject, classic_sliders: bool) -> Vec<HitRes
 
 /// lazer: `ScoreMultiplierCalculator.CalculateFor` with `OsuScoreMultiplierCalculatorV2` (the version lazer uses for a
 /// new score). `rate` above 1 counts as Double Time and below 1 as Half Time; difficulty overrides count as Difficulty
-/// Adjust, measured against `original` (the map's difficulty before mods). Hidden is the default Hidden.
+/// Adjust, measured against `original` (the map's difficulty before mods), with Hidden's and Flashlight's settings
+/// as `Mods` carries them.
 ///
 /// lazer: OsuScoreMultiplierCalculatorV2 `easyMultiplier`, `halfTimeMultiplier`, `doubleTimeMultiplier`,
 /// `hiddenMultiplier`, `difficultyAdjustMultiplier`.
@@ -408,11 +409,18 @@ pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
         result *= 0.95;
     }
 
-    // lazer: `Combination<OsuModHidden, OsuModBlinds>` and `Single<OsuModBlinds>` are both 1.24 (Hidden's own 1.04 does not add to it)
+    // lazer: `Combination<OsuModHidden, OsuModBlinds>` and `Single<OsuModBlinds>` are both 1.24 (Hidden's own multiplier does not add to it)
     if mods.blinds {
         result *= 1.24;
     } else if mods.hidden {
-        result *= 1.04;
+        // lazer: OsuScoreMultiplierCalculatorV2.hiddenMultiplier (otherModsProvideTimingInfo false):
+        // 1.04, minus 0.02 with OnlyFadeApproachCircles
+        result *= if mods.only_fade_approach_circles { 1.02 } else { 1.04 };
+    }
+
+    // lazer: OsuScoreMultiplierCalculatorV2 `Single<OsuModFlashlight>` (no Freeze Frame here)
+    if let Some(flashlight) = &mods.flashlight {
+        result *= flashlight_multiplier(flashlight);
     }
 
     if mods.rate > 1.0 {
@@ -438,6 +446,16 @@ pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
         result *= 0.7;
     }
     result
+}
+
+/// lazer: `OsuScoreMultiplierCalculatorV2.flashlightMultiplier`: 1.2x at the default size (1), reduced by 0.02x per
+/// 0.1 increase in size, never below 1.02x or above 1.2x; without combo-based size only a fifth of the bonus counts.
+fn flashlight_multiplier(flashlight: &FlashlightMod) -> f64 {
+    let mut value = (1.2 - 0.2 * (f64::from(flashlight.size_multiplier) - 1.0)).clamp(1.02, 1.2);
+    if !flashlight.combo_based_size {
+        value = 1.0 + (value - 1.0) / 5.0;
+    }
+    value
 }
 
 /// lazer: a `BindableDouble` setting with a range and a precision of 0.01: the value is clamped to the range, then
