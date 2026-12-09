@@ -55,3 +55,4 @@ Settled decisions only, by date. Do not ask for these again. Where a line says r
 - Delete the threaded renderer, the `sample` profiler feature, the unused manual-test examples, and the `--blocking-pace` and `--frame-latency` flags.
 - Releases publish GitHub's signed draft, built by the release workflow from the tag. No local build upload.
 - Push `main` to origin after each checked merge.
+- Keys never press a dangerous dialog button (Enter, Space, 1-9): only the mouse hold deletes. A deliberate difference from lazer, which lets Enter press it.

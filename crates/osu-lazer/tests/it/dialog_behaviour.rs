@@ -1,5 +1,6 @@
 //! The dialog overlay's mouse and key behaviour against lazer's source (STRONG: no oracle recording of these paths): click outside, the
-//! dangerous button's hold when the pointer leaves and returns, Enter on a dangerous dialog, the tick gate and the display title.
+//! dangerous button's hold when the pointer leaves and returns, keys on a dangerous dialog (the osu-rs difference below), the tick gate
+//! and the display title.
 //! Skips (and says so) without `.assets/lazer`.
 
 use crate::common::root;
@@ -111,20 +112,62 @@ fn hovering_the_dangerous_button_without_a_press_does_nothing() {
     assert!(answers(&s).is_empty());
 }
 
-/// lazer: Drawable.TriggerClick -> DialogButton.OnClick -> `Action` (the hold container is a separate child): Enter on a dialog whose first
-/// button is dangerous runs the action at once, with no hold, tick or `dialog-dangerous-select`; the hiding overlay plays its pop-out.
+/// osu-rs difference (user decision 2026-12-09): lazer's `DialogOverlay.OnPressed` (Select) and `PopupDialog.OnKeyDown` (1-9)
+/// `TriggerClick` a dangerous first button, running its action at once; here keys never press a dangerous button. Enter, Space and `1`
+/// on a delete dialog are handled but do nothing (the dialog stays open, no action, no tick or `dialog-dangerous-select`, no pop-out);
+/// Escape still cancels (it hides the overlay, which presses the last, cancel, button: no confirm recorded for this dialog).
 #[test]
-fn enter_on_a_dangerous_dialog_runs_the_action_without_a_hold() {
+fn keys_on_a_dangerous_dialog_do_nothing_and_leave_it_open() {
     let Some(mut s) = slice(false) else { return };
     let mut t = 0.0;
     run_to(&mut s, &mut t, 1000.0);
-    frame(&mut s, &mut t, vec![Input::Key(Key::ENTER, true)]);
-    assert_eq!(answers(&s), vec![Answer::Confirmed], "Enter runs the dangerous action");
+    for key in [Key::ENTER, Key::SPACE, Key::parse("Number1")] {
+        frame(&mut s, &mut t, vec![Input::Key(key, true), Input::Key(key, false)]);
+        assert!(answers(&s).is_empty(), "{key:?} must not run the dangerous action: {:?}", answers(&s));
+        assert!(s.overlay.is_visible(), "{key:?} leaves the overlay open");
+        assert!(s.overlay.current_dialog().is_some_and(|d| d.is_visible()), "{key:?} leaves the dialog open");
+    }
+    let later = t + 500.0;
+    run_to(&mut s, &mut t, later);
+    assert!(answers(&s).is_empty());
+    assert!(s.overlay.current_dialog().is_some_and(|d| d.is_visible()));
     let names: Vec<&str> = s.samples.iter().map(|x| x.1.as_str()).collect();
     assert!(!names.contains(&"UI/dialog-dangerous-select") && !names.contains(&"UI/dialog-dangerous-tick"), "{names:?}");
-    assert!(names.contains(&"UI/dialog-pop-out"), "{names:?}");
+    assert!(!names.contains(&"UI/dialog-pop-out"), "{names:?}");
+    frame(&mut s, &mut t, vec![Input::Key(Key::ESCAPE, true), Input::Key(Key::ESCAPE, false)]);
+    assert!(answers(&s).is_empty(), "Escape cancels, it must not delete");
+    assert!(!s.overlay.is_visible(), "Escape still cancels (hides the overlay)");
+}
+
+/// Enter on a dialog with an Ok button still clicks it (lazer: DialogOverlay.OnPressed): the difference above applies only to dangerous
+/// buttons.
+#[test]
+fn enter_on_an_ok_dialog_still_clicks_ok() {
+    let Some(mut s) = slice(true) else { return };
+    let mut t = 0.0;
+    run_to(&mut s, &mut t, 1000.0);
+    frame(&mut s, &mut t, vec![Input::Key(Key::ENTER, true), Input::Key(Key::ENTER, false)]);
+    assert_eq!(answers(&s), vec![Answer::Confirmed], "Enter still clicks the Ok button");
     run_to(&mut s, &mut t, 2000.0);
     assert_eq!(answers(&s).len(), 1);
+    assert!(s.overlay.current_dialog().is_none());
+}
+
+/// Only the mouse hold deletes (osu-rs difference, user decision 2026-12-09): holding the dangerous button still runs its action after
+/// the 500 ms hold, with the dangerous tick and select samples.
+#[test]
+fn a_mouse_hold_on_the_dangerous_button_still_runs_it() {
+    let Some(mut s) = slice(false) else { return };
+    let mut t = 0.0;
+    run_to(&mut s, &mut t, 1000.0);
+    let on = button_centre(&s, 0);
+    frame(&mut s, &mut t, vec![Input::MouseMove(on)]);
+    frame(&mut s, &mut t, vec![Input::MouseButton(MouseButton::Left, true)]);
+    let down = t;
+    run_to(&mut s, &mut t, down + 700.0);
+    assert_eq!(answers(&s), vec![Answer::Confirmed], "the mouse hold still runs the dangerous action");
+    let names: Vec<&str> = s.samples.iter().map(|x| x.1.as_str()).collect();
+    assert!(names.contains(&"UI/dialog-dangerous-tick") && names.contains(&"UI/dialog-dangerous-select"), "{names:?}");
 }
 
 /// lazer: PopupDialogDangerousButton.DangerousConfirmContainer.progressChanged: a tick on every rise of the progress at least 40 ms after the

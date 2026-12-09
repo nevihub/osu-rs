@@ -134,6 +134,13 @@ impl PopupDialog {
         self.i.buttons.borrow().iter().find(|(_, k)| *k == PopupButtonKind::Ok).map(|(b, _)| b.clone())
     }
 
+    /// The button `GlobalAction.Select` presses: the first `PopupDialogOkButton`, else the first button
+    /// (lazer: DialogOverlay.OnPressed).
+    fn select_target(&self) -> Option<(DialogButton, PopupButtonKind)> {
+        let buttons = self.i.buttons.borrow();
+        buttons.iter().find(|(_, k)| *k == PopupButtonKind::Ok).or_else(|| buttons.first()).map(|(b, k)| (b.clone(), *k))
+    }
+
     /// `State.ValueChanged`: the handler gets the new visibility (the dialog overlay's `dialog.State.BindValueChanged`).
     pub fn on_state_changed(&self, f: impl Fn(&mut Tree, bool, &mut dyn Reporter) + 'static) {
         self.i.subscribers.borrow_mut().push(Rc::new(f));
@@ -202,9 +209,13 @@ impl PopupDialog {
         let name = key.name();
         let index = name.strip_prefix("Number").or_else(|| name.strip_prefix("Keypad")).and_then(|d| d.parse::<usize>().ok()).filter(|d| (1..=9).contains(d));
         if let Some(d) = index {
-            let b = self.i.buttons.borrow().get(d - 1).map(|(b, _)| b.clone());
-            if let Some(b) = b {
-                b.trigger_click(tree, rep);
+            let target = self.i.buttons.borrow().get(d - 1).map(|(b, k)| (b.clone(), *k));
+            if let Some((b, kind)) = target {
+                // osu-rs difference (user decision 2026-12-09): keys never press a dangerous dialog button (Enter, Space, 1-9): only the
+                // mouse hold deletes. lazer: PopupDialog.OnKeyDown presses the button at once. The key is still handled (return true below).
+                if kind != PopupButtonKind::Dangerous {
+                    b.trigger_click(tree, rep);
+                }
             }
             return true;
         }
@@ -830,8 +841,12 @@ impl DialogOverlay {
             Some(GlobalAction::Select) => {
                 let current = self.i.current.borrow().clone();
                 if let Some(d) = current {
-                    let button = d.ok_button().or_else(|| d.buttons().first().cloned());
-                    if let Some(b) = button {
+                    // osu-rs difference (user decision 2026-12-09): keys never press a dangerous dialog button (Enter, Space, 1-9): only the
+                    // mouse hold deletes. lazer: DialogOverlay.OnPressed clicks the first button at once when there is no Ok button. Still
+                    // handled (true below), so the key does not fall through to the screen below.
+                    if let Some((b, kind)) = d.select_target()
+                        && kind != PopupButtonKind::Dangerous
+                    {
                         b.trigger_click(tree, ctx);
                     }
                 }
