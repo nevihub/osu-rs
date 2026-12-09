@@ -50,9 +50,16 @@ fn run(mut args: args::Args) -> Result<(), String> {
     osu_library::clean_abandoned_realm_copies();
     // A start that opens a window arms the crash guard before the GPU is touched: a marker from a start that never
     // reached its first frame makes Auto use DX12.
-    if !(args.list_only || args.offscreen() || args.sound_report) {
+    // Every clean way out of this start below (a loader error for bad search words, a cancelled
+    // first-launch download, a failure shown to the player) clears the crash marker when the guard drops
+    // at the end of `run`; only a native crash leaves it for the next start to read. A pure argument
+    // error never gets here: `args::parse` runs before `arm`, in `main`.
+    let _gpu_exit = if !(args.list_only || args.offscreen() || args.sound_report) {
         args.backend = osu_app::gpu_guard::arm(args.backend);
-    }
+        Some(osu_app::gpu_guard::exit_guard())
+    } else {
+        None
+    };
     // lazer's fonts, pictures, sounds and shaders come from the player's own lazer install (nothing of ppy's is
     // bundled): copied to a cache folder on the first launch and after a lazer update. A run that opens no window
     // goes on without them (its screens say what is missing); a window needs them.

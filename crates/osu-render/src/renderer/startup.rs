@@ -18,8 +18,21 @@ fn backend_attempts(pref: BackendPreference) -> Vec<Attempt> {
     if let Some(b) = wgpu::Backends::from_env() {
         return vec![Attempt::hardware(b)];
     }
-    let pref = if pref == BackendPreference::Auto && cfg!(windows) && only_intel_gpus() { BackendPreference::Dx12 } else { pref };
-    backend_attempts_for(pref)
+    let intel = matches!(pref, BackendPreference::Auto | BackendPreference::Dx12) && cfg!(windows) && only_intel_gpus();
+    let mut list = backend_attempts_for(if intel { BackendPreference::Dx12 } else { pref });
+    if intel {
+        // Past DX12 comes WARP, never the Vulkan driver the crash guard cannot step around.
+        without_vulkan(&mut list);
+    }
+    list
+}
+
+/// Takes Vulkan out of every hardware attempt (an emptied attempt is dropped).
+fn without_vulkan(list: &mut Vec<Attempt>) {
+    for a in list.iter_mut().filter(|a| !a.software) {
+        a.backends.remove(wgpu::Backends::VULKAN);
+    }
+    list.retain(|a| !a.backends.is_empty());
 }
 
 /// Whether every hardware GPU DXGI lists is Intel's. Intel's Vulkan driver (igvk64.dll) crashed the very first start
@@ -244,9 +257,15 @@ fn keep_for_retry(w: Warm) {
     }
 }
 
+/// No wgpu default validation (its indirect-draw pipelines compile at every `request_device`), only `WGPU_*` env flags.
+fn instance_flags() -> wgpu::InstanceFlags {
+    wgpu::InstanceFlags::empty().with_env()
+}
+
 fn make_instance(backends: wgpu::Backends) -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = backends;
+    desc.flags = instance_flags();
     // Defaults to DxgiFromHwnd + Dx12Compiler::Auto (dynamic DXC with built-in FXC fallback, no extra DLLs)
     // + Wait on the frame-latency waitable object, while honoring WGPU_DX12_* overrides when set.
     desc.backend_options = wgpu::BackendOptions::from_env_or_default();
@@ -285,10 +304,18 @@ impl Renderer {
         let (w, h) = (size.width.max(1), size.height.max(1));
         let mut last_err = RenderError::NoAdapter("no backend tried".into());
         let mut tried: Vec<String> = Vec::new();
-        let mut found = None;
+        // The first attempt whose swap chain was refused, kept for the caller's next try on the same window
+        // (it falls back to borderless) instead of being made again; set only when every attempt fails.
+        let mut retry_warm: Option<Warm> = None;
         let mut warm = take_warm();
         trace.lap("prewarm wait");
+        // Backends whose swap chain was refused, kept out of later attempts (wgpu would pick the same adapter again).
+        let mut refused = wgpu::Backends::empty();
         for attempt in backend_attempts(cfg.backend) {
+            let attempt = if attempt.software { attempt } else { Attempt { backends: attempt.backends.difference(refused), ..attempt } };
+            if attempt.backends.is_empty() {
+                continue;
+            }
             let backends = attempt.backends;
             let (instance, pre) = match warm.take() {
                 Some(w) if w.backends == backends => (w.instance, w.adapter.zip(w.device)),
@@ -304,86 +331,110 @@ impl Renderer {
                 }
             };
             trace.lap("surface");
-            if let Some((adapter, dq)) = pre
+            let prewarmed = if let Some((adapter, dq)) = pre
                 && !attempt.software
                 && adapter.is_surface_supported(&surface)
             {
                 trace.lap("adapter and device (prewarmed)");
-                found = Some((instance, backends, surface, adapter, dq));
-                break;
-            }
-            // An adapter whose device cannot be made ends only this attempt: the next backend still gets its go.
-            match Self::adapter_and_device(&instance, attempt, Some(&surface), Some(&mut trace)).await {
-                Ok((adapter, dq)) => {
-                    found = Some((instance, backends, surface, adapter, dq));
-                    break;
-                }
-                Err(e) => {
-                    tried.push(e);
-                    last_err = RenderError::NoAdapter(String::new());
-                }
-            }
-        }
-        let Some((instance, backends, surface, adapter, (device, queue))) = found else { return Err(last_err.with_tried(&tried)) };
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-            .or_else(|| caps.formats.first().copied())
-            .ok_or_else(|| RenderError::Surface("surface supports no formats".into()))?;
-        let present_mode = pick_present_mode(cfg.present, &caps.present_modes);
-        let mut config = surface
-            .get_default_config(&adapter, w, h)
-            .ok_or_else(|| RenderError::Surface("surface not supported by adapter".into()))?;
-        config.format = format;
-        // Screenshots copy the presented image; without COPY_SRC they are refused instead.
-        let capture_ok = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
-        if capture_ok {
-            config.usage |= wgpu::TextureUsages::COPY_SRC;
-        }
-        config.present_mode = present_mode;
-        config.desired_maximum_frame_latency = 1;
-        trace.lap("caps");
-        trace.lap("device");
-        let device_lost = super::watch_device_lost(&device);
-        #[cfg(not(target_arch = "wasm32"))]
-        device.on_uncaptured_error(std::sync::Arc::new(|error| {
-            if matches!(&error, wgpu::Error::Validation { description, .. } if description.contains("In Surface::get_current_texture_view")) {
-                eprintln!("gfx: {error}");
+                Some((adapter, dq))
             } else {
-                panic!("{error}");
-            }
-        }));
-        if let Err(first) = super::configure_checked(&device, &surface, &config) {
-            // One more try (the display mode switch of an exclusive fullscreen window may not have settled).
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            let size = window.inner_size();
-            config.width = size.width.max(1);
-            config.height = size.height.max(1);
-            if let Err(second) = super::configure_checked(&device, &surface, &config) {
-                // The swap chain is what failed (exclusive fullscreen: "Invalid surface"), not the GPU: the instance, adapter and device
-                // wait for the caller's next try on the same window (it falls back to borderless) instead of being made again.
-                let err = RenderError::Surface(format!("the swap chain cannot be configured at {}x{}: {first}; again at {}x{}: {second}", w, h, config.width, config.height));
-                drop(surface);
-                if !device_lost.load(std::sync::atomic::Ordering::Relaxed) {
-                    keep_for_retry(Warm { backends, instance, adapter: Some(adapter), device: Some((device, queue)) });
+                None
+            };
+            // An adapter whose device cannot be made ends only this attempt: the next backend still gets its go.
+            let (adapter, (device, queue)) = match prewarmed {
+                Some(pair) => pair,
+                None => match Self::adapter_and_device(&instance, attempt, Some(&surface), Some(&mut trace)).await {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        tried.push(e);
+                        last_err = RenderError::NoAdapter(String::new());
+                        continue;
+                    }
+                },
+            };
+            let caps = surface.get_capabilities(&adapter);
+            let format = caps
+                .formats
+                .iter()
+                .copied()
+                .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+                .or_else(|| caps.formats.first().copied());
+            let Some((mut format, mut config)) = format.and_then(|f| Some((f, surface.get_default_config(&adapter, w, h)?))) else {
+                tried.push(format!("{backends:?}: window surface: {}", if caps.formats.is_empty() { "surface supports no formats" } else { "surface not supported by adapter" }));
+                last_err = RenderError::Surface(String::new());
+                if retry_warm.is_none() {
+                    retry_warm = Some(Warm { backends, instance, adapter: Some(adapter), device: Some((device, queue)) });
                 }
-                return Err(err);
+                drop(surface);
+                continue;
+            };
+            let mut present_mode = pick_present_mode(cfg.present, &caps.present_modes);
+            config.format = format;
+            // Screenshots copy the presented image; without COPY_SRC they are refused instead.
+            let mut capture_ok = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
+            if capture_ok {
+                config.usage |= wgpu::TextureUsages::COPY_SRC;
             }
+            config.present_mode = present_mode;
+            config.desired_maximum_frame_latency = 1;
+            trace.lap("caps");
+            trace.lap("device");
+            let device_lost = super::watch_device_lost(&device);
+            #[cfg(not(target_arch = "wasm32"))]
+            device.on_uncaptured_error(std::sync::Arc::new(|error| {
+                if matches!(&error, wgpu::Error::Validation { description, .. } if description.contains("In Surface::get_current_texture_view")) {
+                    eprintln!("gfx: {error}");
+                } else {
+                    panic!("{error}");
+                }
+            }));
+            if let Err(first) = super::configure_checked(&device, &surface, &config) {
+                // Once more with the safest config, after a wait for an exclusive fullscreen mode switch to settle.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let size = window.inner_size();
+                config.width = size.width.max(1);
+                config.height = size.height.max(1);
+                format = caps.formats.first().copied().unwrap_or(format);
+                config.format = format;
+                present_mode = safe_present_mode(&caps.present_modes);
+                config.present_mode = present_mode;
+                config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+                capture_ok = false;
+                config.desired_maximum_frame_latency = 2;
+                if let Err(second) = super::configure_checked(&device, &surface, &config) {
+                    // The swap chain is what failed (exclusive fullscreen: "Invalid surface"), not the GPU.
+                    tried.push(format!(
+                        "{backends:?}: window surface: the swap chain cannot be configured at {}x{}: {first}; again at {}x{}: {second}",
+                        w, h, config.width, config.height
+                    ));
+                    last_err = RenderError::Surface(String::new());
+                    refused |= wgpu::Backends::from(adapter.get_info().backend);
+                    drop(surface);
+                    if retry_warm.is_none() && !device_lost.load(std::sync::atomic::Ordering::Relaxed) {
+                        retry_warm = Some(Warm { backends, instance, adapter: Some(adapter), device: Some((device, queue)) });
+                    }
+                    continue;
+                }
+            }
+            if device_lost.load(std::sync::atomic::Ordering::Relaxed) {
+                tried.push(format!("{backends:?}: window surface: the GPU device was lost while the swap chain was set up"));
+                last_err = RenderError::Surface(String::new());
+                drop(surface);
+                continue;
+            }
+            let (w, h) = (config.width, config.height);
+            trace.lap("configure");
+            let target = Target::Window { surface, config, _window: window.clone() };
+            let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info(), Some(device_lost));
+            r.supported_present = caps.present_modes;
+            r.capture_ok = capture_ok;
+            trace.lap("assemble (shaders, pipelines, buffers)");
+            return Ok(r);
         }
-        if device_lost.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(RenderError::Surface("the GPU device was lost while the swap chain was set up".into()));
+        if let Some(warm) = retry_warm.take() {
+            keep_for_retry(warm);
         }
-        let (w, h) = (config.width, config.height);
-        trace.lap("configure");
-        let target = Target::Window { surface, config, _window: window };
-        let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info(), Some(device_lost));
-        r.supported_present = caps.present_modes;
-        r.capture_ok = capture_ok;
-        trace.lap("assemble (shaders, pipelines, buffers)");
-        Ok(r)
+        Err(last_err.with_tried(&tried))
     }
 
     /// Render without a window; the image can be read back with [`Renderer::read_pixels`].

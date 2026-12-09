@@ -2696,7 +2696,7 @@ impl App {
             crate::screenshot::after_frame(r);
             let presented = rawinput::qpc_now();
             if let Ok(s) = &rendered {
-                crate::hub::feed_gpu(s.gpu_time);
+                crate::hub::frame_rendered(s, r);
                 self.stats.d.render_phases(s);
             }
             if let Err(e) = rendered {

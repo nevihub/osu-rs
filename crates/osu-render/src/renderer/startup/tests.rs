@@ -11,6 +11,38 @@ fn present_preference_falls_back_through_supported_modes() {
     assert_eq!(pick_present_mode(PresentPreference::LowestLatency, &[]), Fifo);
 }
 
+#[test]
+fn the_safe_present_mode_is_the_guaranteed_one_when_listed() {
+    assert_eq!(safe_present_mode(&[Immediate, Mailbox, Fifo]), Fifo);
+    assert_eq!(safe_present_mode(&[Immediate, Mailbox]), Immediate);
+    assert_eq!(safe_present_mode(&[]), Fifo);
+}
+
+#[test]
+fn the_ui_pipeline_thread_never_runs_on_vulkan() {
+    assert!(ui_pipeline_thread(wgpu::Backend::Dx12, true));
+    assert!(!ui_pipeline_thread(wgpu::Backend::Vulkan, true));
+    assert!(!ui_pipeline_thread(wgpu::Backend::Dx12, false));
+    assert!(!ui_pipeline_thread(wgpu::Backend::Vulkan, false));
+}
+
+#[test]
+fn instance_flags_start_from_no_debugging_defaults() {
+    // wgpu's build-config default turns on indirect-call validation (and, in debug builds, the Vulkan
+    // validation layer); our flags must not unless the matching WGPU_* variable asks for it.
+    let f = instance_flags();
+    for (flag, var) in [
+        (wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL, "WGPU_VALIDATION_INDIRECT_CALL"),
+        (wgpu::InstanceFlags::VALIDATION, "WGPU_VALIDATION"),
+        (wgpu::InstanceFlags::DEBUG, "WGPU_DEBUG"),
+        (wgpu::InstanceFlags::GPU_BASED_VALIDATION, "WGPU_GPU_BASED_VALIDATION"),
+    ] {
+        if std::env::var_os(var).is_none() {
+            assert!(!f.contains(flag), "{flag:?} came on without {var}");
+        }
+    }
+}
+
 fn hw(b: wgpu::Backends) -> Attempt {
     Attempt::hardware(b)
 }
@@ -29,6 +61,17 @@ fn backend_preference_falls_back_through_backends() {
         assert_eq!(backend_attempts_for(BackendPreference::Vulkan), vec![hw(wgpu::Backends::VULKAN), hw(wgpu::Backends::all())]);
         assert_eq!(backend_attempts_for(BackendPreference::Any), vec![hw(wgpu::Backends::all())]);
     }
+}
+
+#[test]
+fn intel_only_fallbacks_never_reach_vulkan() {
+    let mut list = backend_attempts_with(BackendPreference::Dx12, None);
+    without_vulkan(&mut list);
+    assert!(list.iter().all(|a| !a.backends.contains(wgpu::Backends::VULKAN)), "{list:?}");
+    assert_eq!(list[0], hw(wgpu::Backends::DX12));
+    let mut only = vec![hw(wgpu::Backends::VULKAN)];
+    without_vulkan(&mut only);
+    assert!(only.is_empty(), "an attempt left with no backend is dropped");
 }
 
 #[test]

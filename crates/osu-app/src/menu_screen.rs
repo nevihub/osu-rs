@@ -2401,7 +2401,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             let rendered = r.render_to(image, &self.scene);
             crate::screenshot::after_frame(r);
             if let Ok(s) = &rendered {
-                crate::hub::feed_gpu(s.gpu_time);
+                crate::hub::frame_rendered(s, r);
             }
             if let Err(e) = rendered {
                 crate::diag_warn!("render error: {e}");

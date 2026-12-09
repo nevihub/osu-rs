@@ -372,6 +372,20 @@ fn pick_present_mode(pref: PresentPreference, supported: &[wgpu::PresentMode]) -
     chain.iter().copied().find(|m| supported.contains(m)).unwrap_or(Fifo)
 }
 
+/// The retry's present mode: Fifo when listed, else the first listed (an unsupported mode can crash the driver).
+fn safe_present_mode(supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if supported.contains(&wgpu::PresentMode::Fifo) {
+        wgpu::PresentMode::Fifo
+    } else {
+        supported.first().copied().unwrap_or(wgpu::PresentMode::Fifo)
+    }
+}
+
+/// UI pipelines on a helper thread at start-up, never on Vulkan (Intel's driver died before the first frame, T480s).
+fn ui_pipeline_thread(backend: wgpu::Backend, window: bool) -> bool {
+    window && backend != wgpu::Backend::Vulkan
+}
+
 fn depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::TextureView, Tracked) {
     let view = device
         .create_texture(&wgpu::TextureDescriptor {
@@ -645,7 +659,7 @@ impl Renderer {
             slider_pipeline("slider color", "fs_color", false, wgpu::CompareFunction::LessEqual, true, &color_target);
 
         trace.lap("  slider pipelines");
-        let ui_pending = matches!(target, Target::Window { .. }).then(|| {
+        let ui_pending = ui_pipeline_thread(info.backend, matches!(target, Target::Window { .. })).then(|| {
             let (d, f, b) = (device.clone(), format, bgl.clone());
             let (tx, rx) = std::sync::mpsc::channel();
             // hands the UI state over as soon as it is made (it holds no pipeline yet), then makes the pipelines the first
@@ -2139,6 +2153,7 @@ impl Renderer {
             let t_present = Instant::now();
             self.queue.present(t);
             stats.phases.present = t_present.elapsed();
+            stats.presented = true;
         }
     }
 

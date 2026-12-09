@@ -113,6 +113,8 @@ pub struct FrameStats {
     pub fb_reused: u32,
     /// Where `render_to` spent its CPU time.
     pub phases: FramePhases,
+    /// A swap-chain image went to the display (false for a skipped frame: occluded, minimised, timed out; and offscreen).
+    pub presented: bool,
 }
 
 /// CPU time of the parts of `Renderer::render_to`, in order.

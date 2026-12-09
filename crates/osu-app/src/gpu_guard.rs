@@ -191,6 +191,27 @@ fn same_game_running(_pid: u32) -> bool {
     false
 }
 
+/// The start-up frame was skipped (the hidden window was occluded or the acquire timed out): the marker stays until a
+/// later frame really presents, see [`frame_drawn`].
+static FRAME_OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The start-up frame's result: a presented frame clears the marker now; a skipped one leaves it for [`frame_drawn`].
+pub fn startup_frame(presented: bool, adapter: &str, driver: &str) {
+    if presented {
+        first_frame(adapter, driver);
+    } else {
+        FRAME_OWED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Every drawn frame: clears the marker on the first one that presents after a skipped start-up frame. One atomic
+/// load otherwise.
+pub fn frame_drawn(stats: &osu_render::FrameStats, r: &osu_render::Renderer) {
+    if stats.presented && FRAME_OWED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        first_frame(r.adapter_name(), r.adapter_driver());
+    }
+}
+
 /// The kind of the start under way, for [`rearm`].
 static ARMED: Mutex<Option<String>> = Mutex::new(None);
 
@@ -233,6 +254,20 @@ pub fn first_frame(adapter: &str, driver: &str) {
     write(&p, &after_first_frame(&read(&p), &format!("{adapter}|{driver}")));
 }
 
+/// The state with no start under way: what was learned (the avoidance and its driver) stays, the marker goes.
+fn without_pending(state: &State) -> State {
+    State { pending: None, ..state.clone() }
+}
+
+/// The state a clean exit of process `pid` writes, or `None` to leave the file alone: another start's marker (one
+/// made after this start armed) is that start's to clear, since it may still crash.
+fn on_exit(state: &State, pid: u32) -> Option<State> {
+    if state.pending.as_ref().and_then(|x| x.pid).is_some_and(|other| other != pid) {
+        return None;
+    }
+    Some(without_pending(state))
+}
+
 /// The run ends without a crash (a failure shown to the player, or a quit before the first frame): the marker goes
 /// and what was learned stays.
 pub fn clean_exit() {
@@ -240,14 +275,40 @@ pub fn clean_exit() {
     if ARMED.lock().map(|a| a.is_none()).unwrap_or(true) {
         return;
     }
-    let mut s = read(&p);
-    s.pending = None;
-    write(&p, &s);
+    if let Some(s) = on_exit(&read(&p), std::process::id()) {
+        write(&p, &s);
+    }
+}
+
+/// Clears the marker when the start ends without a frame: held by the one start that armed the guard, it runs on
+/// every way out of that start (a bad search word in the loader, a cancelled first-launch download, an error
+/// shown to the player), not only on the game loop's own quit. Those exits are not driver crashes, and leaving
+/// the marker would make the next start switch Auto to DX12 for no reason. A native crash never runs it, which
+/// is the point. `clean_exit` called earlier (the game loop's quit) makes the drop a no-op rewrite.
+pub struct ExitGuard;
+
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        clean_exit();
+    }
+}
+
+/// The guard for the start under way; call once, right after [`arm`], and hold it to the end of the start.
+pub fn exit_guard() -> ExitGuard {
+    ExitGuard
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clean_exit_leaves_another_starts_marker() {
+        let mine = State { pending: Some(Pending { backend: AUTO.into(), at: 1, pid: Some(7) }), ..Default::default() };
+        assert_eq!(on_exit(&mine, 7).and_then(|s| s.pending), None);
+        assert_eq!(on_exit(&mine, 8), None, "a second start's marker survives the first start's quit");
+        assert_eq!(on_exit(&pend(AUTO), 7).and_then(|s| s.pending), None, "an old marker with no pid is cleared");
+    }
 
     fn pend(b: &str) -> State {
         State { pending: Some(Pending { backend: b.into(), at: 1, pid: None }), ..Default::default() }
@@ -283,6 +344,23 @@ mod tests {
         assert_eq!(d.backend, BackendPreference::Dx12);
         assert_eq!(d.message.as_deref(), Some(SWITCH_LINE));
         assert_eq!(d.next.auto_avoid.as_deref(), Some("vulkan"));
+    }
+
+    #[test]
+    fn a_clean_exit_is_not_read_as_a_crash_by_the_next_start() {
+        // A start that armed the guard and then ended cleanly before its first frame (a bad search word,
+        // a cancelled download): the marker goes, and the next Auto start tries Vulkan again instead of
+        // switching to DX12 for good. What was learned before (an avoidance) is kept.
+        let d = decide(&State::default(), BackendPreference::Auto, 5);
+        let exited = without_pending(&d.next);
+        assert_eq!(exited.pending, None);
+        let next = decide(&exited, BackendPreference::Auto, 6);
+        assert_eq!(next.backend, BackendPreference::Auto);
+        assert_eq!(next.message, None);
+        assert_eq!(next.next.auto_avoid, None);
+        let keeping = State { auto_avoid: Some("vulkan".into()), driver: Some("Intel|1".into()), ..d.next.clone() };
+        assert_eq!(without_pending(&keeping).auto_avoid.as_deref(), Some("vulkan"));
+        assert_eq!(without_pending(&keeping).driver.as_deref(), Some("Intel|1"));
     }
 
     #[test]

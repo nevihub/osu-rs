@@ -194,13 +194,15 @@ pub fn paint_host(scene: &mut Scene, host: &mut Renderer, prepare_settings: bool
     paint_cursor(target, split);
 }
 
-/// The audio side for the overlay, once per frame by the screen that has an engine. Does nothing while the overlay
-/// is hidden. `clock_ms` is the game clock (ms of music) read this frame.
-/// The GPU time of the frame just rendered (about two frames old; `None` while not timed).
-pub fn feed_gpu(t: Option<std::time::Duration>) {
-    with(|h| h.overlay.gpu(t.map(|d| d.as_secs_f64() * 1000.0)));
+/// A window frame was rendered: its GPU time (about two frames old; `None` while not timed) goes to the overlay, and
+/// the crash guard's marker goes once a frame really presents.
+pub fn frame_rendered(s: &osu_render::FrameStats, r: &osu_render::Renderer) {
+    with(|h| h.overlay.gpu(s.gpu_time.map(|d| d.as_secs_f64() * 1000.0)));
+    crate::gpu_guard::frame_drawn(s, r);
 }
 
+/// The audio side for the overlay, once per frame by the screen that has an engine. Does nothing while the overlay
+/// is hidden. `clock_ms` is the game clock (ms of music) read this frame.
 pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) {
     // stats() takes the engine lock and copies strings: only while the Bluetooth tip waits for a delay reading
     if crate::startup_tips::watching() {

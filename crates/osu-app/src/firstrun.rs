@@ -348,8 +348,9 @@ impl Screen {
                 self.shot_state = ShotState::Requested;
             }
         }
-        if let Err(e) = r.render(&scene) {
-            eprintln!("first launch: cannot draw: {e}");
+        match r.render(&scene) {
+            Ok(s) => crate::gpu_guard::frame_drawn(&s, r),
+            Err(e) => eprintln!("first launch: cannot draw: {e}"),
         }
         self.frames += 1;
         if self.shot_state == ShotState::Requested
@@ -391,8 +392,10 @@ impl ApplicationHandler for Screen {
         }
         // Shown once the first frame is on it (a new window is white until something is presented).
         if let Some(r) = self.renderer.as_mut() {
-            let _ = r.render(&Scene::new());
-            crate::gpu_guard::first_frame(r.adapter_name(), r.adapter_driver());
+            // The marker goes only once a frame really presented.
+            if let Ok(s) = r.render(&Scene::new()) {
+                crate::gpu_guard::startup_frame(s.presented, r.adapter_name(), r.adapter_driver());
+            }
         }
         window.set_visible(true);
         self.window = Some(window);

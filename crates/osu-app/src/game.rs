@@ -1338,8 +1338,10 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         }
         // The first frame (the screen's own background colour) is presented before the window is shown, so the
         // window never appears white. The window was created in its final mode, so it never shows at the wrong size.
-        let _ = r.render(&osu_render::Scene::new());
-        crate::gpu_guard::first_frame(r.adapter_name(), r.adapter_driver());
+        // The marker goes only once a frame really presented.
+        if let Ok(s) = r.render(&osu_render::Scene::new()) {
+            crate::gpu_guard::startup_frame(s.presented, r.adapter_name(), r.adapter_driver());
+        }
         black_background(&window);
         window.set_visible(true);
         self.started = true;
