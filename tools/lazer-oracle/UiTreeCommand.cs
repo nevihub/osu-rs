@@ -867,7 +867,7 @@ namespace LazerOracle
                                 const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
                                 var cp = loader.CurrentPlayer;
                                 bool rg = (bool)typeof(PlayerLoader).GetProperty("ReadyForGameplay", any)!.GetValue(loader)!;
-                                return "\"loader\": {\"player_state\": \"" + (cp?.LoadState.ToString() ?? "none") + "\", \"ready_for_gameplay\": " + (rg ? "true" : "false") + ", \"host_active\": " + (Host.IsActive.Value ? "true" : "false") + "}";
+                                return "\"loader\": {\"player_state\": \"" + (cp?.LoadState.ToString() ?? "none") + "\", \"ready_for_gameplay\": " + (rg ? "true" : "false") + ", \"host_active\": " + (Host.IsActive.Value ? "true" : "false") + "}, \"track\": " + ResultsOracle.LoaderTrackExtra(loader);
                             };
                             ready = () => loader.LoadState >= LoadState.Loaded && loader.IsCurrentScreen() && settled(loader);
                             RootDescription = "PlayerLoader (autoplay of the given map)";
@@ -1716,9 +1716,48 @@ namespace LazerOracle
                         // and the map counts as ranked, so the pp statistic is only dimmed by the mods (PerformanceStatistic.setPerformanceValue)
                         if (ExtraMods != null) info.BeatmapInfo.Status = osu.Game.Beatmaps.BeatmapOnlineStatus.Ranked;
                         if (ExtraMods != null) info.Mods = LoadedMap.ParseAnyModCodes(ExtraMods).Select(code => createFooterMod(code)).ToArray();
-                        var screen = new osu.Game.Screens.Ranking.SoloResultsScreen(info) { AllowRetry = ResultsFlair }; // SubmittingPlayer.CreateResults sets AllowRetry = true
+                        // ORACLE_RESULTS_IMPORT=1: the map imported into the scratch realm (as the mod-select target does under
+                        // ORACLE_MOD_IMPORT=1), and the score points at the realm beatmap, so the difficulty cache computes real
+                        // attributes and the performance breakdown chart has rows. ORACLE_RESULTS_LOCAL=1 also writes a realm
+                        // ScoreInfo sharing the made-up score's Hash, so ScoreDownloadTracker reports the replay locally available.
+                        // ORACLE_RESULTS_SECOND=1: the screen's leaderboard fetch returns a second made-up score (ResultsOracle.cs),
+                        // so a contracted panel can be clicked to expand it.
+                        bool resultsImport = Environment.GetEnvironmentVariable("ORACLE_RESULTS_IMPORT") == "1";
+                        bool resultsLocal = Environment.GetEnvironmentVariable("ORACLE_RESULTS_LOCAL") == "1";
+                        if (resultsLocal) info.Hash = ResultsOracle.LOCAL_HASH;
+                        if (resultsImport || resultsLocal)
+                        {
+                            syncDifficulty = true;
+                            string resultsOsz = Path.Combine(Environment.CurrentDirectory, "oracle-results.osz");
+                            using (var zip = System.IO.Compression.ZipFile.Open(resultsOsz, System.IO.Compression.ZipArchiveMode.Create))
+                                System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, mapFile!, "map.osu");
+                            var resultsImportTask = BeatmapManager.Import(new ImportTask(resultsOsz));
+                            bool localAdded = false;
+                            setImportDone = () =>
+                            {
+                                if (!resultsImportTask.IsCompleted) return false;
+                                if (resultsImportTask.IsFaulted) throw resultsImportTask.Exception!;
+                                var setId = resultsImportTask.Result?.ID ?? throw new InvalidOperationException("results: the import produced no beatmap set");
+                                var importedSet = BeatmapManager.GetAllUsableBeatmapSets().FirstOrDefault(x => x.ID == setId) ?? throw new InvalidOperationException("results: the import produced no beatmap set");
+                                var imported = importedSet.Beatmaps.FirstOrDefault(b => b.MD5Hash == map!.Md5) ?? throw new InvalidOperationException("results: no beatmap of the imported set has the md5 of --map");
+                                info.BeatmapInfo = imported;
+                                info.BeatmapHash = imported.Hash;
+                                if (resultsLocal && !localAdded)
+                                {
+                                    localAdded = true;
+                                    ResultsOracle.AddLocalScore(scratchRealm(), imported.ID, info.Hash);
+                                }
+                                return true;
+                            };
+                        }
+                        // SubmittingPlayer.CreateResults sets AllowRetry = true
+                        osu.Game.Screens.Ranking.SoloResultsScreen screen = Environment.GetEnvironmentVariable("ORACLE_RESULTS_SECOND") == "1"
+                            ? new OracleResultsScreen(info, ResultsOracle.SecondScore(info)) { AllowRetry = ResultsFlair }
+                            : new osu.Game.Screens.Ranking.SoloResultsScreen(info) { AllowRetry = ResultsFlair };
                         root = screen;
                         ready = () => screen.LoadState >= LoadState.Loaded && screen.IsCurrentScreen() && settled(screen);
+                        if (resultsImport || resultsLocal)
+                            snapshotExtra = () => "\"pp_chart\": " + ResultsOracle.PpChartExtra(screen);
                         RootDescription = "SoloResultsScreen with a made-up ScoreInfo";
                         deferredPush = () => stack.Push(screen);
                         break;

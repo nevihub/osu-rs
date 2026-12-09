@@ -200,6 +200,10 @@ impl Cover {
                     // the content (`Cover`) is added to the wrapper by the load; its `LoadComplete` is the next frame
                     let cover = class(tree, w, "Cover");
                     tree.set_relative_size_axes(cover, Axes::BOTH);
+                    // lazer sets `RelativeSizeAxes = Both` in the constructor (before parenting, so the fraction stays 1);
+                    // ours is created already parented, mid-layout, so the conversion can pick up a stale parent factor
+                    tree.set_size(cover, v2(1.0, 1.0));
+                    tree.set_scale(cover, v2(1.0, 1.0));
                     tree.set_alpha(cover, 0.0);
                     let b = fill_box(tree, cover);
                     tree.set_colour(b, ColourInfo::gradient_vertical(SrgbColour(with_alpha(Color4::BLACK, 0.1)), SrgbColour(with_alpha(Color4::BLACK, 0.75))));

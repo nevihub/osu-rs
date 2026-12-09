@@ -127,6 +127,23 @@ impl Fixups {
         self.constrained.borrow_mut().push(n);
     }
 
+    /// Drops every registration under `root` (call before the content under it expires: freed node ids are reused,
+    /// and a stale registration would then drive the new node that reuses the id).
+    pub fn forget_subtree(&self, tree: &Tree, root: NodeId) {
+        let mut gone = Vec::new();
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            gone.push(n);
+            stack.extend(tree.node(n).children.iter().copied());
+        }
+        self.circulars.forget_subtree(tree, root);
+        self.preservers.borrow_mut().retain(|p| !gone.contains(&p.root) && !gone.contains(&p.content));
+        self.shows.borrow_mut().retain(|(_, p)| !gone.contains(&p.root) && !gone.contains(&p.content));
+        self.constrained.borrow_mut().retain(|c| !gone.contains(c));
+        self.own.borrow_mut().retain(|c| !gone.contains(c));
+        self.on_update.borrow_mut().retain(|(g, _)| !gone.contains(g));
+    }
+
     /// The containers' updates, parents first (a preserver's scale, then the circles' corner radii).
     pub fn update(&self, tree: &mut Tree) {
         let ready: Vec<(NodeId, OnUpdate)> = {

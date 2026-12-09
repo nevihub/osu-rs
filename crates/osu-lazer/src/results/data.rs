@@ -251,7 +251,7 @@ pub struct HitResultDisplayStatistic {
 /// the screen prints before `ToUpper` / `ToTitle`.
 pub const OSU_DISPLAY_ORDER: &[(HitResult, &str)] = &[
     (HitResult::Great, "great"),
-    (HitResult::Ok, "ok"),
+    (HitResult::Ok, "OK"),
     (HitResult::Meh, "meh"),
     (HitResult::Miss, "miss"),
     (HitResult::LargeTickHit, "slider tick"),
@@ -306,7 +306,7 @@ mod tests {
         let names: Vec<_> = score.statistics_for_display().iter().map(|s| (s.display_name, s.count, s.max_count)).collect();
         assert_eq!(
             names,
-            vec![("great", 300, None), ("ok", 12, None), ("meh", 3, None), ("miss", 2, None), ("slider tick", 50, Some(50)), ("slider end", 20, Some(20))]
+            vec![("great", 300, None), ("OK", 12, None), ("meh", 3, None), ("miss", 2, None), ("slider tick", 50, Some(50)), ("slider end", 20, Some(20))]
         );
         assert_eq!(score.maximum_achievable_combo(), 387);
     }

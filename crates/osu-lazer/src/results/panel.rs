@@ -52,6 +52,7 @@ struct ContractedMiddle {
     root: NodeId,
     avatar: Avatar,
     total: NodeId,
+    cover: Cover,
 }
 
 enum TopContent {
@@ -278,6 +279,7 @@ impl ScorePanel {
         let first_load = self.top.is_none();
         // topLayerContent?.FadeOut(content_fade_duration).Expire()
         for old in [self.top.take().map(|t| t.root()), self.middle.take().map(|m| m.root())].into_iter().flatten() {
+            env.circulars.forget_subtree(tree, old);
             let s = tree.apply_op(old, Op::FadeOut { duration: CONTENT_FADE_DURATION, easing: Easing::None });
             tree.seq_append_op(s, Op::Expire { calculate_lifetime_start: false });
         }
@@ -363,7 +365,10 @@ impl ScorePanel {
             }
             match &mut self.middle {
                 Some(MiddleContent::Expanded(m)) => m.update(tree, env, now),
-                Some(MiddleContent::Contracted(m)) => m.avatar.update(tree, env, now),
+                Some(MiddleContent::Contracted(m)) => {
+                    m.avatar.update(tree, env, now);
+                    m.cover.update(tree, now);
+                }
                 None => {}
             }
         }
@@ -407,7 +412,8 @@ fn contracted_middle(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &Res
     tree.set_edge_effect(card, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 1.0, offset: v2(0.0, 2.0), colour: Color4::new(0.0, 0.0, 0.0, 0.25), ..EdgeEffect::default() });
     let b = fill_box(tree, card);
     tree.set_colour(b, col(hex("444")));
-    let _cover = Cover::new(tree, card);
+    // `CoverBackground` over the card (its delayed load is driven by `update`, as the expanded cover's is)
+    let cover = Cover::new(tree, card);
     let f = flow(tree, card, FillDirection::Vertical, Axes::NONE);
     rel_both(tree, f);
     tree.set_padding(f, MarginPadding::all(10.0));
@@ -476,7 +482,7 @@ fn contracted_middle(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &Res
     tree.set_padding(rc, MarginPadding { top: 2.0, ..MarginPadding::ZERO });
     let rank = DrawableRank::new(tree, rc, score.rank, env.circulars);
     centre(tree, rank.root);
-    ContractedMiddle { root, avatar, total: st }
+    ContractedMiddle { root, avatar, total: st, cover }
 }
 
 fn is_bonus(s: &HitResultDisplayStatistic) -> bool {

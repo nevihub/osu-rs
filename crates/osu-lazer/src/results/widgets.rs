@@ -145,38 +145,79 @@ pub fn mod_display(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, 
     root
 }
 
-/// `new ModIcon(mod)`, loaded: an 80 x 80 icon (`OsuIcon.Mod*` glyph on the `mod-icon` background); the caller scales it.
-// lazer: ModIcon.ModIcon
+/// `new ModIcon(mod)`, loaded: the extended content (extender sprite and `ExtendedIconInformation` text) behind the
+/// 80 x 80 main content (`mod-icon` background, glyph or acronym, adjustment marker); the caller scales it. Results
+/// scores carry acronyms only, so the extended text is empty and the marker hidden.
+// lazer: ModIcon.load, ModIcon.updateMod, ModIcon.updateExtendedInformation, ModIcon.updateColour
 pub fn mod_icon(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, acronym: &str) -> NodeId {
-    {
-        let colour = colour_for_mod_type(mod_type(acronym));
-        let icon = class(tree, parent, "ModIcon");
-        let main = class(tree, icon, "Container");
-        tree.set_name(main, "main content");
-        anchor_origin(tree, main, Anchor::CENTRE_LEFT);
-        let bg = tree.add(main, Kind::Sprite);
-        tree.set_relative_size_axes(bg, Axes::BOTH);
-        tree.set_fill_mode(bg, FillMode::Fit);
-        tree.set_texture(bg, textures.mod_icon.clone());
-        centre(tree, bg);
-        tree.set_colour(bg, col(colour));
-        let dark = col(crate::colour::multiply(colour, 0.1));
-        if let Some(g) = textures.mod_glyph(acronym) {
-            // modIcon: SpriteIcon, RelativeSizeAxes = Both, Width = 131 / 135f, Height = 92 / 135f
-            let glyph = osu_ui::icons::add_sprite_icon(tree, main, Some(g));
-            centre(tree, glyph);
-            tree.set_relative_size_axes(glyph, Axes::BOTH);
-            tree.set_size(glyph, v2(131.0 / 135.0, 92.0 / 135.0));
-            tree.set_colour(glyph, dark);
-        } else {
-            // shortcut: a mod without a glyph file shows its acronym (lazer: `modAcronym`, for a mod with no `Icon`), upgrade never needed for the osu! table
-            let t = text(tree, main, acronym, torus(30.0, FontWeight::Bold));
-            centre(tree, t);
-            tree.set_colour(t, dark);
-        }
-        tree.set_size(main, v2(80.0, 80.0));
-        tree.set_auto_size_axes(icon, Axes::X);
-        tree.set_height(icon, 80.0);
-        icon
-    }
+    let colour = colour_for_mod_type(mod_type(acronym));
+    let icon = class(tree, parent, "ModIcon");
+
+    // extended content: shown when `ExtendedIconInformation` is not empty (never for an acronym-only score)
+    let extended = container(tree, icon);
+    tree.set_name(extended, "extended content");
+    anchor_origin(tree, extended, Anchor::CENTRE_LEFT);
+    tree.set_size(extended, v2(116.0, 80.0));
+    tree.set_x(extended, 80.0 - 22.0);
+    let extended_bg = tree.add(extended, Kind::Sprite);
+    rel_both(tree, extended_bg);
+    tree.set_fill_mode(extended_bg, FillMode::Fit);
+    tree.set_texture(extended_bg, textures.mod_extender.clone());
+    centre(tree, extended_bg);
+    // `extendedBackground.Colour = Selected ? backgroundColour.Darken(2.4f) : backgroundColour.Darken(2.8f)` (not selected)
+    tree.set_colour(extended_bg, col(crate::colour::darken(colour, 2.8)));
+    let extended_text = text(tree, extended, "", torus(34.0, FontWeight::Bold));
+    tree.set_use_full_glyph_height(extended_text, false);
+    tree.set_x(extended_text, 6.0);
+    centre(tree, extended_text);
+    tree.set_colour(extended_text, col(colour));
+    tree.set_alpha(extended, 0.0);
+
+    let main = class(tree, icon, "Container");
+    tree.set_name(main, "main content");
+    anchor_origin(tree, main, Anchor::CENTRE_LEFT);
+    let bg = tree.add(main, Kind::Sprite);
+    tree.set_relative_size_axes(bg, Axes::BOTH);
+    tree.set_fill_mode(bg, FillMode::Fit);
+    tree.set_texture(bg, textures.mod_icon.clone());
+    centre(tree, bg);
+    tree.set_colour(bg, col(colour));
+    // `modAcronym.Colour = modIcon.Colour = Interpolation.ValueAt<Colour4>(0.1f, Colour4.Black, backgroundColour, 0, 1)`
+    let dark = col(osu_ui::colour::lerp_color4(0.1, Color4::BLACK, colour, 0.0, 1.0, |x| x));
+    // modAcronym shows only for a mod with no icon (every osu! mod has one); both nodes always exist
+    let has_glyph = textures.mod_glyph(acronym).is_some();
+    let acronym_text = text(tree, main, acronym, torus(22.0, FontWeight::Black));
+    tree.set_use_full_glyph_height(acronym_text, false);
+    centre(tree, acronym_text);
+    tree.set_alpha(acronym_text, if has_glyph { 0.0 } else { 1.0 });
+    tree.set_colour(acronym_text, dark);
+    // modIcon: SpriteIcon, RelativeSizeAxes = Both, Width = 131 / 135f, Height = 92 / 135f
+    let glyph = osu_ui::icons::add_sprite_icon(tree, main, textures.mod_glyph(acronym));
+    centre(tree, glyph);
+    tree.set_relative_size_axes(glyph, Axes::BOTH);
+    tree.set_size(glyph, v2(131.0 / 135.0, 92.0 / 135.0));
+    tree.set_alpha(glyph, if has_glyph { 1.0 } else { 0.0 });
+    tree.set_colour(glyph, dark);
+    // adjustmentMarker: shown when the mod has non-default settings (`HasNonDefaultSettings`); acronym-only scores
+    // carry none here, so it stays hidden (shortcut: upgrade when results scores carry mod settings)
+    let marker = container(tree, main);
+    tree.set_size(marker, v2(20.0, 20.0));
+    tree.set_origin(marker, Anchor::CENTRE);
+    tree.set_position(marker, v2(64.0, 14.0));
+    let cog_bg = osu_ui::icons::add_sprite_icon(tree, marker, textures.circle.clone());
+    centre(tree, cog_bg);
+    tree.set_relative_size_axes(cog_bg, Axes::BOTH);
+    tree.set_size(cog_bg, v2(1.0, 1.0));
+    tree.set_colour(cog_bg, dark);
+    let cog = osu_ui::icons::add_sprite_icon(tree, marker, textures.cog.clone());
+    centre(tree, cog);
+    tree.set_relative_size_axes(cog, Axes::BOTH);
+    tree.set_size(cog, v2(0.6, 0.6));
+    tree.set_colour(cog, col(colour));
+    tree.set_alpha(marker, 0.0);
+
+    tree.set_size(main, v2(80.0, 80.0));
+    tree.set_auto_size_axes(icon, Axes::X);
+    tree.set_height(icon, 80.0);
+    icon
 }
