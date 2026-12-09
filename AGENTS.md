@@ -38,7 +38,8 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 - **Read crate APIs from source.** Versions here are newer than your memory: `wgpu` 30, `winit` 0.30, `cpal` 0.18, `symphonia` 0.6. Check `~/.cargo/registry/src` or `cargo doc` before using an API.
 - **The user's lazer data is read-only.** `%APPDATA%\osu` is opened only for reading; a tool that needs to open the database works on a copy in a temp folder.
 - **Licences.** MIT code (lazer, taiko-rs, rosu-map, rosu-pp) may be ported with a credit comment. GPL projects (McOsu, danser) are for ideas only.
-- **Git belongs to the orchestrator.** Workers leave commits, branches and stashes alone. The orchestrator commits locally in small steps; nobody pushes.
+- **Git belongs to the orchestrator.** Workers never commit, branch, stash or push. The orchestrator commits each checked merge, then pushes `main` to origin.
+- **Settled decisions.** Settled user decisions live in `docs/DECISIONS.md`. Do not ask for them again.
 - **Label what you know.** A claim about lazer's behaviour is PROVEN (oracle output or a test), STRONG (read in the source) or LEAD (a guess). A guess in code is `// shortcut: <limit>, <when to upgrade>`. A lazer question that takes over an hour becomes a `shortcut:` plus a line in your report.
 - **Timed checks go last.** Workers prove with tests and quick runs. Speed numbers taken while other workers are building are rough; the orchestrator re-measures once on a quiet PC.
 - **Silent runs.** Every agent run of the real game (`osu-app.exe`, `osu-rs.exe`, `cargo run -p osu-app`) passes `--mute`; the user is at this PC. Tests use the fake audio device and the oracle's "No sound" device, so they make no sound.
@@ -47,7 +48,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 
 ## Models
 
-The orchestrator is the only session on a top model. Helper agents that write code run on Sonnet 5.5 at medium effort, never higher (a hook in `.claude/settings.json` blocks it). Read-only helpers run on Haiku 5.5: finding code, summarising lazer source before a port, reading logs and long outputs, writing docs. Gemini 4 Neon is used sparingly: audits and a little speed-critical building.
+The orchestrator is the only session on a top model. Code-writing helpers run on Sonnet 5.5 at medium effort at most, or until 2026-12-15 on `opencode/muse-ember-1.1-free` at variant `max` (delete this clause on 2026-12-16). Read-only helpers run on Haiku 5.5: finding code, summarising lazer source before a port, reading logs and long outputs, writing docs. Reviews and audits keep the models CLAUDE.md names. The `.claude/settings.json` hook covers only the Agent tool, so a `delegate_task` brief states its effort itself. "Audit with <model>" means one agent on that model, unless the user says swarm.
 
 ## Commands
 
@@ -64,9 +65,9 @@ nextest (`~/.cargo/bin/cargo-nextest.exe`, the prebuilt from get.nexte.st) runs 
 
 A worker in a fresh worktree first runs `powershell -NoProfile -File tools/orch/link-data.ps1 <its worktree>`: it links the big data folders from the main checkout and hard-links the golden files read-only, so tests run (to write a new version of a golden file, delete it in your worktree first; that removes only your link). The orchestrator merges a finished worktree with `bash tools/orch/merge-helper.sh <worktree>` (a real three-way merge; a clashing `Cargo.lock` is regenerated, never merged by hand) and removes it with `tools/orch/remove-helper.ps1 <worktree> [<build folder>]`, which unlinks each junction before deleting; never delete a worktree any other way.
 
-While several workers build at once, each gets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-w1` to `osu-rs-w5`, a free one picked by the orchestrator (`osu-rs-w6` is the release package build of `tools/make-pack.py`). Use only these names (plus `osu-rs`, `osu-rs-orch`, `osu-rs-diag`): they are listed in sccache's `basedirs` (`%APPDATA%\Mozilla\sccache\config\config`, not in git), which lets a fresh folder take ~140 compiled dependencies from cache. Any other folder name rebuilds them all. The orchestrator deletes a worker's build folder and its worktree (`git worktree remove`) once its work is merged; V: is 128 GB and fills up.
+While several workers build at once, each gets its own build folder so builds do not wait on each other: `CARGO_TARGET_DIR=V:/cargo-target/osu-rs-w1` to `osu-rs-w6`, a free one picked by the orchestrator. Use only these names (plus `osu-rs`, `osu-rs-orch`, `osu-rs-diag`): they are listed in sccache's `basedirs` (`%APPDATA%\Mozilla\sccache\config\config`, not in git), which lets a fresh folder take ~140 compiled dependencies from cache. Any other folder name rebuilds them all. The orchestrator deletes a worker's build folder and its worktree (`git worktree remove`) once its work is merged; V: is 128 GB and fills up.
 
-The PC has 12 threads. When several workers build at once, the orchestrator gives each one `CARGO_BUILD_JOBS=<12 / number of builders>` (at least 3) in its brief, so the builds share the CPU instead of all fighting for it and freezing the desktop.
+The PC has 12 threads. While the user is at the PC, run at most 2 builders, each with `CARGO_BUILD_JOBS=2` and nextest `-j 2`. When the user says they are away, give each builder `CARGO_BUILD_JOBS=<12 / number of builders>` (at least 3) in its brief.
 
 The desktop shortcut runs a copy of the game, `osu-rs.exe` in the repo root: `bash tools/install-local.sh` builds the release and copies it there (close the game first). `python tools/shortcuts.py [<crate>]` counts or lists the `shortcut:` notes. An offscreen picture with `OSU_RS_STATS=1` (or `hover`) shows the stats overlay; it runs on real time, so add `--settle 800` for its fade-in.
 

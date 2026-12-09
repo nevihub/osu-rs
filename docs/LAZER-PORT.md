@@ -1,6 +1,6 @@
 # Lazer port: what "one-to-one" means
 
-Decided by the user on 2026-12-04: osu-rs becomes a literal one-to-one port of osu!lazer for osu!standard (gameplay visuals and behaviour and all UI), as a practice client with no online and no multiplayer, and much faster than lazer. A stable look comes later as a separate mode. Order and checks follow an outside plan audit (GPT-6.2 Astra, 2026-12-04).
+Decided by the user on 2026-12-04: osu-rs becomes a literal one-to-one port of osu!lazer for osu!standard (gameplay visuals and behaviour and all UI), as a practice client with no online and no multiplayer, and much faster than lazer. Order and checks follow an outside plan audit (GPT-6.2 Astra, 2026-12-04).
 
 ## Scope
 

@@ -26,7 +26,7 @@ You run alone, with nobody to ask. Read-only on code: no edits under `crates/`, 
    - `tools/check/*-budgets.json` notes (never the numbers).
 
    Changes to `CLAUDE.md`, `AGENTS.md`, model choices, scope, safety rules or anything that costs more tokens go to the report under "Proposed for the user" instead. Each change states its check for tomorrow ("tomorrow: zero merges pushed before tests finish").
-5. **Report.** Write `docs/retro/<yyyy-mm-dd>.md` (template below), commit it with the process edits in one commit ("Retro <date>: ..."), with the Co-Authored-By line from CLAUDE.md, and `git push -q origin main`. Commit only the files you changed (`git commit -- <paths>`): the main checkout may hold someone else's staged work. If the checkout has a merge in progress or conflicts, write the report only and do not commit.
+5. **Report.** Write `docs/retro/<yyyy-mm-dd>.md` (template below), commit it with the process edits in one commit ("Retro <date>: ..."), ending `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, and `git push -q origin main`. Commit only the files you changed (`git commit -- <paths>`): the main checkout may hold someone else's staged work. If the checkout has a merge in progress or conflicts, write the report only and do not commit.
 
 ## Report template
 

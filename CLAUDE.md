@@ -31,3 +31,15 @@ After merging a change to the playfield, HUD, renderer, fonts, audio or `osu-app
 ## Orchestrator: bloat watch
 
 At every merge, run `bash tools/check/bloat-budget.sh` (seconds): exe size, dependencies (total, duplicated, unused through `cargo machete`), source files over 2,500 lines, our own non-ported lines per crate, and `shortcut:` notes, against `tools/check/bloat-budgets.json`. When a measure goes over, start a review of the diff that caused it: `delegate_task`, `role: "review"`, provider `codex`, model `gpt-6.2-sol`, `reasoningEffort: high`, asked for what can be deleted, merged or moved without changing behaviour, with file and line. Verify each claim before acting. A file past 2,500 lines also gets the `improve-codebase-architecture` review offered to the user. Raise a budget only with a reason in the commit message.
+
+## Orchestrator: releases
+
+A release is GitHub's signed build. Run `bash tools/release.sh <version>`, push the tag it prints, wait for the release workflow's draft, then run the printed `gh release edit --draft=false --latest` command. Never upload a local build.
+
+## Talking to the user
+
+Lead with what changes for the player, in plain words. Define a term in the same line that first uses it. For a "how long" question, give a time range. When the user says they do not get it, explain again with a different example. Check the machine or process before you say it is closed, free, locked or running.
+
+## Orchestrator: starting agents
+
+Before you start agents, state the count, model, effort and machine in one line. One sound complaint stops all launches until you find the source by PID.

@@ -1,0 +1,57 @@
+# Settled user decisions
+
+Settled decisions only, by date. Do not ask for these again. Where a line says revised, the later line replaces the earlier one.
+
+## 2026-12-04
+
+- osu-rs is a literal one-to-one port of osu!lazer for osu!standard: gameplay visuals and behaviour, and the UI.
+- A stable look comes later behind a switch. Revised 2026-12-08: see that date.
+
+## 2026-12-05
+
+- The tablet area is on purpose: a 68 by 51 mm area stretched onto a 1920 by 1080 screen, lock aspect ratio off, for the user's muscle memory. Do not suggest fixing the aspect ratio. Tablet work supports non-uniform mapping.
+- Stable work was deferred, with stable matched from the outside only. Revised 2026-12-08: see that date.
+
+## 2026-12-06
+
+- Render thread stays a setting, off by default, for lower visual latency. Revised 2026-12-09: the threaded renderer is deleted.
+- Fun mods are not ported. They stay greyed out and unselectable in mod select. Other mods are ported.
+- Functional testing starts with a scripted real-input harness: no model in the loop, UI elements found by tree name, real Windows input sent, saved settings and tree checked. An occasional exploratory computer-use pass with Sol 6.2 comes after that.
+- A quiet-PC benchmark of osu-rs, lazer and stable, including starting stable and sending it keys, may run unattended overnight.
+- Real key-press hit timing, using the Raw Input event time, stays on by default. Scores and replays made with it get a mark, because a hit on a judgement-window edge can grade differently from lazer.
+- Other departures from lazer need a big gain and stay settings that are off by default, so the default stays one-to-one: faster screen changes, cheaper background blur, SDF text, seeded random backgrounds, audio choices.
+- Quick retry keeps lazer's hold, so a long map cannot restart by accident. Do not propose instant restart with no hold.
+- A simpler, faster UI layer is what the stable UI mode is for. The lazer layer is not rewritten for it.
+- Lossy compression of game files is rejected. zstd for golden files is approved.
+- In-game beatmap downloads use lazer's beatmap listing look, backed by a third-party mirror with no osu! login, and stay off by default. Never the official API with login.
+- osu!lazer is not required. If it is not installed, download ppy's public resources package once on first launch and extract it. Never bundle ppy files in our download.
+- Low-spec VM testing is on hold. Do not propose it again until the user asks.
+- Code signing uses SignPath Foundation once the repo is public. Until then releases are unsigned and SmartScreen warns on first install.
+- Git history cleanup before going public happens later, only when the user says go.
+- The stats overlay was to look like lazer's FPSCounter in the bottom right. Revised 2026-12-07: see that date.
+
+## 2026-12-07
+
+- osu-rs is a practice client, not a fun client. Lazer Fun mods are out of scope.
+- Speed is done when osu-rs is at least 2x to 3x better than lazer on latency, memory use, start-up and load times, measured the same way on a quiet PC. Memory use is the first speed item the user looks at.
+- Settings controls for features osu-rs lacks are removed from the settings panel. Do not port greyed-out controls.
+- No built-in tablet driver for now. The tablet settings section goes with the other unported settings.
+- The key overlay, the key counter in normal play, is on by default. Lazer has it off.
+- The stats overlay (Ctrl+F11) stays small, with its detail rows always visible beside the playfield, never over it. A lazer-style hover box is an option, not the replacement.
+
+## 2026-12-08
+
+- Stable screens started behind the presentation switch, alongside the lazer work. This replaces the 2026-12-04 "stable later" line and the 2026-12-05 deferral.
+- The RAM goal is about 300 MB working set in Task Manager on the user's PC.
+- Plays fail by default, like lazer. The No Fail mod stops the fail.
+- In the key bindings panel, only the two osu! hit keys can be rebound. Lazer's other rows stay listed read-only with their defaults. Do not reopen a full rebinding panel unless the user asks.
+- Esc in a replay keeps osu-rs's pause menu. Do not match lazer's instant exit.
+- The output device choice applies at the next start, with Default when the saved device is missing or fails. No live switching. Do not reopen it unless the user asks.
+
+## 2026-12-09
+
+- The frame limiter default stays at osu-rs's own 1000 fps, not lazer's 2x refresh rate. Do not flag it again as a lazer difference.
+- Volume defaults match lazer at 0.6, not 1.0.
+- Delete the threaded renderer, the `sample` profiler feature, the unused manual-test examples, and the `--blocking-pace` and `--frame-latency` flags.
+- Releases publish GitHub's signed draft, built by the release workflow from the tag. No local build upload.
+- Push `main` to origin after each checked merge.
