@@ -307,16 +307,41 @@ impl CarouselView {
 
     /// The clicks the panels collected since the last call.
     pub fn take_clicks(&mut self) -> Vec<Model> {
-        let ids: Vec<PanelEvent> = std::mem::take(&mut *self.events.borrow_mut());
+        let mut rest = Vec::new();
         let mut out = Vec::new();
-        for e in ids {
-            let PanelEvent::Clicked(id) = e;
-            if let Some(l) = self.live.iter().find(|l| l.id == id)
-                && l.item.is_some()
-            {
-                out.push(l.model);
+        for e in std::mem::take(&mut *self.events.borrow_mut()) {
+            match e {
+                PanelEvent::Clicked(id) => {
+                    if let Some(l) = self.live.iter().find(|l| l.id == id)
+                        && l.item.is_some()
+                    {
+                        out.push(l.model);
+                    }
+                }
+                other => rest.push(other),
             }
         }
+        *self.events.borrow_mut() = rest;
+        out
+    }
+
+    /// The right-clicks on panels since the last call: `(model, pointer in screen space)` per panel (`Panel.ContextMenuItems`).
+    pub fn take_context_menus(&mut self) -> Vec<(Model, Vec2)> {
+        let mut rest = Vec::new();
+        let mut out = Vec::new();
+        for e in std::mem::take(&mut *self.events.borrow_mut()) {
+            match e {
+                PanelEvent::ContextMenu(id, at) => {
+                    if let Some(l) = self.live.iter().find(|l| l.id == id)
+                        && l.item.is_some()
+                    {
+                        out.push((l.model, at));
+                    }
+                }
+                other => rest.push(other),
+            }
+        }
+        *self.events.borrow_mut() = rest;
         out
     }
 

@@ -72,6 +72,8 @@ pub fn build_menu(tree: &mut Tree, parent: NodeId, type_name: &'static str, flow
     tree.set_direction(items, FillDirection::Vertical);
     let sub = tree.add(menu, Kind::Container);
     tree.set_name(sub, "Sub menu container");
+    // lazer: Menu's `submenuContainer = new Container<Menu> { AutoSizeAxes = Axes.Both }`
+    tree.set_auto_size_axes(sub, Axes::BOTH);
     MenuParts { menu, contents, background, scroll, scroll_content, items, scrollbar, submenu_container: sub }
 }
 

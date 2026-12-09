@@ -6,7 +6,8 @@
 //! The footer (`ScreenFooter` with the mods, random and options buttons) and the beatmap background belong to `OsuGame`, not to the
 //! screen's drawable tree, so the oracle's `song-select` dump has neither: they are in `footer.rs` and `background.rs`.
 
-use super::carousel::Carousel;
+use super::carousel::{Carousel, Model};
+use super::context_menu::{ContextMenu, MenuEntry, MenuItemType, TernaryState};
 use super::criteria::FilterCriteria;
 use super::data::SetInfo;
 use super::details::DetailsArea;
@@ -81,6 +82,11 @@ pub struct SongSelectScreen {
     pub object_counts: Box<dyn Fn(u32, u16) -> (u32, u32, u32)>,
     /// The numbers of the beatmap's file (the library carries none of them): read when a difficulty becomes the global beatmap.
     pub load_map: Option<MapLoader>,
+    /// the set panels' context menu (`OsuContextMenuContainer`'s menu, `PanelBeatmapSet.ContextMenuItems`)
+    panel_menu: ContextMenu,
+    panel_glyphs: Glyphs,
+    /// the set whose panel menu is open, and its carousel item (for Expand)
+    panel_menu_model: Option<Model>,
 }
 
 /// Reads the numbers of a difficulty's beatmap file.
@@ -121,6 +127,8 @@ pub enum ScreenEvent {
     Sound(super::carousel::Sound),
     /// `ScrollAdjustsVolume`: the volume overlay's `Adjust(IncreaseVolume, delta, precise)`
     AdjustVolume { delta: f32, precise: bool },
+    /// the set panel menu's Delete (`ISongSelect.Delete(beatmapSet)`): the set index in the library list
+    DeleteSet(u32),
 }
 
 /// The keys the screen's own bindings use (the carousel's keys go to `Carousel::on_action`).
@@ -132,6 +140,49 @@ pub enum ScreenKey {
     F2,
     ShiftF2,
     F3,
+}
+
+/// `PanelBeatmapSet.ContextMenuItems` (offline: no `ManageCollectionsDialog` is resolved here, so the Collections
+/// sub menu holds only the collections, as in the oracle's song-select host).
+fn panel_set_menu_entries(set: &SetInfo, expanded: bool, collections: &[super::data::CollectionInfo], glyphs: &Glyphs) -> Vec<MenuEntry> {
+    use MenuItemType::{Destructive, Highlighted, Standard};
+    let mut items = Vec::new();
+    if expanded {
+        // `SoloSongSelect` is assumed: Edit (the editor is out of scope here; choosing it only closes the menu)
+        items.push(MenuEntry::new("Edit", Standard, true));
+        items.push(MenuEntry::spacer());
+    } else {
+        items.push(MenuEntry::new("Expand", Highlighted, true));
+        items.push(MenuEntry::spacer());
+    }
+    if set.online_id > 0 {
+        items.push(MenuEntry::new("Details...", Standard, true));
+        items.push(MenuEntry::new("Copy link", Standard, true));
+        items.push(MenuEntry::spacer());
+    }
+    // `createCollectionMenuItem` per collection (Realm order by name; the filter keeps them sorted): the ternary
+    // state counts this set's difficulties the collection already holds
+    let diffs: Vec<&str> = set.difficulties.iter().map(|d| d.md5.as_str()).filter(|m| !m.is_empty()).collect();
+    let children: Vec<MenuEntry> = collections
+        .iter()
+        .map(|c| {
+            let count = diffs.iter().filter(|m| c.md5s.iter().any(|h| h == **m)).count();
+            let (state, icon) = if count == 0 {
+                (TernaryState::False, None)
+            } else if count == diffs.len() {
+                (TernaryState::True, glyphs.check.clone())
+            } else {
+                (TernaryState::Indeterminate, glyphs.dot_circle.clone())
+            };
+            MenuEntry::ternary(&c.name, state, icon)
+        })
+        .collect();
+    items.push(MenuEntry::with_children("Collections", Standard, children));
+    if set.difficulties.iter().any(|d| d.hidden) {
+        items.push(MenuEntry::new("Restore all hidden", Standard, true));
+    }
+    items.push(MenuEntry::new("Delete", Destructive, true));
+    items
 }
 
 /// `new ShearAligningWrapper(drawable)` around a node already added: the wrapper takes the node's relative axes.
@@ -206,7 +257,9 @@ impl SongSelectScreen {
         let content = fill_container(tree, popover);
         let dismiss = named(tree, popover, "DismissOnMouseDownContainer");
         tree.set_relative_size_axes(dismiss, Axes::BOTH);
-        super::menu::context_menu(tree, ocm, env, true);
+        let panel_menu_parts = super::menu::context_menu(tree, ocm, env, true);
+        let panel_menu = ContextMenu::new(tree, input, panel_menu_parts);
+        panel_menu.set_chevron(env.glyphs.chevron_right.clone());
 
         // the left gradient, then the grid that limits the width
         let left_gradient = fill_box(tree, content);
@@ -302,6 +355,9 @@ impl SongSelectScreen {
             stars_sorted_at: f64::NEG_INFINITY,
             object_counts: Box::new(|_, _| (0, 0, 0)),
             load_map: None,
+            panel_menu,
+            panel_glyphs: env.glyphs.clone(),
+            panel_menu_model: None,
         }
     }
 
@@ -571,6 +627,92 @@ impl SongSelectScreen {
             self.placeholder.set_shown(tree, false);
             tree.apply_op(self.right_gradient, Op::ResizeWidthTo { width: 1.0, duration: 400.0, easing: Easing::OutPow10 });
         }
+    }
+
+    /// The set panels' context menu between frames: a right click opens it (`PanelBeatmapSet.ContextMenuItems`), a
+    /// chosen entry acts (Expand activates the set panel, a collection toggle rewrites that collection's hashes for
+    /// every difficulty of the set, Delete asks the app to delete the set).
+    /// shortcut: difficulty, standalone and group panels get no context menu yet (their `GetForwardActions` menus are
+    /// not wired), when the panel menus are ported; upgrade `PanelBeatmap`/`PanelBeatmapStandalone.ContextMenuItems`.
+    pub fn process_panels(&mut self, tree: &mut Tree, input: &mut InputManager) {
+        for (model, at) in self.view.take_context_menus() {
+            let Model::Set(s, _) = model else { continue };
+            let Some(set) = self.model.sets.get(s as usize).cloned() else { continue };
+            let expanded = self.model.item_of(model).is_some_and(|i| self.model.items[i].expanded);
+            let entries = panel_set_menu_entries(&set, expanded, self.filter.collections(), &self.panel_glyphs);
+            self.panel_menu_model = Some(model);
+            self.panel_menu.show(tree, input, at, &entries);
+        }
+        if let Some(sub) = self.panel_menu.take_chosen_sub() {
+            self.toggle_panel_collection(tree, input, sub);
+        }
+        if let Some(chosen) = self.panel_menu.take_chosen() {
+            match self.panel_menu_label(chosen).as_deref() {
+                // lazer: PanelBeatmapSet collapsed: `Expand` (Highlighted) -> `TriggerClick()`
+                Some("Expand") => {
+                    if let Some(model) = self.panel_menu_model
+                        && let Some(i) = self.model.item_of(model)
+                    {
+                        self.model.activate(i);
+                        self.view.activated(tree, model);
+                    }
+                }
+                // lazer: `Delete` (Destructive) -> `songSelect.Delete(beatmapSet)`; the host hands it to the app as the
+                // Options popover's Delete, which this client does not offer yet (shortcut in `host.rs`)
+                Some("Delete") => {
+                    if let Some(Model::Set(s, _)) = self.panel_menu_model {
+                        self.out.push(ScreenEvent::DeleteSet(s));
+                    }
+                }
+                // Edit (expanded set), Details..., Copy link and Restore all hidden open lazer/editor/online surfaces
+                // this client does not have (the editor and online are out of scope): choosing them only closes the menu.
+                _ => {}
+            }
+            self.panel_menu_model = None;
+        }
+        self.panel_menu.update_hover(tree, input);
+        self.panel_menu.update(tree);
+    }
+
+    fn panel_menu_label(&self, index: usize) -> Option<String> {
+        // the label of the open menu's entry (the menu keeps its entries; the screen rebuilds them per panel)
+        let entries = self.panel_menu_entries_cached();
+        entries.get(index).map(|e| e.label.clone())
+    }
+
+    fn panel_menu_entries_cached(&self) -> Vec<MenuEntry> {
+        self.panel_menu.current_entries()
+    }
+
+    /// A collection row of the open sub menu was clicked (`TernaryStateToggleMenuItem`): add every difficulty of the
+    /// set to the collection, or remove them all when it already held them all, and keep the icon in step.
+    fn toggle_panel_collection(&mut self, tree: &mut Tree, input: &mut InputManager, sub: usize) {
+        let Some(Model::Set(s, _)) = self.panel_menu_model else { return };
+        let Some(set) = self.model.sets.get(s as usize).cloned() else { return };
+        let entries = self.panel_menu.sub_entries();
+        let Some(entry) = entries.get(sub) else { return };
+        let was_true = entry.ternary == Some(TernaryState::True);
+        let mut collections = self.filter.collections().to_vec();
+        let Some(coll) = collections.iter_mut().find(|c| c.name == entry.label) else { return };
+        for diff in &set.difficulties {
+            if diff.md5.is_empty() {
+                continue;
+            }
+            if was_true {
+                coll.md5s.retain(|m| m != &diff.md5);
+            } else if !coll.md5s.iter().any(|m| m == &diff.md5) {
+                coll.md5s.push(diff.md5.clone());
+            }
+        }
+        let updated = coll.clone();
+        self.filter.set_collections(tree, input, &collections);
+        self.filter.note_toggled_collection(updated);
+        let (state, icon) = if was_true {
+            (TernaryState::False, None)
+        } else {
+            (TernaryState::True, self.panel_glyphs.check.clone())
+        };
+        self.panel_menu.set_sub_state(tree, sub, state, icon);
     }
 
     pub fn transition(&mut self, tree: &mut Tree, arriving: bool, resuming: bool, focus_selected: bool) {

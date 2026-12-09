@@ -574,7 +574,7 @@ fn add_dangerous_hold(tree: &mut Tree, input: &mut InputManager, button: &Dialog
     tree.set_width(bar, 0.0);
     tree.set_height(bar, 1.0);
     tree.set_blending(bar, BlendingParameters::ADDITIVE);
-    tree.set_colour(bar, ColourInfo::gradient_horizontal(SrgbColour(opacity(Color4::WHITE, 0.1)), SrgbColour(opacity(Color4::WHITE, 0.4))));
+    // lazer: PopupDialogDangerousButton.load: `progressBox` sets no Colour (white)
     let confirm = tree.add(button.node(), Kind::Container);
     tree.set_type_name(confirm, "DangerousConfirmContainer");
     rel_both(tree, confirm);

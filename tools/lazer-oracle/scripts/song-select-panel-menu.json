@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "note": "song-select with --collections 3: right click third PanelBeatmapSet (collapsed), hover Collections by absolute position (its centre in the previous capture)",
+  "events": [
+    { "t": 2000, "type": "move", "to": "PanelBeatmapSet", "nth": 2, "note": "hover third set panel" },
+    { "t": 2200, "type": "mouse_down", "button": "right", "note": "open panel context menu" },
+    { "t": 3000, "type": "move", "x": 1528, "y": 409, "note": "hover Collections" }
+  ]
+}

@@ -1908,6 +1908,16 @@ impl FilterControl {
         self.sync_collection_buttons(tree);
     }
 
+    /// The collections as last set (sorted as the dropdown lists them), for the panel context menu's toggles.
+    pub fn collections(&self) -> &[CollectionInfo] {
+        &self.collections
+    }
+
+    /// Queues a collection whose membership a panel context menu toggle changed, for the app to save as its own.
+    pub fn note_toggled_collection(&mut self, collection: CollectionInfo) {
+        self.toggled_collections.push(collection);
+    }
+
     /// The next collection whose membership the +/- buttons changed since the last call (the app saves it as its own).
     pub fn take_toggled_collection(&mut self) -> Option<CollectionInfo> {
         if self.toggled_collections.is_empty() {

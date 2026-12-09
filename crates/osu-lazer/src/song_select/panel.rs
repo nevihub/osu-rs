@@ -22,6 +22,9 @@ pub const DURATION: f64 = 400.0;
 pub enum PanelEvent {
     /// `Panel.OnClick`: `carousel.Activate(item)` for the panel with this id.
     Clicked(u32),
+    /// a right mouse down on the panel (`ContextMenuContainer.OnMouseDown` for `Panel : IHasContextMenu`): the panel
+    /// id and the pointer position in screen space, where the context menu opens
+    ContextMenu(u32, Vec2),
 }
 
 pub type PanelEvents = Rc<RefCell<Vec<PanelEvent>>>;
@@ -201,6 +204,11 @@ impl PanelCore {
                     EventKind::HoverLost => {
                         tree.apply_op(hover_layer, Op::FadeOut { duration: 1000.0, easing: Easing::OutQuint });
                         false
+                    }
+                    EventKind::MouseDown { button: MouseButton::Right, down_position } => {
+                        let at = down_position.unwrap_or_else(|| tree.screen_space_draw_quad(root).tl);
+                        events.borrow_mut().push(PanelEvent::ContextMenu(id, at));
+                        true
                     }
                     EventKind::Click { .. } => {
                         events.borrow_mut().push(PanelEvent::Clicked(id));

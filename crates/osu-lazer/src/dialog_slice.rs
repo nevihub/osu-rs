@@ -128,6 +128,16 @@ impl DialogSlice {
         self.overlay.push(&dialog);
     }
 
+    /// `dialogOverlay.Push(new BeatmapClearScoresDialog(...))` over the fixed oracle beatmap (Artist / Title / Author / Hard).
+    pub fn push_clear_scores(&mut self, icon: Option<Texture>) {
+        let answers = self.answers.clone();
+        let t = self.clock.clone();
+        let title = crate::dialog::beatmap_display_title("Artist", "Title", "Author", "Hard");
+        let content = crate::dialog::beatmap_clear_scores_content(icon, &title, Box::new(move |_, _| answers.borrow_mut().push((t.get(), Answer::Confirmed))));
+        let dialog = self.overlay.create_dialog(&mut self.tree, &mut self.input, content, LastHoverPlayback::default(), &self.fixups);
+        self.overlay.push(&dialog);
+    }
+
     /// `dialogOverlay.Push(new LocalScoreDeleteDialog(...))`
     pub fn push_local_score_delete(&mut self) {
         let answers = self.answers.clone();
@@ -244,13 +254,17 @@ pub fn script_input(e: &Value, inputs: &mut Vec<Input>) {
                 inputs.push(Input::Key(key, false));
             }
         }
-        "click" => {
+        "click" | "mouse_down" | "mouse_up" => {
             let name = e["button"].as_str().unwrap_or("left");
             let mut chars = name.chars();
             let capitalised: String = chars.next().map(|c| c.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default();
             let b = MouseButton::parse(&capitalised);
-            inputs.push(Input::MouseButton(b, true));
-            inputs.push(Input::MouseButton(b, false));
+            if e["type"].as_str() != Some("mouse_up") {
+                inputs.push(Input::MouseButton(b, true));
+            }
+            if e["type"].as_str() != Some("mouse_down") {
+                inputs.push(Input::MouseButton(b, false));
+            }
         }
         other => panic!("unknown script event type {other}"),
     }

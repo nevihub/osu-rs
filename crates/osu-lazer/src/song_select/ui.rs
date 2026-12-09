@@ -26,6 +26,8 @@ pub struct Glyphs {
     pub book: Option<Texture>,
     pub trash: Option<Texture>,
     pub check: Option<Texture>,
+    /// `FontAwesome.Solid.DotCircle` (a ternary menu item's indeterminate state)
+    pub dot_circle: Option<Texture>,
     pub pencil_alt: Option<Texture>,
     pub times_circle: Option<Texture>,
     pub eraser: Option<Texture>,
@@ -60,6 +62,7 @@ impl Glyphs {
             book: store.solid('\u{f02d}'),
             trash: store.solid('\u{f1f8}'),
             check: store.solid('\u{f00c}'),
+            dot_circle: store.solid('\u{f192}'),
             pencil_alt: store.solid('\u{f303}'),
             times_circle: store.solid('\u{f057}'),
             eraser: store.solid('\u{f12d}'),

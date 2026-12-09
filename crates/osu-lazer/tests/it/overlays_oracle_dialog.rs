@@ -62,7 +62,7 @@ fn slice_script(g: &Value) -> Value {
                     .expect("the resolved move in the trace");
                 events.push(json!({ "t": t, "type": "move", "x": input["x"], "y": input["y"] }));
             }
-            "click" => events.push(json!({ "t": t, "type": "click", "button": e["button"] })),
+            "click" | "mouse_down" | "mouse_up" => events.push(json!({ "t": t, "type": e["type"], "button": e["button"] })),
             "key" => events.push(json!({ "t": t, "type": "key", "key": e["key"] })),
             other => panic!("script event {other}"),
         }
@@ -156,6 +156,52 @@ fn check(name: &str, want_answer: Answer) {
 #[test]
 fn dialog_click_matches_lazer() {
     check("click", Answer::Confirmed);
+}
+
+/// PROVEN against the oracle: `ORACLE_DIALOG=clear-scores` pushes a `BeatmapClearScoresDialog` over a fixed beatmap
+/// (golden `dialog-events/clear-scores.json`, `ui-tree dialog --size 1280x720 --times 0,300,800,1100,1600,2400
+/// --script tools/lazer-oracle/scripts/dialog-clear.json`, two identical runs but `wall_ms`/`host_time`): hover the
+/// dangerous button, hold it 250 ms (the progress bar rises, ticks play) and release (abort: the progress holds, then
+/// falls). No button is confirmed, so no answer is recorded. The tree from 300 ms and the samples are compared as above.
+#[test]
+fn clear_scores_dialog_matches_lazer() {
+    let Some(assets) = assets() else { return };
+    let Some(g) = golden("clear-scores") else { return };
+    let Some(py) = python() else { panic!("python is missing") };
+    let times: Vec<f64> = g["snapshots"].as_array().expect("snapshots").iter().map(|s| s["time"].as_f64().expect("time")).collect();
+    let icon = IconStore::load(&assets).expect("icon fonts").solid('\u{f1f8}');
+    let mut s = DialogSlice::new(SliceConfig { width: W, height: H, snapshot_times: times.clone(), assets, script: slice_script(&g), push_at: None });
+    s.step(0.0, None);
+    s.push_clear_scores(icon.clone());
+    let mut t = 0.0;
+    while t < *times.last().unwrap() {
+        t += 4.0;
+        s.step(t, icon.clone());
+    }
+    assert!(s.answers.borrow().is_empty(), "the aborted hold confirms nothing: {:?}", s.answers.borrow());
+
+    let theirs = golden_samples(&g);
+    let ours: Vec<(f64, String)> = s.samples.iter().filter(|(_, n)| n != "UI/cursor-tap").cloned().collect();
+    assert_eq!(ours.len(), theirs.len(), "clear-scores: ours {ours:?} vs theirs {theirs:?}");
+    for ((ot, on), (tt, tn)) in ours.iter().zip(&theirs) {
+        assert_eq!(on, tn, "clear-scores: sample name ours {ours:?} vs theirs {theirs:?}");
+        assert!((ot - tt).abs() <= 4.0, "clear-scores: {tn} at {ot} vs {tt}");
+    }
+
+    let out = std::env::temp_dir().join(format!("osu-lazer-dialog-clear-oracle-{}", std::process::id()));
+    std::fs::create_dir_all(&out).expect("temp dir");
+    let ours_path = out.join("ours.json");
+    let mut ours_doc = s.document("dialog");
+    ours_doc["snapshots"] = Value::Array(ours_doc["snapshots"].as_array().expect("snapshots").iter().filter(|x| x["time"].as_f64().is_some_and(|t| t >= 300.0)).cloned().collect());
+    std::fs::write(&ours_path, ours_doc.to_string()).expect("write ours");
+    let golden_path = out.join("golden.json");
+    let mut golden_doc = g.clone();
+    golden_doc["snapshots"] = Value::Array(golden_doc["snapshots"].as_array().expect("snapshots").iter().filter(|x| x["time"].as_f64().is_some_and(|t| t >= 300.0)).cloned().collect());
+    std::fs::write(&golden_path, golden_doc.to_string()).expect("write golden");
+    let o = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("40").arg(&golden_path).arg(&ours_path).output().expect("python runs");
+    let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "clear-scores: tree differs from lazer's (ours kept in {}):\n{text}", out.display());
+    let _ = std::fs::remove_dir_all(out);
 }
 
 /// PROVEN against the oracle: Escape hides the overlay and presses the last (Cancel) button with no select sample.

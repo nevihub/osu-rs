@@ -167,6 +167,7 @@ impl SongSelectSlice {
         self.screen.view.update(&mut self.tree, &mut self.input, &mut self.screen.model, dt, t);
         self.circulars.update(&mut self.tree);
         self.screen.details.process(&mut self.tree, &mut self.input, None);
+        self.screen.process_panels(&mut self.tree, &mut self.input);
         let _ = self.screen.update(&mut self.tree, dt, false);
         self.tree.update();
         self.screen.filter.after_layout(&mut self.tree);
@@ -215,6 +216,7 @@ impl SongSelectSlice {
             }
         }
         self.screen.details.process(&mut self.tree, &mut self.input, None);
+        self.screen.process_panels(&mut self.tree, &mut self.input);
         let screen_events = self.screen.update(&mut self.tree, dt, false);
         self.tree.update();
         self.screen.filter.after_layout(&mut self.tree);

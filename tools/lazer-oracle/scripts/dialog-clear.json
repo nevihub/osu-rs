@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "note": "dialog with ORACLE_DIALOG=clear-scores (BeatmapClearScoresDialog pushed at t=0): hover the dangerous button, hold it briefly, release (abort)",
+  "events": [
+    { "t": 800, "type": "move", "to": "PopupDialogDangerousButton", "nth": 0, "note": "hover the dangerous button" },
+    { "t": 1000, "type": "mouse_down", "button": "left", "note": "begin the 500 ms hold" },
+    { "t": 1250, "type": "mouse_up", "button": "left", "note": "release before the hold completes: abort" }
+  ]
+}

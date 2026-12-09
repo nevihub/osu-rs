@@ -884,6 +884,7 @@ impl SongSelectHost {
         let held = self.key_held();
         let screen_events = self.screen.update(&mut self.tree, dt, held);
         self.screen.details.process(&mut self.tree, &mut self.input, self.mouse);
+        self.screen.process_panels(&mut self.tree, &mut self.input);
         for e in self.screen.details.take_events() {
             match e {
                 // lazer: ISongSelect.AddToSearch -> FilterControl.AddToSearch
@@ -931,6 +932,9 @@ impl SongSelectHost {
                     self.ctrl = false;
                     self.shift = false;
                 }
+                // shortcut: the panel menu's Delete reaches the app as the Options popover's Delete, which the app
+                // does not offer yet (`OPTIONS_CAPS` in osu-app), when set deletion lands
+                ScreenEvent::DeleteSet(_) => out.push(HostEvent::Options(OptionsAction::Delete)),
                 e => out.push(HostEvent::Screen(e)),
             }
         }

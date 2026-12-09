@@ -116,8 +116,10 @@ namespace LazerOracle
                     // an enum setting is named by its member: ScoreDisplayMode=Classic
                     if (typed is string e)
                     {
-                        if (setting != OsuSetting.ScoreDisplayMode) throw new ArgumentException($"--setting {name}={e}: no enum parser for this setting.");
-                        config.SetValue(setting, Enum.Parse<osu.Game.Rulesets.Scoring.ScoringMode>(e, true));
+                        // a string setting (SongSelectCollectionFilter holds a collection's GUID): set it as written
+                        if (setting == OsuSetting.SongSelectCollectionFilter) config.SetValue(setting, e);
+                        else if (setting == OsuSetting.ScoreDisplayMode) config.SetValue(setting, Enum.Parse<osu.Game.Rulesets.Scoring.ScoringMode>(e, true));
+                        else throw new ArgumentException($"--setting {name}={e}: no enum parser for this setting.");
                     }
                     else if (typed is bool b) config.SetValue(setting, b);
                     else
@@ -995,8 +997,22 @@ namespace LazerOracle
                         });
                         root = dialogs;
                         ready = () => dialogs.LoadState >= LoadState.Loaded && settled(dialogs);
-                        onStart = () => dialogs.Push(new osu.Game.Screens.Menu.ConfirmExitDialog(() => { }, () => { }));
-                        RootDescription = "DialogOverlay with a ConfirmExitDialog pushed at t=0";
+                        if (Environment.GetEnvironmentVariable("ORACLE_DIALOG") == "clear-scores")
+                        {
+                            // BeatmapClearScoresDialog over a fixed BeatmapInfo (its GetDisplayTitle is the body text); ScoreManager resolves from the game base
+                            var info = new osu.Game.Beatmaps.BeatmapInfo
+                            {
+                                Metadata = new osu.Game.Beatmaps.BeatmapMetadata { Artist = "Artist", Title = "Title", Author = new osu.Game.Models.RealmUser { Username = "Author" } },
+                                DifficultyName = "Hard",
+                            };
+                            onStart = () => dialogs.Push(new osu.Game.Screens.Select.BeatmapClearScoresDialog(info));
+                            RootDescription = "DialogOverlay with a BeatmapClearScoresDialog pushed at t=0";
+                        }
+                        else
+                        {
+                            onStart = () => dialogs.Push(new osu.Game.Screens.Menu.ConfirmExitDialog(() => { }, () => { }));
+                            RootDescription = "DialogOverlay with a ConfirmExitDialog pushed at t=0";
+                        }
                         break;
                     }
 
@@ -1556,6 +1572,8 @@ namespace LazerOracle
                     case "song-select-footer":
                     case "song-select-options":
                     {
+                        // --setting applies here too (SongSelectCollectionFilter: the saved collection filter a reopened game restores)
+                        applySettings(LocalConfig);
                         // song-select-footer: the same screen under the game's ScreenStackFooter (the footer the screen asks for), the dump root is the footer;
                         // --mods sets the selected mods (any acronym of the osu! ruleset)
                         // song-select-options: the same, the dump root is the game's PopoverContainer (the footer and the popover of its Options button)
@@ -1728,7 +1746,9 @@ namespace LazerOracle
                     for (int i = 0; i < Math.Min(count, names.Length); i++)
                     {
                         var members = hashes.Where((h, j) => j % 3 == i % 3).ToList();
-                        r.Add(new osu.Game.Collections.BeatmapCollection(names[i], members));
+                        // a fixed id per index, so a capture can preset OsuSetting.SongSelectCollectionFilter to it (--setting) as a reopened game would find it
+                        var collection = new osu.Game.Collections.BeatmapCollection(names[i], members) { ID = new Guid($"00000000-0000-0000-0000-{(i + 1):D12}") };
+                        r.Add(collection);
                     }
                 });
             }
