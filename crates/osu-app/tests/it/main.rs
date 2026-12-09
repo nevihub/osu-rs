@@ -49,4 +49,5 @@ mod common;
 mod require_hold;
 mod combo_break_sound;
 mod settings_oracle_a;
+mod settings_oracle_fps;
 mod break_fail_oracle_audio;

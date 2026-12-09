@@ -181,6 +181,9 @@ pub enum SettingChange {
     ShowPlayerLoader(bool),
     /// The index into [`SettingsModel::window_mode`]'s items.
     WindowMode(usize),
+    /// lazer: `LayoutSettings`' resolution dropdowns (`FrameworkSetting.WindowedSize` / `SizeFullscreen`):
+    /// the picked size, `[9999, 9999]` for the fullscreen "Default" entry.
+    Resolution([u32; 2]),
     /// The index into [`SettingsModel::frame_limit`]'s items.
     FrameLimit(usize),
     /// The index into [`SettingsModel::skin`]'s items.
@@ -323,12 +326,13 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("auto_offset", false, false),
     // osu-rs plays through its own engine: no BASS legacy mode
     flag_spec("legacy_audio", false, false),
-    // no storyboard videos
-    flag_spec("hw_video", true, false),
+    // lazer: `FrameworkSetting.HardwareVideoDecoder` (default on, `Any`): video is out of scope, so osu-rs stores the
+    // choice and it changes nothing (see `apply_change` in osu-app)
+    flag_spec("hw_video", true, true),
     // the menu cursor is the system cursor, which is never in the captured frame (osu-rs does not draw lazer's menu cursor picture)
     flag_spec("screenshot_cursor", false, true),
-    // the stats overlay (Ctrl+F11) takes the place of lazer's FPS counter
-    flag_spec("show_fps", false, false),
+    // lazer: `OsuSetting.ShowFpsDisplay`: the FPS counter in the bottom right corner (the stats overlay, Ctrl+F11, is osu-rs's own and stays)
+    flag_spec("show_fps", false, true),
     // OsuRulesetSetting: the playfield's options are fixed at lazer's defaults
     flag_spec("snaking_in", true, true),
     flag_spec("snaking_out", true, true),
@@ -413,6 +417,11 @@ pub struct SettingsModel {
     pub stable_rules: Rc<Flag>,
     pub show_loader: Rc<Flag>,
     pub window_mode: Rc<Choice>,
+    /// lazer: `LayoutSettings`' `ResolutionDropdown`s: one row here (the host swaps the items with the screen
+    /// mode: the windowed sizes, or "Default" plus the display's modes in fullscreen). Empty until the host
+    /// has a monitor's modes, and the panel then builds no row.
+    pub resolution: Rc<Choice>,
+    resolution_sizes: Rc<RefCell<Vec<[u32; 2]>>>,
     pub frame_limit: Rc<Choice>,
     pub skin: Rc<Choice>,
     pub output_device: Rc<Choice>,
@@ -511,6 +520,7 @@ impl SettingsModel {
         // lazer: AudioManager's volume bindables bound to the framework config (`BindWith`, which copies its range and precision:
         // 0 to 1, precision 0.01), whose defaults the game overrides to 0.6 (`OsuGame.GetFrameworkConfigDefaults`:
         // VolumeUniversal/VolumeMusic/VolumeEffect). The host sets the player's values over these.
+        let resolution_sizes: Rc<RefCell<Vec<[u32; 2]>>> = Rc::default();
         SettingsModel {
             master: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::MasterVolume),
             music: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::MusicVolume),
@@ -529,6 +539,17 @@ impl SettingsModel {
             stable_rules: flag(true, SettingChange::StableRules),
             show_loader: flag(true, SettingChange::ShowPlayerLoader),
             window_mode: choice(&["Windowed", "Borderless", "Fullscreen"], 0, 0, SettingChange::WindowMode),
+            resolution: {
+                let r = Choice::new(&[], 0, 0);
+                r.disabled.set(true);
+                let (sizes, c) = (resolution_sizes.clone(), changes.clone());
+                r.on_change(move |i| {
+                    let size = sizes.borrow().get(i).copied().unwrap_or([9999, 9999]);
+                    c.borrow_mut().push(SettingChange::Resolution(size));
+                });
+                r
+            },
+            resolution_sizes,
             frame_limit: choice(frame_limits, 0, 0, SettingChange::FrameLimit),
             skin: choice(skins, 0, 0, SettingChange::Skin),
             output_device: choice(&["Default"], 0, 0, SettingChange::OutputDevice),
@@ -563,6 +584,16 @@ impl SettingsModel {
         }
         *slot.borrow_mut() = key.clone();
         self.changes.borrow_mut().push(if left { SettingChange::KeyLeft(key) } else { SettingChange::KeyRight(key) });
+    }
+
+    /// The host gives the resolution row its items (lazer's `ResolutionDropdown` lists): `sizes` parallel to
+    /// `labels`, `selected` the index of the size in force. No change is reported.
+    pub fn set_resolution_items(&self, sizes: Vec<[u32; 2]>, labels: Vec<String>, selected: usize) {
+        *self.resolution_sizes.borrow_mut() = sizes;
+        self.resolution.set_items_silent(labels);
+        self.resolution.set_silent(selected);
+        self.resolution.set_default_index(selected);
+        self.resolution.disabled.set(self.resolution.len() <= 1);
     }
 
     /// The changes the player made since the last call, oldest first.

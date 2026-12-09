@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -1049,6 +1049,23 @@ namespace LazerOracle
                             notifications.Post(new osu.Game.Overlays.Notifications.SimpleNotification { Text = "Second notification, with a line that is long enough to wrap onto another line of the panel", Activated = () => true });
                         };
                         RootDescription = "NotificationOverlay shown, with two SimpleNotifications and an active ProgressNotification posted at t=0";
+                        break;
+                    }
+
+                    case "fps-counter":
+                    {
+                        // lazer: OsuGame.cs `fpsCounter` (Anchor and Origin BottomRight, Margin 5, in the topmost overlay content) with
+                        // ShowFpsDisplay on, and its FPSCounterTooltip above it (lazer's cursor container puts the tooltip there on hover).
+                        // FpsCounterCommand.cs runs this target twice: the stepped host's clocks make the numbers repeat except the two
+                        // counter texts and the tooltip rows, which read the host threads' real clocks (see the Rust test's normalisation).
+                        LocalConfig.SetValue(OsuSetting.ShowFpsDisplay, true);
+                        var holder = new Container { RelativeSizeAxes = Axes.Both };
+                        var counter = new osu.Game.Graphics.UserInterface.FPSCounter { Anchor = Anchor.BottomRight, Origin = Anchor.BottomRight, Margin = new MarginPadding(5) };
+                        var tooltip = new osu.Game.Graphics.UserInterface.FPSCounterTooltip { Anchor = Anchor.BottomRight, Origin = Anchor.BottomRight, Margin = new MarginPadding { Right = 5, Bottom = 36 } };
+                        holder.Children = new Drawable[] { counter, tooltip };
+                        Add(holder);
+                        root = holder;
+                        RootDescription = "FPSCounter (ShowFpsDisplay on, BottomRight margin 5) with FPSCounterTooltip above it";
                         break;
                     }
 

@@ -163,6 +163,10 @@ namespace LazerOracle
                     SettingsBCommand.Run(outPath());
                     return 0;
 
+                case "fps-counter":
+                    FpsCounterCommand.Run(outPath());
+                    return 0;
+
                 case "samples":
                     SamplesCommand.Run(onePositional("map file"), mods(), outPath());
                     return 0;

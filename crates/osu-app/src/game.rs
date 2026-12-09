@@ -162,27 +162,55 @@ fn add_stable_rules(mods: &mut osu_core::Mods) {
     settings::with_stable_rules(mods, settings::stable_rules());
 }
 
-fn fullscreen_of(mode: DisplayMode, window: &Window) -> Option<Fullscreen> {
-    fullscreen_on(mode, window.current_monitor())
+fn fullscreen_of(mode: DisplayMode, window: &Window, fullscreen_size: [u32; 2]) -> Option<Fullscreen> {
+    fullscreen_on_size(mode, window.current_monitor(), fullscreen_size)
 }
 
-/// `mode` as a winit fullscreen request on `monitor` (the window's own, or at creation the primary one).
+/// `mode` as a winit fullscreen request on `monitor` (the window's own, or at creation the primary one),
+/// with no picked resolution (`SizeFullscreen`'s "Default").
+#[cfg(test)]
 fn fullscreen_on(mode: DisplayMode, monitor: Option<winit::monitor::MonitorHandle>) -> Option<Fullscreen> {
+    fullscreen_on_size(mode, monitor, [9999, 9999])
+}
+
+/// As [`fullscreen_on`] with the picked fullscreen size: the display mode of that size (the fastest offered),
+/// or the largest, fastest mode for the "Default" sentinel.
+/// lazer: `LayoutSettings`' fullscreen resolution dropdown writes `FrameworkSetting.SizeFullscreen`, and the
+/// framework window switches the display to it; with no exclusive mode to use the window stays borderless.
+fn fullscreen_on_size(mode: DisplayMode, monitor: Option<winit::monitor::MonitorHandle>, size: [u32; 2]) -> Option<Fullscreen> {
     match mode {
         DisplayMode::Windowed => None,
         DisplayMode::Borderless => Some(Fullscreen::Borderless(None)),
         DisplayMode::Fullscreen => {
-            // The largest, fastest mode of the display.
-            // lazer: with no exclusive mode to use (`FullscreenCapability` not capable) the window stays borderless.
-            let best = monitor.and_then(|m| m.video_modes().max_by_key(|v| (v.size().width * v.size().height, v.refresh_rate_millihertz(), v.bit_depth())));
-            Some(best.map_or(Fullscreen::Borderless(None), Fullscreen::Exclusive))
+            let video_modes: Vec<winit::monitor::VideoModeHandle> = monitor.map(|m| m.video_modes().collect()).unwrap_or_default();
+            let modes: Vec<([u32; 2], u32, u16)> = video_modes.iter().map(|v| ([v.size().width, v.size().height], v.refresh_rate_millihertz(), v.bit_depth())).collect();
+            let picked = pick_exclusive(&modes, size).map(|i| video_modes.into_iter().nth(i).expect("picked mode"));
+            Some(picked.map_or(Fullscreen::Borderless(None), Fullscreen::Exclusive))
         }
     }
 }
 
+/// The index of the exclusive mode to use for `size`: the fastest mode of that size, or largest and fastest
+/// for the `[9999, 9999]` "Default". `modes` are `(size, refresh millihertz, bit depth)`.
+fn pick_exclusive(modes: &[([u32; 2], u32, u16)], size: [u32; 2]) -> Option<usize> {
+    if size == [9999, 9999] {
+        return modes.iter().enumerate().max_by_key(|(_, (s, hz, b))| (s[0] * s[1], *hz, *b)).map(|(i, _)| i);
+    }
+    modes.iter().enumerate().filter(|(_, (s, _, _))| *s == size).max_by_key(|(_, (_, hz, b))| (*hz, *b)).map(|(i, _)| i)
+}
+
 /// Whether the panel's change from `old` to `new` needs the window to switch mode.
 fn display_changed(old: &Settings, new: &Settings) -> bool {
-    old.display != new.display
+    old.display != new.display || old.fullscreen_size != new.fullscreen_size
+}
+
+/// Feeds the settings panel the current monitor's mode sizes and usable bounds (winit `MonitorHandle`).
+fn feed_display_modes(window: &Window) {
+    if let Some(m) = window.current_monitor() {
+        let modes = m.video_modes().map(|v| [v.size().width, v.size().height]).collect();
+        let s = m.size();
+        crate::lazer_settings::set_display_modes(modes, [s.width, s.height]);
+    }
 }
 
 /// Makes the window class paint black wherever nothing is drawn yet (winit registers it with no background brush,
@@ -613,7 +641,7 @@ impl Game<'_, '_, '_> {
                         let full = self.window.as_ref().is_some_and(|w| w.fullscreen().is_some());
                         let next = if full { DisplayMode::Windowed } else { DisplayMode::Fullscreen };
                         if let Some(w) = &self.window {
-                            w.set_fullscreen(fullscreen_of(next, w));
+                            w.set_fullscreen(fullscreen_of(next, w, self.applied.fullscreen_size));
                         }
                         self.applied.display = next;
                         settings::update(|s| s.display = next);
@@ -816,8 +844,17 @@ impl Game<'_, '_, '_> {
         if display_changed(&self.applied, &now)
             && let Some(w) = &self.window
         {
-            // lazer: FrameworkSetting.WindowMode's change handler moves the window to the new mode at once.
-            w.set_fullscreen(fullscreen_of(now.display, w));
+            // lazer: FrameworkSetting.WindowMode's change handler moves the window to the new mode at once, and
+            // `SizeFullscreen`'s change switches the display mode it offers.
+            w.set_fullscreen(fullscreen_of(now.display, w, now.fullscreen_size));
+            feed_display_modes(w);
+        }
+        if now.display == DisplayMode::Windowed
+            && now.windowed_size != self.applied.windowed_size
+            && let Some(w) = &self.window
+        {
+            // lazer: `LayoutSettings`' windowed resolution moves and resizes the window (`WindowedSize`).
+            let _ = w.request_inner_size(PhysicalSize::new(now.windowed_size[0], now.windowed_size[1]));
         }
         if now.skin != self.applied.skin {
             // The next play loads the skin again; the old one's pictures are freed then.
@@ -1261,7 +1298,6 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         let games = crate::qos::join_games_class();
         let q = crate::qos::report();
         println!("qos: power throttling off {}, high priority class {}, window thread in MMCSS Games {games}", q.power_throttling_off, q.high_priority);
-        let size = if self.first_play.is_some() { PhysicalSize::new(1280, 960) } else { PhysicalSize::new(1280, 720) };
         let mut set = settings::current();
         // Test runs (and --windowed) stay in a window so they never take over the screen.
         let a = &self.args;
@@ -1271,6 +1307,14 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         if let Some(d) = a.display {
             set.display = d;
         }
+        // lazer: the window opens at `WindowedSize` in Windowed mode (its minimum is 640x480).
+        let size = if set.display == DisplayMode::Windowed {
+            PhysicalSize::new(set.windowed_size[0].max(640), set.windowed_size[1].max(480))
+        } else if self.first_play.is_some() {
+            PhysicalSize::new(1280, 960)
+        } else {
+            PhysicalSize::new(1280, 720)
+        };
         if a.stats {
             crate::hub::with(|h| h.overlay.set_visible(true));
         }
@@ -1280,11 +1324,12 @@ impl ApplicationHandler for Game<'_, '_, '_> {
         // Created already in its final mode (no window first, then a switch). Without a monitor it falls back to
         // borderless on the default monitor, or a window when that is not asked for either.
         let monitor = el.primary_monitor().or_else(|| el.available_monitors().next());
-        let attrs = attrs.with_fullscreen(fullscreen_on(set.display, monitor));
+        let attrs = attrs.with_fullscreen(fullscreen_on_size(set.display, monitor, set.fullscreen_size));
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("cannot create window: {e}")),
         };
+        feed_display_modes(&window);
         if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
             crate::fps_view::set_monitor_hz(f64::from(mhz) / 1000.0);
         }
@@ -1334,7 +1379,7 @@ impl ApplicationHandler for Game<'_, '_, '_> {
             }),
         );
         if set.display != DisplayMode::Windowed && window.fullscreen().is_none() {
-            window.set_fullscreen(fullscreen_of(set.display, &window));
+            window.set_fullscreen(fullscreen_of(set.display, &window, set.fullscreen_size));
         }
         // The first frame (the screen's own background colour) is presented before the window is shown, so the
         // window never appears white. The window was created in its final mode, so it never shows at the wrong size.
@@ -1820,5 +1865,25 @@ mod display_tests {
         b.display = a.display;
         b.master = 0.3;
         assert!(!display_changed(&a, &b));
+        // the picked fullscreen resolution switches the display mode too; the windowed size resizes instead
+        b.fullscreen_size = [1920, 1080];
+        assert!(display_changed(&a, &b));
+        b.fullscreen_size = a.fullscreen_size;
+        b.windowed_size = [800, 600];
+        assert!(!display_changed(&a, &b));
+    }
+
+    #[test]
+    fn the_picked_fullscreen_size_picks_its_fastest_mode() {
+        // (size, refresh millihertz, bit depth)
+        let modes: Vec<([u32; 2], u32, u16)> = vec![
+            ([1920, 1080], 60_000, 32),
+            ([1920, 1080], 165_000, 32),
+            ([2560, 1440], 144_000, 32),
+            ([1280, 720], 240_000, 32),
+        ];
+        assert_eq!(pick_exclusive(&modes, [1920, 1080]), Some(1), "the fastest 1920x1080");
+        assert_eq!(pick_exclusive(&modes, [9999, 9999]), Some(2), "Default: the largest, then the fastest");
+        assert_eq!(pick_exclusive(&modes, [800, 600]), None, "not offered");
     }
 }

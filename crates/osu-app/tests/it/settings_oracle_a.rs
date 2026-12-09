@@ -5,8 +5,8 @@
 //!
 //! Kept differences (each pinned here, not hidden): the frame limiter's options and default (osu-rs: Unlimited / fps
 //! caps / VSync, default 1000 fps — docs/DECISIONS.md; lazer: refresh-rate multiples, default 2x), and the screen-mode
-//! default (osu-rs Fullscreen, lazer Windowed — docs/LAZER-PORT.md). Song-select blur is off like lazer's. Rows osu-rs has no feature for (Show FPS, the gameplay blur slider, the Windows key, cursor
-//! sensitivity, confine cursor, hardware video acceleration, resolution) have the spec only: the panel draws no row,
+//! default (osu-rs Fullscreen, lazer Windowed — docs/LAZER-PORT.md). Song-select blur is off like lazer's. Rows osu-rs has no feature for (the gameplay blur slider, the Windows key, cursor
+//! sensitivity, confine cursor) have the spec only; Show FPS, hardware acceleration and resolution are in `settings_oracle_fps`: the panel draws no row,
 //! which the caption test pins. Skips when the golden or the fonts are missing.
 
 use crate::common::root;
@@ -115,16 +115,13 @@ fn settings_controls_match_the_oracle() {
     assert!(lazer_texts.contains(&"VSync") && lazer_texts.iter().any(|t| t.to_lowercase().contains("unlimited")), "lazer frame limiter offers VSync and unlimited: {lazer_texts:?}");
     let ours = m.frame_limit.items();
     assert!(ours.iter().any(|t| t == "VSync") && ours.iter().any(|t| t.to_lowercase().contains("unlimited")), "osu-rs frame limiter offers VSync and unlimited: {ours:?}");
-    // resolution: lazer's windowed and fullscreen sizes are in the golden; osu-rs has no resolution setting at all
+    // resolution: lazer's windowed and fullscreen sizes are in the golden (osu-rs's rows: `settings_oracle_fps`)
     for id in ["resolution_windowed", "resolution_fullscreen"] {
         let g = &by_id[id];
         assert_eq!(g["control"], "size", "{id} control");
         assert_eq!(g["caption"], "Resolution", "{id} caption");
         assert_eq!(g["default"].as_array().unwrap().len(), 2, "{id} default is a size");
     }
-    let json = Settings::default().to_json();
-    let keys: Vec<&str> = json.as_object().expect("settings json").keys().map(String::as_str).collect();
-    assert!(!keys.iter().any(|k| k.contains("resolution")), "osu-rs has no resolution setting: {keys:?}");
 }
 
 /// PROVEN: the app defaults that follow lazer match the golden, and the three kept differences are exactly the documented
@@ -199,7 +196,7 @@ fn panel_captions_match_the_oracle() {
             assert!(texts.contains(caption), "{id}: caption {caption:?} is not drawn by our panel in its section");
         }
     }
-    for id in ["show_fps", "win_key", "sensitivity", "confine_mouse", "hw_video", "resolution_windowed"] {
+    for id in ["win_key", "sensitivity", "confine_mouse"] {
         let caption = by_id[id]["caption"].as_str().unwrap();
         assert!(!union.iter().any(|t| t.contains(caption)), "{id}: caption {caption:?} is drawn but osu-rs has no feature behind it");
     }

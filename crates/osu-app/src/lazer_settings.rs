@@ -29,6 +29,71 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 /// The window modes of the dropdown, in the order of the model's items.
 const MODES: [DisplayMode; 3] = [DisplayMode::Windowed, DisplayMode::Borderless, DisplayMode::Fullscreen];
 
+/// lazer: `LayoutSettings`' fullscreen list starts with this size, shown as "Default" (`ResolutionDropdown.GenerateItemText`).
+pub const DEFAULT_RESOLUTION: [u32; 2] = [9999, 9999];
+
+/// The current display's modes and usable bounds, fed by the window owner (`game.rs`) from winit's monitor:
+/// `(mode sizes, usable size)`. Empty until a window exists.
+static DISPLAY_MODES: Mutex<(Vec<[u32; 2]>, [u32; 2])> = Mutex::new((Vec::new(), [0, 0]));
+
+/// Gives the resolution row the monitor's mode sizes and usable bounds (winit `VideoModeHandle::size`).
+pub fn set_display_modes(modes: Vec<[u32; 2]>, usable: [u32; 2]) {
+    *DISPLAY_MODES.lock().expect("display modes") = (modes, usable);
+}
+
+fn display_modes() -> (Vec<[u32; 2]>, [u32; 2]) {
+    DISPLAY_MODES.lock().expect("display modes").clone()
+}
+
+/// lazer: `LayoutSettings`' fullscreen resolutions: the display's modes at least 800x600, largest first
+/// (`OrderByDescending(m => Math.Max(m.Size.Height, m.Size.Width))`), duplicates dropped keeping the first.
+pub fn fullscreen_resolutions(modes: &[[u32; 2]]) -> Vec<[u32; 2]> {
+    let mut out: Vec<[u32; 2]> = Vec::new();
+    for m in modes.iter().filter(|m| m[0] >= 800 && m[1] >= 600) {
+        if !out.contains(m) {
+            out.push(*m);
+        }
+    }
+    out.sort_by_key(|m| std::cmp::Reverse((*m).iter().max().copied().unwrap_or(0)));
+    out
+}
+
+/// lazer: the windowed resolutions are the fullscreen ones that fit the display's usable bounds; the size in
+/// force is always listed (lazer's bindable holds it even when no mode offers it), largest first.
+pub fn windowed_resolutions(modes: &[[u32; 2]], usable: [u32; 2], current: [u32; 2]) -> Vec<[u32; 2]> {
+    let mut out: Vec<[u32; 2]> = fullscreen_resolutions(modes).into_iter().filter(|m| m[0] <= usable[0] && m[1] <= usable[1]).collect();
+    if current != DEFAULT_RESOLUTION && !out.contains(&current) {
+        let at = out.iter().position(|m| (*m).iter().max().copied().unwrap_or(0) < current.iter().max().copied().unwrap_or(0)).unwrap_or(out.len());
+        out.insert(at, current);
+    }
+    out
+}
+
+/// The resolution row's `(sizes, labels, selected)` for `mode`: fullscreen lists "Default" then the display's
+/// modes; windowed lists the sizes that fit, with the window's own size selected.
+/// lazer: `LayoutSettings` (`ResolutionDropdown.GenerateItemText`: "Default" for 9999x9999, else `WxH`).
+pub fn resolution_items(mode: DisplayMode, modes: &[[u32; 2]], usable: [u32; 2], s: &Settings) -> (Vec<[u32; 2]>, Vec<String>, usize) {
+    let label = |sz: [u32; 2]| if sz == DEFAULT_RESOLUTION { "Default".to_string() } else { format!("{}x{}", sz[0], sz[1]) };
+    let (sizes, want) = match mode {
+        DisplayMode::Fullscreen => {
+            let mut v = vec![DEFAULT_RESOLUTION];
+            v.extend(fullscreen_resolutions(modes));
+            (v, s.fullscreen_size)
+        }
+        _ => (windowed_resolutions(modes, usable, s.windowed_size), s.windowed_size),
+    };
+    let labels = sizes.iter().map(|&sz| label(sz)).collect();
+    let selected = sizes.iter().position(|&sz| sz == want).unwrap_or(0);
+    (sizes, labels, selected)
+}
+
+/// Gives the model the resolution row for `mode` from the fed display modes (nothing reported).
+fn sync_resolution_items(m: &SettingsModel, mode: DisplayMode, s: &Settings) {
+    let (modes, usable) = display_modes();
+    let (sizes, labels, selected) = resolution_items(mode, &modes, usable, s);
+    m.set_resolution_items(sizes, labels, selected);
+}
+
 /// Whether a modifier other than the pressed key's own is held: a chord, which is no hit key.
 fn chord_of(code: KeyCode, mods: ModifiersState) -> bool {
     let own = |a: KeyCode, b: KeyCode| code == a || code == b;
@@ -86,6 +151,13 @@ pub fn apply_change_with_devices(
                 s.display = *m;
             }
         }
+        // lazer: `LayoutSettings`' resolution dropdowns write `FrameworkSetting.WindowedSize` / `SizeFullscreen`;
+        // the window owner applies the new size (game.rs `sync_settings`)
+        SettingChange::Resolution(size) => match s.display {
+            DisplayMode::Fullscreen => s.fullscreen_size = *size,
+            DisplayMode::Windowed => s.windowed_size = *size,
+            DisplayMode::Borderless => {}
+        },
         SettingChange::FrameLimit(i) => {
             if let Some(f) = frames.get(*i) {
                 s.frame_limit = *f;
@@ -114,6 +186,10 @@ pub fn apply_change_with_devices(
             s.key_right = binding_of(k);
         }
         SettingChange::Flag(key, v) => match *key {
+            "show_fps" => s.show_fps = *v,
+            // lazer: `VideoSettings` maps the check box to `HardwareVideoDecoder.Any` / `.None`. Video playback is
+            // out of scope in osu-rs, so this stored value changes nothing in the game.
+            "hw_video" => s.hw_video = *v,
             "menu_voice" => s.menu_voice = *v,
             "menu_music" => s.menu_music = *v,
             "leaderboard" => s.gameplay_leaderboard = *v,
@@ -260,6 +336,7 @@ pub fn load_model_with_devices(
     m.stable_rules.set_silent(s.stable_rules);
     m.show_loader.set_silent(s.show_loader);
     m.window_mode.set_silent(index_of(&MODES, &s.display));
+    sync_resolution_items(m, s.display, s);
     m.frame_limit.set_silent(index_of(frames, &s.frame_limit));
     // shortcut: no skin chosen (`None`: the skin lazer has selected) shows as the first entry
     m.skin.set_silent(s.skin.as_ref().map_or(0, |n| skins.iter().position(|k| k.eq_ignore_ascii_case(n)).unwrap_or(0)));
@@ -274,6 +351,8 @@ pub fn load_model_with_devices(
     *m.key_left.borrow_mut() = choice_of(&s.key_left);
     *m.key_right.borrow_mut() = choice_of(&s.key_right);
     let base = lazer_audio();
+    m.flag("show_fps").set_silent(s.show_fps);
+    m.flag("hw_video").set_silent(s.hw_video);
     m.flag("menu_voice").set_silent(s.menu_voice);
     m.flag("menu_music").set_silent(s.menu_music);
     m.flag("leaderboard").set_silent(s.gameplay_leaderboard);
@@ -810,6 +889,12 @@ impl LazerSettings {
         self.changed_since_release = true;
         let mode = settings::current().scaling_mode.min(3) as usize;
         sync_scaling_rows(&self.panel.model, mode);
+        // lazer: `LayoutSettings` swaps the resolution list with the screen mode (the windowed sizes, or
+        // "Default" plus the display's modes in fullscreen)
+        if changes.iter().any(|c| matches!(c, SettingChange::WindowMode(_))) {
+            let s = settings::current();
+            sync_resolution_items(&self.panel.model, s.display, &s);
+        }
         // lazer: LayoutSettings.bindPreviewEvent: the position and size sliders show the preview box in Gameplay mode
         if changes.iter().any(|c| matches!(c, SettingChange::Num(k, _) if k.starts_with("scaling_") && *k != "scaling_dim")) {
             osu_lazer::screen_scaling::show_preview();

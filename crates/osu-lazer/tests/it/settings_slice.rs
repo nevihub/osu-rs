@@ -48,9 +48,9 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     ("OracleAudioDevices", &[1]),
     // automatic beatmap offset
     ("OracleOffsetSettings", &[1]),
-    // threading mode, Show FPS
-    ("OracleRendererSettings", &[1, 2]),
-    ("OracleVideoSettings", &[usize::MAX]),
+    // threading mode (Show FPS is wired now: the FPS counter)
+    ("OracleRendererSettings", &[1]),
+    // "Use hardware acceleration" is wired now (stored; video is out of scope), so the Video subsection stands
 ];
 
 /// Drops [`LEFT_OUT`], the skin's rename / export / delete row, the Maintenance section and its sidebar button from the oracle's nodes.

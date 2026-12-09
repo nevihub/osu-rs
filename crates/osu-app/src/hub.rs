@@ -102,8 +102,22 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
         if h.overlay.visible() {
             h.overlay.paint(target, size, h.pointer);
         }
+        paint_fps_counter(target, size, h);
     });
     paint_cursor(target, split);
+}
+
+/// lazer's FPS counter (`OsuSetting.ShowFpsDisplay`) in the topmost overlay content, as `OsuGame` places it.
+/// Costs one atomic load while off. While the stats overlay itself shows as the FPS box it already draws the
+/// counter, so the dedicated one stands down.
+fn paint_fps_counter(target: &mut Scene, size: (u32, u32), h: &mut Hub) {
+    if !crate::settings::show_fps_display() {
+        return;
+    }
+    if h.overlay.visible() && !crate::settings::stats_beside() {
+        return;
+    }
+    h.overlay.paint_fps_counter(target, size, h.pointer);
 }
 
 /// lazer: `MenuCursorContainer` is over every overlay and tooltip. The screens' pixels start at the frame rectangle's corner when the
@@ -209,6 +223,7 @@ pub fn paint_host(scene: &mut Scene, host: &mut Renderer) {
         if h.overlay.visible() {
             h.overlay.paint(target, size, h.pointer);
         }
+        paint_fps_counter(target, size, h);
     });
     paint_cursor(target, split);
 }

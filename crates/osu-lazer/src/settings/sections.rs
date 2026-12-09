@@ -456,6 +456,20 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         let mut s = section(tree, sx, parent, "OracleGraphicsSection", "Graphics", g.graphics.clone());
         let flow = sub(tree, sx, &mut s, "OracleLayoutSettings", "Layout");
         dropdown_item(tree, input, sx, flow, "FormDropdown", "Screen mode", m.window_mode.clone());
+        // lazer: `LayoutSettings`' two `ResolutionDropdown`s (fullscreen and windowed), of which lazer shows one at a
+        // time (`CanBeShown`: the mode matches and the list has more than the one entry). One row here carries the
+        // list for the mode in force (the host swaps it); while Borderless it is greyed out where lazer hides it.
+        // No monitor modes known (a host without a window, the oracle slice): no row, as lazer's headless panel has none.
+        if !m.resolution.is_empty() {
+            dropdown_item(tree, input, sx, flow, "FormDropdown", "Resolution", m.resolution.clone());
+            let (mode, res) = (m.window_mode.clone(), m.resolution.clone());
+            sx.poll(move |_tree| {
+                let dis = mode.get() == 1 || res.len() <= 1;
+                if res.disabled.get() != dis {
+                    res.disabled.set(dis);
+                }
+            });
+        }
         if num(tree, input, sx, flow, m, ("UI scaling", "ui_scale"), SliderLabel::with_unit("x", 2)) {
             keywords(sx, &["scale", "letterbox"]);
         }

@@ -7,9 +7,9 @@
 //! lazer reads the numbers from the host's threads; here the owner passes them each frame in an [`FpsFrame`]. The tooltip lists the threads
 //! with their rates; osu-rs shows its own rows (frame times, audio and input delays) in the same two columns.
 //!
-//! shortcut: no oracle compare: the counter needs a `GameHost` with running threads, which the `ui-tree` host does not have; the layout
-//! numbers below are the source's and the formulas are unit-tested, upgrade when the oracle can build a counter. The pointer does not reach
-//! the counter's background (no hover fade); the owner passes `FpsFrame::hovered` and shows the tooltip only while it is set.
+//! PROVEN by `fps_counter_oracle.rs` (the oracle's `fps-counter` target, `FpsCounterCommand.cs`) for the tree, and unit-tested below for
+//! the numbers and colours. shortcut: the pointer does not reach the counter's background (no hover fade to alpha 1, `OnHover`); the
+//! owner passes `FpsFrame::hovered` and shows the tooltip only while it is set.
 
 use crate::colour::from_hex;
 use crate::song_select::ui::{fill_box, fill_container, named};
@@ -67,9 +67,10 @@ pub struct FpsCounter {
 impl FpsCounter {
     /// `new FPSCounter()` loaded, in `parent`, with `ShowFpsDisplay` on (visible).
     pub fn build(tree: &mut Tree, parent: NodeId) -> FpsCounter {
-        // AutoSizeAxes = Both
+        // AutoSizeAxes = Both; a VisibilityContainer starts Hidden (alpha 0) and PopIn fades it in over 100 ms
         let root = named(tree, parent, "FPSCounter");
         tree.set_auto_size_axes(root, Axes::BOTH);
+        tree.set_alpha(root, 0.0);
         // mainContent: Alpha = 0, Height = 26
         let main_content = named(tree, root, "Container");
         tree.set_alpha(main_content, 0.0);
@@ -118,8 +119,9 @@ impl FpsCounter {
             last_update: 0.0,
             last_display_required_time: 0.0,
         };
-        // LoadComplete: requestDisplay()
+        // LoadComplete: requestDisplay(), and the bindable being true pops the root in (`FadeIn(100)`)
         c.request_display(tree, 0.0);
+        tree.apply_op(c.root, Op::FadeIn { duration: 100.0, easing: Easing::OutQuad });
         c
     }
 
@@ -277,6 +279,7 @@ impl FpsTooltip {
     }
 
     /// Fills the rows (a name and its numbers) when they changed: `FPSCounterTooltip.Update` does the same once a tenth of a second.
+    /// Rows with no numbers yet (lazer's load state: the thread names are set, the numbers wait for the first update) fill only the names.
     pub fn set_rows(&mut self, tree: &mut Tree, rows: &[(String, String)]) {
         if self.last == rows {
             return;
@@ -284,13 +287,24 @@ impl FpsTooltip {
         self.last = rows.to_vec();
         tree.text_flow_clear(self.names);
         tree.text_flow_clear(self.text_flow);
+        if rows.iter().all(|r| r.1.is_empty()) {
+            let name_font = font_with_weight(&OsuFont::default_font(), FontWeight::SemiBold);
+            for (i, (name, _)) in rows.iter().enumerate() {
+                if i > 0 {
+                    tree.text_flow_new_line(self.names, true);
+                }
+                osu_text_flow_add_text(tree, self.names, name, &name_font, None);
+            }
+            return;
+        }
         let name_font = font_with_weight(&OsuFont::default_font(), FontWeight::SemiBold);
         let number_font = OsuFont::default_font().with_fixed_width(true);
         for (i, (name, value)) in rows.iter().enumerate() {
             if i > 0 {
                 tree.text_flow_new_line(self.names, true);
-                tree.text_flow_new_line(self.text_flow, true);
             }
+            // lazer: `textFlow.AddParagraph(...)` puts a paragraph break before every row, the first included
+            tree.text_flow_new_line(self.text_flow, true);
             osu_text_flow_add_text(tree, self.names, name, &name_font, None);
             let words = osu_text_flow_add_text(tree, self.text_flow, value, &number_font, Some(FontWeight::Regular));
             for w in words {

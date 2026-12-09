@@ -339,6 +339,16 @@ pub struct Settings {
     pub online_downloads: bool,
     /// The mirror's base URL (osu-rs only): change it in the file when the default mirror goes down.
     pub mirror_url: String,
+    /// lazer: `OsuSetting.ShowFpsDisplay` (default off): the FPS counter in the bottom right corner.
+    pub show_fps: bool,
+    /// lazer: `FrameworkSetting.HardwareVideoDecoder` (default on, `Any`): video playback is out of scope, so this
+    /// is stored and changes nothing.
+    pub hw_video: bool,
+    /// lazer: `FrameworkSetting.WindowedSize` (default 1366x768): the window's size in Windowed mode.
+    pub windowed_size: [u32; 2],
+    /// lazer: `FrameworkSetting.SizeFullscreen` (default the `9999x9999` sentinel, "Default"): the display mode
+    /// in Fullscreen.
+    pub fullscreen_size: [u32; 2],
 }
 
 impl Default for Settings {
@@ -431,6 +441,10 @@ impl Default for Settings {
             clock_mode: "Full".into(),
             online_downloads: false,
             mirror_url: osu_mirror::DEFAULT_BASE_URL.into(),
+            show_fps: false,
+            hw_video: true,
+            windowed_size: [1366, 768],
+            fullscreen_size: [9999, 9999],
         }
     }
 }
@@ -543,6 +557,10 @@ impl Settings {
             "toolbar_clock_display_mode": self.clock_mode,
             "online_downloads": self.online_downloads,
             "mirror_url": self.mirror_url,
+            "show_fps": self.show_fps,
+            "use_hardware_acceleration": self.hw_video,
+            "windowed_size": self.windowed_size,
+            "size_fullscreen": self.fullscreen_size,
         })
     }
 
@@ -814,6 +832,31 @@ impl Settings {
         if let Some(i) = pick("seasonal_background_mode", &["Always", "Sometimes", "Never"]) {
             s.seasonal = i;
         }
+        if let Some(b) = flag("show_fps") {
+            s.show_fps = b;
+        }
+        if let Some(b) = flag("use_hardware_acceleration") {
+            s.hw_video = b;
+        }
+        let size2 = |k: &str| -> Option<[u32; 2]> {
+            let a = v.get(k)?.as_array()?;
+            if a.len() != 2 {
+                return None;
+            }
+            let w = a[0].as_u64()?;
+            let h = a[1].as_u64()?;
+            if (16..=16384).contains(&w) && (16..=16384).contains(&h) {
+                Some([w as u32, h as u32])
+            } else {
+                None
+            }
+        };
+        if let Some(sz) = size2("windowed_size") {
+            s.windowed_size = sz;
+        }
+        if let Some(sz) = size2("size_fullscreen") {
+            s.fullscreen_size = sz;
+        }
         s
     }
 
@@ -866,9 +909,9 @@ fn lazer_skin_name(dir: &Path) -> Option<String> {
 pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     // game.ini holds a login token: only the keys below are streamed out of it (osu-library's allowlisted reader), never the file
     let mut framework_keys = AudioSettings::FRAMEWORK_KEYS.to_vec();
-    framework_keys.extend(["FrameSync", "WindowMode"]);
+    framework_keys.extend(["FrameSync", "WindowMode", "WindowedSize", "SizeFullscreen", "HardwareVideoDecoder"]);
     let mut game_keys = AudioSettings::GAME_KEYS.to_vec();
-    game_keys.extend(["AudioOffset", "GameplayCursorSize", "DimLevel", "HitLighting", "LightenDuringBreaks"]);
+    game_keys.extend(["AudioOffset", "GameplayCursorSize", "DimLevel", "HitLighting", "LightenDuringBreaks", "ShowFpsDisplay"]);
     let framework = osu_library::read_ini_allowlisted(&dir.join("framework.ini"), &framework_keys);
     let game = osu_library::read_ini_allowlisted(&dir.join("game.ini"), &game_keys);
     let a = AudioSettings::from_text(&framework, &game);
@@ -906,6 +949,24 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
         Some("Borderless") => s.display = DisplayMode::Borderless,
         Some("Windowed") => s.display = DisplayMode::Windowed,
         _ => {}
+    }
+    // lazer: `FrameworkSetting.WindowedSize` / `SizeFullscreen` are written `1366x768` in framework.ini
+    let size_ini = |k: &str| -> Option<[u32; 2]> {
+        let v = ini_value(&framework, k)?;
+        let (w, h) = v.split_once('x')?;
+        Some([w.trim().parse().ok()?, h.trim().parse().ok()?])
+    };
+    if let Some(sz) = size_ini("WindowedSize") {
+        s.windowed_size = sz;
+    }
+    if let Some(sz) = size_ini("SizeFullscreen") {
+        s.fullscreen_size = sz;
+    }
+    if let Some(v) = ini_value(&framework, "HardwareVideoDecoder") {
+        s.hw_video = !v.eq_ignore_ascii_case("None");
+    }
+    if let Some(v) = ini_value(&game, "ShowFpsDisplay") {
+        s.show_fps = v.eq_ignore_ascii_case("true");
     }
     s
 }
@@ -1050,6 +1111,8 @@ static SHOW_HOLD_BUTTON: AtomicBool = AtomicBool::new(false);
 static KEY_OVERLAY: AtomicBool = AtomicBool::new(true);
 static REPLAY_OVERLAY: AtomicBool = AtomicBool::new(true);
 static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
+/// lazer: `OsuSetting.ShowFpsDisplay`: read by the hub's paint every frame.
+static SHOW_FPS: AtomicBool = AtomicBool::new(false);
 static FADE_PLAYFIELD: AtomicBool = AtomicBool::new(true);
 static PLAYFIELD_BORDER: AtomicU32 = AtomicU32::new(0);
 /// `FrameLimit` encoded via `FrameLimit::bits`: read every menu frame and on the frame-limit hotkey.
@@ -1096,6 +1159,7 @@ fn publish(s: &Settings) {
     TRUE_RANDOM.store(s.true_random, Ordering::Relaxed);
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
     CURSOR_ROTATION.store(s.cursor_rotation, Ordering::Relaxed);
+    SHOW_FPS.store(s.show_fps, Ordering::Relaxed);
     REQUIRE_HOLD.store(s.require_hold, Ordering::Relaxed);
     MOUSE_DISABLE_WHEEL.store(s.mouse_disable_wheel, Ordering::Relaxed);
     SHOW_HOLD_BUTTON.store(s.show_hold_button, Ordering::Relaxed);
@@ -1350,6 +1414,12 @@ pub fn background_source() -> u8 {
 pub fn stats_beside() -> bool {
     let _ = cell();
     STATS_STYLE.load(Ordering::Relaxed) == 0
+}
+
+/// Whether lazer's FPS counter shows (lazer: `OsuSetting.ShowFpsDisplay`).
+pub fn show_fps_display() -> bool {
+    let _ = cell();
+    SHOW_FPS.load(Ordering::Relaxed)
 }
 
 /// Whether the intro plays its welcome voice (lazer: `MenuVoice`).

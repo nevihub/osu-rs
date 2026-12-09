@@ -340,6 +340,36 @@ impl StatsOverlay {
         self.lines.iter().map(|(label, value)| (if label.starts_with(' ') { format!("Clock {}", label.trim_start()) } else { (*label).to_string() }, value.clone())).collect()
     }
 
+    /// Draws lazer's FPS counter (`OsuSetting.ShowFpsDisplay`) alone in the bottom right corner, fed the same
+    /// measured frame times the stats overlay reads; hover shows its thread rows as lazer's `FPSCounterTooltip`
+    /// formats them. Nothing is built or drawn while the setting is off (the hub checks it first).
+    /// lazer: osu.Game/Graphics/UserInterface/FPSCounter.cs FPSCounter (IHasCustomTooltip), FPSCounterTooltip.cs Update
+    pub fn paint_fps_counter(&mut self, scene: &mut Scene, size: (u32, u32), pointer: [f32; 2]) {
+        let now = self.now_s();
+        if !self.view_tried {
+            self.view_tried = true;
+            self.view = crate::fps_view::FpsView::build(size);
+        }
+        let (n, sum_i, _, _, _) = self.window(now);
+        let Some(v) = self.view.as_mut() else { return };
+        let latest = f64::from(self.ring[(self.head + RING - 1) % RING].interval);
+        let fps = if n > 0 { 1000.0 / (sum_i / f64::from(n)).max(1e-6) } else { 0.0 };
+        let measured = crate::fps_view::Measured { frame_ms: latest, fps };
+        let aim = crate::fps_view::aim_hz(crate::settings::frame_limit());
+        // lazer: FPSCounterTooltip.Update: "{fps:0}{maximum} fps ({elapsed:0.00} ms)", maximum = "/{aim,4}" while
+        // throttling (or "/   ∞" past 10000 Hz). osu-rs has one frame loop, so Draw and Update read the same numbers.
+        let row = |fps: f64, frame: f64| {
+            let maximum = if aim > 0.0 && aim < 10000.0 { format!("/{aim:>4.0}") } else { "/   ∞".to_string() };
+            format!("{fps:.0}{maximum} fps ({frame:.2} ms)")
+        };
+        let rows: Vec<(String, String)> = if v.hovers(pointer) {
+            vec![("Draw".into(), row(fps, latest)), ("Update".into(), row(fps, latest))]
+        } else {
+            Vec::new()
+        };
+        v.paint(scene, size, measured, aim, &rows, pointer);
+    }
+
     /// Draws the read-out in the bottom right corner of a window of `size` pixels: lazer's FPS counter and its tooltip box when
     /// lazer's fonts are there, else plain lines.
     pub fn paint(&mut self, scene: &mut Scene, size: (u32, u32), pointer: [f32; 2]) {
