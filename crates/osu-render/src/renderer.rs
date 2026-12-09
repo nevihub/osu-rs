@@ -276,7 +276,7 @@ pub struct Renderer {
     ui_gpu: Option<UiGpu>,
     /// A window's UI pipelines are made on their own thread while the program starts (making them takes 140 - 170 ms, which
     /// the first frame that drew a UI quad then paid as a hitch); `prepare_ui` takes them.
-    ui_pending: Option<std::thread::JoinHandle<UiGpu>>,
+    ui_pending: Option<std::sync::mpsc::Receiver<UiGpu>>,
     /// The frame buffers and effect pipelines of buffered containers; made the first time a frame draws one.
     fbs: Option<BufferGpu>,
     /// The pictures of `create_picture`; a removed one leaves `None`.
@@ -648,7 +648,20 @@ impl Renderer {
         trace.lap("  slider pipelines");
         let ui_pending = matches!(target, Target::Window { .. }).then(|| {
             let (d, f, b) = (device.clone(), format, bgl.clone());
-            std::thread::Builder::new().name("ui-pipelines".into()).spawn(move || UiGpu::new(&d, f, &b)).expect("spawn the UI pipeline thread")
+            let (tx, rx) = std::sync::mpsc::channel();
+            // hands the UI state over as soon as it is made (it holds no pipeline yet), then makes the pipelines the first
+            // frames did not ask for
+            std::thread::Builder::new()
+                .name("ui-pipelines".into())
+                .spawn(move || {
+                    let ui = UiGpu::new(&d, f, &b);
+                    let pipes = ui.pipes.clone();
+                    if tx.send(ui).is_ok() {
+                        pipes.warm();
+                    }
+                })
+                .expect("spawn the UI pipeline thread");
+            rx
         });
         let (depth_view, _depth_mem) = depth_texture(&device, w, h);
         let layout = Layout::for_window(w as f32, h as f32);
@@ -886,7 +899,7 @@ impl Renderer {
         }
         if self.ui_gpu.is_none()
             && let Some(h) = self.ui_pending.take()
-            && let Ok(g) = h.join()
+            && let Ok(g) = h.recv()
         {
             self.ui_gpu = Some(g);
         }
@@ -932,7 +945,7 @@ impl Renderer {
     fn prepare_ui(&mut self, scene: &Scene) {
         if self.ui_gpu.is_none()
             && let Some(h) = self.ui_pending.take()
-            && let Ok(g) = h.join()
+            && let Ok(g) = h.recv()
         {
             self.ui_gpu = Some(g);
         }
@@ -1988,7 +2001,7 @@ impl Renderer {
                         let was_ui = (3..=8).contains(&bound);
                         if bound != want {
                             stats.pipeline_switches += 1;
-                            pass.set_pipeline(if flat { &ui.pipelines_flat[blend_mode as usize] } else { &ui.pipelines[blend_mode as usize] });
+                            pass.set_pipeline(ui.pipes.get(flat, blend_mode as usize));
                             bound = want;
                         }
                         let group = if set >= PICTURE_SET_BASE {

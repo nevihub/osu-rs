@@ -6,16 +6,91 @@ use crate::builder::{PassParams, UiInst, UiRect};
 use crate::renderer::GrowBuf;
 use crate::ui_atlas::{UiAtlas, MIP_LEVELS, PAGES_PER_SET};
 
+/// The UI pipelines, made one by one on first use. Making a pipeline compiles its shaders and the driver's machine code in
+/// `create_render_pipeline`; on the T480s (DX12) the twelve in a row took ~1.8 s, nearly all in the special shader's first
+/// pipeline, and the first menu frame waited for all of them. A frame asks for the ones it draws; a helper thread (`warm`) makes the rest in the
+/// background. Slot = `flat * 6 + blend mode` (modes 0..3 plain, 3..6 with a special shader; Mixture, Additive, None).
+pub(crate) struct UiPipes {
+    device: wgpu::Device,
+    layout: wgpu::PipelineLayout,
+    module: wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    slots: [std::sync::OnceLock<wgpu::RenderPipeline>; 12],
+}
+
+impl UiPipes {
+    /// The pipeline for `mode` (0..6), for a pass with the frame's depth attachment, or `flat` without one (a buffered
+    /// container's frame buffer). Makes it if no thread has; waits if another thread is making it right now.
+    pub fn get(&self, flat: bool, mode: usize) -> &wgpu::RenderPipeline {
+        let i = usize::from(flat) * 6 + mode;
+        self.slots[i].get_or_init(|| {
+            let t = std::time::Instant::now();
+            let p = self.make(flat, mode);
+            if std::env::var_os("OSU_RENDER_TRACE").is_some() {
+                println!("render-init: ui pipeline flat={flat} mode={mode} {:.1} ms on {:?}", t.elapsed().as_secs_f64() * 1000.0, std::thread::current().name());
+            }
+            p
+        })
+    }
+
+    /// Makes every pipeline not made yet. The special shader's first pipeline goes first: on the T480s (DX12, FXC) it took
+    /// 1.65 s where every other one took 1.4 - 3 ms, so it starts as early as possible while the main thread makes the cheap
+    /// ones it draws itself. Then the menu's, the Triangles intro's frame-buffer pair (flat Mixture and flat None), the rest.
+    pub fn warm(&self) {
+        for i in [3, 0, 1, 6, 8, 2, 4, 5, 7, 9, 10, 11] {
+            self.get(i >= 6, i % 6);
+        }
+    }
+
+    fn make(&self, flat: bool, mode: usize) -> wgpu::RenderPipeline {
+        let device = &self.device;
+        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm16x4, 3 => Unorm16x4, 4 => Unorm16x4, 5 => Unorm16x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32];
+        let buffers = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<UiInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs })];
+        // framework: BlendingParameters.Mixture and .Additive (source alpha; the alpha channel adds up).
+        let one = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        // BlendingParameters.None: source One, destination Zero in both colour and alpha (the quad replaces what is under it).
+        let replace = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
+        let (dst, name) = match mode % 3 {
+            0 => (wgpu::BlendFactor::OneMinusSrcAlpha, "mixture"),
+            1 => (wgpu::BlendFactor::One, "additive"),
+            _ => (wgpu::BlendFactor::Zero, "none"),
+        };
+        let blend = match dst {
+            wgpu::BlendFactor::Zero => wgpu::BlendState { color: replace, alpha: replace },
+            _ => wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: dst, operation: wgpu::BlendOperation::Add }, alpha: one },
+        };
+        let (entry, special) = if mode >= 3 { ("fs_main", " special") } else { ("fs_plain", "") };
+        let label = format!("ui {name}{special}{}", if flat { " flat" } else { "" });
+        let target = [Some(wgpu::ColorTargetState { format: self.format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })];
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(&label),
+            layout: Some(&self.layout),
+            vertex: wgpu::VertexState { module: &self.module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
+            primitive: wgpu::PrimitiveState::default(),
+            // The frame's render pass has a depth/stencil attachment (the slider passes); quads neither test nor write it.
+            depth_stencil: (!flat).then(|| wgpu::DepthStencilState {
+                format: crate::renderer::DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState { module: &self.module, entry_point: Some(entry), compilation_options: Default::default(), targets: &target }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
+
 pub(crate) struct UiGpu {
     pub atlas: UiAtlas,
     pages_bgl: wgpu::BindGroupLayout,
     masks_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     dummy_view: wgpu::TextureView,
-    /// `[Mixture, Additive]`, for a pass with the frame's depth attachment.
-    pub pipelines: [wgpu::RenderPipeline; 6],
-    /// The same without a depth attachment (a buffered container's frame buffer).
-    pub pipelines_flat: [wgpu::RenderPipeline; 6],
+    /// The twelve pipelines, each made the first time it is asked for (see `UiPipes`).
+    pub pipes: std::sync::Arc<UiPipes>,
     pass_bgl: wgpu::BindGroupLayout,
     /// `PassParams` slots (`builder::PASS_STRIDE` apart), read with a dynamic offset.
     pub pass_buf: GrowBuf,
@@ -78,49 +153,7 @@ impl UiGpu {
             label: Some("ui"),
             source: wgpu::ShaderSource::Wgsl(include_str!("ui.wgsl").into()),
         });
-        let attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm16x4, 3 => Unorm16x4, 4 => Unorm16x4, 5 => Unorm16x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32];
-        let buffers = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<UiInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &attrs })];
-        // framework: BlendingParameters.Mixture and .Additive (source alpha; the alpha channel adds up).
-        let one = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
-        // BlendingParameters.None: source One, destination Zero in both colour and alpha (the quad replaces what is under it).
-        let replace = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
-        let blend = |src: wgpu::BlendFactor, dst: wgpu::BlendFactor| match dst {
-            wgpu::BlendFactor::Zero => wgpu::BlendState { color: replace, alpha: replace },
-            _ => wgpu::BlendState { color: wgpu::BlendComponent { src_factor: src, dst_factor: dst, operation: wgpu::BlendOperation::Add }, alpha: one },
-        };
-        let make = |label: &'static str, dst: wgpu::BlendFactor, depth: bool, entry: &'static str| {
-            let target = [Some(wgpu::ColorTargetState { format, blend: Some(blend(wgpu::BlendFactor::SrcAlpha, dst)), write_mask: wgpu::ColorWrites::ALL })];
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
-                primitive: wgpu::PrimitiveState::default(),
-                // The frame's render pass has a depth/stencil attachment (the slider passes); quads neither test nor write it.
-                depth_stencil: depth.then(|| wgpu::DepthStencilState {
-                    format: crate::renderer::DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Always),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some(entry), compilation_options: Default::default(), targets: &target }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let all = |depth: bool| {
-            let (mix, add, none) = (wgpu::BlendFactor::OneMinusSrcAlpha, wgpu::BlendFactor::One, wgpu::BlendFactor::Zero);
-            [
-                make("ui mixture", mix, depth, "fs_plain"),
-                make("ui additive", add, depth, "fs_plain"),
-                make("ui none", none, depth, "fs_plain"),
-                make("ui mixture special", mix, depth, "fs_main"),
-                make("ui additive special", add, depth, "fs_main"),
-                make("ui none special", none, depth, "fs_main"),
-            ]
-        };
-        let (pipelines, pipelines_flat) = (all(true), all(false));
+        let pipes = std::sync::Arc::new(UiPipes { device: device.clone(), layout, module, format, slots: Default::default() });
         // framework: the texture sampler (linear, linear mipmaps, clamp), mip levels 0..MAX_MIPMAP_LEVELS.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("osu-render ui sampler"),
@@ -149,8 +182,7 @@ impl UiGpu {
             masks_bgl,
             sampler,
             dummy_view,
-            pipelines,
-            pipelines_flat,
+            pipes,
             pass_bgl,
             pass_buf: GrowBuf::new(device, "ui pass params", wgpu::BufferUsages::UNIFORM),
             pass_bg: None,
