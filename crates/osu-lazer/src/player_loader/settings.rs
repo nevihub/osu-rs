@@ -424,7 +424,7 @@ impl OffsetControl {
         self.global_offset_link_words = words.clone();
         let idle = env.provider.light2();
         // lazer: OsuColour.Yellow
-        let hover = hex_colour("ffdd55");
+        let hover = hex_colour("ffcc22");
         let hovered = Rc::new(Cell::new(false));
         let last_playback = env.playback.clone();
         let out = self.out.clone();

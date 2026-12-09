@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "note": "results screen after a play (target results, --results-flair, 1280x720): hover the RetryButton at 1000 ms (hover layer fades in over 500 ms OutQuint), click it at 1500 ms (click flash over 800 ms), then Escape at 2500 ms (Back; the oracle host has no OsuGame back handler, so its trace shows the Back action unhandled there)",
+  "events": [
+    {
+      "t": 1000,
+      "type": "move",
+      "to": "RetryButton"
+    },
+    {
+      "t": 1500,
+      "type": "click",
+      "button": "left"
+    },
+    {
+      "t": 2500,
+      "type": "key",
+      "key": "Escape"
+    }
+  ]
+}

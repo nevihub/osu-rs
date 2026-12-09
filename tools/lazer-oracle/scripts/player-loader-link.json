@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "note": "player loader (target player-loader, 1920x1080, --reference-score 205:8): hover the 'adjust the global offset' link of BeatmapOffsetControl at 1200 ms (centre of its first word in the settled pane) and click it at 1900 ms; the link words fade to the hover colour over 500 ms OutQuint. Then drag the Hitsound volume slider's nub (centre 1731,584 in the settled pane) to x=1850 at 2200-2400 ms",
+  "events": [
+    { "t": 1200, "type": "move", "x": 1642, "y": 900 },
+    { "t": 1900, "type": "click", "button": "left" },
+    { "t": 2150, "type": "move", "x": 1731, "y": 584 },
+    { "t": 2200, "type": "mouse_down", "button": "left" },
+    { "t": 2300, "type": "move", "x": 1850, "y": 584 },
+    { "t": 2400, "type": "mouse_up", "button": "left" }
+  ]
+}

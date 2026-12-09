@@ -496,10 +496,10 @@ fn global_offset_link_hover_click_and_offset_volume_controls_work() {
     assert!(!words.is_empty(), "link words should exist");
     let link_pos = s.tree.to_screen_space(words[0], s.tree.draw_size(words[0]) * 0.5);
 
-    // Idle colour is OverlayColourProvider.Light2; hovering fades all words to yellow (#ffdd55) over 500 ms.
+    // Idle colour is OverlayColourProvider.Light2; hovering fades all words to OsuColour.Yellow (#ffcc22) over 500 ms.
     let close_rgb = |a: osu_ui::Color4, b: osu_ui::Color4| (a.r - b.r).abs() < 0.02 && (a.g - b.g).abs() < 0.02 && (a.b - b.b).abs() < 0.02;
     let idle = osu_lazer::player_loader::widgets::PURPLE.light2();
-    let hover = osu_lazer::colour::from_hex("ffdd55");
+    let hover = osu_lazer::colour::from_hex("ffcc22");
     let col0 = s.tree.node(words[0]).colour.tl.0;
     assert!(close_rgb(col0, idle), "expected idle colour {idle:?}, got {col0:?}");
 
