@@ -1174,7 +1174,8 @@ mod tests {
             ..Settings::default()
         };
         let (m, _, frames) = model_for(&s);
-        assert!((m.master.get() - 0.3f32 as f64).abs() < 1e-9);
+        // the volume bindable carries lazer's config precision (0.01), so the panel holds 0.3 exactly, not the f32 widening
+        assert!((m.master.get() - 0.3).abs() < 1e-9);
         assert_eq!(m.key_right.borrow().label, "C");
         assert_eq!(frames.last(), Some(&FrameLimit::Fps(144)));
         assert_eq!(m.frame_limit.text(), "144 fps");

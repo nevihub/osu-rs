@@ -33,11 +33,17 @@ pub struct SliceConfig {
 }
 
 /// The values the oracle's panel shows: `Audio.VolumeTrack` 0.8, `DimLevel` 0.5, `AudioOffset` 12, the frame limiter Unlimited.
+/// The oracle host runs `OsuGameBase` without `OsuGame`'s 0.6 volume overrides, so its master and effect sliders stand at 1.0
+/// (the model's own defaults are the game's 0.6; the app fills its settings' values over them).
 pub fn oracle_model() -> Rc<SettingsModel> {
     let keys = (KeyChoice { scan: 0x2c, label: "Z".into() }, KeyChoice { scan: 0x2d, label: "X".into() });
     let m = Rc::new(SettingsModel::new(&["VSync", "2x refresh rate", "4x refresh rate", "8x refresh rate", "Basically unlimited"], &["Argon", "Argon Pro", "Triangles", "Classic", "Retro"], keys));
     m.frame_limit.set_default_index(1);
     m.frame_limit.set_silent(4);
+    m.master.set_silent(1.0);
+    m.master.set_default_value(1.0);
+    m.effects.set_silent(1.0);
+    m.effects.set_default_value(1.0);
     m.music.set_silent(0.8);
     m.dim.set_silent(0.5);
     m.offset.set_silent(12.0);

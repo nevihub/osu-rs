@@ -16,6 +16,7 @@ namespace LazerOracle
               song-select-probe -o <out.json>   (Panel.PulsatingBox flash intervals, personal best height, selection debounce, leaderboard scopes and song select strings)
               mod-probe     -o <out.json>   (System.Random streams and OsuPlayfield.BASE_SIZE.LengthFast, for the Random/Target Practice ports)
               settings-a    -o <out.json>   (the first half of the Settings overlay rows: caption, control, default, range/options from lazer's own config managers)
+              settings-b    -o <out.json>   (the settings overlay's second half: captions, controls, defaults, ranges, options, default key bindings)
               samples       <map.osu> [--mods HR+DT] -o <out.json>
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
@@ -151,6 +152,10 @@ namespace LazerOracle
 
                 case "intro-pick":
                     IntroPickCommand.Run(outPath());
+                    return 0;
+
+                case "settings-b":
+                    SettingsBCommand.Run(outPath());
                     return 0;
 
                 case "samples":

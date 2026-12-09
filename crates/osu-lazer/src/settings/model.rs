@@ -394,7 +394,7 @@ pub fn scaling_rows_enabled(mode: usize) -> (bool, bool) {
 
 /// The bindables of the settings overlay.
 pub struct SettingsModel {
-    /// `AudioManager.Volume`, `VolumeTrack`, `VolumeSample`: 0 to 1, precision 0.01 is not set by lazer (a `BindableDouble` with a range)
+    /// `AudioManager.Volume`, `VolumeTrack`, `VolumeSample` bound to the framework config: 0 to 1, precision 0.01, default 0.6
     pub master: Rc<Num>,
     pub music: Rc<Num>,
     pub effects: Rc<Num>,
@@ -508,11 +508,13 @@ impl SettingsModel {
             b.on_change(move |v| c.borrow_mut().push(SettingChange::Choice(key, v)));
             choices.insert(ch.key, b);
         }
-        // lazer: AudioManager's volume bindables are `BindableDouble(1) { MinValue = 0, MaxValue = 1 }` (precision: double epsilon)
+        // lazer: AudioManager's volume bindables bound to the framework config (`BindWith`, which copies its range and precision:
+        // 0 to 1, precision 0.01), whose defaults the game overrides to 0.6 (`OsuGame.GetFrameworkConfigDefaults`:
+        // VolumeUniversal/VolumeMusic/VolumeEffect). The host sets the player's values over these.
         SettingsModel {
-            master: num(1.0, 0.0, 1.0, 0.0, false, SettingChange::MasterVolume),
-            music: num(1.0, 0.0, 1.0, 0.0, false, SettingChange::MusicVolume),
-            effects: num(1.0, 0.0, 1.0, 0.0, false, SettingChange::EffectVolume),
+            master: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::MasterVolume),
+            music: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::MusicVolume),
+            effects: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::EffectVolume),
             // OsuConfigManager: `HitsoundVolume` (0.6, 0, 1, 0.01)
             hitsound: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::HitsoundVolume),
             // OsuConfigManager: `AudioOffset` (0, -500, 500), `DimLevel` (0.7, 0, 1, 0.01), `GameplayCursorSize` (1, 0.1f, 2f, 0.01f)

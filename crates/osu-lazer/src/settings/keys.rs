@@ -129,7 +129,8 @@ enum Block {
 const SECTIONS: &[(&str, &[(&str, Block)])] = &[
     ("Global", &[("General", Block::Fixed(GLOBAL_GENERAL)), ("Audio", Block::Fixed(GLOBAL_AUDIO)), ("Overlays", Block::Fixed(GLOBAL_OVERLAYS))]),
     ("Gameplay", &[("General", Block::Fixed(GAMEPLAY_GENERAL)), ("Replay", Block::Fixed(GAMEPLAY_REPLAY))]),
-    ("osu!", &[("Standard", Block::HitKeys)]),
+    // lazer: VariantBindingsSubsection's header is `GetVariantName(0)`, which is empty for osu!
+    ("osu!", &[("", Block::HitKeys)]),
     ("Song Select", &[("General", Block::Fixed(SONG_SELECT))]),
 ];
 
@@ -324,6 +325,36 @@ fn row(tree: &mut Tree, sx: &Sx, parent: NodeId, name: &str) -> NodeId {
     row
 }
 
+/// A read-only row of the panel: the action's name and its (readable) default bindings, or "None" when it has none.
+fn fixed_row(tree: &mut Tree, sx: &Sx, parent: NodeId, name: &str, bindings: &[&str]) {
+    let r = row(tree, sx, parent, name);
+    let shown_text = if bindings.is_empty() { "None".to_string() } else { bindings.join("   ") };
+    let t = text(tree, r, &shown_text, font(Typeface::Torus, 16.0, FontWeight::SemiBold));
+    anchor_origin(tree, t, Anchor::CENTRE_RIGHT);
+    tree.set_x(t, -40.0);
+    tree.set_colour(t, col(sx.p.content2()));
+}
+
+/// The panel's read-only rows as `(section, subsection, action name, readable default bindings)`, in panel order: the fixed rows
+/// and the Smoke row. The two hit keys are not here (their keys come from the model); tests compare this list with the oracle's
+/// default bindings (`settings-b`).
+pub fn read_only_rows() -> Vec<(&'static str, &'static str, &'static str, &'static [&'static str])> {
+    let mut out = Vec::new();
+    for (section, subsections) in SECTIONS {
+        for (sub, block) in *subsections {
+            match block {
+                Block::Fixed(rows) => {
+                    for (action, bindings) in *rows {
+                        out.push((*section, *sub, *action, *bindings));
+                    }
+                }
+                Block::HitKeys => out.push((*section, *sub, "Smoke", &["C"])),
+            }
+        }
+    }
+    out
+}
+
 pub fn build_key_panel(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent: NodeId, model: &Rc<SettingsModel>) -> KeyPanel {
     let root = named(tree, parent, "KeyBindingPanel");
     tree.set_relative_size_axes(root, Axes::BOTH);
@@ -383,23 +414,22 @@ pub fn build_key_panel(tree: &mut Tree, input: &mut InputManager, sx: &Sx, paren
         let head = text(tree, col_flow, section, font(Typeface::TorusAlternate, 24.0, FontWeight::SemiBold));
         tree.set_margin(head, pad(14.0, 0.0, 0.0, 0.0));
         for (sub, block) in *subsections {
-            let sub_head = text(tree, col_flow, sub, font(Typeface::Torus, 18.0, FontWeight::SemiBold));
-            tree.set_colour(sub_head, col(sx.p.light1()));
+            if !sub.is_empty() {
+                let sub_head = text(tree, col_flow, sub, font(Typeface::Torus, 18.0, FontWeight::SemiBold));
+                tree.set_colour(sub_head, col(sx.p.light1()));
+            }
             match block {
                 Block::Fixed(rows) => {
                     for (action, bindings) in *rows {
-                        let r = row(tree, sx, col_flow, action);
-                        let shown_text = if bindings.is_empty() { "None".to_string() } else { bindings.join("   ") };
-                        let t = text(tree, r, &shown_text, font(Typeface::Torus, 16.0, FontWeight::SemiBold));
-                        anchor_origin(tree, t, Anchor::CENTRE_RIGHT);
-                        tree.set_x(t, -40.0);
-                        tree.set_colour(t, col(sx.p.content2()));
+                        fixed_row(tree, sx, col_flow, action, bindings);
                     }
                 }
                 Block::HitKeys => {
                     for (side, label) in [(true, "Left button"), (false, "Right button")] {
                         hit_key_row(tree, input, sx, col_flow, model, &listening, &pending, side, label);
                     }
+                    // lazer: OsuAction.Smoke's default binding (read-only here, like the other rows)
+                    fixed_row(tree, sx, col_flow, "Smoke", &["C"]);
                 }
             }
         }
