@@ -600,6 +600,167 @@ mod tests {
         assert!(stars(&map_of_circles((0..500).map(|i| 1000 + i * 20)), &Mods::NOMOD).is_ok());
     }
 
+    fn obj(time: f64, x: f32, y: f32, kind: osu_core::HitObjectKind) -> osu_core::HitObject {
+        osu_core::HitObject {
+            start_time: time,
+            end_time: time,
+            position: osu_core::Vec2::new(x, y),
+            stack_height: 0,
+            scale: 1.0,
+            time_preempt: 0.0,
+            time_fade_in: 0.0,
+            new_combo: false,
+            combo_offset: 0,
+            combo_index: 0,
+            combo_index_with_offsets: 0,
+            index_in_combo: 0,
+            last_in_combo: false,
+            hit_windows: None,
+            kiai: false,
+            samples: Vec::new(),
+            kind,
+        }
+    }
+
+    fn circle_at(time: f64, x: f32, y: f32) -> osu_core::HitObject {
+        obj(time, x, y, osu_core::HitObjectKind::Circle)
+    }
+
+    fn plain_circle(time: f64) -> osu_core::HitObject {
+        circle_at(time, 256.0, 192.0)
+    }
+
+    fn slider_at(time: f64, x: f32, y: f32, repeat_count: i32) -> osu_core::HitObject {
+        obj(
+            time,
+            x,
+            y,
+            osu_core::HitObjectKind::Slider(osu_core::Slider {
+                path: osu_core::SliderPath::new(Vec::new(), None, true),
+                repeat_count,
+                slider_velocity_multiplier: 0.0,
+                generate_ticks: false,
+                tick_distance_multiplier: 0.0,
+                velocity: 0.0,
+                tick_distance: f64::INFINITY,
+                span_duration: 0.0,
+                start_time: time,
+                end_time: time,
+                end_position: osu_core::Vec2::new(x, y),
+                nested: Vec::new(),
+                node_samples: Vec::new(),
+                tail_samples: Vec::new(),
+                tick_sample: None,
+                sliding_samples: Vec::new(),
+            }),
+        )
+    }
+
+    /// Every limit of rosu-pp's `Beatmap::check_suspicion` (osu!standard) sat on exactly: the limit itself passes, one past it refuses.
+    /// `too_suspicious` is tested directly so the 500000-object limit costs no parse; `stars` above covers the same verdicts through a file.
+    #[test]
+    fn suspicion_limits_sit_exactly_on_rosu_pps_boundaries() {
+        // object count: 500000 passes, 500001 refuses (20 ms spacing: no density or length refusal can fire first or instead)
+        assert!(!too_suspicious(&(0..500_000).map(|i| plain_circle(i as f64 * 20.0)).collect::<Vec<_>>()), "exactly 500000 objects");
+        assert!(too_suspicious(&(0..=500_000).map(|i| plain_circle(i as f64 * 20.0)).collect::<Vec<_>>()), "500001 objects");
+        // length: a day exactly passes, a day and a millisecond refuses; fewer than two objects never refuse for length
+        assert!(!too_suspicious(&[plain_circle(0.0), plain_circle(86_400_000.0)]), "exactly one day");
+        assert!(too_suspicious(&[plain_circle(0.0), plain_circle(86_400_001.0)]), "one day and 1 ms");
+        assert!(!too_suspicious(&[plain_circle(1000.0), plain_circle(1000.0 + 86_400_000.0)]), "one day from a nonzero start");
+        assert!(too_suspicious(&[plain_circle(1000.0), plain_circle(1000.0 + 86_400_001.0)]), "one day and 1 ms from a nonzero start");
+        assert!(!too_suspicious(&[plain_circle(0.0)]), "one object");
+        assert!(!too_suspicious(&[]), "no objects");
+        // density per second: the 201st note inside 1000 ms refuses, at exactly 1000 ms it passes, and 200 notes at one instant pass (the look-ahead index itself)
+        let mut within_1s: Vec<_> = (0..200).map(|i| plain_circle(i as f64 * 4.0)).collect();
+        within_1s.push(plain_circle(999.0));
+        assert!(too_suspicious(&within_1s), "201 notes within 999 ms");
+        let mut at_1s_limit: Vec<_> = (0..200).map(|i| plain_circle(i as f64 * 4.0)).collect();
+        at_1s_limit.push(plain_circle(1000.0));
+        assert!(!too_suspicious(&at_1s_limit), "201 notes spanning exactly 1000 ms");
+        assert!(!too_suspicious(&(0..200).map(|_| plain_circle(0.0)).collect::<Vec<_>>()), "200 notes at one instant");
+        // density per ten seconds: the 501st note inside 10000 ms refuses (no 1 s window fires: 20 ms spacing), at exactly 10000 ms it passes, 500 notes pass by the look-ahead index
+        assert!(!too_suspicious(&(0..500).map(|i| plain_circle(i as f64 * 20.0)).collect::<Vec<_>>()), "500 notes 20 ms apart");
+        let mut within_10s: Vec<_> = (0..500).map(|i| plain_circle(i as f64 * 20.0)).collect();
+        within_10s.push(plain_circle(9999.0));
+        assert!(too_suspicious(&within_10s), "501 notes within 9999 ms");
+        assert!(!too_suspicious(&(0..=500).map(|i| plain_circle(i as f64 * 20.0)).collect::<Vec<_>>()), "501 notes spanning exactly 10000 ms");
+        // one slider far out with too many repeats is a red flag at once, on either axis and either side; exactly on the position limit it is not far
+        for (x, y) in [(10001.0, 0.0), (-10001.0, 0.0), (0.0, 10001.0), (0.0, -10001.0)] {
+            assert!(too_suspicious(&[slider_at(0.0, x, y, 1001)]), "red flag slider at ({x}, {y})");
+        }
+        for (x, y) in [(10000.0, 0.0), (-10000.0, 0.0), (0.0, 10000.0), (0.0, -10000.0)] {
+            assert!(!too_suspicious(&[slider_at(0.0, x, y, 1001)]), "slider exactly on the position limit at ({x}, {y})");
+        }
+        // far sliders without many repeats: 128 pass, the 129th refuses; sliders exactly on the limit never count
+        let far_sliders = |n: usize, x: f32, y: f32| (0..n).map(|i| slider_at(i as f64 * 100.0, x, y, 0)).collect::<Vec<_>>();
+        assert!(!too_suspicious(&far_sliders(128, 10001.0, 0.0)), "128 far sliders");
+        assert!(too_suspicious(&far_sliders(129, 10001.0, 0.0)), "129 far sliders");
+        assert!(too_suspicious(&far_sliders(129, 0.0, -10001.0)), "129 far sliders below");
+        assert!(!too_suspicious(&far_sliders(129, 10000.0, 0.0)), "129 sliders exactly on the limit");
+        let mut one_far = far_sliders(128, 10000.0, 0.0);
+        one_far.push(slider_at(12800.0, 10001.0, 0.0, 0));
+        assert!(!too_suspicious(&one_far), "128 on the limit and one past it");
+        // near sliders with too many repeats: 128 pass, the 129th refuses; exactly 1000 repeats is not too many
+        let repeated = |n: usize, repeats: i32| (0..n).map(|i| slider_at(i as f64 * 100.0, 256.0, 192.0, repeats)).collect::<Vec<_>>();
+        assert!(!too_suspicious(&repeated(128, 1001)), "128 sliders with 1001 repeats");
+        assert!(too_suspicious(&repeated(129, 1001)), "129 sliders with 1001 repeats");
+        assert!(!too_suspicious(&repeated(129, 1000)), "129 sliders with exactly 1000 repeats");
+        // both counters at the cutoff pass together; circles far out count for neither
+        let mut both_at_cutoff = far_sliders(128, 0.0, 10001.0);
+        both_at_cutoff.extend((0..128).map(|i| slider_at(12800.0 + i as f64 * 100.0, 256.0, 192.0, 1001)));
+        assert!(!too_suspicious(&both_at_cutoff), "128 far and 128 repeated sliders");
+        assert!(!too_suspicious(&(0..129).map(|i| circle_at(i as f64 * 100.0, 20000.0, 20000.0)).collect::<Vec<_>>()), "129 far circles");
+    }
+
+    /// `Mods::perf_score` carries the three flags lazers performance calculator reads from a score and no other test pins (the pp-mods
+    /// goldens are skipped by the mutation runs, and Autopilot's score flag changes nothing the difficulty side does not already).
+    #[test]
+    fn perf_score_carries_autopilot_blinds_and_score_v2() {
+        let ap = Mods { bits: 8192, ..Mods::NOMOD }.perf_score();
+        assert!(ap.autopilot && !ap.blinds && !ap.score_v2, "AP bits: {ap:?}");
+        let bl = Mods { blinds: true, ..Mods::NOMOD }.perf_score();
+        assert!(bl.blinds && !bl.autopilot && !bl.score_v2, "BL flag: {bl:?}");
+        let sv2 = Mods { score_v2: true, ..Mods::NOMOD }.perf_score();
+        assert!(sv2.score_v2 && !sv2.autopilot && !sv2.blinds, "SV2 flag: {sv2:?}");
+        let none = Mods::NOMOD.perf_score();
+        assert!(!none.autopilot && !none.blinds && !none.score_v2, "no mods: {none:?}");
+        assert!(!Mods { bits: 128, ..Mods::NOMOD }.perf_score().autopilot, "Relax is not Autopilot");
+        let mut coded = Mods::NOMOD;
+        coded.apply_code("AP", &[]).unwrap();
+        coded.apply_code("BL", &[]).unwrap();
+        coded.apply_code("SV2", &[]).unwrap();
+        let coded = coded.perf_score();
+        assert!(coded.autopilot && coded.blinds && coded.score_v2, "by code: {coded:?}");
+    }
+
+    /// AP, BL and SV2 change the pp where lazer changes it (oracle `pp-mods`, map `long_hard`: NM 401.65142073347357, BL
+    /// 1313.5044851657644, AP 146.8699112181267, CL 396.06181596590375; SV2 alone equals NM there, because lazer only reads SV2
+    /// with Classic slider accuracy or a legacy score, `OsuPerformanceCalculator`).
+    #[test]
+    fn autopilot_blinds_and_score_v2_change_the_pp_where_lazer_says_they_do() {
+        let Ok(bytes) = std::fs::read(map_dir().join("long_hard.osu")) else { return };
+        let perfect_pp = |mods: Mods| performance_breakdown(&bytes, &mods, &mods.perf_score()).unwrap().perfect.total;
+        let close = |got: f64, want: f64| (got - want).abs() <= 1e-9 * want.abs().max(1.0);
+        let nm = perfect_pp(Mods::NOMOD);
+        assert!(close(nm, 401.65142073347357), "NM perfect pp {nm}");
+        let bl = perfect_pp(Mods { blinds: true, ..Mods::NOMOD });
+        assert!(close(bl, 1313.5044851657644) && bl > nm, "BL perfect pp {bl} vs NM {nm}");
+        let ap = perfect_pp(Mods { bits: 8192, ..Mods::NOMOD });
+        assert!(close(ap, 146.8699112181267) && ap < nm, "AP perfect pp {ap} vs NM {nm}");
+        let sv2 = perfect_pp(Mods { score_v2: true, ..Mods::NOMOD });
+        assert!(close(sv2, nm), "SV2 alone changes no pp value in lazer's goldens: {sv2} vs NM {nm}");
+        let cl = perfect_pp(Mods { classic: true, ..Mods::NOMOD });
+        assert!(close(cl, 396.06181596590375), "CL perfect pp {cl}");
+        let sv2_cl = perfect_pp(Mods { classic: true, score_v2: true, ..Mods::NOMOD });
+        assert!(sv2_cl > cl + 1.0, "SV2 with Classic counts slider ends in accuracy again: CL {cl}, SV2+CL {sv2_cl}");
+        // the score-side AP flag alone zeroes the aim value (lazer: `OsuPerformanceCalculator` reads Autopilot from the score's mods);
+        // with AP the difficulty side zeroes the aim difficulty as well, which the golden above already pins
+        let ap_flags = Mods { bits: 8192, ..Mods::NOMOD }.perf_score();
+        let scored = performance_breakdown(&bytes, &Mods::NOMOD, &ap_flags).unwrap();
+        assert_eq!(scored.perfect.aim, 0.0, "AP score flag on a no-mod difficulty");
+        assert!(scored.perfect.total < nm, "AP score flag lowers the total: {} vs NM {nm}", scored.perfect.total);
+    }
+
     #[test]
     fn mods_are_read_from_codes_and_settings() {
         let mut m = Mods::NOMOD;

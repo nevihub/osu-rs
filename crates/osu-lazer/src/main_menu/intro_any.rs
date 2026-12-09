@@ -92,6 +92,14 @@ impl Intro {
         }
     }
 
+    /// The pictures this intro draws only late (the Triangles logo at `LOGO_1`): the host uploads them at attach, before the first frame.
+    pub fn prewarm_images(&self, tree: &Tree) -> Vec<osu_render::UiImage> {
+        match self {
+            Intro::Triangles(t) => t.prewarm_images(tree),
+            Intro::Circles { .. } | Intro::Welcome(_) => Vec::new(),
+        }
+    }
+
     /// The sequence's own node, when it has one apart from the logo.
     pub fn node(&self) -> Option<NodeId> {
         match self {

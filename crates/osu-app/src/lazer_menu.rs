@@ -694,6 +694,11 @@ impl LazerMenu {
         self.tree.update();
     }
 
+    /// The intro's late pictures (the Triangles logo's standalones), for the host to upload at attach before the first frame.
+    pub fn intro_prewarm_images(&self) -> Vec<osu_render::UiImage> {
+        self.intro.as_ref().map_or_else(Vec::new, |intro| intro.prewarm_images(&self.tree))
+    }
+
     pub fn draw_content(&mut self, scene: &mut Scene) {
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());

@@ -336,6 +336,13 @@ fn idle_main_menu_probe() {
     let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
     // like `main.rs` under Presentation=Lazer, and the skin index thread of `startup_probe`
     crate::lazer_settings::warm_up();
+    if let Some(dir) = crate::skin::asset_dir() {
+        osu_lazer::main_menu::events::Assets::warm_intro_logos(&dir);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !osu_lazer::main_menu::events::Assets::intro_logos_ready(&dir) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
     let warm = std::thread::spawn(|| drop(crate::lazer_db::skin_index()));
     menu.prebuild_lazer([1920.0, 1080.0]);
     let _ = warm.join();

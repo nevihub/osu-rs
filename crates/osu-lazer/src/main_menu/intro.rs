@@ -172,6 +172,15 @@ impl IntroTriangles {
         self.0.root
     }
 
+    /// The intro logo's pictures (the highlight and background standalones): the host uploads them at attach, so the frame the logo
+    /// first draws at [`LOGO_1`] does not pay their upload inside its render submit.
+    pub fn prewarm_images(&self, tree: &Tree) -> Vec<osu_render::UiImage> {
+        [self.0.highlight, self.0.background]
+            .into_iter()
+            .filter_map(|n| tree.node(n).sprite.as_ref().and_then(|s| s.texture.as_ref()).map(|t| t.image()))
+            .collect()
+    }
+
     /// The sequence's clock (`InterpolatingFramedClock`): milliseconds since the sequence started.
     pub fn set_time(&self, tree: &mut Tree, ms: f64) {
         self.0.time.set(ms);
@@ -443,6 +452,23 @@ mod flash_tests {
         assert!((flash_alpha(0, 0.0).unwrap() - 1.0).abs() < 1e-6);
         assert!((flash_alpha(1, 0.0).unwrap() - 0.25).abs() < 1e-6);
         assert_eq!(flash_alpha(2, 0.0), None);
+    }
+
+    /// The logo pictures the host uploads at attach, so the logo's first frame (`LOGO_1`) pays no upload: both standalones, two
+    /// different pictures (skipped without the lazer assets, as the intro tree tests skip).
+    #[test]
+    fn intro_logo_pictures_are_named_for_attach_upload() {
+        let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+        if !assets_dir.join("Fonts.Torus.Torus-Light.bin").exists() || !assets_dir.join("Textures.Intro.Triangles.logo-highlight.png").exists() {
+            return;
+        }
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let mut assets = Assets::load(&assets_dir);
+        let intro = IntroTriangles::build(&mut tree, root, &mut assets, &["RulesetOsu"]);
+        let images = intro.prewarm_images(&tree);
+        assert_eq!(images.len(), 2, "highlight and background");
+        assert_ne!(images[0], images[1], "two different logo pictures");
     }
 
     /// Dimmed fades with the same easing and length: at every time it is a quarter of Full, and it is gone after FLASH_LENGTH.

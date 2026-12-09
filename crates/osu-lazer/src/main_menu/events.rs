@@ -5,8 +5,11 @@ use osu_render::FontStore;
 use osu_ui::icons::IconStore;
 use osu_ui::{Texture, TextureStore};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// What the app does in answer to the main menu (the callbacks of lazer's `ButtonSystem` and `MainMenu`).
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +77,25 @@ pub struct Assets {
     dir: std::path::PathBuf,
 }
 
+/// Intro logo pixels decoded ahead of the menu build, keyed by (assets folder, texture name) and taken once by `oversized`.
+type IntroLogoCache = Mutex<HashMap<(std::path::PathBuf, String), (Vec<u8>, u32, u32)>>;
+
+static INTRO_LOGO_PIXELS: OnceLock<IntroLogoCache> = OnceLock::new();
+static INTRO_LOGO_WARMING: AtomicBool = AtomicBool::new(false);
+
+fn intro_logo_cache() -> &'static IntroLogoCache {
+    INTRO_LOGO_PIXELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// One oversized picture decoded to straight RGBA pixels: `Textures.<name>.png` in `dir`, as `oversized` has always read it.
+fn decode_png_rgba(dir: &Path, name: &str) -> Option<(Vec<u8>, u32, u32)> {
+    let file = format!("Textures.{}.png", name.replace('/', "."));
+    let bytes = std::fs::read(dir.join(file)).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some((img.into_raw(), w, h))
+}
+
 impl Assets {
     /// From the extracted resources in `assets` (`.assets/lazer`). Missing pictures are `None` where used: the drawable keeps its size and
     /// draws nothing.
@@ -88,17 +110,44 @@ impl Assets {
         }
     }
 
+    /// Starts decoding the Triangles intro logo's two pictures on a background thread, so the menu build pays no PNG decode
+    /// (the app calls this at process start, beside the settings warm-up, while the window and renderer are being made).
+    /// Once per process; until the thread lands in [`INTRO_LOGO_PIXELS`], `oversized` decodes inline exactly as it did before.
+    pub fn warm_intro_logos(dir: &Path) {
+        if INTRO_LOGO_WARMING.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let dir = dir.to_path_buf();
+        std::thread::Builder::new()
+            .name("intro-logo-decode".into())
+            .spawn(move || {
+                for name in ["Intro/Triangles/logo-highlight", "Intro/Triangles/logo-background"] {
+                    if let Some(px) = decode_png_rgba(&dir, name) {
+                        intro_logo_cache().lock().unwrap_or_else(|e| e.into_inner()).insert((dir.clone(), name.to_string()), px);
+                    }
+                }
+            })
+            .ok();
+    }
+
+    /// Whether both warmed intro logo pictures are decoded (tests and probes poll this instead of sleeping).
+    pub fn intro_logos_ready(dir: &Path) -> bool {
+        let cache = intro_logo_cache().lock().unwrap_or_else(|e| e.into_inner());
+        ["Intro/Triangles/logo-highlight", "Intro/Triangles/logo-background"]
+            .iter()
+            .all(|name| cache.contains_key(&(dir.to_path_buf(), name.to_string())))
+    }
+
     /// A texture the UI atlas cannot hold (more than 976 pixels on a side: `Menu/logo` is 1024 x 1024). The framework gives such a texture
     /// no atlas; osu-render gives it a texture of its own at the file's size.
     fn oversized(&self, name: &str, store: &str) -> Option<Texture> {
-        let file = format!("Textures.{}.png", name.replace('/', "."));
-        let bytes = std::fs::read(self.dir.join(file)).ok()?;
-        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
-        let (w, h) = img.dimensions();
+        // pixels decoded by the warm-up thread when it finished in time (taken once); the inline decode otherwise
+        let warmed = intro_logo_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&(self.dir.clone(), name.to_string()));
+        let (rgba, w, h) = warmed.or_else(|| decode_png_rgba(&self.dir, name))?;
         if w <= 976 && h <= 976 {
             return None;
         }
-        Texture::from_rgba(name, store, img.into_raw(), w, h, 2.0)
+        Texture::from_rgba(name, store, rgba, w, h, 2.0)
     }
 
     /// `LargeTextureStore.Get(name)` (`Intro/Triangles/logo-highlight`): a picture too big for the atlas, kept in lazer's `resources/large`
@@ -151,4 +200,30 @@ pub fn try_load_fonts(assets: &Path) -> Result<FontStore, String> {
     }
     *cache = Some((assets.to_path_buf(), fonts.downgrade()));
     Ok(fonts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The warm-up decode lands both intro logo pictures for `oversized` to take; a later build decodes inline and matches.
+    #[test]
+    fn warmed_intro_logo_pictures_serve_the_large_texture() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+        if !dir.join("Textures.Intro.Triangles.logo-highlight.png").exists() {
+            return;
+        }
+        Assets::warm_intro_logos(&dir);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !Assets::intro_logos_ready(&dir) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(Assets::intro_logos_ready(&dir), "the decode thread never finished");
+        let mut assets = Assets::load(&dir);
+        let warmed = assets.large_texture("Intro/Triangles/logo-highlight").expect("warmed logo-highlight");
+        let mut again = Assets::load(&dir);
+        let inlined = again.large_texture("Intro/Triangles/logo-highlight").expect("inline-decoded logo-highlight");
+        assert_eq!((warmed.width(), warmed.height()), (inlined.width(), inlined.height()), "warmed and inline pictures agree");
+        assert!(warmed.width() > 976 && warmed.height() > 976, "a standalone-sized picture: {}x{}", warmed.width(), warmed.height());
+    }
 }

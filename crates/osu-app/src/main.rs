@@ -94,6 +94,9 @@ fn run(mut args: args::Args) -> Result<(), String> {
     {
         osu_app::mod_presets::warm_up();
         osu_app::lazer_settings::warm_up();
+        if let Some(dir) = osu_app::skin::asset_dir() {
+            osu_lazer::main_menu::events::Assets::warm_intro_logos(&dir);
+        }
     }
     if args.words.is_empty() && args.osz.is_none() && args.osu.is_none() {
         // The song menu will open a window: start the GPU, the fonts and the skin pictures now, beside the library open.
