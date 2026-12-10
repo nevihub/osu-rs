@@ -173,6 +173,12 @@ impl FountainAudio {
         }
     }
 
+    /// Whether the loop sample is sounding (for tests).
+    #[cfg(test)]
+    pub(crate) fn loop_playing(&self) -> bool {
+        self.handle.is_some()
+    }
+
     pub(crate) fn stop_loop(&mut self, audio: &AudioEngine) {
         if let Some(handle) = self.handle.take() {
             audio.stop_loop(handle);

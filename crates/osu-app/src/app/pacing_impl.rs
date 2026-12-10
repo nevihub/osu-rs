@@ -53,4 +53,20 @@ impl App {
         el.set_control_flow(ControlFlow::Poll);
         w.request_redraw();
     }
+
+    /// The fountains' sounds while nothing is drawn: shoot/loop/fade/stop go on by audio time
+    /// (lazer: `KiaiGameplayFountains.Update` and `StarFountainSounds` on the gameplay clock), and a
+    /// paused play stops the loop at once (lazer: `PausableSkinnableSound.SamplePlaybackDisabledChanged`).
+    pub(super) fn tick_fountain_sounds_hidden(&mut self, t: f64) {
+        let Some(f) = self.lazer_field.as_mut() else { return };
+        if self.paused {
+            f.stop_fountain_sounds();
+        } else {
+            f.tick_fountain_sounds(&self.pf.map, t);
+        }
+        let sounds = f.take_fountain_sounds();
+        if !sounds.is_empty() && !self.args.mute {
+            self.fountain_audio.apply(&self.audio, &sounds);
+        }
+    }
 }

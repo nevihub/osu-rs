@@ -1396,3 +1396,63 @@ fn a_play_past_the_last_object_shows_no_greats_no_accuracy_no_full_combo() {
     assert_eq!(sm.accuracy, 0.0, "nothing judged: no accuracy to show, not a vacuous 100%");
     assert_eq!(crate::screens::rank_of(sm.accuracy, sm.miss, false), "D", "nothing judged: no S rank");
 }
+
+/// A minimised play's fountain loop must fade and stop by audio time, and a focus-loss pause while
+/// minimised must stop it at once: the fountains' sounds are Update on the gameplay clock, not Draw
+/// (lazer: `KiaiGameplayFountains.Update`, `StarFountainSounds.Play`, and `PausableSkinnableSound`
+/// stopping its loop while sample playback is disabled). Two kiai onsets 200 ms apart start the loop
+/// (the second `Play` within the 500 ms retrigger delay); it fades at +500 ms and stops at +1000 ms.
+#[test]
+fn a_minimised_fountain_loop_fades_stops_and_a_focus_pause_stops_it() {
+    let mut text = String::from("osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,2,0,100,1,0\n1000,500,4,2,0,100,0,1\n1100,500,4,2,0,100,0,0\n1200,500,4,2,0,100,0,1\n10000,500,4,2,0,100,0,0\n10100,500,4,2,0,100,0,1\n10200,500,4,2,0,100,0,0\n10300,500,4,2,0,100,0,1\n\n[HitObjects]\n");
+    for t in (1000..=20_000).step_by(500) {
+        text.push_str(&format!("256,192,{t},1,0,0:0:0:0:\n"));
+    }
+    let (mut app, _dev) = test_app_with_map(text.as_bytes());
+    assert!(app.pf.map.control_points.effect_point_at(1000.0).kiai, "kiai at 1000");
+    assert!(!app.pf.map.control_points.effect_point_at(1100.0).kiai, "kiai off at 1100");
+    assert!(app.pf.map.control_points.effect_point_at(10300.0).kiai, "kiai at 10300");
+    app.fountain_audio.load_for_skin(&app.audio, Some("Argon"));
+    let assets = crate::skin::asset_dir().expect("lazer assets");
+    let mut field = crate::lazer_field::LazerField::from_parts(crate::lazer_field::Parts::read(&assets).unwrap());
+    field.begin_play();
+    app.lazer_field = Some(field);
+    // One visible frame's fountain block (app.rs frame): update the field, then apply its sounds.
+    let drive_visible = |app: &mut App, t: f64| {
+        let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&app.pf, t, &app.input);
+        let in_break = app.pf.is_break_time(t);
+        let view = crate::lazer_field::FieldView { map: &app.pf.map, mesh_id_base: app.pf.slider_id_base(), t, window: [1280.0, 720.0], origin: [0.0, 0.0], cursor, left, right, in_break };
+        let f = app.lazer_field.as_mut().expect("field");
+        f.update(app.judge.as_mut(), &view);
+        if app.paused {
+            f.stop_fountain_sounds();
+        }
+        let sounds = f.take_fountain_sounds();
+        if !sounds.is_empty() {
+            app.fountain_audio.apply(&app.audio, &sounds);
+        }
+    };
+    for t in [1000.0, 1100.0, 1200.0] {
+        drive_visible(&mut app, t);
+    }
+    assert!(app.fountain_audio.loop_playing(), "the second kiai onset starts the loop while visible");
+    // Minimised: hidden frames at the 20 ms tick, audio time running to past the fade-stop (2200).
+    app.set_occluded(true);
+    for i in 0..=55 {
+        app.audio.seek(1220.0 + 20.0 * f64::from(i));
+        app.frame();
+    }
+    assert!(!app.fountain_audio.loop_playing(), "the fountain loop fades and stops while minimised");
+    // Shown again, a second loop starts; minimising and losing focus (which pauses) stops it at once.
+    app.set_occluded(false);
+    for t in [10_000.0, 10_100.0, 10_200.0, 10_300.0] {
+        drive_visible(&mut app, t);
+    }
+    assert!(app.fountain_audio.loop_playing(), "the loop sounds again while visible");
+    app.set_occluded(true);
+    app.audio.seek(10_400.0);
+    app.window_event(WindowEvent::Focused(false));
+    assert!(app.paused, "focus loss pauses the play");
+    app.frame();
+    assert!(!app.fountain_audio.loop_playing(), "a focus-loss pause while minimised stops the fountain loop");
+}

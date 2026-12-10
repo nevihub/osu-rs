@@ -2537,11 +2537,9 @@ impl App {
         }
         let mod_list = self.mod_list;
         let kind_now = self.menu_kind();
+        // Minimised or hidden: nothing is drawn (the play went on above); the fountains' sounds still do.
+        if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) { return self.tick_fountain_sounds_hidden(t) }
         let Some(host) = self.renderer.as_mut() else { return };
-        // Minimised or hidden: nothing can be drawn (the play itself went on above).
-        if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
-            return;
-        }
         let (w, h) = host.size();
         let ms = self.stats.ema_frame_ms;
         let info = HudInfo {

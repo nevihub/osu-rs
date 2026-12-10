@@ -423,6 +423,17 @@ impl LazerField {
         std::mem::take(&mut self.fountain_sounds)
     }
 
+    /// The fountains only, by the gameplay clock: the hidden update's slice of `update_for_player`.
+    /// lazer: `KiaiGameplayFountains.Update` runs in Update, not Draw, so a minimised play's
+    /// shoot/loop/fade/stop still go by audio time (the playfield itself is not advanced here).
+    pub fn tick_fountain_sounds(&mut self, map: &PlayableBeatmap, t: f64) {
+        if let Some(f) = self.built.as_mut().and_then(|b| b.fountains.as_mut()) {
+            let effect = map.control_points.effect_point_at(t);
+            f.update(&mut self.tree, t, effect.kiai, effect.time, t, crate::settings::star_fountains(), true);
+            self.fountain_sounds.extend(f.take_sounds());
+        }
+    }
+
     /// A pause: the fountains' loop stops (`PausableSkinnableSound`).
     pub fn stop_fountain_sounds(&mut self) {
         if let Some(f) = self.built.as_mut().and_then(|b| b.fountains.as_mut()) {
