@@ -146,6 +146,7 @@ pub fn apply_change_with_devices(
         SettingChange::ExclusiveAudio(v) => s.exclusive_audio = *v,
         SettingChange::StableRules(v) => s.stable_rules = *v,
         SettingChange::ShowPlayerLoader(v) => s.show_loader = *v,
+        SettingChange::FastMode(v) => s.fast_mode = *v,
         SettingChange::WindowMode(i) => {
             if let Some(m) = MODES.get(*i) {
                 s.display = *m;
@@ -341,6 +342,7 @@ pub fn load_model_with_devices(
     m.exclusive_audio.set_silent(s.exclusive_audio);
     m.stable_rules.set_silent(s.stable_rules);
     m.show_loader.set_silent(s.show_loader);
+    m.fast_mode.set_silent(s.fast_mode);
     m.window_mode.set_silent(index_of(&MODES, &s.display));
     sync_resolution_items(m, s.display, s);
     m.frame_limit.set_silent(index_of(frames, &s.frame_limit));
@@ -475,6 +477,7 @@ pub fn build_model_with_devices(
     model.exclusive_audio.set_default_value(d.exclusive_audio);
     model.stable_rules.set_default_value(d.stable_rules);
     model.show_loader.set_default_value(d.show_loader);
+    model.fast_mode.set_default_value(d.fast_mode);
     model.window_mode.set_default_index(index_of(&MODES, &d.display));
     model.frame_limit.set_default_index(index_of(frames, &d.frame_limit));
     model.skin.set_default_index(0);
@@ -1797,6 +1800,20 @@ mod tests {
         let mut s = s;
         assert!(apply_change_with_devices(&mut s, &SettingChange::OutputDevice(0), &[], &frames, &items));
         assert_eq!(s.output_device, None);
+    }
+
+    #[test]
+    fn fast_mode_check_box_defaults_off_and_applies() {
+        let frames = frame_choices(FrameLimit::VSync);
+        let mut s = Settings::default();
+        let m = build_model(&s, &[], &frames);
+        assert!(!m.fast_mode.get() && m.fast_mode.is_default(), "off by default, as the setting is");
+        assert!(apply_change(&mut s, &SettingChange::FastMode(true), &[], &frames));
+        assert!(s.fast_mode);
+        load_model(&m, &s, &[], &frames);
+        assert!(m.fast_mode.get());
+        assert!(apply_change(&mut s, &SettingChange::FastMode(false), &[], &frames));
+        assert!(!s.fast_mode);
     }
 
     #[test]

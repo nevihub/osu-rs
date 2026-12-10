@@ -812,8 +812,8 @@ impl Toolbar {
             return;
         }
         self.shown = true;
-        tree.apply_op(self.root, Op::MoveToY { y: 0.0, duration: TRANSITION_TIME, easing: Easing::OutQuint });
-        tree.apply_op(self.root, Op::FadeIn { duration: TRANSITION_TIME / 4.0, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::MoveToY { y: 0.0, duration: crate::fast_mode::duration(TRANSITION_TIME), easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::FadeIn { duration: crate::fast_mode::duration(TRANSITION_TIME / 4.0), easing: Easing::OutQuint });
     }
 
     /// lazer: Toolbar.PopOut
@@ -823,8 +823,8 @@ impl Toolbar {
         }
         self.shown = false;
         let h = tree.draw_size(self.root).y;
-        tree.apply_op(self.root, Op::MoveToY { y: -h, duration: TRANSITION_TIME, easing: Easing::OutQuint });
-        tree.apply_op(self.root, Op::FadeOut { duration: TRANSITION_TIME, easing: Easing::InQuint });
+        tree.apply_op(self.root, Op::MoveToY { y: -h, duration: crate::fast_mode::duration(TRANSITION_TIME), easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::FadeOut { duration: crate::fast_mode::duration(TRANSITION_TIME), easing: Easing::InQuint });
     }
 
     pub fn is_shown(&self) -> bool {

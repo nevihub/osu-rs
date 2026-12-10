@@ -335,7 +335,7 @@ impl SettingsPanel {
         self.shown = true;
         // lazer: SettingsPanel.PopInSampleName, PopInOutSampleBalance (OsuFocusedOverlayContainer plays it from PopIn)
         self.pop_samples.borrow_mut().push(("UI/settings-pop-in", -SFX_STEREO_STRENGTH));
-        tree.apply_op(self.root, Op::MoveToX { x: 0.0, duration: TRANSITION_MS, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::MoveToX { x: 0.0, duration: crate::fast_mode::duration(TRANSITION_MS), easing: Easing::OutQuint });
     }
 
     /// lazer: `SettingsOverlay.ShowAtControl<AudioOffsetAdjustControl>()`: clears search, opens the panel, and scrolls to Audio offset.
@@ -374,7 +374,7 @@ impl SettingsPanel {
         self.shown = false;
         self.pop_samples.borrow_mut().push(("UI/overlay-pop-out", -SFX_STEREO_STRENGTH));
         self.keys.hide(tree);
-        tree.apply_op(self.root, Op::MoveToX { x: -(PANEL_WIDTH + SIDEBAR_WIDTH), duration: TRANSITION_MS, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::MoveToX { x: -(PANEL_WIDTH + SIDEBAR_WIDTH), duration: crate::fast_mode::duration(TRANSITION_MS), easing: Easing::OutQuint });
     }
 
     /// Shown, or still sliding in or out.

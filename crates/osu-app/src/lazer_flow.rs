@@ -764,7 +764,7 @@ impl Flow {
             entered_at: now,
             stars: None,
             stars_sent: false,
-            stars_arrive_ms: STARS_ARRIVE_MS,
+            stars_arrive_ms: if config.fast { 0.0 } else { STARS_ARRIVE_MS },
             level: Level::new(1.0),
             ignore_user_settings: true,
             user_dim,
@@ -835,7 +835,8 @@ impl Flow {
                     _ => {}
                 }
             }
-            let end = now + 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION;
+            // Fast mode: the loader is gone at once, no exit fade is drawn out.
+            let end = now + if crate::settings::fast_mode() { 0.0 } else { 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION };
             self.exiting_loader = Some((run, end));
         }
     }
@@ -846,6 +847,11 @@ impl Flow {
     }
 
     pub fn retire_results(&mut self) {
+        // Fast mode: gone at once, no exit fade (as `drop_results` does for a quick restart).
+        if crate::settings::fast_mode() {
+            self.results = None;
+            return;
+        }
         // lazer: ResultsScreen.cs ResultsScreen.OnExiting
         if let Some(mut run) = self.results.take() {
             let now = run.stage.now();

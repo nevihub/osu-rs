@@ -267,13 +267,13 @@ impl KeyPanel {
         // lazer shows its key binding overlay above the settings; here the panel is a child of the content, so it moves to the end of the
         // children (drawn last) once it is wanted. (Hidden at the build it keeps the child index lazer's tree has.)
         tree.change_child_depth(self.root, -1.0);
-        tree.apply_op(self.root, Op::FadeIn { duration: 200.0, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::FadeIn { duration: crate::fast_mode::duration(200.0), easing: Easing::OutQuint });
     }
 
     pub fn hide(&self, tree: &mut Tree) {
         self.shown.set(false);
         self.cancel();
-        tree.apply_op(self.root, Op::FadeOut { duration: 200.0, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::FadeOut { duration: crate::fast_mode::duration(200.0), easing: Easing::OutQuint });
     }
 
     /// `ScrollContainer.UpdateAfterChildren` of the rows.

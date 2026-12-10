@@ -212,8 +212,8 @@ impl ResultsScreen {
             return;
         }
         self.entered = true;
-        env.out.push(ResultsEvent::Background { blur: BACKGROUND_BLUR, dim_gray: 0.5, duration: 250.0, easing: Easing::None });
-        tree.apply_op(self.bottom, Op::FadeTo { alpha: 1.0, duration: 250.0, easing: Easing::None });
+        env.out.push(ResultsEvent::Background { blur: BACKGROUND_BLUR, dim_gray: 0.5, duration: crate::fast_mode::duration(250.0), easing: Easing::None });
+        tree.apply_op(self.bottom, Op::FadeTo { alpha: 1.0, duration: crate::fast_mode::duration(250.0), easing: Easing::None });
         env.out.play(&mut *env.rep, "UI/overlay-pop-in", 1.0);
     }
 

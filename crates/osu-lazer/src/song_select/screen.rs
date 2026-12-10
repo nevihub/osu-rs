@@ -718,7 +718,7 @@ impl SongSelectScreen {
     pub fn transition(&mut self, tree: &mut Tree, arriving: bool, resuming: bool, focus_selected: bool) {
         // lazer: SongSelect.cs SongSelect.OnEntering / OnResuming / OnSuspending / OnExiting
         tree.set_always_present(self.root, true);
-        let duration = if arriving && !resuming { 0.0 } else { 300.0 };
+        let duration = crate::fast_mode::duration(if arriving && !resuming { 0.0 } else { 300.0 });
         let alpha = if arriving { Op::FadeIn { duration, easing: Easing::OutQuint } } else { Op::FadeOut { duration, easing: Easing::OutQuint } };
         tree.apply_op(self.root, alpha);
         self.view.visually_focus_selected = focus_selected;
@@ -733,8 +733,8 @@ impl SongSelectScreen {
             tree.set_alpha(details, 0.0);
         }
         let x = if arriving { 0.0 } else { -150.0 };
-        tree.apply_op(details, Op::MoveToX { x, duration: 600.0, easing: Easing::OutQuint });
-        let alpha = if arriving { Op::FadeIn { duration: 200.0, easing: Easing::In } } else { Op::FadeOut { duration: 200.0, easing: Easing::In } };
+        tree.apply_op(details, Op::MoveToX { x, duration: crate::fast_mode::duration(600.0), easing: Easing::OutQuint });
+        let alpha = if arriving { Op::FadeIn { duration: crate::fast_mode::duration(200.0), easing: Easing::In } } else { Op::FadeOut { duration: crate::fast_mode::duration(200.0), easing: Easing::In } };
         tree.apply_op(details, alpha);
     }
 

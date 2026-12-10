@@ -478,7 +478,7 @@ impl BeatmapListingOverlay {
             return;
         }
         self.shown = true;
-        tree.apply_op(self.root, Op::FadeIn { duration: FADE_MS, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::FadeIn { duration: crate::fast_mode::duration(FADE_MS), easing: Easing::OutQuint });
         if !self.searched_once {
             self.search_due = Some(self.now);
         }
@@ -489,7 +489,7 @@ impl BeatmapListingOverlay {
             return;
         }
         self.shown = false;
-        tree.apply_op(self.root, Op::FadeOut { duration: FADE_MS, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::FadeOut { duration: crate::fast_mode::duration(FADE_MS), easing: Easing::OutQuint });
     }
 
     // ---- the search box ----

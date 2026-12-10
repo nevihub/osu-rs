@@ -151,15 +151,15 @@ impl Popover {
 
     /// lazer: OsuPopover.PopIn
     fn pop_in(&mut self, tree: &mut Tree) {
-        tree.apply_op(self.root, Op::ScaleTo { scale: v2(1.0, 1.0), duration: SCALE_DURATION, easing: Easing::OutElasticHalf });
-        tree.apply_op(self.root, Op::FadeIn { duration: FADE_DURATION, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::ScaleTo { scale: v2(1.0, 1.0), duration: crate::fast_mode::duration(SCALE_DURATION), easing: Easing::OutElasticHalf });
+        tree.apply_op(self.root, Op::FadeIn { duration: crate::fast_mode::duration(FADE_DURATION), easing: Easing::OutQuint });
         self.was_opened = true;
     }
 
     /// lazer: OsuPopover.PopOut
     fn pop_out(&mut self, tree: &mut Tree) {
-        tree.apply_op(self.root, Op::ScaleTo { scale: v2(0.7, 0.7), duration: SCALE_DURATION, easing: Easing::OutQuint });
-        tree.apply_op(self.root, Op::FadeOut { duration: FADE_DURATION, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::ScaleTo { scale: v2(0.7, 0.7), duration: crate::fast_mode::duration(SCALE_DURATION), easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::FadeOut { duration: crate::fast_mode::duration(FADE_DURATION), easing: Easing::OutQuint });
     }
 
     /// Whether `PopIn` ran before (the pop out sample plays only then).

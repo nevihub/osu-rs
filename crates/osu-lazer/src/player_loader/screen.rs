@@ -346,11 +346,16 @@ impl PlayerLoaderScreen {
     /// The least time between `enter` and the play (gameplay's first frame) when everything is ready: the push check waits for
     /// `PlayerPushDelay`, then the push waits 500 ms, then one frame. The report quotes it.
     pub fn minimum_time(&self) -> f64 {
-        if self.config.skip_waiting {
+        if self.config.skip_waiting || self.config.fast {
             0.0
         } else {
             self.player_push_delay() + 500.0
         }
+    }
+
+    /// A loader duration under fast mode: 0 when `config.fast`, `ms` unchanged otherwise.
+    fn dur(&self, ms: f64) -> f64 {
+        if self.config.fast { 0.0 } else { ms }
     }
 
     pub fn take_events(&self) -> Vec<PlayerLoaderEvent> {
@@ -394,11 +399,11 @@ impl PlayerLoaderScreen {
         tree.apply_op(self.side, Op::MoveToX { x: dw, duration: 0.0, easing: Easing::None });
         tree.apply_op(self.content, Op::ScaleTo { scale: v2(0.7, 0.7), duration: 0.0, easing: Easing::None });
         // MetadataInfo.Delay(metadata_delay).FadeIn(500, OutQuint)
-        let s = tree.delay(self.metadata.root, 500.0);
-        tree.seq_append_op(s, Op::FadeIn { duration: 500.0, easing: Easing::OutQuint });
-        self.content_in(tree, now, 500.0 + 250.0);
-        // after an initial delay, start the debounced load check
-        self.push_check_at = Some(now + self.player_push_delay());
+        let s = tree.delay(self.metadata.root, self.dur(500.0));
+        tree.seq_append_op(s, Op::FadeIn { duration: self.dur(500.0), easing: Easing::OutQuint });
+        self.content_in(tree, now, self.dur(500.0 + 250.0));
+        // after an initial delay, start the debounced load check (fast mode: at once, no minimum display time)
+        self.push_check_at = Some(now + self.dur(self.player_push_delay()));
         // showMuteWarningIfNeeded, showBatteryWarningIfNeeded: notifications are not part of this client
     }
 
@@ -411,25 +416,25 @@ impl PlayerLoaderScreen {
             tree.set_colour(black, ColourInfo::from_color4(Color4::BLACK));
             tree.set_relative_size_axes(black, Axes::BOTH);
             tree.set_size(black, v2(1.0, 1.0));
-            let s = tree.delay(black, 50.0);
-            tree.seq_append_op(s, Op::FadeOut { duration: 5000.0, easing: Easing::OutQuint });
+            let s = tree.delay(black, self.dur(50.0));
+            tree.seq_append_op(s, Op::FadeOut { duration: self.dur(5000.0), easing: Easing::OutQuint });
             self.black_layer = Some(black);
             self.prepare_new_player();
-            let s = tree.delay(self.content, QUICK_RESTART_INITIAL_DELAY);
+            let s = tree.delay(self.content, self.dur(QUICK_RESTART_INITIAL_DELAY));
             let s = tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 0.0, easing: Easing::None });
-            tree.seq_append_op(s, Op::FadeInFromZero { duration: 500.0, easing: Easing::OutQuint });
+            tree.seq_append_op(s, Op::FadeInFromZero { duration: self.dur(500.0), easing: Easing::OutQuint });
         } else {
-            tree.apply_op(self.content, Op::FadeInFromZero { duration: 500.0, easing: Easing::OutQuint });
+            tree.apply_op(self.content, Op::FadeInFromZero { duration: self.dur(500.0), easing: Easing::OutQuint });
             let s = tree.apply_op(self.content, Op::ScaleTo { scale: v2(0.7, 0.7), duration: 0.0, easing: Easing::None });
-            let s = tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 650.0, easing: Easing::OutQuint });
+            let s = tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: self.dur(650.0), easing: Easing::OutQuint });
             let _ = s;
-            // `.Then().Schedule(prepareNewPlayer)`
-            self.scheduled.push((now + 650.0, Task::PrepareNewPlayer));
+            // `.Then().Schedule(prepareNewPlayer)` (fast mode: now, after the instant scale-in)
+            self.scheduled.push((now + self.dur(650.0), Task::PrepareNewPlayer));
             // using (BeginDelayedSequence(delayBeforeSideDisplays))
             for n in [self.side, self.disclaimers] {
                 let s = tree.delay(n, delay_before_side_displays);
-                let s = tree.seq_append_op(s, Op::FadeInFromZero { duration: 500.0, easing: Easing::Out });
-                tree.seq_append_op(s, Op::MoveToX { x: 0.0, duration: 500.0, easing: Easing::OutQuint });
+                let s = tree.seq_append_op(s, Op::FadeInFromZero { duration: self.dur(500.0), easing: Easing::Out });
+                tree.seq_append_op(s, Op::MoveToX { x: 0.0, duration: self.dur(500.0), easing: Easing::OutQuint });
             }
         }
         // AddRangeInternal(lowPassFilter, highPassFilter): two `AudioFilter` components
@@ -439,20 +444,20 @@ impl PlayerLoaderScreen {
             self.filters.borrow_mut().push(f);
         }
         // lazer: PlayerLoader.contentIn: lowPassFilter.CutoffTo(1000, 650, Easing.OutQuint)
-        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::LowPass { cutoff: 1000, duration: 650.0, easing: Easing::OutQuint }));
+        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::LowPass { cutoff: 1000, duration: self.dur(650.0), easing: Easing::OutQuint }));
         // highPassFilter.CutoffTo(300).Then().CutoffTo(0, 1250)
         self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::HighPass { cutoff: 300, duration: 0.0, easing: Easing::None }));
-        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::ThenHighPass { cutoff: 0, duration: 1250.0, easing: Easing::None }));
+        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::ThenHighPass { cutoff: 0, duration: self.dur(1250.0), easing: Easing::None }));
         // ApplyToBackground(b => b.FadeColour(Color4.White, 800, Easing.OutQuint))
-        self.out.push(PlayerLoaderEvent::Background(BackgroundRequest::Brightness { value: 1.0, duration: 800.0, easing: Easing::OutQuint }));
+        self.out.push(PlayerLoaderEvent::Background(BackgroundRequest::Brightness { value: 1.0, duration: self.dur(800.0), easing: Easing::OutQuint }));
     }
 
     /// `ContentOut`
     fn content_out(&mut self, tree: &mut Tree) {
         // logoTracking?.Dispose()
         self.stop_tracking();
-        tree.apply_op(self.content, Op::ScaleTo { scale: v2(0.7, 0.7), duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
-        let s = tree.apply_op(self.content, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::OutQuint });
+        tree.apply_op(self.content, Op::ScaleTo { scale: v2(0.7, 0.7), duration: self.dur(CONTENT_OUT_DURATION * 2.0), easing: Easing::OutQuint });
+        let s = tree.apply_op(self.content, Op::FadeOut { duration: self.dur(CONTENT_OUT_DURATION), easing: Easing::OutQuint });
         // OnComplete: the filters are removed (`RemoveAndDisposeImmediately`)
         let filters = self.filters.clone();
         let out = self.out.clone();
@@ -463,13 +468,13 @@ impl PlayerLoaderScreen {
             out.push(PlayerLoaderEvent::Filters(LoaderFilter::Remove));
         });
         let dw = super::settings::CONTAINER_WIDTH + PADDING * 2.0;
-        tree.apply_op(self.disclaimers, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::Out });
-        tree.apply_op(self.disclaimers, Op::MoveToX { x: -dw, duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
-        tree.apply_op(self.side, Op::FadeOut { duration: CONTENT_OUT_DURATION, easing: Easing::OutQuint });
-        tree.apply_op(self.side, Op::MoveToX { x: dw, duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
+        tree.apply_op(self.disclaimers, Op::FadeOut { duration: self.dur(CONTENT_OUT_DURATION), easing: Easing::Out });
+        tree.apply_op(self.disclaimers, Op::MoveToX { x: -dw, duration: self.dur(CONTENT_OUT_DURATION * 2.0), easing: Easing::OutQuint });
+        tree.apply_op(self.side, Op::FadeOut { duration: self.dur(CONTENT_OUT_DURATION), easing: Easing::OutQuint });
+        tree.apply_op(self.side, Op::MoveToX { x: dw, duration: self.dur(CONTENT_OUT_DURATION * 2.0), easing: Easing::OutQuint });
         // lowPassFilter?.CutoffTo(AudioFilter.MAX_LOWPASS_CUTOFF, CONTENT_OUT_DURATION); highPassFilter?.CutoffTo(0, CONTENT_OUT_DURATION)
-        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::LowPass { cutoff: MAX_LOWPASS_CUTOFF, duration: CONTENT_OUT_DURATION, easing: Easing::None }));
-        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::HighPass { cutoff: 0, duration: CONTENT_OUT_DURATION, easing: Easing::None }));
+        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::LowPass { cutoff: MAX_LOWPASS_CUTOFF, duration: self.dur(CONTENT_OUT_DURATION), easing: Easing::None }));
+        self.out.push(PlayerLoaderEvent::Filters(LoaderFilter::HighPass { cutoff: 0, duration: self.dur(CONTENT_OUT_DURATION), easing: Easing::None }));
     }
 
     /// `OnExiting`: the screen leaves (Back, or a play that failed to load).
@@ -480,12 +485,12 @@ impl PlayerLoaderScreen {
         self.cancel_load();
         self.content_out(tree);
         if let Some(b) = self.black_layer.take() {
-            tree.apply_op(b, Op::FadeOut { duration: 100.0, easing: Easing::OutQuint });
+            tree.apply_op(b, Op::FadeOut { duration: self.dur(100.0), easing: Easing::OutQuint });
         }
         // lazer: PlayerLoader.cs PlayerLoader.OnExiting
         tree.set_always_present(self.root, true);
         // `this.Delay(CONTENT_OUT_DURATION).FadeOut()`
-        let s = tree.delay(self.root, CONTENT_OUT_DURATION);
+        let s = tree.delay(self.root, self.dur(CONTENT_OUT_DURATION));
         tree.seq_append_op(s, Op::FadeOut { duration: 0.0, easing: Easing::None });
         self.set_brightness_reduction(false);
         // `Beatmap.Value.Track.RemoveAdjustment(AdjustableProperty.Volume, volumeAdjustment)`
@@ -510,7 +515,7 @@ impl PlayerLoaderScreen {
     /// `OnSuspending`: the play is pushed on top.
     fn suspend(&mut self, tree: &mut Tree) {
         if let Some(b) = self.black_layer.take() {
-            tree.apply_op(b, Op::FadeOut { duration: 500.0, easing: Easing::OutQuint });
+            tree.apply_op(b, Op::FadeOut { duration: self.dur(500.0), easing: Easing::OutQuint });
             tree.expire(b, false);
         }
         self.set_brightness_reduction(false);
@@ -549,20 +554,20 @@ impl PlayerLoaderScreen {
     pub fn logo_arriving(&mut self, tree: &mut Tree, logo: &OsuLogo, resuming: bool, now: f64) {
         self.logo = Some(logo.clone());
         let ln = logo.node();
-        let duration = 300.0;
+        let duration = self.dur(300.0);
         if !resuming {
             tree.apply_op(ln, Op::MoveTo { position: v2(0.5, 0.5), duration, easing: Easing::OutQuint });
         }
         tree.apply_op(ln, Op::ScaleTo { scale: v2(0.15, 0.15), duration, easing: Easing::OutQuint });
         if self.quick_restart {
-            let s = tree.delay(ln, QUICK_RESTART_INITIAL_DELAY);
-            tree.seq_append_op(s, Op::FadeIn { duration: 350.0, easing: Easing::None });
+            let s = tree.delay(ln, self.dur(QUICK_RESTART_INITIAL_DELAY));
+            tree.seq_append_op(s, Op::FadeIn { duration: self.dur(350.0), easing: Easing::None });
         } else {
-            tree.apply_op(ln, Op::FadeIn { duration: 350.0, easing: Easing::None });
+            tree.apply_op(ln, Op::FadeIn { duration: self.dur(350.0), easing: Easing::None });
         }
         // Scheduler.AddDelayed(() => logoTracking = content.StartTracking(logo, resuming ? 0 : 500, InOutExpo), resuming ? 0 : 250)
-        let at = now + if resuming { 0.0 } else { 250.0 };
-        self.pending_tracking = Some((at, if resuming { 0.0 } else { 500.0 }));
+        let at = now + self.dur(if resuming { 0.0 } else { 250.0 });
+        self.pending_tracking = Some((at, self.dur(if resuming { 0.0 } else { 500.0 })));
     }
 
     /// `LogoSuspending` / `LogoExiting`
@@ -570,9 +575,9 @@ impl PlayerLoaderScreen {
         self.stop_tracking();
         if let (true, Some(logo)) = (suspending, self.logo.as_ref()) {
             let ln = logo.node();
-            tree.apply_op(ln, Op::FadeOut { duration: CONTENT_OUT_DURATION / 2.0, easing: Easing::OutQuint });
+            tree.apply_op(ln, Op::FadeOut { duration: self.dur(CONTENT_OUT_DURATION / 2.0), easing: Easing::OutQuint });
             let s = tree.node(ln).scale;
-            tree.apply_op(ln, Op::ScaleTo { scale: s * 0.8, duration: CONTENT_OUT_DURATION * 2.0, easing: Easing::OutQuint });
+            tree.apply_op(ln, Op::ScaleTo { scale: s * 0.8, duration: self.dur(CONTENT_OUT_DURATION * 2.0), easing: Easing::OutQuint });
         }
         self.logo = None;
     }
@@ -665,8 +670,8 @@ impl PlayerLoaderScreen {
         let ready_for_push = !self.consumed
             // don't push unless the player is completely loaded
             && self.player == PlayerState::Ready
-            // don't push unless the player is ready to start gameplay
-            && self.ready_for_gameplay(input, host, now);
+            // don't push unless the player is ready to start gameplay (fast mode: as soon as it is loaded)
+            && (self.config.fast || self.ready_for_gameplay(input, host, now));
         if !ready_for_push {
             // as the pushDebounce below has a delay, we need to keep checking and cancel a future debounce if we become unready
             self.cancel_load();
@@ -677,7 +682,8 @@ impl PlayerLoaderScreen {
             return;
         }
         // When a quick restart is activated, the metadata content will display some time later if it's taking too long.
-        let delay = if self.quick_restart && tree.node(self.content).alpha == 0.0 { 0.0 } else { 500.0 };
+        // Fast mode: no wait at all, the play is pushed the frame it is ready.
+        let delay = if self.config.fast || self.quick_restart && tree.node(self.content).alpha == 0.0 { 0.0 } else { 500.0 };
         self.scheduled_push = Some(now + delay);
         self.scheduled.push((now + delay, Task::PushPlayer));
     }
@@ -848,7 +854,7 @@ impl PlayerLoaderScreen {
         self.consumed = true;
         self.content_out(tree);
         // `this.TransformBindableTo(volumeAdjustment, 0, CONTENT_OUT_DURATION, Easing.OutCubic)`
-        self.out.push(PlayerLoaderEvent::TrackVolume { value: 0.0, duration: CONTENT_OUT_DURATION, easing: Easing::OutCubic });
+        self.out.push(PlayerLoaderEvent::TrackVolume { value: 0.0, duration: self.dur(CONTENT_OUT_DURATION), easing: Easing::OutCubic });
         // `pushSequence.Schedule(push)`: the next update
         self.push_next_frame = true;
     }
@@ -930,5 +936,62 @@ mod transition_tests {
         tree.set_clock_time(ClockId(0), 300.0);
         tree.update();
         assert_eq!(tree.node(loader.root).alpha, 0.0);
+    }
+
+    /// Drives a loader entered at 0: returns the time its `Ready` event arrives (the play is pushed), with the
+    /// play marked loaded the moment the loader asks for it. `None` if no push happens by `until`.
+    fn push_time(config: LoaderConfig, until: f64) -> Option<f64> {
+        let mut tree = Tree::new();
+        let mut input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let mut loader = PlayerLoaderScreen::build(&mut tree, &mut input, root, Path::new(""), &LoaderBeatmap::default(), &LoaderSettings::default(), config, None, 1366.0);
+        let host = LoaderInput::default();
+        let beat = BeatSource::default();
+        let mut rep = crate::report::Pending::default();
+        loader.enter(&mut tree, 0.0);
+        // the frames at 0, then every 50 ms: the play loads the moment it is asked for
+        let mut t = 0.0;
+        loop {
+            // several updates at the same time: prepare, schedule the push and push run in successive frames
+            for _ in 0..4 {
+                tree.set_clock_time(ClockId(0), t);
+                loader.update(&mut tree, &input, &host, &beat, &mut rep, t);
+                tree.update();
+                let events = loader.take_events();
+                if events.iter().any(|e| matches!(e, PlayerLoaderEvent::PreparePlayer { .. })) {
+                    loader.player_loaded(&mut tree);
+                }
+                if events.iter().any(|e| matches!(e, PlayerLoaderEvent::Ready)) {
+                    return Some(t);
+                }
+            }
+            if t >= until {
+                return None;
+            }
+            t += 50.0;
+        }
+    }
+
+    #[test]
+    fn fast_mode_pushes_the_play_as_soon_as_it_is_loaded() {
+        // off: the loader holds for its push delay and the 500 ms push wait, as lazer does
+        let normal = push_time(LoaderConfig::default(), 10_000.0).expect("the normal loader pushes eventually");
+        assert!(normal >= 1800.0, "normal loader pushed at {normal} ms, before its minimum display time");
+        // on: asked for at once and pushed in the first frames, with no minimum display time
+        let fast = push_time(LoaderConfig { fast: true, ..LoaderConfig::default() }, 10_000.0).expect("the fast loader pushes");
+        assert_eq!(fast, 0.0, "fast loader held the play until {fast} ms");
+    }
+
+    #[test]
+    fn fast_mode_has_no_minimum_display_time() {
+        let build = |config: LoaderConfig| {
+            let mut tree = Tree::new();
+            let mut input = InputManager::new();
+            let root = tree.root();
+            PlayerLoaderScreen::build(&mut tree, &mut input, root, Path::new(""), &LoaderBeatmap::default(), &LoaderSettings::default(), config, None, 1366.0)
+        };
+        assert!(build(LoaderConfig::default()).minimum_time() > 0.0);
+        assert_eq!(build(LoaderConfig { fast: true, ..LoaderConfig::default() }).minimum_time(), 0.0);
     }
 }

@@ -179,6 +179,8 @@ pub enum SettingChange {
     ExclusiveAudio(bool),
     StableRules(bool),
     ShowPlayerLoader(bool),
+    /// osu-rs's own fast mode (no lazer counterpart; shown only with `app_extras`).
+    FastMode(bool),
     /// The index into [`SettingsModel::window_mode`]'s items.
     WindowMode(usize),
     /// lazer: `LayoutSettings`' resolution dropdowns (`FrameworkSetting.WindowedSize` / `SizeFullscreen`):
@@ -418,6 +420,7 @@ pub struct SettingsModel {
     pub exclusive_audio: Rc<Flag>,
     pub stable_rules: Rc<Flag>,
     pub show_loader: Rc<Flag>,
+    pub fast_mode: Rc<Flag>,
     pub window_mode: Rc<Choice>,
     /// lazer: `LayoutSettings`' `ResolutionDropdown`s: one row here (the host swaps the items with the screen
     /// mode: the windowed sizes, or "Default" plus the display's modes in fullscreen). Empty until the host
@@ -540,6 +543,7 @@ impl SettingsModel {
             exclusive_audio: flag(false, SettingChange::ExclusiveAudio),
             stable_rules: flag(true, SettingChange::StableRules),
             show_loader: flag(true, SettingChange::ShowPlayerLoader),
+            fast_mode: flag(false, SettingChange::FastMode),
             window_mode: choice(&["Windowed", "Borderless", "Fullscreen"], 0, 0, SettingChange::WindowMode),
             resolution: {
                 let r = Choice::new(&[], 0, 0);

@@ -165,7 +165,7 @@ impl GameplayMenuOverlay {
 
     /// lazer: GameplayMenuOverlay.PopIn
     fn pop_in(&self, tree: &mut Tree, rep: &mut dyn Reporter) {
-        tree.apply_op(self.i.node, Op::FadeIn { duration: TRANSITION_DURATION, easing: Easing::In });
+        tree.apply_op(self.i.node, Op::FadeIn { duration: crate::fast_mode::duration(TRANSITION_DURATION), easing: Easing::In });
         self.update_info_text(tree);
         // startPauseLoop: pauseLoop.VolumeTo(targetVolume, ...); pauseLoop.Play()
         let mut p = SamplePlay::new("Gameplay/pause-loop");
@@ -178,12 +178,12 @@ impl GameplayMenuOverlay {
 
     /// lazer: GameplayMenuOverlay.PopOut
     fn pop_out(&self, tree: &mut Tree) {
-        tree.apply_op(self.i.node, Op::FadeOut { duration: TRANSITION_DURATION, easing: Easing::In });
+        tree.apply_op(self.i.node, Op::FadeOut { duration: crate::fast_mode::duration(TRANSITION_DURATION), easing: Easing::In });
         // stopPauseLoop: pauseLoop.VolumeTo(targetVolume, 200, OutQuad).Finally(_ => pauseLoop.Stop())
         // shortcut: the volume has no drawable member here; the transform that matters is its end, modelled as an alpha transform of the
         // sound node to its current value (1). Finally also fires on abort: not modelled, nothing aborts it in the slice.
         let alpha = tree.node(self.i.pause_loop.node).alpha;
-        let s = tree.apply_op(self.i.pause_loop.node, Op::FadeTo { alpha, duration: TRANSITION_DURATION, easing: Easing::OutQuad });
+        let s = tree.apply_op(self.i.pause_loop.node, Op::FadeTo { alpha, duration: crate::fast_mode::duration(TRANSITION_DURATION), easing: Easing::OutQuad });
         let me = self.clone();
         tree.seq_on_complete(s, move |tree, _| {
             me.i.pause_loop_playing.set(false);
@@ -492,4 +492,40 @@ fn add_menu_overlay(
         }),
     );
     overlay
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::report::Pending;
+
+    fn shown_alpha(fast: bool) -> f32 {
+        crate::fast_mode::set(fast);
+        let mut tree = Tree::new();
+        let mut input = InputManager::new();
+        let root = tree.root();
+        let overlay = add_pause_overlay(
+            &mut tree,
+            &mut input,
+            root,
+            MenuActions { on_resume: Some(Box::new(|_, _| {})), on_retry: Some(Box::new(|_, _| {})), on_quit: Some(Box::new(|_, _| {})), footer_icon: None },
+            Rc::default(),
+            || PlayInfo { progress: None, accuracy: None },
+        );
+        let mut rep = Pending::default();
+        overlay.load_complete(&mut tree, &mut rep);
+        overlay.show(&mut tree, &mut rep);
+        tree.set_clock_time(ClockId(0), 0.0);
+        tree.update();
+        tree.node(overlay.node()).alpha
+    }
+
+    #[test]
+    fn fast_mode_pops_the_pause_overlay_in_at_once() {
+        // off: the 200 ms pop-in has barely begun at t=0
+        assert!(shown_alpha(false) < 1.0);
+        // on: fully shown at once
+        assert_eq!(shown_alpha(true), 1.0);
+        crate::fast_mode::set(false);
+    }
 }

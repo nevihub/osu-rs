@@ -230,6 +230,9 @@ pub struct Settings {
     /// Presentation=Lazer: song select hands over to lazer's player loader (holds about 2.3 s) before the play. Off: the play starts as soon
     /// as it is loaded (default on, as lazer). Instant restarts never go through the loader.
     pub show_loader: bool,
+    /// osu-rs's own (user decision 2026-12-09): skip the intro, and make screen changes, song select, overlays, the
+    /// player loader's wait and the results count-up instant. Gameplay is unchanged. Default off.
+    pub fast_mode: bool,
     /// The main menu's and song select's cursor size, 1.0 = as drawn (lazer: `MenuCursorSize`, 0.5 to 2).
     pub menu_cursor_size: f32,
     /// lazer: `UIScale` (default 1, 0.8 to 1.6): the scaling container of the whole game (`osu_lazer::ui_scale`).
@@ -395,6 +398,7 @@ impl Default for Settings {
             controls: Controls::Lazer,
             stable_rules: true,
             show_loader: true,
+            fast_mode: false,
             menu_cursor_size: 1.0,
             hold_delay: 200.0,
             ui_scale: 1.0,
@@ -512,6 +516,7 @@ impl Settings {
             "controls": self.controls.name(),
             "stable_rules": self.stable_rules,
             "show_player_loader": self.show_loader,
+            "fast_mode": self.fast_mode,
             "menu_cursor_size": self.menu_cursor_size,
             "ui_hold_activation_delay": self.hold_delay,
             "ui_scale": self.ui_scale,
@@ -668,6 +673,9 @@ impl Settings {
         }
         if let Some(b) = v.get("show_player_loader").and_then(Value::as_bool) {
             s.show_loader = b;
+        }
+        if let Some(b) = v.get("fast_mode").and_then(Value::as_bool) {
+            s.fast_mode = b;
         }
         if let Some(x) = f("menu_cursor_size") {
             s.menu_cursor_size = clamp(x, 0.5, 2.0) as f32;
@@ -1127,6 +1135,8 @@ static LIGHTEN: AtomicBool = AtomicBool::new(true);
 static PRESENTATION: AtomicU8 = AtomicU8::new(0);
 static CONTROLS: AtomicU8 = AtomicU8::new(0);
 static STABLE_RULES: AtomicBool = AtomicBool::new(true);
+/// Fast mode (osu-rs's own): read by the menu screens and the play's entry/exit at once.
+static FAST_MODE: AtomicBool = AtomicBool::new(false);
 /// The menu settings that screens read every frame (or per sound): menu cursor size (f32 bits), hold delay (f64 bits), and the flags.
 static MENU_CURSOR: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
@@ -1190,6 +1200,8 @@ fn publish(s: &Settings) {
     PRESENTATION.store(s.presentation.bits(), Ordering::Relaxed);
     CONTROLS.store(s.controls.bits(), Ordering::Relaxed);
     STABLE_RULES.store(s.stable_rules, Ordering::Relaxed);
+    FAST_MODE.store(s.fast_mode, Ordering::Relaxed);
+    osu_lazer::fast_mode::set(s.fast_mode);
     MENU_CURSOR.store(s.menu_cursor_size.to_bits(), Ordering::Relaxed);
     HOLD_DELAY.store(s.hold_delay.to_bits(), Ordering::Relaxed);
     osu_lazer::mod_select::overlay::set_global_hotkey_style(if s.mod_hotkeys_classic {
@@ -1661,6 +1673,12 @@ pub fn hud_visibility() -> u8 {
     HUD_VISIBILITY.load(Ordering::Relaxed) as u8
 }
 
+/// Whether fast mode is on (osu-rs's own; starts the settings on the first call).
+pub fn fast_mode() -> bool {
+    let _ = cell();
+    FAST_MODE.load(Ordering::Relaxed)
+}
+
 /// Whether the play uses stable's rules: Presentation=Stable and the "Stable rules" setting on (the Classic mod is added to the play's
 /// mods, the score display is Classic).
 pub fn stable_rules() -> bool {
@@ -1800,6 +1818,23 @@ mod tests {
         assert!(old.stable_rules);
         let on = Settings::from_json(&Settings::default().to_json(), &Settings::default());
         assert!(on.stable_rules);
+    }
+
+    #[test]
+    fn fast_mode_defaults_off_and_round_trips() {
+        assert!(!Settings::default().fast_mode);
+        let s = Settings { fast_mode: true, ..Settings::default() };
+        assert_eq!(s.to_json()["fast_mode"], true);
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert!(back.fast_mode);
+        // a file without it (written by an older build) keeps the default, off
+        let old = Settings::from_json(&json!({"volume_master": 0.5}), &Settings::default());
+        assert!(!old.fast_mode);
+        // publishing carries it to the live readers at once (the app's own `fast_mode()` getter is the same atomic load)
+        publish(&s);
+        assert!(osu_lazer::fast_mode::is_on());
+        publish(&Settings::default());
+        assert!(!osu_lazer::fast_mode::is_on());
     }
 
     #[test]

@@ -70,6 +70,8 @@ pub(crate) struct OutgoingPlayer {
     pub hud: Option<LazerHud>,
     pub since: Instant,
     pub cinema: bool,
+    /// Fast mode: the outgoing play does not fade out over the results screen.
+    pub fast: bool,
 }
 
 fn player_exit_alpha(elapsed_ms: f64) -> f32 {
@@ -78,7 +80,7 @@ fn player_exit_alpha(elapsed_ms: f64) -> f32 {
 
 impl OutgoingPlayer {
     pub fn finished(&self) -> bool {
-        self.since.elapsed().as_secs_f64() * 1000.0 >= PLAYER_EXIT_MS
+        self.fast || self.since.elapsed().as_secs_f64() * 1000.0 >= PLAYER_EXIT_MS
     }
 
     pub fn draw(&mut self, scene: &mut Scene, size: [f32; 2]) {
@@ -90,7 +92,7 @@ impl OutgoingPlayer {
         if self.cinema {
             return;
         }
-        let alpha = player_exit_alpha(elapsed_ms);
+        let alpha = if self.fast { 0.0 } else { player_exit_alpha(elapsed_ms) };
         if alpha == 0.0 {
             return;
         }
@@ -152,6 +154,14 @@ mod transition_tests {
     }
 
     #[test]
+    fn fast_mode_finishes_the_outgoing_player_at_once() {
+        let normal = OutgoingPlayer { field: None, hud: None, since: Instant::now(), cinema: false, fast: false };
+        assert!(!normal.finished(), "off: the 250 ms fade-out still runs");
+        let fast = OutgoingPlayer { field: None, hud: None, since: Instant::now(), cinema: false, fast: true };
+        assert!(fast.finished(), "on: the play does not fade out over the results screen");
+    }
+
+    #[test]
     fn player_transform_centres_even_an_offset_playfield() {
         let mut tree = Tree::new();
         let root = tree.root();
@@ -202,7 +212,7 @@ mod transition_tests {
         let input = InputFrame::default();
         field.update(&mut judge, &FieldView { map: &pf.map, mesh_id_base: 0, t: hi.time_ms, window: WINDOW, origin: [0.0; 2], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
         hud.update(&mut judge, &PlayView { pf: &pf, t: hi.time_ms, input: &input, keys: &hi.keys, window: WINDOW, mods: &Mods::none(), rate: 1.0, auto: false, hold: Default::default() });
-        let mut outgoing = OutgoingPlayer { field: Some(field), hud: Some(hud), since: Instant::now(), cinema: true };
+        let mut outgoing = OutgoingPlayer { field: Some(field), hud: Some(hud), since: Instant::now(), cinema: true, fast: false };
         let mut scene = Scene::new();
         outgoing.draw_at(&mut scene, WINDOW, 20.0);
         assert!(scene.is_empty());

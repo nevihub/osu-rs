@@ -709,6 +709,18 @@ pub fn since_end_ms(t: f64, end_ms: f64, rate: f64) -> f64 {
     (t - end_ms) / rate.max(0.01)
 }
 
+/// A `since_open_ms` at which the life curve is fully revealed (for fast mode: results show at once).
+pub const LIFE_REVEALED_MS: f64 = 60_000.0;
+
+/// [`black_after_end`] under fast mode: no fade to black and no wait, the results simply open.
+pub fn black_after_end_fast(since_end: f64, fast: bool) -> f32 {
+    if fast {
+        0.0
+    } else {
+        black_after_end(since_end)
+    }
+}
+
 /// How black the screen is `since_end` real milliseconds after the last object: 0 while the play shows, up to 1
 /// for the held black, back to 0 as the results come up.
 pub fn black_after_end(since_end: f64) -> f32 {
@@ -823,9 +835,35 @@ fn tooltip(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, at: [f32;
     }
 }
 
+/// lazer: Player.RESULTS_DISPLAY_DELAY, the pause between the last object and the results screen.
+pub const LAZER_RESULTS_DELAY_MS: f64 = 1000.0;
+
+/// How long after the last object the results screen opens: stable's measured wait, lazer's shorter one, or
+/// nothing at all in fast mode (the screen changes at once).
+pub fn results_open_delay(fast: bool, lazer_results: bool) -> f64 {
+    if fast {
+        0.0
+    } else if lazer_results {
+        LAZER_RESULTS_DELAY_MS
+    } else {
+        RESULTS_OPEN_MS
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_mode_opens_the_results_at_once() {
+        // off: lazer's 1 s display delay, stable's measured 3.29 s wait
+        assert_eq!(results_open_delay(false, true), 1000.0);
+        assert_eq!(results_open_delay(false, false), RESULTS_OPEN_MS);
+        // on: the results screen opens the moment the play ends, under either presentation
+        assert_eq!(results_open_delay(true, true), 0.0);
+        assert_eq!(results_open_delay(true, false), 0.0);
+    }
+
 
     #[test]
     fn ranks_follow_lazer() {
@@ -923,6 +961,16 @@ mod tests {
         assert_eq!(RESULTS_OPEN_MS, 3290.0);
         // At 2x the clock runs two map ms per real ms.
         assert_eq!(since_end_ms(11_000.0, 10_000.0, 2.0), 500.0);
+    }
+
+    #[test]
+    fn fast_mode_has_no_fade_to_black_before_results() {
+        // off: halfway through the fade to black the screen is half black
+        assert!(black_after_end_fast(FADE_OUT_AT_MS + 100.0, false) > 0.4);
+        // on: no fade at any moment, and the life curve starts fully revealed
+        assert_eq!(black_after_end_fast(FADE_OUT_AT_MS + 100.0, true), 0.0);
+        assert_eq!(black_after_end_fast(RESULTS_OPEN_MS, true), 0.0);
+        assert_eq!(life_reveal(LIFE_REVEALED_MS), LIFE_W);
     }
 
     #[test]

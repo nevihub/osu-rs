@@ -3,7 +3,7 @@
 use crate::args::{Args, MAX_RATE, MIN_RATE};
 use crate::cursor::Trail;
 use crate::frame::compose_with_loader;
-use crate::screens::{black_after_end, since_end_ms, RESULTS_OPEN_MS};
+use crate::screens::{results_open_delay, since_end_ms, RESULTS_OPEN_MS};
 use crate::hud::{HudInfo, PracticeView};
 use crate::input::{InputFrame, Judging};
 use crate::loader::{Loaded, LoadedAudio};
@@ -2479,7 +2479,7 @@ impl App {
             self.trail.push(t, self.input.cursor);
         }
         let lazer_results = self.lazer_results();
-        let open_ms = if lazer_results { LAZER_RESULTS_DELAY_MS } else { RESULTS_OPEN_MS };
+        let open_ms = results_open_delay(crate::settings::fast_mode(), lazer_results);
         if results_due_after(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms(), self.rate, open_ms)
             && let Some(s) = self.judge.summary()
         {
@@ -2570,7 +2570,7 @@ impl App {
         blocked.clear();
         self.blocked_buf = blocked;
         let elapsed = self.start.elapsed().as_secs_f64() * 1000.0;
-        let (scale, alpha) = if lazer_results { crate::frame::player_entry(elapsed) } else { (1.0, 1.0) };
+        let (scale, alpha) = if lazer_results && !crate::settings::fast_mode() { crate::frame::player_entry(elapsed) } else { (1.0, 1.0) };
         let player = crate::frame::PlayerTransform { scale, alpha };
         // Apply the entry transform before the normal cache refresh and trail/particle geometry generation.
         let drawable_player = player.for_tree_update();
@@ -2602,7 +2602,7 @@ impl App {
             h.update_for_player(self.judge.as_mut(), &view, drawable_player, (lazer_results && alpha > 0.0).then_some(elapsed));
             self.stats.d.hud_us(started.elapsed().as_micros() as u64);
         }
-        if elapsed >= 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION {
+        if elapsed >= if crate::settings::fast_mode() { 0.0 } else { 2.0 * osu_lazer::player_loader::screen::CONTENT_OUT_DURATION } {
             self.outgoing_loader = None;
         }
         let loader = self.outgoing_loader.as_mut().map(|(run, time_at_push)| {
@@ -2638,7 +2638,7 @@ impl App {
                     _ => false,
                 };
                 let mods: Vec<&'static str> = crate::screens::mod_icon_order().iter().copied().filter(|m| has(m)).collect();
-                let since_open_ms = since_end_ms(t, self.pf.end_ms(), self.rate) - RESULTS_OPEN_MS;
+                let since_open_ms = if crate::settings::fast_mode() { crate::screens::LIFE_REVEALED_MS } else { since_end_ms(t, self.pf.end_ms(), self.rate) - RESULTS_OPEN_MS };
                 let rv = crate::screens::ResultView {
                     title: &self.title,
                     creator: &self.creator,
@@ -2671,7 +2671,7 @@ impl App {
         }
         // stable: after the last object the picture fades to black, the results open from black.
         if self.play && self.fail_at.is_none() && self.pf.end_ms().is_finite() {
-            let black = black_after_end(since_end_ms(t, self.pf.end_ms(), self.rate));
+            let black = crate::screens::black_after_end_fast(since_end_ms(t, self.pf.end_ms(), self.rate), crate::settings::fast_mode());
             if black > 0.0 {
                 self.scene.set_window_space(true);
                 self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, black]);
@@ -2926,7 +2926,7 @@ impl App {
     }
 
     pub(crate) fn take_outgoing_player(&mut self) -> crate::frame::OutgoingPlayer {
-        crate::frame::OutgoingPlayer { field: self.lazer_field.take(), hud: self.lazer_hud.take(), since: Instant::now(), cinema: self.pf.cinema }
+        crate::frame::OutgoingPlayer { field: self.lazer_field.take(), hud: self.lazer_hud.take(), since: Instant::now(), cinema: self.pf.cinema, fast: crate::settings::fast_mode() }
     }
 
     /// The score of a play that ended with [`PlayEnd::Results`], for lazer's results screen.
@@ -3671,14 +3671,11 @@ fn results_key(controls: crate::settings::Controls, code: KeyCode, quick_retry: 
 }
 
 /// The screen opens `RESULTS_OPEN_MS` (real time) after the last object, as stable's does; the fade to black before it
-/// is [`black_after_end`].
+/// is `black_after_end` in `screens`.
 #[cfg(test)]
 fn results_due(play: bool, result_shown: bool, failed: bool, t: f64, end_ms: f64, rate: f64) -> bool {
     results_due_after(play, result_shown, failed, t, end_ms, rate, RESULTS_OPEN_MS)
 }
-
-/// lazer: Player.RESULTS_DISPLAY_DELAY, the pause between the last object and the results screen.
-const LAZER_RESULTS_DELAY_MS: f64 = 1000.0;
 
 /// [`results_due`] with the delay as a parameter (lazer's is shorter than stable's).
 fn results_due_after(play: bool, result_shown: bool, failed: bool, t: f64, end_ms: f64, rate: f64, open_ms: f64) -> bool {

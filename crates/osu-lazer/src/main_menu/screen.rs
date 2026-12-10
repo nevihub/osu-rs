@@ -260,7 +260,7 @@ impl MainMenuScreen {
     pub fn enter(&self, tree: &mut Tree, time: f64) {
         let i = &self.0;
         // Buttons.FadeInFromZero(500)
-        tree.apply_op(i.buttons.node(), Op::FadeInFromZero { duration: 500.0, easing: Easing::None });
+        tree.apply_op(i.buttons.node(), Op::FadeInFromZero { duration: crate::fast_mode::duration(500.0), easing: Easing::None });
         // `applyArrivingDefaults`: `logo.AppendAnimatingAction(() => LogoArriving(...), true)`, which is scheduled on the logo
         let buttons = i.buttons.clone();
         let logo = i.logo.clone();
@@ -269,8 +269,8 @@ impl MainMenuScreen {
             // LogoArriving
             buttons.set_osu_logo(tree, Some(logo.clone()), rep);
             let ln = logo.node();
-            tree.apply_op(ln, Op::FadeColour { colour: ColourInfo::from_color4(Color4::WHITE), duration: 100.0, easing: Easing::OutQuint });
-            tree.apply_op(ln, Op::FadeIn { duration: 100.0, easing: Easing::OutQuint });
+            tree.apply_op(ln, Op::FadeColour { colour: ColourInfo::from_color4(Color4::WHITE), duration: crate::fast_mode::duration(100.0), easing: Easing::OutQuint });
+            tree.apply_op(ln, Op::FadeIn { duration: crate::fast_mode::duration(100.0), easing: Easing::OutQuint });
             // logoProxy = logo.ProxyToContainer(logoTarget)
             tree.create_proxy(logo_target, ln);
             // the click of the logo is wrapped by `onLogoClick`: the mobile disclaimer and the login overlay (not in this client)
@@ -287,8 +287,8 @@ impl MainMenuScreen {
         let i = &self.0;
         // LogoSuspending
         let ln = i.logo.node();
-        let s = tree.apply_op(ln, Op::FadeOut { duration: 300.0, easing: Easing::InSine });
-        tree.seq_append_op(s, Op::ScaleTo { scale: v2(0.2, 0.2), duration: 300.0, easing: Easing::InSine });
+        let s = tree.apply_op(ln, Op::FadeOut { duration: crate::fast_mode::duration(300.0), easing: Easing::InSine });
+        tree.seq_append_op(s, Op::ScaleTo { scale: v2(0.2, 0.2), duration: crate::fast_mode::duration(300.0), easing: Easing::InSine });
         let buttons = i.buttons.clone();
         let done = move |tree: &mut Tree, _: NodeId| {
             let mut p = Pending::default();
@@ -310,12 +310,12 @@ impl MainMenuScreen {
         // lazer: MainMenu.cs MainMenu.OnSuspending
         tree.set_always_present(i.root, true);
         i.buttons.set_state(tree, rep, ButtonSystemState::EnteringMode);
-        tree.apply_op(i.root, Op::FadeOut { duration: FADE_OUT_DURATION, easing: Easing::InSine });
-        tree.apply_op(i.parallax.root, Op::MoveTo { position: v2(-800.0, 0.0), duration: FADE_OUT_DURATION, easing: Easing::InSine });
-        tree.apply_op(i.side.node(), Op::FadeOut { duration: 64.0, easing: Easing::OutQuint });
+        tree.apply_op(i.root, Op::FadeOut { duration: crate::fast_mode::duration(FADE_OUT_DURATION), easing: Easing::InSine });
+        tree.apply_op(i.parallax.root, Op::MoveTo { position: v2(-800.0, 0.0), duration: crate::fast_mode::duration(FADE_OUT_DURATION), easing: Easing::InSine });
+        tree.apply_op(i.side.node(), Op::FadeOut { duration: crate::fast_mode::duration(64.0), easing: Easing::OutQuint });
         // bottomElementsFlow.ScaleTo(0.9f, 1000, OutQuint).FadeOut(500, OutQuint); supporterDisplay: not ported
-        tree.apply_op(i.bottom, Op::ScaleTo { scale: v2(0.9, 0.9), duration: 1000.0, easing: Easing::OutQuint });
-        tree.apply_op(i.bottom, Op::FadeOut { duration: 500.0, easing: Easing::OutQuint });
+        tree.apply_op(i.bottom, Op::ScaleTo { scale: v2(0.9, 0.9), duration: crate::fast_mode::duration(1000.0), easing: Easing::OutQuint });
+        tree.apply_op(i.bottom, Op::FadeOut { duration: crate::fast_mode::duration(500.0), easing: Easing::OutQuint });
         // samplePlaybackDisabled.Value = true: the kiai fountain samples stop
         i.samples_disabled.set(true);
         if let Some(f) = i.fountains.borrow_mut().as_mut() {
@@ -330,20 +330,20 @@ impl MainMenuScreen {
         i.samples_disabled.set(false);
         let ln = i.logo.node();
         i.buttons.set_osu_logo(tree, Some(i.logo.clone()), rep);
-        tree.apply_op(ln, Op::FadeColour { colour: ColourInfo::from_color4(Color4::WHITE), duration: 100.0, easing: Easing::OutQuint });
-        tree.apply_op(ln, Op::FadeIn { duration: 100.0, easing: Easing::OutQuint });
+        tree.apply_op(ln, Op::FadeColour { colour: ColourInfo::from_color4(Color4::WHITE), duration: crate::fast_mode::duration(100.0), easing: Easing::OutQuint });
+        tree.apply_op(ln, Op::FadeIn { duration: crate::fast_mode::duration(100.0), easing: Easing::OutQuint });
         i.buttons.set_state(tree, rep, ButtonSystemState::TopLevel);
-        tree.apply_op(i.root, Op::FadeIn { duration: FADE_IN_DURATION, easing: Easing::OutQuint });
-        tree.apply_op(i.parallax.root, Op::MoveTo { position: Vec2::ZERO, duration: FADE_IN_DURATION, easing: Easing::OutQuint });
+        tree.apply_op(i.root, Op::FadeIn { duration: crate::fast_mode::duration(FADE_IN_DURATION), easing: Easing::OutQuint });
+        tree.apply_op(i.parallax.root, Op::MoveTo { position: Vec2::ZERO, duration: crate::fast_mode::duration(FADE_IN_DURATION), easing: Easing::OutQuint });
         // sideFlashes.Delay(FADE_IN_DURATION).FadeIn(64, InQuint)
-        i.side_fade_in_at.set(Some(time + FADE_IN_DURATION));
+        i.side_fade_in_at.set(Some(time + crate::fast_mode::duration(FADE_IN_DURATION)));
         // OnResuming: Ensures any playing `ButtonSystem` samples are stopped when returning to MainMenu
         i.buttons.stop_sample_playback();
         i.out.play(rep, "Menu/reappear-swoosh", 1.0);
         // `menuTipDisplay.ShowNextTip()`, `bottomElementsFlow.ScaleTo(1, 1000, OutQuint).FadeIn(1000, OutQuint)`
         i.tips.show_next_tip(tree);
-        tree.apply_op(i.bottom, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 1000.0, easing: Easing::OutQuint });
-        tree.apply_op(i.bottom, Op::FadeIn { duration: 1000.0, easing: Easing::OutQuint });
+        tree.apply_op(i.bottom, Op::ScaleTo { scale: v2(1.0, 1.0), duration: crate::fast_mode::duration(1000.0), easing: Easing::OutQuint });
+        tree.apply_op(i.bottom, Op::FadeIn { duration: crate::fast_mode::duration(1000.0), easing: Easing::OutQuint });
         // ApplyToBackground(Next), EnsurePlayingSomething: app side
     }
 

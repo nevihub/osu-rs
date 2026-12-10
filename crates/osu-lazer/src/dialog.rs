@@ -240,11 +240,11 @@ impl PopupDialog {
             tree.apply_op(i.ring, Op::ResizeTo { size: v2(RING_MINIFIED_SIZE, RING_MINIFIED_SIZE), duration: 0.0, easing: Easing::None });
             tree.apply_op(i.icon, Op::ScaleTo { scale: v2(0.0, 0.0), duration: 0.0, easing: Easing::None });
         }
-        tree.apply_op(i.content, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 750.0, easing: Easing::OutElasticHalf });
-        tree.apply_op(i.content, Op::FadeIn { duration: ENTER_DURATION, easing: Easing::OutQuint });
-        tree.apply_op(i.ring, Op::ResizeTo { size: v2(RING_SIZE, RING_SIZE), duration: ENTER_DURATION * 1.5, easing: Easing::OutQuint });
-        let s = tree.delay(i.icon, 100.0);
-        tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: ENTER_DURATION * 1.5, easing: Easing::OutQuint });
+        tree.apply_op(i.content, Op::ScaleTo { scale: v2(1.0, 1.0), duration: crate::fast_mode::duration(750.0), easing: Easing::OutElasticHalf });
+        tree.apply_op(i.content, Op::FadeIn { duration: crate::fast_mode::duration(ENTER_DURATION), easing: Easing::OutQuint });
+        tree.apply_op(i.ring, Op::ResizeTo { size: v2(RING_SIZE, RING_SIZE), duration: crate::fast_mode::duration(ENTER_DURATION * 1.5), easing: Easing::OutQuint });
+        let s = tree.delay(i.icon, crate::fast_mode::duration(100.0));
+        tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: crate::fast_mode::duration(ENTER_DURATION * 1.5), easing: Easing::OutQuint });
     }
 
     /// lazer: PopupDialog.PopOut
@@ -257,8 +257,8 @@ impl PopupDialog {
                 b.trigger_click(tree, rep);
             }
         }
-        tree.apply_op(i.content, Op::ScaleTo { scale: v2(0.7, 0.7), duration: EXIT_DURATION, easing: Easing::Out });
-        tree.apply_op(i.content, Op::FadeOut { duration: EXIT_DURATION, easing: Easing::OutQuint });
+        tree.apply_op(i.content, Op::ScaleTo { scale: v2(0.7, 0.7), duration: crate::fast_mode::duration(EXIT_DURATION), easing: Easing::Out });
+        tree.apply_op(i.content, Op::FadeOut { duration: crate::fast_mode::duration(EXIT_DURATION), easing: Easing::OutQuint });
     }
 }
 
@@ -814,7 +814,7 @@ impl DialogOverlay {
             SamplePlay::new("UI/dialog-pop-in").report(rep);
             // DialogOverlay.PopIn
             i.events.borrow_mut().push(DialogEvent::Duck(true));
-            tree.apply_op(i.dim_layer, Op::FadeTo { alpha: 0.5, duration: ENTER_DURATION, easing: Easing::OutQuint });
+            tree.apply_op(i.dim_layer, Op::FadeTo { alpha: 0.5, duration: crate::fast_mode::duration(ENTER_DURATION), easing: Easing::OutQuint });
         } else {
             SamplePlay::new("UI/dialog-pop-out").report(rep);
             // DialogOverlay.PopOut
@@ -826,7 +826,7 @@ impl DialogOverlay {
             {
                 c.hide(tree, rep);
             }
-            tree.apply_op(i.dim_layer, Op::FadeOut { duration: EXIT_DURATION, easing: Easing::OutQuint });
+            tree.apply_op(i.dim_layer, Op::FadeOut { duration: crate::fast_mode::duration(EXIT_DURATION), easing: Easing::OutQuint });
         }
     }
 

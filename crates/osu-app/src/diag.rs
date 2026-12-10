@@ -751,6 +751,7 @@ fn settings_json() -> Value {
         "skin": s.skin,
         "cursor_size": r3(f64::from(s.cursor_size)),
         "exclusive_audio": s.exclusive_audio,
+        "fast_mode": s.fast_mode,
         "raw_input": s.raw_input,
         "hit_lighting": s.hit_lighting,
     })

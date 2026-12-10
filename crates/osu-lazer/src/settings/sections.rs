@@ -215,6 +215,17 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
             dropdown_item(tree, input, sx, flow, "FormDropdown", "Presentation", m.presentation.clone());
             dropdown_item(tree, input, sx, flow, "FormDropdown", "Controls", m.controls.clone());
             check_box_item_hint(tree, input, sx, flow, "Stable rules", Some("With Presentation Stable: play with the Classic mod and the Classic score."), m.stable_rules.clone());
+            // osu-rs's fast mode (user decision 2026-12-09): no intro, instant screen changes, overlays, loader and results. Gameplay unchanged.
+            check_box_item_hint(
+                tree,
+                input,
+                sx,
+                flow,
+                "Fast mode",
+                Some("Skip the intro and make screen changes, song select, overlays, the player loader and the results instant. Gameplay is unchanged."),
+                m.fast_mode.clone(),
+            );
+            keywords(sx, &["fast", "instant", "quick", "skip intro", "transitions"]);
             // osu-rs: the beatmap listing. Off (the default): osu-rs makes no network request at all.
             check_box_item_hint(
                 tree,

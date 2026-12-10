@@ -176,10 +176,13 @@ pub struct LoaderConfig {
     /// Skip the loader's waiting entirely (the optional practice path, see the report): the player is loaded in the same frame and
     /// pushed as soon as it is ready. Not lazer behaviour; false matches lazer.
     pub skip_waiting: bool,
+    /// Fast mode (osu-rs's own): the loader still shows, but it asks for the play at once, has no minimum display
+    /// time and pushes it with no fade as soon as it is loaded. False matches lazer.
+    pub fast: bool,
 }
 
 impl Default for LoaderConfig {
     fn default() -> LoaderConfig {
-        LoaderConfig { allow_user_exit: true, require_active_window: true, hold_activation_delay: 200.0, allow_offset_adjust: true, quick_restart: false, skip_waiting: false }
+        LoaderConfig { allow_user_exit: true, require_active_window: true, hold_activation_delay: 200.0, allow_offset_adjust: true, quick_restart: false, skip_waiting: false, fast: false }
     }
 }

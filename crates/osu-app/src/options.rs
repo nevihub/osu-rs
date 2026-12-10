@@ -79,6 +79,7 @@ pub enum Field {
     HitLighting,
     LightenBreaks,
     ShowLoader,
+    FastMode,
     StableRules,
     CheckUpdates,
     OpenFolder,
@@ -140,6 +141,8 @@ const SECTIONS: &[SectionDef] = &[
             ("CONTROLS", &[(Field::Controls, Kind::Dropdown, "Esc and bindings:", "")]),
             // osu-rs's own choice: lazer's player loader holds the play for about 2.3 s; off, the play starts when it is loaded.
             ("PLAYER LOADER", &[(Field::ShowLoader, Kind::Check, "Show player loader", "lazer screens")]),
+            // osu-rs's own (2026-12-09): no intro, instant screens, overlays, loader and results; gameplay unchanged.
+            ("FAST MODE", &[(Field::FastMode, Kind::Check, "Fast mode", "instant screens")]),
         ],
     ),
     (
@@ -678,6 +681,7 @@ impl Options {
                         Field::LightenBreaks => settings::update(|s| s.lighten_during_breaks = !s.lighten_during_breaks),
                         Field::DisableMouse => settings::update(|s| s.disable_mouse_buttons = !s.disable_mouse_buttons),
                         Field::ShowLoader => settings::update(|s| s.show_loader = !s.show_loader),
+                        Field::FastMode => settings::update(|s| s.fast_mode = !s.fast_mode),
                         Field::StableRules => settings::update(|s| s.stable_rules = !s.stable_rules),
                         Field::CheckUpdates => settings::update(|s| s.check_updates = !s.check_updates),
                         _ => settings::update(|s| s.raw_input = !s.raw_input),
@@ -961,6 +965,7 @@ impl Options {
                     Field::LightenBreaks => set.lighten_during_breaks,
                     Field::DisableMouse => set.disable_mouse_buttons,
                     Field::ShowLoader => set.show_loader,
+                    Field::FastMode => set.fast_mode,
                     Field::StableRules => set.stable_rules,
                     Field::CheckUpdates => set.check_updates,
                     _ => set.raw_input,

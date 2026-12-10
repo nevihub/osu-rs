@@ -60,7 +60,8 @@ impl RollingCounter {
 
     /// `Current.Value = value` at `now` (`TransformCount`), the transform starting at `start` (`now` plus the delay of the sequence).
     pub fn set_current(&mut self, now: f64, start: f64, value: f64) {
-        self.rolling.set_current(start, now, value, self.duration, self.easing);
+        // fast mode: the final number at once, no count-up (the start delay still applies where the caller set one)
+        self.rolling.set_current(start, now, value, crate::fast_mode::duration(self.duration), self.easing);
     }
 
     /// `DisplayedCount` follows its transform.
@@ -76,5 +77,34 @@ impl RollingCounter {
 
     pub fn current(&self) -> f64 {
         self.rolling.current
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(counter: &RollingCounter, tree: &Tree) -> String {
+        tree.node(counter.text).text.as_ref().map_or_else(String::new, |t| t.text.clone())
+    }
+
+    #[test]
+    fn fast_mode_shows_the_final_number_at_once() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let mut counter = RollingCounter::new(&mut tree, root, "StatisticCounter", torus(20.0, FontWeight::Regular), v2(0.0, 0.0), CountFormat::Plain, 3000.0, Easing::OutQuint, true);
+        // off: 1 ms into a 3 s count-up the number is nowhere near its final value yet
+        crate::fast_mode::set(false);
+        counter.set_current(0.0, 0.0, 1234.0);
+        counter.update(&mut tree, 1.0);
+        let off_shown: i64 = shown(&counter, &tree).parse().unwrap();
+        assert!(off_shown < 1234, "off: still counting up at {off_shown}");
+        // on: the same moment shows the final number
+        crate::fast_mode::set(true);
+        let mut fast_counter = RollingCounter::new(&mut tree, root, "StatisticCounter", torus(20.0, FontWeight::Regular), v2(0.0, 0.0), CountFormat::Plain, 3000.0, Easing::OutQuint, true);
+        fast_counter.set_current(0.0, 0.0, 1234.0);
+        fast_counter.update(&mut tree, 1.0);
+        assert_eq!(shown(&fast_counter, &tree), "1234");
+        crate::fast_mode::set(false);
     }
 }

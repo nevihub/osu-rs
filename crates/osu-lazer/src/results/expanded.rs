@@ -349,7 +349,8 @@ impl ExpandedMiddle {
             stat.appear(tree, now, base + delay);
             delay += 200.0;
         }
-        if !self.with_flair {
+        // Fast mode jumps to the end too: final numbers and the rank at once, no count-up or reveal.
+        if !self.with_flair || crate::fast_mode::is_on() {
             self.finish(tree, env, now);
         }
     }

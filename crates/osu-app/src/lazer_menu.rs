@@ -311,12 +311,16 @@ impl LazerMenu {
         let screen = MainMenuScreen::build(&mut tree, &mut input, stack, logo, &mut a, &out, config);
         // lazer: `IntroScreen` is the first screen: the menu screen exists but is not shown until the intro's sequence ends
         // lazer: `Loader.getIntroSequence` (`IntroSequence` setting; Random picks one of the three)
-        let intro = Intro::build(IntroKind::from_setting(crate::settings::intro_sequence()), &mut tree, game, Some(screen.logo()), &mut a, &INTRO_ICONS);
-        if intro.kind() == IntroKind::Circles {
-            // the logo plays its own intro in the scene while the menu screen (not entered yet) is not shown
-            tree.set_alpha(screen.node(), 0.0);
-        } else {
-            tree.set_alpha(scene, 0.0);
+        // Fast mode (osu-rs's own): no intro is built at all; the game opens straight on the main menu.
+        let intro_kind = IntroKind::from_setting(crate::settings::intro_sequence());
+        let intro = (!crate::settings::fast_mode()).then(|| Intro::build(intro_kind, &mut tree, game, Some(screen.logo()), &mut a, &INTRO_ICONS));
+        if let Some(intro) = &intro {
+            if intro.kind() == IntroKind::Circles {
+                // the logo plays its own intro in the scene while the menu screen (not entered yet) is not shown
+                tree.set_alpha(screen.node(), 0.0);
+            } else {
+                tree.set_alpha(scene, 0.0);
+            }
         }
         // lazer: OsuGame adds the `DialogOverlay` to the overlay content above the screen stack
         let dialog = add_dialog_overlay(&mut tree, &mut input, game);
@@ -351,9 +355,9 @@ impl LazerMenu {
             samples: SampleBank::new(Some(assets.to_path_buf())),
             cursor_visible: true,
             fade: BackgroundFade::dim(1.0, 1.0, 0.0),
-            intro_kind: intro.kind(),
+            intro_kind,
             sample_levels: MusicLevels::default(),
-            intro: Some(intro),
+            intro,
             intro_t0: None,
             scene_node: scene,
             game,
@@ -784,6 +788,21 @@ mod tests {
         assert_eq!(script_ui_key("p"), Some(Key::parse("P")));
         assert_eq!(script_ui_key("enter"), Some(Key::ENTER));
         assert_eq!(script_ui_key("solo"), None);
+    }
+
+    /// Fast mode builds no intro at all (the game opens on the main menu); off builds the configured one.
+    #[test]
+    fn fast_mode_skips_the_intro() {
+        let Some(assets) = crate::skin::asset_dir() else { return };
+        let Ok(fonts) = crate::lazer_select::read_fonts(&assets) else { return };
+        crate::settings::update_live(|s| s.fast_mode = false);
+        let normal = LazerMenu::new(fonts.clone(), &assets, [1280.0, 720.0]);
+        assert!(normal.intro.is_some(), "off: the intro sequence is built");
+        crate::settings::update_live(|s| s.fast_mode = true);
+        let fast = LazerMenu::new(fonts, &assets, [1280.0, 720.0]);
+        assert!(fast.intro.is_none(), "on: no intro is built");
+        assert_eq!(fast.background_level(), 1.0, "on: the menu picture shows at once");
+        crate::settings::update_live(|s| s.fast_mode = false);
     }
 
     #[test]

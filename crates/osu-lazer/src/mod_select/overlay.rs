@@ -489,19 +489,21 @@ impl ModSelect {
     /// after the other. `delay` is added to every start (the frame the oracle's `Show()` ran at has a fractional start).
     pub fn show(&mut self, tree: &mut Tree, delay: f64) {
         const FADE_IN: f64 = 400.0;
+        // Fast mode: no stagger and no fade or slide at all.
+        let (delay, fade_in) = if crate::fast_mode::is_on() { (0.0, 0.0) } else { (delay, FADE_IN) };
         self.reset_hidden(tree);
         let s = tree.delay(self.root, delay);
-        tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: FADE_IN, easing: Easing::OutQuint });
+        tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: fade_in, easing: Easing::OutQuint });
         let s = tree.delay(self.header, delay);
-        tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: FADE_IN, easing: Easing::OutQuint });
+        tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: fade_in, easing: Easing::OutQuint });
         let s = tree.delay(self.above, delay);
-        tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: FADE_IN, easing: Easing::OutQuint });
-        tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: FADE_IN, easing: Easing::OutQuint });
+        tree.seq_append_op(s, Op::FadeTo { alpha: 1.0, duration: fade_in, easing: Easing::OutQuint });
+        tree.seq_append_op(s, Op::MoveToY { y: 0.0, duration: fade_in, easing: Easing::OutQuint });
         // lazer: `allFiltered` columns appear at once, the others one after the other, from above and below in turn
         let mut non_filtered = 0usize;
         for c in self.preset.iter().map(|p| &p.col).chain(self.columns.iter()) {
             let all_filtered = !c.panels.is_empty() && c.panels.iter().all(|p| !p.visible);
-            let (col_delay, duration) = if all_filtered { (0.0, 0.0) } else { (non_filtered as f64 * 30.0, FADE_IN) };
+            let (col_delay, duration) = if all_filtered { (0.0, 0.0) } else { (crate::fast_mode::duration(non_filtered as f64 * 30.0), fade_in) };
             let start_y = if all_filtered { 0.0 } else if non_filtered.is_multiple_of(2) { -DISTANCE } else { DISTANCE };
             tree.set_y(c.top, start_y);
             let s = tree.delay(c.top, delay + col_delay);
@@ -535,15 +537,16 @@ impl ModSelect {
     /// `ModSelectOverlay.PopOut` (with `ShearedOverlayContainer.PopOut`) and `Hide`'s clearing of the search.
     pub fn hide(&mut self, tree: &mut Tree, now: f64) {
         const FADE_OUT: f64 = 500.0;
+        let fade_out = crate::fast_mode::duration(FADE_OUT);
         // ShearedOverlayContainer.PopOut
-        tree.apply_op(self.root, Op::FadeOut { duration: FADE_OUT, easing: Easing::OutQuint });
-        tree.apply_op(self.header, Op::MoveToY { y: -HEADER_HEIGHT, duration: FADE_OUT, easing: Easing::OutQuint });
-        tree.apply_op(self.above, Op::FadeOut { duration: FADE_OUT / 2.0, easing: Easing::OutQuint });
-        tree.apply_op(self.above, Op::MoveToY { y: -DISTANCE, duration: FADE_OUT / 2.0, easing: Easing::OutQuint });
+        tree.apply_op(self.root, Op::FadeOut { duration: fade_out, easing: Easing::OutQuint });
+        tree.apply_op(self.header, Op::MoveToY { y: -HEADER_HEIGHT, duration: fade_out, easing: Easing::OutQuint });
+        tree.apply_op(self.above, Op::FadeOut { duration: fade_out / 2.0, easing: Easing::OutQuint });
+        tree.apply_op(self.above, Op::MoveToY { y: -DISTANCE, duration: fade_out / 2.0, easing: Easing::OutQuint });
         let mut non_filtered = 0usize;
         for c in self.preset.iter().map(|p| &p.col).chain(self.columns.iter()) {
             let all_filtered = !c.panels.is_empty() && c.panels.iter().all(|p| !p.visible);
-            let duration = if all_filtered { 0.0 } else { FADE_OUT };
+            let duration = if all_filtered { 0.0 } else { fade_out };
             let y = if all_filtered { 0.0 } else if non_filtered.is_multiple_of(2) { -DISTANCE } else { DISTANCE };
             tree.apply_op(c.top, Op::MoveToY { y, duration, easing: Easing::OutQuint });
             tree.apply_op(c.top, Op::FadeOut { duration, easing: Easing::OutQuint });
@@ -558,7 +561,7 @@ impl ModSelect {
             self.apply_search_term(tree);
         }
         // the focus manager lets go of a hidden overlay's text box once it is no longer present
-        self.blur_at = Some(now + 216.0);
+        self.blur_at = Some(now + crate::fast_mode::duration(216.0));
     }
 
     /// `ScheduleAfterChildren(() => { columnScroll.ScrollToEnd(false); columnScroll.ScrollTo(0); })`: the columns scroll in from the right.

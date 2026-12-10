@@ -22,6 +22,7 @@ pub mod cursor;
 pub mod dialog;
 pub mod dropdown_core;
 pub mod osu_dropdown;
+pub mod fast_mode;
 pub mod fps_counter;
 pub mod dialog_slice;
 pub mod hit_object_order;

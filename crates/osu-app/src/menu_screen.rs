@@ -722,7 +722,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     // lazer: MainMenu.cs MainMenu.loadSongSelect / OnSuspending
     fn enter_select(&mut self) {
         Self::moved(self.screens.enter_song_select());
-        self.leaving = Some(Instant::now());
+        self.leaving = (!crate::settings::fast_mode()).then(Instant::now);
         self.select_arrives(false);
         if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
             println!("flow: song select entered while main menu suspends");
@@ -746,7 +746,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     }
 
     fn select_leaves(&mut self, focus_selected: bool) {
-        self.select_leaving = Some(Instant::now());
+        self.select_leaving = (!crate::settings::fast_mode()).then(Instant::now);
         if let Some(l) = self.lazer.as_mut() {
             l.transition(false, false, focus_selected);
         }
@@ -859,7 +859,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         // a scripted run has no focused window to wait for
         // lazer: ResultsScreen.cs (HotkeyRetryOverlay.Action) `player?.Restart(true)` -> PlayerLoader `QuickRestart`
         let quick = std::mem::take(&mut self.quick_restart);
-        let config = osu_lazer::player_loader::LoaderConfig { skip_waiting: skip, require_active_window: self.args.menu_script.is_none(), quick_restart: quick, ..Default::default() };
+        let config = osu_lazer::player_loader::LoaderConfig { skip_waiting: skip, fast: settings.fast_mode, require_active_window: self.args.menu_script.is_none(), quick_restart: quick, ..Default::default() };
         if let Err(e) = self.flow.begin_loader([w as f32, h as f32], &beatmap, &values, config, cover, settings.dim) {
             crate::diag_warn!("lazer's player loader is unavailable, the play starts without it: {e}");
             return false;
