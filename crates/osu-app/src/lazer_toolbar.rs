@@ -284,7 +284,7 @@ pub fn paint(scene: &mut Scene, window: (u32, u32)) {
 /// The window's events: hover follows every pointer move; a press or release over the toolbar's bar is used up. Returns true when it is.
 pub fn route(event: &WindowEvent) -> bool {
     crate::hub::with(|h| {
-        let pointer = h.pointer;
+        let pointer = h.seen_pointer();
         let Some(t) = h.lazer_toolbar.as_mut() else { return false };
         if !t.visible() {
             return false;

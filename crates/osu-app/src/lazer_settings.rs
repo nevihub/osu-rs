@@ -48,6 +48,33 @@ fn display_modes() -> (Vec<[u32; 2]>, [u32; 2]) {
     DISPLAY_MODES.lock().expect("display modes").clone()
 }
 
+/// The high-precision mode the sensitivity slider follows: `None` in the menus (lazer's rule: the retained
+/// `UseRelativeMode` setting), `Some(active)` while a play is up (the mode in force, read live from the
+/// retained setting while the raw thread runs, so a mid-play toggle moves the slider at once, both ways).
+/// Fed by the window owner every settle (`game.rs` `sync_input_modes`); `i8::MIN` is `None`.
+static SENSITIVITY_ACTIVE: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(i8::MIN);
+
+/// Tells the sensitivity slider which high-precision mode to follow (`None` outside a play).
+pub fn set_sensitivity_active(active: Option<bool>) {
+    SENSITIVITY_ACTIVE.store(active.map_or(i8::MIN, i8::from), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn sensitivity_active() -> Option<bool> {
+    match SENSITIVITY_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+        i8::MIN => None,
+        0 => Some(false),
+        _ => Some(true),
+    }
+}
+
+/// Whether the sensitivity slider is greyed: lazer's `MouseSettings.LoadComplete`
+/// (`localSensitivity.Disabled = !relativeMode`) on the mode in force — the retained setting in the menus,
+/// the live mode during a play (a mid-play toggle greys or frees the slider by the mode actually shaping
+/// this play's cursor from here on, in both directions).
+fn sensitivity_row_disabled(retained_raw: bool, active: Option<bool>) -> bool {
+    !active.unwrap_or(retained_raw)
+}
+
 /// lazer: `LayoutSettings`' fullscreen resolutions: the display's modes at least 800x600, largest first
 /// (`OrderByDescending(m => Math.Max(m.Size.Height, m.Size.Width))`), duplicates dropped keeping the first.
 pub fn fullscreen_resolutions(modes: &[[u32; 2]]) -> Vec<[u32; 2]> {
@@ -442,9 +469,11 @@ fn sync_scaling_rows(m: &SettingsModel, mode: usize) {
 }
 
 /// lazer: `MouseSettings.LoadComplete` (`localSensitivity.Disabled = !relativeMode`): the sensitivity slider is
-/// greyed while high precision mouse is off (the sensitivity then does nothing).
+/// greyed while high precision mouse is off (the sensitivity then does nothing). During a play the mode in
+/// force is the live one (`sensitivity_active`), which a mid-play toggle has already moved; in the menus
+/// the retained setting decides, as lazer's bindable does.
 fn sync_sensitivity_row(m: &SettingsModel, s: &Settings) {
-    m.num("sensitivity").disabled.set(!s.raw_input);
+    m.num("sensitivity").disabled.set(sensitivity_row_disabled(s.raw_input, sensitivity_active()));
 }
 
 /// lazer: `MouseSettings.updateConfineMouseModeSettingVisibility`: in exclusive fullscreen, where osu-rs minimises
@@ -526,6 +555,11 @@ pub struct LazerSettings {
     frames: Vec<FrameLimit>,
     /// `settings::generation()` as this overlay left it (a different value: somebody else changed the settings)
     own_generation: u64,
+    /// The active-mode override (`sensitivity_active`) as this overlay last synced the sensitivity row from.
+    /// The window owner publishes it outside the settings generation, so a change is re-synced every frame
+    /// it is seen — otherwise a publish landing after this panel's own generation sync leaves the row stale
+    /// until the next unrelated settings change.
+    sensitivity_active_seen: Option<bool>,
     /// Changes are in memory but not in the file yet (a slider drag saves when the button comes up).
     changed_since_release: bool,
     /// the samples the input manager reported and the panel's pop in and out, not played yet
@@ -612,6 +646,7 @@ impl LazerSettings {
             startup_output_device,
             frames,
             own_generation: settings::generation(),
+            sensitivity_active_seen: sensitivity_active(),
             changed_since_release: false,
             samples,
             bank: crate::lazer_select::SampleBank::new(Some(assets.to_path_buf())),
@@ -1033,6 +1068,18 @@ impl LazerSettings {
             let s = settings::current();
             load_model_with_devices(&self.panel.model, &s, &self.skins, &self.frames, &self.devices);
             self.own_generation = settings::generation();
+        }
+        // The window owner publishes the mode in force (`set_sensitivity_active`) outside the settings
+        // generation, every settle of its own. When that publish lands after this panel last synced (its
+        // generation sync above, or its own toggle's `apply_changes`), the row would stay stale until the
+        // next unrelated settings change — so a changed applied mode re-syncs the row here, whichever
+        // order the two landed in, both directions. With no raw thread the published mode is `Some(false)`
+        // and the row stays greyed however the retained setting reads.
+        let active = sensitivity_active();
+        if active != self.sensitivity_active_seen {
+            self.sensitivity_active_seen = active;
+            let s = settings::current();
+            sync_sensitivity_row(&self.panel.model, &s);
         }
         if self.changed_since_release && !self.mouse_down {
             settings::save_now();
@@ -2001,5 +2048,29 @@ mod tests {
         assert_eq!(loaded.master, 0.75);
         assert!(loaded.exclusive_audio);
         assert_eq!(loaded.frame_limit, FrameLimit::VSync);
+    }
+
+    /// Bug f: the sensitivity row follows the high-precision mode in force during a play, not only the
+    /// retained setting — with no raw thread (or the toggle just flipped mid-play) the row greys/frees
+    /// by what actually shapes this play's cursor, both directions. In the menus the retained setting
+    /// decides, as lazer's bindable does.
+    #[test]
+    fn sensitivity_row_follows_the_mode_in_force_during_a_play() {
+        assert!(sensitivity_row_disabled(true, Some(false)), "retained on but no raw thread: greyed");
+        assert!(!sensitivity_row_disabled(true, Some(true)), "in force: free");
+        assert!(sensitivity_row_disabled(false, Some(false)), "off in force: greyed");
+        assert!(sensitivity_row_disabled(false, None), "menus, retained off: greyed");
+        assert!(!sensitivity_row_disabled(true, None), "menus, retained on: free");
+
+        // The published mode drives the row a loaded model syncs from, at once.
+        let s = Settings::default();
+        let m = build_model(&s, &[], &[]);
+        set_sensitivity_active(Some(false));
+        sync_sensitivity_row(&m, &s);
+        assert!(m.num("sensitivity").disabled.get(), "published inactive greys the row at once");
+        set_sensitivity_active(Some(true));
+        sync_sensitivity_row(&m, &s);
+        assert!(!m.num("sensitivity").disabled.get(), "published active frees the row at once");
+        set_sensitivity_active(None);
     }
 }

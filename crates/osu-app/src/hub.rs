@@ -10,10 +10,15 @@ use osu_audio::AudioEngine;
 use osu_render::{Renderer, Scene};
 use std::cell::RefCell;
 use std::time::Instant;
+use winit::event::WindowEvent;
 
 pub struct Hub {
     /// The pointer in window pixels.
     pub pointer: [f32; 2],
+    /// The play's drawn cursor in the same space while high-precision relative play (or the resume
+    /// overlay) owns the pointer: the physical cursor is locked away from it, so overlay hit-tests
+    /// (volume, notifications) must read this instead of `pointer`. `None` on every other route.
+    pub drawn_pointer: Option<[f32; 2]>,
     /// The left mouse button's real (window-level) state, recorded by the window owner from every
     /// `MouseInput` before any overlay is offered the event. Overlays route to separate trees, so a
     /// release captured by the notification panel, a toast or the toolbar never reaches the tree whose
@@ -61,7 +66,7 @@ pub fn since_start_ms() -> f64 {
 }
 
 thread_local! {
-    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], mouse_left_down: false, window_focused: true, overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, pending_skin_names: None, lazer_listing: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
+    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], drawn_pointer: None, mouse_left_down: false, window_focused: true, overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, pending_skin_names: None, lazer_listing: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
 }
 
 /// Runs `f` on the hub (one per thread: the window thread uses it).
@@ -69,9 +74,40 @@ pub fn with<R>(f: impl FnOnce(&mut Hub) -> R) -> R {
     HUB.with(|h| f(&mut h.borrow_mut()))
 }
 
-/// The pointer in window pixels (`[-1, -1]` before it has moved over the window).
+impl Hub {
+    /// The pointer every overlay hit-tests at: the play's drawn cursor while it owns the pointer
+    /// (`drawn_pointer`), the window's otherwise. Overlays read this, never `pointer` itself.
+    pub fn seen_pointer(&self) -> [f32; 2] {
+        self.drawn_pointer.unwrap_or(self.pointer)
+    }
+}
+
+/// The pointer in window pixels as the overlays see it (`[-1, -1]` before it has moved over the window).
 pub fn pointer() -> [f32; 2] {
-    with(|h| h.pointer)
+    with(|h| h.seen_pointer())
+}
+
+fn pointer_move(p: [f32; 2]) -> WindowEvent {
+    WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position: winit::dpi::PhysicalPosition::new(p[0] as f64, p[1] as f64) }
+}
+
+/// Records the play's drawn cursor (`None`: the window's pointer stands) and returns the pointer move the
+/// window owner must route to the overlays when it changed. The physical cursor is clipped to the window
+/// under relative play and may never move again, so winit's own `CursorMoved` cannot be what tells the
+/// overlay trees (volume, notifications, toolbar) where the pointer is: this is.
+// lazer: osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs MouseHandler.HandleMouseMoveRelative
+// (one `MousePositionRelativeInput` moves the one mouse position every drawable sees)
+pub fn set_drawn_pointer(drawn: Option<[f32; 2]>) -> Option<WindowEvent> {
+    let changed = with(|h| std::mem::replace(&mut h.drawn_pointer, drawn) != drawn);
+    drawn.filter(|_| changed).map(pointer_move)
+}
+
+/// A window event as the overlays must see it: while the play's drawn cursor owns the pointer, a physical
+/// `CursorMoved` reads as the drawn cursor's position, so no overlay tree is ever fed physical coordinates
+/// then. `None`: the event stands as it is.
+pub fn overlay_event(event: &WindowEvent) -> Option<WindowEvent> {
+    let drawn = with(|h| h.drawn_pointer)?;
+    matches!(event, WindowEvent::CursorMoved { .. }).then(|| pointer_move(drawn))
 }
 
 /// The left mouse button's real state at the window, whether or not an overlay captured the press or the

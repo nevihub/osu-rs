@@ -931,7 +931,10 @@ impl Settings {
             a.skin = self.skin.clone();
         }
         a.exclusive_in_play |= self.exclusive_audio;
-        a.no_raw_input |= !self.raw_input;
+        // `raw_input` (high precision mouse) is deliberately not folded in: the raw thread also stamps the
+        // keyboard hit buttons, so it runs for every live play (unless `--no-raw-input` was given, a replay
+        // is watched, or it failed to start) and the play owns the mouse by the live high-precision setting
+        // instead (see `App::sync_raw_mode`).
     }
 }
 

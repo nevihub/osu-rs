@@ -24,8 +24,6 @@ type Node = (String, String, String);
 /// `(subsection type, item positions in its flow)`; `usize::MAX` means the subsection itself.
 const LEFT_OUT: &[(&str, &[usize])] = &[
     ("QuickActionSettings", &[usize::MAX]),
-    // cursor sensitivity (held back: built, not drawn)
-    ("OracleMouseSettings", &[1]),
     // "Change folder location..." and its note
     ("OracleInstallationSettings", &[1, 2]),
     // parallax
@@ -266,7 +264,7 @@ fn settings_without_a_feature_are_not_in_the_panel() {
     s.run(3000.0);
     let nodes: Vec<serde_json::Value> = s.dump().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
     let words: std::collections::HashSet<&str> = nodes.iter().filter_map(|n| n["text"].as_str()).flat_map(|t| t.split_whitespace()).collect();
-    for gone in ["Tablet", "Parallax", "Threading", "Storyboard", "Leaderboard", "Sensitivity", "Rename...", "Export"] {
+    for gone in ["Tablet", "Parallax", "Threading", "Storyboard", "Leaderboard", "Rename...", "Export"] {
         assert!(!words.contains(gone), "{gone} is still in the panel");
     }
     for kept in ["Language", "Installation", "Gameplay", "Graphics", "Maintenance", "overlay", "lighting"] {

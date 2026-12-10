@@ -361,9 +361,8 @@ pub const NUMS: &[NumSpec] = &[
     // the play's picture is not blurred
     num_spec("blur", 0.0, 0.0, 1.0, 0.01, false, false),
     num_spec("combo_norm", 0.2, 0.0, 1.0, 0.01, true, true),
-    // framework MouseHandler.Sensitivity (0.1 to 10). Held back (not drawn): the play's scaled virtual cursor is not
-    // yet what the HUD's Skip and hold-to-quit buttons and the resume target hit-test (review 2026-12-09).
-    num_spec("sensitivity", 1.0, 0.1, 10.0, 0.01, false, false),
+    // lazer: MouseHandler.cs MouseHandler.Sensitivity
+    num_spec("sensitivity", 1.0, 0.1, 10.0, 0.01, false, true),
     // lazer: `UIScale` (1, 0.8, 1.6, 0.01), `osu_lazer::ui_scale`
     num_spec("ui_scale", 1.0, 0.8, 1.6, 0.01, true, true),
     // `ScalingPositionX/Y` (0 to 1, 0.5), `ScalingSizeX/Y` (0.2 to 1, 0.8), `ScalingBackgroundDim` (0.5 to 1, 0.9), step 0.01: osu-rs's rows only

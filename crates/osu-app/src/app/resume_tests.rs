@@ -1,5 +1,6 @@
 use super::*;
 use crate::timed::{Button, InputKind, TimedInput};
+use winit::event::MouseButton;
 
 fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
     let map = Arc::new(osu_core::load_playable(osu_text, &Mods::none()).unwrap());
@@ -131,6 +132,7 @@ fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
         over: false,
         qpc: QpcBase::new(),
         raw: None,
+        sens: SensState::default(),
         feeder: Feeder::new(),
         events: Vec::with_capacity(DRAIN_BATCH),
     };
@@ -810,4 +812,533 @@ fn continue_without_a_resume_cursor_syncs_the_gameplay_cursor_to_the_pointer() {
     app.key(KeyCode::Escape, true, false);
     assert!(!app.paused && app.screen == PlayPhase::Play);
     assert_eq!(app.input.cursor, expected, "Continue must sync the gameplay cursor to the real pointer");
+}
+
+/// High precision mouse at the `App` level: relative deltas accumulate scaled at every sensitivity (1.00x
+/// included, the far-off OS sample never pulling the virtual cursor back), `pointer` follows the virtual
+/// cursor, and a stationary tap judges at the virtual position — across a resize, where the virtual
+/// position rebases onto the drawn cursor at the new geometry instead of judging at the hidden physical
+/// cursor's sample.
+#[test]
+fn high_precision_accumulates_through_the_play_and_a_resize_rebases_a_stationary_tap() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.sens.raw_thread_active = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = true;
+        s.sensitivity = 1.0;
+        s.confine_mouse = 0; // Never: unconfined, fractional positions stand
+    });
+    // Seed, then accumulate at 1.00x from the raw deltas alone (OS sample parked far away).
+    assert_eq!(app.sens_move([100.0, 100.0], Some([0.0, 0.0])), [100.0, 100.0], "seeded from the OS sample");
+    assert!(app.sens.relative, "relative mode engaged from the setting");
+    assert_eq!(app.sens_move([999.0, 999.0], Some([5.0, -2.0])), [105.0, 98.0], "1.00x still accumulates raw deltas");
+    assert_eq!(app.pointer, osu_render::window_to_view([105.0, 98.0]), "pointer follows the virtual cursor");
+    // A stationary tap (a keyboard press carries only the far-off OS sample) judges at the virtual position.
+    assert_eq!(app.sens_current([999.0, 999.0]), [105.0, 98.0]);
+    // At 0.5x, repeated 1px reports step 0.5px each and are never stranded at an edge pixel.
+    crate::settings::update_live(|s| s.sensitivity = 0.5);
+    for want in [105.5, 106.0, 106.5] {
+        assert_eq!(app.sens_move([999.0, 999.0], Some([1.0, 0.0])), [want, 98.0]);
+    }
+    // The drawn cursor is where the moves fed the play (the drain's Move events set `input.cursor`); a
+    // resize must judge a stationary tap there, at the new geometry — never at the far-off OS sample a
+    // keyboard press carries, and never at the pre-resize pixels.
+    let drawn = [256.0, 192.0];
+    app.input.cursor = drawn;
+    app.input.mouse_seen = true;
+    app.window_event(WindowEvent::Resized(winit::dpi::PhysicalSize::new(400, 300)));
+    let view_want = app.renderer.as_ref().unwrap().playfield_to_screen(drawn);
+    let origin = osu_render::view_state().view.map(|v| [v[0], v[1]]).unwrap_or([0.0, 0.0]);
+    let want = [view_want[0] + origin[0], view_want[1] + origin[1]];
+    assert_eq!(app.pointer, osu_render::window_to_view(want), "pointer rebased onto the drawn cursor at the resize");
+    assert_eq!(app.sens_current([999.0, 999.0]), want, "a stationary tap after the resize judges at the drawn cursor, not its OS sample");
+    assert_eq!(app.sens_move([999.0, 999.0], Some([4.0, 0.0])), [want[0] + 2.0, want[1]], "the next movement accumulates scaled from the rebased drawn place");
+    crate::settings::update_live(|s| *s = saved);
+}
+
+/// Toggling high precision mouse off mid-play (the settings overlay over a paused play, synced at the next
+/// drain): the virtual cursor is handed off and forgotten, a button held across the toggle stays held, and
+/// its real release lands from winit — the new mouse owner — so nothing sticks. The handoff itself is owed
+/// only on the focused relative route: an unfocused window never warps.
+#[test]
+fn toggling_high_precision_off_hands_off_and_a_held_button_releases_through_winit() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app();
+    app.sens.raw_thread_active = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = true;
+        s.sensitivity = 2.0;
+        s.confine_mouse = 0;
+    });
+    assert_eq!(app.sens_move([100.0, 100.0], Some([0.0, 0.0])), [100.0, 100.0]);
+    assert_eq!(app.sens_move([999.0, 999.0], Some([5.0, -2.0])), [110.0, 96.0]);
+    assert_eq!(app.relative_handoff_pending(), Some([110.0, 96.0]), "focused relative play owes the handoff");
+    app.sens.focused = false;
+    assert_eq!(app.relative_handoff_pending(), None, "a focus loss never warps");
+    app.sens.focused = true;
+
+    // Hold the mouse button across the toggle: no synthetic press or release is fed.
+    app.input.mouse_left = true;
+    crate::settings::update_live(|s| s.raw_input = false);
+    app.sync_raw_mode();
+    assert!(!app.sens.relative, "the toggle took effect at once");
+    assert_eq!(app.sens.cursor.virtual_position(), None, "the virtual cursor is forgotten after the handoff");
+    assert!(app.input.mouse_left, "the held button is untouched by the toggle");
+
+    // With high precision off, winit owns the mouse buttons: its release lands (and judges as a release).
+    app.handle_winit_mouse_input(MouseButton::Left, false, app.sens.relative);
+    assert!(!app.input.mouse_left, "the winit release clears the held button");
+    crate::settings::update_live(|s| *s = saved);
+}
+
+/// Confine `Never` in a window at `< 1x`: the physical cursor is locked to the window while the virtual
+/// cursor is inside (so it cannot escape to another window ahead of the drawn cursor), the scaled exit
+/// retains its fractional outside candidate and releases the lock (its host warp needs a window; this app
+/// has none attached, so the decision is observed on the returned position), outside movement then follows
+/// the OS absolutely, and re-entry reseeds and re-locks. An absolute (tablet) report ends the lock without
+/// warping, and the lock waits for a seeding relative report at every sensitivity.
+#[test]
+fn confine_never_relative_lock_exits_and_reenters_through_the_play() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.sens.raw_thread_active = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = true;
+        s.sensitivity = 0.5;
+        s.confine_mouse = 0; // Never
+        s.display = crate::settings::DisplayMode::Windowed;
+    });
+    assert!(!app.relative_cursor_lock_wanted(true), "no seeding report yet: no lock");
+    assert_eq!(app.sens_move([500.0, 300.0], Some([0.0, 0.0])), [500.0, 300.0], "seeded");
+    assert!(app.relative_cursor_lock_wanted(true), "engaged in play: the physical cursor is locked to the window");
+    assert!(!app.relative_cursor_lock_wanted(false), "focus loss drops it");
+    // The virtual cursor would leave (500 + 1000*0.5) while the OS sample is still inside at 700: the
+    // `Never` exit retains this report's scaled outside position and releases the lock.
+    assert_eq!(app.sens_move([700.0, 300.0], Some([1000.0, 0.0])), [1000.0, 300.0], "the exit keeps the scaled outside candidate");
+    assert!(app.sens.cursor.exited_window());
+    assert!(!app.relative_cursor_lock_wanted(true), "virtual outside: released, the OS cursor may leave");
+    assert_eq!(app.relative_handoff_pending(), None, "the exit warp already handed the position off");
+    // Outside, the cursor follows the OS sample absolutely; deltas accumulate nothing.
+    assert_eq!(app.sens_move([950.0, 300.0], Some([10.0, 0.0])), [950.0, 300.0]);
+    assert!(app.sens.cursor.exited_window() && !app.relative_cursor_lock_wanted(true));
+    // Re-entry reseeds from the actual OS position and re-locks.
+    assert_eq!(app.sens_move([790.0, 300.0], Some([10.0, 0.0])), [790.0, 300.0], "re-entry reseeds, not an accumulation of outside deltas");
+    assert!(!app.sens.cursor.exited_window() && app.relative_cursor_lock_wanted(true), "re-entry reseeds and re-locks");
+    assert_eq!(app.sens_move([999.0, 999.0], Some([4.0, 0.0])), [792.0, 300.0], "then accumulates scaled from the reseed");
+    // A tablet absolute report hands the cursor to the tablet route: unscaled, no lock, never a warp.
+    assert_eq!(app.sens_move([100.0, 120.0], None), [100.0, 120.0]);
+    assert!(!app.relative_cursor_lock_wanted(true), "absolute tablet: no lock");
+    assert_eq!(app.sens_move([100.0, 120.0], Some([10.0, 0.0])), [105.0, 120.0], "a relative report after it scales from the resync");
+    assert!(app.relative_cursor_lock_wanted(true));
+    // The pause menu is OS-driven: no lock there.
+    app.screen = PlayPhase::Pause;
+    assert!(!app.relative_cursor_lock_wanted(true), "the pause menu is OS-driven");
+    app.screen = PlayPhase::Play;
+    crate::settings::update_live(|s| *s = saved);
+}
+
+/// Outside raw presses on the high-precision route: a press whose physical cursor is outside the client
+/// area (past an edge, in the title bar) is refused; a press inside passes, a release anywhere passes (a
+/// held button's release cannot be lost), and Z/X keep their independent stamped route. High precision
+/// off keeps winit's window-routed buttons (covered by the toggle test above): the drain drops raw mouse
+/// copies there before this gate, so nothing here changes that route.
+#[test]
+fn outside_raw_presses_are_refused_on_the_relative_route_but_releases_and_zx_pass() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.sens.raw_thread_active = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = true;
+        s.sensitivity = 2.0;
+        s.confine_mouse = 0;
+        s.display = crate::settings::DisplayMode::Windowed;
+    });
+    assert_eq!(app.sens_move([100.0, 100.0], Some([0.0, 0.0])), [100.0, 100.0], "seeded on the relative route");
+    assert!(!app.raw_mouse_scope_accepted(Button::MouseLeft, true, [900.0, 300.0]), "a press past the edge is refused");
+    assert!(!app.raw_mouse_scope_accepted(Button::MouseRight, true, [400.0, -12.0]), "a title-bar press is refused");
+    assert!(app.raw_mouse_scope_accepted(Button::MouseLeft, true, [400.0, 300.0]), "an inside press passes");
+    assert!(app.raw_mouse_scope_accepted(Button::MouseLeft, false, [900.0, 300.0]), "its release outside still lands");
+    assert!(app.raw_mouse_scope_accepted(Button::MouseRight, false, [400.0, -12.0]), "a release in the title bar lands too");
+    assert!(app.raw_mouse_scope_accepted(Button::Z, true, [900.0, 300.0]), "Z keeps its route whatever the cursor's place");
+    assert!(app.raw_mouse_scope_accepted(Button::X, false, [900.0, 300.0]), "X too");
+    crate::settings::update_live(|s| *s = saved);
+}
+
+/// Bug a (fast taps): a key press drained in the same round as raw motion judges at the cursor after
+/// that motion. High precision off: the window owns the cursor, so a Z press moves nothing and judges at
+/// the last window-routed cursor, as on main (review round 3, finding 3).
+/// High precision on: the same press judges at the virtual cursor the queued deltas accumulated to.
+#[test]
+fn drain_key_press_in_the_same_round_as_motion_judges_at_the_moved_cursor() {
+    use crate::rawinput::{RawEvent, RawKind};
+    let saved = crate::settings::current();
+    for hp_on in [false, true] {
+        let (mut app, _dev) = test_app();
+        let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+        app.renderer = Some(renderer);
+        app.sens.raw_thread_active = true;
+        crate::settings::update_live(|s| {
+            s.raw_input = hp_on;
+            s.sensitivity = 1.0;
+            s.confine_mouse = 0; // Never: fractional positions stand
+            s.display = crate::settings::DisplayMode::Windowed;
+        });
+        let r = app.renderer.as_ref().unwrap();
+        let origin = osu_render::view_state().view.map(|v| [v[0], v[1]]).unwrap_or([0.0, 0.0]);
+        let surface = |pf: [f32; 2]| { let v = r.playfield_to_screen(pf); [v[0] + origin[0], v[1] + origin[1]] };
+        let a_pf = [100.0_f32, 120.0];
+        let b_pf = [350.0_f32, 280.0];
+        app.input.cursor = a_pf;
+        app.input.mouse_seen = true;
+        let (seed, target) = (surface(a_pf), surface(b_pf));
+        let qpc = crate::rawinput::qpc_now();
+        let mut events = Vec::new();
+        let mut shown_surface = [target[0] as i32 as f32, target[1] as i32 as f32];
+        if hp_on {
+            // Seed at A, then accumulate a scaled delta to B inside the same drain round. The raw
+            // reports carry integer pixels, so the accumulated surface point is the seeded sample
+            // plus the integer delta — compute the expectation the same way.
+            let d = [(target[0] - seed[0]) as i32, (target[1] - seed[1]) as i32];
+            shown_surface = [seed[0] as i32 as f32 + d[0] as f32, seed[1] as i32 as f32 + d[1] as f32];
+            events.push(RawEvent { qpc, kind: RawKind::Move { client: [seed[0] as i32, seed[1] as i32], delta: Some([0, 0]) } });
+            events.push(RawEvent { qpc, kind: RawKind::Move { client: [999, 999], delta: Some(d) } });
+        }
+        let os = [target[0] as i32, target[1] as i32];
+        events.push(RawEvent { qpc, kind: RawKind::Button { button: Button::Z, down: true, client: os } });
+        let want = if hp_on { r.screen_to_playfield(osu_render::window_to_view(shown_surface)) } else { a_pf };
+        app.raw = Some(crate::rawinput::RawInput::test_queue(events));
+        app.drain_input();
+        assert!(app.input.z, "hp_on={hp_on}: the press lands");
+        assert_eq!(app.input.cursor, want, "hp_on={hp_on}: the press judges at the cursor after the motion, which is where the cursor is drawn");
+    }
+    crate::settings::update_live(|s| *s = saved);
+}
+
+/// Bug c: a click fed to the resume target while the Notifications panel is shown must not resume —
+/// the panel took it. Once the panel closes, the same click on the target resumes as before.
+#[test]
+fn a_click_through_the_notifications_panel_does_not_resume() {
+    let (mut app, _dev) = test_app();
+    let assets = crate::skin::asset_dir().expect("lazer assets");
+    let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
+    let target = [640.0_f32, 360.0];
+    menus.show_resume(target, target, 1.0, [false; 4]);
+    app.lazer_play = Some(menus);
+    app.pointer = target;
+    app.paused = true;
+    app.screen = PlayPhase::Pause;
+    app.resume_wait = true;
+
+    // Open the Notifications panel (Ctrl+N) and let its slide finish.
+    assert!(crate::updater::panel_input(crate::updater::PanelEvent::Toggle));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    for _ in 0..10 {
+        crate::updater::paint(&mut Scene::new(), (1920, 1080));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let panel_shown = crate::updater::panel_visible();
+    app.feed_events(&[TimedInput { time_ms: 0.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 }]);
+    let resumed_through_panel = !app.resume_wait;
+    // Close the panel and click the target again: now it resumes.
+    crate::updater::panel_input(crate::updater::PanelEvent::Toggle);
+    app.feed_events(&[
+        TimedInput { time_ms: 1.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
+        TimedInput { time_ms: 2.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 },
+    ]);
+    let resumed_after_close = !app.resume_wait;
+    assert!(panel_shown, "the panel must be shown for this test");
+    assert!(!resumed_through_panel, "a click taken by the Notifications panel must not resume");
+    assert!(resumed_after_close, "the same click resumes once the panel is closed");
+}
+
+/// Bug d (golden `window_exit_reentry` at the App seam): the unconfined exit returns the scaled outside
+/// candidate (the warp target, [810, 280] in the golden trace), the lock releases at once, outside
+/// motion follows the OS absolutely with no re-lock, and re-entry reseeds inside before re-locking.
+#[test]
+fn unconfined_exit_warps_to_the_scaled_candidate_and_relocks_only_on_reentry() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.sens.raw_thread_active = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = true;
+        s.sensitivity = 2.0;
+        s.confine_mouse = 0; // Never
+        s.display = crate::settings::DisplayMode::Windowed;
+    });
+    assert_eq!(app.sens_move([400.0, 300.0], Some([0.0, 0.0])), [400.0, 300.0], "seeded inside (golden step 2)");
+    assert_eq!(app.sens_move([999.0, 999.0], Some([5.0, -10.0])), [410.0, 280.0], "scaled inside (golden step 6)");
+    assert!(app.relative_cursor_lock_wanted(true), "locked while the virtual cursor is inside");
+    assert_eq!(app.sens_move([999.0, 999.0], Some([200.0, 0.0])), [810.0, 280.0], "the exit candidate is the golden warp (steps 8-9)");
+    assert!(app.sens.cursor.exited_window() && !app.relative_cursor_lock_wanted(true), "the exit releases the lock at once");
+    assert_eq!(app.relative_handoff_pending(), None, "the exit warp already handed the position off");
+    assert_eq!(app.sens_move([820.0, 300.0], Some([10.0, 0.0])), [820.0, 300.0], "outside follows the OS absolutely (step 11)");
+    assert!(!app.relative_cursor_lock_wanted(true), "no re-lock while outside");
+    assert_eq!(app.sens_move([400.0, 300.0], Some([10.0, 0.0])), [400.0, 300.0], "re-entry reseeds from the OS position (step 14)");
+    assert!(app.relative_cursor_lock_wanted(true), "re-locked only once inside again");
+    crate::settings::update_live(|s| *s = saved);
+}
+
+/// Bug e: a resize with no intervening Resized-event rebase still rescales before the next tap — the
+/// renderer resized under the play, so a stationary press must judge at the drawn cursor's place in
+/// the new window, not at the pre-resize pixels or the hidden OS sample.
+#[test]
+fn a_resize_rebases_a_stationary_tap_before_the_next_input() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.sens.raw_thread_active = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = true;
+        s.sensitivity = 2.0;
+        s.confine_mouse = 0;
+        s.display = crate::settings::DisplayMode::Windowed;
+    });
+    assert_eq!(app.sens_move([100.0, 100.0], Some([0.0, 0.0])), [100.0, 100.0]);
+    let drawn = [256.0_f32, 192.0];
+    app.input.cursor = drawn;
+    app.input.mouse_seen = true;
+    app.renderer.as_mut().unwrap().resize(400, 300);
+    let v = app.renderer.as_ref().unwrap().playfield_to_screen(drawn);
+    let origin = osu_render::view_state().view.map(|v| [v[0], v[1]]).unwrap_or([0.0, 0.0]);
+    let want = [v[0] + origin[0], v[1] + origin[1]];
+    assert_eq!(app.sens_current([999.0, 999.0]), want, "the tap rebases onto the drawn cursor at the new geometry");
+    assert_eq!(app.pointer, osu_render::window_to_view(want), "pointer follows at once, before any movement");
+    crate::settings::update_live(|s| *s = saved);
+}
+
+/// Bug b (drain half): with high precision on, a mouse press whose drawn (virtual) cursor sits over the
+/// shown volume overlay is the overlay's — it must never reach the play's judge, exactly as the winit
+/// route consumes it with high precision off.
+#[test]
+fn drain_click_over_the_volume_overlay_never_reaches_gameplay() {
+    use crate::rawinput::{RawEvent, RawKind};
+    let saved = crate::settings::current();
+    crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, 1.0, false, [800.0, 600.0]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    for _ in 0..5 {
+        crate::lazer_volume::paint(&mut Scene::new(), (800, 600));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let mut over = None;
+    'scan: for y in (0..600).step_by(10) {
+        for x in (0..800).step_by(10) {
+            if crate::lazer_volume::press_over_present([x as f32, y as f32]) {
+                over = Some([x as f32, y as f32]);
+                break 'scan;
+            }
+        }
+    }
+    let over = over.expect("a shown volume overlay must cover some window point");
+
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.sens.raw_thread_active = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = true;
+        s.sensitivity = 2.0;
+        s.confine_mouse = 0;
+        s.display = crate::settings::DisplayMode::Windowed;
+    });
+    assert_eq!(app.sens_move(over, Some([0.0, 0.0])), over, "the drawn cursor is seeded over the overlay");
+    let qpc = crate::rawinput::qpc_now();
+    app.raw = Some(crate::rawinput::RawInput::test_queue(vec![
+        RawEvent { qpc, kind: RawKind::Move { client: [over[0] as i32, over[1] as i32], delta: Some([0, 0]) } },
+        RawEvent { qpc, kind: RawKind::Button { button: Button::MouseLeft, down: true, client: [over[0] as i32, over[1] as i32] } },
+    ]));
+    app.drain_input();
+    let reached = app.input.mouse_left;
+    crate::settings::update_live(|s| *s = saved);
+    assert!(!reached, "a click consumed by the volume overlay must never reach gameplay (drawn point {over:?})");
+}
+
+/// Bug b (winit half): with high precision on, the winit copy of a click whose drawn cursor sits over
+/// the shown volume overlay is the overlay's too — it must not reach the play's own click consumers
+/// (here: the legacy results back button under the overlay's left strip), even though the physical OS
+/// pointer (the hub pointer the window route hit-tests) is parked far away, locked where relative
+/// mode left it.
+#[test]
+fn winit_click_over_the_volume_overlay_at_the_drawn_cursor_is_consumed() {
+    let saved = crate::settings::current();
+    crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, 1.0, false, [1280.0, 720.0]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    for _ in 0..5 {
+        crate::lazer_volume::paint(&mut Scene::new(), (1280, 720));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.screen = PlayPhase::Results;
+    let (w, h) = app.renderer.as_ref().unwrap().size();
+    let v = crate::screens::View::new(w as f32, h as f32);
+    let rect = crate::screens::back_rect(&v);
+    let drawn = [rect.x + rect.w / 2.0, rect.y + rect.h / 2.0];
+    assert!(crate::lazer_volume::press_over_present(drawn), "setup: the back button sits under the shown volume overlay at {drawn:?}");
+    app.pointer = drawn;
+    crate::hub::with(|hh| hh.pointer = [9999.0, 9999.0]);
+    app.handle_winit_mouse_input(MouseButton::Left, true, true);
+    let reached = app.over;
+    crate::settings::update_live(|s| *s = saved);
+    assert!(!reached, "a winit click over the volume overlay at the drawn cursor must be consumed, not reach the results back button");
+}
+
+
+/// Review finding 3: with high precision mouse off the window owns the mouse, as on main — a hit key
+/// pressed while the OS pointer rests on the title bar (windowed, Confine Never) judges at the last
+/// window-routed cursor, never at the key report's own OS sample outside the client area.
+#[test]
+fn hp_off_key_press_judges_at_the_last_window_routed_cursor() {
+    use crate::rawinput::{RawEvent, RawKind};
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.sens.raw_thread_active = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = false;
+        s.confine_mouse = 0;
+        s.display = crate::settings::DisplayMode::Windowed;
+    });
+    let last_window_routed = [100.0_f32, 120.0];
+    app.input.cursor = last_window_routed;
+    app.input.mouse_seen = true;
+    let qpc = crate::rawinput::qpc_now();
+    app.raw = Some(crate::rawinput::RawInput::test_queue(vec![RawEvent { qpc, kind: RawKind::Button { button: Button::Z, down: true, client: [300, -20] } }]));
+    app.drain_input();
+    crate::settings::update_live(|s| *s = saved);
+    assert!(app.input.z, "the key press still lands");
+    assert_eq!(app.input.cursor, last_window_routed, "the press judges where the window last routed the cursor, not on the title bar");
+}
+
+/// Review finding 4: an absolute pen (tablet) under high precision mouse is never rebased onto the drawn
+/// cursor by a resize (Alt+Enter) — the pen's position is the OS cursor's own, so a key tap before the pen
+/// moves again judges at its fresh OS sample. Only a relative mouse rebases (its physical cursor is hidden
+/// somewhere else).
+#[test]
+fn an_absolute_pen_tap_after_a_resize_judges_at_its_fresh_os_sample() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.sens.raw_thread_active = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = true;
+        s.sensitivity = 2.0;
+        s.confine_mouse = 0;
+        s.display = crate::settings::DisplayMode::Windowed;
+    });
+    assert_eq!(app.sens_move([100.0, 100.0], None), [100.0, 100.0], "an absolute report passes through unscaled");
+    app.input.cursor = [256.0, 192.0];
+    app.input.mouse_seen = true;
+    app.renderer.as_mut().unwrap().resize(400, 300);
+    let after_resize = app.sens_current([50.0, 60.0]);
+    let pointer = app.pointer;
+    crate::settings::update_live(|s| *s = saved);
+    assert_eq!(after_resize, [50.0, 60.0], "a pen tap after a resize judges at its own OS sample, not a rebased cached place");
+    assert_eq!(pointer, osu_render::window_to_view([50.0, 60.0]), "pointer follows the pen's sample");
+}
+
+/// Shows lazer's volume overlay on this thread's hub and returns a window point over it.
+fn shown_volume_overlay_point(size: [f32; 2]) -> [f32; 2] {
+    crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, 1.0, false, size);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    for _ in 0..5 {
+        crate::lazer_volume::paint(&mut Scene::new(), (size[0] as u32, size[1] as u32));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    for y in (0..size[1] as u32).step_by(10) {
+        for x in (0..size[0] as u32).step_by(10) {
+            if crate::lazer_volume::press_over_present([x as f32, y as f32]) {
+                return [x as f32, y as f32];
+            }
+        }
+    }
+    panic!("a shown volume overlay must cover some window point");
+}
+
+/// Review finding 1: with high precision on the physical cursor is clipped to the window and may never
+/// move again (so winit sends no `CursorMoved`), while the drawn cursor keeps moving. The volume tree
+/// must still get the drawn cursor: on every change of it, and with the press itself.
+#[test]
+fn the_volume_overlay_follows_the_drawn_cursor_with_no_window_cursor_event() {
+    use osu_ui::{Input, Vec2};
+    let over = shown_volume_overlay_point([800.0, 600.0]);
+    let moves = || crate::lazer_volume::test_pending_inputs().into_iter().filter_map(|i| if let Input::MouseMove(p) = i { Some(p) } else { None }).collect::<Vec<Vec2>>();
+    // The physical pointer is parked elsewhere and never moves.
+    crate::hub::with(|h| h.pointer = [9999.0, 9999.0]);
+    let fed = crate::hub::set_drawn_pointer(Some(over));
+    if let Some(ev) = &fed {
+        crate::lazer_volume::route(ev, Default::default());
+    }
+    let after_first = moves();
+    // The drag: the drawn cursor moves on, the physical one is pinned at the clip edge.
+    let to = [over[0], over[1] + 10.0];
+    let fed_again = crate::hub::set_drawn_pointer(Some(to));
+    if let Some(ev) = &fed_again {
+        crate::lazer_volume::route(ev, Default::default());
+    }
+    let after_drag = moves();
+    let unchanged = crate::hub::set_drawn_pointer(Some(to));
+    crate::hub::set_drawn_pointer(None);
+    assert_eq!(after_first.last().copied(), Some(osu_ui::v2(over[0], over[1])), "the tree learns the drawn cursor without any CursorMoved");
+    assert_eq!(after_drag.last().copied(), Some(osu_ui::v2(to[0], to[1])), "a drag follows the drawn cursor while the physical one is pinned");
+    assert!(unchanged.is_none(), "an unchanged drawn cursor feeds nothing");
+}
+
+/// Review finding 1 (the press): a press over the volume overlay carries its own position into the
+/// tree, so it lands on the meter under the pointer even when no pointer move reached the tree first.
+#[test]
+fn a_volume_press_carries_the_pointer_position() {
+    use osu_ui::Input;
+    let over = shown_volume_overlay_point([800.0, 600.0]);
+    crate::hub::with(|h| h.pointer = over);
+    let press = WindowEvent::MouseInput { device_id: winit::event::DeviceId::dummy(), state: ElementState::Pressed, button: MouseButton::Left };
+    let used = crate::lazer_volume::route(&press, Default::default());
+    let inputs = crate::lazer_volume::test_pending_inputs();
+    assert!(used, "a press over the overlay is the overlay's");
+    let at = inputs.iter().position(|i| matches!(i, Input::MouseButton(_, true))).expect("the press reaches the tree");
+    assert!(at > 0 && inputs[at - 1] == Input::MouseMove(osu_ui::v2(over[0], over[1])), "the press is placed at the pointer first: {inputs:?}");
+}
+
+/// Review finding 2: while relative play owns the pointer, every pointer move an overlay sees is the
+/// drawn cursor — a physical `CursorMoved` between a Notifications panel press and its release must not
+/// drag the panel tree's pointer off the pressed button (the click would be lost on release).
+#[test]
+fn overlays_never_see_physical_pointer_moves_while_the_drawn_cursor_owns_the_pointer() {
+    use osu_ui::{Input, Vec2};
+    assert!(crate::updater::panel_input(crate::updater::PanelEvent::Toggle));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    for _ in 0..10 {
+        crate::updater::paint(&mut Scene::new(), (1920, 1080));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(crate::updater::panel_visible(), "the panel must be shown for this test");
+    let drawn = [1800.0_f32, 300.0];
+    crate::hub::with(|h| h.pointer = [640.0, 360.0]);
+    crate::hub::set_drawn_pointer(Some(drawn));
+    let dev = winit::event::DeviceId::dummy();
+    let route = |ev: &WindowEvent| {
+        let seen = crate::hub::overlay_event(ev);
+        crate::updater::route_panel(seen.as_ref().unwrap_or(ev), Default::default())
+    };
+    route(&WindowEvent::MouseInput { device_id: dev, state: ElementState::Pressed, button: MouseButton::Left });
+    // the hand jitters: the physical cursor moves a pixel between the press and the release
+    route(&WindowEvent::CursorMoved { device_id: dev, position: winit::dpi::PhysicalPosition::new(641.0, 360.0) });
+    route(&WindowEvent::MouseInput { device_id: dev, state: ElementState::Released, button: MouseButton::Left });
+    let moves: Vec<Vec2> = crate::updater::test_pending_inputs().into_iter().filter_map(|i| if let Input::MouseMove(p) = i { Some(p) } else { None }).collect();
+    crate::hub::set_drawn_pointer(None);
+    crate::updater::panel_input(crate::updater::PanelEvent::Toggle);
+    assert!(!moves.is_empty(), "the panel tree is fed pointer moves");
+    assert!(moves.iter().all(|p| *p == osu_ui::v2(drawn[0], drawn[1])), "every move the panel sees is the drawn cursor: {moves:?}");
 }

@@ -8,7 +8,7 @@
 //! default (osu-rs Fullscreen, lazer Windowed — docs/LAZER-PORT.md). Song-select blur is off like lazer's. Rows osu-rs has no feature for (the gameplay blur slider)
 //! have the spec only; Show FPS, hardware acceleration and resolution are in `settings_oracle_fps`. The Windows-key and
 //! confine-cursor rows are drawn and wired (their app defaults are pinned below; the behaviour is unit-tested in
-//! `osu_app::input_modes`); cursor sensitivity is held back, not drawn, which the caption test pins. Skips when the
+//! `osu_app::input_modes`). Cursor sensitivity is compared against the recorded mouse handler trajectories. Skips when the
 //! golden or the fonts are missing.
 
 use crate::common::root;
@@ -30,6 +30,98 @@ fn golden() -> Option<HashMap<String, serde_json::Value>> {
 
 fn fnum(v: &serde_json::Value, key: &str) -> f64 {
     v[key].as_f64().unwrap_or_else(|| panic!("{key} is a number"))
+}
+
+fn cursor_golden() -> Option<serde_json::Value> {
+    let path = root().join("reference/golden/settings-a/settings-a.json");
+    let text = std::fs::read_to_string(&path).ok()?;
+    let fixture: serde_json::Value = serde_json::from_str(&text).expect("golden json");
+    Some(fixture.get("cursor_sensitivity").expect("recapture the settings-a cursor traces").clone())
+}
+
+fn vec2(v: &serde_json::Value, prefix: &str) -> [f32; 2] {
+    [fnum(v, &format!("{prefix}_x")) as f32, fnum(v, &format!("{prefix}_y")) as f32]
+}
+
+#[test]
+fn relative_cursor_trajectories_match_lazer() {
+    use osu_app::input_modes::{scaled_delta, SensitivityCursor};
+    let Some(golden) = cursor_golden() else {
+        skipped!("no golden reference/golden/settings-a/settings-a.json");
+        return;
+    };
+    let trajectories = golden["trajectories"].as_array().expect("relative trajectories");
+    assert_eq!(trajectories.len(), 3);
+    for (trajectory, sensitivity) in trajectories.iter().zip([1.0, 1.01, 2.0]) {
+        assert_eq!(fnum(trajectory, "sensitivity"), sensitivity);
+        let mut cursor = SensitivityCursor::default();
+        for step in trajectory["steps"].as_array().expect("trajectory steps") {
+            let want = vec2(step, "pos");
+            let got = if step["kind"] == "absolute" {
+                cursor.apply(vec2(step, "input"), None, sensitivity, true, None, false)
+            } else {
+                assert_eq!(step["kind"], "relative");
+                let raw_delta = vec2(step, "raw_delta");
+                assert_eq!(scaled_delta(raw_delta, sensitivity, true), vec2(step, "input_delta"));
+                // Deliberately use a different OS position to catch a fallback to the hidden pointer.
+                cursor.apply([150.0, 200.0], Some(raw_delta), sensitivity, true, None, false)
+            };
+            assert_eq!(got, want, "{} step {}", trajectory["name"], step["step"]);
+        }
+    }
+    let mut cursor = SensitivityCursor::default();
+    for step in golden["pen_absolute"]["steps"].as_array().expect("pen steps") {
+        assert_eq!(step["kind"], "pen_absolute");
+        let got = cursor.apply(vec2(step, "input"), None, 2.0, true, Some([800.0, 600.0]), false);
+        assert_eq!(got, vec2(step, "pos"), "absolute pen step {}", step["step"]);
+    }
+}
+
+#[test]
+fn unconfined_cursor_handoff_matches_lazer() {
+    use osu_app::input_modes::{relative_lock_wanted, SensitivityCursor};
+    let Some(golden) = cursor_golden() else {
+        skipped!("no golden reference/golden/settings-a/settings-a.json");
+        return;
+    };
+    let reference = &golden["window_exit_reentry"];
+    assert_eq!(reference["exercised"], true);
+    let steps = reference["steps"].as_array().expect("windowed handler steps");
+    let step = |name: &str| steps.iter().find(|step| step["action"] == name)
+        .unwrap_or_else(|| panic!("no cursor step {name}"));
+    let bounds = Some([fnum(reference, "width") as f32, fnum(reference, "height") as f32]);
+    let mut cursor = SensitivityCursor::default();
+    let is_locked = |c: &SensitivityCursor| relative_lock_wanted(true, true, true, c.exited_window(), c.last_was_relative());
+    let absolute = |cursor: &mut SensitivityCursor, name: &str, active| {
+        let event = step(name);
+        let os = vec2(&event["inputs"][0], "input");
+        assert_eq!(cursor.apply(os, None, fnum(event, "sensitivity"), active, bounds, false), vec2(event, "pos"), "{name}");
+    };
+    let relative = |cursor: &mut SensitivityCursor, name: &str, os, expect_locked| {
+        let event = step(name);
+        let pos = cursor.apply(os, Some(vec2(event, "raw_delta")), fnum(event, "sensitivity"), true, bounds, false);
+        assert_eq!(pos, vec2(event, "pos"), "{name}");
+        assert_eq!(is_locked(cursor), expect_locked, "{name}");
+        pos
+    };
+
+    absolute(&mut cursor, "mouse_move_absolute_inside", true);
+    relative(&mut cursor, "mouse_move_relative_scaled", [405.0, 290.0], true);
+    let handoff = relative(&mut cursor, "mouse_move_relative_outside", [605.0, 290.0], false);
+    let exit = step("feedback_exit_outside_unconfined");
+    assert_eq!(exit["window_relative_mouse_mode"], false);
+    assert_eq!(handoff, vec2(&exit["host_cursor_warps_since_previous_step"][0], "warp"));
+
+    absolute(&mut cursor, "mouse_move_absolute_outside_unscaled", true);
+    absolute(&mut cursor, "mouse_move_absolute_reseed_inside", true);
+    relative(&mut cursor, "next_scaled_relative_after_reentry", [405.0, 290.0], true);
+
+    absolute(&mut cursor, "mouse_move_absolute_while_relative_off", false);
+    assert!(!is_locked(&cursor));
+    let enabled = step("set_use_relative_mode_true_live");
+    assert_eq!(enabled["window_relative_mouse_mode"], true);
+    cursor.apply(vec2(enabled, "pos"), None, fnum(enabled, "sensitivity"), true, bounds, false);
+    relative(&mut cursor, "scaled_relative_after_use_relative_true", [201.0, 202.0], true);
 }
 
 /// A float bindable's numbers widened to double (lazer's `FormSliderBar<float>` precision 0.01 reads back as the f32 value).
@@ -188,22 +280,17 @@ fn panel_captions_match_the_oracle() {
         s.run(3000.0);
         s.snapshots[0].lines.iter().map(|l| serde_json::from_str::<serde_json::Value>(l).expect("dump line")["text"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>().join("")
     };
-    let mut union: Vec<String> = Vec::new();
     // (sidebar button y at 1920x1080, the first-half ids built in that section; `blur` shares its caption with the built song-select check box)
     for (y, ids) in [
-        (161.71875, &["raw_input", "confine_mouse", "mouse_disable_wheel", "disable_buttons"][..]),
+        (161.71875, &["raw_input", "sensitivity", "confine_mouse", "mouse_disable_wheel", "disable_buttons"][..]),
         (226.40625, &["cursor_rotation", "menu_cursor_size", "background_source", "hotkey_style", "mod_search_active", "song_select_blur"][..]),
         (291.09375, &["beatmap_skins", "beatmap_colours", "beatmap_hitsounds", "win_key"][..]),
         (407.53125, &["frame_limit", "window_mode"][..]),
     ] {
         let texts = section_texts(y);
-        union.push(texts.clone());
         for id in ids {
             let caption = by_id[*id]["caption"].as_str().unwrap();
             assert!(texts.contains(caption), "{id}: caption {caption:?} is not drawn by our panel in its section");
         }
     }
-    // cursor sensitivity is held back (docs/PORT-CHECKLIST.md): its row is not drawn
-    let caption = by_id["sensitivity"]["caption"].as_str().unwrap();
-    assert!(!union.iter().any(|t| t.contains(caption)), "sensitivity: caption {caption:?} is drawn but the row is held back");
 }

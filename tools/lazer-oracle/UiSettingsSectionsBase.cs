@@ -156,7 +156,7 @@ namespace LazerOracle
         private void load(OsuConfigManager osuConfig)
         {
             // lazer: MouseSettings (the notes and hint texts are left out)
-            var sensitivity = new BindableDouble(1) { MinValue = 0.1, MaxValue = 6, Precision = 0.01 };
+            var sensitivity = new BindableDouble(1) { MinValue = 0.1, MaxValue = 10, Precision = 0.01 };
             AddRange(new Drawable[]
             {
                 new SettingsItemV2(new FormCheckBox
@@ -170,7 +170,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormSliderBar<double>
                 {
                     Caption = MouseSettingsStrings.CursorSensitivity,
-                    Current = Oracle.Off(sensitivity),
+                    Current = sensitivity,
                     KeyboardStep = 0.01f,
                     TransferValueOnCommit = true,
                     LabelFormat = v => $@"{v:0.##}x",

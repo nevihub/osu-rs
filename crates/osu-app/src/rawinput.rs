@@ -230,6 +230,17 @@ mod imp {
             self.queue.is_empty()
         }
 
+        /// Test-only queue preloaded with `events` (no thread): lets `App::drain_input` tests drive the
+        /// real drain without Windows raw input.
+        #[cfg(test)]
+        pub fn test_queue(events: Vec<RawEvent>) -> RawInput {
+            let (mut producer, queue) = rtrb::RingBuffer::<RawEvent>::new(QUEUE_CAPACITY);
+            for ev in events {
+                producer.push(ev).expect("test queue capacity");
+            }
+            RawInput { queue, shared: Arc::new(Shared { hwnd: AtomicIsize::new(0), over: Overflow::default() }), thread: None, thread_id: 0, base: QpcBase::new() }
+        }
+
         /// Events dropped because the queue was full (moves first).
         pub fn dropped(&self) -> u64 {
             self.shared.over.dropped.load(Ordering::Relaxed)
@@ -449,6 +460,10 @@ mod imp {
             Err("raw input is Windows only".into())
         }
         pub fn set_window(&self, _hwnd: isize) {}
+        #[cfg(test)]
+        pub fn test_queue(_events: Vec<RawEvent>) -> RawInput {
+            RawInput
+        }
         pub fn pop(&mut self) -> Option<RawEvent> {
             None
         }

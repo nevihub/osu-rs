@@ -570,6 +570,17 @@ impl Game<'_, '_> {
         }
     }
 
+    /// The one pointer every overlay sees. While relative play owns the pointer that is the play's drawn
+    /// cursor, not the clipped physical one: its position is recorded on the hub and each change of it is
+    /// routed to the overlays as a pointer move (see `hub::set_drawn_pointer`). Called before every window
+    /// event is routed and at every settle, so a click hit-tests at the cursor as drawn at that click.
+    fn feed_drawn_pointer(&mut self) {
+        let drawn = self.play.as_mut().and_then(|p| p.drawn_pointer_now());
+        if let Some(moved) = hub::set_drawn_pointer(drawn) {
+            self.hub_event(&moved);
+        }
+    }
+
     fn hub_event(&mut self, event: &WindowEvent) -> bool {
         // the real left-button state, recorded before any overlay can capture the press or the release:
         // a dialog hold in another tree (Maintenance's, song select's) aborts against this, because its
@@ -1062,6 +1073,20 @@ impl Game<'_, '_> {
             self.applied.display,
             self.focused,
         );
+        // Lazer's relative mode on top of the user's confine setting (without overriding `Never`): SDL's
+        // RelativeMouseMode locks the mouse to the window while the virtual cursor is inside, and
+        // MouseHandler exits it the moment a scaled delta pushes the virtual cursor out (unless the user
+        // confined, which already grabs above). Below 1x the physical cursor otherwise escapes long before
+        // the drawn one and a click lands on another window; at 1.00x the lock keeps the hidden OS cursor on
+        // the raw path the virtual cursor accumulates from. Recomputed here every settle, so a pause, an
+        // overlay, the end of the play or a focus loss drops it; with high precision off (or no raw thread),
+        // and for absolute tablet reports, it never engages.
+        let relative_lock = self.play.as_ref().is_some_and(|p| p.relative_cursor_lock_wanted(self.focused));
+        // The sensitivity slider follows the mode in force while a play is up (live in both toggle
+        // directions; the retained setting in the menus), so `lazer_settings` learns it here, every settle.
+        crate::lazer_settings::set_sensitivity_active(self.play.as_ref().map(|p| p.raw_mode_active()));
+        self.feed_drawn_pointer();
+        let want_grab = want_grab || relative_lock;
         #[cfg(windows)]
         {
             // Our own clip to the client rect, not winit's grab: winit's Confined clips a hidden cursor to one
@@ -1581,7 +1606,10 @@ impl ApplicationHandler for Game<'_, '_> {
         // `ExcludeOverlays`: the overlays see the pointer in window pixels, the screens in their rectangle
         let raw = if crate::scaling::overlays_unscaled() { crate::scaling::copy_pointer(&event) } else { None };
         let event = crate::scaling::remap(event);
-        if self.hub_event(raw.as_ref().unwrap_or(&event)) {
+        self.feed_drawn_pointer();
+        let for_hub = raw.as_ref().unwrap_or(&event);
+        let seen = hub::overlay_event(for_hub);
+        if self.hub_event(seen.as_ref().unwrap_or(for_hub)) {
             return;
         }
         let redraw = matches!(event, WindowEvent::RedrawRequested);

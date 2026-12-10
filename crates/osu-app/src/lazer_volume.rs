@@ -196,6 +196,18 @@ pub fn paint(scene: &mut Scene, window: (u32, u32)) {
     });
 }
 
+/// Whether a mouse press at `pointer` (window pixels, the space `route` reads the hub pointer in) lands over
+/// the shown volume overlay: such a press is the overlay's (a meter drag), so the raw input thread's copy of
+/// it must not also reach the play's judge. Releases are never gated here: a release always passes on, as in
+/// `route`.
+pub fn press_over_present(pointer: [f32; 2]) -> bool {
+    crate::hub::with(|h| {
+        h.lazer_volume
+            .as_mut()
+            .is_some_and(|v| v.present() && v.overlay.contains(&v.tree, v2(pointer[0], pointer[1])))
+    })
+}
+
 /// The window's events: Alt+scroll and the volume keys adjust; while the overlay shows, a press or scroll over it is its own and the pointer
 /// moves reach it. Returns true when the event is used up.
 pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
@@ -208,7 +220,7 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
             }
             // lazer: a scroll over a shown overlay is the meter's (it is hovered and handles `OnScroll`)
             let over = crate::hub::with(|h| {
-                let p = h.pointer;
+                let p = h.seen_pointer();
                 h.lazer_volume.as_mut().is_some_and(|v| {
                     let over = v.overlay.contains(&v.tree, v2(p[0], p[1]));
                     if over {
@@ -276,13 +288,15 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
             };
             let down = *state == ElementState::Pressed;
             crate::hub::with(|h| {
-                let p = h.pointer;
+                let p = h.seen_pointer();
                 let Some(v) = h.lazer_volume.as_mut().filter(|v| v.present()) else { return false };
                 // a release is always passed on (a press that began on the overlay ends on it); only presses over it are used up
                 let over = v.overlay.contains(&v.tree, v2(p[0], p[1]));
                 if down && !over {
                     return false;
                 }
+                // the button lands where the pointer is, whether or not a move reached the tree first
+                v.inputs.push(Input::MouseMove(v2(p[0], p[1])));
                 v.inputs.push(Input::MouseButton(b, down));
                 over
             })
@@ -301,4 +315,10 @@ pub fn play_samples(engine: &osu_audio::AudioEngine) {
             }
         }
     });
+}
+
+/// The inputs waiting for the overlay's next update (tests read what a route fed the tree).
+#[cfg(test)]
+pub fn test_pending_inputs() -> Vec<Input> {
+    crate::hub::with(|h| h.lazer_volume.as_ref().map(|v| v.inputs.clone()).unwrap_or_default())
 }

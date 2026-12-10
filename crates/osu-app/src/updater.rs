@@ -728,6 +728,12 @@ pub fn route_panel(event: &WindowEvent, mods: winit::keyboard::ModifiersState) -
     }
 }
 
+/// The inputs waiting for the notifications' next update (tests read what a route fed the tree).
+#[cfg(test)]
+pub fn test_pending_inputs() -> Vec<Input> {
+    with(|st| st.ui.as_ref().map(|ui| ui.inputs.clone()).unwrap_or_default())
+}
+
 /// The pop-in and pop-out sounds, from the frame that reads audio.
 pub fn play_samples(engine: &osu_audio::AudioEngine) {
     with(|st| {

@@ -132,63 +132,300 @@ pub fn clamp_cursor_to_window(position: [f32; 2], bounds: Option<[f32; 2]>) -> [
     }
 }
 
-/// The play's cursor under cursor sensitivity. osu-rs reads the OS cursor's absolute position (raw input samples
-/// `GetCursorPos`), so with sensitivity on (high precision mouse checked and a sensitivity other than 1) the play
-/// keeps its own virtual position: each relative movement adds its raw delta, scaled, to the virtual position,
-/// seeded from the OS position when the mode engages, and clamped to the window after every report (lazer's
-/// `UserInputManager` clamps the stored mouse position, so scaled overshoot past an edge is forgotten at once
-/// instead of having to be undone). An absolute report (a tablet in absolute mode, the winit fallback) is never
-/// scaled: it resyncs the virtual position as-is, as lazer's `HandleMouseMove`/`MousePositionAbsoluteInput` does —
-/// only `HandleMouseMoveRelative` multiplies by the sensitivity. At sensitivity 1, or with high precision off, the
-/// OS position is used as-is (lazer's slider is disabled then, and relative input does not exist).
+/// Whether `position` in window (surface) pixels is outside a window of `bounds` (`[width, height]`), lazer's
+/// `positionOutsideWindow` (`MouseHandler.FeedbackMousePositionChange`: `< 0` or `>= Size`). No bounds, no outside.
 ///
-/// lazer: osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs MouseHandler.HandleMouseMoveRelative;
-/// lazer: osu-framework/osu.Framework/Input/Handlers/Tablet/OpenTabletDriverHandler.cs (absolute pen positions and
-/// relative pen deltas are enqueued unscaled)
+/// lazer: osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs MouseHandler.FeedbackMousePositionChange
+pub fn cursor_outside_window(position: [f32; 2], bounds: Option<[f32; 2]>) -> bool {
+    match bounds {
+        Some([w, h]) if w > 0.0 && h > 0.0 => position[0] < 0.0 || position[1] < 0.0 || position[0] >= w || position[1] >= h,
+        _ => false,
+    }
+}
+
+/// Whether the physical OS cursor must be locked to the window for relative-mode play, lazer's SDL relative mode
+/// (`SDL3Window.Input.cs` `RelativeMouseMode`: "will lock the mouse to the window") as gated by
+/// `MouseHandler.updateRelativeMode` (enabled, `UseRelativeMode`, an absolute position received, cursor captured,
+/// cursor hidden) and released by `FeedbackMousePositionChange` when the position leaves the window while the
+/// cursor is not confined by the user's setting. `engaged` is relative mode in force (high precision mouse
+/// on with the raw thread running, at every sensitivity including 1: lazer's `HandleMouseMoveRelative` queues the
+/// scaled delta whatever the value, and relative mode does not turn off at 1). `in_relative_play` is active play
+/// or the resume overlay (not the OS-driven pause menu); `exited` is latched by [`SensitivityCursor`] when the
+/// virtual position leaves the window under Confine `Never`; `last_relative` keeps absolute reports (a tablet)
+/// on their existing route — before the seeding report there is no absolute position to work from yet. Focus is
+/// the caller's (the window owner releases the clip the moment focus is lost).
+///
+/// lazer: osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs MouseHandler.updateRelativeMode, MouseHandler.FeedbackMousePositionChange;
+/// lazer: osu-framework/osu.Framework/Platform/SDL3/SDL3Window.Input.cs SDL3Window.RelativeMouseMode
+pub fn relative_lock_wanted(engaged: bool, in_relative_play: bool, focused: bool, exited: bool, last_relative: bool) -> bool {
+    engaged && in_relative_play && focused && !exited && last_relative
+}
+
+/// Whether a mouse-button press is ignored because the physical cursor is outside the window's client area:
+/// in relative play while a relative mouse report owns the cursor (`UserInputManager.HandleInputStateChange`:
+/// "presses registered when the mouse pointer is outside the window are ignored"; releases are not, and
+/// keyboard hit buttons are not mouse buttons), and on the absolute raw route (high precision off), where
+/// winit's window-scoped mouse events would never reach the play from the title bar or borders at all — the
+/// raw thread, which reports machine-wide while our window is merely foreground, must not accept them
+/// either. An absolute (tablet) report while relative mode is engaged keeps its existing route. No bounds
+/// known, no client scope to judge by. The raw thread queues a movement report (same client position)
+/// ahead of every mouse button, so `last_relative` classifies the press's own report in the drain.
+///
+/// lazer: osu-framework/osu.Framework/Input/UserInputManager.cs UserInputManager.HandleInputStateChange
+pub fn mouse_press_outside_ignored(os: [f32; 2], bounds: Option<[f32; 2]>, engaged: bool, last_relative: bool, mouse_button: bool) -> bool {
+    mouse_button && (!engaged || last_relative) && cursor_outside_window(os, bounds)
+}
+
+/// Whether the relative-mode exit hands its scaled outside position to the host (OS) cursor, as lazer's
+/// `MouseHandler.FeedbackMousePositionChange` -> `transferLastPositionToHostCursor` does
+/// (`window.UpdateMousePosition(lastPosition)`): only on the transition into the exited state, only for a
+/// relative mouse report (an absolute pen report never warps — its position is the OS-side device's own),
+/// only in relative play (active play or the resume overlay — never under a visible pause/settings UI,
+/// where the OS cursor is the user's), only while the window is focused, and only while the cursor is
+/// hidden (the play's own). The caller releases the cursor clip before warping, so the warp is not clipped
+/// back to the window edge.
+///
+/// lazer: osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs MouseHandler.FeedbackMousePositionChange, MouseHandler.transferLastPositionToHostCursor
+pub fn exit_handoff_wanted(became_exited: bool, relative_report: bool, in_relative_play: bool, focused: bool, cursor_hidden: bool) -> bool {
+    became_exited && relative_report && in_relative_play && focused && cursor_hidden
+}
+
+/// The whole pixel a client point warps the OS cursor to, keeping its side of the window: a point past the
+/// left or top edge rounds outward (`-0.25` is pixel `-1`, never `0` — rounded back inside, a stationary
+/// click there would read as a re-entry and lock the cursor again), a point inside stays inside, and one
+/// at or past the right or bottom edge is already outside when rounded.
+pub fn client_warp_pixel(client: [f32; 2], bounds: Option<[f32; 2]>) -> [i32; 2] {
+    let axis = |c: f32, size: Option<f32>| match size {
+        _ if c < 0.0 => c.floor() as i32,
+        Some(s) if s > 0.0 && c < s => (c.round() as i32).min(s.ceil() as i32 - 1),
+        _ => c.round() as i32,
+    };
+    [axis(client[0], bounds.map(|b| b[0])), axis(client[1], bounds.map(|b| b[1]))]
+}
+
+/// Moves the OS cursor to a point in the game window's client pixels (which may lie outside the window),
+/// converting through `ClientToScreen`. `false` when there is no such window, the conversion fails, or off
+/// Windows. The caller releases any cursor clip first, so the warp is not clipped back to the window edge.
+/// `bounds` is the client size, which keeps the warped pixel on the point's side of the edge
+/// ([`client_warp_pixel`]).
+pub fn warp_cursor_to_client(hwnd: isize, client: [f32; 2], bounds: Option<[f32; 2]>) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{HWND, POINT};
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+        let hwnd = HWND(hwnd as *mut _);
+        if hwnd.0.is_null() {
+            return false;
+        }
+        let [x, y] = client_warp_pixel(client, bounds);
+        let mut p = POINT { x, y };
+        // SAFETY: `hwnd` is the game window's handle and `p` a writable POINT in its client coordinates
+        // (outside the client area is fine for `ClientToScreen`). A stale handle makes the call fail.
+        if !unsafe { ClientToScreen(hwnd, &mut p) }.as_bool() {
+            return false;
+        }
+        // SAFETY: plain screen coordinates for `SetCursorPos`; a point off the virtual screen fails cleanly.
+        unsafe { SetCursorPos(p.x, p.y) }.is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, client, bounds);
+        false
+    }
+}
+
+/// The play's cursor under high precision mouse (lazer's relative mode). The raw thread samples the OS cursor
+/// (`GetCursorPos`) and carries each report's own delta; while relative mode is in force the play keeps its own
+/// virtual position in window (surface) pixels: each relative report adds its raw delta, scaled by the
+/// sensitivity, to the virtual position — at every sensitivity, 1.00x included, because lazer's
+/// `HandleMouseMoveRelative` queues `delta * Sensitivity` whatever the value, so one 0.01 step cannot switch
+/// the Windows-acceleration path on. The first report seeds from the OS sample (which already includes that
+/// report's movement). While the user's confine setting grabs the OS cursor, each candidate clamps to the
+/// window with the overshoot forgotten at once (lazer's `UserInputManager` clamps the stored position while
+/// confined). Unconfined, fractional positions inside the window stand as accumulated (clamping them to the
+/// last pixel would strand repeated sub-pixel steps at the edge); the first candidate that leaves the window
+/// ends relative tracking instead (`MouseHandler.FeedbackMousePositionChange` drops `RelativeMouseMode` and
+/// hands the scaled outside position to the host cursor): that report retains its fractional outside
+/// candidate, and from the next report the cursor follows the OS position absolutely, accumulating nothing,
+/// until the OS cursor is seen back inside, where the virtual position reseeds from that actual position —
+/// outside deltas are never accumulated, so re-entry cannot drift. An absolute report (a tablet) is never
+/// scaled: it resyncs the virtual position as-is (clamped only while confined) and ends any exit. With high
+/// precision off the OS position stands as-is and nothing is stored.
+///
+/// A resized window rebases the stored position: it was kept in the old window's pixels, so a bounds change
+/// forgets it at this layer — the app layer rebases the virtual position onto the drawn cursor at the new
+/// geometry first (see `App::sens_rebase_if_bounds_changed`), and only a position nobody rebased reseeds
+/// from the OS sample on the next report.
+///
+/// lazer: osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs MouseHandler.HandleMouseMoveRelative,
+/// MouseHandler.HandleMouseMove, MouseHandler.FeedbackMousePositionChange, MouseHandler.transferLastPositionToHostCursor;
+/// lazer: osu-framework/osu.Framework/Input/StateChanges/MousePositionRelativeInput.cs MousePositionRelativeInput.Apply;
+/// lazer: osu-framework/osu.Framework/Input/UserInputManager.cs UserInputManager.HandleInputStateChange;
+/// lazer: osu-framework/osu.Framework/Input/Handlers/Tablet/OpenTabletDriverHandler.cs (absolute pen positions
+/// are enqueued unscaled)
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SensitivityCursor {
     virtual_position: Option<[f32; 2]>,
+    /// Latched when the virtual position leaves the window under Confine `Never` (lazer's
+    /// `FeedbackMousePositionChange` exit): while latched no relative delta accumulates and the cursor follows
+    /// the OS position absolutely. Cleared when the OS cursor is seen back inside (the reseed), by an absolute
+    /// report, or by a reset/bounds change. Never latched while the user confines the cursor (the framework
+    /// only exits unconfined).
+    exited: bool,
+    /// Whether the last report fed here was a relative mouse report (not an absolute tablet report, and not a
+    /// high-precision-off passthrough). Only relative reports diverge the physical cursor from the virtual one,
+    /// so only they may hand the virtual position to the host cursor.
+    last_relative: bool,
+    /// The client size (surface pixels) the last report was judged against.
+    last_bounds: Option<[f32; 2]>,
 }
 
 impl SensitivityCursor {
-    /// Forgets the virtual position: the next movement seeds it from the OS position again (after a pause menu,
-    /// a restart or a focus loss moved the OS cursor without the play seeing the deltas).
+    /// Forgets the virtual position: the next movement seeds it from the OS position again (after a pause menu
+    /// or a focus loss moved the OS cursor without the play seeing the deltas; the play's own segments — a
+    /// Quick Retry, a seek — do not call this, so the drawn cursor carries over). The last-seen bounds stay:
+    /// they only decide whether the next report's geometry changed.
     pub fn reset(&mut self) {
         self.virtual_position = None;
+        self.exited = false;
+        self.last_relative = false;
     }
 
-    /// The cursor for a movement report: `os` is the OS cursor in window pixels, `raw_delta` the raw report's own
-    /// movement for a relative report (`None` for an absolute report). `active` is lazer's relative mode (high
-    /// precision mouse on), and `bounds` the window's client size in pixels, when known.
-    pub fn apply(&mut self, os: [f32; 2], raw_delta: Option<[f32; 2]>, sensitivity: f64, active: bool, bounds: Option<[f32; 2]>) -> [f32; 2] {
-        let s = sensitivity.clamp(0.1, 10.0);
-        if !active || s == 1.0 {
+    /// The stored virtual position, if one has been seeded (none before the first report, after a reset, or
+    /// during the `Never` exit, whose position the caller already handed to the host cursor).
+    pub fn virtual_position(&self) -> Option<[f32; 2]> {
+        self.virtual_position
+    }
+
+    /// Whether the virtual position has left the window under Confine `Never` and relative tracking has not
+    /// reseeded yet.
+    pub fn exited_window(&self) -> bool {
+        self.exited
+    }
+
+    /// Whether the last report fed here was a relative mouse report.
+    pub fn last_was_relative(&self) -> bool {
+        self.last_relative
+    }
+
+    /// Whether `bounds` is a known client size different from the last report's. `mut` counterpart is
+    /// [`Self::note_bounds`]; a `&self` check is what lets the app layer rebase onto the drawn cursor before
+    /// a stationary tap consults the stored position (see `current_or`).
+    pub fn bounds_changed(&self, bounds: Option<[f32; 2]>) -> bool {
+        bounds.is_some_and(|b| self.last_bounds.is_some_and(|prev| prev != b))
+    }
+
+    /// Records the client size now in force. On an actual change (both sizes known and different) the stored
+    /// virtual position is forgotten — it was kept in the old window's pixels. Returns whether it changed.
+    pub fn note_bounds(&mut self, bounds: Option<[f32; 2]>) -> bool {
+        let changed = self.bounds_changed(bounds);
+        if bounds.is_some() {
+            self.last_bounds = bounds;
+        }
+        if changed {
             self.virtual_position = None;
-            return os;
+            self.exited = false;
+            self.last_relative = false;
         }
-        let virtual_position = match raw_delta {
-            // The OS position already includes this report's movement (the raw thread samples it after the
-            // report), so with no virtual position yet the report only seeds it; later reports accumulate.
-            Some(d) => match self.virtual_position {
-                Some(base) => {
-                    let d = scaled_delta(d, s, true);
-                    clamp_cursor_to_window([base[0] + d[0], base[1] + d[1]], bounds)
-                }
-                None => clamp_cursor_to_window(os, bounds),
-            },
-            None => os,
-        };
-        self.virtual_position = Some(virtual_position);
-        virtual_position
+        changed
     }
 
-    /// The cursor for a button report, which carries the OS position: the virtual position the movements reached
-    /// (the report's own movement arrived just before it), or `os` when sensitivity is not engaged.
-    pub fn current_or(&self, os: [f32; 2], sensitivity: f64, active: bool, bounds: Option<[f32; 2]>) -> [f32; 2] {
-        if !active || sensitivity.clamp(0.1, 10.0) == 1.0 {
+    /// Rebases the stored position onto `position` (in the new window's surface pixels; the app layer passes
+    /// the drawn cursor's place there after a resize) and records `bounds` as in force, so the next report
+    /// accumulates from that place instead of reseeding from the OS sample. The exited latch is preserved:
+    /// while exited the next reports still follow the OS position absolutely and reseed on re-entry.
+    pub fn rebase(&mut self, position: [f32; 2], bounds: Option<[f32; 2]>) {
+        self.virtual_position = Some(position);
+        if bounds.is_some() {
+            self.last_bounds = bounds;
+        }
+    }
+
+    /// The cursor for a movement report: `os` is the OS cursor in window pixels, `raw_delta` the raw report's
+    /// own movement for a relative report (`None` for an absolute report). `active` is relative mode in force,
+    /// `bounds` the window's client size in surface pixels when known, and `confined` whether the user's
+    /// confine setting grabs the OS cursor in this state.
+    pub fn apply(&mut self, os: [f32; 2], raw_delta: Option<[f32; 2]>, sensitivity: f64, active: bool, bounds: Option<[f32; 2]>, confined: bool) -> [f32; 2] {
+        self.note_bounds(bounds);
+        if !active {
+            self.virtual_position = None;
+            self.exited = false;
+            self.last_relative = false;
             return os;
         }
-        clamp_cursor_to_window(self.virtual_position.unwrap_or(os), bounds)
+        let Some(d) = raw_delta else {
+            // Absolute (tablet): resync unscaled, never accumulated, and end any exit; clamped only while confined.
+            self.exited = false;
+            self.last_relative = false;
+            let v = if confined { clamp_cursor_to_window(os, bounds) } else { os };
+            self.virtual_position = Some(v);
+            return v;
+        };
+        self.last_relative = true;
+        if self.exited && confined {
+            // Confining again (a setting change) ends the exit; the report below reseeds from `os`.
+            self.exited = false;
+            self.virtual_position = None;
+        }
+        if self.exited {
+            // Absolute tracking while outside (the `Never` exit): follow the OS sample, accumulate nothing, so
+            // movement out there cannot drift the virtual position. Seen back inside, reseed from the actual
+            // re-entry position (this report's own delta is already inside `os`, which the raw thread sampled
+            // after it) and accumulate from there.
+            if cursor_outside_window(os, bounds) {
+                return os;
+            }
+            let v = clamp_cursor_to_window(os, bounds);
+            self.virtual_position = Some(v);
+            self.exited = false;
+            return v;
+        }
+        match self.virtual_position {
+            // The OS sample already includes this report's movement (the raw thread samples it after the
+            // report), so with no virtual position yet the report only seeds it; later reports accumulate.
+            // Seeding from outside the window under `Never` exits at once, as a pushed-out candidate does below.
+            None => {
+                self.exited = !confined && cursor_outside_window(os, bounds);
+                if self.exited {
+                    return os;
+                }
+                let v = clamp_cursor_to_window(os, bounds);
+                self.virtual_position = Some(v);
+                v
+            }
+            Some(base) => {
+                let d = scaled_delta(d, sensitivity, true);
+                let candidate = [base[0] + d[0], base[1] + d[1]];
+                if !confined && cursor_outside_window(candidate, bounds) {
+                    // The exit (`FeedbackMousePositionChange`): this report retains the scaled candidate
+                    // outside the window — unclamped, as the framework stores the reported position and
+                    // hands exactly it to the host cursor when relative mode drops — and tracking ends:
+                    // from the next report the cursor follows the OS position absolutely. The caller
+                    // performs that handoff warp (see `exit_handoff_wanted`); this type stays headless.
+                    self.exited = true;
+                    self.virtual_position = None;
+                    return candidate;
+                }
+                // Confined: clamp and forget overshoot. Unconfined: retain fractional positions.
+                let v = if confined { clamp_cursor_to_window(candidate, bounds) } else { candidate };
+                self.virtual_position = Some(v);
+                v
+            }
+        }
+    }
+
+    /// The cursor a button report judges at, which carries the OS position: the virtual position the movements
+    /// reached (a keyboard press has no movement of its own), returned as stored — `apply` already clamped it
+    /// while confined, and unconfined positions stand unclamped; it is never re-clamped here. `os` stands when
+    /// relative mode is off, nothing has seeded yet (the `Never` exit follows the OS position absolutely, so
+    /// a press out there judges at the OS sample), or the window resized since the position was stored and
+    /// nobody rebased it onto the drawn cursor.
+    pub fn current_or(&self, os: [f32; 2], active: bool, bounds: Option<[f32; 2]>) -> [f32; 2] {
+        if !active || self.bounds_changed(bounds) {
+            return os;
+        }
+        self.virtual_position.unwrap_or(os)
     }
 }
 
@@ -498,6 +735,23 @@ pub use win_key::{WinKeyBlocker, disable_win_key_blocking_now, note_game_window}
 
 #[cfg(test)]
 mod tests {
+    /// Review finding 5: a fractional exit past the left or top edge (x = -0.25) must warp the physical
+    /// cursor outside the client area, not round it back inside, where a stationary click would count as a
+    /// re-entry; inside positions (the pause handoff) stay inside.
+    #[test]
+    fn the_exit_warp_lands_outside_the_window_for_a_fractional_exit() {
+        let b = Some([800.0, 600.0]);
+        for c in [[-0.25, 100.0], [100.0, -0.4], [800.25, 100.0], [100.0, 600.0], [-0.25, -0.25], [-3.5, 700.2]] {
+            let p = super::client_warp_pixel(c, b);
+            assert!(super::cursor_outside_window([p[0] as f32, p[1] as f32], b), "{c:?} warped to {p:?}, inside the window");
+        }
+        for c in [[0.0, 0.0], [0.4, 599.6], [799.6, 100.5], [410.0, 280.0]] {
+            let p = super::client_warp_pixel(c, b);
+            assert!(!super::cursor_outside_window([p[0] as f32, p[1] as f32], b), "{c:?} warped to {p:?}, outside the window");
+        }
+        assert_eq!(super::client_warp_pixel([810.0, 280.0], b), [810, 280], "the golden exit candidate is unchanged");
+    }
+
     use super::*;
     use LocalUserPlayingState::{Break, NotPlaying, Playing};
 
@@ -599,34 +853,131 @@ mod tests {
         assert_eq!(scaled_delta([10.0, -4.0], 2.5, true), [25.0, -10.0]);
         assert_eq!(scaled_delta([10.0, -4.0], 2.5, false), [10.0, -4.0], "high precision off: no scaling");
         assert_eq!(scaled_delta([3.0, 3.0], 99.0, true), [30.0, 30.0], "the slider's range caps the scale");
+        assert_eq!(scaled_delta([10.0, -4.0], 1.0, true), [10.0, -4.0], "at 1.00x the relative delta passes *1, still raw");
 
         let bounds = Some([800.0, 600.0]);
+        let confined = true;
         let mut c = SensitivityCursor::default();
-        // Seeds from the OS position, then accumulates the scaled raw deltas (the OS cursor goes its own way).
-        assert_eq!(c.apply([100.0, 100.0], Some([0.0, 0.0]), 2.0, true, bounds), [100.0, 100.0]);
-        assert_eq!(c.apply([100.0, 100.0], Some([5.0, -2.0]), 2.0, true, bounds), [110.0, 96.0]);
-        assert_eq!(c.apply([100.0, 100.0], Some([5.0, -2.0]), 2.0, true, bounds), [120.0, 92.0]);
-        // A button judges at the virtual position, not at the OS one.
-        assert_eq!(c.current_or([100.0, 100.0], 2.0, true, bounds), [120.0, 92.0]);
-        // Overshoot past an edge is clamped and forgotten: the next relative report starts from the edge, not from
-        // the overshoot (lazer's UserInputManager clamps the stored mouse position after every report).
-        assert_eq!(c.apply([100.0, 100.0], Some([1000.0, -1000.0]), 2.0, true, bounds), [799.0, 0.0]);
-        assert_eq!(c.apply([100.0, 100.0], Some([-5.0, 5.0]), 2.0, true, bounds), [789.0, 10.0], "back inside at once, no overshoot to undo");
-        assert_eq!(c.current_or([100.0, 100.0], 2.0, true, bounds), [789.0, 10.0]);
-        // Sensitivity 1 and high precision off both read the OS cursor as-is.
-        assert_eq!(c.apply([40.0, 50.0], Some([9.0, 9.0]), 1.0, true, bounds), [40.0, 50.0]);
-        assert_eq!(c.apply([40.0, 50.0], Some([9.0, 9.0]), 2.0, false, bounds), [40.0, 50.0]);
-        assert_eq!(c.current_or([40.0, 50.0], 2.0, false, bounds), [40.0, 50.0]);
-        // An absolute report (no raw delta: a tablet in absolute mode, the winit fallback) is never scaled: it
-        // resyncs the virtual position as-is, whatever the sensitivity (only relative deltas are scaled).
-        assert_eq!(c.apply([10.0, 10.0], Some([1.0, 1.0]), 2.0, true, bounds), [10.0, 10.0], "reseeded after the passthrough reports");
-        assert_eq!(c.apply([11.0, 12.0], None, 2.0, true, bounds), [11.0, 12.0], "absolute: the position itself, unscaled and not accumulated");
-        assert_eq!(c.current_or([0.0, 0.0], 2.0, true, bounds), [11.0, 12.0], "the absolute resync is the stored position");
-        assert_eq!(c.apply([11.0, 12.0], Some([5.0, 0.0]), 2.0, true, bounds), [21.0, 12.0], "a relative report after it scales from there");
+        // Seeds from the OS position, then accumulates the scaled raw deltas (the OS sample is far off at
+        // [999, 999] from here on: the virtual cursor must not be pulled back to it).
+        assert_eq!(c.apply([100.0, 100.0], Some([0.0, 0.0]), 2.0, true, bounds, confined), [100.0, 100.0]);
+        assert_eq!(c.apply([999.0, 999.0], Some([5.0, -2.0]), 2.0, true, bounds, confined), [110.0, 96.0]);
+        assert_eq!(c.apply([999.0, 999.0], Some([5.0, -2.0]), 2.0, true, bounds, confined), [120.0, 92.0]);
+        assert!(c.last_was_relative());
+        // A button judges at the virtual position, not at the OS sample.
+        assert_eq!(c.current_or([999.0, 999.0], true, bounds), [120.0, 92.0]);
+        // While confined, overshoot past an edge clamps and is forgotten: the next report starts from the edge
+        // (lazer's UserInputManager clamps the stored position while confined).
+        assert_eq!(c.apply([999.0, 999.0], Some([1000.0, -1000.0]), 2.0, true, bounds, confined), [799.0, 0.0]);
+        assert_eq!(c.apply([999.0, 999.0], Some([-5.0, 5.0]), 2.0, true, bounds, confined), [789.0, 10.0], "back inside at once, no overshoot to undo");
+        assert_eq!(c.current_or([999.0, 999.0], true, bounds), [789.0, 10.0]);
+
+        // At 1.00x relative mode still accumulates raw deltas (an unscaled *1): sensitivity 1 and 1.01 take the
+        // same raw path, and the far-off OS sample does not pull the virtual position back to itself.
         c.reset();
-        assert_eq!(c.apply([7.0, 8.0], Some([3.0, 3.0]), 2.0, true, bounds), [7.0, 8.0], "after a reset the position seeds again");
-        // Without known bounds nothing is clamped (the old behaviour).
-        assert_eq!(c.apply([7.0, 8.0], Some([1000.0, 0.0]), 2.0, true, None), [2007.0, 8.0]);
+        assert_eq!(c.apply([100.0, 100.0], Some([0.0, 0.0]), 1.0, true, bounds, confined), [100.0, 100.0], "seeded");
+        assert_eq!(c.apply([999.0, 999.0], Some([5.0, -2.0]), 1.0, true, bounds, confined), [105.0, 98.0], "1.00x: the raw delta accumulated");
+        assert_eq!(c.current_or([999.0, 999.0], true, bounds), [105.0, 98.0], "a button at 1.00x judges at the virtual position too");
+        assert_eq!(c.apply([999.0, 999.0], Some([1.0, -1.0]), 1.01, true, bounds, confined), [106.01, 96.99], "1.01x steps on the same path");
+
+        // High precision off: the OS cursor stands as-is whatever the sensitivity, and nothing is stored.
+        c.reset();
+        assert_eq!(c.apply([40.0, 50.0], Some([9.0, 9.0]), 1.0, false, bounds, confined), [40.0, 50.0]);
+        assert_eq!(c.apply([40.0, 50.0], Some([9.0, 9.0]), 2.0, false, bounds, confined), [40.0, 50.0]);
+        assert_eq!(c.current_or([40.0, 50.0], false, bounds), [40.0, 50.0]);
+        assert!(!c.last_was_relative() && c.virtual_position().is_none());
+
+        // Unconfined: fractional positions inside the window stand — repeated 0.5px steps at 0.5x reach the
+        // last pixel (799) instead of sticking there — and the first candidate that leaves the window is the
+        // `Never` exit: retained once, fractional and unclamped (the host-handoff target), then absolute
+        // tracking follows the OS sample, accumulating nothing, until re-entry reseeds from the actual
+        // re-entry position.
+        let never = false;
+        c.reset();
+        assert_eq!(c.apply([798.0, 300.0], Some([0.0, 0.0]), 0.5, true, bounds, never), [798.0, 300.0], "seed");
+        for want in [798.5, 799.0, 799.5] {
+            assert_eq!(c.apply([0.0, 0.0], Some([1.0, 0.0]), 0.5, true, bounds, never), [want, 300.0], "0.5px steps are never stranded at 799");
+        }
+        assert_eq!(c.apply([0.0, 0.0], Some([1.0, 0.0]), 0.5, true, bounds, never), [800.0, 300.0], "the exit report retains the scaled candidate outside");
+        assert!(c.exited_window() && c.virtual_position().is_none(), "relative tracking has ended");
+        assert_eq!(c.apply([850.0, 300.0], Some([10.0, 0.0]), 0.5, true, bounds, never), [850.0, 300.0], "while exited the OS sample stands as-is, nothing accumulates");
+        assert_eq!(c.apply([860.0, 300.0], Some([-100.0, 0.0]), 0.5, true, bounds, never), [860.0, 300.0], "outside deltas cannot drift the cursor back");
+        assert!(c.exited_window());
+        assert_eq!(c.current_or([860.0, 300.0], true, bounds), [860.0, 300.0], "a button while exited judges at the OS sample");
+        assert_eq!(c.apply([790.0, 300.0], Some([10.0, 0.0]), 0.5, true, bounds, never), [790.0, 300.0], "re-entry reseeds from the actual OS position");
+        assert!(!c.exited_window());
+        assert_eq!(c.apply([999.0, 999.0], Some([5.0, 0.0]), 0.5, true, bounds, never), [792.5, 300.0], "and accumulates from the reseed");
+        // Seeding from outside under `Never` exits at once.
+        c.reset();
+        assert_eq!(c.apply([900.0, 300.0], Some([0.0, 0.0]), 0.5, true, bounds, never), [900.0, 300.0]);
+        assert!(c.exited_window() && c.virtual_position().is_none());
+
+        // An absolute report (a tablet) is never scaled: it resyncs as-is (clamped only while confined),
+        // whatever the sensitivity, and ends the relative route.
+        c.reset();
+        assert_eq!(c.apply([10.0, 10.0], Some([0.0, 0.0]), 2.0, true, bounds, confined), [10.0, 10.0], "seeded");
+        assert_eq!(c.apply([11.0, 12.0], None, 2.0, true, bounds, confined), [11.0, 12.0], "absolute: the position itself, unscaled");
+        assert!(!c.last_was_relative());
+        assert_eq!(c.current_or([0.0, 0.0], true, bounds), [11.0, 12.0], "the absolute resync is the stored position");
+        assert_eq!(c.apply([11.0, 12.0], Some([5.0, 0.0]), 2.0, true, bounds, confined), [21.0, 12.0], "a relative report after it scales from there");
+        assert_eq!(c.apply([900.0, -5.0], None, 2.0, true, bounds, never), [900.0, -5.0], "unconfined absolute resync stands unclamped");
+        c.reset();
+        assert_eq!(c.apply([7.0, 8.0], Some([3.0, 3.0]), 2.0, true, bounds, confined), [7.0, 8.0], "after a reset the position seeds again");
+        // Without known bounds nothing is clamped.
+        assert_eq!(c.apply([7.0, 8.0], Some([1000.0, 0.0]), 2.0, true, None, never), [2007.0, 8.0]);
+    }
+
+    #[test]
+    fn a_resized_window_rebases_the_virtual_cursor_before_any_stationary_tap() {
+        // Alt+Enter / fullscreen to a smaller window: the virtual position was kept in the old window's pixels.
+        // At this layer a bounds change forgets it — a tap with no movement in between judges at its own OS
+        // sample, never at the stale place, and the next movement reseeds there. (The app layer rebases onto
+        // the drawn cursor first on the real resize/stationary-tap paths; see `sens_rebase_if_bounds_changed`.)
+        let big = Some([800.0, 600.0]);
+        let small = Some([400.0, 300.0]);
+        let mut c = SensitivityCursor::default();
+        assert_eq!(c.apply([100.0, 100.0], Some([0.0, 0.0]), 2.0, true, big, true), [100.0, 100.0], "seeded in the big window");
+        assert_eq!(c.apply([999.0, 999.0], Some([25.0, 0.0]), 2.0, true, big, true), [150.0, 100.0], "accumulated, far from the hidden OS cursor");
+        assert!(!c.note_bounds(big), "the same size is no change");
+        assert_eq!(c.current_or([37.0, 42.0], true, small), [37.0, 42.0], "a stationary tap after the resize judges at its own OS sample");
+        assert_eq!(c.apply([37.0, 42.0], Some([10.0, 0.0]), 2.0, true, small, true), [37.0, 42.0], "the first report at the new size reseeds (its delta is already in the OS sample)");
+        assert_eq!(c.apply([999.0, 999.0], Some([5.0, 0.0]), 2.0, true, small, true), [47.0, 42.0], "and accumulates from the reseed");
+        assert!(c.note_bounds(big), "back to the big size is a change again");
+        assert_eq!(c.current_or([37.0, 42.0], true, big), [37.0, 42.0]);
+        assert!(!c.note_bounds(None), "unknown bounds never count as a change");
+    }
+
+    #[test]
+    fn confine_never_exit_lock_and_outside_press_predicates() {
+        let bounds = Some([800.0, 600.0]);
+        // Outside is `< 0` or `>= Size` on either axis (lazer's `positionOutsideWindow`); no bounds, no outside.
+        assert!(cursor_outside_window([800.0, 300.0], bounds));
+        assert!(cursor_outside_window([-0.5, 300.0], bounds));
+        assert!(cursor_outside_window([300.0, 600.0], bounds));
+        assert!(!cursor_outside_window([799.5, 599.5], bounds));
+        assert!(!cursor_outside_window([900.0, 300.0], None));
+        // The physical lock holds only engaged, in relative play, focused, not exited, on a relative report.
+        assert!(relative_lock_wanted(true, true, true, false, true));
+        assert!(!relative_lock_wanted(false, true, true, false, true), "high precision off");
+        assert!(!relative_lock_wanted(true, false, true, false, true), "the OS-driven pause menu");
+        assert!(!relative_lock_wanted(true, true, false, false, true), "focus loss");
+        assert!(!relative_lock_wanted(true, true, true, true, true), "the `Never` exit releases it");
+        assert!(!relative_lock_wanted(true, true, true, false, false), "an absolute (tablet) report, and nothing seeded yet");
+        // Outside presses are refused on the relative route and the absolute route; inside presses, the
+        // tablet route while engaged, and non-mouse buttons (Z/X) always pass.
+        assert!(mouse_press_outside_ignored([900.0, 300.0], bounds, true, true, true));
+        assert!(mouse_press_outside_ignored([400.0, -12.0], bounds, false, false, true), "title bar, absolute route");
+        assert!(!mouse_press_outside_ignored([900.0, 300.0], bounds, true, false, true), "tablet route while engaged");
+        assert!(!mouse_press_outside_ignored([900.0, 300.0], bounds, true, true, false), "not a mouse button");
+        assert!(!mouse_press_outside_ignored([100.0, 100.0], bounds, true, true, true), "inside");
+        // The exit handoff warps only on the transition, only for a relative report, only focused relative
+        // play with the cursor hidden.
+        assert!(exit_handoff_wanted(true, true, true, true, true));
+        assert!(!exit_handoff_wanted(false, true, true, true, true), "not the transition");
+        assert!(!exit_handoff_wanted(true, false, true, true, true), "an absolute pen report never warps");
+        assert!(!exit_handoff_wanted(true, true, false, true, true), "not in relative play");
+        assert!(!exit_handoff_wanted(true, true, true, false, true), "focus loss never warps");
+        assert!(!exit_handoff_wanted(true, true, true, true, false), "a visible cursor is the user's");
     }
 
     /// The hook installs while blocking and comes back off at once (Windows only; the predicate above is what the
