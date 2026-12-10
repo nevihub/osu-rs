@@ -543,6 +543,12 @@ pub struct LazerSettings {
     first: bool,
     inputs: Vec<Input>,
     mouse_down: bool,
+    /// The hub's window state as of the last `paint`/`script_word` (the real left button, the focus, the
+    /// beatmap listing up): read by `frame`'s danger-hold check, which runs inside a hub borrow and so
+    /// cannot borrow the hub itself (`hub::with` panics on a second borrow).
+    hold_physical_down: bool,
+    hold_focused: bool,
+    hold_listing_open: bool,
     /// The position and size rows' changes held back while a slider is dragged in `Everything` mode (lazer: `TransferValueOnCommit`).
     deferred: Vec<SettingChange>,
     skins: Vec<String>,
@@ -636,6 +642,9 @@ impl LazerSettings {
             first: true,
             inputs: Vec::new(),
             mouse_down: false,
+            hold_physical_down: false,
+            hold_focused: true,
+            hold_listing_open: false,
             deferred: Vec::new(),
             skins,
             skin_refresh: None,
@@ -924,9 +933,9 @@ impl LazerSettings {
         }
         if b == MouseButton::Left {
             self.mouse_down = down;
-            // keep the window-level state in step on this path too (the window owner records it from
-            // the raw event; a release routed here is a release the player made)
-            crate::hub::with(|h| h.mouse_left_down = down);
+            // The hub's physical-button state is recorded by the window owner from the raw event
+            // before routing (`game.rs hub_event`), and by `script_word` for scripted clicks: this
+            // runs inside a hub borrow on both paths, so borrowing the hub here panics.
         }
         self.inputs.push(Input::MouseButton(b, down));
     }
@@ -1028,7 +1037,7 @@ impl LazerSettings {
         // panel, beatmap listing) now covering the dialog. Checked before the dialogs tick this frame,
         // so a captured release can never be the frame the hold completes in.
         if self.dialogs.danger_hold_active()
-            && (!crate::hub::physical_left_down() || !crate::hub::window_focused() || crate::updater::panel_visible() || crate::lazer_listing::is_open())
+            && (!self.hold_physical_down || !self.hold_focused || crate::updater::panel_visible() || self.hold_listing_open)
         {
             self.abort_danger_holds();
         }
@@ -1308,6 +1317,10 @@ pub(crate) fn assets_ready() -> bool {
 pub fn paint(scene: &mut Scene, window: (u32, u32)) {
     crate::hub::with(|h| {
         if let Some(l) = h.lazer_options.as_mut().filter(|l| l.visible()) {
+            // `frame` runs inside this borrow: hand it the hub state it needs as fields.
+            l.hold_physical_down = h.mouse_left_down;
+            l.hold_focused = h.window_focused;
+            l.hold_listing_open = h.lazer_listing.as_ref().is_some_and(crate::lazer_listing::LazerListing::is_open);
             l.resize(window.0 as f32, window.1 as f32);
             l.frame();
             l.draw(scene);
@@ -1393,10 +1406,16 @@ pub fn script_word(word: &str) -> bool {
         };
         if let Some(p) = word.strip_prefix("lclick:").and_then(xy) {
             l.mouse_move(p);
+            h.mouse_left_down = true;
             l.mouse_button(MouseButton::Left, true, p);
             // the press and the release are one frame apart, as a real click
+            l.hold_physical_down = h.mouse_left_down;
+            l.hold_focused = h.window_focused;
+            l.hold_listing_open = h.lazer_listing.as_ref().is_some_and(crate::lazer_listing::LazerListing::is_open);
             l.frame();
+            h.mouse_left_down = false;
             l.mouse_button(MouseButton::Left, false, p);
+            l.hold_physical_down = h.mouse_left_down;
             l.frame();
             h.pointer = p;
             true
@@ -1839,6 +1858,31 @@ mod tests {
         let zulu = position(&l, "DropdownMenuItem", "Zulu").unwrap();
         click(&mut l, zulu);
         assert_eq!(settings::current().skin.as_deref(), Some("Zulu"));
+    }
+
+    /// The window route (`route`) and `paint` call into the panel inside a hub borrow: a left click
+    /// inside the panel and the frame after it must not borrow the hub a second time (it panicked
+    /// the game: "RefCell already borrowed" at the first click on any settings control).
+    #[test]
+    fn a_click_inside_the_panel_under_a_hub_borrow_does_not_panic() {
+        let assets = crate::skin::asset_dir().expect("assets");
+        let fonts = crate::lazer_select::read_fonts(&assets).expect("fonts");
+        let mut l = LazerSettings::new(fonts, &assets, [1920.0, 1080.0]);
+        l.open();
+        frames(&mut l, 3);
+        crate::hub::with(|h| {
+            h.mouse_left_down = true;
+            l.hold_physical_down = h.mouse_left_down;
+            l.hold_focused = h.window_focused;
+            l.hold_listing_open = h.lazer_listing.as_ref().is_some_and(crate::lazer_listing::LazerListing::is_open);
+            l.mouse_move([300.0, 540.0]);
+            l.mouse_button(MouseButton::Left, true, [300.0, 540.0]);
+            l.frame();
+            h.mouse_left_down = false;
+            l.hold_physical_down = h.mouse_left_down;
+            l.mouse_button(MouseButton::Left, false, [300.0, 540.0]);
+            l.frame();
+        });
     }
 
     /// Real pointer path: move onto a dropdown header, click to open, glide to a menu row, click: the choice changes and is applied.
