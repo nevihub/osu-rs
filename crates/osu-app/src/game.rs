@@ -1370,6 +1370,8 @@ impl Game<'_, '_> {
         // The Auto mod picked in the mods overlay starts watch mode (`--auto` stays on for the whole run).
         a.auto |= launch.auto;
         a.replay = launch.replay.clone();
+        // lazer: PlayerLoader.prepareNewPlayer sets `AutomaticallySkipIntro` on a quick restart's new player.
+        a.quick_restart = launch.quick_restart;
         let lib = self.lib.clone().ok_or("no library")?;
         let loaded = loader::load_difficulty(lib, launch.difficulty, &a, true)?;
         println!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
@@ -1797,7 +1799,7 @@ mod prepare_play_tests {
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
         };
         for (index, (name, _)) in maps.iter().enumerate() {
-            let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None };
+            let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
             let started = Instant::now();
             let mut play = game.prepare_play(launch, started, false).unwrap();
             let elapsed = started.elapsed();
@@ -1858,7 +1860,7 @@ mod prepare_play_tests {
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
         };
-        let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None };
+        let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
         let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");
         assert!(audio.is_playing(), "preparing the play must not stop the preview the loader is filtering");
         let now_ms = audio.music_progress().expect("music still installed").duration_ms;
@@ -1946,7 +1948,7 @@ mod prepare_play_tests {
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
         };
-        let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None };
+        let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
         let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");
         assert!(audio.is_playing(), "the preview is still playing behind the loader");
         // The loader suspends (`Build::Start`): the menu stops the preview track, the play attaches.

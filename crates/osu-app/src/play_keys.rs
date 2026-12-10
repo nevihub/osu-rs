@@ -144,6 +144,18 @@ pub fn skip_target(first: Option<(f64, f64)>, now: f64) -> Option<f64> {
     (now < target).then_some(target)
 }
 
+/// Where a restart starts: the lead-in, or for a quick restart the skip target when the intro can be skipped from
+/// the lead-in. A map whose first object is too early to skip (or with no objects) starts at the lead-in either way.
+/// lazer: `PlayerLoader.prepareNewPlayer` (`AutomaticallySkipIntro |= QuickRestart`), `Player.StartGameplay`
+/// (`SkipWhenReady`), `SkipOverlay.SkipWhenReady` (the button is enabled only inside the skip period, and the
+/// overlay expires when there is nothing to skip), `MasterGameplayClockContainer.Skip`.
+/// shortcut: the 200 ms poll of `SkipWhenReady`, the double-skip first step to 0 for very long lead-ins (`StartTime < -10000`, in
+/// practice storyboards, which are out of scope) and the skip click's `UI/submit-select` sample are not modelled;
+/// the seek lands on the same target at once. Upgrade when storyboard lead-ins reach the host skip.
+pub fn restart_start_time(first: Option<(f64, f64)>, lead_in: f64, quick_restart: bool) -> f64 {
+    if quick_restart { skip_target(first, lead_in).unwrap_or(lead_in) } else { lead_in }
+}
+
 // ---- frame limiter ----------------------------------------------------------------------------------------------
 
 /// The frame limit after `cur` in the options panel's list (wrapping), as stable's F7 cycles its limiter.
@@ -385,6 +397,24 @@ mod tests {
         // A first object that starts right away has no intro.
         assert_eq!(skip_target(Some((1500.0, 600.0)), -500.0), None);
         assert_eq!(skip_target(None, 0.0), None);
+    }
+
+    // lazer: PlayerLoader.prepareNewPlayer (`AutomaticallySkipIntro |= QuickRestart`), Player.StartGameplay
+    // (`SkipWhenReady`), MasterGameplayClockContainer.Skip: a quick restart lands on the skip target, a normal
+    // restart (the pause/fail menu Retry buttons, `Player.Restart()`) shows the intro from the lead-in.
+    #[test]
+    fn a_quick_restart_skips_a_long_intro_but_a_normal_restart_shows_it() {
+        // First object at 20 s, preempt 1200 ms: gameplay starts at 18 s, the skip lands a second before, at 17 s,
+        // and the lead-in of such a map is 0.
+        let long_intro = Some((20_000.0, 1200.0));
+        assert_eq!(restart_start_time(long_intro, 0.0, true), 17_000.0);
+        assert_eq!(restart_start_time(long_intro, 0.0, false), 0.0);
+        // No skippable intro: the first object comes too early (gameplay start -500, target -1500, lead-in -500),
+        // so even a quick restart starts at the lead-in, as does a map with no objects.
+        assert_eq!(restart_start_time(Some((1500.0, 600.0)), -500.0, true), -500.0);
+        assert_eq!(restart_start_time(None, 0.0, true), 0.0);
+        // Exactly on the target there is nothing to skip.
+        assert_eq!(restart_start_time(Some((5000.0, 600.0)), 2000.0, true), 2000.0);
     }
 
     #[test]

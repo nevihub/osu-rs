@@ -57,6 +57,9 @@ pub struct Args {
     pub global_offset: Option<f64>,
     /// Begin at this map time.
     pub start_at: Option<f64>,
+    /// This play is a quick restart (`PlayerLoader.QuickRestart`): its intro is skipped at the start. Set by the
+    /// window owner from the launch (a results-screen hotkey retry); the command line never sets it.
+    pub quick_restart: bool,
     /// Music and hit sounds at volume 0.
     pub mute: bool,
     pub no_hitsounds: bool,
@@ -200,6 +203,7 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         offset: 0.0,
         global_offset: None,
         start_at: None,
+        quick_restart: false,
         mute: false,
         no_hitsounds: false,
         volume: None,

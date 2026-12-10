@@ -1231,7 +1231,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             ResultsAction::WatchReplay(id) => self.watch_replay(id as i64),
             // `ResultsScreen.OnRetry`: the same map again through the loader (the results stay up until the loader replaces them)
             ResultsAction::Retry => {
-                let built = self.screens.retry();
+                let built = self.screens.retry(self.quick_restart);
                 self.ask(built);
             }
         }
@@ -1259,7 +1259,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             return Err("The replay belongs to a different beatmap revision.".into());
         }
         let setup = crate::replays::setup_of(&replay)?;
-        Ok(Launch { difficulty, rate: setup.mods.rate, mods: setup.mods, extras: setup.extras, auto: false, replay: Some(path) })
+        Ok(Launch { difficulty, rate: setup.mods.rate, mods: setup.mods, extras: setup.extras, auto: false, replay: Some(path), quick_restart: false })
     }
 
     /// A click on a row of song select's local ranking: lazer presents that score's results (`SoloResultsScreen`), whose replay button
@@ -1292,7 +1292,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             return;
         };
         let od = osu_core::load_playable(&bytes, &osu_core::Mods::none()).map_or(5.0, |m| f64::from(m.difficulty.od));
-        let launch = Launch { difficulty: d, mods: osu_core::Mods::none(), extras: crate::mod_extras::ModExtras::default(), rate: 1.0, auto: false, replay: None };
+        let launch = Launch { difficulty: d, mods: osu_core::Mods::none(), extras: crate::mod_extras::ModExtras::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
         let handoff = ResultsHandoff { record: rec, map_bytes: Some(bytes.into()), hits: Vec::new(), events: Vec::new(), od, auto: false };
         if let Ok(Build::Results(l)) = self.screens.show_score(launch) {
             // lazer: ISongSelect.PresentScore pushes SoloResultsScreen and suspends song select.

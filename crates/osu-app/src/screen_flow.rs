@@ -301,11 +301,13 @@ impl ScreenFlow {
         }
     }
 
-    /// Retry on the results screen: the same map again through the loader.
-    // lazer: ResultsScreen.OnRetry -> Player.Restart (Screens/Ranking/ResultsScreen.cs)
-    pub fn retry(&mut self) -> Result<Build, Refused> {
+    /// Retry on the results screen: the same map again through the loader. `quick_restart` is the results hotkey
+    /// retry (`Player.Restart(true)`); the Retry button is a normal restart (`Player.Restart()`).
+    // lazer: ResultsScreen.OnRetry -> Player.Restart (Screens/Ranking/ResultsScreen.cs, Screens/Ranking/RetryButton.cs)
+    pub fn retry(&mut self, quick_restart: bool) -> Result<Build, Refused> {
         let State::Results(launch) = &self.state else { return Err(self.refuse("retry")) };
-        let launch = launch.clone();
+        let mut launch = launch.clone();
+        launch.quick_restart = quick_restart;
         Ok(Build::Loader(self.ticket(launch)))
     }
 
@@ -363,6 +365,10 @@ impl ScreenFlow {
             self.set_notice(message);
         }
         if ended.end == PlayEnd::Retry {
+            // lazer: the pause/fail overlay Retry buttons call `Player.Restart()` (not quick), so the next
+            // `PlayerLoader` does not skip the intro, whatever this play was launched with.
+            let mut launch = launch;
+            launch.quick_restart = false;
             return Ok(Build::Loader(self.ticket(launch)));
         }
         if ended.results {
@@ -476,6 +482,9 @@ pub struct Launch {
     pub auto: bool,
     /// Watch this replay file (`.osr`) instead of playing: the mods and speed are the file's.
     pub replay: Option<std::path::PathBuf>,
+    /// lazer: `PlayerLoader.QuickRestart` for this launch: the play auto-skips its intro. Only a results-screen
+    /// hotkey retry sets it; a song-select pick and the menu Retry buttons leave it false.
+    pub quick_restart: bool,
 }
 
 /// Turns the menu's options into the app's mods: Easy, Hard Rock and Hidden, the AR/CS/OD/HP overrides, and the
@@ -540,7 +549,7 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
     if (o.speed - 1.0).abs() > 1e-9 && o.speed.is_finite() {
         mods.rate = o.speed.clamp(MIN_RATE, MAX_RATE);
     }
-    Launch { difficulty: req.difficulty, mods, extras: crate::mod_extras::ModExtras::from_options(o), rate: mods.rate, auto: o.auto || o.cinema, replay: None }
+    Launch { difficulty: req.difficulty, mods, extras: crate::mod_extras::ModExtras::from_options(o), rate: mods.rate, auto: o.auto || o.cinema, replay: None, quick_restart: false }
 }
 
 /// What Esc with an empty search says in song select when there is no main menu under it (lazer's screens failed
@@ -552,6 +561,45 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
 pub fn back_notice(controls: crate::settings::Controls) -> &'static str {
     match controls {
         crate::settings::Controls::Stable | crate::settings::Controls::Lazer => "Alt+F4 to quit",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osu_library::SetId;
+
+    fn launch(quick_restart: bool) -> Launch {
+        Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Mods::none(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart }
+    }
+
+    // lazer: ResultsScreen's `HotkeyRetryOverlay` calls `player?.Restart(true)`, its Retry button `player.Restart()`.
+    #[test]
+    fn a_results_hotkey_retry_is_quick_and_the_retry_button_is_not() {
+        let mut flow = ScreenFlow::new(Mods::none());
+        flow.state = State::Results(launch(false));
+        match flow.retry(true) {
+            Ok(Build::Loader(loading)) => assert!(loading.launch().quick_restart, "the hotkey retry must reach the loader as a quick restart"),
+            other => panic!("retry(true) from results: {other:?}"),
+        }
+        flow.state = State::Results(launch(true));
+        match flow.retry(false) {
+            Ok(Build::Loader(loading)) => assert!(!loading.launch().quick_restart, "the Retry button must not skip the next intro"),
+            other => panic!("retry(false) from results: {other:?}"),
+        }
+    }
+
+    // lazer: PauseOverlay/FailOverlay OnRetry call `Restart()` (not quick), so a play that was itself launched
+    // by a quick restart still shows its intro after a menu Retry.
+    #[test]
+    fn a_menu_retry_through_the_loader_is_not_quick() {
+        let mut flow = ScreenFlow::new(Mods::none());
+        flow.state = State::Player(launch(true));
+        let ended = PlayEnded { end: PlayEnd::Retry, results: false, failure: None };
+        match flow.play_ended(ended) {
+            Ok(Build::Loader(loading)) => assert!(!loading.launch().quick_restart),
+            other => panic!("play_ended(Retry): {other:?}"),
+        }
     }
 }
 

@@ -76,7 +76,7 @@ fn retry_from_results_goes_through_the_loader() {
     let t = loader(flow.play(&req));
     assert_eq!(flow.loader_ready(t), Ok(Build::Start));
     let Ok(Build::Results(_)) = flow.play_ended(ended(PlayEnd::Results, true)) else { panic!() };
-    let again = loader(flow.retry());
+    let again = loader(flow.retry(false));
     assert_eq!(flow.screen(), Screen::Loader);
     assert_eq!(again.launch().difficulty, req.difficulty);
     assert_eq!(flow.loader_back(again), Ok(Build::Cancel));
@@ -157,7 +157,7 @@ fn a_stale_loader_ticket_is_refused() {
 fn wrong_screen_calls_are_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut flow, req) = on_song_select(tmp.path());
-    assert!(flow.retry().is_err(), "retry is for the results screen");
+    assert!(flow.retry(false).is_err(), "retry is for the results screen");
     assert!(flow.play_ended(ended(PlayEnd::Esc, false)).is_err(), "no play is running");
     assert!(flow.enter_song_select().is_err(), "song select is on already");
     assert_eq!(flow.screen(), Screen::SongSelect);

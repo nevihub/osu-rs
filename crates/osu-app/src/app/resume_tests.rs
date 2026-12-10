@@ -1342,3 +1342,36 @@ fn overlays_never_see_physical_pointer_moves_while_the_drawn_cursor_owns_the_poi
     assert!(!moves.is_empty(), "the panel tree is fed pointer moves");
     assert!(moves.iter().all(|p| *p == osu_ui::v2(drawn[0], drawn[1])), "every move the panel sees is the drawn cursor: {moves:?}");
 }
+
+/// A quick restart (`Restart(true)`: the held retry key, a restart-on-fail mod) auto-skips the intro;
+/// a normal restart (the pause/fail menu Retry buttons) shows it from the lead-in.
+/// lazer: PlayerLoader.prepareNewPlayer (`AutomaticallySkipIntro |= QuickRestart`), Player.StartGameplay
+/// (`SkipWhenReady`), MasterGameplayClockContainer.Skip; PauseOverlay/FailOverlay OnRetry is `Restart()`.
+#[test]
+fn a_quick_restart_starts_at_the_skip_target_and_a_normal_restart_at_the_lead_in() {
+    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,20000,1,0,0:0:0:0:\n";
+    let (mut app, _dev) = test_app_with_map(osu_text);
+    let lead_in = app.lead_in;
+    let first = app.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt));
+    let target = crate::play_keys::skip_target(first, lead_in).expect("a 20 s intro must be skippable");
+    assert!(target > lead_in + 1000.0, "the test map needs a long intro (lead_in {lead_in}, target {target})");
+
+    app.restart(true);
+    let at = app.map_time();
+    assert!((at - target).abs() < 250.0, "a quick restart starts at the skip target {target} (map_time {at})");
+    assert!(app.scorable, "skipping only the empty intro keeps the play a score");
+
+    app.restart(false);
+    let at = app.map_time();
+    assert!((at - lead_in).abs() < 250.0, "a normal restart shows the intro from the lead-in {lead_in} (map_time {at})");
+
+    // No skippable intro (the first object comes too early): a quick restart starts at the lead-in, as before.
+    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,1000,1,0,0:0:0:0:\n";
+    let (mut app, _dev) = test_app_with_map(osu_text);
+    let lead_in = app.lead_in;
+    let first = app.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt));
+    assert_eq!(crate::play_keys::skip_target(first, lead_in), None, "the test map must have nothing to skip");
+    app.restart(true);
+    let at = app.map_time();
+    assert!((at - lead_in).abs() < 250.0, "with nothing to skip a quick restart starts at the lead-in {lead_in} (map_time {at})");
+}

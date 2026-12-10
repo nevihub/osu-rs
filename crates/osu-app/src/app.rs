@@ -646,7 +646,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         offsets.extra_ms,
         offsets.total(rate)
     );
-    let first = args.start_at.or_else(|| section.a().map(|a| SectionLoop::target(a, lead_in))).map_or(lead_in, |t| t.max(lead_in));
+    let first = args.start_at.or_else(|| section.a().map(|a| SectionLoop::target(a, lead_in))).map_or_else(|| crate::play_keys::restart_start_time(pf.map.objects.first().map(|o| (o.start_time, o.time_preempt)), lead_in, args.quick_restart), |t| t.max(lead_in));
     let audio_first = offsets.audio_time(first, rate);
     // The track is decoded from where the play starts: the first seconds are there when this returns, the rest is
     // decoded behind them on a worker (a seek to a part not decoded yet waits for it, see `App::audio_seek`).
@@ -774,7 +774,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     play_mode.set_enforce_fail(args.enforce_fail());
     play_mode.set_fail_conditions(args.extras.fail_conditions());
     play_mode.set_section(section.range());
-    let scorable = !args.auto && replay.is_none() && first <= lead_in && section.range().is_none();
+    let scorable = !args.auto && replay.is_none() && (first <= lead_in || args.quick_restart && args.start_at.is_none() && section.a().is_none()) && section.range().is_none(); // a quick restart's intro skip lands before the first object, so it stays a score
     // --no-mouse-buttons, or lazer's "Disable mouse buttons during gameplay" setting (F10 flips and saves it)
     let (mods, mouse_buttons) = (args.mods, !(args.no_mouse_buttons || crate::settings::current().disable_mouse_buttons));
     let mod_list = hud_mod_list(args.auto, &mods, &args.extras);
@@ -1109,11 +1109,11 @@ impl App {
         });
     }
 
-    fn restart(&mut self) {
+    fn restart(&mut self, quick_restart: bool) {
         self.drain_input();
-        // a retry from the pause menu leaves its loop behind otherwise
         stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
-        self.audio_seek(self.offsets.audio_time(self.lead_in, self.rate));
+        let start = crate::play_keys::restart_start_time(self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt)), self.lead_in, quick_restart); // lazer: Player.Restart(quickRestart) -> PlayerLoader.QuickRestart -> the new player auto-skips its intro
+        self.audio_seek(self.offsets.audio_time(start, self.rate));
         // No virtual-cursor reset here: an in-place restart (Quick Retry, restart-on-fail) is the same play
         // segment with the same drawn cursor, and the hidden OS cursor may sit far from it, so the next key
         // tap must still judge at the virtual position. Segments that left relative play (pause, fail,
@@ -1127,7 +1127,7 @@ impl App {
         self.feeder.hold_through(&self.input);
         self.key_overlay.reset(&self.input);
         if let Some(r) = self.replay.as_mut() {
-            r.seek_to(self.lead_in);
+            r.seek_to(start);
         }
         self.trail.clear();
         self.result_shown = false;
@@ -2043,7 +2043,7 @@ impl App {
         match c {
             Choice::Continue => self.close_menu(),
             Choice::Retry => {
-                self.restart();
+                self.restart(false); // lazer: PauseOverlay/FailOverlay OnRetry is `Restart()` (not quick)
                 self.close_menu();
             }
             Choice::Back => {
@@ -2070,7 +2070,7 @@ impl App {
                     self.finish(PlayEnd::Finished);
                 }
                 Some(ResultsKey::Retry) => {
-                    self.restart();
+                    self.restart(false); // lazer: the results Retry button is `Restart()` (not quick)
                     self.close_menu();
                 }
                 Some(ResultsKey::RetryHold) => self.retry_hold.press(self.clock_ms(), crate::settings::hold_delay()),
@@ -2108,7 +2108,7 @@ impl App {
             }
             None => {
                 if self.ui.as_ref().is_some_and(|ui| ui.skin_results) && !self.args.auto && crate::screens::retry_rect(&v).contains(px, py) {
-                    self.restart();
+                    self.restart(false); // lazer: the results Retry button is `Restart()` (not quick)
                     self.close_menu();
                 } else if self.ui.as_ref().map_or_else(|| crate::screens::back_rect(&v), |ui| crate::screens::back_hit(ui, &v)).contains(px, py) {
                     self.finish(PlayEnd::Finished);
@@ -2274,7 +2274,7 @@ impl App {
         let on_results = self.screen == PlayPhase::Results && !self.lazer_results();
         let retry_holdable = self.screen == PlayPhase::Play || on_results || self.fail_sweep_live();
         if tick_retry_hold(&mut self.retry_hold, retry_holdable, hold_now) {
-            self.restart();
+            self.restart(true); // lazer: HotkeyRetryOverlay.Action is `Restart(true)`
             if on_results {
                 self.close_menu();
             }
@@ -2388,7 +2388,7 @@ impl App {
         }
         // lazer: Player.onFail restarts at once when a fail condition mod has "Restart on fail" (`ModFailCondition.RestartOnFail`).
         if (self.args.mods.assist.accuracy_challenge.is_some_and(|a| a.restart) || self.args.extras.restart_on_fail) && self.fail_at.is_none() && self.judge.is_failed() {
-            self.restart();
+            self.restart(true); // lazer: onFail restarts quick when a fail mod has RestartOnFail
         }
         // `--fail`: the play stops where lazer's health runs out.
         if self.args.enforce_fail() && self.fail_at.is_none() && self.judge.is_failed() {
