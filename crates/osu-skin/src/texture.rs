@@ -2,6 +2,7 @@
 
 use image::imageops::FilterType;
 use std::io::Cursor;
+use std::sync::Arc;
 
 /// lazer: LegacySkin.STABLE_MAGIC_SCALE_FACTOR. Cursor, cursormiddle, cursortrail and star2 textures are
 /// drawn at `1.6 x` (lazer multiplies their `ScaleAdjust` by it: `ScaleAdjust *= 1.6`, i.e. the display size
@@ -27,8 +28,9 @@ pub struct Texture {
     pub height: u32,
     /// 1.0 or 2.0 (`@2x` file). lazer: `Texture.ScaleAdjust`.
     pub scale: f32,
-    /// `width * height * 4` bytes, straight alpha.
-    pub rgba: Vec<u8>,
+    /// `width * height * 4` bytes, straight alpha. Shared, so a picture the cache holds can be handed
+    /// to a reader (the HUD, the playfield) without copying its pixels again.
+    pub rgba: Arc<[u8]>,
 }
 
 impl Texture {
@@ -71,7 +73,7 @@ impl Texture {
             let s = ((y * self.width + x0) * 4) as usize;
             rgba.extend_from_slice(&self.rgba[s..s + (w * 4) as usize]);
         }
-        Texture { name: self.name.clone(), file: self.file.clone(), width: w, height: h, scale: self.scale, rgba }
+        Texture { name: self.name.clone(), file: self.file.clone(), width: w, height: h, scale: self.scale, rgba: Arc::from(rgba.into_boxed_slice()) }
     }
 }
 

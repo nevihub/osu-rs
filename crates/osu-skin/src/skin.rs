@@ -164,7 +164,7 @@ impl Skin {
             if let Some((listed, bytes)) = self.files.read(&cand)? {
                 return Ok(match decode(&bytes) {
                     Some((width, height, rgba)) => {
-                        Some(Texture { name: component.to_string(), file: listed, width, height, scale: 1.0, rgba })
+                        Some(Texture { name: component.to_string(), file: listed, width, height, scale: 1.0, rgba: Arc::from(rgba.into_boxed_slice()) })
                     }
                     None => {
                         self.problems.lock().unwrap().push(format!("{listed}: not a readable PNG/JPEG image"));

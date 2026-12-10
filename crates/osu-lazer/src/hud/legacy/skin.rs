@@ -25,7 +25,8 @@ pub struct SkinImage {
     pub height: u32,
     /// `Texture.ScaleAdjust`: 2 for an `@2x` file, else 1.
     pub scale: f32,
-    pub rgba: Vec<u8>,
+    /// Shared with the host's decoded cache: registering the picture copies nothing.
+    pub rgba: std::sync::Arc<[u8]>,
 }
 
 /// The numbers of an animation: its frames and the time each is shown.
@@ -82,14 +83,31 @@ pub trait LegacySkinSource {
         crate::legacy::LegacyFieldConfig::default()
     }
 
+    /// Whether one source has the picture, without taking its pixels: a host whose pictures are shared
+    /// (the app's skin stack) answers from its cache instead of copying the image out.
+    fn exists_in(&self, layer: usize, name: &str) -> bool {
+        self.texture_in(layer, name).is_some()
+    }
+
+    /// Whether one source has the numbered frames `name{sep}0`, without taking their pixels
+    /// ([`frames_in`](Self::frames_in) would build every frame to answer).
+    fn animated_in(&self, layer: usize, name: &str, sep: &str) -> bool {
+        self.frames_in(layer, name, sep).is_some()
+    }
+
     /// `ISkinSource.GetTexture(name)`: the first source that has it.
     fn texture(&self, name: &str) -> Option<SkinImage> {
         (0..self.layers()).find_map(|l| self.texture_in(l, name))
     }
 
-    /// `ISkinSource.FindProvider(s => s.GetTexture(name) != null)`
+    /// Whether any source has the picture, without taking its pixels.
+    fn exists(&self, name: &str) -> bool {
+        (0..self.layers()).any(|l| self.exists_in(l, name))
+    }
+
+    /// `ISkinSource.FindProvider(s => s.GetTexture(name) != null)`, answered without taking pixels.
     fn find_provider(&self, name: &str) -> Option<usize> {
-        (0..self.layers()).find(|&l| self.texture_in(l, name).is_some())
+        (0..self.layers()).find(|&l| self.exists_in(l, name))
     }
 }
 
@@ -122,8 +140,9 @@ impl Pic {
 
     /// `ISkin.GetTexture` result as a picture; `None` when osu-render cannot take it at all.
     pub fn from_image(img: SkinImage, store: &str) -> Option<Pic> {
-        // the pixels move to the registry: a big picture (a skin's `scorebar-bg`) is not copied once more while it loads
-        let tex = Texture::from_rgba_leased(&img.name, store, img.rgba, img.width, img.height, img.scale)?;
+        // the pixels move to the registry shared: a big picture (a skin's `scorebar-bg`) is not copied
+        // once more while it loads, and the same decode serves the playfield's reader too
+        let tex = Texture::from_rgba_leased_shared(&img.name, store, img.rgba, img.width, img.height, img.scale)?;
         Some(Pic { width: img.width, height: img.height, scale: img.scale, name: img.name, tiles: vec![(tex, img.width, RectF::new(0.0, 0.0, 1.0, 1.0))] })
     }
 }
@@ -218,7 +237,7 @@ impl FolderSkin {
             let Ok(bytes) = std::fs::read(self.dir.join(format!("{stem}.png"))) else { continue };
             let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
             let (width, height) = img.dimensions();
-            return Some(SkinImage { name: stem, width, height, scale, rgba: img.into_raw() });
+            return Some(SkinImage { name: stem, width, height, scale, rgba: std::sync::Arc::from(img.into_raw().into_boxed_slice()) });
         }
         None
     }

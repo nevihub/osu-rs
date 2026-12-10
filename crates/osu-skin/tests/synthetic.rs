@@ -302,7 +302,7 @@ fn png_then_jpg_and_a_broken_file_hides_the_next_candidate() {
 fn alpha_is_straight() {
     let s = skin_with(vec![("a.png", png(1, 1, [200, 100, 50, 128]))]);
     let t = s.texture("a").unwrap().unwrap();
-    assert_eq!(t.rgba, vec![200, 100, 50, 128]);
+    assert_eq!(&t.rgba[..], &[200, 100, 50, 128]);
     assert!(t.is_placeholder());
 }
 

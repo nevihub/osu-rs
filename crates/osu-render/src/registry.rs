@@ -51,8 +51,10 @@ pub(crate) fn image_data(i: u32) -> Option<Arc<ImageData>> {
 }
 
 /// A picture of the UI atlas as the registry keeps it: pixels, wrap modes and the place the framework's atlas gave it.
+/// The pixels are shared (`Arc`): a skin picture the cache decoded is registered by the HUD and the
+/// playfield over the same allocation instead of a copy per reader.
 pub(crate) struct UiImageData {
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<[u8]>,
     pub w: u32,
     pub h: u32,
     pub wrap_s: crate::ui::Wrap,
@@ -110,6 +112,19 @@ pub fn register_ui_image_in(
     store: crate::UiStore,
     name: Option<&str>,
     rgba: Vec<u8>,
+    w: u32,
+    h: u32,
+    wrap_s: crate::Wrap,
+    wrap_t: crate::Wrap,
+) -> Option<crate::UiImage> {
+    register_ui_image_shared(store, name, Arc::from(rgba.into_boxed_slice()), w, h, wrap_s, wrap_t)
+}
+
+/// [`register_ui_image_in`] over pixels already shared (a skin cache's decoded picture): no copy is made.
+pub fn register_ui_image_shared(
+    store: crate::UiStore,
+    name: Option<&str>,
+    rgba: Arc<[u8]>,
     w: u32,
     h: u32,
     wrap_s: crate::Wrap,
@@ -189,6 +204,19 @@ pub fn register_ui_image_leased(
     register_ui_image_in(store, name, rgba, w, h, wrap_s, wrap_t).map(UiImageLease)
 }
 
+/// [`register_ui_image_leased`] over pixels already shared: no copy is made (see [`register_ui_image_shared`]).
+pub fn register_ui_image_leased_shared(
+    store: crate::UiStore,
+    name: Option<&str>,
+    rgba: Arc<[u8]>,
+    w: u32,
+    h: u32,
+    wrap_s: crate::Wrap,
+    wrap_t: crate::Wrap,
+) -> Option<UiImageLease> {
+    register_ui_image_shared(store, name, rgba, w, h, wrap_s, wrap_t).map(UiImageLease)
+}
+
 /// A picture with a texture of its own at any size, never in the atlas (framework: `LargeTextureStore`, which "bypasses atlasing and
 /// removes textures from memory after dereferenced by all consumers"), freed after the owner drops: a beatmap's cover.
 /// shortcut: the texture has the mip chain of an atlas-less picture (a third more memory), where `LargeTextureStore` uses manual
@@ -198,7 +226,7 @@ pub fn register_ui_image_large(rgba: Vec<u8>, w: u32, h: u32) -> Option<UiImageL
         return None;
     }
     let place = crate::ui_place::Placement { page: crate::ui_place::STANDALONE, x: 0, y: 0 };
-    push_ui_image(UiImageData { rgba, w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place }).map(UiImageLease)
+    push_ui_image(UiImageData { rgba: Arc::from(rgba.into_boxed_slice()), w, h, wrap_s: crate::Wrap::None, wrap_t: crate::Wrap::None, place }).map(UiImageLease)
 }
 
 /// What the registry holds: pictures with pixels still kept, and their bytes.

@@ -573,7 +573,7 @@ mod tests {
                 })
                 .collect();
             let wrap = [Wrap::None, Wrap::Repeat, Wrap::ClampToEdge][n % 3];
-            let data = UiImageData { rgba, w: w as u32, h: h as u32, wrap_s: wrap, wrap_t: [Wrap::None, Wrap::Repeat][n % 2], place: crate::ui_place::Placement { page: 7, x: x as u32, y: y as u32 } };
+            let data = UiImageData { rgba: rgba.into(), w: w as u32, h: h as u32, wrap_s: wrap, wrap_t: [Wrap::None, Wrap::Repeat][n % 2], place: crate::ui_place::Placement { page: 7, x: x as u32, y: y as u32 } };
             atlas.add(device, queue, &data).expect("added");
             let rect = block_rect((x, y, w, h));
             let mut block = vec![0u8; (rect[2] - rect[0]) * (rect[3] - rect[1]) * 4];

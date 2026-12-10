@@ -324,7 +324,7 @@ pub(crate) fn menu_background_texture(choice: Option<&str>) -> Option<(Vec<u8>, 
         return None;
     }
     let tex = active_skin(choice)?.texture("menu-background").ok().flatten()?;
-    Some((tex.rgba.clone(), [tex.width, tex.height]))
+    Some((tex.rgba.to_vec(), [tex.width, tex.height]))
 }
 
 /// A skin picture by name as straight RGBA, its pixel size and its display size, through the skin stack (the
@@ -336,7 +336,7 @@ pub(crate) fn skin_texture(choice: Option<&str>, name: &str) -> Option<(Vec<u8>,
     if tex.is_placeholder() {
         return None;
     }
-    Some((tex.rgba.clone(), [tex.width, tex.height], [tex.display_width(), tex.display_height()]))
+    Some((tex.rgba.to_vec(), [tex.width, tex.height], [tex.display_width(), tex.display_height()]))
 }
 
 /// The active user skin's sound `name` (`welcome`, `menuclick`, ...), or `None` when the skin does not have it
@@ -391,24 +391,71 @@ pub(crate) fn skin_reusable(loaded_for: Option<&str>, want: Option<&str>, cached
     loaded_for == want && cached.is_none_or(|l| l.scope.covers(scope))
 }
 
-/// After a play attached lazer's HUD and playfield: when one of them is not there after all (its skin pictures or lazer's files failed to
-/// load) the legacy painter draws that part, so a skin loaded without it is loaded again with it. Runtime settings carry over.
-pub(crate) fn widen(r: &mut Renderer, legacy: &mut Option<Legacy>, need: LoadScope, choice: Option<&str>, map: Option<&super::beatmap::MapSkin>) {
-    widen_with(r, legacy, need, |r, scope| load_with_map_scope(r, choice, map, scope));
+/// One skin opened for a play: its chain and index, shared by the legacy load, lazer's HUD and lazer's
+/// playfield, so each picture is decoded once for the play instead of once per reader (the stack caches
+/// every decode). Cloning it only shares the chain. It lives for the attach only: the three readers keep
+/// what they uploaded, so a plain retry reopens nothing, and holding every decoded picture for the whole
+/// play would only add to its peak.
+#[derive(Clone)]
+pub(crate) struct OpenedSkin {
+    pub stack: Arc<osu_skin::SkinStack>,
+    pub index: Arc<SkinIndex>,
+    /// [`skin_key`] of the choice and map this was opened for.
+    pub skin_key: Option<String>,
+    /// The key the HUD and playfield caches name this skin by: the user's name, with the map's skin's key behind it.
+    pub load_key: String,
 }
 
-fn widen_with(r: &mut Renderer, legacy: &mut Option<Legacy>, need: LoadScope, load: impl FnOnce(&mut Renderer, LoadScope) -> Result<Selection, String>) {
+/// Opens the skin `choice` names for a play with `map` (see [`super::beatmap::pick_with`]), without
+/// uploading anything: [`load_opened`] uploads the legacy part of it, `StackSource` reads the rest.
+pub(crate) fn open_skin(choice: Option<&str>, map: Option<&super::beatmap::MapSkin>) -> Result<Option<OpenedSkin>, String> {
+    let Some(p) = super::beatmap::pick_with(choice, map)? else { return Ok(None) };
+    let name = p.user.name().to_string();
+    let stack = match map {
+        Some(m) => m.stack(p.user, p.fallback),
+        None => SkinStack::new(p.user, p.fallback),
+    };
+    let load_key = match map {
+        Some(m) => format!("{name}+{}", m.key()),
+        None => name.clone(),
+    };
+    Ok(Some(OpenedSkin { stack: Arc::new(stack), index: p.index, skin_key: skin_key(choice, map), load_key }))
+}
+
+/// Uploads the pictures of an [`OpenedSkin`] the legacy painter draws in `scope` (see [`load_with_map_scope`]).
+pub(crate) fn load_opened(r: &mut Renderer, opened: &OpenedSkin, scope: LoadScope) -> Result<Selection, String> {
+    let started = Instant::now();
+    let mut legacy = load_skins_from_stack(r, &opened.stack, &opened.index, scope)?;
+    legacy.load_ms = started.elapsed().as_secs_f64() * 1000.0;
+    Ok(Selection::Legacy(Box::new(legacy)))
+}
+
+/// After a play attached lazer's HUD and playfield: when one of them is not there after all (its skin pictures or lazer's files failed to
+/// load) the legacy painter draws that part, so a skin loaded without it is loaded again with it, from the skin already opened for
+/// the play. Runtime settings carry over. The old load's pictures are freed before the new upload, so the two never sit on the
+/// renderer together; if the reload then fails the play draws without the legacy part rather than with a freed one.
+pub(crate) fn widen(r: &mut Renderer, legacy: &mut Option<Legacy>, need: LoadScope, opened: Option<&OpenedSkin>) {
+    widen_with(r, legacy, need, opened, load_opened);
+}
+
+fn widen_with(r: &mut Renderer, legacy: &mut Option<Legacy>, need: LoadScope, opened: Option<&OpenedSkin>, load: impl FnOnce(&mut Renderer, &OpenedSkin, LoadScope) -> Result<Selection, String>) {
     let Some(old) = legacy.as_ref().filter(|l| !l.scope.covers(need)) else { return };
     let scope = LoadScope { field: old.scope.field || need.field, hud: old.scope.hud || need.hud };
-    match load(r, scope) {
+    let name = old.name.clone();
+    let Some(opened) = opened else {
+        crate::diag_warn!("osu-app: the legacy pictures of {name} for lazer's missing HUD or playfield: the skin is not opened");
+        return;
+    };
+    let old = legacy.take().expect("checked above");
+    let (cursor_size, auto_cursor_size, hit_lighting, map_colours) = (old.cursor_size, old.auto_cursor_size, old.hit_lighting, old.map_colours);
+    old.free(r);
+    match load(r, opened, scope) {
         Ok(Selection::Legacy(mut l)) => {
-            let old = legacy.take().expect("checked above");
-            (l.cursor_size, l.auto_cursor_size, l.hit_lighting, l.map_colours) = (old.cursor_size, old.auto_cursor_size, old.hit_lighting, old.map_colours);
-            old.free(r);
+            (l.cursor_size, l.auto_cursor_size, l.hit_lighting, l.map_colours) = (cursor_size, auto_cursor_size, hit_lighting, map_colours);
             *legacy = Some(*l);
         }
         Ok(Selection::Argon) => {}
-        Err(e) => crate::diag_warn!("osu-app: the legacy pictures of {} for lazer's missing HUD or playfield: {e}", old.name),
+        Err(e) => crate::diag_warn!("osu-app: the legacy pictures of {name} for lazer's missing HUD or playfield: {e}"),
     }
 }
 
@@ -423,10 +470,14 @@ pub fn load_with_map(r: &mut Renderer, choice: Option<&str>, map: Option<&super:
 /// so a skin fails to load for the same missing elements whatever the scope.
 pub fn load_with_map_scope(r: &mut Renderer, choice: Option<&str>, map: Option<&super::beatmap::MapSkin>, scope: LoadScope) -> Result<Selection, String> {
     let started = Instant::now();
-    let Some(p) = super::beatmap::pick_with(choice, map)? else { return Ok(Selection::Argon) };
-    let mut legacy = load_skins_with_map_scope(r, p.user, p.fallback, &p.index, map, scope)?;
-    legacy.load_ms = started.elapsed().as_secs_f64() * 1000.0;
-    Ok(Selection::Legacy(Box::new(legacy)))
+    let Some(opened) = open_skin(choice, map)? else { return Ok(Selection::Argon) };
+    match load_opened(r, &opened, scope)? {
+        Selection::Legacy(mut l) => {
+            l.load_ms = started.elapsed().as_secs_f64() * 1000.0;
+            Ok(Selection::Legacy(l))
+        }
+        argon => Ok(argon),
+    }
 }
 
 /// Uploads the pictures of a user skin (and its optional fall-back) and builds the look. `index` gives lazer's
@@ -441,14 +492,20 @@ pub fn load_skins_with_map(r: &mut Renderer, user: Skin, fallback: Option<Skin>,
 }
 
 fn load_skins_with_map_scope(r: &mut Renderer, user: Skin, fallback: Option<Skin>, index: &SkinIndex, map: Option<&super::beatmap::MapSkin>, scope: LoadScope) -> Result<Legacy, String> {
-    let started = Instant::now();
-    let name = user.name().to_string();
     let stack = match map {
         Some(m) => m.stack(user, fallback),
         None => SkinStack::new(user, fallback),
     };
+    load_skins_from_stack(r, &stack, index, scope)
+}
+
+/// [`load_skins_with_map_scope`] over a chain already opened: the decodes it makes stay in the chain's
+/// cache for the play's other readers (lazer HUD and playfield).
+fn load_skins_from_stack(r: &mut Renderer, stack: &SkinStack, index: &SkinIndex, scope: LoadScope) -> Result<Legacy, String> {
+    let started = Instant::now();
+    let name = stack.user().name().to_string();
     let mut up = Uploader { r, seen: HashMap::new(), keep: Vec::new(), count: 0, ids: Vec::new(), classic: stack.fallback().is_some(), skin: name.clone(), upload: true };
-    let mut legacy = match build(&mut up, &stack, index, scope) {
+    let mut legacy = match build(&mut up, stack, index, scope) {
         Ok(l) => l,
         Err(e) => {
             // Do not leave the pictures of a skin that failed on the renderer.
@@ -747,36 +804,62 @@ fn load_hud(up: &mut Uploader, stack: &SkinStack) -> Result<HudSet, String> {
 
 #[cfg(test)]
 mod scope_tests {
-    use super::{load_skins_with_map_scope, skin_reusable, widen_with, LoadScope, Selection};
+    use super::{load_skins_from_stack, skin_reusable, widen_with, LoadScope, OpenedSkin, Selection};
 
-    fn classic(r: &mut osu_render::Renderer, scope: LoadScope) -> super::Legacy {
+    fn classic_opened() -> OpenedSkin {
         let dir = crate::legacy::classic_dir().expect("lazer's classic skin");
         let skin = || osu_skin::Skin::from_folder(&dir, osu_skin::SkinOptions { is_classic_default: true, ..Default::default() }).unwrap();
         let index = osu_skin::SkinIndex { lazer_version: String::new(), files_root: dir.clone(), selected_skin_id: None, selected_skin_found: false, settings: Default::default(), skins: Vec::new() };
-        load_skins_with_map_scope(r, skin(), Some(skin()), &index, None, scope).unwrap()
+        OpenedSkin { stack: std::sync::Arc::new(osu_skin::SkinStack::new(skin(), Some(skin()))), index: std::sync::Arc::new(index), skin_key: None, load_key: "classic".to_string() }
+    }
+
+    fn classic(r: &mut osu_render::Renderer, opened: &OpenedSkin, scope: LoadScope) -> super::Legacy {
+        load_skins_from_stack(r, &opened.stack, &opened.index, scope).unwrap()
     }
 
     #[test]
     fn a_narrow_load_keeps_the_cursor_and_a_fallback_widens_it() {
         let mut r = pollster::block_on(osu_render::Renderer::new_offscreen(64, 64, Default::default())).unwrap();
-        let full = classic(&mut r, LoadScope::ALL);
+        let opened = classic_opened();
+        let full = classic(&mut r, &opened, LoadScope::ALL);
         let full_count = full.uploaded;
-        let narrow = classic(&mut r, LoadScope { field: false, hud: false });
+        let narrow = classic(&mut r, &opened, LoadScope { field: false, hud: false });
         let narrow_count = narrow.uploaded;
         assert!(narrow.uploaded < full.uploaded, "{} of {}", narrow.uploaded, full.uploaded);
         assert!(narrow.cursor.as_ref().is_some_and(|c| c.cursor.id.is_some()), "the cursor is always uploaded");
         assert!(narrow.hit.circle.id.is_none() && full.hit.circle.id.is_some());
+        let old_cursor = narrow.cursor.as_ref().and_then(|c| c.cursor.id);
         let mut legacy = Some(narrow);
         legacy.as_mut().unwrap().cursor_size = 0.5;
-        // lazer's HUD failed to load: the legacy HUD draws, so its pictures come
-        widen_with(&mut r, &mut legacy, LoadScope { field: false, hud: true }, |r, scope| Ok(Selection::Legacy(Box::new(classic(r, scope)))));
+        // lazer's HUD failed to load: the legacy HUD draws, so its pictures come from the skin already
+        // opened, after the old load's pictures are freed (never two uploads of the cursor at once)
+        widen_with(&mut r, &mut legacy, LoadScope { field: false, hud: true }, Some(&opened), |r, opened, scope| {
+            assert!(old_cursor.is_some_and(|id| r.sprite_size(id).is_none()), "the old cursor is freed before the new upload");
+            Ok(Selection::Legacy(Box::new(classic(r, opened, scope))))
+        });
         let l = legacy.unwrap();
         assert_eq!(l.scope, LoadScope { field: false, hud: true });
         assert!(l.hit.circle.id.is_none() && l.uploaded > narrow_count && l.uploaded < full_count, "{narrow_count} < {} < {full_count}", l.uploaded);
         assert_eq!(l.cursor_size, 0.5, "the play's settings carry over");
         // a scope that covers the need loads nothing again
         let mut legacy = Some(full);
-        widen_with(&mut r, &mut legacy, LoadScope::ALL, |_, _| panic!("no reload"));
+        widen_with(&mut r, &mut legacy, LoadScope::ALL, Some(&opened), |_, _, _| panic!("no reload"));
+    }
+
+    #[test]
+    fn a_failed_widen_frees_the_old_skin_first() {
+        let mut r = pollster::block_on(osu_render::Renderer::new_offscreen(64, 64, Default::default())).unwrap();
+        let opened = classic_opened();
+        let narrow = classic(&mut r, &opened, LoadScope { field: false, hud: false });
+        let old_cursor = narrow.cursor.as_ref().and_then(|c| c.cursor.id);
+        let mut legacy = Some(narrow);
+        // both lazer pieces failed to attach (a forced failure): the widen reload fails too, and the old
+        // load is already freed, so nothing points at freed pictures
+        widen_with(&mut r, &mut legacy, LoadScope::ALL, Some(&opened), |r, _, _| {
+            assert!(old_cursor.is_some_and(|id| r.sprite_size(id).is_none()), "the old cursor is freed before the reload is tried");
+            Err("forced attach failure".to_string())
+        });
+        assert!(legacy.is_none(), "a failed widen leaves no skin behind");
     }
 
     #[test]

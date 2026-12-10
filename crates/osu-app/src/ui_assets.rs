@@ -192,7 +192,7 @@ pub fn install_menu_pictures() {
         let pics = skin_pictures();
         for name in MENU_PICTURES {
             if let Some(t) = pics.get(name) {
-                osu_menu::set_skin_picture(name, t.rgba.clone(), t.width, t.height, t.scale);
+                osu_menu::set_skin_picture(name, t.rgba.to_vec(), t.width, t.height, t.scale);
             }
         }
     });

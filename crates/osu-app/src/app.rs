@@ -395,6 +395,9 @@ pub struct Kit {
     pub(crate) skin: Option<Option<crate::legacy::Legacy>>,
     /// The skin setting `skin` was loaded for.
     pub(crate) skin_for: Option<String>,
+    /// The skin opened for this attach, shared by its legacy load, HUD and playfield (dropped at the end
+    /// of the attach, when those readers are done; see `attach`).
+    pub(crate) skin_opened: Option<crate::legacy::OpenedSkin>,
     /// Skins no longer selected; their pictures are freed at the next `attach` (a renderer is needed).
     pub(crate) skin_stale: Vec<crate::legacy::Legacy>,
     pub(crate) play_bg: Option<osu_menu::Img>,
@@ -553,8 +556,21 @@ impl Kit {
         }
     }
 
+    /// The opened skin for `choice` and `map`: the one opened earlier in this attach when it was opened
+    /// for the same setting, else a fresh open. `attach` drops it when the play's readers are done.
+    pub(crate) fn skin_opened_for(&mut self, choice: Option<&str>, map: Option<&crate::legacy::beatmap::MapSkin>) -> Result<Option<crate::legacy::OpenedSkin>, String> {
+        let want = crate::legacy::skin_key(choice, map);
+        if self.skin_opened.as_ref().is_some_and(|o| o.skin_key == want) {
+            return Ok(self.skin_opened.clone());
+        }
+        let opened = crate::legacy::open_skin(choice, map)?;
+        self.skin_opened = opened.clone();
+        Ok(opened)
+    }
+
     /// The selected skin changed: the cached skin goes to the to-free list.
     pub(crate) fn discard_skin(&mut self) {
+        self.skin_opened = None;
         if let Some(Some(l)) = self.skin.take() {
             self.skin_stale.push(l);
         }
@@ -3046,26 +3062,64 @@ impl App {
             }
             if kit.skin.is_none() {
                 kit.skin_for = skin_want;
-                match crate::legacy::load_with_map_scope(r, self.args.skin.as_deref(), self.map_skin.as_deref(), scope) {
-                    Ok(crate::legacy::Selection::Legacy(l)) => {
-                        println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
-                        crate::diag::info("skin_load", format!("{} loaded in {:.0} ms", l.name, l.load_ms));
-                        self.stats.d.skin_load_ms = Some(l.load_ms);
-                        kit.skin = Some(Some(*l));
-                    }
-                    Ok(crate::legacy::Selection::Argon) => {
-                        println!("skin: Argon");
-                        self.stats.d.skin_load_ms = Some(0.0);
-                        kit.skin = Some(None);
-                    }
+                // One opened skin for this play: the legacy load below, lazer's HUD and playfield and a
+                // widen all read it, so each picture is decoded once (and a retry reuses the kept copy).
+                let skin_started = Instant::now();
+                let opened = match kit.skin_opened_for(self.args.skin.as_deref(), self.map_skin.as_deref()) {
+                    Ok(opened) => opened,
                     Err(e) => {
                         crate::diag_warn!("osu-app: {e}");
                         self.skin_failed = true;
                         return Err(e);
                     }
+                };
+                match opened {
+                    Some(opened) => match crate::legacy::load_opened(r, &opened, scope) {
+                        Ok(crate::legacy::Selection::Legacy(mut l)) => {
+                            l.load_ms = skin_started.elapsed().as_secs_f64() * 1000.0;
+                            println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
+                            crate::diag::info("skin_load", format!("{} loaded in {:.0} ms", l.name, l.load_ms));
+                            self.stats.d.skin_load_ms = Some(l.load_ms);
+                            kit.skin = Some(Some(*l));
+                        }
+                        Ok(crate::legacy::Selection::Argon) => {
+                            println!("skin: Argon");
+                            self.stats.d.skin_load_ms = Some(0.0);
+                            kit.skin = Some(None);
+                        }
+                        Err(e) => {
+                            crate::diag_warn!("osu-app: {e}");
+                            self.skin_failed = true;
+                            kit.skin_opened = None;
+                            return Err(e);
+                        }
+                    },
+                    None => {
+                        println!("skin: Argon");
+                        self.stats.d.skin_load_ms = Some(0.0);
+                        kit.skin = Some(None);
+                    }
                 }
             }
             self.legacy = kit.skin.as_mut().and_then(Option::take);
+            // The opened skin of this play: lazer's HUD and playfield read it below, and a widen reloads from it. A cached
+            // skin whose files are no longer a skin (lazer switched to a built-in one) plays as Argon, as a fresh load would.
+            let opened_for_play = if self.legacy.is_some() {
+                match kit.skin_opened_for(self.args.skin.as_deref(), self.map_skin.as_deref()) {
+                    Ok(Some(opened)) => Some(opened),
+                    Ok(None) => {
+                        if let Some(l) = self.legacy.take() { l.free(r); }
+                        println!("skin: Argon");
+                        None
+                    }
+                    Err(e) => {
+                        crate::diag_warn!("osu-app: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             self.fountain_audio.load_for_skin(&self.audio, self.args.skin.as_deref());
             self.stats.d.skin_name = Some(self.legacy.as_ref().map_or_else(|| "argon".to_string(), |l| l.name.clone()));
             // The skin is cached across plays: the player's settings, not the skin file's or an earlier play's, rule these.
@@ -3084,10 +3138,15 @@ impl App {
             }
             let argon_started = Instant::now();
             r.prewarm_new_ui_images(|r| {
-                self.attach_lazer_hud(kit, r);
-                self.attach_lazer_field(kit, r);
+                self.attach_lazer_hud(kit, r, opened_for_play.as_ref());
+                self.attach_lazer_field(kit, r, opened_for_play.as_ref());
             });
-            crate::legacy::widen(r, &mut self.legacy, crate::legacy::LoadScope { field: self.lazer_field.is_none(), hud: self.lazer_hud.is_none() }, self.args.skin.as_deref(), self.map_skin.as_deref());
+            crate::legacy::widen(r, &mut self.legacy, crate::legacy::LoadScope { field: self.lazer_field.is_none(), hud: self.lazer_hud.is_none() }, opened_for_play.as_ref());
+            // The play's three readers are done: let the decoded pictures go before the rest of the
+            // attach uploads (the legacy, HUD and playfield caches keep what they uploaded, so a plain
+            // retry opens nothing again).
+            drop(opened_for_play);
+            kit.skin_opened = None;
             if let Some(mut text) = kit.text_upload.take() && !self.assets.text_loaded() {
                 loop {
                     match text.step(r) {
@@ -3164,14 +3223,14 @@ impl App {
 
     /// Presentation=Lazer: this play draws lazer's HUD (the layout of the Argon or Triangles skin, or `LegacySkin`'s for a file skin).
     /// Its fonts and textures are loaded on the first such play of the run and kept in `kit`; each play builds only its node tree.
-    fn attach_lazer_hud(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer) {
+    fn attach_lazer_hud(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer, opened: Option<&crate::legacy::OpenedSkin>) {
         self.lazer_hud = None;
         let Some(skin) = crate::lazer_hud::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) else { return };
         kit.load_lazer_hud();
         let Some(mut hud) = kit.lazer_hud.take() else { return };
         if skin == osu_lazer::hud::HudSkin::Legacy {
             let name = self.legacy.as_ref().map_or("", |l| l.name.as_str());
-            if let Err(e) = hud.load_file_skin(self.args.skin.as_deref(), name, self.map_skin.as_deref()) {
+            if let Err(e) = hud.load_file_skin(opened, name) {
                 crate::diag_warn!("osu-app: lazer's HUD for the skin {name} is not available ({e}); the legacy HUD is drawn");
                 kit.lazer_hud = Some(hud);
                 return;
@@ -3210,7 +3269,7 @@ impl App {
 
     /// Presentation=Lazer with the Argon or Triangles skin: this play draws lazer's playfield. Its fonts and textures are loaded on
     /// the first such play of the run and kept in `kit`; each play builds only its playfield.
-    fn attach_lazer_field(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer) {
+    fn attach_lazer_field(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer, opened: Option<&crate::legacy::OpenedSkin>) {
         self.lazer_field = None;
         if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) {
             return;
@@ -3218,7 +3277,7 @@ impl App {
         kit.load_lazer_field();
         let Some(mut field) = kit.lazer_field.take() else { return };
         if let Some(l) = &self.legacy
-            && let Err(e) = field.load_file_skin(self.args.skin.as_deref(), &l.name, self.map_skin.as_deref())
+            && let Err(e) = field.load_file_skin(opened, &l.name)
         {
             crate::diag_warn!("osu-app: lazer's playfield for the skin {} is not available ({e}); the legacy painter draws", l.name);
             kit.lazer_field = Some(field);
@@ -3619,127 +3678,8 @@ fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
 }
 
 #[cfg(test)]
-mod restart_tests {
-    use super::{beatmap_toggles_differ, fail_sweep_live_at, overlay_retry_key, pause_cooldown_active_at, results_due, results_key, scorable_after_restart, tick_retry_hold, PlayPhase, ResultsKey, RESULTS_OPEN_MS};
-    use std::time::Duration;
-    use crate::settings::Controls;
-    use winit::keyboard::KeyCode;
-
-    #[test]
-    fn detach_audio_cleanup_stops_pause_and_fountain_loops() {
-        use osu_audio::{AudioConfig, AudioEngine, FakeDeviceConfig};
-        use osu_lazer::{overlay::PlayInfo, star_fountain::FountainSound};
-        use osu_render::FontStore;
-
-        let assets = crate::skin::asset_dir().expect("lazer assets");
-        let (audio, mut dev) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
-        let mut menus = crate::lazer_play::PlayMenus::new(FontStore::new(100.0), &assets, [1366.0, 768.0], None, None);
-        let mut fountain = crate::fountain_audio::FountainAudio::default();
-        fountain.load_for_skin(&audio, Some("Argon"));
-        menus.show_pause(0, PlayInfo { progress: None, accuracy: None });
-        menus.frame(&audio);
-        fountain.apply(&audio, &[FountainSound::LoopStart]);
-        dev.step();
-        assert_eq!(audio.stats().active_loops, 2);
-
-        super::stop_overlay_loops(&audio, Some(&mut menus), &mut fountain);
-        // Let the normal 8 ms loop fade finish before inspecting the mix.
-        dev.step();
-        assert_eq!(audio.stats().active_loops, 0);
-    }
-
-    #[test]
-    fn winit_stamps_are_no_input_reading_so_the_latency_parts_are_unavailable() {
-        use crate::probe::Path;
-        use osu_audio::HitStamps;
-        assert_eq!(super::hit_stamps(Path::Raw, 1_000, 2_000), HitStamps { input_qpc: 1_000, seen_qpc: 2_000 });
-        let w = super::hit_stamps(Path::Winit, 1_000, 2_000);
-        // zero stamps are "not known" to the recorder (osu-audio: a_hit_without_stamps_has_no_input_game_or_total)
-        assert_eq!(w, HitStamps::default());
-    }
-
-    #[test]
-    fn stable_controls_keep_todays_results_and_overlay_keys() {
-        let q = KeyCode::Backquote;
-        assert_eq!(results_key(Controls::Stable, KeyCode::Escape, q), Some(ResultsKey::Back));
-        assert_eq!(results_key(Controls::Stable, KeyCode::Enter, q), Some(ResultsKey::Back));
-        assert_eq!(results_key(Controls::Stable, KeyCode::KeyR, q), Some(ResultsKey::Retry));
-        assert_eq!(results_key(Controls::Stable, q, q), None);
-        assert!(overlay_retry_key(Controls::Stable));
-    }
-
-    #[test]
-    fn lazer_controls_follow_lazers_results_and_overlay_keys() {
-        let q = KeyCode::Backquote;
-        assert_eq!(results_key(Controls::Lazer, KeyCode::Escape, q), Some(ResultsKey::Back));
-        assert_eq!(results_key(Controls::Lazer, KeyCode::Enter, q), None);
-        assert_eq!(results_key(Controls::Lazer, KeyCode::KeyR, q), None);
-        assert_eq!(results_key(Controls::Lazer, q, q), Some(ResultsKey::RetryHold));
-        assert!(!overlay_retry_key(Controls::Lazer));
-    }
-
-    #[test]
-    fn a_failed_play_never_opens_the_results() {
-        let end = 10_000.0;
-        let t = end + RESULTS_OPEN_MS;
-        assert!(results_due(true, false, false, t, end, 1.0));
-        assert!(!results_due(true, false, true, t, end, 1.0), "failed on the last object: fail screen only");
-        assert!(!results_due(true, true, false, t, end, 1.0));
-        assert!(!results_due(true, false, false, t - 1.0, end, 1.0));
-        assert!(!results_due(false, false, false, t, end, 1.0));
-        // At 1.5x the same real time is 1.5 times the map time.
-        assert!(!results_due(true, false, false, t, end, 1.5));
-        assert!(results_due(true, false, false, end + RESULTS_OPEN_MS * 1.5, end, 1.5));
-    }
-
-    #[test]
-    fn quick_retry_stays_live_during_the_fail_sweep_only() {
-        let ms = Duration::from_millis;
-        assert!(fail_sweep_live_at(PlayPhase::Fail, Some(ms(0))));
-        assert!(fail_sweep_live_at(PlayPhase::Fail, Some(ms(2499))));
-        assert!(!fail_sweep_live_at(PlayPhase::Fail, Some(ms(2500))), "the clock has stopped, the fail overlay is up");
-        assert!(!fail_sweep_live_at(PlayPhase::Fail, None), "the stable look has no sweep");
-        assert!(!fail_sweep_live_at(PlayPhase::Play, Some(ms(10))));
-        // the hold fires through `tick_retry_hold` while the sweep is live, and is dropped when it is not
-        let mut hold = crate::play_keys::RetryHold::default();
-        hold.press(0.0, crate::settings::hold_delay());
-        assert!(tick_retry_hold(&mut hold, true, crate::settings::hold_delay() + 1.0));
-        hold.press(0.0, crate::settings::hold_delay());
-        assert!(!tick_retry_hold(&mut hold, false, 10_000.0));
-        assert!(!hold.active());
-    }
-
-    /// lazer: Player binds `BeatmapSkins` / `BeatmapColours` / `BeatmapHitsounds` live to the play's skin container:
-    /// a play prepared at `Prepare` with any of them different from now is made again at `Start`.
-    #[test]
-    fn any_moved_beatmap_toggle_remakes_the_prepared_play() {
-        let built = (true, true, true);
-        assert!(!beatmap_toggles_differ(built, built), "nothing moved: the prepared play stands");
-        assert!(beatmap_toggles_differ(built, (false, true, true)), "BeatmapSkins moved");
-        assert!(beatmap_toggles_differ(built, (true, false, true)), "BeatmapColours moved");
-        assert!(beatmap_toggles_differ(built, (true, true, false)), "BeatmapHitsounds moved");
-        assert!(beatmap_toggles_differ((false, false, false), built), "toggles turned on after Prepare count too");
-    }
-
-    #[test]
-    fn the_pause_cooldown_lasts_1s_of_gameplay_and_only_while_playing() {
-        // lazer: Player.PauseCooldownActive in gameplay time: paused time does not count, because the
-        // clock stands still while paused, so `now` here is the gameplay time after resuming.
-        assert!(!pause_cooldown_active_at(true, None, 0.0));
-        assert!(pause_cooldown_active_at(true, Some(5000.0), 5000.0));
-        assert!(pause_cooldown_active_at(true, Some(5000.0), 5999.0));
-        assert!(!pause_cooldown_active_at(true, Some(5000.0), 6000.0), "exactly 1 s later the pause is allowed again");
-        assert!(!pause_cooldown_active_at(false, Some(5000.0), 5000.0), "no cooldown outside the Playing state (break, replay, failed)");
-    }
-
-    #[test]
-    fn restart_after_speed_change_is_not_scorable() {
-        assert!(scorable_after_restart(true, 1.0, 1.0));
-        assert!(!scorable_after_restart(true, 1.25, 1.0));
-        assert!(scorable_after_restart(true, 1.5, 1.5));
-        assert!(!scorable_after_restart(false, 1.0, 1.0));
-    }
-}
+#[cfg(test)]
+mod restart_tests;
 
 mod input_state;
 mod sensitivity;

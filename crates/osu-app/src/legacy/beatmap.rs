@@ -265,7 +265,7 @@ mod tests {
                 None => osu_skin::SkinStack::new(p.user, p.fallback),
             };
             let mut tree = osu_ui::Tree::new();
-            let source = StackSource(stack);
+            let source = StackSource(std::sync::Arc::new(stack));
             let hud = osu_lazer::hud::legacy::LegacyHudSkin::load(&mut tree, &source, "skin:timing");
             let field = osu_lazer::legacy::LegacyFieldSkin::load(&mut tree, &source, "skin:timing");
             (t.elapsed().as_secs_f64() * 1000.0, hud.is_ok(), field.is_ok())

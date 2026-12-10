@@ -250,20 +250,24 @@ impl LazerField {
         self.classic_combo_colours = colours;
     }
 
-    /// Reads the pictures and settings of the file skin `choice` (`--skin`) named `name` from its chain (the skin over lazer's classic
-    /// skin), once per skin: the next play with the same skin reuses them.
-    /// `map` is the map's own skin (`BeatmapSkinProvidingContainer`): its pictures come first, so the pictures are read again for each map.
-    pub fn load_file_skin(&mut self, choice: Option<&str>, name: &str, map: Option<&crate::legacy::beatmap::MapSkin>) -> Result<(), String> {
-        let key = map.map_or_else(|| name.to_string(), |m| format!("{name}+{}", m.key()));
-        if self.legacy.as_ref().is_some_and(|(n, _)| *n == key) {
+    /// Reads the pictures and settings of the opened file skin `opened` (the chain the play's legacy load
+    /// already opened, the map's own skin first), once per skin: the next play with the same skin reuses them.
+    pub(crate) fn load_file_skin(&mut self, opened: Option<&crate::legacy::OpenedSkin>, name: &str) -> Result<(), String> {
+        let opened = opened.ok_or_else(|| format!("{name} is not a skin of image files"))?;
+        if self.legacy.as_ref().is_some_and(|(n, _)| *n == opened.load_key) {
             return Ok(());
         }
-        let picked = crate::legacy::beatmap::pick_with(choice, map)?.ok_or_else(|| format!("{name} is not a skin of image files"))?;
-        let stack = match map {
-            Some(m) => m.stack(picked.user, picked.fallback),
-            None => osu_skin::SkinStack::new(picked.user, picked.fallback),
-        };
-        self.load_skin_stack(&key, stack)
+        self.load_opened_skin(&opened.load_key, &opened.stack).map_err(|e| format!("the playfield pictures of {name}: {e}"))
+    }
+
+    /// The pictures of a skin chain already opened, as the file skin `name`.
+    fn load_opened_skin(&mut self, name: &str, stack: &Arc<osu_skin::SkinStack>) -> Result<(), String> {
+        let source = crate::lazer_hud::StackSource(Arc::clone(stack));
+        let mut skin = osu_lazer::legacy::LegacyFieldSkin::load(&mut self.tree, &source, &format!("skin:{name}")).map_err(|e| e.to_string())?;
+        // the window draws the judgements' particle explosions part by part
+        skin.particle_quads = true;
+        self.legacy = Some((name.to_string(), Arc::new(skin)));
+        Ok(())
     }
 
     /// Lets go of the file skin's pictures and glyph stores (a play with another skin comes next).
@@ -285,12 +289,8 @@ impl LazerField {
 
     /// The pictures and settings of a skin chain already opened, as the file skin `name`.
     pub fn load_skin_stack(&mut self, name: &str, stack: osu_skin::SkinStack) -> Result<(), String> {
-        let source = crate::lazer_hud::StackSource(stack);
-        let mut skin = osu_lazer::legacy::LegacyFieldSkin::load(&mut self.tree, &source, &format!("skin:{name}")).map_err(|e| format!("the playfield pictures of {name}: {e}"))?;
-        // the window draws the judgements' particle explosions part by part
-        skin.particle_quads = true;
-        self.legacy = Some((name.to_string(), Arc::new(skin)));
-        Ok(())
+        let stack = Arc::new(stack);
+        self.load_opened_skin(name, &stack).map_err(|e| format!("the playfield pictures of {name}: {e}"))
     }
 
     /// The mods of the play the next playfield is built with: Hidden (the play's), Traceable and Flashlight (lazer: `OsuModHidden`,

@@ -7,7 +7,7 @@
 //! lazer keeps its textures in `osu.Game.Resources.dll`; the repo keeps what it needs as PNG files in `.assets/lazer`, one file per
 //! resource with the path's `/` written as `.` (`Textures.Cursor.menu-cursor.png` is lazer's `Textures/Cursor/menu-cursor`).
 
-use osu_render::{register_ui_image_in, register_ui_image_large, register_ui_image_leased, UiImage, UiImageLease, UiStore, Wrap};
+use osu_render::{register_ui_image_in, register_ui_image_large, register_ui_image_leased, register_ui_image_leased_shared, UiImage, UiImageLease, UiStore, Wrap};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,6 +53,13 @@ impl Texture {
     /// at the next frame after the last clone drops (the framework's atlas never gives the space back).
     pub fn from_rgba_leased(name: &str, store: &str, rgba: Vec<u8>, width: u32, height: u32, scale_adjust: f32) -> Option<Texture> {
         let lease = register_ui_image_leased(UiStore::Textures, Some(name), rgba, width, height, Wrap::None, Wrap::None)?;
+        Some(Self::with_lease(name, store, width, height, scale_adjust, lease))
+    }
+
+    /// [`from_rgba_leased`] over pixels already shared (a skin cache's decoded picture): the registry
+    /// keeps the same allocation, so registering a picture for another reader copies nothing.
+    pub fn from_rgba_leased_shared(name: &str, store: &str, rgba: Arc<[u8]>, width: u32, height: u32, scale_adjust: f32) -> Option<Texture> {
+        let lease = register_ui_image_leased_shared(UiStore::Textures, Some(name), rgba, width, height, Wrap::None, Wrap::None)?;
         Some(Self::with_lease(name, store, width, height, scale_adjust, lease))
     }
 

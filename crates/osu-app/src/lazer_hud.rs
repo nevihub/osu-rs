@@ -48,7 +48,9 @@ pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, sk
 }
 
 /// The skin chain of a file skin as the HUD reads it (`ISkinSource` over `DefaultLegacySkin` and the user's skin).
-pub(crate) struct StackSource(pub(crate) osu_skin::SkinStack);
+/// Shared (`Arc`) so one opened skin serves a play's legacy load, HUD and playfield: each picture is decoded
+/// once (the stack caches it) instead of once per reader.
+pub(crate) struct StackSource(pub(crate) Arc<osu_skin::SkinStack>);
 
 impl StackSource {
     fn image(t: &osu_skin::Texture) -> SkinImage {
@@ -67,6 +69,16 @@ impl LegacySkinSource for StackSource {
             return None;
         }
         self.0.layer(layer).texture(name).ok().flatten().map(|t| StackSource::image(&t))
+    }
+
+    /// Existence without the copy `texture_in` makes of the pixels: the cached `Arc<Texture>` answers.
+    fn exists_in(&self, layer: usize, name: &str) -> bool {
+        self.0.serves_textures(layer) && self.0.layer(layer).texture(name).ok().flatten().is_some()
+    }
+
+    /// The numbered frames without building them: `name{sep}0` in the cache answers, as `frames_in` asks first.
+    fn animated_in(&self, layer: usize, name: &str, sep: &str) -> bool {
+        self.0.serves_textures(layer) && self.0.layer(layer).texture(&format!("{name}{sep}0")).ok().flatten().is_some()
     }
 
     fn animation_in(&self, layer: usize, name: &str) -> Option<SkinAnimation> {
@@ -712,24 +724,23 @@ impl LazerHud {
         self.skin
     }
 
-    /// Reads the HUD pictures of the file skin `choice` (`--skin`) named `name`, once per skin: the next play with the same skin reuses them.
-    pub fn load_file_skin(&mut self, choice: Option<&str>, name: &str, map: Option<&crate::legacy::beatmap::MapSkin>) -> Result<(), String> {
-        let key = map.map_or_else(|| name.to_string(), |m| format!("{name}+{}", m.key()));
-        if self.legacy.as_ref().is_some_and(|(n, _)| *n == key) {
+    /// Reads the HUD pictures of the opened file skin `opened` (the chain the play's legacy load already
+    /// opened), once per skin: the next play with the same skin reuses them.
+    pub(crate) fn load_file_skin(&mut self, opened: Option<&crate::legacy::OpenedSkin>, name: &str) -> Result<(), String> {
+        let opened = opened.ok_or_else(|| format!("{name} is not a skin of image files"))?;
+        if self.legacy.as_ref().is_some_and(|(n, _)| *n == opened.load_key) {
             return Ok(());
         }
-        let picked = crate::legacy::beatmap::pick_with(choice, map)?.ok_or_else(|| format!("{name} is not a skin of image files"))?;
-        let stack = match map {
-            Some(m) => m.stack(picked.user, picked.fallback),
-            None => osu_skin::SkinStack::new(picked.user, picked.fallback),
-        };
-        self.load_skin_stack(&key, stack).map_err(|e| format!("the HUD pictures of {name}: {e}"))
+        let source = StackSource(Arc::clone(&opened.stack));
+        let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{}", opened.load_key)).map_err(|e| format!("the HUD pictures of {name}: {e}"))?;
+        self.legacy = Some((opened.load_key.clone(), skin));
+        Ok(())
     }
 
     /// The HUD pictures of a skin chain already opened, as the file skin `key`. The glyph stores of the skin read before are replaced,
     /// so the tree's stores stay the same few however many skins are read.
     pub fn load_skin_stack(&mut self, key: &str, stack: osu_skin::SkinStack) -> Result<(), String> {
-        let source = StackSource(stack);
+        let source = StackSource(Arc::new(stack));
         let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{key}")).map_err(|e| e.to_string())?;
         self.legacy = Some((key.to_string(), skin));
         Ok(())

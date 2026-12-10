@@ -155,8 +155,12 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         .as_deref()
         .and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
     let scope = crate::legacy::LoadScope::for_play(crate::settings::presentation(), args.skin.as_deref(), args.replay.is_some() || args.auto);
-    let legacy = match crate::legacy::load_with_map_scope(&mut r, args.skin.as_deref(), map_skin.as_ref(), scope)? {
-        crate::legacy::Selection::Legacy(l) => {
+    // One opened skin for the legacy load, lazer's HUD and playfield (each picture decoded once).
+    let skin_started = std::time::Instant::now();
+    let opened = crate::legacy::open_skin(args.skin.as_deref(), map_skin.as_ref())?;
+    let legacy = match opened.as_ref().map_or(Ok(crate::legacy::Selection::Argon), |o| crate::legacy::load_opened(&mut r, o, scope))? {
+        crate::legacy::Selection::Legacy(mut l) => {
+            l.load_ms = skin_started.elapsed().as_secs_f64() * 1000.0;
             println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
             Some(l)
         }
@@ -198,7 +202,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             let dir = crate::skin::asset_dir().ok_or("lazer's HUD needs the folder .assets/lazer (or OSU_RS_ASSETS)")?;
             let mut h = crate::lazer_hud::LazerHud::load(&dir)?;
             if let Some(l) = legacy.as_ref().filter(|_| skin == osu_lazer::hud::HudSkin::Legacy) {
-                h.load_file_skin(args.skin.as_deref(), &l.name, map_skin.as_ref())?;
+                h.load_file_skin(opened.as_ref(), &l.name)?;
             }
             h.begin_play(skin);
             h.set_extra_mods(args.extras);
@@ -217,7 +221,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             let mut f = crate::lazer_field::LazerField::load(&dir)?;
             f.set_classic_combo_colours(map_skin.as_ref().and_then(|m| m.classic_combo_colours()));
             if let Some(l) = &legacy {
-                f.load_file_skin(args.skin.as_deref(), &l.name, map_skin.as_ref())?;
+                f.load_file_skin(opened.as_ref(), &l.name)?;
             }
             f.set_skin(crate::lazer_field::skin_kind(args.skin.as_deref(), legacy.is_some()));
             f.set_mods(map.mods.hidden, args.extras);
