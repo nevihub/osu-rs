@@ -3,11 +3,15 @@
 //! tessellates nor uploads it (that was a 1.6 - 2.9 ms spike per slider, the first time it is drawn).
 
 use osu_render::{tessellate_slider, Renderer, SliderId, SliderMesh};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// Meshes per message from a worker.
 const BATCH: usize = 16;
+/// Finished batches allowed to wait for the main thread: the workers tessellate far faster than the main thread
+/// adds meshes in its time slices, so an unbounded queue held every remaining mesh of the map in memory at once;
+/// bounded, a worker waits with its next batch instead (its tessellation is the expensive part either way).
+const QUEUED_BATCHES: usize = 4;
 /// Bytes of mesh data the renderer holds per path point (vertices, indices and tables), rounded up from the layout of
 /// `osu-render`'s `build_mesh`: a quad and a joint per point.
 const BYTES_PER_POINT: usize = 260;
@@ -66,7 +70,7 @@ impl Prewarm {
         let gpu_bytes = jobs.iter().fold((0u64, 0u64), |(v, i), (_, p)| {
             ((v + (p.len() * GPU_VERTEX_PER_POINT + GPU_VERTEX_PER_SLIDER) as u64), (i + (p.len() * GPU_INDEX_PER_POINT + GPU_INDEX_PER_SLIDER) as u64))
         });
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(QUEUED_BATCHES);
         let workers = std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(1, 4);
         // Round-robin, so every worker's first meshes are the earliest sliders.
         let mut lanes: Vec<Vec<Job>> = (0..workers).map(|_| Vec::new()).collect();

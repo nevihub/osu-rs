@@ -3,8 +3,8 @@
 //! map is rated once.
 //!
 //! The menu never waits on this: [`Library::open_with_stable`](crate::Library::open_with_stable) only reads the
-//! cache file (one read, ~25 bytes per map) and fills in what it finds. [`StarWorker`] rates the rest on one
-//! thread at the lowest priority and hands the results over in batches: the menu polls
+//! cache file (one read, ~25 bytes per map) and fills in what it finds. [`StarWorker`] rates the rest with a
+//! small crew of threads at the lowest priority and hands the results over in batches: the menu polls
 //! [`StarWorker::generation`] (an atomic) and, when it changed, calls [`StarWorker::drain`] and
 //! [`Library::apply_stars`](crate::Library::apply_stars). Nothing the menu touches is behind a lock the worker holds
 //! for more than a push.
@@ -259,39 +259,67 @@ fn jobs_for(lib: &Library, known: &HashMap<Md5, f64>) -> Vec<Job> {
     jobs
 }
 
-fn run(jobs: Vec<Job>, mut cache: HashMap<Md5, f64>, dir: &Path, sh: &Shared, tx: &Sender<Vec<StarUpdate>>) {
+/// One map rated by a crew worker: cache key, rating (`None` if it could not be rated), menu update if rated.
+type Rated = (Md5, Option<f64>, Option<StarUpdate>);
+
+/// A crew worker: claims maps one by one (an atomic counter, so a paused/cancelled crew stops together), rates each, hands the result to [`run`].
+fn rate_worker(jobs: &[Job], next: &AtomicUsize, sh: &Shared, tx: &Sender<Rated>) {
     lower_priority();
-    let mut batch: Vec<StarUpdate> = Vec::new();
-    let mut last_batch = Instant::now();
-    let mut last_save = Instant::now();
-    let mut unsaved = false;
-    for job in jobs {
+    loop {
         while sh.paused.load(Ordering::Relaxed) && !sh.cancel.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(50));
         }
         if sh.cancel.load(Ordering::Relaxed) {
             break;
         }
+        let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
         let t = Instant::now();
         let r = std::fs::read(&job.path).ok().and_then(|b| osu_pp::stars(&b, &osu_pp::Mods::NOMOD).ok()).filter(|s| s.is_finite() && *s >= 0.0);
         sh.busy_ns.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        cache.insert(job.key, r.unwrap_or(FAILED));
-        unsaved = true;
-        if let Some(stars) = r {
-            batch.push(StarUpdate { at: job.at, md5: job.md5, stars });
-        }
-        sh.done.fetch_add(1, Ordering::Relaxed);
-        if !batch.is_empty() && (batch.len() >= BATCH_MAX || last_batch.elapsed() >= BATCH_EVERY) {
-            let _ = tx.send(std::mem::take(&mut batch));
-            sh.generation.fetch_add(1, Ordering::Release);
-            last_batch = Instant::now();
-        }
-        if unsaved && last_save.elapsed() >= SAVE_EVERY {
-            save(dir, &cache);
-            unsaved = false;
-            last_save = Instant::now();
+        let update = r.map(|stars| StarUpdate { at: job.at, md5: job.md5.clone(), stars });
+        if tx.send((job.key, r, update)).is_err() {
+            break;
         }
     }
+}
+
+fn run(jobs: Vec<Job>, mut cache: HashMap<Md5, f64>, dir: &Path, sh: &Shared, tx: &Sender<Vec<StarUpdate>>) {
+    lower_priority();
+    let mut batch: Vec<StarUpdate> = Vec::new();
+    let mut last_batch = Instant::now();
+    let mut last_save = Instant::now();
+    let mut unsaved = false;
+    // A small crew rates in parallel; this thread only collects, so batched hand-over/saves keep their timings.
+    let crew = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(2, 4).min(jobs.len().max(1));
+    let next = AtomicUsize::new(0);
+    let (wt, wr) = channel::<Rated>();
+    std::thread::scope(|s| {
+        for _ in 0..crew {
+            let wt = wt.clone();
+            let (jobs, next) = (&jobs, &next);
+            s.spawn(move || rate_worker(jobs, next, sh, &wt));
+        }
+        drop(wt);
+        for rated in wr.iter() {
+            let (key, r, update) = rated;
+            cache.insert(key, r.unwrap_or(FAILED));
+            unsaved = true;
+            if let Some(u) = update {
+                batch.push(u);
+            }
+            sh.done.fetch_add(1, Ordering::Relaxed);
+            if !batch.is_empty() && (batch.len() >= BATCH_MAX || last_batch.elapsed() >= BATCH_EVERY) {
+                let _ = tx.send(std::mem::take(&mut batch));
+                sh.generation.fetch_add(1, Ordering::Release);
+                last_batch = Instant::now();
+            }
+            if unsaved && last_save.elapsed() >= SAVE_EVERY {
+                save(dir, &cache);
+                unsaved = false;
+                last_save = Instant::now();
+            }
+        }
+    });
     if !batch.is_empty() {
         let _ = tx.send(batch);
         sh.generation.fetch_add(1, Ordering::Release);
