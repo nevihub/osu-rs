@@ -1,5 +1,9 @@
 @AGENTS.md
 
+## Threads: one task, one thread
+
+The user starts a new thread for each task (a bug noticed, a speed goal, a study) and settles it when done. The `osu-rs` main thread is the merge desk: it merges finished helpers with `tools/orch/check-merge.sh`, commits, pushes and releases, and starts no long work of its own; start it fresh each day. A task thread works in its own worktree and never commits; it reports to the merge desk. Work that needs no Windows GPU (osu-core, osu-judge, osu-library, research, code reading) runs on anzu or the T480s by default, so the desktop's 2-builder cap only limits GPU work. A changed build can be played before merging: `bash tools/install-local.sh --try <worktree>` makes `osu-rs-try.exe`; `--rollback` restores the previous desktop exe.
+
 ## Orchestrator: when to keep going
 
 Keep going while the next step needs nothing from the user: merge a finished helper, run the checks, start the next batch from `docs/PORT-CHECKLIST.md`, update the desktop exe. Put a status note in the same message as the next action, never as a turn of its own.

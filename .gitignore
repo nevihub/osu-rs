@@ -30,3 +30,6 @@ __pycache__/
 # local tool output: command history and browser logs
 rtk/
 .playwright-mcp/
+/osu-rs.prev.exe
+/osu-rs.bad.exe
+/osu-rs-try.exe
