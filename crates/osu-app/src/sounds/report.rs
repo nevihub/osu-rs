@@ -123,6 +123,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let path = args.replay.as_ref().ok_or("--sound-report needs --replay")?;
     let mut replay = load_replay(path, &map)?;
     let mut play = PlayMode::new(Arc::clone(&map)).with_sounds(Arc::clone(&plan));
+    crate::replay_source::apply(&mut play, replay.source(), false);
     let until = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max) + 2000.0;
     let events = play_through(&mut play, &mut replay, until);
     println!("{} sound events for {} objects", events.len(), map.objects.len());

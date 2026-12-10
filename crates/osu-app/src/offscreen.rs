@@ -37,6 +37,9 @@ use std::sync::Arc;
 
 /// A recorded replay played through the judge, one pass at a time.
 pub struct Replay {
+    /// The input source a marked recording carries (`crate::replay_source::source_of`); `None` for every replay that
+    /// predates the mark, which each player keeps judging the way it always did.
+    source: Option<osu_judge::InputSource>,
     inputs: Vec<ReplayFrame>,
     /// The times of the file's own frames (`StepFrame` seeks between them).
     frame_times: Vec<f64>,
@@ -48,12 +51,26 @@ pub struct Replay {
 impl Replay {
     /// A replay made of `frames`: the passes lazer's replay playback would make over them, with the input at each.
     pub fn from_frames(map: &Arc<osu_core::PlayableBeatmap>, frames: &[ReplayFrame]) -> Replay {
+        Replay::from_frames_with_source(map, frames, None)
+    }
+
+    /// A replay whose recording carries its own input source (`source`): its passes are the ones that source's judge
+    /// makes, so the pass list ends where its judgements end. `None` keeps the passes `run_replay` has always made.
+    pub fn from_frames_with_source(map: &Arc<osu_core::PlayableBeatmap>, frames: &[ReplayFrame], source: Option<osu_judge::InputSource>) -> Replay {
         // With Autopilot the judge follows lazer's auto player, as in live play (`play::new_judge`); without its frames it stops.
         let autopilot = map.mods.assist.autopilot.then(|| crate::autoplay::perfect_frames(map));
-        let passes = osu_judge::run_replay_autopilot(Arc::clone(map), frames, autopilot.as_deref(), &mut |_, _| {}).passes;
+        let passes = match source {
+            Some(source) => osu_judge::run_replay_with_source(Arc::clone(map), frames, autopilot.as_deref(), source).passes,
+            None => osu_judge::run_replay_autopilot(Arc::clone(map), frames, autopilot.as_deref(), &mut |_, _| {}).passes,
+        };
         // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
         let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - o.time_preempt.max(2000.0));
-        Replay { inputs: osu_judge::replay_inputs_at(frames, &passes), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
+        Replay { source, inputs: osu_judge::replay_inputs_at(frames, &passes), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
+    }
+
+    /// The input source a marked recording carries, if it does (see the field).
+    pub fn source(&self) -> Option<osu_judge::InputSource> {
+        self.source
     }
 
     /// One host frame of a live play at reference time `t`: `pass` is called for each update pass lazer's frame
@@ -108,7 +125,8 @@ pub(crate) fn load_replay_checked(path: &Path, map: &Arc<osu_core::PlayableBeatm
         if expected_md5.is_some_and(|md5| !osr.beatmap_md5.eq_ignore_ascii_case(md5)) {
             return Err("The replay belongs to a different beatmap revision.".into());
         }
-        return Ok(Replay::from_frames(map, &osr.frames(osu_replay::early_version_offset(map.format_version))));
+        let source = crate::replay_source::source_of(&osr);
+        return Ok(Replay::from_frames_with_source(map, &osr.frames(osu_replay::early_version_offset(map.format_version)), source));
     }
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -155,7 +173,14 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         None if args.auto => Some(crate::autoplay::replay(&map)),
         None => None,
     };
-    let mut judge: Box<dyn Judging> = if replay.is_some() { Box::new(PlayMode::new(Arc::clone(&map))) } else { Box::new(WatchMode::new(&map)) };
+    let mut judge: Box<dyn Judging> = if let Some(replay) = &replay {
+        let mut play = PlayMode::new(Arc::clone(&map));
+        // as this path always judged an unmarked replay (a live judge: Relax presses), or the marked file's own source
+        crate::replay_source::apply(&mut play, replay.source(), false);
+        Box::new(play)
+    } else {
+        Box::new(WatchMode::new(&map))
+    };
     let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
     let mut pf = Playfield::new(Arc::clone(&map));
     if let Some(l) = &legacy {

@@ -367,13 +367,13 @@ impl Iterator for ReplayPasses {
 /// A judge for a replay. Its input comes from a replay: lazer's own replays hold the keys (Relax presses nothing), but the frames of
 /// a Relax golden are those of a legacy score, which have no key presses, so Relax presses (lazer: `OsuModRelax.ApplyToPlayer`,
 /// `IsLegacyScore`).
-fn replay_judge(map: &Arc<PlayableBeatmap>, autopilot: Option<&[ReplayFrame]>, conditions: FailConditions) -> Judge {
+fn replay_judge(map: &Arc<PlayableBeatmap>, autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, source: Option<InputSource>) -> Judge {
     let mut judge = Judge::new(Arc::clone(map));
     // (the default would wipe Target Practice's own Sudden Death rule)
     if conditions != FailConditions::default() {
         judge.set_fail_conditions(conditions);
     }
-    judge.set_input_source(if map.mods.assist.relax { InputSource::LegacyReplay } else { InputSource::Replay });
+    judge.set_input_source(source.unwrap_or(if map.mods.assist.relax { InputSource::LegacyReplay } else { InputSource::Replay }));
 
     if let Some(frames) = autopilot {
         judge.set_autopilot_frames(frames.iter().map(|f| (f.time, Vec2::new(f.x, f.y))).collect());
@@ -406,7 +406,18 @@ pub fn run_replay_autopilot(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], a
 
 /// [`run_replay_autopilot`] with the fail conditions of Sudden Death or Perfect on (they only set `would_fail`; the play is not stopped).
 pub fn run_replay_conditions(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
-    let mut judge = replay_judge(&map, autopilot, conditions);
+    run_replay_impl(map, frames, autopilot, conditions, None, observer)
+}
+
+/// [`run_replay`] with the input source the recording itself carries: `InputSource::Replay` for frames that hold the
+/// keys the judge pressed (a lazer replay, or one marked as such), where Relax presses nothing over them. Callers that
+/// cannot tell (the golden frames, keyless traces) use [`run_replay`], whose Relax synthesis is unchanged.
+pub fn run_replay_with_source(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, source: InputSource) -> ReplayOutcome {
+    run_replay_impl(map, frames, autopilot, FailConditions::default(), Some(source), &mut |_, _| {})
+}
+
+fn run_replay_impl(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, source: Option<InputSource>, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
+    let mut judge = replay_judge(&map, autopilot, conditions, source);
 
     let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
     let mut passes: Vec<f64> = Vec::new();
@@ -498,7 +509,7 @@ pub fn run_replay_at_autopilot(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame]
 
 /// [`run_replay_at_autopilot`] with the fail conditions of Sudden Death or Perfect on.
 pub fn run_replay_at_conditions(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, passes: &[f64]) -> ReplayOutcome {
-    let mut judge = replay_judge(&map, autopilot, conditions);
+    let mut judge = replay_judge(&map, autopilot, conditions, None);
     let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
     let mut cursor = FrameCursor::new(frames);
     let mut seen = Vec::with_capacity(passes.len());

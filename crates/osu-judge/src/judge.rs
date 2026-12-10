@@ -436,6 +436,13 @@ impl Judge {
         self.st.cursor
     }
 
+    /// The effective buttons after the last pass, including any Relax pressed: with Relax on and a user behind them the
+    /// player's own keys are not in here, so this is what a replay of the play must hold (lazer's recorder sees the
+    /// synthesized presses through the input manager: `ReplayRecorder.OnPressed`, `OsuModRelax.PressHandler`).
+    pub fn pressed_buttons(&self) -> [bool; 2] {
+        self.st.pressed
+    }
+
     /// The times of the presses Alternate or Single Tap blocked in the last `update` or `update_stepped` (lazer flashes the cursor red
     /// for each: `ruleset.Cursor.FlashColour(Colour4.Red, 1000, Easing.OutQuint)`).
     pub fn blocked_presses(&self) -> &[f64] {

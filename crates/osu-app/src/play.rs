@@ -169,11 +169,38 @@ fn new_judge(map: &Arc<PlayableBeatmap>) -> Judge {
     judge
 }
 
+// lazer: ReplayRecorder.RecordFrame and OsuReplayFrame.IsEquivalentTo: a button change always records a frame,
+// anything else only when 1000 / 60 ms (times the clock rate) passed since the last one; a frame equal to the last
+// one replaces it. shortcut: the position of a recorded frame is the cursor of this pass (lazer's is the mouse
+// position at the update), which is the same sample.
+fn record_input(frames: &mut Vec<osu_judge::ReplayFrame>, rate: f64, time: f64, cursor: Vec2, [left, right]: [bool; 2]) {
+    if !time.is_finite() {
+        return;
+    }
+    let last = frames.last().copied();
+    let important = last.is_none_or(|l| l.left != left || l.right != right);
+    let due = last.is_none_or(|l| time - l.time >= 1000.0 / 60.0 * rate);
+    if last.is_none_or(|l| time >= l.time) && (important || due) {
+        let frame = osu_judge::ReplayFrame { time, x: cursor.x, y: cursor.y, left, right };
+        match frames.last_mut() {
+            Some(l) if l.time == time && l.left == left && l.right == right && l.x == cursor.x && l.y == cursor.y => *l = frame,
+            _ => frames.push(frame),
+        }
+    }
+}
+
 impl PlayMode {
     /// The input comes from a replay (the watch mode's auto player, a replay file): its keys are used, so Relax presses nothing.
     pub fn set_replaying(&mut self, replaying: bool) {
-        self.recording = !replaying;
-        self.judge.set_input_source(if replaying { osu_judge::InputSource::Replay } else { osu_judge::InputSource::User });
+        self.set_replay_source(if replaying { osu_judge::InputSource::Replay } else { osu_judge::InputSource::User });
+    }
+
+    /// A replay drives the judge from the source the recording itself carries (`crate::replay_source::source_of`):
+    /// a marked recording's frames hold the keys the judge pressed, so they are used as recorded and Relax presses
+    /// nothing over them. Recording stops (a replay is not re-recorded).
+    pub fn set_replay_source(&mut self, source: osu_judge::InputSource) {
+        self.recording = source == osu_judge::InputSource::User;
+        self.judge.set_input_source(source);
     }
 
     pub fn new(map: Arc<PlayableBeatmap>) -> Self {
@@ -321,26 +348,22 @@ impl PlayMode {
         let left = input.z || input.mouse_left;
         let right = input.x || input.mouse_right;
         let cursor = Vec2::new(input.cursor[0], input.cursor[1]);
-        // lazer: `ReplayRecorder.RecordFrame`: a button change always records a frame, anything else only when 1000 / 60 ms (times the clock
-        // rate) passed since the last one; a frame equal to the last one (OsuReplayFrame.IsEquivalentTo: time, position and buttons) replaces it.
-        // shortcut: the position of a frame is the cursor of this pass (lazer's is the mouse position at the update), which is the same sample
-        if self.recording && time.is_finite() {
-            let last = self.recorded.last().copied();
-            let important = last.is_none_or(|l| l.left != left || l.right != right);
-            let due = last.is_none_or(|l| time - l.time >= 1000.0 / 60.0 * self.rec_rate);
-            if last.is_none_or(|l| time >= l.time) && (important || due) {
-                let frame = osu_judge::ReplayFrame { time, x: cursor.x, y: cursor.y, left, right };
-                match self.recorded.last_mut() {
-                    Some(l) if l.time == time && l.left == left && l.right == right && l.x == cursor.x && l.y == cursor.y => *l = frame,
-                    _ => self.recorded.push(frame),
-                }
-            }
+        // lazer: `ReplayRecorder.RecordFrame` records the buttons of the input state, which with Relax on are the
+        // ones `OsuModRelax` pressed through the input manager (the player's own keys do nothing then). So a Relax
+        // play records the judge's effective buttons after each pass, never the raw ones; anything else records the
+        // player's buttons as they are. A saved Relax recording is marked so playback knows (`replay_source::mark`).
+        let record_relax = self.recording && self.map.mods.assist.relax;
+        if self.recording && !record_relax {
+            record_input(&mut self.recorded, self.rec_rate, time, cursor, [left, right]);
         }
         // lazer: FrameStabilityContainer catches up in 1/60 s passes, so a long frame never skips a note. The cursor and
         // buttons passed are those at `time`; the judge holds them for every catch-up pass. Input events arrive through
         // `input`, which comes here too, so each is judged after the passes up to its time and before later ones.
         let mut catching_up = false;
         self.judge.update_stepped_with(time, cursor, left, right, &mut self.raised, |judge, proposed, raised| {
+            if record_relax {
+                record_input(&mut self.recorded, self.rec_rate, proposed, cursor, judge.pressed_buttons());
+            }
             // lazer: osu.Game/Rulesets/UI/FrameStabilityContainer.cs FrameStabilityContainer.updateClock
             // lazer: osu.Game/Screens/Play/Player.cs Player.updateSampleDisabledState
             let disabled = (reference_time - proposed).abs() > 200.0;

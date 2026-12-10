@@ -80,7 +80,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         None => crate::autoplay::replay(&map),
     };
     let mut play = PlayMode::new(Arc::clone(&map)).with_sounds(Arc::clone(&plan));
-    play.set_replaying(true);
+    crate::replay_source::apply(&mut play, replay.source(), true);
     let rate = args.rate.unwrap_or(args.mods.rate);
     play.set_rate(rate);
     let lead_in = Playfield::new(Arc::clone(&map)).lead_in_ms().min(0.0);

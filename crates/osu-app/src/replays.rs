@@ -154,6 +154,9 @@ pub fn osr_of(rec: &ScoreRecord, frames: &[ReplayFrame], format_version: i32) ->
     osr.total_score = rec.score.min(i32::MAX as u64) as i32;
     osr.perfect = rec.miss == 0;
     let mods = api_mods(&rec.mods, rec.rate, &rec.mod_specs);
+    // a Relax play's frames hold the buttons the judge pressed, not the player's: mark the file so playback never
+    // mistakes it for one of the older recordings that hold the raw buttons (`crate::replay_source`)
+    crate::replay_source::mark(&mut osr, mods.iter().any(|m| m.acronym == "RX"));
     osr.legacy_mods = legacy_mod_bits(&mods.iter().map(|m| m.acronym.as_str()).collect::<Vec<_>>());
     let statistics = BTreeMap::from([
         ("great".to_string(), rec.great as i32),
@@ -257,7 +260,12 @@ pub fn hit_events_of(osr: &Osr, osu_bytes: &[u8]) -> Result<Vec<osu_judge::HitEv
     }
     let map = std::sync::Arc::new(osu_core::load_playable(osu_bytes, &setup.mods).map_err(|e| format!("cannot load map: {e}"))?);
     let frames = osr.frames(early_version_offset(map.format_version));
-    let outcome = osu_judge::run_replay(std::sync::Arc::clone(&map), &frames);
+    // A marked recording's frames hold the pressed keys, played back as recorded; an unmarked file keeps the
+    // source `run_replay` has always derived for it (Relax synthesizes over its frames), never reinterpreted.
+    let outcome = match crate::replay_source::source_of(osr) {
+        Some(source) => osu_judge::run_replay_with_source(std::sync::Arc::clone(&map), &frames, None, source),
+        None => osu_judge::run_replay(std::sync::Arc::clone(&map), &frames),
+    };
     Ok(osu_judge::hit_events(&map, &outcome.judgements))
 }
 

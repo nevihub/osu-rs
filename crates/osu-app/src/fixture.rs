@@ -149,6 +149,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         None => crate::autoplay::replay(&map),
     };
     let mut play = PlayMode::new(Arc::clone(&map)).with_sounds(Arc::clone(&plan));
+    crate::replay_source::apply(&mut play, replay.source(), false);
     let mut pf = Playfield::new(Arc::clone(&map));
     if let Some(l) = &legacy {
         pf.recolour(l);

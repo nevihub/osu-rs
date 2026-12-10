@@ -720,7 +720,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         plan_used = Some(plan);
         sounds = Some(player);
     }
-    play_mode.set_replaying(replay.is_some());
+    crate::replay_source::apply(&mut play_mode, replay.as_ref().and_then(|r| r.source()), replay.is_some());
     // lazer: ReplayPlayer.load: `ReplayOverlay.SetMessage(new ScrollingMessage(...))`, "Watching <user> play <title> on <date>" (Auto mod: the
     // `ModCreatedUser` "autoplay", played now). The lazer presentation scrolls it (`lazer_replay`); the stable one shows it as a notice.
     // shortcut: the date uses the current local offset (see `lazer_flow::local_date`)
@@ -1496,7 +1496,7 @@ impl App {
         }
         let play = practice::fresh_play(Arc::clone(&map), self.plan.clone(), t, self.rate, self.args.enforce_fail(), self.args.extras.fail_conditions(), self.section.range());
         self.drain_input();
-        self.judge = Box::new(play);
+        self.judge = Box::new(crate::replay_source::reapplied(play, self.replay.as_ref().map(Replay::source), self.replay.is_some()));
         self.feeder.reset();
         self.feeder.hold_through(&self.input);
         self.judge.set_paused(self.paused);
