@@ -1,6 +1,6 @@
 #!/bin/bash
 # Merges a finished helper's worktree into the main checkout as one staged change, ready for checks and one commit.
-# Usage (from the main checkout):  bash tools/orch/merge-helper.sh <worktree path>
+# Usage (from the main checkout):  bash tools/orch/merge-helper.sh <worktree path> [golden path relative to reference/golden ...]
 #
 # 1. Saves the helper's work as a commit on its own branch (helpers never commit; git belongs to the orchestrator).
 # 2. `git merge --squash` that branch into main: a real three-way merge from the commit the helper started on, so main's
@@ -10,6 +10,7 @@
 set -euo pipefail
 W="${1:?usage: merge-helper.sh <worktree path>}"
 W="${W%/}"
+shift
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 [ "$(git branch --show-current)" = main ] || { echo "error: the main checkout is not on main"; exit 1; }
@@ -18,6 +19,20 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
 fi
 B="$(git -C "$W" branch --show-current)"
 [ -n "$B" ] || { echo "error: $W has no branch"; exit 1; }
+
+SRC_GOLDEN="$W/reference/golden"
+DST_GOLDEN="$ROOT/reference/golden"
+if [ "$#" -gt 0 ] && [ ! -f "$SRC_GOLDEN/.worktree-copy.json" ]; then
+  echo "error: run link-data.ps1 to isolate the worktree's oracle files before promoting them"; exit 1
+fi
+for rel in "$@"; do
+  case "/$rel/" in
+    //* | */../* | */./* | *//* | *:* | *\\* | */.worktree-copy.json/) echo "error: invalid golden path: $rel"; exit 1 ;;
+  esac
+  if [ ! -f "$SRC_GOLDEN/$rel" ] || ! git check-ignore -q -- "reference/golden/$rel"; then
+    echo "error: expected an existing ignored golden file in the worktree: $rel"; exit 1
+  fi
+done
 
 git -C "$W" add -A
 if git -C "$W" diff --cached --quiet; then
@@ -50,34 +65,17 @@ if [ -n "$ignored" ]; then
   echo "$ignored" | git rm -q --cached --pathspec-from-file=-
   echo "kept out of the commit (gitignored, left on disk): $(echo "$ignored" | wc -l) file(s)"
 fi
-# Golden answers are gitignored, so the merge does not bring the helper's new or changed ones: copy them from the
-# worktree into main by hand. The ui and ui-framework folders are junctions to main (see link-data.ps1), so files
-# there are already main's. An unchanged file is the same hard link and is skipped; a changed one is newer than
-# main's read-only link, so unlink main's link first, then copy (the helper's file keeps its own storage). A golden
-# file main has and the helper does not is never deleted.
-SRC_GOLDEN="$W/reference/golden"
-DST_GOLDEN="$ROOT/reference/golden"
-copied=0
-if [ -d "$SRC_GOLDEN" ]; then
-  while IFS= read -r -d '' f; do
-    rel="${f#"$SRC_GOLDEN"/}"
-    case "$rel" in
-      ui/* | ui-framework/*) continue ;;
-    esac
-    # A tracked file (SCHEMA.md) comes through the merge itself; copying the helper's older copy would undo main's edits.
-    git -C "$ROOT" ls-files --error-unmatch "reference/golden/$rel" >/dev/null 2>&1 && continue
-    dst="$DST_GOLDEN/$rel"
-    if [ -f "$dst" ] && cmp -s "$f" "$dst"; then
-      continue
-    fi
-    mkdir -p "$(dirname "$dst")"
-    chmod u+w "$dst" 2>/dev/null || true
-    rm -f "$dst"
-    cp "$f" "$dst"
-    echo "golden: $rel"
-    copied=$((copied + 1))
-  done < <(find "$SRC_GOLDEN" -type f -print0 | sort -z)
-fi
-echo "copied $copied golden file(s) from $W into reference/golden"
+# Promote only the captures the orchestrator named. The private fixture tree may also contain older copies of main's data.
+for rel in "$@"; do
+  dst="$DST_GOLDEN/$rel"
+  if [ -f "$dst" ] && cmp -s "$SRC_GOLDEN/$rel" "$dst"; then
+    continue
+  fi
+  mkdir -p "$(dirname "$dst")"
+  chmod u+w "$dst" 2>/dev/null || true
+  rm -f "$dst"
+  cp "$SRC_GOLDEN/$rel" "$dst"
+  echo "golden: $rel"
+done
 echo "staged:"
 git diff --cached --stat | tail -n 40
