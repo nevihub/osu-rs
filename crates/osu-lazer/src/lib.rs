@@ -18,6 +18,7 @@ pub mod atlas_log;
 pub mod beatmap_listing;
 pub mod break_tracker;
 pub mod colour;
+pub mod collections_slice;
 pub mod cursor;
 pub mod dialog;
 pub mod dropdown_core;

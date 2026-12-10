@@ -1416,6 +1416,9 @@ pub struct FilterControl {
     collection_beatmap_md5: Option<String>,
     /// collections whose membership the +/- buttons changed since the last call (handed to the app to save as its own)
     toggled_collections: Vec<CollectionInfo>,
+    /// the user chose "Manage collections..." in the collection dropdown since the last call (lazer's
+    /// `selectionChanged` rolls the selection back and shows the manage dialog instead)
+    manage_requested: bool,
     star_bounds_dirty: bool,
     /// the user clicked the converts toggle since the last call (its new value is saved like the star bounds)
     show_converts_dirty: bool,
@@ -1670,6 +1673,7 @@ impl FilterControl {
             group_dirty: false,
             collection_beatmap_md5: None,
             toggled_collections: Vec::new(),
+            manage_requested: false,
             star_bounds_dirty: false,
             show_converts_dirty: false,
             show_converts: true,
@@ -1828,7 +1832,6 @@ impl FilterControl {
     /// The user's collections as the dropdown lists them: "All beatmaps", the collections by name, "Manage collections...".
     ///
     /// lazer: CollectionDropdown.collectionsChanged (`r.All<BeatmapCollection>().OrderBy(c => c.Name)`)
-    /// shortcut: "Manage collections..." is greyed out (the collections of lazer's database cannot be edited).
     /// The names sort case-insensitively, then ordinally, as Realm sorts Latin text; other scripts sort by code point.
     pub fn set_collections(&mut self, tree: &mut Tree, input: &mut InputManager, collections: &[CollectionInfo]) {
         let mut sorted = collections.to_vec();
@@ -1837,8 +1840,7 @@ impl FilterControl {
         let mut labels = vec!["All beatmaps".to_string()];
         labels.extend(self.collections.iter().map(|c| c.name.clone()));
         labels.push("Manage collections...".to_string());
-        let mut disabled = vec![false; labels.len()];
-        *disabled.last_mut().expect("the manage row") = true;
+        let disabled = vec![false; labels.len()];
         let env = self.env.clone();
         self.dropdowns[2].set_rows(tree, input, &env, &labels, &disabled);
         // lazer: CollectionDropdown.collectionsChanged (`Current.Value = filters.SingleOrDefault(item => item.Collection?.PerformRead(c => c.ID.ToString()) == configCollectionFilter.Value) ?? allBeatmapsItem`)
@@ -1918,6 +1920,12 @@ impl FilterControl {
         self.toggled_collections.push(collection);
     }
 
+    /// Whether the user chose "Manage collections..." in the collection dropdown since the last call (the
+    /// screen forwards it as `OpenCollections`; lazers `manageCollectionsDialog.Show()`).
+    pub fn take_manage_request(&mut self) -> bool {
+        std::mem::take(&mut self.manage_requested)
+    }
+
     /// The next collection whose membership the +/- buttons changed since the last call (the app saves it as its own).
     pub fn take_toggled_collection(&mut self) -> Option<CollectionInfo> {
         if self.toggled_collections.is_empty() {
@@ -1965,11 +1973,17 @@ impl FilterControl {
             self.group_dirty = true;
         }
         if let Some(i) = self.dropdowns[2].take_changed() {
-            // row 0 is "All beatmaps"; the last row ("Manage collections...") is greyed out and never chosen
+            // row 0 is "All beatmaps"; the last row is "Manage collections..."
             if i >= 1 && i <= self.collections.len() {
                 self.choose_collection(tree, Some(i - 1));
             } else if i == 0 {
                 self.choose_collection(tree, None);
+            } else if i == self.collections.len() + 1 {
+                // lazer: CollectionDropdown.selectionChanged rolls back to the previous filter and shows the
+                // manage dialog (`Current.Value = filter.OldValue; manageCollectionsDialog?.Show()`)
+                let rollback = self.collection_selected.map_or(0, |s| s + 1);
+                self.dropdowns[2].select(tree, rollback);
+                self.manage_requested = true;
             }
         }
         for row in self.dropdowns[2].state.take_collection_toggles() {

@@ -129,6 +129,9 @@ pub enum ScreenEvent {
     AdjustVolume { delta: f32, precise: bool },
     /// the set panel menu's Delete (`ISongSelect.Delete(beatmapSet)`): the set index in the library list
     DeleteSet(u32),
+    /// "Manage collections..." was chosen (the collection dropdown's last row, or the panel menu's
+    /// Collections > "Manage..."): the owner shows lazers `ManageCollectionsDialog`
+    OpenCollections,
 }
 
 /// The keys the screen's own bindings use (the carousel's keys go to `Carousel::on_action`).
@@ -142,8 +145,8 @@ pub enum ScreenKey {
     F3,
 }
 
-/// `PanelBeatmapSet.ContextMenuItems` (offline: no `ManageCollectionsDialog` is resolved here, so the Collections
-/// sub menu holds only the collections, as in the oracle's song-select host).
+/// `PanelBeatmapSet.ContextMenuItems` (its Collections sub menu ends with "Manage...", lazers
+/// `manageCollectionsDialog.Show` item, forwarded here as `OpenCollections`).
 fn panel_set_menu_entries(set: &SetInfo, expanded: bool, collections: &[super::data::CollectionInfo], glyphs: &Glyphs) -> Vec<MenuEntry> {
     use MenuItemType::{Destructive, Highlighted, Standard};
     let mut items = Vec::new();
@@ -177,6 +180,9 @@ fn panel_set_menu_entries(set: &SetInfo, expanded: bool, collections: &[super::d
             MenuEntry::ternary(&c.name, state, icon)
         })
         .collect();
+    let mut children = children;
+    // lazer: PanelBeatmapSet.ContextMenuItems adds `Manage...` (OsuMenuItem -> manageCollectionsDialog.Show)
+    children.push(MenuEntry::new("Manage...", Standard, true));
     items.push(MenuEntry::with_children("Collections", Standard, children));
     if set.difficulties.iter().any(|d| d.hidden) {
         items.push(MenuEntry::new("Restore all hidden", Standard, true));
@@ -555,6 +561,10 @@ impl SongSelectScreen {
             // offline with no API: beatmap listing / online search is not opened
             Some(super::placeholder::Action::SearchOnline) | None => {}
         }
+        // lazer: CollectionDropdown.selectionChanged (the manage row rolls back and shows the dialog)
+        if self.filter.take_manage_request() {
+            self.out.push(ScreenEvent::OpenCollections);
+        }
         // the criteria the controls made
         if self.filter.take_dirty() {
             // lazer: criteriaChanged: the first filter is immediate, later ones wait `filter_delay`
@@ -691,6 +701,13 @@ impl SongSelectScreen {
         let Some(set) = self.model.sets.get(s as usize).cloned() else { return };
         let entries = self.panel_menu.sub_entries();
         let Some(entry) = entries.get(sub) else { return };
+        // lazers Collections > "Manage..." (a plain OsuMenuItem): show the manage dialog and close the menu
+        if entry.ternary.is_none() && entry.label == "Manage..." {
+            self.out.push(ScreenEvent::OpenCollections);
+            self.panel_menu.close(tree);
+            self.panel_menu_model = None;
+            return;
+        }
         let was_true = entry.ternary == Some(TernaryState::True);
         let mut collections = self.filter.collections().to_vec();
         let Some(coll) = collections.iter_mut().find(|c| c.name == entry.label) else { return };

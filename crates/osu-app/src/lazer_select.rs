@@ -24,10 +24,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-/// Which items of the Options popover do something here. Play and clear scores work offline. Manage collections (no collection editor),
-/// delete and hide (the lazer library is read-only), edit (no editor), details and copy link (online), mark as played (it writes lazer's
-/// database): disabled, as lazer shows an item that is not available.
-const OPTIONS_CAPS: OptionsCaps = OptionsCaps { manage_collections: false, delete: false, play: true, edit: false, details: false, copy_link: false, mark_played: false, clear_scores: true, hide: false };
+/// Which items of the Options popover do something here. Play, clear scores and manage collections work offline (the dialog edits
+/// osu-rs's own collections). Delete and hide (the lazer library is read-only), edit (no editor), details and copy link (online), mark
+/// as played (it writes lazer's database): disabled, as lazer shows an item that is not available.
+const OPTIONS_CAPS: OptionsCaps = OptionsCaps { manage_collections: true, delete: false, play: true, edit: false, details: false, copy_link: false, mark_played: false, clear_scores: true, hide: false };
 
 /// The number row's key, for the Options popover (`1` to `9` press its items).
 pub fn popover_host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
@@ -630,8 +630,8 @@ impl LazerSelect {
         host.screen.filter.set_sort(&mut host.tree, sort);
         let group = osu_lazer::song_select::criteria::GroupMode::from_index(crate::settings::song_select_group_mode());
         host.screen.filter.set_group(&mut host.tree, group);
-        // lazer's collections from its (read-only) library, osu-rs's own memberships over them by ID
-        host.set_collections(&crate::own_collections::merged(&collections_of(&lib), &crate::own_collections::load_own()));
+        // lazer's collections from its (read-only) library, osu-rs's own over them by ID and its deletions left out
+        host.set_collections(&crate::own_collections::applied(&collections_of(&lib), &crate::own_collections::load_own(), &crate::own_collections::load_deleted()));
         let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
         let mut s = LazerSelect {
             host,

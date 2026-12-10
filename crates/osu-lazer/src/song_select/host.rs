@@ -65,6 +65,9 @@ pub enum HostEvent {
     /// the collection dropdown's +/- button changed a membership: the whole collection now, for the app to save as
     /// its own (lazer's `BeatmapCollection.PerformWrite` writes its realm; the app never writes lazer's files)
     CollectionToggled(super::data::CollectionInfo),
+    /// the manage-collections dialog created, renamed or deleted a collection (lazer's realm writes there):
+    /// the app saves it as its own (a deletion keeps the id, so the collection stays deleted here)
+    CollectionsChanged(super::collections::CollectionChange),
 }
 
 /// lazer: ScalingContainer scale: `DrawSizePreservingFillContainer` with a 1366 x 768 target fills the window.
@@ -215,6 +218,10 @@ pub struct SongSelectHost {
     /// the mod presets the preset column lists (lazer's and osu-rs's own)
     presets: Vec<crate::mod_select::presets::ModPreset>,
     mods_close: bool,
+    /// lazer's `ManageCollectionsDialog` (the game's, over the screens, under the dialog overlay)
+    pub collections_dialog: super::collections::ManageCollectionsDialog,
+    /// the dialog overlay was visible last frame (the manage dialog retakes its focus when it hides)
+    dialogs_was_visible: bool,
     /// lazer's `DialogOverlay` (the game's, above the screens)
     pub dialogs: crate::dialog::DialogOverlay,
     dialog_pending: crate::report::Pending,
@@ -259,6 +266,8 @@ impl SongSelectHost {
         let options = OptionsController::new(&mut tree, &mut input, content, env.glyphs.clone(), env.hover_playback.clone());
         let mut footer = Footer::build(&mut tree, &mut input, options.popovers.content(), &env, assets);
         footer.show(&mut tree);
+        // lazer's ManageCollectionsDialog (OsuGame loads it into the overlay content the screens sit under)
+        let collections_dialog = super::collections::ManageCollectionsDialog::build(&mut tree, &mut input, content, &env, &[]);
         // lazer: OsuGameBase wraps the game's screens in an `OsuTooltipContainer`, so its tooltip is over them (and under the cursor)
         let dialogs = crate::dialog::add_dialog_overlay(&mut tree, &mut input, content);
         let trash = env.glyphs.trash.clone();
@@ -309,6 +318,8 @@ impl SongSelectHost {
             speed_toast: None,
             presets: Vec::new(),
             mods_close: false,
+            collections_dialog,
+            dialogs_was_visible: false,
             dialogs,
             dialog_pending: Default::default(),
             dialog_fixups: Default::default(),
@@ -349,6 +360,16 @@ impl SongSelectHost {
         let events = self.dialog_events.clone();
         let content = crate::dialog::beatmap_clear_scores_content(self.trash.clone(), &title, Box::new(move |_, _| events.borrow_mut().push(HostEvent::ClearScores(md5.clone()))));
         self.push_dialog(content);
+    }
+
+    /// lazer: `DrawableCollectionListItem.DeleteButton.Action` with beatmaps in the collection:
+    /// `dialogOverlay.Push(new DeleteCollectionDialog(collection, deleteCollection))`.
+    fn ask_delete_collection(&mut self, coll: super::data::CollectionInfo) {
+        let confirmed = self.collections_dialog.confirmed_handle();
+        let id = coll.id.clone();
+        let content = crate::dialog::delete_collection_content(self.trash.clone(), &coll.name, coll.md5s.len(), Box::new(move |_, _| confirmed.borrow_mut().push(id.clone())));
+        self.push_dialog(content);
+        self.collections_dialog.lose_focus(&mut self.tree, &mut self.input);
     }
 
     fn push_dialog(&mut self, content: crate::dialog::DialogContent) {
@@ -481,9 +502,20 @@ impl SongSelectHost {
         self.screen.filter.set_star_difficulty(&mut self.tree, min, max);
     }
 
-    /// The user's collections for the filter's collection dropdown.
+    /// The user's collections for the filter's collection dropdown (and the manage dialog's list).
     pub fn set_collections(&mut self, collections: &[super::data::CollectionInfo]) {
         self.screen.filter.set_collections(&mut self.tree, &mut self.input, collections);
+        self.collections_dialog.set_collections(&mut self.tree, &mut self.input, collections);
+    }
+
+    /// Shows lazers manage-collections dialog (`ManageCollectionsDialog.Show()`).
+    pub fn open_collections(&mut self) {
+        self.collections_dialog.show(&mut self.tree);
+    }
+
+    /// Whether the manage-collections dialog is shown (it then takes the text and the keys).
+    pub fn collections_open(&self) -> bool {
+        self.collections_dialog.is_visible()
     }
 
     /// Which items of the Options popover do something.
@@ -580,6 +612,11 @@ impl SongSelectHost {
         if self.options_open() || self.dialogs.is_visible() {
             return;
         }
+        // the manage dialog's focused text box takes the text
+        if self.collections_open() {
+            self.collections_dialog.type_text(&mut self.tree, s);
+            return;
+        }
         // the mod overlay's search box takes the text; the song select's search does not get it while the overlay is open
         if self.mods_open() {
             if let Some(m) = self.mods.as_mut() {
@@ -593,6 +630,10 @@ impl SongSelectHost {
     pub fn backspace(&mut self) {
         if self.mods_open() || self.dialogs.is_visible() {
             // the key press `Backspace` reaches the overlay through `key` as well: nothing more to do here
+            return;
+        }
+        if self.collections_open() {
+            self.collections_dialog.edit_key(&mut self.tree, crate::text_edit::EditKey::BackSpace, crate::text_edit::KeyMods { shift: self.shift, ctrl: self.ctrl, alt: false });
             return;
         }
         self.screen.backspace(&mut self.tree);
@@ -702,6 +743,34 @@ impl SongSelectHost {
                     && down
                 {
                     m.edit_key_down(&mut self.tree, e);
+                }
+            }
+            return;
+        }
+        // the manage-collections dialog (a focused overlay) takes the keys: Escape and Enter and the focused
+        // text box's editing keys; the screen and its dropdowns get nothing
+        if self.collections_open() {
+            if down {
+                if !self.keys_down.contains(&key) {
+                    self.keys_down.push(key);
+                }
+            } else {
+                self.keys_down.retain(|k| *k != key);
+            }
+            if down {
+                match key {
+                    HostKey::Escape => {
+                        self.collections_dialog.escape(&mut self.tree, &mut self.input);
+                    }
+                    HostKey::Enter => {
+                        self.collections_dialog.enter(&mut self.tree, &mut self.input);
+                    }
+                    _ => {
+                        if let Some(e) = self.search_edit_key(key) {
+                            let mods = crate::text_edit::KeyMods { shift: self.shift, ctrl: self.ctrl, alt: false };
+                            self.collections_dialog.edit_key(&mut self.tree, e, mods);
+                        }
+                    }
                 }
             }
             return;
@@ -906,9 +975,31 @@ impl SongSelectHost {
         self.drag.tick(now);
         self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(self.menu_cursor_size * MENU_CURSOR_BASE_SCALE));
         self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible { 1.0 } else { 0.0 });
+        // the manage dialog: its queued clicks, the delete confirmations it asks for (lazer's
+        // `dialogOverlay.Push(new DeleteCollectionDialog(...))`), and what it changed for the app to save
+        self.collections_dialog.update(&mut self.tree, &mut self.input, dt, now);
+        for coll in self.collections_dialog.take_delete_requests() {
+            self.ask_delete_collection(coll);
+        }
+        for change in self.collections_dialog.take_changes() {
+            let colls = self.collections_dialog.collections();
+            self.screen.filter.set_collections(&mut self.tree, &mut self.input, &colls);
+            out.push(HostEvent::CollectionsChanged(change));
+        }
+        for entry in self.collections_dialog.take_pending().0 {
+            if entry.kind == "sample" {
+                let get = |k: &str| entry.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
+                out.push(HostEvent::Sample(HostSample { name: entry.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0) * get("global_volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) }));
+            }
+        }
+        if self.dialogs_was_visible && !self.dialogs.is_visible() {
+            self.collections_dialog.retake_focus(&mut self.tree);
+        }
+        self.dialogs_was_visible = self.dialogs.is_visible();
         self.dialogs.update(&mut self.tree, &mut self.input, &mut self.dialog_pending);
         self.tree.update();
         self.dialog_fixups.update(&mut self.tree);
+        self.collections_dialog.after_layout(&mut self.tree);
         self.screen.filter.after_layout(&mut self.tree);
         // PopoverContainer.UpdateAfterChildren, then the placement shows in this frame's tree
         let clicked = self.options.after_update(&mut self.tree, &mut self.input, &mut self.footer);
@@ -917,6 +1008,8 @@ impl SongSelectHost {
                 ScreenEvent::Sound(s) => out.push(HostEvent::Sample(sound_sample(s))),
                 // F3: `GlobalAction.ToggleBeatmapOptions` is the Options button's hotkey: the same as clicking it
                 ScreenEvent::OpenOptions => self.toggle_options(&mut out),
+                // lazer: `manageCollectionsDialog.Show()` from the collection dropdown and the panel menu
+                ScreenEvent::OpenCollections => self.open_collections(),
                 // lazer: SoloSongSelect.OnStart: "Ctrl+Enter should start map with autoplay enabled" (the Ctrl key
                 // held when the play starts marks it; the app adds the autoplay mod the way lazer sets `Mods.Value`)
                 ScreenEvent::Play(s, d, _) => {

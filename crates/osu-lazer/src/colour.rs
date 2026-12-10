@@ -47,11 +47,29 @@ pub struct OsuColour {
     pub green: Color4,
     pub pink: Color4,
     pub blue: Color4,
+    /// lazer: OsuColour.GreySeaFoam
+    pub grey_sea_foam: Color4,
+    /// lazer: OsuColour.GreySeaFoamDark
+    pub grey_sea_foam_dark: Color4,
+    /// lazer: OsuColour.GreySeaFoamDarker
+    pub grey_sea_foam_darker: Color4,
+    /// lazer: OsuColour.Red
+    pub red: Color4,
 }
 
 impl OsuColour {
     pub fn new() -> OsuColour {
-        OsuColour { yellow: from_hex("ffcc22"), yellow_dark: from_hex("eeaa00"), green: from_hex("88b300"), pink: from_hex("ff66aa"), blue: from_hex("66ccff") }
+        OsuColour {
+            yellow: from_hex("ffcc22"),
+            yellow_dark: from_hex("eeaa00"),
+            green: from_hex("88b300"),
+            pink: from_hex("ff66aa"),
+            blue: from_hex("66ccff"),
+            grey_sea_foam: from_hex("33413c"),
+            grey_sea_foam_dark: from_hex("2c3532"),
+            grey_sea_foam_darker: from_hex("1e2422"),
+            red: from_hex("ed1121"),
+        }
     }
 }
 

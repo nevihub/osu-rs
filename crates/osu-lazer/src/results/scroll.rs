@@ -276,7 +276,9 @@ impl Scroll {
                 let s = if self.horizontal { v2(v, SCROLL_BAR_WIDTH) } else { v2(SCROLL_BAR_WIDTH, v) };
                 tree.apply_op(self.scrollbar, Op::ResizeTo { size: s, duration: 200.0, easing: Easing::OutQuint });
             }
-            let visible = self.scrollbar_visible && available > displayable + 1.0;
+            // `displayable > 0`: before the first layout the displayable content is still unsettled (negative
+            // with padding), which must not read as overflow
+            let visible = self.scrollbar_visible && displayable > 0.0 && available > displayable + 1.0;
             tree.apply_op(self.scrollbar, Op::FadeTo { alpha: if visible { 1.0 } else { 0.0 }, duration: 200.0, easing: Easing::None });
             self.scrollbar_valid = true;
         }

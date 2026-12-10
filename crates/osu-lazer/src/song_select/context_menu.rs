@@ -472,12 +472,13 @@ fn build_rows(tree: &mut Tree, input: &mut InputManager, items_parent: NodeId, e
         tree.set_direction(flow, FillDirection::Horizontal);
         tree.set_spacing(flow, v2(10.0, 10.0));
         tree.set_padding(flow, MarginPadding { left: MARGIN_HORIZONTAL, right: MARGIN_HORIZONTAL, top: MARGIN_VERTICAL, bottom: MARGIN_VERTICAL });
-        // CheckboxContainer: RelativeSizeAxes Y, Width 10; shown only when the menu holds a stateful item
-        // (`OsuMenu.Update` sets `ShowCheckbox` on every item of such a menu; this menu's rows all are stateful when `sub`)
+        // CheckboxContainer: RelativeSizeAxes Y, Width 10; shown on every item when the menu holds a stateful
+        // item (`OsuMenu.Update` sets `ShowCheckbox` on every item of such a menu: the Collections sub menu's
+        // plain "Manage..." row shows its (empty) checkbox too, beside the ternary collection rows)
         let checkbox = named(tree, flow, "Container");
         tree.set_relative_size_axes(checkbox, Axes::Y);
         tree.set_width(checkbox, MARGIN_HORIZONTAL);
-        tree.set_alpha(checkbox, if stateful { 1.0 } else { 0.0 });
+        tree.set_alpha(checkbox, if entries.iter().any(|e| e.ternary.is_some()) { 1.0 } else { 0.0 });
         let mut icon_node = None;
         if stateful {
             // ToggleTextContainer: the state icon centred in the checkbox container, hidden while the state has no icon

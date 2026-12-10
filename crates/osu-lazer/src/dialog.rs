@@ -665,6 +665,12 @@ pub fn beatmap_display_title(artist: &str, title: &str, author: &str, difficulty
     format!("{artist} - {title}{author} {version}").trim().to_string()
 }
 
+/// lazer: DeleteCollectionDialog: `BodyText = $"{collection.Name} ({CommonStrings.BeatmapsCount(count)})"`
+/// (the oracle's invariant culture reads the plural as "2 beatmap", as its `ItemsCount` does).
+pub fn delete_collection_content(icon: Option<Texture>, name: &str, beatmap_count: usize, on_confirm: ButtonAction) -> DialogContent {
+    deletion_dialog_content("DeleteCollectionDialog", icon, &format!("{name} ({beatmap_count} beatmap)"), on_confirm, None)
+}
+
 /// lazer: BeatmapClearScoresDialog: `BodyText = $@"All local scores on {beatmapInfo.GetDisplayTitle()}"`.
 pub fn beatmap_clear_scores_content(icon: Option<Texture>, title: &str, on_confirm: ButtonAction) -> DialogContent {
     deletion_dialog_content("BeatmapClearScoresDialog", icon, &format!("All local scores on {title}"), on_confirm, None)

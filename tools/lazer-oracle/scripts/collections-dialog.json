@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "note": "collections-dialog target (ManageCollectionsDialog shown at t=0 over Favourites(2)/Practice(0)/To farm(1) with fixed IDs): create Newby through the new-collection entry, rename Favourites to Renamed in place, filter the list with the search box, delete Practice (0 beatmaps: at once), then delete To farm (1 beatmap: DeleteCollectionDialog, hold its dangerous button). Rows are addressed in dump (creation) order: after the rename the list rows are Practice, To farm, Newby, Renamed",
+  "events": [
+    { "t": 700, "type": "move", "to": "ItemTextBox", "nth": 3, "note": "hover the new-collection entry (after the three collection rows)" },
+    { "t": 800, "type": "click", "button": "left", "note": "focus the new-collection entry" },
+    { "t": 900, "type": "text", "text": "Newby", "note": "type the new collection's name" },
+    { "t": 1300, "type": "key", "key": "Enter", "note": "commit: create the collection" },
+
+    { "t": 1900, "type": "move", "to": "ItemTextBox", "nth": 0, "note": "hover the first collection row (Favourites)" },
+    { "t": 2000, "type": "click", "button": "left", "note": "focus its text box" },
+    { "t": 2100, "type": "key_down", "key": "ControlLeft", "note": "hold Control" },
+    { "t": 2200, "type": "key", "key": "A", "note": "Ctrl+A selects the name" },
+    { "t": 2300, "type": "key_up", "key": "ControlLeft", "note": "release Control" },
+    { "t": 2400, "type": "text", "text": "Renamed", "note": "type the new name over the selection" },
+    { "t": 2500, "type": "key", "key": "Enter", "note": "commit the rename" },
+
+    { "t": 2900, "type": "move", "to": "BasicSearchTextBox", "nth": 0, "note": "hover the search box" },
+    { "t": 3000, "type": "click", "button": "left", "note": "focus the search box (it also holds focus)" },
+    { "t": 3100, "type": "text", "text": "prac", "note": "filter the list to Practice" },
+    { "t": 3500, "type": "key_down", "key": "ControlLeft", "note": "hold Control" },
+    { "t": 3550, "type": "key", "key": "A", "note": "Ctrl+A selects the search text" },
+    { "t": 3600, "type": "key_up", "key": "ControlLeft", "note": "release Control" },
+    { "t": 3650, "type": "key", "key": "BackSpace", "note": "clear the search: every row returns" },
+
+    { "t": 4100, "type": "move", "to": "DeleteButton", "nth": 0, "offset": [10, 0], "note": "hover Practice's delete button (rows in dump order: Practice, To farm, Newby, Renamed)" },
+    { "t": 4200, "type": "click", "button": "left", "note": "delete Practice at once (it holds no beatmaps)" },
+
+    { "t": 4700, "type": "move", "to": "DeleteButton", "nth": 0, "offset": [10, 0], "note": "hover To farm's delete button (rows now: To farm, Newby, Renamed)" },
+    { "t": 4800, "type": "click", "button": "left", "note": "ask to delete To farm: the confirmation dialog opens" },
+
+    { "t": 5500, "type": "move", "to": "PopupDialogDangerousButton", "nth": 0, "note": "hover the confirmation's dangerous button" },
+    { "t": 5600, "type": "mouse_down", "button": "left", "note": "begin the 500 ms hold" },
+    { "t": 6300, "type": "mouse_up", "button": "left", "note": "release after the hold completed: To farm is deleted" }
+  ]
+}

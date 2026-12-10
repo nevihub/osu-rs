@@ -6,6 +6,7 @@
 //! - `carousel`: the carousel model (items, Y positions, selection, traversal, scroll, the virtualised display range).
 
 pub mod carousel;
+pub mod collections;
 pub mod context_menu;
 pub mod criteria;
 pub mod data;

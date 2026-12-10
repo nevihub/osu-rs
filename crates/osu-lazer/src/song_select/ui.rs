@@ -30,6 +30,10 @@ pub struct Glyphs {
     pub dot_circle: Option<Texture>,
     pub pencil_alt: Option<Texture>,
     pub times_circle: Option<Texture>,
+    /// `FontAwesome.Solid.Times` (the manage-collections close button)
+    pub times: Option<Texture>,
+    /// `FontAwesome.Solid.Bars` (a rearrangeable list item's drag handle)
+    pub bars: Option<Texture>,
     pub eraser: Option<Texture>,
     /// `OsuIcon.RulesetOsu` (`OsuRuleset.CreateIcon`)
     pub ruleset_osu: Option<Texture>,
@@ -65,6 +69,8 @@ impl Glyphs {
             dot_circle: store.solid('\u{f192}'),
             pencil_alt: store.solid('\u{f303}'),
             times_circle: store.solid('\u{f057}'),
+            times: store.solid('\u{f00d}'),
+            bars: store.solid('\u{f0c9}'),
             eraser: store.solid('\u{f12d}'),
             ruleset_osu: store.osu_icon("RulesetOsu"),
             play: store.osu_icon("play"),

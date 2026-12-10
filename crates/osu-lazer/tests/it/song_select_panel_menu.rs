@@ -7,8 +7,8 @@
 //! The subtree of the panel's `OsuContextMenu` (the one holding a `DrawableSpacer`, sub menu included) is compared with
 //! `ui_compare.py tree` at 2400 ms (the opening), 3200 ms (the sub menu opening) and 3600/4200 ms (both settled). One known
 //! difference is cut out, as in `song_select_menu_open.rs`: the scroll bar's box, loaded in lazer while the menu opens and
-//! never shown here. The oracle's host resolves no `ManageCollectionsDialog`, so its Collections sub menu has no "Manage..."
-//! row, and ours does not either (none is wired yet).
+//! never shown here. The oracle's host resolves a `ManageCollectionsDialog` (as `OsuGame` caches one), so its
+//! Collections sub menu ends with "Manage...", and ours does too.
 //!
 //! lazer: PanelBeatmapSet.ContextMenuItems (Expand/Collections/Delete), Menu.openSubmenuFor, DrawableStatefulMenuItem (ternary icons).
 

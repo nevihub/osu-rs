@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter", "sound-skin", "sound-beat", "cursor-particles" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter", "sound-skin", "sound-beat", "cursor-particles", "collections-dialog" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -1133,6 +1133,12 @@ namespace LazerOracle
                         break;
                     }
 
+                    case "collections-dialog":
+                    {
+                        SetupCollectionsDialogTarget();
+                        break;
+                    }
+
                     case "sound-skin":
                     {
                         SetupSoundSkinTarget();
@@ -1591,6 +1597,13 @@ namespace LazerOracle
                         var notifications = new osu.Game.Overlays.NotificationOverlay();
                         var volume = new osu.Game.Overlays.VolumeOverlay();
                         var beatmapStore = new osu.Game.Database.RealmDetachedBeatmapStore();
+                        // OsuGame loads a ManageCollectionsDialog and a DialogOverlay into its overlay content and
+                        // caches both: the collection dropdown's "Manage collections..." row and the panel menu's
+                        // Collections > "Manage..." item resolve the dialog, and its delete buttons push on the
+                        // dialog overlay. They sit beside the screen stack here, as in the game.
+                        var music = new osu.Game.Overlays.MusicController();
+                        var manageCollections = new osu.Game.Collections.ManageCollectionsDialog();
+                        var dialogs = new osu.Game.Overlays.DialogOverlay();
                         stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both };
 
                         var songSelectDependencies = new List<(Type, object)>
@@ -1600,8 +1613,11 @@ namespace LazerOracle
                             (typeof(osu.Game.Overlays.INotificationOverlay), notifications),
                             (typeof(osu.Game.Overlays.VolumeOverlay), volume),
                             (typeof(osu.Game.Database.BeatmapStore), beatmapStore),
+                            (typeof(osu.Game.Overlays.MusicController), music),
+                            (typeof(osu.Game.Collections.ManageCollectionsDialog), manageCollections),
+                            (typeof(osu.Game.Overlays.IDialogOverlay), dialogs),
                         };
-                        var songSelectChildren = new List<Drawable> { beatmapStore, leaderboards, notifications, logo, volume, stack };
+                        var songSelectChildren = new List<Drawable> { beatmapStore, leaderboards, notifications, logo, volume, stack, music, manageCollections, dialogs };
 
                         if (withFooter)
                         {

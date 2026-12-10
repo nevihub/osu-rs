@@ -1,11 +1,11 @@
 //! The collection dropdown of the filter control: the user's collections as rows, a click on a row filters the carousel to that collection's
-//! difficulties, "Manage collections..." is greyed out.
+//! difficulties, and "Manage collections..." rolls the selection back and opens the manage dialog.
 //!
 //! lazer: osu.Game/Screens/Select/CollectionDropdown.cs (`collectionsChanged`, `selectionChanged`), BeatmapCarouselFilterMatching.CheckCriteriaMatch
 //! (`CollectionBeatmapMD5Hashes`). The pointer goes through the host's input path, as the window delivers it.
 
 use osu_lazer::song_select::data::{CollectionInfo, DifficultyInfo, SetInfo};
-use osu_lazer::song_select::host::{HostEvent, SongSelectHost};
+use osu_lazer::song_select::host::{HostEvent, HostKey, SongSelectHost};
 use osu_ui::{MouseButton, NodeId, Tree};
 use std::path::PathBuf;
 
@@ -99,15 +99,22 @@ fn choosing_a_collection_filters_the_carousel() {
     let n = h.screen.model.displayable_items();
     assert_eq!(n, 2, "Alpha holds A and C");
 
-    // the greyed-out "Manage collections..." row cannot be chosen
+    // "Manage collections..." rolls the selection back and opens the manage dialog (lazer's selectionChanged)
     click(&mut h, &mut t, header);
     run(&mut h, &mut t, 500.0);
     let rows = find(&h.tree, dd, "DrawableCollectionMenuItem");
     click(&mut h, &mut t, rows[3]);
     run(&mut h, &mut t, 1000.0);
-    assert_eq!(h.screen.filter.selected_collection(), Some("Alpha"));
+    assert_eq!(h.screen.filter.selected_collection(), Some("Alpha"), "the manage row never becomes the filter");
+    assert!(h.collections_open(), "the manage dialog opened");
 
-    // the menu stays open after a click on a row that cannot be chosen; back to "All beatmaps"
+    // Escape closes the dialog (its pop-out commits the boxes); then back to "All beatmaps"
+    h.key(HostKey::Escape, true);
+    h.key(HostKey::Escape, false);
+    run(&mut h, &mut t, 500.0);
+    assert!(!h.collections_open(), "Escape closed the manage dialog");
+    click(&mut h, &mut t, header);
+    run(&mut h, &mut t, 500.0);
     let rows = find(&h.tree, dd, "DrawableCollectionMenuItem");
     click(&mut h, &mut t, rows[0]);
     run(&mut h, &mut t, 1500.0);

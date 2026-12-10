@@ -99,11 +99,19 @@ pub struct TextBoxView {
     placeholder_tween: bool,
     pub edit: TextEdit,
     text: String,
+    /// `OsuTextBox.LeftRightPadding` (10, or item_height/2 for a collection row's box)
+    left_right_padding: f32,
+    /// `OsuTextBox.DrawBorder` (the border shows while focused, in `BorderColour`)
+    border_colour: Option<Color4>,
     chars: Vec<NodeId>,
     focused: bool,
     /// `CaretBeatSyncedContainer.hasSelection`: what the last `DisplayAt` told it
     beat_has_selection: bool,
     caret_visible: bool,
+    /// the beat container's fade was frozen (the caret hid): cleared when the box takes focus again
+    beat_frozen: bool,
+    /// when the caret's fade-out ends (a beat at or after it does not fire: the caret is gone by then)
+    caret_hide_at: Option<f64>,
     /// `cursorAndLayout` is invalid
     layout_dirty: bool,
     /// the box's and the flow's width at the last layout: a change invalidates it (`cursorAndLayout` is invalidated with the draw size)
@@ -184,9 +192,13 @@ impl TextBoxView {
             placeholder_tween: cfg.placeholder_tween,
             edit: TextEdit::new(),
             text: String::new(),
+            left_right_padding: LEFT_RIGHT_PADDING,
+            border_colour: None,
             chars: Vec::new(),
             focused: cfg.focused,
             beat_has_selection: false,
+            beat_frozen: false,
+            caret_hide_at: None,
             caret_visible: cfg.focused,
             layout_dirty: false,
             last_layout_widths: (f32::NAN, f32::NAN),
@@ -203,6 +215,24 @@ impl TextBoxView {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// `OsuTextBox.DrawBorder` with its `BorderColour`: the border (thickness 3) shows only while focused.
+    pub fn set_border(&mut self, tree: &mut Tree, colour: Color4) {
+        self.border_colour = Some(colour);
+        tree.set_border_colour(self.root, ColourInfo::from_color4(colour));
+    }
+
+    /// `LeftRightPadding = ...`: the text container's resting x, and the layout's padding arithmetic follow it.
+    pub fn set_left_right_padding(&mut self, tree: &mut Tree, v: f32) {
+        self.left_right_padding = v;
+        tree.set_x(self.text_container, v);
+        self.layout_dirty = true;
+    }
+
+    /// The characters flow (`TextFlow`): `BasicSearchTextBox` pads it on the right for its icon.
+    pub fn flow(&self) -> NodeId {
+        self.flow
     }
 
     /// The clock of the box without its `Update` (the 15 ms sample guard reads it).
@@ -239,12 +269,20 @@ impl TextBoxView {
             return;
         }
         self.focused = true;
+        // lazer: OsuTextBox.OnFocus (DrawBorder boxes only; FocusedTextBox resets it to 0 and never sets one)
+        if self.border_colour.is_some() {
+            tree.set_border_thickness(self.root, 3.0);
+        }
         self.on_focus_background(tree);
         self.update_caret_visibility(tree);
     }
 
     /// `KillFocus`
     pub fn kill_focus(&mut self, tree: &mut Tree) {
+        // lazer: OsuTextBox.OnFocusLost
+        if self.border_colour.is_some() {
+            tree.set_border_thickness(self.root, 0.0);
+        }
         if !self.focused {
             return;
         }
@@ -275,9 +313,11 @@ impl TextBoxView {
             self.caret_visible = visible;
             if visible {
                 // Drawable.Show: `this.FadeIn()`
+                self.caret_hide_at = None;
                 tree.apply_op(self.caret, Op::FadeIn { duration: 0.0, easing: Easing::None });
             } else {
                 tree.apply_op(self.caret, Op::FadeOut { duration: 200.0, easing: Easing::None });
+                self.caret_hide_at = Some(self.now + 200.0);
             }
             self.layout_dirty = true;
         }
@@ -444,19 +484,44 @@ impl TextBoxView {
     /// `Update`: the caret's beat. `now` is the frame's time.
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         self.now = now;
-        // OsuCaret.CaretBeatSyncedContainer.OnNewBeat (`MinimumBeatLength = 300`: the control point's 1000 ms qualifies)
-        // shortcut: the beat runs only while the box has focus (the oracle's unfocused caret never beats and freezes where it was), when lazer's reason is found
-        if now > 0.0 && self.focused {
+        // OsuCaret.CaretBeatSyncedContainer.OnNewBeat (`MinimumBeatLength = 300`: the control point's 1000 ms qualifies).
+        // The beat container is reached only while the caret is present (focused, or fading out after focus
+        // loss): a beat inside the fade-out still flashes, then its fade freezes where the caret hid.
+        let caret_alpha = tree.node(self.caret).alpha;
+        // becoming reached again mid-beat reapplies that beat's envelope (BeatSyncedContainer from the clock)
+        if now > 0.0 && self.focused && self.beat_frozen {
+            self.beat_frozen = false;
             let k = (now / BEAT_LENGTH).floor() as i64;
-            if k > self.last_beat {
+            if k > 0 {
                 self.last_beat = k;
                 if !self.beat_has_selection {
+                    let s = tree.delay(self.beat, k as f64 * BEAT_LENGTH - now);
+                    tree.seq_append_op(s, Op::FadeTo { alpha: 0.7, duration: 0.0, easing: Easing::None });
+                    tree.seq_append_op(s, Op::FadeTo { alpha: 0.4, duration: BEAT_LENGTH, easing: Easing::InOutSine });
+                }
+            }
+        }
+        if now > 0.0 && (self.focused || caret_alpha > 0.0001) {
+            let k = (now / BEAT_LENGTH).floor() as i64;
+            if k > self.last_beat {
+                // a beat at or after the caret's fade-out end does not fire (the caret is gone by then); it
+                // stays pending and fires (as its past envelope) when the box is reached again
+                let beat_time = k as f64 * BEAT_LENGTH;
+                let allowed = self.focused || self.caret_hide_at.is_some_and(|h| beat_time < h);
+                if allowed {
+                    self.last_beat = k;
+                }
+                if allowed && !self.beat_has_selection {
                     let delay = k as f64 * BEAT_LENGTH - now;
                     let s = tree.delay(self.beat, delay);
                     tree.seq_append_op(s, Op::FadeTo { alpha: 0.7, duration: 0.0, easing: Easing::None });
                     tree.seq_append_op(s, Op::FadeTo { alpha: 0.4, duration: BEAT_LENGTH, easing: Easing::InOutSine });
                 }
             }
+        } else if caret_alpha <= 0.0001 && !self.beat_frozen {
+            // the caret is hidden: the framework no longer reaches the beat container, freezing its fade
+            tree.clear_transforms(self.beat, None);
+            self.beat_frozen = true;
         }
     }
 
@@ -485,13 +550,13 @@ impl TextBoxView {
         let cursor_pos_end = pos_at(tree, &self.chars, self.edit.selection_end());
         let selection_width = self.edit.has_selection().then(|| pos_at(tree, &self.chars, self.edit.selection_right()) - cursor_pos);
         let draw_width = tree.draw_size(self.root).x;
-        let rel = (cursor_pos_end - self.text_container_pos_x) / (draw_width - 2.0 * LEFT_RIGHT_PADDING);
+        let rel = (cursor_pos_end - self.text_container_pos_x) / (draw_width - 2.0 * self.left_right_padding);
         if !(0.1..=0.9).contains(&rel) {
-            self.text_container_pos_x = cursor_pos_end - draw_width / 2.0 + LEFT_RIGHT_PADDING * 2.0;
+            self.text_container_pos_x = cursor_pos_end - draw_width / 2.0 + self.left_right_padding * 2.0;
         }
         let flow_w = tree.draw_size(self.flow).x;
-        self.text_container_pos_x = self.text_container_pos_x.clamp(0.0, (flow_w - draw_width + LEFT_RIGHT_PADDING * 2.0).max(0.0));
-        let x = LEFT_RIGHT_PADDING - self.text_container_pos_x;
+        self.text_container_pos_x = self.text_container_pos_x.clamp(0.0, (flow_w - draw_width + self.left_right_padding * 2.0).max(0.0));
+        let x = self.left_right_padding - self.text_container_pos_x;
         if (tree.node(self.text_container).position.x - x).abs() > f32::EPSILON {
             tree.apply_op(self.text_container, Op::MoveToX { x, duration: 300.0, easing: Easing::OutExpo });
         }

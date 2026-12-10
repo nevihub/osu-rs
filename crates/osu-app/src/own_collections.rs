@@ -1,8 +1,11 @@
 //! osu-rs's own collections: the collection memberships its song select changed with the collection dropdown's
-//! +/- buttons, kept in `collections.json` beside its settings file.
+//! +/- buttons, and the collections its manage dialog created, renamed or deleted, kept in `collections.json`
+//! beside its settings file.
 //!
 //! Lazer's collections are read from its library index (read-only); a membership change copies that collection
-//! into this file, and an own collection with the same ID stands in its place here. Lazer's files are never written.
+//! into this file, and an own collection with the same ID stands in its place here. A deletion cannot remove
+//! lazers collection from its read-only library, so its ID is kept in this file's `deleted` list and the merged
+//! list leaves it out. Lazer's files are never written.
 //!
 //! lazer: osu.Game/Collections/BeatmapCollection.cs BeatmapCollection (ID, Name, BeatmapMD5Hashes),
 //! osu.Game/Screens/Select/CollectionDropdown.cs DrawableCollectionMenuItem.addOrRemove (there: the realm write)
@@ -35,12 +38,25 @@ pub fn load_own_from(path: &Path) -> Vec<CollectionInfo> {
         .unwrap_or_default()
 }
 
-/// Writes osu-rs's own collections to `path`.
-pub fn save_own_to(path: &Path, collections: &[CollectionInfo]) {
+/// The IDs of lazers collections deleted in the manage dialog, from `path` (none in an old file).
+pub fn load_deleted_from(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return Vec::new() };
+    v.get("deleted")
+        .and_then(|d| d.as_array())
+        .map(|arr| arr.iter().filter_map(|d| d.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+/// Writes osu-rs's own collections and the deleted IDs to `path`.
+pub fn save_all_to(path: &Path, collections: &[CollectionInfo], deleted: &[String]) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let v = serde_json::json!({"collections": collections.iter().map(|c| serde_json::json!({"id": c.id, "name": c.name, "md5s": c.md5s})).collect::<Vec<_>>()});
+    let v = serde_json::json!({
+        "collections": collections.iter().map(|c| serde_json::json!({"id": c.id, "name": c.name, "md5s": c.md5s})).collect::<Vec<_>>(),
+        "deleted": deleted,
+    });
     // through a temporary file, so a failed write (a full disk) leaves the old file whole
     let tmp = path.with_extension("json.tmp");
     if let Err(e) = std::fs::write(&tmp, v.to_string()).and_then(|()| std::fs::rename(&tmp, path)) {
@@ -49,9 +65,20 @@ pub fn save_own_to(path: &Path, collections: &[CollectionInfo]) {
     }
 }
 
+/// Writes osu-rs's own collections to `path`, keeping the deleted IDs already in the file.
+pub fn save_own_to(path: &Path, collections: &[CollectionInfo]) {
+    let deleted = load_deleted_from(path);
+    save_all_to(path, collections, &deleted);
+}
+
 /// osu-rs's own collections.
 pub fn load_own() -> Vec<CollectionInfo> {
     own_file().map(|p| load_own_from(&p)).unwrap_or_default()
+}
+
+/// The IDs of lazers collections deleted in the manage dialog.
+pub fn load_deleted() -> Vec<String> {
+    own_file().map(|p| load_deleted_from(&p)).unwrap_or_default()
 }
 
 /// Replaces the collection with `collection`'s ID in `own`, or adds it.
@@ -63,15 +90,39 @@ pub fn upsert(own: &mut Vec<CollectionInfo>, collection: CollectionInfo) {
     }
 }
 
-/// Saves one changed collection among osu-rs's own (the +/- button's whole new membership).
+/// Saves one changed collection among osu-rs's own (the +/- button's whole new membership, or a collection
+/// the manage dialog created or renamed).
 pub fn upsert_and_save(collection: &CollectionInfo) {
     if crate::settings::built_for_tests() {
         return;
     }
     let Some(path) = own_file() else { return };
     let mut own = load_own_from(&path);
+    let mut deleted = load_deleted_from(&path);
     upsert(&mut own, collection.clone());
-    save_own_to(&path, &own);
+    deleted.retain(|id| id != &collection.id);
+    save_all_to(&path, &own, &deleted);
+}
+
+/// Saves a deletion from the manage dialog: the collection leaves the own list and its ID joins the deleted
+/// list, so a lazers collection with that ID stays deleted here (its files are read-only).
+pub fn delete_and_save(id: &str) {
+    if crate::settings::built_for_tests() {
+        return;
+    }
+    let Some(path) = own_file() else { return };
+    let mut own = load_own_from(&path);
+    let mut deleted = load_deleted_from(&path);
+    own.retain(|c| c.id != id);
+    if !deleted.iter().any(|d| d == id) {
+        deleted.push(id.to_string());
+    }
+    save_all_to(&path, &own, &deleted);
+}
+
+/// Lazer's collections with osu-rs's own over them by ID and the deleted IDs left out.
+pub fn applied(lib: &[CollectionInfo], own: &[CollectionInfo], deleted: &[String]) -> Vec<CollectionInfo> {
+    merged(lib, own).into_iter().filter(|c| !deleted.iter().any(|id| id == &c.id)).collect()
 }
 
 /// Lazer's collections with osu-rs's own over them by ID; an own-only collection comes last (the dropdown sorts by name).
@@ -83,6 +134,16 @@ pub fn merged(lib: &[CollectionInfo], own: &[CollectionInfo]) -> Vec<CollectionI
         }
     }
     out
+}
+
+/// Saves what lazer's manage dialog changed as osu-rs's own: a created or renamed collection is upserted, a deleted
+/// one is removed and its ID kept so a lazer collection stays deleted here. Lazer's realm is never written.
+pub fn apply_change(change: osu_lazer::song_select::collections::CollectionChange) {
+    use osu_lazer::song_select::collections::CollectionChange;
+    match change {
+        CollectionChange::Created(c) | CollectionChange::Renamed(c) => upsert_and_save(&c),
+        CollectionChange::Deleted(id) => delete_and_save(&id),
+    }
 }
 
 #[cfg(test)]
@@ -115,5 +176,13 @@ mod tests {
         upsert(&mut own, coll("id-a", "Alpha", &["x", "y"]));
         upsert(&mut own, coll("id-b", "Beta", &[]));
         assert_eq!(own, vec![coll("id-a", "Alpha", &["x", "y"]), coll("id-b", "Beta", &[])]);
+
+        // a deletion from the manage dialog: the ID is kept and the merged list leaves the collection out,
+        // while a later save of the own list does not lose it
+        save_all_to(&file, &[coll("id-c", "Gamma", &["w"])], &["id-b".to_string()]);
+        assert_eq!(load_deleted_from(&file), vec!["id-b".to_string()]);
+        assert_eq!(applied(&lib, &load_own_from(&file), &load_deleted_from(&file)), vec![coll("id-a", "Alpha", &["x"]), coll("id-c", "Gamma", &["w"])]);
+        save_own_to(&file, &[coll("id-c", "Gamma", &["w"])]);
+        assert_eq!(load_deleted_from(&file), vec!["id-b".to_string()], "saving the own list keeps the deleted IDs");
     }
 }
