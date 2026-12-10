@@ -575,7 +575,10 @@ impl Renderer {
                 required_limits: required_limits(&adapter.limits()),
                 // The default `Performance` hint makes the NVIDIA driver commit ~500 MB of host-visible heap blocks
                 // up front (private bytes 808 MB in play); `MemoryUsage` keeps them small (536 MB) for the same scene.
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                // `MemoryUsage` still grows its sub-allocation blocks 8, 16, 32, 64 MB (gpu-allocator reuses a block
+                // only while it holds something, so scattered live pictures pin whole blocks); fixed 4 MB blocks keep
+                // the pinned waste to a block at a time and give bigger textures a block of their own.
+                memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 4 * 1024 * 1024..4 * 1024 * 1024 },
                 ..Default::default()
             })
             .await

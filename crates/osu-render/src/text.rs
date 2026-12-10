@@ -121,6 +121,10 @@ impl TextAtlas {
             queue.submit([encoder.finish()]);
         }
         self.texture = texture;
+        // as in `fit_image_page`: let the copy finish so the old atlas block is freed before more is allocated
+        if grown {
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        }
         self.mem.set(crate::gpu_mem::texture_bytes(ATLAS_SIZE, want, 4, 1));
         self.view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
         if !grown {

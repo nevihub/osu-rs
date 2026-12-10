@@ -274,6 +274,9 @@ impl UiAtlas {
                 encoder.copy_texture_to_texture(at(&old, level), at(&page.texture, level), extent);
             }
             queue.submit([encoder.finish()]);
+            drop(old);
+            // as in `fit_image_page`: let the copy finish so the old page block is freed before more is allocated
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
         } else {
             // framework: TextureAtlas.Reset writes a white pixel with Repeat padding at (0, 0)
             let white = block_rect((0, 0, 1, 1));

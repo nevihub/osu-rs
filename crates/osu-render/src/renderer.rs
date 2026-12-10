@@ -1265,6 +1265,10 @@ impl Renderer {
         // dropped, not destroyed: a pass of this frame may have recorded a bind group with it (`Scene::under` before the main scene),
         // and wgpu frees it once that work is done
         old.texture = texture;
+        // The copy above is the old texture's last use: wait for it, so wgpu drops the old texture (and its
+        // allocator block) before the next picture is placed, instead of the two living side by side while the
+        // GPU works through the queue. Measured (interleaved, `speed_budget.py --only memory`): ~14 MB of peak.
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         old.view = view;
         old._mem.set(texture_bytes(w, h, 4, 1));
         for r in self.builder.images.iter_mut().filter(|r| r.page as usize == index + 1) {
