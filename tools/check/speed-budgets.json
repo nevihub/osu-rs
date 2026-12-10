@@ -105,7 +105,7 @@
   "margin_pct": 10
  },
  "play_peak_private_mb": {
-  "budget": 405,
+  "budget": 260,
   "unit": "MB",
   "min10": 368.1,
   "median10": 368.7,
