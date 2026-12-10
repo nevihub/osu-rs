@@ -1069,36 +1069,80 @@ fn seed_keys_from_pairs(s: &mut Settings, pairs: &[(String, String)]) {
     }
 }
 
+/// Preserves the unreadable bytes of `path` at `<name>.bad` (`<name>.bad-2`, ... when those exist), so
+/// starting from the defaults never destroys what may still be recoverable by hand: a rename when that
+/// works, else a copy of `bytes` written with `create_new`. Returns where the bytes now are.
+fn preserve_bad_file(path: &Path, bytes: &[u8]) -> Option<PathBuf> {
+    use std::io::Write as _;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let mut n = 1u32;
+    while n <= 100 {
+        let to = path.with_file_name(if n == 1 { format!("{name}.bad") } else { format!("{name}.bad-{n}") });
+        n += 1;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&to) {
+            Ok(mut f) => {
+                if f.write_all(bytes).and_then(|()| f.sync_all()).is_ok() {
+                    return Some(to);
+                }
+                drop(f);
+                let _ = std::fs::remove_file(&to);
+                return None;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 /// The settings in `path`, or (no file) seeded from lazer's folder, then the hit keys from stable's config file
 /// `stable_cfg` (stable wins: the player plays stable-style), and written to `path`.
 ///
 /// A file older than [`SCHEMA`] 2 gets the hit keys from stable's file once (it was seeded from lazer's keys before);
 /// that is written back so it happens once. Without a stable file the migration waits for a run that has one.
+///
+/// A file that is there but cannot be read as settings (torn, truncated, not text) is preserved aside at
+/// `<name>.bad` (see [`preserve_bad_file`]) before the defaults are seeded and saved over `path`; if the
+/// bytes cannot be preserved, or the file cannot be read at all, `path` is left untouched and the seeded
+/// settings are returned without saving, so unreadable data is never overwritten.
 pub fn load_from(path: &Path, lazer_dir: Option<&Path>, stable_cfg: Option<&Path>) -> Settings {
-    if let Ok(text) = std::fs::read_to_string(path) {
-        match serde_json::from_str::<Value>(&text) {
-            Ok(v) => {
-                let mut base = Settings::default();
-                if (v.get("hit_lighting").is_none() || v.get("lighten_during_breaks").is_none())
-                    && let Some(d) = lazer_dir.filter(|d| d.is_dir())
-                {
-                    // Written before the setting existed: lazer's value, read only.
-                    let seeded = seed_from_lazer(d, None);
-                    base.hit_lighting = seeded.hit_lighting;
-                    base.lighten_during_breaks = seeded.lighten_during_breaks;
-                }
-                let mut s = Settings::from_json(&v, &base);
-                if v.get("schema").and_then(Value::as_u64).unwrap_or(1) < SCHEMA
-                    && let Some(cfg) = stable_cfg.filter(|c| c.is_file())
-                {
-                    seed_keys_from_stable(&mut s, cfg);
-                    if let Err(e) = save_to(path, &s) {
-                        crate::diag_warn!("settings: {e}");
+    // Set when unreadable data is at `path` and could not be preserved aside: the seeded settings below are
+    // then kept in memory only, and `path` is not written.
+    let mut leave_alone = false;
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let parsed = std::str::from_utf8(&bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|text| serde_json::from_str::<Value>(text).map_err(|e| e.to_string()));
+            match parsed {
+                Ok(v) => {
+                    let mut base = Settings::default();
+                    if (v.get("hit_lighting").is_none() || v.get("lighten_during_breaks").is_none())
+                        && let Some(d) = lazer_dir.filter(|d| d.is_dir())
+                    {
+                        // Written before the setting existed: lazer's value, read only.
+                        let seeded = seed_from_lazer(d, None);
+                        base.hit_lighting = seeded.hit_lighting;
+                        base.lighten_during_breaks = seeded.lighten_during_breaks;
                     }
+                    let mut s = Settings::from_json(&v, &base);
+                    if v.get("schema").and_then(Value::as_u64).unwrap_or(1) < SCHEMA
+                        && let Some(cfg) = stable_cfg.filter(|c| c.is_file())
+                    {
+                        seed_keys_from_stable(&mut s, cfg);
+                        if let Err(e) = save_to(path, &s) {
+                            crate::diag_warn!("settings: {e}");
+                        }
+                    }
+                    return s;
                 }
-                return s;
+                Err(why) => crate::diag_warn!("settings: {} is not readable ({why}); starting from the defaults", path.display()),
             }
-            Err(e) => crate::diag_warn!("settings: {} is not readable ({e}); starting from the defaults", path.display()),
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            crate::diag_warn!("settings: cannot read {} ({e}); leaving it untouched and starting from the defaults without saving", path.display());
+            leave_alone = true;
         }
     }
     let mut s = match lazer_dir.filter(|d| d.is_dir()) {
@@ -1108,7 +1152,9 @@ pub fn load_from(path: &Path, lazer_dir: Option<&Path>, stable_cfg: Option<&Path
     if let Some(cfg) = stable_cfg.filter(|c| c.is_file()) {
         seed_keys_from_stable(&mut s, cfg);
     }
-    if let Err(e) = save_to(path, &s) {
+    if !leave_alone
+        && let Err(e) = save_to(path, &s)
+    {
         crate::diag_warn!("settings: {e}");
     }
     s
@@ -1117,6 +1163,17 @@ pub fn load_from(path: &Path, lazer_dir: Option<&Path>, stable_cfg: Option<&Path
 pub fn save_to(path: &Path, s: &Settings) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    // A later in-session save must protect the original just as a save during loading does.
+    match std::fs::read(path) {
+        Ok(bytes) if serde_json::from_slice::<Value>(&bytes).is_err() => {
+            let backup = preserve_bad_file(path, &bytes)
+                .ok_or_else(|| format!("cannot preserve {}; leaving the existing file untouched", path.display()))?;
+            crate::diag_warn!("settings: saved a copy of unreadable settings to {}", backup.display());
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot read {}; leaving the existing file untouched ({e})", path.display())),
     }
     let text = serde_json::to_string_pretty(&s.to_json()).map_err(|e| e.to_string())?;
     // Written to a side file and renamed, so a crash never leaves half a file.
@@ -2004,6 +2061,67 @@ mod tests {
         let s = load_from(&file, None, Some(&cfg));
         assert_eq!(s.key_left.label, "C", "an unknown name keeps the current key");
         assert_eq!(s.key_right.label, "B");
+    }
+
+    /// A truncated settings file is not replaced by the defaults: its bytes wait at `<name>.bad` (recoverable
+    /// by hand), the defaults are saved at the path, and the next load reads them.
+    #[test]
+    fn a_corrupt_settings_file_keeps_its_bytes_aside() {
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("settings.json");
+        let torn = br#"{"schema": 2, "volume_master": 0.25, "skin": "Mi"#;
+        std::fs::write(&file, torn).unwrap();
+        let s = load_from(&file, None, None);
+        assert_eq!(s.master, Settings::default().master, "the defaults, not the torn 0.25");
+        assert_eq!(std::fs::read(file.with_file_name("settings.json.bad")).unwrap().as_slice(), torn.as_slice(), "the corrupt bytes survive aside");
+        assert_eq!(load_from(&file, None, None), s, "the saved defaults load next time");
+    }
+
+    /// Bytes that are not even text take the same path: preserved aside, defaults saved.
+    #[test]
+    fn a_non_text_settings_file_keeps_its_bytes_aside() {
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("settings.json");
+        let junk = [0xFFu8, 0xFE, 0x00, 0x41];
+        std::fs::write(&file, junk).unwrap();
+        let s = load_from(&file, None, None);
+        assert_eq!(s, Settings::default());
+        assert_eq!(std::fs::read(file.with_file_name("settings.json.bad")).unwrap().as_slice(), junk.as_slice());
+        // an existing .bad is kept, the new bytes go to the next free name
+        std::fs::write(&file, junk).unwrap();
+        load_from(&file, None, None);
+        assert_eq!(std::fs::read(file.with_file_name("settings.json.bad-2")).unwrap().as_slice(), junk.as_slice());
+        assert_eq!(std::fs::read(file.with_file_name("settings.json.bad")).unwrap().as_slice(), junk.as_slice());
+    }
+
+    #[test]
+    fn saving_preserves_corrupt_settings_or_leaves_the_original_in_place() {
+        let out = tempfile::tempdir().unwrap();
+        let path = out.path().join("settings.json");
+        let corrupt = b"{invalid settings";
+        std::fs::write(&path, corrupt).unwrap();
+        save_to(&path, &Settings::default()).unwrap();
+        assert_eq!(std::fs::read(path.with_file_name("settings.json.bad")).unwrap(), corrupt);
+
+        for n in 2..=100 {
+            std::fs::write(path.with_file_name(format!("settings.json.bad-{n}")), b"older backup").unwrap();
+        }
+        std::fs::write(&path, corrupt).unwrap();
+        assert!(save_to(&path, &Settings::default()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+    }
+
+    /// A path that cannot be read at all (here: a folder where the file should be) is left untouched: the
+    /// defaults come back in memory only and nothing is written over it.
+    #[test]
+    fn an_unreadable_settings_path_is_left_untouched() {
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("settings.json");
+        std::fs::create_dir(&file).unwrap();
+        let s = load_from(&file, None, None);
+        assert_eq!(s, Settings::default());
+        assert!(file.is_dir(), "the folder is still there");
+        assert!(std::fs::read_dir(&file).unwrap().next().is_none(), "nothing was written into it");
     }
 
     #[test]

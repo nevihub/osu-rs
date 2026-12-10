@@ -132,14 +132,27 @@ pub(crate) fn reset_engine(audio: &AudioEngine, settings: &AudioSettings) {
     audio.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
 }
 
+/// A file's content fingerprint: its byte length and the FNV-1a hash of its bytes, the same scheme
+/// `beat_sounds::sample_cache_key` (and `fountain_audio`'s) keys its engine cache by. A file replaced by one of
+/// the same length but different bytes gets a different fingerprint, so the cache reloads it instead of playing
+/// the old sound; unchanged bytes keep the loaded sample.
+fn content_fingerprint(bytes: &[u8]) -> (usize, u64) {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    (bytes.len(), hash)
+}
+
 /// The hit sound files of the user's skin that are loaded in the engine, in loading order (so the map's own files,
 /// loaded after them, can be unloaded again with `clear_samples_from`).
 #[derive(Default)]
 pub struct SampleCache {
     /// Which skin the files belong to (`--skin` / the setting); `None` before anything was loaded.
     skin: Option<Option<String>>,
-    /// (layer, file name, byte length, id) of each kept file, in gameplay sample loading order.
-    kept: Vec<(Layer, String, usize, SampleId)>,
+    /// (layer, file name, content fingerprint, id) of each kept file, in gameplay sample loading order.
+    kept: Vec<(Layer, String, (usize, u64), SampleId)>,
 }
 
 impl SampleCache {
@@ -167,12 +180,13 @@ impl SampleCache {
         }
     }
 
-    pub(crate) fn find(&self, layer: Layer, name: &str, len: usize) -> Option<SampleId> {
-        self.kept.iter().find(|(l, n, b, _)| *l == layer && n == name && *b == len).map(|k| k.3)
+    pub(crate) fn find(&self, layer: Layer, name: &str, bytes: &[u8]) -> Option<SampleId> {
+        let fingerprint = content_fingerprint(bytes);
+        self.kept.iter().find(|(l, n, b, _)| *l == layer && n == name && *b == fingerprint).map(|k| k.3)
     }
 
-    pub(crate) fn keep(&mut self, layer: Layer, name: &str, len: usize, id: SampleId) {
-        self.kept.push((layer, name.to_owned(), len, id));
+    pub(crate) fn keep(&mut self, layer: Layer, name: &str, bytes: &[u8], id: SampleId) {
+        self.kept.push((layer, name.to_owned(), content_fingerprint(bytes), id));
     }
 }
 
@@ -226,6 +240,13 @@ mod tests {
             notices.push(n);
         }
         assert!(notices.contains(&no_device_notice()), "{notices:?}");
+    }
+
+    #[test]
+    fn a_content_fingerprint_sees_same_length_changes() {
+        assert_eq!(content_fingerprint(b"abc"), content_fingerprint(b"abc"), "unchanged bytes keep their fingerprint (the cache reuses them)");
+        assert_ne!(content_fingerprint(b"abc"), content_fingerprint(b"abd"), "same length, different bytes: a different fingerprint (the cache reloads)");
+        assert_ne!(content_fingerprint(b"abc"), content_fingerprint(b"abcd"));
     }
 
     #[test]

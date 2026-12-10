@@ -2,8 +2,10 @@
 //! `osu.Framework.Graphics.Lines.Path`), the load state a node reports until `UpdateSubTree` reached it (`ever_alive`,
 //! `dump::lifetime_state`) and `Tree::slot_count`.
 
+use osu_render::{Blend, CompositeMasking, Corners, SpriteTextPart, UiQuad};
 use osu_ui::dump::lifetime_state;
 use osu_ui::*;
+use std::sync::Arc;
 
 #[test]
 fn path_vertex_bounds_always_include_the_origin() {
@@ -41,6 +43,56 @@ fn path_range_and_colours_invalidate_only_on_change() {
     assert_eq!(tree.path(p).expect("state").range, [0.25, 0.75]);
     tree.set_path_colours(p, Color4::WHITE, Color4::WHITE, 0.2);
     assert_eq!(tree.path(p).expect("state").border_portion, 0.2);
+}
+
+/// A `Sink` that records only the origins `emit` hands over for `Path` leaves (the `vertexBounds` top left).
+#[derive(Default)]
+struct PathOrigins(Vec<Vec2>);
+
+impl Sink for PathOrigins {
+    fn quad(&mut self, _q: &UiQuad) {}
+    fn begin_masking(&mut self, _c: &CompositeMasking) {}
+    fn end_masking(&mut self) {}
+    fn text(&mut self, _parts: &[SpriteTextPart], _colour: Corners<[f32; 4]>, _shadow: Option<(Corners<[f32; 4]>, [f32; 2])>, _blend: Blend) {}
+    fn path(&mut self, p: &osu_ui::emit::PathDraw<'_>) {
+        self.0.push(p.origin);
+    }
+}
+
+#[test]
+fn emit_path_origin_is_the_vertex_bounds_top_left_after_every_vertices_and_radius_change() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let p = tree.add(root, Kind::Path);
+    let emit_origins = |tree: &Tree| {
+        let mut sink = PathOrigins::default();
+        Emitter::new().emit_cached_to(tree, &mut sink);
+        sink.0
+    };
+    let full = |verts: Vec<Vec2>| -> Arc<[Vec2]> { Arc::from(verts.as_slice()) };
+    // a vertex left of and below the origin, widened by the radius: (-30 - 10, 5 - 10)
+    tree.set_path_radius(p, 10.0);
+    tree.set_path_vertices(p, &[v2(-30.0, 5.0)]);
+    tree.set_path_render(p, full(vec![v2(-30.0, 5.0)]), 7);
+    tree.update();
+    assert_eq!(emit_origins(&tree), [v2(-40.0, -5.0)]);
+    // replaced vertices, all right of and below the origin: the box reaches back to (0, 0)
+    tree.set_path_vertices(p, &[v2(100.0, 50.0), v2(120.0, 80.0)]);
+    tree.update();
+    assert_eq!(emit_origins(&tree), [v2(0.0, 0.0)]);
+    // a radius change alone moves the corner: left to -34, while the box still includes the origin on Y
+    tree.set_path_vertices(p, &[v2(-30.0, 5.0)]);
+    tree.set_path_radius(p, 4.0);
+    tree.update();
+    assert_eq!(emit_origins(&tree), [v2(-34.0, 0.0)]);
+    // no vertices but a non-empty polyline: the empty box is all zeros, so the origin is (0, 0)
+    tree.set_path_vertices(p, &[]);
+    tree.update();
+    assert_eq!(emit_origins(&tree), [v2(0.0, 0.0)]);
+    // an empty polyline draws nothing at all
+    tree.set_path_render(p, full(vec![]), 8);
+    tree.update();
+    assert!(emit_origins(&tree).is_empty());
 }
 
 #[test]

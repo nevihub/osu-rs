@@ -103,7 +103,7 @@ impl SoundPlayer {
                     continue;
                 }
                 report.bytes += f.bytes.len();
-                if !beatmap_pass && let Some(id) = cache.find(f.layer, &f.name, f.bytes.len()) {
+                if !beatmap_pass && let Some(id) = cache.find(f.layer, &f.name, &f.bytes) {
                     ids[i] = Some(id);
                     reused += 1;
                     continue;
@@ -116,7 +116,7 @@ impl SoundPlayer {
                     Ok(id) => {
                         ids[i] = Some(id);
                         if !beatmap_pass {
-                            cache.keep(f.layer, &f.name, f.bytes.len(), id);
+                            cache.keep(f.layer, &f.name, &f.bytes, id);
                         }
                     }
                     Err(osu_audio::AudioError::SampleBankFull) => {
@@ -259,5 +259,38 @@ mod tests {
         assert!(rep.left_out > 0 && rep.left_out < 300, "left out {}", rep.left_out);
         assert_eq!(player.ids.iter().filter(|i| i.is_some()).count() + rep.left_out, 300);
         assert!(rep.undecodable.is_empty());
+    }
+
+    /// A skin file replaced by one of the same length but different bytes must reload (not reuse the old sound),
+    /// while unchanged bytes keep reusing the loaded sample.
+    #[test]
+    fn a_changed_same_length_skin_file_reloads_and_an_unchanged_one_is_kept() {
+        let (audio, _device) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+        let plan_with = |bytes: Vec<u8>| {
+            Arc::new(SoundPlan {
+                cues: Vec::new(),
+                files: vec![PlanFile { layer: Layer::Skin, name: "hitnormal.wav".to_string(), bytes }],
+                objects: Vec::new(),
+                combo_break: None,
+                positional: 0.0,
+                hitsound: 0.6,
+                always_play_first_combo_break: false,
+                spinner_frequency_modulate: false,
+                stats: PlanStats::default(),
+            })
+        };
+        let mut cache = SampleCache::default();
+        let (first, _, reused) = SoundPlayer::load_cached(&audio, plan_with(wav()), &mut cache, Some("test")).expect("loads");
+        assert_eq!(reused, 0);
+        let (again, _, reused) = SoundPlayer::load_cached(&audio, plan_with(wav()), &mut cache, Some("test")).expect("loads");
+        assert_eq!(reused, 1, "unchanged bytes reuse the loaded sample");
+        assert_eq!(again.ids, first.ids);
+        let mut changed = wav();
+        let last = changed.len() - 1;
+        changed[last] ^= 0xff;
+        let (reloaded, _, reused) = SoundPlayer::load_cached(&audio, plan_with(changed), &mut cache, Some("test")).expect("loads");
+        assert_eq!(reused, 0, "same length, different bytes: not the cached sound");
+        assert_ne!(reloaded.ids, first.ids, "the changed file loads as a new sample");
+        assert_eq!(cache.kept(), 2, "the old entry stays loaded (the skin block is a prefix); the new one is kept after it");
     }
 }

@@ -13,11 +13,16 @@
 # V:/cargo-target/osu-rs-orch with CARGO_BUILD_JOBS=2 and OSU_RS_SETTINGS=$TEMP/orch-settings.json; always
 # bloat-budget.sh (with its --base growth check: the range start, or HEAD for staged changes); real-setup.sh
 # when a path touches the playfield, HUD, skin, renderer or the play code in osu-app; speed-budget.sh when a
-# path touches the playfield, HUD, renderer, fonts, audio or osu-app.
+# path touches the playfield, HUD, renderer, fonts, audio or osu-app. OSU_RS_ALLOW_SKIP is unset for every
+# child check: acceptance must fail on missing oracle evidence, never bless it as a skip.
 set -uo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT" || exit 1
+if [ -n "${OSU_RS_ALLOW_SKIP:-}" ]; then
+  echo "check-merge: OSU_RS_ALLOW_SKIP was inherited; disabling it for acceptance (missing evidence must fail, not skip)"
+fi
+unset OSU_RS_ALLOW_SKIP
 GIT_DIR_PATH="$(git rev-parse --git-dir)"
 
 DRY_RUN=0
@@ -148,7 +153,7 @@ echo "check-merge: crates: $CRATE_LIST"
 echo "check-merge: real-setup: $([ "$REAL_SETUP" = 1 ] && echo triggered || echo not triggered); speed-budget: $([ "$SPEED" = 1 ] && echo triggered || echo not triggered)"
 
 if [ "$DRY_RUN" = 1 ]; then
-  echo '[dry-run] would export CARGO_TARGET_DIR=V:/cargo-target/osu-rs-orch CARGO_BUILD_JOBS=2 OSU_RS_SETTINGS=$TEMP/orch-settings.json'
+  echo '[dry-run] would export CARGO_TARGET_DIR=V:/cargo-target/osu-rs-orch CARGO_BUILD_JOBS=2 OSU_RS_SETTINGS=$TEMP/orch-settings.json and unset OSU_RS_ALLOW_SKIP'
 else
   export CARGO_TARGET_DIR="V:/cargo-target/osu-rs-orch"
   export CARGO_BUILD_JOBS=2

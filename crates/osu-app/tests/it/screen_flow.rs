@@ -8,8 +8,7 @@ use osu_menu::PlayRequest;
 
 /// A flow on song select with a play request for the first difficulty of a two-map library.
 fn on_song_select(dir: &std::path::Path) -> (ScreenFlow, PlayRequest) {
-    let lib = Box::leak(Box::new(fake_library(dir)));
-    let list = StableMenu::new(lib);
+    let list = StableMenu::new(std::sync::Arc::new(fake_library(dir)));
     let req = PlayRequest { difficulty: list.menu.selection().expect("a selection"), options: *list.menu.options() };
     let mut flow = ScreenFlow::new(Mods::none());
     flow.main_menu_ready().unwrap();

@@ -54,7 +54,7 @@ mod registry;
 mod renderer;
 mod scene;
 mod slider;
-mod text;
+pub mod text;
 mod ui;
 mod ui_atlas;
 mod ui_gpu;

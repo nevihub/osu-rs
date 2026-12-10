@@ -373,12 +373,16 @@ fn delete_all_skins_in(skins: &Path, forbidden: &[PathBuf]) -> Result<usize, Str
 }
 
 /// lazer: `CollectionsSettings.deleteAllCollections` (`realm.RemoveAll<BeatmapCollection>()`): osu-rs's own
-/// collections file goes empty. Lazer's collections are read from its library and stay. Returns how many went.
+/// collections file goes empty (the tombstones of collections deleted in the manage dialog stay, so those
+/// lazer collections stay deleted here). Lazer's collections are read from its library and stay. Returns how
+/// many went. A successful delete bumps the collections version, so an open song select dropdown re-reads
+/// the file instead of still listing the deleted own collections.
 pub fn delete_all_collections(file: &Path) -> Result<usize, String> {
     let own = crate::own_collections::load_own_from(file);
     let n = own.len();
     if n > 0 {
         crate::own_collections::save_own_to_result(file, &[]).map_err(|e| format!("cannot delete the collections in {}: {e}", file.display()))?;
+        crate::own_collections::note_own_collections_changed_externally();
     }
     Ok(n)
 }
@@ -517,8 +521,9 @@ pub fn run_delete(kind: MaintenanceKind) -> Result<(usize, String), String> {
         MaintenanceKind::Collections => {
             let file = crate::own_collections::own_file().ok_or("no settings file for osu-rs's collections")?;
             let n = delete_all_collections(&file)?;
-            // lazer: MaintenanceSettingsStrings.DeletedAllCollections / NoCollectionsFoundToDelete
-            Ok((n, if n == 0 { "No collections found to delete!".into() } else { "Deleted all collections!".into() }))
+            // lazers `DeletedAllCollections` says "all" because its realm write takes every collection;
+            // here only osu-rs's own went (lazer's read-only collections stay), so the toast says that.
+            Ok((n, if n == 0 { "No collections saved by osu-rs found to delete!".into() } else { format!("Deleted {n} collection{} saved by osu-rs. Collections from your osu! lazer library stay.", if n == 1 { "" } else { "s" }) }))
         }
         // Disabled in the shipped UI (see the module doc): refused here at the dispatch as well. The
         // score-log clear alone would be safe, but the bulk action also sweeps the replay folder, which
@@ -782,6 +787,28 @@ mod tests {
 
         assert!(lazer_file.is_file(), "the lazer-side file was never touched");
         assert_witness(&witness);
+    }
+
+    /// The bulk collections delete (own collections only) reports a failed write and loses nothing; a
+    /// successful one keeps the manage-dialog tombstones and bumps the version an open dropdown polls.
+    #[test]
+    fn a_failed_bulk_collections_delete_keeps_everything_and_a_successful_one_bumps_the_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let coll_file = dir.path().join("osu-rs").join("collections.json");
+        crate::own_collections::save_all_to(&coll_file, &[osu_lazer::song_select::data::CollectionInfo { id: "1".into(), name: "Own".into(), md5s: vec!["aa".into()] }], &["hidden-import".into()]);
+
+        // the temp file's path is a folder: the write must fail and lose nothing
+        std::fs::create_dir_all(coll_file.with_extension("json.tmp")).unwrap();
+        assert!(delete_all_collections(&coll_file).is_err());
+        assert_eq!(crate::own_collections::load_own_from(&coll_file).len(), 1, "the own collection stays where it was");
+        assert_eq!(crate::own_collections::load_deleted_from(&coll_file), ["hidden-import"]);
+
+        std::fs::remove_dir(coll_file.with_extension("json.tmp")).unwrap();
+        let version = crate::own_collections::own_version();
+        assert_eq!(delete_all_collections(&coll_file), Ok(1));
+        assert!(crate::own_collections::own_version() > version, "an open dropdown re-reads the file");
+        assert!(crate::own_collections::load_own_from(&coll_file).is_empty());
+        assert_eq!(crate::own_collections::load_deleted_from(&coll_file), ["hidden-import"], "the tombstone survives the bulk delete");
     }
 
     #[test]

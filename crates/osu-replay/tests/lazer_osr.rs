@@ -8,6 +8,8 @@
 //! judging (offset, rate, result, object positions, cursor position of a click) are lazer's.
 //! A golden that is missing skips its map with a message.
 
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
+
 use osu_core::{load_playable, Mods};
 use osu_judge::golden::parse_judge;
 use osu_judge::{hit_events, run_replay, HitResult};
@@ -126,7 +128,10 @@ fn our_decoder_reads_what_lazer_reads_and_our_judge_agrees_with_lazers_player() 
 #[test]
 fn a_file_we_write_reads_back_the_same() {
     let golden = root().join("reference/golden/catmull.NM.mixed.osr");
-    let Ok(bytes) = std::fs::read(&golden) else { return };
+    let Ok(bytes) = std::fs::read(&golden) else {
+        skipped!("replay fixture {} is missing or unreadable", golden.display());
+        return;
+    };
     let osr = Osr::decode(&bytes).unwrap();
     let again = Osr::decode(&osr.encode().unwrap()).unwrap();
     assert_eq!(again.frames, osr.frames);

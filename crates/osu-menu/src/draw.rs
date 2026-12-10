@@ -111,7 +111,7 @@ struct HeaderDraw {
     stars: Option<f64>,
 }
 
-impl Menu<'_> {
+impl Menu {
     /// The row whose panel is under the window point, if any. A panel is only where it is drawn: its left edge bends
     /// with its height.
     pub(crate) fn row_at_point(&self, lay: &Lay, x: f32, y: f32) -> Option<Row> {
@@ -137,8 +137,9 @@ impl Menu<'_> {
         scene.set_window_space(true);
         let g = self.geo;
         let lay = self.lay();
-        // The library outlives the menu's borrows of itself: rows and the info block borrow their text from it.
-        let lib = self.lib;
+        // Clone the `Arc` (one refcount bump) so the rows can borrow their text from the library while the
+        // menu's own fields are borrowed mutably below.
+        let lib = self.lib.clone();
 
         if let Some((s, d)) = self.sel {
             let set = &lib.sets()[s as usize];

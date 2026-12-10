@@ -89,7 +89,7 @@ fn lab(songs: &Path) -> Option<Lab> {
 
 fn render(lab: &mut Lab, shot: &Shot) -> RgbaImage {
     let lib = Arc::clone(&lab.lib);
-    let mut menu = Menu::new(&lib);
+    let mut menu = Menu::new(Arc::clone(&lib));
     let ui = UiAssets::load(&mut lab.r);
     if let Some(u) = ui.menu_ui() {
         menu.set_ui(u);

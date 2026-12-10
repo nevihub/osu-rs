@@ -573,6 +573,8 @@ pub struct LazerSelect {
     own_presets_while_loading: Option<Vec<osu_lazer::mod_select::presets::ModPreset>>,
     /// the own presets file's external-change version (Maintenance) the column was last fed from
     presets_seen_version: u64,
+    /// the own collections file's external-change version (Maintenance's bulk delete) the dropdown was last fed from
+    collections_seen_version: u64,
     /// the score store's version the carousel's local ranks were last fed from
     ranks_seen: u64,
 }
@@ -655,6 +657,7 @@ impl LazerSelect {
             stars_seen: None,
             own_presets_while_loading: Some(crate::mod_presets::without_fun_mods(crate::mod_presets::load_own())),
             presets_seen_version: crate::mod_presets::own_version(),
+            collections_seen_version: crate::own_collections::own_version(),
             ranks_seen: 0,
         };
         s.refresh_local_ranks();
@@ -852,6 +855,14 @@ impl LazerSelect {
         crate::mod_presets::note_synced(&own);
     }
 
+    /// Re-reads osu-rs's own collections (and the tombstones) and lays them over lazers, as at startup:
+    /// the dropdown and the manage dialog then show what is on disk. Used when a save failed (the host's
+    /// tentative change goes back) and when Maintenance's bulk delete changed the file behind this screen.
+    pub fn refresh_collections(&mut self) {
+        self.host.set_collections(&crate::own_collections::applied(&collections_of(&self.lib), &crate::own_collections::load_own(), &crate::own_collections::load_deleted()));
+        self.collections_seen_version = crate::own_collections::own_version();
+    }
+
     /// Opens lazer's mod select with the mods the practice `options` stand for.
     pub fn open_mods(&mut self, options: &osu_menu::PlayOptions) {
         if self.host.mods_open() {
@@ -871,7 +882,9 @@ impl LazerSelect {
 
     /// The library was reopened: the carousel takes the new sets and finds the selection again by md5.
     pub fn replace_library(&mut self, lib: Arc<Library>) {
-        let md5 = self.host.screen.selected.and_then(|(s, d)| self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize })).and_then(|(_, d)| d.md5.clone());
+        let selection = self.host.screen.selected.and_then(|(s, d)| {
+            lib.restore_difficulty(&self.lib, DifficultyRef { set: SetId(s as usize), index: d as usize })
+        });
         self.lib = Arc::clone(&lib);
         self.map.borrow_mut().of = None;
         self.mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
@@ -879,15 +892,14 @@ impl LazerSelect {
         self.stars_seen = None;
         self.install_loader();
         self.host.screen.replace_sets(&mut self.host.tree, sets_of(&lib));
+        self.refresh_collections();
         self.bg.shown = None;
         self.bg.asked = None;
         self.bg.cover = None;
         self.bg.asked_id = 0;
         self.menu_bg.reset();
-        if let Some(md5) = md5
-            && let Some((s, d)) = find_md5(&lib, &md5)
-        {
-            self.select(s, d);
+        if let Some(d) = selection {
+            self.select(d.set.0 as u32, d.index as u16);
         }
     }
 
@@ -962,6 +974,11 @@ impl LazerSelect {
     pub fn frame(&mut self, track_ms: Option<f64>, host: &mut Renderer) -> Vec<HostEvent> {
         let (now, dt) = self.lap();
         self.refresh_own_presets();
+        // Maintenance's bulk collections delete changed the file behind this screen: re-read it, so the
+        // open dropdown stops listing the own collections that are gone
+        if crate::own_collections::own_version() != self.collections_seen_version {
+            self.refresh_collections();
+        }
         self.follow_settings();
         // a play was saved, scores were cleared or lazer's were imported since the ranks were fed: refilter with them
         if crate::scores::version() != self.ranks_seen {

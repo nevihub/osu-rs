@@ -2,10 +2,11 @@
 
 use osu_library::Library;
 use osu_menu::{Menu, PreparedModel, SortMode};
+use std::sync::Arc;
 
 const WORDS: [&str; 12] = ["Love", "live", "SUN", "Shine", "ark", "Zed", "map", "Ünï", "x", "Hard", "easy", "テスト"];
 
-fn lib(dir: &std::path::Path) -> Library {
+fn lib(dir: &std::path::Path) -> Arc<Library> {
     let sets: Vec<_> = (0..150usize)
         .map(|i| {
             let pick = |k: usize| WORDS[(i * 7 + k * 3) % WORDS.len()];
@@ -24,7 +25,7 @@ fn lib(dir: &std::path::Path) -> Library {
     let index = serde_json::json!({"schema": 1, "files_root": dir.join("files"), "set_count": sets.len(), "difficulty_count": 0, "sets": sets});
     let p = dir.join("index.json");
     std::fs::write(&p, index.to_string()).unwrap();
-    Library::open(Some(&p), &dir.join("songs")).unwrap()
+    Arc::new(Library::open(Some(&p), &dir.join("songs")).unwrap())
 }
 
 /// (sets, difficulties) listed by a plain check: every word in the set's text or in the difficulty's name.
@@ -50,7 +51,7 @@ fn naive(lib: &Library, query: &str) -> (usize, usize) {
 fn the_scan_lists_what_a_per_row_check_lists() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = lib(tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     let mut queries = vec![String::new()];
     for a in WORDS {
         queries.push(a.to_string());
@@ -77,12 +78,12 @@ fn the_scan_lists_what_a_per_row_check_lists() {
 fn a_prepared_model_swaps_in_like_a_fresh_one() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = lib(tmp.path());
-    let mut a = Menu::new(&lib);
-    let mut b = Menu::new(&lib);
+    let mut a = Menu::new(Arc::clone(&lib));
+    let mut b = Menu::new(Arc::clone(&lib));
     a.set_query("love");
     b.set_query("love");
-    a.replace_library(&lib);
-    b.replace_library_with(&lib, PreparedModel::new(&lib));
+    a.replace_library(Arc::clone(&lib));
+    b.replace_library_with(Arc::clone(&lib), PreparedModel::new(&lib));
     assert_eq!(a.result_counts(), b.result_counts());
     assert_eq!(a.selection(), b.selection());
 }

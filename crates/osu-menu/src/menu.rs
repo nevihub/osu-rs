@@ -12,6 +12,7 @@ use crate::scores::ScoreRow;
 use crate::text::Fonts;
 use osu_library::{DifficultyRef, Library, SetId};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Keys the menu understands. The app maps its window keys to these.
@@ -85,8 +86,8 @@ pub struct Stats {
     pub shapes: usize,
 }
 
-pub struct Menu<'a> {
-    pub(crate) lib: &'a Library,
+pub struct Menu {
+    pub(crate) lib: Arc<Library>,
     pub(crate) model: Model,
     pub(crate) fonts: Fonts,
     pub(crate) pic_cache: crate::look::PicCache,
@@ -200,9 +201,9 @@ const DETAIL_DELAY: f32 = 0.06;
 /// Time `update` may spend reading `.osu` headers for AR/CS/OD/HP filters, per call.
 const SCAN_BUDGET_MS: f64 = 2.0;
 
-impl<'a> Menu<'a> {
-    pub fn new(lib: &'a Library) -> Self {
-        let model = Model::new(lib);
+impl Menu {
+    pub fn new(lib: Arc<Library>) -> Self {
+        let model = Model::new(&lib);
         let n = model.sets.len();
         let mut m = Menu {
             lib,
@@ -297,15 +298,17 @@ impl<'a> Menu<'a> {
 
     /// Swaps in a newer library (the stable scan found sets). Search, sort, grouping, options and the overlay stay;
     /// the selection stays on the same map (found by md5, else the same set by online id, else the first set).
-    pub fn replace_library(&mut self, lib: &'a Library) {
-        self.replace_library_with(lib, PreparedModel::new(lib));
+    pub fn replace_library(&mut self, lib: Arc<Library>) {
+        let model = PreparedModel::new(&lib);
+        self.replace_library_with(lib, model);
     }
 
     /// [`Menu::replace_library`] with the model built earlier (on another thread, see [`PreparedModel::new`]): only
     /// the filter and the selection are redone here.
-    pub fn replace_library_with(&mut self, lib: &'a Library, model: PreparedModel) {
+    pub fn replace_library_with(&mut self, lib: Arc<Library>, model: PreparedModel) {
         let was = self.sel;
-        let keep = self.selection().and_then(|d| self.lib.difficulty(d)).map(|(set, d)| (d.md5.clone(), set.online_id, d.name.clone()));
+        let restored = self.selection().and_then(|d| lib.restore_difficulty(&self.lib, d));
+        let keep = self.selection().and_then(|d| self.lib.difficulty(d)).map(|(set, d)| (set.online_id, d.name.clone()));
         self.lib = lib;
         self.model = model.0;
         let n = self.model.sets.len();
@@ -327,16 +330,19 @@ impl<'a> Menu<'a> {
         self.cursor_hdr = None;
         self.open_hdr = None;
         self.refilter(true);
-        if let Some((md5, online, name)) = keep {
-            let found = lib.sets().iter().enumerate().find_map(|(si, s)| {
-                let di = s.difficulties.iter().position(|d| md5.is_some() && d.md5 == md5).or_else(|| {
-                    (online.is_some() && s.online_id == online).then(|| s.difficulties.iter().position(|d| d.name == name)).flatten()
-                })?;
-                Some(DifficultyRef { set: SetId(si), index: di })
-            });
-            if let Some(d) = found.filter(|d| self.in_list(d.set.0 as u32, d.index as u16)) {
-                self.select(d);
-            }
+        let found = restored.or_else(|| {
+            let (online, name) = keep?;
+            let online = online?;
+            self.lib.sets().iter().enumerate().find_map(|(si, s)| {
+                if s.online_id != Some(online) {
+                    return None;
+                }
+                let index = s.difficulties.iter().position(|d| d.name == name)?;
+                Some(DifficultyRef { set: SetId(si), index })
+            })
+        });
+        if let Some(d) = found.filter(|d| self.in_list(d.set.0 as u32, d.index as u16)) {
+            self.select(d);
         }
         // The app is told when the cursor ended on another number or map (its preview is keyed by set number).
         self.reported = was;

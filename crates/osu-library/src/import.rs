@@ -65,12 +65,12 @@ pub(crate) fn import_osz(songs_dir: &Path, osz: &Path) -> Result<BeatmapSet, Lib
         let _ = fs::remove_dir_all(&tmp);
         return Err(e);
     }
-    // Never delete an existing folder: the same set (same .osu files) is reused, a different
+    // Never delete an existing folder: an identical extracted tree is reused, a different
     // set with the same file name gets a free name `name (2)`, `name (3)`, ...
     let mut dest = songs_dir.join(&name);
     let mut n = 2;
     while dest.exists() {
-        if same_osu_files(&tmp, &dest) {
+        if compare_tree(&tmp, &dest).unwrap_or(false) {
             let _ = fs::remove_dir_all(&tmp);
             return scan_set_dir(&dest)?.ok_or_else(|| LibraryError::NoStandardDifficulty(osz.to_path_buf()));
         }
@@ -81,20 +81,55 @@ pub(crate) fn import_osz(songs_dir: &Path, osz: &Path) -> Result<BeatmapSet, Lib
     scan_set_dir(&dest)?.ok_or_else(|| LibraryError::NoStandardDifficulty(osz.to_path_buf()))
 }
 
-/// True when both folders hold the same top-level `.osu` files with identical bytes.
-fn same_osu_files(a: &Path, b: &Path) -> bool {
-    let osu = |dir: &Path| -> Option<Vec<(String, Vec<u8>)>> {
-        let mut v = Vec::new();
-        for e in fs::read_dir(dir).ok()?.filter_map(Result::ok) {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if e.file_type().ok()?.is_file() && name.to_lowercase().ends_with(".osu") {
-                v.push((name, fs::read(e.path()).ok()?));
+/// Compare the extracted files without following links or reading media into memory.
+fn compare_tree(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let mut pending = vec![(a.to_path_buf(), b.to_path_buf())];
+    while let Some((a, b)) = pending.pop() {
+        let (ma, mb) = (fs::symlink_metadata(&a)?, fs::symlink_metadata(&b)?);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const REPARSE_POINT: u32 = 0x400;
+            if (ma.file_attributes() | mb.file_attributes()) & REPARSE_POINT != 0 {
+                return Ok(false);
             }
         }
-        v.sort();
-        Some(v)
-    };
-    matches!((osu(a), osu(b)), (Some(x), Some(y)) if x == y)
+        if ma.is_dir() && mb.is_dir() {
+            let mut names = fs::read_dir(&b)?.map(|entry| entry.map(|entry| entry.file_name())).collect::<Result<std::collections::HashSet<_>, _>>()?;
+            for child in fs::read_dir(&a)? {
+                let child = child?;
+                let name = child.file_name();
+                if !names.remove(&name) {
+                    return Ok(false);
+                }
+                pending.push((child.path(), b.join(name)));
+            }
+            if !names.is_empty() {
+                return Ok(false);
+            }
+        } else if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() || !same_file_bytes(&a, &b)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn same_file_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::{BufRead, BufReader};
+    let mut a = BufReader::with_capacity(64 * 1024, fs::File::open(a)?);
+    let mut b = BufReader::with_capacity(64 * 1024, fs::File::open(b)?);
+    loop {
+        let (x, y) = (a.fill_buf()?, b.fill_buf()?);
+        let n = x.len().min(y.len());
+        if n == 0 {
+            return Ok(x.len() == y.len());
+        }
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        a.consume(n);
+        b.consume(n);
+    }
 }
 
 /// Limits on one `.osz`, so a hostile or broken archive cannot fill the disk or memory. Far above any real set (a set with a

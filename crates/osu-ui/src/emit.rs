@@ -598,10 +598,12 @@ fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut Emi
                     return;
                 }
                 stats.quads += 1;
+                // one scan: both coordinates come from this single `vertex_bounds` (the empty-vertices box is all zeros)
+                let bounds = p.vertex_bounds();
                 sink.path(&PathDraw {
                     id: p.id,
                     full,
-                    origin: v2(p.vertex_bounds().x, p.vertex_bounds().y),
+                    origin: v2(bounds.x, bounds.y),
                     matrix: r.matrix,
                     layout,
                     radius: p.path_radius,

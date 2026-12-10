@@ -12,6 +12,7 @@
 
 use osu_lazer::song_select::data::CollectionInfo;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Where osu-rs's own collections are: beside the settings file, `None` for a test binary with no settings file.
 pub fn own_file() -> Option<PathBuf> {
@@ -96,6 +97,20 @@ pub fn load_deleted() -> Vec<String> {
     own_file().map(|p| load_deleted_from(&p)).unwrap_or_default()
 }
 
+/// Bumped when the own collections file changes behind song select's back (Maintenance's bulk
+/// collections delete): the open dropdown then re-reads the file instead of listing collections
+/// that are gone (and, the other way, a failed save never bumps it).
+static OWN_VERSION: AtomicU64 = AtomicU64::new(0);
+
+/// The own collections file's external-change version (see [`note_own_collections_changed_externally`]).
+pub fn own_version() -> u64 {
+    OWN_VERSION.load(Ordering::SeqCst)
+}
+
+pub(crate) fn note_own_collections_changed_externally() {
+    OWN_VERSION.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Replaces the collection with `collection`'s ID in `own`, or adds it.
 pub fn upsert(own: &mut Vec<CollectionInfo>, collection: CollectionInfo) {
     if let Some(slot) = own.iter_mut().find(|c| c.id == collection.id) {
@@ -106,33 +121,43 @@ pub fn upsert(own: &mut Vec<CollectionInfo>, collection: CollectionInfo) {
 }
 
 /// Saves one changed collection among osu-rs's own (the +/- button's whole new membership, or a collection
-/// the manage dialog created or renamed).
-pub fn upsert_and_save(collection: &CollectionInfo) {
+/// the manage dialog created or renamed). A failed write is returned, so the caller can tell the player and
+/// put the dropdown's tentative change back (the file is whole, as [`save_all_to_result`] writes atomically).
+pub fn upsert_and_save(collection: &CollectionInfo) -> Result<(), String> {
     if crate::settings::built_for_tests() {
-        return;
+        return Ok(());
     }
-    let Some(path) = own_file() else { return };
-    let mut own = load_own_from(&path);
-    let mut deleted = load_deleted_from(&path);
+    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (APPDATA is not set)".to_string()) };
+    upsert_and_save_to(&path, collection)
+}
+
+fn upsert_and_save_to(path: &Path, collection: &CollectionInfo) -> Result<(), String> {
+    let mut own = load_own_from(path);
+    let mut deleted = load_deleted_from(path);
     upsert(&mut own, collection.clone());
     deleted.retain(|id| id != &collection.id);
-    save_all_to(&path, &own, &deleted);
+    save_all_to_result(path, &own, &deleted)
 }
 
 /// Saves a deletion from the manage dialog: the collection leaves the own list and its ID joins the deleted
-/// list, so a lazers collection with that ID stays deleted here (its files are read-only).
-pub fn delete_and_save(id: &str) {
+/// list, so a lazers collection with that ID stays deleted here (its files are read-only). A failed write is
+/// returned, as in [`upsert_and_save`].
+pub fn delete_and_save(id: &str) -> Result<(), String> {
     if crate::settings::built_for_tests() {
-        return;
+        return Ok(());
     }
-    let Some(path) = own_file() else { return };
-    let mut own = load_own_from(&path);
-    let mut deleted = load_deleted_from(&path);
+    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (APPDATA is not set)".to_string()) };
+    delete_and_save_to(&path, id)
+}
+
+fn delete_and_save_to(path: &Path, id: &str) -> Result<(), String> {
+    let mut own = load_own_from(path);
+    let mut deleted = load_deleted_from(path);
     own.retain(|c| c.id != id);
     if !deleted.iter().any(|d| d == id) {
         deleted.push(id.to_string());
     }
-    save_all_to(&path, &own, &deleted);
+    save_all_to_result(path, &own, &deleted)
 }
 
 /// Lazer's collections with osu-rs's own over them by ID and the deleted IDs left out.
@@ -152,12 +177,21 @@ pub fn merged(lib: &[CollectionInfo], own: &[CollectionInfo]) -> Vec<CollectionI
 }
 
 /// Saves what lazer's manage dialog changed as osu-rs's own: a created or renamed collection is upserted, a deleted
-/// one is removed and its ID kept so a lazer collection stays deleted here. Lazer's realm is never written.
-pub fn apply_change(change: osu_lazer::song_select::collections::CollectionChange) {
+/// one is removed and its ID kept so a lazer collection stays deleted here. Lazer's realm is never written. A
+/// failed write is returned, so the caller can reconcile the dialog's tentative change with the file.
+pub fn apply_change(change: osu_lazer::song_select::collections::CollectionChange) -> Result<(), String> {
+    if crate::settings::built_for_tests() {
+        return Ok(());
+    }
+    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (APPDATA is not set)".to_string()) };
+    apply_change_to(&path, change)
+}
+
+fn apply_change_to(path: &Path, change: osu_lazer::song_select::collections::CollectionChange) -> Result<(), String> {
     use osu_lazer::song_select::collections::CollectionChange;
     match change {
-        CollectionChange::Created(c) | CollectionChange::Renamed(c) => upsert_and_save(&c),
-        CollectionChange::Deleted(id) => delete_and_save(&id),
+        CollectionChange::Created(c) | CollectionChange::Renamed(c) => upsert_and_save_to(path, &c),
+        CollectionChange::Deleted(id) => delete_and_save_to(path, &id),
     }
 }
 
@@ -199,5 +233,30 @@ mod tests {
         assert_eq!(applied(&lib, &load_own_from(&file), &load_deleted_from(&file)), vec![coll("id-a", "Alpha", &["x"]), coll("id-c", "Gamma", &["w"])]);
         save_own_to(&file, &[coll("id-c", "Gamma", &["w"])]);
         assert_eq!(load_deleted_from(&file), vec!["id-b".to_string()], "saving the own list keeps the deleted IDs");
+    }
+
+    /// A failed write (the temp file's path is a folder here) is reported by the save the dropdown and the
+    /// manage dialog go through, and the old file — collections and tombstones — stays whole, so the caller
+    /// can put its tentative UI back to what is on disk.
+    #[test]
+    fn a_failed_collection_save_is_reported_and_leaves_the_file_whole() {
+        use osu_lazer::song_select::collections::CollectionChange;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("collections.json");
+        save_all_to(&file, &[coll("id-a", "Alpha", &["x"])], &["id-b".to_string()]);
+        std::fs::create_dir(file.with_extension("json.tmp")).unwrap();
+
+        assert!(upsert_and_save_to(&file, &coll("id-a", "Alpha", &["x", "y"])).is_err());
+        assert!(apply_change_to(&file, CollectionChange::Deleted("id-a".into())).is_err());
+        assert_eq!(load_own_from(&file), vec![coll("id-a", "Alpha", &["x"])], "the failed saves changed nothing on disk");
+        assert_eq!(load_deleted_from(&file), vec!["id-b".to_string()], "the tombstone is untouched");
+
+        std::fs::remove_dir(file.with_extension("json.tmp")).unwrap();
+        apply_change_to(&file, CollectionChange::Deleted("id-a".into())).unwrap();
+        assert!(load_own_from(&file).is_empty());
+        assert_eq!(load_deleted_from(&file), vec!["id-b".to_string(), "id-a".to_string()], "the deletion joins the tombstones");
+        // a recreated collection with a tombstoned ID clears its tombstone again
+        apply_change_to(&file, CollectionChange::Created(coll("id-a", "Alpha again", &[]))).unwrap();
+        assert_eq!(load_deleted_from(&file), vec!["id-b".to_string()]);
     }
 }

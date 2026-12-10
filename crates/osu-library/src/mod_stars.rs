@@ -260,7 +260,7 @@ mod tests {
         match std::fs::read(&map) {
             Ok(b) => Some(b),
             Err(e) => {
-                assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "{} is missing ({e}); set OSU_RS_ALLOW_SKIP=1 to skip", map.display());
+                assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "{} is missing ({e}); set OSU_RS_ALLOW_SKIP=1 to skip", map.display());
                 None
             }
         }

@@ -7,7 +7,7 @@ use osu_app::screen_flow::{Build, Launch, PlayEnded, Screen, ScreenFlow, StableM
 use osu_library::Library;
 use osu_menu::{Event, Key};
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
 use crate::common::{root};
 
 /// A lazer-style store in `dir` holding two reference maps as two sets.
@@ -53,8 +53,8 @@ fn menu_play_menu_keeps_selection_and_options() {
     let a = args::parse(std::iter::empty()).expect("no words is the menu");
     assert!(a.words.is_empty());
     let tmp = tempfile::tempdir().unwrap();
-    let lib = Rc::new(fake_library(tmp.path()));
-    let mut list = StableMenu::new(&lib);
+    let lib = Arc::new(fake_library(tmp.path()));
+    let mut list = StableMenu::new(Arc::clone(&lib));
     let mut flow = ScreenFlow::new(a.mods);
     flow.song_select_ready().unwrap();
     assert_eq!(flow.screen(), Screen::SongSelect);
@@ -86,7 +86,7 @@ fn menu_play_menu_keeps_selection_and_options() {
     let mut play_args = a.clone();
     play_args.mods = launch.mods;
     play_args.rate = Some(launch.rate);
-    let loaded = loader::load_difficulty(Rc::clone(&lib), launch.difficulty, &play_args, false).expect("loads");
+    let loaded = loader::load_difficulty(Arc::clone(&lib), launch.difficulty, &play_args, false).expect("loads");
     assert_eq!(loaded.map.difficulty.ar, 9.5);
     assert!(loaded.map.mods.hidden);
     assert!(!loaded.map.objects.is_empty());
@@ -120,8 +120,8 @@ fn menu_play_menu_keeps_selection_and_options() {
 fn command_line_mods_stay_and_the_menu_adds_to_them() {
     let a = args::parse(["--mods".to_string(), "HD".to_string(), "--ar".to_string(), "8".to_string()].into_iter()).unwrap();
     let tmp = tempfile::tempdir().unwrap();
-    let lib = fake_library(tmp.path());
-    let mut list = StableMenu::new(&lib);
+    let lib = Arc::new(fake_library(tmp.path()));
+    let mut list = StableMenu::new(Arc::clone(&lib));
     let mut flow = ScreenFlow::new(a.mods);
     let _ = key(&mut list, &mut flow, Key::F(5)); // HD again: the menu's own toggle, on top of the command line's
     let l = enter(&mut list, &mut flow);

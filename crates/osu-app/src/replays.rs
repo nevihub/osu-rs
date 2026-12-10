@@ -41,8 +41,27 @@ pub fn path_of(rec: &ScoreRecord) -> Option<PathBuf> {
     path_for(&rec.md5, rec.date_ms).filter(|p| p.is_file()).or_else(|| LAZER.lock().ok()?.as_ref()?.get(&(rec.md5.clone(), rec.date_ms)).cloned())
 }
 
+/// Whether a mod code is a difficulty override (`AR9.5`): a Difficulty Adjust prefix and then a number, signed when extended
+/// limits let it go below zero (`AR-5.0`).
 fn is_override(code: &str) -> bool {
-    ["CS", "AR", "OD", "HP"].iter().any(|p| code.starts_with(p) && code[2..].chars().next().is_some_and(|c| c.is_ascii_digit()))
+    let Some(rest) = ["CS", "AR", "OD", "HP"].iter().find_map(|&p| code.strip_prefix(p)) else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_digit() => true,
+        Some('-' | '+') => chars.next().is_some_and(|c| c.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+/// Whether a Difficulty Adjust settings map holds a value outside the plain 0 to 10 ranges: only extended limits let such a
+/// value be played (Approach Rate below 0, any of them above 10), so the flag is implied by the value itself.
+fn da_settings_need_extended(settings: &BTreeMap<String, serde_json::Value>) -> bool {
+    settings.iter().any(|(k, v)| {
+        let Some(v) = v.as_f64() else { return false };
+        matches!(k.as_str(), "circle_size" | "approach_rate" | "overall_difficulty" | "drain_rate") && !(0.0..=10.0).contains(&v)
+    })
 }
 
 /// `AngleSharpness` -> `angle_sharpness`.
@@ -80,11 +99,13 @@ fn setting_value(v: &str) -> serde_json::Value {
 pub fn api_mods(codes: &[String], rate: f64, specs: &[String]) -> Vec<ApiMod> {
     let mut out: Vec<ApiMod> = Vec::new();
     let mut da: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    let mut da_extended = false;
     let mut has_speed = false;
     for c in codes {
         if is_override(c) {
             let (name, v) = c.split_at(2);
             if let Ok(v) = v.parse::<f64>() {
+                da_extended |= !(0.0..=10.0).contains(&v);
                 let key = match name {
                     "CS" => "circle_size",
                     "AR" => "approach_rate",
@@ -109,6 +130,11 @@ pub fn api_mods(codes: &[String], rate: f64, specs: &[String]) -> Vec<ApiMod> {
         out.push(ApiMod { acronym: if rate > 1.0 { "DT" } else { "HT" }.to_string(), settings: BTreeMap::from([("speed_change".to_string(), serde_json::json!(rate))]) });
     }
     if !da.is_empty() {
+        // lazer: `OsuModDifficultyAdjust.ExtendedLimits` is one of its settings: without it the reader refuses the values
+        // above 10 (or an Approach Rate below 0) that extended limits alone let a play carry, so persist it with them.
+        if da_extended {
+            da.insert("extended_limits".to_string(), serde_json::json!(true));
+        }
         out.push(ApiMod { acronym: "DA".to_string(), settings: da });
     }
     out
@@ -180,6 +206,13 @@ pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
     // lazer: LegacyScoreDecoder.Parse appends ModClassic to a stable replay's mods (as `Osr::mod_codes` does)
     if osr.version < osu_replay::FIRST_LAZER_VERSION && !list.iter().any(|m| m.acronym == "CL") {
         list.push(ApiMod { acronym: "CL".to_string(), settings: BTreeMap::new() });
+    }
+    // A Difficulty Adjust value outside the plain ranges could only have been played with extended limits on, so a file
+    // that omits the flag (written before it was persisted) opens with it on rather than being refused by `Mods`.
+    for m in &mut list {
+        if m.acronym == "DA" && da_settings_need_extended(&m.settings) {
+            m.settings.insert("extended_limits".to_string(), serde_json::json!(true));
+        }
     }
     let mut codes: Vec<String> = Vec::new();
     let (mut rate, mut nightcore, mut only_fade) = (None, false, false);
@@ -374,5 +407,41 @@ mod tests {
         let osr = Osr::decode(&osr_of(&rec, &frames, 4).encode().unwrap()).unwrap();
         assert_eq!(osr.frames[0].time, 976.0);
         assert_eq!(osr.frames(early_version_offset(4))[0].time, 1000.0);
+    }
+
+    #[test]
+    fn extended_difficulty_adjust_values_survive_the_osr_round_trip() {
+        // AR above 10 and below 0 are only playable with extended limits on: the writer persists the flag, and a signed
+        // override never becomes an acronym of its own in the file's mod list.
+        for (code, ar) in [("AR10.5", 10.5f32), ("AR-5.0", -5.0)] {
+            let mut rec = record();
+            rec.mods = vec![code.to_string()];
+            let osr = osr_of(&rec, &[ReplayFrame { time: 0.0, x: 1.0, y: 2.0, left: false, right: false }], 14);
+            let mods = &osr.info.as_ref().expect("the file's info").mods;
+            let da = mods.iter().find(|m| m.acronym == "DA").unwrap_or_else(|| panic!("{code}: no DA mod in {mods:?}"));
+            assert_eq!(da.settings.get("extended_limits"), Some(&serde_json::json!(true)), "{code}");
+            assert!(mods.iter().all(|m| !m.acronym.starts_with("AR")), "{code}: override leaked as an acronym: {mods:?}");
+            let again = Osr::decode(&osr.encode().unwrap()).unwrap();
+            assert_eq!(setup_of(&again).unwrap().mods.overrides.ar, Some(ar), "{code}");
+        }
+        // an in-range value carries no flag
+        let api = api_mods(&["AR9.5".to_string()], 1.0, &[]);
+        let da = api.iter().find(|m| m.acronym == "DA").expect("DA in the file's mods");
+        assert!(!da.settings.contains_key("extended_limits"), "{da:?}");
+        assert_eq!(da.settings.get("approach_rate").and_then(serde_json::Value::as_f64), Some(9.5));
+    }
+
+    #[test]
+    fn a_difficulty_adjust_without_the_extended_flag_still_opens_when_a_value_needs_it() {
+        // a file written before the flag was persisted: the value itself says extended limits were on
+        for (v, ar) in [(10.5f64, 10.5f32), (-5.0f64, -5.0f32)] {
+            let mut osr = Osr::new("a".repeat(32).as_str(), "tester");
+            osr.version = osu_replay::FIRST_LAZER_VERSION;
+            osr.info = Some(SoloScoreInfo {
+                mods: vec![ApiMod { acronym: "DA".into(), settings: BTreeMap::from([("approach_rate".to_string(), serde_json::json!(v))]) }],
+                ..SoloScoreInfo::default()
+            });
+            assert_eq!(setup_of(&osr).unwrap().mods.overrides.ar, Some(ar), "approach_rate {v}");
+        }
     }
 }

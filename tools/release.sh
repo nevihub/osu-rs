@@ -1,9 +1,10 @@
 #!/bin/bash
 # Prepares a release. The release itself is GitHub's signed build (.github/workflows/release.yml): pushing a
 # version tag builds osu-rs-setup.exe and osu-rs-portable.zip and leaves a draft release named after the tag.
-# This script never pushes, tags or creates a release itself. It asserts a clean main that matches origin/main,
-# sets the README release badge (line 13) and commits it, writes draft release notes to a file for editing, then
-# STOPs and prints the two commands to run by hand: tag and push the tag, then, once the workflow's draft
+# This script never pushes, tags or creates a release itself. It fetches origin/main and asserts a clean main
+# that matches that fetched tip (FETCH_HEAD, never a stale local ref), sets the README release badge (line 13)
+# and commits it locally, writes draft release notes to a file for editing, then STOPs and prints the commands
+# to run by hand in order: push main (the badge commit), tag and push the tag, then, once the workflow's draft
 # exists, publish it with the edited notes.
 #
 # Usage (from the main checkout):
@@ -28,7 +29,7 @@ while [ $# -gt 0 ]; do
       NOTES_FILE="${1#--notes-file=}"
       ;;
     -h | --help)
-      sed -n '2,11p' "$0"
+      sed -n '2,12p' "$0"
       exit 0
       ;;
     -*)
@@ -72,12 +73,14 @@ SHIELD="${VERSION//-/--}"
 BADGE_LINE="  <a href=\"../../releases\"><img src=\"https://img.shields.io/badge/release-$SHIELD-e8649f\" alt=\"Release $VERSION\" /></a>"
 
 if [ "$DRY_RUN" = 1 ]; then
-  echo "[dry-run] would assert: on branch main, a clean tree (git status --porcelain empty), HEAD == origin/main"
+  echo "[dry-run] would run: git fetch origin main (into FETCH_HEAD; fetches only, never pushes)"
+  echo "[dry-run] would assert: on branch main, a clean tree (git status --porcelain empty), HEAD == fetched origin/main tip (FETCH_HEAD, not a stale local ref)"
   echo "[dry-run] would assert: tag $VERSION does not exist yet"
   echo "[dry-run] would run: sed -i '13s|.*|$BADGE_LINE|' README.md"
   echo "[dry-run] would run: git add README.md && git commit -m \"README: release badge $VERSION\""
   echo "[dry-run] would run: $NOTES_CMD"
   echo "[dry-run] would then print:"
+  echo "  git push origin main"
   echo "  git tag $VERSION && git push origin $VERSION"
   echo "  gh release edit $VERSION --draft=false --latest --notes-file $NOTES_FILE"
   echo "[dry-run] nothing was run"
@@ -86,8 +89,11 @@ fi
 
 [ "$(git branch --show-current)" = main ] || { echo "error: this checkout is not on main" >&2; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "error: the tree is not clean; commit or clear changes first" >&2; exit 1; }
-git rev-parse --verify -q origin/main >/dev/null || { echo "error: there is no origin/main to match" >&2; exit 1; }
-[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "error: local main does not match origin/main (fetch, merge or push first)" >&2; exit 1; }
+# Compare HEAD to the actual fetched remote tip, never to a possibly stale local tracking ref.
+git fetch origin main || { echo "error: failed to fetch origin/main (git fetch origin main); cannot verify local main against the fetched remote tip" >&2; exit 1; }
+REMOTE_TIP="$(git rev-parse FETCH_HEAD)" || { echo "error: failed to resolve the fetched remote main tip (FETCH_HEAD)" >&2; exit 1; }
+[ -n "$REMOTE_TIP" ] || { echo "error: fetched remote main tip (FETCH_HEAD) is empty" >&2; exit 1; }
+[ "$(git rev-parse HEAD)" = "$REMOTE_TIP" ] || { echo "error: local main does not match fetched remote main tip $REMOTE_TIP (fetch, merge or push first)" >&2; exit 1; }
 if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
   echo "error: tag $VERSION already exists" >&2
   exit 1
@@ -121,13 +127,17 @@ fi
 cat <<EOF
 
 STOP. The badge is committed and the draft notes are in $NOTES_FILE (edit it first).
-The release is GitHub's signed build: run these two commands by hand, in order:
+The release is GitHub's signed build: run these commands by hand, in order:
 
-  1. Tag and push the tag (this starts .github/workflows/release.yml, which builds a draft
+  1. Push the badge commit to main (this script committed it locally only; the tag must
+     point at a commit that is already on origin/main):
+       git push origin main
+
+  2. Tag and push the tag (this starts .github/workflows/release.yml, which builds a draft
      release named $VERSION with osu-rs-setup.exe and osu-rs-portable.zip):
        git tag $VERSION && git push origin $VERSION
 
-  2. Once that draft release exists, publish it with your edited notes:
+  3. Once that draft release exists, publish it with your edited notes:
        gh release edit $VERSION --draft=false --latest --notes-file $NOTES_FILE
 
 Nothing was pushed, tagged or released by this script.

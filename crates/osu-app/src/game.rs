@@ -32,9 +32,9 @@ mod skin_panel;
 /// The menu's clear colour is the renderer's (it is fixed when the renderer is made); the play covers it with black.
 pub(crate) const MENU_BACKGROUND: [f32; 4] = [0.055, 0.055, 0.075, 1.0];
 
-struct Game<'r, 's, 'a> {
+struct Game<'r, 's> {
     /// The song menu (`None` when a single map was named on the command line).
-    menu: Option<MenuApp<'r, 's, 'a>>,
+    menu: Option<MenuApp<'r, 's>>,
     lib: Option<Arc<Library>>,
     play: Option<Box<App>>,
     /// A play to start as soon as the window exists (the single-map start).
@@ -395,7 +395,7 @@ pub fn run(args: Args) -> Result<(), String> {
             }
         });
     }
-    let mut list = StableMenu::new(&lib);
+    let mut list = StableMenu::new(Arc::clone(&lib));
     run_menu(&lib, &mut list, &args, prep)
 }
 
@@ -453,7 +453,7 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
     failed.map_or(Ok(()), Err)
 }
 
-impl Game<'_, '_, '_> {
+impl Game<'_, '_> {
     /// The stable Songs scan, once per loop turn: stopped while a play is on (and from the pick on), shown as a line
     /// on the menu while it reads folders, and its new library swapped into the open menu when it is ready.
     fn tick_scan(&mut self) {
@@ -492,23 +492,18 @@ impl Game<'_, '_, '_> {
         }
         if let Some((lib, model)) = loader::take_fresh_library() {
             let lib = Arc::new(lib);
-            // The menu borrows its library for the rest of the run: the one handle kept for that is never freed.
-            // shortcut: a second swap (none happens: one scan per run) would leak the previous library; free it if scans repeat
-            let shared: &'static Arc<Library> = Box::leak(Box::new(Arc::clone(&lib)));
-            menu.swap_library(Arc::clone(&lib), shared, model);
+            menu.swap_library(Arc::clone(&lib), model);
             // The old worker stops when it is dropped; the new library gets its own.
             self.stars = loader::StarFeed::start(Arc::clone(&lib));
+            println!("stable songs: menu now lists {} sets", lib.sets().len());
             self.lib = Some(lib);
-            println!("stable songs: menu now lists {} sets", shared.sets().len());
         }
         // Dropped `.osz` files are in the songs folder now: the menu lists them without a restart. Dropped `.osk`
         // files are skins; the line says what happened either way.
         if let Some(done) = crate::dropped::take() {
             if let Some((lib, model)) = done.library {
                 let lib = Arc::new(lib);
-                // shortcut: each import keeps the previous library alive (the menu borrows it for the run); free it when the menu can let go of a library
-                let shared: &'static Arc<Library> = Box::leak(Box::new(Arc::clone(&lib)));
-                menu.swap_library(Arc::clone(&lib), shared, model);
+                menu.swap_library(Arc::clone(&lib), model);
                 self.stars = loader::StarFeed::start(Arc::clone(&lib));
                 self.lib = Some(lib);
             }
@@ -1384,7 +1379,7 @@ impl Game<'_, '_, '_> {
     }
 }
 
-impl ApplicationHandler for Game<'_, '_, '_> {
+impl ApplicationHandler for Game<'_, '_> {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.started {
             return;
@@ -1822,7 +1817,7 @@ mod prepare_play_tests {
         // The loader's low-pass (lazer: PlayerLoader.contentIn `lowPassFilter.CutoffTo(1000, 650, OutQuint)`).
         crate::track_fx::loader_filter(osu_lazer::track_audio::LoaderFilter::LowPass { cutoff: 1000, duration: 0.0, easing: osu_ui::Easing::None });
         crate::track_fx::apply(&audio);
-        let mut list = StableMenu::new(&lib);
+        let mut list = StableMenu::new(Arc::clone(&lib));
         let menu_args = args.clone();
         let menu = MenuApp::new(&lib, &mut list, args.mods, &menu_args, None, Some(Rc::clone(&audio)), None);
         let mut kit = Kit::default();
@@ -1910,7 +1905,7 @@ mod prepare_play_tests {
         audio.load_music(sine_wav_3s()).unwrap();
         audio.play();
         assert!((audio.music_progress().unwrap().duration_ms - 3_000.0).abs() < 1.0, "the 3 s preview is installed");
-        let mut list = StableMenu::new(&lib);
+        let mut list = StableMenu::new(Arc::clone(&lib));
         let menu_args = args.clone();
         let menu = MenuApp::new(&lib, &mut list, args.mods, &menu_args, None, Some(Rc::clone(&audio)), None);
         let mut kit = Kit::default();

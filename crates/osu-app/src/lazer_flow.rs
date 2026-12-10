@@ -912,6 +912,20 @@ fn rank_of(name: &str) -> ScoreRank {
     }
 }
 
+/// Whether a mod code is a difficulty override (`AR9.0`, `AR-5.0` with extended limits): a Difficulty Adjust prefix and
+/// then a number, signed or not.
+fn is_override_code(m: &str) -> bool {
+    let Some(rest) = ["CS", "AR", "OD", "HP"].iter().find_map(|&p| m.strip_prefix(p)) else {
+        return false;
+    };
+    let mut chars = rest.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_digit() => true,
+        Some('-' | '+') => chars.next().is_some_and(|c| c.is_ascii_digit()),
+        _ => false,
+    }
+}
+
 /// The mod acronyms a saved play shows: its mod codes without the difficulty overrides (`AR9.0`), and Auto.
 fn acronyms(mods: &[String], auto: bool) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
@@ -919,8 +933,7 @@ fn acronyms(mods: &[String], auto: bool) -> Vec<String> {
         v.push("AT".into());
     }
     for m in mods {
-        let is_override = ["CS", "AR", "OD", "HP"].iter().any(|p| m.starts_with(p) && m[2..].chars().next().is_some_and(|c| c.is_ascii_digit()));
-        if !is_override {
+        if !is_override_code(m) {
             v.push(m.clone());
         }
     }
@@ -1281,6 +1294,9 @@ mod tests {
     #[test]
     fn overrides_are_not_mods_and_auto_leads() {
         let m = acronyms(&["HD".into(), "AR9.0".into(), "DT".into()], true);
+        assert_eq!(m, vec!["AT", "HD", "DT"]);
+        // extended values, above 10 and below 0, are overrides too, never acronyms of their own
+        let m = acronyms(&["HD".into(), "AR10.5".into(), "AR-5.0".into(), "CS10.5".into(), "DT".into()], true);
         assert_eq!(m, vec!["AT", "HD", "DT"]);
     }
 

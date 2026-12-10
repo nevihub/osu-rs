@@ -93,40 +93,10 @@ impl Out {
         self.u32(s.len() as u32);
         self.0.extend_from_slice(s.as_bytes());
     }
-    pub(crate) fn opt_i64(&mut self, v: Option<i64>) {
-        match v {
-            Some(v) => {
-                self.u8(1);
-                self.i64(v);
-            }
-            None => self.u8(0),
-        }
-    }
-    pub(crate) fn opt_u64(&mut self, v: Option<u64>) {
-        match v {
-            Some(v) => {
-                self.u8(1);
-                self.u64(v);
-            }
-            None => self.u8(0),
-        }
-    }
-    pub(crate) fn opt_f64(&mut self, v: Option<f64>) {
-        match v {
-            Some(v) => {
-                self.u8(1);
-                self.f64(v);
-            }
-            None => self.u8(0),
-        }
-    }
-    pub(crate) fn opt_str(&mut self, v: &Option<String>) {
-        match v {
-            Some(s) => {
-                self.u8(1);
-                self.str(s);
-            }
-            None => self.u8(0),
+    pub(crate) fn opt<T>(&mut self, value: Option<T>, write: impl FnOnce(&mut Self, T)) {
+        self.u8(u8::from(value.is_some()));
+        if let Some(value) = value {
+            write(self, value);
         }
     }
 }
@@ -153,8 +123,8 @@ fn encode(stamp: Stamp, l: &Loaded) -> Option<Vec<u8>> {
         o.str(&s.title);
         o.str(&s.artist);
         o.str(&s.creator);
-        o.opt_u64(s.online_id);
-        o.opt_i64(s.date_added_ms);
+        o.opt(s.online_id, Out::u64);
+        o.opt(s.date_added_ms, Out::i64);
         o.str(&s.tags);
         o.str(&s.song_source);
         o.u32(s.user_tags.len() as u32);
@@ -170,10 +140,10 @@ fn encode(stamp: Stamp, l: &Loaded) -> Option<Vec<u8>> {
             o.str(&d.background_file);
             o.f64(d.length_ms);
             o.f64(d.bpm);
-            o.opt_f64(d.star_rating);
-            o.opt_str(&d.md5);
-            o.opt_i64(d.last_played_ms);
-            o.opt_i64(d.preview_time_ms);
+            o.opt(d.star_rating, Out::f64);
+            o.opt(d.md5.as_deref(), Out::str);
+            o.opt(d.last_played_ms, Out::i64);
+            o.opt(d.preview_time_ms, Out::i64);
             o.f32(d.approach_rate);
             o.f32(d.circle_size);
             o.f32(d.overall_difficulty);

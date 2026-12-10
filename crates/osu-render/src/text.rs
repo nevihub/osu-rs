@@ -5,7 +5,7 @@
 
 use crate::slider::IdMap;
 
-const FONT_BYTES: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
+static FONT_BYTES: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
 pub(crate) const ATLAS_SIZE: u32 = 2048;
 /// The top rows of the atlas hold uploaded sprites for good; glyphs are packed below and the glyph area is
 /// reset when it fills up.
@@ -70,7 +70,7 @@ pub(crate) fn make_texture(device: &wgpu::Device, label: &str, width: u32, heigh
     }
 
 /// Parses the bundled font (about 30 ms): can run on any thread.
-pub(crate) fn parse_font() -> Option<fontdue::Font> {
+pub fn parse_font() -> Option<fontdue::Font> {
     fontdue::Font::from_bytes(FONT_BYTES, fontdue::FontSettings::default()).ok()
 }
 

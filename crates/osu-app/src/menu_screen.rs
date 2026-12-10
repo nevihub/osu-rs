@@ -460,9 +460,9 @@ pub(crate) enum OptionsTarget {
     AudioOffset,
 }
 
-pub(crate) struct MenuApp<'r, 's, 'a> {
+pub(crate) struct MenuApp<'r, 's> {
     /// The stable song list (it holds the practice options and the mods overlay).
-    pub(crate) list: &'s mut StableMenu<'a>,
+    pub(crate) list: &'s mut StableMenu,
     /// Which screen is showing, and every move between screens.
     pub(crate) screens: ScreenFlow,
     /// Solo was chosen at this time: the main menu fades out (a fade of the main menu, not a screen of its own).
@@ -566,8 +566,8 @@ pub(crate) struct MenuApp<'r, 's, 'a> {
     cues: Vec<String>,
 }
 
-impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
-    pub(crate) fn new(lib: &'r Arc<Library>, list: &'s mut StableMenu<'a>, base_mods: osu_core::Mods, args: &'r Args, script: Option<Vec<String>>, engine: Option<Rc<AudioEngine>>, early: Option<(osu_render::FontStore, LazerMenu)>) -> Self {
+impl<'r, 's> MenuApp<'r, 's> {
+    pub(crate) fn new(lib: &Arc<Library>, list: &'s mut StableMenu, base_mods: osu_core::Mods, args: &'r Args, script: Option<Vec<String>>, engine: Option<Rc<AudioEngine>>, early: Option<(osu_render::FontStore, LazerMenu)>) -> Self {
         let early_none = early.is_none();
         let now = Instant::now();
         let mut app = MenuApp {
@@ -1656,10 +1656,9 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
     }
 
     /// Swaps in a library reopened after the stable scan: the menu keeps its search, options and selection (by md5);
-    /// the preview and the picture workers read from the new one. `shared` is the same library as `lib`, kept for the
-    /// rest of the run (the menu borrows it for as long as the shell lives).
-    pub(crate) fn swap_library(&mut self, lib: Arc<Library>, shared: &'static Library, model: osu_menu::PreparedModel) {
-        self.list.menu.replace_library_with(shared, model);
+    /// the preview and the picture workers read from the new one.
+    pub(crate) fn swap_library(&mut self, lib: Arc<Library>, model: osu_menu::PreparedModel) {
+        self.list.menu.replace_library_with(Arc::clone(&lib), model);
         self.preview.lib = Arc::clone(&lib);
         let reserved = self.images.slots_reserved;
         self.images = MenuImages::new(Arc::clone(&lib));
@@ -1874,12 +1873,26 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 crate::settings::update(|s| s.song_select_collection_filter = id);
             }
             // the collection dropdown's +/- button changed a membership: save it as osu-rs's own (lazer's realm
-            // write in `addOrRemove` stays offline; its collections are read-only here)
+            // write in `addOrRemove` stays offline; its collections are read-only here). If the write fails the
+            // file still holds the old membership, so the dropdown is put back to what is on disk.
             HostEvent::CollectionToggled(collection) => {
-                crate::own_collections::upsert_and_save(&collection);
+                if let Err(e) = crate::own_collections::upsert_and_save(&collection) {
+                    self.screens.notice = Some(crate::notice::Notice::new(format!("Could not save the collection: {e}")));
+                    if let Some(l) = self.lazer.as_mut() {
+                        l.refresh_collections();
+                    }
+                }
             }
-            // the manage dialog changed a collection: saved as osu-rs's own (lazer's realm stays unwritten)
-            HostEvent::CollectionsChanged(change) => crate::own_collections::apply_change(change),
+            // the manage dialog changed a collection: saved as osu-rs's own (lazer's realm stays unwritten);
+            // a failed write puts the dialog's list back to what is on disk, as above
+            HostEvent::CollectionsChanged(change) => {
+                if let Err(e) = crate::own_collections::apply_change(change) {
+                    self.screens.notice = Some(crate::notice::Notice::new(format!("Could not save the collections: {e}")));
+                    if let Some(l) = self.lazer.as_mut() {
+                        l.refresh_collections();
+                    }
+                }
+            }
             // the star difficulty range slider's bounds changed
             HostEvent::StarBoundsChanged(min, max) => {
                 crate::settings::update(|s| {
@@ -2117,7 +2130,7 @@ fn lap(what: &str, t: &mut Instant) {
     *t = Instant::now();
 }
 
-impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
+impl<'r, 's> MenuApp<'r, 's> {
     fn frame(&mut self) {
         let t0 = Instant::now();
         let gap = (t0 - self.last).as_secs_f64() * 1000.0;
@@ -2657,20 +2670,6 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         }
         if let Some(w) = &self.window {
             w.request_redraw();
-        }
-    }
-}
-
-// hook (options/overlay): what the options panel changes while the menu is up.
-impl MenuApp<'_, '_, '_> {
-    /// The music preview's volumes. (Frame limit and the rest are the window owner's.)
-    pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
-        self.fps_cap = self.args.cap_after_settings(s.fps_cap()).filter(|c| *c > 0.0);
-        if !self.args.mute {
-            self.preview.set_volumes(s.master, s.music);
-        }
-        if let Some(e) = &self.preview.engine {
-            self.fountain_audio.load_for_skin(e, s.skin.as_deref());
         }
     }
 }

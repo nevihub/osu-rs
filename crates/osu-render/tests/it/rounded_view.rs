@@ -73,7 +73,7 @@ fn corner_coverage_matches_lazer() {
         let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../reference/golden/ui-scaling-corners/{mode}.t6500.png"));
         if !golden.exists() {
             eprintln!("SKIPPED: {} is missing (see this file's header)", golden.display());
-            assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "the golden is missing; set OSU_RS_ALLOW_SKIP=1 to skip");
+            assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "the golden is missing; set OSU_RS_ALLOW_SKIP=1 to skip");
             return;
         }
         let lazer = image::open(golden).unwrap().to_rgba8();
@@ -123,7 +123,7 @@ fn fractional_frame_edges_match_lazer() {
     let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui-scaling-frac/Everything.t6500.png");
     if !golden.exists() {
         eprintln!("SKIPPED: {} is missing (see this test's doc)", golden.display());
-        assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "the golden is missing; set OSU_RS_ALLOW_SKIP=1 to skip");
+        assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "the golden is missing; set OSU_RS_ALLOW_SKIP=1 to skip");
         return;
     }
     let lazer = image::open(golden).unwrap().to_rgba8();

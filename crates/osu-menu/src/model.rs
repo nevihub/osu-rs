@@ -311,7 +311,9 @@ pub(crate) struct Group {
 pub struct PreparedModel(pub(crate) Model);
 
 impl PreparedModel {
-    /// Copies the library into compact rows and sorts them in every order.
+    /// Copies the library into compact rows and sorts them in every order. The library is not retained (the
+    /// model owns its copy), so a plain borrow is enough here; callers holding an `Arc<Library>` pass `&lib`
+    /// and rely on deref coercion.
     pub fn new(lib: &Library) -> Self {
         let mut m = Model::new(lib);
         m.warm_orders();

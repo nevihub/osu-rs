@@ -603,6 +603,11 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     }
     let offset_store = OffsetStore::open(OffsetStore::default_path());
     let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
+    let mut replay = match &args.replay {
+        _ if args.auto => Some(crate::autoplay::replay(&map)),
+        Some(p) => Some(load_replay_checked(p, &map, from_menu.then_some(md5.as_str()))?),
+        None => None,
+    };
     let global_ms = args.global_offset.unwrap_or(lazer_offsets.global_ms);
     // lazer: FramedBeatmapClock adds the set's online offset (negated) to the platform and global ones
     let platform_offset_ms = lazer_offsets.platform_ms + lazer_offsets.online_clock_offset(&md5);
@@ -615,7 +620,6 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         offsets.extra_ms,
         offsets.total(rate)
     );
-    // With a loop and no start time, the play starts where the loop does.
     let first = args.start_at.or_else(|| section.a().map(|a| SectionLoop::target(a, lead_in))).map_or(lead_in, |t| t.max(lead_in));
     let audio_first = offsets.audio_time(first, rate);
     // The track is decoded from where the play starts: the first seconds are there when this returns, the rest is
@@ -716,11 +720,6 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         plan_used = Some(plan);
         sounds = Some(player);
     }
-    let mut replay = match &args.replay {
-        _ if args.auto => Some(crate::autoplay::replay(&map)),
-        Some(p) => Some(load_replay_checked(p, &map, from_menu.then_some(md5.as_str()))?),
-        None => None,
-    };
     play_mode.set_replaying(replay.is_some());
     // lazer: ReplayPlayer.load: `ReplayOverlay.SetMessage(new ScrollingMessage(...))`, "Watching <user> play <title> on <date>" (Auto mod: the
     // `ModCreatedUser` "autoplay", played now). The lazer presentation scrolls it (`lazer_replay`); the stable one shows it as a notice.
@@ -2653,6 +2652,7 @@ impl App {
                     attempts: (self.section.attempts > 0).then_some((self.section.attempts, self.section.best.map(|b| b.accuracy))),
                     background: self.background,
                     new_best: self.new_best,
+                    pointer: self.pointer,
                 };
                 let back = crate::screens::back_hit(ui, &v).contains(px, py);
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);

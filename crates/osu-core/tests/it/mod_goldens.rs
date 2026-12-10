@@ -17,7 +17,7 @@ fn nightcore_beats_match_lazer() {
     for map in ["linear", "multi_bpm", "long_hard"] {
         let dump = root.join(format!("reference/golden/mods-proof/ui-nc/{map}.json"));
         let Ok(text) = std::fs::read_to_string(&dump) else {
-            assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "{} is missing", dump.display());
+            assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "{} is missing", dump.display());
             continue;
         };
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -57,14 +57,14 @@ fn nightcore_beats_match_lazer() {
         eprintln!("{map}: {} nightcore beats equal, worst time difference {worst:.1} ms", ours.len());
         checked += 1;
     }
-    assert!(checked > 0 || std::env::var_os("OSU_RS_ALLOW_SKIP").is_some());
+    assert!(checked > 0 || std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"));
 }
 
 #[test]
 fn dotnet_random_matches_the_oracle_streams() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/mod-probe.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
-        assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "{} is missing; run make-golden.ps1 -Stage mods", path.display());
+        assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "{} is missing; run make-golden.ps1 -Stage mods", path.display());
         return;
     };
     // one stream per line: {"seed":0,"doubles":[...]}. The numbers are read with `str::parse` (serde_json's default float reader can

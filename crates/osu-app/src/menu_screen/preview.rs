@@ -36,7 +36,18 @@ pub(super) fn prepare_preview(job: &Job, cancel: &dyn Fn() -> bool) -> Result<(D
     Ok((music, read_ms))
 }
 
-impl MenuApp<'_, '_, '_> {
+impl MenuApp<'_, '_> {
+    /// The music preview's volumes. (Frame limit and the rest are the window owner's.)
+    pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
+        self.fps_cap = self.args.cap_after_settings(s.fps_cap()).filter(|c| *c > 0.0);
+        if !self.args.mute {
+            self.preview.set_volumes(s.master, s.music);
+        }
+        if let Some(e) = &self.preview.engine {
+            self.fountain_audio.load_for_skin(e, s.skin.as_deref());
+        }
+    }
+
     /// Whether the menu's preview holds the sound engine (it does not between `release_audio` and the menu's return).
     pub(crate) fn audio_held(&self) -> bool {
         self.preview.engine.is_some()

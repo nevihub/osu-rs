@@ -474,6 +474,125 @@ fn import_same_file_name_different_set_keeps_both() {
 }
 
 #[test]
+fn identical_osu_with_changed_media_imports_as_a_new_set() {
+    // Regression: de-dup used to compare only the .osu files, so a re-import whose audio,
+    // background, hit sounds or another file changed was silently dropped and the old
+    // media kept. Only an exactly identical extracted tree may reuse the existing folder.
+    fn entries<'a>(osu: &'a [u8], audio: &'a [u8], bg: &'a [u8], hit: Option<&'a [u8]>, extra: Option<(&'a str, &'a [u8])>) -> Vec<(&'a str, Vec<u8>)> {
+        let mut v = vec![("std.osu", osu.to_vec()), ("song.mp3", audio.to_vec()), ("bg.jpg", bg.to_vec())];
+        if let Some(hit) = hit {
+            v.push(("hit.wav", hit.to_vec()));
+        }
+        if let Some((name, data)) = extra {
+            v.push((name, data.to_vec()));
+        }
+        v
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let songs = tmp.path().join("songs");
+    let osu = osu_text(0, "Hard").into_bytes();
+    // Longer than one compare chunk, with only the last byte changed in the variant: a
+    // length or prefix-only check would miss it.
+    let audio: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    let mut audio2 = audio.clone();
+    *audio2.last_mut().unwrap() ^= 0xff;
+    let write_variant = |sub: &str, v: &[(&str, Vec<u8>)]| {
+        let d = tmp.path().join(sub);
+        std::fs::create_dir_all(&d).unwrap();
+        let osz = d.join("same.osz"); // same stem: every variant targets the same folder name
+        write_osz(&osz, v);
+        osz
+    };
+    let folder_count = || std::fs::read_dir(&songs).unwrap().filter(|e| e.as_ref().is_ok_and(|e| e.file_type().is_ok_and(|t| t.is_dir()))).count();
+
+    let mut lib = Library::open(None, &songs).unwrap();
+    let v1 = write_variant("v1", &entries(&osu, &audio, b"bg-v1", Some(b"hit-v1"), None));
+    let id1 = lib.import_osz(&v1).unwrap();
+
+    // Exact duplicates keep the id and add no folder: the same .osz again, and a copy of
+    // it under another path with the same file name.
+    assert_eq!(lib.import_osz(&v1).unwrap(), id1);
+    let v1_copy = write_variant("v1copy", &entries(&osu, &audio, b"bg-v1", Some(b"hit-v1"), None));
+    assert_eq!(lib.import_osz(&v1_copy).unwrap(), id1);
+    assert_eq!((lib.sets().len(), folder_count()), (1, 1));
+
+    // Identical .osu, one media change each: every one is a new set in a new folder, and
+    // the first folder's files are left byte-for-byte alone.
+    let variants = vec![
+        ("audio", entries(&osu, &audio2, b"bg-v1", Some(b"hit-v1"), None)),
+        ("background", entries(&osu, &audio, b"bg-v2", Some(b"hit-v1"), None)),
+        ("hitsound", entries(&osu, &audio, b"bg-v1", Some(b"hit-v2"), None)),
+        ("missing file", entries(&osu, &audio, b"bg-v1", None, None)),
+        ("extra file", entries(&osu, &audio, b"bg-v1", Some(b"hit-v1"), Some(("extra.txt", b"extra".as_slice())))),
+        ("extra directory file", entries(&osu, &audio, b"bg-v1", Some(b"hit-v1"), Some(("sb/layer.txt", b"layer".as_slice())))),
+    ];
+    let mut variant_oszs = Vec::new();
+    let mut variant_ids = vec![id1];
+    for (label, v) in &variants {
+        let osz = write_variant(&format!("v-{label}"), v);
+        let id = lib.import_osz(&osz).unwrap();
+        assert!(!variant_ids.contains(&id), "{label}: must not reuse an existing set");
+        match *label {
+            "audio" => assert_eq!(lib.read_file(id, "song.mp3").unwrap(), audio2),
+            "background" => assert_eq!(lib.read_file(id, "bg.jpg").unwrap(), b"bg-v2"),
+            "hitsound" => assert_eq!(lib.read_file(id, "hit.wav").unwrap(), b"hit-v2"),
+            "missing file" => assert!(matches!(lib.read_file(id, "hit.wav"), Err(LibraryError::FileNotFound { .. }))),
+            "extra file" => assert_eq!(lib.read_file(id, "extra.txt").unwrap(), b"extra"),
+            "extra directory file" => assert_eq!(lib.read_file(id, "sb/layer.txt").unwrap(), b"layer"),
+            _ => unreachable!(),
+        }
+        variant_oszs.push(osz);
+        variant_ids.push(id);
+    }
+    assert_eq!(lib.sets().len(), 1 + variants.len());
+    assert_eq!(folder_count(), 1 + variants.len());
+    assert_eq!(std::fs::read(songs.join("same/song.mp3")).unwrap(), audio, "the existing folder is unchanged");
+    assert_eq!(std::fs::read(songs.join("same/bg.jpg")).unwrap(), b"bg-v1");
+    assert_eq!(lib.read_file(id1, "song.mp3").unwrap(), audio);
+
+    let reopened = Library::open(None, &songs).unwrap();
+    let chosen = osu_library::DifficultyRef { set: variant_ids[1], index: 0 };
+    let restored = reopened.restore_difficulty(&lib, chosen).unwrap();
+    assert_eq!(reopened.read_file(restored.set, "song.mp3").unwrap(), audio2);
+
+    // Re-importing a variant exactly is a duplicate again: same id, no new folder.
+    assert_eq!(lib.import_osz(&v1).unwrap(), id1);
+    assert_eq!(lib.import_osz(&variant_oszs[0]).unwrap(), variant_ids[1]);
+    assert_eq!((lib.sets().len(), folder_count()), (1 + variants.len(), 1 + variants.len()));
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn a_linked_media_file_is_not_an_exact_duplicate() {
+    let dir = tempfile::tempdir().unwrap();
+    let songs = dir.path().join("songs");
+    let osz = dir.path().join("test.osz");
+    write_osz(&osz, &[("std.osu", osu_text(0, "Hard").into_bytes()), ("song.mp3", b"same bytes".to_vec())]);
+    let mut lib = Library::open(None, &songs).unwrap();
+    let original = lib.import_osz(&osz).unwrap();
+    let media = songs.join("test/song.mp3");
+    let outside = dir.path().join("outside.mp3");
+    std::fs::rename(&media, &outside).unwrap();
+    #[cfg(windows)]
+    let link = std::os::windows::fs::symlink_file(&outside, &media);
+    #[cfg(unix)]
+    let link = std::os::unix::fs::symlink(&outside, &media);
+    if let Err(error) = link {
+        #[cfg(windows)]
+        if error.raw_os_error() == Some(1314) {
+            eprintln!("Symlink test requires Windows Developer Mode or the symlink privilege");
+            return;
+        }
+        panic!("could not create test symlink: {error}");
+    }
+    let imported = lib.import_osz(&osz).unwrap();
+    assert_ne!(imported, original);
+    assert_eq!(lib.read_file(imported, "song.mp3").unwrap(), b"same bytes");
+    assert!(std::fs::symlink_metadata(media).unwrap().file_type().is_symlink());
+}
+
+#[test]
 fn imported_difficulty_has_length() {
     let tmp = tempfile::tempdir().unwrap();
     let osz = tmp.path().join("len.osz");

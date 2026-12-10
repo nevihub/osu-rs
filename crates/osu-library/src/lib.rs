@@ -403,6 +403,20 @@ impl Library {
         Some((set, set.difficulties.get(d.index)?))
     }
 
+    /// Resolve a selection in a rebuilt library, preferring the same folder when maps share a hash.
+    pub fn restore_difficulty(&self, old: &Library, selected: DifficultyRef) -> Option<DifficultyRef> {
+        let (old_set, old_diff) = old.difficulty(selected)?;
+        let md5 = old_diff.md5.as_deref()?;
+        let matches = self.sets.iter().enumerate().filter_map(|(set, entry)| {
+            let index = entry.difficulties.iter().position(|d| d.md5.as_deref() == Some(md5))?;
+            Some((DifficultyRef { set: SetId(set), index }, entry))
+        });
+        matches.min_by_key(|(_, entry)| match (&old_set.files, &entry.files) {
+            (SetFiles::Dir { dir: a, .. }, SetFiles::Dir { dir: b, .. }) | (SetFiles::Folder(a), SetFiles::Folder(b)) => a != b,
+            _ => true,
+        }).map(|(id, _)| id)
+    }
+
     fn set_by_id(&self, id: SetId) -> Option<&BeatmapSet> {
         match id.0.checked_sub(THEMED_BASE) {
             Some(i) if i < self.themed.len() => Some(&self.themed[i].set),

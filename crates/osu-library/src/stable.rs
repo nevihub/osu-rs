@@ -337,7 +337,7 @@ fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
         o.str(&r.creator);
         o.str(&r.tags);
         o.str(&r.song_source);
-        o.opt_u64(r.online_id);
+        o.opt(r.online_id, Out::u64);
         o.u32(r.diffs.len() as u32);
         for d in &r.diffs {
             o.str(&d.name);
@@ -345,8 +345,8 @@ fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
             o.str(&d.background_file);
             o.f64(d.length_ms);
             o.f64(d.bpm);
-            o.opt_str(&d.md5);
-            o.opt_i64(d.preview_time_ms);
+            o.opt(d.md5.as_deref(), Out::str);
+            o.opt(d.preview_time_ms, Out::i64);
             o.f32(d.approach_rate);
             o.f32(d.circle_size);
             o.f32(d.overall_difficulty);

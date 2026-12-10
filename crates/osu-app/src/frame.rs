@@ -229,7 +229,7 @@ mod transition_tests {
     fn cinema_hides_playfield_and_hud_like_the_oracle_and_leaves_the_picture_undimmed() {
         let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/mods-proof/ui-cn/linear.json");
         let Ok(text) = std::fs::read_to_string(&golden) else {
-            assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some(), "{} is missing", golden.display());
+            assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "{} is missing", golden.display());
             return;
         };
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();

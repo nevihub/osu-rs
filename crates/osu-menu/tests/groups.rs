@@ -3,6 +3,7 @@
 use osu_library::Library;
 use osu_menu::{Action, Event, GroupMode, Key, ListRow, Menu};
 use std::path::Path;
+use std::sync::Arc;
 
 const DAY: i64 = 86_400_000;
 const NOW: i64 = 1_800_000_000_000;
@@ -11,7 +12,7 @@ const NOW: i64 = 1_800_000_000_000;
 type D = (&'static str, &'static str, f64, f64, f64, Option<i64>);
 type S = (&'static str, &'static str, &'static str, i64, Vec<D>);
 
-fn lib(dir: &Path, sets: &[S], collections: serde_json::Value) -> Library {
+fn lib(dir: &Path, sets: &[S], collections: serde_json::Value) -> Arc<Library> {
     let sets_json: Vec<_> = sets
         .iter()
         .enumerate()
@@ -33,7 +34,7 @@ fn lib(dir: &Path, sets: &[S], collections: serde_json::Value) -> Library {
     let index = serde_json::json!({"schema": 1, "files_root": dir.join("files"), "collections": collections, "sets": sets_json});
     let p = dir.join("index.json");
     std::fs::write(&p, index.to_string()).unwrap();
-    Library::open(Some(&p), &dir.join("songs")).unwrap()
+    Arc::new(Library::open(Some(&p), &dir.join("songs")).unwrap())
 }
 
 fn sets() -> Vec<S> {
@@ -53,7 +54,7 @@ fn rows(m: &Menu) -> Vec<String> {
 fn artist_groups_are_collapsed_but_the_selected_one() {
     let tmp = tempfile::tempdir().unwrap();
     let l = lib(tmp.path(), &sets(), serde_json::json!([]));
-    let mut m = Menu::new(&l);
+    let mut m = Menu::new(Arc::clone(&l));
     m.set_now_ms(NOW);
     m.set_group(GroupMode::Artist);
     // Artists Xu, Yan, Yu, Zed -> X, Y, Z. The selection (Title order: 9lives first) is in X.
@@ -88,7 +89,7 @@ fn artist_groups_are_collapsed_but_the_selected_one() {
 fn clicking_a_header_opens_it() {
     let tmp = tempfile::tempdir().unwrap();
     let l = lib(tmp.path(), &sets(), serde_json::json!([]));
-    let mut m = Menu::new(&l);
+    let mut m = Menu::new(Arc::clone(&l));
     m.set_group(GroupMode::Artist);
     m.handle(Event::Resized { width: 1920, height: 1080 });
     // The third row is the header "Y"; click it where it is drawn.
@@ -101,7 +102,7 @@ fn clicking_a_header_opens_it() {
 fn difficulty_bpm_length_and_title_groups_use_lazer_names() {
     let tmp = tempfile::tempdir().unwrap();
     let l = lib(tmp.path(), &sets(), serde_json::json!([]));
-    let mut m = Menu::new(&l);
+    let mut m = Menu::new(Arc::clone(&l));
     m.set_now_ms(NOW);
     let headers = |m: &Menu| -> Vec<String> { m.list_rows().into_iter().filter(|r| r.header).map(|r| r.title).collect() };
     m.set_group(GroupMode::Difficulty);
@@ -121,7 +122,7 @@ fn collections_group_and_not_in_collection() {
     let tmp = tempfile::tempdir().unwrap();
     let colls = serde_json::json!([{"name": "Practice", "md5s": ["c2", "b1"]}, {"name": "Farm", "md5s": ["a1"]}, {"name": "Gone", "md5s": ["zzz"]}]);
     let l = lib(tmp.path(), &sets(), colls);
-    let mut m = Menu::new(&l);
+    let mut m = Menu::new(Arc::clone(&l));
     m.set_group(GroupMode::Collections);
     let headers: Vec<String> = m.list_rows().into_iter().filter(|r| r.header).map(|r| r.title).collect();
     // The empty collection "Gone" has no header; sets with no collection come last.
@@ -133,7 +134,7 @@ fn collections_group_and_not_in_collection() {
 fn recently_played_groups_by_date_and_never_last() {
     let tmp = tempfile::tempdir().unwrap();
     let l = lib(tmp.path(), &sets(), serde_json::json!([]));
-    let mut m = Menu::new(&l);
+    let mut m = Menu::new(Arc::clone(&l));
     m.set_now_ms(NOW);
     m.set_group(GroupMode::RecentlyPlayed);
     let headers: Vec<String> = m.list_rows().into_iter().filter(|r| r.header).map(|r| r.title).collect();
@@ -146,7 +147,7 @@ fn recently_played_groups_by_date_and_never_last() {
 fn no_grouping_has_no_headers_and_searching_keeps_working() {
     let tmp = tempfile::tempdir().unwrap();
     let l = lib(tmp.path(), &sets(), serde_json::json!([]));
-    let mut m = Menu::new(&l);
+    let mut m = Menu::new(Arc::clone(&l));
     m.set_group(GroupMode::Artist);
     m.handle(Event::Text("bravo".into()));
     assert_eq!(rows(&m), ["#Y+", "Bravo"]);

@@ -236,6 +236,10 @@ pub struct ResultView<'a> {
     pub background: Option<Img>,
     /// This play beat the best score saved before it.
     pub new_best: bool,
+    /// The pointer in the pixels this screen is laid out in (the screens' remapped pointer), for the graph
+    /// tooltip and the skin Retry button's hover. Under `ExcludeOverlays` the hub's pointer is in window pixels
+    /// while the frame is offset, so drawing must not read it.
+    pub pointer: [f32; 2],
 }
 
 pub fn back_rect(v: &View) -> Rect {
@@ -362,7 +366,7 @@ fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVi
             draw_img(scene, *img, [v.x(1840.0 - 100.0 * i as f32), v.y(590.0)], 90.0 * s, WHITE);
         }
     }
-    let [px, py] = crate::hub::pointer();
+    let [px, py] = r.pointer;
     if graph_rect(v).contains(px, py) {
         tooltip(scene, ui, v, r, [px, py]);
     }
@@ -606,7 +610,7 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
         }
     }
     // Retry (this app's own action: R) and Watch replay (no replay is kept, so it only shows).
-    let [px, py] = crate::hub::pointer();
+    let [px, py] = r.pointer;
     let retry_hot = retry_rect(v).contains(px, py);
     if let Some(img) = ui.tex.get("pause-retry").filter(|_| !r.watched) {
         let a = if retry_hot { BUTTON_ALPHA_HOT } else { BUTTON_ALPHA };
@@ -624,7 +628,6 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
     } else {
         draw_back(scene, ui, back_rect(v), v, hover_back);
     }
-    let [px, py] = crate::hub::pointer();
     if graph_hover_rect(v).contains(px, py) {
         tooltip(scene, ui, v, r, [px, py]);
     }

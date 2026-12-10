@@ -17,6 +17,7 @@ use crate::notice::Notice;
 use osu_core::Mods;
 use osu_library::{DifficultyRef, Library};
 use osu_menu::{Action, Event, Menu, PlayOptions, PlayRequest};
+use std::sync::Arc;
 
 /// The screen on show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,14 +380,14 @@ impl ScreenFlow {
 
 /// The stable song list: its menu, and the selection changes the screen has not taken yet. It answers on every screen but the
 /// loader and the play.
-pub struct StableMenu<'a> {
-    pub menu: Menu<'a>,
+pub struct StableMenu {
+    pub menu: Menu,
     /// Selection changes since the screen last took them (for the music preview).
     pub changes: Vec<osu_menu::Selection>,
 }
 
-impl<'a> StableMenu<'a> {
-    pub fn new(lib: &'a Library) -> Self {
+impl StableMenu {
+    pub fn new(lib: Arc<Library>) -> Self {
         StableMenu { menu: Menu::new(lib), changes: Vec::new() }
     }
 

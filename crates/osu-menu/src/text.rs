@@ -1,14 +1,13 @@
 //! Text measuring that matches what `osu-render` draws, and the cuts that keep text inside its box.
 //!
-//! The renderer draws every string with one bundled font (DejaVu Sans Bold) at `round(size)` pixels, each glyph
-//! advancing by the font's advance width, with no kerning. This module measures the same way with the same font bytes.
+//! The renderer draws every string with one bundled font (DejaVu Sans Bold, via
+//! `osu_render::text::parse_font()`) at `round(size)` pixels, each glyph advancing by the font's advance width,
+//! with no kerning. This module measures the same way with the same font bytes.
 //! A character the font has no glyph for would be drawn as an empty box (or nothing), so [`Fonts::clean`] swaps it for
 //! `?` first.
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
-
-const FONT_BYTES: &[u8] = include_bytes!("../../osu-render/assets/DejaVuSans-Bold.ttf");
 
 /// What replaces a character the font cannot draw.
 pub const REPLACEMENT: char = '?';
@@ -33,7 +32,7 @@ impl Fonts {
     }
 
     fn font(font: &OnceCell<fontdue::Font>) -> &fontdue::Font {
-        font.get_or_init(|| fontdue::Font::from_bytes(FONT_BYTES, fontdue::FontSettings::default()).expect("bundled font parses"))
+        font.get_or_init(|| osu_render::text::parse_font().expect("bundled font parses"))
     }
 
     /// The pixel size the renderer will use for a requested size.

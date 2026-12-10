@@ -4,10 +4,11 @@ use osu_library::Library;
 use osu_menu::{Action, Event, Key, Menu, Override, SortMode};
 use osu_render::Scene;
 use std::path::Path;
+use std::sync::Arc;
 
 /// A library with the given sets: (title, artist, creator, [(diff name, stars, bpm, length_ms)]).
 type Diff = (&'static str, f64, f64, f64);
-fn lib_from(sets: &[(String, String, String, Vec<Diff>)], dir: &Path) -> Library {
+fn lib_from(sets: &[(String, String, String, Vec<Diff>)], dir: &Path) -> Arc<Library> {
     let sets_json: Vec<_> = sets
         .iter()
         .enumerate()
@@ -25,10 +26,10 @@ fn lib_from(sets: &[(String, String, String, Vec<Diff>)], dir: &Path) -> Library
     let index = serde_json::json!({"schema": 1, "files_root": dir.join("files"), "set_count": sets.len(), "difficulty_count": 0, "sets": sets_json});
     let p = dir.join("index.json");
     std::fs::write(&p, index.to_string()).unwrap();
-    Library::open(Some(&p), &dir.join("songs")).unwrap()
+    Arc::new(Library::open(Some(&p), &dir.join("songs")).unwrap())
 }
 
-fn small(dir: &Path) -> Library {
+fn small(dir: &Path) -> Arc<Library> {
     let s = |x: &str| x.to_string();
     lib_from(
         &[
@@ -52,7 +53,7 @@ fn sel_title(m: &Menu, lib: &Library) -> String {
 fn keyboard_moves_through_sets_and_difficulties() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = small(tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     // title sort: Alpha, Bravo, Charlie
     assert_eq!(sel_title(&m, &lib), "Alpha");
     let acts = m.handle(Event::Key(Key::Down));
@@ -86,7 +87,7 @@ fn keyboard_moves_through_sets_and_difficulties() {
 fn escape_clears_then_quits_and_enter_plays_with_options() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = small(tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     type_q(&mut m, "bravo");
     assert_eq!(m.result_counts(), (1, 1));
     assert!(m.handle(Event::Key(Key::Escape)).is_empty());
@@ -128,7 +129,7 @@ fn escape_clears_then_quits_and_enter_plays_with_options() {
 fn search_filters_at_once_and_keeps_or_moves_selection() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = small(tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     type_q(&mut m, "mappera");
     assert_eq!(m.result_counts(), (2, 4));
     type_q(&mut m, " hard");
@@ -159,7 +160,7 @@ fn search_filters_at_once_and_keeps_or_moves_selection() {
 fn sort_modes_order_sets() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = small(tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     let first = |m: &mut Menu, mode, rev| {
         m.set_sort(mode, rev);
         m.handle(Event::Key(Key::Home));
@@ -180,12 +181,12 @@ fn sort_modes_order_sets() {
 fn tab_cycles_sort() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = small(tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     m.handle(Event::Key(Key::Tab));
     assert_eq!(m.sort(), SortMode::Artist);
 }
 
-fn big(n: usize, dir: &Path) -> Library {
+fn big(n: usize, dir: &Path) -> Arc<Library> {
     let sets: Vec<_> = (0..n)
         .map(|i| (format!("Song {i:05}"), format!("Artist {}", i % 97), format!("map{}", i % 31), vec![("A", 1.0 + (i % 7) as f64, 150.0, 100_000.0), ("B", 3.0 + (i % 5) as f64, 150.0, 100_000.0)]))
         .collect();
@@ -197,7 +198,7 @@ fn fourteen_thousand_difficulties_build_only_visible_rows() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = big(7000, tmp.path());
     assert_eq!(lib.sets().iter().map(|s| s.difficulties.len()).sum::<usize>(), 14_000);
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     let mut scene = Scene::new();
     for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440)] {
         for step in 0..5 {
@@ -218,7 +219,7 @@ fn fourteen_thousand_difficulties_build_only_visible_rows() {
 fn scroll_limits_and_smoothing() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = big(500, tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     m.handle(Event::Wheel(1000.0)); // up past the top
     assert_eq!(m.scroll_target(), 0.0);
     m.handle(Event::Wheel(-1.0e6)); // down past the end
@@ -252,7 +253,7 @@ fn scroll_limits_and_smoothing() {
 fn clicks_select_and_play() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = small(tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     let mut scene = Scene::new();
     m.build(&mut scene, 1280, 720);
     // Alpha is open (2 difficulties, no row of its own); Bravo is the closed set below them.
@@ -274,7 +275,7 @@ fn undrawable_titles_are_replaced_not_dropped() {
     let tmp = tempfile::tempdir().unwrap();
     let s = |x: &str| x.to_string();
     let lib = lib_from(&[(s("\u{30d1}\u{30ea}x"), s("Ａｒｔ"), s("m"), vec![("d", 3.0, 100.0, 1000.0)])], tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     let mut scene = Scene::new();
     m.build(&mut scene, 1280, 720); // must not panic; the text is cleaned in the painter
     assert!(m.stats().rows_built >= 1);
@@ -284,7 +285,7 @@ fn undrawable_titles_are_replaced_not_dropped() {
 fn resize_keeps_things_inside() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = big(300, tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     m.handle(Event::Key(Key::End));
     for _ in 0..40 {
         m.update(0.016);
@@ -312,7 +313,7 @@ fn ar_filter_reads_headers_in_the_background() {
         std::fs::create_dir_all(&p).unwrap();
         std::fs::write(p.join(&h), format!("[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:{ar}\n")).unwrap();
     }
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     type_q(&mut m, "ar>=9");
     assert_eq!(m.result_counts(), (0, 0));
     assert_eq!(m.scanning(), 2);
@@ -331,7 +332,7 @@ fn ar_filter_reads_headers_in_the_background() {
 fn other_aspect_ratios_build_the_same_content() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = small(tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     let mut scene = Scene::new();
     for overlay in [false, true] {
         m.set_overlay(overlay);
@@ -352,7 +353,7 @@ fn other_aspect_ratios_build_the_same_content() {
 }
 
 /// Sets with a distinct md5 per difficulty, in a library of their own folder.
-fn md5_lib(titles: &[&str], dir: &Path) -> Library {
+fn md5_lib(titles: &[&str], dir: &Path) -> Arc<Library> {
     let sets: Vec<_> = titles
         .iter()
         .enumerate()
@@ -371,7 +372,7 @@ fn md5_lib(titles: &[&str], dir: &Path) -> Library {
     let index = serde_json::json!({"schema": 1, "files_root": dir.join("files"), "set_count": sets.len(), "difficulty_count": 0, "sets": sets});
     let p = dir.join("index.json");
     std::fs::write(&p, index.to_string()).unwrap();
-    Library::open(Some(&p), &dir.join("songs")).unwrap()
+    Arc::new(Library::open(Some(&p), &dir.join("songs")).unwrap())
 }
 
 #[test]
@@ -379,12 +380,12 @@ fn replace_library_keeps_selection_by_md5_search_and_options() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let old = md5_lib(&["Bravo", "Delta"], a.path());
     let new = md5_lib(&["Alpha", "Bravo", "Charlie", "Delta"], b.path());
-    let mut m = Menu::new(&old);
+    let mut m = Menu::new(Arc::clone(&old));
     m.handle(Event::Key(Key::Down));
     m.handle(Event::Key(Key::Right));
     let was = old.difficulty(m.selection().unwrap()).unwrap();
     assert_eq!((was.0.title.as_str(), was.1.name.as_str()), ("Delta", "Hard"));
-    m.replace_library(&new);
+    m.replace_library(Arc::clone(&new));
     let now = new.difficulty(m.selection().unwrap()).unwrap();
     assert_eq!((now.0.title.as_str(), now.1.name.as_str()), ("Delta", "Hard"));
     // The new sets are listed, and the selection number moved, which the app is told about.
@@ -392,9 +393,9 @@ fn replace_library_keeps_selection_by_md5_search_and_options() {
     assert!(acts.iter().any(|a| matches!(a, Action::SelectionChanged(_))), "{acts:?}");
     assert_eq!(m.list_rows().len(), 4);
     // A search stays on after the swap.
-    let mut m2 = Menu::new(&old);
+    let mut m2 = Menu::new(Arc::clone(&old));
     type_q(&mut m2, "bravo");
-    m2.replace_library(&new);
+    m2.replace_library(Arc::clone(&new));
     assert_eq!(m2.list_rows().len(), 1);
     assert_eq!(new.difficulty(m2.selection().unwrap()).unwrap().0.title, "Bravo");
 }
@@ -403,7 +404,7 @@ fn replace_library_keeps_selection_by_md5_search_and_options() {
 fn scan_note_is_drawn_only_when_set() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = small(tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     let mut scene = Scene::new();
     m.build(&mut scene, 1920, 1080);
     let plain = scene.len();
@@ -422,7 +423,7 @@ fn scan_note_is_drawn_only_when_set() {
 fn f2_random_and_f3_beatmap_options() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = small(tmp.path());
-    let mut m = Menu::new(&lib);
+    let mut m = Menu::new(Arc::clone(&lib));
     let mut seen = std::collections::HashSet::new();
     for _ in 0..40 {
         m.handle(Event::Key(Key::F(2)));
@@ -458,8 +459,8 @@ fn stars_that_arrive_later_reach_filter_and_sort() {
     let index = serde_json::json!({"schema": 1, "files_root": tmp.path().join("files"), "set_count": 2, "difficulty_count": 0, "sets": sets});
     let p = tmp.path().join("index.json");
     std::fs::write(&p, index.to_string()).unwrap();
-    let lib = Library::open(Some(&p), &tmp.path().join("songs")).unwrap();
-    let mut m = Menu::new(&lib);
+    let lib = Arc::new(Library::open(Some(&p), &tmp.path().join("songs")).unwrap());
+    let mut m = Menu::new(Arc::clone(&lib));
     type_q(&mut m, "stars>5");
     assert_eq!(m.result_counts(), (0, 0));
     let up = |set: usize, index: usize, md5: &str, stars: f64| StarUpdate { at: DifficultyRef { set: SetId(set), index }, md5: md5.to_string(), stars };

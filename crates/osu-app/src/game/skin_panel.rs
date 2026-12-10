@@ -20,7 +20,7 @@ pub struct State {
     watcher: Option<sb::watch::Watcher>,
 }
 
-impl Game<'_, '_, '_> {
+impl Game<'_, '_> {
     /// Whether the menu is on a screen the window may be open over (not the loader, a play or the results).
     fn skin_screen_ok(&self) -> bool {
         self.play.is_none() && self.pending.is_none() && self.menu.as_ref().is_some_and(|m| sb::open_on(m.screens.screen()))
