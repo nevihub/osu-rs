@@ -266,6 +266,10 @@ pub fn script_input(e: &Value, inputs: &mut Vec<Input>) {
                 inputs.push(Input::MouseButton(b, false));
             }
         }
+        "scroll" => inputs.push(Input::Scroll {
+            delta: v2(e["dx"].as_f64().unwrap_or(0.0) as f32, e["dy"].as_f64().unwrap_or(0.0) as f32),
+            precise: e["precise"].as_bool().unwrap_or(false),
+        }),
         other => panic!("unknown script event type {other}"),
     }
 }

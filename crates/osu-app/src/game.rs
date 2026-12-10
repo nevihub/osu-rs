@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
@@ -650,11 +650,8 @@ impl Game<'_, '_> {
                 true
             }),
             WindowEvent::MouseWheel { delta, .. } => hub::with(|h| {
-                let n = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => *y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-                };
-                h.options.wheel(n);
+                let (delta, _) = crate::scroll_input::from_winit(delta);
+                h.options.wheel(delta.y);
                 h.options.is_open()
             }),
             WindowEvent::KeyboardInput { event: ke, .. } => {

@@ -693,7 +693,6 @@ pub fn panel_input(ev: PanelEvent) -> bool {
 
 /// The window's events for the panel (see `panel_input`); Ctrl+N toggles it. Call after the toolbar and before the screens.
 pub fn route_panel(event: &WindowEvent, mods: winit::keyboard::ModifiersState) -> bool {
-    use winit::event::MouseScrollDelta;
     use winit::keyboard::{KeyCode, PhysicalKey};
     let pointer = crate::hub::pointer();
     match event {
@@ -722,11 +721,8 @@ pub fn route_panel(event: &WindowEvent, mods: winit::keyboard::ModifiersState) -
             panel_input(if *state == ElementState::Pressed { PanelEvent::Down(pointer) } else { PanelEvent::Up(pointer) })
         }
         WindowEvent::MouseWheel { delta, .. } => {
-            let n = match delta {
-                MouseScrollDelta::LineDelta(_, y) => *y,
-                MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-            };
-            panel_input(PanelEvent::Scroll(pointer, n))
+            let (delta, _) = crate::scroll_input::from_winit(delta);
+            panel_input(PanelEvent::Scroll(pointer, delta.y))
         }
         _ => false,
     }

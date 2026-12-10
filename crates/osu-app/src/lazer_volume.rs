@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
-use winit::event::{ElementState, MouseButton as WinMouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton as WinMouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 pub struct LazerVolume {
@@ -201,10 +201,8 @@ pub fn paint(scene: &mut Scene, window: (u32, u32)) {
 pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
     match event {
         WindowEvent::MouseWheel { delta, .. } => {
-            let (n, precise) = match delta {
-                MouseScrollDelta::LineDelta(_, y) => (*y, false),
-                MouseScrollDelta::PixelDelta(p) => (p.y as f32 / 40.0, true),
-            };
+            let (delta, precise) = crate::scroll_input::from_winit(delta);
+            let n = delta.y;
             if n == 0.0 {
                 return false;
             }
@@ -214,7 +212,7 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
                 h.lazer_volume.as_mut().is_some_and(|v| {
                     let over = v.overlay.contains(&v.tree, v2(p[0], p[1]));
                     if over {
-                        v.inputs.push(Input::Scroll { delta: v2(0.0, n), precise });
+                        v.inputs.push(Input::Scroll { delta, precise });
                     }
                     over
                 })

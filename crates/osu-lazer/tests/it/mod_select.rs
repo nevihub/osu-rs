@@ -354,3 +354,33 @@ fn shipped_tree_differs_from_the_oracle_only_by_the_fun_column() {
     assert_eq!(checked, 2, "the frames from 1000 ms on:
 {text}");
 }
+
+/// A touchpad's sideways swipe over the columns moves them sideways: the horizontal
+/// `ColumnScrollContainer` (framework `ScrollContainer.OnScroll`) takes the delta's X when
+/// it has one (`dx = -2`, precisely, the way the framework reports a rightward scroll), and
+/// it still takes a plain wheel's Y the way it always has. Before the fix the window side
+/// dropped `X` (and `precise`) on the floor, so the first of these arrived as nothing at all.
+#[test]
+fn a_sideways_touchpad_swipe_scrolls_the_mod_columns() {
+    use osu_ui::{v2, Input};
+    let Some(mut s) = slice(1920, 1080, &[0.0], serde_json::Value::Null) else { return };
+    s.run(1000.0);
+    let root = find_named(&s.tree, s.tree.root(), "ColumnScrollContainer").expect("the column scroll container");
+    let content = s.tree.node(root).children[0];
+    let at_rest = s.tree.node(content).position.x;
+    // a precise sideways swipe right over the middle of the columns (dx negative is the
+    // framework's "scroll right": its SDL path negates the horizontal axis)
+    s.step_with(1016.0, &[Input::MouseMove(v2(960.0, 500.0)), Input::Scroll { delta: v2(-2.0, 0.0), precise: true }]);
+    for i in 0..125 {
+        s.step_with(1032.0 + i as f64 * 16.0, &[]);
+    }
+    let sideways = s.tree.node(content).position.x;
+    assert!(sideways < at_rest - 100.0, "a sideways swipe moves the columns left: {at_rest} -> {sideways}");
+    // and a plain wheel notch down over the columns still scrolls them the same way (Y fallback)
+    s.step_with(3104.0, &[Input::Scroll { delta: v2(0.0, -1.0), precise: false }]);
+    for i in 0..125 {
+        s.step_with(3120.0 + i as f64 * 16.0, &[]);
+    }
+    let wheeled = s.tree.node(content).position.x;
+    assert!(wheeled < sideways - 40.0, "a wheel notch down scrolls the columns on: {sideways} -> {wheeled}");
+}

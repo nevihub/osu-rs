@@ -165,7 +165,12 @@ impl Stage {
     }
 
     fn scroll(&mut self, notches: f32) {
-        self.inputs.push(Input::Scroll { delta: v2(0.0, notches), precise: false });
+        self.scroll_delta(v2(0.0, notches), false);
+    }
+
+    /// A wheel movement on both axes (a touchpad's sideways swipe included).
+    fn scroll_delta(&mut self, delta: Vec2, precise: bool) {
+        self.inputs.push(Input::Scroll { delta, precise });
     }
 
     fn key(&mut self, key: Key, down: bool) {
@@ -344,6 +349,11 @@ impl LoaderRun {
 
     pub fn scroll(&mut self, notches: f32) {
         self.stage.scroll(notches);
+    }
+
+    /// A wheel movement on both axes (a touchpad's sideways swipe included).
+    pub fn scroll_delta(&mut self, delta: Vec2, precise: bool) {
+        self.stage.scroll_delta(delta, precise);
     }
 
     pub fn key(&mut self, key: Key, down: bool) {
@@ -558,6 +568,11 @@ impl ResultsRun {
 
     pub fn scroll(&mut self, notches: f32) {
         self.stage.scroll(notches);
+    }
+
+    /// A wheel movement on both axes (a touchpad's sideways swipe included).
+    pub fn scroll_delta(&mut self, delta: Vec2, precise: bool) {
+        self.stage.scroll_delta(delta, precise);
     }
 
     pub fn key(&mut self, key: Key, down: bool) {

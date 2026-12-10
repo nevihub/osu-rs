@@ -25,7 +25,7 @@
 use crate::colour::from_hex;
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
 use crate::hud::util::col;
-use crate::results::scroll::{Scroll, ScrollCmd};
+use crate::results::scroll::Scroll;
 use crate::report::Pending;
 use crate::text_box_view::{TextBoxCfg, TextBoxView};
 use crate::text_edit::{EditKey, KeyMods};
@@ -248,11 +248,7 @@ impl BeatmapListingOverlay {
             input.set_handler(
                 scroll.root,
                 Box::new(move |tree, _ctx, ev| match ev.kind {
-                    EventKind::Scroll { delta, precise } => {
-                        let d = if delta.y != 0.0 { delta.y } else { delta.x };
-                        drag.push(ScrollCmd::Wheel { delta: d, precise });
-                        true
-                    }
+                    EventKind::Scroll { delta, precise } => drag.wheel(delta, precise),
                     _ => drag.handle(tree, ev),
                 }),
             );

@@ -52,6 +52,19 @@ pub enum ScrollCmd {
     Absolute { local: f32 },
 }
 
+/// Which part of a wheel delta this container scrolls by, if it takes the event at all.
+/// lazer: osu.Framework/Graphics/Containers/ScrollContainer.cs ScrollContainer.OnScroll
+/// A horizontal container takes `X` when it is not zero and `Y` otherwise (a plain wheel
+/// over the mod columns scrolls them sideways); a vertical one takes `Y`. Inside a parent
+/// scroll container of the other direction, a mostly-horizontal delta is the parent's: a
+/// vertical child hands it back, a horizontal child still takes it (forwards, `Y` included).
+pub fn wheel_delta(horizontal: bool, parent_horizontal: Option<bool>, delta: Vec2) -> Option<f32> {
+    if parent_horizontal.is_some_and(|p| p != horizontal) && !horizontal && delta.x.abs() > delta.y.abs() {
+        return None;
+    }
+    Some(if horizontal && delta.x != 0.0 { delta.x } else { delta.y })
+}
+
 /// The sliding averages of `OnDrag` (`averageDragTime`, `averageDragDelta`, `lastDragTime`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DragTracker {
@@ -210,6 +223,18 @@ impl DragHandle {
     pub fn allow_absolute_scroll(&self, context_menu_types: &[&'static str]) {
         self.flags.allow_absolute.set(true);
         *self.flags.context_menu_types.borrow_mut() = context_menu_types.to_vec();
+    }
+
+    /// `ScrollContainer.OnScroll` for this container: queues the wheel and returns true when
+    /// this container takes it (see [`wheel_delta`]); the caller still decides the alive check.
+    pub fn wheel(&self, delta: Vec2, precise: bool) -> bool {
+        match wheel_delta(self.horizontal, self.flags.parent_horizontal.get(), delta) {
+            Some(delta) => {
+                self.push(ScrollCmd::Wheel { delta, precise });
+                true
+            }
+            None => false,
+        }
     }
 
     fn dim(&self, v: Vec2) -> f32 {
@@ -437,6 +462,22 @@ mod tests {
         apply(&mut s, ScrollCmd::Scrollbar { value: 180.0 });
         assert_eq!(s.target, 300.0);
         assert_eq!(s.current, 300.0);
+    }
+
+    #[test]
+    fn wheel_delta_picks_the_axis_the_framework_picks() {
+        // a horizontal container: X when it has one, the wheel's Y otherwise (the mod columns)
+        assert_eq!(wheel_delta(true, None, v2(-2.0, 3.0)), Some(-2.0));
+        assert_eq!(wheel_delta(true, None, v2(0.0, -1.0)), Some(-1.0));
+        // a vertical container: Y only, a sideways swipe alone moves nothing
+        assert_eq!(wheel_delta(false, None, v2(-2.0, 3.0)), Some(3.0));
+        assert_eq!(wheel_delta(false, None, v2(-2.0, 0.0)), Some(0.0));
+        // in a horizontal parent, a mostly-sideways delta is the parent's, not this vertical child's
+        assert_eq!(wheel_delta(false, Some(true), v2(-2.0, 0.5)), None);
+        assert_eq!(wheel_delta(false, Some(true), v2(-0.5, 2.0)), Some(2.0));
+        // in a vertical parent, a horizontal child still takes every delta (framework: no give-back)
+        assert_eq!(wheel_delta(true, Some(false), v2(-2.0, 0.5)), Some(-2.0));
+        assert_eq!(wheel_delta(true, Some(false), v2(0.0, 2.0)), Some(2.0));
     }
 
     #[test]

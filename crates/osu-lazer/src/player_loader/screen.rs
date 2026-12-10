@@ -255,8 +255,7 @@ impl PlayerLoaderScreen {
                         if tree.node(scroll_content).alive.is_empty() {
                             return false;
                         }
-                        h.push(crate::scroll_drag::ScrollCmd::Wheel { delta: delta.y, precise });
-                        true
+                        h.wheel(delta, precise)
                     }
                     _ => h.handle(tree, e),
                 }),

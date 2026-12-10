@@ -22,7 +22,6 @@ use crate::song_select::menu::{build_menu, MenuParts};
 use crate::song_select::theme::OverlayColourProvider;
 use crate::song_select::ui::*;
 use crate::text_box_view::{play_feedback_sample, TextBoxCfg, TextBoxView};
-use crate::scroll_drag::ScrollCmd;
 use crate::text_edit::{EditKey, Feedback, KeyMods};
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
@@ -293,10 +292,7 @@ impl OsuDropdown {
             input.set_handler(
                 scroll.root,
                 Box::new(move |tree, _ctx, ev| match ev.kind {
-                    EventKind::Scroll { delta, precise } => {
-                        drag.push(ScrollCmd::Wheel { delta: delta.y, precise });
-                        true
-                    }
+                    EventKind::Scroll { delta, precise } => drag.wheel(delta, precise),
                     _ => drag.handle(tree, ev),
                 }),
             );

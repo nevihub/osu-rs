@@ -88,6 +88,7 @@ pub mod replay_source;
 pub mod replays;
 pub mod scores;
 pub mod scaling;
+pub mod scroll_input;
 pub mod screenshot;
 pub mod screens;
 pub mod session;

@@ -109,16 +109,15 @@ impl Scroll {
             input.set_handler(
                 root,
                 Box::new(move |tree, _ctx, e| match e.kind {
-                    // ScrollContainer.OnScroll: a horizontal container takes every scroll event over it while it has children (a vertical
-                    // one's owner decides what the wheel does: the lists differ)
+                    // lazer: osu.Framework/Graphics/Containers/ScrollContainer.cs ScrollContainer.OnScroll: a horizontal
+                    // container takes every scroll event over it while it has children (a vertical one's owner
+                    // decides what the wheel does: the lists differ), X when it has one and Y otherwise
                     EventKind::Scroll { delta, precise } if horizontal => {
                         let alive = tree.node(e.target).children.first().is_some_and(|c| !tree.node(*c).alive.is_empty());
                         if !alive {
                             return false;
                         }
-                        let d = if delta.x != 0.0 { delta.x } else { delta.y };
-                        h.push(ScrollCmd::Wheel { delta: d, precise });
-                        true
+                        h.wheel(delta, precise)
                     }
                     _ => h.handle(tree, e),
                 }),

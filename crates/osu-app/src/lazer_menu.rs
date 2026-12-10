@@ -458,7 +458,12 @@ impl LazerMenu {
     }
 
     pub fn scroll(&mut self, notches: f32) {
-        self.inputs.push(Input::Scroll { delta: v2(0.0, notches), precise: false });
+        self.scroll_delta(v2(0.0, notches), false);
+    }
+
+    /// A wheel movement on both axes (a touchpad's sideways swipe included).
+    pub fn scroll_delta(&mut self, delta: Vec2, precise: bool) {
+        self.inputs.push(Input::Scroll { delta, precise });
     }
 
     pub fn key(&mut self, key: Key, down: bool) {

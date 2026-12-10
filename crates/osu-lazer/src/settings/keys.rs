@@ -15,7 +15,7 @@
 use super::form::*;
 use super::model::{KeyChoice, SettingsModel};
 use crate::hover::{add_hover_sounds, HoverSampleSet};
-use crate::results::scroll::{Scroll, ScrollCmd};
+use crate::results::scroll::Scroll;
 use crate::song_select::ui::*;
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
@@ -375,11 +375,7 @@ pub fn build_key_panel(tree: &mut Tree, input: &mut InputManager, sx: &Sx, paren
         input.set_handler(
             scroll.root,
             Box::new(move |tree, _ctx, ev| match ev.kind {
-                EventKind::Scroll { delta, precise } => {
-                    let d = if delta.y != 0.0 { delta.y } else { delta.x };
-                    drag.push(ScrollCmd::Wheel { delta: d, precise });
-                    true
-                }
+                EventKind::Scroll { delta, precise } => drag.wheel(delta, precise),
                 _ => drag.handle(tree, ev),
             }),
         );

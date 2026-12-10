@@ -30,7 +30,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::keyboard::PhysicalKey;
 use winit::window::Window;
 
@@ -2579,15 +2579,12 @@ impl<'r, 's> MenuApp<'r, 's> {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.flow_active() => {
-                let n = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-                };
+                let (delta, precise) = crate::scroll_input::from_winit(&delta);
                 if let Some(run) = self.flow.loader.as_mut() {
-                    run.scroll(n);
+                    run.scroll_delta(delta, precise);
                 }
                 if let Some(run) = self.flow.results.as_mut() {
-                    run.scroll(n);
+                    run.scroll_delta(delta, precise);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if self.flow_active() => self.flow_key(&event),
@@ -2605,14 +2602,11 @@ impl<'r, 's> MenuApp<'r, 's> {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.main_active() => {
-                let n = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-                };
+                let (delta, precise) = crate::scroll_input::from_winit(&delta);
                 if self.main_idle()
                     && let Some(m) = self.lazer_menu.as_mut()
                 {
-                    m.scroll(n);
+                    m.scroll_delta(delta, precise);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if self.main_active() => self.main_key(&event),
@@ -2646,13 +2640,10 @@ impl<'r, 's> MenuApp<'r, 's> {
                 self.dispatch(Event::Click { x: self.cursor[0], y: self.cursor[1] });
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let n = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-                };
+                let (delta, precise) = crate::scroll_input::from_winit(&delta);
                 match self.lazer.as_mut().filter(|_| lazer_select::wanted() && !self.list.menu.overlay_open()) {
-                    Some(l) => l.host.scroll(n),
-                    None => self.dispatch(Event::Wheel(n)),
+                    Some(l) => l.host.scroll_delta(delta, precise),
+                    None => self.dispatch(Event::Wheel(delta.y)),
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if self.lazer_on() && !self.list.menu.overlay_open() => self.lazer_key(&event),

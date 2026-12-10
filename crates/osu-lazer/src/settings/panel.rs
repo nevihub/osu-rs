@@ -315,11 +315,7 @@ impl SettingsPanel {
             input.set_handler(
                 scroll.root,
                 Box::new(move |tree, _ctx, ev| match ev.kind {
-                    EventKind::Scroll { delta, precise } => {
-                        let d = if delta.y != 0.0 { delta.y } else { delta.x };
-                        drag.push(ScrollCmd::Wheel { delta: d, precise });
-                        true
-                    }
+                    EventKind::Scroll { delta, precise } => drag.wheel(delta, precise),
                     _ => drag.handle(tree, ev),
                 }),
             );

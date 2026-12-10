@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Instant;
-use winit::event::{ElementState, MouseButton as WinMouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton as WinMouseButton, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 pub struct LazerListing {
@@ -239,7 +239,12 @@ impl LazerListing {
     }
 
     pub fn scroll(&mut self, notches: f32) {
-        self.inputs.push(Input::Scroll { delta: v2(0.0, notches), precise: false });
+        self.scroll_delta(v2(0.0, notches), false);
+    }
+
+    /// A wheel movement on both axes (a touchpad's sideways swipe included).
+    pub fn scroll_delta(&mut self, delta: Vec2, precise: bool) {
+        self.inputs.push(Input::Scroll { delta, precise });
     }
 
     /// Escape closes; Backspace and typed text go to the search box.
@@ -537,11 +542,8 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
                 true
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let n = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => *y,
-                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
-                };
-                l.scroll(n);
+                let (delta, precise) = crate::scroll_input::from_winit(delta);
+                l.scroll_delta(delta, precise);
                 true
             }
             WindowEvent::KeyboardInput { event: ke, .. } => {

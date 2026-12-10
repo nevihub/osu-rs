@@ -15,7 +15,6 @@ use super::ui::{black_a, fill_box, font, hex_colour, named, sprite_icon, text, w
 use crate::dropdown_core::{DropState, NavKey};
 use crate::osu_dropdown::swap_in_scroll;
 use crate::results::scroll::Scroll;
-use crate::scroll_drag::ScrollCmd;
 use super::menu::MenuParts;
 use crate::hover::{add_hover_sounds, HoverSampleSet};
 use crate::report::{Pending, PendingEntry, Reporter, SamplePlay};
@@ -837,10 +836,7 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
                 input.set_handler(
                     scroll.root,
                     Box::new(move |tree, _ctx, ev| match ev.kind {
-                        EventKind::Scroll { delta, precise } => {
-                            drag.push(ScrollCmd::Wheel { delta: delta.y, precise });
-                            true
-                        }
+                        EventKind::Scroll { delta, precise } => drag.wheel(delta, precise),
                         _ => drag.handle(tree, ev),
                     }),
                 );

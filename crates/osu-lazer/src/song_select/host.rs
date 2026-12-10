@@ -15,7 +15,7 @@ use super::screen::{Env, ScreenEvent, ScreenKey, SongSelectScreen};
 use super::theme::OverlayColourProvider;
 use super::ui::{Circulars, Glyphs};
 use crate::mod_select::footer::MapInfo;
-use crate::scroll_drag::{DragHandle, ScrollCmd};
+use crate::scroll_drag::DragHandle;
 use crate::tooltip::OsuTooltipContainer;
 use crate::mod_select::layer::{ModsEvent, ModsLayer};
 use crate::mod_select::model::Mod;
@@ -132,10 +132,7 @@ pub fn install_handlers(tree: &mut Tree, input: &mut InputManager, screen: &Song
         scroll,
         Box::new(move |tree, _, ev| match &ev.kind {
             // ScrollContainer.OnScroll
-            EventKind::Scroll { delta, precise } => {
-                drag.push(ScrollCmd::Wheel { delta: delta.y, precise: *precise });
-                true
-            }
+            EventKind::Scroll { delta, precise } => drag.wheel(*delta, *precise),
             _ => drag.handle(tree, ev),
         }),
     );
@@ -615,7 +612,14 @@ impl SongSelectHost {
 
     /// A wheel step in notches, positive up (`MouseScrollRelativeInput`).
     pub fn scroll(&mut self, notches: f32) {
-        self.inputs.push(Input::Scroll { delta: v2(0.0, notches), precise: false });
+        self.scroll_delta(v2(0.0, notches), false);
+    }
+
+    /// A wheel movement on both axes, in notches (`MouseScrollRelativeInput`): a touchpad's
+    /// sideways swipe arrives as `delta.x` and only a horizontal container (the mod columns)
+    /// takes it, a vertical one takes `delta.y` (framework `ScrollContainer.OnScroll`).
+    pub fn scroll_delta(&mut self, delta: Vec2, precise: bool) {
+        self.inputs.push(Input::Scroll { delta, precise });
     }
 
     /// Typed text goes to the search box (`HoldFocus`).
