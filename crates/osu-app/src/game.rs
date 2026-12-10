@@ -1442,10 +1442,17 @@ impl ApplicationHandler for Game<'_, '_> {
         println!("startup: event loop resumed at {:.0} ms", crate::hub::since_start_ms());
         // Hidden until the first frame is on it: a new window is white until something is presented.
         let attrs = Window::default_attributes().with_title("osu-rs").with_window_icon(crate::icon::window_icon()).with_inner_size(size).with_visible(false);
-        // Created already in its final mode (no window first, then a switch). Without a monitor it falls back to
-        // borderless on the default monitor, or a window when that is not asked for either.
+        // Created already in its final mode (no window first, then a switch), except exclusive fullscreen:
+        // DXGI refuses to create a swap chain for a window already in exclusive fullscreen
+        // (`CreateSwapChainForHwnd` returns DXGI_ERROR_INVALID_CALL for every swap effect, format and flag
+        // on the T480s's Intel driver), while a swap chain made borderless resizes into the mode switch.
+        // So a fullscreen window starts borderless, the renderer is made on it, and the exclusive switch
+        // happens below once the swap chain exists. Without a monitor it falls back to borderless on the
+        // default monitor, or a window when that is not asked for either.
+        let enter_exclusive_after = set.display == DisplayMode::Fullscreen;
         let monitor = el.primary_monitor().or_else(|| el.available_monitors().next());
-        let attrs = attrs.with_fullscreen(fullscreen_on_size(set.display, monitor, set.fullscreen_size));
+        let create_fullscreen = if enter_exclusive_after { Some(Fullscreen::Borderless(None)) } else { fullscreen_on_size(set.display, monitor, set.fullscreen_size) };
+        let attrs = attrs.with_fullscreen(create_fullscreen);
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(el, format!("cannot create window: {e}")),
@@ -1464,11 +1471,13 @@ impl ApplicationHandler for Game<'_, '_> {
         // VSync is a swap chain mode: it is chosen here and a change of it waits for the next start.
         let present = if set.frame_limit == FrameLimit::VSync { PresentPreference::Vsync } else { PresentPreference::LowestLatency };
         let cfg = RenderConfig { backend: self.args.backend, present, background, ..Default::default() };
+        let mut fell_back_to_borderless = false;
         let mut r = match pollster::block_on(Renderer::new_for_window(window.clone(), cfg.clone())) {
             Ok(r) => r,
-            // Exclusive fullscreen can make the swap chain refuse (DX12 "Invalid surface"): the same window goes
-            // borderless and the renderer is made again, so the player gets a picture instead of an error.
+            // The swap chain can still refuse (DX12 "Invalid surface"): the same window goes borderless and
+            // the renderer is made again, so the player gets a picture instead of an error.
             Err(e) if set.display == DisplayMode::Fullscreen => {
+                fell_back_to_borderless = true;
                 println!("gfx: exclusive fullscreen failed ({e}); falling back to borderless");
                 set.display = DisplayMode::Borderless;
                 window.set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -1499,11 +1508,13 @@ impl ApplicationHandler for Game<'_, '_> {
                 "renderer_ready_ms": hub::since_start_ms(),
             }),
         );
-        if set.display != DisplayMode::Windowed && window.fullscreen().is_none() {
+        // The deferred exclusive switch (see the window creation above): the swap chain exists now, so the
+        // mode switch resizes it. Skipped when the borderless retry above already ran.
+        if (enter_exclusive_after && !fell_back_to_borderless) || (set.display != DisplayMode::Windowed && window.fullscreen().is_none()) {
             window.set_fullscreen(fullscreen_of(set.display, &window, set.fullscreen_size));
         }
         // The first frame (the screen's own background colour) is presented before the window is shown, so the
-        // window never appears white. The window was created in its final mode, so it never shows at the wrong size.
+        // window never appears white.
         // The marker goes only once a frame really presented.
         if let Ok(s) = r.render(&osu_render::Scene::new()) {
             crate::gpu_guard::startup_frame(s.presented, r.adapter_name(), r.adapter_driver());
