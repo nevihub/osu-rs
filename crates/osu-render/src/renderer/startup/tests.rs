@@ -19,9 +19,10 @@ fn the_safe_present_mode_is_the_guaranteed_one_when_listed() {
 }
 
 #[test]
-fn the_ui_pipeline_thread_never_runs_on_vulkan() {
+fn the_ui_pipeline_thread_never_runs_on_vulkan_or_gl() {
     assert!(ui_pipeline_thread(wgpu::Backend::Dx12, true));
     assert!(!ui_pipeline_thread(wgpu::Backend::Vulkan, true));
+    assert!(!ui_pipeline_thread(wgpu::Backend::Gl, true));
     assert!(!ui_pipeline_thread(wgpu::Backend::Dx12, false));
     assert!(!ui_pipeline_thread(wgpu::Backend::Vulkan, false));
 }

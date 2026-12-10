@@ -381,9 +381,13 @@ fn safe_present_mode(supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     }
 }
 
-/// UI pipelines on a helper thread at start-up, never on Vulkan (Intel's driver died before the first frame, T480s).
+/// UI pipelines on a helper thread at start-up, never on Vulkan (Intel's driver died before the first frame,
+/// T480s) and never on GL: there the helper thread's pipeline compiles hold wgpu's GL context lock while the
+/// frame thread renders, and a frame that needs a pipeline the helper is making (the settings overlay's first
+/// frame on a T14, which fell back to GL) waits on either lock with no way forward when Intel's GL compile stalls. On those backends
+/// the frame thread makes each pipeline itself, on first use, as it already does for Vulkan.
 fn ui_pipeline_thread(backend: wgpu::Backend, window: bool) -> bool {
-    window && backend != wgpu::Backend::Vulkan
+    window && backend != wgpu::Backend::Vulkan && backend != wgpu::Backend::Gl
 }
 
 fn depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::TextureView, Tracked) {
