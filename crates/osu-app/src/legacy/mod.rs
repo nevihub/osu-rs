@@ -18,8 +18,8 @@ pub mod overlay;
 mod skin_tests;
 
 pub use draw::{follow_state, PieceArgs, SpinnerArgs};
-pub use load::{builtin_hud, builtin_of_class, chosen_class, classic_dir, classic_skin, load, load_skins, load_skins_with_map, load_with_map, pick, pick_classic_for_builtin, BuiltinHud, Picked, Selection};
-pub(crate) use load::{menu_background_texture, skin_sound, skin_texture};
+pub use load::{builtin_hud, builtin_of_class, chosen_class, classic_dir, classic_skin, load, load_skins, load_skins_with_map, load_with_map, load_with_map_scope, pick, pick_classic_for_builtin, BuiltinHud, LoadScope, Picked, Selection};
+pub(crate) use load::{menu_background_texture, skin_key, skin_reusable, skin_sound, skin_texture, widen};
 
 use osu_render::{Blend, Color, Scene, SpriteFont, SpriteId};
 
@@ -148,6 +148,8 @@ pub struct Legacy {
     /// Time taken to open the skin and upload its images, in ms.
     pub load_ms: f64,
     pub uploaded: usize,
+    /// Which parts of the legacy skin were uploaded to the renderer's image pages.
+    pub scope: LoadScope,
     /// Every picture this skin put on the renderer; free them with [`Legacy::free`] when the skin is dropped.
     pub images: Vec<SpriteId>,
     /// `LegacySetting.Version` of the skin.

@@ -99,9 +99,10 @@ pub struct JudgementPics {
     pub particle: Option<Texture>,
 }
 
-/// `ISkin.GetTexture` result as a texture; `None` when osu-render cannot take it.
-pub fn texture_of(img: &SkinImage, store: &str) -> Option<Texture> {
-    Texture::from_rgba_leased(&img.name, store, img.rgba.clone(), img.width, img.height, img.scale)
+/// `ISkin.GetTexture` result as a texture; `None` when osu-render cannot take it. Takes the picture by value: its pixels move to the
+/// registry, so a big picture is not copied once more while it loads.
+pub fn texture_of(img: SkinImage, store: &str) -> Option<Texture> {
+    Texture::from_rgba_leased(&img.name, store, img.rgba, img.width, img.height, img.scale)
 }
 
 /// lazer: LegacySkinExtensions.WithMaximumSize: a texture whose display size exceeds `max` is cropped around its centre, per axis
@@ -244,7 +245,7 @@ impl LegacyFieldSkin {
         let store = label;
         // `OsuHitObject.OBJECT_DIMENSIONS * 2`
         let max_object = v2(OBJECT_RADIUS * 4.0, OBJECT_RADIUS * 4.0);
-        let tex = |name: &str, max: Option<Vec2>| src.texture(name).and_then(|i| texture_of(&max.map_or(i.clone(), |m| with_maximum_size(&i, m)), store));
+        let tex = |name: &str, max: Option<Vec2>| src.texture(name).and_then(|i| texture_of(match max { Some(m) => with_maximum_size(&i, m), None => i }, store));
 
         // lazer: LegacyMainCirclePiece.load: the prefix is used when the provider of `hitcircle` has it
         let provider = src.find_provider("hitcircle");
@@ -277,7 +278,7 @@ impl LegacyFieldSkin {
         // `OsuLegacySkinTransformer.MAX_FOLLOW_CIRCLE_AREA_SIZE` and `OBJECT_DIMENSIONS`
         let max_follow = v2(OBJECT_RADIUS * 6.0, OBJECT_RADIUS * 6.0);
         let object_dims = v2(OBJECT_RADIUS * 2.0, OBJECT_RADIUS * 2.0);
-        let crop = |img: &SkinImage, max: Vec2| texture_of(&with_maximum_size(img, max), store);
+        let crop = |img: &SkinImage, max: Vec2| texture_of(with_maximum_size(img, max), store);
         // lazer: OsuSkinComponents.SliderFollowCircle: the first source whose `GetAnimation("sliderfollowcircle", ...)` has anything
         let follow_circle = (0..src.layers())
             .find(|&l| src.frames_in(l, "sliderfollowcircle", "-").is_some() || src.texture_in(l, "sliderfollowcircle").is_some())
@@ -330,13 +331,13 @@ impl LegacyFieldSkin {
         };
         // lazer: OsuLegacySkinTransformer, OsuSkinComponents.Cursor / CursorTrail: the first source with the picture answers, and the
         // pieces then read that source alone; NonPlayfieldSprite and LegacyCursorTrail.load scale the textures' `ScaleAdjust`
-        let magic = |img: &SkinImage| texture_of(img, store).map(|t| with_scale_adjust(&t, STABLE_MAGIC_SCALE_FACTOR));
+        let magic = |img: SkinImage| texture_of(img, store).map(|t| with_scale_adjust(&t, STABLE_MAGIC_SCALE_FACTOR));
         let cursor_layer = src.find_provider("cursor");
         let cursor = CursorPics {
-            cursor: cursor_layer.and_then(|l| src.texture_in(l, "cursor")).and_then(|i| magic(&i)),
-            middle: cursor_layer.and_then(|l| src.texture_in(l, "cursormiddle")).and_then(|i| magic(&i)),
-            trail: src.find_provider("cursortrail").and_then(|l| src.texture_in(l, "cursortrail")).and_then(|i| magic(&i)),
-            particles: src.texture("star2").and_then(|i| magic(&i)),
+            cursor: cursor_layer.and_then(|l| src.texture_in(l, "cursor")).and_then(magic),
+            middle: cursor_layer.and_then(|l| src.texture_in(l, "cursormiddle")).and_then(magic),
+            trail: src.find_provider("cursortrail").and_then(|l| src.texture_in(l, "cursortrail")).and_then(magic),
+            particles: src.texture("star2").and_then(magic),
             disjoint_trail: cursor_layer.is_none_or(|l| src.texture_in(l, "cursormiddle").is_none()),
         };
         Ok(LegacyFieldSkin {
@@ -374,13 +375,13 @@ impl LegacyFieldSkin {
 /// `AnimationFramerate` (1000 / 60 without one).
 pub fn layer_frames(src: &dyn LegacySkinSource, layer: usize, name: &str, sep: &str, max: Vec2, store: &str) -> Option<Frames> {
     if let Some(anim) = src.frames_in(layer, name, sep) {
-        let frames: Vec<Texture> = anim.frames.iter().filter_map(|i| texture_of(&with_maximum_size(i, max), store)).collect();
+        let frames: Vec<Texture> = anim.frames.iter().filter_map(|i| texture_of(with_maximum_size(i, max), store)).collect();
         if !frames.is_empty() {
             return Some(Frames { frames, frame_length_ms: anim.frame_length_ms });
         }
     }
     let img = src.texture_in(layer, name)?;
-    Some(Frames { frames: vec![texture_of(&with_maximum_size(&img, max), store)?], frame_length_ms: 1000.0 / 60.0 })
+    Some(Frames { frames: vec![texture_of(with_maximum_size(&img, max), store)?], frame_length_ms: 1000.0 / 60.0 })
 }
 
 /// lazer: LegacySkinExtensions.GetTextures(animatable: true): the first source with `name-0` or `name`; its numbered frames, else the
@@ -388,11 +389,12 @@ pub fn layer_frames(src: &dyn LegacySkinSource, layer: usize, name: &str, sep: &
 pub fn animation_frames(src: &dyn LegacySkinSource, name: &str, store: &str) -> Option<(Vec<Texture>, f64)> {
     let layer = (0..src.layers()).find(|&l| src.texture_in(l, &format!("{name}-0")).is_some() || src.texture_in(l, name).is_some())?;
     if let Some(anim) = src.animation_in(layer, name) {
-        let frames: Vec<Texture> = anim.frames.iter().filter_map(|i| texture_of(i, store)).collect();
+        let frame_length_ms = anim.frame_length_ms;
+        let frames: Vec<Texture> = anim.frames.into_iter().filter_map(|i| texture_of(i, store)).collect();
         if !frames.is_empty() {
-            return Some((frames, anim.frame_length_ms));
+            return Some((frames, frame_length_ms));
         }
     }
     let img = src.texture_in(layer, name)?;
-    Some((vec![texture_of(&img, store)?], 1000.0 / 60.0))
+    Some((vec![texture_of(img, store)?], 1000.0 / 60.0))
 }

@@ -149,12 +149,13 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let _ = crate::settings::current();
     crate::scaling::update((w, h));
     let (w, h) = r.size();
-    let assets = Assets::load(&mut r);
+    let mut assets = Assets::default();
     let map_skin = loaded
         .set_files
         .as_deref()
         .and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
-    let legacy = match crate::legacy::load_with_map(&mut r, args.skin.as_deref(), map_skin.as_ref())? {
+    let scope = crate::legacy::LoadScope::for_play(crate::settings::presentation(), args.skin.as_deref(), args.replay.is_some() || args.auto);
+    let legacy = match crate::legacy::load_with_map_scope(&mut r, args.skin.as_deref(), map_skin.as_ref(), scope)? {
         crate::legacy::Selection::Legacy(l) => {
             println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
             Some(l)
@@ -226,6 +227,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         _ => None,
     };
+    assets.ensure(&mut r, legacy.is_none() && lazer_field.is_none(), legacy.is_none() && lazer_hud.is_none(), args.extras.blinds);
     // the legacy painter has the Flashlight and Traceable too (see `App::attach_legacy_mods`)
     if lazer_field.is_none() {
         pf.flashlight = args.extras.flashlight.map(crate::legacy_flashlight::LegacyFlashlight::new);

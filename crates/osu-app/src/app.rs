@@ -3036,9 +3036,10 @@ impl App {
                 l.free(r);
             }
             // A map with its own skin gets its own chain (the map's pictures before the user's, `BeatmapSkinProvidingContainer`): the pictures
-            // are loaded for that map and dropped with the next play.
-            let skin_want = skin_key(self.args.skin.as_deref(), self.map_skin.as_deref());
-            if !skin_reusable(kit.skin_for.as_deref(), skin_want.as_deref()) {
+            // are loaded for that map and dropped with the next play. Only the parts the legacy painter draws in this play are uploaded.
+            let scope = crate::legacy::LoadScope::for_play(crate::settings::presentation(), self.args.skin.as_deref(), true);
+            let skin_want = crate::legacy::skin_key(self.args.skin.as_deref(), self.map_skin.as_deref());
+            if !crate::legacy::skin_reusable(kit.skin_for.as_deref(), skin_want.as_deref(), kit.skin.as_ref().and_then(Option::as_ref), scope) {
                 kit.discard_skin();
                 for l in kit.skin_stale.drain(..) {
                     l.free(r);
@@ -3046,7 +3047,7 @@ impl App {
             }
             if kit.skin.is_none() {
                 kit.skin_for = skin_want;
-                match crate::legacy::load_with_map(r, self.args.skin.as_deref(), self.map_skin.as_deref()) {
+                match crate::legacy::load_with_map_scope(r, self.args.skin.as_deref(), self.map_skin.as_deref(), scope) {
                     Ok(crate::legacy::Selection::Legacy(l)) => {
                         println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
                         crate::diag::info("skin_load", format!("{} loaded in {:.0} ms", l.name, l.load_ms));
@@ -3087,6 +3088,7 @@ impl App {
                 self.attach_lazer_hud(kit, r);
                 self.attach_lazer_field(kit, r);
             });
+            crate::legacy::widen(r, &mut self.legacy, crate::legacy::LoadScope { field: self.lazer_field.is_none(), hud: self.lazer_hud.is_none() }, self.args.skin.as_deref(), self.map_skin.as_deref());
             if let Some(mut text) = kit.text_upload.take() && !self.assets.text_loaded() {
                 loop {
                     match text.step(r) {
@@ -3611,19 +3613,6 @@ fn results_due_after(play: bool, result_shown: bool, failed: bool, t: f64, end_m
     play && !result_shown && !failed && since_end_ms(t, end_ms, rate) >= open_ms
 }
 
-/// A cached skin loaded for `loaded_for` still serves a play that wants `want`.
-/// What a loaded skin chain is for: the skin setting, and the map when its own skin is part of the chain.
-fn skin_key(skin: Option<&str>, map: Option<&crate::legacy::beatmap::MapSkin>) -> Option<String> {
-    match map {
-        Some(m) => Some(format!("{} + {}", skin.unwrap_or(""), m.key())),
-        None => skin.map(str::to_string),
-    }
-}
-
-fn skin_reusable(loaded_for: Option<&str>, want: Option<&str>) -> bool {
-    loaded_for == want
-}
-
 /// Whether a play is scorable after an instant restart: the play must have been scorable at the start and still
 /// run at the rate it started with (a practice speed change makes it practice, as `set_rate` does).
 fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
@@ -3632,7 +3621,7 @@ fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
 
 #[cfg(test)]
 mod restart_tests {
-    use super::{beatmap_toggles_differ, fail_sweep_live_at, overlay_retry_key, pause_cooldown_active_at, results_due, results_key, scorable_after_restart, skin_reusable, tick_retry_hold, PlayPhase, ResultsKey, RESULTS_OPEN_MS};
+    use super::{beatmap_toggles_differ, fail_sweep_live_at, overlay_retry_key, pause_cooldown_active_at, results_due, results_key, scorable_after_restart, tick_retry_hold, PlayPhase, ResultsKey, RESULTS_OPEN_MS};
     use std::time::Duration;
     use crate::settings::Controls;
     use winit::keyboard::KeyCode;
@@ -3702,14 +3691,6 @@ mod restart_tests {
         // At 1.5x the same real time is 1.5 times the map time.
         assert!(!results_due(true, false, false, t, end, 1.5));
         assert!(results_due(true, false, false, end + RESULTS_OPEN_MS * 1.5, end, 1.5));
-    }
-
-    #[test]
-    fn cached_skin_is_dropped_when_the_setting_changed() {
-        assert!(skin_reusable(Some("a"), Some("a")));
-        assert!(skin_reusable(None, None));
-        assert!(!skin_reusable(Some("a"), Some("b")));
-        assert!(!skin_reusable(Some("a"), None));
     }
 
     #[test]

@@ -418,10 +418,10 @@ impl UiAtlas {
             );
         };
         upload(0, w, h, &data.rgba);
-        let (mut lw, mut lh) = (w as usize, h as usize);
-        let mut above = data.rgba.clone();
+        // level 1 reads the registry's pixels in place: a copy of a big picture would double the peak memory of its upload
+        let (mut lw, mut lh, mut kept) = (w as usize, h as usize, Vec::new());
         for level in 1..MIP_LEVELS {
-            let (nw, nh) = ((lw / 2).max(1), (lh / 2).max(1));
+            let ((nw, nh), above): (_, &[u8]) = (((lw / 2).max(1), (lh / 2).max(1)), if level == 1 { &data.rgba } else { &kept });
             let mut out = vec![0u8; nw * nh * 4];
             for y in 0..nh {
                 for x in 0..nw {
@@ -433,7 +433,7 @@ impl UiAtlas {
                 }
             }
             upload(level, nw as u32, nh as u32, &out);
-            (lw, lh, above) = (nw, nh, out);
+            (lw, lh, kept) = (nw, nh, out);
         }
         let page = Some(UiPage { _mem: crate::gpu_mem::Tracked::new(crate::gpu_mem::Kind::UiPages, crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS)), size: [w, h], bounds: [0; 4], texture, view, global: STANDALONE, mip_views: Vec::new(), mip_groups: Vec::new(), live: 1 });
         let slot = match self.pages.iter().position(Option::is_none) {

@@ -121,9 +121,10 @@ impl Pic {
     }
 
     /// `ISkin.GetTexture` result as a picture; `None` when osu-render cannot take it at all.
-    pub fn from_image(img: &SkinImage, store: &str) -> Option<Pic> {
-        let tex = Texture::from_rgba_leased(&img.name, store, img.rgba.clone(), img.width, img.height, img.scale)?;
-        Some(Pic { width: img.width, height: img.height, scale: img.scale, name: img.name.clone(), tiles: vec![(tex, img.width, RectF::new(0.0, 0.0, 1.0, 1.0))] })
+    pub fn from_image(img: SkinImage, store: &str) -> Option<Pic> {
+        // the pixels move to the registry: a big picture (a skin's `scorebar-bg`) is not copied once more while it loads
+        let tex = Texture::from_rgba_leased(&img.name, store, img.rgba, img.width, img.height, img.scale)?;
+        Some(Pic { width: img.width, height: img.height, scale: img.scale, name: img.name, tiles: vec![(tex, img.width, RectF::new(0.0, 0.0, 1.0, 1.0))] })
     }
 }
 
@@ -168,7 +169,7 @@ impl LegacyHudSkin {
         let combo_font = LegacyFontStore::build(tree, src, &cfg.combo_prefix, cfg.combo_overlap, 1)?;
         let score_entry_font = LegacyFontStore::build(tree, src, "scoreentry", 1.0, 2)?;
         let store = label;
-        let pic = |name: &str, layer: usize| src.texture_in(layer, name).and_then(|i| Pic::from_image(&i, store));
+        let pic = |name: &str, layer: usize| src.texture_in(layer, name).and_then(|i| Pic::from_image(i, store));
 
         // lazer: LegacyHealthDisplay.load: `var skin = source.FindProvider(s => getTexture(s, "bg") != null)`, every later lookup on it
         let mut health = HealthPics { bg: None, new_style: false, fill_frames: Vec::new(), fill_frame_length_ms: 1000.0 / 60.0, fill_animated: false, marker: None, ki: None, ki_danger: None, ki_danger2: None };
@@ -181,7 +182,7 @@ impl LegacyHudSkin {
                 Some(anim) if !anim.frames.is_empty() => {
                     health.fill_animated = true;
                     health.fill_frame_length_ms = anim.frame_length_ms;
-                    health.fill_frames = anim.frames.iter().filter_map(|i| Pic::from_image(i, store)).collect();
+                    health.fill_frames = anim.frames.into_iter().filter_map(|i| Pic::from_image(i, store)).collect();
                 }
                 _ => health.fill_frames.extend(pic("scorebar-colour", layer)),
             }
@@ -192,7 +193,7 @@ impl LegacyHudSkin {
             }
         }
         // LegacyKeyCounterDisplay.LoadComplete / LegacyKeyCounter.load: `source.GetTexture`, through the whole chain
-        let chain = |name: &str| src.texture(name).and_then(|i| Pic::from_image(&i, store));
+        let chain = |name: &str| src.texture(name).and_then(|i| Pic::from_image(i, store));
         Ok(LegacyHudSkin { score_font, combo_font, score_entry_font, health, key_background: chain("inputoverlay-background"), key: chain("inputoverlay-key"), key_text_colour: cfg.input_overlay_text })
     }
 }
