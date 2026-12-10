@@ -36,7 +36,7 @@
 
 use std::ops::Range;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -241,6 +241,13 @@ pub(crate) struct MusicBuffer {
     /// Readers inside a [`ReadGuard`].
     readers: AtomicU32,
     window: Option<Window>,
+    /// Missing source reads (see [`MusicBuffer::frame`]), counted into the counter bound at install (its own
+    /// until then). The mutex is taken only on a miss, never on the present-chunk path.
+    missing_reads: AtomicU64,
+    /// The engine's counter, bound once at install: the audio thread reads it without a lock.
+    missing_bound: std::sync::OnceLock<Arc<AtomicU64>>,
+    /// A virtual track holds no chunks by design: its reads are silence on purpose, never missing frames.
+    silent_by_design: AtomicBool,
 }
 
 impl Drop for MusicBuffer {
@@ -290,6 +297,9 @@ impl MusicBuffer {
             state: StreamState::new(),
             readers: AtomicU32::new(0),
             window,
+            missing_reads: AtomicU64::new(0),
+            missing_bound: std::sync::OnceLock::new(),
+            silent_by_design: AtomicBool::new(false),
         })
     }
 
@@ -338,7 +348,9 @@ impl MusicBuffer {
         self.chunks.get(i).is_some_and(|c| !c.load(Ordering::Acquire).is_null())
     }
 
-    /// One frame (silence outside the track, in a chunk not there yet, or past the table).
+    /// One frame (silence outside the track, in a chunk not there yet, or past the table). A missing chunk
+    /// counts one missing source read (the resampler's taps read separately, up to four per output frame);
+    /// frames past a present chunk or past the known track end are end padding and do not count.
     #[inline]
     pub fn frame(&self, idx: isize) -> (f32, f32) {
         if idx < 0 {
@@ -348,15 +360,49 @@ impl MusicBuffer {
         let within = idx & (self.chunk_frames() - 1);
         match self.chunk(idx >> self.shift) {
             Some(c) if within * 2 + 1 < c.len() => (c[within * 2], c[within * 2 + 1]),
-            _ => (0.0, 0.0),
+            Some(_) => (0.0, 0.0),
+            None => {
+                self.note_missing(idx);
+                (0.0, 0.0)
+            }
         }
     }
 
     /// Four frames `first..first + 4` as eight interleaved values, when they sit in one finished chunk.
+    ///
+    /// `None` also where the four frames cross a chunk boundary while every frame exists, so a `window4` miss is
+    /// not counted here: every sound-thread caller falls back to [`MusicBuffer::frame`], which counts the frames
+    /// that really are missing (and only those).
     #[inline]
     pub fn window4(&self, first: usize) -> Option<&[f32]> {
         let within = first & (self.chunk_frames() - 1);
         self.chunk(first >> self.shift)?.get(within * 2..within * 2 + 8)
+    }
+
+    /// Source reads asked for so far whose chunk was not there (see [`MusicBuffer::frame`]). Installed
+    /// buffers count into the engine's counter, so this reads the bound counter either way.
+    #[cfg(test)]
+    pub fn missing_reads(&self) -> u64 {
+        self.missing_bound.get().map_or(&self.missing_reads, |c| &**c).load(Ordering::Relaxed)
+    }
+
+    /// Binds this buffer's missing-read counting to the engine's counter (done at install, before the sound
+    /// thread can read the buffer). A buffer that is never installed counts into its own counter.
+    pub fn bind_missing_counter(&self, counter: Arc<AtomicU64>) {
+        let _ = self.missing_bound.set(counter);
+    }
+
+    #[inline]
+    fn note_missing(&self, idx: usize) {
+        if self.silent_by_design.load(Ordering::Relaxed) {
+            return;
+        }
+        // End padding is not missing: a tap past the known track end (the resampler reads a few frames past
+        // the last one, e.g. at a chunk boundary right after the final frame) is silence by design.
+        if self.state.total_frames().is_some_and(|t| idx >= t) {
+            return;
+        }
+        self.missing_bound.get().map_or(&self.missing_reads, |c| &**c).fetch_add(1, Ordering::Relaxed);
     }
 
     /// Frames in the track: exact once done; before that, what the decode has reached.
@@ -707,6 +753,8 @@ pub(crate) fn load_virtual(length_ms: f64, start_ms: f64, max_ms: Option<f64>, s
     // Past the chunk table a real track is dropped too (see `MAX_CHUNKS`).
     let frames = frames.min(MAX_CHUNKS.checked_shl(shift).unwrap_or(usize::MAX));
     let buf = MusicBuffer::new(shift, MAX_CHUNKS, RATE);
+    // No chunk is ever made for a virtual track: its silence is by design, so its reads never count as missing.
+    buf.silent_by_design.store(true, Ordering::Release);
     let start_frame = (start_ms * f64::from(RATE) / 1000.0).round() as usize;
     buf.origin_frame.store(start_frame, Ordering::Release);
     buf.state.finish(frames, None);
@@ -1263,6 +1311,48 @@ mod tests {
         assert!(l.buffer.window4(10).is_none());
         let _g = l.buffer.read_guard();
         assert!(l.buffer.window4(10).is_some());
+    }
+
+    #[test]
+    fn frames_in_a_missing_chunk_count_and_boundary_frames_do_not() {
+        // One chunk of 4 frames (shift 2), 2 slots; only chunk 0 is published, with 3 frames in it.
+        let buf = MusicBuffer::new(2, 2, 48_000);
+        let mut w = ChunkWriter::new(&buf, Some(0));
+        w.write(0, &[1.0, 1.0, 2.0, 2.0, 3.0, 3.0]);
+        w.finish(true);
+        drop(w);
+        let _g = buf.read_guard();
+        assert_eq!(buf.frame(0), (1.0, 1.0));
+        // Past the decoded end of a chunk that is there: track-end padding, not a miss.
+        assert_eq!(buf.frame(3), (0.0, 0.0));
+        assert_eq!(buf.missing_reads(), 0);
+        // A window4 crossing into the missing chunk: the frames that exist still read through `frame`.
+        assert!(buf.window4(2).is_none());
+        assert_eq!(buf.frame(2), (3.0, 3.0));
+        assert_eq!(buf.missing_reads(), 0);
+        // Chunk 1 was never made and the track length is not known yet: each read counts once.
+        assert_eq!(buf.frame(4), (0.0, 0.0));
+        assert_eq!(buf.frame(5), (0.0, 0.0));
+        assert_eq!(buf.missing_reads(), 2);
+        // Before the track is not a miss either.
+        assert_eq!(buf.frame(-1), (0.0, 0.0));
+        assert_eq!(buf.missing_reads(), 2);
+        // Once the track end is known (3 frames), reads past it are end padding even in a missing chunk:
+        // the resampler's taps past the final frame must not count during clean playback.
+        buf.state.finish(3, None);
+        assert_eq!(buf.frame(4), (0.0, 0.0));
+        assert_eq!(buf.frame(100), (0.0, 0.0));
+        assert_eq!(buf.missing_reads(), 2);
+    }
+
+    #[test]
+    fn a_virtual_track_never_counts_missing_reads() {
+        let l = load_virtual(1_000.0, 0.0, None, CHUNK_SHIFT);
+        let _g = l.buffer.read_guard();
+        for i in 0..100 {
+            assert_eq!(l.buffer.frame(i), (0.0, 0.0));
+        }
+        assert_eq!(l.buffer.missing_reads(), 0);
     }
 
     /// Real songs: how long a seek waits for audio outside the window, and the window against the full decode, bit for

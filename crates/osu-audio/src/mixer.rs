@@ -600,6 +600,9 @@ impl Mixer {
         out: &mut [T],
         reported_delay: Duration,
     ) {
+        // One QPC pair brackets the whole callback (its duration is recorded at the end): the callback's own work
+        // is then separable from how late it woke (the gap `record_callback` keeps). Two readings, no allocation.
+        let render_started_qpc = crate::latency::qpc_now();
         let now_ns = self.clock.time.now_ns();
         let channels = self.channels;
         let frame_count = out.len() / channels;
@@ -755,7 +758,11 @@ impl Mixer {
                 rendered_qpc = crate::latency::qpc_now();
             }
             if self.start_voice(t) {
-                self.stats.hits.record(t.stamps, t.queued_qpc, rendered_qpc, reported_delay.as_nanos() as u64);
+                if t.gameplay {
+                    self.stats.hits.record(t.stamps, t.queued_qpc, rendered_qpc, reported_delay.as_nanos() as u64);
+                }
+            } else if t.gameplay {
+                self.stats.hits.note_no_voice_drop();
             }
         }
         for (player, slot) in self.loops.iter_mut().zip(self.loop_bank.slots.iter()) {
@@ -915,6 +922,9 @@ impl Mixer {
         let loops = self.loops.iter().filter(|l| l.is_running()).count();
         self.stats.active_voices.store(self.voices.len() as u32, Ordering::Relaxed);
         self.stats.active_loops.store(loops as u32, Ordering::Relaxed);
+        self.stats
+            .callback_duration
+            .record(crate::latency::qpc_elapsed_ns(render_started_qpc, crate::latency::qpc_now()));
     }
 
     #[cfg(test)]
@@ -1042,7 +1052,7 @@ mod tests {
             m.render(&mut out, Duration::from_millis(5));
             if let Some(ratio) = ratio {
                 for _ in 0..16 {
-                    shared.triggers.push(Trigger { sample: 0, volume: 0.5, balance: 0.0, ratio, stamps: Default::default(), queued_qpc: 0 });
+                    shared.triggers.push(Trigger { sample: 0, volume: 0.5, balance: 0.0, ratio, stamps: Default::default(), queued_qpc: 0, gameplay: true });
                 }
             }
             m.render(&mut out, Duration::from_millis(5));
@@ -1088,7 +1098,7 @@ mod tests {
         tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: vec![0.1; long * 2], frames: long, concurrency: MAX_VOICES }) }).unwrap();
         let mut out = vec![0.0f32; 128 * 2];
         m.render(&mut out, Duration::from_millis(5));
-        shared.triggers.push(Trigger { sample: 0, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0 });
+        shared.triggers.push(Trigger { sample: 0, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay: true });
         for _ in 0..300 {
             m.render(&mut out, Duration::from_millis(5));
         }
@@ -1114,7 +1124,7 @@ mod tests {
         }
         let mut out = vec![0.0f32; 128 * 2];
         m.render(&mut out, Duration::from_millis(5));
-        let play = |sample| shared.triggers.push(Trigger { sample, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0 });
+        let play = |sample| shared.triggers.push(Trigger { sample, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay: true });
         play(1);
         for _ in 0..5 {
             play(0);

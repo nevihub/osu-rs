@@ -16,6 +16,7 @@ mod levels;
 mod mixer;
 mod resample;
 mod riff_fallback;
+mod stats;
 mod stream;
 mod voices;
 #[cfg(target_os = "windows")]
@@ -32,11 +33,12 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use thiserror::Error;
 
 pub use crate::backend::{list_output_device_entries, FakeAudioDevice, FakeDeviceConfig, OutputDevice};
-pub use crate::clock::Clock;
+pub use crate::clock::{CallbackDuration, Clock};
 pub use crate::filter::{FILTER_Q, FILTER_SLOTS, MAX_LOWPASS_CUTOFF, MIN_HIGHPASS_CUTOFF};
 pub use crate::levels::{FFT_SIZE, FREQUENCY_BINS, MusicLevels};
-pub use crate::latency::{HitLatency, HitStamps, PartStats, qpc_freq, qpc_now};
+pub use crate::latency::{HitLatency, HitLatencyBuckets, HitStamps, LATENCY_BUCKET_NS, LATENCY_BUCKETS, PartStats, Percentile, qpc_freq, qpc_now};
 pub use crate::resample::SpeedMode;
+pub use crate::stats::AudioStats;
 pub use crate::voices::{LOOP_FADE_OUT_MS, LOOP_MAX_RATIO, LOOP_MIN_RATIO, MAX_LOOPS};
 
 /// Number of one-shot hit-sound voices that can sound at once. When all are busy, a
@@ -290,48 +292,6 @@ type SampleIds = [AtomicU32; SAMPLE_SLOTS];
 
 fn sample_is_loaded(ids: &SampleIds, id: SampleId) -> bool {
     id.0 != mixer::NOT_WATCHED && ids[id.slot()].load(Ordering::Acquire) == id.0
-}
-
-/// Runtime audio stream statistics.
-#[derive(Clone, Debug)]
-pub struct AudioStats {
-    pub device_name: String,
-    /// Active output backend path (`IAudioClient3` shared, `IAudioClient` shared,
-    /// exclusive, `cpal`, or fake).
-    pub output_path: OutputPath,
-    /// Reason a fallback backend was selected, or `None` when the preferred path opened.
-    pub fallback_reason: Option<String>,
-    pub sample_rate: u32,
-    pub channels: u16,
-    /// Engine/device callback period in frames.
-    pub period_frames: u32,
-    /// Engine/device callback period in milliseconds (`period_frames / sample_rate * 1000`).
-    pub period_ms: f64,
-    /// Endpoint buffer capacity in frames.
-    pub buffer_frames: u32,
-    /// Output delay in milliseconds currently used by the clock.
-    pub output_delay_ms: f64,
-    pub callback_count: u64,
-    pub max_callback_gap_ms: f64,
-    /// Output callbacks that could not fill their buffer in time. Source: see [`Self::underrun_source`].
-    pub underruns: u64,
-    /// Where `underruns` comes from: "backend" (WASAPI shared reported an empty queue at a wake-up) or
-    /// "late callbacks" (no backend report; the mixer counts callbacks that came more than twice their own
-    /// duration after the previous one).
-    pub underrun_source: &'static str,
-    /// Fatal stream error if the output device was lost or stopped unexpectedly.
-    pub stream_error: Option<StreamError>,
-    /// How many times the output was re-opened after a loss (see [`AudioEngine::reopen`]).
-    pub reopen_count: u64,
-    /// Hit-sound voices playing at the end of the last callback (at most 64).
-    pub active_voices: u32,
-    /// Looping sounds running at the end of the last callback.
-    pub active_loops: u32,
-    /// The shared stream bypasses the Windows audio effects (`AUDCLNT_STREAMOPTIONS_RAW`).
-    pub raw_mode: bool,
-    /// `IAudioClient::GetStreamLatency` of the open WASAPI stream, ms (`None` on other paths): what Windows reports
-    /// for the engine, driver and DAC after the buffer (shared), or the hardware path including one buffer (exclusive).
-    pub windows_stream_latency_ms: Option<f64>,
 }
 
 /// Handle to a looping sound started with [`AudioEngine::start_loop`]. Copy it
@@ -930,6 +890,9 @@ impl AudioEngine {
         let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
         self.shared.stats.first_music_ns.store(u64::MAX, Ordering::Release);
+        // Bind the buffer to the engine's missing-read counter before the callback can read it (the command
+        // below is what hands it over); from here its misses count on the engine directly, no harvest needed.
+        music.bind_missing_counter(Arc::clone(&self.shared.stats.missing_source_reads));
         ctrl.push_cmd(Cmd::SetMusic {
             music: Arc::clone(&music),
             epoch,
@@ -1463,14 +1426,16 @@ impl AudioEngine {
     /// (plus the time the current callback needs to finish) before it is mixed, and
     /// then the device's output delay before it is heard.
     pub fn play_sample_with(&self, id: SampleId, volume: f32, balance: f32) -> bool {
-        self.play_sample_timed(id, volume, balance, HitStamps::default())
+        self.play_sample_full(id, volume, balance, 1.0, HitStamps::default(), false)
     }
 
-    /// Like [`play_sample_with`](Self::play_sample_with), for a hit sound a key press caused: `stamps` are the QPC
-    /// readings of the press (see [`HitStamps`]), so the audio latency breakdown ([`hit_latency`](Self::hit_latency))
-    /// can cover it. Costs one QPC read more; allocates nothing.
+    /// Like [`play_sample_with`](Self::play_sample_with), for a gameplay hit sound: the one path the game's
+    /// sound player uses for every hit sound a play makes (a key press's, and autoplay's with zero stamps), so
+    /// these plays are the ones the latency breakdown counts (attempted, recorded, dropped). `stamps` are the
+    /// QPC readings of the press (see [`HitStamps`]), so the breakdown can cover it. Costs one QPC read more;
+    /// allocates nothing.
     pub fn play_sample_timed(&self, id: SampleId, volume: f32, balance: f32, stamps: HitStamps) -> bool {
-        self.play_sample_full(id, volume, balance, 1.0, stamps)
+        self.play_sample_full(id, volume, balance, 1.0, stamps, true)
     }
 
     /// Plays a sample once at a playback frequency `ratio` (1.0 is the file's own pitch; clamped to [`LOOP_MIN_RATIO`]..=
@@ -1479,25 +1444,38 @@ impl AudioEngine {
     /// (the hover and select pitch variations of song select, the menu buttons). Otherwise the same as
     /// [`play_sample_with`](Self::play_sample_with): never allocates, locks or waits, callable from any thread.
     pub fn play_sample_pitched(&self, id: SampleId, volume: f32, balance: f32, ratio: f32) -> bool {
-        self.play_sample_full(id, volume, balance, ratio, HitStamps::default())
+        self.play_sample_full(id, volume, balance, ratio, HitStamps::default(), false)
     }
 
-    fn play_sample_full(&self, id: SampleId, volume: f32, balance: f32, ratio: f32, stamps: HitStamps) -> bool {
+    /// `gameplay` marks a gameplay hit sound (see [`play_sample_timed`](Self::play_sample_timed)): only those
+    /// count as attempted/recorded/dropped in the latency breakdown. Attempted counts loaded plays only (an
+    /// unloaded id is a caller bug, visible as `false` to the caller); a full queue is the drop counted here,
+    /// a voice the callback cannot start is counted there.
+    fn play_sample_full(&self, id: SampleId, volume: f32, balance: f32, ratio: f32, stamps: HitStamps, gameplay: bool) -> bool {
         if !sample_is_loaded(&self.shared.sample_ids, id) {
             return false;
         }
-        self.shared.triggers.push(Trigger {
+        if gameplay {
+            self.shared.stats.hits.note_attempt();
+        }
+        let queued = self.shared.triggers.push(Trigger {
             sample: id.0,
             volume: clean_volume(volume),
             balance: clean_balance(balance),
             ratio: clean_ratio(ratio),
             stamps,
             queued_qpc: qpc_now(),
-        })
+            gameplay,
+        });
+        if !queued && gameplay {
+            self.shared.stats.hits.note_queue_drop();
+        }
+        queued
     }
 
     /// The delay from key press to hit sound, split into input, game, mix and device parts, over every hit sound
-    /// since the engine was made (it survives a re-open of the device). Method and limits: see the `latency` module.
+    /// since the engine was made (it survives a re-open of the device), or since [`reset_hit_latency`](Self::reset_hit_latency).
+    /// Method and limits: see the `latency` module.
     pub fn hit_latency(&self) -> HitLatency {
         self.shared.stats.hits.snapshot()
     }
@@ -1828,63 +1806,6 @@ impl AudioEngine {
         let at = self.shared.stats.first_music_ns.load(Ordering::Acquire);
         (at != u64::MAX).then_some(at)
     }
-
-    /// Returns a snapshot of current device and callback telemetry.
-    pub fn stats(&self) -> AudioStats {
-        let (device_name, output_path, fallback_reason, sample_rate, channels, reopen_count, raw_mode) = {
-            let ctrl = self.lock();
-            (
-                ctrl.info.device_name.clone(),
-                ctrl.info.output_path,
-                ctrl.info.fallback_reason.clone(),
-                ctrl.info.sample_rate,
-                ctrl.info.channels,
-                ctrl.reopen_count,
-                ctrl.info.raw_mode,
-            )
-        };
-        let st = &self.shared.stats;
-        let period_frames = st.period_frames.load(Ordering::Relaxed) as u32;
-        let period_ms = f64::from(period_frames) / f64::from(sample_rate.max(1)) * 1000.0;
-        AudioStats {
-            device_name,
-            output_path,
-            fallback_reason,
-            sample_rate,
-            channels,
-            period_frames,
-            period_ms,
-            buffer_frames: st.buffer_frames.load(Ordering::Relaxed) as u32,
-            output_delay_ms: f64::from_bits(st.output_delay_ms_bits.load(Ordering::Relaxed)),
-            callback_count: st.callback_count.load(Ordering::Relaxed),
-            max_callback_gap_ms: st.max_callback_gap_ns.load(Ordering::Relaxed) as f64
-                / 1_000_000.0,
-            underruns: st.underruns.load(Ordering::Relaxed),
-            underrun_source: if st.backend_reports.load(Ordering::Relaxed) { "backend" } else { "late callbacks" },
-            stream_error: self.shared.error_slot.get(),
-            reopen_count,
-            active_voices: st.active_voices.load(Ordering::Relaxed),
-            active_loops: st.active_loops.load(Ordering::Relaxed),
-            raw_mode,
-            windows_stream_latency_ms: matches!(
-                output_path,
-                OutputPath::WasapiSharedLowLatency | OutputPath::WasapiShared | OutputPath::WasapiExclusive
-            )
-            .then(wasapi_stream_latency_ms)
-            .flatten(),
-        }
-    }
-}
-
-#[cfg(windows)]
-fn wasapi_stream_latency_ms() -> Option<f64> {
-    let us = crate::wasapi::STREAM_LATENCY_US.load(Ordering::Relaxed);
-    (us != u32::MAX).then(|| f64::from(us) / 1000.0)
-}
-
-#[cfg(not(windows))]
-fn wasapi_stream_latency_ms() -> Option<f64> {
-    None
 }
 
 #[cfg(test)]

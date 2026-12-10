@@ -25,7 +25,7 @@
 //! Cost: one QPC read per hit on the game thread, one per callback that starts a voice on the audio thread, and a
 //! few relaxed atomic adds per hit. Nothing allocates after construction; the histograms are fixed arrays.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// QPC readings of a key press the game passes along with a hit sound. A zero reading means "not known".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,9 +91,15 @@ mod imp {
     }
 }
 
+/// Nanoseconds between two QPC readings, never negative (the second callback bracket: see `mixer::Mixer::render`).
+#[inline]
+pub(crate) fn qpc_elapsed_ns(start: i64, end: i64) -> u64 {
+    ticks_to_ns(end - start, qpc_freq())
+}
+
 /// Ticks to nanoseconds, never negative.
 #[inline]
-fn ticks_to_ns(ticks: i64, freq: i64) -> u64 {
+pub(crate) fn ticks_to_ns(ticks: i64, freq: i64) -> u64 {
     (i128::from(ticks.max(0)) * 1_000_000_000 / i128::from(freq.max(1))) as u64
 }
 
@@ -125,31 +131,68 @@ impl Parts {
     }
 }
 
-/// Histogram bucket width, ns (0.1 ms).
-const BUCKET_NS: u64 = 100_000;
+/// Histogram bucket width, ns (0.1 ms). Published so exported bucket counts ([`HitLatencyBuckets`]) can be pooled
+/// exactly across runs and their percentiles recomputed.
+pub const LATENCY_BUCKET_NS: u64 = 100_000;
 /// Buckets: 0 to 200 ms, plus one for everything above.
-const BUCKETS: usize = 2001;
+pub const LATENCY_BUCKETS: usize = 2001;
+const BUCKET_NS: u64 = LATENCY_BUCKET_NS;
+const BUCKETS: usize = LATENCY_BUCKETS;
 
-/// One series: a count, a sum, a maximum and a fixed histogram. One writer (the audio thread), any readers.
-struct Series {
+/// One percentile of a duration distribution: milliseconds, or `Over` when it lands in the histogram's
+/// open-ended last bucket and has no bucket top to report (the maximum would misstate it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Percentile {
+    Ms(f64),
+    Over,
+}
+
+impl Default for Percentile {
+    fn default() -> Self {
+        Self::Ms(0.0)
+    }
+}
+
+impl Percentile {
+    fn of(ms: f64, over: bool) -> Self {
+        if over { Self::Over } else { Self::Ms(ms) }
+    }
+}
+
+/// Summary of a [`Histogram`]: count, mean, nearest-rank p50/p95/p99 and maximum in milliseconds (each reported
+/// as the top of its bucket, never above the maximum).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct HistStats {
+    pub n: u64,
+    pub mean_ms: f64,
+    pub p50: Percentile,
+    pub p95: Percentile,
+    pub p99: Percentile,
+    pub max_ms: f64,
+}
+
+/// One fixed-bucket series: a count, a sum, a maximum and a histogram of `BUCKETS` buckets `BUCKET_NS` wide
+/// (the last bucket open-ended). One writer (the audio thread), any readers; nothing allocates after
+/// construction. Used for the hit-latency parts (0.1 ms buckets) and for callback durations (10 us buckets).
+pub(crate) struct Histogram<const BUCKET_NS: u64, const BUCKETS: usize> {
     n: AtomicU64,
     sum_ns: AtomicU64,
     max_ns: AtomicU64,
-    buckets: Box<[AtomicU32]>,
+    buckets: Box<[AtomicU64]>,
 }
 
-impl Series {
-    fn new() -> Self {
+impl<const BUCKET_NS: u64, const BUCKETS: usize> Histogram<BUCKET_NS, BUCKETS> {
+    pub fn new() -> Self {
         Self {
             n: AtomicU64::new(0),
             sum_ns: AtomicU64::new(0),
             max_ns: AtomicU64::new(0),
-            buckets: (0..BUCKETS).map(|_| AtomicU32::new(0)).collect(),
+            buckets: (0..BUCKETS).map(|_| AtomicU64::new(0)).collect(),
         }
     }
 
     #[inline]
-    fn record(&self, ns: u64) {
+    pub fn record(&self, ns: u64) {
         self.n.fetch_add(1, Ordering::Relaxed);
         self.sum_ns.fetch_add(ns, Ordering::Relaxed);
         self.max_ns.fetch_max(ns, Ordering::Relaxed);
@@ -157,39 +200,94 @@ impl Series {
         self.buckets[b].fetch_add(1, Ordering::Relaxed);
     }
 
-    fn snapshot(&self) -> PartStats {
+    /// Nearest-rank percentiles (`0 < p <= 1`): the reading at rank `ceil(p * n)`, reported as the top of its
+    /// bucket (never above the maximum; the last bucket has no top, reported as the maximum and flagged over).
+    pub fn stats(&self) -> HistStats {
         let n = self.n.load(Ordering::Relaxed);
         if n == 0 {
-            return PartStats::default();
+            return HistStats::default();
         }
         let max_ns = self.max_ns.load(Ordering::Relaxed);
-        let rank = ((n as f64 * 0.99).ceil() as u64).clamp(1, n);
+        let rank = |p: f64| ((n as f64 * p).ceil() as u64).clamp(1, n);
+        let (r50, r95, r99) = (rank(0.50), rank(0.95), rank(0.99));
+        let (mut p50_ns, mut p95_ns, mut p99_ns) = (max_ns, max_ns, max_ns);
+        let (mut done50, mut done95) = (false, false);
+        let (mut p50_over, mut p95_over, mut p99_over) = (false, false, false);
         let mut seen = 0u64;
-        let mut p99_ns = max_ns;
         for (i, b) in self.buckets.iter().enumerate() {
-            seen += u64::from(b.load(Ordering::Relaxed));
-            if seen >= rank {
-                // The top of the bucket, never above the maximum (the last bucket has no top: the maximum).
-                p99_ns = if i == BUCKETS - 1 { max_ns } else { ((i as u64 + 1) * BUCKET_NS).min(max_ns) };
+            seen += b.load(Ordering::Relaxed);
+            if seen < r50 {
+                continue;
+            }
+            // The top of the bucket, never above the maximum (the last bucket has no top: the maximum).
+            let over = i == BUCKETS - 1;
+            let top = if over { max_ns } else { ((i as u64 + 1) * BUCKET_NS).min(max_ns) };
+            if !done50 {
+                p50_ns = top;
+                p50_over = over;
+                done50 = true;
+            }
+            if !done95 && seen >= r95 {
+                p95_ns = top;
+                p95_over = over;
+                done95 = true;
+            }
+            if seen >= r99 {
+                p99_ns = top;
+                p99_over = over;
                 break;
             }
         }
-        PartStats {
+        HistStats {
             n,
             mean_ms: self.sum_ns.load(Ordering::Relaxed) as f64 / n as f64 / 1e6,
-            p99_ms: p99_ns as f64 / 1e6,
+            p50: Percentile::of(p50_ns as f64 / 1e6, p50_over),
+            p95: Percentile::of(p95_ns as f64 / 1e6, p95_over),
+            p99: Percentile::of(p99_ns as f64 / 1e6, p99_over),
             max_ms: max_ns as f64 / 1e6,
+        }
+    }
+
+    /// The bucket counts now (allocates; never on the sound thread). Sum per series across runs to pool them exactly.
+    pub fn buckets_snapshot(&self) -> Vec<u64> {
+        self.buckets.iter().map(|b| b.load(Ordering::Relaxed)).collect()
+    }
+
+    /// Zeroes with swaps, so a record racing the reset lands in either run, never torn.
+    pub fn reset(&self) {
+        self.n.swap(0, Ordering::Relaxed);
+        self.sum_ns.swap(0, Ordering::Relaxed);
+        self.max_ns.swap(0, Ordering::Relaxed);
+        for b in self.buckets.iter() {
+            b.swap(0, Ordering::Relaxed);
         }
     }
 }
 
-/// Mean, 99th percentile and maximum of one part, milliseconds.
+/// The hit-latency series: 0.1 ms buckets over 0-200 ms plus overflow.
+type Series = Histogram<BUCKET_NS, BUCKETS>;
+
+/// Mean, median, 95th and 99th percentiles and maximum of one part, milliseconds (nearest-rank, top of bucket).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PartStats {
     pub n: u64,
     pub mean_ms: f64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
     pub p99_ms: f64,
     pub max_ms: f64,
+}
+
+impl From<HistStats> for PartStats {
+    /// A percentile in the open-ended last bucket reports the maximum (the latency series' long-standing rule;
+    /// callback durations keep [`Percentile::Over`] instead).
+    fn from(s: HistStats) -> Self {
+        let ms = |p: Percentile| match p {
+            Percentile::Ms(v) => v,
+            Percentile::Over => s.max_ms,
+        };
+        Self { n: s.n, mean_ms: s.mean_ms, p50_ms: ms(s.p50), p95_ms: ms(s.p95), p99_ms: ms(s.p99), max_ms: s.max_ms }
+    }
 }
 
 /// The breakdown over every hit sound so far. `input`, `game`, `mix`, `device` and `total` look at the hits a key
@@ -197,10 +295,20 @@ pub struct PartStats {
 /// hit sounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HitLatency {
-    /// Hit sounds the mixer started.
+    /// Hit sounds the mixer started (the ones that reached the recorder).
     pub hits: u64,
     /// Of those, the ones with key press stamps.
     pub keyed: u64,
+    /// Gameplay hit-sound plays handed to [`crate::AudioEngine`] (loaded samples only; metronome, nightcore and
+    /// UI one-shots are not counted): every such play that was queued or dropped. At a quiet moment
+    /// `attempted == hits + dropped_queue_full + dropped_no_voice` (plays still waiting in the trigger queue
+    /// are attempted but not yet recorded or dropped).
+    pub attempted_hitsounds: u64,
+    /// Plays dropped because the trigger queue was full.
+    pub dropped_queue_full: u64,
+    /// Plays dropped in the callback because no voice could start (the sample is unknown or empty by then; the
+    /// voice pool itself replaces its oldest voice, so it never refuses a loaded sample).
+    pub dropped_no_voice: u64,
     pub input: PartStats,
     pub game: PartStats,
     pub mix: PartStats,
@@ -210,11 +318,36 @@ pub struct HitLatency {
     pub device_all: PartStats,
 }
 
+impl HitLatency {
+    /// Plays that never sounded: trigger queue full plus no voice started.
+    pub fn dropped_hitsounds(&self) -> u64 {
+        self.dropped_queue_full.saturating_add(self.dropped_no_voice)
+    }
+}
+
+/// The histogram bucket counts behind a [`HitLatency`], for exact pooling: add two exports bucket by bucket and the
+/// percentiles of the sum are the percentiles of the pooled runs (percentiles themselves cannot be averaged).
+/// Bucket `i` covers `[i * bucket_ns, (i + 1) * bucket_ns)` ns; the last bucket holds everything above the range.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HitLatencyBuckets {
+    pub bucket_ns: u64,
+    pub input: Vec<u64>,
+    pub game: Vec<u64>,
+    pub mix: Vec<u64>,
+    pub device: Vec<u64>,
+    pub total: Vec<u64>,
+    pub mix_all: Vec<u64>,
+    pub device_all: Vec<u64>,
+}
+
 /// Lock-free recorder, written by the audio callback, read by anyone.
 pub(crate) struct LatencyRecorder {
     freq: i64,
     hits: AtomicU64,
     keyed: AtomicU64,
+    attempted: AtomicU64,
+    dropped_queue_full: AtomicU64,
+    dropped_no_voice: AtomicU64,
     input: Series,
     game: Series,
     mix: Series,
@@ -230,6 +363,9 @@ impl LatencyRecorder {
             freq: qpc_freq(),
             hits: AtomicU64::new(0),
             keyed: AtomicU64::new(0),
+            attempted: AtomicU64::new(0),
+            dropped_queue_full: AtomicU64::new(0),
+            dropped_no_voice: AtomicU64::new(0),
             input: Series::new(),
             game: Series::new(),
             mix: Series::new(),
@@ -261,17 +397,69 @@ impl LatencyRecorder {
         }
     }
 
+    /// One loaded one-shot play handed over (game thread, before the queue push).
+    #[inline]
+    pub fn note_attempt(&self) {
+        self.attempted.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A play dropped because the trigger queue was full (game thread).
+    #[inline]
+    pub fn note_queue_drop(&self) {
+        self.dropped_queue_full.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A queued play the callback could not start a voice for (audio thread).
+    #[inline]
+    pub fn note_no_voice_drop(&self) {
+        self.dropped_no_voice.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Starts a new run: zeroes every series and counter. Callable from any thread; a hit recording exactly while
+    /// it runs may land in either run (each counter swaps atomically, so nothing is torn).
+    pub fn reset(&self) {
+        self.hits.swap(0, Ordering::Relaxed);
+        self.keyed.swap(0, Ordering::Relaxed);
+        self.attempted.swap(0, Ordering::Relaxed);
+        self.dropped_queue_full.swap(0, Ordering::Relaxed);
+        self.dropped_no_voice.swap(0, Ordering::Relaxed);
+        self.input.reset();
+        self.game.reset();
+        self.mix.reset();
+        self.device.reset();
+        self.total.reset();
+        self.mix_all.reset();
+        self.device_all.reset();
+    }
+
+    /// The bucket counts now (allocates; never on the sound thread).
+    pub fn buckets_snapshot(&self) -> HitLatencyBuckets {
+        HitLatencyBuckets {
+            bucket_ns: BUCKET_NS,
+            input: self.input.buckets_snapshot(),
+            game: self.game.buckets_snapshot(),
+            mix: self.mix.buckets_snapshot(),
+            device: self.device.buckets_snapshot(),
+            total: self.total.buckets_snapshot(),
+            mix_all: self.mix_all.buckets_snapshot(),
+            device_all: self.device_all.buckets_snapshot(),
+        }
+    }
+
     pub fn snapshot(&self) -> HitLatency {
         HitLatency {
             hits: self.hits.load(Ordering::Relaxed),
             keyed: self.keyed.load(Ordering::Relaxed),
-            input: self.input.snapshot(),
-            game: self.game.snapshot(),
-            mix: self.mix.snapshot(),
-            device: self.device.snapshot(),
-            total: self.total.snapshot(),
-            mix_all: self.mix_all.snapshot(),
-            device_all: self.device_all.snapshot(),
+            attempted_hitsounds: self.attempted.load(Ordering::Relaxed),
+            dropped_queue_full: self.dropped_queue_full.load(Ordering::Relaxed),
+            dropped_no_voice: self.dropped_no_voice.load(Ordering::Relaxed),
+            input: PartStats::from(self.input.stats()),
+            game: PartStats::from(self.game.stats()),
+            mix: PartStats::from(self.mix.stats()),
+            device: PartStats::from(self.device.stats()),
+            total: PartStats::from(self.total.stats()),
+            mix_all: PartStats::from(self.mix_all.stats()),
+            device_all: PartStats::from(self.device_all.stats()),
         }
     }
 }
@@ -333,6 +521,9 @@ mod tests {
         assert!((sum - s.total.mean_ms).abs() < 1e-9, "means add up");
         // Rank 99 of 100 is the 99 ms hit; its bucket tops at 99.0 ms.
         assert!((s.total.p99_ms - 99.0).abs() < 0.11, "{}", s.total.p99_ms);
+        // Nearest-rank p50 is the 50th hit (50.0 ms), p95 the 95th (95.0 ms), each to its bucket top.
+        assert!((s.total.p50_ms - 50.0).abs() < 0.11, "{}", s.total.p50_ms);
+        assert!((s.total.p95_ms - 95.0).abs() < 0.11, "{}", s.total.p95_ms);
         assert_eq!(s.total.max_ms, 100.0);
     }
 
@@ -360,5 +551,29 @@ mod tests {
     #[test]
     fn an_empty_recorder_reads_zero() {
         assert_eq!(LatencyRecorder::new().snapshot(), HitLatency::default());
+    }
+
+    #[test]
+    fn attempts_drops_and_reset_are_counted() {
+        let r = LatencyRecorder::new();
+        r.note_attempt();
+        r.note_attempt();
+        r.note_attempt();
+        r.note_queue_drop();
+        r.note_no_voice_drop();
+        r.record_parts(Parts { input: Some(1_000_000), game: Some(0), mix: 1_000_000, device: 1_000_000 });
+        let s = r.snapshot();
+        assert_eq!((s.attempted_hitsounds, s.hits, s.dropped_queue_full, s.dropped_no_voice), (3, 1, 1, 1));
+        assert_eq!(s.dropped_hitsounds(), 2);
+        // One total of 3.0 ms lands in bucket 30 (3.0 ms / 0.1 ms); the export pools by plain addition.
+        let b = r.buckets_snapshot();
+        assert_eq!(b.bucket_ns, BUCKET_NS);
+        assert_eq!(b.total.len(), BUCKETS);
+        assert_eq!(b.total[30], 1);
+        assert_eq!(b.total.iter().sum::<u64>(), 1);
+        assert_eq!(b.mix_all.iter().sum::<u64>(), 1);
+        r.reset();
+        assert_eq!(r.snapshot(), HitLatency::default());
+        assert_eq!(r.buckets_snapshot().total.iter().sum::<u64>(), 0);
     }
 }

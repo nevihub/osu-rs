@@ -64,6 +64,9 @@ pub(crate) struct Trigger {
     /// Key press stamps the game passed (zero when none) and the QPC reading when the game queued the trigger.
     pub stamps: HitStamps,
     pub queued_qpc: i64,
+    /// A gameplay hit sound (the latency recorder counts these, attempts and drops included). Metronome,
+    /// nightcore and UI one-shots are not gameplay hitsounds and are not counted.
+    pub gameplay: bool,
 }
 
 struct Cell {
@@ -99,6 +102,7 @@ impl TriggerQueue {
                     ratio: 1.0,
                     stamps: HitStamps { input_qpc: 0, seen_qpc: 0 },
                     queued_qpc: 0,
+                    gameplay: false,
                 }),
             })
             .collect();
@@ -470,15 +474,15 @@ mod tests {
     fn trigger_queue_is_fifo_and_bounded() {
         let q = TriggerQueue::new(4);
         for i in 0..4 {
-            assert!(q.push(Trigger { sample: i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0 }));
+            assert!(q.push(Trigger { sample: i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
         }
-        assert!(!q.push(Trigger { sample: 9, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0 }));
+        assert!(!q.push(Trigger { sample: 9, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
         for i in 0..4 {
             assert_eq!(q.pop().unwrap().sample, i);
         }
         assert!(q.pop().is_none());
         for round in 0..20u32 {
-            assert!(q.push(Trigger { sample: round, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0 }));
+            assert!(q.push(Trigger { sample: round, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
             assert_eq!(q.pop().unwrap().sample, round);
         }
     }
@@ -492,7 +496,7 @@ mod tests {
                 let q = Arc::clone(&q);
                 std::thread::spawn(move || {
                     for i in 0..200u32 {
-                        while !q.push(Trigger { sample: p * 1000 + i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0 }) {
+                        while !q.push(Trigger { sample: p * 1000 + i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }) {
                             std::thread::yield_now();
                         }
                     }

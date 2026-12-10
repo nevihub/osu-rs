@@ -6,7 +6,7 @@
 //! worked out four times a second and each frame only draws the finished lines; the overlay times its own
 //! drawing (`own_ms`, kept for diagnostics but not shown) so the cost is a measured number.
 
-use osu_audio::HitLatency;
+use osu_audio::{CallbackDuration, HitLatency};
 use osu_render::{Align, Scene};
 use std::time::Instant;
 
@@ -42,6 +42,10 @@ pub struct AudioSample {
     pub underruns: Option<u64>,
     /// The sound output in use: shared or exclusive (`AudioStats::output_path`), `None` when not known.
     pub exclusive: Option<bool>,
+    /// How long the callbacks took (p50/p95/max shown), when the audio crate says (`None`: it does not).
+    pub callback_duration: Option<CallbackDuration>,
+    /// Source reads the callback missed (`AudioStats::missing_source_reads`), when known.
+    pub missing_source_reads: Option<u64>,
 }
 
 pub struct StatsOverlay {
@@ -295,6 +299,8 @@ impl StatsOverlay {
                 lines.push(("  jitter", format!("{:.2} ms", self.drift_worst)));
                 lines.push(("Sound voices", a.voices.map_or("n/a".into(), |v| v.to_string())));
                 lines.push(("audio: underruns", a.underruns.map_or("n/a".into(), |v| v.to_string())));
+                lines.push(("Callback p50/p95/max", a.callback_duration.map_or("n/a".into(), |d| format!("{} / {} / {:.3} ms", crate::latency_view::pct_ms(d.p50), crate::latency_view::pct_ms(d.p95), d.max_ms))));
+                lines.push(("Missing source reads", a.missing_source_reads.map_or("n/a".into(), |v| v.to_string())));
             }
             None => {
                 lines.push(("Audio delay / period", "-".into()));
@@ -302,6 +308,8 @@ impl StatsOverlay {
                 lines.push(("  jitter", "-".into()));
                 lines.push(("Sound voices", "-".into()));
                 lines.push(("audio: underruns", "-".into()));
+                lines.push(("Callback p50/p95/max", "-".into()));
+                lines.push(("Missing source reads", "-".into()));
             }
         }
         // The audio latency, key press to hit sound.
@@ -605,7 +613,7 @@ mod tests {
     fn drift_ignores_seeks_and_measures_a_steady_clock() {
         let mut o = StatsOverlay::default();
         o.toggle();
-        let a = |clock_ms: f64| AudioSample { output_delay_ms: 9.0, period_ms: 3.0, clock_ms, rate: 1.0, playing: true, voices: None, underruns: None, exclusive: None };
+        let a = |clock_ms: f64| AudioSample { output_delay_ms: 9.0, period_ms: 3.0, clock_ms, rate: 1.0, playing: true, voices: None, underruns: None, exclusive: None, callback_duration: None, missing_source_reads: None };
         o.audio(a(0.0));
         std::thread::sleep(Duration::from_millis(20));
         o.audio(a(20.0));

@@ -858,11 +858,18 @@ fn hit_latency_splits_a_keyed_hit_into_input_game_mix_and_device() {
         dev.step();
         render(&mut dev, 5_000);
     }
-    // And one hit nobody pressed a key for.
-    engine.play_sample_with(id, 1.0, 0.0);
+    // And one hit nobody pressed a key for: autoplay's shape (the timed path with zero stamps) still counts
+    // as a gameplay hit sound, in the all-hits series but not the keyed parts.
+    assert!(engine.play_sample_timed(id, 1.0, 0.0, HitStamps::default()));
     dev.step();
     let h = engine.hit_latency();
     assert_eq!((h.hits, h.keyed), (51, 50));
+    assert_eq!((h.attempted_hitsounds, h.dropped_hitsounds()), (51, 0));
+    // A plain one-shot (the metronome/UI shape) is not a gameplay hit sound: it neither attempts nor records.
+    assert!(engine.play_sample_with(id, 1.0, 0.0));
+    dev.step();
+    let h = engine.hit_latency();
+    assert_eq!((h.hits, h.attempted_hitsounds), (51, 51));
     // input is exactly seen - input: 2.5 ms (to the tick).
     assert!((h.input.mean_ms - 2.5).abs() < 0.001 && (h.input.max_ms - 2.5).abs() < 0.001, "{h:?}");
     // game: from `seen` 1.5 ms ago to the push, at least 1.5 ms.

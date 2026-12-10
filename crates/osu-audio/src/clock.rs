@@ -342,6 +342,30 @@ const _: () = {
     let _ = check;
 };
 
+/// Callback-duration histogram bucket width, ns (10 µs: a callback that renders a 128-frame block takes tens of
+/// microseconds, so the hit-latency recorder's 0.1 ms buckets could not separate p50 from p95).
+pub(crate) const CALLBACK_BUCKET_NS: u64 = 10_000;
+/// Buckets: 0 to 20 ms, plus one for everything above (a callback slower than its whole period lands there).
+pub(crate) const CALLBACK_BUCKETS: usize = 2001;
+
+/// How long the audio callbacks themselves took: count, mean, median, p95, p99 and maximum (one QPC pair around
+/// `Mixer::render`, see `mixer.rs`; wake-up lateness is the separate callback gap). Cumulative since engine start.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CallbackDuration {
+    pub n: u64,
+    pub mean_ms: f64,
+    pub p50: crate::latency::Percentile,
+    pub p95: crate::latency::Percentile,
+    pub p99: crate::latency::Percentile,
+    pub max_ms: f64,
+}
+
+impl From<crate::latency::HistStats> for CallbackDuration {
+    fn from(s: crate::latency::HistStats) -> Self {
+        Self { n: s.n, mean_ms: s.mean_ms, p50: s.p50, p95: s.p95, p99: s.p99, max_ms: s.max_ms }
+    }
+}
+
 /// Shared lock-free telemetry written by the audio callback and read by `AudioEngine::stats()`.
 pub(crate) struct StatsShared {
     pub buffer_frames: AtomicU64,
@@ -371,6 +395,11 @@ pub(crate) struct StatsShared {
     pub sample_levels: crate::levels::LevelRing,
     /// The sample id whose voice is tapped (`mixer::NOT_WATCHED`: none).
     pub watched_sample: AtomicU32,
+    /// How long each callback took (one QPC pair around `Mixer::render`).
+    pub callback_duration: crate::latency::Histogram<CALLBACK_BUCKET_NS, CALLBACK_BUCKETS>,
+    /// Source reads the callback asked for that were not decoded yet (silence was played instead). Every music
+    /// buffer is bound to this counter at install; see `stream.rs`.
+    pub missing_source_reads: Arc<AtomicU64>,
 }
 
 impl StatsShared {
@@ -392,6 +421,8 @@ impl StatsShared {
             levels: crate::levels::LevelRing::new(),
             sample_levels: crate::levels::LevelRing::new(),
             watched_sample: AtomicU32::new(crate::mixer::NOT_WATCHED),
+            callback_duration: crate::latency::Histogram::new(),
+            missing_source_reads: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -529,6 +560,42 @@ mod tests {
             min_seen >= 5_000.0,
             "negative dt observed during concurrent snapshot update: min_seen = {min_seen}"
         );
+    }
+
+    #[test]
+    fn callback_duration_histogram_reports_p50_p95_and_max() {
+        use crate::latency::Percentile;
+        let h = crate::latency::Histogram::<CALLBACK_BUCKET_NS, CALLBACK_BUCKETS>::new();
+        // 100 callbacks: 10 µs, 20 µs, ..., 1000 µs (1 ms) in 10 µs steps.
+        for k in 1..=100u64 {
+            h.record(k * 10_000);
+        }
+        let s = CallbackDuration::from(h.stats());
+        assert_eq!(s.n, 100);
+        assert!((s.mean_ms - 0.505).abs() < 1e-9, "{}", s.mean_ms);
+        // Nearest-rank p50 is the 50th callback (500 µs) reported at the top of its 10 µs bucket.
+        assert!(matches!(s.p50, Percentile::Ms(v) if (v - 0.51).abs() < 0.011), "{:?}", s.p50);
+        assert!(matches!(s.p95, Percentile::Ms(v) if (v - 0.96).abs() < 0.011), "{:?}", s.p95);
+        assert!(matches!(s.p99, Percentile::Ms(v) if (v - 1.0).abs() < 0.011), "{:?}", s.p99);
+        assert_eq!(s.max_ms, 1.0);
+        // One 50 ms callback lands in the overflow bucket and is the maximum; rank 100 of 101 is still the
+        // 1 ms callback, so p99 stays a value (only the maximum sees the overflow).
+        h.record(50_000_000);
+        let s = CallbackDuration::from(h.stats());
+        assert_eq!((s.n, s.max_ms), (101, 50.0));
+        assert!(matches!(s.p99, Percentile::Ms(v) if v < 2.0), "{:?}", s.p99);
+
+        // A percentile whose rank lands in the open-ended bucket (here: every callback at 25 ms) is `Over`,
+        // never the maximum dressed up as a value.
+        let h = crate::latency::Histogram::<CALLBACK_BUCKET_NS, CALLBACK_BUCKETS>::new();
+        for _ in 0..100 {
+            h.record(25_000_000);
+        }
+        let s = CallbackDuration::from(h.stats());
+        assert_eq!(s.p50, Percentile::Over);
+        assert_eq!(s.p95, Percentile::Over);
+        assert_eq!(s.p99, Percentile::Over);
+        assert_eq!(s.max_ms, 25.0);
     }
 
     #[test]

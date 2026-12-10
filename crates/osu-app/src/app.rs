@@ -617,6 +617,9 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let switch_exclusive = args.exclusive_in_play && !args.exclusive;
     if !defer_music {
         crate::session::reset_engine(&audio, &settings);
+        // The hit-latency breakdown and its attempt/drop counts cover this play only (the engine is shared with
+        // the menu preview, whose hits would otherwise pool into the play's numbers).
+        audio.reset_hit_latency();
         // "Exclusive audio output" is for play only: the device switches now (the menus stay shared).
         if switch_exclusive {
             let t = Instant::now();
@@ -1133,6 +1136,9 @@ impl App {
         // tap must still judge at the virtual position. Segments that left relative play (pause, fail,
         // results) already handed off and reset, so a retry from those reseeds from the handed-off OS cursor.
         self.judge.reset();
+        // Quick Retry is a new attempt in the same play segment: its hit-latency numbers start from zero,
+        // like a fresh play's (see `new_play`).
+        self.audio.reset_hit_latency();
         if let Some(beats) = self.beats.as_mut() {
             beats.restart();
         }
@@ -2786,24 +2792,7 @@ impl App {
         }
         print_audio_output(&self.audio, "audio output");
         let a = self.audio.stats();
-        println!(
-            "audio: callbacks {}, max callback gap {:.2} ms, buffer {} frames, re-opened {} times",
-            a.callback_count, a.max_callback_gap_ms, a.buffer_frames, s.audio_reopens
-        );
-        println!("audio: underruns {} (source: {})", a.underruns, a.underrun_source);
-        let hl = self.audio.hit_latency();
-        if hl.keyed > 0 {
-            for (label, value) in crate::latency_view::overlay_rows(&hl) {
-                println!("{label}: {value}");
-            }
-            println!("  (device = Windows-reported; speakers/headphones not included)");
-            println!(
-                "  device: Windows stream latency {} ms, period {:.2} ms, buffer {:.2} ms",
-                a.windows_stream_latency_ms.map_or("n/a".to_string(), |v| format!("{v:.2}")),
-                a.period_ms,
-                f64::from(a.buffer_frames) / f64::from(a.sample_rate.max(1)) * 1000.0
-            );
-        }
+        crate::latency_view::print_summary(&a, &self.audio.hit_latency(), s.audio_reopens);
         println!(
             "practice: {} loop jumps, {} section attempts, {} pitch mode switches, failed {}",
             s.loop_jumps,
@@ -2845,23 +2834,8 @@ impl App {
         m.insert("load".into(), crate::diag::load_stages());
         m.insert("raw_input".into(), json!(self.raw.is_some()));
         m.insert("music_gate_waits".into(), json!({ "count": waits.saturating_sub(self.stats.d.gate_base.0), "total_ms": ((wait_ms - self.stats.d.gate_base.1) * 1000.0).round() / 1000.0 }));
-        m.insert(
-            "audio".into(),
-            json!({
-                "device": a.device_name,
-                "path": a.output_path.to_string(),
-                "callbacks": a.callback_count,
-                "underruns": a.underruns,
-                "underrun_source": a.underrun_source,
-                "max_callback_gap_ms": (a.max_callback_gap_ms * 1000.0).round() / 1000.0,
-                "output_delay_ms": a.output_delay_ms,
-                "device_reopens_in_run": a.reopen_count,
-                "reopens_in_play": self.stats.audio_reopens,
-                "stream_error": a.stream_error.as_ref().map(|e| format!("{e:?}")),
-                "sound_one_shots_dropped": self.sounds.as_ref().map(|p| p.stats.dropped),
-            }),
-        );
-        m.insert("audio_latency".into(), crate::latency_view::to_json(&self.audio.hit_latency(), &a));
+        m.insert("audio".into(), crate::latency_view::audio_json(&a, self.stats.audio_reopens, self.sounds.as_ref().map(|p| p.stats.dropped)));
+        m.insert("audio_latency".into(), crate::latency_view::to_json(&self.audio.hit_latency(), &self.audio.hit_latency_buckets(), &a));
         if let Some(r) = &self.result {
             m.insert("result".into(), json!({ "accuracy": r.accuracy, "score": r.total_score, "max_combo": r.max_combo, "miss": r.miss }));
         }
@@ -3000,6 +2974,7 @@ impl App {
             }
         }
         crate::session::reset_engine(&self.audio, &self.settings);
+        self.audio.reset_hit_latency();
         self.audio.install_music(pending.music).map_err(|e| format!("the map's audio cannot be played: {e}"))?;
         self.audio.set_rate(pending.rate);
         self.pitch_kept = match self.audio.set_speed_mode(pending.mode) {

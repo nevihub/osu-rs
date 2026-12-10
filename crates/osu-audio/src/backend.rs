@@ -21,6 +21,11 @@ use crate::{AudioConfig, AudioError, BackendPreference, OutputPath, StreamError}
 pub(crate) struct StreamErrorSlot {
     has_error: AtomicBool,
     error: Mutex<Option<StreamError>>,
+    /// `cpal` error callbacks reporting lost realtime priority (off the render path; cumulative for the
+    /// life of the slot, which outlives streams, so re-opens do not reset it).
+    pub cpal_realtime_denied: AtomicU64,
+    /// `cpal` error callbacks reporting an xrun (off the render path, same lifetime as above).
+    pub cpal_xruns: AtomicU64,
 }
 
 impl StreamErrorSlot {
@@ -28,6 +33,8 @@ impl StreamErrorSlot {
         Self {
             has_error: AtomicBool::new(false),
             error: Mutex::new(None),
+            cpal_realtime_denied: AtomicU64::new(0),
+            cpal_xruns: AtomicU64::new(0),
         }
     }
 
@@ -202,8 +209,14 @@ where
             mixer.render(out, reported);
         },
         move |err| match err.kind() {
-            // Non-fatal notices are ignored without disturbing the stream.
-            ErrorKind::RealtimeDenied | ErrorKind::Xrun => {}
+            // Non-fatal notices are ignored without disturbing the stream, but counted: a denied realtime
+            // promotion or an xrun on the fallback path must not pass silently (it looks like callback jitter).
+            ErrorKind::RealtimeDenied => {
+                error_slot.cpal_realtime_denied.fetch_add(1, Ordering::Relaxed);
+            }
+            ErrorKind::Xrun => {
+                error_slot.cpal_xruns.fetch_add(1, Ordering::Relaxed);
+            }
             ErrorKind::DeviceNotAvailable => {
                 error_slot.set(StreamError::DeviceLost);
             }
