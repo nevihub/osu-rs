@@ -26,7 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::event::{ElementState, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::Window;
 
@@ -334,6 +334,10 @@ pub(crate) struct App {
     start: Instant,
     last_frame: Instant,
     next_frame: Instant,
+    /// The window cannot be seen (minimised or fully covered): no image is acquired and nothing is presented.
+    occluded: bool,
+    /// When the next occluded update tick is due.
+    occluded_tick: Instant,
     stats: Stats,
     done: bool,
     /// Why the window had to close at start (a skin that cannot be drawn).
@@ -375,10 +379,7 @@ pub(crate) struct App {
     events: Vec<TimedInput>,
 }
 
-/// Final spin of the frame-rate cap: the event loop sleeps until this long before the frame is due. winit's
-/// `WaitUntil` on Windows waits on a high-resolution waitable timer, so a short margin is enough; a margin longer than
-/// a frame (1.5 ms used to be, against 1 ms at a 1000 fps cap) spins the whole time and keeps a core at 100 %.
-const SPIN: Duration = Duration::from_micros(300);
+// The frame cap's learned-overshoot wait lives in [`crate::pacing::Sunrise`].
 
 /// Plays one map in a window of its own, as `main` does for song words.
 pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
@@ -951,6 +952,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         start: now,
         last_frame: now,
         next_frame: now,
+        occluded: false,
+        occluded_tick: now,
         // No clock reading yet. (Starting at 0.0 flagged every map whose lead-in is negative as a clock that
         // went backwards: the first frame reads, say, -785 ms.)
         stats: Stats { last_clock: f64::NEG_INFINITY, ..Stats::default() },
@@ -2269,8 +2272,10 @@ impl App {
         self.schedule_next_frame();
         // The swap chain's wait (frame latency, vsync) happens here, before input and the
         // clock are read: the frame is then drawn from data as fresh as it can be and presented as soon as it is
-        // composed.
-        let image = match self.renderer.as_ref() {
+        // composed. Occluded no image is taken (a dropped acquired frame stalls the next acquire); the update
+        // below still runs, so judging by audio time, sounds and the clock go on exactly as they did when a
+        // minimised window's acquire first came back undrawable (which still skips the scene build below).
+        let image = match self.renderer.as_ref().filter(|_| !self.occluded) {
             Some(r) => match r.acquire() {
                 Ok(f) => Some(f),
                 Err(e) => {
@@ -3479,27 +3484,6 @@ impl App {
     pub(crate) fn user_event(&mut self) {
         self.drain_input();
     }
-
-    /// Decides when the next frame is drawn. The event thread never sleeps inside a handler: with a frame-rate cap it
-    /// waits in the event loop (`WaitUntil`, which any event cuts short) until just before the frame is due, spins the
-    /// last 0.3 ms (taking in input the whole time) and then asks for the redraw.
-    pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        self.drain_input();
-        let Some(w) = self.window.clone() else { return };
-        if self.args.fps_cap.is_some_and(|c| c > 0.0) {
-            let now = Instant::now();
-            if self.next_frame > now + SPIN {
-                el.set_control_flow(ControlFlow::WaitUntil(self.next_frame - SPIN));
-                return;
-            }
-            while Instant::now() < self.next_frame {
-                self.drain_input();
-                std::hint::spin_loop();
-            }
-        }
-        el.set_control_flow(ControlFlow::Poll);
-        w.request_redraw();
-    }
 }
 
 #[cfg(test)]
@@ -3682,6 +3666,7 @@ fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
 mod restart_tests;
 
 mod input_state;
+mod pacing_impl;
 mod sensitivity;
 #[cfg(test)]
 mod resume_tests;

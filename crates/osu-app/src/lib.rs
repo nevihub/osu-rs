@@ -74,6 +74,7 @@ pub mod offscreen;
 pub mod offscreen_screens;
 pub mod options;
 pub mod overlay;
+pub mod pacing;
 pub mod paths;
 pub mod play;
 pub mod play_keys;

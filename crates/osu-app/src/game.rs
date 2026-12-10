@@ -80,6 +80,9 @@ struct Game<'r, 's> {
     cursor_confiner: crate::input_modes::CursorConfiner,
     /// Whether the window has the focus, as last reported (winit 0.30 has no query for it).
     focused: bool,
+    /// Whether the window can be seen (not minimised): while it cannot, the screens draw
+    /// nothing and only tick their updates (see `crate::pacing::Visibility`).
+    visibility: crate::pacing::Visibility,
 }
 
 /// What to do with the window when its focus changes.
@@ -301,6 +304,7 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         win_key: crate::input_modes::WinKeyBlocker::new(),
         cursor_confiner: crate::input_modes::CursorConfiner::new(),
         focused: true,
+        visibility: crate::pacing::Visibility::default(),
     };
     crate::clipboard::install();
     let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
@@ -435,6 +439,7 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
         win_key: crate::input_modes::WinKeyBlocker::new(),
         cursor_confiner: crate::input_modes::CursorConfiner::new(),
         focused: true,
+        visibility: crate::pacing::Visibility::default(),
     };
     crate::clipboard::install();
     let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
@@ -1600,6 +1605,20 @@ impl ApplicationHandler for Game<'_, '_> {
             return;
         }
         self.follow_window(&event);
+        // Whether the window can be seen at all: the screens draw nothing while it cannot (their updates still
+        // tick). Shown again draws at once.
+        if self.visibility.on_event(&event) {
+            let occluded = self.visibility.occluded();
+            if let Some(p) = self.play.as_mut() {
+                p.set_occluded(occluded);
+            }
+            if let Some(m) = self.menu.as_mut() {
+                m.set_occluded(occluded);
+            }
+            if !occluded && let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        }
         // lazer's screen scaling: this frame's rectangles, and the pointer as the (scaled) screens see it
         if matches!(event, WindowEvent::RedrawRequested)
             && let Some(w) = &self.window
@@ -1646,6 +1665,21 @@ impl ApplicationHandler for Game<'_, '_> {
         let _scope = hub::startup_scope(|| "about_to_wait".into());
         self.tick_scan();
         self.skin_panel_tick();
+        // The minimised state can change without an event reaching us (no Resized on every platform
+        // path): refresh it here, where every loop turn passes, and hand it to the screen that draws.
+        if let Some(w) = self.window.clone() {
+            let changed = self.visibility.refresh(&w);
+            let occluded = self.visibility.occluded();
+            if let Some(p) = self.play.as_mut() {
+                p.set_occluded(occluded);
+            }
+            if let Some(m) = self.menu.as_mut() {
+                m.set_occluded(occluded);
+            }
+            if changed && !occluded {
+                w.request_redraw();
+            }
+        }
         if let Some(p) = self.play.as_mut() {
             p.about_to_wait(el);
         } else if let Some(m) = self.menu.as_mut() {
@@ -1797,6 +1831,7 @@ mod prepare_play_tests {
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
+        visibility: crate::pacing::Visibility::default(),
         };
         for (index, (name, _)) in maps.iter().enumerate() {
             let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
@@ -1859,6 +1894,7 @@ mod prepare_play_tests {
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
+        visibility: crate::pacing::Visibility::default(),
         };
         let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
         let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");
@@ -1947,6 +1983,7 @@ mod prepare_play_tests {
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
+        visibility: crate::pacing::Visibility::default(),
         };
         let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
         let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");

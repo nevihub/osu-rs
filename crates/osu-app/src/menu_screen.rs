@@ -1,11 +1,13 @@
 //! The menu in a window: turns window events into menu events, draws the menu, plays the music preview.
 
+mod occluded;
 mod keys;
 mod preview;
 use preview::prepare_preview;
 mod results_comparisons;
 mod stable_impl;
 
+pub use crate::pacing::pace_cap_of;
 pub use keys::{map_key, script_key};
 
 use crate::app::Kit;
@@ -499,6 +501,9 @@ pub(crate) struct MenuApp<'r, 's> {
     /// Cached refresh rate (Hz) of the window's current monitor, updated on attach, move, resize and scale-factor change.
     monitor_hz: f64,
     next_frame: Instant,
+    /// The window cannot be seen: no image is acquired, only the update ticks (see `occluded`).
+    occluded: bool,
+    occluded_tick: Instant,
     /// Frames drawn, the time frame() took in total and at worst (ms), and the worst gap between two frames.
     frame_stats: (u32, f64, f64, f64),
     /// The difficulty, loaded revision and score-file version last shown in the local ranking.
@@ -614,6 +619,8 @@ impl<'r, 's> MenuApp<'r, 's> {
             fps_cap: args.fps_cap.filter(|c| *c > 0.0),
             monitor_hz: 120.0,
             next_frame: now,
+            occluded: false,
+            occluded_tick: now,
             frame_stats: (0, 0.0, 0.0, 0.0),
             scores_seen: (None, None, 0),
             lib: Arc::clone(lib),
@@ -2134,17 +2141,6 @@ impl<'r, 's> MenuApp<'r, 's> {
     }
 }
 
-/// The menu's per-frame pace cap from an explicit FPS cap and the cached monitor refresh rate (lock-free).
-pub fn pace_cap_of(fps_cap: Option<f64>, monitor_hz: f64) -> Option<f64> {
-    if fps_cap.is_some() {
-        return fps_cap;
-    }
-    if crate::settings::frame_limit() == crate::settings::FrameLimit::VSync {
-        return None;
-    }
-    Some((monitor_hz * 2.0).clamp(120.0, 600.0))
-}
-
 /// One `startup:` line for a step of the span between the toolbar and the first frame; restarts the lap timer.
 fn lap(what: &str, t: &mut Instant) {
     println!("startup: {what} {:.1} ms (at {:.0} ms)", t.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
@@ -2244,8 +2240,8 @@ impl<'r, 's> MenuApp<'r, 's> {
             return;
         }
         // The swap chain's wait (frame latency, vsync) comes first; what the frame shows
-        // is worked out after it.
-        let image = match self.renderer.as_ref() {
+        // is worked out after it. Occluded no image is taken (the update still runs; the drawable check below skips the build).
+        let image = match self.renderer.as_ref().filter(|_| !self.occluded) {
             Some(r) => match r.acquire() {
                 Ok(f) => Some(f),
                 Err(e) => {
@@ -2620,6 +2616,9 @@ impl<'r, 's> MenuApp<'r, 's> {
     }
 
     pub(crate) fn about_to_wait(&mut self, el: &winit::event_loop::ActiveEventLoop) {
+        if crate::pacing::occluded_wait(el, &self.window, &mut self.occluded_tick, self.occluded) {
+            return;
+        }
         // With a frame cap the loop sleeps until the next frame is due instead of drawing as fast as it can.
         if self.pace_cap().is_some() && Instant::now() < self.next_frame {
             el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(self.next_frame));
