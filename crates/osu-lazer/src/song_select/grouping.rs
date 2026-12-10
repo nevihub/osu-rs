@@ -178,10 +178,13 @@ pub fn compare_defs(a: &GroupDef, b: &GroupDef) -> Ordering {
 /// differently in lazer; upgrade when the system culture is read.
 pub fn culture_compare(a: &str, b: &str) -> Ordering {
     thread_local! {
-        static COLLATOR: icu_collator::CollatorBorrowed<'static> = {
+        // `new_root` is the same root collation `try_new` with default preferences resolves to (the `und` metadata: not tailored, default
+        // diacritics, no reordering), built from the root singletons only: the compiled provider's per-locale tailoring data (the bulk of
+        // `icu_collator_data`) is never referenced, so the linker drops it.
+        static COLLATOR: icu_collator::CollatorBorrowed<'static> = const {
             let mut options = icu_collator::options::CollatorOptions::default();
             options.strength = Some(icu_collator::options::Strength::Tertiary);
-            icu_collator::Collator::try_new(icu_collator::CollatorPreferences::default(), options).expect("the compiled root collation data")
+            icu_collator::CollatorBorrowed::new_root(options)
         };
     }
     COLLATOR.with(|c| c.compare(a, b))

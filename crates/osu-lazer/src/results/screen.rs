@@ -226,6 +226,12 @@ impl ResultsScreen {
         self.stats.set_performance(tree, breakdown);
     }
 
+    /// The played score's modded star rating arrived (calculated in the background; until then its panel shows the stored rating).
+    pub fn set_stars(&mut self, tree: &mut Tree, stars: f64, now: f64) {
+        Rc::make_mut(&mut self.score).beatmap.stars = stars;
+        self.list.set_stars(tree, now, self.score.id, stars);
+    }
+
     /// `ScorePanelList.SelectedScore.Value = id`
     pub fn select_score(&mut self, tree: &mut Tree, env: &mut Env, id: u64, now: f64) {
         self.list.select(tree, env, Some(id), now);

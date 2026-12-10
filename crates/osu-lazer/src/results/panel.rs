@@ -53,6 +53,8 @@ struct ContractedMiddle {
     avatar: Avatar,
     total: NodeId,
     cover: Cover,
+    /// the difficulty icon's circle fill (its colour follows the star rating)
+    icon_bg: super::widgets::IconFill,
 }
 
 enum TopContent {
@@ -225,6 +227,20 @@ impl ScorePanel {
         }
     }
 
+    /// The score's star rating arrived after the panel was built (the host calculates the played score's in the background): the stored
+    /// rating the panel shows is replaced, expanded and contracted alike.
+    pub(super) fn set_stars(&mut self, tree: &mut Tree, now: f64, stars: f64) {
+        if self.score.beatmap.stars == stars {
+            return;
+        }
+        Rc::make_mut(&mut self.score).beatmap.stars = stars;
+        match self.middle.as_mut() {
+            Some(MiddleContent::Expanded(middle)) => middle.set_stars(tree, now, Rc::clone(&self.score)),
+            Some(MiddleContent::Contracted(middle)) => middle.icon_bg.set(tree, crate::song_select::theme::for_star_difficulty(stars)),
+            None => {}
+        }
+    }
+
     pub fn state(&self) -> PanelState {
         self.state
     }
@@ -368,6 +384,8 @@ impl ScorePanel {
                 Some(MiddleContent::Contracted(m)) => {
                     m.avatar.update(tree, env, now);
                     m.cover.update(tree, now);
+                    // the icon's fill was coloured with the rating at build time on its first update; keep it on the current one
+                    m.icon_bg.set(tree, crate::song_select::theme::for_star_difficulty(self.score.beatmap.stars));
                 }
                 None => {}
             }
@@ -454,7 +472,7 @@ fn contracted_middle(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &Res
     anchor_origin(tree, icons, Anchor::TOP_CENTRE);
     tree.set_relative_size_axes(icons, Axes::X);
     tree.set_spacing(icons, v2(3.0, 3.0));
-    let di = difficulty_icon(tree, icons, env.circulars, env.textures, 20.0, crate::song_select::theme::for_star_difficulty(score.beatmap.stars));
+    let (di, icon_bg) = difficulty_icon(tree, icons, env.circulars, env.textures, 20.0, crate::song_select::theme::for_star_difficulty(score.beatmap.stars));
     anchor_origin(tree, di, Anchor::TOP_CENTRE);
     tree.set_margin(di, MarginPadding { right: 2.0, ..MarginPadding::ZERO });
     // lazer: ContractedPanelMiddleContent: `score.Mods.AsOrdered().Select(m => new ModIcon(m) { TopCentre, Scale 0.3, Margin.Top = -6 })`
@@ -482,7 +500,7 @@ fn contracted_middle(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &Res
     tree.set_padding(rc, MarginPadding { top: 2.0, ..MarginPadding::ZERO });
     let rank = DrawableRank::new(tree, rc, score.rank, env.circulars);
     centre(tree, rank.root);
-    ContractedMiddle { root, avatar, total: st, cover }
+    ContractedMiddle { root, avatar, total: st, cover, icon_bg }
 }
 
 fn is_bonus(s: &HitResultDisplayStatistic) -> bool {

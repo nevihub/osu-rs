@@ -110,14 +110,51 @@ pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, m
     if !handoff.auto && !watching_replay {
         *last_play = Some((record.md5.clone(), events.clone()));
     }
-    let beatmap = &BeatmapDisplay { stars: lazer_flow::stars_with_mods(record, bytes, beatmap.stars), ..beatmap.clone() };
-    let mut score = lazer_flow::results_score_in_mode(record, events, beatmap, handoff.auto, handoff.auto, classic);
+    // the stored rating for now: the modded one is calculated on a thread (`spawn_played_stars`) and set on the panel when it arrives, so
+    // opening the results does not pay a full difficulty calculation on the frame thread
+    let beatmap = beatmap.clone();
+    let mut score = lazer_flow::results_score_in_mode(record, events, &beatmap, handoff.auto, handoff.auto, classic);
     // the heatmap's radius is known at once; the chart's pp arrives later (`spawn_played_breakdown`), so it shows its spinner meanwhile
     if let Some(cs) = bytes.and_then(|b| lazer_flow::circle_size(record, b)) {
         score.circle_size = cs;
         score.breakdown_pending = true;
     }
     score
+}
+
+/// lazer: `ExpandedPanelMiddleContent.load`'s `beatmapDifficultyCache.GetDifficultyAsync(...).GetResultSafely()` for the played score, on a
+/// worker thread: the panel shows the stored rating until the receiver has the modded one (`ResultsRun::set_stars`). `None` when the stored
+/// rating is already the answer (no mods, rate 1) or no thread could start. The receiver ends with the screen.
+pub(super) fn spawn_played_stars(record: ScoreRecord, map: Arc<[u8]>, stored: f64) -> Option<Receiver<f64>> {
+    if record.mods.is_empty() && (record.rate - 1.0).abs() < 1e-9 {
+        return None;
+    }
+    let (tx, rx) = mpsc::channel();
+    let spawned = std::thread::Builder::new().name("results-stars".into()).spawn(move || {
+        let _ = tx.send(lazer_flow::stars_with_mods(&record, Some(&map), stored));
+    });
+    match spawned {
+        Ok(_) => Some(rx),
+        Err(e) => {
+            crate::diag_warn!("osu-app: could not start the played score's star rating calculation: {e}");
+            None
+        }
+    }
+}
+
+/// Takes the played score's stars when the background calculation has delivered them (and drops the receiver then, or when the thread ended).
+pub(super) fn poll_played_stars(rx: &mut Option<Receiver<f64>>) -> Option<f64> {
+    match rx.as_ref()?.try_recv() {
+        Ok(stars) => {
+            *rx = None;
+            Some(stars)
+        }
+        Err(TryRecvError::Disconnected) => {
+            *rx = None;
+            None
+        }
+        Err(TryRecvError::Empty) => None,
+    }
 }
 
 pub(super) struct Comparisons {
@@ -364,5 +401,37 @@ mod tests {
             assert_eq!(a.breakdown, b.breakdown);
         }
         assert_eq!(last_play, Some((md5, played.hit_events)));
+    }
+
+    /// The played score opens with the stored rating (no difficulty calculation on this thread); the modded rating arrives from
+    /// `spawn_played_stars` with the same value the calculation gives directly. The printed times are the before/after of the move (the
+    /// calculation itself is unchanged, only its thread).
+    #[test]
+    fn played_stars_are_calculated_in_the_background() {
+        let md5 = osu_core::golden::md5_hex(OSU);
+        let mut record = sample(&md5, 900_000, 1, true);
+        record.mods = vec!["DT".into()];
+        record.rate = 1.5;
+        record.hit_errors.clear();
+        record.hit_results.clear();
+        let beatmap = BeatmapDisplay { stars: 4.0, ..BeatmapDisplay::default() };
+        let handoff = ResultsHandoff { record: record.clone(), map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
+        let t = Instant::now();
+        let played = played_score(&handoff, &beatmap, &snapshot, false, None, false, &mut None);
+        let open_ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(played.beatmap.stars, 4.0, "the stored rating shows until the background answer arrives");
+        let t = Instant::now();
+        let rx = spawn_played_stars(record.clone(), Arc::from(OSU), 4.0).expect("the background calculation starts");
+        let arrived = rx.recv_timeout(Duration::from_secs(30)).expect("the background answer arrives");
+        let bg_ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(arrived, lazer_flow::stars_with_mods(&record, Some(OSU), 4.0), "the same value as the synchronous calculation");
+        assert!(arrived > 4.0, "DT is harder than the stored rating: {arrived}");
+        println!("results open (DT play): played_score {open_ms:.2} ms on this thread, modded stars {arrived:.4} after {bg_ms:.2} ms in the background");
+        // no mods: the stored rating is already the answer, no thread, no waiting
+        let mut nomod = record;
+        nomod.mods.clear();
+        nomod.rate = 1.0;
+        assert!(spawn_played_stars(nomod, Arc::from(OSU), 4.0).is_none());
     }
 }

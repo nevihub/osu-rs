@@ -626,7 +626,8 @@ impl Tree {
             if member.is_some_and(|m| !self.nodes[node.0 as usize].trackers[ti].has_member(m)) {
                 continue;
             }
-            let mut flush = Vec::new();
+            // the tree's scratch, kept grown to the longest flush: a fresh Vec here allocated on every call
+            let mut flush = std::mem::take(&mut self.transform_scratch);
             {
                 let tr = &mut self.nodes[node.0 as usize].trackers[ti];
                 let mut i = 0;
@@ -640,7 +641,7 @@ impl Tree {
                 }
                 tr.reset_last_applied();
             }
-            for mut t in flush {
+            for mut t in flush.drain(..) {
                 if !t.has_start_value {
                     t.read_into_start_value(self, node);
                     t.has_start_value = true;
@@ -651,6 +652,7 @@ impl Tree {
                     self.seq_transform_completed(s);
                 }
             }
+            self.transform_scratch = flush;
         }
         self.sync_busy(node);
     }
@@ -1253,7 +1255,7 @@ impl Tree {
     /// framework: Transformable.BeginAbsoluteSequence / CompositeDrawable.BeginAbsoluteSequence: every node of the subtree (all
     /// children, alive or not) starts its new transforms at `start_time` on the shared clock.
     pub fn begin_absolute_sequence(&mut self, node: NodeId, start_time: f64, recursive: bool) -> AbsoluteSequence {
-        let mut entries = Vec::new();
+        let mut entries = self.seq_entries_pool.pop().unwrap_or_default();
         self.collect_absolute(node, start_time, recursive, &mut entries);
         AbsoluteSequence { entries }
     }
@@ -1272,12 +1274,13 @@ impl Tree {
     }
 
     /// The disposal of the framework's `AbsoluteSequenceSender`s.
-    pub fn end_absolute_sequence(&mut self, seq: AbsoluteSequence) {
-        for (node, old, new) in seq.entries {
+    pub fn end_absolute_sequence(&mut self, mut seq: AbsoluteSequence) {
+        for (node, old, new) in seq.entries.drain(..) {
             let now = self.nodes[node.0 as usize].transform_delay;
             assert!(almost_equals_f64(new, now), "TransformStartTime at the end of absolute sequence is not the same as at the beginning, but should be. (begin={new} end={now})");
             self.nodes[node.0 as usize].transform_delay = old;
         }
+        self.seq_entries_pool.push(seq.entries);
     }
 
     /// framework: Transformable.ApplyTransformsAt / CompositeDrawable.ApplyTransformsAt (only with `RemoveCompletedTransforms` false).

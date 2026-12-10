@@ -39,12 +39,27 @@ fn steady_state_passes_do_not_allocate_with_a_file_skin() {
     steady_state(true);
 }
 
-// The spinner passes are not a zero-allocation case for either skin yet (Argon: 531 of 12261 steady passes, the classic skin: about 160
-// on spinner_heavy): a spins-per-minute digit or the bonus counter changing builds its text and transforms, and each digit's glyph is
-// loaded on its first use. `steady_state_of(file_skin, "spinner_heavy", 47000.0)` measures it.
+// The spinner passes: the spins-per-minute reading changes on (nearly) every frame of a spinner, and the bonus counter on every
+// completed spin, so these passes measure the counters' text and transform work in steady state. `ALLOC_TRACE=1` prints a backtrace of
+// the first heap-touching steady pass (from `ALLOC_TRACE_FROM` ms, default 3000).
 
 fn steady_state(file_skin: bool) {
-    steady_state_of(file_skin, "repeat_sliders", 12000.0);
+    steady_state_of(file_skin, "repeat_sliders", 12000.0, 3000.0);
+}
+
+/// Spinner frames with the Argon skin. The warm-up runs past the first two spinners (43497 to 45438 and 76492 to 80374 ms): their first
+/// frames load each digit's glyph and grow the counters' text buffers and transform lists to the longest readings (the second spinner is
+/// the first whose bonus counter reaches MAX), which is first use, not steady state. The measured spinner is the third (136659 to
+/// 139659 ms).
+#[test]
+fn spinner_steady_state_passes_do_not_allocate() {
+    steady_state_of(false, "spinner_heavy", 141000.0, 82000.0);
+}
+
+/// The same with lazer's classic file skin (the legacy spinner pieces).
+#[test]
+fn spinner_steady_state_passes_do_not_allocate_with_a_file_skin() {
+    steady_state_of(true, "spinner_heavy", 141000.0, 82000.0);
 }
 
 /// Speed budgets (`tools/check/speed-budget.sh`, ignored in normal runs): the milliseconds the three stages of every pass of the
@@ -52,7 +67,7 @@ fn steady_state(file_skin: bool) {
 #[test]
 #[ignore = "speed budget: run by tools/check/speed-budget.sh"]
 fn budget_playfield_argon() {
-    let ms = steady_state_of(false, "repeat_sliders", 12000.0);
+    let ms = steady_state_of(false, "repeat_sliders", 12000.0, 3000.0);
     // a skipped run prints no BUDGET line, so speed-budget.sh reports the measure as missing instead of passing at 0 ms
     if ms > 0.0 {
         println!("BUDGET playfield_argon_ms {ms:.2}");
@@ -62,14 +77,15 @@ fn budget_playfield_argon() {
 #[test]
 #[ignore = "speed budget: run by tools/check/speed-budget.sh"]
 fn budget_playfield_file_skin() {
-    let ms = steady_state_of(true, "repeat_sliders", 12000.0);
+    let ms = steady_state_of(true, "repeat_sliders", 12000.0, 3000.0);
     if ms > 0.0 {
         println!("BUDGET playfield_file_skin_ms {ms:.2}");
     }
 }
 
-/// Returns the total time of the three stages over every pass, in ms (0 when the test skipped).
-fn steady_state_of(file_skin: bool, map_name: &str, until: f64) -> f64 {
+/// Returns the total time of the three stages over every pass, in ms (0 when the test skipped). Passes before `warmup` ms are not counted
+/// as steady (the first passes fill the scratch buffers, load glyphs on first use and grow the text buffers).
+fn steady_state_of(file_skin: bool, map_name: &str, until: f64, warmup: f64) -> f64 {
     let assets = root().join(".assets/lazer");
     let mut fonts = FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
@@ -158,7 +174,7 @@ fn steady_state_of(file_skin: bool, map_name: &str, until: f64) -> f64 {
         if playfield.path_rebuilds() != rebuilds {
             rebuild_passes += 1;
         }
-        if pass.time < 3000.0 || !quiet {
+        if pass.time < warmup || !quiet {
             busy += 1;
             continue;
         }

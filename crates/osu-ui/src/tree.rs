@@ -80,6 +80,10 @@ pub struct Tree {
     pub(crate) text_pending: Vec<NodeId>,
     /// Scratch of `set_text_fmt` (swapped with the node's string, so both keep their capacity).
     text_scratch: String,
+    /// Scratch of `finish_transforms` (the transforms it flushes out of a tracker, kept grown to the longest flush).
+    pub(crate) transform_scratch: Vec<crate::transform::Transform>,
+    /// Returned `begin_absolute_sequence` entry lists, kept grown to the largest subtree they held.
+    pub(crate) seq_entries_pool: Vec<Vec<(NodeId, f64, f64)>>,
     /// Counts the changes that can alter a draw size (every `inv_size`, `inv_children_space` and re-parenting): a draw size read at
     /// one epoch is still right at the same epoch.
     pub(crate) size_epoch: u64,
@@ -144,6 +148,8 @@ impl Tree {
             font_store_slots: Vec::new(),
             text_pending: Vec::new(),
             text_scratch: String::new(),
+            transform_scratch: Vec::new(),
+            seq_entries_pool: Vec::new(),
             size_epoch: 0,
             grid_scratch: Default::default(),
             text_scratch_opts: None,

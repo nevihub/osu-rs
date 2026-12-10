@@ -511,6 +511,12 @@ impl ResultsRun {
         self.screen.set_performance(&mut self.stage.tree, breakdown);
     }
 
+    /// The played score's modded star rating was calculated in the background (`ExpandedPanelMiddleContent`'s difficulty cache answer).
+    pub(crate) fn set_stars(&mut self, stars: f64) {
+        let now = self.stage.now();
+        self.screen.set_stars(&mut self.stage.tree, stars, now);
+    }
+
     pub(crate) fn set_classic_score(&mut self, classic: bool) {
         if self.classic != classic {
             self.classic = classic;
@@ -1057,8 +1063,8 @@ pub fn circle_size(rec: &ScoreRecord, osu: &[u8]) -> Option<f32> {
 /// (`beatmapDifficultyCache.GetDifficultyAsync(beatmap, ruleset, score.Mods) ?? starDifficulty`, which is the stored rating when the
 /// calculation is impossible).
 // lazer: osu.Game/Screens/Ranking/Expanded/ExpandedPanelMiddleContent.cs ExpandedPanelMiddleContent.load
-// shortcut: calculated on the calling thread, as lazer's `GetResultSafely` does; a map the cache would hold already is rated again. Upgrade
-// to the song select's `ModStarCache` when a rating on the window thread shows up in the speed budget.
+// Callers run this off the frame thread (the results comparisons worker, and the played score's own stars thread in
+// `menu_screen::results_comparisons::spawn_played_stars`): a map the cache would hold already is still rated again.
 pub fn stars_with_mods(rec: &ScoreRecord, osu: Option<&[u8]>, stored: f64) -> f64 {
     if rec.mods.is_empty() && (rec.rate - 1.0).abs() < 1e-9 {
         return stored;

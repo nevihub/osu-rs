@@ -112,6 +112,13 @@ impl ScorePanelList {
         }
     }
 
+    /// The star rating of the score with `id` arrived after its panel was built.
+    pub(super) fn set_stars(&mut self, tree: &mut Tree, now: f64, id: u64, stars: f64) {
+        if let Some(panel) = self.panels.iter_mut().find(|p| p.score.id == id) {
+            panel.set_stars(tree, now, stars);
+        }
+    }
+
     pub(super) fn set_total_scores(&mut self, tree: &mut Tree, now: f64, total_for: impl Fn(u64) -> Option<i64>) {
         for panel in &mut self.panels {
             if let Some(total) = total_for(panel.score.id) {

@@ -232,13 +232,15 @@ impl ArgonSpinner {
         self.tracking_element_interpolation = 0.0;
     }
 
-    /// lazer: `spmCounter.Text = Math.Truncate(spm.NewValue).ToString(@"#0")`
+    /// lazer: `spmCounter.Text = Math.Truncate(spm.NewValue).ToString(@"#0")`. Called on nearly every frame of a spinner, so the text goes
+    /// through the tree's scratch buffer (`set_text_fmt`): formatting into a fresh `String` here allocated on every frame.
     pub fn set_spins_per_minute(&self, tree: &mut Tree, spm: f64) {
         let t = spm.trunc();
         // .NET formats a negative zero as "-0"
-        let text = if t == 0.0 && t.is_sign_negative() { "-0".to_string() } else { format!("{}", t as i64) };
-        if tree.node(self.spm_counter).text.as_ref().is_none_or(|s| s.text != text) {
-            tree.set_text(self.spm_counter, &text);
+        if t == 0.0 && t.is_sign_negative() {
+            tree.set_text(self.spm_counter, "-0");
+        } else {
+            tree.set_text_fmt(self.spm_counter, format_args!("{}", t as i64));
         }
     }
 
@@ -257,7 +259,7 @@ impl ArgonSpinner {
             tree.apply_op(b, Op::FlashColour { colour: ColourInfo::from_color4(color4_bytes(0xFC, 0x61, 0x8F, 255)), duration: 400.0, easing: Easing::None });
             tree.apply_op(b, Op::FadeOutFromOne { duration: 500.0, easing: Easing::None });
         } else {
-            tree.set_text(b, &format!("{bonus_score}"));
+            tree.set_text_fmt(b, format_args!("{bonus_score}"));
             let s = scale_to(tree, b, v2(1.5, 1.5), 0.0, Easing::None);
             let s = tree.seq_then(s, 0.0);
             tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 1000.0, easing: Easing::OutQuint });

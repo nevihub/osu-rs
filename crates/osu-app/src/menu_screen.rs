@@ -543,8 +543,8 @@ pub(crate) struct MenuApp<'r, 's> {
     /// The md5 of the difficulty the results screen shows (its scores are looked up by it).
     results_md5: String,
     comparisons: Option<results_comparisons::Comparisons>,
-    /// the played score's performance chart, being calculated (`results_comparisons::spawn_played_breakdown`)
-    played_breakdown: Option<std::sync::mpsc::Receiver<Option<osu_lazer::results::data::PerformanceBreakdown>>>,
+    /// the played score's performance chart and modded star rating, being calculated in the background (`results_comparisons::spawn_played_breakdown` / `spawn_played_stars`)
+    played_breakdown: Option<std::sync::mpsc::Receiver<Option<osu_lazer::results::data::PerformanceBreakdown>>>, played_stars: Option<std::sync::mpsc::Receiver<f64>>,
     comparison_worker: results_comparisons::Worker,
     /// lazer's `SessionStatics.LastLocalUserScore` as the offset control reads it: the beatmap's md5 and the hit events of the last play
     last_play: Option<(String, Vec<osu_lazer::results::data::HitEvent>)>,
@@ -620,7 +620,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             flow: Flow::new(lazer_select::wanted().then(crate::skin::asset_dir).flatten()),
             results_md5: String::new(),
             comparisons: None,
-            played_breakdown: None,
+            played_breakdown: None, played_stars: None,
             comparison_worker: results_comparisons::Worker::default(),
             last_play: None,
             pending_offset: None,
@@ -847,7 +847,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             // lazer: ResultsScreen.OnExiting: `if (!skipExitTransition) this.FadeOut(100)`
             if quick {
                 self.comparisons = None;
-                self.played_breakdown = None;
+                self.played_breakdown = None; self.played_stars = None;
                 self.flow.drop_results();
             } else {
                 self.retire_results();
@@ -911,7 +911,7 @@ impl<'r, 's> MenuApp<'r, 's> {
     /// scores as contracted panels.
     pub(crate) fn show_results(&mut self, handoff: ResultsHandoff, launch: Launch) -> bool {
         self.comparisons = None;
-        self.played_breakdown = None;
+        self.played_breakdown = None; self.played_stars = None;
         let Some(r) = self.renderer.as_ref() else { return false };
         let (w, h) = r.size();
         if !self.lazer_on() {
@@ -958,9 +958,9 @@ impl<'r, 's> MenuApp<'r, 's> {
             crate::diag_warn!("lazer's results screen is unavailable: {e}");
             return false;
         }
-        self.comparisons = self.comparison_worker.start(map, beatmap, handoff.od, comparisons);
-        // lazer: the performance chart's calculation runs in the background while its spinner shows
-        self.played_breakdown = chart_input.and_then(|bytes| results_comparisons::spawn_played_breakdown(rec.clone(), bytes));
+        self.comparisons = self.comparison_worker.start(map, beatmap.clone(), handoff.od, comparisons);
+        // lazer: the performance chart's and the played score's star rating calculations run in the background (the chart's spinner shows, the panel shows the stored rating, meanwhile)
+        self.played_stars = chart_input.as_ref().and_then(|bytes| results_comparisons::spawn_played_stars(rec.clone(), Arc::clone(bytes), beatmap.stars)); self.played_breakdown = chart_input.and_then(|bytes| results_comparisons::spawn_played_breakdown(rec.clone(), bytes));
         if let Some(run) = self.flow.results.as_mut() {
             run.track_primary_total(crate::lazer_flow::results_totals(rec), classic);
             run.mouse_move(self.cursor[0], self.cursor[1]);
@@ -971,14 +971,13 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     pub(crate) fn results_unavailable(&mut self) {
         self.comparisons = None;
-        self.played_breakdown = None;
+        self.played_breakdown = None; self.played_stars = None;
         Self::moved(self.screens.results_unavailable());
         self.select_arrives(true);
     }
 
     fn retire_results(&mut self) {
-        self.comparisons = None;
-        self.played_breakdown = None;
+        self.comparisons = None; self.played_breakdown = None; self.played_stars = None;
         self.flow.retire_results();
     }
 
@@ -1001,6 +1000,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             {
                 self.comparisons = None;
             }
+            if let Some(stars) = results_comparisons::poll_played_stars(&mut self.played_stars) { run.set_stars(stars); }
             // `computePerformance`'s continuation: `setPerformance` (a failed calculation leaves the spinner, as lazer's)
             if let Some(rx) = self.played_breakdown.as_ref() {
                 match rx.try_recv() {
@@ -1014,7 +1014,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             }
         } else {
             self.comparisons = None;
-            self.played_breakdown = None;
+            self.played_breakdown = None; self.played_stars = None;
         }
         if let Some(l) = self.lazer.as_mut() {
             // lazer: `PlayerLoader.BACKGROUND_BLUR` and `ResultsScreen.BACKGROUND_BLUR`

@@ -162,6 +162,8 @@ pub struct ExpandedMiddle {
     score_counter: TotalScoreCounter,
     stats: Vec<StatisticDisplay>,
     star: StarRatingDisplay,
+    /// the difficulty icon's circle fill (its colour follows the star rating)
+    icon_bg: IconFill,
     started: bool,
     circle_loaded: bool,
     last_displayed: i64,
@@ -270,7 +272,7 @@ impl ExpandedMiddle {
         anchor_origin(tree, star.root, Anchor::CENTRE_LEFT);
         // `LoadComplete` applies the value: until the display is first updated it shows no text and the colours of a new drawable
         reset_star_display(tree, env.circulars, &star);
-        let icon = difficulty_icon(tree, difficulty_row, env.circulars, env.textures, 20.0, for_star_difficulty(beatmap.stars));
+        let (icon, icon_bg) = difficulty_icon(tree, difficulty_row, env.circulars, env.textures, 20.0, for_star_difficulty(beatmap.stars));
         anchor_origin(tree, icon, Anchor::CENTRE_LEFT);
         let mods = mod_display(tree, difficulty_row, env.textures, &score.mods);
         anchor_origin(tree, mods, Anchor::CENTRE_LEFT);
@@ -329,7 +331,7 @@ impl ExpandedMiddle {
             played_on = Some((t, format!("Played on {}", date.format(env.config.prefer_24_hour))));
         }
 
-        ExpandedMiddle { root, score, with_flair, circle, score_counter, stats, star, started: false, circle_loaded: false, last_displayed: 0, played_on, star_applied: false }
+        ExpandedMiddle { root, score, with_flair, circle, score_counter, stats, star, icon_bg, started: false, circle_loaded: false, last_displayed: 0, played_on, star_applied: false }
     }
 
     /// `ExpandedPanelMiddleContent.LoadComplete`'s scheduled task, which runs after the children's update once the content is present: the
@@ -378,6 +380,8 @@ impl ExpandedMiddle {
         if !self.star_applied && is_updated(tree, self.star.root) {
             self.star_applied = true;
             self.star.set_current(tree, self.score.beatmap.stars, now);
+            // the icon's fill got the rating the panel was built with on its first update; a rating that arrived since wins here
+            self.icon_bg.set(tree, for_star_difficulty(self.score.beatmap.stars));
         }
         let ready = self.played_on.as_ref().filter(|(t, _)| tree.node(*t).loaded()).map(|(t, s)| (*t, s.clone()));
         if let Some((t, s)) = ready {
@@ -408,6 +412,17 @@ impl ExpandedMiddle {
             self.score_counter.counter.set_current(now, now, total as f64);
             self.score_counter.counter.finish(tree);
             self.last_displayed = total;
+        }
+    }
+
+    /// A star rating that arrived after the panel was built: only the star display and the icon change; the score
+    /// count-up keeps running.
+    pub fn set_stars(&mut self, tree: &mut Tree, now: f64, score: Rc<ResultsScore>) {
+        self.score = score;
+        let stars = self.score.beatmap.stars;
+        self.icon_bg.set(tree, for_star_difficulty(stars));
+        if self.star_applied {
+            self.star.set_current(tree, stars, now);
         }
     }
 

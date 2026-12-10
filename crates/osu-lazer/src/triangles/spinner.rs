@@ -296,10 +296,11 @@ impl DefaultSpinner {
 
     pub fn set_spins_per_minute(&self, tree: &mut Tree, spm: f64) {
         let t = spm.trunc();
-        // .NET formats a negative zero as "-0"
-        let text = if t == 0.0 && t.is_sign_negative() { "-0".to_string() } else { format!("{}", t as i64) };
-        if tree.node(self.spm_counter).text.as_ref().is_none_or(|s| s.text != text) {
-            tree.set_text(self.spm_counter, &text);
+        // .NET formats a negative zero as "-0" (through the tree's scratch buffer: this runs on nearly every spinner frame)
+        if t == 0.0 && t.is_sign_negative() {
+            tree.set_text(self.spm_counter, "-0");
+        } else {
+            tree.set_text_fmt(self.spm_counter, format_args!("{}", t as i64));
         }
     }
 
@@ -318,7 +319,7 @@ impl DefaultSpinner {
             tree.apply_op(b, Op::FlashColour { colour: ColourInfo::from_color4(color4_bytes(0xFF, 0xDD, 0x55, 255)), duration: 400.0, easing: Easing::None });
             tree.apply_op(b, Op::FadeOutFromOne { duration: 500.0, easing: Easing::None });
         } else {
-            tree.set_text(b, &format!("{bonus_score}"));
+            tree.set_text_fmt(b, format_args!("{bonus_score}"));
             tree.apply_op(b, Op::FadeOutFromOne { duration: 1500.0, easing: Easing::None });
             let s = scale_to(tree, b, v2(1.5, 1.5), 0.0, Easing::None);
             let s = tree.seq_then(s, 0.0);

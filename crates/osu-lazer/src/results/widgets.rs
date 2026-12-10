@@ -84,8 +84,23 @@ impl DelayedLoad {
     }
 }
 
-/// `new DifficultyIcon(beatmap, ruleset) { Size = (size, size) }`: the icon in a circle coloured by the star rating.
-pub fn difficulty_icon(tree: &mut Tree, parent: NodeId, circulars: &super::accuracy::Fixups, textures: &ResultsTextures, size: f32, colour: Color4) -> NodeId {
+/// `new DifficultyIcon(beatmap, ruleset) { Size = (size, size) }`: the icon in a circle coloured by the star rating. Returns the icon and
+/// its circle's fill box (the node whose colour is the star rating's, so a rating that arrives after the panel was built can recolour it).
+/// A difficulty icon's fill: the colour its first update applies follows [`IconFill::set`], so a star rating that arrives
+/// before that update is not overwritten by the rating the icon was built with.
+pub struct IconFill {
+    node: NodeId,
+    want: Rc<Cell<Color4>>,
+}
+
+impl IconFill {
+    pub fn set(&self, tree: &mut Tree, colour: Color4) {
+        self.want.set(colour);
+        tree.set_colour(self.node, col(colour));
+    }
+}
+
+pub fn difficulty_icon(tree: &mut Tree, parent: NodeId, circulars: &super::accuracy::Fixups, textures: &ResultsTextures, size: f32, colour: Color4) -> (NodeId, IconFill) {
     let root = class(tree, parent, "DifficultyIcon");
     tree.set_auto_size_axes(root, Axes::BOTH);
     let icon_container = container(tree, root);
@@ -105,11 +120,13 @@ pub fn difficulty_icon(tree: &mut Tree, parent: NodeId, circulars: &super::accur
     tree.set_relative_size_axes(constrained, Axes::BOTH);
     let icon = osu_ui::icons::add_sprite_icon(tree, constrained, textures.ruleset_osu.clone());
     // `DifficultyIcon.load` sets the colour and `ConstrainedIconContainer.Update` centres and scales the icon: both wait for the first update
+    let want = Rc::new(Cell::new(colour));
+    let wanted = Rc::clone(&want);
     circulars.on_first_update(constrained, move |tree| {
-        tree.set_colour(bg, col(colour));
+        tree.set_colour(bg, col(wanted.get()));
         centre(tree, icon);
     });
-    root
+    (root, IconFill { node: bg, want })
 }
 
 /// `ConstrainedIconContainer.Update` for the icon in `container`.

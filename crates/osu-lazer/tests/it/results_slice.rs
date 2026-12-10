@@ -397,3 +397,22 @@ fn leaving_by_back_plays_the_screen_back_sound_once() {
     assert_eq!(backs[0].0, backs[1].0, "the same frame");
     assert!(backs[0].0 >= 2500.0, "the first Escape only closed the statistics");
 }
+
+/// A star rating that arrives after the panel was built (the host calculates the played score's modded rating in the background) reaches
+/// the expanded panel's star display: the oracle score's `-1` shows first, then the arrived value.
+#[test]
+fn a_late_star_rating_reaches_the_expanded_panel() {
+    let Some(mut s) = slice(true, false, serde_json::json!({ "events": [] }), vec![]) else { return };
+    s.run(1000.0);
+    let texts = |s: &ResultsSlice| -> Vec<String> {
+        s.dump().iter().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).filter_map(|n| n["text"].as_str().map(str::to_string)).collect()
+    };
+    assert!(texts(&s).iter().any(|t| t == "-"), "the stored rating shows first: {:?}", texts(&s));
+    let now = s.time();
+    s.screen.set_stars(&mut s.tree, 9.3359, now);
+    for k in 1..=10 {
+        s.step(now + k as f64 * osu_lazer::results::slice::STEP_MS);
+    }
+    assert!(texts(&s).iter().any(|t| t == "9.33"), "the arrived rating shows: {:?}", texts(&s));
+    assert_eq!(s.screen.list.panels[0].score.beatmap.stars, 9.3359);
+}
