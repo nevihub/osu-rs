@@ -1257,13 +1257,9 @@ impl App {
             .collect()
     }
 
-    /// stable's geki and katu counts over the objects' results (see [`crate::screens::geki_katu`]).
+    /// stable's geki and katu counts over the objects' results (see [`crate::screens::geki_katu_of`]).
     fn geki_katu_counts(&self) -> (u32, u32) {
-        let objects = &self.pf.map.objects;
-        let kinds: Vec<crate::skin::Judgement> =
-            (0..objects.len()).map(|i| self.judge.result(i).map_or(crate::skin::Judgement::Miss, |r| r.kind)).collect();
-        let new_combo: Vec<bool> = objects.iter().map(|o| o.new_combo).collect();
-        crate::screens::geki_katu(&kinds, &new_combo)
+        crate::screens::geki_katu_of(&self.pf.map.objects, |i| self.judge.result(i))
     }
 
     /// Saves this play to the local scores (see [`crate::scores`]), once, if it counts as a score. A play that beat the
@@ -1862,7 +1858,7 @@ impl App {
         let first = self.pf.first_hit_ms();
         let length = self.pf.end_ms() - first;
         let progress = if length == 0.0 { 0 } else { ((self.map_time() - first) / length * 100.0).clamp(0.0, 100.0) as i32 };
-        osu_lazer::overlay::PlayInfo { progress: Some(progress), accuracy: Some(self.judge.snapshot().map_or(0.0, |s| s.accuracy)) }
+        osu_lazer::overlay::PlayInfo { progress: Some(progress), accuracy: Some(self.judge.snapshot().map_or(0.0, |s| if s.great + s.ok + s.meh + s.miss + s.tick_hit + s.tick_miss + s.tail_hit + s.tail_miss == 0 { 1.0 } else { s.accuracy })) } // lazer's pause shows 100% before the first result
     }
 
     /// Continue on the pause overlay: `Player.Resume` -> `DrawableRuleset.RequestResume`. The orange cursor asks for a click where the gameplay

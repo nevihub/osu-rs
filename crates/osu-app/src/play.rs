@@ -874,22 +874,30 @@ impl Judging for PlayMode {
         let n = f64::from(self.err_count);
         let (early_ms, late_ms) = crate::input::early_late(&self.err_series);
         let first = self.map.objects.iter().map(|o| o.start_time).fold(f64::INFINITY, f64::min);
+        let (great, ok, meh, miss) = (s.count(HitResult::Great), s.count(HitResult::Ok), s.count(HitResult::Meh), s.count(HitResult::Miss));
+        let (tick_hit, tick_miss) = (s.count(HitResult::LargeTickHit), s.count(HitResult::LargeTickMiss));
+        // lazer: SliderTailCircle.CreateJudgement: a Classic play (`NoSliderHeadAccuracy` on) judges its
+        // tails `LegacyTailJudgement` (`SmallTickHit`, missing as `SmallTickMiss`) instead of
+        // `SliderTailHit` (missing as `IgnoreMiss`); both are this play's tail hits/misses.
+        // lazer: osu.Game.Rulesets.Osu/Objects/SliderTailCircle.cs LegacyTailJudgement, OsuModClassic.cs NoSliderHeadAccuracy
+        let tail_hit = s.count(HitResult::SliderTailHit) + s.count(HitResult::SmallTickHit);
+        // Only the slider tails: the result `IgnoreMiss` also stands for other ignored misses.
+        let tail_miss = self.tail_misses + s.count(HitResult::SmallTickMiss);
+        // Nothing judged (the play started or sought past the last object): the score's statistics
+        // are all zero, so the shown accuracy is 0 too, not the judge's vacuous 1 (lazer: `ScoreProcessor.Accuracy`
+        // stays 1 until the first result, but a finished play with no results has no accuracy to show).
+        let judged = great + ok + meh + miss + tick_hit + tick_miss + tail_hit + tail_miss;
         Some(Summary {
-            accuracy: s.accuracy(),
+            accuracy: if judged == 0 { 0.0 } else { s.accuracy() },
             max_combo: s.max_combo,
-            great: s.count(HitResult::Great),
-            ok: s.count(HitResult::Ok),
-            meh: s.count(HitResult::Meh),
-            miss: s.count(HitResult::Miss),
-            tick_hit: s.count(HitResult::LargeTickHit),
-            tick_miss: s.count(HitResult::LargeTickMiss),
-            // lazer: SliderTailCircle.CreateJudgement: a Classic play (`NoSliderHeadAccuracy` on) judges its
-            // tails `LegacyTailJudgement` (`SmallTickHit`, missing as `SmallTickMiss`) instead of
-            // `SliderTailHit` (missing as `IgnoreMiss`); both are this play's tail hits/misses.
-            // lazer: osu.Game.Rulesets.Osu/Objects/SliderTailCircle.cs LegacyTailJudgement, OsuModClassic.cs NoSliderHeadAccuracy
-            tail_hit: s.count(HitResult::SliderTailHit) + s.count(HitResult::SmallTickHit),
-            // Only the slider tails: the result `IgnoreMiss` also stands for other ignored misses.
-            tail_miss: self.tail_misses + s.count(HitResult::SmallTickMiss),
+            great,
+            ok,
+            meh,
+            miss,
+            tick_hit,
+            tick_miss,
+            tail_hit,
+            tail_miss,
             spinner: crate::scores::SpinnerCounts {
                 small_hit: s.count(HitResult::SmallBonus),
                 small_max: self.judge.score_setup().maximum_statistics[HitResult::SmallBonus.index()],

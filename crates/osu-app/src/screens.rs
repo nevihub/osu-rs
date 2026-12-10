@@ -169,10 +169,17 @@ pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, h
 }
 
 /// Stable's "Perfect" (full combo): nothing missed — no circle/slider miss, no tick miss and no
-/// slider-end miss. `Summary::tail_miss` counts a Classic play's missed tails too (they are judged
-/// `SmallTickMiss` there, `SliderTailCircle.LegacyTailJudgement`), so such a play is not perfect either.
+/// slider-end miss — and every basic judgement of the map was judged: a play that started or sought
+/// past objects (or judged nothing at all) has their statistics missing, so it is not a full combo
+/// however clean the rest was (the same statistics the score is saved from). `Summary::tail_miss`
+/// counts a Classic play's missed tails too (they are judged `SmallTickMiss` there,
+/// `SliderTailCircle.LegacyTailJudgement`), so such a play is not perfect either. A summary whose
+/// `max_basic` was not recorded (0) keeps the plain no-miss rule.
 fn is_full_combo(sm: &Summary) -> bool {
-    sm.miss == 0 && sm.tick_miss == 0 && sm.tail_miss == 0
+    sm.miss == 0
+        && sm.tick_miss == 0
+        && sm.tail_miss == 0
+        && (sm.max_basic == 0 || sm.great + sm.ok + sm.meh + sm.miss >= sm.max_basic)
 }
 
 /// lazer: ScoreProcessor.RankFromScore and OsuScoreProcessor (a miss caps S at A), with ModHidden's silver ranks.
@@ -458,6 +465,28 @@ pub fn geki_katu(kinds: &[Judgement], new_combo: &[bool]) -> (u32, u32) {
         }
     }
     (geki, katu)
+}
+
+/// stable's geki and katu counts over the objects' results (see [`geki_katu`]).
+/// Objects a seek jumped over are not in the score's statistics, so they are not sections here
+/// either (their placeholder `Great` result is for drawing only).
+pub fn geki_katu_of(objects: &[osu_core::HitObject], result: impl Fn(usize) -> Option<crate::input::ObjectResult>) -> (u32, u32) {
+    let mut kinds: Vec<Judgement> = Vec::with_capacity(objects.len());
+    let mut new_combo: Vec<bool> = Vec::with_capacity(objects.len());
+    for (i, o) in objects.iter().enumerate() {
+        match result(i) {
+            Some(r) if r.skipped => {}
+            Some(r) => {
+                kinds.push(r.kind);
+                new_combo.push(o.new_combo);
+            }
+            None => {
+                kinds.push(Judgement::Miss);
+                new_combo.push(o.new_combo);
+            }
+        }
+    }
+    geki_katu(&kinds, &new_combo)
 }
 
 /// Left edges of the glyphs of a run: each glyph sits in a cell of `width * cell` and is centred in it.
@@ -910,6 +939,38 @@ mod tests {
         assert!(!is_full_combo(&summary(1, 0, 0)));
         assert!(!is_full_combo(&summary(0, 1, 0)));
         assert!(!is_full_combo(&summary(0, 0, 1)), "one missed (classic) tail is not a full combo");
+    }
+
+    /// A play that judged nothing (or only part of the map, after a seek) is not a full combo even
+    /// with no misses: the statistics it is judged by include what the map would have given.
+    #[test]
+    fn a_partial_play_is_not_a_full_combo() {
+        let summary = |great: u32, max_basic: u32| Summary {
+            accuracy: 1.0,
+            max_combo: great,
+            great,
+            ok: 0,
+            meh: 0,
+            miss: 0,
+            tick_hit: 0,
+            tick_miss: 0,
+            tail_hit: 0,
+            tail_miss: 0,
+            spinner: Default::default(),
+            max_basic,
+            mean_error_ms: None,
+            unstable_rate: None,
+            total_score: 1,
+            would_fail_ms: None,
+            hit_errors: std::sync::Arc::from([]),
+            hit_events: std::sync::Arc::from([]),
+            early_ms: None,
+            late_ms: None,
+            span_ms: (0.0, 100.0),
+        };
+        assert!(!is_full_combo(&summary(0, 88)), "nothing judged (started past the map)");
+        assert!(!is_full_combo(&summary(78, 88)), "the first part sought past");
+        assert!(is_full_combo(&summary(88, 88)), "the whole map judged clean");
     }
 
     #[test]

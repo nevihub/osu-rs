@@ -325,9 +325,34 @@ pub struct PlayableBeatmap {
 /// Reads an `.osu` file and builds the playable objects for `mods`, as lazer does.
 pub fn load_playable(osu_file: &[u8], mods: &Mods) -> Result<PlayableBeatmap, Error> {
     mods.check()?;
+    check_has_content(osu_file)?;
     let raw: legacy::RawBeatmap = rosu_map::from_bytes(osu_file)?;
     let legacy = legacy::decode(raw).map_err(Error::Unsupported)?;
     Ok(build(legacy, mods))
+}
+
+/// lazer: `Decoder.GetDecoder<Beatmap>` (reference/upstream/osu/osu.Game/Beatmaps/Formats/Decoder.cs):
+/// a file with no non-blank line is rejected (`Unknown file format (no content)`). Any other first line
+/// falls back to the legacy decoder (`LegacyBeatmapDecoder.Register`'s `SetFallbackDecoder`), which skips
+/// what it does not know, as `rosu-map` does. A UTF-16 BOM is decoded the way the reader's encoding
+/// detection does (rosu-map `reader/encoding.rs`).
+fn check_has_content(osu_file: &[u8]) -> Result<(), Error> {
+    let invalid = |msg: String| Error::Read(std::io::Error::new(std::io::ErrorKind::InvalidData, msg));
+    let text: std::borrow::Cow<'_, str> = if osu_file.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = osu_file[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        std::borrow::Cow::Owned(String::from_utf16_lossy(&units))
+    } else if osu_file.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = osu_file[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        std::borrow::Cow::Owned(String::from_utf16_lossy(&units))
+    } else {
+        // rosu-map decodes UTF-8 lossily (invalid bytes become U+FFFD, the map still parses)
+        String::from_utf8_lossy(osu_file)
+    };
+    if text.chars().any(|c| !c.is_whitespace() && c != '\u{feff}') {
+        Ok(())
+    } else {
+        Err(invalid("Unknown file format (no content)".into()))
+    }
 }
 
 fn convert_metadata(m: &RosuMetadata, general: &rosu_map::section::general::General, background_file: String, preview_time: i32) -> Metadata {
@@ -849,6 +874,30 @@ SliderTickRate:1
 
     fn load(mods: &Mods) -> PlayableBeatmap {
         load_playable(MAP.as_bytes(), mods).unwrap()
+    }
+
+    /// lazer: `Decoder.GetDecoder<Beatmap>` rejects a file with no content; any other file goes to the
+    /// legacy fallback decoder, so a missing or odd header still loads (an empty map when nothing parses).
+    #[test]
+    fn an_empty_file_is_rejected_and_a_headerless_one_falls_back() {
+        for bytes in [&b""[..], b"\n\n", b"\xEF\xBB\xBF \n"] {
+            let e = load_playable(bytes, &Mods::none()).expect_err("no content");
+            assert!(e.to_string().contains("no content"), "{bytes:?}: {e}");
+        }
+        assert_eq!(load_playable(b"not a beatmap at all\n", &Mods::none()).unwrap().objects.len(), 0);
+        let commented = format!("// exported by a tool\n{MAP}");
+        assert_eq!(load_playable(commented.as_bytes(), &Mods::none()).unwrap().objects.len(), 4);
+        // Blank lines and a UTF-8 BOM before the magic are fine (lazer's peek skips empty lines).
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend_from_slice(b"\n\n");
+        bom.extend_from_slice(MAP.as_bytes());
+        assert_eq!(load_playable(&bom, &Mods::none()).unwrap().objects.len(), 4);
+        // A UTF-16LE file (BOM + 16-bit units) parses as the reader's encoding detection does.
+        let mut utf16: Vec<u8> = vec![0xFF, 0xFE];
+        for u in MAP.encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(load_playable(&utf16, &Mods::none()).unwrap().objects.len(), 4);
     }
 
     #[test]

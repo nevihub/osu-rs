@@ -1149,9 +1149,12 @@ pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>
             (HitResult::SmallBonus, n(rec.spinner.small_hit)),
             (HitResult::LargeBonus, n(rec.spinner.large_hit)),
         ]),
-        // lazer: `MaximumStatistics`; the spinner rows show when the play has them (a line saved before they were kept has none)
+        // lazer: `MaximumStatistics`; the spinner rows show when the play has them (a line saved before they were kept has none).
+        // The basic maximum is the map's (`Summary::max_basic`, the score setup's), so a play that
+        // sought past objects does not read as a perfect combo; older records without it fall back
+        // to the judged count.
         maximum_statistics: stats(&[
-            (HitResult::Great, judged),
+            (HitResult::Great, if rec.max_basic > 0 { n(rec.max_basic) } else { judged }),
             (HitResult::LargeTickHit, n(rec.tick_hit) + n(rec.tick_miss)),
             (tail_result, n(rec.tail_hit) + n(rec.tail_miss)),
             (HitResult::SmallBonus, n(rec.spinner.small_max)),
@@ -1368,6 +1371,22 @@ mod tests {
         // great/ok/meh/miss + large ticks + slider tails (21) all increase combo
         assert_eq!(s.maximum_achievable_combo(), 313 + 42 + 21);
         assert!(s.date.is_some());
+    }
+
+    /// With the map's basic maximum recorded, the maximum statistics (and so the perfect-combo
+    /// comparison) come from the map, not from what this play happened to judge.
+    #[test]
+    fn the_maximum_statistics_come_from_the_map_when_recorded() {
+        let mut rec = crate::scores::tests::sample("map", 900_000, 1, true);
+        rec.great = 10;
+        rec.ok = 0;
+        rec.meh = 0;
+        rec.miss = 0;
+        rec.max_combo = 10;
+        rec.max_basic = 88;
+        let s = results_score(&rec, Vec::new(), &BeatmapDisplay::default(), false, false);
+        assert_eq!(s.maximum_statistic(HitResult::Great), 88);
+        assert!(s.maximum_achievable_combo() > s.max_combo, "a partial play is not a perfect combo");
     }
 
     /// Under Classic (`NoSliderHeadAccuracy`, lazer: `OsuModClassic.ApplyToHitObject` sets `ClassicSliderBehaviour`)

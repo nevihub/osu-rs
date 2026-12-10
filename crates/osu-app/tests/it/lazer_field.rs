@@ -300,6 +300,47 @@ fn a_resize_rescales_in_place_and_a_new_play_frees_the_old_one() {
     assert!(field.tree().node_count() < nodes, "the old play's nodes are freed");
 }
 
+/// A resize that changes the aspect ratio (1366x768 to 884x561) rescales to the layout a fresh
+/// playfield built at the new size has.
+#[test]
+fn a_resize_to_a_different_aspect_matches_a_fresh_playfield() {
+    let map = load("linear");
+    let mut field = LazerField::load(&assets()).expect("lazer's playfield fonts and textures");
+    field.begin_play();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let mut replay = osu_app::autoplay::replay(&map);
+    let t_hit = map.objects[0].start_time;
+    let mut t = t_hit - 500.0;
+    while t <= t_hit + 40.0 {
+        replay.advance(t, |f| play.frame(f.time, &Replay::input_of(f)));
+        field.update(&mut play, &FieldView { map: &map, mesh_id_base: 0, t, window: [1366.0, 768.0], origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+        t += 16.0;
+    }
+    field.update(&mut play, &FieldView { map: &map, mesh_id_base: 0, t: t + 16.0, window: [884.0, 561.0], origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+    assert_eq!(field.builds(), 1, "resize must not rebuild the playfield");
+    let after_resize = dump(&field);
+    let mut fresh = LazerField::load(&assets()).expect("fresh");
+    fresh.begin_play();
+    let mut fresh_play = PlayMode::new(Arc::clone(&map));
+    let mut fresh_replay = osu_app::autoplay::replay(&map);
+    let mut ft = t_hit - 500.0;
+    while ft <= t_hit + 40.0 {
+        fresh_replay.advance(ft, |f| fresh_play.frame(f.time, &Replay::input_of(f)));
+        osu_lazer::rng::reseed(ft as i32);
+        fresh.update(&mut fresh_play, &FieldView { map: &map, mesh_id_base: 0, t: ft, window: [884.0, 561.0], origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+        ft += 16.0;
+    }
+    osu_lazer::rng::reseed((t + 16.0) as i32);
+    fresh.update(&mut fresh_play, &FieldView { map: &map, mesh_id_base: 0, t: t + 16.0, window: [884.0, 561.0], origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+    let circle_quad = |lines: &[String]| -> serde_json::Value {
+        lines.iter().find_map(|l| {
+            let v: serde_json::Value = serde_json::from_str(l).ok()?;
+            (v["type"] == "DrawableHitCircle").then(|| v["quad"].clone())
+        }).expect("DrawableHitCircle quad")
+    };
+    assert_eq!(circle_quad(&after_resize), circle_quad(&dump(&fresh)), "resized playfield matches fresh 884x561 geometry");
+}
+
 /// The circular pieces of the objects on show are round: every `Circle` node that is drawn has its corner radius (set in the
 /// frame after its object was made).
 #[test]

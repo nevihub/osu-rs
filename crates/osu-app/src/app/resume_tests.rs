@@ -1377,3 +1377,22 @@ fn a_quick_restart_starts_at_the_skip_target_and_a_normal_restart_at_the_lead_in
     let at = app.map_time();
     assert!((at - lead_in).abs() < 250.0, "with nothing to skip a quick restart starts at the lead-in {lead_in} (map_time {at})");
 }
+
+/// A play that starts (or seeks) past its last object judges nothing: the results must not show
+/// the skipped objects as greats (geki), 100% accuracy or a full combo — every shown number comes
+/// from the same (empty) statistics as the score.
+#[test]
+fn a_play_past_the_last_object_shows_no_greats_no_accuracy_no_full_combo() {
+    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,1,0\n256,192,2000,1,0\n256,192,3000,5,0\n256,192,4000,1,0\n";
+    let (mut app, _dev) = test_app_with_map(osu_text);
+    app.judge.seek(60_000.0);
+    let input = crate::input::InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..Default::default() };
+    for t in [60_000.0, 60_100.0] {
+        app.judge.frame(t, &input);
+    }
+    assert_eq!(app.geki_katu_counts(), (0, 0), "skipped sections are not geki");
+    let sm = app.judge.snapshot().expect("the finished play's numbers");
+    assert_eq!((sm.great, sm.ok, sm.meh, sm.miss, sm.max_combo, sm.total_score), (0, 0, 0, 0, 0, 0));
+    assert_eq!(sm.accuracy, 0.0, "nothing judged: no accuracy to show, not a vacuous 100%");
+    assert_eq!(crate::screens::rank_of(sm.accuracy, sm.miss, false), "D", "nothing judged: no S rank");
+}
