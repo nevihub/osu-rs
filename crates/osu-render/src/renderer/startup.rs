@@ -9,6 +9,10 @@ mod tests;
 /// set is tried. Otherwise the preference's first choice (on Windows `Auto` is Vulkan, see the shortcut below; `Dx12`
 /// gives DXGI's `FLIP_DISCARD` swap chain with a frame-latency waitable object and `ALLOW_TEARING` for `Immediate`),
 /// then every backend when that gives no adapter.
+///
+/// On a PC whose GPUs are all Intel's, Vulkan is never touched unless `OSU_RENDER_ALLOW_INTEL_VULKAN` says so: the
+/// preference (even an explicit `--backend vulkan`) becomes DX12 first, exactly as `Auto` does there, and the
+/// Vulkan driver that crashed the process before its first frame (`igvk64.dll`) is never loaded.
 fn backend_attempts(pref: BackendPreference) -> Vec<Attempt> {
     // `OSU_RENDER_BACKENDS=none` tries no backend at all: the way to prove the "no graphics" start-up message.
     // A backend list the user named is exactly what is tried: no software fallback behind it.
@@ -18,13 +22,61 @@ fn backend_attempts(pref: BackendPreference) -> Vec<Attempt> {
     if let Some(b) = wgpu::Backends::from_env() {
         return vec![Attempt::hardware(b)];
     }
-    let intel = matches!(pref, BackendPreference::Auto | BackendPreference::Dx12) && cfg!(windows) && only_intel_gpus();
-    let mut list = backend_attempts_for(if intel { BackendPreference::Dx12 } else { pref });
-    if intel {
-        // Past DX12 comes WARP, never the Vulkan driver the crash guard cannot step around.
+    let intel = cfg!(windows) && only_intel_gpus();
+    let allow = allow_intel_vulkan();
+    if intel && !allow && matches!(pref, BackendPreference::Vulkan | BackendPreference::Any) {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            eprintln!("gfx: Vulkan is not used on this Intel-only PC (its driver can crash the game before the first frame); starting with DX12 instead. Set OSU_RENDER_ALLOW_INTEL_VULKAN=1 to try Vulkan anyway.");
+        });
+    }
+    attempts_for(pref, intel, allow)
+}
+
+/// Whether `OSU_RENDER_ALLOW_INTEL_VULKAN` asks to use Intel's Vulkan driver anyway (`1`, `true` or `yes`).
+fn allow_intel_vulkan() -> bool {
+    std::env::var("OSU_RENDER_ALLOW_INTEL_VULKAN").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+/// The preference on an Intel-only PC: DX12 (as `Auto` already went there), unless the environment allows Vulkan.
+fn intel_pref(pref: BackendPreference, intel_only: bool, allow_intel_vulkan: bool) -> BackendPreference {
+    if intel_only && !allow_intel_vulkan { BackendPreference::Dx12 } else { pref }
+}
+
+/// [`backend_attempts_for`] with the Intel-only rule given: on such a PC Vulkan is taken out of every hardware
+/// attempt (an emptied attempt is dropped), so past DX12 comes the catch-all without Vulkan, never the driver
+/// the crash guard cannot step around. Pure, so the rule is testable without the hardware.
+fn attempts_for(pref: BackendPreference, intel_only: bool, allow_intel_vulkan: bool) -> Vec<Attempt> {
+    let mut list = backend_attempts_for(intel_pref(pref, intel_only, allow_intel_vulkan));
+    if intel_only && !allow_intel_vulkan {
         without_vulkan(&mut list);
     }
     list
+}
+
+/// Whether starting on `chosen` substituted the API the player asked for first (`wanted` is that first attempt's
+/// backends; an empty or `all()` wanted never substitutes).
+fn backend_substituted(wanted: wgpu::Backends, chosen: wgpu::Backend) -> bool {
+    !wanted.is_empty() && !wanted.contains(wgpu::Backends::from(chosen))
+}
+
+/// What the swap-chain search does after a surface failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SurfaceFailStep {
+    /// Try the next backend attempt.
+    NextBackend,
+    /// Stop the search here: the caller retries the same window borderless (on the same graphics API).
+    StopForBorderless,
+}
+
+/// After a surface (swap chain) failure: in exclusive fullscreen the same adapter would be refused again on the
+/// next backend only by switching API (on Intel that silently landed on GL), so the search stops and the caller's
+/// borderless retry runs on the API that was asked for. Outside exclusive fullscreen the next backend still gets
+/// its go, and an adapter that cannot run at all (no surface ever made) does too.
+/// Only a DX12 attempt stops: that is the swap chain exclusive fullscreen refuses, and the borderless retry runs on DX12.
+/// A Vulkan attempt that fails (no runtime, no surface) goes on to DX12, which may still start exclusive.
+fn surface_fail_step(exclusive: bool, backends: wgpu::Backends) -> SurfaceFailStep {
+    if exclusive && backends.contains(wgpu::Backends::DX12) { SurfaceFailStep::StopForBorderless } else { SurfaceFailStep::NextBackend }
 }
 
 /// Takes Vulkan out of every hardware attempt (an emptied attempt is dropped).
@@ -311,7 +363,13 @@ impl Renderer {
         trace.lap("prewarm wait");
         // Backends whose swap chain was refused, kept out of later attempts (wgpu would pick the same adapter again).
         let mut refused = wgpu::Backends::empty();
-        for attempt in backend_attempts(cfg.backend) {
+        let attempts = backend_attempts(cfg.backend);
+        // The first hardware attempt's backends: starting on anything else is an API substitution, logged below.
+        let wanted = attempts.iter().find(|a| !a.software).map(|a| a.backends).unwrap_or_default();
+        // Exclusive fullscreen: a refused swap chain stops the search (see `surface_fail_step`), so the caller can
+        // retry this window borderless on the same API instead of the search silently switching API (GL on Intel).
+        let exclusive = matches!(window.fullscreen(), Some(winit::window::Fullscreen::Exclusive(_)));
+        for attempt in attempts {
             let attempt = if attempt.software { attempt } else { Attempt { backends: attempt.backends.difference(refused), ..attempt } };
             if attempt.backends.is_empty() {
                 continue;
@@ -327,6 +385,7 @@ impl Renderer {
                 Err(e) => {
                     tried.push(format!("{backends:?}: window surface: {e}"));
                     last_err = RenderError::Surface(String::new());
+                    // No adapter yet (this API may not even load): the next API may still start exclusive.
                     continue;
                 }
             };
@@ -362,15 +421,18 @@ impl Renderer {
             let Some((mut format, mut config)) = format.and_then(|f| Some((f, surface.get_default_config(&adapter, w, h)?))) else {
                 tried.push(format!("{backends:?}: window surface: {}", if caps.formats.is_empty() { "surface supports no formats" } else { "surface not supported by adapter" }));
                 last_err = RenderError::Surface(String::new());
+                let api = wgpu::Backends::from(adapter.get_info().backend);
                 if retry_warm.is_none() {
                     retry_warm = Some(Warm { backends, instance, adapter: Some(adapter), device: Some((device, queue)) });
                 }
                 drop(surface);
+                if surface_fail_step(exclusive, api) == SurfaceFailStep::StopForBorderless {
+                    break;
+                }
                 continue;
             };
             let mut present_mode = pick_present_mode(cfg.present, &caps.present_modes);
             config.format = format;
-            // Screenshots copy the presented image; without COPY_SRC they are refused instead.
             let mut capture_ok = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
             if capture_ok {
                 config.usage |= wgpu::TextureUsages::COPY_SRC;
@@ -410,8 +472,12 @@ impl Renderer {
                     last_err = RenderError::Surface(String::new());
                     refused |= wgpu::Backends::from(adapter.get_info().backend);
                     drop(surface);
+                    let api = wgpu::Backends::from(adapter.get_info().backend);
                     if retry_warm.is_none() && !device_lost.load(std::sync::atomic::Ordering::Relaxed) {
                         retry_warm = Some(Warm { backends, instance, adapter: Some(adapter), device: Some((device, queue)) });
+                    }
+                    if surface_fail_step(exclusive, api) == SurfaceFailStep::StopForBorderless {
+                        break;
                     }
                     continue;
                 }
@@ -420,6 +486,9 @@ impl Renderer {
                 tried.push(format!("{backends:?}: window surface: the GPU device was lost while the swap chain was set up"));
                 last_err = RenderError::Surface(String::new());
                 drop(surface);
+                if surface_fail_step(exclusive, wgpu::Backends::from(adapter.get_info().backend)) == SurfaceFailStep::StopForBorderless {
+                    break;
+                }
                 continue;
             }
             let (w, h) = (config.width, config.height);
@@ -428,6 +497,12 @@ impl Renderer {
             let mut r = Self::assemble(device, queue, target, format, w, h, cfg, Some(present_mode), adapter.get_info(), Some(device_lost));
             r.supported_present = caps.present_modes;
             r.capture_ok = capture_ok;
+            if !capture_ok {
+                eprintln!("gfx: screenshots cannot be taken on this surface (its usages are {:?}); F12 will say so", caps.usages);
+            }
+            if backend_substituted(wanted, r.backend()) {
+                eprintln!("gfx: substitution: asked for {wanted:?} first, but starting on {:?} ({})", r.backend(), r.adapter_name());
+            }
             trace.lap("assemble (shaders, pipelines, buffers)");
             return Ok(r);
         }

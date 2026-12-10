@@ -2715,9 +2715,8 @@ impl App {
         }
         if !self.first_frame_noted {
             self.first_frame_noted = true;
-            if let Some(at) = self.pick_at {
-                crate::diag::load_stage("first_frame_ms", at.elapsed().as_secs_f64() * 1000.0);
-            }
+            crate::hub::first_frame_done(); // a play without the menu (search words, `--osz`) ends the start-up laps here
+            if let Some(at) = self.pick_at { crate::diag::load_stage("first_frame_ms", at.elapsed().as_secs_f64() * 1000.0); }
             match self.pick_at {
                 Some(at) => println!("timing: first gameplay frame {:.1} ms after the menu pick (at {:.0} ms of the run)", at.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms()),
                 None => println!("timing: first gameplay frame at {:.0} ms of the run", crate::hub::since_start_ms()),

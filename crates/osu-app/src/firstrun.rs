@@ -168,6 +168,40 @@ pub fn status_line(p: &Progress, packages: &[nuget::Package]) -> String {
     }
 }
 
+/// How many characters fit on one line of `font_px` pixels in a window `window_w` pixels wide: the line is
+/// kept to 86% of the window, at a conservative average glyph advance of 0.6 em. (A fixed character count ran
+/// off the window on a smaller or scaled-up display, where the pixels per character grow but the count did not.)
+fn wrap_width_chars(window_w: f32, font_px: f32) -> usize {
+    let char_px = font_px * 0.6;
+    if window_w <= 0.0 || char_px <= 0.0 {
+        return 10;
+    }
+    (((window_w * 0.86) / char_px).floor() as usize).max(10)
+}
+
+/// [`wrap`] at `width`, also breaking words longer than `width` (a download URL is one long word) into
+/// `width`-sized pieces, so no line runs past the width it was wrapped for.
+fn wrap_to(s: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut expanded = String::new();
+    for word in s.split_whitespace() {
+        let mut rest = word;
+        while rest.chars().count() > width {
+            let cut: usize = rest.char_indices().nth(width).map_or(rest.len(), |(i, _)| i);
+            if !expanded.is_empty() {
+                expanded.push(' ');
+            }
+            expanded.push_str(&rest[..cut]);
+            rest = &rest[cut..];
+        }
+        if !expanded.is_empty() {
+            expanded.push(' ');
+        }
+        expanded.push_str(rest);
+    }
+    wrap(&expanded, width)
+}
+
 /// Breaks `s` into lines of at most `width` characters at spaces.
 fn wrap(s: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
@@ -201,12 +235,14 @@ pub fn scene(phase: &Phase, packages: &[nuget::Package], size: (f32, f32), secon
         Phase::Failed { error, advice } => {
             sc.text([cx, h * 0.33], 28.0 * u, RED, Align::Center, "lazer's resources could not be downloaded");
             let mut y = h * 0.43;
-            for l in wrap(error, 90) {
+            // Wrapped to this window's width at this font size, not a fixed character count.
+            let cols = wrap_width_chars(w, 17.0 * u);
+            for l in wrap_to(error, cols) {
                 sc.text([cx, y], 17.0 * u, WHITE, Align::Center, &l);
                 y += 24.0 * u;
             }
             y += 10.0 * u;
-            for l in wrap(advice, 90) {
+            for l in wrap_to(advice, cols) {
                 sc.text([cx, y], 17.0 * u, GREY, Align::Center, &l);
                 y += 24.0 * u;
             }

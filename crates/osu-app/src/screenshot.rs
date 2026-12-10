@@ -102,10 +102,11 @@ pub fn take_wanted() -> bool {
     WANTED.swap(false, Ordering::Relaxed)
 }
 
-/// Reports that the current surface cannot be copied from.
+/// Reports that the current surface cannot be copied from, as a visible failure (the message queue reaches the
+/// toast under Presentation=Lazer and the notice under Stable, see `game.rs`), not only the log line `say` writes.
 pub fn report_unsupported() {
     show_cursor();
-    say("screenshot: this display cannot be copied from".into(), None);
+    say("Screenshot failed: this display cannot be copied from. Try the DX12 backend (in Options > Graphics or --backend dx12).".into(), None);
 }
 
 /// Call right before drawing a frame.
@@ -286,6 +287,18 @@ mod tests {
         assert_eq!(lazer_name("2026-12-07_10-00-00", "jpg", exists), "osu_2026-12-07_10-00-00-2.jpg");
         assert_eq!(lazer_name("2026-12-07_10-00-00", "png", exists), "osu_2026-12-07_10-00-00.png");
         assert_eq!(saved_text("a.jpg"), "Screenshot saved! Click to view.\na.jpg");
+    }
+
+    #[test]
+    fn an_uncopyable_display_reports_a_visible_failure() {
+        // Drain anything earlier tests left, then the failure must arrive as a queued message for the toast/notice.
+        while take_message().is_some() {}
+        report_unsupported();
+        let msg = take_message().expect("the failure is queued for the player, not only logged");
+        assert!(msg.text.starts_with("Screenshot failed:"), "{}", msg.text);
+        assert!(msg.text.contains("cannot be copied from"), "{}", msg.text);
+        assert_eq!(msg.file, None);
+        assert!(cursor_visible(), "the cursor is not left hidden by the failed shot");
     }
 
     #[test]

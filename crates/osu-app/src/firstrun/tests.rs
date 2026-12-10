@@ -73,6 +73,24 @@ fn wrap_breaks_at_spaces() {
 }
 
 #[test]
+fn the_error_wraps_to_the_window_width_including_long_words() {
+    // A narrow window at this font size fits far fewer characters than the old fixed 90.
+    let narrow = wrap_width_chars(640.0, 17.0);
+    let wide = wrap_width_chars(1920.0, 17.0);
+    assert!(narrow < 90 && wide > narrow, "narrow {narrow}, wide {wide}");
+    assert_eq!(wrap_width_chars(0.0, 17.0), 10, "a degenerate window still wraps");
+    // A URL is one long word: it is broken so no line exceeds the width.
+    let url = "cannot download http://127.0.0.1:9/ppy.osu.game.resources/2026.1126.0/ppy.osu.game.resources.2026.1126.0.nupkg: refused";
+    let lines = wrap_to(url, narrow);
+    assert!(lines.iter().all(|l| l.chars().count() <= narrow), "{lines:?}");
+    assert!(lines.len() > wrap_to(url, wide).len(), "the same error takes more lines in the narrower window");
+    // The failed scene itself draws more lines in the narrow window than in the wide one.
+    let k = nuget::PACKAGES;
+    let failed = |size: (f32, f32)| scene(&Phase::Failed { error: url.into(), advice: "Check the internet connection." }, &k, size, 0.0, None);
+    assert!(failed((640.0, 720.0)).len() > failed((1920.0, 720.0)).len());
+}
+
+#[test]
 fn both_screens_draw_something_that_changes_with_the_state() {
     let k = nuget::PACKAGES;
     let size = (1280.0, 720.0);

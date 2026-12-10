@@ -65,6 +65,43 @@ fn backend_preference_falls_back_through_backends() {
 }
 
 #[test]
+fn an_exclusive_surface_failure_stops_the_search_for_a_borderless_retry() {
+    // In exclusive fullscreen the next backend would only be reached by switching API (GL on Intel): stop, so the
+    // caller retries borderless on the API that was asked for. Elsewhere the next backend still gets its go.
+    assert_eq!(surface_fail_step(true, wgpu::Backends::DX12), SurfaceFailStep::StopForBorderless);
+    assert_eq!(surface_fail_step(true, wgpu::Backends::DX12 | wgpu::Backends::GL), SurfaceFailStep::StopForBorderless);
+    assert_eq!(surface_fail_step(false, wgpu::Backends::DX12), SurfaceFailStep::NextBackend);
+    // a Vulkan attempt that fails in exclusive fullscreen (no runtime) goes on to DX12, which may start exclusive
+    assert_eq!(surface_fail_step(true, wgpu::Backends::VULKAN), SurfaceFailStep::NextBackend);
+}
+
+#[test]
+fn starting_on_another_api_than_asked_for_is_a_substitution() {
+    assert!(backend_substituted(wgpu::Backends::DX12, wgpu::Backend::Gl));
+    assert!(backend_substituted(wgpu::Backends::VULKAN, wgpu::Backend::Dx12));
+    assert!(!backend_substituted(wgpu::Backends::DX12, wgpu::Backend::Dx12));
+    assert!(!backend_substituted(wgpu::Backends::all(), wgpu::Backend::Gl), "asking for everything substitutes nothing");
+    assert!(!backend_substituted(wgpu::Backends::empty(), wgpu::Backend::Gl));
+}
+
+#[test]
+fn an_intel_only_pc_refuses_vulkan_even_when_asked_for_it() {
+    // The explicit `--backend vulkan` (and `any`, which would load the same driver) falls back as Auto does.
+    for pref in [BackendPreference::Auto, BackendPreference::Vulkan, BackendPreference::Any, BackendPreference::Dx12] {
+        assert_eq!(intel_pref(pref, true, false), BackendPreference::Dx12, "{pref:?} on an Intel-only PC");
+        let list = attempts_for(pref, true, false);
+        assert!(list.iter().all(|a| a.software || !a.backends.contains(wgpu::Backends::VULKAN)), "{pref:?}: {list:?}");
+        assert_eq!(list.first().copied(), Some(hw(wgpu::Backends::DX12)), "{pref:?} starts on DX12");
+    }
+    // The environment override keeps Vulkan on an Intel-only PC.
+    assert_eq!(intel_pref(BackendPreference::Vulkan, true, true), BackendPreference::Vulkan);
+    assert!(attempts_for(BackendPreference::Vulkan, true, true)[0].backends.contains(wgpu::Backends::VULKAN));
+    // A PC with another GPU is untouched.
+    assert_eq!(intel_pref(BackendPreference::Vulkan, false, false), BackendPreference::Vulkan);
+    assert_eq!(attempts_for(BackendPreference::Auto, false, false), backend_attempts_for(BackendPreference::Auto));
+}
+
+#[test]
 fn intel_only_fallbacks_never_reach_vulkan() {
     let mut list = backend_attempts_with(BackendPreference::Dx12, None);
     without_vulkan(&mut list);

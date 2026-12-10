@@ -69,6 +69,9 @@ fn run(mut args: args::Args) -> Result<(), String> {
         // No lazer and no earlier download: a first-launch screen downloads ppy's public resources package (once).
         Err(msg) => {
             if !osu_app::firstrun::run(&msg, &args)? {
+                // A cancelled first launch is exactly when the run file matters (which backend and driver
+                // were tried); the game loop's own exits flush it, this early return must too.
+                osu_app::diag::flush();
                 return Ok(());
             }
             osu_app::gpu_guard::rearm();
