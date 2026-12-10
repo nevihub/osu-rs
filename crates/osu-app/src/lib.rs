@@ -94,6 +94,7 @@ pub mod screens;
 pub mod session;
 pub mod settings;
 pub mod screen_flow;
+pub mod stable_main;
 pub mod skin;
 pub mod sounds;
 pub mod textbuf;

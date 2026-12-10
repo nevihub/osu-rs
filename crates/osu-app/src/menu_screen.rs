@@ -4,6 +4,7 @@ mod keys;
 mod preview;
 use preview::prepare_preview;
 mod results_comparisons;
+mod stable_impl;
 
 pub use keys::{map_key, script_key};
 
@@ -471,6 +472,8 @@ pub(crate) struct MenuApp<'r, 's> {
     pub(crate) outgoing_player: Option<crate::frame::OutgoingPlayer>,
     /// The ticket of the loader on show.
     loader: Option<Loading>,
+    /// The stable look's loading screen, while it shows (Presentation=Stable; lazer's loader is the flow's).
+    stable_loader: Option<crate::stable_main::StableLoader>,
     args: &'r Args,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
@@ -513,6 +516,20 @@ pub(crate) struct MenuApp<'r, 's> {
     early: Option<(osu_render::FontStore, LazerMenu)>,
     /// lazer's main menu (built with the song select; the game opens on it).
     lazer_menu: Option<LazerMenu>,
+    /// The stable look's main menu: its intro clock and beat pulse (the game opens on it under Presentation=Stable).
+    stable_main: crate::stable_main::StableMain,
+    /// The last pulse the cookie was drawn with (for its hit area).
+    stable_pulse: f32,
+    /// The stable screens' fonts and pictures, cloned from the window's kit when the stable look first shows
+    /// (a play borrows the kit's copy during a play; the menu is not drawn then).
+    stable_ui: Option<crate::ui_assets::UiAssets>,
+    /// The skin's `menu-background` picture for the stable main menu, uploaded to this renderer; the choice it was
+    /// loaded for, and whether loading was tried for it.
+    stable_bg: Option<osu_menu::Img>,
+    stable_bg_choice: Option<String>,
+    stable_bg_tried: bool,
+    /// The skin's cursor pictures for the stable main menu and loader, uploaded with the background above.
+    stable_cursor: Option<crate::stable_main::CursorPics>,
     /// What the menu music's beat reads: the clock of the preview and the control points of the selected map.
     beat: BeatSource,
     /// The preview music's output levels, read once per frame into `beat`.
@@ -577,6 +594,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             select_leaving: None,
             outgoing_player: None,
             loader: None,
+            stable_loader: None,
             args,
             window: None,
             renderer: None,
@@ -605,6 +623,13 @@ impl<'r, 's> MenuApp<'r, 's> {
             prebuilt: None,
             early,
             lazer_menu: None,
+            stable_main: crate::stable_main::StableMain::new(now),
+            stable_pulse: 1.0,
+            stable_ui: None,
+            stable_bg: None,
+            stable_bg_choice: None,
+            stable_bg_tried: false,
+            stable_cursor: None,
             beat: BeatSource::default(),
             levels: osu_audio::MusicLevels::default(),
             sample_levels: osu_audio::MusicLevels::default(),
@@ -654,21 +679,12 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.screens.screen() == Shown::MainMenu
     }
 
-    /// A move of the screen flow that needs no building. A refusal is a bug of the caller: it is logged, the screen stays.
-    fn moved(r: Result<(), Refused>) {
-        if let Err(e) = r {
-            crate::diag_warn!("osu-app: the screen flow refused {} on {:?}", e.call, e.screen);
-        }
-    }
 
-    /// What the flow asked for goes to the window's owner (`exit`); a refusal is logged.
-    fn ask(&mut self, built: Result<Build, Refused>) {
-        match built {
-            Ok(Build::Nothing) => {}
-            Ok(b) => self.exit = Some(b),
-            Err(e) => crate::diag_warn!("osu-app: the screen flow refused {} on {:?}", e.call, e.screen),
-        }
-    }
+
+
+
+
+
 
     /// lazer's toolbar shows on the main menu, song select and the results screen (not on the player loader, which hides the overlays).
     pub(crate) fn toolbar_wanted(&self) -> bool {
@@ -722,6 +738,11 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     /// Back from the song select (Esc or the footer's Back): the main menu returns (`MainMenu.OnResuming`).
     fn back_to_main(&mut self) {
+        if self.screens.stable_main() && !self.lazer_on() {
+            // The stable look's main menu: Esc from song select lands here (stable's Esc path).
+            Self::moved(self.screens.home());
+            return;
+        }
         // lazer: OsuScreen.cs OsuScreen.OnExiting: song select plays the exit sound when it is the last screen before the main menu
         // (the results screen's own exit is not "arriving at the final destination" when Home purges the stack from there)
         if self.lazer_on() && self.lazer_menu.is_some() && matches!(self.screens.screen(), Shown::SongSelect | Shown::Results) {
@@ -772,6 +793,15 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     /// The loader's screen for `launch`; `false` when it cannot be built.
     fn build_loader(&mut self, launch: Launch) -> bool {
+        // The stable look's loading screen (the flow's Load/Start run behind it exactly as behind lazer's).
+        if self.screens.stable_main() || crate::settings::presentation() == crate::settings::Presentation::Stable {
+            let title = self.lib.difficulty(launch.difficulty).map(|(s, d)| format!("{} - {} [{}]", s.artist, s.title, d.name)).unwrap_or_default();
+            self.stable_loader = Some(crate::stable_main::StableLoader::new(Instant::now(), title));
+            self.flow_engine = self.preview.engine.clone();
+            self.pending_offset = None;
+            self.loader_md5.clear();
+            return true;
+        }
         if !self.lazer_on() {
             return false;
         }
@@ -867,6 +897,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         // filters, "to avoid a volume spike": the preview the loader filtered stops first, here.
         self.preview.suspend();
         crate::track_fx::loader_suspended();
+        self.stable_loader = None;
         self.loader = None;
         self.loader_md5.clear();
         crate::settings::save_now();
@@ -875,6 +906,7 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     /// The loader was left by Back: song select shows again and the preview music comes back.
     pub(crate) fn loader_cancelled(&mut self, kit: &Kit) {
+        self.stable_loader = None;
         self.flow.retire_loader();
         self.select_arrives(true);
         if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
@@ -898,6 +930,9 @@ impl<'r, 's> MenuApp<'r, 's> {
     pub(crate) fn player_loaded(&mut self) {
         if let Some(run) = self.flow.loader.as_mut() {
             run.player_loaded();
+        }
+        if let Some(l) = self.stable_loader.as_mut() {
+            l.mark_loaded();
         }
     }
 
@@ -991,6 +1026,22 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     /// One frame of the loader or the results screen, and what it asks for.
     fn update_flow(&mut self) {
+        // The stable look's loading screen: ask for the play once, hand over when it is loaded (and shown long
+        // enough). The flow's Load/Start then run exactly as behind lazer's loader.
+        if self.stable_loader.is_some() {
+            let now = Instant::now();
+            let (ask, ready) = {
+                let l = self.stable_loader.as_ref().expect("checked above");
+                (!l.asked(), l.ready(now))
+            };
+            if ready {
+                self.loader_action(crate::lazer_flow::LoaderAction::Ready);
+            } else if ask {
+                let _ = self.stable_loader.as_mut().expect("checked above").take_prepare();
+                self.loader_action(crate::lazer_flow::LoaderAction::Prepare);
+            }
+            return;
+        }
         let Some(r) = self.renderer.as_mut() else { return };
         let (w, h) = r.size();
         if let (Shown::Results, Some(run)) = (self.screens.screen(), self.flow.results.as_mut()) {
@@ -1253,44 +1304,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
-    /// A key on the loader or the results screen (repeats are not sent).
-    fn flow_key(&mut self, event: &winit::event::KeyEvent) {
-        if event.repeat {
-            return;
-        }
-        let PhysicalKey::Code(code) = event.physical_key else { return };
-        // lazer: `ResultsScreen` adds a `HotkeyRetryOverlay` for a play's results: `BeginConfirm` on the QuickRetry key, `AbortConfirm` on its release
-        if code == crate::keys::active().quick_retry && self.screens.screen() == Shown::Results && self.flow.results.as_ref().is_some_and(|r| r.has_hotkey_retry()) {
-            let now = self.start.elapsed().as_secs_f64() * 1000.0;
-            if event.state == ElementState::Pressed {
-                self.retry_hold.press(now, crate::settings::hold_delay());
-            } else {
-                self.retry_hold.release_with(now, crate::settings::hold_delay());
-            }
-        }
-        let Some(k) = crate::lazer_flow::key_of(code) else { return };
-        let down = event.state == ElementState::Pressed;
-        if let Some(run) = self.flow.loader.as_mut() {
-            run.key(k, down);
-        }
-        if let Some(run) = self.flow.results.as_mut() {
-            run.key(k, down);
-        }
-    }
 
-    /// A `--menu-script` word on the loader or the results screen: a key (`esc`, `enter`, a letter).
-    fn flow_script_word(&mut self, word: &str) {
-        if let Some(k) = lazer_menu::script_ui_key(word) {
-            if let Some(run) = self.flow.loader.as_mut() {
-                run.key(k, true);
-                run.key(k, false);
-            }
-            if let Some(run) = self.flow.results.as_mut() {
-                run.key(k, true);
-                run.key(k, false);
-            }
-        }
-    }
 
     /// Reads the control points of the selected map's file when the selection changed (the menu music's beat). Returns the new map's title
     /// and artist for the song ticker.
@@ -1450,49 +1464,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
-    /// A key on lazer's main menu. Repeats are not sent (nothing in the menu uses them; the hold of Esc is timed by the screen).
-    fn main_key(&mut self, event: &winit::event::KeyEvent) {
-        if event.repeat || !self.main_idle() {
-            return;
-        }
-        let PhysicalKey::Code(code) = event.physical_key else { return };
-        if let (Some(k), Some(m)) = (lazer_menu::ui_key(code), self.lazer_menu.as_mut()) {
-            m.key(k, event.state == ElementState::Pressed);
-        }
-    }
 
-    /// A `--menu-script` word on lazer's main menu: a key (a letter, `enter`, `esc`), `hold` (Esc held for 600 ms), `solo` (straight to
-    /// the song select).
-    fn main_script_word(&mut self, word: &str) {
-        match word.to_ascii_lowercase().as_str() {
-            "solo" => {
-                if let Some(m) = self.lazer_menu.as_mut() {
-                    m.suspend();
-                }
-                self.enter_select();
-            }
-            // test only: the music jumps to 1 s before its end (the menu then plays the next track)
-            "end" => {
-                if let Some(e) = self.preview.engine.as_ref()
-                    && self.preview.segment_done
-                {
-                    e.seek((self.preview.segment_ms - 1000.0).max(0.0));
-                }
-            }
-            "hold" => {
-                if let Some(m) = self.lazer_menu.as_mut() {
-                    m.key(osu_ui::Key::ESCAPE, true);
-                    self.script_release = Some((Instant::now() + Duration::from_millis(600), osu_ui::Key::ESCAPE));
-                }
-            }
-            w => {
-                if let (Some(k), Some(m)) = (lazer_menu::script_ui_key(w), self.lazer_menu.as_mut()) {
-                    m.key(k, true);
-                    m.key(k, false);
-                }
-            }
-        }
-    }
 
     /// Makes lazer's song select and main menu (the slow part of the first screen: ~250 ms of trees and pictures).
     fn build_lazer(&mut self, size: [f32; 2]) -> Result<(LazerSelect, LazerMenu), String> {
@@ -1522,6 +1494,25 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     /// Builds lazer's song select the first time it is wanted and the renderer is there.
     fn ensure_lazer(&mut self) {
+        // The presentation switch, both ways. To Stable: the stable main menu becomes the one under the current
+        // screen (from Intro or a main menu it is also the screen on show; from song select the player stays there
+        // and Esc now has somewhere to go). Lazer's screens are kept suspended, not dropped. Back to Lazer:
+        // `stable_main` clears at once, so the kept lazer screens are simply current again (and a lazer main menu
+        // that was never built is built below, exactly as a fresh Lazer start).
+        if crate::settings::presentation() == crate::settings::Presentation::Stable {
+            if !self.screens.stable_main() {
+                match self.screens.screen() {
+                    Shown::Intro | Shown::MainMenu => Self::moved(self.screens.stable_main_ready()),
+                    _ => self.screens.set_stable_main(true),
+                }
+            }
+            if self.screens.stable_main() {
+                self.ensure_stable_main_art();
+                return;
+            }
+        } else if self.screens.stable_main() {
+            self.screens.set_stable_main(false);
+        }
         // the stable list is the song select when no lazer screen is wanted or they could not be built
         if self.screens.screen() == Shown::Intro && (self.lazer_failed || !lazer_select::wanted()) {
             Self::moved(self.screens.song_select_ready());
@@ -1578,6 +1569,11 @@ impl<'r, 's> MenuApp<'r, 's> {
             Err(e) => {
                 self.lazer_failed = true;
                 crate::diag_warn!("lazer song select unavailable, the stable list is shown: {e}");
+                // Switched back to Lazer from the stable main menu with no lazer menu kept: the stable list is
+                // the song select, as it is from Intro when lazer's screens cannot be built.
+                if self.screens.screen() == Shown::MainMenu {
+                    Self::moved(self.screens.enter_song_select());
+                }
             }
         }
     }
@@ -1696,6 +1692,9 @@ impl<'r, 's> MenuApp<'r, 's> {
         // Presentation=Lazer lazer's screens draw instead and none of it is made (a 64 MB image page and the skin's art).
         if stable {
             self.set_up_stable_menu(&mut host, kit);
+            if self.stable_ui.is_none() {
+                self.stable_ui = kit.ui.clone();
+            }
         }
         lap("attach: stable menu art", &mut t);
         self.list.menu.draw_cursor = true;
@@ -1744,6 +1743,9 @@ impl<'r, 's> MenuApp<'r, 's> {
         let Some(mut host) = self.renderer.take() else { return };
         kit.ui = Some(crate::ui_assets::UiAssets::load(&mut host));
         self.set_up_stable_menu(&mut host, kit);
+        if self.stable_ui.is_none() {
+            self.stable_ui = kit.ui.clone();
+        }
         self.renderer = Some(host);
     }
 
@@ -2080,7 +2082,26 @@ impl<'r, 's> MenuApp<'r, 's> {
             self.main_script_word(&word);
             return;
         }
-        if self.flow_active() {
+        if self.stable_main_on() {
+            // test only: `play`, `options`, `exit`, `move:fx;fy`, `click` (at the cursor), like lazer's.
+            match word.as_str() {
+                "play" => self.enter_select(),
+                "options" => self.want_options = Some(OptionsTarget::Default),
+                "exit" => self.exit = Some(self.screens.quit()),
+                "click" => self.stable_main_click_at(self.cursor[0], self.cursor[1]),
+                w if w.starts_with("move:") => {
+                    if let Some((fx, fy)) = w.strip_prefix("move:").and_then(|xy| xy.split_once(';')).and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)))
+                        && let Some(r) = self.renderer.as_ref()
+                    {
+                        let (w2, h2) = r.size();
+                        self.cursor = [fx * w2 as f32, fy * h2 as f32];
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.flow_active() || self.stable_loader.is_some() {
             self.flow_script_word(&word);
             return;
         }
@@ -2240,9 +2261,11 @@ impl<'r, 's> MenuApp<'r, 's> {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32();
         self.last = now;
-        if self.main_active() {
+        if self.stable_main_on() {
+            self.update_stable_main();
+        } else if self.main_active() {
             self.update_main();
-        } else if self.flow_active() {
+        } else if self.flow_active() || self.stable_loader.is_some() {
             self.update_flow();
         } else if self.lazer_on() {
             self.update_lazer();
@@ -2276,6 +2299,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             self.select_leaving = None;
         }
         let main_on = self.main_active();
+        let stable_on = self.stable_main_on();
         let flow_on = self.flow_active();
         let Some(host) = self.renderer.as_mut() else { return };
         // Minimised or hidden: nothing can be drawn.
@@ -2324,6 +2348,22 @@ impl<'r, 's> MenuApp<'r, 's> {
                 }
                 self.lazer = Some(l);
                 self.lazer_menu = Some(m);
+            }
+        } else if stable_on {
+            // the stable look's main menu: the skin's menu background, the cookie and its bars
+            let v = crate::screens::View::new(w as f32, h as f32);
+            let layout = self.stable_main.layout(Instant::now());
+            match self.stable_ui.as_ref() {
+                Some(ui) => crate::stable_main::draw(&mut self.scene, ui, &v, self.stable_bg, layout, self.stable_pulse, self.cursor, self.stable_cursor.as_ref()),
+                None => crate::stable_main::draw_background(&mut self.scene, &v, self.stable_bg, layout.open),
+            }
+        } else if let Some(l) = self.stable_loader.as_ref() {
+            // the stable look's loading screen before the play
+            let v = crate::screens::View::new(w as f32, h as f32);
+            let elapsed = l.elapsed_ms(Instant::now());
+            match self.stable_ui.as_ref() {
+                Some(ui) => crate::stable_main::draw_loader(&mut self.scene, ui, &v, self.stable_bg, &l.title, elapsed, self.cursor, self.stable_cursor.as_ref()),
+                None => crate::stable_main::draw_background(&mut self.scene, &v, self.stable_bg, 1.0),
             }
         } else if let Some(mut l) = self.lazer.take().filter(|_| lazer_on) {
             // lazer's screen; the stable mods overlay (and its cursor) goes over it while it is open
@@ -2386,96 +2426,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
-    /// A key press for the stable menu: its keys go as keys, anything typed goes to the search box.
-    fn stable_key(&mut self, event: &winit::event::KeyEvent) {
-        let code = match event.physical_key {
-            PhysicalKey::Code(c) => Some(c),
-            _ => None,
-        };
-        let hotkey = code.filter(|_| self.list.menu.overlay_open()).and_then(|c| crate::keys::active().mod_of(c));
-        if let Some(m) = hotkey {
-            // stable's mod select hotkeys (the user's own bindings): the same toggles as the icons.
-            if !event.repeat {
-                let mut o = *self.list.menu.options();
-                if crate::play_keys::toggle_mod(&mut o, m) {
-                    self.list.menu.set_options(o);
-                }
-                // shortcut: a mod this client cannot play with does nothing (its icon is dimmed in the panel).
-            }
-        } else if let Some(k) = code.and_then(map_key) {
-            self.dispatch(Event::Key(k));
-        } else if let Some(t) = event.text.as_ref() {
-            self.dispatch(Event::Text(t.to_string()));
-        }
-    }
 
-    /// A key on lazer's screen: navigation, Enter, Esc, F1 to F3 and Shift go to the screen; F4 to F12 are the practice keys (the stable
-    /// menu's: speed, Hard Rock, Hidden, AR/CS/OD/HP); anything typed goes to the search box.
-    fn lazer_key(&mut self, event: &winit::event::KeyEvent) {
-        let pressed = event.state == ElementState::Pressed;
-        let code = match event.physical_key {
-            PhysicalKey::Code(c) => Some(c),
-            _ => None,
-        };
-        // the open mod select: Tab, Backspace and the letters are its keys (the typed text follows below)
-        if let Some(l) = self.lazer.as_mut()
-            && l.host.mods_open()
-            && let Some(hk) = code.and_then(lazer_select::mods_host_key)
-        {
-            if hk == HostKey::Ctrl {
-                // the modifier of the text boxes (word jumps, Ctrl+A/C/V/X): pressed and released, a held key repeats nothing
-                if !event.repeat {
-                    l.host.key(hk, pressed);
-                }
-            } else if pressed && (!event.repeat || matches!(hk, HostKey::Backspace | HostKey::Delete)) {
-                l.host.key(hk, true);
-            }
-        }
-        // the open Options popover: the number row presses its items (`Popover.OnPressed`)
-        if let Some(l) = self.lazer.as_mut()
-            && l.host.options_open()
-            && let Some(hk) = code.and_then(lazer_select::popover_host_key)
-        {
-            if !event.repeat {
-                l.host.key(hk, pressed);
-            }
-            return;
-        }
-        if let Some(hk) = code.and_then(lazer_select::host_key) {
-            // a held F key or Esc acts once; the navigation keys repeat (the framework repeats key bindings)
-            let once = matches!(hk, HostKey::F(_) | HostKey::Escape | HostKey::Shift | HostKey::Enter);
-            if pressed && event.repeat && once {
-                return;
-            }
-            if let Some(l) = self.lazer.as_mut() {
-                l.host.key(hk, pressed);
-            }
-            return;
-        }
-        if !pressed {
-            return;
-        }
-        if let Some(k) = code.and_then(map_key) {
-            match k {
-                Key::Backspace => {
-                    if let Some(l) = self.lazer.as_mut() {
-                        l.host.backspace();
-                    }
-                }
-                Key::F(n) if n != 10 => self.dispatch(Event::Key(k)),
-                _ => {}
-            }
-            return;
-        }
-        if let Some(t) = event.text.as_ref() {
-            let t: String = t.chars().filter(|c| !c.is_control()).collect();
-            if !t.is_empty()
-                && let Some(l) = self.lazer.as_mut()
-            {
-                l.host.type_text(&t);
-            }
-        }
-    }
 
     pub(crate) fn window_event(&mut self, event: WindowEvent) {
         match event {
@@ -2587,7 +2538,22 @@ impl<'r, 's> MenuApp<'r, 's> {
                     run.scroll_delta(delta, precise);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if self.flow_active() => self.flow_key(&event),
+            WindowEvent::KeyboardInput { event, .. } if self.flow_active() || self.stable_loader.is_some() => self.flow_key(&event),
+            // The stable main menu: a click acts on its bars (or opens them on the cookie); Enter is Play once the
+            // bars are out. Esc here does nothing (Exit quits, as the task's row says).
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.stable_main_on() => {
+                self.stable_main_click_at(self.cursor[0], self.cursor[1]);
+            }
+            WindowEvent::KeyboardInput { event, .. } if self.stable_main_on() => {
+                let PhysicalKey::Code(code) = event.physical_key else { return };
+                if event.state == ElementState::Pressed
+                    && !event.repeat
+                    && code == winit::keyboard::KeyCode::Enter
+                    && self.stable_main.layout(Instant::now()).open >= 0.98
+                {
+                    self.enter_select();
+                }
+            }
             WindowEvent::MouseInput { state, button, .. } if self.main_active() => {
                 let b = match button {
                     MouseButton::Left => Some(osu_ui::MouseButton::Left),

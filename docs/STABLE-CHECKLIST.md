@@ -1,6 +1,6 @@
 # osu-rs stable look checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 0, PORTED 54, PARTIAL 3, MISSING 7 (64 rows); OUT 4 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 0, PORTED 60, PARTIAL 2, MISSING 2 (64 rows); OUT 4 rows, not counted.
 
 **PROVEN share of in-scope rows:** 0.0 % (0 of 64). Recount: the status column of this file; no stable capture exists yet, so nothing can be PROVEN.
 
@@ -31,17 +31,17 @@ Plainly: rows marked "stable capture" in the notes below need the owner's stable
 
 | Item | Status | Evidence |
 |---|---|---|
-| Start-up: stable's intro sequence (logo, welcome sound, then the menu) | MISSING | none for the stable look. The stable look builds no main menu (`crates/osu-app/src/screen_flow.rs:168`); the intro that plays is lazer's (`crates/osu-app/src/menu_screen.rs:1312`) |
+| Start-up: stable's intro sequence (logo, welcome sound, then the menu) | PORTED | `crates/osu-app/src/stable_main.rs:81` (`layout_at`: cookie alone centred, then sliding left as the bars come out; clicking the cookie opens them at once); under Presentation=Stable the run opens there (`crates/osu-app/src/menu_screen.rs:1510` in `ensure_lazer`, `screen_flow.rs:187` `stable_main_ready`); the welcome sound plays once, only when the skin has one (`menu_screen/stable_impl.rs:55` `play_stable_welcome`, `crates/osu-app/src/legacy/load.rs:323` `skin_sound`). Tests `the_intro_is_closed_then_open`, `welcome_is_taken_once_and_the_cookie_click_opens`. Hold/slide timings (1500/700 ms) are a hand fit, not measured from stable |
 
 ## Main menu
 
 | Item | Status | Evidence |
 |---|---|---|
-| Main menu: osu! cookie logo with the beat pulse | MISSING | none. No main menu under the stable look (`screen_flow.rs:168`) |
-| Main menu: Play, Options and Exit buttons with hover and click | MISSING | none (same reason). Options is reachable from the song list (see Options) |
+| Main menu: osu! cookie logo with the beat pulse | PORTED | `crates/osu-app/src/stable_main.rs:313` (`draw`: white ring, pink centre, "osu!"), pulse from the menu music's beat (`stable_main.rs:90` `pulse_scale`, fed in `menu_screen/stable_impl.rs:41` `update_stable_main`). Measured from `.assets/stable-ref/00-main-menu.png` (centred, shut) and `00-main-menu-buttons.png` (centre 690,540 open, ring radius about 400); render test `stable_main_menu_matches_the_capture_layout` (`crates/osu-app/tests/it/stable_main_menu.rs`) checks those pixels offscreen |
+| Main menu: Play, Options and Exit buttons with hover and click | PORTED | `crates/osu-app/src/stable_main.rs:124` (`hit_button`), bars drawn at `stable_main.rs:313` (hover grows and lightens them); clicks act in `crates/osu-app/src/menu_screen/stable_impl.rs:69` (`stable_main_click_at`: Play to song select, Options to the options panel, Exit quits). Bar tops 262/408/554 (Play's top measured from `00-main-menu-buttons.png`, the three stacked on its 146 px pitch, no slot left for Edit/Multiplayer). The skin cursor is submitted to the shared painter and drawn over the overlays (`stable_main.rs:297` `submit_cursor`), as the song list's is. Tests `stable_main_menu_buttons_and_esc` (`menu_screen/tests.rs`), `buttons_sit_where_the_capture_measured_them`, `switching_lazer_stable_lazer_restores_lazers_main_menu` |
 | Main menu: Edit and Multiplayer buttons | OUT | editor and online play, out of scope (`AGENTS.md`) |
-| Main menu: background picture and menu track | PARTIAL | `crates/osu-app/src/legacy/load.rs:285` (`menu_background_texture`) loads the skin's menu background; no main menu draws it. `shortcut:` none needed here; the screen is missing |
-| Esc and quit: stable's Esc goes back to the main menu; the stable look has none, so it quits with the Alt+F4 hint | MISSING | `crates/osu-app/src/screen_flow.rs:505` (stable's Esc path), `screen_flow.rs:512` (the "Alt+F4 to quit" text) |
+| Main menu: background picture and menu track | PORTED | `crates/osu-app/src/legacy/load.rs:311` (`menu_background_texture`) loads the skin's `menu-background`; `crates/osu-app/src/menu_screen/stable_impl.rs:16` (`ensure_stable_main_art`) uploads it and `crates/osu-app/src/stable_main.rs:193` (`draw_background`) draws it covering the window, dimmed as the bars open. The menu track is the preview music (the selected set's song, looping), whose beat pulses the cookie (`menu_screen/stable_impl.rs:41`). Without a `menu-background` in the skin a drawn gradient stands in (stable's built-in picture is not shipped) |
+| Esc and quit: stable's Esc goes back to the main menu; Exit on the main menu quits | PORTED | `crates/osu-app/src/screen_flow.rs:448` (the stable list's Esc/Back with a stable main menu under it returns `Build::MainMenu` instead of the Alt+F4 line; the line remains only where no main menu exists, `screen_flow.rs:545` `back_notice`), `crates/osu-app/src/menu_screen.rs:754` (`back_to_main`'s stable path). Tests `stable_esc_goes_back_to_the_stable_main_menu`, `esc_without_a_main_menu_still_says_alt_f4` (the no-menu fallback unchanged), `stable_main_menu_buttons_and_esc` (Exit quits), `switching_to_stable_from_song_select_makes_its_main_menu_reachable` (the switch sets `stable_main` from any screen, `screen_flow.rs:182`, without leaving song select; switching back clears it and restores lazer's menu) |
 
 ## Song select
 
@@ -83,7 +83,7 @@ Plainly: rows marked "stable capture" in the notes below need the owner's stable
 
 | Item | Status | Evidence |
 |---|---|---|
-| Loader: stable's loading screen before the play | MISSING | `crates/osu-app/src/game.rs:1122`: under the stable look the loader cannot be built and the play starts without it |
+| Loader: stable's loading screen before the play | PORTED | `crates/osu-app/src/stable_main.rs:346` (`StableLoader`), `stable_main.rs:388` (`draw_loader`: dimmed background, turning ring, map name); built under the stable look in `crates/osu-app/src/menu_screen.rs:810` (`build_loader`), its first frame asks for the load and it hands over once the play is loaded and it has shown at least 600 ms (`stable_main.rs:340`), Esc leaves it (`menu_screen/stable_impl.rs:226`). Tests `the_loader_asks_once_and_waits_for_its_minimum`, `stable_loader_asks_for_the_load_then_hands_over`, and the loader render in `stable_main_menu_matches_the_capture_layout`. Drawn from memory of stable's loading screen: no capture of it exists yet |
 
 ## Gameplay: playfield and skin
 

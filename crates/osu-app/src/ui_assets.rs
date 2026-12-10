@@ -271,6 +271,7 @@ pub fn aller() -> Option<Aller> {
     })
 }
 
+#[derive(Clone)]
 pub struct UiFonts {
     pub light: BmFont,
     pub regular: BmFont,
@@ -286,7 +287,9 @@ pub enum W {
     Bold,
 }
 
-/// One window's uploaded fonts and pictures.
+/// One window's uploaded fonts and pictures. Cloned for the menu's own stable screens (the clone shares the
+/// uploaded fonts and pictures; it is not a second upload).
+#[derive(Clone)]
 pub struct UiAssets {
     pub fonts: Option<UiFonts>,
     pub star: Option<Img>,

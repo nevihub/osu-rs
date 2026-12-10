@@ -279,34 +279,62 @@ pub fn pick(choice: Option<&str>) -> Result<Option<Picked>, String> {
     Ok(Some(Picked { user, fallback, index }))
 }
 
+/// The active user skin opened (the folder `choice` names, else the selected skin of the index), or `None` for a
+/// built-in skin or when no skin can be opened. Shared by the menu background and the menu's skin sounds.
+fn active_skin(choice: Option<&str>) -> Option<Skin> {
+    if choice.is_some_and(|c| c.trim().eq_ignore_ascii_case("argon")) {
+        return None;
+    }
+    if let Some(dir) = choice.and_then(crate::own_skins::path_of).as_deref().or(choice.map(Path::new).filter(|p| p.is_dir())) {
+        return Skin::from_folder(dir, SkinOptions::default()).ok();
+    }
+    let index = cached_index().ok()?;
+    let entry = match choice {
+        Some(c) => {
+            let words: Vec<String> = c.split_whitespace().map(str::to_lowercase).collect();
+            index.skins.iter().filter(|s| !s.delete_pending).find(|s| {
+                let n = s.name.to_lowercase();
+                words.iter().all(|w| n.contains(w))
+            })?
+        }
+        None => index.selected()?,
+    };
+    if !entry.is_file_skin() {
+        return None;
+    }
+    index.open_entry(entry).ok()
+}
+
 /// Loads the active user skin's `menu-background` texture (`SkinBackground`) as straight RGBA,
 /// or `None` when the skin is built-in or lacks a readable `menu-background` image.
 // lazer: osu.Game/Graphics/Backgrounds/SkinBackground.cs SkinBackground.load
 pub(crate) fn menu_background_texture(choice: Option<&str>) -> Option<(Vec<u8>, [u32; 2])> {
-    if choice.is_some_and(|c| c.trim().eq_ignore_ascii_case("argon")) {
+    // A default (built-in) skin class keeps lazer's rotating pictures, exactly as before this shared the lookup.
+    if chosen_class(choice).is_some_and(|cls| osu_lazer::main_menu::background::is_default_skin_class(&cls)) {
         return None;
     }
-    let skin = if let Some(dir) = choice.and_then(crate::own_skins::path_of).as_deref().or(choice.map(Path::new).filter(|p| p.is_dir())) {
-        Skin::from_folder(dir, SkinOptions::default()).ok()?
-    } else {
-        let index = cached_index().ok()?;
-        let entry = match choice {
-            Some(c) => {
-                let words: Vec<String> = c.split_whitespace().map(str::to_lowercase).collect();
-                index.skins.iter().filter(|s| !s.delete_pending).find(|s| {
-                    let n = s.name.to_lowercase();
-                    words.iter().all(|w| n.contains(w))
-                })?
-            }
-            None => index.selected()?,
-        };
-        if osu_lazer::main_menu::background::is_default_skin_class(&entry.class) || !entry.is_file_skin() {
-            return None;
-        }
-        index.open_entry(entry).ok()?
-    };
-    let tex = skin.texture("menu-background").ok().flatten()?;
+    let tex = active_skin(choice)?.texture("menu-background").ok().flatten()?;
     Some((tex.rgba.clone(), [tex.width, tex.height]))
+}
+
+/// A skin picture by name as straight RGBA, its pixel size and its display size, through the skin stack (the
+/// user's skin first, lazer's classic behind it, as the stable song list's cursor is found): `None` when neither
+/// has it or the skin hides it (a 1x1 picture).
+pub(crate) fn skin_texture(choice: Option<&str>, name: &str) -> Option<(Vec<u8>, [u32; 2], [f32; 2])> {
+    let stack = SkinStack::new(active_skin(choice)?, classic_skin());
+    let tex = stack.texture(name).ok().flatten()?.value;
+    if tex.is_placeholder() {
+        return None;
+    }
+    Some((tex.rgba.clone(), [tex.width, tex.height], [tex.display_width(), tex.display_height()]))
+}
+
+/// The active user skin's sound `name` (`welcome`, `menuclick`, ...), or `None` when the skin does not have it
+/// (or silences it): the caller stays silent then, as stable does without the file.
+/// lazer: LegacySkin.GetSample (non-hit samples, tried bare and with `.wav`/`.mp3`/`.ogg`).
+pub(crate) fn skin_sound(choice: Option<&str>, name: &str) -> Option<Vec<u8>> {
+    let sample = active_skin(choice)?.sample(&[name]).ok().flatten()?;
+    (!sample.silent && !sample.bytes.is_empty()).then_some(sample.bytes)
 }
 
 /// Opens the skin and uploads its images (see [`pick`]).

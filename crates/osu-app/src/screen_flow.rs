@@ -53,6 +53,9 @@ pub enum Build {
     Cancel,
     /// The menus come back (song select).
     Menu,
+    /// The stable look's main menu is showing (Esc from song select, or the run's first screen). The menu owner
+    /// already drew it; the window owner only has to accept it.
+    MainMenu,
     /// Show lazer's results screen for this play (a score from the play, or an older one of the map).
     Results(Launch),
     /// The running play pauses through its own pause path.
@@ -111,12 +114,14 @@ pub struct ScreenFlow {
     overlay: bool,
     /// A message for the player (a play that could not start), drawn over the menu for a few seconds.
     pub notice: Option<Notice>,
+    /// The stable look's main menu is the one under song select (so Esc there goes back to it, as in stable).
+    stable_main: bool,
     base_mods: Mods,
 }
 
 impl ScreenFlow {
     pub fn new(base_mods: Mods) -> Self {
-        ScreenFlow { state: State::Intro, next_ticket: 0, overlay: false, notice: None, base_mods }
+        ScreenFlow { state: State::Intro, next_ticket: 0, overlay: false, notice: None, stable_main: false, base_mods }
     }
 
     /// The flow of a run that plays one map and has no menus.
@@ -166,7 +171,32 @@ impl ScreenFlow {
 
     // ---- screens that need no building ----
 
-    /// The stable song list is the song select (no main menu is built: the stable look, or lazer's screens failed).
+    /// Whether the stable look's main menu is the one under song select.
+    pub fn stable_main(&self) -> bool {
+        self.stable_main
+    }
+
+    /// Notes (or clears) that the stable look's main menu is under the current screen, without moving to it:
+    /// switching the presentation to Stable mid-session (from song select) makes Esc's way back exist while the
+    /// player stays where they are; switching back to Lazer clears it so nothing stable stays in charge.
+    pub fn set_stable_main(&mut self, on: bool) {
+        self.stable_main = on;
+    }
+
+    /// The stable look's main menu was built: the game opens on it (its cookie, then the bars).
+    pub fn stable_main_ready(&mut self) -> Result<(), Refused> {
+        match self.state {
+            // `MainMenu`: the look was switched to stable while a main menu showed; the stable one takes over.
+            State::Intro | State::SongSelect | State::MainMenu => {
+                self.state = State::MainMenu;
+                self.stable_main = true;
+                Ok(())
+            }
+            _ => Err(self.refuse("stable_main_ready")),
+        }
+    }
+
+    /// The stable song list is the song select (lazer presentation, or lazer's screens failed to build).
     pub fn song_select_ready(&mut self) -> Result<(), Refused> {
         match self.state {
             State::Intro => {
@@ -181,9 +211,11 @@ impl ScreenFlow {
     pub fn main_menu_ready(&mut self) -> Result<(), Refused> {
         match self.state {
             // `Results`: the menu was attached after a play ended and built the main menu there (the look was switched to lazer
-            // during the play); the results screen then cannot be built and the main menu stays
-            State::Intro | State::SongSelect | State::Results(_) => {
+            // during the play); the results screen then cannot be built and the main menu stays.
+            // `MainMenu`: the look was switched to lazer while the stable main menu showed; lazer's takes its place.
+            State::Intro | State::SongSelect | State::Results(_) | State::MainMenu => {
                 self.state = State::MainMenu;
+                self.stable_main = false;
                 Ok(())
             }
             _ => Err(self.refuse("main_menu_ready")),
@@ -414,9 +446,18 @@ impl StableMenu {
             match a {
                 Action::Play(req) => return flow.play(&req).unwrap_or(Build::Nothing),
                 // Escape (empty search) or the Back button. In osu! these lead back to the main menu, never out of
-                // the game; the stable list has no main menu, so they stay here and say how to quit (Alt+F4 closes the
-                // window, as in osu!).
-                Action::Quit => flow.notice = Some(Notice::new(back_notice(crate::settings::controls()))),
+                // the game: under the stable look the main menu is there, so they go to it. Only where there is no
+                // main menu under the list (lazer's screens failed to build) do they stay and say how to quit
+                // (Alt+F4 closes the window, as in osu!).
+                Action::Quit => {
+                    if flow.stable_main && flow.screen() == Screen::SongSelect {
+                        return match flow.back() {
+                            Ok(()) => Build::MainMenu,
+                            Err(_) => Build::Nothing,
+                        };
+                    }
+                    flow.notice = Some(Notice::new(back_notice(crate::settings::controls())));
+                }
                 Action::SelectionChanged(sel) => self.changes.push(sel),
             }
         }
@@ -502,11 +543,11 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
     Launch { difficulty: req.difficulty, mods, extras: crate::mod_extras::ModExtras::from_options(o), rate: mods.rate, auto: o.auto || o.cinema, replay: None }
 }
 
-/// What Esc with an empty search says in song select.
+/// What Esc with an empty search says in song select when there is no main menu under it (lazer's screens failed
+/// to build): the only way out is the window's own close.
 /// Stable: Esc leads back to the main menu; lazer: `GlobalAction.Back` does (`FocusedTextBox.OnPressed` clears a
-/// non-empty search first, which the menu does under both choices).
-/// shortcut: this app has no main menu, so both choices show the same line; upgrade when osu-lazer's main menu is
-/// wired and Back can leave song select for it.
+/// non-empty search first, which the menu does under both choices). Where a main menu exists, neither look shows
+/// this line (see [`StableMenu::take`] and `MenuApp::back_to_main`).
 // lazer: SongSelect.OnExiting / OsuScreen back handling (GlobalAction.Back)
 pub fn back_notice(controls: crate::settings::Controls) -> &'static str {
     match controls {

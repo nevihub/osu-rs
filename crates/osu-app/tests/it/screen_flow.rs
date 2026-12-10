@@ -4,7 +4,7 @@ use crate::menu_flow::fake_library;
 use osu_app::app::PlayEnd;
 use osu_app::screen_flow::{Build, PlayEnded, Refused, Screen, ScreenFlow, StableMenu, Loading};
 use osu_core::Mods;
-use osu_menu::PlayRequest;
+use osu_menu::{Event, Key, PlayRequest};
 
 /// A flow on song select with a play request for the first difficulty of a two-map library.
 fn on_song_select(dir: &std::path::Path) -> (ScreenFlow, PlayRequest) {
@@ -171,6 +171,38 @@ fn wrong_screen_calls_are_refused() {
     let launch = flow.launch().unwrap().clone();
     assert!(flow.watch_replay(launch).is_err(), "a replay starts from the results screen");
     assert_eq!(flow.screen(), Screen::Player);
+}
+
+/// Stable look: the run opens on the stable main menu, Play reaches song select, and Esc there goes back to the
+/// stable main menu (never out of the game, no Alt+F4 line).
+#[test]
+fn stable_esc_goes_back_to_the_stable_main_menu() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut list = StableMenu::new(std::sync::Arc::new(fake_library(tmp.path())));
+    let mut flow = ScreenFlow::new(Mods::none());
+    flow.stable_main_ready().unwrap();
+    assert_eq!(flow.screen(), Screen::MainMenu);
+    assert!(flow.stable_main());
+    flow.enter_song_select().unwrap();
+    assert_eq!(flow.screen(), Screen::SongSelect);
+    assert_eq!(list.handle(&mut flow, Event::Key(Key::Escape)), Build::MainMenu);
+    assert_eq!(flow.screen(), Screen::MainMenu, "Esc landed on the stable main menu");
+    assert!(flow.notice.is_none(), "no Alt+F4 hint under the stable look, got {:?}", flow.notice);
+    assert_eq!(flow.quit(), Build::Quit, "the main menu's Exit quits");
+}
+
+/// Without a main menu under the list (lazer's screens failed to build) Esc still only says how to quit:
+/// the Lazer presentation's plain-list fallback is unchanged.
+#[test]
+fn esc_without_a_main_menu_still_says_alt_f4() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut list = StableMenu::new(std::sync::Arc::new(fake_library(tmp.path())));
+    let mut flow = ScreenFlow::new(Mods::none());
+    flow.song_select_ready().unwrap();
+    assert!(!flow.stable_main());
+    assert_eq!(list.handle(&mut flow, Event::Key(Key::Escape)), Build::Nothing);
+    assert_eq!(flow.screen(), Screen::SongSelect);
+    assert_eq!(flow.notice.as_ref().map(|n| n.text.as_str()), Some("Alt+F4 to quit"));
 }
 
 /// The look is switched to lazer during a play: the menu that comes back builds lazer's main menu, and the results screen then cannot

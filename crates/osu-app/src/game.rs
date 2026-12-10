@@ -1295,6 +1295,8 @@ impl Game<'_, '_> {
                 self.start_play(el, play, gfx);
                 println!("timing: play attached {:.1} ms after the loader pushed it", t.elapsed().as_secs_f64() * 1000.0);
             }
+            // Esc on the stable song list: its main menu is already the screen on show, nothing to build.
+            Some(Build::MainMenu) => {}
             // Back on the loader: the prepared play is dropped and song select shows again.
             Some(Build::Cancel) => {
                 if let Some(mut p) = self.pending.take() {
@@ -1325,7 +1327,7 @@ impl Game<'_, '_> {
                 self.loader_pick = Some(picked);
                 println!("timing: player loader built {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
             }
-            // the loader cannot be built (the stable look, no GPU room, no assets): the play starts without it
+            // the loader cannot be built (no GPU room, no assets): the play starts without it
             Err(loading) => match menu.screens.loader_unavailable(loading) {
                 Ok(Build::PlayNow(launch)) => self.play_now(el, launch, picked),
                 other => crate::diag_warn!("osu-app: the screen flow refused a play without the loader: {other:?}"),
