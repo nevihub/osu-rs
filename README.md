@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases"><img src="https://img.shields.io/badge/release-2026.1209.3--beta-e8649f" alt="Release 2026.1209.3-beta" /></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/release-2026.1210.1--beta-e8649f" alt="Release 2026.1210.1-beta" /></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-e8649f" alt="Built with Rust" /></a>
   <a href="../../releases"><img src="https://img.shields.io/badge/platform-Windows-555" alt="Platform: Windows" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e8649f" alt="License: MIT" /></a>
