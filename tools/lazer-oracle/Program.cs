@@ -20,6 +20,8 @@ namespace LazerOracle
               mod-probe     -o <out.json>   (System.Random streams and OsuPlayfield.BASE_SIZE.LengthFast, for the Random/Target Practice ports)
               settings-a    -o <out.json>   (the first half of the Settings overlay rows: caption, control, default, range/options from lazer's own config managers)
               settings-b    -o <out.json>   (the settings overlay's second half: captions, controls, defaults, ranges, options, default key bindings)
+              language-strings --keys <keys.txt> -o <out.json>   (lazer's translated strings for the lookups of the keys file, in every Language enum value: the language dropdown's list and default)
+              language-panel <culture> -o <out.json>   (the ui-tree settings capture drawn in that culture's language, e.g. de)
               samples       <map.osu> [--mods HR+DT] -o <out.json>
               autoplay      <map.osu> [--mods HR+DT] -o <out.json>
               perturb       <autoplay.json> --profile <name> --seed <n> [--map <map.osu>] [--mods HR+DT] -o <frames.json>
@@ -82,7 +84,7 @@ namespace LazerOracle
             {
                 string a = args[i];
 
-                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay" or "--reference-score" or "--offset-step" or "--pause-at" or "--window-active-at" or "--scores" or "--collections" or "--scaling" or "--scaling-rect" or "--set-folder" or "--skin-folder" or "--beatmap-skins" or "--beatmap-colours" or "--setting" or "--audio-wav" or "--audio-file" or "--audio-music-volume" or "--audio-until")
+                if (a is "-o" or "--out" or "--mods" or "--data" or "--profile" or "--seed" or "--map" or "--frames" or "--chain" or "--seek-ms" or "--size" or "--times" or "--step-ms" or "--max-depth" or "--skin" or "--renderer" or "--window" or "--script" or "--import-maps" or "--replay" or "--reference-score" or "--offset-step" or "--pause-at" or "--window-active-at" or "--scores" or "--collections" or "--scaling" or "--scaling-rect" or "--set-folder" or "--skin-folder" or "--beatmap-skins" or "--beatmap-colours" or "--setting" or "--audio-wav" or "--audio-file" or "--audio-music-volume" or "--audio-until" or "--keys")
                 {
                     if (i + 1 >= args.Length)
                         throw new ArgumentException($"{a} needs a value.");
@@ -171,6 +173,14 @@ namespace LazerOracle
 
                 case "settings-b":
                     SettingsBCommand.Run(outPath());
+                    return 0;
+
+                case "language-strings":
+                    LanguageStringsCommand.Run(options.GetValueOrDefault("--keys") ?? throw new ArgumentException("--keys <keys.txt> is required."), outPath());
+                    return 0;
+
+                case "language-panel":
+                    LanguageStringsCommand.RunPanel(onePositional("culture"), outPath());
                     return 0;
 
                 case "fps-counter":

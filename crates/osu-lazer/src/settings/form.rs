@@ -215,6 +215,9 @@ pub fn form_field_caption(tree: &mut Tree, parent: NodeId, text: &str) -> NodeId
 /// tooltip the caption shows (`IHasTooltip`; the host's `OsuTooltipContainer` displays it).
 // lazer: osu.Game/Graphics/UserInterfaceV2/FormFieldCaption.cs FormFieldCaption.updateDisplay, TooltipText
 pub fn form_field_caption_hint(tree: &mut Tree, parent: NodeId, text: &str, hint: Option<&str>, question_circle: Option<Texture>) -> NodeId {
+    // lazer: a caption is a LocalisableString: it draws the translation in the current language, else itself.
+    let text = crate::lang::tr_current(text);
+    let hint = hint.map(crate::lang::tr_current);
     let root = named(tree, parent, "FormFieldCaption");
     tree.set_relative_size_axes(root, Axes::X);
     tree.set_width(root, 1.0);
@@ -561,7 +564,7 @@ impl SliderLabel {
     /// `v => v == 0 ? CommonStrings.Disabled : FormSliderBar<float>.DefaultLabelFormat(v, true)`
     pub fn percent_or_disabled() -> SliderLabel {
         SliderLabel {
-            format: Box::new(|v| if v == 0.0 { "Disabled".to_string() } else { format!("{}%", fmt_num(v * 100.0, 0)) }),
+            format: Box::new(|v| if v == 0.0 { crate::lang::tr_current("Disabled").to_string() } else { format!("{}%", fmt_num(v * 100.0, 0)) }),
             number_text: Box::new(|v| fmt_num(v * 100.0, 0)),
         }
     }

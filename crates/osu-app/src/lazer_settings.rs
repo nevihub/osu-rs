@@ -172,6 +172,10 @@ pub fn apply_change_with_devices(
         SettingChange::OutputDevice(i) => {
             s.output_device = if *i == 0 { None } else { devices.get(*i).map(|d| d.id.clone()) };
         }
+        SettingChange::Language(i) => {
+            s.language = osu_lazer::lang::culture(*i).to_string();
+            osu_lazer::lang::set_current(*i);
+        }
         SettingChange::Presentation(i) => s.presentation = if *i == 0 { Presentation::Lazer } else { Presentation::Stable },
         SettingChange::Controls(i) => s.controls = if *i == 0 { Controls::Lazer } else { Controls::Stable },
         SettingChange::KeyLeft(k) => {
@@ -354,6 +358,7 @@ pub fn load_model_with_devices(
         .and_then(|id| devices.iter().position(|d| d.id == id))
         .unwrap_or(0);
     m.output_device.set_silent(dev_idx);
+    m.set_language_silent(osu_lazer::lang::index_of_culture(&s.language));
     m.presentation.set_silent(if s.presentation == Presentation::Lazer { 0 } else { 1 });
     m.controls.set_silent(if s.controls == Controls::Lazer { 0 } else { 1 });
     *m.key_left.borrow_mut() = choice_of(&s.key_left);

@@ -28,6 +28,8 @@ pub mod dialog_slice;
 pub mod hit_object_order;
 pub mod hover;
 pub mod hud;
+pub mod lang;
+mod lang_data;
 pub mod legacy;
 pub mod main_menu;
 pub mod mod_select;

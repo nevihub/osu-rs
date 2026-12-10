@@ -1,0 +1,472 @@
+osu.Game.Resources.Localisation.AudioSettings:adjust_beatmap_offset_automatically	Adjust beatmap offset automatically
+osu.Game.Resources.Localisation.AudioSettings:adjust_beatmap_offset_automatically_tooltip	If enabled, the offset suggested from last play on a beatmap is automatically applied.
+osu.Game.Resources.Localisation.AudioSettings:apply_suggested_offset	Apply suggested offset
+osu.Game.Resources.Localisation.AudioSettings:audio_devices_header	Devices
+osu.Game.Resources.Localisation.AudioSettings:audio_offset	Audio offset
+osu.Game.Resources.Localisation.AudioSettings:audio_section_header	Audio
+osu.Game.Resources.Localisation.AudioSettings:effect_volume	Effect
+osu.Game.Resources.Localisation.AudioSettings:hitsound_volume	Hitsound
+osu.Game.Resources.Localisation.AudioSettings:legacy_audio_label	Use legacy audio mode
+osu.Game.Resources.Localisation.AudioSettings:legacy_audio_tooltip	Use this if you are experiencing audio issues. Note that audio latency will be higher when this is toggled on.
+osu.Game.Resources.Localisation.AudioSettings:master_volume	Master
+osu.Game.Resources.Localisation.AudioSettings:master_volume_inactive	Master (window inactive)
+osu.Game.Resources.Localisation.AudioSettings:music_volume	Music
+osu.Game.Resources.Localisation.AudioSettings:offset_header	Offset Adjustment
+osu.Game.Resources.Localisation.AudioSettings:offset_wizard	Offset wizard
+osu.Game.Resources.Localisation.AudioSettings:output_device	Output device
+osu.Game.Resources.Localisation.AudioSettings:positional_hitsound_audio_level	Hitsound stereo separation
+osu.Game.Resources.Localisation.AudioSettings:suggested_offset_correct	Based on the last {0} play, your offset is set correctly!|Based on the last {0} plays, your offset is set correctly!
+osu.Game.Resources.Localisation.AudioSettings:suggested_offset_note	Play a few beatmaps to receive a suggested offset!
+osu.Game.Resources.Localisation.AudioSettings:suggested_offset_value_received	Based on the last {0} play, the suggested offset is {1} ms.|Based on the last {0} plays, the suggested offset is {1} ms.
+osu.Game.Resources.Localisation.AudioSettings:volume_header	Volume
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:below_stars	Below {0} star|Below {0} stars
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:favourites	Favourites
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:last_month	Last month
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:last_week	Last week
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:minutes_or_less	{0} minute or less|{0} minutes or less
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:months_ago	{0} month ago|{0} months ago
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:my_maps	My maps
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:never_played	Never
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:not_in_collection	Not in collection
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:other_symbols	Other
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:over_bpm	Over {0} BPM
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:over_minutes	Over {0} minute|Over {0} minutes
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:over_months_ago	Over {0} month ago|Over {0} months ago
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:over_stars	Over {0} star|Over {0} stars
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:range_bpm	{0} - {1} BPM
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:stars	{0} star|{0} stars
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:today	Today
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:under_bpm	Under {0} BPM
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:unplayed	Unplayed
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:unranked	Unranked
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:unsourced	Unsourced
+osu.Game.Resources.Localisation.BeatmapCarouselFilterGrouping:yesterday	Yesterday
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:accuracy	Accuracy
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:country	Country
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:date	Date
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:friend	Friend
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:global	Global
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:local	Local
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:max_combo	Max Combo
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:misses	Misses
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:personal_best	Personal Best
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:personal_best_with_position	Personal Best (#{0:N0} of {1:N0})
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:scope	Scope
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:score	Score
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:sort	Sort
+osu.Game.Resources.Localisation.BeatmapLeaderboardWedge:team	Team
+osu.Game.Resources.Localisation.BindingSettings:change_bindings_button	change global shortcut keys and gameplay bindings
+osu.Game.Resources.Localisation.BindingSettings:configure	Configure
+osu.Game.Resources.Localisation.BindingSettings:shortcut_and_gameplay_bindings	Shortcuts and gameplay bindings
+osu.Game.Resources.Localisation.Collections:add_selected_beatmap	Add selected beatmap
+osu.Game.Resources.Localisation.Collections:all_beatmaps	All beatmaps
+osu.Game.Resources.Localisation.Collections:collection	Collection
+osu.Game.Resources.Localisation.Collections:create_new	Create a new collection
+osu.Game.Resources.Localisation.Collections:manage_collections	Manage collections
+osu.Game.Resources.Localisation.Collections:manage_collections_title	Manage Collections
+osu.Game.Resources.Localisation.Collections:remove_selected_beatmap	Remove selected beatmap
+osu.Game.Resources.Localisation.Common:back	Back
+osu.Game.Resources.Localisation.Common:beatmaps	Beatmaps
+osu.Game.Resources.Localisation.Common:beatmaps_count	{0} beatmap|{0} beatmaps
+osu.Game.Resources.Localisation.Common:caps_lock	Caps Lock
+osu.Game.Resources.Localisation.Common:caps_lock_is_active	Caps Lock is active
+osu.Game.Resources.Localisation.Common:clone	Clone
+osu.Game.Resources.Localisation.Common:collections	Collections
+osu.Game.Resources.Localisation.Common:copy	Copy
+osu.Game.Resources.Localisation.Common:copy_link	Copy link
+osu.Game.Resources.Localisation.Common:create_copy	Create copy
+osu.Game.Resources.Localisation.Common:cut	Cut
+osu.Game.Resources.Localisation.Common:default	Default
+osu.Game.Resources.Localisation.Common:description	Description
+osu.Game.Resources.Localisation.Common:deselect_all	Deselect All
+osu.Game.Resources.Localisation.Common:details	Details
+osu.Game.Resources.Localisation.Common:disabled	Disabled
+osu.Game.Resources.Localisation.Common:download	Download
+osu.Game.Resources.Localisation.Common:downloading	Downloading...
+osu.Game.Resources.Localisation.Common:enabled	Enabled
+osu.Game.Resources.Localisation.Common:exit	Exit
+osu.Game.Resources.Localisation.Common:export	Export
+osu.Game.Resources.Localisation.Common:finish	Finish
+osu.Game.Resources.Localisation.Common:general	General
+osu.Game.Resources.Localisation.Common:go_to_beatmap	Go to beatmap
+osu.Game.Resources.Localisation.Common:height	Height
+osu.Game.Resources.Localisation.Common:importing	Importing...
+osu.Game.Resources.Localisation.Common:items_count	{0} item|{0} items
+osu.Game.Resources.Localisation.Common:manage	Manage
+osu.Game.Resources.Localisation.Common:mapper	Mapper
+osu.Game.Resources.Localisation.Common:menu_bar_edit	Edit
+osu.Game.Resources.Localisation.Common:menu_bar_file	File
+osu.Game.Resources.Localisation.Common:menu_bar_view	View
+osu.Game.Resources.Localisation.Common:mod_presets	Mod presets
+osu.Game.Resources.Localisation.Common:name	Name
+osu.Game.Resources.Localisation.Common:next	Next
+osu.Game.Resources.Localisation.Common:open_link	Open
+osu.Game.Resources.Localisation.Common:paste	Paste
+osu.Game.Resources.Localisation.Common:redo	Redo
+osu.Game.Resources.Localisation.Common:rename	Rename
+osu.Game.Resources.Localisation.Common:revert_to_default	Revert to default
+osu.Game.Resources.Localisation.Common:scores	Scores
+osu.Game.Resources.Localisation.Common:select_all	Select All
+osu.Game.Resources.Localisation.Common:skins	Skins
+osu.Game.Resources.Localisation.Common:undo	Undo
+osu.Game.Resources.Localisation.Common:view_in_browser	View in browser
+osu.Game.Resources.Localisation.Common:width	Width
+osu.Game.Resources.Localisation.GameplaySettings:always_play_first_combo_break	Always play first combo break sound
+osu.Game.Resources.Localisation.GameplaySettings:always_show_hold_for_menu_button	Always show hold for menu button
+osu.Game.Resources.Localisation.GameplaySettings:always_show_hud	Always
+osu.Game.Resources.Localisation.GameplaySettings:audio	Audio
+osu.Game.Resources.Localisation.GameplaySettings:background	Background
+osu.Game.Resources.Localisation.GameplaySettings:beatmap_header	Beatmap
+osu.Game.Resources.Localisation.GameplaySettings:blur	Background blur
+osu.Game.Resources.Localisation.GameplaySettings:classic_score_display	Classic
+osu.Game.Resources.Localisation.GameplaySettings:dim	Background dim
+osu.Game.Resources.Localisation.GameplaySettings:disable_win_key	Disable Windows key during gameplay
+osu.Game.Resources.Localisation.GameplaySettings:fade_playfield_when_health_low	Fade playfield to red when health is low
+osu.Game.Resources.Localisation.GameplaySettings:gameplay_leaderboard	Always show gameplay leaderboard
+osu.Game.Resources.Localisation.GameplaySettings:gameplay_section_header	Gameplay
+osu.Game.Resources.Localisation.GameplaySettings:h_u_d	HUD
+osu.Game.Resources.Localisation.GameplaySettings:hide_during_gameplay	Hide during gameplay
+osu.Game.Resources.Localisation.GameplaySettings:hud_visibility_mode	HUD overlay visibility mode
+osu.Game.Resources.Localisation.GameplaySettings:increase_first_object_visibility	Increase first object visibility on visual impairment mods
+osu.Game.Resources.Localisation.GameplaySettings:input	Input
+osu.Game.Resources.Localisation.GameplaySettings:key_overlay	Always show key overlay
+osu.Game.Resources.Localisation.GameplaySettings:lighten_during_breaks	Lighten playfield during breaks
+osu.Game.Resources.Localisation.GameplaySettings:mods_header	Mods
+osu.Game.Resources.Localisation.GameplaySettings:never_show_hud	Never
+osu.Game.Resources.Localisation.GameplaySettings:require_holding_key_to_pause_gameplay	Require holding key to pause gameplay
+osu.Game.Resources.Localisation.GameplaySettings:score_display_mode	Score display mode
+osu.Game.Resources.Localisation.GameplaySettings:show_health_display_when_cant_fail	Show health display even when you can't fail
+osu.Game.Resources.Localisation.GameplaySettings:show_replay_settings_overlay	Show replay settings overlay
+osu.Game.Resources.Localisation.GameplaySettings:standardised_score_display	Standardised
+osu.Game.Resources.Localisation.GameplaySettings:star_fountains	Star fountains
+osu.Game.Resources.Localisation.GeneralSettings:change_folder_location	Change folder location
+osu.Game.Resources.Localisation.GeneralSettings:change_folder_location_tooltip	Move your current data to a new folder, or point osu! to backed-up data at an existing location.
+osu.Game.Resources.Localisation.GeneralSettings:change_release_stream_confirmation	Are you sure you want to run a potentially unstable version of the game?
+osu.Game.Resources.Localisation.GeneralSettings:change_release_stream_confirmation_info	If you run into issues starting the game, you can usually run the installer from the official site to recover.
+osu.Game.Resources.Localisation.GeneralSettings:change_release_stream_package_warning	Check with your package manager / provider for other release streams.
+osu.Game.Resources.Localisation.GeneralSettings:check_out_the_feature_comparison	Check out the feature comparison and FAQ
+osu.Game.Resources.Localisation.GeneralSettings:check_update	Check for updates
+osu.Game.Resources.Localisation.GeneralSettings:checking_for_updates	Checking for updates
+osu.Game.Resources.Localisation.GeneralSettings:export_logs	Export logs
+osu.Game.Resources.Localisation.GeneralSettings:installation_header	Installation
+osu.Game.Resources.Localisation.GeneralSettings:language_dropdown	Language
+osu.Game.Resources.Localisation.GeneralSettings:language_header	Language
+osu.Game.Resources.Localisation.GeneralSettings:learn_more_about_lazer	Learn more about lazer
+osu.Game.Resources.Localisation.GeneralSettings:open_osu_folder	Open osu! folder
+osu.Game.Resources.Localisation.GeneralSettings:prefer_24_hour_time_display	Prefer 24-hour time display
+osu.Game.Resources.Localisation.GeneralSettings:prefer_original	Prefer metadata in original language
+osu.Game.Resources.Localisation.GeneralSettings:quick_actions_header	Quick Actions
+osu.Game.Resources.Localisation.GeneralSettings:release_stream	Release stream
+osu.Game.Resources.Localisation.GeneralSettings:release_stream_non_stable_upgrade_information	Note that when using a non-stable release stream, the game may still update to a stable release if it is newer.
+osu.Game.Resources.Localisation.GeneralSettings:report_issue	Report an issue
+osu.Game.Resources.Localisation.GeneralSettings:report_issue_tooltip	Report a problem with the game to the developers.
+osu.Game.Resources.Localisation.GeneralSettings:run_setup_wizard	Run setup wizard
+osu.Game.Resources.Localisation.GeneralSettings:running_latest_release	You are running the latest release ({0})
+osu.Game.Resources.Localisation.GeneralSettings:update_header	Updates
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:absolute_scroll_song_list	Absolute scroll song list
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:activate_next_set	Activate next set
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:activate_previous_set	Activate previous set
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:back	Back
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:decrease_mod_speed	Decrease mod speed
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:decrease_offset	Decrease offset
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:decrease_scroll_speed	Decrease scroll speed
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:decrease_volume	Decrease volume
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:deselect_all_mods	Deselect all mods
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_add_bookmark	Add bookmark
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_clone_selection	Clone selection
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_compose_mode	Compose mode
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_cycle_grid_spacing	Cycle grid spacing
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_cycle_grid_type	Cycle grid type
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_cycle_next_snap_divisor	Cycle next beat snap divisor
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_cycle_previous_beat_snap_divisor	Cycle previous beat snap divisor
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_decrease_distance_spacing	Decrease distance spacing
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_design_mode	Design mode
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_discard_unsaved_changes	Discard unsaved changes
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_flip_horizontally	Flip selection horizontally
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_flip_vertically	Flip selection vertically
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_increase_distance_spacing	Increase distance spacing
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_nudge_left	Nudge selection left
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_nudge_right	Nudge selection right
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_remove_closest_bookmark	Remove closest bookmark
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_seek_to_next_bookmark	Seek to next bookmark
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_seek_to_next_hit_object	Seek to next hit object
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_seek_to_next_sample_point	Seek to next sample point
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_seek_to_previous_bookmark	Seek to previous bookmark
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_seek_to_previous_hit_object	Seek to previous hit object
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_seek_to_previous_sample_point	Seek to previous sample point
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_setup_mode	Setup mode
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_tap_for_bpm	Tap for BPM
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_test_gameplay	Test gameplay
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_test_play_quick_exit_to_current_time	Quick exit to current time
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_test_play_quick_exit_to_initial_time	Quick exit to initial time
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_test_play_toggle_autoplay	Toggle autoplay
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_test_play_toggle_quick_pause	Toggle quick pause
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_timing_mode	Timing mode
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_toggle_move_control	Toggle movement control
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_toggle_rotate_control	Toggle rotate control
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_toggle_scale_control	Toggle scale control
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:editor_verify_mode	Verify mode
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:expand_next_group	Expand next group
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:expand_previous_group	Expand previous group
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:export_replay	Export replay
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:fast_forward_replay	Fast forward replay
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:hold_for_hud	Hold for HUD
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:home	Home
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:increase_mod_speed	Increase mod speed
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:increase_offset	Increase offset
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:increase_scroll_speed	Increase scroll speed
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:increase_volume	Increase volume
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:music_next	Next track
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:music_play	Play / pause
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:music_prev	Previous track
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:next_skin	Next skin
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:next_volume_meter	Next volume meter
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:pause_gameplay	Pause / resume gameplay
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:previous_skin	Previous skin
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:previous_volume_meter	Previous volume meter
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:quick_exit	Quick exit (hold)
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:quick_retry	Quick retry (hold)
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:random_skin	Random skin
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:reset_input_settings	Reset input settings
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:save_replay	Save replay
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:seek_replay_backward	Seek replay backward
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:seek_replay_forward	Seek replay forward
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:select	Select
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:select_next	Next selection
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:select_next_random	Random
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:select_previous	Previous selection
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:select_previous_random	Rewind
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:skip_cutscene	Skip cutscene
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:step_replay_backward	Step replay backward one frame
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:step_replay_forward	Step replay forward one frame
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:take_and_upload_screenshot	Take and upload screenshot
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:take_screenshot	Take screenshot
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_beatmap_listing	Toggle beatmap listing
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_beatmap_options	Beatmap Options
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_chat	Toggle chat overlay
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_chat_focus	Toggle chat focus
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_current_group	Toggle expansion of current group
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_fps_counter	Toggle FPS counter
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_gameplay_mouse_buttons	Toggle gameplay mouse buttons
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_in_game_interface	Toggle in-game interface
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_in_game_leaderboard	Toggle in-game leaderboard
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_mod_selection	Toggle mod select
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_mute	Toggle mute
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_notifications	Toggle notifications
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_now_playing	Toggle now playing overlay
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_pause_replay	Pause / resume replay
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_profile	Toggle profile
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_replay_settings	Toggle replay settings
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_settings	Toggle settings
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_skin_editor	Toggle skin editor
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_social	Toggle social overlay
+osu.Game.Resources.Localisation.GlobalActionKeyBinding:toggle_toolbar	Toggle toolbar
+osu.Game.Resources.Localisation.GraphicsSettings:change_renderer_configuration	In order to change the renderer, the game will close. Please open it again.
+osu.Game.Resources.Localisation.GraphicsSettings:combo_colour_normalisation	Combo colour normalisation
+osu.Game.Resources.Localisation.GraphicsSettings:detail_settings_header	Detail Settings
+osu.Game.Resources.Localisation.GraphicsSettings:display	Display
+osu.Game.Resources.Localisation.GraphicsSettings:frame_limiter	Frame limiter
+osu.Game.Resources.Localisation.GraphicsSettings:graphics_section_header	Graphics
+osu.Game.Resources.Localisation.GraphicsSettings:hit_lighting	Hit lighting
+osu.Game.Resources.Localisation.GraphicsSettings:horizontal_position	Horizontal position
+osu.Game.Resources.Localisation.GraphicsSettings:horizontal_scale	Horizontal scale
+osu.Game.Resources.Localisation.GraphicsSettings:jpg_web_friendly	JPG (web-friendly)
+osu.Game.Resources.Localisation.GraphicsSettings:layout_header	Layout
+osu.Game.Resources.Localisation.GraphicsSettings:minimise_on_focus_loss	Minimise osu! when switching to another app
+osu.Game.Resources.Localisation.GraphicsSettings:not_fullscreen_note	Running without fullscreen mode will increase your input latency!
+osu.Game.Resources.Localisation.GraphicsSettings:png_lossless	PNG (lossless)
+osu.Game.Resources.Localisation.GraphicsSettings:renderer	Renderer
+osu.Game.Resources.Localisation.GraphicsSettings:renderer_header	Renderer
+osu.Game.Resources.Localisation.GraphicsSettings:resolution	Resolution
+osu.Game.Resources.Localisation.GraphicsSettings:screen_mode	Screen mode
+osu.Game.Resources.Localisation.GraphicsSettings:screen_scaling	Screen scaling
+osu.Game.Resources.Localisation.GraphicsSettings:screenshot_format	Screenshot format
+osu.Game.Resources.Localisation.GraphicsSettings:screenshots	Screenshots
+osu.Game.Resources.Localisation.GraphicsSettings:show_cursor_in_screenshots	Show menu cursor in screenshots
+osu.Game.Resources.Localisation.GraphicsSettings:show_fps	Show FPS
+osu.Game.Resources.Localisation.GraphicsSettings:shrink_game_to_safe_area	Shrink game to avoid cameras and notches
+osu.Game.Resources.Localisation.GraphicsSettings:storyboard_video	Storyboard / video
+osu.Game.Resources.Localisation.GraphicsSettings:threading_mode	Threading mode
+osu.Game.Resources.Localisation.GraphicsSettings:ui_scaling	UI scaling
+osu.Game.Resources.Localisation.GraphicsSettings:use_hardware_acceleration	Use hardware acceleration
+osu.Game.Resources.Localisation.GraphicsSettings:vertical_position	Vertical position
+osu.Game.Resources.Localisation.GraphicsSettings:vertical_scale	Vertical scale
+osu.Game.Resources.Localisation.GraphicsSettings:video_header	Video Playback
+osu.Game.Resources.Localisation.InputSettings:action_has_no_key_binding	(none)
+osu.Game.Resources.Localisation.InputSettings:apply_new_binding	Apply new
+osu.Game.Resources.Localisation.InputSettings:audio_section	Audio
+osu.Game.Resources.Localisation.InputSettings:auto_cursor_size	Cursor size will automatically scale based on circle size.
+osu.Game.Resources.Localisation.InputSettings:clear_binding_button	Clear binding
+osu.Game.Resources.Localisation.InputSettings:device	Device: {0}
+osu.Game.Resources.Localisation.InputSettings:editor_section	Editor
+osu.Game.Resources.Localisation.InputSettings:editor_test_play_section	Test play
+osu.Game.Resources.Localisation.InputSettings:global_key_binding_header	Global
+osu.Game.Resources.Localisation.InputSettings:input_section_header	Input
+osu.Game.Resources.Localisation.InputSettings:keep_existing_binding	Keep existing
+osu.Game.Resources.Localisation.InputSettings:key_binding_conflict_detected	The binding you've selected conflicts with another existing binding.
+osu.Game.Resources.Localisation.InputSettings:key_binding_panel_description	Customise your keys!
+osu.Game.Resources.Localisation.InputSettings:key_binding_panel_header	key configuration
+osu.Game.Resources.Localisation.InputSettings:overlays_section	Overlays
+osu.Game.Resources.Localisation.InputSettings:press_akey_combination_to	Press a key combination to set a new binding...
+osu.Game.Resources.Localisation.InputSettings:replay_section	Replay
+osu.Game.Resources.Localisation.InputSettings:reset_section_button	Reset all bindings in section
+osu.Game.Resources.Localisation.InputSettings:song_select_section	Song Select
+osu.Game.Resources.Localisation.LayoutSettings:checking_for_fullscreen_capabilities	Checking for fullscreen capabilities...
+osu.Game.Resources.Localisation.LayoutSettings:fullscreen_macos_note	Using fullscreen on macOS makes interacting with the menu bar and spaces no longer work, and may lead to freezes if a system dialog is presented. Using borderless is recommended.
+osu.Game.Resources.Localisation.LayoutSettings:osu_is_running_exclusive_fullscreen	osu! is running in exclusive fullscreen, guaranteeing low latency!
+osu.Game.Resources.Localisation.LayoutSettings:scale_everything	Everything
+osu.Game.Resources.Localisation.LayoutSettings:scale_everything_excluding_overlays	Excluding overlays
+osu.Game.Resources.Localisation.LayoutSettings:scale_gameplay	Gameplay
+osu.Game.Resources.Localisation.LayoutSettings:scaling_off	Off
+osu.Game.Resources.Localisation.LayoutSettings:unable_to_run_exclusive_fullscreen	Unable to run in exclusive fullscreen. You may experience some input latency.
+osu.Game.Resources.Localisation.MouseSettings:always_confine	Always
+osu.Game.Resources.Localisation.MouseSettings:confine_during_gameplay	During Gameplay
+osu.Game.Resources.Localisation.MouseSettings:confine_mouse_mode	Confine mouse cursor to window
+osu.Game.Resources.Localisation.MouseSettings:cursor_sensitivity	Cursor sensitivity
+osu.Game.Resources.Localisation.MouseSettings:cursor_sensitivity_for_tablets_elsewhere	Looking to change your pen tablet's sensitivity? Search for pen sensitivity instead.
+osu.Game.Resources.Localisation.MouseSettings:disable_clicks	Disable clicks during gameplay
+osu.Game.Resources.Localisation.MouseSettings:disable_mouse_wheel_volume_adjust	Disable mouse wheel adjusting volume during gameplay
+osu.Game.Resources.Localisation.MouseSettings:disable_mouse_wheel_volume_adjust_tooltip	Volume can still be adjusted using the mouse wheel by holding "Alt"
+osu.Game.Resources.Localisation.MouseSettings:enable_high_precision_for_sensitivity_adjust	Enable high precision mouse to adjust sensitivity
+osu.Game.Resources.Localisation.MouseSettings:high_precision_mouse	High precision mouse
+osu.Game.Resources.Localisation.MouseSettings:high_precision_mouse_tooltip	Attempts to bypass any operating system mouse acceleration. On Windows, this is equivalent to what used to be known as "Raw Input".
+osu.Game.Resources.Localisation.MouseSettings:high_precision_platform_warning	This setting has known issues on your platform. If you encounter problems, it is recommended to adjust sensitivity externally and keep this disabled for now.
+osu.Game.Resources.Localisation.MouseSettings:mouse	Mouse
+osu.Game.Resources.Localisation.MouseSettings:never_confine	Never
+osu.Game.Resources.Localisation.MouseSettings:not_applicable_full_screen	Not applicable in full screen mode
+osu.Game.Resources.Localisation.RulesetSettings:Timing_based_colouring	Timing-based note colouring
+osu.Game.Resources.Localisation.RulesetSettings:corner_borders	Corners
+osu.Game.Resources.Localisation.RulesetSettings:cursor_ripples	Cursor ripples
+osu.Game.Resources.Localisation.RulesetSettings:cursor_trail	Cursor trail
+osu.Game.Resources.Localisation.RulesetSettings:full_borders	Full
+osu.Game.Resources.Localisation.RulesetSettings:hit_animations	Hit animations
+osu.Game.Resources.Localisation.RulesetSettings:hit_animations_osu_tooltip	When enabled, hit circles will play an animation when hit. When disabled, they will disappear almost immediately.
+osu.Game.Resources.Localisation.RulesetSettings:hit_animations_taiko_tooltip	When enabled, hits will fly off the screen. When disabled, hits will disappear immediately.
+osu.Game.Resources.Localisation.RulesetSettings:landscape	Landscape
+osu.Game.Resources.Localisation.RulesetSettings:landscape_expanded_columns	Landscape (expanded columns)
+osu.Game.Resources.Localisation.RulesetSettings:mobile_layout	Mobile layout
+osu.Game.Resources.Localisation.RulesetSettings:no_borders	None
+osu.Game.Resources.Localisation.RulesetSettings:playfield_border_style	Playfield border style
+osu.Game.Resources.Localisation.RulesetSettings:portrait	Portrait
+osu.Game.Resources.Localisation.RulesetSettings:rate_adjusted_hit_animation	Rate-adjusted hit animations
+osu.Game.Resources.Localisation.RulesetSettings:rate_adjusted_hit_animation_tooltip	Hits will fly faster or slower when beatmap rate is adjusted via mods.
+osu.Game.Resources.Localisation.RulesetSettings:ruleset	{0}ms (speed {1:N1})
+osu.Game.Resources.Localisation.RulesetSettings:rulesets	Rulesets
+osu.Game.Resources.Localisation.RulesetSettings:scroll_speed	Scroll speed
+osu.Game.Resources.Localisation.RulesetSettings:scrolling_direction	Scrolling direction
+osu.Game.Resources.Localisation.RulesetSettings:scrolling_down	Down
+osu.Game.Resources.Localisation.RulesetSettings:scrolling_up	Up
+osu.Game.Resources.Localisation.RulesetSettings:snaking_in_sliders	Snaking in sliders
+osu.Game.Resources.Localisation.RulesetSettings:snaking_out_sliders	Snaking out sliders
+osu.Game.Resources.Localisation.RulesetSettings:touch_control_scheme	Touch control scheme
+osu.Game.Resources.Localisation.RulesetSettings:touch_drum_size	Touch drum size
+osu.Game.Resources.Localisation.RulesetSettings:touch_overlay	Touch overlay
+osu.Game.Resources.Localisation.Settings:copy_version	Copy version
+osu.Game.Resources.Localisation.Settings:header_description	change the way osu! behaves
+osu.Game.Resources.Localisation.Settings:header_title	settings
+osu.Game.Resources.Localisation.SkinSettings:auto_cursor_size	Adjust gameplay cursor size based on current beatmap
+osu.Game.Resources.Localisation.SkinSettings:beatmap_colours	Beatmap colours
+osu.Game.Resources.Localisation.SkinSettings:beatmap_hitsounds	Beatmap hitsounds
+osu.Game.Resources.Localisation.SkinSettings:beatmap_skins	Beatmap skins
+osu.Game.Resources.Localisation.SkinSettings:current_skin	Current skin
+osu.Game.Resources.Localisation.SkinSettings:gameplay_cursor_during_touch	Show gameplay cursor during touch input
+osu.Game.Resources.Localisation.SkinSettings:gameplay_cursor_size	Gameplay cursor size
+osu.Game.Resources.Localisation.SkinSettings:hitsound_volume	Hitsound volume
+osu.Game.Resources.Localisation.SkinSettings:skin_layout_editor	Skin layout editor
+osu.Game.Resources.Localisation.SkinSettings:skin_name	Skin name
+osu.Game.Resources.Localisation.SkinSettings:skin_section_header	Skin
+osu.Game.Resources.Localisation.SongSelect:accuracy	Accuracy
+osu.Game.Resources.Localisation.SongSelect:approach_rate	Approach Rate
+osu.Game.Resources.Localisation.SongSelect:artist	Artist
+osu.Game.Resources.Localisation.SongSelect:author	Author
+osu.Game.Resources.Localisation.SongSelect:bpm	BPM
+osu.Game.Resources.Localisation.SongSelect:circle_size	Circle Size
+osu.Game.Resources.Localisation.SongSelect:clear_all_local_scores	Clear all local scores
+osu.Game.Resources.Localisation.SongSelect:collections	Collections
+osu.Game.Resources.Localisation.SongSelect:date_added	Date Added
+osu.Game.Resources.Localisation.SongSelect:date_ranked	Date Ranked
+osu.Game.Resources.Localisation.SongSelect:date_submitted	Date Submitted
+osu.Game.Resources.Localisation.SongSelect:details	Details
+osu.Game.Resources.Localisation.SongSelect:difficulty	Difficulty
+osu.Game.Resources.Localisation.SongSelect:favourites	Favourites
+osu.Game.Resources.Localisation.SongSelect:for_all_difficulties	For all difficulties
+osu.Game.Resources.Localisation.SongSelect:for_selected_difficulty	For selected difficulty
+osu.Game.Resources.Localisation.SongSelect:group	Group
+osu.Game.Resources.Localisation.SongSelect:hit_result_window	{0} hit window
+osu.Game.Resources.Localisation.SongSelect:hp_drain	HP Drain
+osu.Game.Resources.Localisation.SongSelect:hp_drain_description	Affects the harshness of health drain and the health penalties for missing.
+osu.Game.Resources.Localisation.SongSelect:key_count	Key Count
+osu.Game.Resources.Localisation.SongSelect:last_played	Last Played
+osu.Game.Resources.Localisation.SongSelect:length	Length
+osu.Game.Resources.Localisation.SongSelect:locally_modified	Local
+osu.Game.Resources.Localisation.SongSelect:locally_modified_tooltip	Has been locally modified
+osu.Game.Resources.Localisation.SongSelect:mark_as_played	Mark as played
+osu.Game.Resources.Localisation.SongSelect:matches_count	{0:#,0} match|{0:#,0} matches
+osu.Game.Resources.Localisation.SongSelect:mods	Mods
+osu.Game.Resources.Localisation.SongSelect:mostly_bpm	mostly {0}
+osu.Game.Resources.Localisation.SongSelect:my_maps	My Maps
+osu.Game.Resources.Localisation.SongSelect:no_matching_beatmaps	No matching beatmaps
+osu.Game.Resources.Localisation.SongSelect:no_matching_beatmaps_description	No beatmaps match your filter criteria!
+osu.Game.Resources.Localisation.SongSelect:none	None
+osu.Game.Resources.Localisation.SongSelect:options	Options
+osu.Game.Resources.Localisation.SongSelect:personal_plays	Personal Plays
+osu.Game.Resources.Localisation.SongSelect:random	Random
+osu.Game.Resources.Localisation.SongSelect:rank_achieved	Rank Achieved
+osu.Game.Resources.Localisation.SongSelect:ranked	Ranked
+osu.Game.Resources.Localisation.SongSelect:ranked_status	Ranked Status
+osu.Game.Resources.Localisation.SongSelect:ranking	Ranking
+osu.Game.Resources.Localisation.SongSelect:remove_from_played	Remove from played
+osu.Game.Resources.Localisation.SongSelect:restore_all_hidden	Restore all hidden
+osu.Game.Resources.Localisation.SongSelect:rewind	Rewind
+osu.Game.Resources.Localisation.SongSelect:scroll_speed	Scroll Speed
+osu.Game.Resources.Localisation.SongSelect:sort	Sort
+osu.Game.Resources.Localisation.SongSelect:source	Source
+osu.Game.Resources.Localisation.SongSelect:stars	{0} stars
+osu.Game.Resources.Localisation.SongSelect:status_unknown	Unknown
+osu.Game.Resources.Localisation.SongSelect:submitted	Submitted
+osu.Game.Resources.Localisation.SongSelect:temporarily_showing_all_difficulties_in	Temporarily showing all difficulties in
+osu.Game.Resources.Localisation.SongSelect:this_value_is_being_adjusted_by_mods	This value is being adjusted by mods ({0:0.0#} → {1:0.0#}).
+osu.Game.Resources.Localisation.SongSelect:title	Title
+osu.Game.Resources.Localisation.SongSelect:total_plays	Total Plays
+osu.Game.Resources.Localisation.SongSelect:update_beatmap_tooltip	Update beatmap with online changes
+osu.Game.Resources.Localisation.SongSelect:use_these_mods	Use these mods
+osu.Game.Resources.Localisation.SongSelect:watch_replay	Watch replay
+osu.Game.Resources.Localisation.UserInterface:always_seasonal_backgrounds	Always
+osu.Game.Resources.Localisation.UserInterface:background_source	Background source
+osu.Game.Resources.Localisation.UserInterface:beatmap_with_storyboard	Beatmap (with storyboard / video)
+osu.Game.Resources.Localisation.UserInterface:currently_online	Currently online
+osu.Game.Resources.Localisation.UserInterface:cursor_rotation	Rotate cursor when dragging
+osu.Game.Resources.Localisation.UserInterface:device	Device
+osu.Game.Resources.Localisation.UserInterface:hold_for_menu	hold for menu
+osu.Game.Resources.Localisation.UserInterface:hold_to_confirm_activation_time	Hold-to-confirm activation time
+osu.Game.Resources.Localisation.UserInterface:interface_voices	Interface voices
+osu.Game.Resources.Localisation.UserInterface:intro_random	Random
+osu.Game.Resources.Localisation.UserInterface:intro_sequence	Intro sequence
+osu.Game.Resources.Localisation.UserInterface:main_menu_header	Main Menu
+osu.Game.Resources.Localisation.UserInterface:menu_cursor_size	Menu cursor size
+osu.Game.Resources.Localisation.UserInterface:mod_select_hotkey_style	Mod select hotkey style
+osu.Game.Resources.Localisation.UserInterface:mod_select_text_search_starts_active	Automatically focus search text box in mod select
+osu.Game.Resources.Localisation.UserInterface:mods_classic_hotkeys	Classic
+osu.Game.Resources.Localisation.UserInterface:mods_sequential_hotkeys	Sequential
+osu.Game.Resources.Localisation.UserInterface:never_repeat_random	Never repeat
+osu.Game.Resources.Localisation.UserInterface:never_seasonal_backgrounds	Never
+osu.Game.Resources.Localisation.UserInterface:no_limit	no limit
+osu.Game.Resources.Localisation.UserInterface:not_supporter_note	Changes to this setting will only apply with an active osu!supporter tag.
+osu.Game.Resources.Localisation.UserInterface:osu_music_theme	osu! music theme
+osu.Game.Resources.Localisation.UserInterface:parallax	Parallax
+osu.Game.Resources.Localisation.UserInterface:press_for_menu	press for menu
+osu.Game.Resources.Localisation.UserInterface:random_selection_algorithm	Random selection algorithm
+osu.Game.Resources.Localisation.UserInterface:right_mouse_scroll	Right mouse drag to absolute scroll
+osu.Game.Resources.Localisation.UserInterface:seasonal_backgrounds	Seasonal backgrounds
+osu.Game.Resources.Localisation.UserInterface:selected_mods	Selected Mods
+osu.Game.Resources.Localisation.UserInterface:show_converted_beatmaps	Show converted beatmaps
+osu.Game.Resources.Localisation.UserInterface:show_converts	Show converts
+osu.Game.Resources.Localisation.UserInterface:show_hidden	Show hidden
+osu.Game.Resources.Localisation.UserInterface:show_menu_tips	Menu tips
+osu.Game.Resources.Localisation.UserInterface:sometimes_seasonal_backgrounds	Sometimes
+osu.Game.Resources.Localisation.UserInterface:song_select_header	Song Select
+osu.Game.Resources.Localisation.UserInterface:stars_maximum	up to
+osu.Game.Resources.Localisation.UserInterface:stars_minimum	Display beatmaps from
+osu.Game.Resources.Localisation.UserInterface:true_random	True random
+osu.Game.Resources.Localisation.UserInterface:user_interface_section_header	User Interface
+osu.Game.Resources.Localisation.UserInterface:user_search	User search

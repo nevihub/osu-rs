@@ -219,7 +219,7 @@ pub fn dropdown_item(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent:
         let first = state.get().is_none();
         let changed = state.get().is_some_and(|k| k.0 != key.0);
         state.set(Some(key));
-        tree.set_text(value, &choice.text());
+        tree.set_text(value, crate::lang::tr_current(&choice.text()));
         tree.set_colour(cap, col(if dis { p.background1() } else { p.content2() }));
         tree.set_colour(value, col(if dis { p.background1() } else { p.content1() }));
         tree.set_colour(chevron, col(if dis { p.background1() } else { p.content1() }));
@@ -270,6 +270,7 @@ pub fn settings_button(tree: &mut Tree, input: &mut InputManager, sx: &Sx, paren
 /// lazer: `SettingsPanel.CONTENT_PADDING` container holding a `SettingsNote` (what `InstallationSettings` does): the note's text on a
 /// `Dark2` rounded box. `Margin.Top = -ITEM_SPACING_V2` pulls it up to the button above.
 pub fn settings_note(tree: &mut Tree, sx: &Sx, parent: NodeId, message: &str) -> NodeId {
+    let message = crate::lang::tr_current(message);
     let holder = tree.add(parent, Kind::Container);
     tree.set_relative_size_axes(holder, Axes::X);
     tree.set_width(holder, 1.0);

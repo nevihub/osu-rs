@@ -187,8 +187,9 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
     // General
     {
         let mut s = section(tree, sx, parent, "OracleGeneralSection", "General", g.general.clone());
-        // lazer: LanguageSettings. osu-rs ships English only; the two switches are what `ShowUnicode` and `Prefer24HourTime` change.
+        // lazer: LanguageSettings (the dropdown first, then the two switches `ShowUnicode` and `Prefer24HourTime`).
         let flow = sub(tree, sx, &mut s, "OracleLanguageSettings", "Language");
+        dropdown_item(tree, input, sx, flow, "FormEnumDropdown", "Language", m.language.clone());
         flag(tree, input, sx, flow, m, "Prefer metadata in original language", "show_unicode");
         flag(tree, input, sx, flow, m, "Prefer 24-hour time display", "prefer_24_hour");
         // lazer: UpdateSettings (between the language and the installation): the release stream and the check button. The check box is osu-rs's:

@@ -26,8 +26,6 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     ("QuickActionSettings", &[usize::MAX]),
     // cursor sensitivity (held back: built, not drawn)
     ("OracleMouseSettings", &[1]),
-    // the language dropdown (the two switches stay)
-    ("OracleLanguageSettings", &[0]),
     // "Change folder location..." and its note
     ("OracleInstallationSettings", &[1, 2]),
     // parallax

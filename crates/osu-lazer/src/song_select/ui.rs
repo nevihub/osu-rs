@@ -150,7 +150,9 @@ pub fn sprite_icon(tree: &mut Tree, parent: NodeId, glyph: Option<Texture>, size
 }
 
 pub fn text(tree: &mut Tree, parent: NodeId, s: &str, font: FontUsage) -> NodeId {
-    osu_text(tree, parent, s, font)
+    // lazer: a LocalisableString draws its translation in the current language, falling back to the English
+    // text per string (`crate::lang`); dynamic text (map titles, numbers) is not in the table and draws itself.
+    osu_text(tree, parent, crate::lang::tr_current(s), font)
 }
 
 pub fn font(typeface: Typeface, size: f32, weight: FontWeight) -> FontUsage {

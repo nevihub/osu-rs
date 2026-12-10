@@ -192,6 +192,9 @@ pub enum SettingChange {
     Skin(usize),
     /// The index into [`SettingsModel::output_device`]'s items (`0` = Default).
     OutputDevice(usize),
+    /// The index into [`SettingsModel::language`]'s items (lazer's `Language` enum order; also the language
+    /// of [`crate::lang`]'s lookup, which the host keeps in step).
+    Language(usize),
     Presentation(usize),
     Controls(usize),
     /// The osu! ruleset's left and right button.
@@ -560,11 +563,13 @@ impl SettingsModel {
             skin: choice(skins, 0, 0, SettingChange::Skin),
             output_device: choice(&["Default"], 0, 0, SettingChange::OutputDevice),
             output_device_restart_note: Flag::new(false, false),
-            language: {
-                let l = Choice::new(&["English"], 0, 0);
-                l.disabled.set(true);
-                l
-            },
+            // lazer: LanguageSettings' FormEnumDropdown<Language>: every enum member's description, default en.
+            language: choice(
+                &crate::lang::languages().iter().map(|l| l.description).collect::<Vec<_>>(),
+                crate::lang::default_language(),
+                crate::lang::default_language(),
+                SettingChange::Language,
+            ),
             presentation: choice(&["Lazer", "Stable"], 0, 0, SettingChange::Presentation),
             controls: choice(&["Lazer", "Stable"], 0, 0, SettingChange::Controls),
             key_left: Rc::new(RefCell::new(default_keys.0.clone())),
@@ -594,6 +599,13 @@ impl SettingsModel {
 
     /// The host gives the resolution row its items (lazer's `ResolutionDropdown` lists): `sizes` parallel to
     /// `labels`, `selected` the index of the size in force. No change is reported.
+    /// The host gives the model the saved language (index into [`crate::lang::languages`]): the dropdown
+    /// shows it selected and the lookup draws in it. No change is reported.
+    pub fn set_language_silent(&self, index: usize) {
+        self.language.set_silent(index);
+        crate::lang::set_current(index);
+    }
+
     pub fn set_resolution_items(&self, sizes: Vec<[u32; 2]>, labels: Vec<String>, selected: usize) {
         *self.resolution_sizes.borrow_mut() = sizes;
         self.resolution.set_items_silent(labels);

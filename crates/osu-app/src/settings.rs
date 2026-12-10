@@ -201,6 +201,9 @@ pub struct Settings {
     pub exclusive_audio: bool,
     /// Selected audio output device endpoint ID (`None` = system default).
     pub output_device: Option<String>,
+    /// The UI language's culture code (lazer's `FrameworkSetting.Locale`, e.g. "de"; "en" is the default:
+    /// lazers `Language` list's first member, the bindable default in `osu_lazer::lang`).
+    pub language: String,
     pub raw_input: bool,
     /// The Windows key does nothing during gameplay (lazer: `OsuSetting.GameplayDisableWinKey`, default on).
     pub disable_win_key: bool,
@@ -382,6 +385,7 @@ impl Default for Settings {
             key_right: KeyBinding { scan: 0x2D, label: "X".into() },
             exclusive_audio: false,
             output_device: None,
+            language: "en".into(),
             raw_input: true,
             disable_win_key: true,
             confine_mouse: 1,
@@ -503,6 +507,7 @@ impl Settings {
             "key_right": { "scan": self.key_right.scan, "label": self.key_right.label },
             "exclusive_audio": self.exclusive_audio,
             "output_device": self.output_device,
+            "language": self.language,
             "raw_input": self.raw_input,
             "gameplay_disable_windows_key": self.disable_win_key,
             "confine_mouse_mode": name_at(&["Never", "DuringGameplay", "Always"], self.confine_mouse),
@@ -637,6 +642,9 @@ impl Settings {
         }
         if let Some(d) = v.get("output_device").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             s.output_device = Some(d.to_string());
+        }
+        if let Some(l) = v.get("language").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            s.language = l.to_string();
         }
         if let Some(b) = v.get("raw_input").and_then(Value::as_bool) {
             s.raw_input = b;

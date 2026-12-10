@@ -73,6 +73,7 @@ mod settings_hud;
 mod settings_pixels;
 mod settings_keys;
 mod settings_oracle_b;
+mod language_de;
 mod settings_slice;
 mod slider_meshes;
 mod song_select_collections;

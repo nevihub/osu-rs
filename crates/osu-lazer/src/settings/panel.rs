@@ -656,9 +656,9 @@ fn build_header(tree: &mut Tree, sx: &Sx, parent: NodeId) -> NodeId {
     tree.set_width(flow.outer, 1.0);
     tree.set_text_flow_auto_size_axes(flow, Axes::Y);
     tree.set_padding(flow.outer, pad(20.0, 22.0, 20.0, 12.0));
-    osu_text_flow_add_text(tree, flow, "settings", &font(Typeface::TorusAlternate, 40.0, FontWeight::Regular), None);
+    osu_text_flow_add_text(tree, flow, crate::lang::tr_current("settings"), &font(Typeface::TorusAlternate, 40.0, FontWeight::Regular), None);
     tree.text_flow_new_line(flow, false);
-    let words = osu_text_flow_add_text(tree, flow, "change the way osu! behaves", &font(Typeface::Torus, 18.0, FontWeight::Regular), None);
+    let words = osu_text_flow_add_text(tree, flow, crate::lang::tr_current("change the way osu! behaves"), &font(Typeface::Torus, 18.0, FontWeight::Regular), None);
     for w in words {
         tree.set_colour(w, col(sx.p.content2()));
     }
