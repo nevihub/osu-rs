@@ -29,7 +29,7 @@
     <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
     <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-    <img alt="Latency and stability of osu-rs, osu! stable and osu!lazer: delay to screen, audio latency, worst 1% frame time, memory, CPU, launch time" src="docs/bench/bench-light.svg" width="100%">
+    <img alt="Latency and stability of osu-rs, osu! stable and osu!lazer: delay to screen, audio latency, worst 1% frame time, memory, CPU" src="docs/bench/bench-light.svg" width="100%">
   </picture>
 </p>
 

@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="460" height="1136" viewBox="0 0 460 1136" font-family="Segoe UI, Helvetica, Arial, sans-serif">
-<rect width="460" height="1136" rx="10" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="970" viewBox="0 0 460 970" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="460" height="970" rx="10" fill="#0d1117"/>
 <text x="20" y="32" font-size="16" font-weight="600" fill="#efefef">osu-rs vs osu! stable vs osu!lazer</text>
 <rect x="20" y="45" width="12" height="12" rx="3" fill="#338ced"/>
 <text x="38" y="56" font-size="13" fill="#efefef">osu-rs</text>
@@ -61,21 +61,10 @@
 <text x="20" y="816" font-size="12" fill="#9c9c9c">osu!lazer</text>
 <path d="M102,804 h234.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-234.0 z" fill="#00a888"/>
 <text x="346" y="816" font-size="12" fill="#efefef">111 %</text>
-<text x="20" y="868" font-size="14" font-weight="600" fill="#efefef">Launch to first content</text>
-<text x="20" y="885" font-size="12" fill="#9c9c9c">seconds after launch</text>
-<text x="20" y="910" font-size="12" fill="#9c9c9c">osu-rs</text>
-<path d="M102,898 h24.56 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-24.56 z" fill="#338ced"/>
-<text x="136.56" y="910" font-size="12" fill="#efefef">~0.3 s</text>
-<text x="20" y="938" font-size="12" fill="#9c9c9c">osu! stable</text>
-<text x="102" y="938" font-size="12" font-style="italic" fill="#9c9c9c">not measured</text>
-<text x="20" y="966" font-size="12" fill="#9c9c9c">osu!lazer</text>
-<path d="M102,954 h234.0 a4,4 0 0 1 4,4 v8 a4,4 0 0 1 -4,4 h-234.0 z" fill="#00a888"/>
-<text x="346" y="966" font-size="12" fill="#efefef">~2.5 s</text>
-<text x="20" y="1010" font-size="11.5" fill="#9c9c9c">Megalovania (Auto), 1080p, 280 Hz, Ryzen 5 5600X + RTX 2060,</text>
-<text x="20" y="1026" font-size="11.5" fill="#9c9c9c">PresentMon. Rough beta numbers from one PC, not a quiet-PC run.</text>
-<text x="20" y="1042" font-size="11.5" fill="#9c9c9c">osu-rs and stable in exclusive fullscreen; lazer as it ran here</text>
-<text x="20" y="1058" font-size="11.5" fill="#9c9c9c">(Windows composes its frames: most of its ~9 ms). Stable on</text>
-<text x="20" y="1074" font-size="11.5" fill="#9c9c9c">another map at its 1000 fps cap; osu-rs and lazer uncapped. Taken</text>
-<text x="20" y="1090" font-size="11.5" fill="#9c9c9c">before the lazer menus were ported (launch is now ~1.0 s for osu-</text>
-<text x="20" y="1106" font-size="11.5" fill="#9c9c9c">rs). Audio: 127 key presses, shared mode.</text>
+<text x="20" y="860" font-size="11.5" fill="#9c9c9c">Megalovania (Auto), 1080p, 280 Hz, Ryzen 5 5600X + RTX 2060,</text>
+<text x="20" y="876" font-size="11.5" fill="#9c9c9c">PresentMon. Rough beta numbers from one PC, not a quiet-PC run.</text>
+<text x="20" y="892" font-size="11.5" fill="#9c9c9c">osu-rs and stable in exclusive fullscreen; lazer as it ran here</text>
+<text x="20" y="908" font-size="11.5" fill="#9c9c9c">(Windows composes its frames: most of its ~9 ms). Stable on</text>
+<text x="20" y="924" font-size="11.5" fill="#9c9c9c">another map at its 1000 fps cap; osu-rs and lazer uncapped.</text>
+<text x="20" y="940" font-size="11.5" fill="#9c9c9c">Audio: 127 key presses, shared mode.</text>
 </svg>
