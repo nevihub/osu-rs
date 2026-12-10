@@ -186,7 +186,15 @@ fn same_game_running(pid: u32) -> bool {
     alive && path.is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&me.to_string_lossy()))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn same_game_running(pid: u32) -> bool {
+    // /proc/<pid>/exe is the running program's path (a deleted binary reads with a " (deleted)" suffix).
+    let Ok(me) = std::env::current_exe() else { return false };
+    let target = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    target.is_some_and(|p| p == me || p.to_string_lossy().trim_end_matches(" (deleted)") == me.to_string_lossy())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn same_game_running(_pid: u32) -> bool {
     false
 }

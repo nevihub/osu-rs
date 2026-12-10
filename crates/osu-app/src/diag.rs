@@ -571,7 +571,7 @@ pub fn dir() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("OSU_RS_DIAG_DIR") {
         return Some(PathBuf::from(p));
     }
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("diagnostics"))
+    crate::paths::app_data_dir().map(|d| d.join("diagnostics"))
 }
 
 /// Starts the log for this run: the machine's facts and the file name. Call once, early in `main`. Without it
@@ -709,7 +709,8 @@ pub fn export_and_reveal(show: impl FnOnce(String)) {
     }
 }
 
-/// Opens Explorer with `path` selected. Failing to is no loss.
+/// Opens the file manager with `path` selected (Explorer on Windows; `xdg-open` on its folder elsewhere, which
+/// cannot select the file). Failing to is no loss.
 pub fn reveal(path: &Path) {
     #[cfg(windows)]
     {
@@ -717,7 +718,11 @@ pub fn reveal(path: &Path) {
         let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
     }
     #[cfg(not(windows))]
-    let _ = path;
+    {
+        let folder = path.parent().unwrap_or(path);
+        let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let _ = std::process::Command::new(program).arg(folder).spawn();
+    }
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -825,7 +830,12 @@ pub fn io_read_bytes() -> Option<u64> {
     unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut c) }.ok()?;
     Some(c.ReadTransferCount)
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn io_read_bytes() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/self/io").ok()?;
+    text.lines().find_map(|l| l.strip_prefix("read_bytes:")).and_then(|v| v.trim().parse().ok())
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn io_read_bytes() -> Option<u64> {
     None
 }
@@ -870,23 +880,79 @@ pub fn process_cpu_ms() -> Option<f64> {
     Some(t(k) + t(u))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn os_version() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim().trim_matches('"').to_string()))
+        .unwrap_or_else(|| "Linux".to_string())
+}
+#[cfg(target_os = "linux")]
+fn cpu_name() -> String {
+    std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("model name")).and_then(|l| l.split(':').nth(1)).map(|v| v.trim().to_string()))
+        .unwrap_or_default()
+}
+#[cfg(target_os = "linux")]
+fn total_ram_mb() -> u64 {
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|l| l.split_whitespace().next()).and_then(|v| v.parse::<u64>().ok()))
+        .map(|kb| kb / 1024)
+        .unwrap_or(0)
+}
+#[cfg(target_os = "linux")]
+pub fn mem_now() -> Option<Mem> {
+    // /proc/self/statm: total, resident, shared pages; the page size from sysconf.
+    unsafe extern "C" {
+        fn sysconf(name: i32) -> i64;
+    }
+    let page = unsafe { sysconf(30) }; // _SC_PAGESIZE on Linux/glibc
+    if page <= 0 {
+        return None;
+    }
+    let text = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let mut f = text.split_whitespace().filter_map(|v| v.parse::<u64>().ok());
+    let _total = f.next()?;
+    let resident = f.next()? * page as u64;
+    let shared = f.next()? * page as u64;
+    Some(Mem { working_set: resident, private: resident.saturating_sub(shared) })
+}
+#[cfg(target_os = "linux")]
+pub fn process_cpu_ms() -> Option<f64> {
+    unsafe extern "C" {
+        fn sysconf(name: i32) -> i64;
+    }
+    let ticks = unsafe { sysconf(2) }; // _SC_CLK_TCK on Linux/glibc
+    if ticks <= 0 {
+        return None;
+    }
+    let text = std::fs::read_to_string("/proc/self/stat").ok()?;
+    let after = text.rsplit(')').nth(1)?;
+    let fields: Vec<&str> = after.split_whitespace().collect();
+    // fields[0] is state (field 3 overall); utime is field 14, stime field 15.
+    let utime: u64 = fields.get(11)?.parse().ok()?;
+    let stime: u64 = fields.get(12)?.parse().ok()?;
+    Some((utime + stime) as f64 * 1000.0 / ticks as f64)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 fn os_version() -> String {
     String::new()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn cpu_name() -> String {
     String::new()
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn total_ram_mb() -> u64 {
     0
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn mem_now() -> Option<Mem> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn process_cpu_ms() -> Option<f64> {
     None
 }

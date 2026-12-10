@@ -41,13 +41,18 @@ pub fn default_cache_dir() -> Option<PathBuf> {
     if built_for_tests() {
         return None;
     }
-    if let Some(a) = std::env::var_os("APPDATA") {
+    #[cfg(windows)]
+    if let Some(a) = std::env::var_os("APPDATA").filter(|a| !a.is_empty()) {
         return Some(PathBuf::from(a).join("osu-rs").join("cache"));
     }
-    if let Some(x) = std::env::var_os("XDG_CACHE_HOME") {
-        return Some(PathBuf::from(x).join("osu-rs"));
+    // XDG: an empty or relative value is invalid and ignored (the XDG basedir spec).
+    if let Some(x) = std::env::var_os("XDG_CACHE_HOME").filter(|x| !x.is_empty()) {
+        let x = PathBuf::from(x);
+        if x.is_absolute() {
+            return Some(x.join("osu-rs"));
+        }
     }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache").join("osu-rs"))
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".cache").join("osu-rs"))
 }
 
 /// Whether this program is a cargo test or example binary (its folder is `deps` or `examples`).

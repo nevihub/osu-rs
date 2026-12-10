@@ -27,7 +27,7 @@ fn find_install() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("OSU_RS_STABLE_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d));
     }
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let local = crate::paths::local_base();
     install_in(&candidate_roots(registry_roots(), local.as_deref()))
 }
 
@@ -53,7 +53,13 @@ pub fn exe_dir_from_command(command: &str) -> Option<PathBuf> {
         Some(rest) => rest.split('"').next()?,
         None => command.split(" \"").next()?.split(" %").next()?,
     };
-    Path::new(exe).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
+    // The command names a Windows path whatever host parses it, so take the folder at the last separator
+    // (`\` or `/`) instead of the host's `Path::parent` (on Unix a backslash is a plain character there).
+    let cut = exe.rfind(['\\', '/'])?;
+    let dir = &exe[..cut];
+    // A drive-root exe (`D:\osu!.exe`) keeps its separator: `D:` alone is the current folder on that drive.
+    let dir = if dir.len() == 2 && dir.ends_with(':') { &exe[..=cut] } else { dir };
+    (!dir.is_empty()).then(|| PathBuf::from(dir))
 }
 
 #[cfg(windows)]

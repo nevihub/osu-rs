@@ -18,6 +18,14 @@ pub struct Prof;
 const DEPTH: usize = 20;
 type Site = [usize; DEPTH];
 
+// shortcut: no stack capture off Windows (that would need libc/libunwind or a backtrace crate); sites stay
+// zero there, so memprof on Linux only totals live memory. Upgrade: a backtrace crate when it is wanted.
+#[cfg(not(windows))]
+fn site() -> Site {
+    [0; DEPTH]
+}
+
+#[cfg(windows)]
 fn site() -> Site {
     let mut frames = [std::ptr::null_mut::<std::ffi::c_void>(); DEPTH];
     // SAFETY: `frames` holds DEPTH pointers, the count passed in.
@@ -29,6 +37,12 @@ fn site() -> Site {
     out
 }
 
+#[cfg(not(windows))]
+fn symbol(pc: usize) -> String {
+    format!("?{pc:#x}")
+}
+
+#[cfg(windows)]
 fn symbol(pc: usize) -> String {
     use windows::Win32::System::Diagnostics::Debug::{IMAGEHLP_LINE64, SYMBOL_INFO, SymFromAddr, SymGetLineFromAddr64};
     use windows::Win32::System::Threading::GetCurrentProcess;
@@ -178,6 +192,10 @@ pub fn dump(file: &str) {
     BUSY.with(|b| b.set(false));
 }
 
+#[cfg(not(windows))]
+fn init_symbols() {}
+
+#[cfg(windows)]
 fn init_symbols() {
     use windows::Win32::System::Diagnostics::Debug::{SymInitializeW, SymSetOptions};
     use windows::Win32::System::Threading::GetCurrentProcess;

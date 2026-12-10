@@ -81,8 +81,8 @@ pub fn songs_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("OSU_RS_SONGS") {
         return PathBuf::from(p);
     }
-    std::env::var_os("APPDATA")
-        .map(|a| PathBuf::from(a).join("osu-rs").join("songs"))
+    crate::paths::app_data_dir()
+        .map(|d| d.join("songs"))
         .unwrap_or_else(|| PathBuf::from("songs"))
 }
 

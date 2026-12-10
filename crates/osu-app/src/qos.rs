@@ -42,7 +42,25 @@ pub fn init_process() {
 }
 
 #[cfg(not(windows))]
-pub fn init_process() {}
+pub fn init_process() {
+    // Best effort only: Linux has no MMCSS/power-throttling API to call here. `OSU_RS_HIGH_PRIORITY=1`
+    // asks for a negative nice value; unprivileged processes cannot raise their priority, so `setpriority`
+    // simply fails and nothing changes. There is no process-wide equivalent of Windows power throttling
+    // to switch off (the kernel scheduler has none).
+    let high_priority = std::env::var_os("OSU_RS_HIGH_PRIORITY").is_some_and(|v| v == "1") && try_nice(-5);
+    let _ = REPORT.set(Report { power_throttling_off: false, high_priority });
+}
+
+/// `setpriority(PRIO_PROCESS, 0, nice)` for the calling process, best effort. `false` when it was refused.
+#[cfg(not(windows))]
+fn try_nice(nice: i32) -> bool {
+    unsafe extern "C" {
+        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+    }
+    // SAFETY: plain call with constant arguments; 0 means the calling process/thread.
+    let rc = unsafe { setpriority(0, 0, nice) };
+    rc == 0
+}
 
 static REPORT: std::sync::OnceLock<Report> = std::sync::OnceLock::new();
 

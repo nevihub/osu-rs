@@ -103,7 +103,7 @@ impl Clipboard for SystemClipboard {
     }
 }
 
-// shortcut: only Windows has a system clipboard here (the program is Windows only); other targets keep lazer's in-memory clipboard
+// shortcut: on Linux there is no system clipboard here yet (no Wayland/X11 clipboard crate is depended on); other targets keep lazer's in-memory clipboard. Upgrade: wl-copy/xclip via a clipboard crate, when one is added.
 #[cfg(not(windows))]
 impl Clipboard for SystemClipboard {
     fn get_text(&self) -> Option<String> {

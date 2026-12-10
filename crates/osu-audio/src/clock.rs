@@ -419,6 +419,7 @@ impl StatsShared {
     }
 
     /// A backend with its own report: a wake-up that found nothing queued is an underrun (WASAPI shared).
+    #[cfg(target_os = "windows")]
     pub fn note_wake(&self, queued_frames: u32, past_warmup: bool) {
         self.backend_reports.store(true, Ordering::Relaxed);
         if queued_frames == 0 && past_warmup {

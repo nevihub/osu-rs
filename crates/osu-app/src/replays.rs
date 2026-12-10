@@ -19,7 +19,7 @@ pub fn dir() -> Option<PathBuf> {
     if crate::settings::built_for_tests() {
         return None;
     }
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("replays"))
+    crate::paths::app_data_dir().map(|d| d.join("replays"))
 }
 
 /// Where the replay of the play of `md5` that ended at `date_ms` lives (whether or not it exists).

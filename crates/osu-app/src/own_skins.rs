@@ -15,7 +15,7 @@ pub fn dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("OSU_RS_SKINS_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(d));
     }
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("skins"))
+    crate::paths::app_data_dir().map(|d| d.join("skins"))
 }
 
 /// The names of the imported skins, then those of the stable install's `Skins` folder (read in place; an imported skin

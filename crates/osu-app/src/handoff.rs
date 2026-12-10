@@ -1,25 +1,43 @@
 //! One game window per player: a second launch with `.osz` / `.osk` files (a browser's "open" after a download, a
 //! double-click in Explorer) hands the files to the running game and exits instead of opening a second window.
 //!
-//! Windows only. The running game owns a named pipe (`\\.\pipe\osu-rs-open-<user>`); the first pipe instance is
-//! created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so creating it is also the "is another copy running" test. A launch
-//! with files opens the pipe and writes one absolute path per line. The listener passes the paths on to a callback;
-//! the game's callback is [`crate::dropped::drop_file`], the same road as a file dropped on the window.
+//! The running game owns a named pipe (`\\.\pipe\osu-rs-open-<user>`) on Windows, or a Unix socket
+//! (`$XDG_RUNTIME_DIR/osu-rs-open-<user>`, else a temp folder) on Unix; creating it is also the "is another copy
+//! running" test (on Unix a stale socket file whose owner is gone is taken over). A launch with files connects and
+//! writes one absolute path per line. The listener passes the paths on to a callback; the game's callback is
+//! [`crate::dropped::drop_file`], the same road as a file dropped on the window.
 
 use crate::dropped::{Kind, kind_of};
 use std::path::{Path, PathBuf};
 
 /// The pipe name for this user (two users on one PC each get their own game).
+#[cfg(windows)]
 pub fn pipe_name() -> String {
     let user = std::env::var("USERNAME").unwrap_or_default();
     let user: String = user.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
     format!(r"\\.\pipe\osu-rs-open-{user}")
 }
 
+/// The socket path for this user on Unix: `$XDG_RUNTIME_DIR/osu-rs-open-<user>`, else the temp folder.
+#[cfg(unix)]
+pub fn socket_path() -> PathBuf {
+    let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
+    let user: String = user.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
+    let name = format!("osu-rs-open-{user}");
+    std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join(name)
+}
+
+/// The pipe/socket name for this user (two users on one PC each get their own game).
+#[cfg(unix)]
+pub fn pipe_name() -> String {
+    socket_path().to_string_lossy().into_owned()
+}
+
 /// The message for `files`: one absolute path per line.
+/// A name holding a line break cannot travel one per line, so it is left out (the running game would read it as two).
 pub fn encode(files: &[PathBuf]) -> String {
     let mut s = String::new();
-    for f in files {
+    for f in files.iter().filter(|f| !f.to_string_lossy().contains(['\n', '\r'])) {
         let abs = std::path::absolute(f).unwrap_or_else(|_| f.clone());
         s.push_str(&abs.to_string_lossy());
         s.push('\n');
@@ -50,17 +68,26 @@ pub fn all_importable(words: &[String]) -> bool {
 
 /// The listener thread of a running game; it lives as long as the process.
 pub struct Listener {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     _thread: std::thread::JoinHandle<()>,
+    #[cfg(unix)]
+    socket: PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.socket);
+    }
 }
 
 /// Hands `words` to the running game. `true` when one took them and this launch should exit.
 pub fn hand_over(words: &[String]) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         all_importable(words) && imp::send_to(&pipe_name(), &words.iter().map(PathBuf::from).collect::<Vec<_>>()).is_ok()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = words;
         false
@@ -70,18 +97,18 @@ pub fn hand_over(words: &[String]) -> bool {
 /// Starts the listener for this game: the callback gets the files of each launch that was handed over. `None` when
 /// another copy already owns the pipe (or the pipe cannot be made): the game runs without hand-over then.
 pub fn listen(on_files: impl Fn(Vec<PathBuf>) + Send + 'static) -> Option<Listener> {
-    #[cfg(windows)]
+    #[cfg(any(windows, unix))]
     {
         imp::start_on(&pipe_name(), on_files).ok()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = on_files;
         None
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 pub use imp::{send_to, start_on};
 
 #[cfg(windows)]
@@ -149,6 +176,64 @@ mod imp {
             match std::fs::OpenOptions::new().write(true).open(name) {
                 Ok(mut f) => return f.write_all(msg.as_bytes()),
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("the running game did not answer"))
+    }
+}
+
+#[cfg(unix)]
+mod imp {
+    use super::{parse, Listener};
+    use std::io::{Read, Write};
+    use std::path::PathBuf;
+
+    /// Binds `name` (a socket path; failing when a live copy owns it, taking over a stale file whose owner is
+    /// gone) and serves it on a thread.
+    pub fn start_on(name: &str, on_files: impl Fn(Vec<PathBuf>) + Send + 'static) -> std::io::Result<Listener> {
+        let path = PathBuf::from(name);
+        let listener = match std::os::unix::net::UnixListener::bind(&path) {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                // A live copy owns it if connecting works; if not, the file is a leftover of a closed game: take it over.
+                if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+                    // A live listener answered: another copy owns it.
+                    return Err(e);
+                }
+                // Only a leftover socket is removed: any other file there is not ours to delete.
+                use std::os::unix::fs::FileTypeExt;
+                if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+                    return Err(e);
+                }
+                let _ = std::fs::remove_file(&path);
+                std::os::unix::net::UnixListener::bind(&path)?
+            }
+            Err(e) => return Err(e),
+        };
+        let thread = std::thread::Builder::new().name("handoff".into()).spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(stream) = conn else { continue };
+                let mut buf = Vec::new();
+                // A client that never closes cannot grow this past the cap.
+                if stream.take(1 << 20).read_to_end(&mut buf).is_ok() {
+                    let files = parse(&String::from_utf8_lossy(&buf));
+                    if !files.is_empty() {
+                        on_files(files);
+                    }
+                }
+            }
+        })?;
+        Ok(Listener { _thread: thread, socket: path })
+    }
+
+    /// Writes `files` to the socket `name`; an error means no copy is listening there.
+    pub fn send_to(name: &str, files: &[PathBuf]) -> std::io::Result<()> {
+        let msg = super::encode(files);
+        for _ in 0..20 {
+            match std::os::unix::net::UnixStream::connect(name) {
+                Ok(mut s) => return s.write_all(msg.as_bytes()),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => std::thread::sleep(std::time::Duration::from_millis(50)),
                 Err(e) => return Err(e),
             }
         }

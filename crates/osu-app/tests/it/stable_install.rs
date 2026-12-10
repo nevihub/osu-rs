@@ -51,6 +51,7 @@ fn the_registry_folder_comes_first_and_a_folder_without_the_exe_does_not_count()
 fn registry_command_gives_the_exe_folder() {
     assert_eq!(exe_dir_from_command(r#""C:\Users\me\AppData\Local\osu!\osu!.exe" "%1""#), Some(PathBuf::from(r"C:\Users\me\AppData\Local\osu!")));
     assert_eq!(exe_dir_from_command(r#"C:\osu!\osu!.exe "%1""#), Some(PathBuf::from(r"C:\osu!")));
+    assert_eq!(exe_dir_from_command(r#""D:\osu!.exe" "%1""#), Some(PathBuf::from(r"D:\")), "a drive-root install keeps its root");
     assert_eq!(exe_dir_from_command(""), None);
 }
 

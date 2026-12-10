@@ -5,6 +5,57 @@ use std::path::{Path, PathBuf};
 /// How many parent folders of the working directory and of the executable are tried.
 const LEVELS: usize = 8;
 
+/// The roaming app-data base: `%APPDATA%` on Windows, `$HOME/Library/Application Support` on macOS,
+/// `$XDG_DATA_HOME` or `$HOME/.local/share` elsewhere (Linux). osu-rs keeps its settings and data in
+/// `osu-rs` under it, never in lazer's folder.
+pub fn roaming_base() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        if let Some(x) = std::env::var_os("XDG_DATA_HOME").filter(|x| !x.is_empty()) {
+            return Some(PathBuf::from(x));
+        }
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
+    }
+}
+
+/// The local (non-roaming) app-data base: `%LOCALAPPDATA%` on Windows; on other platforms the same
+/// XDG data base as [`roaming_base`] (the distinction does not exist there).
+pub fn local_base() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        roaming_base()
+    }
+}
+
+/// This program's own data folder: `%APPDATA%\osu-rs` on Windows, `$XDG_DATA_HOME/osu-rs` or
+/// `~/.local/share/osu-rs` on Linux. Settings, songs, skins, scores, diagnostics and the like live here.
+pub fn app_data_dir() -> Option<PathBuf> {
+    roaming_base().map(|b| b.join("osu-rs"))
+}
+
+/// The local variant of [`app_data_dir`]: `%LOCALAPPDATA%\osu-rs` on Windows, the same folder elsewhere.
+pub fn local_osu_rs_dir() -> Option<PathBuf> {
+    local_base().map(|b| b.join("osu-rs"))
+}
+
+/// The player's lazer data folder (read-only here): `%APPDATA%\osu` on Windows,
+/// `$XDG_DATA_HOME/osu` or `~/.local/share/osu` on Linux.
+pub fn lazer_data_dir() -> Option<PathBuf> {
+    roaming_base().map(|b| b.join("osu"))
+}
+
 /// The places `rel` (a path inside the repository, like `reference/library/index.json`) is looked for, in order:
 /// the working directory and its parents, then the executable's folder and its parents.
 pub fn candidates(rel: &str) -> Vec<PathBuf> {

@@ -53,12 +53,11 @@ const LINK_SOUND: &str = "ms-settings:sound";
 
 /// Opens a Windows settings page (`ms-settings:` links only). It only starts the Settings app.
 pub fn open_settings_page(link: &str) {
-    if !link.starts_with("ms-settings:") {
-        return;
-    }
-    #[cfg(windows)]
-    if let Err(e) = std::process::Command::new("explorer").arg(link).spawn() {
-        crate::diag_warn!("cannot open {link}: {e}");
+    if link.starts_with("ms-settings:") {
+        #[cfg(windows)]
+        if let Err(e) = std::process::Command::new("explorer").arg(link).spawn() {
+            crate::diag_warn!("cannot open {link}: {e}");
+        }
     }
 }
 

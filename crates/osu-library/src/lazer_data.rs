@@ -490,15 +490,16 @@ pub fn read_lazer_offsets(dir: &Path) -> Result<LazerOffsets, LibraryError> {
 /// `$XDG_DATA_HOME/osu` or `~/.local/share/osu` elsewhere.
 fn default_data_dir() -> Option<PathBuf> {
     if cfg!(windows) {
-        return std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu"));
+        return std::env::var_os("APPDATA").filter(|a| !a.is_empty()).map(|a| PathBuf::from(a).join("osu"));
     }
     if cfg!(target_os = "macos") {
-        return std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support").join("osu"));
+        return std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join("Library").join("Application Support").join("osu"));
     }
-    if let Some(x) = std::env::var_os("XDG_DATA_HOME").filter(|x| !x.is_empty()) {
-        return Some(PathBuf::from(x).join("osu"));
+    // XDG: an empty or relative value is invalid and ignored (the XDG basedir spec).
+    if let Some(x) = std::env::var_os("XDG_DATA_HOME").filter(|x| !x.is_empty()).map(PathBuf::from).filter(|x| x.is_absolute()) {
+        return Some(x.join("osu"));
     }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share").join("osu"))
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".local").join("share").join("osu"))
 }
 
 /// The custom data folder lazer was told to use: `FullPath = <folder>` in `storage.ini` of the default folder
@@ -508,7 +509,8 @@ fn custom_path(default_dir: &Path) -> Option<PathBuf> {
     text.lines().find_map(|line| {
         let (k, v) = line.split_once('=')?;
         let v = v.trim();
-        (k.trim() == "FullPath" && !v.is_empty()).then(|| PathBuf::from(v))
+        // Separators normalised: a `storage.ini` written on Windows names its folder with backslashes.
+        (k.trim() == "FullPath" && !v.is_empty()).then(|| PathBuf::from(v.replace('\\', "/")))
     })
 }
 

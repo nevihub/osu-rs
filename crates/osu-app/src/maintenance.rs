@@ -115,18 +115,10 @@ fn is_direct_child(child: &Path, parent: &Path) -> bool {
     path_key(child).parent().is_some_and(|p| p == pk)
 }
 
-/// Lazer's default data folder, as `osu_library` finds it (`%APPDATA%\osu` on Windows).
+/// Lazer's default data folder, as `osu_library` finds it (`%APPDATA%\osu` on Windows,
+/// `$XDG_DATA_HOME/osu` or `~/.local/share/osu` on Linux).
 fn default_lazer_dir() -> Option<PathBuf> {
-    if cfg!(windows) {
-        return std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu"));
-    }
-    if cfg!(target_os = "macos") {
-        return std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support").join("osu"));
-    }
-    if let Some(x) = std::env::var_os("XDG_DATA_HOME").filter(|x| !x.is_empty()) {
-        return Some(PathBuf::from(x).join("osu"));
-    }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share").join("osu"))
+    crate::paths::lazer_data_dir()
 }
 
 /// The folders maintenance must never act in: the lazer data folder (found, the default one, and a custom
@@ -489,8 +481,8 @@ fn app_songs_root(app_data: &Path, selected: &Path) -> Result<PathBuf, String> {
 }
 
 fn maintenance_songs_root() -> Result<PathBuf, String> {
-    let app_data = std::env::var_os("APPDATA").ok_or("Beatmap maintenance requires the default osu-rs AppData folder.")?;
-    app_songs_root(Path::new(&app_data), &crate::loader::songs_dir())
+    let app_data = crate::paths::roaming_base().ok_or("Beatmap maintenance requires the default osu-rs app-data folder.")?;
+    app_songs_root(&app_data, &crate::loader::songs_dir())
 }
 
 /// Runs one confirmed Maintenance delete over the real folders, returning (how many went, the toast text).
@@ -508,7 +500,7 @@ pub fn run_delete(kind: MaintenanceKind) -> Result<(usize, String), String> {
             Ok((n, if n == 0 { "No videos found to delete!".into() } else { format!("Deleted {n} beatmap video(s)!") }))
         }
         MaintenanceKind::BeatmapOffsets => {
-            let path = crate::offsets::OffsetStore::default_path().ok_or("no place to save offsets (APPDATA is not set)")?;
+            let path = crate::offsets::OffsetStore::default_path().ok_or("no place to save offsets (no app-data folder is set)")?;
             let n = reset_offsets(&path)?;
             // lazer: MaintenanceSettingsStrings.AllOffsetsReset (ours reset only the offsets osu-rs saved)
             let _ = n;

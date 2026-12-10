@@ -292,13 +292,13 @@ pub fn board_rows(saved_best_first: &[(u64, u32)], live: (u64, u32), max_rows: u
     };
     let total = saved.len() + 1;
     if above < max || total <= max {
-        for p in 0..total.min(max) {
-            b.rows[p] = at(p);
+        for (p, row) in b.rows.iter_mut().enumerate().take(total.min(max)) {
+            *row = at(p);
         }
         b.n = total.min(max);
     } else {
-        for p in 0..max - 1 {
-            b.rows[p] = at(p);
+        for (p, row) in b.rows.iter_mut().enumerate().take(max - 1) {
+            *row = at(p);
         }
         b.rows[max - 1] = live_row;
         b.n = max;

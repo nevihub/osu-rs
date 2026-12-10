@@ -112,7 +112,7 @@ pub fn import_all(files: &[PathBuf], open_library: impl FnOnce() -> Result<Libra
                 Ok(name) => skins.push(name),
                 Err(e) => notes.push(e),
             },
-            None => notes.push("cannot import a skin: APPDATA is not set".into()),
+            None => notes.push("cannot import a skin: no app-data folder is set".into()),
         }
     }
     let sets: Vec<&PathBuf> = files.iter().filter(|f| kind_of(f) == Kind::Beatmap).collect();

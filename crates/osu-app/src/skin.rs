@@ -197,7 +197,7 @@ pub fn prepare_assets() -> Result<AssetSource, String> {
                 Err(e) => format!("cannot extract lazer's resources from {}: {e}", install.dir.display()),
             }
         }
-        (Ok(_), None) => "cannot extract lazer's resources: LOCALAPPDATA is not set".to_string(),
+        (Ok(_), None) => "cannot extract lazer's resources: no local app-data folder is set".to_string(),
         (Err(e), _) => e.to_string(),
     };
     if let Some(c) = cache_lazer_dir() {
@@ -269,7 +269,7 @@ impl BitmapFont {
             p += 5 + len;
         }
         let mut source = Vec::new();
-        for c in chars?.chunks_exact(20) {
+        for c in chars?.as_chunks::<20>().0.iter() {
             let id = u32::from_le_bytes(c[0..4].try_into().ok()?);
             let Some(ch) = char::from_u32(id).filter(|ch| charset.contains(*ch)) else { continue };
             let u = |i: usize| u32::from(u16::from_le_bytes([c[i], c[i + 1]]));

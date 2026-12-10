@@ -258,8 +258,8 @@ fn read_frame(r: &mut BitReader) -> GsmFrame {
         fr.bc[j] = r.take(2);
         fr.mc[j] = r.take(2);
         fr.xmaxc[j] = r.take(6);
-        for i in 0..13 {
-            fr.xmc[j][i] = r.take(3);
+        for slot in &mut fr.xmc[j] {
+            *slot = r.take(3);
         }
     }
     fr

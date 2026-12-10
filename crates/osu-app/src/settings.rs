@@ -1046,7 +1046,7 @@ pub fn file_path() -> Option<PathBuf> {
     if built_for_tests() {
         return None;
     }
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("settings.json"))
+    crate::paths::app_data_dir().map(|d| d.join("settings.json"))
 }
 
 /// Whether this program is a cargo test or example binary (its folder is `deps` or `examples`).
@@ -1459,7 +1459,32 @@ pub fn take_hit_keys_rebound() -> bool {
 
 /// The scan code of a winit key, when it is a plain (not extended) key a binding can use.
 pub fn scan_of_key(key: winit::keyboard::KeyCode) -> Option<u16> {
+    #[cfg(not(windows))]
+    use winit::keyboard::KeyCode;
     use winit::platform::scancode::PhysicalKeyExtScancode;
+    // The extended keys (the navigation cluster, the arrows, numpad Enter, right Ctrl/Alt) have scan codes
+    // past 0xFF on Windows, so the filter below refuses them there and stable's panel cannot take them either.
+    // Linux winit reports evdev codes for them, which happen to fit a byte; refuse the same set here so the
+    // accepted hit keys (and settings files) are the same on every platform.
+    #[cfg(not(windows))]
+    if matches!(
+        key,
+        KeyCode::Insert
+            | KeyCode::Delete
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::NumpadEnter
+            | KeyCode::ArrowUp
+            | KeyCode::ArrowDown
+            | KeyCode::ArrowLeft
+            | KeyCode::ArrowRight
+            | KeyCode::ControlRight
+            | KeyCode::AltRight
+    ) {
+        return None;
+    }
     let s = winit::keyboard::PhysicalKey::Code(key).to_scancode()?;
     (1..=0xFF).contains(&s).then_some(s as u16)
 }

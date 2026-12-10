@@ -256,7 +256,7 @@ pub fn target() -> Option<(PathBuf, String)> {
 /// Shows the first-launch screen and downloads the resources. `Ok(true)`: they are in the cache now. `Ok(false)`:
 /// the player closed the window first. `reason` is why they are needed (printed to the console).
 pub fn run(reason: &str, args: &Args) -> Result<bool, String> {
-    let (root, base) = target().ok_or_else(|| format!("{reason}\nLOCALAPPDATA is not set, so there is nowhere to keep lazer's resources."))?;
+    let (root, base) = target().ok_or_else(|| format!("{reason}\nno local app-data folder is set, so there is nowhere to keep lazer's resources."))?;
     eprintln!("first launch: {reason}");
     eprintln!("first launch: downloading lazer's resources from {base} into {}", root.display());
     let packages = nuget::PACKAGES.to_vec();

@@ -56,8 +56,7 @@ impl VisibleIndex {
         let hi = self.starts.partition_point(|&s| s <= t + self.max_preempt);
         let lo = self.starts.partition_point(|&s| s < t - LONG_LIMIT);
         let lo = lo.min(hi);
-        for i in lo..hi {
-            let (a, g) = self.spans[i];
+        for (i, &(a, g)) in self.spans.iter().enumerate().take(hi).skip(lo) {
             if a <= t && t < g {
                 out.push(i as u32);
             }

@@ -4,7 +4,6 @@
 use super::Game;
 use crate::settings;
 use crate::skin_browser as sb;
-use std::path::PathBuf;
 use winit::window::Fullscreen;
 
 #[derive(Default)]
@@ -36,11 +35,11 @@ impl Game<'_, '_> {
             let open = self.skin_panel.panel.is_some();
             #[cfg(not(windows))]
             let open = false;
-            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+            let local = crate::paths::local_base();
             match sb::downloads_dir(local.as_deref()) {
                 _ if open || crate::dropped::busy() => self.say("Close the skin browser and wait for imports first".into()),
                 Some(dir) => sb::clear_in_background(dir),
-                None => self.say("Cannot clear: LOCALAPPDATA is not set".into()),
+                None => self.say("Cannot clear: no local app-data folder is set".into()),
             }
         }
         if let Some(line) = sb::take_cleared() {
@@ -167,7 +166,10 @@ impl Game<'_, '_> {
             return self.say("The skin browser opens from the main menu or song select".into());
         }
         let w = self.window.clone();
+        #[cfg(windows)]
         let mut exclusive = w.as_ref().is_some_and(|w| matches!(w.fullscreen(), Some(Fullscreen::Exclusive(_))));
+        #[cfg(not(windows))]
+        let exclusive = w.as_ref().is_some_and(|w| matches!(w.fullscreen(), Some(Fullscreen::Exclusive(_))));
         // Exclusive fullscreen hides every other window: the game goes borderless while the browser window is open, and back
         // to exclusive when it closes, instead of sending the player to the system browser unasked.
         #[cfg(windows)]
@@ -177,11 +179,11 @@ impl Game<'_, '_> {
             exclusive = false;
         }
         if let Some(said) = sb::system_reason(settings::current().skin_browser && cfg!(windows), sb::runtime_installed, exclusive) {
-            return self.system_browser(said);
-        }
+            self.system_browser(said);
+        } else {
         #[cfg(windows)]
         {
-            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+            let local = crate::paths::local_base();
             let (Some(w), Some(profile), Some(downloads)) = (w, sb::user_data_dir(local.as_deref()), sb::downloads_dir(local.as_deref())) else {
                 return self.system_browser("The skin site opened in your browser.");
             };
@@ -202,6 +204,7 @@ impl Game<'_, '_> {
                     self.system_browser("The in-game browser did not start: the skin site opened in your browser.");
                 }
             }
+        }
         }
     }
 }

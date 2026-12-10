@@ -216,7 +216,7 @@ fn finds_the_install() {
     // Nothing installed: the error says where it looked.
     let e = find_lazer_in(&install_candidates(None, Some(&local))).unwrap_err().to_string();
     assert!(e.contains("not found") && e.contains("osulazer"), "{e}");
-    assert!(find_lazer_in(&[]).unwrap_err().to_string().contains("LOCALAPPDATA"));
+    assert!(find_lazer_in(&[]).unwrap_err().to_string().contains(if cfg!(windows) { "LOCALAPPDATA" } else { "local data folder" }));
     // app-* folders: the highest version wins (numbers, not text).
     for v in ["app-2026.99.0", "app-2026.1204.0", "app-2026.1126.0"] {
         install_with(&base.join(v), b"x");

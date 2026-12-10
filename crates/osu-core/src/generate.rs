@@ -15,6 +15,24 @@ use crate::timing::ControlPoints;
 use crate::vec2::Vec2;
 use std::f32::consts::PI;
 
+// `f32::sin`/`cos` call the OS libm: glibc's `sinf`/`cosf` differ by 1 ulp from the Windows CRT's on some
+// inputs, which the Random/Target Practice goldens (exact to the last `f32` bit) exposed on Linux (41 of 226
+// files out). Off Windows, compute them in `f64` with the pure-Rust `libm` crate and cast, as .NET's `MathF`
+// does: 23 files remain out (the last divergence is a `sinf` input where even that differs from .NET's by
+// 1 ulp; matching it needs .NET's own fdlibm `sin`/`cos` ported here). Windows keeps the CRT calls unchanged.
+#[cfg(windows)]
+fn sin_f(x: f32) -> f32 { x.sin() }
+#[cfg(not(windows))]
+fn sin_f(x: f32) -> f32 { libm::sin(f64::from(x)) as f32 }
+#[cfg(windows)]
+fn cos_f(x: f32) -> f32 { x.cos() }
+#[cfg(not(windows))]
+fn cos_f(x: f32) -> f32 { libm::cos(f64::from(x)) as f32 }
+fn atan2_f(y: f32, x: f32) -> f32 { y.atan2(x) }
+fn sin_d(x: f64) -> f64 { x.sin() }
+fn ln_d(x: f64) -> f64 { x.ln() }
+fn exp_d(x: f64) -> f64 { x.exp() }
+
 /// The axes Mirror flips. lazer: `OsuModMirror.MirrorType`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MirrorType {
@@ -109,9 +127,9 @@ fn modify_slider(obj: &mut HitObject, f: impl Fn(PathControlPoint) -> PathContro
 }
 
 fn rotate_vector(v: Vec2, rotation: f32) -> Vec2 {
-    let angle = v.y.atan2(v.x) + rotation;
+    let angle = atan2_f(v.y, v.x) + rotation;
     let length = v.length();
-    Vec2::new(length * angle.cos(), length * angle.sin())
+    Vec2::new(length * cos_f(angle), length * sin_f(angle))
 }
 
 /// lazer: OsuHitObjectGenerationUtils.ReflectHorizontallyAlongPlayfield.
@@ -138,8 +156,8 @@ fn rotate_slider(obj: &mut HitObject, rotation: f32) {
 
 /// lazer: OsuHitObjectGenerationUtils.RotateVectorTowardsVector.
 fn rotate_vector_towards_vector(initial: Vec2, destination: Vec2, rotation_ratio: f32) -> Vec2 {
-    let initial_angle = initial.y.atan2(initial.x);
-    let dest_angle = destination.y.atan2(destination.x);
+    let initial_angle = atan2_f(initial.y, initial.x);
+    let dest_angle = atan2_f(destination.y, destination.x);
     let mut diff = dest_angle - initial_angle;
     while diff < -PI {
         diff += 2.0 * PI;
@@ -148,7 +166,7 @@ fn rotate_vector_towards_vector(initial: Vec2, destination: Vec2, rotation_ratio
         diff -= 2.0 * PI;
     }
     let final_angle = initial_angle + rotation_ratio * diff;
-    Vec2::new(initial.length() * final_angle.cos(), initial.length() * final_angle.sin())
+    Vec2::new(initial.length() * cos_f(final_angle), initial.length() * sin_f(final_angle))
 }
 
 /// lazer: OsuHitObjectGenerationUtils.RotateAwayFromEdge.
@@ -188,7 +206,7 @@ fn is_hit_object_on_beat(cp: &ControlPoints, obj: &HitObject, downbeats_only: bo
 fn random_gaussian(rng: &mut DotNetRandom, mean: f32, std_dev: f32) -> f32 {
     let x1 = 1.0 - rng.next_double();
     let x2 = 1.0 - rng.next_double();
-    let std_normal = (-2.0 * x1.ln()).sqrt() * (2.0 * std::f64::consts::PI * x2).sin();
+    let std_normal = (-2.0 * ln_d(x1)).sqrt() * sin_d(2.0 * std::f64::consts::PI * x2);
     mean + std_dev * (std_normal as f32)
 }
 
@@ -199,7 +217,7 @@ fn slider_of(obj: &HitObject) -> Option<&Slider> {
 /// lazer: OsuHitObjectGenerationUtils.getSliderRotation.
 fn get_slider_rotation(s: &Slider) -> f32 {
     let p = s.path.position_at(1.0);
-    p.y.atan2(p.x)
+    atan2_f(p.y, p.x)
 }
 
 /// lazer: OsuHitObjectGenerationUtils.calculateCentreOfMass.
@@ -285,7 +303,7 @@ fn generate_position_infos(objects: &[HitObject]) -> Vec<PositionInfo> {
 
     for obj in objects {
         let relative_position = obj.position - previous_position;
-        let mut absolute_angle = relative_position.y.atan2(relative_position.x);
+        let mut absolute_angle = atan2_f(relative_position.y, relative_position.x);
         let relative_angle = absolute_angle - previous_angle;
         let mut info = PositionInfo { relative_angle, distance_from_previous: relative_position.length(), rotation: 0.0 };
 
@@ -366,14 +384,14 @@ fn compute_modified_position(objects: &mut [HitObject], working: &mut [WorkingOb
         } else {
             let earliest_position = before_previous.map_or(PLAYFIELD_MIDDLE, |b| objects[b].end_position());
             let relative_position = objects[p].position - earliest_position;
-            previous_absolute_angle = relative_position.y.atan2(relative_position.x);
+            previous_absolute_angle = atan2_f(relative_position.y, relative_position.x);
         }
     }
 
     let info = infos[current];
     let mut absolute_angle = previous_absolute_angle + info.relative_angle;
 
-    let mut pos_relative_to_prev = Vec2::new(info.distance_from_previous * absolute_angle.cos(), info.distance_from_previous * absolute_angle.sin());
+    let mut pos_relative_to_prev = Vec2::new(info.distance_from_previous * cos_f(absolute_angle), info.distance_from_previous * sin_f(absolute_angle));
 
     let last_end_position = previous.map_or(PLAYFIELD_MIDDLE, |p| working[p].end_position_modified);
 
@@ -385,13 +403,13 @@ fn compute_modified_position(objects: &mut [HitObject], working: &mut [WorkingOb
         return;
     };
 
-    absolute_angle = pos_relative_to_prev.y.atan2(pos_relative_to_prev.x);
+    absolute_angle = atan2_f(pos_relative_to_prev.y, pos_relative_to_prev.x);
 
     let centre_of_mass_original = calculate_centre_of_mass(slider);
     let mut centre_of_mass_modified = rotate_vector(centre_of_mass_original, info.rotation + absolute_angle - get_slider_rotation(slider));
     centre_of_mass_modified = rotate_away_from_edge(working[current].position_modified, centre_of_mass_modified, 0.5);
 
-    let relative_rotation = centre_of_mass_modified.y.atan2(centre_of_mass_modified.x) - centre_of_mass_original.y.atan2(centre_of_mass_original.x);
+    let relative_rotation = atan2_f(centre_of_mass_modified.y, centre_of_mass_modified.x) - atan2_f(centre_of_mass_original.y, centre_of_mass_original.x);
     // osu-framework Precision.AlmostEquals(float, float): acceptableDifference 1e-3
     if (relative_rotation - 0.0f32).abs() > 1e-3f32 {
         rotate_slider(&mut objects[current], relative_rotation);
@@ -508,7 +526,7 @@ impl RandomState {
         let custom_offset_y = angle_wideness * 0.25f32 - 0.075f32;
 
         let target_distance = target_distance + custom_offset_x;
-        let mut angle = (2.16f64 / (1.0 + 200.0 * (0.036f64 * ((target_distance - 310.0 + custom_offset_x) as f64)).exp()) + 0.5) as f32;
+        let mut angle = (2.16f64 / (1.0 + 200.0 * exp_d(0.036f64 * ((target_distance - 310.0 + custom_offset_x) as f64))) + 0.5) as f32;
         angle += offset + custom_offset_y;
 
         let relative_angle = PI - angle;
@@ -850,10 +868,10 @@ fn randomize_circle_pos(objects: &mut [HitObject], rng: &mut DotNetRandom) {
             if try_count > 0 {
                 direction = two_pi * next_single(1.0);
             }
-            let mut relative_pos = Vec2::new(distance * direction.cos(), distance * direction.sin());
+            let mut relative_pos = Vec2::new(distance * cos_f(direction), distance * sin_f(direction));
             // Rotate the new circle away from playfield border
             relative_pos = rotate_away_from_edge(last_pos, relative_pos, EDGE_ROTATION_MULTIPLIER);
-            direction = relative_pos.y.atan2(relative_pos.x);
+            direction = atan2_f(relative_pos.y, relative_pos.x);
 
             let new_position = last_pos + relative_pos;
             objects[i].position = new_position;

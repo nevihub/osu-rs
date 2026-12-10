@@ -1496,7 +1496,7 @@ mod tests {
     fn sounding_frames(dev: &mut osu_audio::FakeAudioDevice, at_least: usize) -> usize {
         let mut left = Vec::new();
         while left.len() < at_least {
-            left.extend(dev.step().chunks_exact(2).map(|f| f[0]));
+            left.extend(dev.step().as_chunks::<2>().0.iter().map(|f| f[0]));
         }
         left.iter().rposition(|s| s.abs() > 1e-3).map_or(0, |p| p + 1)
     }

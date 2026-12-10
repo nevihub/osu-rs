@@ -142,7 +142,7 @@ fn read_block_unit_step(music: &MusicBuffer, base_ms: f64, first_index: u64, ms_
     let raw0 = base_ms + first_index as f64 * ms_per_frame;
     let pos0 = raw0 * (f64::from(rate) / 1000.0);
     let slow = |out: &mut [f32]| {
-        for (k, f) in out.chunks_exact_mut(2).enumerate() {
+        for (k, f) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let raw_ms = base_ms + (first_index + k as u64) as f64 * ms_per_frame;
             let (l, r) = read_music(music, raw_ms);
             f[0] = l;
@@ -160,7 +160,7 @@ fn read_block_unit_step(music: &MusicBuffer, base_ms: f64, first_index: u64, ms_
         return;
     }
     let w = catmull_weights((pos0 - idx0 as f64) as f32);
-    for (k, f) in out.chunks_exact_mut(2).enumerate() {
+    for (k, f) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let first = idx0 - 1 + k;
         if let Some(s) = music.window4(first) {
             f[0] = w[0] * s[0] + w[1] * s[2] + w[2] * s[4] + w[3] * s[6];
@@ -207,7 +207,7 @@ impl SpeedProcessor for ResamplingSpeedProcessor {
             read_block_unit_step(music, segment_start_ms, first_frame, ms_per_device_frame, out);
             return;
         }
-        for (k, f) in out.chunks_exact_mut(2).enumerate() {
+        for (k, f) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let raw_ms = segment_start_ms + (first_frame + k as u64) as f64 * ms_per_device_frame;
             let (l, r) = read_music(music, raw_ms);
             f[0] = l;
@@ -335,7 +335,7 @@ impl StretchSpeedProcessor {
         // end is real input too, so the stream never ends and input index stays exact.
         let mut read = |buf: &mut [f32]| -> usize {
             let n = buf.len() / 2;
-            for (i, f) in buf.chunks_exact_mut(2).enumerate() {
+            for (i, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let raw_ms = start + (*in_next + i as u64) as f64 * ms_per_in;
                 let (l, r) = read_music(music, raw_ms);
                 f[0] = l;
@@ -518,7 +518,7 @@ mod tests {
                 p.render(&m, DEV, 1.0, seg_start, first_frame, &mut fast);
                 let ms = 1000.0 / f64::from(DEV);
                 let mut slow = vec![0.0f32; 1000];
-                for (k, f) in slow.chunks_exact_mut(2).enumerate() {
+                for (k, f) in slow.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                     let (l, r) = read_music(&m, seg_start + (first_frame + k as u64) as f64 * ms);
                     f[0] = l;
                     f[1] = r;
@@ -604,7 +604,7 @@ mod tests {
                     let before = p.written_raw_ms(0.0, 0, DEV, rate);
                     p.render(&m, DEV, rate, 0.0, 0, &mut out);
                     let after = p.written_raw_ms(0.0, 0, DEV, rate);
-                    for f in out.chunks_exact(2) {
+                    for f in out.as_chunks::<2>().0.iter() {
                         worst = worst.max((f[0] - prev.0).abs()).max((f[1] - prev.1).abs());
                         prev = (f[0], f[1]);
                     }

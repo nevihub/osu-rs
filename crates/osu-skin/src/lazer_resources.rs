@@ -437,6 +437,22 @@ pub fn install_candidates(env_dir: Option<PathBuf>, local: Option<&Path>) -> Vec
     out
 }
 
+/// The user's local data folder: `%LOCALAPPDATA%` on Windows, `$XDG_DATA_HOME` or `~/.local/share` elsewhere
+/// (an empty or relative `XDG_DATA_HOME` is invalid and ignored, per the XDG basedir spec).
+fn local_data_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(x) = std::env::var_os("XDG_DATA_HOME").filter(|x| !x.is_empty()).map(PathBuf::from).filter(|x| x.is_absolute()) {
+            return Some(x);
+        }
+        std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".local").join("share"))
+    }
+}
+
 /// Finds the player's lazer. `OSU_RS_LAZER_DIR` wins when set; it is also searched one level down (`lib/app`,
 /// `current`) so a folder holding an unpacked release works too. `Err` lists where it looked.
 pub fn find_lazer_install() -> Result<LazerInstall, ResourceError> {
@@ -444,7 +460,7 @@ pub fn find_lazer_install() -> Result<LazerInstall, ResourceError> {
         return Err(ResourceError::NotInstalled { looked: "nowhere: OSU_RS_NO_LAZER is set".to_string() });
     }
     let env_dir = std::env::var_os("OSU_RS_LAZER_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let local = local_data_dir();
     find_lazer_in(&install_candidates(env_dir, local.as_deref()))
 }
 
@@ -464,7 +480,11 @@ pub fn find_lazer_in(cands: &[PathBuf]) -> Result<LazerInstall, ResourceError> {
             }
         }
     }
-    let looked = if cands.is_empty() { "(LOCALAPPDATA is not set)".to_string() } else { cands.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ") };
+    let looked = if cands.is_empty() {
+        if cfg!(windows) { "(LOCALAPPDATA is not set)".to_string() } else { "(no local data folder is set)".to_string() }
+    } else {
+        cands.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+    };
     Err(ResourceError::NotInstalled { looked })
 }
 
@@ -664,9 +684,10 @@ fn remove_stale_extracts_older_than(parent: &Path, min_age: std::time::Duration)
     n
 }
 
-/// `%LOCALAPPDATA%\osu-rs\lazer-resources`, where the game keeps what it extracts.
+/// Where the game keeps what it extracts: `%LOCALAPPDATA%\osu-rs\lazer-resources` on Windows,
+/// `$XDG_DATA_HOME/osu-rs/lazer-resources` (or `~/.local/share/...`) elsewhere.
 pub fn default_resources_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("osu-rs").join("lazer-resources"))
+    local_data_dir().map(|l| l.join("osu-rs").join("lazer-resources"))
 }
 
 // ---- checking an extraction against a reference folder ------------------------------------------------------

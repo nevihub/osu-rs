@@ -190,6 +190,13 @@ fn real_index() {
         return;
     }
     let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    // The stored root may name another OS's lazer folder (the fixture was written on Windows): its files are a
+    // missing prerequisite here, exactly like the absent index above.
+    let stored_root = raw["files_root"].as_str().unwrap_or_default().replace('\\', "/");
+    if !Path::new(&stored_root).exists() {
+        skipped!("real_index: {} is absent", stored_root);
+        return;
+    }
     let want_sets = raw["set_count"].as_u64().unwrap() as usize;
     let want_diffs = raw["difficulty_count"].as_u64().unwrap() as usize;
     let tmp = tempfile::tempdir().unwrap();

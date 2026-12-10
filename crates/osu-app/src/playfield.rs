@@ -1001,9 +1001,9 @@ impl Playfield {
                 aim = Some([it.pos[0] + q.x, it.pos[1] + q.y]);
             }
         } else {
-            for k in first..past {
-                if far(it.points[k]) {
-                    aim = Some(it.points[k]);
+            for &point in it.points.iter().take(past).skip(first) {
+                if far(point) {
+                    aim = Some(point);
                     break;
                 }
             }

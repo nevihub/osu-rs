@@ -998,6 +998,7 @@ pub fn local_date(date_ms: i64) -> Option<LocalDateTime> {
     Some(LocalDateTime { year: y as i32, month: mo, day: d, hour: h, minute: mi })
 }
 
+#[cfg(any(windows, test))]
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);

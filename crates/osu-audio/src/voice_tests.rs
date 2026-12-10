@@ -96,7 +96,7 @@ fn render(dev: &mut FakeAudioDevice, frames: usize) -> Vec<f32> {
 }
 
 fn left(buf: &[f32]) -> Vec<f32> {
-    buf.chunks_exact(2).map(|f| f[0]).collect()
+    buf.as_chunks::<2>().0.iter().map(|f| f[0]).collect()
 }
 
 /// Frequency from rising zero crossings.

@@ -766,6 +766,16 @@ pub fn finish() {
 /// Applies `ready`. `exe` is the running exe (for a portable copy: the file to swap, and what to start again).
 /// Returns false when it refused because the file no longer matches its download digest.
 pub fn apply(ready: &Ready, restart: bool, exe: Option<&std::path::Path>) -> bool {
+    if cfg!(not(windows)) {
+        // The downloaded setups are Windows installers / portable exe swaps; applying one on Linux would
+        // replace this binary with a Windows exe. Refuse loudly (after the digest check, so a tampered
+        // download is still refused as one) and keep the running version.
+        let _ = (restart, exe);
+        if open_checked(ready).is_some() {
+            crate::diag_warn!("update: cannot install {} on Linux: the updater's installer/portable swap is not available on Linux yet", ready.version);
+        }
+        return false;
+    }
     println!("update: applying {} ({}){}", ready.version, ready.file.display(), if restart { ", restarting" } else { "" });
     match ready.kind {
         InstallKind::Installed => {

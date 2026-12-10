@@ -183,7 +183,7 @@ impl AudioFilter {
             return;
         }
         let c = self.coeffs;
-        for f in bus.chunks_exact_mut(2) {
+        for f in bus.as_chunks_mut::<2>().0.iter_mut() {
             f[0] = self.state[0].run(&c, f64::from(f[0])) as f32;
             f[1] = self.state[1].run(&c, f64::from(f[1])) as f32;
         }
@@ -202,7 +202,7 @@ mod tests {
         let mut buf = vec![0.0f32; 2 * 512];
         let mut t = 0usize;
         while t < n {
-            for (i, fr) in buf.chunks_exact_mut(2).enumerate() {
+            for (i, fr) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let x = (2.0 * std::f64::consts::PI * hz * (t + i) as f64 / f64::from(rate)).sin() as f32;
                 fr[0] = x;
                 fr[1] = x;

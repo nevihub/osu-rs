@@ -190,7 +190,7 @@ impl OffsetStore {
         if crate::settings::built_for_tests() {
             return None;
         }
-        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("beatmap-offsets.json"))
+        crate::paths::app_data_dir().map(|d| d.join("beatmap-offsets.json"))
     }
 
     /// Opens the file at `path` (no file yet: an empty store that saves there). A file that exists but cannot be
@@ -256,7 +256,7 @@ impl OffsetStore {
         if self.path.is_none() {
             // nowhere to save: retrying cannot help
             self.dirty_since = None;
-            crate::diag_warn!("offsets: not saved: no place to save offsets (APPDATA is not set)");
+            crate::diag_warn!("offsets: not saved: no place to save offsets (no app-data folder is set)");
             return;
         }
         match self.save() {
@@ -282,7 +282,7 @@ impl OffsetStore {
         if removed == 0 && self.pending.is_empty() {
             return Ok(0);
         }
-        let Some(path) = &self.path else { return Err("no place to save offsets (APPDATA is not set)".into()) };
+        let Some(path) = &self.path else { return Err("no place to save offsets (no app-data folder is set)".into()) };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         }
@@ -305,7 +305,7 @@ impl OffsetStore {
     /// Writes the file as it is on disk now with this store's unsaved values over it (a file that cannot be read now is
     /// replaced by this store's values), then forgets the unsaved values.
     fn save(&mut self) -> Result<(), String> {
-        let Some(path) = &self.path else { return Err("no place to save offsets (APPDATA is not set)".into()) };
+        let Some(path) = &self.path else { return Err("no place to save offsets (no app-data folder is set)".into()) };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         }

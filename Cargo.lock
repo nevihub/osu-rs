@@ -1801,6 +1801,7 @@ dependencies = [
 name = "osu-core"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "md5",
  "rosu-map",
  "serde_json",

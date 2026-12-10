@@ -185,9 +185,9 @@ impl Generator<'_> {
                 }
                 // Keep holding the other button from here on; frames that let go are left alone.
                 let len = self.frames.len();
-                for j in index + 1..len {
-                    if j < len - 1 || self.frames[j].act == previous {
-                        self.frames[j].act = Some(action);
+                for (j, frame) in self.frames.iter_mut().enumerate().skip(index + 1) {
+                    if j < len - 1 || frame.act == previous {
+                        frame.act = Some(action);
                     }
                 }
             }

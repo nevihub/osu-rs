@@ -427,54 +427,93 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::RawEvent;
-    use std::time::Instant;
+    // There is no Windows Raw Input on Linux, and winit 0.30 delivers no stamp with its events, so the caller
+    // falls back to stamping winit events when the window thread handles them (absolute `CursorMoved` included,
+    // which is what a tablet in absolute mode and a compositor-mapped pen produce). winit does expose raw
+    // relative motion as `DeviceEvent::MouseMotion` on X11 (XI2 raw motion) and on Wayland
+    // (`zwp_relative_pointer_v1` relative motion, unaccelerated); it carries a delta only, no absolute position
+    // and no usable button identity, so it cannot replace the absolute cursor position lazer judges with.
+    // shortcut: Linux relative-mode (high-precision) sensitivity is therefore not available; the winit absolute
+    // path stands. Upgrade: feed MouseMotion deltas plus CursorMoved positions into this queue from the event
+    // loop, when relative play on Linux is wanted.
+    use super::{Overflow, RawEvent};
+    #[cfg(test)]
+    use super::QUEUE_CAPACITY;
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
 
+    fn epoch() -> Instant {
+        static T0: OnceLock<Instant> = OnceLock::new();
+        *T0.get_or_init(Instant::now)
+    }
+
+    /// Nanoseconds since the first call, like QPC ticks but at a fixed 1e9 Hz.
     pub fn qpc_now() -> i64 {
-        0
+        (epoch().elapsed().as_nanos() as i64).max(1)
     }
 
     pub fn qpc_ticks_per_ms() -> f64 {
-        1.0
+        1_000_000.0
     }
 
-    #[derive(Clone, Copy, Debug, Default)]
-    pub struct QpcBase;
+    #[derive(Clone, Copy, Debug)]
+    pub struct QpcBase {
+        inst0: Instant,
+    }
+
+    impl Default for QpcBase {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
 
     impl QpcBase {
         pub fn new() -> Self {
-            Self
+            Self { inst0: epoch() }
         }
-        pub fn instant_of(&self, _qpc: i64) -> Instant {
-            Instant::now()
+        pub fn counter_frequency(&self) -> i64 {
+            1_000_000_000
         }
-        pub fn ms_between(&self, _from: i64, _to: i64) -> f64 {
-            0.0
+        pub fn instant_of(&self, qpc: i64) -> Instant {
+            self.inst0 + Duration::from_nanos(qpc.max(0) as u64)
+        }
+        pub fn ms_between(&self, from: i64, to: i64) -> f64 {
+            (to as i128 - from as i128) as f64 / 1_000_000.0
         }
     }
 
-    pub struct RawInput;
+    pub struct RawInput {
+        queue: rtrb::Consumer<RawEvent>,
+        over: std::sync::Arc<Overflow>,
+        base: QpcBase,
+    }
 
     impl RawInput {
         pub fn start(_wake: impl Fn() + Send + 'static) -> Result<RawInput, String> {
-            Err("raw input is Windows only".into())
+            Err("raw input is not available on Linux: events are stamped when the window handles them (winit)".into())
         }
         pub fn set_window(&self, _hwnd: isize) {}
+        /// Test-only queue preloaded with `events` (no thread), as on Windows.
         #[cfg(test)]
-        pub fn test_queue(_events: Vec<RawEvent>) -> RawInput {
-            RawInput
+        pub fn test_queue(events: Vec<RawEvent>) -> RawInput {
+            let (mut producer, queue) = rtrb::RingBuffer::<RawEvent>::new(QUEUE_CAPACITY);
+            for ev in events {
+                producer.push(ev).expect("test queue capacity");
+            }
+            RawInput { queue, over: std::sync::Arc::new(Overflow::default()), base: QpcBase::new() }
         }
         pub fn pop(&mut self) -> Option<RawEvent> {
-            None
+            self.queue.pop().ok()
         }
         pub fn dropped(&self) -> u64 {
-            0
+            use std::sync::atomic::Ordering;
+            self.over.dropped.load(Ordering::Relaxed)
         }
         pub fn is_empty(&self) -> bool {
-            true
+            self.queue.is_empty()
         }
         pub fn base(&self) -> &QpcBase {
-            &QpcBase
+            &self.base
         }
     }
 }
@@ -492,7 +531,7 @@ pub fn window_id(window: &winit::window::Window) -> Option<isize> {
 #[allow(dead_code)]
 type _Unused = Instant;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

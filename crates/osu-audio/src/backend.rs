@@ -248,7 +248,7 @@ where
         #[cfg(not(target_os = "windows"))]
         {
             return Err(AudioError::ExclusiveMode(
-                "WASAPI exclusive mode is only supported on Windows".into(),
+                "exclusive audio mode is not available on this platform (no WASAPI): shared output is used instead".into(),
             ));
         }
     }
@@ -679,4 +679,10 @@ mod tests {
         .join()
         .unwrap();
     }
+}
+
+/// Off Windows there is no exclusive mode: a real engine asked for it stays shared (no reopen) and says so.
+#[cfg(not(windows))]
+pub(crate) fn no_exclusive_here(on: bool) -> Option<crate::AudioError> {
+    on.then(|| crate::AudioError::ExclusiveMode("exclusive audio mode is not available on this platform (no WASAPI): shared output is used instead".into()))
 }

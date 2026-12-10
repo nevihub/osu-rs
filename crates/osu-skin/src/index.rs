@@ -214,11 +214,15 @@ impl SkinIndex {
         }
         Ok(SkinIndex {
             lazer_version: raw.lazer_version,
-            // A relative root (a portable pack) is relative to the index file's folder.
-            files_root: if raw.files_root.is_relative() {
-                path.parent().unwrap_or(Path::new(".")).join(&raw.files_root)
-            } else {
-                raw.files_root
+            // A relative root (a portable pack) is relative to the index file's folder. Stored paths come from the
+            // oracle tool on Windows, so separators are normalised first (`files\sub` is one name on Linux).
+            files_root: {
+                let stored = PathBuf::from(raw.files_root.to_string_lossy().replace('\\', "/"));
+                if stored.is_relative() {
+                    path.parent().unwrap_or(Path::new(".")).join(&stored)
+                } else {
+                    stored
+                }
             },
             selected_skin_id: raw.selected_skin_id,
             selected_skin_found: raw.selected_skin_found,

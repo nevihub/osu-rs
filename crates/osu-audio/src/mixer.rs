@@ -142,7 +142,7 @@ fn add_voice(v: &mut Voice, sample: &SampleBuffer, bus: &mut [f32], n: usize, gl
         let left = sample.frames - pos;
         let m = left.min(n);
         let src = &sample.samples[pos * 2..(pos + m) * 2];
-        for (o, s) in bus.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
+        for (o, s) in bus.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0.iter()) {
             o[0] += s[0] * gl;
             o[1] += s[1] * gr;
         }
@@ -167,7 +167,7 @@ const ONE_FRAME: u64 = 1 << FRAC_BITS;
 fn add_pitched(bus: &mut [f32], sample: &SampleBuffer, mut pos: u64, step: u64, gl: f32, gr: f32) -> u64 {
     let nfr = sample.frames;
     let d = &sample.samples;
-    for o in bus.chunks_exact_mut(2) {
+    for o in bus.as_chunks_mut::<2>().0.iter_mut() {
         let idx = (pos >> FRAC_BITS) as usize;
         if idx >= nfr {
             break;
@@ -582,12 +582,14 @@ impl Mixer {
     }
 
     /// A WASAPI shared wake-up that found `queued` frames in the endpoint buffer (zero after warm-up = underrun).
+    #[cfg(target_os = "windows")]
     pub fn note_wake(&self, queued: u32, past_warmup: bool) {
         self.stats.note_wake(queued, past_warmup);
     }
 
     /// The output delay changed for good (the backend queues a different amount): the next callbacks measure the
     /// steady latency again instead of keeping the old one.
+    #[cfg(target_os = "windows")]
     pub fn relock_latency(&mut self) {
         self.steady_latency = SteadyLatency::new();
     }
@@ -837,7 +839,7 @@ impl Mixer {
                             tap.fill(0.0);
                             add_voice(v, sample, tap, n, 1.0, 1.0);
                             self.stats.sample_levels.push(tap, now_ns, self.device_rate);
-                            for (o, s) in bus.chunks_exact_mut(2).zip(tap.chunks_exact(2)) {
+                            for (o, s) in bus.as_chunks_mut::<2>().0.iter_mut().zip(tap.as_chunks::<2>().0.iter()) {
                                 o[0] += s[0] * gl;
                                 o[1] += s[1] * gr;
                             }
@@ -865,12 +867,12 @@ impl Mixer {
 
             let dst = &mut out[done * channels..(done + n) * channels];
             if channels == 2 {
-                for (frame, src) in dst.chunks_exact_mut(2).zip(bus.chunks_exact(2)) {
+                for (frame, src) in dst.as_chunks_mut::<2>().0.iter_mut().zip(bus.as_chunks::<2>().0.iter()) {
                     frame[0] = T::from_sample(src[0].clamp(-1.0, 1.0));
                     frame[1] = T::from_sample(src[1].clamp(-1.0, 1.0));
                 }
             } else {
-                for (frame, src) in dst.chunks_exact_mut(channels).zip(bus.chunks_exact(2)) {
+                for (frame, src) in dst.chunks_exact_mut(channels).zip(bus.as_chunks::<2>().0.iter()) {
                     let l = src[0].clamp(-1.0, 1.0);
                     let r = src[1].clamp(-1.0, 1.0);
                     if channels == 1 {

@@ -127,7 +127,7 @@ pub fn upsert_and_save(collection: &CollectionInfo) -> Result<(), String> {
     if crate::settings::built_for_tests() {
         return Ok(());
     }
-    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (APPDATA is not set)".to_string()) };
+    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (no app-data folder is set)".to_string()) };
     upsert_and_save_to(&path, collection)
 }
 
@@ -146,7 +146,7 @@ pub fn delete_and_save(id: &str) -> Result<(), String> {
     if crate::settings::built_for_tests() {
         return Ok(());
     }
-    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (APPDATA is not set)".to_string()) };
+    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (no app-data folder is set)".to_string()) };
     delete_and_save_to(&path, id)
 }
 
@@ -183,7 +183,7 @@ pub fn apply_change(change: osu_lazer::song_select::collections::CollectionChang
     if crate::settings::built_for_tests() {
         return Ok(());
     }
-    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (APPDATA is not set)".to_string()) };
+    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (no app-data folder is set)".to_string()) };
     apply_change_to(&path, change)
 }
 

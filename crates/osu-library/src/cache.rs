@@ -40,13 +40,18 @@ pub fn default_cache_dir() -> Option<PathBuf> {
     if built_for_tests() {
         return None;
     }
-    if let Some(a) = std::env::var_os("APPDATA") {
+    #[cfg(windows)]
+    if let Some(a) = std::env::var_os("APPDATA").filter(|a| !a.is_empty()) {
         return Some(PathBuf::from(a).join("osu-rs").join("cache"));
     }
-    if let Some(x) = std::env::var_os("XDG_CACHE_HOME") {
-        return Some(PathBuf::from(x).join("osu-rs"));
+    // XDG: an empty or relative value is invalid and ignored (the XDG basedir spec).
+    if let Some(x) = std::env::var_os("XDG_CACHE_HOME").filter(|x| !x.is_empty()) {
+        let x = PathBuf::from(x);
+        if x.is_absolute() {
+            return Some(x.join("osu-rs"));
+        }
     }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache").join("osu-rs"))
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".cache").join("osu-rs"))
 }
 
 /// Whether this program is a cargo test or example binary (its folder is `deps` or `examples`).
@@ -160,12 +165,13 @@ fn encode(stamp: Stamp, l: &Loaded) -> Option<Vec<u8>> {
 /// A fast 64-bit hash over 8-byte lanes (about 0.1 ms per MB): a damaged cache must not load as a wrong library.
 pub(crate) fn checksum(b: &[u8]) -> u64 {
     let mut h: u64 = 0x9E37_79B9_7F4A_7C15 ^ b.len() as u64;
-    let mut lanes = b.chunks_exact(8);
-    for l in &mut lanes {
-        let w = u64::from_le_bytes(l.try_into().expect("8 bytes"));
+    let mut i = 0;
+    while i + 8 <= b.len() {
+        let w = u64::from_le_bytes(b[i..i + 8].try_into().expect("8 bytes"));
         h = (h ^ w).rotate_left(29).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+        i += 8;
     }
-    for &x in lanes.remainder() {
+    for &x in &b[i..] {
         h = (h ^ u64::from(x)).rotate_left(29).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
     }
     h ^ (h >> 32)

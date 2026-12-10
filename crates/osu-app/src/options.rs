@@ -183,9 +183,10 @@ fn matches(query: &str, label: &str, group: &str, section: &str) -> bool {
     query.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
 }
 
-/// `%APPDATA%\osu-rs`, this program's own folder (never lazer's).
+/// This program's own folder (never lazer's): `%APPDATA%\osu-rs` on Windows, `$XDG_DATA_HOME/osu-rs`
+/// or `~/.local/share/osu-rs` on Linux (`crate::paths::app_data_dir`).
 fn app_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("APPDATA").map(|a| std::path::PathBuf::from(a).join("osu-rs"))
+    crate::paths::app_data_dir()
 }
 
 fn is_cache_file(name: &str) -> bool {
@@ -212,9 +213,16 @@ fn clear_cache_in(dir: &std::path::Path) -> Result<usize, String> {
 }
 
 pub(crate) fn open_folder() -> Result<(), String> {
-    let dir = app_dir().ok_or("APPDATA is not set")?;
+    let dir = app_dir().ok_or("no app-data folder is set")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    std::process::Command::new("explorer").arg(&dir).spawn().map(|_| ()).map_err(|e| format!("cannot open Explorer: {e}"))
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program).arg(&dir).spawn().map(|_| ()).map_err(|e| format!("cannot open the file manager ({program}): {e}"))
 }
 
 struct Item {

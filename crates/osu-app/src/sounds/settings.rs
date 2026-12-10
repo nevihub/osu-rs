@@ -104,7 +104,7 @@ impl AudioSettings {
         if osu_skin::lazer_resources::lazer_hidden() {
             return None;
         }
-        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu"))
+        crate::paths::lazer_data_dir()
     }
 
     /// The user's settings, or lazer's defaults when there is no lazer folder.

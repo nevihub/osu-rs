@@ -99,7 +99,7 @@ impl FailTape {
     pub fn render(&mut self, music: &MusicBuffer, device_rate: u32, rate: f64, out: &mut [f32]) {
         let dev = f64::from(device_rate);
         let source = music.sample_rate();
-        for f in out.chunks_exact_mut(2) {
+        for f in out.as_chunks_mut::<2>().0.iter_mut() {
             let elapsed = self.frames as f64 * 1000.0 / dev;
             if self.frames.is_multiple_of(COEFF_STEP) {
                 self.hp_coeffs = Coeffs::new(true, f64::from(HIGH_PASS_CUTOFF), dev);

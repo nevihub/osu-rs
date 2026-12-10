@@ -102,7 +102,7 @@ impl LevelRing {
         // Only the newest `RING_FRAMES` can matter: a longer block skips its start.
         let skip = frames.saturating_sub(RING_FRAMES);
         let mut at = head.wrapping_add(skip as u64);
-        for f in stereo[skip * 2..].chunks_exact(2) {
+        for f in stereo[skip * 2..].as_chunks::<2>().0.iter() {
             let i = (at as usize & RING_MASK) * 2;
             self.data[i].store(f[0].to_bits(), Ordering::Relaxed);
             self.data[i + 1].store(f[1].to_bits(), Ordering::Relaxed);

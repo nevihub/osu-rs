@@ -213,7 +213,7 @@ impl ScoreRecord {
             return None;
         }
         let mut hit_errors = Vec::with_capacity(flat.len() / 2);
-        for p in flat.chunks_exact(2) {
+        for p in flat.as_chunks::<2>().0.iter() {
             hit_errors.push((p[0].as_i64()?, p[1].as_i64()? as f64 / 10.0));
         }
         // optional fields of a later version of the line: absent in an older one
@@ -318,7 +318,7 @@ impl ScoreStore {
         if crate::settings::built_for_tests() {
             return None;
         }
-        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("osu-rs").join("scores").join("scores-v1.log"))
+        crate::paths::app_data_dir().map(|d| d.join("scores").join("scores-v1.log"))
     }
 
     /// Reads the file at `path` (none yet: an empty store that will create it). Lines that cannot be read are skipped.

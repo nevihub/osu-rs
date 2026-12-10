@@ -18,7 +18,11 @@ pub enum Selection {
 }
 
 /// How the classic fall-back folder comes to exist, for the message when it is missing.
-const EXTRACT_COMMAND: &str = "start the program with a window: it gets lazer's resources into %LOCALAPPDATA%\\osu-rs\\lazer-resources on launch (from an osu!lazer install, or by a one-time download)";
+const EXTRACT_COMMAND: &str = if cfg!(windows) {
+    "start the program with a window: it gets lazer's resources into %LOCALAPPDATA%\\osu-rs\\lazer-resources on launch (from an osu!lazer install, or by a one-time download)"
+} else {
+    "start the program with a window: it gets lazer's resources into its osu-rs data folder (lazer-resources) on launch (from an osu!lazer install, or by a one-time download)"
+};
 
 /// Where lazer's classic skin files are: `$OSU_RS_CLASSIC`, else the `lazer-classic` folder that
 /// [`crate::skin::prepare_assets`] extracts from the player's lazer, else `.assets/lazer-classic` of a development checkout.
