@@ -83,10 +83,18 @@ impl Rig {
     }
 }
 
+/// How the orange cursor is pressed at 6800 ms: the mouse click of `resume.json`, or the hit key of `resume-keys.json` (X on the cursor,
+/// after a Z pressed off it at 6000 ms); the key press is played as the app plays it (`PlayMenus::resume_button` calls `press`).
+#[derive(Clone, Copy, PartialEq)]
+enum PressMode {
+    Mouse,
+    Keys,
+}
+
 /// The compare's report for our overlay played through the script, over the nodes whose paths `keep` accepts (`None`: a piece is missing, said
 /// with `skipped!`).
-fn compare(keep: impl Fn(&str) -> bool) -> Option<(bool, String)> {
-    let path = root().join("reference/golden/resume/resume.json");
+fn compare(keep: impl Fn(&str) -> bool, golden_file: &str, mode: PressMode) -> Option<(bool, String)> {
+    let path = root().join("reference/golden/resume").join(golden_file);
     let Some(py) = python() else {
         skipped!("no python");
         return None;
@@ -124,8 +132,17 @@ fn compare(keep: impl Fn(&str) -> bool) -> Option<(bool, String)> {
                 rig.overlay.set_cursor_scale(&mut rig.tree, 1.0);
                 rig.overlay.show(&mut rig.tree, local);
             }
-            if t == 6800.0 {
+            if mode == PressMode::Mouse && t == 6800.0 {
                 inputs = vec![Input::MouseButton(MouseButton::Left, true), Input::MouseButton(MouseButton::Left, false)];
+            }
+            if mode == PressMode::Keys && (t == 6000.0 || t == 6800.0) {
+                // a hit-key press reaches `OsuClickToResumeCursor.OnPressed` (the app's `resume_button` calls `press` the same way):
+                // off the cursor at 6000 it does nothing, on it at 6800 it resumes
+                rig.tree.set_clock_time(ClockId(0), t);
+                let mut p = Pending::default();
+                let confirmed = rig.overlay.press(&mut rig.tree, &mut p);
+                assert_eq!(confirmed, t == 6800.0, "the hit-key press at {t} ms must {}resume", if t == 6800.0 { "" } else { "not " });
+                assert_eq!(rig.resumed.get(), u32::from(t == 6800.0), "resume count after the press at {t} ms");
             }
             rig.frame(t, pointer, inputs);
                 t += STEP;
@@ -173,7 +190,7 @@ fn tree_root_only(rig: &Rig, out: &mut Vec<Value>) {
 /// its message "Click the orange cursor to resume" (position, size, colour, shadow, font) match at the 12 times.
 #[test]
 fn the_resume_overlay_fades_and_its_message_match_lazer() {
-    let Some((ok, text)) = compare(|p| p == "0" || p == "0.0") else { return };
+    let Some((ok, text)) = compare(|p| p == "0" || p == "0.0", "resume.json", PressMode::Mouse) else { return };
     assert!(ok, "the resume overlay's root or message differs from lazer's:\n{text}");
     assert!(text.contains("PASS"), "{text}");
 }
@@ -185,6 +202,35 @@ fn the_resume_overlay_fades_and_its_message_match_lazer() {
 /// geometry off by 576 px at 5004 ms).
 #[test]
 fn the_whole_resume_overlay_matches_lazer() {
-    let Some((ok, text)) = compare(|_| true) else { return };
+    let Some((ok, text)) = compare(|_| true, "resume.json", PressMode::Mouse) else { return };
     assert!(ok, "the resume overlay differs from lazer's:\n{text}");
+}
+
+/// PROVEN against the oracle: resuming with a hit key instead of the mouse. Golden `reference/golden/resume/resume-keys.json`
+/// (`check/capture_resume_keys.sh`, script `tools/lazer-oracle/scripts/resume-keys.json`; two oracle runs byte-identical apart from
+/// `wall_ms`): the same play, Z pressed at 6000 ms away from the orange cursor (`OsuAction.LeftButton`, handled by nobody, the overlay
+/// stays up) and X pressed on it at 6800 ms (`OsuAction.RightButton`, handled by `OsuClickToResumeCursor` and by the input blocker, the
+/// overlay hides and the clock runs). Our `press` (what the app's `resume_button` calls, `osu-app/src/lazer_play.rs`) refuses the first
+/// and takes the second, and the whole subtree matches at the 12 times.
+#[test]
+fn hit_keys_resume_the_orange_cursor_like_lazer() {
+    let path = root().join("reference/golden/resume/resume-keys.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        skipped!("no golden {}", path.display());
+        return;
+    };
+    let g: Value = serde_json::from_str(&text).expect("golden json");
+    let trace = g["trace"].as_array().expect("trace");
+    let handled: Vec<(f64, &str)> = trace
+        .iter()
+        .filter(|e| e["kind"] == "action" && e["container"] == "OsuAction" && e["phase"] == "pressed" && e["handled_by"]["type"] == "OsuClickToResumeCursor")
+        .map(|e| (e["t"].as_f64().expect("t"), e["action"].as_str().expect("action")))
+        .collect();
+    assert_eq!(handled, vec![(6800.0, "RightButton")], "only the X press on the orange cursor is handled by it");
+    assert!(
+        trace.iter().any(|e| e["kind"] == "action" && e["container"] == "OsuAction" && e["phase"] == "pressed" && e["action"] == "LeftButton" && e["t"] == 6000 && e["handled_by"].is_null()),
+        "the off-cursor Z press at 6000 ms is handled by nobody"
+    );
+    let Some((ok, text)) = compare(|_| true, "resume-keys.json", PressMode::Keys) else { return };
+    assert!(ok, "the hit-key resume differs from lazer's:\n{text}");
 }

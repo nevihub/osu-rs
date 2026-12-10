@@ -16,6 +16,7 @@ namespace LazerOracle
               filter-query  <queries.txt> -o <out.json>   (FilterQueryParser.ApplyQueries on every line: the criteria the song select search box makes)
               song-select-probe -o <out.json>   (Panel.PulsatingBox flash intervals, personal best height, selection debounce, leaderboard scopes and song select strings)
               sound-probe     -o <out.json>   (beat sync defaults and control point lookups, intro themed tracks, music constants and duck defaults)
+              intro-screen    -o <out.json>   (IntroScreen around the sequences: themed hash/file, seeya and welcome samples, track/menu/safety delays)
               mod-probe     -o <out.json>   (System.Random streams and OsuPlayfield.BASE_SIZE.LengthFast, for the Random/Target Practice ports)
               settings-a    -o <out.json>   (the first half of the Settings overlay rows: caption, control, default, range/options from lazer's own config managers)
               settings-b    -o <out.json>   (the settings overlay's second half: captions, controls, defaults, ranges, options, default key bindings)
@@ -162,6 +163,10 @@ namespace LazerOracle
 
                 case "intro-pick":
                     IntroPickCommand.Run(outPath());
+                    return 0;
+
+                case "intro-screen":
+                    IntroScreenProbeCommand.Run(outPath());
                     return 0;
 
                 case "settings-b":

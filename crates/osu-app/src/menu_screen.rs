@@ -8,7 +8,7 @@ pub use keys::{map_key, script_key};
 use crate::app::Kit;
 use crate::args::Args;
 use crate::menu_images::{self, MenuImages};
-use crate::lazer_menu::{self, LazerMenu, MenuAction};
+use crate::lazer_menu::{self, intro_welcome_samples, LazerMenu, MenuAction, INTRO_TRACK_DELAY_MS, INTRO_TRACK_LEAD_MS};
 use crate::lazer_flow::{Flow, LoaderAction, ResultsAction, ResultsHandoff};
 use crate::lazer_select::{self, LazerSelect};
 use crate::screen_flow::{Build, Launch, Loading, Refused, Screen as Shown, ScreenFlow, StableMenu};
@@ -67,10 +67,6 @@ enum TrackStart {
     Zero,
 }
 
-/// lazer: `IntroScreen.StartTrack`: the track starts 2.6 s ahead of its preview point and fades in over the same time (`InCubic`), 600 ms
-/// after the welcome sample (`IntroCircles.TRACK_START_DELAY`).
-const INTRO_TRACK_LEAD_MS: f64 = 2600.0;
-const INTRO_TRACK_DELAY_MS: u64 = 600;
 /// lazer: `MusicController.NextTrack` (`changeBeatmap`): the next track starts from 0 after 30 ms and fades in over 220 ms.
 const NEXT_TRACK_DELAY_MS: u64 = 30;
 const NEXT_TRACK_FADE_MS: f64 = 220.0;
@@ -1443,12 +1439,7 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 // `UsingThemedIntro`: `MenuMusic` on and the intro's own beatmap set found (or imported from the resources)
                 let themed = crate::settings::menu_music() && self.themed_track(kind).is_some();
                 // lazer: IntroCircles / IntroWelcome / IntroTriangles `MenuVoice` samples (the themed triangles have none)
-                let voices: &[&str] = match kind {
-                    IntroKind::Circles => &["Intro/welcome"],
-                    IntroKind::Welcome => &["Intro/Welcome/welcome", "Intro/Welcome/welcome_piano"],
-                    IntroKind::Triangles if !themed => &["Intro/welcome"],
-                    IntroKind::Triangles => &[],
-                };
+                let voices: &[&str] = intro_welcome_samples(kind, themed);
                 if let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.clone()) {
                     for name in voices {
                         // `MenuVoice` off: no welcome voice (and no goodbye); the welcome piano is not a voice

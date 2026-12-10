@@ -178,7 +178,27 @@ impl BackgroundFade {
 }
 
 /// `IntroScreen.exit_delay`: the game fades to 1 % over this long once the menu is left for good.
-const EXIT_DELAY_MS: f64 = 3000.0;
+pub const EXIT_DELAY_MS: f64 = 3000.0;
+
+/// lazer: `IntroScreen.StartTrack`: the track starts 2.6 s ahead of its preview point and fades in over the same time (`InCubic`), 600 ms
+/// after the welcome sample (`IntroCircles.TRACK_START_DELAY`).
+pub const INTRO_TRACK_LEAD_MS: f64 = 2600.0;
+pub const INTRO_TRACK_DELAY_MS: u64 = 600;
+
+/// lazer: `IntroCircles.load` / `IntroWelcome.load` / `IntroTriangles.load` and their `LogoArriving`: the welcome samples a kind
+/// plays (the themed triangles play none: their track starts at once and the sample is only loaded, never played).
+pub fn intro_welcome_samples(kind: osu_lazer::main_menu::intro_any::IntroKind, themed: bool) -> &'static [&'static str] {
+    use osu_lazer::main_menu::intro_any::IntroKind;
+    match kind {
+        IntroKind::Circles => &["Intro/welcome"],
+        IntroKind::Welcome => &["Intro/Welcome/welcome", "Intro/Welcome/welcome_piano"],
+        IntroKind::Triangles if !themed => &["Intro/welcome"],
+        IntroKind::Triangles => &[],
+    }
+}
+/// `IntroScreen.ensureEventuallyArrivingAtMenu`: the safety load of the menu after this long if the intro never ends (lazer's intro
+/// clock is the track's, so a broken audio device can stall it; ours is elapsed time, so a sequence always ends first).
+pub const INTRO_SAFETY_MS: f64 = 8000.0;
 /// `IntroScreen.OnResuming` with `MenuVoice` off: `fadeOutTime = 500`, a plain fade of the track and the game.
 const EXIT_DELAY_NO_VOICE_MS: f64 = 500.0;
 /// The menu's intro: the ruleset icons it shows. lazer: IntroTriangles.cs `RulesetFlow` adds one icon per
@@ -622,7 +642,10 @@ impl LazerMenu {
         if intro.after_update(&mut self.tree, &mut events) {
             self.tree.update();
         }
-        if !events.contains(&IntroEvent::Finished) {
+        // lazer: `IntroScreen.ensureEventuallyArrivingAtMenu`: after 8 s the menu loads anyway (the sequence itself did not fire the
+        // flash in that case; the notification lazer posts there is not ported)
+        let safety = !events.contains(&IntroEvent::Finished) && t - t0 >= INTRO_SAFETY_MS;
+        if !events.contains(&IntroEvent::Finished) && !safety {
             return false;
         }
         // the sequence's end: the menu logo shows, the picture shows, the flash starts, the menu is entered
@@ -641,7 +664,7 @@ impl LazerMenu {
                 self.tree.apply_op(self.screen.logo().node(), Op::FadeIn { duration: 0.0, easing: Easing::None });
             }
         }
-        if intro.has_flash() {
+        if intro.has_flash() && !safety {
             game_wide_flash_for(&mut self.tree, self.game, crate::settings::intro_flash());
         }
         lead.push(MenuAction::IntroFinished);

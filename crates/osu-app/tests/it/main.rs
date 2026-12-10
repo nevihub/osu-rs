@@ -11,6 +11,8 @@ mod hud_restart_digits;
 mod hud_score_health;
 mod esc_play;
 mod frame_schedule;
+mod gameplay_keys_oracle;
+mod intro_screen_oracle;
 mod input_stall;
 mod lazer_field;
 mod lazer_flashlight;
