@@ -109,6 +109,12 @@ impl Skin {
         self.problems.lock().unwrap().clone()
     }
 
+    /// What the decode cache holds: entries, and the decoded pixels' bytes (shared `Arc`s counted once per entry).
+    pub fn cache_stats(&self) -> (usize, usize) {
+        let g = self.cache.lock().unwrap();
+        (g.len(), g.values().filter_map(|t| t.as_ref()).map(|t| t.rgba.len()).sum())
+    }
+
     // ---- textures ----------------------------------------------------------------------------------------
 
     /// lazer: LegacySkin.GetTexture.

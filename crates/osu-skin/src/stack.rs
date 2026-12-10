@@ -147,6 +147,11 @@ impl SkinStack {
         !self.is_map_layer(i) || self.map.is_some_and(|m| m.colours)
     }
 
+    /// What every layer's decode cache holds: entries, and decoded pixel bytes.
+    pub fn cache_stats(&self) -> (usize, usize) {
+        self.layers.iter().map(|s| s.cache_stats()).fold((0, 0), |(n, b), (n1, b1)| (n + n1, b + b1))
+    }
+
     pub fn layers(&self) -> &[Skin] {
         &self.layers
     }

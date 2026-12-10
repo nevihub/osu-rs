@@ -135,12 +135,38 @@ pub(crate) fn load_replay_checked(path: &Path, map: &Arc<osu_core::PlayableBeatm
     Ok(Replay::from_frames(map, &frames))
 }
 
+/// `OSU_RS_MEM_STAGES=1`: one stderr line per stage with process and GPU memory (finding what holds memory in a play).
+fn mem_stage(label: &str) {
+    if std::env::var_os("OSU_RS_MEM_STAGES").is_none() {
+        return;
+    }
+    let mb = |b: u64| b as f64 / 1048576.0;
+    let (ws, pr) = crate::diag::mem_now().map_or((0.0, 0.0), |m| (mb(m.working_set), mb(m.private)));
+    let g = osu_render::gpu_memory();
+    let (pic, pic_bytes) = osu_render::ui_registry_stats();
+    eprintln!(
+        "memstage {label}: ws {ws:.1} private {pr:.1} | gpu {:.1} (ui {:.1}, image {:.1}, glyphs {:.1}, pictures {:.1}, framebuf {:.1}, depth {:.1}, target {:.1}, buffers {:.1}) | registry {pic} pictures {:.1} MB",
+        mb(g.total()),
+        mb(g.ui_pages),
+        mb(g.image_pages),
+        mb(g.glyph_atlas),
+        mb(g.pictures),
+        mb(g.frame_buffers),
+        mb(g.depth),
+        mb(g.target),
+        mb(g.buffers),
+        mb(pic_bytes as u64)
+    );
+}
+
 pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     if let Some(screen) = &args.screen {
         return crate::offscreen_screens::run(args, screen);
     }
+    mem_stage("start");
     let (w, h) = args.size;
     let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
+    mem_stage("renderer");
     // one renderer in this process, as in the window: the registry's pixel copies go once uploaded (what the game holds)
     osu_render::release_ui_pixels_after_upload(true);
     println!("adapter: {}", r.adapter_name());
@@ -170,6 +196,11 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
     };
     println!("skin requested: {}", requested_skin(args.skin.as_deref()));
+    mem_stage("legacy skin");
+    if std::env::var_os("OSU_RS_MEM_STAGES").is_some() && let Some(o) = &opened {
+        let (n, b) = o.stack.cache_stats();
+        eprintln!("memstage skin cache after legacy: {n} entries, {:.1} MB", b as f64 / 1048576.0);
+    }
     let map = Arc::new(loaded.map);
     // `--auto` plays lazer's own auto player through the real judge, as the window's watch mode does; without it and
     // without a replay the pictures come from the judge-less `WatchMode`.
@@ -231,7 +262,18 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         _ => None,
     };
+    mem_stage("lazer hud+field");
+    if std::env::var_os("OSU_RS_MEM_STAGES").is_some() && let Some(o) = &opened {
+        let (n, b) = o.stack.cache_stats();
+        eprintln!("memstage skin cache after hud: {n} entries, {:.1} MB", b as f64 / 1048576.0);
+    }
+    // One opened skin for the attach only, as in the window (`attach` drops it when the play's readers are done):
+    // the legacy, HUD and playfield caches keep what they uploaded, so holding every decode for the frames
+    // would only raise the play's peak.
+    drop(opened);
+    mem_stage("opened dropped");
     assets.ensure(&mut r, legacy.is_none() && lazer_field.is_none(), legacy.is_none() && lazer_hud.is_none(), args.extras.blinds);
+    mem_stage("assets");
     // the legacy painter has the Flashlight and Traceable too (see `App::attach_legacy_mods`)
     if lazer_field.is_none() {
         pf.flashlight = args.extras.flashlight.map(crate::legacy_flashlight::LegacyFlashlight::new);
