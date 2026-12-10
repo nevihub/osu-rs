@@ -74,9 +74,16 @@ mod imp {
     use std::sync::OnceLock;
     use std::time::Instant;
 
+    // QPC on Windows counts from a system epoch far in the past, so a synthetic stamp a few ms before
+    // "now" is still positive early in a run. These are nanoseconds since the first call, which is near
+    // zero at process start: `now - 4 ms` went negative and was read as "not known" (keyed hits lost at
+    // the start of every run, `latency_view`'s test included). Offsetting the epoch keeps every stamp
+    // positive with all differences unchanged.
+    const EPOCH_OFFSET: i64 = 1 << 62;
+
     pub fn now() -> i64 {
         static T0: OnceLock<Instant> = OnceLock::new();
-        T0.get_or_init(Instant::now).elapsed().as_nanos() as i64 + 1
+        EPOCH_OFFSET + T0.get_or_init(Instant::now).elapsed().as_nanos() as i64 + 1
     }
 
     pub fn freq() -> i64 {

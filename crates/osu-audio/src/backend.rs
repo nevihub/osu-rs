@@ -592,6 +592,12 @@ impl FakeAudioDevice {
     }
 }
 
+/// Off Windows there is no exclusive mode: a real engine asked for it stays shared (no reopen) and says so.
+#[cfg(not(windows))]
+pub(crate) fn no_exclusive_here(on: bool) -> Option<crate::AudioError> {
+    on.then(|| crate::AudioError::ExclusiveMode("exclusive audio mode is not available on this platform (no WASAPI): shared output is used instead".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,8 +687,3 @@ mod tests {
     }
 }
 
-/// Off Windows there is no exclusive mode: a real engine asked for it stays shared (no reopen) and says so.
-#[cfg(not(windows))]
-pub(crate) fn no_exclusive_here(on: bool) -> Option<crate::AudioError> {
-    on.then(|| crate::AudioError::ExclusiveMode("exclusive audio mode is not available on this platform (no WASAPI): shared output is used instead".into()))
-}

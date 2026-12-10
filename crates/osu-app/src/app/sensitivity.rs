@@ -33,11 +33,54 @@ impl App {
     }
 
     /// Whether high precision mouse (lazer's relative mode) should be in force now: the raw thread runs for
-    /// this play, no replay is being watched, and the retained setting is on. Read live (the toggle takes
-    /// effect at once, both ways; with no raw thread the winit route stands however the setting reads).
+    /// this play (or, off Windows, winit's relative motion stands in for it), no replay is being watched,
+    /// and the retained setting is on. Read live (the toggle takes effect at once, both ways; with no
+    /// relative source the winit route stands however the setting reads). On Windows `relative_motion`
+    /// is never set, so this is the old value there, word for word.
     // lazer: osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs MouseHandler.UseRelativeMode
     pub(crate) fn raw_mode_active(&self) -> bool {
-        self.sens.raw_thread_active && self.replay.is_none() && crate::settings::raw_input()
+        (self.sens.raw_thread_active || self.sens.os.relative_motion) && self.replay.is_none() && crate::settings::raw_input()
+    }
+
+    /// One winit `DeviceEvent::MouseMotion` report on Linux, in play or the resume overlay: the relative
+    /// delta accumulates through the shared [`crate::input_modes::SensitivityCursor`] at the retained
+    /// sensitivity, seeded and exit/re-entry-judged by the last absolute `CursorMoved` sample — the
+    /// same maths and the same confine semantics as a Windows raw report (`sens_move`). While the
+    /// `Never` exit is latched and no fresh absolute sample has arrived since (the OS cursor may still
+    /// be the locked one), the delta is dropped: outside deltas accumulate nothing, as on Windows.
+    /// Stamped when the window handles it, like every winit event (there is no input thread here);
+    /// the delta itself is the device's own count, never a difference of absolute samples.
+    #[cfg(not(windows))]
+    pub(crate) fn winit_relative_motion(&mut self, delta: (f64, f64)) {
+        self.sync_raw_mode();
+        if !self.sens.relative || self.replay.is_some() || !self.sens.os.seen {
+            return;
+        }
+        if self.screen != PlayPhase::Play && !self.resume_wait {
+            return;
+        }
+        if self.sens.cursor.exited_window() && self.sens.os.generation == self.sens.os.exit_generation {
+            return;
+        }
+        let was_exited = self.sens.cursor.exited_window();
+        let shown = self.sens_move(self.sens.os.position, Some(crate::input_modes::winit_relative_delta(delta)));
+        if !was_exited && self.sens.cursor.exited_window() {
+            self.sens.os.exit_generation = self.sens.os.generation;
+        }
+        let Some(r) = self.renderer.as_ref() else { return };
+        let cursor = r.screen_to_playfield(osu_render::window_to_view(shown));
+        self.winit_event(InputKind::Move { cursor });
+    }
+
+    /// A fresh absolute sample while the Linux `Never` exit is latched (see the `CursorMoved` arm):
+    /// fed as a zero-delta relative report, so an outside sample stands absolutely and an inside one
+    /// reseeds the accumulated cursor — the Windows raw route while exited, from winit's samples.
+    #[cfg(not(windows))]
+    pub(crate) fn winit_absolute_while_exited(&mut self, os: [f32; 2]) {
+        let shown = self.sens_move(os, Some([0.0, 0.0]));
+        let Some(r) = self.renderer.as_ref() else { return };
+        let cursor = r.screen_to_playfield(osu_render::window_to_view(shown));
+        self.winit_event(InputKind::Move { cursor });
     }
 
     /// Brings the mode in force (`sens.relative`, which the cursor routing reads) in line with
@@ -473,5 +516,60 @@ impl App {
         if down && which == Button::MouseLeft && self.screen != PlayPhase::Play && !self.resume_wait && !lazer_up {
             self.menu_click();
         }
+    }
+}
+
+/// The last absolute OS cursor position (winit's `CursorMoved`, window surface pixels): the seed and the
+/// exit/re-entry sample of the Linux relative route (`DeviceEvent::MouseMotion`: XI2 raw motion on X11,
+/// `zwp_relative_pointer_v1` on Wayland). Recorded on every platform, read only off Windows.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(windows, allow(dead_code))]
+pub(super) struct OsCursor {
+    /// Linux only: winit's `DeviceEvent::MouseMotion` is this play's relative source, standing in for the
+    /// raw thread (a live play without `--no-raw-input`), behind the same setting. Always false on Windows.
+    pub(super) relative_motion: bool,
+    pub(super) position: [f32; 2],
+    /// Whether any `CursorMoved` has been seen this play: before it the relative route has no seed.
+    pub(super) seen: bool,
+    /// `CursorMoved` reports seen; `exit_generation` snapshots it when the `Never` exit latches, so deltas
+    /// while exited but before a fresh absolute report (the still-locked sample) are not a re-entry.
+    pub(super) generation: u64,
+    pub(super) exit_generation: u64,
+}
+
+impl OsCursor {
+    pub(super) fn for_play(no_raw_thread_live_play: bool) -> Self {
+        OsCursor { relative_motion: cfg!(not(windows)) && no_raw_thread_live_play, ..Default::default() }
+    }
+
+    pub(super) fn note(&mut self, position: [f32; 2]) {
+        (self.position, self.seen, self.generation) = (position, true, self.generation.wrapping_add(1));
+    }
+}
+
+impl App {
+    /// Linux relative mode after the Confine `Never` exit: tracking is absolute again until re-entry (the
+    /// lock has released, so `CursorMoved` samples are fresh), fed as a zero-delta relative report.
+    #[cfg_attr(windows, allow(unused_variables))]
+    pub(super) fn os_cursor_after_exit(&mut self, position: [f32; 2]) {
+        #[cfg(not(windows))]
+        if self.sens.relative && self.sens.os.relative_motion && self.sens.cursor.exited_window() && self.play && self.replay.is_none() {
+            self.winit_absolute_while_exited(position);
+        }
+    }
+}
+
+impl Default for SensState {
+    fn default() -> Self {
+        SensState { cursor: Default::default(), relative: false, raw_thread_active: false, os: OsCursor::default(), focused: true }
+    }
+}
+
+impl SensState {
+    /// The mouse ownership at the load boundary. Off Windows a live play without a raw thread takes winit's
+    /// relative motion instead, behind the same setting.
+    pub(super) fn for_play(raw_thread: bool, live_play: bool) -> Self {
+        let os = OsCursor::for_play(!raw_thread && live_play);
+        SensState { relative: (raw_thread || os.relative_motion) && crate::settings::raw_input(), raw_thread_active: raw_thread, os, ..SensState::default() }
     }
 }

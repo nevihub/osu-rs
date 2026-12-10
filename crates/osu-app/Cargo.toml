@@ -62,6 +62,11 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Linux clipboard (src/clipboard.rs): x11rb is already in Cargo.lock as winit's dependency, with the
+# same features winit enables, so adding it here changes no locked package. Off Windows only.
+[target.'cfg(not(windows))'.dependencies]
+x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "randr", "resource_manager", "xinput", "xkb"] }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

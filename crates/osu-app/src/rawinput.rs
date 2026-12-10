@@ -429,13 +429,15 @@ mod imp {
 mod imp {
     // There is no Windows Raw Input on Linux, and winit 0.30 delivers no stamp with its events, so the caller
     // falls back to stamping winit events when the window thread handles them (absolute `CursorMoved` included,
-    // which is what a tablet in absolute mode and a compositor-mapped pen produce). winit does expose raw
-    // relative motion as `DeviceEvent::MouseMotion` on X11 (XI2 raw motion) and on Wayland
-    // (`zwp_relative_pointer_v1` relative motion, unaccelerated); it carries a delta only, no absolute position
-    // and no usable button identity, so it cannot replace the absolute cursor position lazer judges with.
-    // shortcut: Linux relative-mode (high-precision) sensitivity is therefore not available; the winit absolute
-    // path stands. Upgrade: feed MouseMotion deltas plus CursorMoved positions into this queue from the event
-    // loop, when relative play on Linux is wanted.
+    // which is what a tablet in absolute mode and a compositor-mapped pen produce). Relative motion does
+    // reach the game, not through this queue: winit exposes it as `DeviceEvent::MouseMotion` on X11 (XI2 raw
+    // motion) and on Wayland (`zwp_relative_pointer_v1` relative motion, unaccelerated), and the window
+    // owner feeds those deltas plus the last `CursorMoved` sample into the shared sensitivity cursor
+    // (`App::winit_relative_motion`), so high-precision mouse and its confine lock behave as on Windows.
+    // What this stub still cannot give Linux is the thread's early stamps for Z/X and the mouse buttons:
+    // they are stamped when the window handles winit's events, a frame's queueing later than on Windows.
+    // shortcut: Linux keyboard/mouse-button stamps are handler-time, not device-time; upgrade if a
+    // Linux device-stamp source (evdev) is ever wired in.
     use super::{Overflow, RawEvent};
     #[cfg(test)]
     use super::QUEUE_CAPACITY;

@@ -861,6 +861,58 @@ fn high_precision_accumulates_through_the_play_and_a_resize_rebases_a_stationary
     crate::settings::update_live(|s| *s = saved);
 }
 
+/// Linux high precision mouse: winit's `MouseMotion` deltas (standing in for the raw thread) seed from
+/// the last absolute sample and accumulate through the same cursor at the same scale as the Windows
+/// raw route above — including the confined lock, the `Never` exit (deltas dropped until a fresh
+/// absolute sample re-enters) and the fractional steps at 0.5x. No raw thread is involved.
+#[cfg(not(windows))]
+#[test]
+fn linux_relative_motion_from_winit_deltas_matches_the_raw_route() {
+    let saved = crate::settings::current();
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    app.sens.os.relative_motion = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = true;
+        s.sensitivity = 2.0;
+        s.confine_mouse = 0; // Never: unconfined below, lock still engages while inside
+        s.display = crate::settings::DisplayMode::Windowed;
+    });
+    // The last absolute sample (what `CursorMoved` recorded) seeds the first relative report.
+    app.sens.os.position = [100.0, 100.0];
+    app.sens.os.seen = true;
+    app.winit_relative_motion((0.0, 0.0));
+    assert!(app.sens.relative, "relative mode engaged from winit motion, no raw thread");
+    assert_eq!(app.sens.cursor.virtual_position(), Some([100.0, 100.0]), "seeded from the absolute sample");
+    assert!(app.relative_cursor_lock_wanted(true), "seeded in play: the physical cursor locks to the window, as on Windows");
+    app.winit_relative_motion((5.0, -2.0));
+    assert_eq!(app.sens.cursor.virtual_position(), Some([110.0, 96.0]), "2x scaled delta, like a raw report");
+    assert_eq!(app.pointer, osu_render::window_to_view([110.0, 96.0]), "pointer follows the virtual cursor");
+    assert_eq!(app.sens_current([999.0, 999.0]), [110.0, 96.0], "a stationary tap judges at the virtual position");
+    // Half sensitivity: fractional steps through the same feed.
+    crate::settings::update_live(|s| s.sensitivity = 0.5);
+    app.winit_relative_motion((1.0, 0.0));
+    assert_eq!(app.sens.cursor.virtual_position(), Some([110.5, 96.0]));
+    // The `Never` exit retains the scaled outside candidate and releases the lock; deltas with no
+    // fresh absolute sample since are dropped (they cannot accumulate or fake a re-entry).
+    app.winit_relative_motion((2000.0, 0.0));
+    assert!(app.sens.cursor.exited_window(), "the exit latches");
+    assert!(!app.relative_cursor_lock_wanted(true), "the lock releases on exit");
+    let exited_pointer = app.pointer;
+    app.winit_relative_motion((10.0, 0.0));
+    assert_eq!(app.pointer, exited_pointer, "a delta with no fresh absolute sample does not move the exited cursor");
+    // A fresh absolute sample outside stands absolutely; one back inside reseeds and re-locks.
+    app.sens.os.generation += 1;
+    app.winit_absolute_while_exited([850.0, 300.0]);
+    assert!(app.sens.cursor.exited_window());
+    app.winit_absolute_while_exited([790.0, 300.0]);
+    assert!(!app.sens.cursor.exited_window() && app.relative_cursor_lock_wanted(true), "re-entry reseeds and re-locks");
+    app.winit_relative_motion((4.0, 0.0));
+    assert_eq!(app.sens.cursor.virtual_position(), Some([792.0, 300.0]), "then accumulates scaled from the reseed");
+    crate::settings::update_live(|s| *s = saved);
+}
+
 /// Toggling high precision mouse off mid-play (the settings overlay over a paused play, synced at the next
 /// drain): the virtual cursor is handed off and forgotten, a button held across the toggle stays held, and
 /// its real release lands from winit — the new mouse owner — so nothing sticks. The handoff itself is owed

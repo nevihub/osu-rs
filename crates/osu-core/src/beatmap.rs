@@ -339,10 +339,10 @@ pub fn load_playable(osu_file: &[u8], mods: &Mods) -> Result<PlayableBeatmap, Er
 fn check_has_content(osu_file: &[u8]) -> Result<(), Error> {
     let invalid = |msg: String| Error::Read(std::io::Error::new(std::io::ErrorKind::InvalidData, msg));
     let text: std::borrow::Cow<'_, str> = if osu_file.starts_with(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = osu_file[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = osu_file[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         std::borrow::Cow::Owned(String::from_utf16_lossy(&units))
     } else if osu_file.starts_with(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = osu_file[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = osu_file[2..].as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
         std::borrow::Cow::Owned(String::from_utf16_lossy(&units))
     } else {
         // rosu-map decodes UTF-8 lossily (invalid bytes become U+FFFD, the map still parses)

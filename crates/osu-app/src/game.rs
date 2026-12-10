@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
+#[cfg(not(windows))]
+use winit::event::{DeviceEvent, DeviceId};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
@@ -1660,6 +1662,21 @@ impl ApplicationHandler for Game<'_, '_> {
             let t1 = Instant::now();
             hub::with(|h| h.overlay.record(t0, t1));
             self.run_ui_script();
+        }
+        self.settle(el);
+    }
+
+    /// Linux high precision mouse: winit's relative device motion (XI2 raw on X11, the relative
+    /// pointer protocol on Wayland) is the raw thread's stand-in — each delta accumulates through
+    /// the shared sensitivity cursor in the play, then a settle re-derives the cursor lock/confine
+    /// for the state it left (the `Never` exit releases the lock at once). Off Windows this is the
+    /// only caller; Windows keeps its raw thread and never sees this body.
+    #[cfg(not(windows))]
+    fn device_event(&mut self, el: &ActiveEventLoop, _device_id: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = event
+            && let Some(p) = self.play.as_mut()
+        {
+            p.winit_relative_motion(delta);
         }
         self.settle(el);
     }

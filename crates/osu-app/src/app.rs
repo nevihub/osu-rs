@@ -163,15 +163,10 @@ struct SensState {
     relative: bool,
     /// Whether the raw thread runs for this play (not `--no-raw-input`, not a replay, not a failed start).
     raw_thread_active: bool,
+    os: sensitivity::OsCursor,
     /// Whether the game window held the focus at the last `Focused` event (a focus loss never warps the host
     /// cursor, and the raw thread goes quiet then because it only samples while our window is foreground).
     focused: bool,
-}
-
-impl Default for SensState {
-    fn default() -> Self {
-        SensState { cursor: Default::default(), relative: false, raw_thread_active: false, focused: true }
-    }
 }
 
 pub(crate) struct App {
@@ -860,7 +855,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let (built_skins, built_colours, built_hitsounds) = (crate::settings::beatmap_skins(), crate::settings::beatmap_colours(), settings.beatmap_hitsounds);
     // The mouse ownership in force at the load boundary: raw relative mode only with the thread running and
     // the retained high-precision setting on; `sync_raw_mode` keeps it there as the setting toggles.
-    let sens = SensState { relative: raw.is_some() && crate::settings::raw_input(), raw_thread_active: raw.is_some(), ..SensState::default() };
+    let sens = SensState::for_play(raw.is_some(), !args.no_raw_input && replay.is_none());
     let app = App {
         args,
         pf,
@@ -3372,6 +3367,7 @@ impl App {
                 self.sens_rebase_for_resize(bounds);
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.sens.os.note([position.x as f32, position.y as f32]);
                 // While relative mode owns the play (or the resume overlay), the raw drain sets `pointer` to
                 // the virtual cursor, so window-space hit-tests judge where the cursor is drawn; winit's OS
                 // position would only diverge from it. Everywhere else — high precision off, the menus, the
@@ -3390,6 +3386,7 @@ impl App {
                     }
                     return;
                 }
+                self.os_cursor_after_exit([position.x as f32, position.y as f32]);
                 // Winit owns the mouse moves while high precision mouse is off (whether or not the raw thread
                 // runs for the keyboard stamps), and when there is no raw thread at all.
                 if !self.sens.relative

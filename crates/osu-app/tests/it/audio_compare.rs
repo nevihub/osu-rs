@@ -56,7 +56,7 @@ fn render(dir: &Path, name: &str, map: &str, extra: &[&str], to: u32) -> Render 
     assert!(out.status.success(), "osu-app --audio-wav failed: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     let bytes = std::fs::read(&wav).unwrap();
     assert_eq!(&bytes[0..4], b"RIFF");
-    let data: Vec<f32> = bytes[44..].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let data: Vec<f32> = bytes[44..].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
     let side = read_json(&wav.with_extension("json"));
     let nums = |k: &str| side[k].as_array().unwrap().iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect::<Vec<f64>>();
     Render { data, start_frame: nums("start_frame"), gameplay_ms: nums("gameplay_ms") }
