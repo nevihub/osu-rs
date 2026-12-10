@@ -25,7 +25,7 @@ def texts(content):
 
 MACHINE = (
     "The user linked ", "Linking ", "Note: the T3 server restarted", "You are in a side chat",
-    "Note: Stop on this thread",
+    "Note: Stop on this thread", "Context handoff (",
 )
 
 MID_TASK = re.compile(r"The user sent a new message while you were working:\s*(.*?)\s*This is how Claude Code surfaces", re.S)
