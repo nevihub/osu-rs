@@ -6,7 +6,7 @@
 //!
 //! Every control lazer's offline sections show is here, in lazer's order, when osu-rs has the feature behind it. A control it has no feature
 //! for (the model's `FLAGS`, `NUMS` and `CHOICES` say which: `available: false`) is not built at all, so the player sees only what works;
-//! a subsection or section left with nothing disappears (Quick Actions, Tablet, Video Playback, Maintenance, the skin buttons, ...). Left out: the Online, Account and
+//! a subsection or section left with nothing disappears (Quick Actions, Tablet, Video Playback, the skin buttons, ...). Left out: the Online, Account and
 //! multiplayer sections, the quick-action subsections of General (the update subsection is there with the app's extras), the `HintText` of every item but "Hit animations" (its icon and tooltip are shown), the hint notes of the mouse and
 //! installation items other than the installation one, and the sections of the other rulesets.
 
@@ -113,6 +113,10 @@ pub struct SectionCtx<'a> {
     /// the "Browse skins" button (osu-rs extra)
     pub browse_skins: Rc<dyn Fn()>,
     pub clear_downloads: Rc<dyn Fn()>,
+    /// a Maintenance delete button: the host shows the dangerous-action dialog before deleting
+    pub maintenance_delete: Rc<dyn Fn(super::panel::MaintenanceKind)>,
+    /// a Maintenance restore button: undoes osu-rs's own soft deletes of that kind
+    pub maintenance_restore: Rc<dyn Fn(super::panel::MaintenanceRestore)>,
 }
 
 /// A check box of the model's `FLAGS`; nothing when osu-rs has no feature behind it (the player sees only what works). Returns whether it was built.
@@ -519,6 +523,75 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         let flow = sub(tree, sx, &mut s, "OracleScreenshotSettings", "Screenshots");
         choice(tree, input, sx, flow, m, "Screenshot format", "screenshot_format");
         flag(tree, input, sx, flow, m, "Show menu cursor in screenshots", "screenshot_cursor");
+        prune_empty(tree, &mut s);
+        out.push(s);
+    }
+    // Maintenance
+    // lazer: osu.Game/Overlays/Settings/Sections/MaintenanceSection.cs and Sections/Maintenance/*.cs.
+    // osu-rs: every enabled button acts only on osu-rs's own saved/imported data (the host's `maintenance`
+    // module); the lazer library is read-only here and is never deleted or changed. "Delete ALL skins" and
+    // "Delete ALL scores" are built disabled and unwired (user decision 2026-12-09, `MaintenanceKind::shipped`):
+    // their folders can be linked to a stable/lazer folder this client does not recognise, so bulk deletion
+    // there cannot be proved to touch only osu-rs's own data. The two General buttons have no feature behind
+    // them in this client (no system file selector, no latency certifier screen), so they are built disabled,
+    // as the oracle's panel draws them (`tools/lazer-oracle/UiSettingsSections.cs`).
+    // shortcut: "Import files..." and "Run latency certifier..." are disabled; enable them when a file
+    // selector and the certifier screen are ported.
+    {
+        use super::panel::{MaintenanceKind, MaintenanceRestore};
+        let mut s = section(tree, sx, parent, "OracleMaintenanceSection", "Maintenance", g.maintenance.clone());
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceGeneral", "General");
+        settings_button_ex(tree, input, sx, flow, "Import files...", ButtonOpts::NORMAL.disabled(), Box::new(|| {}));
+        settings_button_ex(tree, input, sx, flow, "Run latency certifier...", ButtonOpts::NORMAL.disabled(), Box::new(|| {}));
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceBeatmaps", "Beatmaps");
+        for (label, kind) in [
+            ("Delete ALL beatmaps", MaintenanceKind::Beatmaps),
+            ("Delete ALL beatmap videos", MaintenanceKind::BeatmapVideos),
+            ("Reset ALL beatmap offsets", MaintenanceKind::BeatmapOffsets),
+        ] {
+            let delete = c.maintenance_delete.clone();
+            settings_button_ex(tree, input, sx, flow, label, ButtonOpts::DANGEROUS, Box::new(move || delete(kind)));
+            keywords(sx, &["delete", "maintenance"]);
+        }
+        for (label, kind) in [
+            ("Restore all hidden difficulties", MaintenanceRestore::HiddenDifficulties),
+            ("Restore all recently deleted beatmaps", MaintenanceRestore::RecentlyDeletedBeatmaps),
+        ] {
+            let restore = c.maintenance_restore.clone();
+            settings_button_ex(tree, input, sx, flow, label, ButtonOpts::NORMAL, Box::new(move || restore(kind)));
+            keywords(sx, &["restore", "maintenance"]);
+        }
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceSkins", "Skins");
+        // osu-rs (user decision 2026-12-09): built disabled (grey, inert) and never wired to the delete
+        // callback — bulk-deleting skin folders is irreversible and the skins folder can be a linked or
+        // unrecognised portable stable `Skins` folder, so it cannot be proved to hold only osu-rs's own
+        // imports. See `MaintenanceKind::shipped`.
+        settings_button_ex(tree, input, sx, flow, "Delete ALL skins", ButtonOpts::DANGEROUS.disabled(), Box::new(|| {}));
+        keywords(sx, &["delete", "maintenance"]);
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceCollections", "Collections");
+        settings_button_ex(tree, input, sx, flow, "Delete ALL collections", ButtonOpts::DANGEROUS, {
+            let delete = c.maintenance_delete.clone();
+            Box::new(move || delete(MaintenanceKind::Collections))
+        });
+        keywords(sx, &["delete", "maintenance"]);
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceScores", "Scores");
+        // osu-rs (user decision 2026-12-09): built disabled (grey, inert) and never wired to the delete
+        // callback — the score delete also sweeps the replay folder, which can be linked to a lazer or
+        // stable replays folder, so it cannot be proved to hold only osu-rs's own replays. See
+        // `MaintenanceKind::shipped`.
+        settings_button_ex(tree, input, sx, flow, "Delete ALL scores", ButtonOpts::DANGEROUS.disabled(), Box::new(|| {}));
+        keywords(sx, &["delete", "maintenance"]);
+        let flow = sub(tree, sx, &mut s, "OracleMaintenanceModPresets", "Mod presets");
+        settings_button_ex(tree, input, sx, flow, "Delete ALL mod presets", ButtonOpts::DANGEROUS, {
+            let delete = c.maintenance_delete.clone();
+            Box::new(move || delete(MaintenanceKind::ModPresets))
+        });
+        keywords(sx, &["delete", "maintenance"]);
+        settings_button_ex(tree, input, sx, flow, "Restore all recently deleted mod presets", ButtonOpts::NORMAL, {
+            let restore = c.maintenance_restore.clone();
+            Box::new(move || restore(MaintenanceRestore::RecentlyDeletedModPresets))
+        });
+        keywords(sx, &["restore", "maintenance"]);
         prune_empty(tree, &mut s);
         out.push(s);
     }

@@ -274,6 +274,29 @@ impl OffsetStore {
         }
     }
 
+    /// Maintenance's "Reset ALL beatmap offsets": every offset osu-rs saved goes (the file is written again
+    /// empty, through a temp file). Lazer's own offsets are never held here, so they are untouched and take
+    /// effect again as the fallback. Returns how many saved offsets went.
+    pub fn clear_all(&mut self) -> Result<usize, String> {
+        let removed = self.offsets.len();
+        if removed == 0 && self.pending.is_empty() {
+            return Ok(0);
+        }
+        let Some(path) = &self.path else { return Err("no place to save offsets (APPDATA is not set)".into()) };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        }
+        let doc = serde_json::json!({ "schema": 1, "offsets_ms": {} });
+        let tmp = path.with_extension("json.tmp");
+        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
+        self.offsets.clear();
+        self.pending.clear();
+        self.dirty_since = None;
+        Ok(removed)
+    }
+
     /// Whether values are waiting for a successful save.
     pub fn unsaved(&self) -> bool {
         self.dirty_since.is_some()
@@ -454,6 +477,25 @@ mod tests {
         assert_eq!(menu.get("aa"), Some(5.0));
         menu.refresh();
         assert_eq!(menu.get("aa"), Some(6.0));
+    }
+
+    /// Maintenance's reset: our saved offsets go from the file; lazer's value for the same map (read separately)
+    /// then applies again, untouched.
+    #[test]
+    fn clearing_all_offsets_removes_only_ours() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("osu-rs").join("beatmap-offsets.json");
+        let mut store = OffsetStore::open(Some(path.clone()));
+        store.set("aa", 5.0).unwrap();
+        store.set("bb", -3.0).unwrap();
+        assert_eq!(store.clear_all(), Ok(2));
+        assert_eq!(store.clear_all(), Ok(0));
+        let again = OffsetStore::open(Some(path));
+        assert_eq!(again.get("aa"), None);
+        assert_eq!(again.get("bb"), None);
+        // the value lazer holds for a map is in a different store (lazer's, read-only): it still reads
+        let l = lazer();
+        assert_eq!(beatmap_offset("22e758c998dfd69050b54e4bbefcbdca", &l, &again), 12.1);
     }
 
     #[test]

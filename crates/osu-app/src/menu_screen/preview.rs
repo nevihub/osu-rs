@@ -35,3 +35,31 @@ pub(super) fn prepare_preview(job: &Job, cancel: &dyn Fn() -> bool) -> Result<(D
     };
     Ok((music, read_ms))
 }
+
+impl MenuApp<'_, '_, '_> {
+    /// Whether the menu's preview holds the sound engine (it does not between `release_audio` and the menu's return).
+    pub(crate) fn audio_held(&self) -> bool {
+        self.preview.engine.is_some()
+    }
+
+    /// The play did not start: the preview takes the engine again and plays the selection.
+    pub(crate) fn resume_audio(&mut self, kit: &Kit) {
+        self.preview.resume(kit.audio.clone());
+        if let Some(d) = self.list.menu.selection() {
+            self.preview.selected(d, true);
+        }
+    }
+
+    /// Lets go of the sound engine (a play is about to replace it; an exclusive device cannot be opened twice).
+    pub(crate) fn release_audio(&mut self) {
+        self.preview.suspend();
+    }
+}
+
+impl Preview {
+    pub(super) fn set_volumes(&mut self, master: f32, music: f32) {
+        self.settings.master = master;
+        self.settings.music = music;
+        self.apply_volumes();
+    }
+}

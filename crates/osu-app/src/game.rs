@@ -540,6 +540,9 @@ impl Game<'_, '_, '_> {
                     // Off at once, not at the next settle: the clip and the hook belong to the focused window.
                     self.release_input_blocking();
                 }
+                // recorded before any overlay is offered the event: a hold in a dialog in another tree
+                // aborts on focus loss even when its release then happens outside the window
+                hub::with(|h| h.window_focused = *focused);
                 let current = w.fullscreen().filter(|f| matches!(f, Fullscreen::Exclusive(_)));
                 match self.focus.on_focus(*focused, current.is_some(), Instant::now()) {
                     FocusAction::Minimise => {
@@ -573,6 +576,14 @@ impl Game<'_, '_, '_> {
     }
 
     fn hub_event(&mut self, event: &WindowEvent) -> bool {
+        // the real left-button state, recorded before any overlay can capture the press or the release:
+        // a dialog hold in another tree (Maintenance's, song select's) aborts against this, because its
+        // own tree may never be told the button came up (the notification panel captures `MouseUp`s)
+        if let WindowEvent::MouseInput { state, button, .. } = event
+            && *button == MouseButton::Left
+        {
+            hub::with(|h| h.mouse_left_down = *state == ElementState::Pressed);
+        }
         // lazer: `GlobalAction.TakeScreenshot` (F12 by default) works on every screen and overlay (settings, mod select, the notification panel,
         // dialogs, the toasts), so it is taken before any of them can swallow it.
         if let WindowEvent::KeyboardInput { event: ke, .. } = event

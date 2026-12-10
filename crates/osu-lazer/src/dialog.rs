@@ -223,11 +223,34 @@ impl PopupDialog {
     }
 
     /// One frame of the dangerous buttons' holds (`HoldToConfirmContainer`'s transforms and `Progress` handlers).
+    /// A dialog that is no longer visible never advances or fires a hold: hiding it aborts every hold first
+    /// (the host may also have aborted it already; `abort` is a no-op outside `Confirm`).
     fn update_holds(&self, tree: &mut Tree, now: f64, rep: &mut dyn Reporter) {
         let holds: Vec<Rc<DangerHold>> = self.i.holds.borrow().clone();
-        for h in holds {
-            h.update(tree, now, rep);
+        if !self.i.visible.get() {
+            for h in &holds {
+                h.abort_all(now);
+            }
         }
+        for h in holds {
+            h.update(tree, now, rep, self.i.visible.get());
+        }
+    }
+
+    /// Aborts every dangerous hold of this dialog (`HoldToConfirmContainer.AbortConfirm`, the button forgotten
+    /// as pressed): the host calls this when the release of the button that started a hold cannot reach this
+    /// tree — another overlay (the notification panel, a toast, the toolbar) captured the `MouseUp`, or the
+    /// window lost focus while held. Without it the hold would run on and fire the destructive action although
+    /// the player let go.
+    pub fn abort_danger_holds(&self, now: f64) {
+        for h in self.i.holds.borrow().iter() {
+            h.abort_all(now);
+        }
+    }
+
+    /// Whether a dangerous hold is running (`Confirm`): the host watches this to abort a captured release.
+    pub fn danger_hold_active(&self) -> bool {
+        self.i.holds.borrow().iter().any(|h| h.is_confirming())
     }
 
     /// lazer: PopupDialog.PopIn
@@ -516,6 +539,17 @@ impl DangerHold {
         }
     }
 
+    /// `abort`, and forget the press: coming back over the button while still (or again) holding the mouse
+    /// must not resume the hold, only a fresh `MouseDown` begins one again.
+    fn abort_all(&self, now: f64) {
+        self.abort(now);
+        self.mouse_down.set(false);
+    }
+
+    fn is_confirming(&self) -> bool {
+        matches!(self.phase.get(), HoldPhase::Confirm { .. })
+    }
+
     fn set_progress(&self, tree: &mut Tree, p: f64, now: f64, rep: &mut dyn Reporter) {
         let old = self.progress.get();
         self.progress.set(p);
@@ -531,10 +565,22 @@ impl DangerHold {
         }
     }
 
-    fn update(&self, tree: &mut Tree, now: f64, rep: &mut dyn Reporter) {
+    fn update(&self, tree: &mut Tree, now: f64, rep: &mut dyn Reporter, dialog_visible: bool) {
+        // The firing guards, checked every frame on top of the events: a hold advances and fires only while
+        // its dialog is visible and the press that began it is still forgotten-as-down nowhere. A `MouseUp`
+        // that reached the hold clears `mouse_down` (its handler aborts first, so this is the second line);
+        // a `MouseUp` captured by another overlay cannot clear it — that path aborts through
+        // [`PopupDialog::abort_danger_holds`] from the host, which reads the window's real button state.
+        if !dialog_visible {
+            self.abort_all(now);
+        }
         match self.phase.get() {
             HoldPhase::Idle => {}
             HoldPhase::Confirm { start, p0 } => {
+                if !self.mouse_down.get() {
+                    self.abort(now);
+                    return;
+                }
                 let d = DANGEROUS_DELAY * (1.0 - p0);
                 let f = if d <= 0.0 { 1.0 } else { ((now - start) / d).clamp(0.0, 1.0) };
                 let p = p0 + (1.0 - p0) * Easing::Out.apply(f);
@@ -553,7 +599,7 @@ impl DangerHold {
             HoldPhase::Wait { start, p0 } => {
                 if now - start >= ABORT_HOLD {
                     self.phase.set(HoldPhase::Fade { start: start + ABORT_HOLD, p0 });
-                    self.update(tree, now, rep);
+                    self.update(tree, now, rep, dialog_visible);
                 }
             }
             HoldPhase::Fade { start, p0 } => {
@@ -607,6 +653,12 @@ fn add_dangerous_hold(tree: &mut Tree, input: &mut InputManager, button: &Dialog
                 }
                 false
             }
+            // focus leaving the button (another overlay in this tree took it) aborts like a release:
+            // the hold must never complete behind a different focused drawable
+            EventKind::FocusLost { .. } => {
+                h.abort_all(tree.clock_time(ClockId(0)));
+                false
+            }
             _ => false,
         }),
     );
@@ -645,6 +697,23 @@ pub fn deletion_dialog_content(type_name: &'static str, icon: Option<Texture>, b
         buttons: vec![
             ButtonSpec::new(PopupButtonKind::Dangerous, "Yes. Go for it.", Some(on_confirm)),
             ButtonSpec::new(PopupButtonKind::Cancel, "No! Abort mission", on_cancel),
+        ],
+    }
+}
+
+/// lazer: osu.Game/Overlays/Settings/Sections/Maintenance/MassDeleteConfirmationDialog.cs MassDeleteConfirmationDialog
+/// (a `DangerousActionDialog`: the header `DialogStrings.CautionHeaderText`, the trash icon, the dangerous
+/// `DialogStrings.Confirm` and cancel `DialogStrings.Cancel` buttons; `BodyText` is the caller's
+/// `DeleteConfirmationContentStrings` text).
+pub fn mass_delete_content(icon: Option<Texture>, body: &str, on_confirm: ButtonAction) -> DialogContent {
+    DialogContent {
+        type_name: "MassDeleteConfirmationDialog",
+        icon,
+        header: "Caution".into(),
+        body: body.to_string(),
+        buttons: vec![
+            ButtonSpec::new(PopupButtonKind::Dangerous, "Yes. Go for it.", Some(on_confirm)),
+            ButtonSpec::new(PopupButtonKind::Cancel, "No! Abort mission", None),
         ],
     }
 }
@@ -715,6 +784,21 @@ impl DialogOverlay {
     /// `CurrentDialog`
     pub fn current_dialog(&self) -> Option<PopupDialog> {
         self.i.current.borrow().clone()
+    }
+
+    /// Aborts the current dialog's dangerous holds (see [`PopupDialog::abort_danger_holds`]): the host calls
+    /// this when the release that would abort a hold cannot reach this tree (another overlay captured the
+    /// `MouseUp`, the window lost focus, a modal overlay came up over the dialog).
+    pub fn abort_current_danger_holds(&self, now: f64) {
+        if let Some(d) = self.i.current.borrow().clone() {
+            d.abort_danger_holds(now);
+        }
+    }
+
+    /// Whether the current dialog has a dangerous hold running: the host watches this against the window's
+    /// real button and focus state, which this tree may never be told about.
+    pub fn danger_hold_active(&self) -> bool {
+        self.i.current.borrow().as_ref().is_some_and(|d| d.danger_hold_active())
     }
 
     /// What the host has to do (the music duck); drains the queue.
@@ -823,6 +907,9 @@ impl DialogOverlay {
             tree.apply_op(i.dim_layer, Op::FadeTo { alpha: 0.5, duration: crate::fast_mode::duration(ENTER_DURATION), easing: Easing::OutQuint });
         } else {
             SamplePlay::new("UI/dialog-pop-out").report(rep);
+            // hiding the overlay aborts a running hold at once: it must not complete (and fire) while the
+            // dialog is on its way out, whatever the press is still doing
+            self.abort_current_danger_holds(tree.clock_time(ClockId(0)));
             // DialogOverlay.PopOut
             i.events.borrow_mut().push(DialogEvent::Duck(false));
             // PopOut gets called initially, but we only want to hide dialog when we have been loaded and are present.

@@ -56,6 +56,55 @@ struct SidebarButton {
     selected: Cell<Option<bool>>,
 }
 
+/// A Maintenance delete button (lazer's `DangerousSettingsButtonV2`s): the host shows the
+/// `MassDeleteConfirmationDialog` first and deletes only after the hold-to-confirm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaintenanceKind {
+    Beatmaps,
+    BeatmapVideos,
+    BeatmapOffsets,
+    Skins,
+    Collections,
+    Scores,
+    ModPresets,
+}
+
+impl MaintenanceKind {
+    /// Whether this bulk delete ships enabled. `Skins` and `Scores` do not (osu-rs, user decision
+    /// 2026-12-09): deleting every imported skin folder is irreversible and the skins folder can be a
+    /// linked or portable stable `Skins` folder this client does not recognise as stable's, and the score
+    /// delete sweeps the replay folder, which can be linked to a lazer/stable replays folder — neither can
+    /// be proved to hold only osu-rs's own data. Every layer enforces this (the section builds the buttons
+    /// disabled, the panel's delete callback drops them, the host refuses the dialog, and the app's
+    /// dispatcher refuses the kind), so no dialog or dispatch can reach them.
+    pub const fn shipped(self) -> bool {
+        !matches!(self, MaintenanceKind::Skins | MaintenanceKind::Scores)
+    }
+
+    /// lazer: `DeleteConfirmationContentStrings` (the `MassDeleteConfirmationDialog` body of each button).
+    pub fn delete_body(self) -> &'static str {
+        match self {
+            // osu-rs: every body gains one line at the end, because lazer's wording would mislead here: only
+            // osu-rs's own imported/saved data is deleted, the lazer library is read-only and survives.
+            MaintenanceKind::Beatmaps => "Are you sure you want to delete all beatmaps?\nOnly beatmaps imported into osu-rs are deleted. Beatmaps in your osu! lazer library are read-only and stay.",
+            MaintenanceKind::BeatmapVideos => "Are you sure you want to delete all beatmaps videos? This cannot be undone!\nOnly videos in beatmaps imported into osu-rs are deleted.",
+            MaintenanceKind::BeatmapOffsets => "Are you sure you want to reset all local beatmap offsets? This cannot be undone!\nOnly offsets saved by osu-rs are reset. Offsets from your osu! lazer library are read-only and stay in effect.",
+            MaintenanceKind::Skins => "Are you sure you want to delete all skins? This cannot be undone!\nOnly skins imported into osu-rs are deleted. Skins in your osu! lazer library are read-only and stay.",
+            MaintenanceKind::Collections => "Are you sure you want to delete all collections? This cannot be undone!\nOnly collections saved by osu-rs are deleted. Collections in your osu! lazer library are read-only and stay.",
+            MaintenanceKind::Scores => "Are you sure you want to delete all scores? This cannot be undone!\nOnly scores saved by osu-rs are deleted. Scores from your osu! lazer library are read-only and stay.",
+            MaintenanceKind::ModPresets => "Are you sure you want to delete all mod presets?\nOnly mod presets saved by osu-rs are deleted. Mod presets in your osu! lazer library are read-only and stay.",
+        }
+    }
+}
+
+/// A Maintenance restore button (lazer's plain `SettingsButtonV2`s, no confirmation dialog).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaintenanceRestore {
+    HiddenDifficulties,
+    RecentlyDeletedBeatmaps,
+    RecentlyDeletedModPresets,
+}
+
 /// What the panel did that the host should know about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelEvent {
@@ -69,6 +118,10 @@ pub enum PanelEvent {
     BrowseSkins,
     /// the "Clear downloaded skins" button was pressed (osu-rs extra)
     ClearDownloads,
+    /// a Maintenance delete button was pressed: show its `MassDeleteConfirmationDialog`
+    MaintenanceDelete(MaintenanceKind),
+    /// a Maintenance restore button was pressed: undo osu-rs's own soft deletes of that kind
+    MaintenanceRestore(MaintenanceRestore),
 }
 
 pub struct SettingsPanel {
@@ -203,7 +256,26 @@ impl SettingsPanel {
         let ids = {
             let r = keys_request.clone();
             let ev = events.clone();
-            let ctx = SectionCtx { model: &model, app_extras: opts.app_extras, open_keys: Rc::new(move || r.set(true)), open_folder: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::OpenFolder) }), browse_skins: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::BrowseSkins) }), clear_downloads: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::ClearDownloads) }), check_updates: Rc::new(move || ev.borrow_mut().push(PanelEvent::CheckForUpdates)) };
+            let ctx = SectionCtx {
+                model: &model,
+                app_extras: opts.app_extras,
+                open_keys: Rc::new(move || r.set(true)),
+                open_folder: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::OpenFolder) }),
+                browse_skins: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::BrowseSkins) }),
+                clear_downloads: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::ClearDownloads) }),
+                check_updates: Rc::new({ let ev = ev.clone(); move || ev.borrow_mut().push(PanelEvent::CheckForUpdates) }),
+                maintenance_delete: {
+                    let ev = ev.clone();
+                    // a kind that does not ship (Delete ALL skins / scores) never becomes an event, even
+                    // if a section wired its button by mistake: the button is built disabled as well
+                    Rc::new(move |kind| {
+                        if kind.shipped() {
+                            ev.borrow_mut().push(PanelEvent::MaintenanceDelete(kind));
+                        }
+                    })
+                },
+                maintenance_restore: Rc::new(move |kind| ev.borrow_mut().push(PanelEvent::MaintenanceRestore(kind))),
+            };
             build_sections(tree, input, &sx, search_container, &ctx)
         };
         let sections = ids;

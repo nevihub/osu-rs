@@ -51,7 +51,9 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     // "Use hardware acceleration" is wired now (stored; video is out of scope), so the Video subsection stands
 ];
 
-/// Drops [`LEFT_OUT`], the skin's rename / export / delete row, the Maintenance section and its sidebar button from the oracle's nodes.
+/// Drops [`LEFT_OUT`] and the skin's rename / export / delete row from the oracle's nodes. (Maintenance is
+/// built now and stays, sidebar button included; only its latency-certifier button, which the oracle panel
+/// omits, is dropped from ours in [`rust_nodes`].)
 fn without_what_osu_rs_lacks(nodes: Vec<Node>) -> Vec<Node> {
     let mut roots: Vec<String> = Vec::new();
     for (ty, positions) in LEFT_OUT {
@@ -64,11 +66,6 @@ fn without_what_osu_rs_lacks(nodes: Vec<Node>) -> Vec<Node> {
     for n in nodes.iter().filter(|n| n.1 == "SettingsFilterableGroup") {
         roots.push(format!("{}.1", n.0));
     }
-    for n in nodes.iter().filter(|n| n.1 == "OracleMaintenanceSection") {
-        roots.push(n.0.clone());
-    }
-    // the sidebar's last button (Maintenance)
-    roots.push("0.1.1.0.0.8".to_string());
     let under = |path: &str, root: &str| path == root || path.starts_with(&format!("{root}."));
     // for each parent path, the positions of its removed children
     let mut gone: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
@@ -106,14 +103,33 @@ fn golden_nodes(name: &str, index: usize) -> Option<Vec<Node>> {
 }
 
 fn rust_nodes(s: &SettingsSlice) -> Vec<Node> {
-    s.snapshots[0]
+    let nodes: Vec<Node> = s.snapshots[0]
         .lines
         .iter()
         .map(|l| {
             let n: serde_json::Value = serde_json::from_str(l).expect("dump line");
             (n["path"].as_str().unwrap().to_string(), n["type"].as_str().unwrap().to_string(), n["text"].as_str().unwrap_or("").to_string())
         })
-        .collect()
+        .collect();
+    // The oracle panel's Maintenance > General holds only "Import files..."; ours also builds lazer's
+    // "Run latency certifier..." (disabled: no certifier screen here), dropped so the settled compare stays
+    // against the oracle panel's nodes. It is the flow's last item, so no sibling path renumbers.
+    let latency_root = nodes.iter().find(|n| n.2 == "Run latency certifier...").map(|n| {
+        let mut p = n.0.clone();
+        loop {
+            if nodes.iter().any(|m| m.0 == p && m.1 == "SettingsButtonV2") {
+                break p;
+            }
+            match p.rsplit_once('.') {
+                Some((parent, _)) => p = parent.to_string(),
+                None => break p,
+            }
+        }
+    });
+    match latency_root {
+        Some(root) => nodes.into_iter().filter(|n| !(n.0 == root || n.0.starts_with(&format!("{root}.")))).collect(),
+        None => nodes,
+    }
 }
 
 /// The nodes only the oracle has, the nodes only this panel has, and the paths both have with a different type or text, restricted to
@@ -163,7 +179,7 @@ fn the_settled_panel_has_the_oracles_nodes() {
 /// The oracle freezes sections that are off screen, so each is compared in a run that scrolled to it (the click).
 const SECTION_BUTTONS: [(usize, f64); 6] = [(2, 161.71875), (3, 226.40625), (4, 291.09375), (5, 349.3125), (6, 407.53125), (7, 472.21875)];
 
-/// PROVEN: after scrolling to it, a section's nodes are the oracle's (path, type and text), for every section after the first two (Maintenance is not built).
+/// PROVEN: after scrolling to it, a section's nodes are the oracle's (path, type and text), for every section after the first two (Maintenance is compared in the settled panel above).
 #[test]
 fn each_section_has_the_oracles_nodes_once_scrolled_to() {
     for (i, y) in SECTION_BUTTONS {
@@ -235,8 +251,9 @@ fn escape_goes_back_one_step() {
     assert!(!s.panel.is_visible(&s.tree));
 }
 
-/// Settings osu-rs has no feature for are not in the panel at all, with osu-rs's own items too: no Tablet, no disabled rows, no Maintenance
-/// section, and the search never finds them. The key overlay (wired now, on by default) is there.
+/// Settings osu-rs has no feature for are not in the panel at all, with osu-rs's own items too: no Tablet, no disabled rows,
+/// and the search never finds them. The Maintenance section is built now (2026-12-09 decision) and the search finds it; the key
+/// overlay (wired now, on by default) is there.
 #[test]
 fn settings_without_a_feature_are_not_in_the_panel() {
     let assets = root().join(".assets/lazer");
@@ -249,19 +266,20 @@ fn settings_without_a_feature_are_not_in_the_panel() {
     s.run(3000.0);
     let nodes: Vec<serde_json::Value> = s.dump().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
     let words: std::collections::HashSet<&str> = nodes.iter().filter_map(|n| n["text"].as_str()).flat_map(|t| t.split_whitespace()).collect();
-    for gone in ["Tablet", "Maintenance", "Parallax", "Threading", "Storyboard", "Leaderboard", "Rename...", "Export"] {
+    for gone in ["Tablet", "Parallax", "Threading", "Storyboard", "Leaderboard", "Sensitivity", "Rename...", "Export"] {
         assert!(!words.contains(gone), "{gone} is still in the panel");
     }
-    for kept in ["Language", "Installation", "Gameplay", "Graphics", "overlay", "lighting"] {
+    for kept in ["Language", "Installation", "Gameplay", "Graphics", "Maintenance", "overlay", "lighting"] {
         assert!(words.contains(kept), "{kept} is not in the panel");
     }
-    assert!(nodes.iter().all(|n| !matches!(n["type"].as_str(), Some("TabletAreaSelection" | "QuickActionSettings" | "OracleMaintenanceSection" | "RenameSkinButton"))));
+    assert!(nodes.iter().all(|n| !matches!(n["type"].as_str(), Some("TabletAreaSelection" | "QuickActionSettings" | "RenameSkinButton"))));
+    assert!(nodes.iter().any(|n| n["type"] == "OracleMaintenanceSection"), "the Maintenance section is built");
     for key in ["key_overlay", "show_unicode", "cursor_rotation", "snaking_in"] {
         assert!(!s.panel.model.flag(key).disabled.get(), "{key}");
     }
     assert!(s.panel.model.flag("key_overlay").get(), "the key overlay is on by default");
     // the search does not find a removed item
-    for (word, found) in [("tablet", false), ("maintenance", false), ("parallax", false), ("overlay", true)] {
+    for (word, found) in [("tablet", false), ("maintenance", true), ("parallax", false), ("overlay", true)] {
         s.panel.type_text(&mut s.tree, word);
         s.step(3500.0);
         s.step(4000.0);

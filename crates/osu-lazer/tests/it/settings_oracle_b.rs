@@ -27,14 +27,19 @@ fn golden() -> Option<serde_json::Value> {
 /// All texts of the built panel (the oracle's own model values) joined in dump order, for the caption checks: a caption is split
 /// into one text node per word, so it is looked up in the joined blob, not in a set of whole texts.
 fn panel_texts() -> Option<String> {
+    panel_texts_with(false)
+}
+
+fn panel_texts_with(app_extras: bool) -> Option<String> {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
         skipped!(".assets/lazer has no fonts");
         return None;
     }
-    let mut s = SettingsSlice::new(
+    let mut s = SettingsSlice::with_app_extras(
         SliceConfig { width: 1920, height: 1080, snapshot_times: vec![3000.0], assets, script: serde_json::Value::Null },
         oracle_model(),
+        app_extras,
     );
     s.run(3000.0);
     Some(
@@ -163,14 +168,24 @@ fn settings_b_rows_match_the_oracle() {
                             assert!(!has(&texts, t), "{t} is not built");
                         }
                     }
-                    // Quick Actions and Maintenance: no control is built for them (their features are not in this client), so
-                    // none of their texts is in the panel. Distinctive texts only (some items are plain words like "General").
-                    "quick_actions" | "maintenance" => {
+                    // Quick Actions: no control is built for them (their features are not in this client), so
+                    // none of their texts is in the panel. Distinctive texts only (some items are plain words).
+                    "quick_actions" => {
                         assert!(!has(&texts, caption), "{caption} is not built");
                         for t in &items {
-                            if t.contains("ALL") || t.contains("...") || t.contains("Restore all") {
+                            if t.contains("...") {
                                 assert!(!has(&texts, t), "{t} is not built");
                             }
+                        }
+                    }
+                    // Maintenance (2026-12-09 decision): the section is built with every header and button text
+                    // of lazer’s, each acting only on osu-rs’s own saved/imported data (see
+                    // `osu_app::maintenance`). The General section's two buttons are built disabled (no file
+                    // selector or latency certifier in this client), as the oracle's panel draws its one.
+                    "maintenance" => {
+                        assert!(has(&texts, caption), "{caption} header is in the panel");
+                        for t in &items {
+                            assert!(has(&texts, t), "{t} is in the panel");
                         }
                     }
                     other => panic!("unexpected buttons {other}"),
@@ -218,7 +233,7 @@ fn key_binding_rows_match_the_oracle() {
         .collect();
     assert_eq!(ours, theirs, "the key configuration rows (section, subsection, name, readable bindings)");
 
-    // The hit keys' keyboard defaults: lazer's first binding of LeftButton/RightButton (Z/X) is the model's default key.
+    // The hit keys' keyboard defaults: lazer’s first binding of LeftButton/RightButton (Z/X) is the model’s default key.
     // (Lazer's rows also bind the mouse buttons M1/M2; the hit key rows here show and rebind the keyboard key only.)
     let rows = g["key_bindings"].as_array().expect("key_bindings");
     for (action, key) in [("LeftButton", &model.default_keys().0), ("RightButton", &model.default_keys().1)] {
@@ -227,4 +242,34 @@ fn key_binding_rows_match_the_oracle() {
         assert_eq!(r["subsection"].as_str(), Some(""));
         assert_eq!(r["bindings"][0].as_str(), Some(readable_key(&key.label).as_str()), "{action} default keyboard binding");
     }
+}
+
+/// Exclusive audio mode (`docs/PORT-CHECKLIST.md`): what can be proven against the oracle is exactly this —
+/// lazer has NO exclusive-mode setting (no row of the golden mentions exclusive mode; its only WASAPI switch
+/// is the legacy-audio box, `!FrameworkSetting.AudioUseExperimentalWasapi` with the game default true, proven
+/// in `settings_b_rows_match_the_oracle`), and the oracle-model panel (no app extras, as the oracle's own
+/// host builds it) shows no such row either. Ours is an app-extras extra: built only with `app_extras`, off
+/// by default in the model (the wiring to the app's setting and to the play's exclusive output is tested in
+/// osu-app's `lazer_settings` tests).
+#[test]
+fn exclusive_audio_mode_is_an_osu_rs_extra_not_a_lazer_setting() {
+    let Some(g) = golden() else { return };
+    let rows = g["settings"].as_array().expect("settings");
+    for row in rows {
+        let dump = row.to_string().to_lowercase();
+        assert!(!dump.contains("exclusive"), "lazer has no exclusive-audio row: {row}");
+    }
+    let legacy = rows.iter().find(|r| r["id"] == "legacy_audio").expect("the legacy WASAPI row");
+    assert_eq!(legacy["caption"], "Use legacy audio mode");
+    assert_eq!(legacy["default"], false, "the legacy box is off: experimental WASAPI is the default");
+    assert_eq!(legacy["experimental_wasapi_default"], true);
+
+    let model = oracle_model();
+    assert!(!model.exclusive_audio.get(), "ours is off by default");
+    assert!(!model.exclusive_audio.default_value(), "off is also the revert default");
+
+    let Some(without) = panel_texts_with(false) else { return };
+    assert!(!has(&without, "Exclusive audio mode"), "the oracle-model panel has no exclusive row");
+    let Some(with) = panel_texts_with(true) else { return };
+    assert!(has(&with, "Exclusive audio mode"), "the app panel shows osu-rs's own row");
 }

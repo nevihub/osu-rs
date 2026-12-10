@@ -91,7 +91,7 @@ fn pixels_match_the_oracle() {
     const SECTION: &str = "0.0.3.0.0.0.0.0.0.1.0";
     // The panel leaves out what osu-rs has no feature for, so below the General title everything sits higher than lazer's (Quick Actions and the
     // language dropdown are not built, the "Open osu! folder" button draws random triangles): those rows are compared by their nodes
-    // (`settings_slice`), not by pixels. The sidebar is compared down to its Graphics button (the Maintenance button is not built).
+    // (`settings_slice`), not by pixels. The sidebar region reaches into its Maintenance button (built now).
     check_pixels(&[
         ("sidebar", "@rect:0,0,239,500"),
         ("header", "@rect:239,0,802,138"),

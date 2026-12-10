@@ -1748,24 +1748,6 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
         self.renderer = Some(host);
     }
 
-    /// Whether the menu's preview holds the sound engine (it does not between `release_audio` and the menu's return).
-    pub(crate) fn audio_held(&self) -> bool {
-        self.preview.engine.is_some()
-    }
-
-    /// The play did not start: the preview takes the engine again and plays the selection.
-    pub(crate) fn resume_audio(&mut self, kit: &Kit) {
-        self.preview.resume(kit.audio.clone());
-        if let Some(d) = self.list.menu.selection() {
-            self.preview.selected(d, true);
-        }
-    }
-
-    /// Lets go of the sound engine (a play is about to replace it; an exclusive device cannot be opened twice).
-    pub(crate) fn release_audio(&mut self) {
-        self.preview.suspend();
-    }
-
     /// Gives the window and renderer to the play: the music preview stops and lets go of the sound device.
     pub(crate) fn detach(&mut self) -> Option<(Arc<Window>, Renderer)> {
         self.comparisons = None;
@@ -1880,8 +1862,13 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
                 }
             }
             HostEvent::ModsClosed => {}
-            // the preset column added or deleted one of osu-rs's own presets
-            HostEvent::PresetsChanged(own) => crate::mod_presets::save_own(&own),
+            // the preset column added or deleted one of osu-rs's own presets (applied to the file as a
+            // delta, so presets Maintenance restored or deleted under the open column are kept)
+            HostEvent::PresetsChanged(own) => {
+                if let Err(e) = crate::mod_presets::save_own(&own) {
+                    self.screens.notice = Some(crate::notice::Notice::new(format!("Could not save the mod presets: {e}")));
+                }
+            }
             // the collection dropdown's selection changed or a missing saved collection fell back to "All beatmaps"
             HostEvent::CollectionFilterChanged(id) => {
                 crate::settings::update(|s| s.song_select_collection_filter = id);
@@ -2618,6 +2605,11 @@ impl<'r, 's, 'a> MenuApp<'r, 's, 'a> {
             WindowEvent::KeyboardInput { event, .. } if self.main_active() => self.main_key(&event),
             WindowEvent::MouseInput { state, button, .. } if self.lazer_on() => {
                 let down = state == ElementState::Pressed;
+                // the window-level left-button state (the window owner records it too; this keeps
+                // direct/unit paths in step): a captured release aborts a dialog hold against it
+                if button == MouseButton::Left {
+                    crate::hub::with(|h| h.mouse_left_down = down);
+                }
                 if self.list.menu.overlay_open() {
                     // the stable mods overlay takes the clicks
                     if down && button == MouseButton::Left {
@@ -2680,14 +2672,6 @@ impl MenuApp<'_, '_, '_> {
         if let Some(e) = &self.preview.engine {
             self.fountain_audio.load_for_skin(e, s.skin.as_deref());
         }
-    }
-}
-
-impl Preview {
-    fn set_volumes(&mut self, master: f32, music: f32) {
-        self.settings.master = master;
-        self.settings.music = music;
-        self.apply_volumes();
     }
 }
 

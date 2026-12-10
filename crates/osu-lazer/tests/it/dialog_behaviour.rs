@@ -100,6 +100,61 @@ fn dragging_off_the_dangerous_button_aborts_and_coming_back_resumes() {
     assert!((at - back - 500.0).abs() < 40.0, "confirmed {} ms after coming back", at - back);
 }
 
+/// The captured-release path (the bug this guards): the player presses the dangerous button, then lets
+/// go — but the `MouseUp` never reaches this tree because an overlay above it (the notification panel)
+/// captured it, or the window lost focus and the release happened elsewhere. The host aborts the hold
+/// against the window's real button/focus state (`DialogOverlay::abort_current_danger_holds`, which is
+/// what `osu-app`'s frames call): past the 500 ms the hold must not fire, coming back over the button
+/// while still holding must not resume it, and a fresh press still confirms.
+#[test]
+fn a_release_captured_by_another_overlay_aborts_the_hold() {
+    let Some(mut s) = slice(false) else { return };
+    let mut t = 0.0;
+    run_to(&mut s, &mut t, 1000.0);
+    let on = button_centre(&s, 0);
+    frame(&mut s, &mut t, vec![Input::MouseMove(on)]);
+    frame(&mut s, &mut t, vec![Input::MouseButton(MouseButton::Left, true)]);
+    let down = t;
+    run_to(&mut s, &mut t, down + 200.0);
+    assert!(s.overlay.danger_hold_active(), "the hold is running");
+    // the release is captured outside this tree: the host aborts it (as its frame does on the window's
+    // real state) instead of delivering a MouseUp here
+    s.overlay.abort_current_danger_holds(t);
+    assert!(!s.overlay.danger_hold_active(), "the captured release aborts the hold");
+    run_to(&mut s, &mut t, down + 1500.0);
+    assert!(answers(&s).is_empty(), "a hold whose release was captured must not confirm after the player let go");
+    // back over the button, button still (physically) down: the abort forgot the press, so no resume
+    frame(&mut s, &mut t, vec![Input::MouseMove(on)]);
+    let hover_end = t + 700.0;
+    run_to(&mut s, &mut t, hover_end);
+    assert!(answers(&s).is_empty(), "hover after an abort must not resume the hold");
+    // a fresh press holds and confirms as before
+    frame(&mut s, &mut t, vec![Input::MouseButton(MouseButton::Left, false)]);
+    frame(&mut s, &mut t, vec![Input::MouseButton(MouseButton::Left, true)]);
+    let down2 = t;
+    run_to(&mut s, &mut t, down2 + 700.0);
+    assert_eq!(answers(&s), vec![Answer::Confirmed], "a fresh press still confirms");
+}
+
+/// Hiding the dialog mid-hold (Escape, a click outside, the panel closing) aborts the hold: it must not
+/// complete behind the pop-out and fire the destructive action.
+#[test]
+fn hiding_the_dialog_mid_hold_never_confirms() {
+    let Some(mut s) = slice(false) else { return };
+    let mut t = 0.0;
+    run_to(&mut s, &mut t, 1000.0);
+    let on = button_centre(&s, 0);
+    frame(&mut s, &mut t, vec![Input::MouseMove(on)]);
+    frame(&mut s, &mut t, vec![Input::MouseButton(MouseButton::Left, true)]);
+    let down = t;
+    run_to(&mut s, &mut t, down + 200.0);
+    assert!(s.overlay.danger_hold_active(), "the hold is running");
+    frame(&mut s, &mut t, vec![Input::Key(Key::ESCAPE, true), Input::Key(Key::ESCAPE, false)]);
+    assert!(!s.overlay.is_visible(), "Escape hides the overlay");
+    run_to(&mut s, &mut t, down + 1500.0);
+    assert!(answers(&s).is_empty(), "a hold hidden mid-way must not confirm");
+}
+
 /// A hover without a press (mouseDown false) begins nothing.
 #[test]
 fn hovering_the_dangerous_button_without_a_press_does_nothing() {

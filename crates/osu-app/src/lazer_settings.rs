@@ -11,10 +11,13 @@
 
 use crate::sounds::AudioSettings;
 use crate::settings::{self, Controls, DisplayMode, FrameLimit, KeyBinding, Presentation, Settings};
+use osu_lazer::dialog::{add_dialog_overlay, mass_delete_content, DialogOverlay};
 use osu_lazer::hover::LastHoverPlayback;
+use osu_lazer::report::Pending;
+use osu_lazer::results::accuracy::Fixups;
 use osu_lazer::settings::form::SettingsGlyphs;
 use osu_lazer::settings::model::{KeyChoice, SettingChange, SettingsModel};
-use osu_lazer::settings::panel::{PanelEvent, PanelOptions, SettingsPanel};
+use osu_lazer::settings::panel::{MaintenanceKind, MaintenanceRestore, PanelEvent, PanelOptions, SettingsPanel};
 use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
@@ -528,6 +531,13 @@ pub struct LazerSettings {
     /// the samples the input manager reported and the panel's pop in and out, not played yet
     samples: Rc<RefCell<Vec<HostSample>>>,
     bank: crate::lazer_select::SampleBank,
+    /// lazer's `DialogOverlay` over the panel: the Maintenance mass-delete confirmations
+    /// (`MassDeleteConfirmationDialog`) live here, above the settings (as in `OsuGame`).
+    dialogs: DialogOverlay,
+    fixups: Fixups,
+    /// kinds whose dangerous dialog was held to confirm, waiting to run this frame
+    maintenance_confirmed: Rc<RefCell<Vec<MaintenanceKind>>>,
+    trash_icon: Option<Texture>,
 }
 
 impl LazerSettings {
@@ -575,6 +585,10 @@ impl LazerSettings {
         );
         // lazer: OsuGameBase's `OsuTooltipContainer` (the hint tooltips of the settings), over the panel
         let tooltips = osu_lazer::tooltip::OsuTooltipContainer::new(&mut tree, content, None);
+        // lazer: the game's `DialogOverlay` sits above the settings overlay: the Maintenance
+        // `MassDeleteConfirmationDialog`s are pushed on it (`IDialogOverlay.Push`).
+        let dialogs = add_dialog_overlay(&mut tree, &mut input, content);
+        let trash_icon = osu_ui::icons::IconStore::load(assets).ok().and_then(|mut s| s.solid('\u{f1f8}'));
         LazerSettings {
             tree,
             input,
@@ -601,6 +615,10 @@ impl LazerSettings {
             changed_since_release: false,
             samples,
             bank: crate::lazer_select::SampleBank::new(Some(assets.to_path_buf())),
+            dialogs,
+            fixups: Fixups::default(),
+            maintenance_confirmed: Rc::default(),
+            trash_icon,
         }
     }
 
@@ -627,6 +645,69 @@ impl LazerSettings {
         for (name, frequency) in self.panel.take_search_samples() {
             self.samples.borrow_mut().push(HostSample { name, frequency, volume: 1.0, balance: 0.0 });
         }
+    }
+
+    /// The dialog samples of one frame (pop in/out, the dangerous hold's ticks and select) join the queue
+    /// `play_samples` plays.
+    fn drain_dialog_samples(&mut self, p: &mut Pending) {
+        for s in p.0.drain(..).filter(|e| e.kind == "sample") {
+            let get = |k: &str| s.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
+            self.samples.borrow_mut().push(HostSample { name: s.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) });
+        }
+        let _ = self.dialogs.take_events();
+    }
+
+    /// lazer: `dialogOverlay.Push(new MassDeleteConfirmationDialog(deleteAction, content))`: the dialog over
+    /// the panel; `deleteAction` runs only after the dangerous button's hold completes (which keys never do,
+    /// by the 2026-12-09 decision), then through [`Self::run_confirmed_maintenance`].
+    fn show_maintenance_dialog(&mut self, kind: MaintenanceKind) {
+        // Delete ALL skins / scores do not ship (see `MaintenanceKind::shipped`): no dialog is ever shown
+        // for them, whatever asks — the button is disabled, the panel drops the event, and this refuses it.
+        if !kind.shipped() {
+            crate::diag_warn!("maintenance: refused a dialog for a bulk delete that is disabled ({kind:?})");
+            return;
+        }
+        let queue = self.maintenance_confirmed.clone();
+        let content = mass_delete_content(self.trash_icon.clone(), kind.delete_body(), Box::new(move |_, _| queue.borrow_mut().push(kind)));
+        let dialog = self.dialogs.create_dialog(&mut self.tree, &mut self.input, content, LastHoverPlayback::default(), &self.fixups);
+        self.dialogs.push(&dialog);
+    }
+
+    /// Runs the deletions whose dialogs were confirmed since the last frame (a hold completing in a frame
+    /// whose delete then runs in that same frame, as lazer’s action runs on the hold’s completion).
+    fn run_confirmed_maintenance(&mut self) {
+        let confirmed: Vec<MaintenanceKind> = std::mem::take(&mut *self.maintenance_confirmed.borrow_mut());
+        for kind in confirmed {
+            // a kind that does not ship never runs, even if a dialog somehow confirmed it
+            // (`maintenance::run_delete` refuses it again at the dispatch)
+            if !kind.shipped() {
+                crate::diag_warn!("maintenance: refused to run a bulk delete that is disabled ({kind:?})");
+                continue;
+            }
+            match crate::maintenance::run_delete(kind) {
+                Ok((_, text)) => self.maintenance_toast(&text),
+                Err(e) => {
+                    crate::diag_warn!("maintenance: {e}");
+                    self.maintenance_toast(&e);
+                }
+            }
+        }
+    }
+
+    fn run_maintenance_restore(&mut self, kind: MaintenanceRestore) {
+        match crate::maintenance::run_restore(kind) {
+            Ok((_, text)) => self.maintenance_toast(&text),
+            Err(e) => {
+                crate::diag_warn!("maintenance: {e}");
+                self.maintenance_toast(&e);
+            }
+        }
+    }
+
+    /// The result toast of a maintenance action (lazer's completion notifications for collections, mod
+    /// presets, offsets and videos; the rest get the same toast in osu-rs's words).
+    fn maintenance_toast(&mut self, text: &str) {
+        crate::updater::post_tip(text, None, [self.size.x, self.size.y]);
     }
 
     /// Open (taking the input), not merely sliding away.
@@ -669,7 +750,27 @@ impl LazerSettings {
         self.panel.show_at_offset(&mut self.tree);
     }
 
+    /// Aborts a running dangerous hold (a captured `MouseUp`, focus loss, a modal overlay over the
+    /// dialog): the hold's progress fades, nothing is deleted, and this tree's idea of the button is
+    /// cleared with a synthetic release queued for the next input update.
+    fn abort_danger_holds(&mut self) {
+        if !self.dialogs.danger_hold_active() {
+            return;
+        }
+        let t = self.tree.clock_time(ClockId(0));
+        self.dialogs.abort_current_danger_holds(t);
+        self.mouse_down = false;
+        self.inputs.push(Input::MouseButton(MouseButton::Left, false));
+    }
+
     pub fn close(&mut self) {
+        self.abort_danger_holds();
+        if self.dialogs.is_visible() {
+            // the panel closing dismisses a maintenance dialog with it (its cancel button, no deletion)
+            let mut p = Pending::default();
+            self.dialogs.hide(&mut self.tree, &mut self.input, &mut p);
+            self.drain_dialog_samples(&mut p);
+        }
         self.panel.hide(&mut self.tree);
     }
 
@@ -780,12 +881,17 @@ impl LazerSettings {
 
     /// A press outside the panel closes it (lazer: the dismiss container); it does not reach the screen below.
     pub fn mouse_button(&mut self, b: MouseButton, down: bool, at: [f32; 2]) {
-        if down && b == MouseButton::Left && !self.panel.contains(&self.tree, v2(at[0], at[1])) {
+        // while a maintenance dialog is up it takes the clicks (a press and release outside it dismisses
+        // the dialog by the overlay's own rule); the panel does not close underneath it
+        if down && b == MouseButton::Left && !self.dialogs.is_visible() && !self.panel.contains(&self.tree, v2(at[0], at[1])) {
             self.close();
             return;
         }
         if b == MouseButton::Left {
             self.mouse_down = down;
+            // keep the window-level state in step on this path too (the window owner records it from
+            // the raw event; a release routed here is a release the player made)
+            crate::hub::with(|h| h.mouse_left_down = down);
         }
         self.inputs.push(Input::MouseButton(b, down));
     }
@@ -797,6 +903,16 @@ impl LazerSettings {
     /// A key went down (`text` is what it types; `chord`: another modifier than the key's own is held). A key row that waits takes the key
     /// as the hit key (lazer: `KeyBindingRow.OnKeyDown`); Escape goes back one step; Backspace and typed text go to the search box.
     pub fn key_down(&mut self, code: KeyCode, text: Option<&str>, ctrl: bool, chord: bool) {
+        // a maintenance dialog takes every key while it is shown (lazer: `BlockNonPositionalInput`):
+        // Escape goes back, Enter/Space and the number keys never press its dangerous button
+        if self.dialogs.is_visible() {
+            if let Some(k) = crate::lazer_menu::ui_key(code) {
+                let mut p = Pending::default();
+                self.dialogs.key_down(&mut self.tree, &mut p, k);
+                self.drain_dialog_samples(&mut p);
+            }
+            return;
+        }
         if self.panel.keys.is_listening() {
             if code == KeyCode::Escape {
                 self.panel.keys.cancel();
@@ -865,7 +981,26 @@ impl LazerSettings {
         if self.panel.update_after_children(&mut self.tree, dt) {
             self.tree.update();
         }
+        // The real event path for a hold's release: overlays above the settings (the notification panel
+        // first) capture `MouseUp`s, so this tree may never learn the button came up — the hold would run
+        // on and delete. Abort against the window's own state instead (recorded by the window owner
+        // before routing): button physically up, window unfocused, or a modal overlay (notification
+        // panel, beatmap listing) now covering the dialog. Checked before the dialogs tick this frame,
+        // so a captured release can never be the frame the hold completes in.
+        if self.dialogs.danger_hold_active()
+            && (!crate::hub::physical_left_down() || !crate::hub::window_focused() || crate::updater::panel_visible() || crate::lazer_listing::is_open())
+        {
+            self.abort_danger_holds();
+        }
+        {
+            let mut p = Pending::default();
+            self.dialogs.update(&mut self.tree, &mut self.input, &mut p);
+            self.drain_dialog_samples(&mut p);
+            self.fixups.update(&mut self.tree);
+            self.tree.update();
+        }
         self.apply_changes();
+        self.run_confirmed_maintenance();
         self.apply_pending_skins();
         self.apply_pending_devices();
         for e in self.panel.take_events() {
@@ -880,6 +1015,11 @@ impl LazerSettings {
                 // osu-rs extra: the window thread opens the browser window at its next event (it owns the game window)
                 PanelEvent::BrowseSkins => crate::skin_browser::request(),
                 PanelEvent::ClearDownloads => crate::skin_browser::request_clear(),
+                // lazer: BeatmapSettings/SkinSettings/ScoreSettings/... push a MassDeleteConfirmationDialog;
+                // the deletion runs only when its dangerous button is held to confirm (see `run_confirmed_maintenance`)
+                PanelEvent::MaintenanceDelete(kind) => self.show_maintenance_dialog(kind),
+                // lazer: the restore buttons run at once, with no dialog
+                PanelEvent::MaintenanceRestore(kind) => self.run_maintenance_restore(kind),
                 PanelEvent::CloseRequested => self.close(),
             }
         }
@@ -1147,6 +1287,12 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
                 h.pointer = p;
                 l.mouse_move(p);
                 true
+            }
+            WindowEvent::Focused(false) => {
+                // alt-tab (or a click into another window) while a dialog hold runs: the release may
+                // happen outside this window and never arrive, so abort now (the frame check would too)
+                l.abort_danger_holds();
+                false
             }
             WindowEvent::CursorLeft { .. } => {
                 l.mouse_leave();
@@ -1505,6 +1651,26 @@ mod tests {
     }
 
     /// A slider at its default shows no revert button: the `float` settings compare as floats.
+    /// Exclusive audio mode is osu-rs's own extra (lazer's panel has no such row: its WASAPI switch is the
+    /// legacy-audio box, proven in `settings_oracle_b.rs`): off by default, the overlay's box writes the
+    /// setting, and the setting turns the play's exclusive output on.
+    #[test]
+    fn exclusive_audio_mode_is_off_and_writes_through() {
+        let mut s = Settings::default();
+        assert!(!s.exclusive_audio, "off by default");
+        let (m, skins, frames) = model_for(&s);
+        assert!(!m.exclusive_audio.get() && !m.exclusive_audio.default_value(), "the box starts off, at its default");
+        apply_change(&mut s, &SettingChange::ExclusiveAudio(true), &skins, &frames);
+        assert!(s.exclusive_audio, "the box writes the setting");
+        let mut args = crate::args::parse(std::iter::empty::<String>()).unwrap();
+        s.apply_to_args(&mut args);
+        assert!(args.exclusive_in_play, "the play then switches to exclusive output");
+        // and the model shows a saved on again, without reporting a change
+        let (m2, _, _) = model_for(&s);
+        assert!(m2.exclusive_audio.get());
+        assert!(m2.take_changes().is_empty());
+    }
+
     #[test]
     fn a_float_slider_at_its_default_is_default() {
         let s = Settings { positional: Some(0.2), menu_cursor_size: 1.0, hold_delay: 200.0, ..Settings::default() };

@@ -14,6 +14,14 @@ use std::time::Instant;
 pub struct Hub {
     /// The pointer in window pixels.
     pub pointer: [f32; 2],
+    /// The left mouse button's real (window-level) state, recorded by the window owner from every
+    /// `MouseInput` before any overlay is offered the event. Overlays route to separate trees, so a
+    /// release captured by the notification panel, a toast or the toolbar never reaches the tree whose
+    /// hold it should abort; this is the state that tree's host checks instead (see `physical_left_down`).
+    pub mouse_left_down: bool,
+    /// Whether the window has keyboard focus (recorded the same way). A release outside the window
+    /// (alt-tab while held) may never arrive as an event at all; focus loss is the abort signal then.
+    pub window_focused: bool,
     pub overlay: StatsOverlay,
     pub options: Options,
     /// Presentation=Lazer: lazer's settings overlay in place of `options` (built the first time it is asked for).
@@ -53,7 +61,7 @@ pub fn since_start_ms() -> f64 {
 }
 
 thread_local! {
-    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, pending_skin_names: None, lazer_listing: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
+    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], mouse_left_down: false, window_focused: true, overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, pending_skin_names: None, lazer_listing: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
 }
 
 /// Runs `f` on the hub (one per thread: the window thread uses it).
@@ -64,6 +72,17 @@ pub fn with<R>(f: impl FnOnce(&mut Hub) -> R) -> R {
 /// The pointer in window pixels (`[-1, -1]` before it has moved over the window).
 pub fn pointer() -> [f32; 2] {
     with(|h| h.pointer)
+}
+
+/// The left mouse button's real state at the window, whether or not an overlay captured the press or the
+/// release (see [`Hub::mouse_left_down`]).
+pub fn physical_left_down() -> bool {
+    with(|h| h.mouse_left_down)
+}
+
+/// Whether the window has keyboard focus.
+pub fn window_focused() -> bool {
+    with(|h| h.window_focused)
 }
 
 fn gpu_timing_env() -> bool {

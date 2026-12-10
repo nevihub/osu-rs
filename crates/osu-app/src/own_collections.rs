@@ -48,10 +48,12 @@ pub fn load_deleted_from(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Writes osu-rs's own collections and the deleted IDs to `path`.
-pub fn save_all_to(path: &Path, collections: &[CollectionInfo], deleted: &[String]) {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+/// Writes collections and deleted IDs atomically, reporting a failed write.
+fn save_all_to_result(path: &Path, collections: &[CollectionInfo], deleted: &[String]) -> Result<(), String> {
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     let v = serde_json::json!({
         "collections": collections.iter().map(|c| serde_json::json!({"id": c.id, "name": c.name, "md5s": c.md5s})).collect::<Vec<_>>(),
@@ -59,16 +61,29 @@ pub fn save_all_to(path: &Path, collections: &[CollectionInfo], deleted: &[Strin
     });
     // through a temporary file, so a failed write (a full disk) leaves the old file whole
     let tmp = path.with_extension("json.tmp");
-    if let Err(e) = std::fs::write(&tmp, v.to_string()).and_then(|()| std::fs::rename(&tmp, path)) {
+    std::fs::write(&tmp, v.to_string()).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
+        format!("cannot write {}: {e}", path.display())
+    })
+}
+
+/// Writes osu-rs's own collections and deleted IDs to `path`.
+pub fn save_all_to(path: &Path, collections: &[CollectionInfo], deleted: &[String]) {
+    if let Err(e) = save_all_to_result(path, collections, deleted) {
         crate::diag_warn!("own collections: {e}");
     }
 }
 
+/// Writes osu-rs's own collections while keeping IDs hidden by the manage dialog.
+pub fn save_own_to_result(path: &Path, collections: &[CollectionInfo]) -> Result<(), String> {
+    save_all_to_result(path, collections, &load_deleted_from(path))
+}
+
 /// Writes osu-rs's own collections to `path`, keeping the deleted IDs already in the file.
 pub fn save_own_to(path: &Path, collections: &[CollectionInfo]) {
-    let deleted = load_deleted_from(path);
-    save_all_to(path, collections, &deleted);
+    if let Err(e) = save_own_to_result(path, collections) {
+        crate::diag_warn!("own collections: {e}");
+    }
 }
 
 /// osu-rs's own collections.

@@ -65,6 +65,7 @@ pub mod menu_images;
 pub mod menu_screen;
 pub mod music_gate;
 pub mod loader;
+pub mod maintenance;
 pub mod notice;
 pub mod skin_browser;
 pub mod startup_tips;

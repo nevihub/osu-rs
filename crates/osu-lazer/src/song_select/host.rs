@@ -377,6 +377,18 @@ impl SongSelectHost {
         self.dialogs.push(&dialog);
     }
 
+    /// Whether a dangerous dialog hold is running: the host (osu-app) watches this against the window's real
+    /// button and focus state, because a release captured by an overlay above this screen (the notification
+    /// panel) never reaches this tree — without the abort it would fire the deletion after the player let go.
+    pub fn danger_hold_active(&self) -> bool {
+        self.dialogs.danger_hold_active()
+    }
+
+    /// Aborts the current dialog's dangerous holds at `now` (see `DialogOverlay::abort_current_danger_holds`).
+    pub fn abort_danger_holds(&mut self, now: f64) {
+        self.dialogs.abort_current_danger_holds(now);
+    }
+
     pub fn size(&self) -> [f32; 2] {
         [self.size.x, self.size.y]
     }

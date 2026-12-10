@@ -571,6 +571,8 @@ pub struct LazerSelect {
     stars_seen: Option<StarsSeen>,
     /// Local edits to preserve until the background Realm read is available.
     own_presets_while_loading: Option<Vec<osu_lazer::mod_select::presets::ModPreset>>,
+    /// the own presets file's external-change version (Maintenance) the column was last fed from
+    presets_seen_version: u64,
     /// the score store's version the carousel's local ranks were last fed from
     ranks_seen: u64,
 }
@@ -652,6 +654,7 @@ impl LazerSelect {
             stars_shown: std::collections::HashSet::new(),
             stars_seen: None,
             own_presets_while_loading: Some(crate::mod_presets::without_fun_mods(crate::mod_presets::load_own())),
+            presets_seen_version: crate::mod_presets::own_version(),
             ranks_seen: 0,
         };
         s.refresh_local_ranks();
@@ -661,6 +664,7 @@ impl LazerSelect {
         s.refresh_lazer_presets();
         if let Some(own) = &s.own_presets_while_loading {
             s.host.set_presets(own.clone());
+            crate::mod_presets::note_synced(own);
         }
         let map = s.mods_map();
         s.host.prepare_mods(map);
@@ -817,9 +821,35 @@ impl LazerSelect {
         if let Some(lazer) = crate::mod_presets::cached_lazer()
             && let Some(mut own) = self.own_presets_while_loading.take()
         {
+            crate::mod_presets::note_synced(&own);
             own.extend_from_slice(lazer);
             self.host.set_presets(own);
         }
+    }
+
+    /// Maintenance deleted or restored osu-rs's own presets behind this screen: re-read the file and feed
+    /// the column the fresh list (while the mod select is closed; while it is open the list stays and
+    /// `mod_presets::save_own` applies the player's edits to the new file as a delta, so nothing is lost).
+    fn refresh_own_presets(&mut self) {
+        let version = crate::mod_presets::own_version();
+        if version == self.presets_seen_version {
+            return;
+        }
+        if self.host.mods_open() {
+            return;
+        }
+        self.presets_seen_version = version;
+        let own = crate::mod_presets::without_fun_mods(crate::mod_presets::load_own());
+        if let Some(lazer) = crate::mod_presets::cached_lazer() {
+            self.own_presets_while_loading = None;
+            let mut merged = own.clone();
+            merged.extend_from_slice(lazer);
+            self.host.set_presets(merged);
+        } else {
+            self.own_presets_while_loading = Some(own.clone());
+            self.host.set_presets(own.clone());
+        }
+        crate::mod_presets::note_synced(&own);
     }
 
     /// Opens lazer's mod select with the mods the practice `options` stand for.
@@ -828,6 +858,7 @@ impl LazerSelect {
             return;
         }
         crate::mod_presets::warm_up();
+        self.refresh_own_presets();
         self.refresh_lazer_presets();
         let mods = crate::lazer_mods::mods_from_options(options);
         let map = self.mods_map();
@@ -930,10 +961,20 @@ impl LazerSelect {
     /// plays), the picture's cross-fade. Returns what the app has to do.
     pub fn frame(&mut self, track_ms: Option<f64>, host: &mut Renderer) -> Vec<HostEvent> {
         let (now, dt) = self.lap();
+        self.refresh_own_presets();
         self.follow_settings();
         // a play was saved, scores were cleared or lazer's were imported since the ranks were fed: refilter with them
         if crate::scores::version() != self.ranks_seen {
             self.refresh_local_ranks();
+        }
+        // a dangerous dialog hold (delete a score, clear a difficulty's scores) aborts against the
+        // window's real state, checked before the host ticks its dialogs this frame: a `MouseUp`
+        // captured by the notification panel (or a release outside the window after focus loss) never
+        // reaches the host's tree, and the hold must not complete after the player let go
+        if self.host.danger_hold_active()
+            && (!crate::hub::physical_left_down() || !crate::hub::window_focused() || crate::updater::panel_visible())
+        {
+            self.host.abort_danger_holds(now);
         }
         self.host.screen.model.true_random = crate::settings::true_random();
         self.host.menu_cursor_size = crate::settings::menu_cursor_size();
