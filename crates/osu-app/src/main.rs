@@ -30,6 +30,9 @@ fn main() -> ExitCode {
         }
     };
     let result = run(args);
+    // No path out of `run` may leave the GPU prewarm thread inside driver initialisation while the
+    // process exits: its native destructors then race that thread and crash intermittently.
+    osu_render::Renderer::prewarm_wait();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
@@ -48,6 +51,12 @@ fn run(mut args: args::Args) -> Result<(), String> {
     }
     #[cfg(windows)]
     osu_library::clean_abandoned_realm_copies();
+    // A start that opens a window proves the event loop can be made before any background work starts
+    // (first-launch download, GPU prewarm, library threads): a missing window library then fails here,
+    // with nothing running yet, instead of leaving those threads to be abandoned at process exit.
+    if !(args.list_only || args.offscreen()) {
+        osu_app::event_loop::give_back(osu_app::event_loop::take()?);
+    }
     // A start that opens a window arms the crash guard before the GPU is touched: a marker from a start that never
     // reached its first frame makes Auto use DX12.
     // Every clean way out of this start below (a loader error for bad search words, a cancelled

@@ -350,6 +350,9 @@ impl Renderer {
             .ok();
     }
 
+    /// Joins a still-running prewarm thread: exiting mid driver init races the drivers' destructors (T480s, 2026-12-11).
+    pub fn prewarm_wait() { drop(take_warm()); }
+
     pub async fn new_for_window(window: Arc<winit::window::Window>, cfg: RenderConfig) -> Result<Self, RenderError> {
         let mut trace = Trace::new();
         let size = window.inner_size();
