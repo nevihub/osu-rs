@@ -343,6 +343,37 @@ fn stable_loader_asks_for_the_load_then_hands_over() {
     crate::scores::import_lazer(Vec::new());
 }
 
+/// Stable's screen fade: when the fade-in begins the panels' wipe-in begins with them (offset a full
+/// wipe distance out, decaying as the list ticks), and the fade drops itself when it is done.
+#[test]
+fn the_stable_fade_begins_the_wipe_in_at_the_fade_in() {
+    let fx = fixture();
+    let args = crate::args::parse(std::iter::empty()).unwrap();
+    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Stable);
+    let now = Instant::now();
+    // Half-way through a menu -> song select fade: still the black hold, no wipe yet.
+    menu.stable_fade = Some(crate::app::stable_transition::StableFade::to_select(now - Duration::from_millis(300)));
+    menu.tick_stable_fade();
+    assert_eq!(menu.list.menu.wipe.offset(), 0.0, "no wipe during the black hold");
+    // At the fade-in the wipe begins, a full measured wipe distance out.
+    menu.stable_fade = Some(crate::app::stable_transition::StableFade::to_select(now - Duration::from_millis(500)));
+    menu.tick_stable_fade();
+    assert!((menu.list.menu.wipe.offset() - 900.0).abs() < 1.0, "got {}", menu.list.menu.wipe.offset());
+    // One wipe time constant (300 ms) of list ticks: 900 / e design px out (two steps: `update` clamps dt).
+    menu.list.menu.update(0.15);
+    menu.list.menu.update(0.15);
+    let v = menu.list.menu.wipe.offset();
+    assert!((v - 900.0 / std::f32::consts::E).abs() < 2.0, "after 300 ms: {v}");
+    // A fade past its end clears itself on the next tick.
+    menu.stable_fade = Some(crate::app::stable_transition::StableFade::to_select(now - Duration::from_millis(2_000)));
+    menu.tick_stable_fade();
+    assert!(menu.stable_fade.is_none(), "the finished fade drops itself");
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
+    crate::scores::import_lazer(Vec::new());
+}
+
 /// Watching the saved replay from the results: Esc on the replay's results and Quit from its pause both land on song select.
 // lazer: ReplayPlayer exits to the PlayerLoader (ValidForResume false), which exits to song select; ResultsScreen.OnBackButton exits to song select
 #[test]

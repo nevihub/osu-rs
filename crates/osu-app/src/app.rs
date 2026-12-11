@@ -3527,7 +3527,7 @@ fn scorable_after_restart(base: bool, rate: f64, start_rate: f64) -> bool {
     base && rate == start_rate
 }
 
-#[cfg(test)]
+pub(crate) mod stable_transition;
 #[cfg(test)]
 mod restart_tests;
 

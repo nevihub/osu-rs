@@ -10,7 +10,7 @@ mod stable_impl;
 pub use crate::pacing::pace_cap_of;
 pub use keys::{map_key, script_key};
 
-use crate::app::Kit;
+use crate::app::{stable_transition::StableFade, Kit};
 use crate::args::Args;
 use crate::menu_images::{self, MenuImages};
 use crate::lazer_menu::{self, intro_welcome_samples, LazerMenu, MenuAction, INTRO_TRACK_DELAY_MS, INTRO_TRACK_LEAD_MS};
@@ -471,6 +471,8 @@ pub(crate) struct MenuApp<'r, 's> {
     /// Solo was chosen at this time: the main menu fades out (a fade of the main menu, not a screen of its own).
     leaving: Option<Instant>,
     select_leaving: Option<Instant>,
+    /// Stable's screen-change fade (fade to black, hold, fade in), while it runs.
+    stable_fade: Option<StableFade>,
     pub(crate) outgoing_player: Option<crate::frame::OutgoingPlayer>,
     /// The ticket of the loader on show.
     loader: Option<Loading>,
@@ -597,6 +599,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             screens: ScreenFlow::new(base_mods),
             leaving: None,
             select_leaving: None,
+            stable_fade: None,
             outgoing_player: None,
             loader: None,
             stable_loader: None,
@@ -712,6 +715,7 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     // lazer: MainMenu.cs MainMenu.loadSongSelect / OnSuspending
     fn enter_select(&mut self) {
+        self.start_stable_fade(StableFade::to_select);
         Self::moved(self.screens.enter_song_select());
         self.leaving = (!crate::settings::fast_mode()).then(Instant::now);
         self.select_arrives(false);
@@ -728,6 +732,7 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     fn select_arrives(&mut self, resuming: bool) {
         self.select_leaving = None;
+        self.stable_select_arrives();
         if let Some(l) = self.lazer.as_mut() {
             l.transition(true, resuming, false);
         }
@@ -744,6 +749,7 @@ impl<'r, 's> MenuApp<'r, 's> {
     fn back_to_main(&mut self) {
         if self.screens.stable_main() && !self.lazer_on() {
             // The stable look's main menu: Esc from song select lands here (stable's Esc path).
+            self.start_stable_fade(StableFade::to_main_menu);
             Self::moved(self.screens.home());
             return;
         }
@@ -801,6 +807,8 @@ impl<'r, 's> MenuApp<'r, 's> {
         if self.screens.stable_main() || crate::settings::presentation() == crate::settings::Presentation::Stable {
             let title = self.lib.difficulty(launch.difficulty).map(|(s, d)| format!("{} - {} [{}]", s.artist, s.title, d.name)).unwrap_or_default();
             self.stable_loader = Some(crate::stable_main::StableLoader::new(Instant::now(), title));
+            // Stable shows no loading screen for a ready map: the panels wipe off (the loader shows only if the load outlasts it).
+            if !crate::settings::fast_mode() { self.list.menu.wipe.begin_out(); }
             self.flow_engine = self.preview.engine.clone();
             self.pending_offset = None;
             self.loader_md5.clear();
@@ -1719,30 +1727,6 @@ impl<'r, 's> MenuApp<'r, 's> {
         crate::hub::prebuild_overlays((w, h), toolbar, menu, host);
     }
 
-    /// Gives the stable menu its fonts, pictures and image slots (once per renderer).
-    fn set_up_stable_menu(&mut self, host: &mut Renderer, kit: &Kit) {
-        if !self.images.slots_reserved {
-            self.list.menu.clear_ui();
-            if let Some(u) = kit.ui.as_ref().and_then(|u| u.menu_ui()) {
-                self.list.menu.set_ui(u);
-            }
-            menu_images::reserve_slots(host, &mut self.list.menu);
-            self.images.slots_reserved = true;
-        }
-        crate::ui_assets::install_menu_pictures();
-    }
-
-    /// The player switched to Presentation=Stable with the menu up: loads the stable art and gives the menu its use.
-    pub(crate) fn load_stable_ui(&mut self, kit: &mut Kit) {
-        let Some(mut host) = self.renderer.take() else { return };
-        kit.ui = Some(crate::ui_assets::UiAssets::load(&mut host));
-        self.set_up_stable_menu(&mut host, kit);
-        if self.stable_ui.is_none() {
-            self.stable_ui = kit.ui.clone();
-        }
-        self.renderer = Some(host);
-    }
-
     /// Gives the window and renderer to the play: the music preview stops and lets go of the sound device.
     pub(crate) fn detach(&mut self) -> Option<(Arc<Window>, Renderer)> {
         self.comparisons = None;
@@ -1991,6 +1975,8 @@ impl<'r, 's> MenuApp<'r, 's> {
         for c in std::mem::take(&mut self.list.changes) {
             self.preview.selected(c.difficulty, c.set_changed);
         }
+        // Esc/Back on the stable list already flipped the flow to its main menu: fade the change.
+        if next == Build::MainMenu { self.start_stable_fade(StableFade::to_main_menu); }
         match next {
             Build::Nothing => {}
             other => self.exit = Some(other),
@@ -2247,6 +2233,8 @@ impl<'r, 's> MenuApp<'r, 's> {
             self.update_main();
         } else if self.flow_active() || self.stable_loader.is_some() {
             self.update_flow();
+            // The list does not tick behind the loader, but a running panels wipe-out must keep moving.
+            self.list.menu.wipe.advance(dt);
         } else if self.lazer_on() {
             self.update_lazer();
         } else {
@@ -2278,9 +2266,17 @@ impl<'r, 's> MenuApp<'r, 's> {
             }
             self.select_leaving = None;
         }
+        self.tick_stable_fade();
         let main_on = self.main_active();
-        let stable_on = self.stable_main_on();
+        // During a stable fade the outgoing screen draws until the fade-in begins, then the incoming
+        // one (the flow has already flipped; only the drawing lags, under the black overlay below).
+        let stable_on = match self.stable_fade.as_ref() {
+            Some(f) => f.draws_main_menu(Instant::now()),
+            None => self.stable_main_on(),
+        };
         let flow_on = self.flow_active();
+        // While the panels wipe off to a play, song select draws instead of the stable loader screen.
+        let wiping_out = self.stable_loader.as_ref().is_some_and(|l| !crate::settings::fast_mode() && l.elapsed_ms(Instant::now()) < osu_menu::WIPE_OUT_MS);
         let Some(host) = self.renderer.as_mut() else { return };
         // Minimised or hidden: nothing can be drawn.
         if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
@@ -2333,8 +2329,9 @@ impl<'r, 's> MenuApp<'r, 's> {
                 Some(ui) => crate::stable_main::draw(&mut self.scene, ui, &v, self.stable_bg, layout, self.stable_pulse, self.cursor, self.stable_cursor.as_ref()),
                 None => crate::stable_main::draw_background(&mut self.scene, &v, self.stable_bg, layout.open),
             }
-        } else if let Some(l) = self.stable_loader.as_ref() {
-            // the stable look's loading screen before the play
+        } else if let Some(l) = self.stable_loader.as_ref().filter(|_| !wiping_out) {
+            // the stable look's loading screen before the play (after the panels' wipe-out, while a
+            // slow load is still running; a ready map hands over at the wipe's end and never shows it)
             let v = crate::screens::View::new(w as f32, h as f32);
             let elapsed = l.elapsed_ms(Instant::now());
             match self.stable_ui.as_ref() {
@@ -2377,6 +2374,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             crate::hub::feed_audio(e, e.clock().now_ms(), 1.0, e.is_playing());
         }
         crate::hub::paint_host(&mut self.scene, host);
+        crate::app::stable_transition::paint_black(&mut self.scene, self.stable_fade.as_ref(), w as f32, h as f32);
         fl!("overlay paint");
         {
             let r = host;

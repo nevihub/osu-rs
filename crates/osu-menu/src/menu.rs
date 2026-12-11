@@ -152,6 +152,8 @@ pub struct Menu {
     rng: u64,
     /// The status line of the background scan of the stable Songs folder (see [`crate::scan_line`]).
     pub(crate) scan_note: Option<String>,
+    /// Stable's panel slide in and out (see [`crate::wipe`]).
+    pub wipe: crate::wipe::Wipe,
 }
 
 /// One row of the list, see [`Menu::list_rows`].
@@ -265,6 +267,7 @@ impl Menu {
             scores: None,
             rng: session_seed(),
             scan_note: None,
+            wipe: Default::default(),
         };
         m.refilter(true);
         m.reported = m.sel;
@@ -1017,7 +1020,7 @@ impl Menu {
         // A panel is only where it is drawn: its left edge bends with the row's height.
         let ry = lay.geo.list.y + lay.geo.gap + lay.row_y(row) - self.scroll;
         let mid = ry + lay.geo.panel_h / 2.0;
-        if x < g.panel_x(mid, matches!(row, Row::Set(_))) || cy - lay.row_y(row) > g.panel_h {
+        if x < g.panel_x(mid, matches!(row, Row::Set(_))) + self.wipe.offset() * g.s || cy - lay.row_y(row) > g.panel_h {
             return;
         }
         match row {
@@ -1114,6 +1117,7 @@ impl Menu {
     pub fn update(&mut self, dt: f32) -> Vec<Action> {
         let dt = dt.clamp(0.0, 0.25);
         self.caret_t += dt;
+        self.wipe.advance(dt);
         self.images.begin_frame(dt);
         let to = if self.overlay { 1.0 } else { 0.0 };
         self.overlay_t += (to - self.overlay_t) * (1.0 - (-dt * 18.0).exp());

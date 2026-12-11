@@ -19,9 +19,11 @@ mod model;
 mod options;
 mod scan_note;
 mod scores;
+mod wipe;
 mod text;
 
 pub use colour::star_colour;
+pub use wipe::WIPE_OUT_MS;
 pub use images::{ImageKey, ImageKind, Want};
 pub use header::{parse_header, Header};
 pub use menu::{Action, Event, Key, ListRow, Menu, PlayRequest, Selection, Stats};

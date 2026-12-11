@@ -11,6 +11,73 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.screens.stable_main() && self.screens.screen() == Shown::MainMenu
     }
 
+    /// Whether the stable look is on show (Presentation=Stable, or its main menu is the one under the
+    /// current screen): the only case the stable fade and wipes run in. Lazer's path never sees them.
+    pub(super) fn stable_look(&self) -> bool {
+        crate::settings::presentation() == crate::settings::Presentation::Stable || self.screens.stable_main()
+    }
+
+    /// Gives the stable menu its fonts, pictures and image slots (once per renderer).
+    pub(super) fn set_up_stable_menu(&mut self, host: &mut Renderer, kit: &Kit) {
+        if !self.images.slots_reserved {
+            self.list.menu.clear_ui();
+            if let Some(u) = kit.ui.as_ref().and_then(|u| u.menu_ui()) {
+                self.list.menu.set_ui(u);
+            }
+            menu_images::reserve_slots(host, &mut self.list.menu);
+            self.images.slots_reserved = true;
+        }
+        crate::ui_assets::install_menu_pictures();
+    }
+
+    /// The player switched to Presentation=Stable with the menu up: loads the stable art and gives the menu its use.
+    pub(crate) fn load_stable_ui(&mut self, kit: &mut Kit) {
+        let Some(mut host) = self.renderer.take() else { return };
+        kit.ui = Some(crate::ui_assets::UiAssets::load(&mut host));
+        self.set_up_stable_menu(&mut host, kit);
+        if self.stable_ui.is_none() {
+            self.stable_ui = kit.ui.clone();
+        }
+        self.renderer = Some(host);
+    }
+
+    /// Starts a stable screen-change fade (stable look on, fast mode off; lazer's path never fades here).
+    pub(super) fn start_stable_fade(&mut self, fade: fn(Instant) -> StableFade) {
+        if crate::app::stable_transition::wanted(self.stable_look()) {
+            self.stable_fade = Some(fade(Instant::now()));
+        }
+    }
+
+    /// Song select arrives with its source already gone (a play ended, the loader was left): the fade-in from black
+    /// and the panels' wipe-in run now. A fade started by `enter_select` covers its own arrival, so this skips then.
+    pub(super) fn stable_select_arrives(&mut self) {
+        if self.stable_fade.is_none() && self.screens.screen() == Shown::SongSelect {
+            self.start_stable_fade(StableFade::arriving_select);
+            if self.stable_fade.is_some() {
+                self.list.menu.wipe.begin_in();
+            }
+        }
+    }
+
+    /// One frame of the stable screen-change fade: begins the song-select wipe-in when the fade-in
+    /// starts, and drops the fade when it is done. Non-stable looks have no fade here.
+    pub(super) fn tick_stable_fade(&mut self) {
+        if !self.stable_look() {
+            self.stable_fade = None;
+            return;
+        }
+        let Some(fade) = self.stable_fade.as_mut() else { return };
+        let now = Instant::now();
+        if fade.dest_is_select() && fade.begin_wipe_in_due(now) {
+            self.list.menu.wipe.begin_in();
+        }
+        // `fade` is no longer borrowed across the assignment below (its answers are taken first).
+        let done = fade.elapsed_ms(now) >= crate::app::stable_transition::TOTAL_MS;
+        if done {
+            self.stable_fade = None;
+        }
+    }
+
     /// Uploads the skin's `menu-background` picture and cursor pictures for the stable main menu, once per
     /// skin choice.
     pub(super) fn ensure_stable_main_art(&mut self) {

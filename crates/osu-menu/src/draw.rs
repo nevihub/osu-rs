@@ -93,6 +93,8 @@ struct RowDraw<'a> {
     row: Row,
     y: f32,
     slide: f32,
+    /// The panels' wipe offset (design px): the same for every row, measured with no per-panel stagger.
+    wipe: f32,
     selected: bool,
     thumb: Option<Img>,
     title: &'a str,
@@ -123,7 +125,7 @@ impl Menu {
         let cy = y - g.list.y - g.gap + self.scroll;
         let row = lay.row_at(cy)?;
         let ry = g.list.y + g.gap + lay.row_y(row) - self.scroll;
-        if cy - lay.row_y(row) > g.panel_h || x < g.panel_x(ry + g.panel_h / 2.0, matches!(row, Row::Set(_))) {
+        if cy - lay.row_y(row) > g.panel_h || x < g.panel_x(ry + g.panel_h / 2.0, matches!(row, Row::Set(_))) + self.wipe.offset() * g.s {
             return None;
         }
         Some(row)
@@ -153,6 +155,7 @@ impl Menu {
         let to = self.scroll - g.gap + g.list.h;
         let rows_iter: Vec<Row> = lay.rows_between(from, to).collect();
         let sel_d = self.selection();
+        let wipe = self.wipe.offset();
         let mut rows = Vec::with_capacity(rows_iter.len());
         for row in rows_iter {
             let y = g.list.y + g.gap + lay.row_y(row) - self.scroll;
@@ -169,6 +172,7 @@ impl Menu {
                     row,
                     y,
                     slide: self.slide.get(&row_key(row)).copied().map_or(0.0, slide_value),
+                    wipe,
                     selected: false,
                     thumb: None,
                     title: h.title.as_str(),
@@ -185,6 +189,7 @@ impl Menu {
                 row,
                 y,
                 slide: self.slide.get(&row_key(row)).copied().map_or(0.0, slide_value),
+                wipe,
                 selected: false,
                 thumb: None,
                 title: set.title.as_str(),
@@ -296,7 +301,7 @@ impl Menu {
 /// By Difficulty.
 fn draw_header(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>, h: &HeaderDraw) {
     let s = g.s;
-    let x = g.panel_x(rd.y + g.panel_h / 2.0, true) - HOVER_SLIDE * s * rd.slide;
+    let x = g.panel_x(rd.y + g.panel_h / 2.0, true) - HOVER_SLIDE * s * rd.slide + rd.wipe * s;
     let base = h.stars.map_or(rgb8(74, 92, 130), |st| mix(star_colour(st), rgb8(40, 40, 60), 0.35));
     let tint = if h.focused { mix(base, WHITE, 0.30) } else if h.open { mix(base, WHITE, 0.15) } else { base };
     let inset = PANEL_INSET * PANEL_SCALE * g.k;
@@ -319,7 +324,7 @@ fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>) {
     }
     let s = g.s;
     let set = matches!(rd.row, Row::Set(_));
-    let x = g.panel_x(rd.y + g.panel_h / 2.0, set) - HOVER_SLIDE * s * rd.slide;
+    let x = g.panel_x(rd.y + g.panel_h / 2.0, set) - HOVER_SLIDE * s * rd.slide + rd.wipe * s;
     let (y, h) = (rd.y, g.panel_h);
     let (tint, a) = if set {
         (SET_TINT, 1.0)
