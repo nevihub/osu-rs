@@ -79,6 +79,7 @@ pub mod pacing;
 pub mod paths;
 pub mod play;
 pub mod play_keys;
+pub mod play_ui;
 pub mod playfield;
 pub mod practice;
 pub mod prewarm;
@@ -105,9 +106,8 @@ pub mod ui_assets;
 pub mod updater;
 pub mod visible;
 /// Builds a WAV file: a canonical 44-byte header for `channels` channels at `rate` Hz and `bits` bits
-/// per sample (32-bit samples are IEEE float, the rest PCM), then `data` itself. Test support shared by the
-/// crate's unit tests and its integration tests, so it is `#[doc(hidden)]` rather than `#[cfg(test)]`
-/// (integration tests link this library built without `cfg(test)`).
+/// per sample (32-bit IEEE float, the rest PCM), then `data`. `#[doc(hidden)]`, not `#[cfg(test)]`: integration
+/// tests link this library built without `cfg(test)`.
 #[doc(hidden)]
 pub fn wav_bytes(channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
     let block_align = channels * (bits / 8);

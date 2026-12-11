@@ -35,6 +35,7 @@ mod play_attempts;
 mod play_replay;
 mod practice;
 mod relax_replay;
+mod results_art_pump;
 mod replay_roundtrip;
 mod resume_input;
 mod skin_sounds;

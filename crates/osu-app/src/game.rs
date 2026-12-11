@@ -11,7 +11,6 @@ use crate::screen_flow::{Build, Launch, Loading, PlayEnded, ScreenFlow, StableMe
 use crate::diag;
 use crate::hub;
 use crate::settings::{self, DisplayMode, FrameLimit, Settings};
-use crate::ui_assets::UiAssets;
 use osu_library::Library;
 use osu_render::{PresentPreference, RenderConfig, Renderer};
 
@@ -208,11 +207,14 @@ fn display_changed(old: &Settings, new: &Settings) -> bool {
 }
 
 /// Feeds the settings panel the current monitor's mode sizes and usable bounds (winit `MonitorHandle`).
+/// Enumerated on its own thread: the panel reads the modes at its first open, long after this lands.
 fn feed_display_modes(window: &Window) {
     if let Some(m) = window.current_monitor() {
-        let modes = m.video_modes().map(|v| [v.size().width, v.size().height]).collect();
-        let s = m.size();
-        crate::lazer_settings::set_display_modes(modes, [s.width, s.height]);
+        let _ = std::thread::Builder::new().name("display-modes".into()).spawn(move || {
+            let modes = m.video_modes().map(|v| [v.size().width, v.size().height]).collect();
+            let s = m.size();
+            crate::lazer_settings::set_display_modes(modes, [s.width, s.height]);
+        });
     }
 }
 
@@ -262,7 +264,7 @@ fn vanish(window: &Window) {
 
 /// Plays the one map the command line named, in a window of its own.
 pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
-    crate::ui_assets::warm_up_with_backend(args.backend);
+    crate::ui_assets::warm_up_direct(args.backend);
     crate::lazer_db::warm_offsets();
     let mut el = crate::event_loop::take()?;
     el.set_control_flow(ControlFlow::Poll);
@@ -310,6 +312,9 @@ pub struct RunPrep {
     kit: Kit,
     /// lazer's song select fonts and main menu, built while the library opens.
     early: Option<(osu_render::FontStore, crate::lazer_menu::LazerMenu)>,
+    /// The sound engine being opened on a helper thread; [`run_menu`] takes it before the menu app is built.
+    /// Kept here, not on [`Kit`], so it exists only between the two calls on this path.
+    audio_pending: Option<std::thread::JoinHandle<Result<osu_audio::AudioEngine, osu_audio::AudioError>>>,
 }
 
 /// Reads lazer's skin index on a thread of its own: the first menu frame asks for it (`menu_bg` resolves the skin class), and
@@ -325,6 +330,17 @@ fn warm_skin_index() {
         println!("startup: skin index read on its thread in {:.0} ms (at {:.0} ms)", t.elapsed().as_secs_f64() * 1000.0, hub::since_start_ms());
     });
     drop(started);
+}
+
+/// Installs an opened engine in the kit, or warns that the music preview is off.
+fn set_audio(kit: &mut Kit, with: &Args, engine: Result<osu_audio::AudioEngine, osu_audio::AudioError>) {
+    match engine {
+        Ok(e) => {
+            kit.audio_exclusive = with.exclusive;
+            kit.audio = Some(std::rc::Rc::new(e));
+        }
+        Err(e) => crate::diag_warn!("music preview off: {e}"),
+    }
 }
 
 /// Opens the sound engine of the whole run (and starts the reads of the lazer HUD and playfield pictures).
@@ -343,12 +359,12 @@ pub fn prepare_run(args: &Args) -> RunPrep {
         let read_dir = dir.clone();
         std::thread::Builder::new().name("lazer-select-fonts".into()).spawn(move || Ok::<_, String>((crate::lazer_select::read_fonts(&read_dir)?, crate::lazer_select::read_fonts(&read_dir)?))).ok().map(|h| (h, dir))
     });
-    match crate::session::open_engine(with) {
-        Ok(e) => {
-            kit.audio_exclusive = with.exclusive;
-            kit.audio = Some(e);
-        }
-        Err(e) => crate::diag_warn!("music preview off: {e}"),
+    // The sound device opens on its own thread, beside the library open; `run_menu` takes it before the
+    // menu app is built. A thread that cannot start falls back to opening it here, synchronously.
+    let mut audio_pending = None;
+    match std::thread::Builder::new().name("audio-open".into()).spawn(move || crate::session::open_engine_value(with)) {
+        Ok(h) => audio_pending = Some(h),
+        Err(_) => set_audio(&mut kit, with, crate::session::open_engine_value(with)),
     }
     // The main menu needs the fonts only (not the library or the window): it is built now, while the library opens on
     // its thread. Its size is the default window's; the first frame sets the real one.
@@ -357,7 +373,7 @@ pub fn prepare_run(args: &Args) -> RunPrep {
         Some((sel, crate::lazer_menu::LazerMenu::new(menu_fonts, &dir, [1280.0, 720.0])))
     });
     println!("startup: main menu built at {:.0} ms", crate::hub::since_start_ms());
-    RunPrep { with, kit, early }
+    RunPrep { with, kit, early, audio_pending }
 }
 
 /// Shows the song menu and the plays it starts, until the player quits.
@@ -369,13 +385,15 @@ pub fn run(args: Args) -> Result<(), String> {
         let a = args.clone();
         std::mem::forget(crate::handoff::listen(move |files| files.into_iter().for_each(|f| crate::dropped::drop_file(f, &a))));
     }
-    // The library (the index of ~82k difficulties) opens on a helper thread while this one opens the sound device.
+    // The library (~82k difficulties) and the stable menu's compact model of it open on a helper thread
+    // while this one prepares the sound device and the menu, so the window thread pays neither first.
     let opening = {
         let args = args.clone();
-        std::thread::Builder::new().name("library-open".into()).spawn(move || loader::open_library(&args)).map_err(|e| e.to_string())?
+        std::thread::Builder::new().name("library-open".into()).spawn(move || loader::open_library(&args).map(|lib| (osu_menu::PreparedModel::new(&lib), lib))).map_err(|e| e.to_string())?
     };
     let prep = prepare_run(&args);
-    let lib = Arc::new(opening.join().map_err(|_| "the library thread stopped".to_string())??);
+    let (model, lib) = opening.join().map_err(|_| "the library thread stopped".to_string())??;
+    let lib = Arc::new(lib);
     println!("startup: library open at {:.0} ms", hub::since_start_ms());
     loader::refresh_stable_in_background(&args);
     if let (Some(songs), Some(ledger)) = (loader::stable_songs_dir(&args), crate::stable_osz::ledger_path()) {
@@ -389,13 +407,19 @@ pub fn run(args: Args) -> Result<(), String> {
             }
         });
     }
-    let mut list = StableMenu::new(Arc::clone(&lib));
+    let mut list = StableMenu::new_prepared(Arc::clone(&lib), model);
     run_menu(&lib, &mut list, &args, prep)
 }
 
 /// Shows the song menu and the plays it starts, until the player quits.
 pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: RunPrep) -> Result<(), String> {
-    let RunPrep { with, kit, early } = prep;
+    let RunPrep { with, mut kit, early, audio_pending } = prep;
+    if let Some(h) = audio_pending {
+        match h.join() {
+            Ok(engine) => set_audio(&mut kit, with, engine),
+            Err(_) => crate::diag_warn!("music preview off: the audio thread stopped"),
+        }
+    }
     let mut el = crate::event_loop::take()?;
     el.set_control_flow(ControlFlow::Poll);
     let menu = MenuApp::new(lib, list, args.mods, with, args.menu_script.clone(), kit.audio.clone(), early);
@@ -1498,11 +1522,10 @@ impl ApplicationHandler for Game<'_, '_> {
             }),
         );
         let ui_started = Instant::now();
-        // The stable art (a 64 MB image page, the skin's pictures, the Torus bitmap fonts) is what the stable menu, pause,
-        // fail and results screens draw: lazer's screens under Presentation=Lazer never do, so the menu run loads it only
-        // for Stable (and when the player switches to it, see `sync_settings`).
+        // The stable art (pages, skin pictures, fonts): a menu Lazer play never draws it; a direct Lazer play
+        // loads only its pause/fail fonts now (results at the end, see `play_ui`); Stable loads it all.
         if self.first_play.is_some() || self.stable_ui_wanted() {
-            self.kit.ui = Some(UiAssets::load(&mut r));
+            self.kit.ui = Some(crate::play_ui::load_for_play(&mut r, self.stable_ui_wanted()));
         }
         println!("startup: ui assets {:.0} ms (done at {:.0} ms)", ui_started.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
         let host = r;

@@ -429,6 +429,11 @@ impl StableMenu {
         StableMenu { menu: Menu::new(lib), changes: Vec::new() }
     }
 
+    /// Like [`StableMenu::new`] with the menu model built ahead of time (see `Menu::new_prepared`).
+    pub fn new_prepared(lib: Arc<Library>, prepared: osu_menu::PreparedModel) -> Self {
+        StableMenu { menu: Menu::new_prepared(lib, prepared), changes: Vec::new() }
+    }
+
     /// Feeds a menu event. Enter on a difficulty asks for the loader; Esc with an empty search says how to quit.
     pub fn handle(&mut self, flow: &mut ScreenFlow, ev: Event) -> Build {
         if !flow.list_live() {

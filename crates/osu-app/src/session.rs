@@ -56,13 +56,14 @@ pub(crate) fn exclusive_refused_notice(why: &str) -> String {
     format!("Exclusive audio output was refused ({why}). Playing with shared audio output instead.")
 }
 
-/// Opens the sound engine the way the whole run uses it: the pitch is kept when the speed changes, and the device is
-/// exclusive when asked for. Meant to be called once per run (the log line says so: a second one is a reopen).
-///
-/// A PC that cannot give a sound device still plays: with no output device at all the engine is a silent one (lazer's
-/// "No sound" device: the clock runs in real time, nothing is heard) and a notice says so; an exclusive device that
-/// Windows refuses (switched off for the device, or held by another program) opens in shared mode with a notice.
+/// Opens the sound engine the whole run uses (once per run; the log line says so). A PC with no output device still
+/// plays on a silent engine (lazer's "No sound" device) with a notice; a refused exclusive device opens shared.
 pub(crate) fn open_engine(args: &Args) -> Result<Rc<AudioEngine>, AudioError> {
+    Ok(Rc::new(open_engine_value(args)?))
+}
+
+/// [`open_engine`] as a plain value, for opening the device on a helper thread at start-up (`Rc` cannot cross).
+pub(crate) fn open_engine_value(args: &Args) -> Result<AudioEngine, AudioError> {
     // The device is read once per run: a choice made in settings applies at the next start, also when a failed first
     // open is retried later in this run.
     static STARTUP_DEVICE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -73,14 +74,14 @@ pub(crate) fn open_engine(args: &Args) -> Result<Rc<AudioEngine>, AudioError> {
 /// [`open_engine`] with the device opener given (tests make it fail).
 #[cfg(test)]
 fn open_engine_with(args: &Args, open: impl FnOnce(AudioConfig) -> Result<AudioEngine, AudioError>) -> Result<Rc<AudioEngine>, AudioError> {
-    open_engine_with_device(args, None, open)
+    Ok(Rc::new(open_engine_with_device(args, None, open)?))
 }
 
 fn open_engine_with_device(
     args: &Args,
     device_id: Option<String>,
     open: impl FnOnce(AudioConfig) -> Result<AudioEngine, AudioError>,
-) -> Result<Rc<AudioEngine>, AudioError> {
+) -> Result<AudioEngine, AudioError> {
     let cfg = AudioConfig { speed_mode: SpeedMode::PreservePitch, exclusive: args.exclusive, device_id, ..AudioConfig::default() };
     let engine = match open(cfg.clone()) {
         Ok(e) => {
@@ -118,7 +119,7 @@ fn open_engine_with_device(
             "opened_ms": crate::hub::since_start_ms().round(),
         }),
     );
-    Ok(Rc::new(engine))
+    Ok(engine)
 }
 
 /// Brings an engine that was used before back to the state of a fresh one: the speed (and its mode) of a play, the
@@ -132,10 +133,8 @@ pub(crate) fn reset_engine(audio: &AudioEngine, settings: &AudioSettings) {
     audio.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
 }
 
-/// A file's content fingerprint: its byte length and the FNV-1a hash of its bytes, the same scheme
-/// `beat_sounds::sample_cache_key` (and `fountain_audio`'s) keys its engine cache by. A file replaced by one of
-/// the same length but different bytes gets a different fingerprint, so the cache reloads it instead of playing
-/// the old sound; unchanged bytes keep the loaded sample.
+/// A file's content fingerprint: length + FNV-1a of its bytes (the scheme `beat_sounds::sample_cache_key` and
+/// `fountain_audio` key their engine caches by), so same-length replacement bytes reload instead of replaying.
 fn content_fingerprint(bytes: &[u8]) -> (usize, u64) {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {
@@ -216,10 +215,8 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let moved = clock.now_ms() - a;
         let real = t0.elapsed().as_secs_f64() * 1000.0;
-        // The silent pump drops time it could not keep up with (it never jumps), so on a loaded PC the clock may run
-        // behind real time; it must run, and never ahead of it.
+        // The silent pump drops time it cannot keep up with, so the clock may lag real time; it must run, never ahead.
         assert!(moved >= 100.0 && moved <= real + 150.0, "the clock moved {moved} ms in {real} ms of real time");
-        // the player is told
         let mut notices = Vec::new();
         while let Some(n) = take_notice() {
             notices.push(n);

@@ -2413,8 +2413,8 @@ impl App {
             self.trail.push(t, self.input.cursor);
         }
         let lazer_results = self.lazer_results();
-        let open_ms = results_open_delay(crate::settings::fast_mode(), lazer_results);
-        if results_due_after(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms(), self.rate, open_ms)
+        let open_ms = results_open_delay(crate::settings::fast_mode(), lazer_results); let art_ready = crate::play_ui::preload_results_art(&mut self.ui, &mut self.renderer, t, self.pf.end_ms(), self.rate);
+        if results_due_after(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms(), self.rate, open_ms) && art_ready
             && let Some(s) = self.judge.summary()
         {
             self.result_shown = true;
@@ -2936,7 +2936,7 @@ impl App {
             let r = &mut host;
             // Under lazer's screens the stable pause, fail and results art is never drawn (see `lazer_menus` in the frame):
             // its pictures (a 64 MB image page and the skin's art) are not loaded then.
-            self.ui = kit.ui.take().or_else(|| (!self.lazer_results()).then(|| UiAssets::load(r)));
+            self.ui = kit.ui.take().or_else(|| (!self.lazer_results()).then(|| crate::play_ui::load_for_play(r, crate::settings::presentation() == crate::settings::Presentation::Stable)));
             if self.background_bytes.is_some() {
                 if kit.play_bg.is_none() {
                     kit.play_bg = r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });

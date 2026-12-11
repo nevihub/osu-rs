@@ -598,7 +598,7 @@ mod tests {
     fn a_file_that_is_not_a_realm_is_an_error_and_the_copy_is_gone() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("client.realm"), vec![7u8; 4096]).unwrap();
-        let e = load(tmp.path()).err().expect("not a realm file");
+        let e = load(tmp.path()).expect_err("not a realm file");
         assert!(matches!(e, LibraryError::Realm { .. }), "{e}");
         assert_eq!(copies_here(), 0, "the temporary copy is removed");
         assert_eq!(std::fs::read(tmp.path().join("client.realm")).unwrap(), vec![7u8; 4096], "the source is untouched");

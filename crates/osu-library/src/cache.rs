@@ -1,18 +1,17 @@
 //! A binary copy of the parsed lazer index, so start-up does not parse 8 MB of JSON.
 //!
-//! The cache is a plain file under a cache folder (by default `%APPDATA%\osu-rs\cache`; never `reference/` and never
-//! lazer's own folder). It holds the index's size and modified time; when either differs from the index file now, or
-//! anything in the cache does not parse, the cache is ignored and written again after the JSON load. Writing is best
-//! effort: a read-only disk only costs the speed-up.
+//! A plain file under a cache folder (by default `%APPDATA%\osu-rs\cache`; never `reference/` or lazer's folder),
+//! keyed by the index's full stamp (size, modified time, header bytes). A differing stamp or unparsable cache is
+//! ignored and rewritten after the load; writing is best effort (a read-only disk only costs the speed-up).
 
 use crate::lazer::Loaded;
-use crate::{BeatmapSet, Collection, Difficulty, LazerFiles, SetFiles, Source};
+use crate::{BeatmapSet, Collection, Difficulty, LazerFiles, SetFiles, Source, ThemedSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSLIB\0";
 /// Bump when the layout changes.
-const VERSION: u32 = 6; // 3: root is stored resolved (a relative files_root is relative to the index folder); 4: AR, CS, OD, HP; 5: tags, source, user tags; 6: collection id
+const VERSION: u32 = 7; // 3: root is stored resolved (a relative files_root is relative to the index folder); 4: AR, CS, OD, HP; 5: tags, source, user tags; 6: collection id; 7: the themed (Protected) sets, so the realm path can use the cache too
 const END: u64 = 0x4F53_5253_454E_4421;
 
 /// What identifies the index file a cache was made from.
@@ -21,13 +20,28 @@ pub(crate) struct Stamp {
     pub len: u64,
     pub secs: u64,
     pub nanos: u32,
+    /// The file's first bytes: Realm rewrites its 24-byte header at every commit, even in place.
+    pub head: [u8; HEAD_LEN],
 }
+/// Leading bytes the stamp keeps (Realm's file header).
+const HEAD_LEN: usize = 24;
 
 impl Stamp {
     pub fn of(path: &Path) -> Option<Self> {
         let m = std::fs::metadata(path).ok()?;
         let d = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some(Self { len: m.len(), secs: d.as_secs(), nanos: d.subsec_nanos() })
+        // Read-only and shared, like the realm copy in `lazer_data`; a shorter file leaves zeros.
+        let mut head = [0u8; HEAD_LEN];
+        let mut f = std::fs::File::open(path).ok()?;
+        let mut got = 0;
+        while got < HEAD_LEN {
+            match std::io::Read::read(&mut f, &mut head[got..]) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(_) => return None,
+            }
+        }
+        Some(Self { len: m.len(), secs: d.as_secs(), nanos: d.subsec_nanos(), head })
     }
 }
 
@@ -104,6 +118,49 @@ impl Out {
             write(self, value);
         }
     }
+    /// Appends the checksum and end marker every cache file ends with.
+    pub(crate) fn finish(self, end: u64) -> Vec<u8> {
+        let mut o = self;
+        let sum = checksum(&o.0);
+        o.u64(sum);
+        o.u64(end);
+        o.0
+    }
+}
+
+/// One lazer set (`SetFiles::Lazer` only: imported and stable sets are rebuilt from disk, never cached).
+fn encode_set(o: &mut Out, s: &BeatmapSet) -> Option<()> {
+    o.str(&s.title);
+    o.str(&s.artist);
+    o.str(&s.creator);
+    o.opt(s.online_id, Out::u64);
+    o.opt(s.date_added_ms, Out::i64);
+    o.str(&s.tags);
+    o.str(&s.song_source);
+    o.u32(s.user_tags.len() as u32);
+    for t in &s.user_tags {
+        o.str(t);
+    }
+    let SetFiles::Lazer(files) = &s.files else { return None };
+    o.str(files.blob());
+    o.u32(s.difficulties.len() as u32);
+    for d in &s.difficulties {
+        o.str(&d.name);
+        o.str(&d.audio_file);
+        o.str(&d.background_file);
+        o.f64(d.length_ms);
+        o.f64(d.bpm);
+        o.opt(d.star_rating, Out::f64);
+        o.opt(d.md5.as_deref(), Out::str);
+        o.opt(d.last_played_ms, Out::i64);
+        o.opt(d.preview_time_ms, Out::i64);
+        o.f32(d.approach_rate);
+        o.f32(d.circle_size);
+        o.f32(d.overall_difficulty);
+        o.f32(d.drain_rate);
+        o.str(&d.osu_ref);
+    }
+    Some(())
 }
 
 fn encode(stamp: Stamp, l: &Loaded) -> Option<Vec<u8>> {
@@ -113,53 +170,25 @@ fn encode(stamp: Stamp, l: &Loaded) -> Option<Vec<u8>> {
     o.u64(stamp.len);
     o.u64(stamp.secs);
     o.u32(stamp.nanos);
+    o.0.extend_from_slice(&stamp.head);
     o.str(&l.root.to_string_lossy());
     o.u32(l.collections.len() as u32);
     for c in &l.collections {
         o.str(&c.id);
         o.str(&c.name);
         o.u32(c.md5s.len() as u32);
-        for m in &c.md5s {
-            o.str(m);
-        }
+        for m in &c.md5s { o.str(m); }
     }
     o.u32(l.sets.len() as u32);
     for s in &l.sets {
-        o.str(&s.title);
-        o.str(&s.artist);
-        o.str(&s.creator);
-        o.opt(s.online_id, Out::u64);
-        o.opt(s.date_added_ms, Out::i64);
-        o.str(&s.tags);
-        o.str(&s.song_source);
-        o.u32(s.user_tags.len() as u32);
-        for t in &s.user_tags {
-            o.str(t);
-        }
-        let SetFiles::Lazer(files) = &s.files else { return None };
-        o.str(files.blob());
-        o.u32(s.difficulties.len() as u32);
-        for d in &s.difficulties {
-            o.str(&d.name);
-            o.str(&d.audio_file);
-            o.str(&d.background_file);
-            o.f64(d.length_ms);
-            o.f64(d.bpm);
-            o.opt(d.star_rating, Out::f64);
-            o.opt(d.md5.as_deref(), Out::str);
-            o.opt(d.last_played_ms, Out::i64);
-            o.opt(d.preview_time_ms, Out::i64);
-            o.f32(d.approach_rate);
-            o.f32(d.circle_size);
-            o.f32(d.overall_difficulty);
-            o.f32(d.drain_rate);
-            o.str(&d.osu_ref);
-        }
+        encode_set(&mut o, s)?;
     }
-    let sum = checksum(&o.0);
-    o.u64(sum);
-    o.u64(END);
-    Some(o.0)
+    o.u32(l.themed.len() as u32);
+    for t in &l.themed {
+        o.str(&t.hash);
+        encode_set(&mut o, &t.set)?;
+    }
+    Some(o.finish(END))
 }
 
 /// A fast 64-bit hash over 8-byte lanes (about 0.1 ms per MB): a damaged cache must not load as a wrong library.
@@ -175,6 +204,12 @@ pub(crate) fn checksum(b: &[u8]) -> u64 {
         h = (h ^ u64::from(x)).rotate_left(29).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
     }
     h ^ (h >> 32)
+}
+
+/// The body of a cache file (everything before the checksum and `end` trailer), when the trailer checks out.
+pub(crate) fn checked_body(b: &[u8], end: u64) -> Option<&[u8]> {
+    let body_len = b.len().checked_sub(16)?;
+    (u64::from_le_bytes(b[body_len + 8..].try_into().ok()?) == end && u64::from_le_bytes(b[body_len..body_len + 8].try_into().ok()?) == checksum(&b[..body_len])).then_some(&b[..body_len])
 }
 
 /// Writes the cache for `index` (best effort). Returns whether it was written.
@@ -245,96 +280,159 @@ impl<'a> In<'a> {
     }
 }
 
-fn decode(b: &[u8], want: Stamp) -> Option<Loaded> {
-    // Checksum and end marker are the last 16 bytes.
-    let body_len = b.len().checked_sub(16)?;
-    if u64::from_le_bytes(b[body_len + 8..].try_into().ok()?) != END
-        || u64::from_le_bytes(b[body_len..body_len + 8].try_into().ok()?) != checksum(&b[..body_len])
-    {
+/// A counted run of items (each at least `min` bytes): the count, the reserve and the decode loop caches share.
+pub(crate) fn many<T>(i: &mut In<'_>, min: usize, mut f: impl FnMut(&mut In<'_>) -> Option<T>) -> Option<Vec<T>> {
+    let n = i.count(min)?;
+    let mut v = Vec::with_capacity(n);
+    for _ in 0..n {
+        v.push(f(i)?);
+    }
+    Some(v)
+}
+
+fn decode_set(i: &mut In<'_>) -> Option<BeatmapSet> {
+    let title = i.str()?;
+    let artist = i.str()?;
+    let creator = i.str()?;
+    let online_id = i.opt(|i| i.u64())?;
+    let date_added_ms = i.opt(|i| i.i64())?;
+    let tags = i.str()?;
+    let song_source = i.str()?;
+    let user_tags = many(i, 4, |i| i.str())?;
+    let blob = i.str()?;
+    // `name\0hash\0` pairs: an even number of NULs, and the blob ends with one.
+    if blob.bytes().filter(|&c| c == 0).count() % 2 != 0 || (!blob.is_empty() && !blob.ends_with('\0')) {
         return None;
     }
-    let b = &b[..body_len];
+    let difficulties = many(i, 30, |i| {
+        Some(Difficulty {
+            name: i.str()?,
+            audio_file: i.str()?,
+            background_file: i.str()?,
+            length_ms: i.f64()?,
+            bpm: i.f64()?,
+            star_rating: i.opt(|i| i.f64())?,
+            md5: i.opt(|i| i.str())?,
+            last_played_ms: i.opt(|i| i.i64())?,
+            preview_time_ms: i.opt(|i| i.i64())?,
+            approach_rate: i.f32()?,
+            circle_size: i.f32()?,
+            overall_difficulty: i.f32()?,
+            drain_rate: i.f32()?,
+            osu_ref: i.str()?,
+        })
+    })?;
+    Some(BeatmapSet {
+        title,
+        artist,
+        creator,
+        online_id,
+        date_added_ms,
+        source: Source::Lazer,
+        tags,
+        song_source,
+        user_tags,
+        difficulties,
+        files: SetFiles::Lazer(LazerFiles::from_blob(blob)),
+    })
+}
+
+fn decode(b: &[u8], want: Stamp) -> Option<Loaded> {
+    let b = checked_body(b, END)?;
     let mut i = In { b, at: 0 };
     if i.take(8)? != MAGIC || i.u32()? != VERSION {
         return None;
     }
-    let got = Stamp { len: i.u64()?, secs: i.u64()?, nanos: i.u32()? };
-    if got != want {
-        return None;
-    }
+    (Stamp { len: i.u64()?, secs: i.u64()?, nanos: i.u32()?, head: i.take(HEAD_LEN)?.try_into().ok()? } == want).then_some(())?;
     let root = PathBuf::from(i.str()?);
-    let ncoll = i.count(8)?;
-    let mut collections = Vec::with_capacity(ncoll);
-    for _ in 0..ncoll {
-        let id = i.str()?;
-        let name = i.str()?;
-        let n = i.count(4)?;
-        let mut md5s = Vec::with_capacity(n);
-        for _ in 0..n {
-            md5s.push(i.str()?);
-        }
-        collections.push(Collection { id, name, md5s });
-    }
-    let nsets = i.count(20)?;
-    let mut sets = Vec::with_capacity(nsets);
-    for _ in 0..nsets {
-        let title = i.str()?;
-        let artist = i.str()?;
-        let creator = i.str()?;
-        let online_id = i.opt(|i| i.u64())?;
-        let date_added_ms = i.opt(|i| i.i64())?;
-        let tags = i.str()?;
-        let song_source = i.str()?;
-        let nut = i.count(4)?;
-        let mut user_tags = Vec::with_capacity(nut);
-        for _ in 0..nut {
-            user_tags.push(i.str()?);
-        }
-        let blob = i.str()?;
-        // `name\0hash\0` pairs: an even number of NULs, and the blob ends with one.
-        if blob.bytes().filter(|&c| c == 0).count() % 2 != 0 || (!blob.is_empty() && !blob.ends_with('\0')) {
-            return None;
-        }
-        let files = LazerFiles::from_blob(blob);
-        let nd = i.count(30)?;
-        let mut difficulties = Vec::with_capacity(nd);
-        for _ in 0..nd {
-            difficulties.push(Difficulty {
-                name: i.str()?,
-                audio_file: i.str()?,
-                background_file: i.str()?,
-                length_ms: i.f64()?,
-                bpm: i.f64()?,
-                star_rating: i.opt(|i| i.f64())?,
-                md5: i.opt(|i| i.str())?,
-                last_played_ms: i.opt(|i| i.i64())?,
-                preview_time_ms: i.opt(|i| i.i64())?,
-                approach_rate: i.f32()?,
-                circle_size: i.f32()?,
-                overall_difficulty: i.f32()?,
-                drain_rate: i.f32()?,
-                osu_ref: i.str()?,
-            });
-        }
-        sets.push(BeatmapSet {
-            title,
-            artist,
-            creator,
-            online_id,
-            date_added_ms,
-            source: Source::Lazer,
-            tags,
-            song_source,
-            user_tags,
-            difficulties,
-            files: SetFiles::Lazer(files),
-        });
-    }
-    (i.at == b.len()).then_some(Loaded { root, sets, collections, themed: Vec::new() })
+    let collections = many(&mut i, 8, |i| Some(Collection { id: i.str()?, name: i.str()?, md5s: many(i, 4, |i| i.str())? }))?;
+    let sets = many(&mut i, 20, decode_set)?;
+    let themed = many(&mut i, 20, |i| Some(ThemedSet { hash: i.str()?, set: decode_set(i)? }))?;
+    (i.at == b.len()).then_some(Loaded { root, sets, collections, themed })
 }
 
 /// The cached index if there is one that matches the index file as it is now.
 pub(crate) fn read(dir: &Path, index: &Path, stamp: Stamp) -> Option<Loaded> {
     let bytes = std::fs::read(cache_file(dir, index)).ok()?;
     decode(&bytes, stamp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn diff(name: &str) -> Difficulty {
+        Difficulty {
+            name: name.to_string(),
+            audio_file: "audio.mp3".to_string(),
+            background_file: String::new(),
+            length_ms: 1234.5,
+            bpm: 180.0,
+            star_rating: Some(6.25),
+            md5: Some("0123456789abcdef0123456789abcdef".to_string()),
+            last_played_ms: Some(-1),
+            preview_time_ms: None,
+            approach_rate: 9.0,
+            circle_size: 4.5,
+            overall_difficulty: 8.0,
+            drain_rate: 6.0,
+            osu_ref: "hash-a".to_string(),
+        }
+    }
+
+    fn set(title: &str) -> BeatmapSet {
+        BeatmapSet {
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            creator: "Creator".to_string(),
+            online_id: Some(42),
+            date_added_ms: Some(1_700_000_000_000),
+            source: Source::Lazer,
+            tags: "alpha beta".to_string(),
+            song_source: "Some Game".to_string(),
+            user_tags: vec!["speed".to_string()],
+            difficulties: vec![diff("Hard"), diff("Insane")],
+            files: SetFiles::Lazer(LazerFiles::from_blob("a.osu\0hash-a\0audio.mp3\0hash-b\0".to_string())),
+        }
+    }
+
+    fn loaded(title: &str) -> Loaded {
+        Loaded {
+            root: PathBuf::from("/lazer/files"),
+            sets: vec![set(title)],
+            collections: vec![Collection { id: "c1".to_string(), name: "Favs".to_string(), md5s: vec!["m1".to_string()] }],
+            themed: vec![ThemedSet { hash: "welcome-hash".to_string(), set: set("Welcome") }],
+        }
+    }
+
+    /// A write under the realm's stamp reads back as exactly the fresh `Loaded`; any stamp change is a miss.
+    #[test]
+    fn realm_cache_round_trip_and_stamp_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let realm = tmp.path().join("client.realm");
+        std::fs::write(&realm, b"realm bytes v1").unwrap();
+        let stamp = Stamp::of(&realm).unwrap();
+        let dir = tmp.path().join("cache");
+
+        let fresh = loaded("Song v1");
+        assert!(write(&dir, &realm, stamp, &fresh));
+
+        let cached = read(&dir, &realm, stamp).expect("the cache written above");
+        assert_eq!(cached, fresh, "the themed sets survive the cache");
+
+        assert!(read(&dir, &realm, Stamp { len: stamp.len + 1, ..stamp }).is_none());
+        assert!(read(&dir, &realm, Stamp { secs: stamp.secs + 1, ..stamp }).is_none());
+        assert!(read(&dir, &realm, Stamp { nanos: stamp.nanos + 1, ..stamp }).is_none());
+        let mut head = stamp.head;
+        head[0] ^= 1;
+        assert!(read(&dir, &realm, Stamp { head, ..stamp }).is_none());
+
+        std::fs::write(&realm, b"realm bytes v2, longer").unwrap();
+        let stamp2 = Stamp::of(&realm).unwrap();
+        assert_ne!(stamp2, stamp);
+        let fresh2 = loaded("Song v2");
+        assert!(write(&dir, &realm, stamp2, &fresh2));
+        let cached2 = read(&dir, &realm, stamp2).expect("the rebuilt cache");
+        assert_eq!(cached2, fresh2);
+    }
 }

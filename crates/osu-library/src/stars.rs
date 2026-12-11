@@ -9,7 +9,7 @@
 //! [`Library::apply_stars`](crate::Library::apply_stars). Nothing the menu touches is behind a lock the worker holds
 //! for more than a push.
 
-use crate::cache::{checksum, In, Out};
+use crate::cache::{In, Out, checked_body, many};
 use crate::{DifficultyRef, Library, SetFiles};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -71,20 +71,11 @@ fn load_any(cache_dir: &Path) -> HashMap<Md5, f64> {
 }
 
 fn decode(b: &[u8], current_calc_only: bool) -> Option<HashMap<Md5, f64>> {
-    let body_len = b.len().checked_sub(16)?;
-    if u64::from_le_bytes(b[body_len + 8..].try_into().ok()?) != END || u64::from_le_bytes(b[body_len..body_len + 8].try_into().ok()?) != checksum(&b[..body_len]) {
-        return None;
-    }
-    let mut i = In { b: &b[..body_len], at: 0 };
+    let mut i = In { b: checked_body(b, END)?, at: 0 };
     if i.take(8)? != MAGIC || i.u32()? != VERSION || (i.u32()? != CALC_VERSION && current_calc_only) {
         return None;
     }
-    let n = i.count(24)?;
-    let mut m = HashMap::with_capacity(n);
-    for _ in 0..n {
-        let k: Md5 = i.take(16)?.try_into().ok()?;
-        m.insert(k, i.f64()?);
-    }
+    let m: HashMap<Md5, f64> = many(&mut i, 24, |i| Some((i.take(16)?.try_into().ok()?, i.f64()?)))?.into_iter().collect();
     (i.at == i.b.len()).then_some(m)
 }
 
@@ -98,15 +89,13 @@ fn save(cache_dir: &Path, m: &HashMap<Md5, f64>) -> bool {
         o.0.extend_from_slice(k);
         o.f64(*v);
     }
-    let sum = checksum(&o.0);
-    o.u64(sum);
-    o.u64(END);
+    let bytes = o.finish(END);
     if std::fs::create_dir_all(cache_dir).is_err() {
         return false;
     }
     let file = star_cache_file(cache_dir);
     let tmp = file.with_extension(format!("tmp{}", std::process::id()));
-    if std::fs::write(&tmp, o.0).is_err() {
+    if std::fs::write(&tmp, bytes).is_err() {
         return false;
     }
     if std::fs::rename(&tmp, &file).is_err() {
@@ -381,7 +370,7 @@ mod tests {
         let mut b = std::fs::read(&file).unwrap();
         let body = b.len() - 16;
         b[12..16].copy_from_slice(&(CALC_VERSION - 1).to_le_bytes());
-        let sum = checksum(&b[..body]);
+        let sum = crate::cache::checksum(&b[..body]);
         b[body..body + 8].copy_from_slice(&sum.to_le_bytes());
         std::fs::write(&file, &b).unwrap();
         assert!(load(&dir).is_empty(), "the worker does not trust an older calculator");

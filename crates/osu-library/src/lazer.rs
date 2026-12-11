@@ -100,6 +100,7 @@ fn pairs<'de, D: Deserializer<'de>>(d: D) -> Result<LazerFiles, D::Error> {
 }
 
 /// What an index holds.
+#[derive(Debug, PartialEq)]
 pub(crate) struct Loaded {
     pub root: PathBuf,
     pub sets: Vec<BeatmapSet>,

@@ -205,6 +205,27 @@ pub fn import_osz_into(songs_dir: &Path, osz: &Path) -> Result<(), LibraryError>
     import::import_osz(songs_dir, osz).map(|_| ())
 }
 
+/// An md5 hex string as a number, for set membership without cloning it.
+fn md5_key(s: &str) -> Option<u128> {
+    if s.len() != 32 {
+        return None;
+    }
+    let mut k: u128 = 0;
+    for b in s.bytes() {
+        let v = (b as char).to_digit(16)? as u128;
+        k = (k << 4) | v;
+    }
+    Some(k)
+}
+
+/// One start-up phase of [`Library::open_from`], printed only with `OSU_RS_STARTUP_TRACE` (the bench reads them).
+fn trace_lap(what: &str, t: &mut std::time::Instant) {
+    if std::env::var_os("OSU_RS_STARTUP_TRACE").is_some() {
+        eprintln!("startup-lib: {what} {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+    }
+    *t = std::time::Instant::now();
+}
+
 fn norm_name(s: &str) -> String {
     s.replace('\\', "/").to_lowercase()
 }
@@ -247,10 +268,9 @@ impl Library {
     /// [`find_lazer_data_dir`]), with no `index.json` and no .NET tool. Same result as the index path.
     ///
     /// `client.realm` is copied to a temporary folder first and only the copy is read, then the copy is deleted, so a
-    /// running lazer is not disturbed and nothing under `data_dir` is ever written. The binary cache is not used for
-    /// this path: it would go stale when lazer changes the file without changing its size or time, and reading the
-    /// file is fast. `songs_dir` and `stable_songs` are as in [`Library::open_with_stable`]; the stable sets come from
-    /// `cache_dir`'s stable cache file.
+    /// running lazer is not disturbed and nothing under `data_dir` is ever written. The parsed library is kept in the
+    /// binary cache under `cache_dir`, keyed by the realm's full stamp (size, modified time, header bytes): a changed
+    /// stamp re-reads the file at the next open. `songs_dir` and `stable_songs` are as in [`Library::open_with_stable`].
     pub fn open_lazer_data(
         data_dir: &Path,
         songs_dir: &Path,
@@ -266,6 +286,7 @@ impl Library {
         cache_dir: Option<&Path>,
         stable_songs: Option<&Path>,
     ) -> Result<Self, LibraryError> {
+        let mut trace_t = std::time::Instant::now();
         let lazer_index = match lazer {
             LazerSource::Index(p) => Some(p),
             _ => None,
@@ -275,10 +296,18 @@ impl Library {
         let mut collections = Vec::new();
         let mut themed = Vec::new();
         let mut index_source = IndexSource::None;
-        if let Some(index) = lazer_index {
-            let stamp = cache::Stamp::of(index);
+        // One road for both lazer sources: the binary cache under its full stamp (size, modified time, header
+        // bytes), a parse on a miss (the realm parse was ~400 ms of the warm start), and a best-effort write.
+        // The index path's stamp is unfiltered; the realm path's is only for a big enough file, as before.
+        let lazer_file = match lazer {
+            LazerSource::Index(p) => Some(p.to_path_buf()),
+            LazerSource::Data(dir) => Some(dir.join("client.realm")),
+            LazerSource::None => None,
+        };
+        if let Some(file) = lazer_file {
+            let stamp = cache::Stamp::of(&file).filter(|s| lazer_index.is_some() || s.len >= CACHE_MIN_INDEX_BYTES);
             let cached = match (cache_dir, stamp) {
-                (Some(dir), Some(stamp)) => cache::read(dir, index, stamp),
+                (Some(dir), Some(s)) => cache::read(dir, &file, s),
                 _ => None,
             };
             let loaded = match cached {
@@ -287,10 +316,14 @@ impl Library {
                     l
                 }
                 None => {
-                    let l = lazer::load_index(index)?;
-                    index_source = IndexSource::Json;
-                    if let (Some(dir), Some(stamp)) = (cache_dir, stamp) {
-                        cache::write(dir, index, stamp, &l);
+                    let (l, miss) = match lazer {
+                        LazerSource::Index(p) => (lazer::load_index(p)?, IndexSource::Json),
+                        LazerSource::Data(dir) => (lazer_data::load(dir)?, IndexSource::Realm),
+                        LazerSource::None => unreachable!(),
+                    };
+                    index_source = miss;
+                    if let (Some(dir), Some(s)) = (cache_dir, stamp) {
+                        cache::write(dir, &file, s, &l);
                     }
                     l
                 }
@@ -298,33 +331,36 @@ impl Library {
             lazer_root = Some(loaded.root);
             sets = loaded.sets;
             collections = loaded.collections;
-        }
-        if let LazerSource::Data(dir) = lazer {
-            let loaded = lazer_data::load(dir)?;
-            index_source = IndexSource::Realm;
-            lazer_root = Some(loaded.root);
-            sets = loaded.sets;
-            collections = loaded.collections;
             themed = loaded.themed;
         }
+        trace_lap("library: lazer part (cache or realm parse)", &mut trace_t);
         sets.extend(import::scan_songs_dir(songs_dir)?);
+        trace_lap("library: own songs scan", &mut trace_t);
         let mut stable_sets = 0;
         if let (Some(songs), Some(dir)) = (stable_songs, cache_dir)
             && let Some(recs) = stable::load_cached(songs, dir)
         {
-            let mut seen: std::collections::HashSet<String> =
-                sets.iter().flat_map(|s| s.difficulties.iter().filter_map(|d| d.md5.clone())).collect();
+            // Dedupe by the parsed md5 (a u128): cloning every lazer md5 string here cost tens of ms of the start.
+            // A difficulty without an md5 (or with one that is not 32 hex digits) is always kept, as before.
+            let mut seen: std::collections::HashSet<u128> = sets
+                .iter()
+                .flat_map(|s| s.difficulties.iter())
+                .filter_map(|d| d.md5.as_deref())
+                .filter_map(md5_key)
+                .collect();
             for mut r in recs {
-                r.diffs.retain(|d| d.md5.as_ref().is_none_or(|m| seen.insert(m.clone())));
+                r.diffs.retain(|d| d.md5.as_deref().and_then(md5_key).is_none_or(|k| seen.insert(k)));
                 if let Some(set) = stable::to_set(songs, r) {
                     sets.push(set);
                     stable_sets += 1;
                 }
             }
         }
+        trace_lap("library: stable sets from cache", &mut trace_t);
         if let Some(dir) = cache_dir {
             stars::fill_from_cache(&mut sets, dir);
         }
+        trace_lap("library: star ratings from cache", &mut trace_t);
         Ok(Library {
             stable_sets,
             lazer_root,

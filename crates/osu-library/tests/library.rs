@@ -656,3 +656,46 @@ fn open_lazer_data_reads_the_real_database() {
     let bytes = lib.read_osu(first).expect("the .osu file");
     assert!(bytes.windows(15).take(8).any(|w| w == b"osu file format"), "not an .osu file");
 }
+
+/// The realm is parsed once and then read from the binary cache in osu-rs's own cache folder (never next
+/// to the realm); a changed modified time rebuilds the cache, and every source gives the same library.
+#[test]
+fn realm_cache_rebuilds_when_the_realm_changes() {
+    let Some(data) = osu_library::find_lazer_data_dir() else {
+        skipped!("no lazer data folder on this PC");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    // A copy of the database in a temp folder, so the test can rewrite it (the real one is read-only).
+    let copy = tmp.path().join("lazer");
+    std::fs::create_dir_all(&copy).unwrap();
+    let realm = copy.join("client.realm");
+    std::fs::copy(data.join("client.realm"), &realm).expect("copy the real client.realm");
+    let (cache, songs) = (tmp.path().join("cache"), tmp.path().join("songs"));
+    let open = |cache: Option<&Path>| Library::open_lazer_data(&copy, &songs, cache, None).expect("open_lazer_data on the copy");
+
+    let fresh = open(None);
+    assert_eq!(fresh.index_source(), IndexSource::Realm);
+    assert!(!fresh.sets().is_empty());
+
+    let first = open(Some(&cache));
+    assert_eq!(first.index_source(), IndexSource::Realm, "nothing cached yet");
+    assert_same(&fresh, &first);
+    assert_eq!(std::fs::read_dir(&copy).unwrap().count(), 1, "the cache is never written next to the realm");
+
+    let cached = open(Some(&cache));
+    assert_eq!(cached.index_source(), IndexSource::Cache);
+    assert_same(&fresh, &cached);
+
+    // The realm changes its modified time (same bytes): the cache is rebuilt, not trusted.
+    let before = std::fs::metadata(&realm).unwrap().modified().unwrap();
+    let older = before - std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&realm).unwrap().set_modified(older).unwrap();
+    assert_ne!(std::fs::metadata(&realm).unwrap().modified().unwrap(), before, "setting the time must move the modified time");
+    let rebuilt = open(Some(&cache));
+    assert_eq!(rebuilt.index_source(), IndexSource::Realm, "a changed realm is re-parsed");
+    assert_same(&fresh, &rebuilt);
+    let again = open(Some(&cache));
+    assert_eq!(again.index_source(), IndexSource::Cache, "the rebuilt cache is used next time");
+    assert_same(&fresh, &again);
+}

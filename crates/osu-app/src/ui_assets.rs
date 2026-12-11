@@ -8,9 +8,10 @@ use osu_menu::Img;
 use osu_render::{Align, BmFont, BmFontData, Color, Renderer, Scene};
 use osu_skin::{SkinStack, Texture};
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 /// Skin pictures the screens use.
 const SKIN_PICTURES: &[&str] = &[
@@ -82,46 +83,54 @@ const MENU_PICTURES: &[&str] = &[
     "selection-mod-scorev2",
 ];
 
+/// At most this many results pictures one [`UiAssets::pump_results`] call uploads, so no frame carries the whole
+/// results art (a direct play's one-frame upload measured ~500 ms; see `results_art_pump` in the tests).
+pub const RESULTS_PER_PUMP_MAX: usize = 4;
+
 /// The skin's pictures by name. A 1 x 1 picture is a skin hiding the element on purpose; for the screens that is the
 /// same as no picture (the stable art or a drawn shape stands in), except `cursormiddle`, which skins hide so often
 /// that the hiding is kept.
+static SKIN_ART_CACHE: OnceLock<SkinArt> = OnceLock::new();
+
 fn skin_art() -> &'static SkinArt {
-    static CACHE: OnceLock<SkinArt> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), glyphs: HashMap::new(), back: Vec::new() };
-        // `OSU_RS_UI_SKIN` (test hook): a skin folder or name for these pictures instead of lazer's selected skin.
-        let choice = std::env::var("OSU_RS_UI_SKIN").ok();
-        let Ok(Some(p)) = crate::legacy::pick(choice.as_deref()) else { return art };
-        let stack = SkinStack::new(p.user, p.fallback);
-        for name in SKIN_PICTURES.iter().chain(MENU_PICTURES) {
-            if art.pics.contains_key(name) {
-                continue;
-            }
-            if let Ok(Some(t)) = stack.texture(name)
-                && (!t.value.is_placeholder() || *name == "cursormiddle")
-            {
-                if t.layer == 0 {
-                    art.user.insert(*name);
-                }
-                art.pics.insert(*name, t.value);
-            }
+    SKIN_ART_CACHE.get_or_init(decode_skin_art)
+}
+
+/// Decodes the skin art from the files (the work [`skin_art`] caches; a play's results decode runs it on a thread).
+fn decode_skin_art() -> SkinArt {
+    let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), glyphs: HashMap::new(), back: Vec::new() };
+    // `OSU_RS_UI_SKIN` (test hook): a skin folder or name for these pictures instead of lazer's selected skin.
+    let choice = std::env::var("OSU_RS_UI_SKIN").ok();
+    let Ok(Some(p)) = crate::legacy::pick(choice.as_deref()) else { return art };
+    let stack = SkinStack::new(p.user, p.fallback);
+    for name in SKIN_PICTURES.iter().chain(MENU_PICTURES) {
+        if art.pics.contains_key(name) {
+            continue;
         }
-        // lazer: LegacyGlyphStore: the score font's glyph is `<ScorePrefix>-<char>`.
-        let prefix = stack.font(osu_skin::Font::Score).prefix;
-        for c in SCORE_GLYPHS.chars() {
-            if let Ok(Some(g)) = stack.glyph(&prefix, c, None) {
-                art.glyphs.insert(c, g.value);
+        if let Ok(Some(t)) = stack.texture(name)
+            && (!t.value.is_placeholder() || *name == "cursormiddle")
+        {
+            if t.layer == 0 {
+                art.user.insert(*name);
             }
+            art.pics.insert(*name, t.value);
         }
-        // `menu-back-0`, `menu-back-1`, ... until one is missing.
-        for i in 0..BACK_FRAMES_MAX {
-            match stack.texture(&format!("menu-back-{i}")) {
-                Ok(Some(t)) => art.back.push(t.value),
-                _ => break,
-            }
+    }
+    // lazer: LegacyGlyphStore: the score font's glyph is `<ScorePrefix>-<char>`.
+    let prefix = stack.font(osu_skin::Font::Score).prefix;
+    for c in SCORE_GLYPHS.chars() {
+        if let Ok(Some(g)) = stack.glyph(&prefix, c, None) {
+            art.glyphs.insert(c, g.value);
         }
-        art
-    })
+    }
+    // `menu-back-0`, `menu-back-1`, ... until one is missing.
+    for i in 0..BACK_FRAMES_MAX {
+        match stack.texture(&format!("menu-back-{i}")) {
+            Ok(Some(t)) => art.back.push(t.value),
+            _ => break,
+        }
+    }
+    art
 }
 
 fn skin_pictures() -> &'static HashMap<&'static str, Arc<Texture>> {
@@ -146,6 +155,28 @@ pub fn warm_up_menu(backend: osu_render::BackendPreference) {
         }
     } else {
         warm_up_with_backend(backend);
+    }
+}
+
+/// A direct play's warm-up: under Presentation=Lazer only the GPU prewarm runs, and the Torus decode threads
+/// only when Aller is missing (the results decode runs near the map's end, see `play_ui`).
+pub fn warm_up_direct(backend: osu_render::BackendPreference) {
+    if crate::settings::presentation() != crate::settings::Presentation::Lazer {
+        warm_up_with_backend(backend);
+        return;
+    }
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if ONCE.is_completed() {
+        return;
+    }
+    ONCE.call_once(|| {});
+    osu_render::Renderer::prewarm(backend);
+    if aller().is_none() {
+        for name in FONT_NAMES {
+            std::thread::Builder::new().name("torus-decode".into()).spawn(move || {
+                font_data(name);
+            }).ok();
+        }
     }
 }
 
@@ -287,6 +318,14 @@ pub enum W {
     Bold,
 }
 
+/// One results picture awaiting upload by [`UiAssets::pump_results`].
+#[derive(Clone)]
+enum ResultsItem {
+    Pic(&'static str, Arc<Texture>),
+    Glyph(char, Arc<Texture>),
+    Back(Arc<Texture>),
+}
+
 /// One window's uploaded fonts and pictures. Cloned for the menu's own stable screens (the clone shares the
 /// uploaded fonts and pictures; it is not a second upload).
 #[derive(Clone)]
@@ -302,12 +341,35 @@ pub struct UiAssets {
     pub glyphs: HashMap<char, Img>,
     /// Frames of the skin's animated `menu-back` button (empty without the skin's results art).
     pub back_frames: Vec<Img>,
+    /// Whether the results art is uploaded (a `load_play` carries only the pause/fail fonts until the end).
+    pub(crate) results_loaded: bool,
+    /// Results pictures decoded but not yet uploaded, biggest first.
+    results_queue: VecDeque<ResultsItem>,
+    /// The background decode's channel, while its thread runs. The decoded copy is owned by the queue (Arcs),
+    /// so pixels free as they upload; the shared cache is used only when another path already decoded it.
+    results_rx: Option<Arc<Mutex<mpsc::Receiver<SkinArt>>>>,
+    results_queue_built: bool,
+    results_user_panel: bool,
+    results_panel_ok: bool,
+    /// Texels queued in all; past a 1024² page the pump asks the renderer for full-size pages (see `pump_results`).
+    results_area: u64,
+    results_prepared: bool,
     /// Window pixels per stable base pixel while a screen that draws in stable's font is being built; 0 otherwise.
     unit: Cell<f32>,
 }
 
 fn load_font(r: &mut Renderer, name: &'static str) -> Option<BmFont> {
     BmFont::upload(r, font_data(name)?)
+}
+
+/// The four Torus bitmap fonts uploaded, or `None` when any file is missing.
+fn torus_fonts(r: &mut Renderer) -> Option<UiFonts> {
+    Some(UiFonts {
+        light: load_font(r, "Torus-Light")?,
+        regular: load_font(r, "Torus-Regular")?,
+        semi: load_font(r, "Torus-SemiBold")?,
+        bold: load_font(r, "Torus-Bold")?,
+    })
 }
 
 /// A solid white five-pointed star, 64 x 64, with soft edges.
@@ -351,14 +413,7 @@ fn star_pixels() -> Vec<u8> {
 
 impl UiAssets {
     pub fn load(r: &mut Renderer) -> UiAssets {
-        let fonts = (|| {
-            Some(UiFonts {
-                light: load_font(r, "Torus-Light")?,
-                regular: load_font(r, "Torus-Regular")?,
-                semi: load_font(r, "Torus-SemiBold")?,
-                bold: load_font(r, "Torus-Bold")?,
-            })
-        })();
+        let fonts = torus_fonts(r);
         if fonts.is_none() {
             crate::diag_warn!("ui: the Torus fonts are not in .assets/lazer; text uses the bundled font");
         }
@@ -385,7 +440,138 @@ impl UiAssets {
                 }
             }
         }
-        UiAssets { fonts, star, tex, skin_results, glyphs, back_frames, unit: Cell::new(0.0) }
+        UiAssets { fonts, star, tex, skin_results, glyphs, back_frames, unit: Cell::new(0.0), results_loaded: true, results_queue: VecDeque::new(), results_rx: None, results_queue_built: true, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
+    }
+
+    /// A direct play under Presentation=Lazer: only its stable pause/fail text. The Torus fonts upload only
+    /// when Aller is missing (their fallback); the results art follows near the map's end (`pump_results`).
+    pub fn load_play(r: &mut Renderer) -> UiAssets {
+        let fonts = if aller().is_some() { None } else { torus_fonts(r) };
+        if fonts.is_none() && aller().is_none() {
+            crate::diag_warn!("ui: the Torus fonts are not in .assets/lazer; text uses the bundled font");
+        }
+        UiAssets { fonts, star: None, tex: HashMap::new(), skin_results: false, glyphs: HashMap::new(), back_frames: Vec::new(), unit: Cell::new(0.0), results_loaded: false, results_queue: VecDeque::new(), results_rx: None, results_queue_built: false, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
+    }
+
+    /// Uploads the results art [`UiAssets::load_play`] left out, paced: at most [`RESULTS_PER_PUMP_MAX`]
+    /// pictures and `budget` of upload time per call (one picture always goes, so a large one can exceed it).
+    /// Returns whether the art is fully uploaded; results must not open before it returns true.
+    pub fn pump_results(&mut self, r: &mut Renderer, budget: Duration) -> bool {
+        if self.results_loaded {
+            return true;
+        }
+        self.poll_results_decode();
+        if !self.results_queue_built {
+            return false;
+        }
+        if !self.results_prepared {
+            self.results_prepared = true;
+            // Past a 1024x1024 page, growing copies the page and waits for the GPU (10-35 ms a growth);
+            // allocate it whole, once, at the first picture. Below that, growth copies are small.
+            if self.results_area > 1024 * 1024 {
+                r.set_full_image_pages(true);
+            }
+        }
+        let started = Instant::now();
+        let mut uploaded = 0usize;
+        while uploaded < RESULTS_PER_PUMP_MAX {
+            let Some(item) = self.results_queue.pop_front() else { break };
+            uploaded += 1;
+            let (t, name, glyph) = match item {
+                ResultsItem::Pic(name, t) => (t, Some(name), None),
+                ResultsItem::Glyph(c, t) => (t, None, Some(c)),
+                ResultsItem::Back(t) => (t, None, None),
+            };
+            let img = r.add_image(&t.rgba, t.width, t.height).map(|id| Img { id, size: [t.display_width(), t.display_height()] });
+            if name == Some("ranking-panel") {
+                self.results_panel_ok = img.is_some();
+                if img.is_none() {
+                    // Without the panel the glyphs and back frames are not drawn (as in `load`).
+                    self.results_queue.retain(|i| matches!(i, ResultsItem::Pic(..)));
+                }
+            }
+            if let Some(img) = img {
+                match (name, glyph) {
+                    (Some(name), _) => { self.tex.insert(name, img); }
+                    (_, Some(c)) => { self.glyphs.insert(c, img); }
+                    _ => self.back_frames.push(img),
+                }
+            }
+            if started.elapsed() >= budget {
+                break;
+            }
+        }
+        if self.results_queue.is_empty() {
+            self.skin_results = self.results_user_panel && self.results_panel_ok;
+            self.results_loaded = true;
+            self.results_rx = None;
+            r.set_full_image_pages(false);
+        }
+        self.results_loaded
+    }
+
+    /// Queues the decoded art for [`UiAssets::pump_results`]: pictures biggest first (page growth lands early),
+    /// then, with a skin results panel, the score glyphs and `menu-back` frames.
+    fn build_results_queue(&mut self, art: &SkinArt) {
+        let mut pics: Vec<(&'static str, Arc<Texture>)> = art.pics.iter().filter(|(n, _)| SKIN_PICTURES.contains(n)).map(|(n, t)| (*n, Arc::clone(t))).collect();
+        pics.sort_by_key(|(_, t)| std::cmp::Reverse(u64::from(t.width) * u64::from(t.height)));
+        self.results_user_panel = art.user.contains("ranking-panel") && art.pics.contains_key("ranking-panel");
+        for (name, t) in &pics {
+            self.results_area += u64::from(t.width) * u64::from(t.height);
+            self.results_queue.push_back(ResultsItem::Pic(name, Arc::clone(t)));
+        }
+        if self.results_user_panel {
+            let mut glyphs: Vec<(char, Arc<Texture>)> = art.glyphs.iter().map(|(c, t)| (*c, Arc::clone(t))).collect();
+            glyphs.sort_by_key(|(c, _)| *c);
+            for (c, t) in glyphs {
+                self.results_area += u64::from(t.width) * u64::from(t.height);
+                self.results_queue.push_back(ResultsItem::Glyph(c, t));
+            }
+            for t in &art.back {
+                self.results_area += u64::from(t.width) * u64::from(t.height);
+                self.results_queue.push_back(ResultsItem::Back(Arc::clone(t)));
+            }
+        }
+        self.results_queue_built = true;
+    }
+
+    /// Starts (once) the background decode, or queues the shared cache when another path already decoded it.
+    /// A thread that cannot start (or dies) falls back to decoding here, at the cost of the hitch avoided.
+    fn poll_results_decode(&mut self) {
+        if self.results_queue_built {
+            return;
+        }
+        if let Some(art) = SKIN_ART_CACHE.get() {
+            self.build_results_queue(art);
+            return;
+        }
+        let Some(rx) = self.results_rx.clone() else {
+            let (tx, rx) = mpsc::channel();
+            match std::thread::Builder::new().name("results-art-decode".into()).spawn(move || {
+                let _ = tx.send(decode_skin_art());
+            }) {
+                Ok(_) => self.results_rx = Some(Arc::new(Mutex::new(rx))),
+                Err(_) => self.build_results_queue(&decode_skin_art()),
+            }
+            return;
+        };
+        match rx.lock().unwrap_or_else(|e| e.into_inner()).try_recv() {
+            Ok(art) => self.build_results_queue(&art),
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.results_rx = None;
+                self.build_results_queue(skin_art());
+            }
+        }
+    }
+
+    /// Uploads all the deferred results art now (decode wait included). Outside a play only.
+    pub fn load_results(&mut self, r: &mut Renderer) {
+        while !self.pump_results(r, Duration::from_micros(500)) {
+            if !self.results_queue_built {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
     }
 
     /// The menu's fonts and pictures. `None` without the fonts.

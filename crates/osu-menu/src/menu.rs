@@ -204,6 +204,16 @@ const SCAN_BUDGET_MS: f64 = 2.0;
 impl Menu {
     pub fn new(lib: Arc<Library>) -> Self {
         let model = Model::new(&lib);
+        Self::new_with_model(lib, model)
+    }
+
+    /// Like [`Menu::new`] with the model built ahead of time (on the library thread at start-up, so the
+    /// window thread does not pay for it before the first frame).
+    pub fn new_prepared(lib: Arc<Library>, prepared: PreparedModel) -> Self {
+        Self::new_with_model(lib, prepared.0)
+    }
+
+    fn new_with_model(lib: Arc<Library>, model: Model) -> Self {
         let n = model.sets.len();
         let mut m = Menu {
             lib,

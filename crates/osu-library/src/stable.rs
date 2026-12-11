@@ -7,7 +7,7 @@
 //! changed (saving a `.osu` in place does not change its folder's time on NTFS), and is meant to run on a
 //! background thread.
 
-use crate::cache::{checksum, In, Out};
+use crate::cache::{In, Out, checked_body, many};
 use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -261,7 +261,7 @@ pub fn refresh_stable_cache_with(songs: &Path, cache_dir: &Path, progress: &Scan
 fn refresh_inner(songs: &Path, cache_dir: &Path, progress: &ScanProgress) -> Result<StableRefresh, LibraryError> {
     let listed = list_folders(songs)?;
     let file = stable_cache_file(cache_dir);
-    let cached = std::fs::read(&file).ok().and_then(|b| decode(&b, songs));
+    let cached = std::fs::read(&file).ok().and_then(|b| decode(&b, songs, true));
     let had_cache = cached.is_some();
     let mut old: HashMap<String, FolderRec> = cached.unwrap_or_default().into_iter().map(|r| (r.name.clone(), r)).collect();
     let mut keep: Vec<Option<FolderRec>> = Vec::with_capacity(listed.len());
@@ -294,9 +294,10 @@ fn refresh_inner(songs: &Path, cache_dir: &Path, progress: &ScanProgress) -> Res
     Ok(stats)
 }
 
-/// The records of the cache file for `songs`; `None` when there is no usable cache (missing, damaged, other folder).
+/// The records of the cache file for `songs`; `None` without a usable cache. The per-file stamps are skipped
+/// (not decoded; ~150 ms on the player's 29 MB cache): only the background refresh compares them.
 pub(crate) fn load_cached(songs: &Path, cache_dir: &Path) -> Option<Vec<FolderRec>> {
-    decode(&std::fs::read(stable_cache_file(cache_dir)).ok()?, songs)
+    decode(&std::fs::read(stable_cache_file(cache_dir)).ok()?, songs, false)
 }
 
 /// The folder as a set; `None` when it has no osu!standard difficulty.
@@ -356,32 +357,21 @@ fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
             o.u64(s.mtime_ns);
         }
     }
-    let sum = checksum(&o.0);
-    o.u64(sum);
-    o.u64(END);
-    o.0
+    o.finish(END)
 }
 
-fn decode(b: &[u8], songs: &Path) -> Option<Vec<FolderRec>> {
-    let body_len = b.len().checked_sub(16)?;
-    if u64::from_le_bytes(b[body_len + 8..].try_into().ok()?) != END || u64::from_le_bytes(b[body_len..body_len + 8].try_into().ok()?) != checksum(&b[..body_len]) {
-        return None;
-    }
-    let mut i = In { b: &b[..body_len], at: 0 };
+fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
+    let mut i = In { b: checked_body(b, END)?, at: 0 };
     if i.take(8)? != MAGIC || i.u32()? != VERSION || Path::new(&i.str()?) != songs {
         return None;
     }
-    let n = i.count(30)?;
-    let mut recs = Vec::with_capacity(n);
-    for _ in 0..n {
+    let recs = many(&mut i, 30, |i| {
         let name = i.str()?;
         let mtime_ns = i.u64()?;
         let (title, artist, creator, tags, song_source) = (i.str()?, i.str()?, i.str()?, i.str()?, i.str()?);
         let online_id = i.opt(|i| i.u64())?;
-        let nd = i.count(30)?;
-        let mut diffs = Vec::with_capacity(nd);
-        for _ in 0..nd {
-            diffs.push(Difficulty {
+        let diffs = many(&mut *i, 30, |i| {
+            Some(Difficulty {
                 name: i.str()?,
                 audio_file: i.str()?,
                 background_file: i.str()?,
@@ -396,14 +386,20 @@ fn decode(b: &[u8], songs: &Path) -> Option<Vec<FolderRec>> {
                 overall_difficulty: i.f32()?,
                 drain_rate: i.f32()?,
                 osu_ref: i.str()?,
-            });
-        }
+            })
+        })?;
+        // One loop for both paths: without stamps the name bytes are consumed without validating or allocating.
         let ns = i.count(20)?;
-        let mut osu_stamps = Vec::with_capacity(ns);
+        let mut osu_stamps = Vec::with_capacity(if with_stamps { ns } else { 0 });
         for _ in 0..ns {
-            osu_stamps.push(OsuStamp { name: i.str()?, len: i.u64()?, mtime_ns: i.u64()? });
+            let n = i.u32()? as usize;
+            let name = i.take(n)?;
+            let (len, mtime_ns) = (i.u64()?, i.u64()?);
+            if with_stamps {
+                osu_stamps.push(OsuStamp { name: std::str::from_utf8(name).ok()?.to_owned(), len, mtime_ns });
+            }
         }
-        recs.push(FolderRec { name, mtime_ns, osu_stamps, title, artist, creator, tags, song_source, online_id, diffs });
-    }
+        Some(FolderRec { name, mtime_ns, osu_stamps, title, artist, creator, tags, song_source, online_id, diffs })
+    })?;
     (i.at == i.b.len()).then_some(recs)
 }

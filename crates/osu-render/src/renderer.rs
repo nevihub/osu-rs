@@ -262,6 +262,9 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     /// `None`: the page was freed (its slot is reused by the next new page).
     image_pages: Vec<Option<ImagePage>>,
+    /// New image pages are made at their full size instead of growing from `PAGE_START` (each growth copies
+    /// the page and waits for the GPU: tens of ms). Off except while a caller paces uploads over frames.
+    image_pages_full: bool,
     image_scratch: Vec<u8>,
     shape_pipeline: wgpu::RenderPipeline,
     slider_depth_pipeline: wgpu::RenderPipeline,
@@ -728,6 +731,7 @@ impl Renderer {
             bgl,
             sampler,
             image_pages: Vec::new(),
+            image_pages_full: false,
             image_scratch: Vec::new(),
             shape_pipeline,
             slider_depth_pipeline,
@@ -1163,8 +1167,13 @@ impl Renderer {
             Some(i) => i,
             None => {
                 // Pages are `PAGE_SIZE` square; a picture too big for that gets a page of its own size (to the next
-                // 256), which later pictures may share.
-                let size = if pw.max(ph) <= PAGE_SIZE { PAGE_SIZE.min(self.max_page) } else { (pw.max(ph).div_ceil(256) * 256).min(self.max_page) };
+                // 256), which later pictures may share. With full pages on, a picture that fits a 2048 page gets
+                // one of those (made whole, never grown), so an allocation stall is 16 MiB, not the 64 MiB page.
+                let size = if pw.max(ph) <= PAGE_SIZE {
+                    if self.image_pages_full && pw.max(ph) <= 2048 && self.max_page >= 2048 { 2048 } else { PAGE_SIZE.min(self.max_page) }
+                } else {
+                    (pw.max(ph).div_ceil(256) * 256).min(self.max_page)
+                };
                 self.new_image_page(size)
             }
         };
@@ -1210,10 +1219,18 @@ impl Renderer {
         }
     }
 
+    /// Makes new image pages at their full size instead of growing from `PAGE_START` (each growth copies the
+    /// page and waits for the GPU): `PAGE_SIZE` pages whole, and pictures fitting 2048 on a fixed 2048 page
+    /// (see `place_image`). A caller pacing uploads over frames (a play's results art) turns this on for the
+    /// duration, so a page is allocated once, whole, at its first picture.
+    pub fn set_full_image_pages(&mut self, full: bool) {
+        self.image_pages_full = full;
+    }
+
     /// Creates an image page (in a freed slot when there is one) and returns its index.
     fn new_image_page(&mut self, size: u32) -> usize {
-        // a 4096 page starts small and grows with its pictures (`fit_image_page`)
-        let (w, h) = if size == PAGE_SIZE { (PAGE_START, PAGE_START) } else { (size, size) };
+        // a 4096 page starts small and grows with its pictures (`fit_image_page`), unless full pages are on
+        let (w, h) = if size == PAGE_SIZE && !self.image_pages_full { (PAGE_START, PAGE_START) } else { (size, size) };
         let (texture, view) = self.make_page_texture(w, h);
         let page = Some(ImagePage { _mem: Tracked::new(Kind::ImagePages, texture_bytes(w, h, 4, 1)), texture, view, size, x: 0, y: 0, row_h: 0, live: 0 });
         match self.image_pages.iter().position(Option::is_none) {
