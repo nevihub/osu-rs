@@ -3,15 +3,11 @@
 //! cache against the redraw counters. Needs a GPU adapter; without one the tests fail.
 #![allow(clippy::needless_range_loop)] // the CPU reference indexes a 2D grid by (x, y) as the shader does
 
-use osu_render::{Blend, BufferedBegin, Corners, RenderConfig, Renderer, Scene, UiQuad, UiTexture};
+use osu_render::{Blend, Corners, Renderer, Scene, UiQuad, UiTexture};
+use crate::common::{begin, blur_line, kernel_size, pixel, renderer_sized};
 
 const W: u32 = 192;
 const H: u32 = 160;
-
-fn renderer() -> Renderer {
-    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(W, H, cfg)).expect("no usable GPU adapter: these tests need one and must not pass without it")
-}
 
 fn rect_quad(x: f32, y: f32, w: f32, h: f32) -> Corners<[f32; 2]> {
     Corners { tl: [x, y], tr: [x + w, y], bl: [x, y + h], br: [x + w, y + h] }
@@ -23,48 +19,9 @@ fn white_box(s: &mut Scene, x: f32, y: f32, w: f32, h: f32, colour: [f32; 4]) {
     s.ui_quad(&q);
 }
 
-/// framework: Blur.KernelSize
-fn kernel_size(sigma: f32) -> i32 {
-    if sigma == 0.0 {
-        return 0;
-    }
-    let gauss = |x: f32| 0.39894f64 * (-0.5 * f64::from(x) * f64::from(x) / (f64::from(sigma) * f64::from(sigma))).exp() / f64::from(sigma);
-    let threshold = f64::from(0.1f32) * gauss(0.0);
-    for i in 0..200 {
-        if gauss(i as f32) < threshold {
-            return (i - 1).max(0);
-        }
-    }
-    200
-}
-
-fn begin(id: u64, rect: [f32; 4]) -> BufferedBegin {
-    BufferedBegin {
-        id,
-        rect,
-        background: [0.0; 4],
-        frame_buffer_scale: [1.0; 2],
-        blur_sigma: [0.0; 2],
-        blur_radius: [0; 2],
-        blur_rotation: 0.0,
-        grayscale: 0.0,
-        draw_original: false,
-        effect_in_front: false,
-        colour: Corners::splat([1.0; 4]),
-        blend: Blend::Alpha,
-        effect_colour: Corners::splat([1.0; 4]),
-        effect_blend: Blend::Alpha,
-        cached: false,
-    }
-}
-
-fn pixel(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 4] {
-    img.get_pixel(x, y).0
-}
-
 #[test]
 fn plain_container_draws_like_its_children() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut direct = Scene::new();
     white_box(&mut direct, 50.0, 50.0, 30.0, 20.0, [0.8, 0.4, 0.2, 0.5]);
     r.render(&direct).unwrap();
@@ -104,34 +61,6 @@ fn plain_container_draws_like_its_children() {
     }
 }
 
-/// `sh_Blur.fs` on one row or column of texel values: the taps at `i - 0.5` from the texel centre are the mean of two texels.
-fn blur_line(line: &[f32], radius: i32, sigma: f32) -> Vec<f32> {
-    let gauss = |x: f32| 0.39894f32 * (-0.5 * x * x / (sigma * sigma)).exp() / sigma;
-    let n = line.len() as i32;
-    let at = |i: i32| line[i.clamp(0, n - 1) as usize];
-    (0..n)
-        .map(|c| {
-            let mut factor = gauss(0.0);
-            let mut sum = at(c) * factor;
-            let mut total = factor;
-            let mut i = 2;
-            while i <= 200 {
-                let x = i as f32 - 0.5;
-                factor = gauss(x) * 2.0;
-                total += 2.0 * factor;
-                // the tap at c + x (texel centres at c + 0.5): between texels c + i - 1 and c + i
-                sum += 0.5 * (at(c + i - 1) + at(c + i)) * factor;
-                sum += 0.5 * (at(c - i) + at(c - i + 1)) * factor;
-                if i >= radius {
-                    break;
-                }
-                i += 2;
-            }
-            ((sum / total) * 255.0).round() / 255.0
-        })
-        .collect()
-}
-
 #[test]
 fn blur_matches_the_shader_on_the_cpu() {
     let sigma = 3.0f32;
@@ -144,7 +73,7 @@ fn blur_matches_the_shader_on_the_cpu() {
     s.buffered_begin(&b);
     white_box(&mut s, 60.0, 55.0, 20.0, 14.0, [1.0; 4]);
     s.buffered_end();
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     r.render(&s).unwrap();
     let got = r.read_pixels().unwrap();
 
@@ -183,7 +112,7 @@ fn blur_matches_the_shader_on_the_cpu() {
 
 #[test]
 fn cached_container_redraws_only_when_its_content_changes() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let frame = |r: &mut Renderer, x: f32, colour: [f32; 4], cached: bool| {
         let mut s = Scene::new();
         let mut b = begin(7, [x, 40.0, 60.0, 50.0]);
@@ -215,7 +144,7 @@ fn cached_container_redraws_only_when_its_content_changes() {
 
 #[test]
 fn cached_blit_is_the_same_picture_as_the_redraw() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let make = || {
         let mut s = Scene::new();
         let mut b = begin(9, [30.0, 30.0, 70.0, 60.0]);

@@ -88,8 +88,6 @@ pub(crate) enum Cmd {
     },
     /// Starts lazer's fail animation on the music (`FailAnimationContainer.Start`); a transport command ends it.
     FailStart,
-    /// `FailAnimationContainer.Stop`: the music carries on at its normal speed from where the animation left it.
-    FailStop,
     SetRate {
         epoch: u64,
         at_time_ns: u64,
@@ -526,7 +524,6 @@ impl Mixer {
                     });
                 }
                 Cmd::FailStart => self.fail_cmd = Some(true),
-                Cmd::FailStop => self.fail_cmd = Some(false),
                 Cmd::ClearSamplesFrom { from, mut bin } => {
                     self.voices.retain(|v| !(from..MAX_SAMPLES).contains(&v.id.slot()));
                     for slot in &mut self.samples[from..MAX_SAMPLES] {
@@ -973,103 +970,6 @@ mod tests {
         assert!(!tr.playing && tr.reset_processor);
     }
 
-    fn test_music(frames: usize) -> Arc<MusicBuffer> {
-        let mut data = Vec::with_capacity(frames * 2);
-        for i in 0..frames {
-            let t = i as f32 / 48_000.0 * std::f32::consts::TAU;
-            data.push(0.3 * (t * 440.0).sin());
-            data.push(0.3 * (t * 660.0).sin());
-        }
-        let buf = MusicBuffer::new(14, frames / (1 << 14) + 2, 48_000);
-        let mut w = crate::stream::ChunkWriter::new(&buf, Some(0));
-        w.write(0, &data);
-        w.finish(true);
-        buf
-    }
-
-    fn playing_mixer(speed_mode: SpeedMode, direct: bool) -> (Mixer, Producer<Cmd>) {
-        let shared = crate::Shared::new(TimeSource::fake().0, 0, 0);
-        let (mut tx, rx) = RingBuffer::new(16);
-        let (g_tx, _g_rx) = RingBuffer::new(16);
-        let mut m = Mixer::new(
-            rx,
-            g_tx,
-            shared.clock.clone(),
-            shared.stats.clone(),
-            shared.volumes.clone(),
-            shared.track_fx.clone(),
-            shared.triggers.clone(),
-            shared.loops.clone(),
-            shared.sample_ids.clone(),
-            48_000,
-            2,
-            0.0,
-            speed_mode,
-            false,
-        );
-        let music = test_music(48_000 * 60);
-        tx.push(Cmd::SetMusic { music, epoch: 1, seek_epoch: 0, at_time_ns: 0 }).unwrap();
-        if !direct {
-            let p = crate::resample::StretchSpeedProcessor::new(48_000).with_direct_disabled();
-            tx.push(Cmd::SetSpeedProcessor { epoch: 2, at_time_ns: 0, map_ms: 0.0, processor: Box::new(p) }).unwrap();
-        }
-        tx.push(Cmd::Play { epoch: 3, at_time_ns: 0, map_ms: 0.0 }).unwrap();
-        // The queue is dropped with the sender; `drain_commands` has to see the commands first.
-        let mut out = vec![0.0f32; 256];
-        m.render(&mut out, Duration::from_millis(5));
-        (m, tx)
-    }
-
-    /// Rough cost of one 128-frame callback with 16 one-shot voices sounding, plain (ratio 1.0) and pitched (run with `--ignored
-    /// --nocapture --test-threads=1`; set `CARGO_PROFILE_DEV_OPT_LEVEL=3` for a number closer to the release build). No music.
-    #[test]
-    #[ignore = "benchmark"]
-    fn bench_render_128_frames_with_16_voices() {
-        for (label, ratio) in [("0 voices      ", None), ("16 plain      ", Some(1.0f32)), ("16 pitched 1.1", Some(1.1))] {
-            let shared = crate::Shared::new(TimeSource::fake().0, 0, 0);
-            let (mut tx, rx) = RingBuffer::new(64);
-            let (g_tx, _g_rx) = RingBuffer::new(16);
-            let mut m = Mixer::new(
-                rx,
-                g_tx,
-                shared.clock.clone(),
-                shared.stats.clone(),
-                shared.volumes.clone(),
-                shared.track_fx.clone(),
-                shared.triggers.clone(),
-                shared.loops.clone(),
-                shared.sample_ids.clone(),
-                48_000,
-                2,
-                0.0,
-                SpeedMode::default(),
-                false,
-            );
-            let frames = 48_000 * 60;
-            let samples: Vec<f32> = (0..frames * 2).map(|i| ((i / 2) as f32 * 0.03).sin() * 0.1).collect();
-            tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples, frames, concurrency: MAX_VOICES }) }).unwrap();
-            let mut out = vec![0.0f32; 128 * 2];
-            m.render(&mut out, Duration::from_millis(5));
-            if let Some(ratio) = ratio {
-                for _ in 0..16 {
-                    shared.triggers.push(Trigger { sample: 0, volume: 0.5, balance: 0.0, ratio, stamps: Default::default(), queued_qpc: 0, gameplay: true });
-                }
-            }
-            m.render(&mut out, Duration::from_millis(5));
-            let calls = 4_000u32;
-            let mut best = f64::MAX;
-            for _ in 0..4 {
-                let t0 = std::time::Instant::now();
-                for _ in 0..calls {
-                    m.render(&mut out, Duration::from_millis(5));
-                }
-                std::hint::black_box(&out);
-                best = best.min(t0.elapsed().as_secs_f64() / f64::from(calls) * 1e6);
-            }
-            eprintln!("{label}: {best:.3} us per 128-frame callback ({} voices at the end)", m.voices.len());
-        }
-    }
-
     /// A slot replaced by a shorter sample while a voice of the old one plays past the new length must not panic the
     /// audio thread (the bench rig crashed the game this way on fast map switches: "range start index 90368 out of
     /// range for slice of length 90000").
@@ -1139,36 +1039,4 @@ mod tests {
         assert_eq!(seqs, vec![4, 5, 6]);
     }
 
-    /// Rough cost of one 128-frame callback at 1.0 speed (run with `--ignored --nocapture`; set
-    /// `CARGO_PROFILE_DEV_OPT_LEVEL=3` for a number closer to the release build).
-    #[test]
-    #[ignore = "benchmark"]
-    fn bench_render_128_frames_at_unit_speed() {
-        for (label, mode, direct) in [
-            ("stretcher, direct path off", SpeedMode::PreservePitch, false),
-            ("stretcher, direct path on ", SpeedMode::PreservePitch, true),
-            ("resample mode             ", SpeedMode::Resample, true),
-        ] {
-            let (mut m, mut tx) = playing_mixer(mode, direct);
-            let mut out = vec![0.0f32; 128 * 2];
-            // 60 s of music is 22 500 callbacks: every timed run starts from the top.
-            let calls = 20_000u32;
-            let mut best = f64::MAX;
-            for round in 0..6u64 {
-                tx.push(Cmd::Seek { epoch: 10 + round, seek_epoch: round + 1, at_time_ns: 0, map_ms: 0.0 }).unwrap();
-                m.render(&mut out, Duration::from_millis(5));
-                for _ in 0..1000 {
-                    m.render(&mut out, Duration::from_millis(5));
-                }
-                let t0 = std::time::Instant::now();
-                for _ in 0..calls - 2000 {
-                    m.render(&mut out, Duration::from_millis(5));
-                }
-                assert!(out.iter().any(|x| x.abs() > 0.01), "the music is not playing");
-                std::hint::black_box(&out);
-                best = best.min(t0.elapsed().as_secs_f64() / f64::from(calls - 2000) * 1e6);
-            }
-            eprintln!("{label}: {best:.3} us per 128-frame callback ({:.3}% of 2667 us)", best / 2666.7 * 100.0);
-        }
-    }
 }

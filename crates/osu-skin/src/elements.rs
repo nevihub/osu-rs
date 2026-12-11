@@ -350,12 +350,6 @@ impl SkinStack {
         }))
     }
 
-    /// lazer: LegacyJudgementPieceOld/New use the skin's `LegacySetting.Version` to choose miss motion; and
-    /// LegacyMainCirclePiece fades the number out only for skins newer than 1.0.
-    pub fn hit_number_fades_with_circle(&self) -> bool {
-        self.version() <= 1.0
-    }
-
     /// lazer: LegacySliderBall.onHitObjectApplied: ball frame time for a slider of the given velocity
     /// (osu!pixels per ms): `max(0.15 / velocity * 1000/60, 1000/60)` ms.
     pub fn slider_ball_frame_delay_ms(velocity: f64) -> f64 {
@@ -483,25 +477,3 @@ pub struct HealthBar {
     pub ki_danger2: Option<Tex>,
 }
 
-/// Names of the files in lazer's built-in classic skin (osu.Game.Resources 2026.1126.0, `Skins/Legacy`,
-/// the `@2x` and extension dropped) that osu!standard looks for. Names only, read from the package's resource list;
-/// the files are not in this repository. An element missing from the user's skin and absent here is not drawn.
-pub const CLASSIC_DEFAULT_IMAGES: &[&str] = &[
-    "approachcircle", "cursor", "cursormiddle", "cursortrail", "cursor-smoke", "followpoint", "hit0", "hit50", "hit100", "hit300",
-    "hitcircle", "hitcircleoverlay", "lighting", "particle50", "particle100", "particle300", "reversearrow",
-    "scorebar-bg", "scorebar-colour", "scorebar-marker", "sliderb-nd", "sliderb-spec", "sliderb0", "sliderb1", "sliderb2",
-    "sliderb3", "sliderb4", "sliderb5", "sliderb6", "sliderb7", "sliderb8", "sliderb9", "sliderendmiss", "sliderfollowcircle",
-    "sliderscorepoint", "slidertickmiss", "spinner-approachcircle", "spinner-bottom", "spinner-circle", "spinner-clear",
-    "spinner-glow", "spinner-middle", "spinner-middle2", "spinner-rpm", "spinner-spin", "spinner-top", "star2",
-    "default-0", "default-1", "default-2", "default-3", "default-4", "default-5", "default-6", "default-7", "default-8",
-    "default-9", "score-0", "score-1", "score-2", "score-3", "score-4", "score-5", "score-6", "score-7", "score-8", "score-9",
-    "score-comma", "score-dot", "score-percent", "score-x",
-];
-
-/// Sample names (without extension) in the classic skin, for the three banks.
-pub const CLASSIC_DEFAULT_SAMPLES: &[&str] = &[
-    "normal-hitnormal", "normal-hitwhistle", "normal-hitfinish", "normal-hitclap", "normal-sliderslide", "normal-slidertick",
-    "normal-sliderwhistle", "soft-hitnormal", "soft-hitwhistle", "soft-hitfinish", "soft-hitclap", "soft-sliderslide",
-    "soft-slidertick", "soft-sliderwhistle", "drum-hitnormal", "drum-hitwhistle", "drum-hitfinish", "drum-hitclap",
-    "drum-sliderslide", "drum-slidertick", "drum-sliderwhistle", "spinnerspin", "spinnerbonus",
-];

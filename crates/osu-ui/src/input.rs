@@ -648,11 +648,6 @@ impl InputManager {
         !self.state.keys.is_empty()
     }
 
-    /// Releases any mouse buttons currently tracked as pressed without allocating.
-    pub fn release_all_mouse_buttons(&mut self, tree: &mut Tree, time: f64) {
-        self.release_mouse_buttons(tree, time, true);
-    }
-
     /// Releases any mouse buttons currently tracked as pressed without firing click events (e.g. on focus loss).
     pub fn cancel_all_mouse_buttons(&mut self, tree: &mut Tree, time: f64) {
         self.release_mouse_buttons(tree, time, false);
@@ -1454,20 +1449,6 @@ impl InputManager {
         }
     }
 
-    /// `KeyBindingContainer.TriggerPressed`: runs an action as if its binding was pressed.
-    pub fn trigger_pressed(&mut self, tree: &mut Tree, container: NodeId, action: u32) -> Option<NodeId> {
-        if Self::kb(tree, container).simultaneous == SimultaneousBindingMode::None {
-            self.kb_release_pressed_actions(tree, container);
-        }
-        let q = self.key_binding_input_queue(tree, container);
-        self.kb_propagate_pressed(tree, container, &q, action, 0.0, false, false)
-    }
-
-    /// `KeyBindingContainer.TriggerReleased`
-    pub fn trigger_released(&mut self, tree: &mut Tree, container: NodeId, action: u32) {
-        let q = self.key_binding_input_queue(tree, container);
-        self.kb_propagate_released(tree, container, &q, action);
-    }
 }
 
 fn f32s(v: f32) -> String {

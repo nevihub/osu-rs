@@ -96,10 +96,6 @@ impl ScanProgress {
         }
     }
 
-    pub fn is_paused(&self) -> bool {
-        *self.paused.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     /// Blocks (asleep, no spinning) while paused.
     fn wait_while_paused(&self) {
         let mut g = self.paused.lock().unwrap_or_else(|e| e.into_inner());

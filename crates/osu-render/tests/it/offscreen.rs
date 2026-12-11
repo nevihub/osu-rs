@@ -1,12 +1,7 @@
 //! Renders small scenes offscreen and checks pixels. Needs a GPU adapter; without one the test fails.
 
 use osu_render::{rgb8, Align, Blend, RenderConfig, Renderer, Scene, SliderId};
-
-fn renderer(w: u32, h: u32) -> Renderer {
-    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(w, h, cfg))
-        .expect("no usable GPU adapter: these tests need one and must not pass without it")
-}
+use crate::common::renderer_sized;
 
 fn px(img: &image::RgbaImage, p: [f32; 2]) -> [u8; 4] {
     img.get_pixel(p[0].round() as u32, p[1].round() as u32).0
@@ -20,7 +15,7 @@ const WHITE: [f32; 4] = [1.0; 4];
 
 #[test]
 fn capture_copies_the_drawn_frame_and_one_request_gives_one_copy() {
-    let mut r = renderer(200, 120);
+    let mut r = renderer_sized(200, 120);
     let mut s = Scene::new();
     s.set_window_space(true);
     s.rect([0.0, 0.0], [100.0, 120.0], rgb8(255, 0, 0));
@@ -39,7 +34,7 @@ fn capture_copies_the_drawn_frame_and_one_request_gives_one_copy() {
 
 #[test]
 fn disc_inside_border_outside() {
-    let mut r = renderer(640, 480);
+    let mut r = renderer_sized(640, 480);
     let mut s = Scene::new();
     let color = rgb8(255, 0, 0);
     s.disc([256.0, 192.0], 40.0, color, color, Blend::Alpha);
@@ -71,7 +66,7 @@ fn disc_inside_border_outside() {
 
 #[test]
 fn disc_gradient_runs_top_to_bottom() {
-    let mut r = renderer(640, 480);
+    let mut r = renderer_sized(640, 480);
     let mut s = Scene::new();
     s.disc([256.0, 192.0], 50.0, [1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], Blend::Alpha);
     r.render(&s).unwrap();
@@ -86,7 +81,7 @@ fn disc_gradient_runs_top_to_bottom() {
 
 #[test]
 fn ring_is_hollow() {
-    let mut r = renderer(640, 480);
+    let mut r = renderer_sized(640, 480);
     let mut s = Scene::new();
     s.ring([256.0, 192.0], 60.0, 5.0, [0.0, 1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], 0.0, Blend::Alpha);
     r.render(&s).unwrap();
@@ -103,7 +98,7 @@ fn ring_is_hollow() {
 
 #[test]
 fn additive_adds_and_alpha_replaces() {
-    let mut r = renderer(320, 240);
+    let mut r = renderer_sized(320, 240);
     let mut s = Scene::new();
     s.disc([256.0, 192.0], 60.0, [0.5, 0.0, 0.0, 1.0], [0.5, 0.0, 0.0, 1.0], Blend::Alpha);
     s.disc([256.0, 192.0], 40.0, [0.0, 0.5, 0.0, 1.0], [0.0, 0.5, 0.0, 1.0], Blend::Additive);
@@ -123,7 +118,7 @@ fn additive_adds_and_alpha_replaces() {
 
 #[test]
 fn glow_fades_with_distance() {
-    let mut r = renderer(640, 480);
+    let mut r = renderer_sized(640, 480);
     let mut s = Scene::new();
     s.glow([256.0, 192.0], 10.0, 40.0, WHITE, Blend::Alpha);
     r.render(&s).unwrap();
@@ -139,7 +134,7 @@ fn glow_fades_with_distance() {
 
 #[test]
 fn arc_covers_its_span_only() {
-    let mut r = renderer(640, 480);
+    let mut r = renderer_sized(640, 480);
     let mut s = Scene::new();
     // Centred on straight down (+y), 40 degrees each side.
     let half = 40f32.to_radians();
@@ -163,7 +158,7 @@ fn arc_covers_its_span_only() {
 
 #[test]
 fn pill_border_fill_and_rotation() {
-    let mut r = renderer(640, 480);
+    let mut r = renderer_sized(640, 480);
     let mut s = Scene::new();
     // Hollow pill: border only.
     s.pill([128.0, 100.0], [100.0, 30.0], 0.0, 15.0, [0.0; 4], 4.0, WHITE, 0.0, 0.0, Blend::Alpha);
@@ -182,7 +177,7 @@ fn pill_border_fill_and_rotation() {
 
 #[test]
 fn sprite_upload_and_tint() {
-    let mut r = renderer(320, 240);
+    let mut r = renderer_sized(320, 240);
     // 4x4 picture: left half opaque, right half transparent. Colour is dropped (tint mask).
     let mut rgba = Vec::new();
     for _ in 0..4 {
@@ -206,7 +201,7 @@ fn sprite_upload_and_tint() {
 
 #[test]
 fn slider_overlap_is_even_and_snaking_clips() {
-    let mut r = renderer(640, 480);
+    let mut r = renderer_sized(640, 480);
     let l = r.layout();
     // A path that doubles back over itself: right, then back left on the same line, then down.
     let path = [[100.0, 190.0], [400.0, 190.0], [150.0, 190.0], [150.0, 300.0]];
@@ -238,7 +233,7 @@ fn slider_overlap_is_even_and_snaking_clips() {
 /// Regression: wedge joins used to leave T-junction cracks, single unshaded pixels inside the body.
 #[test]
 fn slider_body_has_no_stray_pixels() {
-    let mut r = renderer(1280, 960);
+    let mut r = renderer_sized(1280, 960);
     let loop_path: Vec<[f32; 2]> = (0..=200)
         .map(|i| {
             let t = i as f32 / 200.0 * std::f32::consts::TAU * 1.15;
@@ -269,7 +264,7 @@ fn slider_body_has_no_stray_pixels() {
 
 #[test]
 fn cached_unknown_slider_is_an_error() {
-    let mut r = renderer(64, 64);
+    let mut r = renderer_sized(64, 64);
     let mut s = Scene::new();
     s.slider_body_cached(SliderId(99), 30.0, rgb8(1, 2, 3), rgb8(1, 2, 3), 0.2, 1.0, 0.0, 1.0);
     assert!(matches!(r.render(&s), Err(osu_render::RenderError::UnknownSlider(99))));
@@ -277,7 +272,7 @@ fn cached_unknown_slider_is_an_error() {
 
 #[test]
 fn text_and_rect_draw_where_asked() {
-    let mut r = renderer(320, 200);
+    let mut r = renderer_sized(320, 200);
     let mut s = Scene::new();
     s.set_window_space(true);
     s.rect([10.0, 10.0], [50.0, 20.0], [0.0, 1.0, 0.0, 1.0]);
@@ -292,7 +287,7 @@ fn text_and_rect_draw_where_asked() {
 
 #[test]
 fn mapping_round_trips_and_is_centred() {
-    let r = renderer(800, 600);
+    let r = renderer_sized(800, 600);
     let l = r.layout();
     // 800x600: area width = min(640, 480*4/3 = 640) -> scale 1.25, playfield centred, then lazer's 8 osu! px
     // shift down (OsuPlayfieldAdjustmentContainer, AlignWithStoryboard): 8 * 1.25 = 10 px.
@@ -310,7 +305,7 @@ fn wave(y: f32) -> Vec<[f32; 2]> {
 /// A seek or section loop back to sliders seen long ago must not tessellate or upload them again.
 #[test]
 fn seek_back_does_not_retessellate() {
-    let mut r = renderer(640, 480);
+    let mut r = renderer_sized(640, 480);
     let slider_scene = |s: &mut Scene, cached: bool| {
         s.clear();
         for k in 0..12u64 {
@@ -388,7 +383,7 @@ fn over_budget_meshes_are_dropped_oldest_first_and_the_rest_draw_right() {
 /// `OSU_RENDER_ADAPTER=warp OSU_RENDER_BACKENDS=dx12 cargo test --profile fasttest -p osu-render --tests`
 #[test]
 fn offscreen_adapter_is_the_requested_one() {
-    let r = renderer(16, 16);
+    let r = renderer_sized(16, 16);
     println!("offscreen adapter: {} ({:?})", r.adapter_name(), r.backend());
     if let Ok(want) = std::env::var("OSU_RENDER_ADAPTER") {
         let name = r.adapter_name().to_ascii_lowercase();
@@ -411,7 +406,7 @@ fn a_sprite_before_the_first_text_samples_its_own_texels() {
         }
     }
     let draw = |text_first: bool| {
-        let mut r = renderer(320, 240);
+        let mut r = renderer_sized(320, 240);
         let id = r.add_sprite(&rgba, 4, 4, true).expect("sprite fits");
         let mut s = Scene::new();
         if text_first {

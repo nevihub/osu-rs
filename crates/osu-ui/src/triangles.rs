@@ -298,17 +298,11 @@ impl Tree {
         self.triangles_mut(id).rng = rng;
     }
 
-    /// The state of a `Kind::Triangles` node. Properties set through it before the first update take effect at `LoadComplete`; call
-    /// `Tree::triangles_changed` after changing a drawing property later.
+    /// The state of a `Kind::Triangles` node. Properties set through it before the first update take effect at `LoadComplete`.
     pub fn triangles_mut(&mut self, id: NodeId) -> &mut TrianglesState {
         let n = self.n(id);
         assert!(n.kind == Kind::Triangles, "not a TrianglesV2");
         n.triangles.get_or_insert_with(Default::default)
-    }
-
-    /// A drawing property of the triangles (`Thickness`, `ScaleAdjust`, `ClampAxes`) changed.
-    pub fn triangles_changed(&mut self, id: NodeId) {
-        self.inv_geo(id);
     }
 
     /// Makes a `Kind::Triangles` node lazer's older `Triangles` (what `TrianglesPiece` derives from) with the properties its

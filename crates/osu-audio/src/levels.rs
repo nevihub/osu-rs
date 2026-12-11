@@ -348,40 +348,4 @@ mod tests {
         assert!((out.left - 0.1).abs() < 1e-6, "the peak window must stop at the first frame of the new start, got {}", out.left);
     }
 
-    /// Rough cost of one read (peaks plus FFT), run with `--ignored --nocapture`.
-    #[test]
-    #[ignore = "benchmark"]
-    fn bench_read() {
-        let ring = LevelRing::new();
-        ring.push(&sine_block(4096, 0, 48_000.0, 1_000.0, 0.5, 0.5), 5, 48_000);
-        let mut out = MusicLevels::default();
-        let mut best = f64::MAX;
-        for _ in 0..8 {
-            let t0 = std::time::Instant::now();
-            for _ in 0..20_000 {
-                ring.read(6, &mut out);
-                std::hint::black_box(&out);
-            }
-            best = best.min(t0.elapsed().as_secs_f64() / 20_000.0 * 1e6);
-        }
-        eprintln!("levels read (peaks + 512-point FFT): {best:.3} us");
-    }
-
-    /// Rough cost of the callback's side: copying a 128-frame block into the ring.
-    #[test]
-    #[ignore = "benchmark"]
-    fn bench_push() {
-        let ring = LevelRing::new();
-        let block = sine_block(128, 0, 48_000.0, 1_000.0, 0.5, 0.5);
-        let mut best = f64::MAX;
-        for _ in 0..8 {
-            let t0 = std::time::Instant::now();
-            for i in 0..200_000u64 {
-                ring.push(std::hint::black_box(&block), i, 48_000);
-                std::hint::black_box(&ring);
-            }
-            best = best.min(t0.elapsed().as_secs_f64() / 200_000.0 * 1e6);
-        }
-        eprintln!("levels push (128 frames): {best:.3} us");
-    }
 }

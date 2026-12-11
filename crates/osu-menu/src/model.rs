@@ -133,9 +133,6 @@ impl GroupMode {
 #[derive(Clone, Debug)]
 pub(crate) struct HeaderDef {
     pub title: String,
-    /// lazer's `GroupDefinition.Order`: headers are sorted by it, then by title.
-    #[allow(dead_code)]
-    pub order: i64,
     /// Stars of a By Difficulty header, for its colour.
     pub stars: Option<f64>,
     /// Sets under it (after filtering).
@@ -584,7 +581,7 @@ impl Model {
         for ((order, title, stars), mut g) in keyed {
             if cur.as_ref() != Some(&(order, title.clone())) {
                 cur = Some((order, title.clone()));
-                headers.push(HeaderDef { title, order, stars, sets: 0 });
+                headers.push(HeaderDef { title, stars, sets: 0 });
                 groups.push(Group { set: u32::MAX, hdr: headers.len() as u32 - 1, start: 0, len: 0 });
             }
             let h = headers.len() as u32 - 1;

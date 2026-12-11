@@ -1,12 +1,8 @@
 //! `Scene::view` draws the frame as a window of its own size inside a rectangle of the surface (lazer's `ScalingContainer`), and
 //! `Scene::play_rect` moves only the playfield.
 
-use osu_render::{Blend, Corners, RenderConfig, Renderer, Scene, UiQuad, UiTexture};
-
-fn renderer() -> Renderer {
-    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(64, 64, cfg)).expect("no usable GPU adapter: these tests need one and must not pass without it")
-}
+use osu_render::{Blend, Corners, Scene, UiQuad, UiTexture};
+use crate::common::renderer_sized;
 
 fn px(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 3] {
     let p = img.get_pixel(x, y).0;
@@ -15,7 +11,7 @@ fn px(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 3] {
 
 #[test]
 fn window_shapes_are_placed_and_clipped_in_the_view() {
-    let mut r = renderer();
+    let mut r = renderer_sized(64, 64);
     let mut s = Scene::new();
     s.view = Some([16.0, 8.0, 32.0, 32.0]);
     s.backdrop = Some([0.0, 0.0, 1.0, 1.0]);
@@ -38,7 +34,7 @@ fn window_shapes_are_placed_and_clipped_in_the_view() {
 
 #[test]
 fn ui_quads_follow_the_view_and_their_masks() {
-    let mut r = renderer();
+    let mut r = renderer_sized(64, 64);
     let mut s = Scene::new();
     s.view = Some([16.0, 8.0, 32.0, 32.0]);
     s.backdrop = Some([0.0, 0.0, 0.0, 1.0]);
@@ -58,7 +54,7 @@ fn ui_quads_follow_the_view_and_their_masks() {
 
 #[test]
 fn play_rect_moves_the_playfield_only() {
-    let mut r = renderer();
+    let mut r = renderer_sized(64, 64);
     let rect = [10.0, 6.0, 40.0, 30.0];
     let mut s = Scene::new();
     s.play_rect = Some(rect);
@@ -77,7 +73,7 @@ fn play_rect_moves_the_playfield_only() {
 /// over the whole surface, ignoring the view (lazer's overlays under `ExcludeOverlays`).
 #[test]
 fn under_and_over_scenes_draw_around_the_view() {
-    let mut r = renderer();
+    let mut r = renderer_sized(64, 64);
     let mut under = Scene::new();
     under.set_window_space(true);
     under.rect([0.0, 0.0], [64.0, 64.0], [0.0, 0.0, 1.0, 1.0]);

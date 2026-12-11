@@ -78,25 +78,3 @@ impl DotNetRandom {
         self.internal_sample() as f64 * (1.0 / MBIG as f64)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Values of `new Random(seed).NextDouble()` printed by lazer's runtime (`lazer-oracle mod-probe`); the full 24-value streams are
-    /// compared in `tests/it/mod_goldens.rs`.
-    #[test]
-    fn a_seed_gives_the_stream_of_dotnet() {
-        let first = |seed: i32, n: usize| {
-            let mut r = DotNetRandom::new(seed);
-            (0..n).map(|_| r.next_double()).last().unwrap()
-        };
-        assert_eq!(first(0, 1), 0.7262432699679598);
-        assert_eq!(first(0, 24), 0.032625198379450104);
-        assert_eq!(first(12345, 24), 0.707505481181436);
-        assert_eq!(first(-7, 24), 0.4780463536633394);
-        assert_eq!(first(987654321, 24), 0.2727602395567858);
-        // int.MaxValue: the seed's absolute value is used, and it equals seed 0 apart from the last digits
-        assert_eq!(first(i32::MAX, 24), 0.032625194654159806);
-    }
-}

@@ -8,7 +8,6 @@
 //! - [`SkinStack`] is the user's skin plus an optional fallback skin (a plain folder, standing in for lazer's built-in
 //!   classic skin) and implements lazer's chain lookups: animations, fonts, colours, samples. The osu!standard
 //!   pieces (`circle`, `slider_ball`, `cursor`, `spinner`, `judgement`, `health_bar`, ...) are in [`elements`].
-//! - [`rules`] is the table the drawing job needs: element, rule, lazer source line.
 //!
 //! Images are decoded to RGBA8 with **straight (not pre-multiplied) alpha**; see [`Texture`].
 //!
@@ -28,9 +27,7 @@ mod skin;
 mod sound;
 mod stack;
 mod texture;
-pub mod rules;
 
-pub use cache::default_cache_dir;
 pub use error::SkinError;
 pub use files::FileSet;
 pub use index::{SkinEntry, SkinFiles, SkinFilesIter, SkinIndex};

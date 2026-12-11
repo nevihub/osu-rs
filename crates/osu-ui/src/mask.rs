@@ -52,12 +52,6 @@ impl Tree {
         self.n(id).always_update_children = always;
     }
 
-    /// `protected override bool ComputeIsMaskedAway(RectangleF) => false` of a drawable (`ShearAligningWrapper`, ...).
-    pub fn set_never_masked_away(&mut self, id: NodeId, never: bool) {
-        self.n(id).never_masked_away = never;
-        self.inv_mask_subtree(id);
-    }
-
     /// `public override bool UpdateSubTreeMasking() => false` (`ScreenFooter`, `OsuPlayfield`, `DrawableHitObject`): the node's own flag and
     /// those of everything below it keep the value they have (never masked away when they were never evaluated).
     pub fn set_skip_masking(&mut self, id: NodeId, skip: bool) {

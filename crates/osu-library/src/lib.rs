@@ -465,11 +465,6 @@ impl Library {
         Err(LibraryError::BadId)
     }
 
-    /// The `Protected` sets of the lazer library, with their hashes.
-    pub fn themed_sets(&self) -> &[ThemedSet] {
-        &self.themed
-    }
-
     /// Words (split on whitespace) matched without case against title, artist, creator and
     /// difficulty name. All words must match. An empty query returns everything.
     pub fn search(&self, query: &str) -> Vec<DifficultyRef> {

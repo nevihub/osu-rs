@@ -438,10 +438,3 @@ pub fn font_has(font: FontId, ch: char) -> bool {
     font_data(font).is_some_and(|d| d.resolve(font, ch).is_some())
 }
 
-/// Vertical metrics at `ppem` in base pixels: (ascent, cap height) from the font's horizontal line metrics and `H`.
-pub fn font_metrics(font: FontId, ppem: u16) -> Option<(f32, f32)> {
-    let d = font_data(font)?;
-    let lm = d.font.horizontal_line_metrics(ppem as f32)?;
-    let h = d.font.metrics('H', ppem as f32);
-    Some((lm.ascent, h.height as f32 + h.ymin as f32))
-}

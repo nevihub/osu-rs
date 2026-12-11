@@ -2,7 +2,8 @@
 //! `FontStore`, and glyph quads drawn offscreen (with masking). Needs lazer's extracted fonts in `.assets/lazer`
 //! (see "Building" in README.md for what is not in git) and a GPU adapter; the tests fail without them.
 
-use osu_render::{Blend, CompositeMasking, Corners, EdgeEffect, FontStore, RenderConfig, Renderer, Scene, SpriteTextPart, TexturedGlyph, UiQuad, UiTexture};
+use osu_render::{Blend, CompositeMasking, Corners, EdgeEffect, FontStore, Scene, SpriteTextPart, TexturedGlyph, UiQuad, UiTexture};
+use crate::common::renderer_sized;
 use std::path::PathBuf;
 
 fn asset_dir() -> PathBuf {
@@ -17,11 +18,6 @@ fn torus() -> FontStore {
         store.add_font_files(&asset_dir(), &format!("Fonts.Torus.Torus-{w}")).unwrap();
     }
     store
-}
-
-fn renderer(w: u32, h: u32) -> Renderer {
-    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(w, h, cfg)).expect("no usable GPU adapter: these tests need one and must not pass without it")
 }
 
 /// Numbers read out of the four `.bin` files by an independent script (Python `struct`, not this crate): the common block
@@ -127,7 +123,7 @@ fn quad_rect(x: f32, y: f32, w: f32, h: f32) -> Corners<[f32; 2]> {
 fn a_glyph_at_native_size_shows_the_page_pixels() {
     let mut store = torus();
     let a = store.get("Torus-Regular", 'A').unwrap();
-    let mut r = renderer(128, 128);
+    let mut r = renderer_sized(128, 128);
     let mut s = Scene::new();
     // x 20, y 20, 45 x 56 pixels, with the one pixel of inflation SpriteText adds.
     let (x, y, w, h) = (20.0f32, 20.0f32, 45.0f32, 56.0f32);
@@ -165,7 +161,7 @@ fn a_glyph_at_native_size_shows_the_page_pixels() {
 #[test]
 fn a_text_run_inside_a_mask_with_edge_effect() {
     let mut store = torus();
-    let mut r = renderer(256, 96);
+    let mut r = renderer_sized(256, 96);
     let mut s = Scene::new();
     let size = 32.0f32;
     let origin = [30.0f32, 20.0f32];

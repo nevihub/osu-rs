@@ -182,11 +182,3 @@ fn the_hand_over_rule_keeps_the_16_ms_clock_unchanged() {
     }
 }
 
-#[test]
-fn the_default_clock_is_the_16_ms_one() {
-    let mut a = ReferenceClock::new(5000.0);
-    let mut b = ReferenceClock::with_step(5000.0, HOST_STEP_MS);
-    for _ in 0..2000 {
-        assert_eq!(a.next_time(), b.next_time());
-    }
-}

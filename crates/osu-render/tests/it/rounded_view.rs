@@ -14,16 +14,12 @@
 //! frame colour. The radius on the screen is 10 for `Everything` (the root container) and 10 x 0.9375 for `ExcludeOverlays` (that container
 //! lies in the root's `DrawSizePreservingFillContainer`, 1024 x 768 at 1280 x 720): the fit of the corner arc to the oracle's pixels.
 
-use osu_render::{RenderConfig, Renderer, Scene};
+use osu_render::Scene;
+use crate::common::renderer_sized;
 
 const VIEW: [f32; 4] = [256.0, 108.0, 768.0, 504.0];
 const BACK: [f32; 3] = [24.0, 18.0, 16.0];
 const FRONT: [f32; 3] = [12.0, 45.0, 59.0];
-
-fn renderer() -> Renderer {
-    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(1280, 720, cfg)).expect("no usable GPU adapter: these tests need one and must not pass without it")
-}
 
 fn px(img: &image::RgbaImage, x: u32, y: u32) -> [f32; 3] {
     let p = img.get_pixel(x, y).0;
@@ -41,7 +37,7 @@ fn render(radius: f32) -> image::RgbaImage {
 }
 
 fn render_in(view: [f32; 4], radius: f32) -> image::RgbaImage {
-    let mut r = renderer();
+    let mut r = renderer_sized(1280, 720);
     let mut under = Scene::new();
     under.set_window_space(true);
     under.rect([0.0, 0.0], [1280.0, 720.0], [BACK[0] / 255.0, BACK[1] / 255.0, BACK[2] / 255.0, 1.0]);

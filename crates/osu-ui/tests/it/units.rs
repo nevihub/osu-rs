@@ -373,29 +373,6 @@ fn masked_away_flag_follows_a_growing_masking_ancestor() {
 }
 
 #[test]
-#[ignore = "stationary input timing"]
-fn stationary_input_timing() {
-    let mut tree = Tree::new();
-    let root = tree.root();
-    tree.set_size(root, v2(1280.0, 720.0));
-    for i in 0..1500 {
-        let n = tree.add(root, Kind::Box);
-        tree.set_size(n, v2(16.0, 16.0));
-        tree.set_position(n, v2((i % 60) as f32 * 20.0, (i / 60) as f32 * 20.0));
-        tree.set_input(n, InputProps { handle_positional_input: true, handle_non_positional_input: true, ..InputProps::DEFAULT });
-    }
-    tree.update();
-    let mut input = InputManager::new();
-    input.update(&mut tree, 0.0, &[Input::MouseMove(v2(3.0, 3.0))]);
-    let start = std::time::Instant::now();
-    for i in 1..=20_000 {
-        input.update(&mut tree, f64::from(i), &[]);
-    }
-    println!("stationary input: {:.3} us/frame", start.elapsed().as_secs_f64() * 50.0);
-    assert_eq!(input.hovered().len(), 1);
-}
-
-#[test]
 fn stationary_pointer_refreshes_on_hover_and_focus_changes() {
     let mut tree = Tree::new();
     let root = tree.root();

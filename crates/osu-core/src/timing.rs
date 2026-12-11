@@ -126,17 +126,8 @@ impl ControlPoints {
         &self.timing
     }
 
-    pub fn difficulty_points(&self) -> &[DifficultyPoint] {
-        &self.difficulty
-    }
-
     pub fn effect_points(&self) -> &[EffectPoint] {
         &self.effect
-    }
-
-    /// lazer: `LegacyControlPointInfo.SamplePoints`.
-    pub fn sample_points(&self) -> &[SamplePoint] {
-        &self.samples
     }
 
     /// lazer: SamplePointAt. Before the first point the first point applies; with no points, the default.
@@ -377,7 +368,7 @@ mod tests {
     fn redundant_difficulty_points_are_dropped() {
         let c = build(&[(0.0, 500.0, true), (1000.0, 400.0, true)]);
         // Both uninherited lines carry velocity 1, equal to the default: nothing is stored.
-        assert!(c.difficulty_points().is_empty());
+        assert!(c.difficulty.is_empty());
     }
 
     #[test]
@@ -434,7 +425,7 @@ mod tests {
         b.add_line(sample_line(4000.0, true, Bank::Drum, 70, 3)).unwrap();
         let c = b.finish().deep_clone();
 
-        assert_eq!(c.sample_points().iter().map(|p| p.time).collect::<Vec<_>>(), [1000.0, 3000.0, 4000.0]);
+        assert_eq!(c.samples.iter().map(|p| p.time).collect::<Vec<_>>(), [1000.0, 3000.0, 4000.0]);
         // Before the first point the first point applies.
         assert_eq!(c.sample_point_at(-50.0).bank, Bank::Soft);
         assert_eq!(c.sample_point_at(2999.9).bank, Bank::Soft);

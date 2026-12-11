@@ -21,7 +21,7 @@ mod scan_note;
 mod scores;
 mod text;
 
-pub use colour::{star_colour, star_text_colour};
+pub use colour::star_colour;
 pub use images::{ImageKey, ImageKind, Want};
 pub use header::{parse_header, Header};
 pub use menu::{Action, Event, Key, ListRow, Menu, PlayRequest, Selection, Stats};

@@ -19,17 +19,6 @@ const SPECTRUM: [(f32, Color); 13] = [
     (10.0, rgb8(0, 0, 0)),
 ];
 
-// lazer: osu.Game/Graphics/OsuColour.cs OsuColour.STAR_DIFFICULTY_TEXT_SPECTRUM
-const TEXT_SPECTRUM: [(f32, Color); 5] = [
-    (9.0, rgb8(0xf6, 0xf0, 0x5c)),
-    (9.9, rgb8(0xff, 0x80, 0x68)),
-    (10.6, rgb8(0xff, 0x4e, 0x6f)),
-    (11.5, rgb8(0xc6, 0x45, 0xb8)),
-    (12.4, rgb8(0x65, 0x63, 0xde)),
-];
-
-const ORANGE1: Color = rgb8(0xff, 0xd9, 0x66);
-
 // lazer: osu.Game/Utils/ColourUtils.cs ColourUtils.SampleFromLinearGradient
 fn sample(gradient: &[(f32, Color)], point: f32) -> Color {
     if point < gradient[0].0 {
@@ -55,17 +44,6 @@ pub fn star_colour(stars: f64) -> Color {
     sample(&SPECTRUM, round2(stars))
 }
 
-/// The colour of the number inside a star badge. lazer: OsuColour.ForStarDifficultyText.
-pub fn star_text_colour(stars: f64) -> Color {
-    if stars < 6.5 {
-        [0.0, 0.0, 0.0, 0.75]
-    } else if stars < 9.0 {
-        ORANGE1
-    } else {
-        sample(&TEXT_SPECTRUM, round2(stars))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,10 +59,4 @@ mod tests {
         assert!((mid[1] - (a[1] + (b[1] - a[1]) * t)).abs() < 1e-4 && (mid[2] - (a[2] + (b[2] - a[2]) * t)).abs() < 1e-4);
     }
 
-    #[test]
-    fn text_colour_ranges() {
-        assert_eq!(star_text_colour(3.0), [0.0, 0.0, 0.0, 0.75]);
-        assert_eq!(star_text_colour(7.0), ORANGE1);
-        assert_eq!(star_text_colour(9.0), rgb8(0xf6, 0xf0, 0x5c));
-    }
 }

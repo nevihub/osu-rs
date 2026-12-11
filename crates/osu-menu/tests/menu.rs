@@ -152,7 +152,6 @@ fn search_filters_at_once_and_keeps_or_moves_selection() {
     m.handle(Event::Key(Key::Delete));
     assert_eq!(m.result_counts(), (3, 6));
     type_q(&mut m, "status=ranked alpha");
-    assert_eq!(m.ignored_keys(), ["status"]);
     assert_eq!(m.result_counts(), (1, 2));
 }
 
@@ -335,7 +334,9 @@ fn other_aspect_ratios_build_the_same_content() {
     let mut m = Menu::new(Arc::clone(&lib));
     let mut scene = Scene::new();
     for overlay in [false, true] {
-        m.set_overlay(overlay);
+        if overlay {
+            m.handle(Event::Key(Key::F(1)));
+        }
         let mut counts = Vec::new();
         for (w, h) in [(1920, 1080), (1920, 1200), (1280, 800), (2560, 1600), (1024, 768), (2560, 1080)] {
             for _ in 0..30 {

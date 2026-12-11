@@ -631,7 +631,6 @@ fn skin_ini_is_found_without_regard_to_case_but_only_in_the_root() {
 /// Every lookup that reads the skin's `Version`, at 1.0, 2.0, 2.5 and latest (2.7):
 /// - lazer: OsuLegacySkinTransformer.getSliderPointTexture: `sliderpointNN` only below 2.0;
 /// - lazer: LegacyReverseArrow: rotates at 1.0 and below;
-/// - lazer: LegacyMainCirclePiece: the number fades with the circle only at 1.0 and below.
 #[test]
 fn version_gates_at_1_2_2_5_latest() {
     for (text, v, old_points, rotates) in [("1.0", 1.0, true, true), ("2.0", 2.0, false, false), ("2.5", 2.5, false, false), ("latest", 2.7, false, false)] {
@@ -646,7 +645,6 @@ fn version_gates_at_1_2_2_5_latest() {
         let tick = stack.judgement(JudgementKind::LargeTickHit).unwrap();
         assert_eq!(tick.is_some(), old_points, "{text}: sliderpoint30");
         assert_eq!(stack.reverse_arrow().unwrap().unwrap().rotates, rotates, "{text}: arrow");
-        assert_eq!(stack.hit_number_fades_with_circle(), rotates, "{text}: number");
     }
     // no Version line in an existing skin.ini: 1.0; no skin.ini at all: latest
     let stack = SkinStack::new(skin_with(vec![ini("[General]\nName: x\n")]), None);

@@ -1,13 +1,7 @@
 //! GPU timing, live present mode, and freeing pictures. Offscreen; needs a GPU adapter.
 
-use osu_render::{Blend, PresentPreference, RenderConfig, Renderer, Scene};
-use std::time::Instant;
-
-fn renderer(w: u32, h: u32) -> Renderer {
-    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(w, h, cfg))
-        .expect("no usable GPU adapter: these tests need one and must not pass without it")
-}
+use osu_render::{Blend, PresentPreference, Renderer, Scene};
+use crate::common::renderer_sized;
 
 fn busy_scene() -> Scene {
     let mut s = Scene::new();
@@ -22,7 +16,7 @@ fn busy_scene() -> Scene {
 
 #[test]
 fn gpu_time_arrives_a_frame_or_two_later_and_only_when_on() {
-    let mut r = renderer(1280, 720);
+    let mut r = renderer_sized(1280, 720);
     let scene = busy_scene();
     // Off by default: no time.
     for _ in 0..5 {
@@ -58,38 +52,9 @@ fn gpu_time_arrives_a_frame_or_two_later_and_only_when_on() {
     assert!(r.render(&scene).unwrap().gpu_time.is_none());
 }
 
-/// Cost of timing: mean frame time with and without it, GPU kept busy (`cargo test --release ... -- --ignored --nocapture`).
-#[test]
-#[ignore = "measurement"]
-fn gpu_timing_cost() {
-    let mut r = renderer(1920, 1080);
-    let scene = busy_scene();
-    let mut run = |on: bool| {
-        r.set_gpu_timing(on);
-        for _ in 0..50 {
-            r.render(&scene).unwrap();
-        }
-        r.wait_idle();
-        let n = 600;
-        let t0 = Instant::now();
-        let mut cpu = std::time::Duration::ZERO;
-        for _ in 0..n {
-            cpu += r.render(&scene).unwrap().cpu_time;
-        }
-        r.wait_idle();
-        let wall = t0.elapsed();
-        (wall.as_secs_f64() * 1e3 / n as f64, cpu.as_secs_f64() * 1e3 / n as f64)
-    };
-    for round in 0..3 {
-        let off = run(false);
-        let on = run(true);
-        println!("round {round}: off wall {:.4} ms cpu {:.4} ms | on wall {:.4} ms cpu {:.4} ms", off.0, off.1, on.0, on.1);
-    }
-}
-
 #[test]
 fn present_mode_is_none_offscreen() {
-    let mut r = renderer(64, 64);
+    let mut r = renderer_sized(64, 64);
     assert_eq!(r.set_present_mode(PresentPreference::Vsync), None);
     assert_eq!(r.present_mode(), None);
 }
@@ -100,7 +65,7 @@ fn solid(w: u32, h: u32) -> Vec<u8> {
 
 #[test]
 fn freeing_pictures_gives_pages_back() {
-    let mut r = renderer(128, 128);
+    let mut r = renderer_sized(128, 128);
     assert_eq!(r.image_memory().bytes, 0);
     // 24 pictures of 1000 x 1000 do not fit on one 4096 page (16 per page), so two pages are made.
     let ids: Vec<_> = (0..24).map(|_| r.add_image(&solid(1000, 1000), 1000, 1000).expect("fits")).collect();
@@ -150,7 +115,7 @@ fn freeing_pictures_gives_pages_back() {
 
 #[test]
 fn registered_pictures_free_and_upload_again() {
-    let mut r = renderer(64, 64);
+    let mut r = renderer_sized(64, 64);
     let lazy = osu_render::register_image(solid(8, 8), 8, 8).unwrap();
     let draw = |r: &mut Renderer| {
         let mut s = Scene::new();

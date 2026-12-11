@@ -72,14 +72,7 @@ fn detach(cmd: &mut std::process::Command) {
 #[cfg(not(windows))]
 fn detach(_cmd: &mut std::process::Command) {}
 
-/// Unpacks `zip` over the portable copy that `exe` belongs to. The package's `osu-rs.exe` replaces `exe` (whatever it is called);
-/// every other file replaces the file of that name in `exe`'s folder. A file that exists is renamed to `<name>.osu-rs-old` first. When
-/// something fails, the renames are undone and the new files that were put in are removed.
-pub fn swap_portable(zip: &Path, exe: &Path) -> Result<(), InstallError> {
-    swap_portable_file(fs::File::open(zip)?, exe)
-}
-
-/// Like [`swap_portable`] for a zip that is already open, so the caller can hash and unpack the very same handle.
+/// Unpacks a zip that is already open, so the caller can hash and unpack the very same handle.
 pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError> {
     let dir = exe.parent().ok_or_else(|| io::Error::other("the exe has no folder"))?;
     let mut archive = zip::ZipArchive::new(io::BufReader::new(zip))?;
@@ -234,7 +227,7 @@ mod tests {
         let zip = d.path().join("osu-rs-portable.zip");
         make_zip(&zip, &[("osu-rs.exe", b"new exe"), ("README.txt", b"new readme"), ("LICENSES/a.txt", b"new a"), ("LICENSES/b.txt", b"new b")]);
 
-        swap_portable(&zip, &app.join("osu-rs.exe")).unwrap();
+        swap_portable_file(fs::File::open(&zip).unwrap(), &app.join("osu-rs.exe")).unwrap();
 
         assert_eq!(read(&app.join("osu-rs.exe")), "new exe");
         assert_eq!(read(&app.join("README.txt")), "new readme");
@@ -257,7 +250,7 @@ mod tests {
         fs::write(&exe, "old").unwrap();
         let zip = d.path().join("p.zip");
         make_zip(&zip, &[("osu-rs-portable/osu-rs.exe", b"new"), ("osu-rs-portable/README.txt", b"r")]);
-        swap_portable(&zip, &exe).unwrap();
+        swap_portable_file(fs::File::open(&zip).unwrap(), &exe).unwrap();
         assert_eq!(read(&exe), "new", "the package's exe replaces the running one by path");
         assert_eq!(read(&d.path().join("README.txt")), "r");
         assert!(!d.path().join("osu-rs-portable").exists());
@@ -270,9 +263,9 @@ mod tests {
         fs::write(&exe, "old").unwrap();
         let zip = d.path().join("p.zip");
         make_zip(&zip, &[("README.txt", b"r")]);
-        assert!(matches!(swap_portable(&zip, &exe), Err(InstallError::NoExe)));
+        assert!(matches!(swap_portable_file(fs::File::open(&zip).unwrap(), &exe), Err(InstallError::NoExe)));
         fs::write(&zip, "this is not a zip").unwrap();
-        assert!(matches!(swap_portable(&zip, &exe), Err(InstallError::Zip(_))));
+        assert!(matches!(swap_portable_file(fs::File::open(&zip).unwrap(), &exe), Err(InstallError::Zip(_))));
         assert_eq!(read(&exe), "old");
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2, "no staged or renamed files are left");
     }
@@ -288,7 +281,7 @@ mod tests {
         fs::write(d.path().join("README.txt.osu-rs-old").join("keep"), "x").unwrap();
         let zip = d.path().join("p.zip");
         make_zip(&zip, &[("osu-rs.exe", b"new exe"), ("README.txt", b"r")]);
-        assert!(swap_portable(&zip, &exe).is_err());
+        assert!(swap_portable_file(fs::File::open(&zip).unwrap(), &exe).is_err());
         assert_eq!(read(&exe), "old exe");
         assert_eq!(read(&d.path().join("README.txt")), "old readme");
         assert!(!d.path().join("osu-rs.exe.osu-rs-old").exists());
@@ -304,7 +297,7 @@ mod tests {
         fs::write(&exe, "old").unwrap();
         let zip = d.path().join("p.zip");
         make_zip(&zip, &[("osu-rs.exe", b"new"), ("../evil.txt", b"x")]);
-        swap_portable(&zip, &exe).unwrap();
+        swap_portable_file(fs::File::open(&zip).unwrap(), &exe).unwrap();
         assert_eq!(read(&exe), "new");
         assert!(!d.path().join("evil.txt").exists());
     }

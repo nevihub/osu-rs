@@ -2448,14 +2448,6 @@ impl Tree {
         self.flow_row_offsets = row_offsets;
     }
 
-    /// (sequences alive, sequence slots): a count for tests that check sequences do not pile up.
-    pub fn sequence_counts(&self) -> (usize, usize) {
-        (self.seqs.iter().filter(|s| s.is_some()).count(), self.seqs.len())
-    }
-
-    pub fn tracker_count(&self, id: NodeId) -> usize {
-        self.nodes[id.0 as usize].trackers.len()
-    }
 }
 
 /// The option sets and the ellipsis glyph buffer of `Tree::layout_text`, kept between layouts.

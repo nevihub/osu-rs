@@ -750,20 +750,6 @@ mod tests {
         assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     }
 
-    /// One real search and one real cover, to check the parser and the TLS setup against the live mirror.
-    /// Not part of the normal run (the tests never touch the network): `cargo test -p osu-mirror -- --ignored live`.
-    #[test]
-    #[ignore = "network"]
-    fn live_search_for_freedom() {
-        let m = Mirror::new(Arc::new(UreqHttp::new()), DEFAULT_BASE_URL, Arc::new(AtomicBool::new(true)));
-        let page = m.search(&SearchQuery { text: "freedom".into(), status: StatusFilter::Ranked, offset: 0 }).expect("search");
-        println!("{} cards, more: {}; first: {:?}", page.cards.len(), page.more, page.cards.first());
-        assert!(!page.cards.is_empty());
-        let cover = m.fetch_cover(page.cards[0].cover_url.as_deref().expect("cover url")).expect("cover");
-        println!("cover: {} bytes", cover.len());
-        assert!(cover.starts_with(&[0xFF, 0xD8]), "a JPEG");
-    }
-
     #[test]
     fn file_names_are_safe() {
         let c = SetCard { id: 3, title: "a/b:c?".into(), artist: "x*y".into(), ..parse_search(SEARCH.as_bytes()).unwrap()[0].clone() };

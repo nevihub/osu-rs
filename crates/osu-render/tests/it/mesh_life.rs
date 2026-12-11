@@ -1,12 +1,8 @@
 //! Slider meshes of a finished map are dropped when the next map is attached (not on a restart), and the pie shape.
 //! Offscreen; needs a GPU.
 
-use osu_render::{rgb8, tessellate_slider, Blend, RenderConfig, Renderer, Scene, SliderId};
-
-fn renderer() -> Renderer {
-    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(640, 480, cfg)).expect("no usable GPU adapter: these tests need one")
-}
+use osu_render::{rgb8, tessellate_slider, Blend, Renderer, Scene, SliderId};
+use crate::common::renderer_sized;
 
 fn path(k: f32) -> Vec<[f32; 2]> {
     (0..40).map(|i| [60.0 + i as f32 * 9.0, 100.0 + k * 40.0 + (i as f32 * 0.3).sin() * 40.0]).collect()
@@ -28,7 +24,7 @@ fn add(r: &mut Renderer, base: u64, paths: &[Vec<[f32; 2]>]) -> usize {
 fn a_second_map_frees_the_first_maps_meshes_and_a_restart_keeps_them() {
     let first: Vec<_> = (0..4).map(|k| path(k as f32)).collect();
     let second: Vec<_> = (0..2).map(|k| path(1.0 + k as f32)).collect();
-    let mut r = renderer();
+    let mut r = renderer_sized(640, 480);
     r.reserve_slider_meshes(1 << 20, 1 << 20);
     assert_eq!(add(&mut r, 0, &first), 4);
     r.render(&scene(0, 4)).unwrap();
@@ -46,7 +42,7 @@ fn a_second_map_frees_the_first_maps_meshes_and_a_restart_keeps_them() {
     assert_eq!(r.slider_meshes_held().0, 2);
     r.render(&scene(100, 2)).unwrap();
     let got = r.read_pixels().unwrap();
-    let mut fresh = renderer();
+    let mut fresh = renderer_sized(640, 480);
     add(&mut fresh, 100, &second);
     fresh.render(&scene(100, 2)).unwrap();
     assert_eq!(got.as_raw(), fresh.read_pixels().unwrap().as_raw());
@@ -54,7 +50,7 @@ fn a_second_map_frees_the_first_maps_meshes_and_a_restart_keeps_them() {
 
 #[test]
 fn a_pie_covers_its_slice_once() {
-    let mut r = renderer();
+    let mut r = renderer_sized(640, 480);
     let mut s = Scene::new();
     s.set_window_space(true);
     // Translucent white pie from 0 (+x) to 90 degrees (down on screen), centred on 45 degrees.

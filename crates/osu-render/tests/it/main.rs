@@ -1,3 +1,4 @@
+mod common;
 mod buffered;
 mod images;
 mod mesh_life;

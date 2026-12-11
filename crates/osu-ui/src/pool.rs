@@ -267,8 +267,4 @@ impl Tree {
         self.pools[pool.0 as usize].current_size
     }
 
-    /// `DrawablePool.CountExcessConstructed`
-    pub fn pool_excess_constructed(&self, pool: PoolId) -> usize {
-        self.pools[pool.0 as usize].excess_constructed
-    }
 }

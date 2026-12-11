@@ -188,7 +188,7 @@ fn progress_counts_and_result() {
         set(&songs, &format!("s{i}"), &[("a.osu", osu(&format!("T{i}"), "E", 0, 2000))]);
     }
     let p = ScanProgress::new();
-    assert_eq!((p.counts(), p.is_finished(), p.is_paused()), ((0, 0), false, false));
+    assert_eq!((p.counts(), p.is_finished()), ((0, 0), false));
     let s = refresh_stable_cache_with(&songs, &cache, &p).unwrap();
     assert_eq!(p.counts(), (5, 5));
     assert!(p.is_finished());

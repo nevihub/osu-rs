@@ -120,20 +120,6 @@ pub fn nightcore_beat_samples(beat_index: i64, timing: TimingPoint, slider_tick_
     [finish, drum].into_iter().flatten()
 }
 
-/// lazer: MetronomeBeat.OnNewBeat: a tick on every beat from one measure before the first object.
-pub fn metronome_events(cp: &ControlPoints, first_hit_time: f64, until: f64) -> Vec<BeatEvent> {
-    let mut out = Vec::new();
-    for b in beats(cp, 1, first_hit_time - 600_000.0, until) {
-        let time_signature = i64::from(b.timing.time_signature);
-        // play metronome from one measure before the first object
-        if b.time < first_hit_time - b.timing.beat_length * time_signature as f64 {
-            continue;
-        }
-        out.push(BeatEvent { time: b.time, sample: BeatSample::Metronome { accent: b.index % time_signature == 0 } });
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,11 +143,4 @@ mod tests {
         assert!(nightcore_events(&cp(500.0), 1.0, 1000.0, 2000.0).iter().all(|e| e.sample != BeatSample::NightcoreHat));
     }
 
-    #[test]
-    fn the_metronome_starts_a_measure_before_the_first_object() {
-        let ev = metronome_events(&cp(500.0), 5000.0, 6000.0);
-        assert_eq!(ev[0].time, 3000.0);
-        assert_eq!(ev[0].sample, BeatSample::Metronome { accent: true });
-        assert_eq!(ev[1].sample, BeatSample::Metronome { accent: false });
-    }
 }

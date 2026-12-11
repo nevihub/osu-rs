@@ -350,15 +350,6 @@ impl StretchSpeedProcessor {
     }
 }
 
-#[cfg(test)]
-impl StretchSpeedProcessor {
-    /// Turns the direct path off, to compare against (or time) the plain stretcher.
-    pub(crate) fn with_direct_disabled(mut self) -> Self {
-        self.direct_enabled = false;
-        self
-    }
-}
-
 impl SpeedProcessor for StretchSpeedProcessor {
     fn restart(&mut self, start_raw_ms: f64) {
         self.stretcher.reset();

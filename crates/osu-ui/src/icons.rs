@@ -21,7 +21,6 @@ pub mod fa {
     pub const CHEVRON_LEFT: char = '\u{f053}';
     pub const CHEVRON_RIGHT: char = '\u{f054}';
     pub const TIMES: char = '\u{f00d}';
-    pub const QUESTION: char = '\u{f128}';
     pub const CIRCLE: char = '\u{f111}';
     pub const COG: char = '\u{f013}';
     pub const ANGLE_RIGHT: char = '\u{f105}';

@@ -3,16 +3,12 @@
 //! feeds it (`CompositeDrawableDrawNode.ApplyState`, `drawEdgeEffect`). Needs a GPU adapter; without one the tests fail.
 
 use osu_render::{
-    Blend, CompositeMasking, Corners, EdgeEffect, EdgeEffectKind, MaskingInfo, RenderConfig, Renderer, Scene, UiQuad, UiTexture, Wrap,
+    Blend, CompositeMasking, Corners, EdgeEffect, EdgeEffectKind, MaskingInfo, Renderer, Scene, UiQuad, UiTexture, Wrap,
 };
+use crate::common::renderer_sized;
 
 const W: u32 = 192;
 const H: u32 = 160;
-
-fn renderer() -> Renderer {
-    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(W, H, cfg)).expect("no usable GPU adapter: these tests need one and must not pass without it")
-}
 
 fn draw(r: &mut Renderer, s: &Scene) -> image::RgbaImage {
     r.render(s).unwrap();
@@ -197,7 +193,7 @@ fn white_quad(q: Corners<[f32; 2]>, colour: [f32; 4]) -> UiQuad {
 
 #[test]
 fn plain_quad_is_the_vertex_colour_and_nothing_else() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     s.ui_quad(&white_quad(quad_rect(20.0, 30.0, 60.0, 40.0), [64.0 / 255.0, 128.0 / 255.0, 1.0, 1.0]));
     let img = draw(&mut r, &s);
@@ -212,7 +208,7 @@ fn plain_quad_is_the_vertex_colour_and_nothing_else() {
 /// conversion), so a four-colour quad is not bilinear: it is affine per triangle.
 #[test]
 fn four_corner_colours_interpolate_per_triangle_in_stored_values() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     let (x, y, w, h) = (16.0, 16.0, 128.0, 96.0);
     let c = Corners { tl: [1.0, 0.0, 0.0, 1.0], tr: [0.0, 1.0, 0.0, 1.0], bl: [0.0, 0.0, 1.0, 1.0], br: [1.0, 1.0, 1.0, 1.0] };
@@ -255,7 +251,7 @@ fn four_corner_colours_interpolate_per_triangle_in_stored_values() {
 #[test]
 fn rounded_masking_matches_the_shader_formula() {
     for (radius, exponent) in [(16.0f32, 2.0f32), (24.0, 2.5), (10.0, 4.0), (0.0, 2.0)] {
-        let mut r = renderer();
+        let mut r = renderer_sized(W, H);
         let mut s = Scene::new();
         let (x, y, w, h) = (24.0, 20.0, 120.0, 80.0);
         let c = composite(x, y, w, h, radius, exponent, 0.0, [0.0; 4]);
@@ -289,7 +285,7 @@ fn rounded_masking_matches_the_shader_formula() {
 
 #[test]
 fn border_is_drawn_inside_the_edge_with_its_colour() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     let (x, y, w, h) = (24.0, 20.0, 120.0, 80.0);
     let border_colour = [0.0, 1.0, 0.0, 1.0];
@@ -315,7 +311,7 @@ fn border_is_drawn_inside_the_edge_with_its_colour() {
 /// Four border colours blend over the masking rectangle (`getBorderColour`).
 #[test]
 fn border_colour_has_a_colour_per_corner() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     let (x, y, w, h) = (16.0, 16.0, 128.0, 96.0);
     let mut c = composite(x, y, w, h, 0.0, 2.0, 12.0, [0.0; 4]);
@@ -344,7 +340,7 @@ fn border_colour_has_a_colour_per_corner() {
 /// Only the innermost mask's rounded rectangle applies; the enclosing ones clip as their bounding boxes (the scissor).
 #[test]
 fn nested_masks_intersect_as_scissors_and_the_inner_shape_wins() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     // Outer: a 70 x 70 box at (10, 10) with a huge corner radius (a circle): only its AABB may act on children.
     let outer = composite(10.0, 10.0, 70.0, 70.0, 35.0, 2.0, 0.0, [0.0; 4]);
@@ -373,7 +369,7 @@ fn nested_masks_intersect_as_scissors_and_the_inner_shape_wins() {
 /// A rotated mask: `ToMaskingSpace` carries the rotation, so the rounded rectangle is rotated.
 #[test]
 fn a_rotated_mask_follows_its_matrix() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     let (w, h) = (90.0f32, 50.0f32);
     let (tx, ty) = (96.0f32, 70.0f32);
@@ -448,7 +444,7 @@ fn edge_masks(c: &CompositeMasking, e: &EdgeEffect) -> (Mask, [f32; 4]) {
 }
 
 fn edge_effect_case(kind: EdgeEffectKind, hollow: bool, offset: [f32; 2], roundness: f32) {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     let (x, y, w, h) = (60.0f32, 50.0f32, 70.0f32, 40.0f32);
     let mut c = composite(x, y, w, h, 10.0, 2.0, 0.0, [0.0; 4]);
@@ -509,7 +505,7 @@ fn hollow_glow_matches_the_formula() {
 
 #[test]
 fn additive_and_mixture_blend_as_the_framework() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     s.ui_quad(&white_quad(quad_rect(0.0, 0.0, 100.0, 100.0), [0.2, 0.4, 0.6, 1.0]));
     let mut q = white_quad(quad_rect(0.0, 0.0, 50.0, 50.0), [0.5, 0.5, 0.5, 0.5]);
@@ -527,7 +523,7 @@ fn additive_and_mixture_blend_as_the_framework() {
 /// Old shapes and UI quads share one frame and keep their order.
 #[test]
 fn ui_quads_keep_their_place_among_the_old_shapes() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     s.set_window_space(true);
     s.rect([0.0, 0.0], [100.0, 100.0], [1.0, 0.0, 0.0, 1.0]);
@@ -545,7 +541,7 @@ fn ui_quads_keep_their_place_among_the_old_shapes() {
 /// A sheared (non-rectangular) quad: the parallelogram is filled exactly, nothing outside.
 #[test]
 fn a_sheared_quad_is_a_parallelogram() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     let q = Corners { tl: [40.0, 20.0], tr: [120.0, 20.0], bl: [20.0, 80.0], br: [100.0, 80.0] };
     s.ui_quad(&white_quad(q, [1.0, 1.0, 0.0, 1.0]));
@@ -572,7 +568,7 @@ fn checker(w: u32, h: u32) -> Vec<u8> {
 /// Texels at 1:1 are the texels (level 0), and a picture drawn much smaller shows the mipmap average, not aliasing.
 #[test]
 fn textures_are_sampled_with_mipmaps() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let img = osu_render::register_ui_image(checker(64, 64), 64, 64).unwrap();
     let mut s = Scene::new();
     // 1:1 at integer position.
@@ -596,7 +592,7 @@ fn textures_are_sampled_with_mipmaps() {
 /// texels, and it takes no atlas place.
 #[test]
 fn a_picture_too_big_for_the_atlas_is_drawn_at_full_size() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let (w, h) = (1100u32, 1100u32);
     let mut px = Vec::with_capacity((w * h * 4) as usize);
     for _y in 0..h {
@@ -629,7 +625,7 @@ fn a_picture_too_big_for_the_atlas_is_drawn_at_full_size() {
 /// sprite placed half a pixel off the pixel grid gets half coverage on its edge pixel, and the pixel beyond the inflation none.
 #[test]
 fn inflated_textured_quad_has_a_soft_edge_from_the_padding() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let tex = osu_render::register_ui_image(vec![255u8; 16 * 16 * 4], 16, 16).unwrap();
     let mut s = Scene::new();
     // The picture's true rectangle is x 40.5..56.5, y 40.5..56.5; the quad is inflated by one pixel on each side, as
@@ -648,7 +644,7 @@ fn inflated_textured_quad_has_a_soft_edge_from_the_padding() {
 /// framework: sh_TextureWrapping.h: `Repeat` tiles the coordinates, `ClampToBorder` is transparent outside the rectangle.
 #[test]
 fn wrap_modes_repeat_and_clamp_to_border() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     // Left half red, right half blue, 16 x 16.
     let mut px = Vec::new();
     for _y in 0..16 {
@@ -684,7 +680,7 @@ fn wrap_modes_repeat_and_clamp_to_border() {
 /// The masking rectangle clips textured quads too (every shape drawn inside a mask).
 #[test]
 fn a_mask_clips_a_textured_quad() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let tex = osu_render::register_ui_image(vec![255u8; 32 * 32 * 4], 32, 32).unwrap();
     let mut s = Scene::new();
     let c = composite(20.0, 20.0, 40.0, 40.0, 20.0, 2.0, 0.0, [0.0; 4]);
@@ -701,7 +697,7 @@ fn a_mask_clips_a_textured_quad() {
 /// Enough masks and edge effects that the mask table and instance buffers grow.
 #[test]
 fn many_masks_grow_the_buffers() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let mut s = Scene::new();
     for k in 0..300u32 {
         let (x, y) = ((k % 20) as f32 * 9.0 + 2.0, (k / 20) as f32 * 9.0 + 2.0);

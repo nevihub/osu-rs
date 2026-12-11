@@ -387,10 +387,6 @@ impl Menu {
         self.overlay
     }
 
-    pub fn set_overlay(&mut self, open: bool) {
-        self.overlay = open;
-    }
-
     /// A window point on the list row of the set at list position `set` (or on its difficulty `diff` when it is the
     /// open set), as the screen draws it now. For tests and the proof tool.
     pub fn list_hit_point(&self, set: usize, diff: Option<usize>) -> Option<[f32; 2]> {
@@ -467,11 +463,6 @@ impl Menu {
     /// Sets and difficulties in the filtered list.
     pub fn result_counts(&self) -> (usize, usize) {
         self.counts
-    }
-
-    /// Filter keys the library cannot serve, as typed in the search so far.
-    pub fn ignored_keys(&self) -> &[String] {
-        &self.crit.ignored
     }
 
     pub fn stats(&self) -> Stats {

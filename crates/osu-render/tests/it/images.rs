@@ -1,13 +1,8 @@
 //! Pictures from skins: straight alpha in, correct blending out, tint, mirroring, pages, sprite text and the
 //! legacy slider colour ramp. Offscreen; needs a GPU adapter (the test fails without one).
 
-use osu_render::{Blend, RenderConfig, Renderer, Scene, SliderId, SpriteFont};
-
-fn renderer(w: u32, h: u32, bg: [f32; 4]) -> Renderer {
-    let cfg = RenderConfig { background: bg, ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(w, h, cfg))
-        .expect("no usable GPU adapter: these tests need one and must not pass without it")
-}
+use osu_render::{Blend, Renderer, Scene, SliderId, SpriteFont};
+use crate::common::renderer_bg;
 
 fn px(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 4] {
     img.get_pixel(x, y).0
@@ -27,7 +22,7 @@ const BLUE_BG: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 /// is drawn at 1:1 in window pixels so every texel lands on one pixel and the filter does not blend neighbours.
 #[test]
 fn soft_edge_over_colour_blends_straight_alpha() {
-    let mut r = renderer(64, 32, BLUE_BG);
+    let mut r = renderer_bg(64, 32, BLUE_BG);
     // 4 x 1 white picture with alpha 0, 85, 170, 255 (straight alpha: the colour stays white where it is clear).
     let rgba: Vec<u8> = [0u8, 85, 170, 255].iter().flat_map(|&a| [255, 255, 255, a]).collect();
     let id = r.add_image(&rgba, 4, 1).expect("fits");
@@ -50,7 +45,7 @@ fn soft_edge_over_colour_blends_straight_alpha() {
 /// (Straight alpha filtered in straight space, as lazer does it: clear texels carry the colour of the file.)
 #[test]
 fn clear_texels_do_not_darken_when_scaled() {
-    let mut r = renderer(128, 128, [0.0, 0.0, 0.0, 1.0]);
+    let mut r = renderer_bg(128, 128, [0.0, 0.0, 0.0, 1.0]);
     // 8 x 8: white core (2..6), clear WHITE texels around (a skin that is clean at its edge).
     let mut rgba = Vec::new();
     for y in 0..8 {
@@ -78,7 +73,7 @@ fn clear_texels_do_not_darken_when_scaled() {
 /// picture in the page is another colour.
 #[test]
 fn edges_do_not_read_the_neighbour() {
-    let mut r = renderer(128, 64, [0.0, 0.0, 0.0, 1.0]);
+    let mut r = renderer_bg(128, 64, [0.0, 0.0, 0.0, 1.0]);
     let green = r.add_image(&solid(4, 4, [0, 255, 0, 255]), 4, 4).unwrap();
     let _red = r.add_image(&solid(4, 4, [255, 0, 0, 255]), 4, 4).unwrap();
     let mut s = Scene::new();
@@ -93,7 +88,7 @@ fn edges_do_not_read_the_neighbour() {
 
 #[test]
 fn tint_multiplies_and_additive_adds() {
-    let mut r = renderer(64, 32, [0.2, 0.2, 0.2, 1.0]);
+    let mut r = renderer_bg(64, 32, [0.2, 0.2, 0.2, 1.0]);
     let id = r.add_image(&solid(2, 2, [200, 100, 50, 255]), 2, 2).unwrap();
     let mut s = Scene::new();
     s.set_window_space(true);
@@ -111,7 +106,7 @@ fn tint_multiplies_and_additive_adds() {
 
 #[test]
 fn negative_size_mirrors() {
-    let mut r = renderer(64, 32, [0.0, 0.0, 0.0, 1.0]);
+    let mut r = renderer_bg(64, 32, [0.0, 0.0, 0.0, 1.0]);
     // Left half red, right half blue.
     let mut rgba = Vec::new();
     for _ in 0..2 {
@@ -132,7 +127,7 @@ fn negative_size_mirrors() {
 /// order, and (the pages being in one bind group) are one draw call.
 #[test]
 fn second_page_and_draw_order() {
-    let mut r = renderer(96, 32, [0.0, 0.0, 0.0, 1.0]);
+    let mut r = renderer_bg(96, 32, [0.0, 0.0, 0.0, 1.0]);
     // red on page 1; a picture as big as a page takes page 2; a picture that fills the rest of page 1; so green is on page 3.
     let page1 = r.add_image(&solid(4, 4, [255, 0, 0, 255]), 4, 4).unwrap();
     r.add_image(&solid(4094, 4094, [10, 10, 10, 255]), 4094, 4094).unwrap();
@@ -157,7 +152,7 @@ fn second_page_and_draw_order() {
 /// More pages than one bind group holds: shapes on pages of different sets are separate draws, in order.
 #[test]
 fn pages_beyond_one_bind_group_keep_draw_order() {
-    let mut r = renderer(96, 32, [0.0, 0.0, 0.0, 1.0]);
+    let mut r = renderer_bg(96, 32, [0.0, 0.0, 0.0, 1.0]);
     // Each 4094 x 4094 picture fills a 4096 page, so every picture has a page of its own: eight pages, two sets (7 + 1).
     let colours: Vec<[u8; 4]> = (0..8).map(|i| [(i * 30) as u8, 255 - (i * 30) as u8, 40, 255]).collect();
     let ids: Vec<_> = colours.iter().map(|c| r.add_image(&solid(4094, 4094, *c), 4094, 4094).unwrap()).collect();
@@ -179,7 +174,7 @@ fn pages_beyond_one_bind_group_keep_draw_order() {
 /// A picture too big for a standard page gets a page of its own size, and small ones use standard pages.
 #[test]
 fn page_sizes_follow_the_pictures() {
-    let mut r = renderer(32, 32, [0.0, 0.0, 0.0, 1.0]);
+    let mut r = renderer_bg(32, 32, [0.0, 0.0, 0.0, 1.0]);
     // a standard page is a 4096 square to place pictures on, but its texture is only as big (powers of two) as they need
     r.add_image(&solid(100, 100, [1, 2, 3, 255]), 100, 100).unwrap();
     assert_eq!(r.image_memory().bytes, 256 * 256 * 4);
@@ -190,7 +185,7 @@ fn page_sizes_follow_the_pictures() {
 
 #[test]
 fn sprite_text_lays_out_like_lazer() {
-    let mut r = renderer(96, 48, [0.0, 0.0, 0.0, 1.0]);
+    let mut r = renderer_bg(96, 48, [0.0, 0.0, 0.0, 1.0]);
     let a = r.add_image(&solid(10, 20, [255, 0, 0, 255]), 10, 20).unwrap();
     let b = r.add_image(&solid(10, 12, [0, 255, 0, 255]), 10, 12).unwrap();
     let mut font = SpriteFont::new(-2.0);
@@ -213,7 +208,7 @@ fn sprite_text_lays_out_like_lazer() {
 /// The legacy slider body: shadow ramp at the rim, border colour, then outer colour fading to inner at the centre.
 #[test]
 fn legacy_slider_ramp() {
-    let mut r = renderer(320, 160, [0.0, 0.0, 0.0, 1.0]);
+    let mut r = renderer_bg(320, 160, [0.0, 0.0, 0.0, 1.0]);
     let k = r.layout().scale;
     let origin = r.layout().offset;
     // The centre line goes through pixel centres, so the sampled pixels sit exactly where the comments say.
@@ -242,7 +237,7 @@ fn legacy_slider_ramp() {
 /// inner colour; without the shadow the rim is the border colour.
 #[test]
 fn lazer_slider_shadow_ring() {
-    let mut r = renderer(1280, 720, [0.0, 0.0, 0.0, 1.0]);
+    let mut r = renderer_bg(1280, 720, [0.0, 0.0, 0.0, 1.0]);
     let k = r.layout().scale;
     let origin = r.layout().offset;
     let y0 = 40.0 + (((origin[1] + 40.0 * k).floor() + 0.5) - (origin[1] + 40.0 * k)) / k;
@@ -271,7 +266,7 @@ fn lazer_slider_shadow_ring() {
 /// A page appended after the first render must show up: the set that covers it was built with a dummy view there.
 #[test]
 fn page_added_after_first_render_draws() {
-    let mut r = renderer(48, 32, [0.0, 0.0, 0.0, 1.0]);
+    let mut r = renderer_bg(48, 32, [0.0, 0.0, 0.0, 1.0]);
     let first = r.add_image(&solid(4, 4, [255, 0, 0, 255]), 4, 4).unwrap();
     let mut s = Scene::new();
     s.set_window_space(true);
@@ -293,7 +288,7 @@ fn page_added_after_first_render_draws() {
 /// it draws the same bytes after the page grew (the uv are divided by exact powers of two).
 #[test]
 fn a_page_grows_with_its_pictures_and_keeps_pixels() {
-    let mut r = renderer(96, 96, BLUE_BG);
+    let mut r = renderer_bg(96, 96, BLUE_BG);
     let tex: Vec<u8> = (0..37 * 29).flat_map(|i| [(i * 7 % 256) as u8, (i * 13 % 256) as u8, (i * 29 % 256) as u8, 255 - (i % 90) as u8]).collect();
     let id = r.add_image(&tex, 37, 29).unwrap();
     assert_eq!(r.image_memory().bytes, 256 * 256 * 4, "one small picture: a 256 x 256 texture, not 4096 x 4096");

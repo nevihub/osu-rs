@@ -1,11 +1,7 @@
 //! Slider meshes made ahead of time, the split acquire / render_to API and the clear colour. Offscreen; needs a GPU.
 
-use osu_render::{rgb8, tessellate_slider, RenderConfig, Renderer, Scene, SliderId};
-
-fn renderer() -> Renderer {
-    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(640, 480, cfg)).expect("no usable GPU adapter: these tests need one")
-}
+use osu_render::{rgb8, tessellate_slider, Scene, SliderId};
+use crate::common::renderer_sized;
 
 fn path(k: f32) -> Vec<[f32; 2]> {
     (0..40).map(|i| [60.0 + i as f32 * 9.0, 100.0 + k * 40.0 + (i as f32 * 0.3).sin() * 40.0]).collect()
@@ -27,11 +23,11 @@ fn scene(paths: &[Vec<[f32; 2]>], with_points: bool) -> Scene {
 #[test]
 fn prewarmed_sliders_draw_the_same_without_tessellating_in_the_frame() {
     let paths: Vec<_> = (0..5).map(|k| path(k as f32)).collect();
-    let mut cold = renderer();
+    let mut cold = renderer_sized(640, 480);
     cold.render(&scene(&paths, true)).unwrap();
     let want = cold.read_pixels().unwrap();
 
-    let mut warm = renderer();
+    let mut warm = renderer_sized(640, 480);
     let n = warm.prewarm_sliders(paths.iter().enumerate().map(|(i, p)| (SliderId(i as u64), p.as_slice())));
     assert_eq!(n, 5);
     assert_eq!(warm.meshes_built(), 5);
@@ -47,7 +43,7 @@ fn prewarmed_sliders_draw_the_same_without_tessellating_in_the_frame() {
 #[test]
 fn meshes_tessellated_elsewhere_can_be_added() {
     let paths: Vec<_> = (0..3).map(|k| path(k as f32)).collect();
-    let mut cold = renderer();
+    let mut cold = renderer_sized(640, 480);
     cold.render(&scene(&paths, true)).unwrap();
     let want = cold.read_pixels().unwrap();
 
@@ -55,7 +51,7 @@ fn meshes_tessellated_elsewhere_can_be_added() {
         let handles: Vec<_> = paths.iter().enumerate().map(|(i, p)| sc.spawn(move || (SliderId(i as u64), tessellate_slider(p)))).collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    let mut r = renderer();
+    let mut r = renderer_sized(640, 480);
     assert_eq!(r.add_slider_meshes(meshes), 3);
     r.render(&scene(&paths, false)).unwrap();
     assert_eq!(r.read_pixels().unwrap().as_raw(), want.as_raw());
@@ -64,10 +60,10 @@ fn meshes_tessellated_elsewhere_can_be_added() {
 #[test]
 fn acquire_then_render_to_is_render() {
     let paths = vec![path(0.0)];
-    let mut a = renderer();
+    let mut a = renderer_sized(640, 480);
     a.render(&scene(&paths, true)).unwrap();
     let want = a.read_pixels().unwrap();
-    let mut b = renderer();
+    let mut b = renderer_sized(640, 480);
     let frame = b.acquire().unwrap();
     assert!(frame.is_drawable());
     b.render_to(frame, &scene(&paths, true)).unwrap();
@@ -76,7 +72,7 @@ fn acquire_then_render_to_is_render() {
 
 #[test]
 fn the_clear_colour_can_change() {
-    let mut r = renderer();
+    let mut r = renderer_sized(640, 480);
     r.set_clear_color([0.0, 1.0, 0.0, 1.0]);
     r.render(&Scene::new()).unwrap();
     let img = r.read_pixels().unwrap();

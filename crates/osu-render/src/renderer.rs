@@ -2440,26 +2440,6 @@ mod timer_tests {
 mod configure_tests {
     use super::*;
 
-    /// A validation error inside the scope comes back as text instead of reaching wgpu's panicking default handler.
-    #[test]
-    #[ignore = "validation scope CPU timing"]
-    fn acquire_scope_timing() {
-        let r = pollster::block_on(Renderer::new_offscreen(8, 8, RenderConfig::default())).expect("offscreen renderer");
-        let run = |wait| {
-            let start = Instant::now();
-            for _ in 0..500_000 {
-                let scope = r.device.push_error_scope(wgpu::ErrorFilter::Validation);
-                if wait {
-                    drop(pollster::block_on(scope.pop()));
-                } else {
-                    drop(scope);
-                }
-            }
-            start.elapsed().as_secs_f64() * 2_000.0
-        };
-        println!("validation scope: {:.1} ns blocking pop, {:.1} ns guard drop", run(true), run(false));
-    }
-
     #[test]
     fn failures_skip_until_the_time_limit_and_a_lost_device_never_skips() {
         // The limits are wall time, not frames: at 1000 fps a streak started 299 ms ago has already

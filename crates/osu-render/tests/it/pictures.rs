@@ -5,63 +5,20 @@
 //! one the tests fail.
 #![allow(clippy::needless_range_loop)] // the CPU reference indexes a 2D grid by (x, y) as the shader does
 
-use osu_render::{Blend, BufferedBegin, Corners, RenderConfig, Renderer, Scene, UiQuad, UiTexture};
+use osu_render::{Blend, Corners, Renderer, Scene, UiQuad, UiTexture};
+use crate::common::{begin, blur_line, kernel_size, pixel, renderer_sized};
 
 const W: u32 = 192;
 const H: u32 = 160;
 
-fn renderer() -> Renderer {
-    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
-    pollster::block_on(Renderer::new_offscreen(W, H, cfg)).expect("no usable GPU adapter: these tests need one and must not pass without it")
-}
-
 fn rect_quad(x: f32, y: f32, w: f32, h: f32) -> Corners<[f32; 2]> {
     Corners { tl: [x, y], tr: [x + w, y], bl: [x, y + h], br: [x + w, y + h] }
-}
-
-/// framework: Blur.KernelSize
-fn kernel_size(sigma: f32) -> i32 {
-    if sigma == 0.0 {
-        return 0;
-    }
-    let gauss = |x: f32| 0.39894f64 * (-0.5 * f64::from(x) * f64::from(x) / (f64::from(sigma) * f64::from(sigma))).exp() / f64::from(sigma);
-    let threshold = f64::from(0.1f32) * gauss(0.0);
-    for i in 0..200 {
-        if gauss(i as f32) < threshold {
-            return (i - 1).max(0);
-        }
-    }
-    200
-}
-
-fn begin(id: u64, rect: [f32; 4]) -> BufferedBegin {
-    BufferedBegin {
-        id,
-        rect,
-        background: [0.0; 4],
-        frame_buffer_scale: [1.0; 2],
-        blur_sigma: [0.0; 2],
-        blur_radius: [0; 2],
-        blur_rotation: 0.0,
-        grayscale: 0.0,
-        draw_original: false,
-        effect_in_front: false,
-        colour: Corners::splat([1.0; 4]),
-        blend: Blend::Alpha,
-        effect_colour: Corners::splat([1.0; 4]),
-        effect_blend: Blend::Alpha,
-        cached: false,
-    }
 }
 
 fn picture_quad(id: osu_render::PictureId, rect: [f32; 4]) -> UiQuad {
     let mut q = UiQuad::new(UiTexture::Picture(id), rect_quad(rect[0], rect[1], rect[2], rect[3]), Corners::splat([1.0; 4]));
     q.blend = Blend::Alpha;
     q
-}
-
-fn pixel(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 4] {
-    img.get_pixel(x, y).0
 }
 
 /// A picture of `w` x `h` opaque grey texels: `f(x, y)` is the grey level.
@@ -78,7 +35,7 @@ fn grey(w: u32, h: u32, f: impl Fn(u32, u32) -> u8) -> Vec<u8> {
 
 #[test]
 fn a_picture_quad_shows_the_pixels_of_the_picture() {
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     // 4 x 2 texels, each its own colour; drawn 1:1 pixel (the picture is bigger than the UI atlas's 976 px limit would allow too)
     let colours: [[u8; 4]; 8] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255], [0, 255, 255, 255], [255, 0, 255, 255], [128, 128, 128, 255], [255, 255, 255, 255]];
     let rgba: Vec<u8> = colours.iter().flatten().copied().collect();
@@ -119,33 +76,6 @@ fn a_picture_quad_shows_the_pixels_of_the_picture() {
     assert_eq!(pixel(&got, 10, 10), [0, 0, 0, 255]);
 }
 
-/// `sh_Blur.fs` on one row or column of texel values (see `buffered.rs`).
-fn blur_line(line: &[f32], radius: i32, sigma: f32) -> Vec<f32> {
-    let gauss = |x: f32| 0.39894f32 * (-0.5 * x * x / (sigma * sigma)).exp() / sigma;
-    let n = line.len() as i32;
-    let at = |i: i32| line[i.clamp(0, n - 1) as usize];
-    (0..n)
-        .map(|c| {
-            let mut factor = gauss(0.0);
-            let mut sum = at(c) * factor;
-            let mut total = factor;
-            let mut i = 2;
-            while i <= 200 {
-                let x = i as f32 - 0.5;
-                factor = gauss(x) * 2.0;
-                total += 2.0 * factor;
-                sum += 0.5 * (at(c + i - 1) + at(c + i)) * factor;
-                sum += 0.5 * (at(c - i) + at(c - i + 1)) * factor;
-                if i >= radius {
-                    break;
-                }
-                i += 2;
-            }
-            ((sum / total) * 255.0).round() / 255.0
-        })
-        .collect()
-}
-
 /// A picture with detail at every scale: a bright square, a ramp and some stripes.
 fn test_picture(w: u32, h: u32) -> Vec<u8> {
     grey(w, h, |x, y| {
@@ -168,7 +98,7 @@ fn a_blurred_picture_matches_the_shader_on_the_cpu() {
     let sigma = 3.0f32;
     let radius = kernel_size(sigma);
     let rect = [20.0, 20.0, pw as f32, ph as f32];
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let pic = r.create_picture(&rgba, pw, ph).expect("picture");
     let mut s = Scene::new();
     let mut b = begin(2, rect);
@@ -213,7 +143,7 @@ fn a_scaled_down_buffer_blurs_like_the_full_size_one() {
     let (pw, ph) = (96u32, 80u32);
     let rgba = test_picture(pw, ph);
     let rect = [20.0, 20.0, pw as f32, ph as f32];
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let pic = r.create_picture(&rgba, pw, ph).expect("picture");
     let draw = |r: &mut Renderer, id: u64, scale: f32, sigma: f32| {
         let mut s = Scene::new();
@@ -249,7 +179,7 @@ fn a_cached_container_redraws_when_its_picture_changes() {
     let a = test_picture(pw, ph);
     let b = grey(pw, ph, |x, y| (x * 3 + y) as u8);
     let rect = [10.0, 10.0, pw as f32, ph as f32];
-    let mut r = renderer();
+    let mut r = renderer_sized(W, H);
     let pic = r.create_picture(&a, pw, ph).expect("picture");
     let frame = |r: &mut Renderer, pic| {
         let mut s = Scene::new();

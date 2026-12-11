@@ -1169,16 +1169,6 @@ impl AudioEngine {
         }
     }
 
-    /// `FailAnimationContainer.Stop`: removes the filters and the frequency adjustment; the music carries on at its normal
-    /// speed from where the animation left it.
-    pub fn stop_fail_effect(&self) {
-        let mut ctrl = self.lock();
-        ctrl.drain_garbage();
-        if ctrl.push_cmd(Cmd::FailStop).is_err() {
-            self.shared.stats.dropped_commands.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
     /// Sets playback speed (`0.25..=3.0`, clamped to range).
     ///
     /// If the command queue is full, state is left unchanged and
