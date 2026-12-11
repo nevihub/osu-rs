@@ -27,8 +27,6 @@
 pub const DIM: f32 = 0.1;
 /// lazer: `BlurAmount.Value` (sigma in game units, at the 1366 x 768 target)
 pub const BLUR_AMOUNT: f32 = 20.0;
-/// lazer: UserDimContainer `BACKGROUND_FADE_DURATION`-style fade of the dim colour
-pub const DIM_FADE_MS: f64 = 800.0;
 /// lazer: BackgroundScreenBeatmap: the fade of a new picture
 pub const CROSSFADE_MS: f64 = 500.0;
 const FADE_OUT_MS: f64 = 250.0;

@@ -426,9 +426,6 @@ impl ExpandedMiddle {
         }
     }
 
-    pub fn star_mut(&mut self) -> &mut StarRatingDisplay {
-        &mut self.star
-    }
 }
 
 /// A `StarRatingDisplay` as it is before `LoadComplete`: white, without text.

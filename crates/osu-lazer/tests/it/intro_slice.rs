@@ -8,15 +8,7 @@
 use osu_lazer::main_menu::intro_any::IntroKind;
 use osu_lazer::main_menu::intro_slice::{IntroSlice, IntroSliceConfig};
 use serde_json::Value;
-use std::process::Command;
-use crate::common::{root};
-
-fn python(args: &[&str]) -> Option<(bool, String)> {
-    // no python is a failure, never a pass
-    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success())).expect("python is needed for the compare scripts");
-    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
-    Some((out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
-}
+use crate::common::{python_run, root};
 
 /// `reference/golden/ui/intro/<name>`; `OSU_RS_INTRO_GOLDEN_DIR` names another folder (goldens not yet in the shared golden folder).
 fn golden_path(name: &str) -> std::path::PathBuf {
@@ -69,7 +61,7 @@ fn check_kind(golden: &str, width: u32, height: u32, kind: IntroKind) {
         golden = g2;
         std::fs::rename(&o2, &ours).expect("replace");
     }
-    let Some((ok, text)) = python(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path")]) else {
+    let Some((ok, text)) = python_run(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path")]) else {
         skipped!("no python");
         return;
     };

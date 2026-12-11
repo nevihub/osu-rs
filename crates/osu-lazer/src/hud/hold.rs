@@ -123,11 +123,6 @@ impl HoldForMenuButton {
         HoldForMenuButton { root, button, text, ring, icon, text_fade: None, hovered: false, positional_adjust: 1.0, last: None, confirm: None, progress: 0.0, overlay }
     }
 
-    /// `HoldButton.pendingAnimation`: a confirm is playing (the button takes no new press meanwhile).
-    pub fn pending_animation(&self) -> bool {
-        self.confirm.is_some()
-    }
-
     /// The button's rectangle in the tree's space (window pixels): x, y, width, height.
     pub fn rect(&self, tree: &Tree) -> [f32; 4] {
         let r = tree.screen_space_draw_quad(self.button).aabb_float();

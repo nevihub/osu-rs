@@ -13,8 +13,7 @@
 //!
 //! The test skips (and says so) when the golden, `.assets/lazer` or python are missing.
 
-use crate::common::{python, root};
-use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
+use crate::common::{library, python, root};
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use serde_json::Value;
 use std::path::Path;
@@ -22,16 +21,6 @@ use std::process::Command;
 
 /// Nodes the golden has under the header's dropdown menus (re-rooted paths) that the port does not build yet.
 const KNOWN_DROPDOWN_BOXES: [&str; 2] = ["0.1.0.0.1.1.0.0.2.0.1.1.0.0", "0.1.0.0.1.2.0.0.2.0.1.1.0.0"];
-
-/// `reference/maps/multi_bpm.osu`'s metadata as the library lists it.
-fn library() -> Vec<SetInfo> {
-    let mut s = SetInfo::new(1, "Ichiban no Takaramono ~Yui final ver.~", "Girls Dead Monster STARRING LiSA", "Yumerios");
-    s.status = OnlineStatus::None;
-    s.source = "Angel Beats!".into();
-    s.tags = "Anime pop jpop j-pop ballad My Most Precious Treasure Ending full ver ed version episode ep 10 Japanese Female vocalist sad love song".into();
-    s.difficulties = vec![DifficultyInfo { name: "kiai only".into(), star_rating: 3.0, circle_size: 3.8, approach_rate: 8.0, overall_difficulty: 6.5, drain_rate: 5.5, length_ms: 60_000.0, bpm: 120.0, ..Default::default() }];
-    vec![s]
-}
 
 /// Every snapshot cut to the subtree of its first `BeatmapDetailsArea`, renumbered from `0`; `keep` tells which snapshot times stay. The nodes under the
 /// two hidden wedges' backgrounds are dropped (`.0.1` below their wrapper).

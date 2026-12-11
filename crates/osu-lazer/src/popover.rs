@@ -298,10 +298,6 @@ impl PopoverContainer {
         self.current.as_ref().map(|c| &c.popover)
     }
 
-    pub fn current_popover_mut(&mut self) -> Option<&mut Popover> {
-        self.current.as_mut().map(|c| &mut c.popover)
-    }
-
     /// `PopoverContainer.SetTarget(null)`: `CurrentPopover?.Hide(); CurrentPopover?.Expire()`. Returns whether a popover was open.
     pub fn hide_popover(&mut self, tree: &mut Tree) -> bool {
         match self.current.take() {

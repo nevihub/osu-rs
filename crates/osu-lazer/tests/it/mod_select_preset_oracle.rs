@@ -12,7 +12,7 @@
 
 use super::mod_select_footer_map::tooltips_only;
 use super::mod_select_panels::{compare_under, selected_trace};
-use crate::common::root;
+use crate::common::{golden_json_silent, root};
 use osu_lazer::mod_select::presets::{mods_from_api_json, ModPreset, PresetSource};
 use osu_lazer::mod_select::slice::{ModSelectSlice, SliceConfig, ORACLE_MAP};
 
@@ -29,11 +29,6 @@ fn seeded() -> Vec<ModPreset> {
         p("Easy farm", "", r#"[{"acronym":"EZ"},{"acronym":"NF"}]"#),
         p("Zen", "Hard rock and flashlight for a long description that does not fit on the panel", r#"[{"acronym":"HR"},{"acronym":"FL"}]"#),
     ]
-}
-
-fn golden() -> Option<serde_json::Value> {
-    let g = std::fs::read_to_string(root().join("reference/golden/mod-select-presets/presets.json")).ok()?;
-    Some(serde_json::from_str(&g).expect("golden json"))
 }
 
 pub(crate) fn run(times: &[f64], until: f64) -> Option<ModSelectSlice> {
@@ -57,7 +52,7 @@ pub(crate) fn run(times: &[f64], until: f64) -> Option<ModSelectSlice> {
 
 /// The differences of the column and of everything else the script shows at the given times, from the roots in `roots`.
 fn problems(times: &[f64], roots: &[&str], own_path: bool) -> Option<Vec<String>> {
-    let want = golden()?;
+    let want = golden_json_silent(&root().join("reference/golden/mod-select-presets/presets.json"))?;
     let _lock = crate::common::pixel_lock();
     let s = run(times, 22500.0)?;
     let keep = |d: &serde_json::Value| {
@@ -114,21 +109,11 @@ fn edit_preset_popover_and_menu_match_the_oracle() {
 
 #[test]
 fn selected_mods_match_the_oracle() {
-    let Some(want) = golden() else {
+    let Some(want) = golden_json_silent(&root().join("reference/golden/mod-select-presets/presets.json")) else {
         skipped!("no golden");
         return;
     };
     let _lock = crate::common::pixel_lock();
     let Some(s) = run(&[3000.0], 22500.0) else { return };
     assert_eq!(s.selected_log, selected_trace(&want));
-}
-
-#[test]
-#[ignore]
-fn debug_dump() {
-    let times: Vec<f64> = std::env::var("OSU_TIMES").unwrap_or_default().split(',').filter_map(|t| t.parse().ok()).collect();
-    let _lock = crate::common::pixel_lock();
-    let Some(s) = run(&times, std::env::var("OSU_UNTIL").ok().and_then(|v| v.parse().ok()).unwrap_or(22500.0)) else { return };
-    let dir = std::env::var("OSU_DUMP_DIR").expect("dir");
-    std::fs::write(std::path::Path::new(&dir).join("ours.json"), s.document("mod-select").to_string()).expect("write dump");
 }

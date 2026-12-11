@@ -111,11 +111,6 @@ impl SearchIndex {
         self.cache_order.clear();
     }
 
-    /// The number of difficulties (the bit count of a [`Bits`]).
-    pub fn diff_count(&self) -> usize {
-        self.diff_names.len()
-    }
-
     pub fn words(&self) -> usize {
         self.diff_names.len().div_ceil(64)
     }

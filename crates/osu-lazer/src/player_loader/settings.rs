@@ -344,10 +344,6 @@ impl OffsetControl {
         OffsetControl { root, item, reference_container, current, allow_adjust: Rc::new(Cell::new(allow_adjust)), last_play: None, calibrate: None, calibrate_enabled: None, calibrate_enabled_last: true, calibrate_clicked: Rc::new(Cell::new(false)), auto_adjust, graph: None, has_valid_score: false, seen_current: 0.0, out, global_offset_link_words: Vec::new() }
     }
 
-    pub fn set_allow_adjust(&self, v: bool) {
-        self.allow_adjust.set(v);
-    }
-
     /// `OnPressed(GlobalAction.IncreaseOffset / DecreaseOffset)`: 1 ms a press
     pub fn adjust(&self, delta: f64) -> bool {
         if !self.current.disabled.get() {

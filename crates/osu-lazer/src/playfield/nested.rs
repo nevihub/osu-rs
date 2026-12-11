@@ -787,7 +787,3 @@ impl StateHooks for Nested {
     }
 }
 
-#[allow(dead_code)]
-fn _unused(_: &Nested) {
-    let _ = Anchor::CENTRE;
-}

@@ -180,11 +180,6 @@ pub fn style_caption2() -> FontUsage {
     font(Typeface::Torus, 12.0, FontWeight::Regular)
 }
 
-/// `OsuFont.Style.Heading1` (Torus 22, Bold)
-pub fn style_heading1() -> FontUsage {
-    font(Typeface::Torus, 22.0, FontWeight::Bold)
-}
-
 pub fn white_a(a: f32) -> Color4 {
     Color4::new(1.0, 1.0, 1.0, a)
 }

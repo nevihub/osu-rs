@@ -15,11 +15,11 @@
 //! lazer: osu.Game/Collections/ManageCollectionsDialog.cs, DrawableCollectionList.cs,
 //! osu.Game/Collections/DrawableCollectionListItem.cs (ItemContent, ItemTextBox, DeleteButton), DeleteCollectionDialog.cs.
 
-use crate::common::{pixel_lock, python, root};
+use crate::common::{pixel_lock, python, root, slice_script};
 use osu_lazer::collections_slice::{CollectionsSlice, SliceConfig};
 use osu_lazer::song_select::collections::CollectionChange;
 use osu_lazer::song_select::data::CollectionInfo;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::process::Command;
 
 /// The oracle target's seeded collections (fixed IDs, dummy hashes: only the counts show).
@@ -29,31 +29,6 @@ fn seeded() -> Vec<CollectionInfo> {
         CollectionInfo { id: "00000000-0000-0000-0000-000000000002".into(), name: "Practice".into(), md5s: Vec::new() },
         CollectionInfo { id: "00000000-0000-0000-0000-000000000003".into(), name: "To farm".into(), md5s: vec!["oracle-md5-3".into()] },
     ]
-}
-
-/// The oracle script with its `move to` resolved to the positions its trace was given (the slice takes absolute
-/// moves), as in `overlays_oracle_dialog.rs`.
-fn slice_script(g: &Value) -> Value {
-    let mut events = Vec::new();
-    for e in g["script"].as_array().expect("script") {
-        let t = e["t"].as_f64().expect("t");
-        match e["type"].as_str().expect("type") {
-            "move" => {
-                let input = g["trace"]
-                    .as_array()
-                    .expect("trace")
-                    .iter()
-                    .find(|x| x["kind"] == "input" && x["input"] == "move" && x["t"].as_f64() == Some(t))
-                    .expect("the resolved move in the trace");
-                events.push(json!({ "t": t, "type": "move", "x": input["x"], "y": input["y"] }));
-            }
-            "click" | "mouse_down" | "mouse_up" => events.push(json!({ "t": t, "type": e["type"], "button": e["button"] })),
-            "key" | "key_down" | "key_up" => events.push(json!({ "t": t, "type": e["type"], "key": e["key"] })),
-            "text" => events.push(json!({ "t": t, "type": "text", "text": e["text"] })),
-            other => panic!("script event {other}"),
-        }
-    }
-    json!({ "events": events })
 }
 
 /// Cut known run-varying parts:

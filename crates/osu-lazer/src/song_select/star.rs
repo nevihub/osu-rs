@@ -179,9 +179,6 @@ impl StarRatingDisplay {
         self.text_colour
     }
 
-    pub fn displayed_stars(&self) -> f64 {
-        self.displayed
-    }
 }
 
 /// lazer: FormatUtils.FloorToDecimalDigits (`FormatStarRating`: a 6.9999 never shows as 7.00)

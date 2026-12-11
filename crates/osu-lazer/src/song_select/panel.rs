@@ -416,8 +416,4 @@ impl PanelCore {
         self.provider
     }
 
-    /// The `Icon` slot: the node a subclass puts its icon into.
-    pub fn icon_slot(&self) -> NodeId {
-        self.icon_container
-    }
 }

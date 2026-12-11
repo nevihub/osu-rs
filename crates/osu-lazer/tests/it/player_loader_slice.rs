@@ -13,8 +13,7 @@
 use osu_lazer::player_loader::slice::{PlayerLoaderSlice, SliceConfig};
 use osu_lazer::player_loader::{LoaderConfig, PlayerLoaderEvent};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use crate::common::{root};
+use crate::common::{python_run, root};
 
 pub(crate) fn slice_with(width: u32, height: u32, times: &[f64], map: &Path, load_ms: f64, config: LoaderConfig) -> Option<PlayerLoaderSlice> {
     let assets = root().join(".assets/lazer");
@@ -31,14 +30,6 @@ pub(crate) fn linear() -> PathBuf {
 
 fn quick(config: LoaderConfig, load_ms: f64) -> Option<PlayerLoaderSlice> {
     slice_with(1920, 1080, &[], &linear(), load_ms, config)
-}
-
-fn python(args: &[&str]) -> Option<(bool, String)> {
-    // no python is a failure, never a pass
-    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success())).expect("python is needed for the compare scripts");
-    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    Some((out.status.success(), text))
 }
 
 /// The nodes that differ from the oracle once the screen has settled, and why (PROVEN by the compare output):
@@ -64,7 +55,7 @@ fn tree_check(width: u32, height: u32, dir: &str) {
     std::fs::create_dir_all(&dir_tmp).expect("temp dir");
     let ours = dir_tmp.join(format!("pl-{width}.json"));
     s.write_document(&ours).expect("write the dump");
-    let Some((ok, text)) = python(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]) else {
+    let Some((ok, text)) = python_run(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]) else {
         skipped!("no python");
         return;
     };
@@ -344,7 +335,7 @@ fn compare_to(s: &PlayerLoaderSlice, golden: &str) -> Vec<(f64, String, String, 
     s.write_document(&ours).expect("write the dump");
     let theirs = dir_tmp.join(format!("pl-ref-{golden}-golden.json"));
     without_link_compilers(&golden_path, &theirs);
-    let (ok, text) = python(&["tools/ui-compare/ui_compare.py", "tree", theirs.to_str().expect("path"), ours.to_str().expect("path"), "--show", "2000"]).expect("python");
+    let (ok, text) = python_run(&["tools/ui-compare/ui_compare.py", "tree", theirs.to_str().expect("path"), ours.to_str().expect("path"), "--show", "2000"]).expect("python");
     assert!(ok || !text.contains("Traceback"), "ui_compare.py crashed:\n{text}");
     assert!(text.lines().any(|l| l.starts_with("RESULT: ")), "ui_compare.py printed no RESULT line:\n{text}");
     let mut time = -1.0f64;
@@ -437,7 +428,7 @@ fn inactive_check(dir: &str, active_at: Option<f64>, count: u32, last_compared: 
     std::fs::create_dir_all(&dir_tmp).expect("temp dir");
     let ours = dir_tmp.join(format!("pl-inactive-{dir}.json"));
     s.write_document(&ours).expect("write the dump");
-    let (ok, text) = python(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]).expect("python");
+    let (ok, text) = python_run(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]).expect("python");
     assert!(ok || !text.contains("Traceback"), "ui_compare.py crashed:\n{text}");
     let mut time = -1.0f64;
     let mut seen = 0;

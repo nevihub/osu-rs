@@ -463,11 +463,6 @@ impl Footer {
         HEIGHT
     }
 
-    /// Every node under the footer is hit-testable through the tree; this is for the host's `mouse over the footer` test.
-    pub fn buttons_count(&self) -> usize {
-        self.buttons.len()
-    }
-
     /// lazer: FooterButtonRandom.updateText (run by `OnKeyDown` / `OnKeyUp` with `e.ShiftPressed`): the "Rewind" text replaces "Random"
     /// while Shift is held.
     pub fn flash_random_text(&self, tree: &mut Tree, rewind: bool) {

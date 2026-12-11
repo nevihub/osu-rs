@@ -73,13 +73,6 @@ impl Live {
     }
 }
 
-/// What the view reports to the screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ViewEvent {
-    /// A panel was clicked: `Carousel.Activate(item)`
-    Activate(Model),
-}
-
 pub struct CarouselView {
     pub root: NodeId,
     pub scroll: NodeId,
@@ -748,11 +741,6 @@ impl CarouselView {
                 p.set_spread(tree, &model.sets[s as usize], &self.visible);
             }
         }
-    }
-
-    /// Rebuilds the model lookup after the items changed under the panels (a filter pass).
-    pub fn reindex(&mut self) {
-        self.rebuild_index();
     }
 
     pub fn scrollbar_box(&self) -> NodeId {

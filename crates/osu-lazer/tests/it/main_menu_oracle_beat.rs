@@ -15,14 +15,7 @@ use osu_lazer::main_menu::misc::SideFlashes;
 use osu_lazer::star_fountain::{FountainKind, FountainSound, KiaiFountains};
 use osu_lazer::rng;
 use osu_ui::{Texture, Tree};
-use serde_json::Value;
-use crate::common::root;
-
-fn golden() -> Option<Value> {
-    let path = root().join("reference/golden/ui/menu-beat/menu-beat.json");
-    let text = std::fs::read_to_string(&path).ok()?;
-    Some(serde_json::from_str(&text).expect("golden json"))
-}
+use crate::common::{golden_json_silent, root};
 
 fn source(t: f64) -> BeatSource {
     BeatSource {
@@ -102,7 +95,7 @@ fn run(times: &[f64]) -> (Vec<Snap>, Vec<(f64, &'static str)>) {
 /// The flashes' alphas, the fountains' active spans and alive counts, snapshot by snapshot.
 #[test]
 fn side_flashes_and_kiai_fountains_match_the_oracle() {
-    let Some(gold) = golden() else {
+    let Some(gold) = golden_json_silent(&root().join("reference/golden/ui/menu-beat/menu-beat.json")) else {
         skipped!("no golden reference/golden/ui/menu-beat/menu-beat.json");
         return;
     };
@@ -143,7 +136,7 @@ fn side_flashes_and_kiai_fountains_match_the_oracle() {
 /// Which fountain sample plays at what time (the trace's `sample` entries).
 #[test]
 fn fountain_sounds_match_the_oracle() {
-    let Some(gold) = golden() else {
+    let Some(gold) = golden_json_silent(&root().join("reference/golden/ui/menu-beat/menu-beat.json")) else {
         skipped!("no golden reference/golden/ui/menu-beat/menu-beat.json");
         return;
     };

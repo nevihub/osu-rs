@@ -8,21 +8,9 @@
 
 use osu_lazer::argon::SkinKind;
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json_skin, Capture};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use crate::common::python;
-
-fn out_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("osu-lazer-legacy-playfield-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-fn run(py: &str, args: &[&Path]) -> Result<String, String> {
-    let out = Command::new(py).arg("-I").args(args).output().expect("python runs");
-    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    if out.status.success() { Ok(text) } else { Err(text) }
-}
+use crate::common::{out_dir, python, run};
 
 /// `map`: the reference map (and its autoplay golden); `golden`: the oracle dump's name in `legacy-playfield`.
 /// `only`: the hit object and layer types that are ported and checked so far (`None`: all of them).
@@ -48,7 +36,7 @@ fn check_with_skin(folder: &str, map: &str, golden: &str, only: Option<&[&str]>,
         skipped!("python, {} or the lazer assets are missing", dump.display());
         return;
     };
-    let dir = out_dir(golden);
+    let dir = out_dir("legacy-playfield", golden);
     let subset = dir.join("golden-subset.json");
     let mut subset_cmd = Command::new(py);
     subset_cmd.arg("-I").arg(root().join("crates/osu-lazer/check/subset_objects.py")).arg(&dump).arg(&subset);

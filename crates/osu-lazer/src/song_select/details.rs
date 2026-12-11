@@ -272,11 +272,6 @@ impl DetailsArea {
         std::mem::take(&mut self.events)
     }
 
-    /// The scores in the order the rows show them.
-    pub fn shown_scores(&self) -> Vec<LeaderboardScore> {
-        order_by_criteria(&self.all_scores, self.sort)
-    }
-
     /// `BeatmapLeaderboardWedge.Sorting` (the Sort dropdown of the header).
     pub fn set_sort(&mut self, tree: &mut Tree, input: &mut InputManager, sort: LeaderboardSortMode) {
         if let Some(i) = LeaderboardSortMode::ALL.iter().position(|m| *m == sort) {
@@ -700,7 +695,6 @@ fn message_placeholder(tree: &mut Tree, parent: NodeId, message: &str) -> TextFl
     osu_text_flow_add_text(tree, flow, message, &f, None);
     flow
 }
-
 
 /// lazer: `BeatmapLeaderboardScore.avatar_size`
 const AVATAR_SIZE: f32 = 50.0;

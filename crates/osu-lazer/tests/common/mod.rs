@@ -15,6 +15,109 @@ pub fn python() -> Option<&'static str> {
     ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
 }
 
+/// Runs `args` under python (`-I`, in the repository root): `(passed, stdout + stderr)`. No python is a failure, never a pass.
+pub fn python_run(args: &[&str]) -> Option<(bool, String)> {
+    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success())).expect("python is needed for the compare scripts");
+    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
+    Some((out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
+}
+
+/// A per-test temp folder `osu-lazer-<tag>-<pid>[-<name>]`, made if needed.
+pub fn out_dir(tag: &str, name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(if name.is_empty() {
+        format!("osu-lazer-{tag}-{}", std::process::id())
+    } else {
+        format!("osu-lazer-{tag}-{}-{name}", std::process::id())
+    });
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+/// Runs `args` under `py` (`-I`): `Ok(stdout + stderr)` when python succeeded, `Err(..)` otherwise.
+pub fn run(py: &str, args: &[&Path]) -> Result<String, String> {
+    let out = Command::new(py).arg("-I").args(args).output().expect("python runs");
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    if out.status.success() { Ok(text) } else { Err(text) }
+}
+
+/// The golden JSON at `path`, or `None` (after `skipped!`) when it cannot be read.
+pub fn golden_json(path: &Path) -> Option<serde_json::Value> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Some(serde_json::from_str(&text).expect("golden json")),
+        Err(_) => {
+            skipped!("no golden {}", path.display());
+            None
+        }
+    }
+}
+
+/// The golden JSON at `path`, or `None` silently when it cannot be read (the caller says so itself).
+pub fn golden_json_silent(path: &Path) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(serde_json::from_str(&text).expect("golden json"))
+}
+
+/// The input script a slice can eat, rebuilt from a golden: a `move to` at the position the golden's trace
+/// resolved it to, a plain `move`, and `click` / `mouse_down` / `mouse_up`, `key` / `key_down` / `key_up` and
+/// `text` as scripted. Any other event type panics.
+pub fn slice_script(g: &serde_json::Value) -> serde_json::Value {
+    let mut events = Vec::new();
+    for e in g["script"].as_array().expect("script") {
+        let t = e["t"].as_f64().expect("t");
+        match e["type"].as_str().expect("type") {
+            "move" if e.get("to").is_some() => {
+                let input = g["trace"]
+                    .as_array()
+                    .expect("trace")
+                    .iter()
+                    .find(|x| x["kind"] == "input" && x["input"] == "move" && x["t"].as_f64() == Some(t))
+                    .expect("the resolved move in the trace");
+                events.push(serde_json::json!({ "t": t, "type": "move", "x": input["x"], "y": input["y"] }));
+            }
+            "move" => events.push(serde_json::json!({ "t": t, "type": "move", "x": e["x"], "y": e["y"] })),
+            "click" | "mouse_down" | "mouse_up" => events.push(serde_json::json!({ "t": t, "type": e["type"], "button": e["button"] })),
+            "key" | "key_down" | "key_up" => events.push(serde_json::json!({ "t": t, "type": e["type"], "key": e["key"] })),
+            "text" => events.push(serde_json::json!({ "t": t, "type": "text", "text": e["text"] })),
+            other => panic!("script event {other}"),
+        }
+    }
+    serde_json::json!({ "events": events })
+}
+
+/// `reference/maps/multi_bpm.osu`'s metadata as the library lists it.
+pub fn library() -> Vec<osu_lazer::song_select::data::SetInfo> {
+    use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
+    let mut s = SetInfo::new(1, "Ichiban no Takaramono ~Yui final ver.~", "Girls Dead Monster STARRING LiSA", "Yumerios");
+    s.status = OnlineStatus::None;
+    s.source = "Angel Beats!".into();
+    s.tags = "Anime pop jpop j-pop ballad My Most Precious Treasure Ending full ver ed version episode ep 10 Japanese Female vocalist sad love song".into();
+    s.difficulties = vec![DifficultyInfo { name: "kiai only".into(), star_rating: 3.0, circle_size: 3.8, approach_rate: 8.0, overall_difficulty: 6.5, drain_rate: 5.5, length_ms: 60_000.0, bpm: 120.0, ..Default::default() }];
+    vec![s]
+}
+
+/// The three scores the oracle writes into its scratch realm (`UiTreeCommand.addLocalScores`).
+pub fn scores() -> Vec<osu_lazer::song_select::details::LeaderboardScore> {
+    use osu_lazer::song_select::details::{LeaderboardScore, ScoreId};
+    let now: i64 = 1_800_000_000_000;
+    let day = 86_400_000.0;
+    let one = |rank: &str, name: &str, score: u64, combo: u32, accuracy: f64, mods: &str, age_ms: f64| LeaderboardScore {
+        rank: rank.into(),
+        name: name.into(),
+        score,
+        combo,
+        accuracy,
+        mods: mods.into(),
+        id: ScoreId { md5: "revision-a".into(), date_ms: now - age_ms as i64 },
+        misses: 0,
+        has_replay: false,
+    };
+    vec![
+        one("S", "oracle", 1_234_567, 321, 0.9812, "HDDT", 3.5 * day),
+        one("A", "Second Player", 987_654, 280, 0.9423, "", 2.5 * 3_600_000.0),
+        one("B", "Third", 654_321, 150, 0.8765, "HDHRDTFL", 200.0 * day),
+    ]
+}
+
 /// The atlas order is process-wide state of osu-render: every check that renders offscreen holds this lock, so the pixel checks of all
 /// modules do not interleave.
 static PIXEL_CHECKS: std::sync::Mutex<()> = std::sync::Mutex::new(());

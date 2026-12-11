@@ -407,7 +407,6 @@ impl DrawableSpinner {
         !n.is_alive && time > n.lifetime_start
     }
 
-
     fn info(&self) -> HitObjectInfo {
         HitObjectInfo { kind: "Spinner", start_time: self.start_time, combo_index: self.combo_index, index_in_combo: self.index_in_combo, state: self.state.name(), result: result_name(self.result) }
     }
@@ -562,14 +561,6 @@ impl DrawableSpinner {
 
     pub fn samples_node(&self) -> NodeId {
         self.samples
-    }
-
-    pub fn spinning_samples_node(&self) -> NodeId {
-        self.spinning_sample
-    }
-
-    pub fn max_bonus_sample_node(&self) -> NodeId {
-        self.max_bonus_sample
     }
 
     pub fn spm_node(&self) -> NodeId {

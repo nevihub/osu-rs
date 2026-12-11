@@ -7,21 +7,8 @@
 
 use osu_lazer::argon::SkinKind;
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json_skin, Capture};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use crate::common::python;
-
-fn out_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("osu-lazer-triangles-playfield-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-fn run(py: &str, args: &[&Path]) -> Result<String, String> {
-    let out = Command::new(py).arg("-I").args(args).output().expect("python runs");
-    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    if out.status.success() { Ok(text) } else { Err(text) }
-}
+use std::path::Path;
+use crate::common::{out_dir, python, run};
 
 /// `map`: the reference map (and its autoplay golden); `golden`: the oracle dump's name in `triangles-playfield`.
 fn check(map: &str, golden: &str) {
@@ -37,7 +24,7 @@ fn check_in(map: &str, folder: &str, golden: &str, tree: bool, particles: bool) 
         skipped!("python, {} or the lazer assets are missing", dump.display());
         return;
     };
-    let dir = out_dir(golden);
+    let dir = out_dir("triangles-playfield", golden);
     let subset = dir.join("golden-subset.json");
     run(py, &[&root().join("crates/osu-lazer/check/subset_objects.py"), &dump, &subset]).expect("subset of the golden");
 

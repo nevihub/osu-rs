@@ -12,10 +12,10 @@
 //!
 //! lazer: PanelBeatmapSet.ContextMenuItems (Expand/Collections/Delete), Menu.openSubmenuFor, DrawableStatefulMenuItem (ternary icons).
 
-use crate::common::{pixel_lock, python, root};
+use crate::common::{pixel_lock, python, root, slice_script};
 use osu_lazer::song_select::data::{CollectionInfo, SetInfo};
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::process::Command;
 
 use super::song_select_drag::check;
@@ -93,30 +93,6 @@ fn reduce(doc: &mut Value, keep: &[f64]) {
         snap["nodes"] = Value::from(out);
         true
     });
-}
-
-/// The oracle script with its `move to` resolved to the position its trace was given (the slice takes absolute moves),
-/// as in `overlays_oracle_dialog.rs`.
-fn slice_script(g: &Value) -> Value {
-    let mut events = Vec::new();
-    for e in g["script"].as_array().expect("script") {
-        let t = e["t"].as_f64().expect("t");
-        match e["type"].as_str().expect("type") {
-            "move" if e.get("to").is_some() => {
-                let input = g["trace"]
-                    .as_array()
-                    .expect("trace")
-                    .iter()
-                    .find(|x| x["kind"] == "input" && x["input"] == "move" && x["t"].as_f64() == Some(t))
-                    .expect("the resolved move in the trace");
-                events.push(json!({ "t": t, "type": "move", "x": input["x"], "y": input["y"] }));
-            }
-            "move" => events.push(json!({ "t": t, "type": "move", "x": e["x"], "y": e["y"] })),
-            "mouse_down" | "mouse_up" => events.push(json!({ "t": t, "type": e["type"], "button": e["button"] })),
-            other => panic!("script event {other}"),
-        }
-    }
-    json!({ "events": events })
 }
 
 #[test]

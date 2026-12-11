@@ -17,7 +17,6 @@ use osu_ui::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-const TRANSITION_LENGTH: f64 = 300.0;
 /// `OsuLogo.SCALE_ADJUST`
 pub const SCALE_ADJUST: f32 = 0.94;
 const VISUALIZER_DEFAULT_ALPHA: f32 = 0.5;
@@ -484,12 +483,6 @@ impl OsuLogo {
             tree.seq_append_op(s, Op::FadeTo { alpha: VISUALIZER_DEFAULT_ALPHA, duration: beat_length, easing: Easing::None });
         }
         i.tasks.borrow_mut().push((at, Task::TrianglesKick { amplitude_adjust, kiai: b.effect.kiai }));
-    }
-
-    /// `Triangles = value` / `Ripple = value` are not used by the main menu.
-    #[allow(dead_code)]
-    fn transition_length() -> f64 {
-        TRANSITION_LENGTH
     }
 
     /// lazer: `LogoVisualisation.VisualisationDrawNode.Draw`: the quads of the bars in window pixels, in the visualiser's `Kind::Quads` list.

@@ -513,13 +513,6 @@ impl FilterCriteria {
             || !self.user_tags.is_empty()
     }
 
-    /// lazer: FilterCriteria.RequiresSorting
-    pub fn requires_sorting(&self, new: &FilterCriteria) -> bool {
-        if self.sort != new.sort {
-            return true;
-        }
-        matches!(self.sort, SortMode::LastPlayed | SortMode::Bpm | SortMode::Length | SortMode::Difficulty)
-    }
 }
 
 fn update_text(f: &mut OptionalTextFilter, op: Operator, value: &str) -> bool {

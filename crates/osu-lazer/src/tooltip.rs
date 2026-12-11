@@ -17,8 +17,6 @@ use crate::colour::{from_hex, opacity};
 use crate::song_select::ui::{fill_box, named, style_caption1};
 use osu_ui::tooltip::{mouse_tooltip_position, osu_appear_delay, NO_CURSOR_RADIUS};
 use osu_ui::*;
-use std::any::Any;
-use std::rc::Rc;
 
 /// lazer: OsuTooltipContainer.OsuTooltip.MAX_WIDTH
 pub const MAX_WIDTH: f32 = 500.0;
@@ -291,7 +289,3 @@ impl OsuTooltipContainer {
     }
 }
 
-/// `Rc<dyn Any>` of a value, for `TooltipContent::Custom`.
-pub fn content_rc<T: Any>(v: T) -> Rc<dyn Any> {
-    Rc::new(v)
-}

@@ -62,11 +62,6 @@ impl TextureAnimation {
         }
     }
 
-    /// `ballAnimation.ClearFrames()` and the frames again with a new length (`onHitObjectApplied`).
-    pub fn set_frame_length(&mut self, frame_length: f64) {
-        self.frame_length = frame_length;
-    }
-
     /// `AnimationClockComposite.Update` and `Animation.Update`: the frame for `now`.
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         let duration = self.frame_length * self.frames.len() as f64;

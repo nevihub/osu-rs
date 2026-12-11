@@ -83,8 +83,6 @@ struct Inner {
     samples_disabled: Cell<bool>,
     /// lazer: `host.IsActive`: the fountains start no sound while the window is in the background.
     host_active: Cell<bool>,
-    /// reports made outside a handler, until the host flushes them
-    pending: RefCell<Pending>,
 }
 
 /// The main menu screen in the tree. Cloning gives another handle to the same screen.
@@ -168,7 +166,6 @@ impl MainMenuScreen {
             fountain_beat: RefCell::new(BeatSynced::new(0.0)),
             samples_disabled: Cell::new(false),
             host_active: Cell::new(true),
-            pending: RefCell::new(Pending::default()),
         });
         let screen = MainMenuScreen(inner);
         screen.wire();
@@ -185,10 +182,6 @@ impl MainMenuScreen {
 
     pub fn logo(&self) -> &OsuLogo {
         &self.0.logo
-    }
-
-    pub fn side_flashes(&self) -> &SideFlashes {
-        &self.0.side
     }
 
     pub fn ticker(&self) -> &SongTicker {
@@ -223,11 +216,6 @@ impl MainMenuScreen {
 
     pub fn take_events(&self) -> Vec<MainMenuEvent> {
         self.0.out.take()
-    }
-
-    /// The trace entries the screen made outside any handler (samples, state changes), to pass to the input manager.
-    pub fn take_reports(&self) -> Pending {
-        std::mem::take(&mut *self.0.pending.borrow_mut())
     }
 
     fn wire(&self) {

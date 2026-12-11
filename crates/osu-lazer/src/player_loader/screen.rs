@@ -33,9 +33,7 @@ use crate::track_audio::{LoaderFilter, MAX_LOWPASS_CUTOFF};
 use crate::sound::{add_skinnable_sound, SkinnableSound};
 use crate::song_select::ui::*;
 use osu_ui::*;
-use std::cell::Cell;
 use std::path::Path;
-use std::rc::Rc;
 
 /// `PlayerLoader.CONTENT_OUT_DURATION`
 pub const CONTENT_OUT_DURATION: f64 = 300.0;
@@ -117,7 +115,6 @@ pub struct PlayerLoaderScreen {
     side: NodeId,
     pub groups: Groups,
     hold_container: NodeId,
-    idle: NodeId,
     sample_restart: SkinnableSound,
     /// the two audio filters; `ContentOut`'s completion and `OnSuspending` both remove them, whichever comes first (lazer sets the field to null)
     filters: std::rc::Rc<std::cell::RefCell<Vec<NodeId>>>,
@@ -302,7 +299,6 @@ impl PlayerLoaderScreen {
             side,
             groups,
             hold_container,
-            idle,
             sample_restart,
             filters: Default::default(),
             env,
@@ -871,27 +867,8 @@ impl PlayerLoaderScreen {
         self.groups.offset.wire_calibrate(input);
     }
 
-    /// The config changed from outside: the controls follow (lazer's bindables are the config's).
-    pub fn set_settings(&self, values: &LoaderSettings) {
-        let g = &self.groups;
-        g.dim.set(values.dim);
-        g.blur.set(values.blur);
-        g.combo_normalisation.set(values.combo_colour_normalisation as f64);
-        g.hitsound_volume.set(values.hitsound_volume);
-        g.show_storyboard.set(values.show_storyboard);
-        g.beatmap_skins.set(values.beatmap_skins);
-        g.beatmap_colours.set(values.beatmap_colours);
-        g.beatmap_hitsounds.set(values.beatmap_hitsounds);
-        g.disable_clicks.set(values.disable_clicks);
-        g.offset.current.set(values.offset);
-    }
-
     pub fn hold_container(&self) -> NodeId {
         self.hold_container
-    }
-
-    pub fn idle_tracker(&self) -> NodeId {
-        self.idle
     }
 
     pub fn sample_restart(&self) -> SkinnableSound {
@@ -902,10 +879,6 @@ impl PlayerLoaderScreen {
         &self.beatmap
     }
 }
-
-// keep the unused re-export used
-#[allow(dead_code)]
-fn _unused(_: Rc<Cell<bool>>) {}
 
 #[cfg(test)]
 mod transition_tests {

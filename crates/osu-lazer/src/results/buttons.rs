@@ -15,7 +15,6 @@
 //! Upgrade when the app can watch a replay (`ResultsEvent::WatchReplay`) or manage collections.
 
 use super::events::ResultsEvent;
-use super::textures::ResultsTextures;
 use super::util::*;
 use super::Env;
 use crate::hover::{add_hover_sounds, HoverSampleSet};
@@ -388,5 +387,3 @@ pub fn loading_spinner(tree: &mut Tree, parent: NodeId, size: f32) -> NodeId {
     s
 }
 
-#[allow(dead_code)]
-fn unused(_: &ResultsTextures) {}

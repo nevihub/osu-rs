@@ -513,11 +513,6 @@ impl Carousel {
         &self.local_ranks
     }
 
-    /// Forgets the matches of recent search terms (a measuring aid: the next search of a term is a cold one).
-    pub fn clear_search_cache(&mut self) {
-        self.index.clear_cache();
-    }
-
     /// `DisplayableItems`
     pub fn displayable_items(&self) -> usize {
         self.items.len()

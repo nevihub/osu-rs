@@ -252,10 +252,6 @@ impl TextEdit {
         self.text.is_empty()
     }
 
-    pub fn char_at(&self, i: usize) -> char {
-        self.text[i]
-    }
-
     pub fn selection_start(&self) -> usize {
         self.selection_start
     }

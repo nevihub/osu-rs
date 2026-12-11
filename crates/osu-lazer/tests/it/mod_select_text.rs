@@ -2,7 +2,7 @@
 //! `mod-text` run, twice, identical): `Mod.SettingDescription` of every osu!standard mod with each setting changed alone and all together
 //! (the footer's and the preset tooltips' lines), and `ModUtils.CalculateRateWithMods` of a few sets of mods (the rate the footer counts).
 
-use crate::common::root;
+use crate::common::{golden_json, root};
 use osu_lazer::mod_select::model::{rate_of, Mod, ModDef, SettingKind, SettingValue};
 
 fn value_of(kind: &SettingKind, v: &serde_json::Value) -> SettingValue {
@@ -28,18 +28,9 @@ fn build(m: &serde_json::Value) -> Mod {
     ours
 }
 
-fn golden() -> Option<serde_json::Value> {
-    let path = root().join("reference/golden/mod-select-text/text.json");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        skipped!("no golden {}", path.display());
-        return None;
-    };
-    Some(serde_json::from_str(&text).expect("golden json"))
-}
-
 #[test]
 fn setting_descriptions_match_lazer() {
-    let Some(g) = golden() else { return };
+    let Some(g) = golden_json(&root().join("reference/golden/mod-select-text/text.json")) else { return };
     let mut problems = Vec::new();
     let mut checked = 0;
     for case in g["cases"].as_array().expect("cases") {
@@ -66,7 +57,7 @@ fn setting_descriptions_match_lazer() {
 
 #[test]
 fn rate_matches_lazer() {
-    let Some(g) = golden() else { return };
+    let Some(g) = golden_json(&root().join("reference/golden/mod-select-text/text.json")) else { return };
     let mut problems = Vec::new();
     for case in g["cases"].as_array().expect("cases") {
         let mods: Vec<Mod> = case["mods"].as_array().expect("mods").iter().map(build).collect();

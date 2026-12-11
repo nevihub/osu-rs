@@ -14,7 +14,7 @@
 //! on Enter, Space or 1-9 (`PopupDialog.OnKeyDown`, `DialogOverlay.OnPressed`); here only the mouse hold deletes. The last test
 //! pins that difference against our own deletion dialog (the oracle has no deletion-dialog target).
 
-use crate::common::{python, root};
+use crate::common::{golden_json, python, root, slice_script};
 use osu_lazer::dialog_slice::{Answer, DialogSlice, SliceConfig};
 use osu_ui::icons::IconStore;
 use osu_ui::{Input, Key, MouseButton};
@@ -34,40 +34,6 @@ fn assets() -> Option<PathBuf> {
     } else {
         Some(a)
     }
-}
-
-/// The golden dump (`reference/golden/dialog-events/<name>.json`) or `None` (skipped).
-fn golden(name: &str) -> Option<Value> {
-    let p = root().join(format!("reference/golden/dialog-events/{name}.json"));
-    if !p.exists() {
-        skipped!("{} is missing", p.display());
-        return None;
-    }
-    Some(serde_json::from_str(&std::fs::read_to_string(p).expect("golden")).expect("golden json"))
-}
-
-/// The input script our slice can eat, rebuilt from the golden's trace: a `move` at the position the trace resolved, a
-/// `click` or `key` as scripted.
-fn slice_script(g: &Value) -> Value {
-    let mut events = Vec::new();
-    for e in g["script"].as_array().expect("script") {
-        let t = e["t"].as_f64().expect("t");
-        match e["type"].as_str().expect("type") {
-            "move" => {
-                let input = g["trace"]
-                    .as_array()
-                    .expect("trace")
-                    .iter()
-                    .find(|x| x["kind"] == "input" && x["input"] == "move" && x["t"].as_f64() == Some(t))
-                    .expect("the resolved move in the trace");
-                events.push(json!({ "t": t, "type": "move", "x": input["x"], "y": input["y"] }));
-            }
-            "click" | "mouse_down" | "mouse_up" => events.push(json!({ "t": t, "type": e["type"], "button": e["button"] })),
-            "key" => events.push(json!({ "t": t, "type": "key", "key": e["key"] })),
-            other => panic!("script event {other}"),
-        }
-    }
-    json!({ "events": events })
 }
 
 fn run_slice(g: &Value, assets: &Path) -> DialogSlice {
@@ -97,7 +63,7 @@ fn golden_samples(g: &Value) -> Vec<(f64, String)> {
 
 fn check(name: &str, want_answer: Answer) {
     let Some(assets) = assets() else { return };
-    let Some(g) = golden(name) else { return };
+    let Some(g) = golden_json(&root().join(format!("reference/golden/dialog-events/{name}.json"))) else { return };
     let Some(py) = python() else { panic!("python is missing") };
     let s = run_slice(&g, &assets);
 
@@ -166,7 +132,7 @@ fn dialog_click_matches_lazer() {
 #[test]
 fn clear_scores_dialog_matches_lazer() {
     let Some(assets) = assets() else { return };
-    let Some(g) = golden("clear-scores") else { return };
+    let Some(g) = golden_json(&root().join("reference/golden/dialog-events/clear-scores.json")) else { return };
     let Some(py) = python() else { panic!("python is missing") };
     let times: Vec<f64> = g["snapshots"].as_array().expect("snapshots").iter().map(|s| s["time"].as_f64().expect("time")).collect();
     let icon = IconStore::load(&assets).expect("icon fonts").solid('\u{f1f8}');

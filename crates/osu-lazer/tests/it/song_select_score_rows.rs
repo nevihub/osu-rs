@@ -9,43 +9,13 @@
 //!
 //! The test skips (and says so) when the golden or `.assets/lazer` is missing.
 
-use crate::common::root;
-use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
-use osu_lazer::song_select::details::LeaderboardScore;
+use crate::common::{library, root, scores};
 use osu_lazer::song_select::humanize::set_now_override;
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
 const NOW: i64 = 1_800_000_000_000;
-
-fn library() -> Vec<SetInfo> {
-    let mut s = SetInfo::new(1, "Ichiban no Takaramono ~Yui final ver.~", "Girls Dead Monster STARRING LiSA", "Yumerios");
-    s.status = OnlineStatus::None;
-    s.difficulties = vec![DifficultyInfo { name: "kiai only".into(), star_rating: 3.0, circle_size: 3.8, approach_rate: 8.0, overall_difficulty: 6.5, drain_rate: 5.5, length_ms: 60_000.0, bpm: 120.0, ..Default::default() }];
-    vec![s]
-}
-
-/// The three scores the oracle writes into its scratch realm (`UiTreeCommand.addLocalScores`).
-fn scores() -> Vec<LeaderboardScore> {
-    let day = 86_400_000.0;
-    let one = |rank: &str, name: &str, score: u64, combo: u32, accuracy: f64, mods: &str, age_ms: f64| LeaderboardScore {
-        rank: rank.into(),
-        name: name.into(),
-        score,
-        combo,
-        accuracy,
-        mods: mods.into(),
-        id: osu_lazer::song_select::details::ScoreId { md5: "revision-a".into(), date_ms: NOW - age_ms as i64 },
-        misses: 0,
-        has_replay: false,
-    };
-    vec![
-        one("S", "oracle", 1_234_567, 321, 0.9812, "HDDT", 3.5 * day),
-        one("A", "Second Player", 987_654, 280, 0.9423, "", 2.5 * 3_600_000.0),
-        one("B", "Third", 654_321, 150, 0.8765, "HDHRDTFL", 200.0 * day),
-    ]
-}
 
 /// The non-empty texts under each `BeatmapLeaderboardScore` and the colour of the row's first box, per row.
 fn rows(doc: &Value, time: f64) -> Vec<(BTreeSet<String>, [f64; 4])> {

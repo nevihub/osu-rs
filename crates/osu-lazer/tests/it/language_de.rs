@@ -26,18 +26,7 @@ use osu_lazer::settings::model::SettingsModel;
 use osu_lazer::settings::slice::{oracle_model, SettingsSlice, SliceConfig};
 use serde_json::Value;
 use std::rc::Rc;
-use crate::common::root;
-
-fn golden(name: &str) -> Option<Value> {
-    let path = root().join("reference/golden/language-strings").join(name);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Some(serde_json::from_str(&text).expect("golden json")),
-        Err(_) => {
-            skipped!("no golden {}", path.display());
-            None
-        }
-    }
-}
+use crate::common::{golden_json, root};
 
 /// The golden's value for `english` in `culture`, or `None` when lazer has no translation there.
 fn golden_value(g: &Value, english: &str, culture: &str) -> Option<String> {
@@ -83,7 +72,7 @@ fn panel_texts(culture: &str, model: &Rc<SettingsModel>) -> Option<String> {
 /// The dropdown's list (lazer's `Language` enum descriptions in order) and its default (en).
 #[test]
 fn language_list_and_default_match_the_oracle() {
-    let Some(g) = golden("language-strings.json") else { return };
+    let Some(g) = golden_json(&root().join("reference/golden/language-strings/language-strings.json")) else { return };
     let theirs: Vec<(String, String, String)> = g["languages"]
         .as_array()
         .expect("languages")
@@ -155,7 +144,7 @@ const CAPTIONS: &[&str] = &[
 
 #[test]
 fn the_settings_panel_draws_german_from_the_oracle_strings() {
-    let Some(g) = golden("language-strings.json") else { return };
+    let Some(g) = golden_json(&root().join("reference/golden/language-strings/language-strings.json")) else { return };
     let model = oracle_model();
     let Some(de) = panel_texts("de", &model) else { return };
 
@@ -181,8 +170,8 @@ fn the_settings_panel_draws_german_from_the_oracle_strings() {
 /// of lazers panel that bound after the culture landed; see the file header for the headers).
 #[test]
 fn the_oracle_german_panel_capture_agrees_with_the_strings() {
-    let Some(g) = golden("language-strings.json") else { return };
-    let Some(panel) = golden("settings-de-panel.json") else { return };
+    let Some(g) = golden_json(&root().join("reference/golden/language-strings/language-strings.json")) else { return };
+    let Some(panel) = golden_json(&root().join("reference/golden/language-strings/settings-de-panel.json")) else { return };
     let joined: String = panel["snapshots"][0]["nodes"]
         .as_array()
         .expect("nodes")
@@ -235,7 +224,7 @@ fn the_oracle_german_panel_capture_agrees_with_the_strings() {
 /// chosen language through the same lookup the settings panel proves.
 #[test]
 fn the_lookup_resolves_german_japanese_and_falls_back() {
-    let Some(g) = golden("language-strings.json") else { return };
+    let Some(g) = golden_json(&root().join("reference/golden/language-strings/language-strings.json")) else { return };
     let de = language_index("de");
     let ja = language_index("ja");
 

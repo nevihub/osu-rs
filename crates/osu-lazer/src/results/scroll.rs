@@ -329,11 +329,6 @@ impl Scroll {
         movement * (scroll_position / extent)
     }
 
-    /// `OffsetScrollPosition`
-    pub fn offset_scroll_position(&mut self, offset: f64) {
-        self.target += offset;
-        self.current += offset;
-    }
 }
 
 /// `OsuColour.Green`

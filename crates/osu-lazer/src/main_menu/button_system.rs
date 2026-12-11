@@ -286,10 +286,6 @@ impl ButtonSystem {
         self.0.flow
     }
 
-    pub fn set_return_to_top_on_idle(&self, v: bool) {
-        self.0.return_to_top_on_idle.set(v);
-    }
-
     /// `StateChanged +=`
     pub fn set_state_changed(&self, f: StateChanged) {
         *self.0.state_changed.borrow_mut() = Some(f);

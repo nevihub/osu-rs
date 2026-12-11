@@ -11,18 +11,7 @@ use osu_lazer::settings::keys::{read_only_rows, readable_key};
 use osu_lazer::settings::model::{CHOICES, FLAGS, NUMS, SettingsModel};
 use osu_lazer::settings::slice::{oracle_model, SettingsSlice, SliceConfig};
 use std::rc::Rc;
-use crate::common::root;
-
-fn golden() -> Option<serde_json::Value> {
-    let path = root().join("reference/golden/settings-b/settings-b.json");
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Some(serde_json::from_str(&text).expect("golden json")),
-        Err(_) => {
-            skipped!("no golden {}", path.display());
-            None
-        }
-    }
-}
+use crate::common::{golden_json, root};
 
 /// All texts of the built panel (the oracle's own model values) joined in dump order, for the caption checks: a caption is split
 /// into one text node per word, so it is looked up in the joined blob, not in a set of whole texts.
@@ -63,7 +52,7 @@ fn f32w(v: f64) -> f64 {
 
 #[test]
 fn settings_b_rows_match_the_oracle() {
-    let Some(g) = golden() else { return };
+    let Some(g) = golden_json(&root().join("reference/golden/settings-b/settings-b.json")) else { return };
     let Some(texts) = panel_texts() else { return };
     // A fresh model (not the oracle-host one, whose volume defaults mirror the headless host's 1.0): the spec defaults are the model's own.
     let keys = (
@@ -207,7 +196,7 @@ fn settings_b_rows_match_the_oracle() {
 
 #[test]
 fn key_binding_rows_match_the_oracle() {
-    let Some(g) = golden() else { return };
+    let Some(g) = golden_json(&root().join("reference/golden/settings-b/settings-b.json")) else { return };
     let model = oracle_model();
     // Ours: the read-only rows (fixed rows and Smoke) in panel order.
     let ours: Vec<(String, String, String, Vec<String>)> = read_only_rows()
@@ -253,7 +242,7 @@ fn key_binding_rows_match_the_oracle() {
 /// osu-app's `lazer_settings` tests).
 #[test]
 fn exclusive_audio_mode_is_an_osu_rs_extra_not_a_lazer_setting() {
-    let Some(g) = golden() else { return };
+    let Some(g) = golden_json(&root().join("reference/golden/settings-b/settings-b.json")) else { return };
     let rows = g["settings"].as_array().expect("settings");
     for row in rows {
         let dump = row.to_string().to_lowercase();

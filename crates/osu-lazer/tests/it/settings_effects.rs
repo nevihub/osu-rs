@@ -4,22 +4,9 @@
 //! one setting from lazer's default; the compare fails when the setting is ignored, because the default tree differs from the golden then.
 //! Skips when the goldens, `.assets/lazer`, the reference maps or python are missing.
 
-use crate::common::python;
+use crate::common::{out_dir, python, run};
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json, Capture, PlaySettings};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-fn out_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("osu-lazer-settings-effects-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-fn run(py: &str, args: &[&Path]) -> Result<String, String> {
-    let out = Command::new(py).arg("-I").args(args).output().expect("python runs");
-    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    if out.status.success() { Ok(text) } else { Err(text) }
-}
+use std::path::Path;
 
 /// `golden`: the file name under `reference/golden/settings-effects`.
 fn check(golden: &str, mods: &str, cfg: PlaySettings) {
@@ -35,7 +22,7 @@ fn check_in(dir_name: &str, golden: &str, mods: &str, cfg: PlaySettings) {
         skipped!("python, {} or the lazer assets are missing", dump.display());
         return;
     };
-    let dir = out_dir(golden);
+    let dir = out_dir("settings-effects", golden);
     let subset = dir.join("golden-subset.json");
     run(py, &[&root().join("crates/osu-lazer/check/subset_objects.py"), &dump, &subset]).expect("subset of the golden");
 

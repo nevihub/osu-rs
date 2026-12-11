@@ -15,8 +15,7 @@ use osu_lazer::main_menu::slice::{MainMenuSlice, SliceConfig, Target};
 use osu_lazer::main_menu::{ButtonSystemState, MainMenuEvent};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use crate::common::{root};
+use crate::common::{python_run, root};
 
 fn slice(width: u32, height: u32, target: Target, times: &[f64], script: Value, grey: bool) -> Option<MainMenuSlice> {
     let assets = root().join(".assets/lazer");
@@ -25,14 +24,6 @@ fn slice(width: u32, height: u32, target: Target, times: &[f64], script: Value, 
         return None;
     }
     Some(MainMenuSlice::new(SliceConfig { width, height, target, snapshot_times: times.to_vec(), assets, script, grey_unavailable: grey }))
-}
-
-fn python(args: &[&str]) -> Option<(bool, String)> {
-    // no python is a failure, never a pass
-    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success())).expect("python is needed for the compare scripts");
-    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    Some((out.status.success(), text))
 }
 
 fn temp(name: &str) -> PathBuf {
@@ -52,7 +43,7 @@ fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool, ki
     let gold = temp(&format!("{name}.gold.json"));
     slice.write_document(&raw).expect("write the dump");
     std::fs::copy(&raw, &ours).expect("copy our dump");
-    let (ok, text) = python(&["crates/osu-lazer/check/mm_subset.py", golden.to_str()?, gold.to_str()?])?;
+    let (ok, text) = python_run(&["crates/osu-lazer/check/mm_subset.py", golden.to_str()?, gold.to_str()?])?;
     if !ok {
         panic!("python could not prune the golden: {text}");
     }
@@ -73,7 +64,7 @@ fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool, ki
         }
     }
     std::fs::write(&gold, serde_json::to_string(&doc).expect("json")).expect("write the golden");
-    let (ok, tree) = python(&["tools/ui-compare/ui_compare.py", "tree", gold.to_str()?, ours.to_str()?])?;
+    let (ok, tree) = python_run(&["tools/ui-compare/ui_compare.py", "tree", gold.to_str()?, ours.to_str()?])?;
     if !ok {
         return Some(Err(tree));
     }
@@ -82,7 +73,7 @@ fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool, ki
         if !kinds.is_empty() {
             args.extend(["--kinds", kinds]);
         }
-        let (ok, text) = python(&args)?;
+        let (ok, text) = python_run(&args)?;
         if !ok {
             return Some(Err(text));
         }

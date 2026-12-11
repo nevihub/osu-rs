@@ -21,15 +21,8 @@
 use osu_lazer::playfield::particles::{CursorParticles, Spewer};
 use osu_lazer::rng;
 use osu_ui::{v2, Color4, Texture, Tree};
-use serde_json::Value;
 
-use crate::common::root;
-
-fn golden() -> Option<Value> {
-    let path = root().join("reference/golden/cursor-particles/cursor-particles.json");
-    let text = std::fs::read_to_string(&path).ok()?;
-    Some(serde_json::from_str(&text).expect("golden json"))
-}
+use crate::common::{golden_json_silent, root};
 
 fn alive(spewer: &Spewer, t: f64) -> usize {
     let t = t as f32;
@@ -52,7 +45,7 @@ fn schedule(t: f64) -> (bool, bool, (bool, bool)) {
 
 #[test]
 fn cursor_particles_match_the_oracle_rules() {
-    let Some(gold) = golden() else {
+    let Some(gold) = golden_json_silent(&root().join("reference/golden/cursor-particles/cursor-particles.json")) else {
         skipped!("no golden reference/golden/cursor-particles/cursor-particles.json");
         return;
     };

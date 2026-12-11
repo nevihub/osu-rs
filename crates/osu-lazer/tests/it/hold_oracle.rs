@@ -23,7 +23,7 @@ use serde_json::Value;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::common::{python, root};
+use crate::common::{present_nodes, python, root};
 
 const W: f32 = 1280.0;
 const H: f32 = 720.0;
@@ -166,30 +166,6 @@ fn button_nodes(snap: &Value) -> Vec<Value> {
     out
 }
 
-/// The nodes of ours that `--only-present` would keep: a node that is not present is left out with everything under it.
-fn present_nodes(rig: &Rig) -> Vec<Value> {
-    let mut lines = Vec::new();
-    osu_ui::dump::dump_node(&rig.tree, rig.hold.root, &|id| ("Loaded", rig.tree.node(id).is_alive), &mut lines);
-    let mut out = Vec::new();
-    let mut skip: Option<String> = None;
-    for line in lines {
-        let v: Value = serde_json::from_str(&line).expect("dump line");
-        let path = v["path"].as_str().expect("path").to_string();
-        if let Some(s) = &skip {
-            if path.starts_with(s.as_str()) {
-                continue;
-            }
-            skip = None;
-        }
-        if v["present"] != true {
-            skip = Some(format!("{path}."));
-            continue;
-        }
-        out.push(v);
-    }
-    out
-}
-
 /// The snapshots up to 3200 ms with their host times. The last one (3300) is left out: once the player has exited, its gameplay clock runs on wall
 /// time in the oracle (the clock is pinned to the host's steps only while the player is the current screen), so the animations that follow it
 /// advance at a different rate (its overlay circle's fade-in is at 0.296, not 0.4) and the gameplay time is not repeatable between oracle runs.
@@ -259,7 +235,7 @@ fn check_tree_of(g: &Value, always_show: bool, hold_ms: f64, last: f64) {
         rig.advance_to(time);
         let doc = |nodes: Vec<Value>| serde_json::json!({ "time": snap["time"], "gameplay_time": snap["gameplay_time"], "node_count": nodes.len(), "nodes": nodes });
         theirs.push(doc(button_nodes(snap)));
-        ours.push(doc(present_nodes(&rig)));
+        ours.push(doc(present_nodes(&rig.tree, rig.hold.root)));
     }
     let wrap = |snaps: Vec<Value>, what: &str| serde_json::json!({ "schema": 1, "target": "player", "size": [W as u32, H as u32], "root": what, "snapshots": snaps });
     let (a, b) = (out.join("golden.json"), out.join("ours.json"));
@@ -345,7 +321,7 @@ fn pause_takes_the_pointer_from_the_button_and_leaves_the_hud() {
         let head = nodes.iter().find(|n| n["type"] == "HoldForMenuButton").and_then(|n| n["path"].as_str()).expect("the button").to_string();
         // the hint text: the only sprite text under the button; absent (not present) once it has faded out
         let theirs = nodes.iter().find(|n| n["type"] == "OsuSpriteText" && n["path"].as_str().unwrap().starts_with(&head)).map_or(0.0, |n| n["alpha"].as_f64().unwrap());
-        let ours = present_nodes(&rig).iter().find(|n| n["type"] == "OsuSpriteText").map_or(0.0, |n| n["alpha"].as_f64().unwrap());
+        let ours = present_nodes(&rig.tree, rig.hold.root).iter().find(|n| n["type"] == "OsuSpriteText").map_or(0.0, |n| n["alpha"].as_f64().unwrap());
         assert!((theirs - ours).abs() <= 0.01, "t={time}: the hint text's alpha is {ours} but lazer's is {theirs}");
         let hud = nodes.iter().find(|n| n["type"] == "HUDOverlay").map(|n| n["alpha"].as_f64().unwrap());
         assert_eq!(hud, Some(1.0), "t={time}: the HUD keeps its alpha on pause");

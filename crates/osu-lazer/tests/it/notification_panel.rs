@@ -18,7 +18,7 @@ use osu_ui::*;
 use serde_json::Value;
 use std::process::Command;
 
-use crate::common::{python, root};
+use crate::common::{present_nodes, python, root};
 
 const W: f32 = 1280.0;
 const H: f32 = 720.0;
@@ -129,30 +129,6 @@ fn without_spinner_contents(nodes: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
-/// The nodes of ours that `--only-present` would keep: a node that is not present is left out with everything under it.
-fn present_nodes(rig: &Rig) -> Vec<Value> {
-    let mut lines = Vec::new();
-    osu_ui::dump::dump_node(&rig.tree, rig.ov.panel_main().expect("panel"), &|id| ("Loaded", rig.tree.node(id).is_alive), &mut lines);
-    let mut out = Vec::new();
-    let mut skip: Option<String> = None;
-    for line in lines {
-        let v: Value = serde_json::from_str(&line).expect("dump line");
-        let path = v["path"].as_str().expect("path").to_string();
-        if let Some(s) = &skip {
-            if path.starts_with(s.as_str()) {
-                continue;
-            }
-            skip = None;
-        }
-        if v["present"] != true {
-            skip = Some(format!("{path}."));
-            continue;
-        }
-        out.push(v);
-    }
-    out
-}
-
 /// Runs the rig over the golden's snapshots; `f` sees each snapshot and the rig at its time. The toast is posted at 0 ms, after the first snapshot
 /// (the oracle's first dump comes before the post is processed).
 fn run(g: &Value, mut f: impl FnMut(&Value, &mut Rig)) {
@@ -186,7 +162,7 @@ fn panel_tree_matches_lazer() {
     run(&g, |snap, rig| {
         let doc = |nodes: Vec<Value>| serde_json::json!({ "time": snap["time"], "gameplay_time": null, "node_count": nodes.len(), "nodes": nodes });
         theirs.push(doc(without_spinner_contents(panel_nodes(snap))));
-        ours.push(doc(without_spinner_contents(present_nodes(rig))));
+        ours.push(doc(without_spinner_contents(present_nodes(&rig.tree, rig.ov.panel_main().expect("panel")))));
     });
     let wrap = |snaps: Vec<Value>, what: &str| serde_json::json!({ "schema": 1, "target": "notification-panel", "size": [W as u32, H as u32], "root": what, "snapshots": snaps });
     let (a, b) = (out.join("golden.json"), out.join("ours.json"));

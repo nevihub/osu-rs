@@ -187,13 +187,6 @@ impl PopupDialog {
         }
     }
 
-    /// `PerformOkAction`: clicks the first `PopupDialogOkButton`.
-    pub fn perform_ok_action(&self, tree: &mut Tree, rep: &mut dyn Reporter) {
-        if let Some(b) = self.ok_button() {
-            b.trigger_click(tree, rep);
-        }
-    }
-
     /// `Flash()`: the flash layer fades in and out, with the `UI/default-select-disabled` sample.
     pub fn flash(&self, tree: &mut Tree, rep: &mut dyn Reporter) {
         let s = tree.apply_op(self.i.flash_layer, Op::FadeInFromZero { duration: 80.0, easing: Easing::OutQuint });

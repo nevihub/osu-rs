@@ -794,18 +794,6 @@ impl Toolbar {
         }
     }
 
-    /// Whether the user hid the toolbar (`GlobalAction.ToggleToolbar`)
-    pub fn toggle_by_user(&mut self, tree: &mut Tree) {
-        self.hidden_by_user = self.shown;
-        if self.shown {
-            self.hide(tree);
-        } else {
-            self.shown = false;
-            self.hidden_by_user = false;
-            self.show(tree);
-        }
-    }
-
     /// lazer: Toolbar.PopIn (blocked while the user hid it or the screen disables overlays: the caller decides with `allowed`)
     pub fn show(&mut self, tree: &mut Tree) {
         if self.hidden_by_user || self.shown {

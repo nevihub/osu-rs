@@ -425,10 +425,6 @@ impl SettingsPanel {
         self.scroll.current
     }
 
-    pub fn current_section(&self) -> usize {
-        self.current.get()
-    }
-
     /// The samples the panel's own opening and closing played since the last call (`(name, balance)`).
     pub fn take_pop_samples(&self) -> Vec<(&'static str, f64)> {
         std::mem::take(&mut *self.pop_samples.borrow_mut())

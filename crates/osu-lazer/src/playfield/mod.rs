@@ -862,9 +862,6 @@ fn circle_result(r: JResult) -> CircleResult {
     }
 }
 
-#[allow(dead_code)]
-fn _kinds(_: CoreNested) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;

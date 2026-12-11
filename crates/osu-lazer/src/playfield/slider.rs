@@ -13,7 +13,7 @@ use super::PlayfieldAssets;
 use crate::argon::colour::{darken, opacity};
 use crate::argon::fx::{fade_colour, fade_in_from_zero, fade_out, scale_to};
 use crate::argon::main_circle_piece::{GRADIENT_THICKNESS, OUTER_GRADIENT_SIZE};
-use crate::argon::pieces::{add_circular_container, gradient_vertical, update_circulars, OBJECT_DIMENSIONS, OBJECT_RADIUS};
+use crate::argon::pieces::{add_circular_container, gradient_vertical, update_circulars, OBJECT_DIMENSIONS};
 use crate::argon::samples::add_samples;
 use crate::argon::skin::ArgonSkin;
 use crate::argon::visibility::ObjectVisibility;
@@ -90,7 +90,6 @@ pub struct DrawableSlider {
     tail_container: NodeId,
     head_container: NodeId,
     overlay: NodeId,
-    sliding: NodeId,
     body: Body,
     ball: Ball,
     /// the Triangles skin's pieces (`DefaultSliderBody`, `DefaultFollowCircle`, `DefaultSliderBall`)
@@ -390,7 +389,6 @@ impl DrawableSlider {
             tail_container,
             head_container,
             overlay,
-            sliding,
             body,
             ball,
             triangles,
@@ -952,15 +950,6 @@ impl DrawableSlider {
         super::dho::shake(tree, self.shake, 30.0);
     }
 
-    /// The nodes the slider created, for the owner to check whether the tree freed them.
-    pub fn alive_root(&self) -> NodeId {
-        self.root
-    }
-
-    pub fn sliding_samples_node(&self) -> NodeId {
-        self.sliding
-    }
-
     pub fn overlay(&self) -> NodeId {
         self.overlay
     }
@@ -977,10 +966,6 @@ impl DrawableSlider {
         [self.shake, self.tick_container, self.repeat_container, self.tail_container, self.head_container]
     }
 
-    pub fn follow_fade(&self, tree: &Tree) -> f32 {
-        tree.node(self.ball.follow).alpha
-    }
-
     pub fn accent(&self) -> Color4 {
         self.accent
     }
@@ -993,9 +978,6 @@ impl DrawableSlider {
         self.hit_animations
     }
 
-    pub fn ball_icon(&self) -> NodeId {
-        self.ball.icon
-    }
 }
 
 impl StateHooks for DrawableSlider {
@@ -1147,6 +1129,3 @@ impl DrawableSlider {
         tree.seq_append_op(s, Op::ScaleTo { scale: default_icon, duration: DURATION, easing: Easing::OutElasticHalf });
     }
 }
-
-#[allow(dead_code)]
-const _OBJECT_RADIUS: f32 = OBJECT_RADIUS;

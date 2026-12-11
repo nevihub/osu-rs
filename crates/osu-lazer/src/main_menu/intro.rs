@@ -40,9 +40,6 @@ const LOGO_2: f64 = LOGO_1 + LOGO_SCALE_DURATION;
 /// `GlitchingTriangles.time_between_triangles`
 const TIME_BETWEEN_TRIANGLES: f64 = 22.0;
 
-/// When the sequence ends (`LoadMenu` is called, the flash starts): milliseconds on the sequence's clock.
-pub const END_MS: f64 = LOGO_2;
-
 /// `IntroCircles.TRACK_START_DELAY`: `IntroTriangles` starts the track this long after the sequence was added (no themed intro).
 pub const TRACK_START_DELAY: f64 = 600.0;
 
@@ -315,11 +312,6 @@ impl IntroTriangles {
             changed = true;
         }
         changed
-    }
-
-    /// The glitching triangles made so far (tests).
-    pub fn triangle_count(&self) -> usize {
-        self.0.triangles_made.borrow().len()
     }
 
     /// The sequence's `welcomeText` (tests).

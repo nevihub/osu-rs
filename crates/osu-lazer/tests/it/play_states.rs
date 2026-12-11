@@ -8,21 +8,9 @@
 
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json, Capture};
 use osu_lazer::argon::SkinKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use crate::common::python;
-
-fn out_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("osu-lazer-play-states-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
-}
-
-fn run(py: &str, args: &[&Path]) -> Result<String, String> {
-    let out = Command::new(py).arg("-I").args(args).output().expect("python runs");
-    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    if out.status.success() { Ok(text) } else { Err(text) }
-}
+use crate::common::{out_dir, python, run};
 
 /// Which of the golden's snapshots are compared (by index): the rest are played through but left out of both sides.
 #[derive(Clone, Copy)]
@@ -52,7 +40,7 @@ fn check(types: Option<&str>, pick: Pick) {
         skipped!("python, {} or the lazer assets are missing", dump.display());
         return;
     };
-    let dir = out_dir(types.unwrap_or("all"));
+    let dir = out_dir("play-states", types.unwrap_or("all"));
     let subset = dir.join("golden-subset.json");
     let mut cmd = Command::new(py);
     cmd.arg("-I").arg(root().join("crates/osu-lazer/check/subset_objects.py")).arg(&dump).arg(&subset);

@@ -54,14 +54,6 @@ impl ScreenFx {
         (self.offset, self.gray as f32)
     }
 
-    /// `overlayContent.X = horizontalOffsetAdjust * 1.2f`
-    pub fn overlay_offset(&self) -> f32 {
-        self.offset * 1.2
-    }
-
-    pub fn is_dimmed_or_moving(&self) -> bool {
-        self.open || self.offset != 0.0 || self.gray < 1.0
-    }
 }
 
 /// What the toolbar and an open side overlay do to a screen's tree: the screen is pushed down by the toolbar's height (`Padding.Top`), moved
