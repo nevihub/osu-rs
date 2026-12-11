@@ -15,11 +15,12 @@ use crate::timing::ControlPoints;
 use crate::vec2::Vec2;
 use std::f32::consts::PI;
 
-// `f32::sin`/`cos` call the OS libm: glibc's `sinf`/`cosf` differ by 1 ulp from the Windows CRT's on some
-// inputs, which the Random/Target Practice goldens (exact to the last `f32` bit) exposed on Linux (41 of 226
-// files out). Off Windows, compute them in `f64` with the pure-Rust `libm` crate and cast, as .NET's `MathF`
-// does: 23 files remain out (the last divergence is a `sinf` input where even that differs from .NET's by
-// 1 ulp; matching it needs .NET's own fdlibm `sin`/`cos` ported here). Windows keeps the CRT calls unchanged.
+// `f32::sin`/`cos` call the OS libm. On Windows, .NET's `MathF.Sin`/`Cos`/`Atan2` forward to the same UCRT
+// `sinf`/`cosf`/`atan2f` Rust calls, so the Random/Target Practice goldens match to the last bit. Off Windows,
+// glibc `sinf` gave 41 of 226 files out; computing in `f64` with the `libm` crate and casting gives 23.
+// shortcut: the last 23 need UCRT's own `sinf` (e.g. `sinf(0x3f462872)` is `0x3f32f450` on UCRT, one ulp above
+// the correctly rounded value every open libm returns; glibc, musl, OpenLibm, Cephes and CORE-MATH all agree with
+// each other, 2026-12-11). Upgrade only from UCRT test vectors. Effect: RD/TP positions ~1e-3 px, stars ~2e-6.
 #[cfg(windows)]
 fn sin_f(x: f32) -> f32 { x.sin() }
 #[cfg(not(windows))]
