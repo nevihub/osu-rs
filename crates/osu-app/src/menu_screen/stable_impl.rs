@@ -133,7 +133,9 @@ impl<'r, 's> MenuApp<'r, 's> {
     }
 
     /// A click on the stable main menu: a bar acts, the cookie toggles the bars (measured in stable:
-    /// open about 430 ms, shut about 1830 ms), anything else does nothing.
+    /// open about 430 ms, shut about 1830 ms), anything else does nothing. Play swaps to the Solo/Multi/Back
+    /// row (about 170 ms cross-fade, measured); Solo starts song select, Back returns to the first row, and
+    /// the greyed Multi (online play, out of scope) does nothing.
     pub(super) fn stable_main_click_at(&mut self, px: f32, py: f32) {
         if !self.stable_main_on() {
             return;
@@ -143,14 +145,68 @@ impl<'r, 's> MenuApp<'r, 's> {
         let v = crate::screens::View::new(w as f32, h as f32);
         let now = Instant::now();
         let layout = self.stable_main.layout(now);
-        match crate::stable_main::hit_button(&v, layout.open, px, py) {
-            Some(crate::stable_main::MainButton::Play) => self.enter_select(),
-            Some(crate::stable_main::MainButton::Options) => self.want_options = Some(OptionsTarget::Default),
-            Some(crate::stable_main::MainButton::Exit) => self.exit = Some(self.screens.quit()),
+        match crate::stable_main::hit_bar(&v, layout, px, py) {
+            Some(crate::stable_main::BarHit::Main(crate::stable_main::MainButton::Play)) => {
+                self.stable_main.open_play_row(now);
+            }
+            Some(crate::stable_main::BarHit::Main(crate::stable_main::MainButton::Options)) => self.want_options = Some(OptionsTarget::Default),
+            Some(crate::stable_main::BarHit::Main(crate::stable_main::MainButton::Exit)) => self.exit = Some(self.screens.quit()),
+            Some(crate::stable_main::BarHit::Sub(crate::stable_main::SubButton::Solo)) => {
+                // Back on the first row for the return from song select (stable's Solo->select fade runs
+                // from the submenu; the row is swapped back here, long settled by the time the player returns).
+                self.stable_main.back_to_main_row(now);
+                self.enter_select();
+            }
+            Some(crate::stable_main::BarHit::Sub(crate::stable_main::SubButton::Multi)) => {}
+            Some(crate::stable_main::BarHit::Sub(crate::stable_main::SubButton::Back)) => {
+                self.stable_main.back_to_main_row(now);
+            }
             None => {
                 if crate::stable_main::hit_cookie(&v, layout, self.stable_pulse, px, py) {
                     self.stable_main.toggle_cookie(now);
                 }
+            }
+        }
+    }
+
+    /// A key on the stable main menu: Esc on the Solo row goes back to the first row (as Back does), Enter
+    /// works like the bars (Play opens the second row, then Solo starts song select). Repeats are not sent.
+    pub(super) fn stable_main_key(&mut self, event: &winit::event::KeyEvent) {
+        if event.repeat || event.state != ElementState::Pressed {
+            return;
+        }
+        let PhysicalKey::Code(code) = event.physical_key else { return };
+        match code {
+            winit::keyboard::KeyCode::Escape => self.stable_main_escape_key(),
+            winit::keyboard::KeyCode::Enter => self.stable_main_enter_key(),
+            _ => {}
+        }
+    }
+
+    /// Esc on the stable main menu: back to the first row from the Solo row, nothing on the first row
+    /// (Exit quits there).
+    pub(super) fn stable_main_escape_key(&mut self) {
+        if self.stable_main_on() {
+            self.stable_main.press_escape(Instant::now());
+        }
+    }
+
+    /// Enter on the stable main menu, once the bars are out: Play on the first row, Solo on the second.
+    pub(super) fn stable_main_enter_key(&mut self) {
+        if !self.stable_main_on() {
+            return;
+        }
+        let now = Instant::now();
+        if self.stable_main.layout(now).open < 0.98 {
+            return;
+        }
+        match self.stable_main.row() {
+            crate::stable_main::MenuRow::Main => {
+                self.stable_main.open_play_row(now);
+            }
+            crate::stable_main::MenuRow::Play => {
+                self.stable_main.back_to_main_row(now);
+                self.enter_select();
             }
         }
     }

@@ -225,8 +225,9 @@ fn quitting_an_autoplay_play_returns_to_song_select_and_starts_nothing() {
     crate::scores::import_lazer(Vec::new());
 }
 
-/// The stable look's main menu: Options asks for the options panel, Play reaches song select, Esc there goes
-/// back to this menu (no Alt+F4), and Exit quits.
+/// The stable look's main menu: Options asks for the options panel, Play swaps to the Solo row (not song
+/// select), Esc there returns to the first row, Solo reaches song select, Esc there goes back to this menu
+/// (no Alt+F4), and Exit quits.
 #[test]
 fn stable_main_menu_buttons_and_esc() {
     let fx = fixture();
@@ -242,17 +243,41 @@ fn stable_main_menu_buttons_and_esc() {
         let r = crate::stable_main::button_rect_at(&v, b, 1.0, false);
         (r.x + r.w / 2.0, r.y + r.h / 2.0)
     };
+    let sub_centre = |b: crate::stable_main::SubButton| {
+        let r = crate::stable_main::sub_button_rect_at(&v, b, 1.0, false);
+        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    };
     let (x, y) = centre(crate::stable_main::MainButton::Options);
     menu.stable_main_click_at(x, y);
     assert!(matches!(menu.want_options, Some(OptionsTarget::Default)), "Options asks for the options panel");
+    // Play swaps the rows; song select is Solo's click, after the swap has settled.
     let (x, y) = centre(crate::stable_main::MainButton::Play);
     menu.stable_main_click_at(x, y);
-    assert_eq!(menu.screens.screen(), Shown::SongSelect, "Play reaches song select");
+    assert_eq!(menu.screens.screen(), Shown::MainMenu, "Play stays on the main menu (the Solo row)");
+    assert_eq!(menu.stable_main.row(), crate::stable_main::MenuRow::Play, "Play opens the Solo row");
+    // Esc returns to the first row, as Back does.
+    menu.stable_main_escape_key();
+    assert_eq!(menu.stable_main.row(), crate::stable_main::MenuRow::Main, "Esc goes back to the first row");
+    assert_eq!(menu.screens.screen(), Shown::MainMenu, "still on the main menu");
+    // Play again, let the measured 170 ms swap settle, then the greyed Multi does nothing and Solo selects.
+    let (x, y) = centre(crate::stable_main::MainButton::Play);
+    menu.stable_main_click_at(x, y);
+    std::thread::sleep(std::time::Duration::from_millis(crate::stable_main::ROW_SWAP_MS as u64 + 50));
+    let (x, y) = sub_centre(crate::stable_main::SubButton::Multi);
+    menu.stable_main_click_at(x, y);
+    assert_eq!(menu.screens.screen(), Shown::MainMenu, "the greyed Multi does nothing");
+    assert_eq!(menu.stable_main.row(), crate::stable_main::MenuRow::Play, "still on the Solo row");
+    let (x, y) = sub_centre(crate::stable_main::SubButton::Solo);
+    menu.stable_main_click_at(x, y);
+    assert_eq!(menu.screens.screen(), Shown::SongSelect, "Solo reaches song select");
+    assert_eq!(menu.stable_main.row(), crate::stable_main::MenuRow::Main, "Solo leaves the first row up for the return");
     menu.dispatch(osu_menu::Event::Key(osu_menu::Key::Escape));
     assert_eq!(menu.screens.screen(), Shown::MainMenu, "Esc goes back to the stable main menu");
     assert_eq!(menu.exit, Some(Build::MainMenu));
     assert!(menu.screens.notice.is_none(), "no Alt+F4 hint, got {:?}", menu.screens.notice.map(|n| n.text));
     menu.exit = None;
+    // Solo started the swap back to the first row; in the game song select has long settled it by the return.
+    std::thread::sleep(std::time::Duration::from_millis(crate::stable_main::ROW_SWAP_MS as u64 + 50));
     let (x, y) = centre(crate::stable_main::MainButton::Exit);
     menu.stable_main_click_at(x, y);
     assert_eq!(menu.exit, Some(Build::Quit), "Exit quits");

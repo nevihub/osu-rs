@@ -2060,9 +2060,14 @@ impl<'r, 's> MenuApp<'r, 's> {
             return;
         }
         if self.stable_main_on() {
-            // test only: `play`, `options`, `exit`, `move:fx;fy`, `click` (at the cursor), like lazer's.
+            // test only: `play` (opens the Solo row), `solo` (song select), `back` (first row), `options`,
+            // `exit`, `move:fx;fy`, `click` (at the cursor), like lazer's.
             match word.as_str() {
-                "play" => self.enter_select(),
+                "play" => { self.stable_main.open_play_row(Instant::now()); }
+                "solo" | "back" => {
+                    self.stable_main.back_to_main_row(Instant::now());
+                    if word == "solo" { self.enter_select(); }
+                }
                 "options" => self.want_options = Some(OptionsTarget::Default),
                 "exit" => self.exit = Some(self.screens.quit()),
                 "click" => self.stable_main_click_at(self.cursor[0], self.cursor[1]),
@@ -2513,20 +2518,13 @@ impl<'r, 's> MenuApp<'r, 's> {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if self.flow_active() || self.stable_loader.is_some() => self.flow_key(&event),
-            // The stable main menu: a click acts on its bars (or opens them on the cookie); Enter is Play once the
-            // bars are out. Esc here does nothing (Exit quits, as the task's row says).
+            // The stable main menu: a click acts on its bars (or opens them on the cookie); Enter and Esc
+            // work as its bars do (Play row, then Solo; Esc back to the first row from the Solo row).
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.stable_main_on() => {
                 self.stable_main_click_at(self.cursor[0], self.cursor[1]);
             }
             WindowEvent::KeyboardInput { event, .. } if self.stable_main_on() => {
-                let PhysicalKey::Code(code) = event.physical_key else { return };
-                if event.state == ElementState::Pressed
-                    && !event.repeat
-                    && code == winit::keyboard::KeyCode::Enter
-                    && self.stable_main.layout(Instant::now()).open >= 0.98
-                {
-                    self.enter_select();
-                }
+                self.stable_main_key(&event);
             }
             WindowEvent::MouseInput { state, button, .. } if self.main_active() => {
                 let b = match button {

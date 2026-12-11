@@ -65,17 +65,75 @@ applied as measured.
   shows a tooltip line under its label ("Enjoy some beat-clicking action!"). Its height is unchanged
   (54 px at half scale against 55 px for the unhovered bars) and its label keeps its size. Applied: hover
   draws the pink gradient, no growth, no label boost; the old 1.05x1.08 hover growth is removed. The
-  tooltip text is still not drawn (existing shortcut; the other bars' tooltip lines were not captured).
+  tooltip text is drawn since 2026-12-11 (Play's wording and place measured, see the row-swap section
+  below; the other bars' lines were not captured and are plain wordings marked `shortcut:` in code).
 - **Click flash: none found.** On the Play click (about t=52.2, segment b) and the Solo click (about
   t=52.28) the bar mean is flat until the fade begins; there is no white flash frame. LEAD beyond these two
   clicks (a 1-frame flash at 30 fps could hide between samples).
 - **Play is not song select.** Clicking Play swaps the bars to a submenu — Solo / Multi / Back (seen fully
-  out at t=52.3) — and Solo then starts the fade to song select. PROVEN-from-frames. Our client goes
-  Play -> song select directly; the submenu belongs to the screen flow (`menu_screen.rs`, not this
-  worker's files) and is proposed in the report, not implemented here. Multiplayer stays OUT of scope; a
-  Solo/Back submenu would fit.
+  out at t=52.3) — and Solo then starts the fade to song select. PROVEN-from-frames. Implemented since
+  2026-12-11 (see the row-swap section below): Play swaps rows, Solo selects, Back/Esc swaps back, and
+  Multi is drawn greyed and inert (multiplayer stays OUT of scope).
 - Note: the recording's menu has four bars (Play, Edit, Options, Exit; no Multiplayer while a guest). Our
   three stacked bars intentionally omit Edit; their tops are unchanged by this work.
+
+## Play row swap, submenu geometry and tooltips (measured 2026-12-11)
+
+Frames from `stable-walkthrough.mp4` extracted with ffmpeg (after `-i`, so the seek is accurate) to
+`/tmp/stable-menu-frames2` at 30 fps (960x540 crops) and full size where noted; nothing is committed.
+Event times below are video times; the stream is treated as 30 fps (+/-1 frame = +/-33 ms) as above.
+
+**The one Play click in the recording is at about t=50.8, not 52.2** (the earlier estimate came from a
+seek before `-i`). Frames f_085 (t=50.800) still show the first row unchanged; f_086 (50.833) is the first
+frame with both rows; the new row's Solo-only strip (y 192-202 at half scale, between Play's bottom and
+Edit's top) reaches its settled colour by f_088 (50.900), while the old row's Play-only strip
+(y 135-160) ghosts until f_090 (50.967) and is background by f_091 (51.000). So the swap spans about
+five frames — **about 170 ms in total, a cross-fade (both rows at their final places from the first
+fade frame; no measurable slide: the Solo band's right edge moves 745 -> 759 px at half scale over the
+fade, which is the bars' arc shape at the two rows' different heights, and the labels sit at their
+final x throughout)**. The fade-in finishes sooner than the fade-out (new row full in about 3 frames,
+old label gone in about 5). Applied as a symmetric ease-out-quadratic cross-fade over a measured
+`ROW_SWAP_MS` of 170 ms — the cookie slide's easing shape, but **not** its 430 ms length: the frames
+show the swap is far quicker than the cookie opening. (The return swap, Back/Esc -> first row, is
+never clicked in the recording — the player goes Solo -> song select at t=52.27 — so it is applied
+symmetrically: LEAD.)
+
+**Submenu geometry.** Purple runs at x=1400 on a settled full-size frame (t=51.2) start at
+y=335/481/626, i.e. bar tops **336/482/628** in the 1920x1080 design (the 146 px pitch, 118 px tall
+bars, half a pitch below Play's 262): the three bars are centred on the menu (block centre 541),
+where our first row (262/408/554, no Edit slot) is not. Label ink starts at x=1116..1119 for
+Solo/Multi/Back, the same left edge as the first row's labels (1115 with our `BUTTON_X` 990 + 125
+offset, already correct). Right edges at the bars' mid-heights: Solo 1513, Multi 1541, Back 1513 —
+the same arc as the first row's bars, left in place. Applied: `SUB_BUTTON_TOPS` 336/482/628, the
+same 300 px slide-out-from-behind-the-cookie offset as the first row while the cookie itself slides.
+Note the recording's player is a Guest, and stable still draws Multi as a normal purple bar there;
+ours greys it (multiplayer is out of scope) instead of omitting it, so the row keeps stable's shape.
+
+**Tooltips.** A full-video 1 fps scan for a pink bar finds exactly one hovered bar in the whole
+recording: Play, hovered through about t=28-34 (cursor on its label). No other bar — Options, Exit,
+Edit, Solo, Multi or Back — is ever hovered in any frame, so only Play's wording is visible:
+
+- Play: **"Enjoy some beat-clicking action!"** (PROVEN-from-frames, t=29.0 full-size frame).
+- All other bars: wording **not seen in any capture**; ours are written plainly in code and marked
+  `// shortcut: wording not seen in captures, check against stable` (Options "Change the settings",
+  Exit "Quit osu!", Solo "Play a beatmap on your own", Multi "Playing with others is not available",
+  Back "Back to the main menu").
+
+Tooltip place and size, measured on that t=29.0 frame (1920x1080): the tooltip ink spans
+x=1157..1459, y=348..375 inside the hovered bar (top 262, bottom 380, centre 321). The unhovered
+Play label's ink starts at x=1115 with its cap top at y=288; hovered, the label's ink starts at
+x=1156 with cap top y=276 — the label shifts **+41 px right and -12 px up** to make room, and the
+tooltip's left edge aligns with the shifted label's. The tooltip's capitals' middle sits about
+**42 px below the bar's centre**; its ink is about 28 px tall (ascenders to descenders) for
+32 characters. Applied: on hover the label shifts by (+41, -12) design px, the tooltip is drawn at
+the shifted label's x, 42 px below the bar centre, at 26 px (design), `W::Light`. The hovered bar's
+pink sampled (195,77,129) at (1300,300) in this compressed frame (the earlier half-scale sample was
+about (240,110,160)); the existing pink gradient stops are unchanged.
+
+**Esc/Enter.** No Esc or Enter on the menu is captured (the recording's menu navigation at the Play
+click has the cursor resting on the cookie, so even its input is unseen). Applied from the task:
+Esc on the Solo row goes back to the first row (like Back), Esc on the first row does nothing, Enter
+acts as Play then as Solo once the bars are out. LEAD for all three.
 
 ## Menu -> song select transition
 
@@ -119,3 +177,14 @@ memory: what stable shows while a map is genuinely still loading (uncached, stor
 hover pink without growth, loader minimum 230 ms; unit tests updated/added.
 `crates/osu-app/src/menu_screen/stable_impl.rs`: cookie click toggles instead of only opening.
 Startup hold remains 1500 ms as a labelled shortcut (no launch captured).
+
+2026-12-11: `crates/osu-app/src/stable_main.rs` gains the second row — `MenuRow`/`SubButton` (Solo,
+greyed Multi, Back at the measured 336/482/628 tops), a 170 ms ease-out row cross-fade in `Layout`
+(`row`/`row_blend`, `ROW_SWAP_MS`), row-aware `hit_bar`, hover tooltips (`MainButton::tooltip`,
+`SubButton::tooltip`; Play's wording and the (+41,-12)/+42 px hover layout measured above, the rest
+`shortcut:` plain wordings), and `StableMain::open_play_row`/`back_to_main_row`/`press_escape`.
+`crates/osu-app/src/menu_screen/stable_impl.rs`: Play swaps rows, Solo selects (resetting to the first
+row for the return), Back/Esc swap back, Enter works as Play then Solo, greyed Multi does nothing.
+Unit tests in `stable_main.rs` and `menu_screen/tests.rs` (`stable_main_menu_buttons_and_esc`) cover
+the swap timing, the mid-swap reversal, the settled-row hits, the submenu geometry and every bar's
+tooltip line.
