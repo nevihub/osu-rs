@@ -851,7 +851,7 @@ fn start_mem_log() {
         loop {
             std::thread::sleep(Duration::from_secs(3));
             if let Some(m) = mem_now() {
-                crate::errsay_raw!("t {:.0}s ", t.elapsed().as_secs_f64());
+                let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("t {:.0}s ", t.elapsed().as_secs_f64()));
                 log_mem_line(m);
             }
         }
