@@ -38,7 +38,7 @@ fn check_kind(golden: &str, width: u32, height: u32, kind: IntroKind) {
     let end = times.iter().cloned().fold(0.0, f64::max);
     let mut slice = IntroSlice::new(IntroSliceConfig { width, height, snapshot_times: times, assets, ruleset_icons: vec!["RulesetOsu".to_string()], kind });
     slice.run(end);
-    let ours = std::env::temp_dir().join(format!("osu-rs-intro-{kind:?}-{width}.json"));
+    let ours = std::env::temp_dir().join(format!("osu-rs-intro-{kind:?}-{width}-{}.json", std::process::id()));
     slice.write_document(&ours).expect("write the dump");
     let mut golden = golden;
     if kind == IntroKind::Circles {
@@ -55,7 +55,7 @@ fn check_kind(golden: &str, width: u32, height: u32, kind: IntroKind) {
             }
             std::fs::write(to, serde_json::to_string(&doc).expect("serialise")).expect("write");
         };
-        let (g2, o2) = (std::env::temp_dir().join("osu-rs-intro-circles-gold.json"), std::env::temp_dir().join("osu-rs-intro-circles-ours.json"));
+        let (g2, o2) = (std::env::temp_dir().join(format!("osu-rs-intro-circles-gold-{}.json", std::process::id())), std::env::temp_dir().join(format!("osu-rs-intro-circles-ours-{}.json", std::process::id())));
         pruned(&golden, &g2);
         pruned(&ours, &o2);
         golden = g2;

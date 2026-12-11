@@ -112,6 +112,7 @@ fn check(dir: &str, active_at: Option<f64>, all: &[f64], compared: &[f64]) {
 "));
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn inactive_window_pixels_match_the_oracle() {
     // 700 and 1000 ms are in the golden but not compared: until about 1100 ms the metadata display sits a few pixels off, because the
@@ -120,6 +121,7 @@ fn inactive_window_pixels_match_the_oracle() {
     check("a", None, &[200.0, 400.0, 700.0, 1000.0, 1500.0, 2000.0, 3000.0], &[200.0, 400.0, 1500.0, 2000.0, 3000.0]);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn inactive_then_active_window_pixels_match_the_oracle() {
     let times = [2400.0, 2600.0, 2800.0, 3000.0, 3200.0];

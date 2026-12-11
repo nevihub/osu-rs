@@ -292,11 +292,13 @@ fn check_pixels(case: &str, mods: &str, regions: &[(&str, &str)]) {
 
 const BUTTONS: [(&str, &str); 4] = [("mods", "0.1.0.0.0.1.2"), ("random", "0.1.0.0.1.1.0"), ("options", "0.1.0.0.2.1.0"), ("back", "0.3")];
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn pixels_no_mods() {
     check_pixels("nm", "", &BUTTONS);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn pixels_ranked_mods() {
     let mut regions = BUTTONS.to_vec();
@@ -304,6 +306,7 @@ fn pixels_ranked_mods() {
     check_pixels("hddt", "HD+DT", &regions);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn pixels_unranked_mod() {
     let mut regions = BUTTONS.to_vec();
@@ -311,6 +314,7 @@ fn pixels_unranked_mod() {
     check_pixels("unranked", "HR+RX", &regions);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn pixels_overflow_count() {
     let mut regions = BUTTONS.to_vec();
@@ -318,6 +322,7 @@ fn pixels_overflow_count() {
     check_pixels("overflow", "NF+HD+HR+FL+DT+SD", &regions);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn pixels_rate_mod_with_its_speed() {
     let mut regions = BUTTONS.to_vec();
@@ -325,6 +330,7 @@ fn pixels_rate_mod_with_its_speed() {
     check_pixels("speed", "DT:SpeedChange=1.25+HD", &regions);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn pixels_difficulty_adjust_with_one_setting() {
     let mut regions = BUTTONS.to_vec();

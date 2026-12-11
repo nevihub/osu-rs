@@ -95,11 +95,13 @@ fn run(golden: &str, step: Option<(f64, f64)>) {
     check_pixels(golden, step, &refs);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn reference_score_pixels_match_the_oracle() {
     run("ref-iso", None);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn reference_score_pixels_after_an_offset_step_match_the_oracle() {
     run("ref-offset-iso", Some((3.0, 900.0)));

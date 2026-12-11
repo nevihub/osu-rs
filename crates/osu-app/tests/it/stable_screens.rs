@@ -496,6 +496,7 @@ fn diff_picture(a: &RgbaImage, b: &RgbaImage) -> RgbaImage {
     out
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver")]
 #[test]
 fn stable_screens_against_stable_captures() {
     let Some(dir) = captures() else {
@@ -511,8 +512,7 @@ fn stable_screens_against_stable_captures() {
         return;
     };
     // The captures use stable's default skin: the pictures must come from it, not from the player's own selected skin.
-    // SAFETY: nothing else in this test's process reads the environment while it runs (nextest runs each test in its own process).
-    unsafe { std::env::set_var("OSU_RS_UI_SKIN", &skin) };
+    osu_app::ui_assets::set_skin_choice_for_tests(skin.to_string_lossy().into_owned());
     let ui = UiAssets::load(&mut r);
     let bg = Img { id: r.add_image(&backdrop(), W, H).expect("backdrop uploads"), size: [W as f32, H as f32] };
     let out = std::env::var_os("OSU_RS_COMPARE_OUT").map(PathBuf::from);
@@ -552,6 +552,7 @@ fn stable_screens_against_stable_captures() {
 /// The fail screen's fade-in (dim and buttons over the frozen play, measured at 300 ms in
 /// `docs/research/stable-fail-resume-timings.md`), the skin's button pictures against the drawn fallback, and
 /// the skin's full-window overlay picture when a skin has one.
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver")]
 #[test]
 fn the_fail_fade_in_and_the_skin_button_pictures() {
     let Some(dir) = captures() else {
@@ -566,8 +567,7 @@ fn the_fail_fade_in_and_the_skin_button_pictures() {
         eprintln!("SKIPPED: no GPU adapter for an offscreen render");
         return;
     };
-    // SAFETY: nothing else in this test's process reads the environment while it runs (nextest runs each test in its own process).
-    unsafe { std::env::set_var("OSU_RS_UI_SKIN", &skin) };
+    osu_app::ui_assets::set_skin_choice_for_tests(skin.to_string_lossy().into_owned());
     let ui = UiAssets::load(&mut r);
     // The default skin ships the button pictures (the capture's buttons are they, ghost words and all).
     for name in ["pause-continue", "pause-retry", "pause-back"] {

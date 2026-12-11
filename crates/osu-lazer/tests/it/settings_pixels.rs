@@ -86,6 +86,7 @@ fn check_pixels(regions: &[(&str, &str)]) {
     }
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn pixels_match_the_oracle() {
     const SECTION: &str = "0.0.3.0.0.0.0.0.0.1.0";

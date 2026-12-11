@@ -125,6 +125,7 @@ fn compare(snapshot: usize, regions: &[&str]) -> Result<(), String> {
 
 const SETTLED: [&str; 8] = ["wedge", "score", "health", "accuracy", "keys", "combo", "herr_l", "herr_r"];
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn argon_hud_regions_match_oracle_when_settled() {
     let mut errors = Vec::new();
@@ -143,6 +144,7 @@ fn argon_hud_regions_match_oracle_when_settled() {
     assert!(errors.is_empty(), "pixel regions differ from lazer:\n{}", errors.join("\n"));
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn argon_song_progress_matches_oracle() {
     // the progress region is not in REGIONS: compare it on its own
@@ -196,6 +198,7 @@ fn break_frames() -> Option<&'static Path> {
         .as_deref()
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn break_arrows_match_oracle() {
     let Some(py) = python() else { panic!("python is missing") };
@@ -281,6 +284,7 @@ fn compare_classic(snapshot: usize, regions: &[&str]) -> Result<(), String> {
 /// Which regions are compared at which snapshot: all of them at every snapshot (the legacy score counter rolls for 1 s and the combo
 /// counter animates; both start in the host frame their value changed in). `mods` is not compared: the oracle's ReplayOverlay (not
 /// ported) scrolls a message across it.
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn classic_hud_regions_match_oracle_when_settled() {
     const ALL: [&str; 7] = ["score", "accuracy", "progress", "health", "combo", "keys", "herr"];
@@ -523,6 +527,7 @@ fn compare_triangles(snapshot: usize, regions: &[&str]) -> Result<(), String> {
 /// Pixels of the Triangles HUD by named region at every snapshot, mean 2/255. What is left out, and why:
 /// - `score` and `health` (its box holds the score's lower half) at t=6500 and t=6700, and `pp` there: the performance counter's box
 ///   overlaps the score's, and its number is the host's script (`health_bg` and `health_fill` stand in for the bars).
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn triangles_hud_regions_match_oracle() {
     const ALWAYS: [&str; 11] = ["combo", "accuracy", "health_bg", "health_fill", "progress", "keys", "herr_l", "herr_r", "mod_shape", "mod_icon", "pp"];
@@ -566,6 +571,7 @@ fn hud_fade_in_matches_oracle() {
 
 /// The skip button's pixels at host t=1000 (the button is fully shown, the `FadeContainer` still at alpha 1): the region of the whole
 /// `SkipOverlay` (`TrianglesV2` outline and the chevrons' `SpriteIcon.Shadow` included), mean 2/255 like every other region.
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn skip_button_pixels_match_oracle() {
     let Some(py) = python() else { panic!("python is missing") };

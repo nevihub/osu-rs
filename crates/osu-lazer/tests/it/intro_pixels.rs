@@ -84,17 +84,20 @@ fn check_pixels(base: &str, name: &str, kind: IntroKind, fixed_spectrum: bool, t
     }
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn circles_pixels_match_the_oracle() {
     check_pixels("reference/golden/ui/intro-px", "circles", IntroKind::Circles, false, &[1000.0, 2000.0, 3352.0], &[("frame", "0,0,1920,1080")]);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn welcome_pixels_match_the_oracle() {
     check_pixels("reference/golden/ui/intro-px", "welcome", IntroKind::Welcome, false, &[500.0, 1500.0, 2000.0], &[("sequence", "@path:0"), ("frame", "0,0,1920,1080")]);
 }
 
 /// `reference/golden/intro-px-late/circles`: the oracle's frames across the end of the sequence (the logo's disc settling at 2700 to 3000 ms).
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn circles_pixels_late_match_the_oracle() {
     check_pixels("reference/golden/intro-px-late", "circles", IntroKind::Circles, false, &[2700.0, 2800.0, 2900.0, 3000.0], &[("frame", "0,0,1920,1080")]);
@@ -102,6 +105,7 @@ fn circles_pixels_late_match_the_oracle() {
 
 /// `reference/golden/intro-vis/welcome-vis`: the oracle's `intro-welcome-vis` (a fixed spectrum on the visualiser behind the logo, bars in the
 /// frame): the bars' quads, blending and colour as lazer draws them.
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn welcome_visualiser_pixels_match_the_oracle() {
     check_pixels("reference/golden/intro-vis", "welcome-vis", IntroKind::Welcome, true, &[500.0, 1000.0, 1500.0, 2000.0], &[("sequence", "@path:0"), ("frame", "0,0,1920,1080")]);

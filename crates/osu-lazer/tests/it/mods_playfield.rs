@@ -202,6 +202,7 @@ fn flashlight_break_state_matches_lazer_probe() {
 /// 97600 and 97800 (slider body edge pixels, up to 14/255 on 18 px; the light's position and size there agree with lazer's to 1e-3).
 ///
 /// Needs python and a GPU adapter; without them it fails (OSU_RS_ALLOW_SKIP=1 skips).
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn flashlight_pixels_across_a_break_match_lazer() {
     use osu_render::{RenderConfig, Renderer, Scene};

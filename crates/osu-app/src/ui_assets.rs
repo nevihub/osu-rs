@@ -96,6 +96,16 @@ pub const RESULTS_PER_PUMP_MAX: usize = 4;
 /// that the hiding is kept.
 static SKIN_ART_CACHE: OnceLock<SkinArt> = OnceLock::new();
 
+/// A per-process skin choice set by tests instead of the `OSU_RS_UI_SKIN` environment variable (tests must not
+/// mutate the process environment). Read once, when the cached skin art is first decoded.
+static SKIN_CHOICE_FOR_TESTS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Sets the skin folder or name [`decode_skin_art`] uses in place of lazer's selected skin. Call before the skin
+/// art is first decoded in this process (the decode is cached once, as with the environment variable).
+pub fn set_skin_choice_for_tests(choice: impl Into<String>) {
+    *SKIN_CHOICE_FOR_TESTS.lock().expect("skin choice lock") = Some(choice.into());
+}
+
 fn skin_art() -> &'static SkinArt {
     SKIN_ART_CACHE.get_or_init(decode_skin_art)
 }
@@ -103,8 +113,9 @@ fn skin_art() -> &'static SkinArt {
 /// Decodes the skin art from the files (the work [`skin_art`] caches; a play's results decode runs it on a thread).
 fn decode_skin_art() -> SkinArt {
     let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), glyphs: HashMap::new(), back: Vec::new() };
-    // `OSU_RS_UI_SKIN` (test hook): a skin folder or name for these pictures instead of lazer's selected skin.
-    let choice = std::env::var("OSU_RS_UI_SKIN").ok();
+    // `OSU_RS_UI_SKIN` (test hook, or `set_skin_choice_for_tests`): a skin folder or name for these pictures
+    // instead of lazer's selected skin.
+    let choice = SKIN_CHOICE_FOR_TESTS.lock().expect("skin choice lock").clone().or_else(|| std::env::var("OSU_RS_UI_SKIN").ok());
     let Ok(Some(p)) = crate::legacy::pick(choice.as_deref()) else { return art };
     let stack = SkinStack::new(p.user, p.fallback);
     for name in SKIN_PICTURES.iter().chain(MENU_PICTURES) {

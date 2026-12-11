@@ -401,8 +401,7 @@ fn stable_song_select_against_stable_captures() {
         return;
     };
     // The captures use stable's default skin: the menu's pictures must come from it, not from the player's own selected skin.
-    // SAFETY: nothing else in this test's process reads the environment while it runs (nextest runs each test in its own process).
-    unsafe { std::env::set_var("OSU_RS_UI_SKIN", dir.parent().unwrap().join("stable-skin")) };
+    osu_app::ui_assets::set_skin_choice_for_tests(dir.parent().unwrap().join("stable-skin").to_string_lossy().into_owned());
     let out = std::env::var_os("OSU_RS_COMPARE_OUT").map(PathBuf::from);
     let mut over = Vec::new();
     for shot in SHOTS {

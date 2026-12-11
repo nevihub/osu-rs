@@ -51,7 +51,7 @@ fn tree_check(width: u32, height: u32, dir: &str) {
     // a player that is never ready, so nothing leaves the screen while it is compared
     let Some(mut s) = slice_with(width, height, &times, &linear(), 1.0e6, LoaderConfig::default()) else { return };
     s.run(2000.0);
-    let dir_tmp = std::env::temp_dir().join("osu-rs-player-loader-tests");
+    let dir_tmp = std::env::temp_dir().join(format!("osu-rs-player-loader-tests-{}", std::process::id()));
     std::fs::create_dir_all(&dir_tmp).expect("temp dir");
     let ours = dir_tmp.join(format!("pl-{width}.json"));
     s.write_document(&ours).expect("write the dump");
@@ -181,7 +181,7 @@ fn skip_waiting_is_the_practice_path() {
 
 #[test]
 fn a_disclaimer_adds_500_ms() {
-    let dir = std::env::temp_dir().join("osu-rs-player-loader-tests");
+    let dir = std::env::temp_dir().join(format!("osu-rs-player-loader-tests-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let Ok(text) = std::fs::read_to_string(linear()) else { return };
     let map = dir.join("epilepsy.osu");
@@ -329,7 +329,7 @@ fn without_link_compilers(golden: &Path, out: &Path) {
 fn compare_to(s: &PlayerLoaderSlice, golden: &str) -> Vec<(f64, String, String, String)> {
     let golden_path = root().join(format!("reference/golden/ui/player-loader/{golden}/player-loader.json"));
     assert!(golden_path.exists(), "no golden {}", golden_path.display());
-    let dir_tmp = std::env::temp_dir().join("osu-rs-player-loader-tests");
+    let dir_tmp = std::env::temp_dir().join(format!("osu-rs-player-loader-tests-{}", std::process::id()));
     std::fs::create_dir_all(&dir_tmp).expect("temp dir");
     let ours = dir_tmp.join(format!("pl-ref-{golden}.json"));
     s.write_document(&ours).expect("write the dump");
@@ -424,7 +424,7 @@ fn inactive_check(dir: &str, active_at: Option<f64>, count: u32, last_compared: 
         s.step(t);
         i += 1;
     }
-    let dir_tmp = std::env::temp_dir().join("osu-rs-player-loader-tests");
+    let dir_tmp = std::env::temp_dir().join(format!("osu-rs-player-loader-tests-{}", std::process::id()));
     std::fs::create_dir_all(&dir_tmp).expect("temp dir");
     let ours = dir_tmp.join(format!("pl-inactive-{dir}.json"));
     s.write_document(&ours).expect("write the dump");

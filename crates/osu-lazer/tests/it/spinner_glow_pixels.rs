@@ -63,11 +63,13 @@ fn check(folder: &str, skin: SkinKind) {
     assert!(checked >= 8, "the snapshots of the golden: {checked}");
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver")]
 #[test]
 fn argon_spinner_glow_matches_lazer() {
     check("spinner-glow-argon-a", SkinKind::Argon);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver")]
 #[test]
 fn triangles_spinner_glow_matches_lazer() {
     check("spinner-glow-triangles-a", SkinKind::Triangles);

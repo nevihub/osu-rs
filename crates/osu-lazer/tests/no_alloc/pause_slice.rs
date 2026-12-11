@@ -152,11 +152,13 @@ fn check_pixels(width: u32, height: u32, golden_dir: &str) {
     let _ = std::fs::remove_dir_all(out);
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn pause_slice_pixels_match_oracle_1080() {
     check_pixels(1920, 1080, "reference/golden/ui/events-iso");
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn pause_slice_pixels_match_oracle_720() {
     check_pixels(1280, 720, "reference/golden/ui/events720-iso");

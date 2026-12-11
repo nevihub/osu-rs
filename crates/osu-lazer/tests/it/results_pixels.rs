@@ -43,6 +43,7 @@ fn mask(path: &std::path::Path, t: f64) {
     img.save(path).expect("save");
 }
 
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn results_with_flair_pixels_match_the_oracle() {
     check_pixels("a", &TIMES);
@@ -55,6 +56,7 @@ fn results_with_flair_pixels_match_the_oracle() {
 /// ```text
 /// lazer-oracle ui-tree results --map reference/maps/linear.osu --size 1280x720 --step-ms 4 --results-flair --pixels --window hidden ///   --times 760,780,800,820,840,860,880,900,952,1000,1100 -o reference/golden/results-px/c/results.json
 /// ```
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn rank_badge_arrival_pixels_match_the_oracle() {
     check_pixels("c", &[760.0, 780.0, 800.0, 820.0, 840.0, 860.0, 880.0, 900.0, 952.0, 1000.0, 1100.0]);

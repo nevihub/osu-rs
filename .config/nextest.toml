@@ -41,3 +41,8 @@ threads-required = "num-cpus"
 [[profile.default.overrides]]
 filter = 'test(a_pc_with_no_output_device_still_gets_an_engine_whose_clock_runs)'
 threads-required = "num-cpus"
+
+# Sleeps 260 ms and 300 ms of real time between audio renders, then asserts the pause-loop fade peaks.
+[[profile.default.overrides]]
+filter = 'test(the_pause_loop_starts_and_stops_with_the_menu_overlays)'
+threads-required = "num-cpus"

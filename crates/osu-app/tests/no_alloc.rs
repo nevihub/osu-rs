@@ -165,8 +165,7 @@ fn window_events_do_not_allocate_while_settings_are_unchanged() {
     use std::time::Instant;
     // The settings go to a throw-away file, never to the player's own.
     let dir = tempfile::tempdir().unwrap();
-    // SAFETY: set before the settings are first read; no other test in this file reads the environment.
-    unsafe { std::env::set_var("OSU_RS_SETTINGS", dir.path().join("settings.json")) };
+    settings::set_file_for_tests(dir.path().join("settings.json"));
     let _ = settings::current();
     // What every event cost before: a full copy of the settings.
     let (_, copy_calls) = count(|| std::hint::black_box(settings::current()));

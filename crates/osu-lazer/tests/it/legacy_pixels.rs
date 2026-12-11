@@ -77,24 +77,28 @@ fn check_in(folder: &str, map: &str, golden: &str, user_skin: Option<&str>) {
 }
 
 /// Linear sliders with the ball and follow circle, circles, approach circles and combo numbers.
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_linear_pixels_match_lazer() {
     check("linear", "linear");
 }
 
 /// Repeat sliders: reverse arrows, the follow circle's pulses.
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_repeat_pixels_match_lazer() {
     check("repeat_sliders", "repeat");
 }
 
 /// A catmull slider with a tick.
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_ticks_pixels_match_lazer() {
     check("catmull", "ticks");
 }
 
 /// The old-style spinner (`LegacyOldStyleSpinner`).
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_spinner_pixels_match_lazer() {
     check("spinner_heavy", "spinner");
@@ -102,6 +106,7 @@ fn legacy_spinner_pixels_match_lazer() {
 
 /// The kiai flash (`LegacyKiaiFlashingDrawable`: an additive copy of the circle at alpha 0.3 on each kiai beat, faded out over the beat
 /// length minus 80 ms): linear.osu's kiai section from 58516 ms, gameplay 58300 to 59300.
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_kiai_flash_pixels_match_lazer() {
     check("linear", "kiai");
@@ -109,6 +114,7 @@ fn legacy_kiai_flash_pixels_match_lazer() {
 
 /// A user skin without `sliderb*` and `sliderfollowcircle` (`check/make_test_skins.py`, oracle `--skin-folder`): `SkinManager` takes the
 /// ball and the follow circle from the classic skin behind it, so the picture is the classic skin's own.
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_missing_slider_pieces_fall_back_like_lazer() {
     check_in("legacy-user-skin-a", "linear", "nopieces", Some("no-slider-pieces"));
@@ -119,6 +125,7 @@ fn legacy_missing_slider_pieces_fall_back_like_lazer() {
 /// stream index when the spinner starts has to be lazer's: the oracle's `ORACLE_RNG_LOG` run of this capture lists every draw (10 from the
 /// smoke segments at load, the cursor's break particles, 4 from the skip overlay's triangles, 28800 from 192 judgement bursts), all ported
 /// now; the spinner's first draw is number 29062 in both, and every later draw lands on the same pass time.
+#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_old_style_spinner_matches_lazer() {
     check_in("legacy-user-skin-a", "spinner_heavy", "oldspin", Some("old-spinner"));

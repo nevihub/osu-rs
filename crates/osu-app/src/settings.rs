@@ -1052,8 +1052,21 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
 
 // ---- the file -------------------------------------------------------------------------------------------------
 
+/// A settings file set by tests instead of the `OSU_RS_SETTINGS` environment variable (tests must not mutate
+/// the process environment). Read by [`file_path`] before the environment variable.
+static SETTINGS_FILE_FOR_TESTS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Sets the settings file [`file_path`] reports. Call before the settings are first read in this process (the
+/// live copy is loaded once, as with the environment variable).
+pub fn set_file_for_tests(path: impl Into<PathBuf>) {
+    *SETTINGS_FILE_FOR_TESTS.lock().expect("settings file lock") = Some(path.into());
+}
+
 /// Where the settings file is.
 pub fn file_path() -> Option<PathBuf> {
+    if let Some(p) = SETTINGS_FILE_FOR_TESTS.lock().expect("settings file lock").clone() {
+        return Some(p);
+    }
     if let Some(p) = std::env::var_os("OSU_RS_SETTINGS") {
         return Some(PathBuf::from(p));
     }

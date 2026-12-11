@@ -1580,6 +1580,7 @@ mod tests {
     /// picture, window 1920 x 1080, colour 0.9; goldens in `reference/golden/ui/background-blur`, two fresh runs gave identical
     /// pictures): sharp, and the three blurs of the screens. Measured: mean 0.000/255 and 1/255 at most, at every sigma; a wrong sigma or
     /// buffer scale is off by several 255ths on average.
+    #[cfg_attr(not(windows), ignore = "pixel compare against Direct3D-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver")]
     #[test]
     fn the_background_matches_lazers_blurred_background() {
         // 1920 x 1080 and 1366 x 768 (`background-blur-768`, the UI's own size): lazer's sigma is in frame buffer pixels at both sizes
