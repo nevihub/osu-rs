@@ -75,6 +75,10 @@ pub struct Assets {
     pub textures: TextureStore,
     pub icons: Option<IconStore>,
     dir: std::path::PathBuf,
+    /// `LargeTextureStore`'s cache, by name: `Get` on this store returns the same texture for a name, never a second
+    /// registration of the same picture (framework: `LargeTextureStore.TryGetCached`). Per `Assets` (one store holder, its
+    /// own folder), so a skin picture of the same name, which never passes through here, stays a different picture.
+    large: HashMap<String, Option<Texture>>,
 }
 
 /// Intro logo pixels decoded ahead of the menu build, keyed by (assets folder, texture name) and taken once by `oversized`.
@@ -100,7 +104,7 @@ impl Assets {
     /// From the extracted resources in `assets` (`.assets/lazer`). Missing pictures are `None` where used: the drawable keeps its size and
     /// draws nothing.
     pub fn load(assets: &Path) -> Assets {
-        Assets { textures: TextureStore::new(assets, "resources", 2.0), icons: IconStore::load(assets).ok(), dir: assets.to_path_buf() }
+        Assets { textures: TextureStore::new(assets, "resources", 2.0), icons: IconStore::load(assets).ok(), dir: assets.to_path_buf(), large: HashMap::new() }
     }
 
     pub fn texture(&mut self, name: &str) -> Option<Texture> {
@@ -138,22 +142,35 @@ impl Assets {
             .all(|name| cache.contains_key(&(dir.to_path_buf(), name.to_string())))
     }
 
+    /// The pixels of a picture the UI atlas cannot hold (more than 976 pixels on a side), decoded by the warm-up thread
+    /// when it finished in time (taken once) or inline otherwise: `None` for a smaller picture.
+    fn oversized_rgba(&self, name: &str) -> Option<(Vec<u8>, u32, u32)> {
+        let warmed = intro_logo_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&(self.dir.clone(), name.to_string()));
+        let (rgba, w, h) = warmed.or_else(|| decode_png_rgba(&self.dir, name))?;
+        (w > 976 || h > 976).then_some((rgba, w, h))
+    }
+
     /// A texture the UI atlas cannot hold (more than 976 pixels on a side: `Menu/logo` is 1024 x 1024). The framework gives such a texture
     /// no atlas; osu-render gives it a texture of its own at the file's size.
     fn oversized(&self, name: &str, store: &str) -> Option<Texture> {
-        // pixels decoded by the warm-up thread when it finished in time (taken once); the inline decode otherwise
-        let warmed = intro_logo_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&(self.dir.clone(), name.to_string()));
-        let (rgba, w, h) = warmed.or_else(|| decode_png_rgba(&self.dir, name))?;
-        if w <= 976 && h <= 976 {
-            return None;
-        }
+        let (rgba, w, h) = self.oversized_rgba(name)?;
         Texture::from_rgba(name, store, rgba, w, h, 2.0)
     }
 
     /// `LargeTextureStore.Get(name)` (`Intro/Triangles/logo-highlight`): a picture too big for the atlas, kept in lazer's `resources/large`
-    /// store.
+    /// store. Cached by name on this store, and leased: the framework purges a large texture when every consumer let go
+    /// (`LargeTextureStore` refcount), so the intro logo's two 1295x1295 pictures leave the GPU with the logo instead of
+    /// staying registered (and uploaded) for the whole session. The upload is the same standalone texture either way.
     pub fn large_texture(&mut self, name: &str) -> Option<Texture> {
-        self.oversized(name, "resources/large").or_else(|| self.textures.get(name))
+        if let Some(t) = self.large.get(name) {
+            return t.clone();
+        }
+        let t = self
+            .oversized_rgba(name)
+            .and_then(|(rgba, w, h)| Texture::from_rgba_large(name, "resources/large", rgba, w, h, 2.0))
+            .or_else(|| self.textures.get(name));
+        self.large.insert(name.to_string(), t.clone());
+        t
     }
 
     /// `OsuIcon.*` by its description (`"settings"`, `"EditCircle"`).
@@ -225,5 +242,22 @@ mod tests {
         let inlined = again.large_texture("Intro/Triangles/logo-highlight").expect("inline-decoded logo-highlight");
         assert_eq!((warmed.width(), warmed.height()), (inlined.width(), inlined.height()), "warmed and inline pictures agree");
         assert!(warmed.width() > 976 && warmed.height() > 976, "a standalone-sized picture: {}x{}", warmed.width(), warmed.height());
+    }
+
+    /// `LargeTextureStore.Get` caches by name: a second `Get` of one name on one store returns the same texture (one
+    /// registration, one upload), while the other intro picture stays a different texture.
+    #[test]
+    fn large_texture_gets_one_registration_per_store_and_name() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+        if !dir.join("Textures.Intro.Triangles.logo-highlight.png").exists() || !dir.join("Textures.Intro.Triangles.logo-background.png").exists() {
+            return;
+        }
+        let mut assets = Assets::load(&dir);
+        let first = assets.large_texture("Intro/Triangles/logo-highlight").expect("logo-highlight");
+        let second = assets.large_texture("Intro/Triangles/logo-highlight").expect("logo-highlight again");
+        assert_eq!(first, second, "a second Get of the same name re-registered the picture");
+        assert_eq!(first.image(), second.image(), "a second Get of the same name gave the picture a second registration");
+        let background = assets.large_texture("Intro/Triangles/logo-background").expect("logo-background");
+        assert_ne!(first.image(), background.image(), "highlight and background are two different pictures");
     }
 }
