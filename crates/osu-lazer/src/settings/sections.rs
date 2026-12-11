@@ -462,7 +462,7 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         flag(tree, input, sx, flow, m, "Adjust beatmap offset automatically", "auto_offset");
         if c.app_extras {
             let flow = sub(tree, sx, &mut s, "OsuRsDeviceSettings", "Device");
-            check_box_item(tree, input, sx, flow, "Exclusive audio mode", m.exclusive_audio.clone());
+            check_box_item_hint(tree, input, sx, flow, "Exclusive audio mode", Some("While a map plays, osu-rs takes the sound device for itself and skips the Windows mixer, for lower audio latency. Other programs go silent during play, and screen recorders cannot hear the game."), m.exclusive_audio.clone());
         }
         prune_empty(tree, &mut s);
         out.push(s);

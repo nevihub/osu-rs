@@ -2474,12 +2474,12 @@ impl<'r, 's> MenuApp<'r, 's> {
             }
             WindowEvent::Focused(active) => {
                 self.window_active = active;
-                // lazer: osu-framework releases every held key when the window loses focus; a Ctrl held over alt-tab would stay down
-                if !active
-                    && let Some(l) = self.lazer.as_mut()
-                    && l.host.mods_open()
-                {
+                // lazer: osu-framework releases every held key when the window loses focus. A Ctrl held over alt-tab
+                // (or Ctrl+Shift+Esc, Ctrl+Alt+Del) never sends its release here, and a Ctrl left down makes the next
+                // Enter or panel click start the map with autoplay (`SoloSongSelect.OnStart`)
+                if !active && let Some(l) = self.lazer.as_mut() {
                     l.host.key(HostKey::Ctrl, false);
+                    l.host.key(HostKey::Shift, false);
                 }
                 if let Some(run) = self.flow.loader.as_mut() {
                     run.set_window_active(active);
