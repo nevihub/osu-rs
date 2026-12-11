@@ -1,5 +1,5 @@
 {
-  "_note": "Set 2026-12-07 from bash tools/check/bloat-budget.sh --calibrate: counts at their current value, sizes +5 %, own lines +5 % and 50. Raise one only with a reason in the commit message. Lowered 2026-12-10 after the bloat trim (osu-app, audio, lazer, menu, skin, ui) to the new counts plus a small margin. Lowered again 2026-12-10 after sharing the changelog/notification panel code (osu-app and osu-update at their new counts plus 20).",
+  "_note": "Set 2026-12-07 from bash tools/check/bloat-budget.sh --calibrate: counts at their current value, sizes +5 %, own lines +5 % and 50. Raise one only with a reason in the commit message. Lowered 2026-12-10 after the bloat trim (osu-app, audio, lazer, menu, skin, ui) to the new counts plus a small margin. Lowered again 2026-12-10 after sharing the changelog/notification panel code (osu-app and osu-update at their new counts plus 20). A limit lowered after a trim is not raised again within 7 days: a feature that needs the room shares or moves code first, and a raise names the lines it could not move (2026-12-10: osu-app went 11950 -> 12450 -> 12110 -> 12162 within four hours of the trim).",
   "budgets": {
     "exe_mb": 20.5,
     "deps_total": 388,
