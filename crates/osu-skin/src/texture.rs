@@ -12,6 +12,13 @@ pub const STABLE_MAGIC_SCALE_FACTOR: f32 = 1.6;
 /// lazer: MaxDimensionLimitedTextureLoaderStore.max_supported_texture_size
 const MAX_TEXTURE_SIZE: u32 = 8192;
 
+/// The most pixels a skin image may claim in its header before it is refused without decoding: 8192x8192, exactly
+/// the largest texture lazer's resize can produce (256 MiB of RGBA). A header claiming more would be fully decoded
+/// (the image crate's default allows a 512 MiB allocation) only to be shrunk to at most this, so refusing it bounds
+/// the decode to what can sensibly be held. Per-axis oversize with few enough pixels in all (a 9000x10 banner) still
+/// decodes and is resized below, as lazer does.
+const MAX_DECODE_PIXELS: u64 = MAX_TEXTURE_SIZE as u64 * MAX_TEXTURE_SIZE as u64;
+
 /// One decoded image of a skin.
 ///
 /// Pixels are **straight (not pre-multiplied) alpha**, 8 bits per channel, RGBA, row by row from the top.
@@ -84,11 +91,23 @@ impl Texture {
 /// (lazer: TextureLoaderStore.Get swallows the failure and reports no texture).
 ///
 /// lazer: MaxDimensionLimitedTextureLoaderStore: an image wider or taller than 8192 is resized so that each
-/// side is at most 8192 (each axis clamped on its own, aspect ratio not kept).
+/// side is at most 8192 (each axis clamped on its own, aspect ratio not kept). An image claiming more than
+/// 8192x8192 pixels in all is refused from its header instead (see `MAX_DECODE_PIXELS`): lazer would decode it
+/// whole before resizing, which no skin image sensibly needs.
 /// shortcut: lazer resizes with ImageSharp's default bicubic; this uses Catmull-Rom (the same kernel), the pixels
 /// of such huge images may differ in the last digit; upgrade when a skin with a >8192 px image matters.
 pub(crate) fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    // Header first: the dimensions come from the header alone, so an image claiming more pixels than the cap is
+    // refused before any large allocation, whatever its (absent) data.
     let reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_DECODE_PIXELS {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
     let img = reader.decode().ok()?;
     let mut rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
@@ -100,4 +119,61 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     }
     let (w, h) = rgba.dimensions();
     Some((w, h, rgba.into_raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode;
+    use std::io::Cursor;
+    use std::time::Instant;
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    /// A PNG signature and IHDR claiming `w`x`h`, and nothing after it.
+    fn png_header_only(w: u32, h: u32) -> Vec<u8> {
+        let mut v = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        let mut chunk = vec![0, 0, 0, 13];
+        chunk.extend(b"IHDR");
+        chunk.extend(w.to_be_bytes());
+        chunk.extend(h.to_be_bytes());
+        chunk.extend([8, 6, 0, 0, 0]);
+        chunk.extend(crc32(&chunk[4..]).to_be_bytes());
+        v.extend(chunk);
+        v
+    }
+
+    #[test]
+    fn a_header_only_png_claiming_60000x60000_is_refused_fast() {
+        let bytes = png_header_only(60_000, 60_000);
+        let t = Instant::now();
+        assert_eq!(decode(&bytes), None);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_wide_but_small_image_still_decodes_and_is_clamped_per_axis() {
+        let img = image::DynamicImage::ImageRgba8(image::ImageBuffer::from_pixel(9_000, 4, image::Rgba([9, 8, 7, 255])));
+        let mut bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        let (w, h, rgba) = decode(&bytes).expect("a 9000x4 image decodes and is clamped to 8192 wide");
+        assert_eq!((w, h), (8192, 4));
+        assert_eq!(rgba.len(), 8192 * 4 * 4);
+    }
+
+    #[test]
+    fn a_small_image_decodes_at_its_size() {
+        let img = image::DynamicImage::ImageRgba8(image::ImageBuffer::from_pixel(3, 2, image::Rgba([1, 2, 3, 255])));
+        let mut bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        assert_eq!(decode(&bytes).map(|(w, h, rgba)| (w, h, rgba.len())), Some((3, 2, 3 * 2 * 4)));
+    }
 }

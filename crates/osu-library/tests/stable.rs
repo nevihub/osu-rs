@@ -245,3 +245,25 @@ fn stable_difficulty_has_the_settings_of_its_header_through_the_cache() {
     let d = &lib.sets()[0].difficulties[0];
     assert_eq!((d.approach_rate, d.circle_size, d.overall_difficulty, d.drain_rate), (10.0, 3.5, 9.2, 7.0));
 }
+
+#[test]
+fn a_giant_osu_file_is_skipped_not_read_whole() {
+    use std::time::Instant;
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    set(&songs, "set", &[("a [Easy].osu", osu("Song", "Easy", 0, 2000))]);
+    // A sparse 100 MB `x.osu`: reading it whole (and hashing it) is the wedge; skipping it is instant.
+    let giant = songs.join("set").join("x.osu");
+    let f = fs::File::create(&giant).unwrap();
+    f.set_len(100 << 20).unwrap();
+    drop(f);
+    let t = Instant::now();
+    let s = refresh_stable_cache(&songs, &cache).unwrap();
+    assert_eq!((s.folders, s.rescanned), (1, 1));
+    assert!(t.elapsed() < std::time::Duration::from_secs(30), "the scan took {:?}", t.elapsed());
+    let lib = Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(&songs)).unwrap();
+    assert_eq!(lib.sets().len(), 1);
+    assert_eq!(lib.sets()[0].difficulties.len(), 1, "only the real difficulty lists; the giant file is skipped");
+    assert_eq!(lib.sets()[0].difficulties[0].name, "Easy");
+    assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().rescanned, 0, "the giant file's stamp is cached, so it is not rescanned");
+}

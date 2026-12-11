@@ -23,6 +23,78 @@ fn folder_name(osz: &Path) -> String {
     if clean.is_empty() { "set".to_string() } else { clean }
 }
 
+/// Whether `pid` is a process that is no longer running: on Windows the same `OpenProcess` +
+/// `WaitForSingleObject(0)` check `clean_abandoned_realm_copies` uses, on Linux `/proc`.
+/// Where neither can tell, the process counts as running, so only age can make a leftover stale there.
+#[cfg(windows)]
+pub(crate) fn pid_exited(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: a handle from OpenProcess is closed again below; every other value is only compared.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return GetLastError() == ERROR_INVALID_PARAMETER;
+        }
+        let exited = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        CloseHandle(handle);
+        exited
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn pid_exited(pid: u32) -> bool {
+    !Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn pid_exited(_pid: u32) -> bool {
+    false
+}
+
+/// The pid of a `.import-<pid>-<name>` folder name (see [`import_osz`]), when it has the shape.
+fn import_pid(name: &str) -> Option<u32> {
+    let rest = name.strip_prefix(".import-")?;
+    let digits = rest.split('-').next()?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match digits.parse::<u32>() {
+        Ok(0) | Err(_) => None,
+        Ok(pid) => Some(pid),
+    }
+}
+
+/// Removes `.import-<pid>-<name>` folders (see [`import_osz`]) left by a process that is no longer running, or
+/// unchanged for an hour (the age osu-skin's `remove_stale_extracts` waits), from `dir`. This process's own
+/// import folders, symlinks, files with that name and every real set folder are never touched: closing the game
+/// mid-import otherwise leaves the hidden folder (up to the unpack limits) behind for good. Best-effort: a
+/// folder that cannot be read or removed is left for the next sweep. Returns how many went.
+pub fn sweep_stale_import_dirs(dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else { return 0 };
+    let mut n = 0;
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(import_pid) else { continue };
+        if pid == std::process::id() {
+            continue;
+        }
+        if !e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink()) {
+            continue;
+        }
+        // Where the pid can be asked (Windows, Linux) only a gone process makes the folder stale: an import still running in
+        // another copy of the game must keep its folder however old it is (a laptop that slept mid-import). Elsewhere age decides.
+        let stale = if cfg!(any(windows, target_os = "linux")) {
+            pid_exited(pid)
+        } else {
+            e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d >= std::time::Duration::from_secs(3600)))
+        };
+        if stale && fs::remove_dir_all(e.path()).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
 pub(crate) fn import_osz(songs_dir: &Path, osz: &Path) -> Result<BeatmapSet, LibraryError> {
     let file = fs::File::open(osz).map_err(|e| LibraryError::io(osz, e))?;
     let zerr = |e| LibraryError::Zip { path: osz.to_path_buf(), source: e };
@@ -51,6 +123,7 @@ pub(crate) fn import_osz(songs_dir: &Path, osz: &Path) -> Result<BeatmapSet, Lib
     }
 
     fs::create_dir_all(songs_dir).map_err(|e| LibraryError::io(songs_dir, e))?;
+    sweep_stale_import_dirs(songs_dir);
     let name = folder_name(osz);
     let tmp = songs_dir.join(format!(".import-{}-{}", std::process::id(), name));
     if tmp.exists() {
@@ -220,6 +293,18 @@ fn list_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), Libr
     Ok(())
 }
 
+/// The most of one `.osu` file a scan reads, in bytes: far above any real map (a marathon with tens of
+/// thousands of objects is a few MiB of text), far below a file that would wedge a scan by being read whole.
+pub(crate) const MAX_OSU_BYTES: u64 = 16 << 20;
+
+/// Reads `path` whole when it is at most `cap` bytes; `None` when it is larger (the read itself stops one byte
+/// past the cap, so a file that grows or lies about its size is still bounded).
+pub(crate) fn read_capped(path: &Path, cap: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let mut buf = Vec::new();
+    fs::File::open(path)?.take(cap.saturating_add(1)).read_to_end(&mut buf)?;
+    Ok((buf.len() as u64 <= cap).then_some(buf))
+}
+
 /// Reads the headers of the `.osu` files directly in `dir`. `None` if no osu!standard one.
 fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
     let mut names = Vec::new();
@@ -240,7 +325,8 @@ fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
     };
     for n in names.iter().filter(|n| !n.contains('/') && n.to_lowercase().ends_with(".osu")) {
         let p = dir.join(n);
-        let bytes = fs::read(&p).map_err(|e| LibraryError::io(&p, e))?;
+        // A giant or broken `.osu` is skipped, not read whole: the set's other difficulties still list.
+        let Some(bytes) = read_capped(&p, MAX_OSU_BYTES).map_err(|e| LibraryError::io(&p, e))? else { continue };
         let h = osu_header::parse(&bytes);
         if h.mode != 0 {
             continue;
@@ -382,5 +468,21 @@ mod tests {
     fn too_many_entries_are_refused() {
         let (r, _d) = run(&[("a", 1), ("b", 1), ("c", 1), ("d", 1)], SMALL);
         assert!(matches!(r, Err(LibraryError::TooLarge { .. })), "{r:?}");
+    }
+
+    #[test]
+    fn a_giant_osu_in_a_set_dir_is_skipped_while_the_rest_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = dir.path().join("set");
+        fs::create_dir_all(&set).unwrap();
+        fs::write(set.join("a.osu"), b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:T\nArtist:A\nCreator:C\nVersion:Easy\n\n[HitObjects]\n256,192,1000,1,0\n").unwrap();
+        // A sparse 100 MB `x.osu`: read whole it would parse as an empty extra difficulty.
+        let giant = fs::File::create(set.join("x.osu")).unwrap();
+        giant.set_len(100 << 20).unwrap();
+        drop(giant);
+        let sets = scan_songs_dir(dir.path()).unwrap();
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].difficulties.len(), 1, "only the real difficulty lists");
+        assert_eq!(sets[0].difficulties[0].name, "Easy");
     }
 }

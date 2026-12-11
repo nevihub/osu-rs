@@ -81,6 +81,8 @@ fn ini_name(ini: &[u8]) -> Option<String> {
 /// skin with the same name is replaced (a newer copy of the same skin), but only after the new one unpacked fine.
 // lazer: SkinImporter (an .osk is a zip of the skin's files; the name comes from skin.ini or the archive's name)
 pub fn import_osk(osk: &Path, into: &Path) -> Result<String, String> {
+    // A `.import-<pid>-...` folder left by a game closed mid-import goes (never one of a process still running).
+    osu_library::sweep_stale_import_dirs(into);
     let file = std::fs::File::open(osk).map_err(|e| format!("cannot open {}: {e}", osk.display()))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("{} is not a skin archive (.osk is a zip file): {e}", osk.display()))?;
     // Every entry is checked before anything is written.

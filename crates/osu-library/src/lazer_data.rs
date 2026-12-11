@@ -15,18 +15,7 @@ const TEMP_PREFIX: &str = "osu-rs-realm-";
 /// Removes temporary copies abandoned by an earlier Windows process.
 #[cfg(windows)]
 pub fn clean_abandoned_realm_copies() {
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-
-    clean_temp_copies(&std::env::temp_dir(), |pid| unsafe {
-        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-        if handle.is_null() {
-            return GetLastError() == ERROR_INVALID_PARAMETER;
-        }
-        let exited = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
-        CloseHandle(handle);
-        exited
-    });
+    clean_temp_copies(&std::env::temp_dir(), crate::import::pid_exited);
 }
 
 #[cfg(any(windows, test))]

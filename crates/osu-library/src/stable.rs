@@ -136,8 +136,9 @@ fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64) -> FolderRec {
     files.sort();
     for f in files {
         let Ok(meta) = std::fs::metadata(dir.join(&f)) else { continue };
-        let Ok(bytes) = std::fs::read(dir.join(&f)) else { continue };
+        // A giant `.osu` is stamped but never read, so a later refresh knows it is unchanged and skips it again.
         rec.osu_stamps.push(OsuStamp { name: f.clone(), len: meta.len(), mtime_ns: mtime_ns(&meta) });
+        let Ok(Some(bytes)) = crate::import::read_capped(&dir.join(&f), crate::import::MAX_OSU_BYTES) else { continue };
         let h = osu_header::parse(&bytes);
         if h.mode != 0 {
             continue;

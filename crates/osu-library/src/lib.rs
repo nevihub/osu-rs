@@ -11,6 +11,7 @@
 mod cache;
 mod error;
 mod import;
+pub use import::sweep_stale_import_dirs;
 pub mod safe_path;
 mod lazer;
 mod lazer_data;
@@ -334,6 +335,7 @@ impl Library {
             themed = loaded.themed;
         }
         trace_lap("library: lazer part (cache or realm parse)", &mut trace_t);
+        import::sweep_stale_import_dirs(songs_dir);
         sets.extend(import::scan_songs_dir(songs_dir)?);
         trace_lap("library: own songs scan", &mut trace_t);
         let mut stable_sets = 0;

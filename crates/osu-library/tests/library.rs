@@ -699,3 +699,31 @@ fn realm_cache_rebuilds_when_the_realm_changes() {
     assert_eq!(again.index_source(), IndexSource::Cache, "the rebuilt cache is used next time");
     assert_same(&fresh, &again);
 }
+
+#[test]
+fn library_open_sweeps_dead_import_folders_and_keeps_real_sets() {
+    let tmp = tempfile::tempdir().unwrap();
+    let songs = tmp.path().join("songs");
+    // A real imported set beside the leftovers.
+    let real = songs.join("Real Set");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("a.osu"), osu_text(0, "Hard")).unwrap();
+    std::fs::write(real.join("Song.MP3"), b"mp3").unwrap();
+    // Left by a process that is not running (999999), by this process (kept), and malformed names (kept).
+    for name in [".import-999999-x", &format!(".import-{}-mine", std::process::id()), ".import-abc-x", ".import--x"] {
+        let d = songs.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("song.mp3"), b"partial").unwrap();
+    }
+    std::fs::write(songs.join(".import-999998-a-file"), b"not a folder").unwrap();
+
+    let lib = Library::open(None, &songs).unwrap();
+
+    assert!(!songs.join(".import-999999-x").exists(), "the dead import folder is swept at open");
+    assert!(songs.join(format!(".import-{}-mine", std::process::id())).exists(), "this process's own folder stays");
+    assert!(songs.join(".import-abc-x").exists() && songs.join(".import--x").exists(), "malformed names stay");
+    assert!(songs.join(".import-999998-a-file").is_file(), "a file with that name stays");
+    assert_eq!(lib.sets().len(), 1, "only the real set is listed");
+    assert_eq!(lib.sets()[0].title, "Fake Song");
+    assert_eq!(std::fs::read(real.join("Song.MP3")).unwrap(), b"mp3", "the real set is untouched");
+}
