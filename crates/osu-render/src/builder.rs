@@ -567,10 +567,11 @@ impl FrameBuilder {
     fn region_version(&self, scene: &Scene, region: u32, start: usize, pic_start: usize) -> u64 {
         struct Fnv(u64);
         impl Fnv {
+            // One multiply per word, not per byte: this runs over every quad of every cached container
+            // every frame just to answer "unchanged?", and the version is only ever compared for equality
+            // within this renderer's lifetime, so a word-wise fold answers the same question.
             fn word(&mut self, w: u32) {
-                for byte in w.to_le_bytes() {
-                    self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-                }
+                self.0 = (self.0 ^ u64::from(w)).wrapping_mul(0x0100_0000_01b3);
             }
             fn f(&mut self, v: f32) {
                 self.word(v.to_bits());

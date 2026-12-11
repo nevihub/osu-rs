@@ -14,6 +14,7 @@ use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod rounded;
 mod startup;
 
 /// `surface.configure` with its validation error caught: wgpu's default handler panics on one (`Surface::configure:
@@ -267,6 +268,8 @@ pub struct Renderer {
     image_pages_full: bool,
     image_scratch: Vec<u8>,
     shape_pipeline: wgpu::RenderPipeline,
+    /// The shapes pipeline for a pass with no depth attachment (a frame with no sliders).
+    shape_pipeline_flat: wgpu::RenderPipeline,
     slider_depth_pipeline: wgpu::RenderPipeline,
     slider_color_pipeline: wgpu::RenderPipeline,
     shape_buf: GrowBuf,
@@ -285,6 +288,8 @@ pub struct Renderer {
     pictures: Vec<Option<PictureGpu>>,
     /// The picture a rounded frame is drawn into (index in `pictures`, size), see `prepare_rounded_frame`.
     frame_pic: Option<(u32, [u32; 2])>,
+    /// Depth attachment matching `frame_pic`'s size, for a rounded scene pass that draws sliders offscreen.
+    frame_depth: Option<(wgpu::TextureView, Tracked, [u32; 2])>,
     /// The empty scene that clears behind a rounded frame and the quad that puts the frame on the surface: kept between frames.
     rounded_scratch: (Scene, Scene),
     /// The containers whose content is being drawn (the pass targets above the window), and whether the pass of each was begun.
@@ -602,10 +607,33 @@ impl Renderer {
                 module: &shapes_mod,
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
-                buffers: &[Some(shape_layout)],
+                buffers: &[Some(shape_layout.clone())],
             },
             primitive: strip,
             depth_stencil: Some(depth_state(false, wgpu::CompareFunction::Always, false)),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shapes_mod,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &shape_target,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        // Same shapes pipeline without a depth attachment, for frames with no sliders (no depth clear then).
+        let shape_pipeline_flat = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shapes flat"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &shapes_mod,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(shape_layout.clone())],
+            },
+            primitive: strip,
+            depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shapes_mod,
@@ -696,6 +724,7 @@ impl Renderer {
             fbs: None,
             pictures: Vec::new(),
             frame_pic: None,
+            frame_depth: None,
             rounded_scratch: (Scene::new(), Scene::new()),
             target_stack: Vec::new(),
             belt: wgpu::util::StagingBelt::new(device.clone(), 1 << 20),
@@ -734,6 +763,7 @@ impl Renderer {
             image_pages_full: false,
             image_scratch: Vec::new(),
             shape_pipeline,
+            shape_pipeline_flat,
             slider_depth_pipeline,
             slider_color_pipeline,
         };
@@ -1762,73 +1792,6 @@ impl Renderer {
         Ok(total)
     }
 
-    /// Makes the frame texture (a picture of the surface's size and format that can be drawn into) and fills `composite` with the masked quad
-    /// that puts the frame on the surface. Returns the texture's view.
-    // lazer: osu.Game/Graphics/Containers/ScalingContainer.cs (the sizable container's `Masking` and `CornerRadius`), osu.Framework sh_Masking.h
-    fn prepare_rounded_frame(&mut self, composite: &mut Scene, view: [f32; 4], radius: f32) -> Option<wgpu::TextureView> {
-        let (w, h) = (self.width, self.height);
-        // the frame's float rectangle (x, y, vw, vh) and the whole pixels that hold it (x0, y0, aw, ah)
-        let x = view[0].clamp(0.0, w as f32 - 1.0);
-        let y = view[1].clamp(0.0, h as f32 - 1.0);
-        let (vw, vh) = (view[2].clamp(1.0, w as f32 - x), view[3].clamp(1.0, h as f32 - y));
-        let (x0, y0) = (x.floor(), y.floor());
-        let (aw, ah) = (((x + vw).ceil() - x0).min(w as f32 - x0), ((y + vh).ceil() - y0).min(h as f32 - y0));
-        let stale = self.frame_pic.as_ref().is_none_or(|(_, size)| *size != [w, h]);
-        if stale {
-            if let Some((id, _)) = self.frame_pic.take() {
-                self.pictures[id as usize] = None;
-            }
-            let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("osu-render rounded frame"),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            let tv = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let group = ui.view_group(&self.device, &tv);
-            let pic = PictureGpu { _mem: Tracked::new(Kind::Pictures, texture_bytes(w, h, 4, 1)), texture, size: [w, h], group, _view: tv };
-            let index = match self.pictures.iter().position(Option::is_none) {
-                Some(i) => {
-                    self.pictures[i] = Some(pic);
-                    i
-                }
-                None => {
-                    self.pictures.push(Some(pic));
-                    self.pictures.len() - 1
-                }
-            };
-            if self.builder.picture_versions.len() <= index {
-                self.builder.picture_versions.resize(index + 1, 0);
-            }
-            self.frame_pic = Some((index as u32, [w, h]));
-        }
-        let (id, _) = self.frame_pic?;
-        let tv = self.pictures[id as usize].as_ref()?._view.clone();
-        let info = MaskingInfo {
-            screen_space_aabb: [x0 as i32, y0 as i32, aw as i32, ah as i32],
-            masking_rect: [0.0, 0.0, vw, vh],
-            to_masking_space: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-x, -y, 1.0]],
-            corner_radius: radius,
-            corner_exponent: 2.0,
-            blend_range: 1.0,
-            alpha_exponent: 1.0,
-            ..Default::default()
-        };
-        composite.push_masking(&info);
-        let quad = Corners { tl: [x0, y0], tr: [x0 + aw, y0], bl: [x0, y0 + ah], br: [x0 + aw, y0 + ah] };
-        let mut q = UiQuad::new(UiTexture::Picture(crate::PictureId(id)), quad, Corners::splat([1.0, 1.0, 1.0, 1.0]));
-        q.texture_rect = Some([0.0, 0.0, aw / w as f32, ah / h as f32]);
-        q.blend = Blend::Alpha;
-        composite.ui_quad(&q);
-        composite.pop_masking();
-        Some(tv)
-    }
-
     /// One pass in its own encoder and submit: the direct path of a frame with no rounded corners, `under` or `over`.
     fn render_pass(&mut self, frame: Frame, scene: &Scene, mode: PassMode, vs: &crate::layout::ViewState) -> Result<FrameStats, RenderError> {
         let t0 = Instant::now();
@@ -1891,6 +1854,11 @@ impl Renderer {
             self.write_globals_in(encoder);
         }
         self.builder.build(scene, &self.queue)?;
+        // Only slider bodies read or write depth (the depth pre-pass and the stencil "shaded once" mark).
+        // A pass without a Sliders batch — menus, breaks, spinners, every buffered container frame — pays a
+        // full-size depth+stencil clear for a buffer nothing reads, so it gets no depth attachment at all
+        // and the flat (depth-less) shape/UI pipelines. Pixels are unchanged: nothing drawn then tests depth.
+        let has_sliders = self.builder.batches.iter().any(|b| matches!(b, Batch::Sliders { .. }));
         let has_regions = !self.builder.regions.is_empty();
         if has_regions {
             self.prepare_buffered();
@@ -1935,16 +1903,24 @@ impl Renderer {
                     // The target of this segment: the window, or the frame buffer of the innermost open container.
                     let top = self.target_stack.last().copied();
                     let region = top.map(|(r, _)| self.builder.regions[r as usize]);
+                    // The depth attachment must match the colour target's size: the surface's for a direct
+                    // pass, the frame texture's (`aw` x `ah`) for a rounded scene pass drawn offscreen.
+                    let main_depth_view: &wgpu::TextureView = if mode.offscreen && has_sliders {
+                        &self.frame_depth.as_ref().expect("rounded frame depth made with the frame texture").0
+                    } else {
+                        &self.depth_view
+                    };
+                    let depth_att = has_sliders.then_some(wgpu::RenderPassDepthStencilAttachment {
+                        view: main_depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                        stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
+                    });
                     let (target_view, color_load, begun, depth_att) = match region {
                         None => (
                             view,
                             wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: bg[3] as f64 },
                             main_begun,
-                            Some(wgpu::RenderPassDepthStencilAttachment {
-                                view: &self.depth_view,
-                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
-                                stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
-                            }),
+                            depth_att,
                         ),
                         Some(r) => {
                             let c = scene.buffered[r.scene_index as usize].background;
@@ -1984,14 +1960,22 @@ impl Renderer {
                             if let Some(v) = vrect {
                                 pass.set_viewport(v[0], v[1], v[2], v[3], 0.0, 1.0);
                                 let (sx, sy) = (v[0].floor(), v[1].floor());
-                                let sw = ((v[0] + v[2]).ceil() - sx).min(self.width as f32 - sx);
-                                let sh = ((v[1] + v[3]).ceil() - sy).min(self.height as f32 - sy);
+                                // The target is the frame texture when drawn offscreen: its size is the limit,
+                                // or a float rounding of the view's edge puts the scissor one row past it.
+                                let [tw, th] = match (mode.offscreen, &self.frame_pic) {
+                                    (true, Some((_, size))) => *size,
+                                    _ => [self.width, self.height],
+                                };
+                                let sw = ((v[0] + v[2]).ceil() - sx).min(tw as f32 - sx);
+                                let sh = ((v[1] + v[3]).ceil() - sy).min(th as f32 - sy);
                                 pass.set_scissor_rect(sx as u32, sy as u32, sw as u32, sh as u32);
                             }
                         }
                     }
                     pass.set_bind_group(0, self.sets[0].as_ref().expect("set 0 made"), &[]);
-                    let flat = region.is_some();
+                    // Flat = no depth attachment in this segment: a buffered container's, or the main pass
+                    // of a frame with no sliders (see `has_sliders`).
+                    let flat = region.is_some() || !has_sliders;
                     let slot = region.map_or(0, |r| r.slot);
                     let mut cur_set = 0u32;
                     // 0: nothing bound, 1: shape instances bound, 2: slider buffers bound, 3 to 8: UI quads (mixture, additive, none; then the same with the special-case shader)
@@ -2020,7 +2004,9 @@ impl Renderer {
                         }
                         if bound != 1 {
                             stats.pipeline_switches += 1;
-                            pass.set_pipeline(&self.shape_pipeline);
+                            // Shapes only draw in the main pass (never inside a buffered container), so the
+                            // flat pipeline is the one for a main pass with no depth attachment.
+                            pass.set_pipeline(if has_sliders { &self.shape_pipeline } else { &self.shape_pipeline_flat });
                             pass.set_vertex_buffer(0, self.shape_buf.buf.slice(..));
                             bound = 1;
                         }

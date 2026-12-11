@@ -147,3 +147,22 @@ fn fractional_frame_edges_match_lazer() {
     let c = coverage(px(&ours, 600, 71), BACK, FRONT);
     assert!((c - 0.22).abs() < 0.05, "first row coverage {c}");
 }
+
+/// The frame texture holds only the view's whole pixels, so the scissor of the pass drawn into it must stay inside
+/// it for any fractional rectangle (a float rounding of the bottom edge once asked for one row more than the
+/// texture has, which wgpu refuses: Everything scaling, height 30 %, position 50 % at 720p).
+#[test]
+fn fractional_views_never_scissor_past_the_frame_texture() {
+    let mut r = renderer_sized(1280, 720);
+    for i in 0..60u32 {
+        let f = i as f32;
+        let h = 216.0 + f * 0.000_015;
+        let view = [100.0 + f * 0.37, (720.0 - h) * 0.5 + f * 0.013, 500.0 + f * 0.11, h];
+        let mut s = Scene::new();
+        s.view = Some(view);
+        s.corner_radius = 10.0;
+        s.set_window_space(true);
+        s.rect([0.0, 0.0], [view[2], view[3]], [0.2, 0.4, 0.6, 1.0]);
+        r.render(&s).unwrap();
+    }
+}
