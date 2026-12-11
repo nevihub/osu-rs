@@ -119,8 +119,9 @@ pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError>
     // 1. unpack beside the targets under a temporary name, so a failure here changes nothing
     let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new(); // (staged, target)
     let mut stage = |staged: &mut Vec<(PathBuf, PathBuf)>, i: usize, target: &Path| -> Result<(), InstallError> {
-        // a symlinked folder in the install (the install folder itself included) would carry the swap outside it
-        for anc in target.ancestors().skip(1) {
+        // Linux: a symlinked folder in the install (the install folder itself included) would carry the swap outside
+        // it. Not on Windows, where a moved install left behind as a junction updated through it before (and must still).
+        for anc in target.ancestors().skip(1).filter(|_| cfg!(not(windows))) {
             if fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink()) {
                 return Err(io::Error::other(format!("{} is a symlink; not updating through it", anc.display())).into());
             }

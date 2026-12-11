@@ -560,7 +560,10 @@ fn make_http(version: &Version) -> Arc<dyn Http> {
 }
 
 fn exe_path() -> Option<std::path::PathBuf> {
-    std::env::current_exe().ok()
+    let exe = std::env::current_exe().ok()?;
+    // Linux names a binary another window's update moved aside by its new name (`osu-rs.osu-rs-old`), which the next
+    // start deletes: swap and restart the install's own path instead.
+    Some(exe.to_str().and_then(|s| s.strip_suffix(osu_update::install::OLD_SUFFIX)).map_or(exe.clone(), Into::into))
 }
 
 fn kind_of_this_exe() -> InstallKind {
