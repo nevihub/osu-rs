@@ -235,6 +235,11 @@ pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
                 rate = Some(m.settings.get("speed_change").and_then(serde_json::Value::as_f64).unwrap_or(if faster { 1.5 } else { 0.75 }));
                 codes.push(if faster { "DT" } else { "HT" }.to_string());
             }
+            // osu-rs: a lazer replay that carries a Fun mod still opens (docs/LAZER-PORT.md); the mod itself is not played.
+            // `osr.info` keeps it, so results still show it. Picking one stays refused in `split_codes`.
+            a if osu_lazer::mod_select::model::ModDef::find(a).is_some_and(|d| d.is_unavailable()) => {
+                crate::errsay!("replay: dropping the {a} mod, which this game does not play");
+            }
             _ => codes.push(m.to_code()),
         }
     }
@@ -374,6 +379,17 @@ mod tests {
         let s = setup_of(&sized).expect("sized FL replay opens");
         let m = osu_judge::score_multiplier(&s.mods, &d);
         assert!((m - 1.02).abs() < 1e-12, "sized FL replay multiplier {m}");
+    }
+
+    #[test]
+    fn a_lazer_replay_with_a_fun_mod_still_opens() {
+        let mut lazer = Osr::new("a".repeat(32).as_str(), "tester");
+        lazer.version = osu_replay::FIRST_LAZER_VERSION;
+        let api = |a: &str| ApiMod { acronym: a.to_string(), settings: BTreeMap::new() };
+        lazer.info = Some(SoloScoreInfo { mods: vec![api("MG"), api("WU"), api("HD")], ..SoloScoreInfo::default() });
+        let s = setup_of(&lazer).expect("a replay with Magnetised and Wind Up opens");
+        assert!(s.mods.hidden, "the mods this game plays are kept");
+        assert_eq!(lazer.info.as_ref().unwrap().mods.len(), 3, "the file's own list still names the Fun mods for results");
     }
 
     #[test]

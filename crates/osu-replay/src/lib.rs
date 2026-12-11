@@ -386,20 +386,31 @@ fn parse_frames(text: &str) -> R<Vec<ReplayFrame>> {
         // lazer: LegacyScoreDecoder.readLegacyReplay: `int diff` (int.TryParse, else (int)Math.Round(ParseFloat)) added to a `long`
         // lastTime, so a delta never leaves the i32 range and the sum cannot overflow within MAX_FRAMES frames.
         // ParseFloat is a float (f32) and Math.Round rounds half to even, so the delta is parsed as f32 and rounded that way.
+        // lazer: Parsing.ParseFloat(input, parseLimit): throws when the value is below -limit or above limit
+        // (exactly at the limit is accepted) and when it is NaN. Infinity is above any finite limit.
+        let parse_float = |s: &str, limit: f32| -> R<f32> {
+            let v: f32 = s.parse().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")))?;
+            if v < -limit {
+                return Err(OsrError::Frames(format!("{part:?}: value too low")));
+            }
+            if v > limit {
+                return Err(OsrError::Frames(format!("{part:?}: value too high")));
+            }
+            if v.is_nan() {
+                return Err(OsrError::Frames(format!("{part:?}: not a number")));
+            }
+            Ok(v)
+        };
         let diff = match split[0].parse::<i32>() {
             Ok(d) => i64::from(d),
             Err(_) => {
-                let v = split[0].parse::<f32>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")))?;
-                if !v.is_finite() {
-                    return Err(OsrError::Frames(format!("{part:?}: not a finite number")));
-                }
+                // lazer: Parsing.ParseFloat with its default limit (float)int.MaxValue
+                let v = parse_float(split[0], i32::MAX as f32)?;
                 i64::from(f64::from(v).round_ties_even() as i32)
             }
         };
-        let float = |s: &str| s.parse::<f32>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")));
-        // lazer: Parsing.ParseFloat refuses NaN and infinity and clamps to MAX_COORDINATE_VALUE
-        let clamp = |v: f32| if v.is_finite() { v.clamp(-131_072.0, 131_072.0) } else { 0.0 };
-        let (x, y) = (clamp(float(split[1])?), clamp(float(split[2])?));
+        // lazer: LegacyScoreDecoder.readLegacyReplay: mouseX and mouseY with Parsing.MAX_COORDINATE_VALUE (131072)
+        let (x, y) = (parse_float(split[1], 131_072.0)?, parse_float(split[2], 131_072.0)?);
         let state = split[3].parse::<i32>().map_err(|e| OsrError::Frames(format!("{part:?}: {e}")))?;
         if legacy.len() >= MAX_FRAMES {
             return Err(OsrError::Frames(format!("more than {MAX_FRAMES} frames")));
@@ -683,6 +694,36 @@ mod tests {
         // 3.5 -> 4 either way, and 5.4 -> 5
         let f = parse_frames("3.5|1|2|0,5.4|1|2|0").unwrap();
         assert_eq!(f.iter().map(|x| x.time).collect::<Vec<_>>(), vec![4.0, 9.0]);
+    }
+
+    #[test]
+    fn replay_coordinates_follow_parsing_parse_float() {
+        // lazer: Parsing.ParseFloat throws above the limit and on NaN; exactly at the limit is accepted
+        let f = parse_frames("0|131072|-131072|0").unwrap();
+        assert_eq!((f[0].x, f[0].y), (131072.0, -131072.0));
+        assert!(parse_frames("0|131073|0|0").is_err(), "above MAX_COORDINATE_VALUE must throw");
+        assert!(parse_frames("0|0|-131073|0").is_err());
+        assert!(parse_frames("0|NaN|0|0").is_err());
+        assert!(parse_frames("0|0|Infinity|0").is_err());
+    }
+
+    #[test]
+    fn a_replays_speed_mods_read_back_through_mods_from_codes() {
+        for (acronym, speed) in [("DT", 1.3), ("NC", 1.3), ("HT", 0.8), ("DC", 0.8)] {
+            let mut o = Osr::new("0123456789abcdef0123456789abcdef", "tester");
+            o.info = Some(SoloScoreInfo {
+                mods: vec![ApiMod { acronym: acronym.into(), settings: [("speed_change".to_string(), serde_json::json!(speed))].into() }],
+                ..SoloScoreInfo::default()
+            });
+            assert_eq!(o.mod_codes(), format!("{acronym}:SpeedChange={speed}"));
+            assert_eq!(osu_core::Mods::from_codes(&o.mod_codes()).unwrap().rate, speed, "{acronym}");
+        }
+        // NC and DC without a setting are lazer's defaults 1.5 and 0.75
+        for (acronym, rate) in [("NC", 1.5), ("DC", 0.75)] {
+            let mut o = Osr::new("0123456789abcdef0123456789abcdef", "tester");
+            o.info = Some(SoloScoreInfo { mods: vec![ApiMod { acronym: acronym.into(), settings: BTreeMap::new() }], ..SoloScoreInfo::default() });
+            assert_eq!(osu_core::Mods::from_codes(&o.mod_codes()).unwrap().rate, rate, "{acronym}");
+        }
     }
 
     #[test]

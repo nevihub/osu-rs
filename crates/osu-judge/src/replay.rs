@@ -16,6 +16,9 @@ use crate::result::{Judgement, ScoreState};
 /// lazer: FrameStabilityContainer.applyFrameStability `sixty_frame_time`.
 pub const SIXTY_FRAME_TIME: f64 = 1000.0 / 60.0;
 
+/// lazer: `sixty_frame_time * 1.2f` — the `1.2f` is a float, so the threshold is 20.000000794… ms, not exactly 20.
+pub const FRAME_STABILITY_THRESHOLD: f64 = SIXTY_FRAME_TIME * (1.2f32 as f64);
+
 /// The step of the reference clock in the golden files (`step_ms`): the oracle's host moves the game clock by this
 /// much per update frame.
 pub const HOST_STEP_MS: f64 = 16.0;
@@ -32,11 +35,19 @@ const DRIFT_RECOVERY_HALF_LIFE: f64 = 80.0;
 /// The error at the hand-over is one step, so the clock runs slow for a while and then settles on the source.
 ///
 /// The step is the host's frame time: [`HOST_STEP_MS`] (16 ms, the golden files' `step_ms`) by default, 4 ms for the
-/// oracle's `player` runs ([`ReferenceClock::with_step`]).
+/// oracle's `player` runs ([`ReferenceClock::with_step`]). The map-time step is the host step times the playback
+/// rate ([`ReferenceClock::with_start_rate`]): lazer: `DecouplingFramedClock.ProcessFrame` advances the decoupled
+/// clock by the realtime elapsed times its `Rate`, and `InterpolatingFramedClock.ProcessFrame` advances the
+/// interpolated time by the realtime elapsed times `Rate` while damping with the unscaled realtime elapsed.
 pub struct ReferenceClock {
+    /// The host step in real ms.
     step: f64,
+    /// The playback rate (the mods' rate; 1.0 by default).
+    rate: f64,
     time: f64,
     started: bool,
+    /// The first advance still owes the fitted first-step term (see `next_time`).
+    first_advance_pending: bool,
     /// The source (track) time once interpolating.
     source: Option<f64>,
 }
@@ -58,32 +69,48 @@ impl ReferenceClock {
     /// A clock that starts at `gameplay_start` (or 0 when that is later): lazer's `DrawableOsuRuleset.GameplayStartTime`,
     /// `first.StartTime - Math.Max(2000, first.TimePreempt)`.
     pub fn with_start(gameplay_start: f64, step: f64) -> Self {
-        Self { step, time: gameplay_start.min(0.0), started: false, source: None }
+        Self::with_start_rate(gameplay_start, step, 1.0)
+    }
+
+    /// A clock at playback `rate`: its map-time steps are the host `step` times the rate.
+    pub fn with_start_rate(gameplay_start: f64, step: f64, rate: f64) -> Self {
+        Self { step, rate, time: gameplay_start.min(0.0), started: false, first_advance_pending: true, source: None }
     }
 
     /// The time of the first update frame, then of each following one.
     pub fn next_time(&mut self) -> f64 {
+        // Map-time step of one host frame (see the struct doc).
+        let map_step = self.step * self.rate;
         if !self.started {
             self.started = true;
         } else if let Some(source) = &mut self.source {
             // lazer: InterpolatingFramedClock.ProcessFrame while interpolating.
-            *source += self.step;
-            let current = self.time + self.step;
-            // lazer: Interpolation.DampContinuously -> Damp(current, target, 0.5, elapsed / halfTime) -> Lerp.
+            *source += map_step;
+            let current = self.time + map_step;
+            // lazer: Interpolation.DampContinuously -> Damp(current, target, 0.5, elapsed / halfTime) -> Lerp, with the
+            // realtime (unscaled) elapsed, so the damping amount uses the host step, not the map step.
             let amount = 1.0 - 0.5_f64.powf(self.step / DRIFT_RECOVERY_HALF_LIFE);
             self.time = (current + (*source - current) * amount).max(self.time);
         } else {
-            self.time += self.step;
+            // shortcut: the first advance also carries `(rate - 1) * 15` ms, fitted to the golden files at rates
+            // 0.75, 1.0 and 1.5 (their second passes step 8.25, 16 and 31.5 ms at a 16 ms host step, whatever the
+            // start time). 15 ms is FramedBeatmapClock's Windows platform offset, which the rate-adjusted offset
+            // clocks apply; upgrade when the hand-over below is derived from the clock chain with offsets modelled,
+            // and confirm at a non-default rate (no such judge file exists yet).
+            let extra = if self.first_advance_pending { (self.rate - 1.0) * 15.0 } else { 0.0 };
+            self.first_advance_pending = false;
+            self.time += map_step + extra;
         }
 
         // shortcut: the hand-over to the interpolating clock is fitted, not derived. The oracle's `player --step-ms 4` passes on
         // repeat_sliders.osu follow `time_k = s_k + 4 * r^((s_k - 12) / 4)` (r = 0.5^(step / half life), s_k the source on the
-        // step grid) to 1e-9: the clock runs undamped until the first pass at or after 16 ms, where the source starts one step
-        // behind it. At a 16 ms step that pass is the second non-negative one, which is what this clock counted before the step
-        // was a parameter. Upgrade when the hand-over is read from InterpolatingFramedClock with the track's start (seek to 0)
-        // modelled.
-        if self.source.is_none() && self.time >= HANDOVER_TIME_MS {
-            self.source = Some(self.time - self.step);
+        // step grid) to 1e-9: the clock runs undamped until the first pass at or after 16 ms of real time (16 * rate in
+        // map time: at 0.75 the stacks passes hand over at 12.25 ms, the first at or after 12), where the source starts
+        // one step behind it. At a 16 ms host step and rate 1 that pass is the second non-negative one, which is what this
+        // clock counted before the step was a parameter. Upgrade when the hand-over is read from InterpolatingFramedClock
+        // with the track's start (seek to 0) modelled.
+        if self.source.is_none() && self.time >= HANDOVER_TIME_MS * self.rate {
+            self.source = Some(self.time - map_step);
         }
 
         self.time
@@ -252,7 +279,7 @@ impl ReplayStepper {
                 self.first = false;
             } else if self.manual < self.gameplay_start {
                 proposed = self.gameplay_start.min(proposed);
-            } else if (self.manual - proposed).abs() > SIXTY_FRAME_TIME * 1.2 {
+            } else if (self.manual - proposed).abs() > FRAME_STABILITY_THRESHOLD {
                 proposed = if proposed > self.manual { proposed.min(self.manual + SIXTY_FRAME_TIME) } else { proposed.max(self.manual - SIXTY_FRAME_TIME) };
             }
 
@@ -354,7 +381,7 @@ impl Iterator for ReplayPasses {
         let mut proposed = self.reference;
         if self.manual < self.gameplay_start {
             proposed = self.gameplay_start.min(proposed);
-        } else if (self.manual - proposed).abs() > SIXTY_FRAME_TIME * 1.2 {
+        } else if (self.manual - proposed).abs() > FRAME_STABILITY_THRESHOLD {
             proposed = if proposed > self.manual { proposed.min(self.manual + SIXTY_FRAME_TIME) } else { proposed.max(self.manual - SIXTY_FRAME_TIME) };
         }
         let time = self.cursor.set_frame_from_time(proposed);
@@ -440,7 +467,9 @@ fn run_replay_impl(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot:
     let mut cursor = FrameCursor::new(frames);
     // lazer: DrawableOsuRuleset.GameplayStartTime.
     let gameplay_start = map.objects[0].start_time - map.objects[0].time_preempt.max(2000.0);
-    let mut clock = ReferenceClock::with_start(gameplay_start, HOST_STEP_MS);
+    // lazer: the reference (gameplay) clock runs on the track, whose rate is the mods' rate, so one host step
+    // advances it by HOST_STEP_MS * rate map ms (FrameStabilityContainer's sixty-frame limit stays in map ms).
+    let mut clock = ReferenceClock::with_start_rate(gameplay_start, HOST_STEP_MS, map.mods.rate);
 
     let mut pass = |time: f64, cursor: &FrameCursor, judge: &mut Judge, out: &mut Vec<Judgement>, passes: &mut Vec<f64>, pass_health: &mut Vec<f64>| {
         let (pos, left, right) = cursor.input();
@@ -468,7 +497,7 @@ fn run_replay_impl(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot:
             if manual < gameplay_start {
                 // (lazer also sets the manual clock to this time; it is overwritten below before anything reads it)
                 proposed = gameplay_start.min(proposed);
-            } else if (manual - proposed).abs() > SIXTY_FRAME_TIME * 1.2 {
+            } else if (manual - proposed).abs() > FRAME_STABILITY_THRESHOLD {
                 proposed = if proposed > manual { proposed.min(manual + SIXTY_FRAME_TIME) } else { proposed.max(manual - SIXTY_FRAME_TIME) };
             }
 
@@ -608,6 +637,26 @@ mod tests {
         assert_eq!(times, vec![10.0, 15.0, 18.0]);
         assert!(passes[0].left && !passes[1].left, "{passes:?}");
         assert_eq!(passes[2].y, 5.0, "past the last frame the cursor stays there");
+    }
+
+    #[test]
+    fn a_rate_aware_clock_steps_by_the_host_step_times_the_rate() {
+        // The golden files' reference passes at a 16 ms host step (mods-proof HT and NC, start time 0):
+        // 0.75 steps 12 ms map time after a first step of 8.25, then damps towards the source one step
+        // behind from the first pass at or after 16 ms; 1.5 steps 24 ms after a first step of 31.5.
+        let mut ht = ReferenceClock::with_start_rate(0.0, HOST_STEP_MS, 0.75);
+        let ht_passes: Vec<f64> = (0..5).map(|_| ht.next_time()).collect();
+        assert_eq!(ht_passes[..3], [0.0, 8.25, 20.25]);
+        assert!((ht_passes[3] - 30.696_606_759_553_49).abs() < 1e-9, "HT passes {ht_passes:?}");
+
+        let mut nc = ReferenceClock::with_start_rate(0.0, HOST_STEP_MS, 1.5);
+        let nc_passes: Vec<f64> = (0..4).map(|_| nc.next_time()).collect();
+        assert_eq!(nc_passes[..2], [0.0, 31.5]);
+        assert!((nc_passes[2] - 52.393_213_519_106_98).abs() < 1e-9, "NC passes {nc_passes:?}");
+
+        // rate 1 is unchanged, including before the hand-over
+        let mut nm = ReferenceClock::with_start_rate(-1968.0, HOST_STEP_MS, 1.0);
+        assert_eq!((0..4).map(|_| nm.next_time()).collect::<Vec<_>>(), [-1968.0, -1952.0, -1936.0, -1920.0]);
     }
 
     #[test]

@@ -64,16 +64,40 @@ impl Default for FlashlightMod {
     }
 }
 
+/// lazer: `BindableNumber<T>.setValue`: clamp to Min/Max, then round to a multiple of Precision
+/// (`Math.Round` on decimals, ties to even). Emulated in f64, which agrees except on exact binary ties.
+fn clamped_rounded_f64(v: f64, min: f64, max: f64, precision: f64) -> f64 {
+    ((v.clamp(min, max) / precision).round_ties_even() * precision).clamp(min, max)
+}
+
+fn clamped_rounded_f32(v: f32, min: f32, max: f32, precision: f32) -> f32 {
+    clamped_rounded_f64(f64::from(v), f64::from(min), f64::from(max), f64::from(precision)) as f32
+}
+
 impl FlashlightMod {
+    /// The settings as lazer's bindables hold them: clamped to their range, then rounded to their precision
+    /// (lazer: OsuModFlashlight `SizeMultiplier` 0.5 to 2 by 0.1, `FollowDelay` 120 to 1200 by 120; `BindableNumber.setValue`).
+    pub fn normalized(self) -> Self {
+        Self {
+            size_multiplier: clamped_rounded_f32(self.size_multiplier, 0.5, 2.0, 0.1),
+            combo_based_size: self.combo_based_size,
+            follow_delay: clamped_rounded_f64(self.follow_delay, 120.0, 1200.0, 120.0),
+        }
+    }
+
     /// Sets the setting named like lazer's property (`SizeMultiplier`, `ComboBasedSize`, `FollowDelay`) from text.
     pub fn set(&mut self, property: &str, value: &str) -> Result<(), Error> {
         match property {
             "SizeMultiplier" => {
-                self.size_multiplier = value.parse::<f32>().map_err(|_| Error::InvalidMods(format!("Flashlight SizeMultiplier needs a number, got {value:?}")))?;
+                // lazer: OsuModFlashlight.SizeMultiplier BindableFloat: 0.5 to 2, precision 0.1
+                let v = value.parse::<f32>().map_err(|_| Error::InvalidMods(format!("Flashlight SizeMultiplier needs a number, got {value:?}")))?;
+                self.size_multiplier = clamped_rounded_f32(v, 0.5, 2.0, 0.1);
             }
             "ComboBasedSize" => self.combo_based_size = parse_bool("Flashlight", property, value)?,
             "FollowDelay" => {
-                self.follow_delay = value.parse::<f64>().map_err(|_| Error::InvalidMods(format!("Flashlight FollowDelay needs a number, got {value:?}")))?;
+                // lazer: OsuModFlashlight.FollowDelay BindableDouble: 120 to 1200, precision 120
+                let v = value.parse::<f64>().map_err(|_| Error::InvalidMods(format!("Flashlight FollowDelay needs a number, got {value:?}")))?;
+                self.follow_delay = clamped_rounded_f64(v, 120.0, 1200.0, 120.0);
             }
             other => return Err(Error::InvalidMods(format!("the Flashlight mod has no setting {other:?}"))),
         }
@@ -220,6 +244,10 @@ pub struct Mods {
     /// play-only mods.
     pub no_fail: bool,
     pub blinds: bool,
+    /// Traceable (`TC`) is here for the score multiplier only, like `no_fail` and `blinds` above (lazer:
+    /// `OsuScoreMultiplierCalculatorV2`: `Single<OsuModTraceable>` 1.02, and with Blinds the combination's 1.24 alone).
+    /// Not part of [`Mods::codes`]: the game keeps it with its other play-only mods.
+    pub traceable: bool,
 }
 
 impl Default for Mods {
@@ -247,12 +275,15 @@ impl Mods {
             assist: AssistMods::none(),
             no_fail: false,
             blinds: false,
+            traceable: false,
         }
     }
 
-    /// Parses codes such as `"HR+DT"`, `"NM"` or `"EZ HT"`. Accepted: NM, HR, EZ, HD, FL, DT, HT, CL and the assist mods RX, AP, SO, ST, AL,
+    /// Parses codes such as `"HR+DT"`, `"NM"` or `"EZ HT"`. Accepted: NM, HR, EZ, HD, FL, TC, NF, BL, DT, NC, HT, DC, CL and the assist mods RX, AP, SO, ST, AL,
     /// SG and AC. `CL` and `AC` take settings: `CL:ClassicNoteLock=false;ClassicHealth=false`, `AC:MinimumAccuracy=0.95;Restart=true`;
     /// `HD` and `FL` take theirs: `HD:OnlyFadeApproachCircles=true`, `FL:SizeMultiplier=1.5;ComboBasedSize=false`
+    /// The rate mods take `SpeedChange` (`DT:SpeedChange=1.3`, `NC:SpeedChange=1.3`, `HT:SpeedChange=0.8`, `DC:SpeedChange=0.8`);
+    /// DT and HT also take `AdjustPitch`, which `Mods` does not carry (the app's extras own the pitch mode).
     /// The map mods take settings too: `MR:Reflection=Both`, `RD:Seed=1234;AngleSharpness=5`, `TP:Seed=1234;Metronome=false`,
     /// `DA:ExtendedLimits=true;ApproachRate=11`, `EZ:Retries=5`. A Random or Target Practice code without `Seed` draws a seed
     /// (lazer: `Seed.Value ??= RNG.Next()`).
@@ -266,7 +297,7 @@ impl Mods {
             };
             let acronym = acronym.to_ascii_uppercase();
 
-            if settings.is_some() && !matches!(acronym.as_str(), "CL" | "AC" | "MR" | "RD" | "TP" | "DA" | "EZ" | "HD" | "FL") {
+            if settings.is_some() && !matches!(acronym.as_str(), "CL" | "AC" | "MR" | "RD" | "TP" | "DA" | "EZ" | "HD" | "FL" | "DT" | "NC" | "HT" | "DC") {
                 return Err(Error::InvalidMods(format!("mod {acronym:?} has no settings here")));
             }
 
@@ -393,8 +424,29 @@ impl Mods {
                 }
                 "NF" => m.no_fail = true,
                 "BL" => m.blinds = true,
-                "DT" => m.rate = 1.5,
-                "HT" => m.rate = 0.75,
+                // lazer: OsuModTraceable Acronym "TC"
+                "TC" => m.traceable = true,
+                "DT" | "NC" | "HT" | "DC" => {
+                    // lazer: ModDoubleTime/ModNightcore SpeedChange default 1.5 (1.01 to 2, precision 0.01);
+                    // ModHalfTime/ModDaycore default 0.75 (0.5 to 0.99, precision 0.01). Nightcore and Daycore
+                    // are the same rates here; their pitch and beat effects are the app's extras, not `Mods`.
+                    let faster = matches!(acronym.as_str(), "DT" | "NC");
+                    m.rate = if faster { 1.5 } else { 0.75 };
+                    for (k, v) in assigned.iter().copied() {
+                        match k {
+                            "SpeedChange" => {
+                                let speed: f64 = v.parse().map_err(|_| Error::InvalidMods(format!("{acronym} SpeedChange needs a number, got {v:?}")))?;
+                                let (lo, hi) = if faster { (1.01, 2.0) } else { (0.5, 0.99) };
+                                m.rate = clamped_rounded_f64(speed, lo, hi, 0.01);
+                            }
+                            // lazer: ModDoubleTime/ModHalfTime AdjustPitch; `Mods` carries no pitch mode, so it is only checked here
+                            "AdjustPitch" if matches!(acronym.as_str(), "DT" | "HT") => {
+                                parse_bool(&acronym, k, v)?;
+                            }
+                            other => return Err(Error::InvalidMods(format!("the {acronym} mod has no setting {other:?}"))),
+                        }
+                    }
+                }
                 "RX" => m.assist.relax = true,
                 "AP" => m.assist.autopilot = true,
                 "SO" => m.assist.spun_out = true,
@@ -696,13 +748,44 @@ mod tests {
         let fl = Mods::from_codes("FL:SizeMultiplier=1.5;ComboBasedSize=false;FollowDelay=240").unwrap().flashlight.unwrap();
         assert_eq!((fl.size_multiplier, fl.combo_based_size, fl.follow_delay), (1.5, false, 240.0));
         assert!(Mods::from_codes("FL:Nope=1").is_err());
-        assert!(Mods::from_codes("FL:SizeMultiplier=3").is_err());
+        // lazer: BindableNumber.setValue clamps to Min/Max and rounds to Precision (SizeMultiplier 0.1, FollowDelay 120)
+        assert_eq!(Mods::from_codes("FL:SizeMultiplier=3").unwrap().flashlight.unwrap().size_multiplier, 2.0);
+        assert_eq!(Mods::from_codes("FL:SizeMultiplier=1.57").unwrap().flashlight.unwrap().size_multiplier, 1.6);
+        assert_eq!(Mods::from_codes("FL:FollowDelay=200").unwrap().flashlight.unwrap().follow_delay, 240.0);
+        assert_eq!(Mods::from_codes("FL:FollowDelay=99999").unwrap().flashlight.unwrap().follow_delay, 1200.0);
         assert!(Mods::from_codes("FL:SizeMultiplier=fast").is_err());
 
         let m = Mods::from_codes("HD:OnlyFadeApproachCircles=true").unwrap();
         assert!(m.hidden && m.only_fade_approach_circles);
         assert!(!Mods::from_codes("HD").unwrap().only_fade_approach_circles);
         assert!(Mods::from_codes("HD:Nope=true").is_err());
+    }
+
+    #[test]
+    fn traceable_parses() {
+        // lazer: OsuModTraceable Acronym "TC"
+        assert!(Mods::from_codes("TC").unwrap().traceable);
+        assert!(Mods::from_codes("NM+TC").unwrap().traceable);
+        assert!(!Mods::from_codes("NM").unwrap().traceable);
+        assert!(!Mods::none().traceable);
+    }
+
+    #[test]
+    fn nightcore_and_daycore_are_rate_mods_with_speed_change() {
+        // lazer: ModNightcore/ModDoubleTime SpeedChange default 1.5 (1.01 to 2, precision 0.01);
+        // ModDaycore/ModHalfTime default 0.75 (0.5 to 0.99, precision 0.01)
+        assert_eq!(Mods::from_codes("NC").unwrap().rate, 1.5);
+        assert_eq!(Mods::from_codes("DC").unwrap().rate, 0.75);
+        assert_eq!(Mods::from_codes("DT:SpeedChange=1.3").unwrap().rate, 1.3);
+        assert_eq!(Mods::from_codes("NC:SpeedChange=1.25").unwrap().rate, 1.25);
+        assert_eq!(Mods::from_codes("HT:SpeedChange=0.8").unwrap().rate, 0.8);
+        assert_eq!(Mods::from_codes("DC:SpeedChange=0.8").unwrap().rate, 0.8);
+        // the bindable clamps out-of-range speeds (lazer: BindableNumber.setValue)
+        assert_eq!(Mods::from_codes("DT:SpeedChange=3").unwrap().rate, 2.0);
+        assert_eq!(Mods::from_codes("HT:SpeedChange=0.2").unwrap().rate, 0.5);
+        assert!(Mods::from_codes("DT:SpeedChange=fast").is_err());
+        assert!(Mods::from_codes("NC:Nope=1").is_err());
+        assert!(Mods::from_codes("HR:SpeedChange=1.3").is_err());
     }
 
     #[test]

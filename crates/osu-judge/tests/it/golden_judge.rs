@@ -496,14 +496,6 @@ fn generated_passes_equal_recorded_passes() {
             }
         };
 
-        // shortcut: the pass generator steps the host in 16 map ms whatever the rate; lazer's clock at Half Time, Daycore or Nightcore steps
-        // differently (recorded passes -116, -107.75, -95.75, ... at 0.75). The judge files of those mods are proven with their recorded passes
-        // (`every_judge_file_matches_lazer`); a replay played back at a rate is judged on generated passes whose offsets can be a few ms off.
-        // Upgrade when the clock model takes the rate.
-        if (l.map.mods.rate - 1.0).abs() > 1e-9 {
-            println!("SKIP {}: the pass generator is not rate aware", case.name);
-            continue;
-        }
         let ours = run_replay_conditions(Arc::clone(&l.map), &l.frames, l.autopilot.as_deref(), l.conditions, &mut |_, _| {});
         let n = l.passes.len().min(ours.passes.len());
         let worst = (0..n).map(|i| (l.passes[i] - ours.passes[i]).abs()).fold(0.0, f64::max);

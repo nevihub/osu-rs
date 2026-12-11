@@ -409,13 +409,20 @@ pub fn score_multiplier(mods: &Mods, original: &Difficulty) -> f64 {
         result *= 0.95;
     }
 
-    // lazer: `Combination<OsuModHidden, OsuModBlinds>` and `Single<OsuModBlinds>` are both 1.24 (Hidden's own multiplier does not add to it)
+    // lazer: `Combination<OsuModHidden, OsuModBlinds>`, `Combination<OsuModTraceable, OsuModBlinds>` and
+    // `Single<OsuModBlinds>` are all 1.24 (neither Hidden's nor Traceable's own multiplier adds to it)
     if mods.blinds {
         result *= 1.24;
-    } else if mods.hidden {
-        // lazer: OsuScoreMultiplierCalculatorV2.hiddenMultiplier (otherModsProvideTimingInfo false):
-        // 1.04, minus 0.02 with OnlyFadeApproachCircles
-        result *= if mods.only_fade_approach_circles { 1.02 } else { 1.04 };
+    } else {
+        if mods.hidden {
+            // lazer: OsuScoreMultiplierCalculatorV2.hiddenMultiplier (otherModsProvideTimingInfo false):
+            // 1.04, minus 0.02 with OnlyFadeApproachCircles
+            result *= if mods.only_fade_approach_circles { 1.02 } else { 1.04 };
+        }
+        // lazer: OsuScoreMultiplierCalculatorV2 `Single<OsuModTraceable>` 1.02
+        if mods.traceable {
+            result *= 1.02;
+        }
     }
 
     // lazer: OsuScoreMultiplierCalculatorV2 `Single<OsuModFlashlight>` (no Freeze Frame here)

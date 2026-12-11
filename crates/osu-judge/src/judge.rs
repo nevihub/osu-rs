@@ -256,6 +256,9 @@ const SLIDER_ALIVE_AFTER_RESULT: f64 = 241.0;
 /// lazer: FrameStabilityContainer.applyFrameStability `sixty_frame_time`.
 const SIXTY_FRAME_TIME: f64 = 1000.0 / 60.0;
 
+/// lazer: `sixty_frame_time * 1.2f` — the `1.2f` is a float, so the threshold is 20.000000794… ms, not exactly 20.
+const FRAME_STABILITY_THRESHOLD: f64 = SIXTY_FRAME_TIME * (1.2f32 as f64);
+
 /// The judge. See the module docs.
 pub struct Judge {
     map: Arc<PlayableBeatmap>,
@@ -681,7 +684,7 @@ impl Judge {
             if manual.is_finite() && time > manual {
                 if manual < self.st.gameplay_start {
                     proposed = self.st.gameplay_start.min(proposed);
-                } else if (manual - proposed).abs() > SIXTY_FRAME_TIME * 1.2 {
+                } else if (manual - proposed).abs() > FRAME_STABILITY_THRESHOLD {
                     proposed = proposed.min(manual + SIXTY_FRAME_TIME);
                 }
             }

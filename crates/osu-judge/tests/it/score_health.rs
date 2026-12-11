@@ -214,6 +214,9 @@ fn score_multipliers_of_the_mods() {
     assert!((m("FL:SizeMultiplier=0.5;ComboBasedSize=false") - 1.04).abs() < 1e-12);
     // Blinds still wins over Hidden (lazer: Combination<Hidden, Blinds> 1.24)
     assert_eq!(m("HD:OnlyFadeApproachCircles=true+BL"), 1.24);
+    // lazer: OsuScoreMultiplierCalculatorV2 Single<OsuModTraceable> 1.02; Combination<Traceable, Blinds> is Blinds' 1.24 alone
+    assert!((m("TC") - 1.02).abs() < 1e-12, "TC: {}", m("TC"));
+    assert_eq!(m("TC+BL"), 1.24);
 }
 
 #[test]

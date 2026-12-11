@@ -123,6 +123,11 @@ impl ModExtras {
                             _ => return Err(format!("{up}: unknown setting {a:?}")),
                         }
                     }
+                    // lazer: the mod's bindables clamp and round what they are given (`FlashlightMod::normalized`), so the
+                    // light drawn and the score multiplier use the same values as lazer's
+                    let n = osu_core::FlashlightMod { size_multiplier: fl.size_multiplier, combo_based_size: fl.combo_based_size, follow_delay: fl.follow_delay }.normalized();
+                    fl.size_multiplier = n.size_multiplier;
+                    fl.follow_delay = n.follow_delay;
                     extras.flashlight = Some(fl);
                     core.push(code);
                 }
@@ -194,11 +199,13 @@ impl ModExtras {
     pub fn apply_score_flags(&self, mods: &mut osu_core::Mods) {
         mods.no_fail = self.no_fail;
         mods.blinds = self.blinds;
+        // lazer: OsuScoreMultiplierCalculatorV2 `Single<OsuModTraceable>` 1.02
+        mods.traceable = self.traceable;
         if self.only_fade_approach_circles {
             mods.only_fade_approach_circles = true;
         }
         if let Some(fl) = self.flashlight {
-            mods.flashlight = Some(osu_core::FlashlightMod { size_multiplier: fl.size_multiplier, combo_based_size: fl.combo_based_size, follow_delay: fl.follow_delay });
+            mods.flashlight = Some(osu_core::FlashlightMod { size_multiplier: fl.size_multiplier, combo_based_size: fl.combo_based_size, follow_delay: fl.follow_delay }.normalized());
         }
     }
 
@@ -296,6 +303,13 @@ mod tests {
         extras.apply_score_flags(&mut mods);
         let m = osu_judge::score_multiplier(&mods, &osu_core::Difficulty::default());
         assert!((m - 1.02 * 1.02).abs() < 1e-12, "multiplier {m} through apply_score_flags");
+
+        // Traceable reaches the judge's mods too (lazer: 1.02), and an off-grid Flashlight size is rounded as lazer's bindable does.
+        let (core, e) = ModExtras::split_codes("TC+FL:SizeMultiplier=1.57;ComboBasedSize=false").unwrap();
+        let mut mods = osu_core::Mods::from_codes(&core).unwrap();
+        e.apply_score_flags(&mut mods);
+        assert!(mods.traceable);
+        assert_eq!((e.flashlight.unwrap().size_multiplier, mods.flashlight.unwrap().size_multiplier), (1.6, 1.6));
 
         // --mods carries the same through split_codes: FL stays in the core codes with its settings.
         let (core, e) = ModExtras::split_codes("HD:OnlyFadeApproachCircles=true+FL:SizeMultiplier=1.5;ComboBasedSize=false").unwrap();
