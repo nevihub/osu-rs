@@ -1507,3 +1507,27 @@ fn a_minimised_fountain_loop_fades_stops_and_a_focus_pause_stops_it() {
     app.frame();
     assert!(!app.fountain_audio.loop_playing(), "a focus-loss pause while minimised stops the fountain loop");
 }
+
+/// A new play must start with the cursor where the mouse already is, carried over from song select and the
+/// loader — not at the playfield centre. The moves made while the menu and loader were up went to them (the
+/// hub's pointer), and a fresh `App` has seen none of them: its own `pointer` is still `[0, 0]` and no move
+/// event reaches the play before its first frame, so seeding from its own pointer alone leaves the drawn
+/// cursor in the middle until the first move of the play lands and it jumps to the mouse.
+/// lazer: the framework's `MouseHandler`/`UserInputManager` mouse position persists across screens, so the
+/// gameplay cursor (`GameplayCursorContainer`) starts at the real pointer.
+#[test]
+fn a_new_play_seeds_its_cursor_at_the_carried_over_pointer_not_the_centre() {
+    let (mut app, _dev) = test_app();
+    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
+    app.renderer = Some(renderer);
+    // The pointer the menu last saw, where the player left the mouse in song select / the loader.
+    let saved = crate::hub::with(|h| h.pointer);
+    crate::hub::with(|h| h.pointer = [700.0, 500.0]);
+    assert_eq!(app.pointer, [0.0, 0.0], "a new play starts with no pointer of its own");
+    assert!(!app.input.mouse_seen, "no move has reached this play yet");
+    app.seed_live_cursor();
+    crate::hub::with(|h| h.pointer = saved);
+    let want = app.renderer.as_ref().unwrap().screen_to_playfield([700.0, 500.0]);
+    assert_eq!(app.input.cursor, want, "the cursor starts where the mouse is, carried over from song select");
+    assert!(app.input.mouse_seen);
+}

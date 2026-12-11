@@ -2328,13 +2328,7 @@ impl App {
         } else {
             // A live play's cursor starts where the pointer is (carried over from song select) and moves only with input; the auto
             // cursor along the objects is for Auto and the offscreen paths.
-            if !self.input.mouse_seen && self.play && !self.args.auto && self.screen == PlayPhase::Play {
-                let at = match self.renderer.as_ref() {
-                    Some(r) if self.pointer != [0.0, 0.0] => r.screen_to_playfield(self.pointer),
-                    _ => crate::cursor::CENTRE,
-                };
-                self.input.seed_pointer(at);
-            }
+            self.seed_live_cursor();
             if !self.practice_entry.holding {
                 self.feeder.frame(self.judge.as_mut(), &self.input, t);
             }

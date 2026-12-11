@@ -245,6 +245,48 @@ impl App {
         self.sens_rebase_if_bounds_changed(bounds, confined);
     }
 
+    /// The pointer carried over from the screen before this play (song select, the loader), in view pixels
+    /// like [`App::pointer`]: the hub's pointer, which the window owner records on every `CursorMoved` on
+    /// whatever screen is up. In raw surface pixels while the overlays are unscaled (the hub's space then),
+    /// so the view origin comes back off. `None` until a move crossed the window (`[-1, -1]`).
+    fn carried_view_pointer(&self) -> Option<[f32; 2]> {
+        let p = crate::hub::with(|h| h.pointer);
+        if p == [-1.0, -1.0] || p == [0.0, 0.0] {
+            return None;
+        }
+        if crate::scaling::overlays_unscaled() {
+            let origin = osu_render::view_state().view.map(|v| [v[0], v[1]]).unwrap_or([0.0, 0.0]);
+            Some([p[0] - origin[0], p[1] - origin[1]])
+        } else {
+            Some(p)
+        }
+    }
+
+    /// Seeds a live play's cursor before its first pass, where the mouse already is: this play's own tracked
+    /// pointer if a move reached it, else the pointer carried over from song select and the loader (the
+    /// moves made there went to those screens, and a new play has seen none of them — seeding from its own
+    /// pointer alone left the cursor at the playfield centre until the play's first move landed and it
+    /// jumped to the mouse), else the playfield centre when no pointer has been seen at all. Only until a
+    /// real move arrives (`mouse_seen` gates it).
+    // lazer: osu-framework/osu.Framework/Input/Handlers/Mouse/MouseHandler.cs (the mouse position persists
+    /// across screens; `absolutePositionReceived` stays set once a move arrived), osu.Game/Screens/Play/
+    /// Player.cs (the gameplay cursor starts at that position)
+    pub(crate) fn seed_live_cursor(&mut self) {
+        if self.input.mouse_seen || !self.play || self.args.auto || self.screen != PlayPhase::Play {
+            return;
+        }
+        if self.pointer == [0.0, 0.0]
+            && let Some(p) = self.carried_view_pointer()
+        {
+            self.pointer = p;
+        }
+        let at = match self.renderer.as_ref() {
+            Some(r) if self.pointer != [0.0, 0.0] => r.screen_to_playfield(self.pointer),
+            _ => crate::cursor::CENTRE,
+        };
+        self.input.seed_pointer(at);
+    }
+
     /// One raw movement report's cursor in window (surface) pixels. In relative mode `pointer` follows the
     /// returned virtual cursor, so every window-space hit-test (Skip, hold-to-quit, the resume target, the
     /// HUD hold frame) judges where the play's cursor is drawn; with high precision off the raw relative
