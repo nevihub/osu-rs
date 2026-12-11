@@ -900,10 +900,11 @@ impl Renderer {
         Some(id)
     }
 
-    /// Makes the UI pipelines on first use and packs the registered UI pictures the scene draws that the atlas lacks.
-    /// Uploads registered UI pictures into the atlas ahead of the first frame that draws them, avoiding
-    /// cold-start mipmap and upload spikes during gameplay.
+    /// Makes the UI pipelines on first use and packs the registered UI pictures the scene draws that the atlas lacks,
+    /// ahead of the first frame that draws them, avoiding cold-start mipmap and upload spikes during gameplay.
     pub fn prewarm_ui_images(&mut self, images: &[crate::UiImage]) {
+        // Buffered containers' pipelines compile on first use: make them at this prewarm (menu/play attach), not on a gameplay frame.
+        self.fbs.get_or_insert_with(|| BufferGpu::new(&self.device, self.format));
         if images.is_empty() {
             return;
         }
@@ -915,12 +916,11 @@ impl Renderer {
         }
         let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
         for &img in images {
-            let h = img.0;
-            if self.builder.ui_rects.get(h as usize).is_none_or(Option::is_none) {
-                ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, h);
+            if self.builder.ui_rects.get(img.0 as usize).is_none_or(Option::is_none) {
+                ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, img.0);
             }
         }
-        ui.atlas.flush(&self.queue);
+        ui.atlas.flush(&self.device, &self.queue);
     }
 
     /// Uploads every UI picture registered by a synchronous asset load before returning.
@@ -965,7 +965,7 @@ impl Renderer {
                 ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, h);
             }
         }
-        ui.atlas.flush(&self.queue);
+        ui.atlas.flush(&self.device, &self.queue);
     }
 
     /// Makes the frame buffers the frame's buffered containers need (and drops the ones nobody drew for a while).

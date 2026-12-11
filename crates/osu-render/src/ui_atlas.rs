@@ -11,8 +11,9 @@
 //!   with its (opaque, `Repeat`) padding when the page is made.
 //! * framework: Graphics/Veldrid/Textures/VeldridTexture.cs Upload: after any upload the whole mip chain is made from level 0
 //!   by the GPU (`CommandList.GenerateMipmaps`); the sampler reads levels 0 to `IRenderer.MAX_MIPMAP_LEVELS` (3). The chain
-//!   is made here by three small render passes (`mip.wgsl`) over the part of the page that changed (a mip texel depends on its
-//!   2x2 cell only, so a changed region needs only the cells it touches, in every level), so no copy of the page's pixels
+//!   is made here by three small render passes (`mip.wgsl`) per page at a flush, over the union of the part of the page that
+//!   changed since the last flush (a mip texel depends on its 2x2 cell only, so a changed region needs only the cells it
+//!   touches, in every level), so no copy of the page's pixels
 //!   stays in memory. The rule is the one Direct3D11 on the oracle's GPU follows: a plain
 //!   average of the four straight RGBA texels, rounded to nearest; an exact tie goes down, except for the values 15, 31, ...,
 //!   111 (below 127) of a tie `k + 0.5`, which go up (`avg4`; PROVEN on an RTX 2060 by `lazer-oracle atlas-mip-probe`, 87040
@@ -35,6 +36,9 @@ const PAGE_PX: usize = UI_PAGE as usize;
 const REACH: u32 = 16;
 /// The smallest window of a page: 8 cells of the last mip level.
 const MIN_WINDOW: u32 = 64;
+/// Level-0 rectangles written since the last flush at which the atlas submits their mip passes anyway: one encoder
+/// holding a whole prewarm's passes stalls on Intel DX12, slices of this many rectangles do not.
+const DIRTY_FLUSH_EVERY: usize = 32;
 
 pub(crate) struct UiPage {
     _mem: crate::gpu_mem::Tracked,
@@ -63,8 +67,9 @@ pub(crate) struct UiAtlas {
     pub pages: Vec<Option<UiPage>>,
     by_global: HashMap<u32, usize>,
     mip: Option<MipGen>,
-    /// The mip passes of the pictures written since the last [`UiAtlas::flush`]: one submission for a whole load or frame.
-    pending: Option<wgpu::CommandEncoder>,
+    /// Level-0 rectangles written since the last flush, whose mips are not made yet: one pass per level per page,
+    /// not three per picture (hundreds of tiny passes cost a prewarm most of its time on Intel DX12).
+    dirty: Vec<(usize, Rect)>,
 }
 
 /// The pipeline that makes a mip level from the one above it, and the layout of its one source texture.
@@ -234,17 +239,27 @@ impl UiAtlas {
     /// Makes the page's texture cover the block about to be written (`rect`, in page texels) and what it reaches; true when the
     /// texture was made again (the bind group set must be made again). A bigger window starts as a copy of the old one, all levels.
     fn fit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, rect: Rect) -> bool {
-        let page = self.pages[slot].as_mut().expect("page");
-        let reach = REACH as usize;
-        page.bounds = [0, 0, page.bounds[2].max((rect[2] + reach).min(PAGE_PX) as u32), page.bounds[3].max((rect[3] + reach).min(PAGE_PX) as u32)];
-        let [w, h] = [page.bounds[2], page.bounds[3]].map(|v| v.next_power_of_two().clamp(MIN_WINDOW, UI_PAGE));
-        if page.size[0] >= w && page.size[1] >= h {
-            return false;
+        let (old_size, w, h) = {
+            let page = self.pages[slot].as_mut().expect("page");
+            let reach = REACH as usize;
+            page.bounds = [0, 0, page.bounds[2].max((rect[2] + reach).min(PAGE_PX) as u32), page.bounds[3].max((rect[3] + reach).min(PAGE_PX) as u32)];
+            let [w, h] = [page.bounds[2], page.bounds[3]].map(|v| v.next_power_of_two().clamp(MIN_WINDOW, UI_PAGE));
+            if page.size[0] >= w && page.size[1] >= h {
+                return false;
+            }
+            (page.size, w, h)
+        };
+        if old_size != [0; 2] {
+            // The waiting mip passes target the old texture: encode and submit them before it is replaced, and the
+            // copy below then runs before the next picture's level 0 write (`write_texture` goes ahead of every
+            // command buffer of the next submission).
+            self.flush(device, queue);
         }
         let mip = self.mip.get_or_insert_with(|| MipGen::new(device));
         let (texture, view) = make_page_texture(device, [w, h]);
+        let page = self.pages[slot].as_mut().expect("page");
         let old = std::mem::replace(&mut page.texture, texture);
-        let old_size = std::mem::replace(&mut page.size, [w, h]);
+        let _ = std::mem::replace(&mut page.size, [w, h]);
         page.view = view;
         page._mem.set(crate::gpu_mem::texture_bytes(w, h, 4, MIP_LEVELS));
         page.mip_views = (0..MIP_LEVELS)
@@ -260,11 +275,6 @@ impl UiAtlas {
             })
             .collect();
         if old_size != [0; 2] {
-            // the old texture's waiting mip passes run first, and the copy runs before the next picture's level 0 write
-            // (`write_texture` goes ahead of every command buffer of the next submission)
-            if let Some(pending) = self.pending.take() {
-                queue.submit([pending.finish()]);
-            }
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("osu-render ui page grows") });
             for level in 0..MIP_LEVELS {
                 let extent = wgpu::Extent3d { width: (old_size[0] >> level).max(1), height: (old_size[1] >> level).max(1), depth_or_array_layers: 1 };
@@ -287,9 +297,7 @@ impl UiAtlas {
         true
     }
 
-    /// Writes `block` (the rows of `rect`) to level 0 of a page, then makes the three levels below it for the cells it touches: one
-    /// pass per level, over the cells of that level the changed texels of the level above fall in.
-    /// The passes wait in `pending` until [`UiAtlas::flush`].
+    /// Writes `block` (the rows of `rect`) to level 0 of a page and marks it dirty for the next [`UiAtlas::flush`].
     fn write_region(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, rect: Rect, block: &[u8]) {
         let page = self.pages[slot].as_ref().expect("page");
         let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
@@ -299,36 +307,48 @@ impl UiAtlas {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w as u32 * 4), rows_per_image: Some(h as u32) },
             wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
         );
-        let mip = self.mip.get_or_insert_with(|| MipGen::new(device));
-        let encoder = self.pending.get_or_insert_with(|| device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("osu-render ui mips") }));
-        let mut r = rect;
-        for level in 1..MIP_LEVELS as usize {
-            r = [r[0] / 2, r[1] / 2, r[2].div_ceil(2), r[3].div_ceil(2)];
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("osu-render ui mip"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &page.mip_views[level],
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&mip.pipeline);
-            pass.set_bind_group(0, &page.mip_groups[level - 1], &[]);
-            pass.set_scissor_rect(r[0] as u32, r[1] as u32, (r[2] - r[0]) as u32, (r[3] - r[1]) as u32);
-            pass.draw(0..3, 0..1);
+        self.dirty.push((slot, rect));
+        if self.dirty.len() >= DIRTY_FLUSH_EVERY {
+            self.flush(device, queue);
         }
     }
 
-    /// Submits the mip passes of the pictures written since the last call; before any frame draws them.
-    pub fn flush(&mut self, queue: &wgpu::Queue) {
-        if let Some(pending) = self.pending.take() {
-            queue.submit([pending.finish()]);
+    /// Makes the mips of every rectangle written since the last call and submits them, before any frame draws them:
+    /// one pass per level per page over the bounding rectangle of its writes (a mip texel depends on its 2x2 cell
+    /// only, so remaking cells outside the writes changes nothing).
+    pub fn flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.dirty.is_empty() {
+            return;
         }
+        let mut dirty = std::mem::take(&mut self.dirty);
+        dirty.sort_unstable_by_key(|&(slot, _)| slot);
+        let mip = self.mip.get_or_insert_with(|| MipGen::new(device));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("osu-render ui mips") });
+        for group in dirty.chunk_by(|a, b| a.0 == b.0) {
+            let Some(page) = self.pages[group[0].0].as_ref() else { continue };
+            let mut r = group.iter().fold(group[0].1, |u, &(_, r)| [u[0].min(r[0]), u[1].min(r[1]), u[2].max(r[2]), u[3].max(r[3])]);
+            for level in 1..MIP_LEVELS as usize {
+                r = [r[0] / 2, r[1] / 2, r[2].div_ceil(2), r[3].div_ceil(2)];
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("osu-render ui mip"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &page.mip_views[level],
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&mip.pipeline);
+                pass.set_bind_group(0, &page.mip_groups[level - 1], &[]);
+                pass.set_scissor_rect(r[0] as u32, r[1] as u32, (r[2] - r[0]) as u32, (r[3] - r[1]) as u32);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        queue.submit([encoder.finish()]);
     }
 
     /// (atlas pages made, own textures made) now.
@@ -460,6 +480,8 @@ impl UiAtlas {
         if p.live == 0 {
             self.by_global.remove(&p.global);
             self.pages[page as usize] = None;
+            // Not-yet-flushed writes to the dropped page have no texture left to make levels on.
+            self.dirty.retain(|&(slot, _)| slot != page as usize);
             return Some(page as usize);
         }
         None
@@ -588,7 +610,7 @@ mod tests {
             x += w + 24;
             row_h = row_h.max(h);
         }
-        atlas.flush(queue);
+        atlas.flush(device, queue);
         let page = atlas.pages.iter().flatten().next().expect("one page");
         assert!(page.size[0] > MIN_WINDOW, "the window grew: {:?}", page.size);
         let gpu = read_levels(device, queue, page);
