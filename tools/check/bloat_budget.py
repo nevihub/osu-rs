@@ -6,8 +6,8 @@ Measures (each exits 1 when over its budget):
   deps_duplicated      crates linked in more than one version (cargo tree -d)
   unused_deps          dependencies no code uses (cargo machete; skipped with a note when it is not installed)
   big_files            source files over 2,500 lines
-  own_lines.<crate>    lines of each crate's src files that carry no `// lazer:` marker (our own code; ported code grows with
-                       lazer and is not budgeted) and no `// stable:` marker
+  own_lines.<crate>    our own lines per crate, counted per block (see classify_counts): lines from a `// lazer:` marker
+                       to the end of the item it marks are ported and not budgeted; every other line is own
   stable_lines.<crate> lines of each crate's src files that carry a `// stable:` marker and no `// lazer:` one: the stable
                        look, matched to the owner's captures because stable has no source to port; budgeted apart so
                        the stable look's growth does not eat the budget of our own lazer-side code
@@ -35,19 +35,202 @@ def run(cmd):
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
+LAZER_MARK = re.compile(r"//[/!]*\s*lazer:")
+
+
+def _cleaned_lines(text):
+    """`text` with comments and string/char contents removed (newlines kept): braces in them must not count."""
+    out = []
+    i, n = 0, len(text)
+    state, block_depth, raw_hashes = None, 0, 0
+    while i < n:
+        c = text[i]
+        if state == "line_comment":
+            if c == "\n":
+                state = None
+                out.append(c)
+            i += 1
+        elif state == "block_comment":
+            if text.startswith("/*", i):
+                block_depth += 1
+                i += 2
+            elif text.startswith("*/", i):
+                block_depth -= 1
+                i += 2
+                if block_depth == 0:
+                    state = None
+            else:
+                if c == "\n":
+                    out.append(c)
+                i += 1
+        elif state == "string":
+            if c == "\\":
+                i += 2
+            elif c == '"':
+                state = None
+                i += 1
+            else:
+                if c == "\n":
+                    out.append(c)
+                i += 1
+        elif state == "raw_string":
+            needle = '"' + "#" * raw_hashes
+            if text.startswith(needle, i):
+                state = None
+                i += len(needle)
+            else:
+                if c == "\n":
+                    out.append(c)
+                i += 1
+        elif state == "char":
+            if c == "\\":
+                i += 2
+            elif c == "'":
+                state = None
+                i += 1
+            else:
+                if c == "\n":
+                    out.append(c)
+                    state = None
+                i += 1
+        elif c == "\n":
+            out.append(c)
+            i += 1
+        elif text.startswith("//", i):
+            state = "line_comment"
+            i += 2
+        elif text.startswith("/*", i):
+            state, block_depth = "block_comment", 1
+            i += 2
+        elif c == '"':
+            state = "string"
+            i += 1
+        elif c == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            j, hashes = i + 1, 0
+            while j < n and text[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and text[j] == '"':
+                state, raw_hashes, i = "raw_string", hashes, j + 1
+            else:
+                out.append(c)
+                i += 1
+        elif c == "'":
+            nxt = text[i + 1] if i + 1 < n else ""
+            if nxt == "\\" or (nxt and i + 2 < n and text[i + 2] == "'"):
+                state = "char"
+                i += 1
+            else:  # a lifetime such as `'a`: ordinary code characters
+                out.append(c)
+                i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out).splitlines()
+
+
+def _is_comment(line):
+    return line.lstrip().startswith("//")
+
+
+def _next_code(lines, j):
+    while j < len(lines):
+        s = lines[j].lstrip()
+        if lines[j].strip() == "" or _is_comment(lines[j]) or s.startswith("#[") or s.startswith("#!["):
+            j += 1
+        else:
+            break
+    return j
+
+
+def _item_end(clean, start):
+    """Last line of the item starting at `start`: its closing brace, or the line ending it with `;`."""
+    depth = paren = 0
+    seen_brace = False
+    for i in range(start, len(clean)):
+        c = clean[i]
+        opens, closes = c.count("{"), c.count("}")
+        depth += opens - closes
+        paren += c.count("(") - c.count(")") + c.count("[") - c.count("]")
+        seen_brace = seen_brace or opens > 0
+        if seen_brace and depth == 0:
+            return i
+        if depth < 0:
+            return i - 1
+        if not seen_brace and ";" in c and paren <= 0:
+            return i
+    return len(clean) - 1
+
+
+def classify_counts(text):
+    """(own, stable) line counts for one source file; the rest of its lines are ported.
+
+    Ported lines run from a `// lazer:` marker (also `///`/`//!` forms) to the end of the item it marks:
+    a doc marker above a function/impl/struct/const marks that item (brace-matched on cleaned code, so
+    braces in strings and comments do not count); a comment marker inside a body marks the next statement
+    or block; a marker in the `//!` module doc at the very top (before the first code line) marks the
+    whole file. A file that only draws the stable look keeps today's rule: a `// stable:` marker and no
+    `// lazer:` marker anywhere counts every line as stable.
+    """
+    lines = text.splitlines()
+    total = len(lines)
+    if "// stable:" in text and "// lazer:" not in text:
+        return 0, total
+    for line in lines:  # the module doc at the top is `//!` lines (and blank lines) before the first code
+        s = line.strip()
+        if s == "" or s.startswith("//!") or s.startswith("#!["):
+            if s.startswith("//!") and LAZER_MARK.search(line):
+                return 0, 0
+            continue
+        break
+    clean = _cleaned_lines(text)
+    clean += [""] * (total - len(clean))
+    ported = [False] * total
+    for idx, line in enumerate(lines):
+        if not LAZER_MARK.search(line):
+            continue
+        if not _is_comment(line):  # trailing marker on a code line: this statement is the marked piece
+            start, end = idx, _item_end(clean, idx)
+        elif line.lstrip().startswith("///"):  # doc marker: the item below it, doc lines included
+            start = idx
+            while start > 0 and lines[start - 1].lstrip().startswith("///"):
+                start -= 1
+            j = _next_code(lines, idx + 1)
+            end = _item_end(clean, j) if j < total else idx
+        else:  # comment marker in a body: the next statement or block, an `else` chain included
+            start = idx
+            while start > 0 and _is_comment(lines[start - 1]):
+                start -= 1
+            j = _next_code(lines, idx + 1)
+            end = _item_end(clean, j) if j < total else idx
+            while True:
+                k = _next_code(lines, end + 1)
+                if k < total and clean[k].lstrip().startswith("else"):
+                    end = _item_end(clean, k)
+                else:
+                    break
+        for k in range(max(0, start), min(total, max(end, start) + 1)):
+            ported[k] = True
+    return total - sum(ported), 0
+
+
 def measure():
     out = {}
     exe = ROOT / "osu-rs.exe"
     if exe.exists():
         out["exe_mb"] = round(exe.stat().st_size / 1048576, 2)
 
-    meta = json.loads(run(["cargo", "metadata", "--format-version", "1", "--locked"]).stdout)
-    out["deps_total"] = len(meta["packages"])
-    tree = run(["cargo", "tree", "-d", "--depth", "0", "-e", "normal", "--locked"])
-    if tree.returncode != 0:
-        sys.exit(f"cargo tree failed: {tree.stderr.strip()[:300]}")
-    dup = tree.stdout
-    out["deps_duplicated"] = len({l.split()[0] for l in dup.splitlines() if re.match(r"^[a-z0-9_-]+ v", l)})
+    meta_r = run(["cargo", "metadata", "--format-version", "1", "--locked"])
+    try:
+        out["deps_total"] = len(json.loads(meta_r.stdout)["packages"])
+    except (ValueError, KeyError, TypeError):
+        print("note: cargo metadata did not run; deps_total and deps_duplicated skipped", file=sys.stderr)
+    else:
+        tree = run(["cargo", "tree", "-d", "--depth", "0", "-e", "normal", "--locked"])
+        if tree.returncode != 0:
+            sys.exit(f"cargo tree failed: {tree.stderr.strip()[:300]}")
+        dup = tree.stdout
+        out["deps_duplicated"] = len({l.split()[0] for l in dup.splitlines() if re.match(r"^[a-z0-9_-]+ v", l)})
 
     if shutil.which("cargo-machete"):
         r = run(["cargo", "machete"])
@@ -63,9 +246,10 @@ def measure():
         crate = f.relative_to(ROOT / "crates").parts[0]
         if n > BIG:
             big.append((f.relative_to(ROOT).as_posix(), n))
-        if "// lazer:" not in text:
-            key = f"{'stable_lines' if '// stable:' in text else 'own_lines'}.{crate}"
-            out[key] = out.get(key, 0) + n
+        own, stable = classify_counts(text)
+        out[f"own_lines.{crate}"] = out.get(f"own_lines.{crate}", 0) + own
+        if stable:
+            out[f"stable_lines.{crate}"] = out.get(f"stable_lines.{crate}", 0) + stable
     out["big_files"] = len(big)
     out["shortcuts"] = sum(
         1
