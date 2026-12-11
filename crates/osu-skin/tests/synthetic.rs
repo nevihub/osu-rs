@@ -320,6 +320,29 @@ fn max_size_crops_the_centre() {
     assert_eq!((c.width, c.height, c.scale), (256, 100, 2.0));
 }
 
+#[test]
+fn evicting_a_decode_drops_it_and_the_next_lookup_decodes_again() {
+    let stack = stack_of(vec![
+        ("a.png".into(), png(4, 4, [255, 0, 0, 255])),
+        ("b.png".into(), png(6, 2, [0, 255, 0, 255])),
+    ]);
+    let a = stack.texture("a").unwrap().unwrap().value;
+    let _b = stack.texture("b").unwrap().unwrap().value;
+    assert_eq!(stack.cache_stats(), (2, 4 * 4 * 4 + 6 * 2 * 4));
+    // Evicting one decode leaves the other's entry (a holder outside the cache keeps its pixels).
+    stack.evict_texture(&a);
+    assert_eq!(stack.cache_stats(), (1, 6 * 2 * 4));
+    assert_eq!(&a.rgba[0..4], &[255, 0, 0, 255]);
+    // The next lookup decodes again: the same pixels, a fresh allocation.
+    let a2 = stack.texture("a").unwrap().unwrap().value;
+    assert!(!std::sync::Arc::ptr_eq(&a, &a2));
+    assert_eq!(&a2.rgba[..], &a.rgba[..]);
+    // Clearing drops every layer's decodes; lookups still answer.
+    stack.clear_cache();
+    assert_eq!(stack.cache_stats(), (0, 0));
+    assert_eq!(stack.texture("b").unwrap().unwrap().value.rgba.len(), 6 * 2 * 4);
+}
+
 // ---- animations --------------------------------------------------------------------------------------------------
 
 fn stack_of(files: Vec<(String, Vec<u8>)>) -> SkinStack {

@@ -2988,7 +2988,7 @@ impl App {
             if kit.skin.is_none() {
                 kit.skin_for = skin_want;
                 // One opened skin for this play: the legacy load below, lazer's HUD and playfield and a
-                // widen all read it, so each picture is decoded once (and a retry reuses the kept copy).
+                // widen all read it, each dropping its decodes after uploading (and a retry reuses the kept copy).
                 let skin_started = Instant::now();
                 let opened = match kit.skin_opened_for(self.args.skin.as_deref(), self.map_skin.as_deref()) {
                     Ok(opened) => opened,

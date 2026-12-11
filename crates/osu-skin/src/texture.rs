@@ -24,6 +24,9 @@ pub struct Texture {
     pub name: String,
     /// The skin file that was used, as the skin lists it (for example `hitcircle@2x.png`).
     pub file: String,
+    /// Which loaded skin supplied the file (unique per `Skin` in this process; 0 for pictures made elsewhere):
+    /// two skins of one stack can list the same file name with different pixels.
+    pub source: u32,
     pub width: u32,
     pub height: u32,
     /// 1.0 or 2.0 (`@2x` file). lazer: `Texture.ScaleAdjust`.
@@ -73,7 +76,7 @@ impl Texture {
             let s = ((y * self.width + x0) * 4) as usize;
             rgba.extend_from_slice(&self.rgba[s..s + (w * 4) as usize]);
         }
-        Texture { name: self.name.clone(), file: self.file.clone(), width: w, height: h, scale: self.scale, rgba: Arc::from(rgba.into_boxed_slice()) }
+        Texture { name: self.name.clone(), file: self.file.clone(), source: self.source, width: w, height: h, scale: self.scale, rgba: Arc::from(rgba.into_boxed_slice()) }
     }
 }
 

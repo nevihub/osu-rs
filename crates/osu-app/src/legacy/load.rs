@@ -42,8 +42,10 @@ const MAX_PICTURE: u32 = 4000;
 /// Uploads pictures once each and remembers them.
 struct Uploader<'a> {
     r: &'a mut Renderer,
-    seen: HashMap<usize, Img>,
-    keep: Vec<Tex>,
+    stack: &'a SkinStack,
+    /// Pictures already uploaded, by the skin, file and pixel size they decoded from (never by allocation: an evicted
+    /// decode's address can be reused by a different picture's decode).
+    seen: HashMap<(u32, String, u32, u32, u32), Img>,
     count: usize,
     /// Every picture put on the renderer, so the skin can free them (see `Legacy::images`).
     ids: Vec<osu_render::SpriteId>,
@@ -56,11 +58,14 @@ struct Uploader<'a> {
 
 impl Uploader<'_> {
     fn img(&mut self, t: &Tex) -> Result<Img, String> {
-        let key = std::sync::Arc::as_ptr(t) as usize;
+        let key = (t.source, t.file.clone(), t.width, t.height, t.scale.to_bits());
         if let Some(i) = self.seen.get(&key) {
             return Ok(*i);
         }
         if !self.upload {
+            // Read only to fail on a missing element: the pixels are not uploaded, so the cache copy goes now
+            // (a later reader decodes again). The caller's own clone keeps the sizes it reads here.
+            self.stack.evict_texture(t);
             return Ok(Img { id: None, size: [t.display_width(), t.display_height()], px: [t.width as f32, t.height as f32] });
         }
         let img = if t.is_placeholder() {
@@ -90,8 +95,10 @@ impl Uploader<'_> {
             self.ids.push(id);
             Img { id: Some(id), size: [t.display_width(), t.display_height()], px: [w as f32, h as f32] }
         };
-        self.keep.push(t.clone());
         self.seen.insert(key, img);
+        // The pixels are on the renderer now: the cache's copy goes (a later reader decodes again), so the
+        // load's peak is one picture over the base instead of the whole skin beside its GPU pages.
+        self.stack.evict_texture(t);
         Ok(img)
     }
 
@@ -392,10 +399,10 @@ pub(crate) fn skin_reusable(loaded_for: Option<&str>, want: Option<&str>, cached
 }
 
 /// One skin opened for a play: its chain and index, shared by the legacy load, lazer's HUD and lazer's
-/// playfield, so each picture is decoded once for the play instead of once per reader (the stack caches
-/// every decode). Cloning it only shares the chain. It lives for the attach only: the three readers keep
-/// what they uploaded, so a plain retry reopens nothing, and holding every decoded picture for the whole
-/// play would only add to its peak.
+/// playfield. Each reader drops a picture's decode once it has uploaded (or copied) it, so the readers
+/// decode theirs again instead of the play holding every decode beside the GPU copies. Cloning it only
+/// shares the chain. It lives for the attach only: the three readers keep what they uploaded, so a plain
+/// retry reopens nothing, and holding every decoded picture for the whole play would only add to its peak.
 #[derive(Clone)]
 pub(crate) struct OpenedSkin {
     pub stack: Arc<osu_skin::SkinStack>,
@@ -427,6 +434,10 @@ pub(crate) fn load_opened(r: &mut Renderer, opened: &OpenedSkin, scope: LoadScop
     let started = Instant::now();
     let mut legacy = load_skins_from_stack(r, &opened.stack, &opened.index, scope)?;
     legacy.load_ms = started.elapsed().as_secs_f64() * 1000.0;
+    // The pictures are on the GPU: the cache's decoded copies (a skin's ~40 MB, probed or cropped pictures
+    // included) would otherwise sit beside them to the play's peak. The HUD and playfield readers that run
+    // next decode what they draw again (the same files, the same pixels).
+    opened.stack.clear_cache();
     Ok(Selection::Legacy(Box::new(legacy)))
 }
 
@@ -499,12 +510,12 @@ fn load_skins_with_map_scope(r: &mut Renderer, user: Skin, fallback: Option<Skin
     load_skins_from_stack(r, &stack, index, scope)
 }
 
-/// [`load_skins_with_map_scope`] over a chain already opened: the decodes it makes stay in the chain's
-/// cache for the play's other readers (lazer HUD and playfield).
+/// [`load_skins_with_map_scope`] over a chain already opened: each picture's decode leaves the chain's
+/// cache once uploaded, so the play's other readers (lazer HUD and playfield) decode theirs again.
 fn load_skins_from_stack(r: &mut Renderer, stack: &SkinStack, index: &SkinIndex, scope: LoadScope) -> Result<Legacy, String> {
     let started = Instant::now();
     let name = stack.user().name().to_string();
-    let mut up = Uploader { r, seen: HashMap::new(), keep: Vec::new(), count: 0, ids: Vec::new(), classic: stack.fallback().is_some(), skin: name.clone(), upload: true };
+    let mut up = Uploader { r, stack, seen: HashMap::new(), count: 0, ids: Vec::new(), classic: stack.fallback().is_some(), skin: name.clone(), upload: true };
     let mut legacy = match build(&mut up, stack, index, scope) {
         Ok(l) => l,
         Err(e) => {
@@ -616,31 +627,41 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex, scope: LoadSco
         None => None,
     };
 
-    let spinner = match stack.spinner().map_err(err)? {
+    // The pieces are fetched one by one through the chain and dropped after their upload: holding them all
+    // together (the old `stack.spinner()` parts) made the load's peak the whole spinner beside the GPU pages.
+    let spinner = match stack.spinner_meta().map_err(err)? {
         Some(s) => {
-            let part = |up: &mut Uploader, name: &str| -> Result<Option<Img>, String> {
-                match s.parts.iter().find(|(n, _)| n == name).and_then(|(_, t)| t.as_ref()) {
+            // Only the style's own pieces (plus rpm/spin/clear) are fetched, as `stack.spinner()` gathered them.
+            let names: &[&str] = match s.style {
+                elements::SpinnerStyle::NewStyle => &["spinner-glow", "spinner-bottom", "spinner-top", "spinner-middle2", "spinner-middle", "spinner-approachcircle", "spinner-rpm", "spinner-spin", "spinner-clear"],
+                elements::SpinnerStyle::OldStyle => &["spinner-background", "spinner-circle", "spinner-metre", "spinner-approachcircle", "spinner-rpm", "spinner-spin", "spinner-clear"],
+            };
+            let part = |up: &mut Uploader, stack: &SkinStack, name: &str| -> Result<Option<Img>, String> {
+                if !names.contains(&name) {
+                    return Ok(None);
+                }
+                match stack.texture(name).map_err(err)? {
                     Some(t) => Ok(Some(up.img(&t.value)?)),
                     None => Ok(None),
                 }
             };
             Some(SpinnerSet {
-                background: part(up, "spinner-background")?,
+                background: part(up, stack, "spinner-background")?,
                 background_colour: colour(s.background_colour),
-                circle: part(up, "spinner-circle")?,
-                metre: part(up, "spinner-metre")?,
+                circle: part(up, stack, "spinner-circle")?,
+                metre: part(up, stack, "spinner-metre")?,
                 // lazer: LegacyNewStyleSpinner has no approach circle when the classic skin supplies `spinner-top`.
-                approach: if s.approach_circle { part(up, "spinner-approachcircle")? } else { None },
-                rpm: part(up, "spinner-rpm")?,
-                spin: part(up, "spinner-spin")?,
-                clear: part(up, "spinner-clear")?,
+                approach: if s.approach_circle { part(up, stack, "spinner-approachcircle")? } else { None },
+                rpm: part(up, stack, "spinner-rpm")?,
+                spin: part(up, stack, "spinner-spin")?,
+                clear: part(up, stack, "spinner-clear")?,
                 blink: s.blink,
                 new_style: s.style == elements::SpinnerStyle::NewStyle,
-                glow: part(up, "spinner-glow")?,
-                bottom: part(up, "spinner-bottom")?,
-                top: part(up, "spinner-top")?,
-                middle2: part(up, "spinner-middle2")?,
-                middle: part(up, "spinner-middle")?,
+                glow: part(up, stack, "spinner-glow")?,
+                bottom: part(up, stack, "spinner-bottom")?,
+                top: part(up, stack, "spinner-top")?,
+                middle2: part(up, stack, "spinner-middle2")?,
+                middle: part(up, stack, "spinner-middle")?,
             })
         }
         None => return Err(up.missing("spinner-background")),
@@ -804,7 +825,7 @@ fn load_hud(up: &mut Uploader, stack: &SkinStack) -> Result<HudSet, String> {
 
 #[cfg(test)]
 mod scope_tests {
-    use super::{load_skins_from_stack, skin_reusable, widen_with, LoadScope, OpenedSkin, Selection};
+    use super::{load_skins_from_stack, skin_reusable, widen_with, LoadScope, OpenedSkin, Selection, Uploader};
 
     fn classic_opened() -> OpenedSkin {
         let dir = crate::legacy::classic_dir().expect("lazer's classic skin");
@@ -860,6 +881,48 @@ mod scope_tests {
             Err("forced attach failure".to_string())
         });
         assert!(legacy.is_none(), "a failed widen leaves no skin behind");
+    }
+
+    // The uploader evicts each decode after uploading it, so a later decode can reuse a freed decode's
+    // address. Dedupe must key by the picture (file and size), never by that address: with pointer keys a
+    // different picture landing on a freed address was mistaken for the uploaded one (uploads fell 65 -> 38
+    // on the classic skin and wrong pictures were drawn). Each B below is allocated right after the previous
+    // picture was dropped, which is exactly when the allocator hands the freed block back.
+    #[test]
+    fn a_picture_reusing_a_freed_pictures_address_is_uploaded_as_itself() {
+        fn tex(file: &str, w: u32, h: u32, px: [u8; 4]) -> osu_skin::Tex {
+            let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+            rgba.extend(std::iter::repeat_n(px, (w * h) as usize).flatten());
+            std::sync::Arc::new(osu_skin::Texture { name: file.to_string(), file: file.to_string(), source: 0, width: w, height: h, scale: 1.0, rgba: std::sync::Arc::from(rgba.into_boxed_slice()) })
+        }
+        let mut r = pollster::block_on(osu_render::Renderer::new_offscreen(64, 64, Default::default())).unwrap();
+        let opened = classic_opened();
+        let (id_a, mut bs, count) = {
+            let mut up = Uploader { r: &mut r, stack: &opened.stack, seen: std::collections::HashMap::new(), count: 0, ids: Vec::new(), classic: false, skin: "test".to_string(), upload: true };
+            let a = tex("a.png", 8, 8, [255, 0, 0, 255]);
+            let id_a = up.img(&a).unwrap().id.expect("uploaded");
+            drop(a);
+            let mut bs = Vec::new();
+            for i in 0..8 {
+                let b = tex(&format!("b{i}.png"), 16, 4, [0, 0, 255, 255]);
+                let img_b = up.img(&b).unwrap();
+                assert_ne!(img_b.id, Some(id_a), "b{i} was taken for the dropped a");
+                assert_eq!(img_b.px, [16.0, 4.0], "b{i} drew with a's size");
+                bs.push(img_b.id.unwrap());
+            }
+            // ...and the same picture again still dedupes by file, not by its new allocation.
+            let a2 = tex("a.png", 8, 8, [255, 0, 0, 255]);
+            assert_eq!(up.img(&a2).unwrap().id, Some(id_a));
+            // The same file name from another skin of the stack is another picture.
+            let other = std::sync::Arc::new(osu_skin::Texture { source: 7, ..(*tex("a.png", 8, 8, [0, 255, 0, 255])).clone() });
+            assert_ne!(up.img(&other).unwrap().id, Some(id_a), "another skin's a.png was taken for this one");
+            (id_a, bs, up.count)
+        };
+        assert_eq!(r.sprite_size(id_a), Some([8, 8]));
+        for id in bs.drain(..) {
+            assert_eq!(r.sprite_size(id), Some([16, 4]));
+        }
+        assert_eq!(count, 10, "every distinct picture uploaded once");
     }
 
     #[test]

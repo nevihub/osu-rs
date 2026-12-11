@@ -181,7 +181,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         .as_deref()
         .and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
     let scope = crate::legacy::LoadScope::for_play(crate::settings::presentation(), args.skin.as_deref(), args.replay.is_some() || args.auto);
-    // One opened skin for the legacy load, lazer's HUD and playfield (each picture decoded once).
+    // One opened skin for the legacy load, lazer's HUD and playfield (each reader drops its decodes).
     let skin_started = std::time::Instant::now();
     let opened = crate::legacy::open_skin(args.skin.as_deref(), map_skin.as_ref())?;
     let legacy = match opened.as_ref().map_or(Ok(crate::legacy::Selection::Argon), |o| crate::legacy::load_opened(&mut r, o, scope))? {

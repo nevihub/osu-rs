@@ -147,6 +147,20 @@ impl SkinStack {
         !self.is_map_layer(i) || self.map.is_some_and(|m| m.colours)
     }
 
+    /// Drops every layer's decoded pictures (see `Skin::clear_cache`).
+    pub fn clear_cache(&self) {
+        for s in &self.layers {
+            s.clear_cache();
+        }
+    }
+
+    /// Drops one decoded picture from every layer (see `Skin::evict_texture`).
+    pub fn evict_texture(&self, t: &Tex) {
+        for s in &self.layers {
+            s.evict_texture(t);
+        }
+    }
+
     /// What every layer's decode cache holds: entries, and decoded pixel bytes.
     pub fn cache_stats(&self) -> (usize, usize) {
         self.layers.iter().map(|s| s.cache_stats()).fold((0, 0), |(n, b), (n1, b1)| (n + n1, b + b1))

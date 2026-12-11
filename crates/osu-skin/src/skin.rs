@@ -43,6 +43,8 @@ pub struct Skin {
     options: SkinOptions,
     cache: Mutex<HashMap<String, Option<Arc<Texture>>>>,
     problems: Mutex<Vec<String>>,
+    /// This skin's `Texture::source`.
+    id: u32,
 }
 
 impl std::fmt::Debug for Skin {
@@ -80,6 +82,10 @@ impl Skin {
             options,
             cache: Mutex::new(HashMap::new()),
             problems: Mutex::new(Vec::new()),
+            id: {
+                static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
         })
     }
 
@@ -107,6 +113,16 @@ impl Skin {
     /// lazer drops them silently; the list lets a report say why an element is missing.
     pub fn problems(&self) -> Vec<String> {
         self.problems.lock().unwrap().clone()
+    }
+
+    /// Drops every decoded picture (a later lookup decodes it again from the files).
+    pub fn clear_cache(&self) {
+        self.cache.lock().unwrap().clear();
+    }
+
+    /// Drops the entry holding this very decode (a holder outside the cache keeps the pixels alive).
+    pub fn evict_texture(&self, t: &Arc<Texture>) {
+        self.cache.lock().unwrap().retain(|_, v| !matches!(v, Some(x) if Arc::ptr_eq(x, t)));
     }
 
     /// What the decode cache holds: entries, and the decoded pixels' bytes (shared `Arc`s counted once per entry).
@@ -170,7 +186,7 @@ impl Skin {
             if let Some((listed, bytes)) = self.files.read(&cand)? {
                 return Ok(match decode(&bytes) {
                     Some((width, height, rgba)) => {
-                        Some(Texture { name: component.to_string(), file: listed, width, height, scale: 1.0, rgba: Arc::from(rgba.into_boxed_slice()) })
+                        Some(Texture { name: component.to_string(), file: listed, source: self.id, width, height, scale: 1.0, rgba: Arc::from(rgba.into_boxed_slice()) })
                     }
                     None => {
                         self.problems.lock().unwrap().push(format!("{listed}: not a readable PNG/JPEG image"));

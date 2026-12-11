@@ -8,6 +8,7 @@
 //! - *chain* (`ISkinSource` calls such as `skin.GetTexture(..)` inside a piece): every image is looked up in
 //!   the user skin, then the fallback, independently.
 
+use crate::skin::Skin;
 use crate::stack::{Animation, AnimationSpec, Font, FontSpec, Located, SkinStack, Tex};
 use crate::SkinError;
 use crate::ini::Colour;
@@ -220,9 +221,35 @@ impl SkinStack {
     /// lazer: OsuSkinComponents.SpinnerBody. Per layer: `spinner-top` without `spinner-background` is the new style,
     /// `spinner-background` is the old style; the pieces are then looked up through the chain.
     pub fn spinner(&self) -> Result<Option<Spinner>, SkinError> {
+        let Some(meta) = self.spinner_meta()? else { return Ok(None) };
+        let names: &[&str] = match meta.style {
+            SpinnerStyle::NewStyle => {
+                &["spinner-glow", "spinner-bottom", "spinner-top", "spinner-middle2", "spinner-middle", "spinner-approachcircle"]
+            }
+            SpinnerStyle::OldStyle => &["spinner-background", "spinner-circle", "spinner-metre", "spinner-approachcircle"],
+        };
+        let mut parts = Vec::new();
+        for n in names.iter().chain(["spinner-rpm", "spinner-spin", "spinner-clear"].iter()) {
+            parts.push((n.to_string(), self.texture(n)?));
+        }
+        Ok(Some(Spinner {
+            gate_layer: meta.gate_layer,
+            style: meta.style,
+            parts,
+            approach_circle: meta.approach_circle,
+            background_colour: meta.background_colour,
+            blink: meta.blink,
+            frequency_modulate: meta.frequency_modulate,
+        }))
+    }
+
+    /// The spinner's style and settings without decoding its pieces (the gate probes stay in the cache for
+    /// the caller's part fetch): a caller uploading the pieces one by one never holds them together.
+    pub fn spinner_meta(&self) -> Result<Option<SpinnerMeta>, SkinError> {
+        let probe = |s: &Skin, name: &str| -> Result<bool, SkinError> { Ok(s.texture(name)?.is_some()) };
         let Some(gate) = self.first_layer(|_, s| {
-            let has_background = s.texture("spinner-background")?.is_some();
-            if s.texture("spinner-top")?.is_some() && !has_background {
+            let has_background = probe(s, "spinner-background")?;
+            if probe(s, "spinner-top")? && !has_background {
                 Ok(Some(SpinnerStyle::NewStyle))
             } else if has_background {
                 Ok(Some(SpinnerStyle::OldStyle))
@@ -233,16 +260,6 @@ impl SkinStack {
             return Ok(None);
         };
         let style = gate.value;
-        let names: &[&str] = match style {
-            SpinnerStyle::NewStyle => {
-                &["spinner-glow", "spinner-bottom", "spinner-top", "spinner-middle2", "spinner-middle", "spinner-approachcircle"]
-            }
-            SpinnerStyle::OldStyle => &["spinner-background", "spinner-circle", "spinner-metre", "spinner-approachcircle"],
-        };
-        let mut parts = Vec::new();
-        for n in names.iter().chain(["spinner-rpm", "spinner-spin", "spinner-clear"].iter()) {
-            parts.push((n.to_string(), self.texture(n)?));
-        }
         // The new style draws its approach circle only when the layer supplying `spinner-top` is not the classic skin.
         let approach_circle = match style {
             SpinnerStyle::OldStyle => true,
@@ -252,10 +269,9 @@ impl SkinStack {
             },
         };
         let no_blink = self.config(|c| c.spinner_no_blink()).map(|l| l.value) == Some(true);
-        Ok(Some(Spinner {
+        Ok(Some(SpinnerMeta {
             gate_layer: gate.layer,
             style,
-            parts,
             approach_circle,
             background_colour: self.spinner_background(),
             blink: !no_blink,
@@ -424,6 +440,19 @@ pub struct CursorTrail {
 pub enum SpinnerStyle {
     NewStyle,
     OldStyle,
+}
+
+/// [`SkinStack::spinner_meta`]: the spinner's style and settings, without its decoded pieces.
+#[derive(Debug, Clone)]
+pub struct SpinnerMeta {
+    pub gate_layer: usize,
+    pub style: SpinnerStyle,
+    /// Whether the approach circle is drawn (always for the old style).
+    pub approach_circle: bool,
+    pub background_colour: Colour,
+    /// Old style: the metre blinks unless `SpinnerNoBlink` is true.
+    pub blink: bool,
+    pub frequency_modulate: bool,
 }
 
 #[derive(Debug, Clone)]

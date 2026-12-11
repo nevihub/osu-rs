@@ -48,8 +48,8 @@ pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, sk
 }
 
 /// The skin chain of a file skin as the HUD reads it (`ISkinSource` over `DefaultLegacySkin` and the user's skin).
-/// Shared (`Arc`) so one opened skin serves a play's legacy load, HUD and playfield: each picture is decoded
-/// once (the stack caches it) instead of once per reader.
+/// Shared (`Arc`) so one opened skin serves a play's legacy load, HUD and playfield; each reader drops a
+/// picture's decode once it has copied it, so a reader decodes what it draws.
 pub(crate) struct StackSource(pub(crate) Arc<osu_skin::SkinStack>);
 
 impl StackSource {
@@ -68,17 +68,35 @@ impl LegacySkinSource for StackSource {
         if !self.0.serves_textures(layer) {
             return None;
         }
-        self.0.layer(layer).texture(name).ok().flatten().map(|t| StackSource::image(&t))
+        let t = self.0.layer(layer).texture(name).ok().flatten()?;
+        let img = StackSource::image(&t);
+        // The answer carries its own pixels now: the cache's decode goes (the stack is read at load only).
+        self.0.evict_texture(&t);
+        Some(img)
     }
 
-    /// Existence without the copy `texture_in` makes of the pixels: the cached `Arc<Texture>` answers.
+    /// Existence without the copy `texture_in` makes of the pixels: the decoded `Arc<Texture>` answers, then goes.
     fn exists_in(&self, layer: usize, name: &str) -> bool {
-        self.0.serves_textures(layer) && self.0.layer(layer).texture(name).ok().flatten().is_some()
+        if !self.0.serves_textures(layer) {
+            return false;
+        }
+        let t = self.0.layer(layer).texture(name).ok().flatten();
+        if let Some(t) = &t {
+            self.0.evict_texture(t);
+        }
+        t.is_some()
     }
 
-    /// The numbered frames without building them: `name{sep}0` in the cache answers, as `frames_in` asks first.
+    /// The numbered frames without building them: `name{sep}0` answers, as `frames_in` asks first; its decode goes.
     fn animated_in(&self, layer: usize, name: &str, sep: &str) -> bool {
-        self.0.serves_textures(layer) && self.0.layer(layer).texture(&format!("{name}{sep}0")).ok().flatten().is_some()
+        if !self.0.serves_textures(layer) {
+            return false;
+        }
+        let t = self.0.layer(layer).texture(&format!("{name}{sep}0")).ok().flatten();
+        if let Some(t) = &t {
+            self.0.evict_texture(t);
+        }
+        t.is_some()
     }
 
     fn animation_in(&self, layer: usize, name: &str) -> Option<SkinAnimation> {
@@ -89,7 +107,11 @@ impl LegacySkinSource for StackSource {
         self.0.layer(layer).texture(&format!("{name}-0")).ok().flatten()?;
         let spec = osu_skin::AnimationSpec { apply_config_frame_rate: true, ..osu_skin::AnimationSpec::new(name, true, true) };
         let anim = self.0.animation_in_layer(layer, &spec).ok().flatten()?;
-        Some(SkinAnimation { frames: anim.frames.iter().map(|t| StackSource::image(t)).collect(), frame_length_ms: anim.frame_length_ms.unwrap_or(1000.0 / 60.0) })
+        let frames = anim.frames.iter().map(|t| StackSource::image(t)).collect();
+        for t in &anim.frames {
+            self.0.evict_texture(t);
+        }
+        Some(SkinAnimation { frames, frame_length_ms: anim.frame_length_ms.unwrap_or(1000.0 / 60.0) })
     }
 
     fn frames_in(&self, layer: usize, name: &str, sep: &str) -> Option<SkinAnimation> {
@@ -100,7 +122,11 @@ impl LegacySkinSource for StackSource {
         self.0.layer(layer).texture(&format!("{name}{sep}0")).ok().flatten()?;
         let spec = osu_skin::AnimationSpec { separator: sep, apply_config_frame_rate: true, ..osu_skin::AnimationSpec::new(name, true, true) };
         let anim = self.0.animation_in_layer(layer, &spec).ok().flatten()?;
-        Some(SkinAnimation { frames: anim.frames.iter().map(|t| StackSource::image(t)).collect(), frame_length_ms: anim.frame_length_ms.unwrap_or(1000.0 / 60.0) })
+        let frames = anim.frames.iter().map(|t| StackSource::image(t)).collect();
+        for t in &anim.frames {
+            self.0.evict_texture(t);
+        }
+        Some(SkinAnimation { frames, frame_length_ms: anim.frame_length_ms.unwrap_or(1000.0 / 60.0) })
     }
 
     fn is_default_layer(&self, layer: usize) -> bool {
@@ -729,6 +755,8 @@ impl LazerHud {
         }
         let source = StackSource(Arc::clone(&opened.stack));
         let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{}", opened.load_key)).map_err(|e| format!("the HUD pictures of {name}: {e}"))?;
+        // The HUD holds what it drew from: probed and uncropped decodes left in the cache go now.
+        opened.stack.clear_cache();
         self.legacy = Some((opened.load_key.clone(), skin));
         Ok(())
     }

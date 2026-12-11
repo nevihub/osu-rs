@@ -264,6 +264,8 @@ impl LazerField {
     fn load_opened_skin(&mut self, name: &str, stack: &Arc<osu_skin::SkinStack>) -> Result<(), String> {
         let source = crate::lazer_hud::StackSource(Arc::clone(stack));
         let mut skin = osu_lazer::legacy::LegacyFieldSkin::load(&mut self.tree, &source, &format!("skin:{name}")).map_err(|e| e.to_string())?;
+        // The playfield holds what it drew from: probed and uncropped decodes left in the cache go now.
+        stack.clear_cache();
         // the window draws the judgements' particle explosions part by part
         skin.particle_quads = true;
         self.legacy = Some((name.to_string(), Arc::new(skin)));
