@@ -2580,7 +2580,7 @@ impl App {
             if let Some(kind) = kind_now {
                 let hover = crate::screens::hit_choice(&v, kind, px, py).or(Some(self.sel));
                 let text = (kind == crate::screens::PauseKind::Fail).then(|| format!("Failed at {:.1} s", self.fail_at.unwrap_or(t) / 1000.0));
-                crate::screens::draw_pause(&mut self.scene, ui, &v, kind, hover, text.as_deref());
+                crate::screens::draw_pause_faded(&mut self.scene, ui, &v, kind, hover, text.as_deref(), stable_fail::screen_fade(&self.pf, kind));
             } else if let Some(sm) = &self.result {
                 let codes = self.args.extras.play_codes(&self.mods);
                 let rank = crate::screens::rank_of(sm.accuracy, sm.miss, crate::scores::silver_mods(&codes));

@@ -124,6 +124,9 @@ pub struct Playfield {
     pub blinds: Option<osu_lazer::playfield::blinds::Blinds>,
     /// Stable fail: the objects' alpha multiplier while the music runs down (1 normally; see `App`'s stable fail sweep).
     pub fail_alpha: f32,
+    /// When the current pause (or stable fail slow-down) began, for the pause and fail screens' fade-in
+    /// (stamped and cleared by `frame::compose_with_loader` from the HUD's paused flag).
+    pub screen_opened: Option<std::time::Instant>,
 }
 
 impl Playfield {
@@ -179,12 +182,27 @@ impl Playfield {
         let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
         let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
         let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false, cinema: false, blinds: None, fail_alpha: 1.0 }
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false, cinema: false, blinds: None, fail_alpha: 1.0, screen_opened: None }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.
     pub fn slider_id_base(&self) -> u64 {
         self.slider_id_base
+    }
+
+    /// An object colour greyed for stable's fail run-down: while `fail_alpha` runs 1 to 0 over the slow-down
+    /// the notes also lose colour, their saturation reaching 0.55 at the stop. Measured from both recorded
+    /// fails (`docs/research/stable-fail-resume-timings.md`): a frozen slider body's excess chroma over the
+    /// background falls to about 0.80 of its luminance excess at 40 % of the run-down in both events, which
+    /// is this ramp; the objects' alpha fade (`fail_alpha`) runs beside it. Derived from `fail_alpha` so a
+    /// restart, which resets that to 1, restores full colour with it.
+    fn fail_colour(&self, c: Color) -> Color {
+        let sat = 0.55 + 0.45 * self.fail_alpha.clamp(0.0, 1.0);
+        if sat >= 0.999 {
+            return c;
+        }
+        let lum = (c[0] + c[1] + c[2]) / 3.0;
+        [lum + (c[0] - lum) * sat, lum + (c[1] - lum) * sat, lum + (c[2] - lum) * sat, c[3]]
     }
 
     /// The sliders of the map as jobs for [`crate::prewarm`]: each one's mesh id and path, in map order.
@@ -479,7 +497,7 @@ impl Playfield {
             let p = PieceArgs {
                 center,
                 scale: o.scale,
-                accent: it.colour,
+                accent: self.fail_colour(it.colour),
                 dim: look.dim,
                 alpha: look.alpha,
                 hidden: self.hidden_circle(o, t),
@@ -494,7 +512,7 @@ impl Playfield {
         let piece = CirclePiece {
             center,
             scale: o.scale,
-            accent: it.colour,
+            accent: self.fail_colour(it.colour),
             dim: look.dim,
             alpha: look.alpha,
             number: it.number,
@@ -518,10 +536,10 @@ impl Playfield {
         {
             crate::drawlog::object(if matches!(o.kind, HitObjectKind::Slider(_)) { "SliderHeadCircle" } else { "HitCircle" }, o.start_time);
             if let Some(l) = ctx.legacy {
-                l.approach_circle(scene, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha * self.fail_alpha });
+                l.approach_circle(scene, it.pos, o.scale, self.fail_colour(it.colour), Approach { scale: ap.scale, alpha: ap.alpha * self.fail_alpha });
                 return;
             }
-            skin::approach_circle(scene, ctx.assets, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha * self.fail_alpha });
+            skin::approach_circle(scene, ctx.assets, it.pos, o.scale, self.fail_colour(it.colour), Approach { scale: ap.scale, alpha: ap.alpha * self.fail_alpha });
         }
     }
 
@@ -549,6 +567,7 @@ impl Playfield {
         // lazer: OsuModTraceable.applySliderState: `AccentColour = accent.Opacity(0)` (no body), `BorderColour = accent` (the combo colour).
         let traceable = self.traceable_hides(i);
         let shake = self.shake_dx(i, t, ctx);
+        let fail_col = self.fail_colour(self.items[i].colour);
         let it = &mut self.items[i];
         // A shaking slider sends its path moved by the shake each frame; the frame after, the real path again.
         let cached = it.last_drawn.wrapping_add(1) == self.frame && shake.is_none() && !it.shaken;
@@ -569,14 +588,14 @@ impl Playfield {
                     vertices: visible_vertices(&it.points, &it.cum, a, b),
                 });
             }
-            l.slider_body(scene, SliderId(self.slider_id_base + i as u64), points, o.scale, it.colour, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32), traceable);
+            l.slider_body(scene, SliderId(self.slider_id_base + i as u64), points, o.scale, fail_col, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32), traceable);
             it.last_drawn = self.frame;
             return;
         }
-        let (mut border, mut body) = skin::slider_colors(it.colour, anim::dim_at(t, o.start_time));
+        let (mut border, mut body) = skin::slider_colors(fail_col, anim::dim_at(t, o.start_time));
         if traceable {
             let dim = anim::dim_at(t, o.start_time);
-            border = [it.colour[0] * dim, it.colour[1] * dim, it.colour[2] * dim, 1.0];
+            border = [fail_col[0] * dim, fail_col[1] * dim, fail_col[2] * dim, 1.0];
             body[3] = 0.0;
         }
         let radius = skin::slider_radius(o.scale);
@@ -686,7 +705,7 @@ impl Playfield {
                     if let Some((alpha, k)) = anim::tick_look_fate(t, appear, n.start_time, fate) {
                         let p = [n.position.x + stack.x + dx, n.position.y + stack.y];
                         let hd = if self.map.mods.hidden { hidden::tick_alpha(t, n.start_time, n.time_preempt) } else { 1.0 };
-                        skin::slider_tick(scene, p, scale, k, it.colour, alpha * out * hd);
+                        skin::slider_tick(scene, p, scale, k, self.fail_colour(it.colour), alpha * out * hd);
                     }
                 }
                 NestedKind::Repeat => {
@@ -702,7 +721,7 @@ impl Playfield {
             let piece = CirclePiece {
                 center: [it.pos[0] + dx, it.pos[1]],
                 scale,
-                accent: it.colour,
+                accent: self.fail_colour(it.colour),
                 dim: look.dim,
                 alpha: look.alpha * out * self.hidden_head(o, s, t),
                 number: it.number,
@@ -719,12 +738,12 @@ impl Playfield {
             Follow::Anim { scale, alpha } => Some((scale, alpha)).filter(|f| f.1 > 0.002),
         };
         if let Some((fs, fa)) = follow {
-            skin::follow_circle(scene, ball, scale, fs, it.colour, fa * out);
+            skin::follow_circle(scene, ball, scale, fs, self.fail_colour(it.colour), fa * out);
         }
         let ba = anim::ball_alpha(t, o.start_time, o.end_time) * out;
         if ba > 0.0 {
             let icon = anim::out_elastic_half(anim::progress(t, o.start_time, 200.0)) as f32;
-            skin::slider_ball(scene, ball, scale, it.colour, self.ball_angle(i, s, t, o), icon, ba);
+            skin::slider_ball(scene, ball, scale, self.fail_colour(it.colour), self.ball_angle(i, s, t, o), icon, ba);
         }
     }
 
@@ -780,7 +799,7 @@ impl Playfield {
         let head = self.circle_look(o, t, head_fate, self.head_fade_in(o, s)).filter(|_| !self.traceable_hides(i)).map(|look| PieceArgs {
             center: [it.pos[0] + dx, it.pos[1]],
             scale,
-            accent: it.colour,
+            accent: self.fail_colour(it.colour),
             dim: look.dim,
             alpha: look.alpha * self.hidden_head(o, s, t) * self.fail_alpha,
             hidden: self.hidden_head(o, s, t),
@@ -820,7 +839,7 @@ impl Playfield {
             // lazer: the ball and follow circle animations (SkinnableTextureAnimation) play from the slider's
             // `AnimationStartTime` = `StartTime - TimePreempt` (IAnimationTimeReference), not from its start time.
             crate::drawlog::object("Slider", o.start_time);
-            l.ball(scene, ball, scale, self.ball_angle(i, s, t, o), t - (o.start_time - o.time_preempt), s.velocity, it.colour, follow, out, t < o.end_time);
+            l.ball(scene, ball, scale, self.ball_angle(i, s, t, o), t - (o.start_time - o.time_preempt), s.velocity, self.fail_colour(it.colour), follow, out, t < o.end_time);
         }
     }
 
@@ -893,7 +912,7 @@ impl Playfield {
                 fade = 1.0 - anim::progress(t, m, dur) as f32;
             }
         }
-        let p = PieceArgs { center, scale: o.scale, accent: self.items[i].colour, dim, alpha, hidden, fade: fade * out, since_hit, number: None, kiai: self.kiai };
+        let p = PieceArgs { center, scale: o.scale, accent: self.fail_colour(self.items[i].colour), dim, alpha, hidden, fade: fade * out, since_hit, number: None, kiai: self.kiai };
         crate::drawlog::object(if is_repeat { "SliderRepeat" } else { "SliderTailCircle" }, start_time);
         l.circle(scene, &l.tail, &p);
     }
@@ -972,10 +991,10 @@ impl Playfield {
             {
                 crate::drawlog::object("SliderRepeat", n.start_time);
             }
-            l.reverse_arrow(scene, pos, o.scale, angle, t, appear, hit, s.span_duration, it.colour, dim, alpha * out);
+            l.reverse_arrow(scene, pos, o.scale, angle, t, appear, hit, s.span_duration, self.fail_colour(it.colour), dim, alpha * out);
             return;
         }
-        skin::reverse_arrow(scene, ctx.assets, pos, o.scale, angle, pulse, whole, it.colour, dim, alpha * out);
+        skin::reverse_arrow(scene, ctx.assets, pos, o.scale, angle, pulse, whole, self.fail_colour(it.colour), dim, alpha * out);
     }
 
     /// lazer: DrawableSliderRepeat.UpdateSnakingPosition, aim rotation. The curve is the visible part of
@@ -1052,7 +1071,7 @@ impl Playfield {
             // lazer: DrawableOsuJudgement.ApplyHitAnimations: the lighting is behind the judgement and only a hit lights.
             crate::drawlog::about(o.start_time);
             if kind != Judgement::Miss {
-                l.lighting(scene, pos, o.scale, self.items[i].colour, t - time);
+                l.lighting(scene, pos, o.scale, self.fail_colour(self.items[i].colour), t - time);
             }
             if let Some(set) = l.judgement_set(kind) {
                 l.judgement(scene, set, pos, o.scale, kind == Judgement::Miss, false, t - time, i as u32);
@@ -1081,7 +1100,7 @@ impl Playfield {
             if let Some(l) = ctx.legacy {
                 crate::drawlog::about(o.start_time);
                 if r.kind != Judgement::Miss {
-                    l.lighting(scene, pos, o.scale, self.items[i].colour, t - r.time_ms);
+                    l.lighting(scene, pos, o.scale, self.fail_colour(self.items[i].colour), t - r.time_ms);
                 }
                 if let Some(set) = l.judgement_set(r.kind) {
                     l.judgement(scene, set, pos, o.scale, r.kind == Judgement::Miss, false, t - r.time_ms, i as u32);
@@ -1259,6 +1278,25 @@ mod tests {
     fn map(codes: &str) -> PlayableBeatmap {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/catmull.osu");
         load_playable(&std::fs::read(p).expect("test map"), &Mods::from_codes(codes).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn fail_grey_runs_over_the_run_down() {
+        // Saturation 1 at the fail, 0.55 at the stop (the measured ramp), full colour again after a restart
+        // resets `fail_alpha` to 1.
+        let mut pf = Playfield::new(map("NM"));
+        let red: Color = [1.0, 0.0, 0.0, 1.0];
+        assert_eq!(pf.fail_colour(red), red);
+        pf.fail_alpha = 0.5;
+        let mid = pf.fail_colour(red);
+        assert!((mid[0] - (1.0 / 3.0 + (2.0 / 3.0) * 0.775)).abs() < 1e-6, "{mid:?}");
+        assert!((mid[1] - (1.0 / 3.0 - (1.0 / 3.0) * 0.775)).abs() < 1e-6, "{mid:?}");
+        assert_eq!(mid[3], 1.0, "alpha is the run-down's own fade, not the grey's");
+        pf.fail_alpha = 0.0;
+        let end = pf.fail_colour(red);
+        assert!((end[0] - (1.0 / 3.0 + (2.0 / 3.0) * 0.55)).abs() < 1e-6, "{end:?}");
+        pf.fail_alpha = 1.0;
+        assert_eq!(pf.fail_colour(red), red);
     }
 
     #[test]

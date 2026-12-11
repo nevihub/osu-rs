@@ -41,8 +41,12 @@ const SKIN_PICTURES: &[&str] = &[
     "ranking-graph",
     "ranking-maxcombo",
     "ranking-accuracy",
+    "pause-continue",
     "pause-retry",
+    "pause-back",
     "pause-replay",
+    "pause-overlay",
+    "fail-background",
     "selection-mod-nofail",
     "selection-mod-autoplay",
 ];

@@ -354,6 +354,15 @@ pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, ctx: &DrawCtx, lazer: Option<&mut LazerHud>, field: Option<&mut LazerField>, outgoing_loader: Option<&mut crate::lazer_flow::LoaderRun>, player: PlayerTransform) {
     scene.clear();
+    // The pause and fail screens' fade-in runs from the first paused frame (the stable fail sweep is
+    // paused from the fail itself, so its screen opens one slow-down later on the same stamp).
+    if info.paused {
+        if pf.screen_opened.is_none() {
+            pf.screen_opened = Some(Instant::now());
+        }
+    } else {
+        pf.screen_opened = None;
+    }
     // 100 % background dim: black behind everything. The renderer's clear colour is black for a play (no full-screen
     // quad is drawn for it, see `Renderer::set_clear_color`).
     scene.set_window_space(true);

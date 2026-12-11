@@ -1,7 +1,9 @@
 //! The pause, fail and results screens, laid out like osu! stable's (1920 x 1080 design, scaled and centred).
 //!
-//! Buttons are drawn here as stable's chamfered coloured bars; the skin's own pause pictures are not used because the
-//! user's skin has a very different (neon) pause design. Rank letters, judgement icons and mod icons come from the skin.
+//! Buttons are the skin's `pause-continue` / `pause-retry` / `pause-back` pictures when the skin provides them
+//! (drawn at stable's 1080 / 768 scale, centred on the button, as measured on `09-pause.png`); without them the
+//! chamfered coloured bars stable draws for its built-in skin stand in. Rank letters, judgement icons and mod
+//! icons come from the skin.
 
 use crate::input::Summary;
 use crate::skin::Judgement;
@@ -130,28 +132,69 @@ fn chamfered(scene: &mut Scene, r: Rect, cut: f32, stops: [Color; 3], lift: f32)
 }
 
 /// A chamfered button as stable draws it: a thin black edge round the colour.
-fn button(scene: &mut Scene, r: Rect, cut: f32, stops: [Color; 3], lift: f32, s: f32) {
-    chamfered(scene, r, cut, [[0.0, 0.0, 0.0, 1.0]; 3], 0.0);
+fn button(scene: &mut Scene, r: Rect, cut: f32, stops: [Color; 3], lift: f32, s: f32, fade: f32) {
+    chamfered(scene, r, cut, [[0.0, 0.0, 0.0, fade]; 3], 0.0);
     let e = 1.5 * s.max(0.6);
+    let stops = stops.map(|c| [c[0], c[1], c[2], c[3] * fade]);
     chamfered(scene, Rect { x: r.x + e, y: r.y + e, w: r.w - 2.0 * e, h: r.h - 2.0 * e }, (cut - e).max(0.0), stops, lift);
 }
 
-/// The pause screen (Continue, Retry, Back to Menu) or the fail screen (Retry, Back to Menu) over the frozen play.
+/// The skin picture of a pause or fail button, when the skin provides one.
+fn button_picture(c: Choice) -> &'static str {
+    match c {
+        Choice::Continue => "pause-continue",
+        Choice::Retry => "pause-retry",
+        Choice::Back => "pause-back",
+    }
+}
+
+/// How long the fail screen's dim and buttons take to fade in after the slow-down (real milliseconds).
+/// Measured from both recorded fails: the background sky pixel and the Retry button's colour both run
+/// linearly from undimmed to full over about 300 ms (see `docs/research/stable-fail-resume-timings.md`).
+pub const FAIL_SCREEN_FADE_MS: f64 = 300.0;
+/// How long the pause screen takes to fade in (real milliseconds). LEAD: no pause exists in the owner's
+/// recordings, so this reuses the results screen's measured fade-in ([`FADE_IN_MS`]) for the same overlay
+/// family; correct it when a stable pause is recorded.
+pub const PAUSE_SCREEN_FADE_MS: f64 = FADE_IN_MS;
+
+/// The pause screen (Continue, Retry, Back to Menu) or the fail screen (Retry, Back to Menu) over the frozen
+/// play, fully faded in. [`draw_pause_faded`] is the same screen part-way through its fade-in.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, hover: Option<usize>, fail_text: Option<&str>) {
+    draw_pause_faded(scene, ui, v, kind, hover, fail_text, 1.0);
+}
+
+/// [`draw_pause`] at fade-in progress `fade` (0 = the frozen play alone, 1 = the finished screen): the dim,
+/// the buttons and the lines all come up together, linearly, as stable's fail frames show.
 #[allow(clippy::too_many_arguments)]
 // shortcut: drawn the same under Presentation=Lazer and Stable (stable's look); upgrade when osu-lazer's PauseOverlay/FailOverlay is wired.
-pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, hover: Option<usize>, fail_text: Option<&str>) {
+pub fn draw_pause_faded(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, hover: Option<usize>, fail_text: Option<&str>, fade: f32) {
+    let fade = fade.clamp(0.0, 1.0);
+    let faded = |c: Color| [c[0], c[1], c[2], c[3] * fade];
     scene.set_window_space(true);
     ui.stable_look(Some(v.s * 1080.0 / 768.0));
-    scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, if kind == PauseKind::Fail { 0.80 } else { 0.72 }]);
+    scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, if kind == PauseKind::Fail { 0.80 } else { 0.72 } * fade]);
+    // The skin's full-window pause or fail picture, when it has one, over the dimmed play and under the buttons.
+    // shortcut: no capture has either element (the default skin has neither), so it covers the window under the
+    // dim; upgrade its place and strength when a skin with one is captured in stable.
+    let overlay = match kind {
+        PauseKind::Pause => ui.tex.get("pause-overlay"),
+        PauseKind::Fail => ui.tex.get("fail-background"),
+    };
+    if let Some(img) = overlay {
+        let (iw, ih) = (img.size[0], img.size[1]);
+        let k = (v.w / iw).max(v.h / ih);
+        scene.image(img.id, [v.w / 2.0, v.h / 2.0], [iw * k, ih * k], 0.0, [1.0, 1.0, 1.0, fade], Blend::Alpha);
+    }
     // The strip along the bottom (stable's "Visual Settings" bar, collapsed).
-    crisp(scene, [0.0, v.y(980.0)], [v.w, v.h - v.y(980.0)], [0.0, 0.0, 0.0, 0.85]);
+    crisp(scene, [0.0, v.y(980.0)], [v.w, v.h - v.y(980.0)], [0.0, 0.0, 0.0, 0.85 * fade]);
     // Measured on `09-pause.png`: the blue line is rows 979-985 of (0, 78, 155).
-    crisp(scene, [0.0, v.y(979.0)], [v.w, 7.0 * v.s], rgb8(0, 78, 155));
-    ui.text(scene, v.x(8.0), v.y(1012.0), 42.2 * v.s, rgb8(160, 205, 235), Align::Left, W::Bold, "Visual");
-    ui.text(scene, v.x(120.0), v.y(1044.0), 42.2 * v.s, WHITE, Align::Left, W::Bold, "Settings");
+    crisp(scene, [0.0, v.y(979.0)], [v.w, 7.0 * v.s], faded(rgb8(0, 78, 155)));
+    ui.text(scene, v.x(8.0), v.y(1012.0), 42.2 * v.s, faded(rgb8(160, 205, 235)), Align::Left, W::Bold, "Visual");
+    ui.text(scene, v.x(120.0), v.y(1044.0), 42.2 * v.s, faded(WHITE), Align::Left, W::Bold, "Settings");
     if let Some(t) = fail_text {
-        ui.text(scene, v.x(27.0), v.y(40.0), 34.0 * v.s, WHITE, Align::Left, W::Semi, t);
-        ui.text(scene, v.x(27.0), v.y(77.0), 34.0 * v.s, WHITE, Align::Left, W::Semi, "Press R to retry");
+        ui.text(scene, v.x(27.0), v.y(40.0), 34.0 * v.s, faded(WHITE), Align::Left, W::Semi, t);
+        ui.text(scene, v.x(27.0), v.y(77.0), 34.0 * v.s, faded(WHITE), Align::Left, W::Semi, "Press R to retry");
     }
     for (i, c) in kind.choices().iter().enumerate() {
         let mut r = button_rect(v, kind, i);
@@ -162,9 +205,17 @@ pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, h
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
             r = Rect { x: cx - r.w * k / 2.0, y: cy - r.h * k / 2.0, w: r.w * k, h: r.h * k };
         }
+        if let Some(img) = ui.tex.get(button_picture(*c)) {
+            // The skin's own button picture (label baked in), at stable's 1080 / 768 scale centred on the
+            // button: measured on `09-pause.png`, where the green ink lands x 695-1223, y 254-376.
+            let grow = if hot { 1.1 } else { 1.0 };
+            let (w, h) = (img.size[0] * SKIN_K * v.s * grow, img.size[1] * SKIN_K * v.s * grow);
+            scene.image(img.id, [r.x + r.w / 2.0, r.y + r.h / 2.0], [w, h], 0.0, [1.0, 1.0, 1.0, fade], Blend::Alpha);
+            continue;
+        }
         // No brightening on hover: the fail capture's hovered Back button has the plain button's colours (it only grows).
-        button(scene, r, 24.0 * v.s, colours(*c), 0.0, v.s);
-        ui.text(scene, r.x + r.w / 2.0, r.y + r.h / 2.0 - 2.5 * v.s, 62.0 * v.s * if hot { 1.1 } else { 1.0 }, WHITE, Align::Center, W::Light, label(*c));
+        button(scene, r, 24.0 * v.s, colours(*c), 0.0, v.s, fade);
+        ui.text(scene, r.x + r.w / 2.0, r.y + r.h / 2.0 - 2.5 * v.s, 62.0 * v.s * if hot { 1.1 } else { 1.0 }, faded(WHITE), Align::Center, W::Light, label(*c));
     }
     ui.stable_look(None);
     scene.set_window_space(false);
@@ -773,7 +824,10 @@ pub const FADE_OUT_AT_MS: f64 = 2950.0;
 pub const FADE_OUT_MS: f64 = 200.0;
 /// Black for this long, then the results screen opens.
 pub const BLACK_HOLD_MS: f64 = 140.0;
-pub const FADE_IN_MS: f64 = 400.0;
+/// The results screen's fade-in (real milliseconds): a linear ramp measured on the recorded results
+/// entrance (whole-frame brightness fits 445 ms, residuals within 0.01 of the ramp; the same fit reads
+/// the fade to black as 180 ms against the 200 ms above). See `docs/research/stable-fail-resume-timings.md`.
+pub const FADE_IN_MS: f64 = 450.0;
 /// The results screen opens this long after the last object ends.
 pub const RESULTS_OPEN_MS: f64 = FADE_OUT_AT_MS + FADE_OUT_MS + BLACK_HOLD_MS;
 
@@ -1053,7 +1107,8 @@ mod tests {
 
     #[test]
     fn transition_follows_the_recording() {
-        // Measured on stable's recording: black from 2.94 s to 3.29 s after the last object, results full at 3.7 s.
+        // Measured on stable's recording: black from 2.94 s to 3.29 s after the last object, results full at 3.74 s
+        // (fade-in 450 ms: the recorded entrance's brightness fits a 445 ms linear ramp).
         assert_eq!(black_after_end(-100.0), 0.0);
         assert_eq!(black_after_end(FADE_OUT_AT_MS), 0.0);
         assert!((black_after_end(FADE_OUT_AT_MS + 100.0) - 0.5).abs() < 1e-6);
@@ -1064,6 +1119,7 @@ mod tests {
         assert_eq!(black_after_end(RESULTS_OPEN_MS + FADE_IN_MS), 0.0);
         assert_eq!(black_after_end(60_000.0), 0.0);
         assert_eq!(RESULTS_OPEN_MS, 3290.0);
+        assert_eq!(FADE_IN_MS, 450.0);
         // At 2x the clock runs two map ms per real ms.
         assert_eq!(since_end_ms(11_000.0, 10_000.0, 2.0), 500.0);
     }

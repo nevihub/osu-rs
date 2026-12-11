@@ -15,6 +15,28 @@ fn stable_fail_factor_at(elapsed_ms: f64) -> f64 {
     (1.0 - elapsed_ms / STABLE_FAIL_SLOW_MS).clamp(0.0, 1.0)
 }
 
+/// The pause or fail screen's fade-in progress `elapsed_ms` after the pause began (for the fail, after the
+/// fail itself, so the run-down comes first). Linear in both: the fail's dim and buttons were measured
+/// linear over `FAIL_SCREEN_FADE_MS` in both recorded fails, and the pause reuses the results fade-in's
+/// measured ramp ([`crate::screens::PAUSE_SCREEN_FADE_MS`], a LEAD: no pause is recorded).
+fn stable_screen_fade_at(kind: crate::screens::PauseKind, elapsed_ms: f64) -> f32 {
+    let ms = match kind {
+        crate::screens::PauseKind::Fail => (elapsed_ms - STABLE_FAIL_SLOW_MS) / crate::screens::FAIL_SCREEN_FADE_MS,
+        crate::screens::PauseKind::Pause => elapsed_ms / crate::screens::PAUSE_SCREEN_FADE_MS,
+    };
+    ms.clamp(0.0, 1.0) as f32
+}
+
+/// The pause or fail screen's fade-in progress now: 1 until the first paused frame stamps the play
+/// (see `frame::compose_with_loader`), then the measured ramp up. A free function on the playfield so the
+/// frame's call can borrow the scene and the playfield at once.
+pub(super) fn screen_fade(pf: &Playfield, kind: crate::screens::PauseKind) -> f32 {
+    match pf.screen_opened {
+        Some(opened) => stable_screen_fade_at(kind, opened.elapsed().as_secs_f64() * 1000.0),
+        None => 1.0,
+    }
+}
+
 impl App {
     /// The play just failed under the stable look: start the run-down (`tick_stable_fail_sweep` ends it).
     pub(super) fn start_stable_fail_sweep(&mut self) {
@@ -76,5 +98,29 @@ mod tests {
         assert_eq!(stable_fail_factor_at(STABLE_FAIL_SLOW_MS * 3.0), 0.0);
         // The duration is the measured one: both recorded fails stop moving after about a second.
         assert_eq!(STABLE_FAIL_SLOW_MS, 1000.0);
+    }
+
+    #[test]
+    fn the_fail_screen_fades_in_over_the_measured_300_ms_after_the_slow_down() {
+        use crate::screens::PauseKind;
+        // Invisible through the run-down, then linear to full over the measured fade.
+        assert_eq!(stable_screen_fade_at(PauseKind::Fail, 0.0), 0.0);
+        assert_eq!(stable_screen_fade_at(PauseKind::Fail, STABLE_FAIL_SLOW_MS), 0.0);
+        assert_eq!(stable_screen_fade_at(PauseKind::Fail, STABLE_FAIL_SLOW_MS + 150.0), 0.5);
+        assert_eq!(stable_screen_fade_at(PauseKind::Fail, STABLE_FAIL_SLOW_MS + crate::screens::FAIL_SCREEN_FADE_MS), 1.0);
+        assert_eq!(stable_screen_fade_at(PauseKind::Fail, 60_000.0), 1.0);
+        assert_eq!(crate::screens::FAIL_SCREEN_FADE_MS, 300.0);
+    }
+
+    #[test]
+    fn the_pause_screen_fades_in_over_the_results_fade_in() {
+        use crate::screens::PauseKind;
+        assert_eq!(stable_screen_fade_at(PauseKind::Pause, 0.0), 0.0);
+        assert_eq!(stable_screen_fade_at(PauseKind::Pause, crate::screens::PAUSE_SCREEN_FADE_MS / 2.0), 0.5);
+        assert_eq!(stable_screen_fade_at(PauseKind::Pause, crate::screens::PAUSE_SCREEN_FADE_MS), 1.0);
+        assert_eq!(stable_screen_fade_at(PauseKind::Pause, 60_000.0), 1.0);
+        // The pause ramp is the results screen's measured fade-in.
+        assert_eq!(crate::screens::PAUSE_SCREEN_FADE_MS, crate::screens::FADE_IN_MS);
+        assert_eq!(crate::screens::FADE_IN_MS, 450.0);
     }
 }

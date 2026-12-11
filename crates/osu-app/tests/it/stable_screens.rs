@@ -56,11 +56,15 @@ fn backdrop() -> Vec<u8> {
 }
 
 fn render_pause(r: &mut Renderer, ui: &UiAssets, bg: Img, kind: PauseKind, hover: Option<usize>, fail_text: Option<&str>) -> RgbaImage {
+    render_pause_faded(r, ui, bg, kind, hover, fail_text, 1.0)
+}
+
+fn render_pause_faded(r: &mut Renderer, ui: &UiAssets, bg: Img, kind: PauseKind, hover: Option<usize>, fail_text: Option<&str>, fade: f32) -> RgbaImage {
     let v = View::new(W as f32, H as f32);
     let mut scene = Scene::new();
     scene.set_window_space(true);
     scene.image(bg.id, [960.0, 540.0], [W as f32, H as f32], 0.0, [1.0, 1.0, 1.0, 1.0], Blend::Alpha);
-    screens::draw_pause(&mut scene, ui, &v, kind, hover, fail_text);
+    screens::draw_pause_faded(&mut scene, ui, &v, kind, hover, fail_text, fade);
     r.render(&scene).expect("render");
     r.read_pixels().expect("pixels")
 }
@@ -543,6 +547,85 @@ fn stable_screens_against_stable_captures() {
     let rep = compare_results("results (drawn default)", &results_default, &load(&dir.join(FILES[2])), false);
     run("results-default", FILES[2], &results_default, rep, &mut over);
     assert!(over.is_empty(), "the stable screens drifted from the captures:\n{}", over.join("\n"));
+}
+
+/// The fail screen's fade-in (dim and buttons over the frozen play, measured at 300 ms in
+/// `docs/research/stable-fail-resume-timings.md`), the skin's button pictures against the drawn fallback, and
+/// the skin's full-window overlay picture when a skin has one.
+#[test]
+fn the_fail_fade_in_and_the_skin_button_pictures() {
+    let Some(dir) = captures() else {
+        eprintln!("SKIPPED: the captures of real stable are not there (.assets/stable-ref/09-pause.png, 13-fail-screen.png, 13-results.png, or OSU_RS_STABLE_CAPTURES)");
+        return;
+    };
+    let Some(skin) = stable_skin(&dir) else {
+        eprintln!("SKIPPED: the default skin copy is not there (.assets/stable-skin)");
+        return;
+    };
+    let Some(mut r) = pollster::block_on(Renderer::new_offscreen(W, H, RenderConfig::default())).ok() else {
+        eprintln!("SKIPPED: no GPU adapter for an offscreen render");
+        return;
+    };
+    // SAFETY: nothing else in this test's process reads the environment while it runs (nextest runs each test in its own process).
+    unsafe { std::env::set_var("OSU_RS_UI_SKIN", &skin) };
+    let ui = UiAssets::load(&mut r);
+    // The default skin ships the button pictures (the capture's buttons are they, ghost words and all).
+    for name in ["pause-continue", "pause-retry", "pause-back"] {
+        assert!(ui.tex.contains_key(name), "the default skin's {name} was not loaded");
+    }
+    let bg = Img { id: r.add_image(&backdrop(), W, H).expect("backdrop uploads"), size: [W as f32, H as f32] };
+    let at = |img: &RgbaImage, x: u32, y: u32| *img.get_pixel(x, y);
+    // At fade 0 the screen is the frozen play alone: every sampled pixel is the backdrop's.
+    let bd = RgbaImage::from_raw(W, H, backdrop()).expect("backdrop picture");
+    let zero = render_pause_faded(&mut r, &ui, bg, PauseKind::Fail, Some(1), Some("Failed at 0.0 s"), 0.0);
+    for &(x, y) in &[(100u32, 500u32), (760, 560), (960, 315), (40, 1030), (100, 60)] {
+        let (a, b) = (at(&zero, x, y), at(&bd, x, y));
+        assert!((0..3).all(|c| (a[c] as i32 - b[c] as i32).abs() <= 2), "at fade 0 pixel ({x},{y}) is {a:?}, the backdrop's is {b:?}");
+    }
+    // At fade 1 the faded entry point is exactly the plain screen.
+    let plain = render_pause(&mut r, &ui, bg, PauseKind::Fail, Some(1), Some("Failed at 0.0 s"));
+    let full = render_pause_faded(&mut r, &ui, bg, PauseKind::Fail, Some(1), Some("Failed at 0.0 s"), 1.0);
+    assert_eq!(plain.as_raw(), full.as_raw(), "fade 1 differs from the plain fail screen");
+    // Half-way through (150 ms of the measured 300 ms) the dim is half on and the buttons half faded over
+    // it: each pixel is half the finished screen over the half-dimmed backdrop (0.6 of the frozen play).
+    let half = render_pause_faded(&mut r, &ui, bg, PauseKind::Fail, Some(1), Some("Failed at 0.0 s"), 0.5);
+    // A background point carries only the dim: half on, it is 0.6 of the frozen play.
+    for c in 0..3 {
+        let (z, h) = (at(&zero, 100, 500)[c] as f32, at(&half, 100, 500)[c] as f32);
+        assert!((h - 0.6 * z).abs() <= 3.0, "at fade 0.5 the background channel {c} is {h}, 0.6 of the play is {}", 0.6 * z);
+    }
+    // A button point is the opaque finished button at half alpha over that half-dimmed play.
+    for &(x, y) in &[(760u32, 560u32), (760, 812)] {
+        let (z, h, f) = (at(&zero, x, y), at(&half, x, y), at(&full, x, y));
+        for c in 0..3 {
+            let expect = 0.5 * f[c] as f32 + 0.3 * z[c] as f32;
+            assert!((h[c] as f32 - expect).abs() <= 8.0, "at fade 0.5 pixel ({x},{y}) channel {c} is {}, half over the half-dim is {expect}", h[c]);
+        }
+    }
+    // Without the skin's pictures the drawn buttons stand in: same place and colours family, but the
+    // picture's own art (its baked-in label and ghost words) is gone.
+    let mut drawn = ui.clone();
+    for name in ["pause-continue", "pause-retry", "pause-back"] {
+        drawn.tex.remove(name);
+    }
+    let pause_pic = render_pause(&mut r, &ui, bg, PauseKind::Pause, None, None);
+    let pause_drawn = render_pause(&mut r, &drawn, bg, PauseKind::Pause, None, None);
+    let (md, _) = region_diff(&pause_pic, &pause_drawn, [700, 260, 1220, 380]);
+    assert!(md > 5.0, "the skin picture and the drawn button render alike (mean difference {md})");
+    let green = |p: &Rgba<u8>| is_green(p);
+    let (bp, bdr) = (bbox(&pause_pic, [600, 200, 1320, 450], &green), bbox(&pause_drawn, [600, 200, 1320, 450], &green));
+    assert!(bp.is_some() && bdr.is_some(), "no green button in the picture ({bp:?}) or drawn ({bdr:?}) render");
+    let (bp, bdr) = (bp.unwrap(), bdr.unwrap());
+    for e in 0..4 {
+        assert!((bp[e] as i32 - bdr[e] as i32).abs() <= 6, "button edge {e}: picture {bp:?} drawn {bdr:?}");
+    }
+    // A skin's pause-overlay picture, when it has one, covers the window over the dimmed play.
+    let red_id = r.add_image(&[255u8, 0, 0, 255].repeat(16), 4, 4).expect("overlay uploads");
+    let mut overlaid = ui.clone();
+    overlaid.tex.insert("pause-overlay", Img { id: red_id, size: [W as f32, H as f32] });
+    let pause_over = render_pause(&mut r, &overlaid, bg, PauseKind::Pause, None, None);
+    let p = at(&pause_over, 100, 500);
+    assert!(p[0] > p[1] + 30 && p[0] > p[2] + 30, "the overlay picture did not cover ({p:?})");
 }
 
 /// The planted faults: each change of a picture that the compare must catch. Runs on stable's own pictures as "ours" with the
