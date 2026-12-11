@@ -14,8 +14,9 @@
 //! (where the load started and the last jumps) so that a restart or a loop is instant. The file's compressed bytes
 //! stay in memory. One worker thread per buffer
 //!
-//! 1. decodes the track once from where the load starts to its end, keeping only the chunks the window wants, which
-//!    gives the exact length (`state.done`, [`MusicBuffer::is_complete`]); then
+//! 1. decodes the track once from where the load starts, keeping only the chunks the window wants: to the end of
+//!    the track, or — when the probe already proves the exact kept length ([`ProbeInfo::exact_frames`]) — only to
+//!    the window's end, finishing the load with that length (`state.done`, [`MusicBuffer::is_complete`]); then
 //! 2. follows the playhead: it frees chunks that left the window and decodes (seeking into the file) the chunks that
 //!    entered it, or that a seek asked for ([`MusicBuffer::prepare_seek`]).
 //!
@@ -129,6 +130,14 @@ impl StreamState {
         *self.error.lock().unwrap_or_else(|e| e.into_inner()) = error;
         self.done.store(true, Ordering::Release);
         self.ping();
+    }
+
+    /// Replaces the finished total with the one a decode that ran to the end of the track measured. Only the
+    /// worker calls this, when a probe-derived length (see `FirstRun::exact_total`) turns out wrong at the tail.
+    fn correct_total(&self, total: usize) {
+        if self.total_frames() != Some(total) {
+            self.total_frames.store(total, Ordering::Relaxed);
+        }
     }
 
     fn ping(&self) {
@@ -733,6 +742,7 @@ pub(crate) fn load_whole(bytes: &Bytes, plan: Plan, cancel: &dyn Fn() -> bool) -
         channels: meta.source_channels,
         delay: meta.encoder_delay_frames,
         frames: meta.container_frames,
+        exact_frames: None,
     };
     Ok(Loaded { buffer: buf, info })
 }
@@ -758,7 +768,7 @@ pub(crate) fn load_virtual(length_ms: f64, start_ms: f64, max_ms: Option<f64>, s
     let start_frame = (start_ms * f64::from(RATE) / 1000.0).round() as usize;
     buf.origin_frame.store(start_frame, Ordering::Release);
     buf.state.finish(frames, None);
-    let info = ProbeInfo { rate: RATE, channels: 2, delay: None, frames: Some(frames as u64) };
+    let info = ProbeInfo { rate: RATE, channels: 2, delay: None, frames: Some(frames as u64), exact_frames: Some(frames as u64) };
     Loaded { buffer: buf, info }
 }
 
@@ -770,19 +780,49 @@ struct FirstRun {
     /// Buffer frame 0 is wherever it lands (a stretch).
     origin_unknown: bool,
     max_ms: Option<f64>,
+    /// Stop the first decode once this buffer chunk is passed (`None`: decode to the end or `max_ms`). Only set
+    /// with `exact_total`, never past the head the caller waits for.
+    stop_chunk: Option<usize>,
+    /// Kept frames of the whole track in gapless coordinates, when the probe proves the count
+    /// ([`ProbeInfo::exact_frames`]); the length a stopped first decode finishes the load with.
+    exact_total: Option<usize>,
 }
 
-/// The worker of a windowed buffer: one decode from the load's start to the end of the track (it learns the length),
-/// then it follows the playhead until nobody else holds the buffer.
+/// The buffer-relative length of a load when the probe proved the track length (`exact_total`, in track frames):
+/// the stretch from the origin, bounded by `max_ms` the way `decode_into` bounds it. Only used when the first
+/// decode stopped at the window end, before the track's end was reached.
+fn exact_buffer_total(buf: &MusicBuffer, exact_total: usize, max_ms: Option<f64>) -> usize {
+    let mut total = exact_total.saturating_sub(buf.origin_frame());
+    if let Some(m) = max_ms {
+        total = total.min((m / 1000.0 * f64::from(buf.sample_rate())) as usize);
+    }
+    total
+}
+
+/// The worker of a windowed buffer: one decode from the load's start (to the end of the track, or only to the
+/// window's end when the probe proved the length, which then ends the load with that length), then it follows the
+/// playhead until nobody else holds the buffer.
 fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
     let nobody_else = || Arc::strong_count(&buf) <= 1;
 
     let mut w = ChunkWriter::new(&buf, if first.origin_unknown { None } else { Some(0) });
+    let mut stopped_early = false;
     let res = decode_into(&bytes, first.gapless, first.start_ms, first.max_ms, &nobody_else, &mut |at, frames| {
         w.write(at, frames);
+        // Stop once the kept window (and the head the caller waits for) is decoded: the rest of the track is the
+        // follow loop's, made on demand. The partly filled chunk past the stop is dropped by `finish(false)`.
+        if first.stop_chunk.is_some_and(|s| w.next_chunk() > s) {
+            stopped_early = true;
+            return false;
+        }
         true
     });
     match res {
+        Ok(_) if stopped_early => {
+            w.finish(false);
+            let total = exact_buffer_total(&buf, first.exact_total.expect("a stop only with a proven length"), first.max_ms);
+            buf.state.finish(total, None);
+        }
         Ok(_) => {
             let total = w.finish(true);
             buf.state.finish(total, None);
@@ -840,9 +880,23 @@ fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
         });
         match res {
             Ok(_) => {
-                w.finish(!stopped);
+                let reached = w.finish(!stopped);
+                // A decode that ran to the end of the track measured the length: if the load finished on a
+                // probe-derived length, this corrects it at the tail (whole tracks only: a stretch's decode past
+                // its bound says nothing about the stretch).
+                if !stopped && first.max_ms.is_none() && !first.origin_unknown {
+                    buf.state.correct_total(reached);
+                }
             }
             Err(e) => {
+                // A chunk past the end of the track: the finished length overestimated it (a probe count).
+                // The tail past the real end is silence; that is not a decode failure worth poisoning the load.
+                // The worker lives on: a later seek back into real audio must still be filled.
+                if e.to_string().contains("beyond the end") {
+                    drop(w);
+                    buf.state.nap(50);
+                    continue;
+                }
                 if !nobody_else() {
                     *buf.state.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.to_string());
                 }
@@ -859,9 +913,10 @@ fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
 }
 
 /// Starts the worker of a windowed buffer and returns when the head (`head_ms` of audio from the start, rounded up to
-/// whole chunks) is ready. The worker decodes the track once to the end (or `max_ms`), keeping what the window
-/// wants, ends the load as complete (the length is then exact), and goes on following the playhead. It stops by
-/// itself when nobody else holds the buffer.
+/// whole chunks) is ready. The worker decodes the track once from the start (or `max_ms`), keeping what the window
+/// wants — to the end of the track, or only to the window's end (never before the head) when the probe proves the
+/// exact length — ends the load as complete (the length is then exact), and goes on following the playhead. It stops
+/// by itself when nobody else holds the buffer.
 ///
 /// - `start_ms == None`: the decode starts at the first frame.
 /// - A start deeper in a track (`stretch == false`): the decode seeks to the chunk that holds it; the chunks before
@@ -902,14 +957,32 @@ pub(crate) fn load_streaming(
         (false, _) if !seekable => None,
         (false, c) => Some((c * cf) as f64 * 1000.0 / rate),
     };
-    let run = FirstRun { gapless: plan.gapless, start_ms: first_start, origin_unknown: stretch && wanted.is_some(), max_ms: plan.max_ms };
+    // When the probe proves the kept length (gapless coordinates only) and the window is finite, the first decode
+    // stops at the end of what the window keeps — plus the head this call waits for, never less — and finishes the
+    // load with the proven length; the follow loop makes the rest on demand. Without a proven length (an untagged
+    // MP3, a container that says nothing) the first decode runs to the end and learns it, as before.
+    let exact_total = if plan.gapless { info.exact_frames.map(|f| f as usize) } else { None };
+    let end_frame = start_frame + (head_ms.max(0.0) / 1000.0 * rate).ceil() as usize;
+    // A bounded stretch (a preview) keeps its full first decode: only that measures a file that ends before
+    // its header says, and no later run corrects a stretch's length.
+    let stop_chunk = (exact_total.is_some() && cfg.ahead_ms.is_finite() && plan.max_ms.is_none()).then(|| {
+        let window_hi = first_chunk.saturating_add(chunks_of(cfg.ahead_ms, info.rate, plan.shift));
+        window_hi.max(end_frame >> plan.shift)
+    });
+    let run = FirstRun {
+        gapless: plan.gapless,
+        start_ms: first_start,
+        origin_unknown: stretch && wanted.is_some(),
+        max_ms: plan.max_ms,
+        stop_chunk,
+        exact_total,
+    };
     let (wbuf, wbytes) = (Arc::clone(&buf), bytes.clone());
     std::thread::Builder::new()
         .name("osu-audio-decode".into())
         .spawn(move || window_worker(wbuf, wbytes, run))
         .map_err(|e| AudioError::Decode(format!("cannot start the decode thread: {e}")))?;
 
-    let end_frame = start_frame + (head_ms.max(0.0) / 1000.0 * rate).ceil() as usize;
     buf.wait_chunks(first_chunk..(end_frame >> plan.shift) + 1, cancel)?;
     Ok(Loaded { buffer: buf, info })
 }
@@ -1019,6 +1092,21 @@ mod tests {
                 let first = first.unwrap();
                 assert_eq!(first, start_frame, "{name}: lands on the wanted frame");
                 assert_eq!(got, full[first * 2..], "{name}: from {start_frame}");
+            }
+        }
+    }
+
+    #[test]
+    fn probe_exact_frames_match_the_gapless_decode_where_claimed() {
+        // The window stop trusts this count: wherever the probe claims an exact length, a full gapless decode must
+        // keep exactly that many frames. (An MP3 without a LAME tag claims nothing: its count misses the decoder
+        // delay and the trailing padding.)
+        for (name, bytes) in files() {
+            let b = Bytes::new(bytes);
+            let p = probe_info(&b).unwrap();
+            if let Some(exact) = p.exact_frames {
+                let full = decode_audio_bytes(b.as_ref().to_vec(), true).unwrap();
+                assert_eq!(exact as usize, full.frames, "{name}: the probe's exact count is the gapless decode's");
             }
         }
     }
@@ -1189,6 +1277,37 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// After a first decode that stopped at the window's end (the files whose probe proves the length), the load is
+    /// already complete with the exact length, and seeking anywhere — far jump,
+    /// near the end, back to the front — still arrives bit for bit. Files without a proven length take the old
+    /// full first decode and must behave the same.
+    #[test]
+    fn seek_after_a_shorter_first_decode_matches_the_full_decode() {
+        for (name, bytes) in files() {
+            let full = full_bits(&bytes, true);
+            let frames = full.len() / 2;
+            let b = Bytes::new(bytes);
+            let probed = probe_info(&b).unwrap();
+            let rate = probed.rate;
+            let l = load_streaming(&b, window_plan(true, None, rate), false, 50.0, &|| false).unwrap();
+            let buf = &l.buffer;
+            let t = Instant::now();
+            while !buf.state.is_done() {
+                assert!(t.elapsed() < Duration::from_secs(20), "{name}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(buf.state.total_frames(), Some(frames), "{name}: the load ends with the exact length");
+            // Whether the far end is still undecoded here is not asserted: in these one-second files the pins
+            // reach the end, so the follow loop may have made it already (it had on Windows, not on Linux).
+            for target in [frames - 100, frames / 2, 0, frames / 3 + 7, frames - 20] {
+                seek_to(buf, target);
+                settle(buf);
+                let w = buf.window.as_ref().unwrap();
+                assert_frames_equal(buf, &full, target.saturating_sub(w.behind << SHIFT), target + (w.ahead << SHIFT), &format!("{name} seek to {target} after the shorter first decode"));
             }
         }
     }
@@ -1430,6 +1549,38 @@ mod tests {
         settle(&l.buffer);
         println!("phase 4: after a far seek ({} chunks)", l.buffer.resident_chunks());
         nap();
+    }
+
+    /// Measurement for the windowed first decode: on a long track, how long the load's head takes and how long until
+    /// the worker's first decode is over (`state.done`), with how much it holds. `OSU_MEASURE_TRACK` is one audio file.
+    /// `cargo nextest run --profile fasttest -p osu-audio measure_first_decode -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement: needs OSU_MEASURE_TRACK"]
+    fn measure_first_decode_window_stop() {
+        let path = std::env::var("OSU_MEASURE_TRACK").expect("OSU_MEASURE_TRACK");
+        let raw = std::fs::read(&path).unwrap();
+        let bytes = Bytes::new(raw);
+        let rate = probe_info(&bytes).unwrap().rate;
+        let plan = Plan { gapless: true, start_ms: None, max_ms: None, shift: WINDOW_SHIFT, window: Some(WindowCfg::PLAY) };
+        let t = Instant::now();
+        let l = load_streaming(&bytes, plan, false, 1_000.0, &|| false).unwrap();
+        let head = t.elapsed();
+        while !l.buffer.state.is_done() {
+            assert!(t.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let done = t.elapsed();
+        let buf = &l.buffer;
+        let total = buf.state.total_frames().unwrap();
+        println!("MEASURE {path}: rate={rate} head={head:?} first_decode_done={done:?} total_frames={total} ({:.1} s) resident_chunks={} chunk_frames={}", total as f64 / f64::from(rate), buf.resident_chunks(), buf.chunk_frames());
+        // A far seek after the shorter first decode: the target must arrive, bit for bit.
+        let full = full_bits(bytes.as_ref(), true);
+        assert_eq!(total, full.len() / 2);
+        let far = total * 3 / 4;
+        seek_to(buf, far);
+        settle(buf);
+        assert_frames_equal(buf, &full, far.saturating_sub(2), far + buf.chunk_frames(), "measure far seek");
+        println!("MEASURE {path}: far seek to {far} settled, resident_chunks={}", buf.resident_chunks());
     }
 
     fn wait_done_only(buf: &MusicBuffer) {

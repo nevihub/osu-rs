@@ -94,6 +94,11 @@ pub(crate) struct ProbeInfo {
     pub delay: Option<u32>,
     /// Frames the container says the track has, when it says.
     pub frames: Option<u64>,
+    /// Kept frames of a gapless decode, when the container itself proves the count: an MP3 whose LAME tag gives
+    /// symphonia the delay and padding to subtract from the Xing total (its `num_frames` is then already the
+    /// trimmed count), or any other format whose `num_frames` is the sample count (WAV data, Vorbis granule). An
+    /// MP3 without a LAME tag leaves the decoder delay and trailing padding unknown, so its count is not exact.
+    pub exact_frames: Option<u64>,
 }
 
 /// Opens `bytes` and reads the track's parameters; no packet is decoded.
@@ -112,11 +117,15 @@ pub(crate) fn probe_info(bytes: &Bytes) -> Result<ProbeInfo, AudioError> {
         .as_ref()
         .and_then(|cp| cp.audio())
         .ok_or_else(|| AudioError::Decode("missing audio codec parameters".into()))?;
+    // symphonia's MP3 demuxer subtracts the LAME delay+padding from the Xing frame total only when a LAME tag is
+    // present (then `track.delay` is set); without one `num_frames` still counts the delay and padding frames.
+    let exact_frames = if params.codec == CODEC_ID_MP3 && track.delay.is_none() { None } else { track.num_frames };
     Ok(ProbeInfo {
         rate: params.sample_rate.unwrap_or(0),
         channels: params.channels.as_ref().map_or(0, |c| c.count() as u16).max(1),
         delay: track.delay,
         frames: track.num_frames,
+        exact_frames,
     })
 }
 

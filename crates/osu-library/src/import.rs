@@ -1,9 +1,12 @@
 //! `.osz` unpacking and scanning of the songs folder.
 
+use crate::cache::{In, Out, checked_body, many};
 use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 /// Renames the unpacked temp folder into place; when the rename fails the temp folder is
 /// removed first, so a failed import leaves no `.import-<pid>-<name>` folder behind.
@@ -256,8 +259,8 @@ fn unpack_with(
     Ok(())
 }
 
-/// Every sub-folder of `songs_dir` that holds at least one osu!standard difficulty.
-pub(crate) fn scan_songs_dir(songs_dir: &Path) -> Result<Vec<BeatmapSet>, LibraryError> {
+/// The set folders of `songs_dir` (sub-folders not starting with `.`), sorted. A missing folder is empty.
+fn list_set_dirs(songs_dir: &Path) -> Result<Vec<PathBuf>, LibraryError> {
     let rd = match fs::read_dir(songs_dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -270,13 +273,267 @@ pub(crate) fn scan_songs_dir(songs_dir: &Path) -> Result<Vec<BeatmapSet>, Librar
         .map(|e| e.path())
         .collect();
     dirs.sort();
+    Ok(dirs)
+}
+
+/// Every sub-folder of `songs_dir` that holds at least one osu!standard difficulty.
+pub(crate) fn scan_songs_dir(songs_dir: &Path) -> Result<Vec<BeatmapSet>, LibraryError> {
     let mut sets = Vec::new();
-    for d in dirs {
+    for d in list_set_dirs(songs_dir)? {
         if let Some(s) = scan_set_dir(&d)? {
             sets.push(s);
         }
     }
     Ok(sets)
+}
+
+// ---- the imported-songs cache ----
+//
+// Reading and MD5-hashing every `.osu` file on every start-up gated the first frame once the songs folder held
+// thousands of sets. The scan result is kept in a binary cache file (`imported-index-v1.bin` in the cache folder,
+// next to the lazer and stable caches), keyed per set folder by its file list and by each `.osu` file's size and
+// modified time — the same stamp the stable cache uses, because saving a `.osu` in place does not change its
+// folder's time. A folder whose list and stamps still match is not read again; a new, changed or removed folder is
+// rescanned (or dropped). A damaged cache file fails its checksum and is ignored and rewritten, never an error;
+// writing is best effort, like the lazer cache.
+
+const IMPORTED_MAGIC: &[u8; 8] = b"OSRSIMP\0";
+const IMPORTED_VERSION: u32 = 1;
+const IMPORTED_END: u64 = 0x4F53_5253_494D_5021;
+
+/// The cache file inside `cache_dir`.
+fn imported_cache_file(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("imported-index-v1.bin")
+}
+
+fn mtime_ns(m: &fs::Metadata) -> u64 {
+    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos().min(u128::from(u64::MAX)) as u64)
+}
+
+/// What was read from one set folder, stamped by its file list and its `.osu` files' size and modified time.
+#[derive(Debug, Clone, PartialEq)]
+struct ImportedRec {
+    /// Folder name inside the songs folder.
+    dir_name: String,
+    /// Every file of the folder (relative, `/` separated), sorted: an added or removed file changes this.
+    names: Vec<String>,
+    /// (file name, size, modified time in ns) of each `.osu` file directly in the folder, in name order.
+    stamps: Vec<(String, u64, u64)>,
+    title: String,
+    artist: String,
+    creator: String,
+    tags: String,
+    song_source: String,
+    online_id: Option<u64>,
+    /// osu!standard difficulties only (empty for a folder without any).
+    diffs: Vec<Difficulty>,
+}
+
+impl ImportedRec {
+    /// The folder as a set; `None` when it has no osu!standard difficulty.
+    fn to_set(&self, dir: &Path) -> Option<BeatmapSet> {
+        if self.diffs.is_empty() {
+            return None;
+        }
+        Some(BeatmapSet {
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            creator: self.creator.clone(),
+            online_id: self.online_id,
+            date_added_ms: None,
+            source: Source::Imported,
+            tags: self.tags.clone(),
+            song_source: self.song_source.clone(),
+            user_tags: Vec::new(),
+            difficulties: self.diffs.clone(),
+            files: SetFiles::Dir { dir: dir.to_path_buf(), names: self.names.clone() },
+        })
+    }
+}
+
+/// Size and modified time of each `.osu` file named in `names` (already sorted), or `None` when one cannot be
+/// stated (the caller then treats the folder as changed, exactly as a stamp mismatch does).
+fn osu_stamps(dir: &Path, names: &[String]) -> Option<Vec<(String, u64, u64)>> {
+    let mut v = Vec::new();
+    for n in names.iter().filter(|n| !n.contains('/') && n.to_lowercase().ends_with(".osu")) {
+        let m = fs::metadata(dir.join(n)).ok()?;
+        v.push((n.clone(), m.len(), mtime_ns(&m)));
+    }
+    Some(v)
+}
+
+/// [`scan_songs_dir`] with the parsed result reused from the cache file in `cache_dir` where a folder is unchanged
+/// (see the section comment). `cache_dir` `None` is a plain scan. Cache read and write failures never fail the
+/// scan: only an unreadable songs folder does, as before.
+pub(crate) fn scan_songs_dir_cached(songs_dir: &Path, cache_dir: Option<&Path>) -> Result<Vec<BeatmapSet>, LibraryError> {
+    let Some(cache_dir) = cache_dir else {
+        return scan_songs_dir(songs_dir);
+    };
+    let dirs = list_set_dirs(songs_dir)?;
+    let (cached, mut dirty) = match read_imported_cache(cache_dir, songs_dir) {
+        Some(recs) => (recs.into_iter().map(|r| (r.dir_name.clone(), r)).collect::<HashMap<_, _>>(), false),
+        None => (HashMap::new(), true),
+    };
+    let mut recs: Vec<ImportedRec> = Vec::with_capacity(dirs.len());
+    let mut sets = Vec::new();
+    for dir in &dirs {
+        let dir_name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut names = Vec::new();
+        list_files(dir, dir, &mut names)?;
+        names.sort();
+        let stamps = osu_stamps(dir, &names);
+        if let (Some(rec), Some(st)) = (cached.get(&dir_name), &stamps)
+            && rec.names == names
+            && rec.stamps == *st
+        {
+            if let Some(s) = rec.to_set(dir) {
+                sets.push(s);
+            }
+            recs.push(rec.clone());
+            continue;
+        }
+        // New, changed, or unstamped: read the folder as a plain scan does, and remember what was read.
+        dirty = true;
+        match scan_set_dir(dir)? {
+            Some(set) => {
+                let SetFiles::Dir { names: set_names, .. } = &set.files else { unreachable!("scan_set_dir makes Dir sets") };
+                if let Some(st) = &stamps {
+                    recs.push(ImportedRec {
+                        dir_name: dir_name.clone(),
+                        names: set_names.clone(),
+                        stamps: st.clone(),
+                        title: set.title.clone(),
+                        artist: set.artist.clone(),
+                        creator: set.creator.clone(),
+                        tags: set.tags.clone(),
+                        song_source: set.song_source.clone(),
+                        online_id: set.online_id,
+                        diffs: set.difficulties.clone(),
+                    });
+                }
+                sets.push(set);
+            }
+            None => {
+                if let Some(st) = &stamps {
+                    recs.push(ImportedRec { dir_name: dir_name.clone(), names, stamps: st.clone(), title: String::new(), artist: String::new(), creator: String::new(), tags: String::new(), song_source: String::new(), online_id: None, diffs: Vec::new() });
+                }
+            }
+        }
+    }
+    // A cached folder that is no longer there changes the file too.
+    if cached.len() != recs.len() {
+        dirty = true;
+    }
+    // No set folders, no cache file: an empty scan costs nothing to repeat, and not writing keeps a lazer-only
+    // library's cache folder to the one file it had.
+    if dirty && !recs.is_empty() {
+        write_imported_cache(cache_dir, songs_dir, &recs);
+    }
+    Ok(sets)
+}
+
+fn encode_imported(songs_dir: &Path, recs: &[ImportedRec]) -> Vec<u8> {
+    let mut o = Out(Vec::with_capacity(recs.len() * 300 + 4096));
+    o.0.extend_from_slice(IMPORTED_MAGIC);
+    o.u32(IMPORTED_VERSION);
+    o.str(&songs_dir.to_string_lossy());
+    o.u32(recs.len() as u32);
+    for r in recs {
+        o.str(&r.dir_name);
+        o.u32(r.names.len() as u32);
+        for n in &r.names {
+            o.str(n);
+        }
+        o.u32(r.stamps.len() as u32);
+        for (name, len, mtime) in &r.stamps {
+            o.str(name);
+            o.u64(*len);
+            o.u64(*mtime);
+        }
+        o.str(&r.title);
+        o.str(&r.artist);
+        o.str(&r.creator);
+        o.str(&r.tags);
+        o.str(&r.song_source);
+        o.opt(r.online_id, Out::u64);
+        o.u32(r.diffs.len() as u32);
+        for d in &r.diffs {
+            o.str(&d.name);
+            o.str(&d.audio_file);
+            o.str(&d.background_file);
+            o.f64(d.length_ms);
+            o.f64(d.bpm);
+            o.opt(d.md5.as_deref(), Out::str);
+            o.opt(d.preview_time_ms, Out::i64);
+            o.f32(d.approach_rate);
+            o.f32(d.circle_size);
+            o.f32(d.overall_difficulty);
+            o.f32(d.drain_rate);
+            o.str(&d.osu_ref);
+        }
+    }
+    o.finish(IMPORTED_END)
+}
+
+fn decode_imported(b: &[u8], songs_dir: &Path) -> Option<Vec<ImportedRec>> {
+    let mut i = In { b: checked_body(b, IMPORTED_END)?, at: 0 };
+    if i.take(8)? != IMPORTED_MAGIC || i.u32()? != IMPORTED_VERSION || Path::new(&i.str()?) != songs_dir {
+        return None;
+    }
+    let recs = many(&mut i, 30, |i| {
+        let dir_name = i.str()?;
+        let names = many(i, 4, |i| i.str())?;
+        let stamps = many(i, 20, |i| Some((i.str()?, i.u64()?, i.u64()?)))?;
+        let title = i.str()?;
+        let artist = i.str()?;
+        let creator = i.str()?;
+        let tags = i.str()?;
+        let song_source = i.str()?;
+        let online_id = i.opt(|i| i.u64())?;
+        let diffs = many(i, 30, |i| {
+            Some(Difficulty {
+                name: i.str()?,
+                audio_file: i.str()?,
+                background_file: i.str()?,
+                length_ms: i.f64()?,
+                bpm: i.f64()?,
+                star_rating: None,
+                md5: i.opt(|i| i.str())?,
+                last_played_ms: None,
+                preview_time_ms: i.opt(|i| i.i64())?,
+                approach_rate: i.f32()?,
+                circle_size: i.f32()?,
+                overall_difficulty: i.f32()?,
+                drain_rate: i.f32()?,
+                osu_ref: i.str()?,
+            })
+        })?;
+        Some(ImportedRec { dir_name, names, stamps, title, artist, creator, tags, song_source, online_id, diffs })
+    })?;
+    (i.at == i.b.len()).then_some(recs)
+}
+
+/// The records of the cache file for `songs_dir`; `None` without a usable cache (missing, for another folder, or
+/// damaged), which the caller treats as a cold scan.
+fn read_imported_cache(cache_dir: &Path, songs_dir: &Path) -> Option<Vec<ImportedRec>> {
+    decode_imported(&fs::read(imported_cache_file(cache_dir)).ok()?, songs_dir)
+}
+
+/// Writes the cache (atomically, best effort): a folder that cannot be written only costs the speed-up.
+fn write_imported_cache(cache_dir: &Path, songs_dir: &Path, recs: &[ImportedRec]) -> bool {
+    if fs::create_dir_all(cache_dir).is_err() {
+        return false;
+    }
+    let file = imported_cache_file(cache_dir);
+    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+    if fs::write(&tmp, encode_imported(songs_dir, recs)).is_err() {
+        return false;
+    }
+    if fs::rename(&tmp, &file).is_err() {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    true
 }
 
 fn list_files(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), LibraryError> {
@@ -484,5 +741,110 @@ mod tests {
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].difficulties.len(), 1, "only the real difficulty lists");
         assert_eq!(sets[0].difficulties[0].name, "Easy");
+    }
+
+    /// Measurement for the imported-songs cache: a temp songs folder with a few thousand generated `.osu` files,
+    /// opened cold (no cache file) and warm (the cache the cold open wrote). Set `OSU_MEASURE_SETS` to change the
+    /// set count (default 1500 sets x 4 difficulties).
+    /// `cargo nextest run --profile fasttest -p osu-library measure_imported_scan -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement: generates thousands of .osu files"]
+    fn measure_imported_scan_cold_and_warm() {
+        let n_sets: usize = std::env::var("OSU_MEASURE_SETS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
+        let dir = tempfile::tempdir().unwrap();
+        let songs = dir.path().join("songs");
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&songs).unwrap();
+        let mut body = String::from("osu file format v14\n\n[General]\nAudioFilename: audio.mp3\nMode: 0\n\n[Metadata]\nTitle:Song {} Artist:Artist {} Creator:Creator Version:{name}\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\n\n[TimingPoints]\n0,500,4,2,1,100,1,0\n\n[HitObjects]\n");
+        body.push_str(&"256,192,1000,1,0,0:0:0:0:\n".repeat(150));
+        for s in 0..n_sets {
+            let set = songs.join(format!("set {s}"));
+            fs::create_dir_all(&set).unwrap();
+            for d in ["Easy", "Normal", "Hard", "Insane"] {
+                fs::write(set.join(format!("song ({d}).osu")), body.replace("{}", &s.to_string()).replace("{name}", d)).unwrap();
+            }
+            fs::write(set.join("audio.mp3"), b"not audio").unwrap();
+        }
+        let t = std::time::Instant::now();
+        let cold = crate::Library::open_with_cache(None, &songs, Some(&cache)).unwrap();
+        let cold_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let t = std::time::Instant::now();
+        let warm = crate::Library::open_with_cache(None, &songs, Some(&cache)).unwrap();
+        let warm_ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(cold.sets().len(), n_sets);
+        assert_eq!(warm.sets(), cold.sets());
+        println!("MEASURE imported scan: {n_sets} sets x 4 .osu files: cold {cold_ms:.1} ms, warm {warm_ms:.1} ms");
+    }
+
+    fn write_set(songs: &Path, dir_name: &str, title: &str, version: &str) -> PathBuf {
+        let set = songs.join(dir_name);
+        fs::create_dir_all(&set).unwrap();
+        fs::write(
+            set.join("song (Hard).osu"),
+            format!("osu file format v14\n\n[General]\nAudioFilename: audio.mp3\nMode: 0\n\n[Metadata]\nTitle:{title}\nArtist:A\nCreator:C\nVersion:{version}\n\n[HitObjects]\n256,192,1000,1,0\n"),
+        )
+        .unwrap();
+        fs::write(set.join("audio.mp3"), b"not audio").unwrap();
+        set
+    }
+
+    fn open_imported(songs: &Path, cache: &Path) -> Vec<BeatmapSet> {
+        crate::Library::open_with_cache(None, songs, Some(cache)).unwrap().sets().to_vec()
+    }
+
+    #[test]
+    fn imported_cache_hit_miss_after_edit_and_damaged_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let songs = dir.path().join("songs");
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&songs).unwrap();
+        let set = write_set(&songs, "set one", "Alpha", "Hard");
+        let osu_path = set.join("song (Hard).osu");
+
+        // Cold open scans and writes the cache; the warm open is the same library.
+        let cold = open_imported(&songs, &cache);
+        assert_eq!(cold.len(), 1);
+        assert_eq!(cold[0].title, "Alpha");
+        assert!(imported_cache_file(&cache).is_file(), "the cold open wrote the cache");
+        assert_eq!(open_imported(&songs, &cache), cold);
+
+        // A cache hit does not re-read the file: same-size garbage with the original modified time still lists the
+        // cached title and md5.
+        let meta = fs::metadata(&osu_path).unwrap();
+        let (len, modified) = (meta.len(), meta.modified().unwrap());
+        fs::write(&osu_path, vec![b'x'; len as usize]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&osu_path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let hit = open_imported(&songs, &cache);
+        assert_eq!(hit, cold, "an unchanged stamp (path, size, modified time) is a cache hit");
+
+        // Editing the file (size changes) is picked up again.
+        fs::write(
+            &osu_path,
+            "osu file format v14\n\n[General]\nAudioFilename: audio.mp3\nMode: 0\n\n[Metadata]\nTitle:Beta!\nArtist:A\nCreator:C\nVersion:Hard\n\n[HitObjects]\n256,192,1000,1,0\n",
+        )
+        .unwrap();
+        let edited = open_imported(&songs, &cache);
+        assert_eq!(edited[0].title, "Beta!", "an edited .osu is rescanned");
+        assert_ne!(edited[0].difficulties[0].md5, cold[0].difficulties[0].md5);
+
+        // An added set folder appears, a removed one goes away.
+        write_set(&songs, "set two", "Gamma", "Insane");
+        let grown = open_imported(&songs, &cache);
+        assert_eq!(grown.len(), 2, "the added set is listed: {:?}", grown.iter().map(|s| &s.title).collect::<Vec<_>>());
+        fs::remove_dir_all(songs.join("set one")).unwrap();
+        let shrunk = open_imported(&songs, &cache);
+        assert_eq!(shrunk.len(), 1);
+        assert_eq!(shrunk[0].title, "Gamma");
+
+        // A damaged cache file is ignored and rebuilt, never an error.
+        fs::write(imported_cache_file(&cache), b"not a cache file at all").unwrap();
+        let rebuilt = open_imported(&songs, &cache);
+        assert_eq!(rebuilt, shrunk);
+        assert_eq!(open_imported(&songs, &cache), shrunk, "the rebuilt cache serves the next open");
     }
 }

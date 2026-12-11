@@ -336,7 +336,7 @@ impl Library {
         }
         trace_lap("library: lazer part (cache or realm parse)", &mut trace_t);
         import::sweep_stale_import_dirs(songs_dir);
-        sets.extend(import::scan_songs_dir(songs_dir)?);
+        sets.extend(import::scan_songs_dir_cached(songs_dir, cache_dir)?);
         trace_lap("library: own songs scan", &mut trace_t);
         let mut stable_sets = 0;
         if let (Some(songs), Some(dir)) = (stable_songs, cache_dir)

@@ -767,12 +767,12 @@ impl AudioEngine {
     }
 
     /// Like [`load_music`](Self::load_music), but returns as soon as the music from `start_ms` on has been
-    /// decoded for [`STREAM_HEAD_MS`]; the rest of the track is decoded on a worker thread and appears in the
-    /// player behind it, in the same coordinates (frame 0 of the track is 0 ms) and with exactly the same samples
-    /// as a full decode makes. The track can be played, paused and sought at once: a part the worker has not
-    /// reached yet is silent (the worker decodes far faster than real time, a long song in about a quarter of a
-    /// second). While it works, `MusicInfo::duration_ms` is an estimate; [`music_progress`](Self::music_progress)
-    /// tells when it is exact. The worker ends by itself when the music is replaced.
+    /// decoded for [`STREAM_HEAD_MS`]; a worker thread then keeps the decoded window around the playhead filled
+    /// (when the container proves the exact length, the first decode stops at the window's end instead of decoding
+    /// the whole track nobody keeps), in the same coordinates (frame 0 of the track is 0 ms) and with exactly the
+    /// same samples as a full decode makes. The track can be played, paused and sought at once: a part the worker
+    /// has not reached yet is silent. While it works, `MusicInfo::duration_ms` is an estimate;
+    /// [`music_progress`](Self::music_progress) tells when it is exact. The worker ends when the music is replaced.
     ///
     /// Only a window of the decoded music is kept in memory: 10 s behind the playhead and 20 s ahead of it, the place
     /// the load started at and the last few jumps. The compressed file stays in memory; a seek out of the window
