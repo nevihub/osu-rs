@@ -208,8 +208,10 @@ impl Hud {
         tree.set_margin(bottom_right, MarginPadding::all(10.0));
         tree.set_spacing(bottom_right, v2(10.0, 10.0));
         tree.set_auto_size_axes(bottom_right, Axes::BOTH);
-        // shortcut: BottomRightElements.LayoutDuration (FADE_DURATION / 2, a 150 ms slide when a child's size changes) is left out, osu-ui has no
-        // FlowTransform; upgrade when the hold-for-menu button or the player settings appear and disappear
+        // lazer: HUDOverlay.cs BottomRightElements (`LayoutDuration = FADE_DURATION / 2`, `LayoutEasing = FADE_EASING`): a child
+        // joining or resizing slides the others to their new layout positions over 150 ms instead of snapping
+        tree.set_layout_duration(bottom_right, (FADE_DURATION / 2.0) as f32);
+        tree.set_layout_easing(bottom_right, FADE_EASING);
         tree.set_direction(bottom_right, FillDirection::Vertical);
         tree.set_auto_size_axes(top_left, Axes::BOTH);
         tree.set_direction(top_left, FillDirection::Vertical);
@@ -873,5 +875,45 @@ mod transition_tests {
             }
             assert_eq!(tree.node(hud.bottom_right).alpha, 1.0, "the hold-to-quit button stays");
         }
+    }
+
+    /// lazer: `HUDOverlay.cs BottomRightElements` (`LayoutDuration = FADE_DURATION / 2` = 150, `LayoutEasing = FADE_EASING` =
+    /// `OutQuint`): when a child joins the flow above the hold-for-menu button, the button slides to its new layout position
+    /// over 150 ms (halfway at 75 ms: `-70 * OutQuint(0.5) = -67.8125`; the position is negative because the flow's origin is
+    /// its bottom) instead of snapping. STRONG (no HUD oracle file samples this slide; the values are
+    /// `HUDOverlay.cs:161-162` read in the source).
+    #[test]
+    fn bottom_right_elements_slide_over_150_ms_when_a_child_joins_the_flow() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let clock = tree.add_clock(0.0);
+        let text = tree.add_font_store(osu_render::FontStore::new(100.0));
+        let wireframes = tree.add_font_store(osu_render::FontStore::new(100.0));
+        let hud = Hud::new(&mut tree, root, HudConfig {
+            skin: HudSkin::Argon, setup: HudSetup::default(),
+            counter_stores: CounterStores { text, wireframes }, textures: HudTextures::default(),
+            clock, playfield_skin_layer: (Vec2::ZERO, v2(1366.0, 768.0)), legacy: None,
+        });
+        tree.set_clock_time(clock, 1000.0);
+        tree.update();
+        let before = tree.node(hud.hold.root).position.y;
+        assert_eq!(before, 0.0, "the only child of the flow sits at its start");
+        // a 60-high piece joins above the button (the flow's spacing is 10, so the button's layout position becomes 70);
+        // like the button it anchors bottom-right, as a vertical flow's children share their relative anchor position
+        let extra = tree.add(hud.bottom_right, Kind::Box);
+        tree.set_anchor(extra, Anchor::BOTTOM_RIGHT);
+        tree.set_origin(extra, Anchor::BOTTOM_RIGHT);
+        tree.set_size(extra, v2(60.0, 60.0));
+        tree.set_layout_position(extra, -1.0);
+        tree.set_clock_time(clock, 1000.0);
+        tree.update();
+        tree.set_clock_time(clock, 1075.0);
+        tree.update();
+        let halfway = tree.node(hud.hold.root).position.y;
+        assert!((halfway + 67.8125).abs() < 0.01, "halfway through the 150 ms OutQuint slide, got {halfway}");
+        tree.set_clock_time(clock, 1150.0);
+        tree.update();
+        assert_eq!(tree.node(hud.hold.root).position.y, -70.0, "settled at its new layout position");
     }
 }

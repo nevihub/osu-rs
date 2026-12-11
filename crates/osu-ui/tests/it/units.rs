@@ -98,6 +98,33 @@ fn positional_queue_is_topmost_first_and_respects_masking() {
     assert!(queue.is_empty());
 }
 
+/// framework: `CompositeDrawable.BuildPositionalInputQueue` returns false at a node whose
+/// `ReceivePositionalInputAtSubTree` is false: the node is queued itself, its children are not (lazer's
+/// `ModSelectColumn` while inactive, so only its `ColumnDimContainer` is clicked).
+#[test]
+fn a_blocked_positional_subtree_queues_the_node_but_not_its_children() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(200.0, 200.0));
+    let dim = tree.add(root, Kind::Container);
+    tree.set_size(dim, v2(100.0, 100.0));
+    tree.set_input(dim, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    let column = tree.add(dim, Kind::Container);
+    tree.set_size(column, v2(100.0, 100.0));
+    tree.set_input(column, InputProps { block_positional_subtree: true, ..InputProps::DEFAULT });
+    let panel = tree.add(column, Kind::Box);
+    tree.set_size(panel, v2(100.0, 100.0));
+    tree.set_input(panel, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+    tree.update();
+    let mut queue = Vec::new();
+    tree.positional_input_queue(v2(10.0, 10.0), &mut queue);
+    assert_eq!(queue, vec![dim], "the blocked column's panel is not queued, its dim container still is");
+    // unblocked, the panel is queued topmost again (above the dim container under it)
+    tree.set_input(column, InputProps::DEFAULT);
+    tree.positional_input_queue(v2(10.0, 10.0), &mut queue);
+    assert_eq!(queue, vec![panel, dim]);
+}
+
 #[test]
 fn a_child_past_its_lifetime_is_removed_and_a_future_child_waits() {
     let mut tree = Tree::new();

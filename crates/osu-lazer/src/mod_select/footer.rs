@@ -8,8 +8,8 @@
 //! The BPM and the four attribute values are `RollingCounter`s (250 ms, `OutQuad`) that roll to each new value. The star rating is the
 //! map's own: lazer's `BeatmapAttributesDisplay` asks `GetBindableDifficulty(BeatmapInfo.Value, ...)` without the mods (STRONG).
 //!
-//! shortcut: AR and OD with a rate mod use the plain formula without `OsuHitWindows`' floor-and-round;
-//! the footer is always laid out horizontally (`DisplaysStackedVertically` is never true at 1366 wide).
+//! shortcut: the footer is always laid out horizontally; lazer's `DisplaysStackedVertically` (the attributes beside the
+//! buttons, `ModSelectFooterContent.cs` Update) is not modelled, so a narrow window does not stack them vertically.
 
 use super::attributes::{beatmap_attributes, format_attribute, AttributeTooltipSource};
 use super::model::*;

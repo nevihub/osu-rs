@@ -421,8 +421,7 @@ impl EditPresetUi {
         });
         ui.rebuild_rows(tree);
         *slot.borrow_mut() = Some(ui.clone());
-        // the owner's `ScheduleAfterChildren(() => ChangeFocus(nameTextBox))`
-        // shortcut: two frames after the popover shows (the oracle's first `DisplayAt` lands 4 ms after ours at one), when lazer's order is read
+        // the owner's `ScheduleAfterChildren(() => ChangeFocus(nameTextBox))` (see the note in `AddPresetUi::build`)
         ui.fields.focus_in.set(2);
         (popover, ui)
     }

@@ -257,6 +257,10 @@ pub struct InputProps {
     /// `PropagatePositionalInputSubTree` / `PropagateNonPositionalInputSubTree`: `false` hides the node and its subtree from both
     /// input queues (`VisibilityContainer` while its state is hidden).
     pub propagate_input: bool,
+    /// The node's `ReceivePositionalInputAtSubTree` returns `false` (framework: `CompositeDrawable.BuildPositionalInputQueue`):
+    /// the node itself may still be queued, but its children are not considered for positional input. Non-positional input is
+    /// unaffected (lazer's `ModSelectColumn` while inactive).
+    pub block_positional_subtree: bool,
     pub is_hovered: bool,
     pub has_focus: bool,
     pub is_dragged: bool,
@@ -273,6 +277,7 @@ impl InputProps {
         drag_blocks_click: true,
         receive_positional_everywhere: false,
         propagate_input: true,
+        block_positional_subtree: false,
         is_hovered: false,
         has_focus: false,
         is_dragged: false,

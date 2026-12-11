@@ -205,6 +205,8 @@ pub(super) struct Column {
     pub(super) active: bool,
     /// `ColumnDimContainer.IsHovered`, kept by the dim container's handler
     pub(super) hovered: Rc<Cell<bool>>,
+    /// a click the dim container took (`ColumnDimContainer.OnClick`), consumed by `update`
+    pub(super) dim_clicked: Rc<Cell<bool>>,
     /// the hover state the dim colour was last set for (an inactive column: `GrayC` when hovered, else `Gray8`)
     pub(super) hover_applied: bool,
     /// the items flow (`ModSearchContainer`)
@@ -853,15 +855,27 @@ impl ModSelect {
             c.scroll.update_after_children(tree, elapsed);
         }
         self.column_scroll.update_after_children(tree, elapsed);
+        // dim container clicks: `ColumnDimContainer.OnClick` (`RequestScroll` while inactive; the focus drop is the handler's).
+        // Consumed only now, after the scroll containers applied this frame's input: the click's MouseDown queued a
+        // `target = current` command on the column scroll, which in lazer runs at the MouseDown, before the Click's scroll.
+        let scroll_to: Vec<NodeId> = self
+            .columns
+            .iter_mut()
+            .chain(self.preset.iter_mut().map(|p| &mut p.col))
+            .filter(|c| c.dim_clicked.replace(false) && !c.active)
+            .map(|c| c.dim)
+            .collect();
+        for dim in scroll_to {
+            self.scroll_column_into_view(tree, dim);
+        }
         self.update_scroll_padding(tree);
         self.update_column_activity(tree);
         self.update_customisation(tree, input, elapsed, now);
     }
 
     /// `ColumnScrollContainer.Update`: the columns fully on screen (or being scrolled to) are active, the others fade to Gray8.
-    // shortcut: an inactive column still takes its panels' input and its dim container's click does not scroll it into view (lazer:
-    // `ModSelectColumn.ReceivePositionalInputAtSubTree` is false while inactive, `ColumnDimContainer.OnClick` calls `ScrollIntoView(extraScroll: 140)`
-    // and drops the focus); upgrade with a subtree input block in osu-ui. The dropdown test's first click depends on it.
+    // lazer: ModSelectColumn.cs ModSelectColumn.ReceivePositionalInputAtSubTree (`&& Active.Value`): an inactive column's
+    // subtree takes no positional input, so a click on it reaches only its `ColumnDimContainer` (`OnClick` scrolls it into view)
     fn update_column_activity(&mut self, tree: &mut Tree) {
         // lazer: ModSelectOverlay.cs ColumnScrollContainer.Update
         let scroll = &self.column_scroll;
@@ -893,6 +907,12 @@ impl ModSelect {
             let active = visible || moving;
             let hovered = c.hovered.get();
             if active != c.active || (!active && hovered != c.hover_applied) {
+                if active != c.active {
+                    // lazer: ModSelectColumn.ReceivePositionalInputAtSubTree is false while the column is inactive
+                    let mut props = tree.node(c.node).input;
+                    props.block_positional_subtree = !active;
+                    tree.set_input(c.node, props);
+                }
                 c.active = active;
                 c.hover_applied = hovered;
                 // lazer: ColumnDimContainer.updateState: White, else GrayC when hovered, else Gray8
@@ -906,6 +926,33 @@ impl ModSelect {
                 tree.apply_op(c.dim, Op::FadeColour { colour: ColourInfo::from_color4(target), duration: 800.0, easing: Easing::OutQuint });
             }
         }
+    }
+
+    /// lazer: ModSelectOverlay.cs ColumnDimContainer.load (`RequestScroll`) -> OsuScrollContainer.cs ScrollIntoView with `extraScroll: 140`
+    fn scroll_column_into_view(&mut self, tree: &mut Tree, dim: NodeId) {
+        let scroll = &self.column_scroll;
+        let content_w = tree.draw_size(scroll.content).x;
+        if content_w <= 0.0 {
+            return;
+        }
+        let cq = tree.screen_space_draw_quad(scroll.content);
+        let k = (cq.tr.x - cq.tl.x) / content_w;
+        if k <= 0.0 {
+            return;
+        }
+        let dq = tree.screen_space_draw_quad(dim);
+        let min = ((dq.tl.x - cq.tl.x) / k) as f64;
+        let max = ((dq.br.x - cq.tl.x) / k) as f64;
+        let displayable = scroll.displayable_content(tree) as f64;
+        let current = scroll.current;
+        let target = if min < current || (min > current && (max - min) > displayable) {
+            min - 140.0
+        } else if max > current + displayable {
+            max - displayable + 140.0
+        } else {
+            return;
+        };
+        self.column_scroll.scroll_to(tree, target, true);
     }
 
     fn update_customisation(&mut self, tree: &mut Tree, input: &mut InputManager, elapsed: f64, now: f64) {
@@ -1144,14 +1191,16 @@ pub(super) fn build_column_shell(tree: &mut Tree, input: &mut InputManager, flow
     tree.set_spacing(items, v2(0.0, 7.0));
     tree.set_padding(items, MarginPadding::all(7.0));
     // ModSelectColumn.Active starts true: white
-    // lazer: ModSelectOverlay.cs ColumnDimContainer.OnHover / OnHoverLost (`updateState`); OnHover returns `Active.Value`
+    // lazer: ModSelectOverlay.cs ColumnDimContainer.OnHover / OnHoverLost (`updateState`); OnHover returns `Active.Value`;
+    // OnClick scrolls an inactive column into view (`RequestScroll`, consumed in `update`) and drops the focus
     let hovered = Rc::new(Cell::new(false));
+    let dim_clicked = Rc::new(Cell::new(false));
     tree.set_input(dim, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     {
-        let h = hovered.clone();
+        let (h, c) = (hovered.clone(), dim_clicked.clone());
         input.set_handler(
             dim,
-            Box::new(move |_tree, _ctx, ev| match &ev.kind {
+            Box::new(move |_tree, ctx, ev| match &ev.kind {
                 EventKind::Hover => {
                     h.set(true);
                     false
@@ -1160,11 +1209,17 @@ pub(super) fn build_column_shell(tree: &mut Tree, input: &mut InputManager, flow
                     h.set(false);
                     false
                 }
+                EventKind::Click { button: MouseButton::Left, .. } => {
+                    c.set(true);
+                    // lazer: ColumnDimContainer.OnClick drops the focus (scheduled, so the click dispatches first)
+                    ctx.change_focus(None);
+                    true
+                }
                 _ => false,
             }),
         );
     }
-    Column { node: column, scroll, panels: Vec::new(), top, dim, active: true, hovered, hover_applied: false, items }
+    Column { node: column, scroll, panels: Vec::new(), top, dim, active: true, hovered, dim_clicked, hover_applied: false, items }
 }
 
 fn build_customisation(tree: &mut Tree, input: &mut InputManager, parent: NodeId, env: &ModSelectEnv, p: OverlayColourProvider) -> Customisation {

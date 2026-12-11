@@ -1642,6 +1642,11 @@ impl Tree {
             queue.push(id);
         }
         if n.kind.is_composite() {
+            // framework: CompositeDrawable.BuildPositionalInputQueue returns false here (`!ReceivePositionalInputAtSubTree`),
+            // so the node's children are not considered (the node itself was queued above)
+            if n.input.block_positional_subtree {
+                return;
+            }
             if masked && !self.receive_positional_input_at(id, screen) {
                 return;
             }

@@ -10,8 +10,8 @@
 //! Typing into the open menu goes to the search text box and filters the rows (`SearchContainer`, see `DropState::set_search`); the wheel
 //! scrolls a menu taller than its `MaxHeight`, and the keys scroll the preselected row into view.
 //!
-//! shortcut: the search text box stays hidden while it holds text (lazer fades `OsuDropdownSearchBar` in over the header; the oracle has not
-//! been compared with that look), no disabled state of the whole dropdown (`Current.Disabled`), no `AlwaysShowSearchBar`.
+//! shortcut: no disabled state of the whole dropdown (`Current.Disabled`), no `AlwaysShowSearchBar` (the search bar shows only
+//! while it holds text, lazer's default).
 
 use crate::dropdown_core::{DropState, NavKey};
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
@@ -155,6 +155,8 @@ struct Applied {
     open: Option<bool>,
     selected: Option<usize>,
     header_hovered: bool,
+    /// the search bar's visibility state last applied (`OsuDropdownSearchBar`'s `State`)
+    search_shown: Option<bool>,
     rows: Vec<Option<RowLook>>,
     /// the menu has been open once (`OsuDropdownMenu.wasOpened`)
     was_opened: bool,
@@ -191,6 +193,8 @@ pub struct OsuDropdown {
     confirm_last: Cell<f64>,
     /// the hidden search text box (`DropdownSearchBar`): it has the focus while the menu is open
     search: RefCell<TextBoxView>,
+    /// `OsuDropdownSearchBar` (the search text box's always-present wrapper over the header)
+    search_bar: NodeId,
     now_seen: Cell<f64>,
 }
 
@@ -342,6 +346,7 @@ impl OsuDropdown {
             applied: RefCell::new(Applied { rows: vec![None; labels.len()], ..Applied::default() }),
             confirm_last: Cell::new(f64::MIN),
             search: RefCell::new(search),
+            search_bar,
             now_seen: Cell::new(0.0),
         });
 
@@ -521,7 +526,7 @@ impl OsuDropdown {
             tree.seq_append_op(s, Op::FadeOut { duration: 300.0, easing: Easing::OutQuint });
         }
         // `DropdownSearchBar.Update`: the text box has the focus while the menu is open
-        {
+        let search_focused = {
             let mut s = self.search.borrow_mut();
             if st.open.get() != s.has_focus() {
                 if st.open.get() {
@@ -531,6 +536,22 @@ impl OsuDropdown {
                 }
             }
             s.update(tree, now);
+            s.has_focus()
+        };
+        // lazer: DropdownSearchBar.updateTextBoxVisibility (`State = textBox.HasFocus && !string.IsNullOrEmpty(SearchTerm)`, no
+        // `AlwaysDisplayOnFocus` here) and OsuDropdown.cs OsuDropdownSearchBar.PopIn/PopOut (`FadeIn()`/`FadeOut()`: duration 0,
+        // `Easing.None`): the typed text shows over the header at once, and hides at once when cleared or the menu closes
+        {
+            let show = search_focused && !st.search_text().is_empty();
+            let mut a = self.applied.borrow_mut();
+            if a.search_shown != Some(show) {
+                a.search_shown = Some(show);
+                if show {
+                    tree.apply_op(self.search_bar, Op::FadeIn { duration: 0.0, easing: Easing::None });
+                } else {
+                    tree.apply_op(self.search_bar, Op::FadeOut { duration: 0.0, easing: Easing::None });
+                }
+            }
         }
         // the value changed from the menu, or from outside (the revert button)
         if st.changed.replace(false) {
