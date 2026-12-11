@@ -98,7 +98,7 @@ Plainly: rows marked "stable capture" in the notes below need the owner's stable
 | Key counter overlay (the four keys) | PORTED | `legacy/overlay.rs:82` (`KeyOverlay`), `legacy/overlay.rs:175` (`key_layout`); `legacy/load.rs:611` (the key counter pictures) |
 | Skin fallback: the built-in skin when no skin is picked | PORTED | `legacy/load.rs:153` (`BuiltinHud`), `legacy/load.rs:172` (`builtin_hud`) |
 | Beatmap skin (the map's own skin.ini and combo font) | PORTED | `legacy/beatmap.rs:71` (`for_play`); commit b3ac11a |
-| Skin folder from the user's stable Skins folder | PORTED | `legacy/load.rs:25` (`classic_dir`), `legacy/all_skins.rs:10` (`all_skins`) |
+| Skin folder from the user's stable Skins folder | PORTED | `legacy/load.rs:25` (`classic_dir`) |
 | Skin sounds: hit sounds found by the skin's names, in lazer's order | PORTED | commit 299c1e3 (sample lookup falls through lazer's names) |
 | Intro and break picture dim (the picture shows lightly dimmed, then fades to the user's dim) | PARTIAL | `crates/osu-app/src/break_dim.rs:43-47` (the stable curve), `break_dim.rs:33` `shortcut:` fitted at 100 % dim only, to be checked against stable at 50 % |
 
