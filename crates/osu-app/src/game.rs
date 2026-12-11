@@ -1097,6 +1097,7 @@ impl Game<'_, '_> {
         #[cfg(not(windows))]
         {
             if want_grab != self.cursor_confiner.is_confined()
+                && self.cursor_confiner.grab_failed_for != Some(want_grab)
                 && let Some(w) = &self.window
             {
                 // winit confirms no grab on some platforms in Confined form: fall back to Locked, as winit's own example does.
@@ -1107,7 +1108,10 @@ impl Game<'_, '_> {
                 };
                 match result {
                     Ok(()) => self.cursor_confiner.note_confined(want_grab),
-                    Err(e) => crate::diag_warn!("input: setting the cursor grab ({want_grab}) failed: {e}"),
+                    Err(e) => {
+                        self.cursor_confiner.grab_failed_for = Some(want_grab);
+                        crate::diag_warn!("input: setting the cursor grab ({want_grab}) failed: {e}");
+                    }
                 }
             }
         }

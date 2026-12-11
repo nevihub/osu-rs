@@ -477,7 +477,8 @@ mod imp {
             1_000_000_000
         }
         pub fn instant_of(&self, qpc: i64) -> Instant {
-            self.inst0 + Duration::from_nanos(qpc.max(0) as u64)
+            // A stamp before the epoch maps before it, as on Windows (no clamp onto the epoch).
+            if qpc >= 0 { self.inst0 + Duration::from_nanos(qpc as u64) } else { self.inst0 - Duration::from_nanos(qpc.unsigned_abs()) }
         }
         pub fn ms_between(&self, from: i64, to: i64) -> f64 {
             (to as i128 - from as i128) as f64 / 1_000_000.0

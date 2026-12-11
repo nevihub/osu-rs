@@ -83,6 +83,11 @@ fn run_compare(py: &str, golden_png: &Path, ours_png: &Path, dump: &Path, snapsh
     }
     let out = cmd.output().map_err(|e| format!("cannot start python: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    if text.contains("No module named 'numpy'") || text.contains("No module named 'PIL'") {
+        // The compare script itself cannot run here: a missing prerequisite, like the missing goldens `skipped!` covers.
+        skipped!("python has no numpy/PIL for ui_compare.py");
+        return Ok(());
+    }
     let mut problems = Vec::new();
     if !out.status.success() {
         problems.push(format!("ui_compare.py exited with {}", out.status));

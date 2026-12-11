@@ -462,6 +462,8 @@ pub fn win_key_press_should_be_swallowed(is_win_vk: bool, foreground_is_game_win
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CursorConfiner {
     confined: bool,
+    /// The grab the non-Windows path last failed to apply (X11 cannot), so it is retried only when the want changes.
+    pub grab_failed_for: Option<bool>,
     #[cfg_attr(not(windows), allow(dead_code))]
     rect: Option<[i32; 4]>,
 }
@@ -478,6 +480,7 @@ impl CursorConfiner {
     /// Records a confinement applied by other means (the non-Windows winit grab in `game.rs`).
     pub fn note_confined(&mut self, confined: bool) {
         self.confined = confined;
+        self.grab_failed_for = None;
     }
 
     /// Removes the clip on Windows; on other platforms the winit grab is released by the caller.
@@ -487,6 +490,7 @@ impl CursorConfiner {
             release_cursor_clip_now();
         }
         self.confined = false;
+        self.grab_failed_for = None;
         self.rect = None;
     }
 
@@ -1044,4 +1048,5 @@ mod tests {
         assert!(confiner.set_confined(false, None));
         confiner.release();
     }
+
 }

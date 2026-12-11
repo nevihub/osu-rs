@@ -179,7 +179,12 @@ fn live_pp_matches_lazer_per_judgement_around_slider_head_tick_tail() {
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let frames_json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("reference/golden/repeat_sliders.NM.mixed.frames.json")).expect("frames")).unwrap();
     let judge_json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("reference/golden/repeat_sliders.NM.mixed.judge.json")).expect("judge")).unwrap();
-    let pp_json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("reference/golden/repeat_sliders.NM.mixed.pp-replay.json")).expect("pp-replay")).unwrap();
+    let pp_path = root.join("reference/golden/repeat_sliders.NM.mixed.pp-replay.json");
+    if !pp_path.is_file() {
+        skipped!("no golden {}", pp_path.display());
+        return;
+    }
+    let pp_json: serde_json::Value = serde_json::from_slice(&std::fs::read(&pp_path).unwrap()).unwrap();
 
     let frames = osu_judge::golden::parse_frames(&frames_json).unwrap().frames;
     let judge_file = osu_judge::golden::parse_judge(&judge_json).unwrap();
