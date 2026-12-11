@@ -164,7 +164,7 @@ pub struct SettingsPanel {
 struct SearchParts {
     fixed: NodeId,
     /// lazer: `SettingsSearchTextBox` (an `OsuTextBox` with `HoldFocus`)
-    view: TextBoxView,
+    view: Rc<std::cell::RefCell<TextBoxView>>,
 }
 
 /// A reporter that drops everything (a change the program made, not the player's typing: no sample plays).
@@ -301,6 +301,12 @@ impl SettingsPanel {
         let header = build_header(tree, &sx, sections_container);
         // 3: the fixed header with the search box
         let search = build_search(tree, &sx, sections_container);
+        // the search box's mouse handling (click places the caret, drag selects, double-click the word)
+        {
+            let box_root = search.view.borrow().root;
+            tree.set_input(box_root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+            crate::text_box_view::install_mouse_handler(input, box_root, search.view.clone());
+        }
 
         // the sidebar
         let current = Rc::new(Cell::new(0usize));
@@ -409,7 +415,7 @@ impl SettingsPanel {
     /// lazer: `SettingsOverlay.ShowAtControl<AudioOffsetAdjustControl>()`: clears search, opens the panel, and scrolls to Audio offset.
     pub fn show_at_offset(&mut self, tree: &mut Tree) {
         // lazer: SearchTextBox.Current.SetDefault()
-        if self.search.view.set_text(tree, "", &mut Silent) {
+        if self.search.view.borrow_mut().set_text(tree, "", &mut Silent) {
             self.apply_search(tree);
         }
         self.show(tree);
@@ -499,8 +505,8 @@ impl SettingsPanel {
     /// `ScrollContainer.UpdateAfterChildren`
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) -> bool {
         self.now += elapsed;
-        self.search.view.update(tree, self.now);
-        self.search.view.update_after_children(tree);
+        self.search.view.borrow_mut().update(tree, self.now);
+        self.search.view.borrow_mut().update_after_children(tree);
         let expected_h = HEADER_HEIGHT + tree.draw_size(self.search_container).y + self.footer_height;
         if (tree.draw_size(self.scroll_content).y - expected_h).abs() <= 1.0
             && let Some(target) = self.pending_scroll_target.take()
@@ -615,22 +621,22 @@ impl SettingsPanel {
     /// Typed characters for the search box.
     pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
         let s: String = s.chars().filter(|c| !c.is_control()).collect();
-        self.search.view.set_clock(self.now);
-        if self.search.view.insert(tree, &s, &mut self.search_pending) {
+        self.search.view.borrow_mut().set_clock(self.now);
+        if self.search.view.borrow_mut().insert(tree, &s, &mut self.search_pending) {
             self.apply_search(tree);
         }
     }
 
     pub fn backspace(&mut self, tree: &mut Tree) {
-        self.search.view.set_clock(self.now);
-        let (_, changed) = self.search.view.edit_key(tree, EditKey::BackSpace, KeyMods::default(), &mut self.search_pending);
+        self.search.view.borrow_mut().set_clock(self.now);
+        let (_, changed) = self.search.view.borrow_mut().edit_key(tree, EditKey::BackSpace, KeyMods::default(), &mut self.search_pending);
         if changed {
             self.apply_search(tree);
         }
     }
 
-    pub fn search_text(&self) -> &str {
-        self.search.view.text()
+    pub fn search_text(&self) -> String {
+        self.search.view.borrow().text().to_string()
     }
 
     /// The key samples the search box played since the last call: `(name, frequency)`.
@@ -644,7 +650,7 @@ impl SettingsPanel {
 
     /// lazer: SettingsPanel's `SearchContainer` filtering: items whose terms contain every word stay; a section with nothing left hides.
     fn apply_search(&mut self, tree: &mut Tree) {
-        let words: Vec<String> = self.search.view.text().to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
+        let words: Vec<String> = self.search.view.borrow().text().to_lowercase().split_whitespace().map(|w| w.to_string()).collect();
         let terms = self.sx.terms.borrow().clone();
         let mut section_visible = vec![false; self.sections.len()];
         let mut sub_visible: std::collections::HashMap<u32, bool> = std::collections::HashMap::new();
@@ -773,7 +779,7 @@ fn build_search(tree: &mut Tree, sx: &Sx, parent: NodeId) -> SearchParts {
     let icon = sprite_icon(tree, box_root, sx.glyphs.search.clone(), 20.0);
     anchor_origin(tree, icon, Anchor::CENTRE_RIGHT);
     tree.set_margin(icon, pad(0.0, 10.0, 0.0, 0.0));
-    SearchParts { fixed, view }
+    SearchParts { fixed, view: Rc::new(std::cell::RefCell::new(view)) }
 }
 
 /// A `ConstrainedIconContainer` of the given size around a `SpriteIcon` at its texture's size, scaled to fit.

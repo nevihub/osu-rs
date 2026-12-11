@@ -7,7 +7,7 @@
 //! The editing is `text_edit.rs`: the caret moves with the arrow keys, Home and End (a word at a time with Ctrl), Shift selects, Ctrl+A, C, X
 //! and V use the clipboard, Delete and Backspace remove, and the keys sound like `OsuTextBox`'s.
 //!
-//! shortcut: a click in the box does not move the caret or select (no mouse editing, see `text_edit.rs`).
+//! Clicking in the box places the caret, dragging selects and a double-click selects the word (`text_edit.rs`'s mouse port).
 
 use super::parts::{PANEL_CORNER_RADIUS, SHEAR};
 use crate::report::Reporter;
@@ -15,6 +15,7 @@ use crate::song_select::theme::OverlayColourProvider;
 use crate::song_select::ui::*;
 use crate::text_box_view::{TextBoxCfg, TextBoxView};
 use crate::text_edit::{EditKey, Feedback, KeyMods};
+use std::rc::Rc;
 use osu_ui::*;
 
 fn at(tree: &mut Tree, n: NodeId, a: Anchor) -> NodeId {
@@ -37,12 +38,12 @@ impl Reporter for Silent {
 pub struct SearchBox {
     /// `ShearedSearchTextBox`
     pub root: NodeId,
-    view: TextBoxView,
+    view: Rc<std::cell::RefCell<TextBoxView>>,
 }
 
 impl SearchBox {
     /// `new ShearedSearchTextBox { Width = 300 }`, loaded and in the state `TakeFocus` leaves it in (the overlay's `PopIn` focuses it).
-    pub fn build(tree: &mut Tree, parent: NodeId, search_icon: Option<Texture>, p: OverlayColourProvider) -> SearchBox {
+    pub fn build(tree: &mut Tree, input: &mut InputManager, parent: NodeId, search_icon: Option<Texture>, p: OverlayColourProvider) -> SearchBox {
         // ShearedSearchTextBox: Width 300, `HEIGHT = 42`, `Shear = SHEAR`
         let root = named(tree, parent, "ShearedSearchTextBox");
         tree.set_shear(root, v2(SHEAR, 0.0));
@@ -90,56 +91,60 @@ impl SearchBox {
         tree.set_size(icon, v2(16.0, 16.0));
         at(tree, icon, Anchor::CENTRE);
         tree.set_shear(icon, v2(-SHEAR, 0.0));
+        // the box's mouse handling (click/drag/double-click), on the inner text box node
+        let view = Rc::new(std::cell::RefCell::new(view));
+        tree.set_input(text_box, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        crate::text_box_view::install_mouse_handler(input, text_box, view.clone());
         SearchBox { root, view }
     }
 
-    pub fn text(&self) -> &str {
-        self.view.text()
+    pub fn text(&self) -> String {
+        self.view.borrow().text().to_string()
     }
 
     /// `SearchTextBox.HasFocus`
     pub fn has_focus(&self) -> bool {
-        self.view.has_focus()
+        self.view.borrow().has_focus()
     }
 
     pub fn has_selection(&self) -> bool {
-        self.view.has_selection()
+        self.view.borrow().has_selection()
     }
 
     /// `TakeFocus` (`FocusManager.ChangeFocus(this)`): the caret shows.
     pub fn take_focus(&mut self, tree: &mut Tree) {
-        self.view.take_focus(tree);
+        self.view.borrow_mut().take_focus(tree);
     }
 
     /// `KillFocus`
     pub fn kill_focus(&mut self, tree: &mut Tree) {
-        self.view.kill_focus(tree);
+        self.view.borrow_mut().kill_focus(tree);
     }
 
     /// lazer: TextBox `SelectAll` (public; it needs the focus and plays no sample)
     pub fn select_all(&mut self) -> bool {
-        self.view.select_all()
+        self.view.borrow_mut().select_all()
     }
 
     /// `TextBox.OnTextInput` for text typed while focused: replaces a selection, adds the characters at the caret and plays the sample.
     /// Returns whether the text changed.
     pub fn insert(&mut self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) -> bool {
-        self.view.insert(tree, s, to)
+        self.view.borrow_mut().insert(tree, s, to)
     }
 
     /// A `PlatformAction` key (arrows, Home, End, Delete, Backspace, Ctrl+A/C/V/X) while focused. Returns `(handled, text changed)`.
     pub fn edit_key(&mut self, tree: &mut Tree, key: EditKey, mods: KeyMods, to: &mut dyn Reporter) -> (bool, bool) {
-        self.view.edit_key(tree, key, mods, to)
+        self.view.borrow_mut().edit_key(tree, key, mods, to)
     }
 
     /// `FocusedTextBox.OnPressed(Back)`: with text, clears it (handled); without, not handled.
     pub fn back_pressed(&mut self, tree: &mut Tree, to: &mut dyn Reporter) -> bool {
-        if !self.view.has_focus() {
+        if !self.view.borrow().has_focus() {
             return false;
         }
-        if !self.view.text().is_empty() {
-            self.view.set_text(tree, "", to);
-            self.view.feedback(Feedback::TextRemove, to);
+        if !self.view.borrow().text().is_empty() {
+            self.view.borrow_mut().set_text(tree, "", to);
+            self.view.borrow_mut().feedback(Feedback::TextRemove, to);
             return true;
         }
         false
@@ -147,19 +152,19 @@ impl SearchBox {
 
     /// `Text = value` (also `SearchTextBox.Current.Value = string.Empty` on hide): replaces all characters. Returns whether it changed.
     pub fn set_text(&mut self, tree: &mut Tree, s: &str) -> bool {
-        self.view.set_text(tree, s, &mut Silent)
+        self.view.borrow_mut().set_text(tree, s, &mut Silent)
     }
 
     /// `Update`: the placeholder text, the caret's beat. `now` is the frame's time.
     pub fn update(&mut self, tree: &mut Tree, now: f64, tab_to_search: &str, search: &str) {
         // ModSelectOverlay.Update: `SearchTextBox.PlaceholderText = HasFocus ? input_search_placeholder : tab_to_search_placeholder`
-        let want = if self.view.has_focus() { search } else { tab_to_search };
-        self.view.set_placeholder(tree, want);
-        self.view.update(tree, now);
+        let want = if self.view.borrow().has_focus() { search } else { tab_to_search };
+        self.view.borrow_mut().set_placeholder(tree, want);
+        self.view.borrow_mut().update(tree, now);
     }
 
     /// `UpdateAfterChildren`: `updateCursorAndLayout` once the characters are laid out.
     pub fn update_after_children(&mut self, tree: &mut Tree) {
-        self.view.update_after_children(tree);
+        self.view.borrow_mut().update_after_children(tree);
     }
 }

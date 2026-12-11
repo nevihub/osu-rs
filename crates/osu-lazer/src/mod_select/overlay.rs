@@ -440,7 +440,7 @@ impl ModSelect {
         let above = tree.add(popover_content, Kind::Container);
         rel(tree, above, Axes::BOTH);
         tree.set_padding(above, pad(0.0, 100.0, 15.0, 100.0));
-        let search = SearchBox::build(tree, above, env.search.clone(), p);
+        let search = SearchBox::build(tree, input, above, env.search.clone(), p);
         let mut custom = build_customisation(tree, input, above, &env, p);
         // `ModCustomisationPanel.ReceivePositionalInputAt => true` while `HandlePositionalInput` (expanded): the panel is a blocking layer over
         // the whole overlay, and a click on it collapses the panel. `aboveColumnsContent` stands in for it (the same area, in front of the columns).

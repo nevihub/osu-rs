@@ -21,8 +21,8 @@
 //! shortcut: no `OverlayColourProvider` is resolved for the text boxes (the oracle host resolves none, so the
 //! fallbacks of `OsuTextBox.load`/`FocusedTextBox.load` are used: selection magenta, commit yellow, search
 //! background `Color4(10,10,10)`); upgrade when a screen gives this dialog a provider.
-//! shortcut: clicking a text box does not place the caret at the click point (the caret stays where it was);
-//! upgrade with a position-to-caret mapping in `TextBoxView`.
+//! (Clicking a text box places the caret at the click point, dragging selects and a double-click selects the word:
+//! the framework `TextBox` mouse handling, in `TextBoxView`.)
 
 use super::data::CollectionInfo;
 use super::screen::Env;
@@ -326,13 +326,19 @@ fn build_row(
         tree.change_child_depth(count, f32::MIN);
         if let Some(d) = d {
             let requests = d.focus_requests.clone();
+            let shared = d.clone();
             input.set_handler(
                 tb_root,
-                Box::new(move |_tree, _ctx, ev| match &ev.kind {
+                Box::new(move |tree, _ctx, ev| match &ev.kind {
                     EventKind::Click { button: MouseButton::Left, .. } => {
                         requests.borrow_mut().push(Focus::Item(row));
                         true
                     }
+                    EventKind::MouseDown { button: MouseButton::Left, .. }
+                    | EventKind::DragStart { button: MouseButton::Left, .. }
+                    | EventKind::Drag { button: MouseButton::Left, .. }
+                    | EventKind::DoubleClick { button: MouseButton::Left, .. }
+                    | EventKind::MouseUp { button: MouseButton::Left, .. } => box_mouse_event(&shared, Focus::Item(row), tree, ev),
                     _ => false,
                 }),
             );
@@ -341,15 +347,63 @@ fn build_row(
     (row, text_box)
 }
 
+/// The mouse editing of the box `focus` names (`TextBox.OnMouseDown` / drag / double-click): the caret follows the pointer
+/// (`getCharacterClosestTo` in the view); the focus itself is still taken on the Click, as before.
+fn box_mouse_event(d: &Shared, focus: Focus, tree: &mut Tree, ev: &UiEvent) -> bool {
+    // framework: `TextBox.OnDrag` focuses the box once the drag selects; a finished drag makes no click to do it
+    if matches!(ev.kind, EventKind::DragStart { button: MouseButton::Left, .. }) {
+        d.focus_requests.borrow_mut().push(focus);
+    }
+    let mut pending = d.pending.borrow_mut();
+    let to = &mut *pending;
+    match focus {
+        Focus::Search => dispatch_mouse(&mut d.search.borrow_mut(), tree, ev, to),
+        Focus::NewEntry => dispatch_mouse(&mut d.new_box.borrow_mut(), tree, ev, to),
+        Focus::Item(row) => match d.items.borrow_mut().iter_mut().find(|i| i.row == row) {
+            Some(item) => dispatch_mouse(&mut item.text_box, tree, ev, to),
+            None => false,
+        },
+        Focus::None => false,
+    }
+}
+
+/// One mouse event to one box (the arms `install_mouse_handler` registers, here inline because these nodes already carry the
+/// focus-request click).
+fn dispatch_mouse(view: &mut TextBoxView, tree: &mut Tree, ev: &UiEvent, to: &mut dyn Reporter) -> bool {
+    match &ev.kind {
+        EventKind::MouseDown { button: MouseButton::Left, .. } => {
+            let shift = ev.keys.iter().any(|k| *k == Key::LSHIFT || *k == Key::RSHIFT);
+            view.mouse_down(tree, ev.mouse_position, shift, ev.time, to)
+        }
+        EventKind::DragStart { button: MouseButton::Left, down_position } => view.drag_start(down_position.unwrap_or(ev.mouse_position), ev.mouse_position),
+        EventKind::Drag { button: MouseButton::Left, .. } => {
+            view.drag(tree, ev.mouse_position, to);
+            true
+        }
+        EventKind::DoubleClick { button: MouseButton::Left, .. } => view.double_click(tree, ev.mouse_position, ev.time, to),
+        EventKind::MouseUp { button: MouseButton::Left, .. } => {
+            view.mouse_up();
+            false
+        }
+        _ => false,
+    }
+}
+
 fn register_focus_handler(d: &Shared, input: &mut InputManager, root: NodeId, focus: Focus) {
     let requests = d.focus_requests.clone();
+    let shared = d.clone();
     input.set_handler(
         root,
-        Box::new(move |_tree, _ctx, ev| match &ev.kind {
+        Box::new(move |tree, _ctx, ev| match &ev.kind {
             EventKind::Click { button: MouseButton::Left, .. } => {
                 requests.borrow_mut().push(focus);
                 true
             }
+            EventKind::MouseDown { button: MouseButton::Left, .. }
+            | EventKind::DragStart { button: MouseButton::Left, .. }
+            | EventKind::Drag { button: MouseButton::Left, .. }
+            | EventKind::DoubleClick { button: MouseButton::Left, .. }
+            | EventKind::MouseUp { button: MouseButton::Left, .. } => box_mouse_event(&shared, focus, tree, ev),
             _ => false,
         }),
     );

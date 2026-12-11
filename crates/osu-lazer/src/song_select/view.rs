@@ -9,6 +9,7 @@
 use super::carousel::{Carousel, Model, SCROLLBAR_PADDING_BOTTOM, SCROLLBAR_PADDING_TOP};
 use super::panel::*;
 use super::panel_beatmap::BeatmapPanel;
+use super::panel_background::BgKey;
 use super::panel_group::GroupPanel;
 use super::panel_set::SetPanel;
 use super::panel_standalone::StandalonePanel;
@@ -106,6 +107,9 @@ pub struct CarouselView {
     pub made: [usize; 4],
     /// how many panels came back from a pool instead of being made, for the tests
     pub reused: usize,
+    /// `PanelSetBackground.loadContentIfRequired` handed these loads out this frame (centre-out, by construction of the delay),
+    /// until `take_panel_picture_requests`
+    panel_picture_requests: Vec<BgKey>,
 }
 
 impl CarouselView {
@@ -272,12 +276,59 @@ impl CarouselView {
             visible: Vec::new(),
             made: [0; 4],
             reused: 0,
+            panel_picture_requests: Vec::new(),
         }
     }
 
     /// The panels currently in the tree.
     pub fn panel_count(&self) -> usize {
         self.live.len()
+    }
+
+    /// The panel background loads `PanelSetBackground.loadContentIfRequired` handed out since the last call, nearest the
+    /// carousel's centre first (a panel's delay grows with its distance, so the order is centre-out by construction).
+    pub fn take_panel_picture_requests(&mut self) -> Vec<BgKey> {
+        std::mem::take(&mut self.panel_picture_requests)
+    }
+
+    /// A finished picture reaches its panel (`LoadComponentAsync`'s callback): the sprite fades in over 400 ms when the panel
+    /// is over the carousel (`beatmapCarousel.ScreenSpaceDrawQuad.Intersects(sprite.ScreenSpaceDrawQuad)`), at once otherwise.
+    /// Returns whether a live panel took it.
+    pub fn set_panel_picture(&mut self, tree: &mut Tree, key: &BgKey, texture: Texture) -> bool {
+        let carousel_q = tree.screen_space_draw_quad(self.scroll);
+        // every live panel with this key: difficulties of one set shown as standalone rows share a picture file
+        let mut taken = false;
+        for l in &mut self.live {
+            if l.item.is_none() {
+                continue;
+            }
+            let panel = match &mut l.panel {
+                Kinded::Set(p) if p.background.key() == Some(key) && !p.background.has_picture() => Some(p.core.root),
+                Kinded::Standalone(p) if p.background.key() == Some(key) && !p.background.has_picture() => Some(p.core.root),
+                _ => None,
+            };
+            if let Some(root) = panel {
+                let q = tree.screen_space_draw_quad(root);
+                let on_screen = q.tl.x < carousel_q.br.x && q.br.x > carousel_q.tl.x && q.tl.y < carousel_q.br.y && q.br.y > carousel_q.tl.y;
+                match &mut l.panel {
+                    Kinded::Set(p) => p.set_picture(tree, texture.clone(), on_screen),
+                    Kinded::Standalone(p) => p.set_picture(tree, texture.clone(), on_screen),
+                    _ => unreachable!(),
+                }
+                taken = true;
+            }
+        }
+        taken
+}
+
+    /// The picture key the live panel for `model` shows (for the tests).
+    pub fn panel_background_key(&self, model: Model) -> Option<BgKey> {
+        let l = self.live.iter().find(|l| l.model == model && l.item.is_some())?;
+        match &l.panel {
+            Kinded::Set(p) => p.background.key().cloned(),
+            Kinded::Standalone(p) => p.background.key().cloned(),
+            _ => None,
+        }
     }
 
     /// `Carousel.Activate(item)` was called for `item`: the panel (when it has one) flashes (`Panel.Activated`).
@@ -357,6 +408,10 @@ impl CarouselView {
         self.drop_expired(tree, now);
         self.rebuild_index();
 
+        // `PanelSetBackground.loadContentIfRequired` measures the panel against the carousel's draw quad
+        let carousel_q = tree.screen_space_draw_quad(self.scroll);
+        let carousel_centre_y = (carousel_q.tl.y + carousel_q.br.y) / 2.0;
+        let carousel_height = carousel_q.br.y - carousel_q.tl.y;
         let selected_y = model.current_selection_item().map(|i| model.items[i].y).unwrap_or(0.0);
         let sel_item = model.current_selection_item();
         let key_item = model.keyboard_selection_item();
@@ -394,6 +449,15 @@ impl CarouselView {
             let keyboard = key_item == Some(item_index);
             let expanded = item.expanded;
             let live = &mut self.live[i];
+            // `PanelSetBackground.Update`: accumulate the unpool time and hand the load out when the delay elapses
+            let bg_request = match &mut live.panel {
+                Kinded::Set(p) => p.update_background(tree, now, dt, carousel_centre_y, carousel_height, centre.y),
+                Kinded::Standalone(p) => p.update_background(tree, now, dt, carousel_centre_y, carousel_height, centre.y),
+                _ => None,
+            };
+            if let Some(key) = bg_request {
+                self.panel_picture_requests.push(key);
+            }
             match &mut live.panel {
                 Kinded::Set(p) => {
                     p.core.set_selected(tree, now, selected);
@@ -507,7 +571,7 @@ impl CarouselView {
                     }
                 };
                 model.visible_difficulties_into(s, g, &mut self.visible);
-                p.prepare(tree, now, item.depth_layer, set, &self.visible);
+                p.prepare(tree, now, item.depth_layer, set, &self.visible, s);
                 Kinded::Set(p)
             }
             // `GetDrawableForDisplay`: `if (!grouping.BeatmapSetsGroupedTogether) return standalonePanelPool.Get();`
@@ -526,7 +590,7 @@ impl CarouselView {
                         StandalonePanel::new(tree, input, &env, self.panels, id, now)
                     }
                 };
-                p.prepare(tree, now, item.depth_layer, set, d as usize, model.shown_stars(s, d));
+                p.prepare(tree, now, item.depth_layer, set, d as usize, model.shown_stars(s, d), s);
                 Kinded::Standalone(p)
             }
             Model::Beatmap(s, d, _) => {
@@ -679,6 +743,10 @@ impl CarouselView {
         tree.set_hit_test(node, HitTest::Delegate(live.core().top_level));
         let mut live = live;
         live.core_mut().free_after_use(tree);
+        // `PanelBeatmapStandalone.FreeAfterUse`: `beatmapBackground.Beatmap = null` (the set panel keeps its sprite in the pool)
+        if let Kinded::Standalone(p) = &mut live.panel {
+            p.background.free_after_use(tree);
+        }
         match live.panel {
             Kinded::Set(p) if self.pools.set.len() < POOL_MAX => self.pools.set.push(p),
             Kinded::Beatmap(p) if self.pools.beatmap.len() < POOL_MAX => self.pools.beatmap.push(p),

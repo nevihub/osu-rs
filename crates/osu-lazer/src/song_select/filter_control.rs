@@ -1374,7 +1374,7 @@ pub struct FilterControl {
     pub root: NodeId,
     /// the oracle's `CellContainer` of the dropdown row and the slider row are laid out by their grids
     /// `SongSelectSearchTextBox`: lazer's `OsuTextBox`, always focused unless a dropdown menu has the focus (`HoldFocus`)
-    search: TextBoxView,
+    search: Rc<std::cell::RefCell<TextBoxView>>,
     /// the samples the search box played while typing, until `take_pending`
     pending: Pending,
     /// the clock, from the steps `update` was given
@@ -1577,10 +1577,14 @@ impl FilterControl {
         tree.set_corner_radius(tcell, BUTTON_CORNER_RADIUS);
         rel(tree, tcell, Axes::BOTH);
         centre_left(tree, tcell);
+        // the text box's mouse handling (`TextBox.OnMouseDown` / drag / double-click), on the cell it fills
+        let tb_shared = Rc::new(RefCell::new(tb));
+        tree.set_input(tcell, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        crate::text_box_view::install_mouse_handler(input, tcell, tb_shared.clone());
         // lazer: ShearedFilterTextBox: the status text under the text, the text container shortened by its height
-        tree.set_height(tb.text_container, 0.5 * (54.0 - 12.0) / 54.0);
-        tree.set_margin(tb.text_container, MarginPadding { bottom: 12.0, ..MarginPadding::default() });
-        let status = text(tree, tb.text_container, "", font(Typeface::Torus, 12.0, FontWeight::SemiBold));
+        tree.set_height(tb_shared.borrow().text_container, 0.5 * (54.0 - 12.0) / 54.0);
+        tree.set_margin(tb_shared.borrow().text_container, MarginPadding { bottom: 12.0, ..MarginPadding::default() });
+        let status = text(tree, tb_shared.borrow().text_container, "", font(Typeface::Torus, 12.0, FontWeight::SemiBold));
         tree.set_anchor(status, Anchor::BOTTOM_LEFT);
         tree.set_origin(status, Anchor::TOP_LEFT);
         tree.set_margin(status, MarginPadding { top: 2.0, left: -1.0, ..MarginPadding::default() });
@@ -1653,7 +1657,7 @@ impl FilterControl {
             now: 0.0,
             mods: KeyMods::default(),
             status,
-            search: tb,
+            search: tb_shared,
             sort: SortMode::Title,
             group: GroupMode::None,
             sort_text: sort.value_text,
@@ -1683,8 +1687,8 @@ impl FilterControl {
         }
     }
 
-    pub fn search_text(&self) -> &str {
-        self.search.text()
+    pub fn search_text(&self) -> String {
+        self.search.borrow().text().to_string()
     }
 
     /// The criteria the controls make (lazer: FilterControl.CreateCriteria).
@@ -1697,7 +1701,7 @@ impl FilterControl {
         // AllowConvertedBeatmaps = showConvertedBeatmapsButton.Active.Value
         c.allow_converted_beatmaps = self.show_converts;
         c.user_star_difficulty = self.user_star_difficulty();
-        c.apply_queries(self.search.text());
+        c.apply_queries(self.search.borrow().text());
         c
     }
 
@@ -2024,34 +2028,35 @@ impl FilterControl {
 
     /// Replaces the search text (the text box's `Current`).
     pub fn set_search_text(&mut self, tree: &mut Tree, s: &str) {
-        if self.search.set_text(tree, s, &mut Silent) {
+        if self.search.borrow_mut().set_text(tree, s, &mut Silent) {
             self.dirty = true;
         }
     }
 
     /// Typed characters (`TextBox.OnTextInput`: replace the selection, insert at the caret, play the key sample).
     pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
-        if self.search.insert(tree, s, &mut self.pending) {
+        if self.search.borrow_mut().insert(tree, s, &mut self.pending) {
             self.dirty = true;
         }
     }
 
     /// lazer: FilterControl.AddToSearch (a clicked source, tag or genre of the details area): appended after a space unless it is in there.
     pub fn add_to_search(&mut self, tree: &mut Tree, query: &str) {
-        if self.search.text().contains(query) {
+        let cur = self.search.borrow().text().to_string();
+        if cur.contains(query) {
             return;
         }
-        let t = if self.search.text().trim().is_empty() { query.to_string() } else { format!("{} {}", self.search.text().trim(), query) };
+        let t = if cur.trim().is_empty() { query.to_string() } else { format!("{} {}", cur.trim(), query) };
         self.set_search_text(tree, &t);
     }
 
     /// lazer: `FocusedTextBox.OnPressed(GlobalAction.Back)` with text in the box: it is cleared (and the press consumed).
     pub fn clear_search(&mut self, tree: &mut Tree) -> bool {
-        if self.search.text().is_empty() {
+        if self.search.borrow().text().is_empty() {
             return false;
         }
-        self.search.set_text(tree, "", &mut Silent);
-        self.search.feedback(Feedback::TextRemove, &mut self.pending);
+        self.search.borrow_mut().set_text(tree, "", &mut Silent);
+        self.search.borrow_mut().feedback(Feedback::TextRemove, &mut self.pending);
         self.dirty = true;
         true
     }
@@ -2080,7 +2085,7 @@ impl FilterControl {
         if matches!(key, EditKey::Home | EditKey::End | EditKey::Delete) && !mods.ctrl && !mods.shift && !mods.alt {
             return false;
         }
-        let (handled, changed) = self.search.edit_key(tree, key, mods, &mut self.pending);
+        let (handled, changed) = self.search.borrow_mut().edit_key(tree, key, mods, &mut self.pending);
         if changed {
             self.dirty = true;
         }
@@ -2104,7 +2109,7 @@ impl FilterControl {
 
     /// `UpdateAfterChildren` of the text boxes: the caret and the placeholder, once the characters are laid out (run after the frame's layout).
     pub fn after_layout(&mut self, tree: &mut Tree) {
-        self.search.update_after_children(tree);
+        self.search.borrow_mut().update_after_children(tree);
         for d in &self.dropdowns {
             d.search.borrow_mut().update_after_children(tree);
         }
@@ -2115,14 +2120,14 @@ impl FilterControl {
         self.now += dt;
         // `HoldFocus`: the search box has the focus unless a dropdown menu took it (and takes it back when the menu closes)
         let want = !self.dropdown_open();
-        if want != self.search.has_focus() {
+        if want != self.search.borrow().has_focus() {
             if want {
-                self.search.take_focus(tree);
+                self.search.borrow_mut().take_focus(tree);
             } else {
-                self.search.kill_focus(tree);
+                self.search.borrow_mut().kill_focus(tree);
             }
         }
-        self.search.update(tree, self.now);
+        self.search.borrow_mut().update(tree, self.now);
         // lazer: ShearedToggleButton `Active` (bound to `ShowConvertedBeatmaps`)
         if self.toggle_state.toggled.take() {
             self.show_converts = self.toggle_state.active.get();

@@ -192,7 +192,7 @@ pub struct OsuDropdown {
     /// the hidden search text box's `sampleLastPlaybackTime`
     confirm_last: Cell<f64>,
     /// the hidden search text box (`DropdownSearchBar`): it has the focus while the menu is open
-    search: RefCell<TextBoxView>,
+    search: Rc<RefCell<TextBoxView>>,
     /// `OsuDropdownSearchBar` (the search text box's always-present wrapper over the header)
     search_bar: NodeId,
     now_seen: Cell<f64>,
@@ -282,6 +282,10 @@ impl OsuDropdown {
                 caret_start_width: 0.0,
             },
         );
+        // the search box's mouse handling (click places the caret, drag selects, double-click the word)
+        let search_shared = Rc::new(RefCell::new(search));
+        tree.set_input(search_root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        crate::text_box_view::install_mouse_handler(input, search_root, search_shared.clone());
         let click = named(tree, header, "ClickHandler");
         rel(tree, click, Axes::BOTH);
         add_hover_sounds(tree, input, header, HoverSampleSet::Default, true, env.playback.clone(), Rc::new(Cell::new(true)));
@@ -345,7 +349,7 @@ impl OsuDropdown {
             header_hovered: Rc::new(Cell::new(false)),
             applied: RefCell::new(Applied { rows: vec![None; labels.len()], ..Applied::default() }),
             confirm_last: Cell::new(f64::MIN),
-            search: RefCell::new(search),
+            search: search_shared,
             search_bar,
             now_seen: Cell::new(0.0),
         });

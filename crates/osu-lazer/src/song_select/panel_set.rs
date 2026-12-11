@@ -5,6 +5,7 @@
 
 use super::data::SetInfo;
 use super::panel::*;
+use super::panel_background::{build_background, PanelBackground};
 use super::ui::*;
 use super::widgets::*;
 use osu_ui::*;
@@ -14,6 +15,8 @@ pub const HEIGHT: f32 = super::carousel::SET_HEIGHT;
 
 pub struct SetPanel {
     pub core: PanelCore,
+    /// `PanelSetBackground` (the picture behind the text)
+    pub background: PanelBackground,
     chevron_background: NodeId,
     chevron_icon: NodeId,
     title: NodeId,
@@ -26,39 +29,8 @@ pub struct SetPanel {
     items: Vec<SpreadItem>,
 }
 
-/// `PanelSetBackground`'s constructor and `load` (the picture is not loaded: shortcut, see `SetPanel::new`).
-pub(super) fn set_background(tree: &mut Tree, parent: NodeId, provider: &super::theme::OverlayColourProvider) -> NodeId {
-    let bg = named(tree, parent, "PanelSetBackground");
-    tree.set_relative_size_axes(bg, Axes::BOTH);
-    tree.set_corner_radius(bg, CORNER_RADIUS);
-    tree.set_masking(bg, true);
-    tree.set_masking_smoothness(bg, 2.0);
-    // children are in `Depth` order: higher depth first
-    let b = tree.add_with_depth(bg, Kind::Box, 1.0);
-    tree.set_relative_size_axes(b, Axes::BOTH);
-    tree.set_size(b, v2(1.0, 1.0));
-    tree.set_colour(b, gradient_h(provider.background3(), provider.background4()));
-    let flow = tree.add_with_depth(bg, Kind::FillFlow, -1.0);
-    tree.set_relative_size_axes(flow, Axes::BOTH);
-    tree.set_direction(flow, FillDirection::Horizontal);
-    // This makes the gradient not be perfectly horizontal, but diagonal at a ~40 degree angle
-    tree.set_shear(flow, v2(0.8, 0.0));
-    let b1 = fill_box(tree, flow);
-    tree.set_colour(b1, ColourInfo::from_color4(black_a(0.5)));
-    tree.set_width(b1, 0.4);
-    let b2 = fill_box(tree, flow);
-    tree.set_colour(b2, gradient_h(black_a(0.5), black_a(0.3)));
-    tree.set_width(b2, 0.2);
-    let b3 = fill_box(tree, flow);
-    tree.set_colour(b3, gradient_h(black_a(0.3), black_a(0.2)));
-    // Slightly more than 1.0 in total to account for shear.
-    tree.set_width(b3, 0.45);
-    bg
-}
-
 impl SetPanel {
     // lazer: PanelBeatmapSet..ctor, load
-    // shortcut: `PanelSetBackground` never loads the beatmap's picture (the oracle's maps have none); upgrade when the app feeds pictures.
     pub fn new(tree: &mut Tree, input: &mut InputManager, env: &PanelEnv, parent: NodeId, id: u32, now: f64) -> SetPanel {
         let core = PanelCore::new(tree, input, env, parent, id, "PanelBeatmapSet", PanelKind::Set, HEIGHT, 20.0);
         let provider = env.provider;
@@ -77,7 +49,7 @@ impl SetPanel {
         tree.set_colour(chevron_background, ColourInfo::from_color4(Color4::WHITE));
         tree.set_alpha(chevron_background, 0.0);
 
-        let _bg = set_background(tree, core.content, &provider);
+        let background = build_background(tree, core.content, &provider);
 
         let flow = tree.add(core.content, Kind::FillFlow);
         tree.set_auto_size_axes(flow, Axes::BOTH);
@@ -101,7 +73,7 @@ impl SetPanel {
         tree.set_margin(update_button.root, MarginPadding { right: 5.0, top: -2.0, ..MarginPadding::default() });
         let spread = SpreadDisplay::new(tree, input, row, env.glyphs, env.circulars, env.hover_playback);
 
-        let mut p = SetPanel { core, chevron_background, chevron_icon, title, artist, status_pill, update_button, spread, expanded_applied: false, items: Vec::new() };
+        let mut p = SetPanel { core, background, chevron_background, chevron_icon, title, artist, status_pill, update_button, spread, expanded_applied: false, items: Vec::new() };
         PanelCore::keep_updating(tree, p.core.root);
         p.core.load_complete(tree, now);
         // LoadComplete: Expanded.BindValueChanged(_ => onExpanded(), true)
@@ -109,9 +81,12 @@ impl SetPanel {
         p
     }
 
-    /// `PrepareForUse`: the texts, the status and the spread from the set.
-    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, visible: &[bool]) {
+    /// `PrepareForUse`: the texts, the status and the spread from the set; `set_index` is the set's index in the
+    /// caller's list (its background key's set half). The background assignment lands 50 ms later (`assign`).
+    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, visible: &[bool], set_index: u32) {
         self.core.prepare_for_use(tree, now, depth_layer);
+        let file = super::panel_background::set_background_file(set);
+        self.background.assign(tree, file.map(|file| super::panel_background::BgKey { set: set_index, file }), now);
         tree.set_text(self.title, &set.title);
         tree.set_text(self.artist, &set.artist);
         self.status_pill.set_status(tree, set.status);
@@ -151,5 +126,15 @@ impl SetPanel {
 
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
         self.core.update(tree, now);
+    }
+
+    /// `PanelSetBackground.Update`/`loadContentIfRequired` for this panel: the picture key to load, once its centre-out delay elapsed.
+    pub fn update_background(&mut self, tree: &mut Tree, now: f64, dt: f64, carousel_centre_y: f32, carousel_height: f32, panel_centre_y: f32) -> Option<super::panel_background::BgKey> {
+        self.background.update(tree, now, dt, carousel_centre_y, carousel_height, panel_centre_y)
+    }
+
+    /// The load callback's sprite joins this panel's background (`PanelBeatmapBackground`).
+    pub fn set_picture(&mut self, tree: &mut Tree, texture: Texture, on_screen: bool) {
+        self.background.set_picture(tree, texture, on_screen);
     }
 }

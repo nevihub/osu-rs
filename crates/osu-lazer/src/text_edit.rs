@@ -2,13 +2,18 @@
 //! filter) and the sounds of `OsuTextBox`, without any drawing: the views (the mod search box, the settings' number box) apply the
 //! `Effect`s it queues to their own nodes.
 //!
-//! framework: osu.Framework/Graphics/UserInterface/TextBox.cs (`OnPressed`, `moveSelection`, `MoveCursorBy`, `ExpandSelectionBy`, `DeleteBy`,
+//! lazer: osu.Framework/Graphics/UserInterface/TextBox.cs (`OnPressed`, `moveSelection`, `MoveCursorBy`, `ExpandSelectionBy`, `DeleteBy`,
 //! `removeCharacters`, `insertString`, `findNextWord`, `Commit`), osu.Framework/Platform/GameHost.cs (`PlatformKeyBindings`, the Windows
 //! bindings of `PlatformAction`); lazer: osu.Game/Graphics/UserInterface/OsuTextBox.cs (`OnUserTextAdded`, `OnUserTextRemoved`,
 //! `NotifyInputError`, `OnTextCommitted`, `OnCaretMoved`, `OnTextSelectionChanged`, `OnTextDeselected`, `FeedbackSampleType`).
 //!
-//! shortcut: no mouse (a click does not place the caret, there is no drag selection or double-click word), no IME composition, when the
-//! box is used with a pointer or a composing keyboard.
+//! The mouse is ported too (`OnMouseDown`, `OnDragStart`, `OnDrag`, `OnDoubleClick`, `OnMouseUp`, `findSeparatorIndex`): a click
+//! places the caret at the character index the view resolved the pointer to (`getCharacterClosestTo`), Shift-click extends the
+//! selection, dragging selects (a word at a time after a double-click), a double-click selects the word and a third click
+//! within `DoubleClickTime` selects all.
+//!
+//! shortcut: no IME composition, when the box is used with a composing keyboard (the IME part of the framework's `TextBox`:
+//! `handleImeComposition`/`FinalizeImeComposition` are left out; the mouse handlers' composition finalisation goes with them).
 
 use crate::clipboard;
 
@@ -191,10 +196,23 @@ pub fn number_filter(c: char, selection_left: usize) -> bool {
     c.is_ascii_digit() || (selection_left == 0 && c == '-')
 }
 
+/// framework: `MouseButtonEventManager.DoubleClickTime` (the triple-click window of `TextBox.OnMouseDown` is the same)
+pub const DOUBLE_CLICK_TIME: f64 = 250.0;
+
 pub struct TextEdit {
     text: Vec<char>,
     selection_start: usize,
     selection_end: usize,
+    /// framework: `TextBox.doubleClickWord` (the word a double-click selected, kept while the button is held)
+    double_click_word: Option<(usize, usize)>,
+    /// framework: `TextBox.lastDoubleClickTime`
+    last_double_click_time: Option<f64>,
+    /// framework: `TextBox.tripleClickOngoing`
+    triple_click_ongoing: bool,
+    /// framework: `TextBox.ignoreOngoingDragSelection` (set by typing, cleared by `OnDragStart`)
+    ignore_ongoing_drag_selection: bool,
+    /// framework: `TextBox.AllowClipboardExport` (false selects all on a double-click)
+    allow_clipboard_export: bool,
     /// lazer: `OsuTextBox.LengthLimit = 1000`
     length_limit: usize,
     can_add: CharFilter,
@@ -220,6 +238,11 @@ impl TextEdit {
             text: Vec::new(),
             selection_start: 0,
             selection_end: 0,
+            double_click_word: None,
+            last_double_click_time: None,
+            triple_click_ongoing: false,
+            ignore_ongoing_drag_selection: false,
+            allow_clipboard_export: true,
             length_limit: 1000,
             can_add: any_char,
             disabled: false,
@@ -573,6 +596,8 @@ impl TextEdit {
             self.effects.push(Effect::Insert { index: at, ch: c, instant });
             self.selection_start = at + 1;
             self.selection_end = at + 1;
+            // framework: typing stops an ongoing drag selection (`insertString`)
+            self.ignore_ongoing_drag_selection = true;
             self.invalidate();
         }
         self.end_text_change(began);
@@ -601,6 +626,108 @@ impl TextEdit {
         // lazer: OsuTextBox.OnTextCommitted
         self.feedback(Feedback::TextConfirm);
         self.effects.push(Effect::Committed { text_changed: is_new });
+    }
+
+    /// framework: `TextBox.AllowClipboardExport`
+    pub fn set_allow_clipboard_export(&mut self, v: bool) {
+        self.allow_clipboard_export = v;
+    }
+
+    /// framework: `TextBox.OnMouseDown` with the character index `getCharacterClosestTo` resolved for the pointer.
+    /// A third click within `DOUBLE_CLICK_TIME` of a double-click selects all; Shift extends the selection from its anchor;
+    /// a plain click puts the caret at `index` and deselects. Returns whether the event is handled (lazers `true` for the
+    /// triple-click and Shift cases, `false` for a plain click, so the click still reaches the focus handling).
+    pub fn on_mouse_down(&mut self, index: usize, shift: bool, now: f64) -> bool {
+        if self.disabled {
+            // framework: `ReadOnly` (our `disabled` is the nearest state the views have)
+            return true;
+        }
+        let last = self.bounds();
+        let last_length = self.selection_length();
+        if self.last_double_click_time.is_some_and(|t| now - t < DOUBLE_CLICK_TIME) {
+            self.last_double_click_time = None;
+            self.select_all();
+            self.on_text_selection_changed(SelectionType::All, last);
+            self.triple_click_ongoing = true;
+            return true;
+        }
+        if shift {
+            self.selection_end = self.clamp_len(index as i64);
+            self.invalidate();
+            let delta = last_length.abs_diff(self.selection_length());
+            self.on_text_selection_changed(if delta > 1 { SelectionType::Word } else { SelectionType::Character }, last);
+            return true;
+        }
+        let at = self.clamp_len(index as i64);
+        self.selection_start = at;
+        self.selection_end = at;
+        self.invalidate();
+        self.on_text_deselected(last);
+        false
+    }
+
+    /// framework: `TextBox.OnDragStart`'s flag reset (the handled answer needs the focus and the pointer, so it is the view's).
+    pub fn drag_started(&mut self) {
+        self.ignore_ongoing_drag_selection = false;
+    }
+
+    /// framework: `TextBox.OnDrag`: extend the selection to `index` — a word at a time while a double-click word is held,
+    /// a character at a time otherwise. Typing during the drag, and a triple-click in progress, stop it.
+    pub fn on_drag(&mut self, index: usize) {
+        if self.disabled || self.ignore_ongoing_drag_selection || self.triple_click_ongoing {
+            return;
+        }
+        let last = self.bounds();
+        let index = self.clamp_len(index as i64);
+        if let Some(word) = self.double_click_word {
+            if index > word.1 {
+                self.selection_start = word.0;
+                self.selection_end = find_separator_index(&self.text, index - 1, 1).unwrap_or(self.text.len());
+            } else if index < word.0 {
+                self.selection_start = word.1;
+                self.selection_end = find_separator_index(&self.text, index, -1).map_or(0, |i| i + 1);
+            } else {
+                self.selection_start = word.0;
+                self.selection_end = word.1;
+            }
+        } else {
+            if self.text.is_empty() {
+                return;
+            }
+            self.selection_end = index;
+        }
+        self.invalidate();
+        self.on_text_selection_changed(if self.double_click_word.is_some() { SelectionType::Word } else { SelectionType::Character }, last);
+    }
+
+    /// framework: `TextBox.OnDoubleClick`: select the word (separator to separator, by letter-or-digit-ness) at `index`,
+    /// or everything when clipboard export is not allowed, and remember it for the drag that may follow.
+    pub fn on_double_click(&mut self, index: usize, now: f64) -> bool {
+        self.last_double_click_time = Some(now);
+        if self.text.is_empty() {
+            return true;
+        }
+        let last = self.bounds();
+        if self.allow_clipboard_export {
+            let hover = index.min(self.text.len() - 1);
+            let last_sep = find_separator_index(&self.text, hover, -1);
+            let next_sep = find_separator_index(&self.text, hover, 1);
+            self.selection_start = last_sep.map_or(0, |i| i + 1);
+            self.selection_end = next_sep.unwrap_or(self.text.len());
+        } else {
+            self.selection_start = 0;
+            self.selection_end = self.text.len();
+        }
+        self.double_click_word = Some((self.selection_start, self.selection_end));
+        self.invalidate();
+        self.on_text_selection_changed(SelectionType::Word, last);
+        true
+    }
+
+    /// framework: `TextBox.OnMouseUp`
+    pub fn on_mouse_up(&mut self) {
+        self.double_click_word = None;
+        self.triple_click_ongoing = false;
     }
 
     /// framework: `TextBox.onTextSelectionChanged` with lazer's `OsuTextBox` sounds.
@@ -637,6 +764,25 @@ impl TextEdit {
             self.selection_started = false;
         }
     }
+}
+
+/// framework: `TextBox.findSeparatorIndex`: from `pos` towards `direction`, the first character whose
+/// letter-or-digit-ness differs from the one at `pos` (`None` past the end of the text).
+/// shortcut: framework indexes by UTF-16 code unit; this model is char-indexed throughout, which differs only for
+/// characters outside the BMP. Upgrade with a UTF-16 index mapping if such text ever needs exactness.
+fn find_separator_index(text: &[char], pos: usize, direction: i64) -> Option<usize> {
+    if pos >= text.len() {
+        return None;
+    }
+    let is_letter_or_digit = text[pos].is_alphanumeric();
+    let mut i = pos as i64;
+    while (0..text.len() as i64).contains(&i) {
+        if text[i as usize].is_alphanumeric() != is_letter_or_digit {
+            return Some(i as usize);
+        }
+        i += direction;
+    }
+    None
 }
 
 /// framework: `TextBox.findNextWord`
@@ -820,6 +966,134 @@ mod tests {
         t.on_key(EditKey::Home, NONE);
         t.on_text_input("-");
         assert_eq!(t.text(), "-12");
+    }
+
+    #[test]
+    fn click_places_the_caret_and_deselects() {
+        let mut t = typed("hello world");
+        t.on_key(EditKey::A, CTRL);
+        t.take_effects();
+        // a plain click in the middle of the second word: caret there, selection gone, Deselect sample
+        assert!(!t.on_mouse_down(8, false, 1000.0));
+        assert_eq!((t.selection_start(), t.selection_end()), (8, 8));
+        assert_eq!(kinds(&mut t), vec![Feedback::Deselect]);
+        // typing lands at the click
+        t.on_text_input("X");
+        assert_eq!(t.text(), "hello woXrld");
+        // an index past the end clamps to the end
+        t.on_mouse_down(999, false, 2000.0);
+        assert_eq!(t.selection_end(), t.len());
+    }
+
+    #[test]
+    fn shift_click_extends_from_the_anchor() {
+        let mut t = typed("hello world");
+        t.on_mouse_down(2, false, 1000.0);
+        t.take_effects();
+        // one char: Character sample; more than one: Word (framework's selection-length delta rule)
+        assert!(!t.on_mouse_down(3, false, 1100.0));
+        assert!(t.on_mouse_down(4, true, 1200.0));
+        assert_eq!((t.selection_start(), t.selection_end()), (3, 4));
+        assert_eq!(kinds(&mut t), vec![Feedback::SelectCharacter]);
+        assert!(t.on_mouse_down(9, true, 1300.0));
+        assert_eq!((t.selection_start(), t.selection_end()), (3, 9));
+        assert_eq!(kinds(&mut t), vec![Feedback::SelectCharacter]);
+    }
+
+    #[test]
+    fn drag_selects_by_character() {
+        let mut t = typed("hello world");
+        t.on_mouse_down(0, false, 1000.0);
+        t.drag_started();
+        t.on_drag(5);
+        assert_eq!((t.selection_start(), t.selection_end()), (0, 5));
+        assert_eq!(t.selected_text(), "hello");
+        t.on_drag(2);
+        assert_eq!((t.selection_start(), t.selection_end()), (0, 2));
+        // typing during the drag stops it until the next drag start (the typed X replaced "he": caret at 1)
+        t.on_text_input("X");
+        t.on_drag(8);
+        assert_eq!(t.selection_end(), 1);
+        t.drag_started();
+        t.on_drag(4);
+        assert_eq!((t.selection_start(), t.selection_end()), (1, 4));
+    }
+
+    #[test]
+    fn double_click_selects_the_word() {
+        let mut t = typed("foo  bar.baz2");
+        t.on_mouse_down(6, false, 1000.0);
+        assert!(t.on_double_click(6, 1100.0));
+        assert_eq!((t.selection_start(), t.selection_end()), (5, 8));
+        assert_eq!(t.selected_text(), "bar");
+        assert_eq!(kinds(&mut t), vec![Feedback::SelectWord]);
+        // on the separator itself: the separator run is its own "word"
+        t.on_mouse_up();
+        t.on_mouse_down(8, false, 2000.0);
+        t.on_double_click(8, 2100.0);
+        assert_eq!((t.selection_start(), t.selection_end()), (8, 9));
+        // at the very end the hover clamps into the text
+        t.on_mouse_up();
+        t.on_double_click(999, 2200.0);
+        assert_eq!(t.selected_text(), "baz2");
+        // empty text: handled, nothing selected
+        let mut e = TextEdit::new();
+        assert!(e.on_double_click(0, 100.0));
+        assert!(!e.has_selection());
+    }
+
+    #[test]
+    fn double_click_without_clipboard_export_selects_all() {
+        let mut t = typed("some text");
+        t.set_allow_clipboard_export(false);
+        t.on_double_click(2, 1000.0);
+        assert_eq!((t.selection_start(), t.selection_end()), (0, 9));
+    }
+
+    #[test]
+    fn dragging_after_a_double_click_moves_by_words() {
+        let mut t = typed("foo bar baz");
+        t.on_mouse_down(5, false, 1000.0);
+        t.on_double_click(5, 1100.0);
+        assert_eq!((t.selection_start(), t.selection_end()), (4, 7));
+        t.drag_started();
+        // past the word: extends to the next separator
+        t.on_drag(9);
+        assert_eq!((t.selection_start(), t.selection_end()), (4, 11));
+        // before the word: the anchor flips to the word's right edge
+        t.on_drag(1);
+        assert_eq!((t.selection_start(), t.selection_end()), (7, 0));
+        assert_eq!(t.selected_text(), "foo bar");
+        // back inside: the word again
+        t.on_drag(5);
+        assert_eq!((t.selection_start(), t.selection_end()), (4, 7));
+        // mouse up forgets the word: the next drag is by character
+        t.on_mouse_up();
+        t.drag_started();
+        t.on_drag(6);
+        assert_eq!((t.selection_start(), t.selection_end()), (4, 6));
+    }
+
+    #[test]
+    fn third_click_within_the_window_selects_all() {
+        let mut t = typed("foo bar baz");
+        t.on_double_click(5, 1000.0);
+        t.on_mouse_up();
+        t.take_effects();
+        // a click 200 ms after the double-click: select all, and handled
+        assert!(t.on_mouse_down(2, false, 1200.0));
+        assert_eq!((t.selection_start(), t.selection_end()), (0, 11));
+        assert_eq!(kinds(&mut t), vec![Feedback::SelectAll]);
+        // the drag after a triple-click does nothing (tripleClickOngoing)
+        t.drag_started();
+        t.on_drag(3);
+        assert_eq!((t.selection_start(), t.selection_end()), (0, 11));
+        t.on_mouse_up();
+        // 300 ms after a fresh double-click is too late: a plain click
+        t.on_double_click(5, 2000.0);
+        t.on_mouse_up();
+        assert!(!t.on_mouse_down(1, false, 2300.0));
+        assert_eq!((t.selection_start(), t.selection_end()), (1, 1));
     }
 
     #[test]

@@ -11,6 +11,8 @@
 
 use crate::report::{Reporter, SamplePlay};
 use crate::rng;
+use std::cell::RefCell;
+use std::rc::Rc;
 use crate::song_select::ui::*;
 use crate::text_edit::{Effect, EditKey, Feedback, KeyMods, TextEdit};
 use osu_ui::*;
@@ -355,6 +357,65 @@ impl TextBoxView {
         (handled, self.text != before)
     }
 
+    /// framework: `TextBox.getCharacterClosestTo`: how many characters end (at their centre) at or before the pointer's x.
+    /// Compared in screen space (the characters' top-edge centres), which for this single-line horizontal flow is the same
+    /// answer the flow-space conversion gives.
+    pub fn character_index_at(&self, tree: &Tree, screen_pos: Vec2) -> usize {
+        let mut i = 0;
+        for &ch in &self.chars {
+            let q = tree.screen_space_draw_quad(ch);
+            let centre_x = (q.tl.x + q.tr.x) / 2.0;
+            if centre_x > screen_pos.x {
+                break;
+            }
+            i += 1;
+        }
+        i
+    }
+
+    /// framework: `TextBox.OnMouseDown` (the pointer, in screen space; `shift` extends the selection).
+    /// Returns whether the event is handled.
+    pub fn mouse_down(&mut self, tree: &mut Tree, screen_pos: Vec2, shift: bool, now: f64, to: &mut dyn Reporter) -> bool {
+        let index = self.character_index_at(tree, screen_pos);
+        let handled = self.edit.on_mouse_down(index, shift, now);
+        self.apply_effects(tree, to);
+        handled
+    }
+
+    /// framework: `TextBox.OnDragStart`: with the focus the drag always selects in this box; without it, only a mostly
+    /// horizontal drag does (`|down - current| x` grows faster than `y`).
+    pub fn drag_start(&mut self, down_pos: Vec2, screen_pos: Vec2) -> bool {
+        self.edit.drag_started();
+        if self.focused {
+            return true;
+        }
+        let d = down_pos - screen_pos;
+        d.x.abs() > d.y.abs()
+    }
+
+    /// framework: `TextBox.OnDrag` (the pointer, in screen space).
+    pub fn drag(&mut self, tree: &mut Tree, screen_pos: Vec2, to: &mut dyn Reporter) {
+        if self.edit.is_empty() {
+            return;
+        }
+        let index = self.character_index_at(tree, screen_pos);
+        self.edit.on_drag(index);
+        self.apply_effects(tree, to);
+    }
+
+    /// framework: `TextBox.OnDoubleClick` (the pointer, in screen space): selects the word under it.
+    pub fn double_click(&mut self, tree: &mut Tree, screen_pos: Vec2, now: f64, to: &mut dyn Reporter) -> bool {
+        let index = self.character_index_at(tree, screen_pos);
+        let handled = self.edit.on_double_click(index, now);
+        self.apply_effects(tree, to);
+        handled
+    }
+
+    /// framework: `TextBox.OnMouseUp`: forgets the double-click word and the triple-click.
+    pub fn mouse_up(&mut self) {
+        self.edit.on_mouse_up();
+    }
+
     /// `TextBox.Commit` (Enter): `OnTextCommitted` and `OnCommit`; the focus stays with the caller (`ReleaseFocusOnCommit`).
     pub fn commit(&mut self, tree: &mut Tree, to: &mut dyn Reporter) {
         self.edit.commit();
@@ -603,4 +664,41 @@ impl TextBoxView {
             }
         }
     }
+}
+
+/// Registers the box's mouse handling (`TextBox.OnMouseDown` / `OnDragStart` / `OnDrag` / `OnDoubleClick` / `OnMouseUp`) on
+/// `node`, serving the view in `view`. The node must already take positional input (`set_input` with
+/// `handle_positional_input`); this replaces any handler the node had, so call it where the node has none, or extend the
+/// existing handler with the same match arms instead.
+pub fn install_mouse_handler(input: &mut InputManager, node: NodeId, view: Rc<RefCell<TextBoxView>>) {
+    input.set_handler(
+        node,
+        Box::new(move |tree, ctx, ev| {
+            let mut view = view.borrow_mut();
+            match &ev.kind {
+                // framework: `TextBox.OnClick` returns `!ReadOnly`: handling the click is also what lets the input manager
+                // fire a following `DoubleClick` at this box
+                EventKind::Click { button: MouseButton::Left, .. } => true,
+                // framework: `MouseDownEvent` (ShiftPressed is in the event's keyboard state)
+                EventKind::MouseDown { button: MouseButton::Left, .. } => {
+                    let shift = ev.keys.iter().any(|k| *k == Key::LSHIFT || *k == Key::RSHIFT);
+                    view.mouse_down(tree, ev.mouse_position, shift, ev.time, ctx)
+                }
+                EventKind::DragStart { button: MouseButton::Left, down_position } => {
+                    let down = down_position.unwrap_or(ev.mouse_position);
+                    view.drag_start(down, ev.mouse_position)
+                }
+                EventKind::Drag { button: MouseButton::Left, .. } => {
+                    view.drag(tree, ev.mouse_position, ctx);
+                    true
+                }
+                EventKind::DoubleClick { button: MouseButton::Left, .. } => view.double_click(tree, ev.mouse_position, ev.time, ctx),
+                EventKind::MouseUp { button: MouseButton::Left, .. } => {
+                    view.mouse_up();
+                    false
+                }
+                _ => false,
+            }
+        }),
+    );
 }

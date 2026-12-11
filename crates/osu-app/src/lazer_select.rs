@@ -549,6 +549,8 @@ pub struct LazerSelect {
     pub host: SongSelectHost,
     lib: Arc<Library>,
     bg: Background,
+    /// the panels' background pictures (`PanelSetBackground`'s loads), decoded off the frame thread
+    panel_pics: crate::panel_pictures::PanelPictures,
     /// the main menu's picture: lazer's `BackgroundScreenDefault`
     pub menu_bg: crate::menu_bg::MenuBackground,
     menu_intro_welcome: bool,
@@ -641,6 +643,7 @@ impl LazerSelect {
             host,
             lib,
             bg: Background::new(BG_BUFFER_ID),
+            panel_pics: crate::panel_pictures::PanelPictures::new(),
             menu_bg: crate::menu_bg::MenuBackground::new(),
             menu_intro_welcome: false,
             beat: BeatTracker::default(),
@@ -893,6 +896,8 @@ impl LazerSelect {
         self.install_loader();
         self.host.screen.replace_sets(&mut self.host.tree, sets_of(&lib));
         self.refresh_collections();
+        // the panels' pictures are keyed by set index in the old list
+        self.panel_pics.clear();
         self.bg.shown = None;
         self.bg.asked = None;
         self.bg.cover = None;
@@ -998,6 +1003,8 @@ impl LazerSelect {
         self.host.cursor_rotation = crate::settings::cursor_rotation();
         self.bg.pump_host(host, dt);
         let events = self.host.frame(now);
+        // `PanelSetBackground`'s loads: hand finished panel pictures to the panels (the frame thread never decodes)
+        self.panel_pics.pump(&mut self.host.tree, &mut self.host.screen.view, &self.lib);
         // the converts toggle was clicked: save it (like the star bounds), so `follow_settings` keeps the new value
         if let Some(v) = self.host.take_show_converts_change() {
             crate::settings::update(|s| s.show_converted_beatmaps = v);

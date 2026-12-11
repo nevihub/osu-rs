@@ -8,8 +8,8 @@
 
 use super::data::{DifficultyInfo, SetInfo};
 use super::panel::*;
+use super::panel_background::{build_background, BgKey, PanelBackground};
 use super::panel_beatmap::{fit_icon, ruleset_icon};
-use super::panel_set::set_background;
 use super::star::{StarRatingDisplay, StarRatingDisplaySize};
 use super::theme::for_star_difficulty;
 use super::ui::*;
@@ -29,6 +29,8 @@ const MAX_DIFFICULTIES_TOTAL: i32 = 11;
 
 pub struct StandalonePanel {
     pub core: PanelCore,
+    /// `PanelSetBackground` (the picture behind the text)
+    pub background: PanelBackground,
     difficulty_icon: NodeId,
     title: NodeId,
     artist: NodeId,
@@ -50,8 +52,7 @@ pub struct StandalonePanel {
 
 impl StandalonePanel {
     // lazer: PanelBeatmapStandalone..ctor, load
-    // shortcut: `PanelSetBackground` never loads the beatmap's picture (as in `panel_set.rs`); the key count text stays hidden (osu!standard
-    // has one gameplay variant); upgrade with the pictures.
+    // shortcut: the key count text stays hidden (osu!standard has one gameplay variant).
     pub fn new(tree: &mut Tree, input: &mut InputManager, env: &PanelEnv, parent: NodeId, id: u32, now: f64) -> StandalonePanel {
         let core = PanelCore::new(tree, input, env, parent, id, "PanelBeatmapStandalone", PanelKind::Standalone, HEIGHT, 20.0);
         let provider = env.provider;
@@ -66,7 +67,7 @@ impl StandalonePanel {
         // Background = backgroundBorder
         let background_border = fill_box(tree, core.background_container);
 
-        let _background = set_background(tree, core.content, &provider);
+        let background = build_background(tree, core.content, &provider);
         let outer = tree.add(core.content, Kind::FillFlow);
         tree.set_auto_size_axes(outer, Axes::BOTH);
         tree.set_anchor(outer, Anchor::CENTRE_LEFT);
@@ -131,6 +132,7 @@ impl StandalonePanel {
 
         let mut p = StandalonePanel {
             core,
+            background,
             difficulty_icon,
             title,
             artist,
@@ -154,9 +156,13 @@ impl StandalonePanel {
 
     /// `PrepareForUse` for difficulty `d` of `set` (`computeStarRating` included: the difficulty cache answers at once here).
     // shortcut: the status of the difficulty (`BeatmapInfo.Status`) is the set's; the difficulty has none of its own in `DifficultyInfo`.
-    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, d: usize, stars: f64) {
+    #[allow(clippy::too_many_arguments)] // mirrors `PrepareForUse`'s inputs (set, difficulty, stars, background key)
+    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, d: usize, stars: f64, set_index: u32) {
         self.core.prepare_for_use(tree, now, depth_layer);
         let diff: &DifficultyInfo = &set.difficulties[d];
+        // `PrepareForUse`: the background is this beatmap's working beatmap, assigned 50 ms later
+        let file = super::panel_background::difficulty_background_file(set, diff);
+        self.background.assign(tree, file.map(|file| BgKey { set: set_index, file }), now);
         tree.set_text(self.title, &set.title);
         tree.set_text(self.artist, &set.artist);
         self.status_pill.set_status(tree, set.status);
@@ -182,6 +188,16 @@ impl StandalonePanel {
     pub fn set_selected(&mut self, tree: &mut Tree, now: f64, v: bool) {
         self.core.set_selected(tree, now, v);
         self.spread.set_selected(tree, v);
+    }
+
+    /// `PanelSetBackground.Update`/`loadContentIfRequired` for this panel: the picture key to load, once its centre-out delay elapsed.
+    pub fn update_background(&mut self, tree: &mut Tree, now: f64, dt: f64, carousel_centre_y: f32, carousel_height: f32, panel_centre_y: f32) -> Option<BgKey> {
+        self.background.update(tree, now, dt, carousel_centre_y, carousel_height, panel_centre_y)
+    }
+
+    /// The load callback's sprite joins this panel's background (`PanelBeatmapBackground`).
+    pub fn set_picture(&mut self, tree: &mut Tree, texture: Texture, on_screen: bool) {
+        self.background.set_picture(tree, texture, on_screen);
     }
 
     pub fn update(&mut self, tree: &mut Tree, now: f64) {

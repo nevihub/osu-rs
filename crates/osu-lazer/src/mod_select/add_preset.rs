@@ -47,7 +47,7 @@ pub(super) enum PopoverKey {
 }
 
 struct Field {
-    view: RefCell<TextBoxView>,
+    view: Rc<RefCell<TextBoxView>>,
     root: NodeId,
 }
 
@@ -163,19 +163,39 @@ fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, 
             caret_start_width: 0.0,
         },
     );
-    // `LabelledTextBox.OnFocus`: `ChangeFocus(Component)`; a click on the box focuses it
+    // `LabelledTextBox.OnFocus`: `ChangeFocus(Component)`; a click on the box focuses it, and the framework mouse
+    // handling places the caret / selects by drag and double-click
     tree.set_input(boxn, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    input.set_handler(
-        boxn,
-        Box::new(move |tree, _ctx, ev| match ev.kind {
-            EventKind::Click { .. } => {
-                focus(tree);
-                true
-            }
-            EventKind::MouseDown { .. } | EventKind::DoubleClick { .. } => true,
-            _ => false,
-        }),
-    );
+    let view_shared = Rc::new(RefCell::new(view));
+    {
+        let view = view_shared.clone();
+        input.set_handler(
+            boxn,
+            Box::new(move |tree, ctx, ev| match &ev.kind {
+                EventKind::Click { .. } => {
+                    focus(tree);
+                    true
+                }
+                EventKind::MouseDown { button: MouseButton::Left, .. } => {
+                    // the box swallows the press (as before), but the caret still follows the click point
+                    let shift = ev.keys.iter().any(|k| *k == Key::LSHIFT || *k == Key::RSHIFT);
+                    let _handled = view.borrow_mut().mouse_down(tree, ev.mouse_position, shift, ev.time, ctx);
+                    true
+                }
+                EventKind::DragStart { button: MouseButton::Left, down_position } => view.borrow_mut().drag_start(down_position.unwrap_or(ev.mouse_position), ev.mouse_position),
+                EventKind::Drag { button: MouseButton::Left, .. } => {
+                    view.borrow_mut().drag(tree, ev.mouse_position, ctx);
+                    true
+                }
+                EventKind::DoubleClick { button: MouseButton::Left, .. } => view.borrow_mut().double_click(tree, ev.mouse_position, ev.time, ctx),
+                EventKind::MouseUp { button: MouseButton::Left, .. } => {
+                    view.borrow_mut().mouse_up();
+                    false
+                }
+                _ => false,
+            }),
+        );
+    }
     // descriptionText: `OsuTextFlowContainer`, `RelativeSizeAxes = X`, `AutoSizeAxes = Y`, `Padding = (Bottom 10)`, `Alpha = 0`
     let desc = add_osu_text_flow(tree, flow);
     tree.set_relative_size_axes(desc.outer, Axes::X);
@@ -184,7 +204,7 @@ fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, 
     tree.set_padding(desc.outer, pad(0.0, 0.0, 10.0, 0.0));
     tree.set_alpha(desc.outer, 0.0);
     tree.set_colour(desc.outer, col(from_hex("ffdd55")));
-    Field { view: RefCell::new(view), root: boxn }
+    Field { view: view_shared, root: boxn }
 }
 
 /// lazer: a `ShearedButton { Anchor = TopRight, Origin = TopRight, Width = content_width, Text = ..., DarkerColour, LighterColour, TextColour }`

@@ -35,6 +35,7 @@ pub mod screen;
 pub mod slice;
 pub mod panel_beatmap;
 pub mod panel_group;
+pub mod panel_background;
 pub mod panel_set;
 pub mod star;
 pub mod theme;
