@@ -253,7 +253,7 @@ fn ensure(size: [f32; 2]) -> bool {
     };
     let t = Instant::now();
     let built = LazerToolbar::new(fonts, &assets, size);
-    println!("startup: lazer toolbar built in {:.0} ms (at {:.0} ms)", t.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
+    crate::say!("startup: lazer toolbar built in {:.0} ms (at {:.0} ms)", t.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
     crate::hub::with(|h| h.lazer_toolbar = Some(built));
     true
 }

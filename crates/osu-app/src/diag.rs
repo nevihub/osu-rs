@@ -638,7 +638,7 @@ pub fn info(kind: &str, msg: impl AsRef<str>) {
 /// A warning: printed to stderr as `eprintln!` did, and kept in the event list.
 pub fn warn(msg: impl AsRef<str>) {
     let msg = msg.as_ref();
-    eprintln!("{msg}");
+    crate::errsay!("{msg}");
     state().push_event("warn", "warning", msg);
 }
 
@@ -851,7 +851,7 @@ fn start_mem_log() {
         loop {
             std::thread::sleep(Duration::from_secs(3));
             if let Some(m) = mem_now() {
-                eprint!("t {:.0}s ", t.elapsed().as_secs_f64());
+                crate::errsay_raw!("t {:.0}s ", t.elapsed().as_secs_f64());
                 log_mem_line(m);
             }
         }
@@ -862,7 +862,7 @@ fn start_mem_log() {
 fn log_mem_line(m: Mem) {
     let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
     let g = osu_render::gpu_memory();
-    eprintln!(
+    crate::errsay!(
         "mem: ws {:.0} private {:.0} read {:.1} | gpu {:.0} (ui pages {:.0}, image pages {:.0}, glyphs {:.0}, pictures {:.0}, frame buffers {:.0}, depth {:.0}, target {:.0}, buffers {:.0})",
         mb(m.working_set), mb(m.private), mb(io_read_bytes().unwrap_or(0)), mb(g.total()), mb(g.ui_pages), mb(g.image_pages), mb(g.glyph_atlas), mb(g.pictures), mb(g.frame_buffers), mb(g.depth), mb(g.target), mb(g.buffers)
     );

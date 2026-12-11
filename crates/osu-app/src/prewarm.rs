@@ -181,7 +181,7 @@ impl Prewarm {
             if self.total == 0 {
                 return;
             }
-            println!(
+            crate::say!(
                 "sliders: {} of {} meshes prewarmed in {:.1} ms (main thread added them in {:.1} ms; mesh budget {} MiB)",
                 self.added,
                 self.total,

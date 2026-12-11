@@ -73,6 +73,52 @@ pub fn report_failure(text: &str) {
     imp::report_failure(text);
 }
 
+use std::fmt;
+
+/// Writes `args` plus a newline to `w`, ignoring a failed write. `println!` panics on one ("failed printing to
+/// stdout") — how a benchmark harness closing the pipe it reads milestone lines from killed a clean exit.
+fn write_line(w: &mut impl std::io::Write, args: fmt::Arguments<'_>) {
+    let _ = writeln!(w, "{args}");
+}
+
+/// Writes `args` with no newline, ignoring a failed write (see [`write_line`]).
+fn write_text(w: &mut impl std::io::Write, args: fmt::Arguments<'_>) {
+    let _ = write!(w, "{args}");
+}
+
+/// One stdout line (the [`say!`] macro), or nothing if stdout is closed or broken.
+pub fn out_line(args: fmt::Arguments<'_>) {
+    write_line(&mut std::io::stdout(), args);
+}
+
+/// One stderr line (the [`errsay!`] macro), or nothing if stderr is closed or broken.
+pub fn err_line(args: fmt::Arguments<'_>) {
+    write_line(&mut std::io::stderr(), args);
+}
+
+/// A stderr fragment with no newline (the [`errsay_raw!`] macro), or nothing if stderr is closed or broken.
+pub fn err_text(args: fmt::Arguments<'_>) {
+    write_text(&mut std::io::stderr(), args);
+}
+
+/// `println!` that a closed stdout cannot panic on: the write error is dropped (see [`out_line`]).
+#[macro_export]
+macro_rules! say {
+    ($($arg:tt)*) => { $crate::console::out_line(format_args!($($arg)*)) };
+}
+
+/// `eprintln!` likewise, for stderr: a harness that closes both streams must not panic the exit path either.
+#[macro_export]
+macro_rules! errsay {
+    ($($arg:tt)*) => { $crate::console::err_line(format_args!($($arg)*)) };
+}
+
+/// `eprint!` likewise, for stderr (see [`err_text`]).
+#[macro_export]
+macro_rules! errsay_raw {
+    ($($arg:tt)*) => { $crate::console::err_text(format_args!($($arg)*)) };
+}
+
 /// After the default panic output (stderr), shows the first panic of the process in a message box when nothing else would
 /// show it: a crash on an odd graphics driver, or an unfinished part (`todo!`), then names the panic and where it came from
 /// instead of the window closing without a word.
@@ -136,6 +182,33 @@ mod tests {
         assert!(text.contains("Vulkan or DirectX 12"), "{text}");
         // Reachable on every path that ends the run: the box is skipped here only because the test has a console.
         report_failure(&text);
+    }
+
+    /// A writer that fails exactly like a closed pipe.
+    struct Broken;
+
+    impl std::io::Write for Broken {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the reader is gone"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_closed_stream_is_ignored_instead_of_panicking_like_println() {
+        // The harness closed osu-rs's stdout pipe as it ended the run and the next milestone line panicked
+        // ("failed printing to stdout: The pipe is being closed"); these writes must simply drop the line.
+        // (No exe-level closed-pipe test: it needs a pipe with no reader, which std cannot make portably.)
+        write_line(&mut Broken, format_args!("milestone {}", 1));
+        write_text(&mut Broken, format_args!("fragment"));
+        let mut buf: Vec<u8> = Vec::new();
+        write_line(&mut buf, format_args!("milestone {}", 1));
+        assert_eq!(buf, b"milestone 1\n");
+        let mut buf: Vec<u8> = Vec::new();
+        write_text(&mut buf, format_args!("fragment {}", 2));
+        assert_eq!(buf, b"fragment 2");
     }
 
     #[test]

@@ -25,15 +25,27 @@ pub struct Config {
     pub current: Version,
     pub stream: Stream,
     pub kind: InstallKind,
-    /// Where downloads go: `<temp>/osu-rs-update`.
+    /// Where downloads go: `<temp>/osu-rs-update` on Windows (a per-user temp), the user's cache folder elsewhere.
     pub work_dir: PathBuf,
     pub releases_url: String,
 }
 
 impl Config {
     pub fn new(current: Version, stream: Stream, kind: InstallKind) -> Config {
-        Config { current, stream, kind, work_dir: std::env::temp_dir().join("osu-rs-update"), releases_url: RELEASES_URL.to_string() }
+        Config { current, stream, kind, work_dir: default_work_dir(), releases_url: RELEASES_URL.to_string() }
     }
+}
+
+/// Where downloads go by default (see [`Config::new`]): the one resolver downloads and the startup cleanup share.
+/// `/tmp` is shared between accounts on Linux: a folder one account made there would block the next one's downloads.
+pub fn default_work_dir() -> PathBuf {
+    if !cfg!(windows) {
+        let nonempty = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        if let Some(cache) = nonempty("XDG_CACHE_HOME").or_else(|| nonempty("HOME").map(|h| h.join(".cache"))) {
+            return cache.join("osu-rs").join("update");
+        }
+    }
+    std::env::temp_dir().join("osu-rs-update")
 }
 
 /// A downloaded, verified update, waiting to be applied.

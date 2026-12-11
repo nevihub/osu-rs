@@ -102,7 +102,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     audio.set_speed_mode(args.extras.speed_mode(rate)).map_err(|e| format!("the speed mode was not set: {e}"))?;
     let (mut player, report) = SoundPlayer::load(&audio, Arc::clone(&plan))?;
     for u in &report.undecodable {
-        eprintln!("hit sound file that does not decode (plays as silence): {u}");
+        crate::errsay!("hit sound file that does not decode (plays as silence): {u}");
     }
     // lazer: `FramedBeatmapClock` adds the platform offset (`WINDOWS_BASE_AUDIO_OFFSET`, scaled by the rate) to the track's time to get
     // gameplay time, so the music is heard that much later than the map time says. The real game does the same through `Offsets`.
@@ -157,7 +157,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         "gameplay_ms": gameplay,
     });
     std::fs::write(&side, serde_json::to_string(&doc).map_err(|e| e.to_string())?).map_err(|e| format!("cannot write {}: {e}", side.display()))?;
-    println!(
+    crate::say!(
         "audio-render: {} reads, {:.2} s of sound at {rate:.2}x, gameplay {:.0} to {:.0} ms, {} one-shots, {} loops -> {}",
         starts.len(),
         out.len() as f64 / 2.0 / f64::from(SAMPLE_RATE),

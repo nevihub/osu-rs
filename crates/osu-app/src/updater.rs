@@ -584,7 +584,7 @@ pub fn maybe_start() {
             if let Some(d) = exe.parent() {
                 osu_update::install::remove_leftovers(d);
             }
-            osu_update::updater::clean_work_dir(&std::env::temp_dir().join("osu-rs-update"), &version);
+            osu_update::updater::clean_work_dir(&osu_update::default_work_dir(), &version);
         }
         let s = settings::current();
         // the one gate: with the switch off the worker is never made and no request is sent
@@ -865,17 +865,18 @@ pub fn finish() {
 /// Applies `ready`. `exe` is the running exe (for a portable copy: the file to swap, and what to start again).
 /// Returns false when it refused because the file no longer matches its download digest.
 pub fn apply(ready: &Ready, restart: bool, exe: Option<&std::path::Path>) -> bool {
-    if cfg!(not(windows)) {
-        // The downloaded setups are Windows installers / portable exe swaps; applying one on Linux would
-        // replace this binary with a Windows exe. Refuse loudly (after the digest check, so a tampered
-        // download is still refused as one) and keep the running version.
+    if ready.kind == InstallKind::Installed && cfg!(not(windows)) {
+        // The Inno Setup installer is Windows-only. A Linux copy is always portable (it downloads the Linux zip,
+        // see `InstallKind::asset_name_on`), so an Installed ready here would run a Windows setup over this
+        // binary. Refuse loudly (after the digest check, so a tampered download is still refused as one)
+        // and keep the running version.
         let _ = (restart, exe);
         if open_checked(ready).is_some() {
-            crate::diag_warn!("update: cannot install {} on Linux: the updater's installer/portable swap is not available on Linux yet", ready.version);
+            crate::diag_warn!("update: cannot install {} here: the setup installer only runs on Windows", ready.version);
         }
         return false;
     }
-    println!("update: applying {} ({}){}", ready.version, ready.file.display(), if restart { ", restarting" } else { "" });
+    crate::say!("update: applying {} ({}){}", ready.version, ready.file.display(), if restart { ", restarting" } else { "" });
     match ready.kind {
         InstallKind::Installed => {
             // The setup starts by path, so the hashed handle stays open (others may not write, rename or delete the file)
@@ -889,7 +890,10 @@ pub fn apply(ready: &Ready, restart: bool, exe: Option<&std::path::Path>) -> boo
             let Some(exe) = exe else { return true };
             // One locked handle: the zip that was hashed is the zip that is unpacked, and nobody can change it in between.
             let Some(file) = open_checked(ready) else { return false };
-            match osu_update::install::swap_portable_file(file, exe) {
+            // the portable package is a zip on both platforms (the asset this platform picked); the swap
+            // takes `osu-rs` on Linux and `osu-rs.exe` on Windows, keeping the Linux binary's mode
+            let swapped = osu_update::install::swap_portable_file(file, exe);
+            match swapped {
                 Ok(()) => {
                     if restart && let Err(e) = osu_update::install::relaunch(exe) {
                         crate::diag_warn!("update: could not start the new version: {e}");

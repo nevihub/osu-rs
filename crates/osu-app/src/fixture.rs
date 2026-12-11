@@ -126,12 +126,12 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let name = args.fixture_name.clone().unwrap_or_else(|| args.osu.as_ref().and_then(|p| p.file_stem()).map_or_else(|| "fixture".into(), |s| s.to_string_lossy().into_owned()));
     let (w, h) = args.size;
     let mut r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
-    println!("adapter: {}", r.adapter_name());
+    crate::say!("adapter: {}", r.adapter_name());
     let assets = Assets::load(&mut r);
     let map_skin = loaded.set_files.as_deref().and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
     let mut legacy = match crate::legacy::load_with_map(&mut r, args.skin.as_deref(), map_skin.as_ref())? {
         crate::legacy::Selection::Legacy(l) => {
-            println!("skin: {} ({} pictures uploaded)", l.name, l.uploaded);
+            crate::say!("skin: {} ({} pictures uploaded)", l.name, l.uploaded);
             Some(l)
         }
         crate::legacy::Selection::Argon => None,
@@ -244,7 +244,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 "objects": drawn.iter().map(|d| drawn_json(d, &layout)).collect::<Vec<_>>(),
                 "bodies": bodies.iter().map(|b| body_json(b, &layout)).collect::<Vec<_>>(),
             }));
-            println!("{}: t={t} ms, {} pictures, {} slider bodies", path.display(), drawn.len(), bodies.len());
+            crate::say!("{}: t={t} ms, {} pictures, {} slider bodies", path.display(), drawn.len(), bodies.len());
             next += 1;
         }
     }
@@ -264,7 +264,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     });
     let out = dir.join(format!("{name}.json"));
     std::fs::write(&out, serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
-    println!("{}: {} snapshots, {} samples", out.display(), want.len(), doc["trace"].as_array().map_or(0, Vec::len));
+    crate::say!("{}: {} snapshots, {} samples", out.display(), want.len(), doc["trace"].as_array().map_or(0, Vec::len));
     Ok(())
 }
 

@@ -293,8 +293,8 @@ pub fn target() -> Option<(PathBuf, String)> {
 /// the player closed the window first. `reason` is why they are needed (printed to the console).
 pub fn run(reason: &str, args: &Args) -> Result<bool, String> {
     let (root, base) = target().ok_or_else(|| format!("{reason}\nno local app-data folder is set, so there is nowhere to keep lazer's resources."))?;
-    eprintln!("first launch: {reason}");
-    eprintln!("first launch: downloading lazer's resources from {base} into {}", root.display());
+    crate::errsay!("first launch: {reason}");
+    crate::errsay!("first launch: downloading lazer's resources from {base} into {}", root.display());
     let packages = nuget::PACKAGES.to_vec();
     let dl: Arc<dyn Downloader + Send + Sync> = Arc::new(crate::net::Http::new());
     let mut app = Screen {
@@ -386,7 +386,7 @@ impl Screen {
         }
         match r.render(&scene) {
             Ok(s) => crate::gpu_guard::frame_drawn(&s, r),
-            Err(e) => eprintln!("first launch: cannot draw: {e}"),
+            Err(e) => crate::errsay!("first launch: cannot draw: {e}"),
         }
         self.frames += 1;
         if self.shot_state == ShotState::Requested
@@ -395,8 +395,8 @@ impl Screen {
             self.shot_state = ShotState::Taken;
             if let Some(path) = self.shot.clone() {
                 let _ = std::thread::Builder::new().name("firstrun-shot".into()).spawn(move || match cap.finish().map_err(|e| e.to_string()).and_then(|img| img.save(&path).map_err(|e| e.to_string())) {
-                    Ok(()) => eprintln!("first launch: screenshot saved to {}", path.display()),
-                    Err(e) => eprintln!("first launch: screenshot failed: {e}"),
+                    Ok(()) => crate::errsay!("first launch: screenshot saved to {}", path.display()),
+                    Err(e) => crate::errsay!("first launch: screenshot failed: {e}"),
                 });
             }
         }

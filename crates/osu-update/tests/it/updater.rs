@@ -46,10 +46,16 @@ fn sha(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// The asset this host platform's installed copy downloads (the setup on Windows, the Linux zip on Linux).
+fn asset() -> &'static str {
+    InstallKind::Installed.asset_name()
+}
+
 fn list(digest: &str, size: usize) -> String {
     format!(
         r#"[{{"tag_name":"2026.1208.0-beta","prerelease":true,"assets":[
-            {{"name":"osu-rs-setup.exe","size":{size},"browser_download_url":"https://example.invalid/setup","digest":"sha256:{digest}"}}]}}]"#
+            {{"name":"{asset}","size":{size},"browser_download_url":"https://example.invalid/setup","digest":"sha256:{digest}"}}]}}]"#,
+        asset = asset()
     )
 }
 
@@ -72,7 +78,7 @@ fn an_update_is_downloaded_verified_and_ready() {
     let Status::Ready(r) = run(&web, &cfg(d.path())) else { panic!("not ready") };
     assert_eq!(r.version.to_string(), "2026.1208.0-beta");
     assert_eq!(std::fs::read(&r.file).unwrap(), FILE);
-    assert!(!d.path().join("2026.1208.0-beta").join("osu-rs-setup.exe.part").exists());
+    assert!(!d.path().join("2026.1208.0-beta").join(format!("{}.part", asset())).exists());
     // a second run finds the verified file and does not download it again
     let before = web.requests.load(Ordering::SeqCst);
     let Status::Ready(_) = run(&web, &cfg(d.path())) else { panic!("not ready") };
@@ -97,7 +103,7 @@ fn a_wrong_size_or_no_digest_is_rejected() {
     let d = tempfile::tempdir().unwrap();
     let web = FakeWeb::new(Ok(list(&sha(FILE), FILE.len() + 1)));
     assert_eq!(run(&web, &cfg(d.path())), Status::Failed);
-    let none = r#"[{"tag_name":"2026.1208.0-beta","assets":[{"name":"osu-rs-setup.exe","browser_download_url":"u"}]}]"#;
+    let none = format!(r#"[{{"tag_name":"2026.1208.0-beta","assets":[{{"name":"{}","browser_download_url":"u"}}]}}]"#, asset());
     let web = FakeWeb::new(Ok(none.to_string()));
     assert_eq!(run(&web, &cfg(d.path())), Status::Failed);
     assert_eq!(web.requests.load(Ordering::SeqCst), 1, "no digest: the file is not even downloaded");
@@ -186,6 +192,27 @@ fn a_cancel_stops_the_download() {
     .unwrap_err();
     assert!(matches!(e, updater::UpdateError::Http(HttpError::Cancelled)), "{e}");
     assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_portable_copy_downloads_the_asset_for_this_platform() {
+    // a release carrying every platform's asset: the download is the portable asset of the host
+    // (osu-rs-portable.zip on Windows, osu-rs-linux.zip on Linux), whichever kind an installed copy would take
+    let digest = sha(FILE);
+    let all = format!(
+        r#"[{{"tag_name":"2026.1208.0-beta","prerelease":true,"assets":[
+            {{"name":"osu-rs-setup.exe","size":{size},"browser_download_url":"https://example.invalid/setup","digest":"sha256:{digest}"}},
+            {{"name":"osu-rs-portable.zip","size":{size},"browser_download_url":"https://example.invalid/zip","digest":"sha256:{digest}"}},
+            {{"name":"osu-rs-linux.zip","size":{size},"browser_download_url":"https://example.invalid/linux-zip","digest":"sha256:{digest}"}}]}}]"#,
+        size = FILE.len()
+    );
+    let d = tempfile::tempdir().unwrap();
+    let mut c = cfg(d.path());
+    c.kind = InstallKind::Portable;
+    let want = InstallKind::Portable.asset_name();
+    let Status::Ready(r) = run(&FakeWeb::new(Ok(all)), &c) else { panic!("not ready") };
+    assert_eq!(r.file.file_name().unwrap().to_str().unwrap(), want);
+    assert_eq!(r.kind, InstallKind::Portable);
 }
 
 #[test]

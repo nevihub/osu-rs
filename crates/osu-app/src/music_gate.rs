@@ -89,7 +89,7 @@ impl MusicGate {
             }
             self.loading = true;
             src.pause();
-            println!("music: audio time {a:.0} ms is not decoded yet; the clock waits there");
+            crate::say!("music: audio time {a:.0} ms is not decoded yet; the clock waits there");
             true
         }
     }
@@ -107,7 +107,7 @@ impl MusicGate {
         if self.loading {
             self.loading = false;
             if let Some(at) = self.since.take() {
-                println!("music: the clock waited {:.1} ms for the decode", at.elapsed().as_secs_f64() * 1000.0);
+                crate::say!("music: the clock waited {:.1} ms for the decode", at.elapsed().as_secs_f64() * 1000.0);
                 crate::diag::note_gate_wait(at.elapsed().as_secs_f64() * 1000.0);
             }
             if may_play {

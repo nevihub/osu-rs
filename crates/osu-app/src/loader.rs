@@ -128,7 +128,7 @@ pub fn open_library(args: &Args) -> Result<Library, String> {
             // No lazer index (a PC without lazer): only the songs folder, filled by dropped `.osz` files.
             Err(_) => {
                 if let Some(e) = &realm_err {
-                    eprintln!("{e}");
+                    crate::errsay!("{e}");
                 }
                 return Library::open_with_stable(None, &songs_dir(), cache.as_deref(), stable.as_deref())
                     .map_err(|e| format!("cannot open the songs folder: {e}"));
@@ -168,7 +168,7 @@ pub fn refresh_stable_in_background(args: &Args) {
         let t = std::time::Instant::now();
         match osu_library::refresh_stable_cache_with(&songs, &cache, &progress) {
             Ok(s) => {
-                println!("stable songs: {} folders, {} read again, {} dropped, in {:.1} s", s.folders, s.rescanned, s.removed, t.elapsed().as_secs_f64());
+                crate::say!("stable songs: {} folders, {} read again, {} dropped, in {:.1} s", s.folders, s.rescanned, s.removed, t.elapsed().as_secs_f64());
                 if s.written {
                     match open_library(&args) {
                         Ok(lib) => {
@@ -177,11 +177,11 @@ pub fn refresh_stable_in_background(args: &Args) {
                                 *scan.fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model));
                             }
                         }
-                        Err(e) => println!("stable songs: library not reopened: {e}"),
+                        Err(e) => crate::say!("stable songs: library not reopened: {e}"),
                     }
                 }
             }
-            Err(e) => println!("stable songs: not scanned: {e}"),
+            Err(e) => crate::say!("stable songs: not scanned: {e}"),
         }
     });
 }
@@ -234,7 +234,7 @@ pub fn reopen_in_background(args: &Args) {
                     let model = osu_menu::PreparedModel::new(&lib);
                     *IMPORTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model));
                 }
-                Err(e) => println!("beatmap listing: library not reopened: {e}"),
+                Err(e) => crate::say!("beatmap listing: library not reopened: {e}"),
             }
             if !REOPEN_AGAIN.load(Ordering::SeqCst) {
                 break;
@@ -322,10 +322,10 @@ fn choose(lib: &mut Library, args: &Args) -> Result<(DifficultyRef, SetId), Stri
     for (n, r) in hits.iter().enumerate().take(30) {
         let (set, d) = lib.difficulty(*r).ok_or("bad library id")?;
         let stars = d.star_rating.map_or_else(|| "-".to_string(), |s| format!("{s:.2}*"));
-        println!("{:>3}. {} - {} [{}] {}", n + 1, set.artist, set.title, d.name, stars);
+        crate::say!("{:>3}. {} - {} [{}] {}", n + 1, set.artist, set.title, d.name, stars);
     }
     if hits.len() > 30 {
-        println!("... {} more", hits.len() - 30);
+        crate::say!("... {} more", hits.len() - 30);
     }
     let r = *hits.get(args.pick - 1).ok_or_else(|| format!("--pick {} but only {} matches", args.pick, hits.len()))?;
     Ok((r, r.set))
@@ -391,12 +391,12 @@ pub fn load_difficulty<L: std::ops::Deref<Target = Library> + 'static>(lib: L, r
         } else {
             match lib.read_file(set_id, &d.audio_file) {
                 Ok(bytes) if bytes.is_empty() => {
-                    println!("audio: {:?} is empty; playing on a silent track", d.audio_file);
+                    crate::say!("audio: {:?} is empty; playing on a silent track", d.audio_file);
                     Some(LoadedAudio::Virtual(virtual_length))
                 }
                 Ok(bytes) => Some(LoadedAudio::File(bytes)),
                 Err(e) => {
-                    println!("audio: {:?} is not in the set ({e}); playing on a silent track", d.audio_file);
+                    crate::say!("audio: {:?} is not in the set ({e}); playing on a silent track", d.audio_file);
                     Some(LoadedAudio::Virtual(virtual_length))
                 }
             }
@@ -404,7 +404,7 @@ pub fn load_difficulty<L: std::ops::Deref<Target = Library> + 'static>(lib: L, r
     } else {
         None
     };
-    println!("playing: {title}  ({} objects, mods [{}])", map.objects.len(), args.mods.codes().join("+"));
+    crate::say!("playing: {title}  ({} objects, mods [{}])", map.objects.len(), args.mods.codes().join("+"));
     let creator = set.creator.clone();
     let (difficulty, online_id) = (d.name.clone(), set.online_id);
     let background = if d.background_file.is_empty() { None } else { lib.read_file(set_id, &d.background_file).ok() };

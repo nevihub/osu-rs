@@ -1,7 +1,9 @@
 # Builds a release on GitHub's servers from the tagged source, so every published exe comes from the code in this repo.
 #
 # Push a tag such as 2026.1207.0-beta to build it into a draft release, which a maintainer checks and publishes; the updater
-# never sees a draft. "Run workflow" by hand builds the same files as a workflow artifact only.
+# never sees a draft. The Windows job builds the setup and the portable zip, the Linux job builds osu-rs-linux.zip, and the
+# publish job (once both are done) attaches all three files to the same draft. "Run workflow" by hand builds the same files as
+# workflow artifacts only.
 #
 # Code signing (SignPath Foundation, see docs/CODE-SIGNING.md) switches on once the repository variable
 # SIGNPATH_ORGANIZATION_ID and the secret SIGNPATH_API_TOKEN are set. The exe is signed first, then packed into the zip and
@@ -111,8 +113,55 @@ jobs:
             out/rel/osu-rs-setup.exe
             out/rel/osu-rs-portable.zip
 
+  build-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      # Build-time libraries only (the runtime ones are named in the zip's README): ALSA for cpal,
+      # wayland-client for winit's Wayland backend, libvulkan for wgpu's Vulkan backend, xkbcommon for winit/X11.
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libwayland-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config
+
+      - name: Build and pack the zip
+        run: python3 tools/make-pack.py out/pack-linux --target-dir "${{ env.CARGO_TARGET_DIR }}" --version "${{ env.VERSION }}" --zip out/rel/osu-rs-linux.zip
+
+      - name: Hash the zip
+        run: sha256sum out/rel/osu-rs-linux.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: osu-rs-linux-${{ env.VERSION }}
+          path: out/rel/osu-rs-linux.zip
+
+  publish:
+    needs: [build, build-linux]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the Windows files
+        uses: actions/download-artifact@v4
+        with:
+          name: osu-rs-${{ env.VERSION }}
+          path: out/rel/win
+
+      - name: Download the Linux zip
+        uses: actions/download-artifact@v4
+        with:
+          name: osu-rs-linux-${{ env.VERSION }}
+          path: out/rel/linux
+
       - name: Draft release
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ env.VERSION }}" out/rel/osu-rs-setup.exe out/rel/osu-rs-portable.zip --draft --title "${{ env.VERSION }}" --generate-notes
+        run: gh release create "${{ env.VERSION }}" out/rel/win/osu-rs-setup.exe out/rel/win/osu-rs-portable.zip out/rel/linux/osu-rs-linux.zip --repo "${{ github.repository }}" --draft --title "${{ env.VERSION }}" --generate-notes

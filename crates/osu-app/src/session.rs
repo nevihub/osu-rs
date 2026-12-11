@@ -100,7 +100,7 @@ fn open_engine_with_device(
         }
         Err(e) => return Err(e),
     };
-    println!("audio: engine opened at {:.0} ms of the run (one for the whole run)", crate::hub::since_start_ms());
+    crate::say!("audio: engine opened at {:.0} ms of the run (one for the whole run)", crate::hub::since_start_ms());
     let a = engine.stats();
     crate::diag::session_set(
         "audio",

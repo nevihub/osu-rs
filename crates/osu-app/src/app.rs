@@ -517,7 +517,7 @@ impl Kit {
         match parts.map(crate::lazer_hud::LazerHud::from_parts) {
             Ok(h) => {
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
-                println!("startup: lazer HUD fonts and textures {ms:.1} ms ({})", if ahead { "read ahead on a thread" } else { "read now" });
+                crate::say!("startup: lazer HUD fonts and textures {ms:.1} ms ({})", if ahead { "read ahead on a thread" } else { "read now" });
                 crate::diag::load_stage("lazer_hud_load_ms", ms);
                 self.lazer_hud = Some(h);
             }
@@ -541,7 +541,7 @@ impl Kit {
         match parts.map(crate::lazer_field::LazerField::from_parts) {
             Ok(f) => {
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
-                println!("startup: lazer playfield fonts and textures {ms:.1} ms ({})", if ahead { "read ahead on a thread" } else { "read now" });
+                crate::say!("startup: lazer playfield fonts and textures {ms:.1} ms ({})", if ahead { "read ahead on a thread" } else { "read now" });
                 crate::diag::load_stage("lazer_field_load_ms", ms);
                 self.lazer_field = Some(f);
             }
@@ -624,7 +624,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         if switch_exclusive {
             let t = Instant::now();
             match audio.set_exclusive(true) {
-                Ok(_) => println!("audio: exclusive for the play ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
+                Ok(_) => crate::say!("audio: exclusive for the play ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
                 Err(e) => crate::session::post_notice(crate::session::exclusive_refused_notice(&e.to_string())),
             }
         }
@@ -640,7 +640,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let lead_in = pf.lead_in_ms();
     let (lazer_offsets, why_none) = LazerOffsets::load_cached();
     if let Some(why) = why_none {
-        println!("offsets: none from lazer ({why})");
+        crate::say!("offsets: none from lazer ({why})");
     }
     let offset_store = OffsetStore::open(OffsetStore::default_path());
     let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
@@ -653,7 +653,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     // lazer: FramedBeatmapClock adds the set's online offset (negated) to the platform and global ones
     let platform_offset_ms = lazer_offsets.platform_ms + lazer_offsets.online_clock_offset(&md5);
     let offsets = Offsets { fixed_ms: platform_offset_ms + global_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
-    println!(
+    crate::say!(
         "offsets: platform and online {:+.1} ms and global {:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
         platform_offset_ms,
         global_ms,
@@ -685,7 +685,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         };
         (info.complete, info.duration_ms)
     };
-    println!(
+    crate::say!(
         "music: streamed load from {:.1} s, head ready in {:.1} ms ({}; length {}{:.1} s){}",
         audio_first.max(0.0) / 1000.0,
         music_load_started.elapsed().as_secs_f64() * 1000.0,
@@ -698,7 +698,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     if !defer_music {
         audio.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
     }
-    println!(
+    crate::say!(
         "volumes: master {:.2}, music {:.2}, hit sounds {:.2}, effects {:.2}, positional {:.2}, map's own hit sounds {}{}",
         settings.master,
         settings.music,
@@ -726,7 +726,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         _ => Vec::new(),
     };
     if let Some(m) = &map_skin {
-        println!("map skin: {} pictures of the map's own (skins {}, colours {})", m.pictures(), if m.skins { "on" } else { "off" }, if m.colours { "on" } else { "off" });
+        crate::say!("map skin: {} pictures of the map's own (skins {}, colours {})", m.pictures(), if m.skins { "on" } else { "off" }, if m.colours { "on" } else { "off" });
     }
     if !args.no_hitsounds {
         let started = Instant::now();
@@ -734,7 +734,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
         let (player, rep, reused) = SoundPlayer::load_cached(&audio, Arc::clone(&plan), &mut kit.samples, args.skin.as_deref())?;
         let st = &plan.stats;
-        println!(
+        crate::say!(
             "hit sounds: {} distinct files ({} KiB; {reused} of the skin's were already loaded) loaded in {:.1} ms (lookup {:.1} ms); lookups: map {}, skin {}, fall-back {}, silent on purpose {}, found nothing {}",
             rep.files,
             rep.bytes / 1024,
@@ -747,7 +747,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
             st.not_found
         );
         if !st.missing_names.is_empty() {
-            println!("hit sounds without a file (lazer plays nothing for them): {}", st.missing_names.join(", "));
+            crate::say!("hit sounds without a file (lazer plays nothing for them): {}", st.missing_names.join(", "));
         }
         for u in &rep.undecodable {
             crate::diag_warn!("hit sound file that does not decode (plays as silence): {u}");
@@ -834,24 +834,24 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         None
     } else if let Some(mut r) = kit.raw.take() {
         while r.pop().is_some() {}
-        println!("input: raw input thread (kept from the earlier play)");
+        crate::say!("input: raw input thread (kept from the earlier play)");
         Some(r)
     } else {
         match RawInput::start(move || {
             let _ = proxy.send_event(());
         }) {
             Ok(r) => {
-                println!("input: raw input thread (stamps Z, X, mouse buttons and the cursor when Windows reports them)");
+                crate::say!("input: raw input thread (stamps Z, X, mouse buttons and the cursor when Windows reports them)");
                 Some(r)
             }
             Err(e) => {
-                println!("input: raw input unavailable ({e}); events are stamped when the window handles them");
+                crate::say!("input: raw input unavailable ({e}); events are stamped when the window handles them");
                 None
             }
         }
     };
     let prewarm = Some(start_prewarm(&pf, &args));
-    println!("startup: play prepared in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+    crate::say!("startup: play prepared in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     crate::diag::load_stage("prepare_ms", started.elapsed().as_secs_f64() * 1000.0);
     crate::diag::load_stage("music_head_ms", music_load_started.elapsed().as_secs_f64() * 1000.0);
     // The beatmap toggles this play is made with, for the loader's `Start` rebuild check (see `built_skins`).
@@ -993,7 +993,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
 /// Prints where the sound goes: the output path, the callback period and the delay the clock allows for.
 fn print_audio_output(audio: &AudioEngine, what: &str) {
     let a = audio.stats();
-    println!(
+    crate::say!(
         "{what}: {} on {:?}, {} Hz, {} ch, period {:.2} ms ({} frames), output delay {:.2} ms{}",
         a.output_path,
         a.device_name,
@@ -1208,7 +1208,7 @@ impl App {
                         crate::diag_warn!("osu-app: the music stopped decoding ({e}); the rest of it is silent");
                         self.notify("the music could not be decoded to its end");
                     }
-                    None => println!("music: fully decoded {:.0} ms after the start of the load (length {:.1} s)", self.music_load_started.elapsed().as_secs_f64() * 1000.0, duration_ms / 1000.0),
+                    None => crate::say!("music: fully decoded {:.0} ms after the start of the load (length {:.1} s)", self.music_load_started.elapsed().as_secs_f64() * 1000.0, duration_ms / 1000.0),
                 }
             }
         }
@@ -1276,13 +1276,13 @@ impl App {
         // lazer keeps the replay of every score it saves: the input of this play goes beside it (`replays.rs`)
         if let Some(frames) = self.judge.recorded_frames() {
             match crate::replays::save(&rec, &frames, self.pf.map.format_version) {
-                Ok(p) => println!("replay saved: {} ({} frames)", p.display(), frames.len()),
+                Ok(p) => crate::say!("replay saved: {} ({} frames)", p.display(), frames.len()),
                 Err(e) if e.contains("no replay folder") => {}
                 Err(e) => crate::diag_warn!("osu-app: {e}"),
             }
         }
         match crate::scores::record(rec.clone()) {
-            Ok(()) => println!("score saved{}", if self.new_best { " (new personal best)" } else { "" }),
+            Ok(()) => crate::say!("score saved{}", if self.new_best { " (new personal best)" } else { "" }),
             Err(e) => {
                 crate::diag_warn!("osu-app: {e}");
                 self.notify(format!("score not saved: {e}"));
@@ -1844,7 +1844,7 @@ impl App {
             let icon = osu_ui::icons::IconStore::load(&assets).ok().and_then(|mut s| s.solid('\u{f019}'));
             let cursor_skin = self.lazer_field.as_ref().map(|f| (f.skin_is_triangles(), f.legacy_skin()));
             self.lazer_play = Some(crate::lazer_play::PlayMenus::new(fonts, &assets, [w as f32, h as f32], icon, cursor_skin));
-            println!("timing: lazer pause and fail overlays built in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
+            crate::say!("timing: lazer pause and fail overlays built in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
         }
         true
     }
@@ -2371,7 +2371,7 @@ impl App {
             self.judge.set_paused(true);
             self.play_sounds();
             crate::diag::set_live(Some(self.diag_record("failed")));
-            println!("failed at {:.1} s (judgement {}); R restarts", at / 1000.0, self.judge.would_fail().map_or(0, |f| f.judgement));
+            crate::say!("failed at {:.1} s (judgement {}); R restarts", at / 1000.0, self.judge.would_fail().map_or(0, |f| f.judgement));
             if let Some(sm) = self.judge.snapshot() {
                 self.save_score(&sm, true);
             }
@@ -2683,15 +2683,15 @@ impl App {
             && let Some(d) = self.audio.first_music_after(at)
         {
             self.first_music_noted = true;
-            println!("timing: first music sample {:.1} ms after the menu pick (written to the device buffer; the device plays it about {:.1} ms later)", d.as_secs_f64() * 1000.0, self.audio.stats().output_delay_ms);
+            crate::say!("timing: first music sample {:.1} ms after the menu pick (written to the device buffer; the device plays it about {:.1} ms later)", d.as_secs_f64() * 1000.0, self.audio.stats().output_delay_ms);
         }
         if !self.first_frame_noted {
             self.first_frame_noted = true;
             crate::hub::first_frame_done(); // a play without the menu (search words, `--osz`) ends the start-up laps here
             if let Some(at) = self.pick_at { crate::diag::load_stage("first_frame_ms", at.elapsed().as_secs_f64() * 1000.0); }
             match self.pick_at {
-                Some(at) => println!("timing: first gameplay frame {:.1} ms after the menu pick (at {:.0} ms of the run)", at.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms()),
-                None => println!("timing: first gameplay frame at {:.0} ms of the run", crate::hub::since_start_ms()),
+                Some(at) => crate::say!("timing: first gameplay frame {:.1} ms after the menu pick (at {:.0} ms of the run)", at.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms()),
+                None => crate::say!("timing: first gameplay frame at {:.0} ms of the run", crate::hub::since_start_ms()),
             }
         }
     }
@@ -2699,16 +2699,16 @@ impl App {
     pub(crate) fn report(&self) {
         let s = &self.stats;
         let n = s.frames.saturating_sub(1).max(1) as f64;
-        println!("--- run summary ---");
-        println!("frames drawn: {}", s.frames);
-        println!(
+        crate::say!("--- run summary ---");
+        crate::say!("frames drawn: {}", s.frames);
+        crate::say!(
             "frame time: average {:.3} ms ({:.0} fps), worst {:.3} ms",
             s.sum_frame.as_secs_f64() * 1000.0 / n,
             n / s.sum_frame.as_secs_f64().max(1e-9),
             s.worst_frame.as_secs_f64() * 1000.0
         );
-        println!("clock at exit: {:.1} ms (rate {:.2}x, lead-in start {:.0} ms)", self.clock.now_ms(), self.rate, self.lead_in);
-        println!(
+        crate::say!("clock at exit: {:.1} ms (rate {:.2}x, lead-in start {:.0} ms)", self.clock.now_ms(), self.rate, self.lead_in);
+        crate::say!(
             "clock went backwards: {} ({} times outside seeks, worst step {:.3} ms{})",
             if s.backwards > 0 { "yes" } else { "no" },
             s.backwards,
@@ -2718,7 +2718,7 @@ impl App {
         if let Some(p) = &self.sounds {
             let st = &p.stats;
             let kinds: Vec<String> = crate::sounds::CueKind::all().iter().filter(|k| st.shots[k.index()] > 0).map(|k| format!("{} {}", k.name(), st.shots[k.index()])).collect();
-            println!(
+            crate::say!(
                 "hit sounds: {} one-shots played ({}), {} silent or missing, {} dropped by the engine; loops started {}, refused {}",
                 st.total_shots(),
                 kinds.join(", "),
@@ -2729,17 +2729,17 @@ impl App {
             );
         }
         match &self.raw {
-            Some(r) => println!(
+            Some(r) => crate::say!(
                 "input: raw input thread; {} button events judged at their own stamps, stamp to judge: average {:.3} ms, worst {:.3} ms; {} events dropped",
                 s.raw_buttons,
                 s.raw_delay_sum_ms / s.raw_buttons.max(1) as f64,
                 s.raw_delay_max_ms,
                 r.dropped().saturating_sub(self.raw_dropped_base)
             ),
-            None => println!("input: stamped by winit when the window handled it (no raw input)"),
+            None => crate::say!("input: stamped by winit when the window handled it (no raw input)"),
         }
         if s.present_frames > 0 {
-            println!(
+            crate::say!(
                 "input to screen: {} frames with a button, raw stamp to the return of the present call: average {:.3} ms, worst {:.3} ms (scan-out comes after this; it is not measured here)",
                 s.present_frames,
                 s.present_delay_sum_ms / s.present_frames as f64,
@@ -2749,14 +2749,14 @@ impl App {
         print_audio_output(&self.audio, "audio output");
         let a = self.audio.stats();
         crate::latency_view::print_summary(&a, &self.audio.hit_latency(), s.audio_reopens);
-        println!(
+        crate::say!(
             "practice: {} loop jumps, {} section attempts, {} pitch mode switches, failed {}",
             s.loop_jumps,
             self.section.attempts,
             s.pitch_switches,
             self.fail_at.map_or("no".to_string(), |t| format!("at {:.1} s", t / 1000.0))
         );
-        println!(
+        crate::say!(
             "exit reason: {}",
             match self.end {
                 PlayEnd::ExitAfter => "--exit-after",
@@ -2925,7 +2925,7 @@ impl App {
         if pending.switch_exclusive {
             let t = Instant::now();
             match self.audio.set_exclusive(true) {
-                Ok(_) => println!("audio: exclusive for the play ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
+                Ok(_) => crate::say!("audio: exclusive for the play ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
                 Err(e) => crate::session::post_notice(crate::session::exclusive_refused_notice(&e.to_string())),
             }
         }
@@ -3002,13 +3002,13 @@ impl App {
                     Some(opened) => match crate::legacy::load_opened(r, &opened, scope) {
                         Ok(crate::legacy::Selection::Legacy(mut l)) => {
                             l.load_ms = skin_started.elapsed().as_secs_f64() * 1000.0;
-                            println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
+                            crate::say!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
                             crate::diag::info("skin_load", format!("{} loaded in {:.0} ms", l.name, l.load_ms));
                             self.stats.d.skin_load_ms = Some(l.load_ms);
                             kit.skin = Some(Some(*l));
                         }
                         Ok(crate::legacy::Selection::Argon) => {
-                            println!("skin: Argon");
+                            crate::say!("skin: Argon");
                             self.stats.d.skin_load_ms = Some(0.0);
                             kit.skin = Some(None);
                         }
@@ -3020,7 +3020,7 @@ impl App {
                         }
                     },
                     None => {
-                        println!("skin: Argon");
+                        crate::say!("skin: Argon");
                         self.stats.d.skin_load_ms = Some(0.0);
                         kit.skin = Some(None);
                     }
@@ -3034,7 +3034,7 @@ impl App {
                     Ok(Some(opened)) => Some(opened),
                     Ok(None) => {
                         if let Some(l) = self.legacy.take() { l.free(r); }
-                        println!("skin: Argon");
+                        crate::say!("skin: Argon");
                         None
                     }
                     Err(e) => {
@@ -3095,13 +3095,13 @@ impl App {
             );
             self.attach_legacy_mods();
             let assets_ms = argon_started.elapsed().as_secs_f64() * 1000.0;
-            println!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);
+            crate::say!("startup: play attach: pictures of the play {assets_ms:.1} ms, whole attach {:.1} ms", assets_started.elapsed().as_secs_f64() * 1000.0);
             crate::diag::load_stage("attach_ms", assets_started.elapsed().as_secs_f64() * 1000.0);
             // The play's own colour behind everything (100 % dim: black), so the frame needs no full-screen quad.
             r.set_clear_color(BLACK);
             let settle_started = Instant::now();
             r.settle();
-            println!("startup: play attach: settled the renderer in {:.1} ms", settle_started.elapsed().as_secs_f64() * 1000.0);
+            crate::say!("startup: play attach: settled the renderer in {:.1} ms", settle_started.elapsed().as_secs_f64() * 1000.0);
             Ok(())
         })();
         if let Err(e) = attach_res {

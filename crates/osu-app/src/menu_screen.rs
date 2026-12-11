@@ -336,7 +336,7 @@ impl Preview {
         if let Some(e) = self.engine.as_ref()
             && let Some(Ok(())) = e.recover()
         {
-            println!("audio output re-opened (menu)");
+            crate::say!("audio output re-opened (menu)");
             crate::diag::info("audio_recover", "audio output re-opened on the menu");
         }
         self.start_wanted();
@@ -350,7 +350,7 @@ impl Preview {
             {
                 self.segment_done = true;
                 self.segment_ms = p.duration_ms;
-                println!("preview: the whole track is decoded, {:.1} s of music from {:.1} s", p.duration_ms / 1000.0, self.from_ms / 1000.0);
+                crate::say!("preview: the whole track is decoded, {:.1} s of music from {:.1} s", p.duration_ms / 1000.0, self.from_ms / 1000.0);
             }
             if e.clock().now_ms() >= self.segment_ms - 50.0 {
                 if self.looping {
@@ -415,7 +415,7 @@ impl Preview {
             self.segment_ms = len_ms;
             self.segment_done = complete;
             self.from_ms = from_ms;
-            println!(
+            crate::say!(
                 "preview: music playing {:.0} ms after the selection changed (rest {:.0}, read {:.1}, decode of the head {:.1}, {:.1} s of music from {:.1} s, install {:.1} ms)",
                 changed_at.elapsed().as_secs_f64() * 1000.0,
                 rest_ms,
@@ -1453,7 +1453,7 @@ impl<'r, 's> MenuApp<'r, 's> {
                 self.preview.looping = kind == IntroKind::Welcome;
             }
             MenuAction::IntroFinished => {
-                println!("startup: interactive main menu {:.0} ms after process start", crate::hub::since_start_ms());
+                crate::say!("startup: interactive main menu {:.0} ms after process start", crate::hub::since_start_ms());
                 crate::diag::session_set("interactive_menu_ms", serde_json::json!(crate::hub::since_start_ms().round()));
                 // lazer: `MusicController` plays the track to its end; the next one then starts from 0 (`IntroWelcome` loops forever)
                 let kind = self.lazer_menu.as_ref().map(|m| m.intro_kind());
@@ -1609,7 +1609,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             return false;
         }
         let Some(d) = self.list.menu.selection() else { return false };
-        println!("menu music: the track ended, next set {}", d.set.0);
+        crate::say!("menu music: the track ended, next set {}", d.set.0);
         if let Some(l) = self.lazer.as_mut() {
             l.select(d.set.0 as u32, d.index as u16);
         }
@@ -2113,7 +2113,7 @@ impl<'r, 's> MenuApp<'r, 's> {
 
 /// One `startup:` line for a step of the span between the toolbar and the first frame; restarts the lap timer.
 fn lap(what: &str, t: &mut Instant) {
-    println!("startup: {what} {:.1} ms (at {:.0} ms)", t.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
+    crate::say!("startup: {what} {:.1} ms (at {:.0} ms)", t.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
     *t = Instant::now();
 }
 
@@ -2129,7 +2129,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let st = &mut self.frame_stats;
         if st.0 == 0 {
-            println!("startup: first frame() (update, draw, present) {ms:.1} ms (at {:.0} ms)", crate::hub::since_start_ms());
+            crate::say!("startup: first frame() (update, draw, present) {ms:.1} ms (at {:.0} ms)", crate::hub::since_start_ms());
         }
         st.0 += 1;
         st.1 += ms;
@@ -2199,7 +2199,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             && self.start.elapsed().as_secs_f64() >= limit
         {
             let (n, sum, worst, gap) = self.frame_stats;
-            println!("menu: {n} frames, frame() average {:.3} ms, worst {worst:.2} ms, worst gap between frames {gap:.1} ms", sum / f64::from(n.max(1)));
+            crate::say!("menu: {n} frames, frame() average {:.3} ms, worst {worst:.2} ms, worst gap between frames {gap:.1} ms", sum / f64::from(n.max(1)));
             self.exit = Some(self.screens.quit());
             return;
         }
@@ -2395,7 +2395,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             self.first_frame_noted = true;
             crate::hub::first_frame_done();
             let mb = crate::overlay::working_set_mb().unwrap_or(0.0);
-            println!("startup: first menu frame {:.0} ms after process start, working set {mb:.0} MB", crate::hub::since_start_ms());
+            crate::say!("startup: first menu frame {:.0} ms after process start, working set {mb:.0} MB", crate::hub::since_start_ms());
             crate::diag::session_set("first_menu_frame_ms", serde_json::json!(crate::hub::since_start_ms().round()));
         }
     }

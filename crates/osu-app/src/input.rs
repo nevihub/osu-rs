@@ -231,21 +231,21 @@ pub fn early_late(errors: &[HitSample]) -> (Option<f64>, Option<f64>) {
 impl Summary {
     /// The result block for the console.
     pub fn print(&self, title: &str) {
-        println!("--- result: {title} ---");
-        println!("accuracy {:.2}%   max combo {}x", self.accuracy * 100.0, self.max_combo);
-        println!("great {}   ok {}   meh {}   miss {}", self.great, self.ok, self.meh, self.miss);
-        println!(
+        crate::say!("--- result: {title} ---");
+        crate::say!("accuracy {:.2}%   max combo {}x", self.accuracy * 100.0, self.max_combo);
+        crate::say!("great {}   ok {}   meh {}   miss {}", self.great, self.ok, self.meh, self.miss);
+        crate::say!(
             "slider ticks/repeats {} hit {} missed   slider ends {} hit {} missed",
             self.tick_hit, self.tick_miss, self.tail_hit, self.tail_miss
         );
-        println!("score {}", self.total_score);
+        crate::say!("score {}", self.total_score);
         match self.would_fail_ms {
-            Some(t) => println!("lazer would have failed this play at {:.0} ms", t),
-            None => println!("lazer would not have failed this play"),
+            Some(t) => crate::say!("lazer would have failed this play at {:.0} ms", t),
+            None => crate::say!("lazer would not have failed this play"),
         }
         match (self.mean_error_ms, self.unstable_rate) {
-            (Some(m), Some(u)) => println!("mean hit error {m:+.2} ms   unstable rate {u:.2}"),
-            _ => println!("no hits: no hit error"),
+            (Some(m), Some(u)) => crate::say!("mean hit error {m:+.2} ms   unstable rate {u:.2}"),
+            _ => crate::say!("no hits: no hit error"),
         }
     }
 }

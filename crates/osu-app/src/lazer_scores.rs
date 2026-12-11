@@ -24,7 +24,7 @@ pub fn start() {
             match osu_library::read_lazer_scores(&dir) {
                 Ok(scores) => {
                     let (records, replays) = convert_all(&scores);
-                    println!("lazer scores: {} osu!standard score(s), {} with a replay, read in {:.0} ms", records.len(), replays.len(), t.elapsed().as_secs_f64() * 1000.0);
+                    crate::say!("lazer scores: {} osu!standard score(s), {} with a replay, read in {:.0} ms", records.len(), replays.len(), t.elapsed().as_secs_f64() * 1000.0);
                     crate::replays::register_lazer(replays);
                     crate::scores::import_lazer(records);
                 }

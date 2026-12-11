@@ -17,6 +17,24 @@ use std::sync::{Arc, Mutex};
 pub const SETUP_ASSET: &str = "osu-rs-setup.exe";
 /// The asset a portable copy downloads.
 pub const PORTABLE_ASSET: &str = "osu-rs-portable.zip";
+/// The asset a Linux copy downloads (there is no Linux installer; every Linux copy is the portable zip).
+pub const LINUX_ASSET: &str = "osu-rs-linux.zip";
+
+/// Which shipped build an asset is picked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Windows,
+    Linux,
+}
+
+impl Platform {
+    /// The platform this build runs on. Only the Windows and Linux builds ship.
+    ///
+    /// shortcut: any other platform is treated as Windows. Upgrade when a third build ships.
+    pub fn host() -> Platform {
+        if cfg!(target_os = "linux") { Platform::Linux } else { Platform::Windows }
+    }
+}
 
 /// lazer: `ReleaseStream` (`Lazer` and `Tachyon`): the stable releases, or those and the betas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,11 +53,20 @@ pub enum InstallKind {
 }
 
 impl InstallKind {
-    pub fn asset_name(self) -> &'static str {
-        match self {
-            InstallKind::Installed => SETUP_ASSET,
-            InstallKind::Portable => PORTABLE_ASSET,
+    /// The asset a copy of this kind on `platform` downloads. Windows is unchanged (the setup for an installed
+    /// copy, the portable zip otherwise); Linux has no installer, so both kinds take the Linux zip.
+    pub fn asset_name_on(self, platform: Platform) -> &'static str {
+        match platform {
+            Platform::Windows => match self {
+                InstallKind::Installed => SETUP_ASSET,
+                InstallKind::Portable => PORTABLE_ASSET,
+            },
+            Platform::Linux => LINUX_ASSET,
         }
+    }
+
+    pub fn asset_name(self) -> &'static str {
+        self.asset_name_on(Platform::host())
     }
 }
 
@@ -332,11 +359,16 @@ fn inline_plain(s: &str) -> String {
 /// shortcut: never a downgrade. lazer allows one (`AllowVersionDowngrade`) when the release stream is switched to a lower one;
 /// osu-rs only moves forward. Upgrade when there is a stable release to go back to.
 pub fn pick_update(current: &Version, stream: Stream, releases: &[Release], kind: InstallKind) -> Option<Update> {
+    pick_update_on(current, stream, releases, kind, Platform::host())
+}
+
+/// [`pick_update`] for a named platform instead of the host's, so both platforms' choices are testable anywhere.
+pub fn pick_update_on(current: &Version, stream: Stream, releases: &[Release], kind: InstallKind, platform: Platform) -> Option<Update> {
     releases
         .iter()
         .filter(|r| stream == Stream::Beta || !(r.prerelease || r.version.is_pre()))
         .filter(|r| r.version > *current)
-        .filter_map(|r| r.assets.iter().find(|a| a.name == kind.asset_name()).map(|a| (r, a)))
+        .filter_map(|r| r.assets.iter().find(|a| a.name == kind.asset_name_on(platform)).map(|a| (r, a)))
         .max_by(|a, b| a.0.version.cmp(&b.0.version))
         .map(|(r, a)| Update { version: r.version.clone(), tag: r.tag.clone(), asset: a.clone(), kind })
 }
@@ -353,7 +385,8 @@ mod tests {
           {{"tag_name":"2026.1210.0-beta","draft":true,"prerelease":true,"assets":[]}},
           {{"tag_name":"2026.1208.0-beta","draft":false,"prerelease":true,"html_url":"https://x/r2","assets":[
              {{"name":"osu-rs-setup.exe","size":15,"browser_download_url":"https://x/setup","digest":"sha256:{HEX}"}},
-             {{"name":"osu-rs-portable.zip","size":9,"browser_download_url":"https://x/zip","digest":null}}]}},
+             {{"name":"osu-rs-portable.zip","size":9,"browser_download_url":"https://x/zip","digest":null}},
+             {{"name":"osu-rs-linux.zip","size":11,"browser_download_url":"https://x/zip-linux","digest":"sha256:{HEX}"}}]}},
           {{"tag_name":"2026.1206.1-beta","draft":false,"prerelease":true,"assets":[
              {{"name":"osu-rs-setup.exe","size":14,"browser_download_url":"https://x/old"}}]}},
           {{"tag_name":"nightly","draft":false,"prerelease":false,"assets":[]}}
@@ -377,22 +410,46 @@ mod tests {
     #[test]
     fn a_newer_beta_is_an_update_on_the_beta_stream() {
         let r = parse_releases(&json()).unwrap();
-        let u = pick_update(&cur("2026.1206.1-beta"), Stream::Beta, &r, InstallKind::Installed).expect("update");
+        let u = pick_update_on(&cur("2026.1206.1-beta"), Stream::Beta, &r, InstallKind::Installed, Platform::Windows).expect("update");
         assert_eq!(u.version, cur("2026.1208.0-beta"));
         assert_eq!(u.asset.url, "https://x/setup");
         assert_eq!(u.kind, InstallKind::Installed);
-        let p = pick_update(&cur("2026.1206.1-beta"), Stream::Beta, &r, InstallKind::Portable).expect("update");
+        let p = pick_update_on(&cur("2026.1206.1-beta"), Stream::Beta, &r, InstallKind::Portable, Platform::Windows).expect("update");
         assert_eq!(p.asset.name, PORTABLE_ASSET);
+    }
+
+    #[test]
+    fn a_linux_copy_picks_the_zip_and_a_windows_copy_keeps_its_assets() {
+        assert_eq!(InstallKind::Installed.asset_name_on(Platform::Windows), SETUP_ASSET);
+        assert_eq!(InstallKind::Portable.asset_name_on(Platform::Windows), PORTABLE_ASSET);
+        assert_eq!(InstallKind::Installed.asset_name_on(Platform::Linux), LINUX_ASSET);
+        assert_eq!(InstallKind::Portable.asset_name_on(Platform::Linux), LINUX_ASSET);
+        assert_eq!(InstallKind::Portable.asset_name(), InstallKind::Portable.asset_name_on(Platform::host()), "the host pick follows the host platform");
+
+        let r = parse_releases(&json()).unwrap();
+        for kind in [InstallKind::Installed, InstallKind::Portable] {
+            let u = pick_update_on(&cur("2026.1206.1-beta"), Stream::Beta, &r, kind, Platform::Linux).expect("update");
+            assert_eq!(u.asset.name, LINUX_ASSET, "{kind:?} on Linux");
+            assert_eq!(u.asset.url, "https://x/zip-linux");
+            assert_eq!(u.kind, kind);
+        }
+        // a release with only the Windows assets is no update for Linux, and the other way round
+        let win_only: Vec<Release> = r.iter().map(|r| Release { assets: r.assets.iter().filter(|a| a.name != LINUX_ASSET).cloned().collect(), ..r.clone() }).collect();
+        assert!(pick_update_on(&cur("2026.1206.1-beta"), Stream::Beta, &win_only, InstallKind::Portable, Platform::Linux).is_none());
+        let linux_only: Vec<Release> = r.iter().map(|r| Release { assets: r.assets.iter().filter(|a| a.name == LINUX_ASSET).cloned().collect(), ..r.clone() }).collect();
+        assert!(pick_update_on(&cur("2026.1206.1-beta"), Stream::Beta, &linux_only, InstallKind::Portable, Platform::Windows).is_none());
+        assert!(pick_update_on(&cur("2026.1206.1-beta"), Stream::Beta, &linux_only, InstallKind::Installed, Platform::Windows).is_none());
+        assert!(pick_update_on(&cur("2026.1206.1-beta"), Stream::Release, &r, InstallKind::Portable, Platform::Linux).is_none(), "betas are not on the release stream");
     }
 
     #[test]
     fn none_when_up_to_date_or_the_stream_excludes_betas_or_the_asset_is_missing() {
         let r = parse_releases(&json()).unwrap();
-        assert!(pick_update(&cur("2026.1208.0-beta"), Stream::Beta, &r, InstallKind::Installed).is_none());
-        assert!(pick_update(&cur("2027.0101.0-beta"), Stream::Beta, &r, InstallKind::Installed).is_none());
-        assert!(pick_update(&cur("2026.1206.1-beta"), Stream::Release, &r, InstallKind::Installed).is_none(), "betas are not on the release stream");
+        assert!(pick_update_on(&cur("2026.1208.0-beta"), Stream::Beta, &r, InstallKind::Installed, Platform::Windows).is_none());
+        assert!(pick_update_on(&cur("2027.0101.0-beta"), Stream::Beta, &r, InstallKind::Installed, Platform::Windows).is_none());
+        assert!(pick_update_on(&cur("2026.1206.1-beta"), Stream::Release, &r, InstallKind::Installed, Platform::Windows).is_none(), "betas are not on the release stream");
         // the old release has no zip, and is not newer anyway; the new one has both
-        assert!(pick_update(&cur("2026.1206.0-beta"), Stream::Beta, &parse_releases(&json()).unwrap()[1..], InstallKind::Portable).is_none());
+        assert!(pick_update_on(&cur("2026.1206.0-beta"), Stream::Beta, &parse_releases(&json()).unwrap()[1..], InstallKind::Portable, Platform::Windows).is_none());
     }
 
     #[test]
@@ -430,7 +487,7 @@ mod tests {
     fn one_release_object_and_garbage() {
         let one = format!(r#"{{"tag_name":"2026.1209.0","prerelease":false,"assets":[{{"name":"osu-rs-setup.exe","browser_download_url":"u","digest":"sha256:{HEX}"}}]}}"#);
         let r = parse_releases(&one).unwrap();
-        let u = pick_update(&cur("2026.1208.0-beta"), Stream::Release, &r, InstallKind::Installed).expect("a stable release is newer than a beta");
+        let u = pick_update_on(&cur("2026.1208.0-beta"), Stream::Release, &r, InstallKind::Installed, Platform::Windows).expect("a stable release is newer than a beta");
         assert_eq!(u.tag, "2026.1209.0");
         assert!(parse_releases("not json").is_err());
         assert!(parse_releases("42").is_err());

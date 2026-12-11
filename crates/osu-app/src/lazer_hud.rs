@@ -381,7 +381,7 @@ impl PpFeed {
                     done_put.store(u32::MAX, std::sync::atomic::Ordering::Release);
                     return;
                 };
-                println!("timing: live pp calculator ready in {:.1} ms (on its own thread)", started.elapsed().as_secs_f64() * 1000.0);
+                crate::say!("timing: live pp calculator ready in {:.1} ms (on its own thread)", started.elapsed().as_secs_f64() * 1000.0);
                 // lazer: osu.Game/Screens/Play/HUD/PerformancePointsCounter.cs PerformancePointsCounter.onJudgementChanged
                 loop {
                     while rx.is_empty() && !closed_worker.load(std::sync::atomic::Ordering::Acquire) {

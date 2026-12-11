@@ -280,7 +280,7 @@ pub fn start() {
             let t = std::time::Instant::now();
             let found = probe();
             let ms = t.elapsed().as_secs_f64() * 1000.0;
-            println!(
+            crate::say!(
                 "startup checks: {ms:.2} ms (bluetooth {:?}, hybrid {}, battery {:?}, power saver {:?})",
                 found.bluetooth_output,
                 found.hybrid.is_some(),

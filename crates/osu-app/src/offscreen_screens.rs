@@ -71,7 +71,7 @@ fn default_picture(assets: &Path) -> Result<(Vec<u8>, [u32; 2]), String> {
 fn save(r: &mut Renderer, scene: &Scene, path: &Path) -> Result<(), String> {
     let stats = r.render(scene).map_err(|e| e.to_string())?;
     if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
-        println!("{}", crate::diag::gpu_report_line(&stats, r.size()));
+        crate::say!("{}", crate::diag::gpu_report_line(&stats, r.size()));
     }
     let img = r.read_pixels().map_err(|e| e.to_string())?;
     img.save(path).map_err(|e| format!("cannot save {}: {e}", path.display()))
@@ -103,7 +103,7 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
     let r = pollster::block_on(Renderer::new_offscreen(w, h, RenderConfig { background: crate::app::BLACK, ..Default::default() })).map_err(|e| e.to_string())?;
     // one renderer in this process, as in the window: the registry's pixel copies go once uploaded (what the game holds)
     osu_render::release_ui_pixels_after_upload(true);
-    println!("adapter: {}", r.adapter_name());
+    crate::say!("adapter: {}", r.adapter_name());
     let mut host = r;
     let size = [w as f32, h as f32];
     osu_lazer::rng::reseed(osu_lazer::rng::ORACLE_SEED);
@@ -152,7 +152,7 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                 sel.draw_menu_picture(&mut scene, w as f32, h as f32, menu.background_level());
                 menu.draw(&mut scene);
                 save(&mut host, &scene, &path_of(t))?;
-                println!("{}: t={t:.0} ms", path_of(t).display());
+                crate::say!("{}: t={t:.0} ms", path_of(t).display());
             }
         }
         "song-select" | "mod-select" => {
@@ -193,7 +193,7 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                 scene.clear();
                 sel.draw(&mut scene, w as f32, h as f32);
                 save(&mut host, &scene, &path_of(t))?;
-                println!("{}: t={t:.0} ms", path_of(t).display());
+                crate::say!("{}: t={t:.0} ms", path_of(t).display());
             }
         }
         "player-loader" => {
@@ -238,7 +238,7 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                 sel.draw_picture(&mut scene, w as f32, h as f32, run.level());
                 run.draw(&mut scene);
                 save(&mut host, &scene, &path_of(t))?;
-                println!("{}: t={t:.0} ms", path_of(t).display());
+                crate::say!("{}: t={t:.0} ms", path_of(t).display());
             }
         }
         "results" => {
@@ -262,13 +262,13 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                 sel.draw_picture(&mut scene, w as f32, h as f32, run.level());
                 run.draw(&mut scene);
                 save(&mut host, &scene, &path_of(t))?;
-                println!("{}: t={t:.0} ms", path_of(t).display());
+                crate::say!("{}: t={t:.0} ms", path_of(t).display());
             }
         }
         other => return Err(format!("--screen {other:?}")),
     }
     if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
-        println!("after {screen}: ui pages {:.1} MB", osu_render::gpu_memory().ui_pages as f64 / 1048576.0);
+        crate::say!("after {screen}: ui pages {:.1} MB", osu_render::gpu_memory().ui_pages as f64 / 1048576.0);
     }
     }
     Ok(())

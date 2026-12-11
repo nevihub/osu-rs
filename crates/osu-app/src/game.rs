@@ -327,7 +327,7 @@ fn warm_skin_index() {
     let started = std::thread::Builder::new().name("skin-index".into()).spawn(|| {
         let t = Instant::now();
         let _ = crate::lazer_db::skin_index();
-        println!("startup: skin index read on its thread in {:.0} ms (at {:.0} ms)", t.elapsed().as_secs_f64() * 1000.0, hub::since_start_ms());
+        crate::say!("startup: skin index read on its thread in {:.0} ms (at {:.0} ms)", t.elapsed().as_secs_f64() * 1000.0, hub::since_start_ms());
     });
     drop(started);
 }
@@ -372,7 +372,7 @@ pub fn prepare_run(args: &Args) -> RunPrep {
         let (sel, menu_fonts) = job.join().ok()?.ok()?;
         Some((sel, crate::lazer_menu::LazerMenu::new(menu_fonts, &dir, [1280.0, 720.0])))
     });
-    println!("startup: main menu built at {:.0} ms", crate::hub::since_start_ms());
+    crate::say!("startup: main menu built at {:.0} ms", crate::hub::since_start_ms());
     RunPrep { with, kit, early, audio_pending }
 }
 
@@ -394,7 +394,7 @@ pub fn run(args: Args) -> Result<(), String> {
     let prep = prepare_run(&args);
     let (model, lib) = opening.join().map_err(|_| "the library thread stopped".to_string())??;
     let lib = Arc::new(lib);
-    println!("startup: library open at {:.0} ms", hub::since_start_ms());
+    crate::say!("startup: library open at {:.0} ms", hub::since_start_ms());
     loader::refresh_stable_in_background(&args);
     if let (Some(songs), Some(ledger)) = (loader::stable_songs_dir(&args), crate::stable_osz::ledger_path()) {
         // listing the top of a big Songs folder is a disk read the window does not wait for: after the first menu frame, on a thread
@@ -403,7 +403,7 @@ pub fn run(args: Args) -> Result<(), String> {
             hub::wait_first_frame(Duration::from_secs(20));
             let n = crate::stable_osz::offer_new(&songs, &ledger, &args);
             if n > 0 {
-                println!("stable songs: {n} .osz file(s) stable has not extracted yet, importing a copy");
+                crate::say!("stable songs: {n} .osz file(s) stable has not extracted yet, importing a copy");
             }
         });
     }
@@ -455,7 +455,7 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
     };
     crate::clipboard::install();
     let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
-    println!("timing: event loop returned at {:.0} ms of the run", hub::since_start_ms());
+    crate::say!("timing: event loop returned at {:.0} ms of the run", hub::since_start_ms());
     diag::flush();
     ran?;
     let failed = game.failed.take();
@@ -464,7 +464,7 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
     game.menu = None;
     game.window = None;
     drop(game);
-    println!("timing: window and sound released at {:.0} ms of the run", hub::since_start_ms());
+    crate::say!("timing: window and sound released at {:.0} ms of the run", hub::since_start_ms());
     // lazer applies a downloaded update when the game exits; a click on the ready notification also starts the new version
     crate::updater::finish();
     failed.map_or(Ok(()), Err)
@@ -492,7 +492,7 @@ impl Game<'_, '_> {
                 let before = self.stars_taken;
                 self.stars_taken += menu.apply_stars(&got);
                 if before == 0 || before / 10_000 != self.stars_taken / 10_000 {
-                    println!("stars: the menu has {} star ratings from the background rater (at {:.0} ms of the run)", self.stars_taken, hub::since_start_ms());
+                    crate::say!("stars: the menu has {} star ratings from the background rater (at {:.0} ms of the run)", self.stars_taken, hub::since_start_ms());
                 }
             }
         }
@@ -512,7 +512,7 @@ impl Game<'_, '_> {
             menu.swap_library(Arc::clone(&lib), model);
             // The old worker stops when it is dropped; the new library gets its own.
             self.stars = loader::StarFeed::start(Arc::clone(&lib));
-            println!("stable songs: menu now lists {} sets", lib.sets().len());
+            crate::say!("stable songs: menu now lists {} sets", lib.sets().len());
             self.lib = Some(lib);
         }
         // Dropped `.osz` files are in the songs folder now: the menu lists them without a restart. Dropped `.osk`
@@ -534,7 +534,7 @@ impl Game<'_, '_> {
                     }
                 });
             }
-            println!("import: {}", done.message);
+            crate::say!("import: {}", done.message);
             menu.screens.notice = Some(crate::notice::Notice::new(done.message));
         }
     }
@@ -934,7 +934,7 @@ impl Game<'_, '_> {
         if let Some(a) = &self.kit.audio {
             let t = Instant::now();
             match a.set_exclusive(false) {
-                Ok(true) => println!("audio: shared again for the menu ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
+                Ok(true) => crate::say!("audio: shared again for the menu ({:.0} ms to switch)", t.elapsed().as_secs_f64() * 1000.0),
                 Ok(false) => {}
                 Err(e) => crate::diag_warn!("audio: cannot switch back to shared mode: {e}"),
             }
@@ -1185,7 +1185,7 @@ impl Game<'_, '_> {
                                 player.since = Instant::now();
                                 player
                             });
-                            println!("timing: results screen built {:.1} ms after the play ended", t.elapsed().as_secs_f64() * 1000.0);
+                            crate::say!("timing: results screen built {:.1} ms after the play ended", t.elapsed().as_secs_f64() * 1000.0);
                         } else if menu.screens.screen() == crate::screen_flow::Screen::Results {
                             menu.results_unavailable();
                         }
@@ -1222,9 +1222,9 @@ impl Game<'_, '_> {
             Some(Build::Quit) => {
                 // hidden at once: winit only calls `exiting` after the loop has wound down, and the window showed its bare frame
                 // until then
-                println!("timing: quit asked at {:.0} ms of the run", hub::since_start_ms());
+                crate::say!("timing: quit asked at {:.0} ms of the run", hub::since_start_ms());
                 self.quit(el);
-                println!("timing: window hidden at {:.0} ms of the run", hub::since_start_ms());
+                crate::say!("timing: window hidden at {:.0} ms of the run", hub::since_start_ms());
             }
             // Presentation=Lazer: lazer's player loader comes between song select and the play; it asks for the play to be loaded
             // (`Build::Load`) and pushes it (`Build::Start`).
@@ -1238,7 +1238,7 @@ impl Game<'_, '_> {
                 let t = Instant::now();
                 match self.prepare_play(launch, picked, true) {
                     Ok(p) => {
-                        println!("timing: play loaded {:.1} ms after the loader asked ({:.1} ms after the pick)", t.elapsed().as_secs_f64() * 1000.0, picked.elapsed().as_secs_f64() * 1000.0);
+                        crate::say!("timing: play loaded {:.1} ms after the loader asked ({:.1} ms after the pick)", t.elapsed().as_secs_f64() * 1000.0, picked.elapsed().as_secs_f64() * 1000.0);
                         self.pending = Some(p);
                         if let Some(menu) = self.menu.as_mut() {
                             menu.player_loaded();
@@ -1265,7 +1265,7 @@ impl Game<'_, '_> {
                         let picked = self.loader_pick.unwrap_or_else(Instant::now);
                         match self.prepare_play(launch, picked, true) {
                             Ok(fresh) => {
-                                println!("timing: play remade at the loader's push for its beatmap toggles");
+                                crate::say!("timing: play remade at the loader's push for its beatmap toggles");
                                 // the fresh play's map samples were loaded after the old one's: unloading the old play's
                                 // would unload them too, so the old play only stops (its samples go with the fresh play's)
                                 play.abandon_keeping_samples(&mut self.kit);
@@ -1284,10 +1284,10 @@ impl Game<'_, '_> {
                 let Some(gfx) = menu.detach() else { return };
                 let t = Instant::now();
                 if let Some(picked) = self.loader_pick.take() {
-                    println!("timing: player loader pushed the play {:.0} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+                    crate::say!("timing: player loader pushed the play {:.0} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
                 }
                 self.start_play(el, play, gfx);
-                println!("timing: play attached {:.1} ms after the loader pushed it", t.elapsed().as_secs_f64() * 1000.0);
+                crate::say!("timing: play attached {:.1} ms after the loader pushed it", t.elapsed().as_secs_f64() * 1000.0);
             }
             // Esc on the stable song list: its main menu is already the screen on show, nothing to build.
             Some(Build::MainMenu) => {}
@@ -1314,12 +1314,12 @@ impl Game<'_, '_> {
         loader::set_scan_paused(true);
         self.scan_paused = true;
         diag::load_begin();
-        println!("timing: menu pick at {:.0} ms of the run", hub::since_start_ms());
+        crate::say!("timing: menu pick at {:.0} ms of the run", hub::since_start_ms());
         let Some(menu) = self.menu.as_mut() else { return };
         match menu.begin_loader(loading) {
             Ok(()) => {
                 self.loader_pick = Some(picked);
-                println!("timing: player loader built {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+                crate::say!("timing: player loader built {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
             }
             // the loader cannot be built (no GPU room, no assets): the play starts without it
             Err(loading) => match menu.screens.loader_unavailable(loading) {
@@ -1342,10 +1342,10 @@ impl Game<'_, '_> {
         };
         let Some(menu) = self.menu.as_mut() else { return };
         let Some(gfx) = menu.detach() else { return };
-        println!("timing: play prepared {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+        crate::say!("timing: play prepared {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
         diag::load_stage("prepared_ms", picked.elapsed().as_secs_f64() * 1000.0);
         self.start_play(el, play, gfx);
-        println!("timing: play attached {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+        crate::say!("timing: play attached {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
         diag::load_stage("attached_ms", picked.elapsed().as_secs_f64() * 1000.0);
     }
 
@@ -1368,7 +1368,7 @@ impl Game<'_, '_> {
         a.quick_restart = launch.quick_restart;
         let lib = self.lib.clone().ok_or("no library")?;
         let loaded = loader::load_difficulty(lib, launch.difficulty, &a, true)?;
-        println!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
+        crate::say!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
         diag::load_stage("map_loaded_ms", picked.elapsed().as_secs_f64() * 1000.0);
         // A changed exclusive setting needs a new engine: the menu lets go of its copy of the old one first
         // (the one case where even a loader pick's preview stops during the load: its engine is replaced).
@@ -1407,7 +1407,7 @@ impl ApplicationHandler for Game<'_, '_> {
         let _scope = hub::startup_scope(|| "resumed (whole)".into());
         let games = crate::qos::join_games_class();
         let q = crate::qos::report();
-        println!("qos: power throttling off {}, high priority class {}, window thread in MMCSS Games {games}", q.power_throttling_off, q.high_priority);
+        crate::say!("qos: power throttling off {}, high priority class {}, window thread in MMCSS Games {games}", q.power_throttling_off, q.high_priority);
         let mut set = settings::current();
         // Test runs (and --windowed) stay in a window so they never take over the screen.
         let a = &self.args;
@@ -1428,7 +1428,7 @@ impl ApplicationHandler for Game<'_, '_> {
         if a.stats {
             crate::hub::with(|h| h.overlay.set_visible(true));
         }
-        println!("startup: event loop resumed at {:.0} ms", crate::hub::since_start_ms());
+        crate::say!("startup: event loop resumed at {:.0} ms", crate::hub::since_start_ms());
         // Hidden until the first frame is on it: a new window is white until something is presented.
         let attrs = Window::default_attributes().with_title("osu-rs").with_window_icon(crate::icon::window_icon()).with_inner_size(size).with_visible(false);
         // Created already in its final mode (no window first, then a switch), except exclusive fullscreen:
@@ -1454,7 +1454,7 @@ impl ApplicationHandler for Game<'_, '_> {
         if self.first_play.is_none() && let Some(menu) = self.menu.as_mut() {
             let s = window.inner_size();
             menu.prebuild_lazer([s.width.max(1) as f32, s.height.max(1) as f32]);
-            println!("startup: lazer screens built at {:.0} ms", crate::hub::since_start_ms());
+            crate::say!("startup: lazer screens built at {:.0} ms", crate::hub::since_start_ms());
         }
         let background = if self.first_play.is_some() { BLACK } else { MENU_BACKGROUND };
         // VSync is a swap chain mode: it is chosen here and a change of it waits for the next start.
@@ -1467,7 +1467,7 @@ impl ApplicationHandler for Game<'_, '_> {
             // the renderer is made again, so the player gets a picture instead of an error.
             Err(e) if set.display == DisplayMode::Fullscreen => {
                 fell_back_to_borderless = true;
-                println!("gfx: exclusive fullscreen failed ({e}); falling back to borderless");
+                crate::say!("gfx: exclusive fullscreen failed ({e}); falling back to borderless");
                 set.display = DisplayMode::Borderless;
                 window.set_fullscreen(Some(Fullscreen::Borderless(None)));
                 match pollster::block_on(Renderer::new_for_window(window.clone(), cfg)) {
@@ -1481,8 +1481,8 @@ impl ApplicationHandler for Game<'_, '_> {
         osu_render::release_ui_pixels_after_upload(true);
         // the overdraw numbers of the diagnostics: a walk over the frame's instances on every 32nd frame only
         r.set_fill_sampling(32);
-        println!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
-        println!("adapter: {} ({:?}), present mode: {:?}, frame latency: 1", r.adapter_name(), r.backend(), r.present_mode());
+        crate::say!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
+        crate::say!("adapter: {} ({:?}), present mode: {:?}, frame latency: 1", r.adapter_name(), r.backend(), r.present_mode());
         crate::startup_tips::adapter_ready(r.adapter_name());
         diag::session_set(
             "gfx",
@@ -1531,7 +1531,7 @@ impl ApplicationHandler for Game<'_, '_> {
         if self.first_play.is_some() || self.stable_ui_wanted() {
             self.kit.ui = Some(crate::play_ui::load_for_play(&mut r, self.stable_ui_wanted()));
         }
-        println!("startup: ui assets {:.0} ms (done at {:.0} ms)", ui_started.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
+        crate::say!("startup: ui assets {:.0} ms (done at {:.0} ms)", ui_started.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
         let host = r;
         self.window = Some(Arc::clone(&window));
         if let Some((args, loaded)) = self.first_play.take() {
@@ -1550,7 +1550,7 @@ impl ApplicationHandler for Game<'_, '_> {
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         // Never leave the hook (or the clip) behind: the key works again from here.
         self.release_input_blocking();
-        println!("timing: event loop exiting at {:.0} ms of the run", hub::since_start_ms());
+        crate::say!("timing: event loop exiting at {:.0} ms of the run", hub::since_start_ms());
         if let Some(w) = &self.window {
             vanish(w);
         }

@@ -223,7 +223,7 @@ pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
         match m.acronym.as_str() {
             // lazer's Touch Device, Autoplay and ScoreV2 mods have no play in this game: drop them (the legacy-bits
             // path drops them in `legacy_mod_codes` already) so the replay still opens
-            "TD" | "AT" | "SV2" => eprintln!("replay: dropping the {} mod, which this game does not play", m.acronym),
+            "TD" | "AT" | "SV2" => crate::errsay!("replay: dropping the {} mod, which this game does not play", m.acronym),
             // Hidden's only-fade setting is the playfield's (`ModExtras`); `apply_score_flags` below puts it in `Mods` too
             "HD" => {
                 only_fade = m.settings.get("only_fade_approach_circles").and_then(serde_json::Value::as_bool).unwrap_or(false);

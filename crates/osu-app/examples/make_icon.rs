@@ -118,7 +118,9 @@ fn main() {
     std::fs::create_dir_all(&dir).expect("assets dir");
     std::fs::write(dir.join("icon.ico"), ico_bytes(&[16, 32, 48, 256])).expect("write icon.ico");
     std::fs::write(dir.join("icon64.png"), png_bytes(64)).expect("write icon64.png");
-    println!("wrote {}", dir.display());
+    // Ignored if stdout is closed: `println!` would panic here (see `console::out_line` in the library).
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stdout(), "wrote {}", dir.display());
 }
 
 #[cfg(test)]

@@ -61,7 +61,7 @@ pub fn offer_new_with(songs: &Path, ledger: &Path, mut import_one: impl FnMut(&P
                 mark(ledger, std::slice::from_ref(&f));
                 imported += 1;
             }
-            Err(e) => eprintln!("stable songs: {} was not imported, so it will be offered again: {e}", f.display()),
+            Err(e) => crate::errsay!("stable songs: {} was not imported, so it will be offered again: {e}", f.display()),
         }
     }
     imported
@@ -79,7 +79,7 @@ pub fn offer_new(songs: &Path, ledger: &Path, args: &crate::args::Args) -> usize
     let mut lib = match crate::loader::open_library(args) {
         Ok(lib) => lib,
         Err(e) => {
-            eprintln!("stable songs: the library could not be opened, so no .osz was imported: {e}");
+            crate::errsay!("stable songs: the library could not be opened, so no .osz was imported: {e}");
             return 0;
         }
     };

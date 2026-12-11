@@ -24,7 +24,7 @@ fn main() -> ExitCode {
                 text = format!("osu-app: {msg}\n");
             }
             text.push_str(args::USAGE);
-            eprintln!("{text}");
+            osu_app::errsay!("{text}");
             console::report_failure(&text);
             return ExitCode::from(2);
         }
@@ -33,7 +33,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("osu-app: {msg}");
+            osu_app::errsay!("osu-app: {msg}");
             console::report_failure(&format!("osu-app: {msg}"));
             ExitCode::FAILURE
         }
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
 fn run(mut args: args::Args) -> Result<(), String> {
     // A game is already running and these are map or skin files: it imports them, this launch ends.
     if args.osz.is_none() && args.osu.is_none() && osu_app::handoff::hand_over(&args.words) {
-        eprintln!("import: handed to the running game");
+        osu_app::errsay!("import: handed to the running game");
         return Ok(());
     }
     #[cfg(windows)]
@@ -64,7 +64,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
     // bundled): copied to a cache folder on the first launch and after a lazer update. A run that opens no window
     // goes on without them (its screens say what is missing); a window needs them.
     match osu_app::skin::prepare_assets() {
-        Ok(src) => eprintln!("lazer resources: {src:?}"),
+        Ok(src) => osu_app::errsay!("lazer resources: {src:?}"),
         Err(msg) if args.list_only || args.offscreen() => osu_app::diag_warn!("{}", osu_app::firstrun::describe_missing(&msg)),
         // No lazer and no earlier download: a first-launch screen downloads ppy's public resources package (once).
         Err(msg) => {
@@ -76,7 +76,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
             }
             osu_app::gpu_guard::rearm();
             let src = osu_app::skin::prepare_assets().map_err(|e| format!("the download finished but the resources are not usable: {e}"))?;
-            eprintln!("lazer resources: {src:?}");
+            osu_app::errsay!("lazer resources: {src:?}");
         }
     }
     // `.osz` and `.osk` files dropped on the exe (or named alone): import them (sets into the songs folder, skins into
@@ -90,7 +90,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
         let words = std::mem::take(&mut args.words);
         let files: Vec<std::path::PathBuf> = words.iter().map(std::path::PathBuf::from).collect();
         let out = osu_app::dropped::import_all(&files, || loader::open_library(&args), osu_app::own_skins::dir().as_deref());
-        eprintln!("import: {}", out.message);
+        osu_app::errsay!("import: {}", out.message);
     }
     if !(args.list_only || args.offscreen())
         && osu_app::settings::presentation() == osu_app::settings::Presentation::Lazer

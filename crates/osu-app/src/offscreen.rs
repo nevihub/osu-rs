@@ -144,7 +144,7 @@ fn mem_stage(label: &str) {
     let (ws, pr) = crate::diag::mem_now().map_or((0.0, 0.0), |m| (mb(m.working_set), mb(m.private)));
     let g = osu_render::gpu_memory();
     let (pic, pic_bytes) = osu_render::ui_registry_stats();
-    eprintln!(
+    crate::errsay!(
         "memstage {label}: ws {ws:.1} private {pr:.1} | gpu {:.1} (ui {:.1}, image {:.1}, glyphs {:.1}, pictures {:.1}, framebuf {:.1}, depth {:.1}, target {:.1}, buffers {:.1}) | registry {pic} pictures {:.1} MB",
         mb(g.total()),
         mb(g.ui_pages),
@@ -169,7 +169,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     mem_stage("renderer");
     // one renderer in this process, as in the window: the registry's pixel copies go once uploaded (what the game holds)
     osu_render::release_ui_pixels_after_upload(true);
-    println!("adapter: {}", r.adapter_name());
+    crate::say!("adapter: {}", r.adapter_name());
     r.set_fill_stats(true);
     // lazer's screen scaling (the settings file's): the frame is laid out for the rectangle, the picture shows the whole surface
     let _ = crate::settings::current();
@@ -187,19 +187,19 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let legacy = match opened.as_ref().map_or(Ok(crate::legacy::Selection::Argon), |o| crate::legacy::load_opened(&mut r, o, scope))? {
         crate::legacy::Selection::Legacy(mut l) => {
             l.load_ms = skin_started.elapsed().as_secs_f64() * 1000.0;
-            println!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
+            crate::say!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
             Some(l)
         }
         crate::legacy::Selection::Argon => {
-            println!("skin: argon");
+            crate::say!("skin: argon");
             None
         }
     };
-    println!("skin requested: {}", requested_skin(args.skin.as_deref()));
+    crate::say!("skin requested: {}", requested_skin(args.skin.as_deref()));
     mem_stage("legacy skin");
     if std::env::var_os("OSU_RS_MEM_STAGES").is_some() && let Some(o) = &opened {
         let (n, b) = o.stack.cache_stats();
-        eprintln!("memstage skin cache after legacy: {n} entries, {:.1} MB", b as f64 / 1048576.0);
+        crate::errsay!("memstage skin cache after legacy: {n} entries, {:.1} MB", b as f64 / 1048576.0);
     }
     let map = Arc::new(loaded.map);
     // `--auto` plays lazer's own auto player through the real judge, as the window's watch mode does; without it and
@@ -265,7 +265,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     mem_stage("lazer hud+field");
     if std::env::var_os("OSU_RS_MEM_STAGES").is_some() && let Some(o) = &opened {
         let (n, b) = o.stack.cache_stats();
-        eprintln!("memstage skin cache after hud: {n} entries, {:.1} MB", b as f64 / 1048576.0);
+        crate::errsay!("memstage skin cache after hud: {n} entries, {:.1} MB", b as f64 / 1048576.0);
     }
     // One opened skin for the attach only, as in the window (`attach` drops it when the play's readers are done):
     // the legacy, HUD and playfield caches keep what they uploaded, so holding every decode for the frames
@@ -337,7 +337,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             judge.seek(target);
             rp.seek_to(target);
         }
-        println!("loop: {} attempts, last {:?}, best {:?}", section.attempts, section.last, section.best);
+        crate::say!("loop: {} attempts, last {:?}, best {:?}", section.attempts, section.last, section.best);
     }
 
     let bench = std::env::var_os("OSU_RS_BENCH").is_some();
@@ -460,9 +460,9 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             save(&mut r, &path)?;
             st
         };
-        println!("{}: t={t:.0} ms, {} draw calls, {} instances", path.display(), stats.draw_calls, stats.instances);
+        crate::say!("{}: t={t:.0} ms, {} draw calls, {} instances", path.display(), stats.draw_calls, stats.instances);
         if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
-            println!("{}", crate::diag::gpu_report_line(&stats, (w, h)));
+            crate::say!("{}", crate::diag::gpu_report_line(&stats, (w, h)));
             // the GPU's time arrives a frame or two later: draw the same scene again with timing on and report the median
             if r.set_gpu_timing(true) {
                 let mut per: Vec<[u64; osu_render::PASS_KINDS]> = Vec::new();
@@ -476,10 +476,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 if let Some(last) = per.last() {
                     let mut sorted: Vec<u64> = per.iter().map(|p| p.iter().sum()).collect();
                     sorted.sort_unstable();
-                    println!("gpu: time median {:.3} ms over {} frames; last frame by pass {:?}", sorted[sorted.len() / 2] as f64 / 1e6, per.len(), osu_render::PassKind::NAMES.iter().zip(last).map(|(n, ns)| format!("{n} {:.3} ms", *ns as f64 / 1e6)).collect::<Vec<_>>());
+                    crate::say!("gpu: time median {:.3} ms over {} frames; last frame by pass {:?}", sorted[sorted.len() / 2] as f64 / 1e6, per.len(), osu_render::PassKind::NAMES.iter().zip(last).map(|(n, ns)| format!("{n} {:.3} ms", *ns as f64 / 1e6)).collect::<Vec<_>>());
                 }
             } else {
-                println!("gpu: time not measured (the adapter has no timestamp queries)");
+                crate::say!("gpu: time not measured (the adapter has no timestamp queries)");
             }
         }
     }
@@ -491,7 +491,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         // the first frames build meshes and glyphs: the median of the rest
         let skip = (bench_ms.len() / 4).min(bench_ms.len() - 1);
         let (mut a, mut c) = (bench_ms[skip..].to_vec(), bench_cpu_ms[skip..].to_vec());
-        println!("bench: {} frames, median paint+render+idle {:.3} ms, median render cpu {:.3} ms", a.len(), med(&mut a), med(&mut c));
+        crate::say!("bench: {} frames, median paint+render+idle {:.3} ms, median render cpu {:.3} ms", a.len(), med(&mut a), med(&mut c));
     }
     Ok(())
 }

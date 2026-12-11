@@ -173,7 +173,7 @@ pub fn prepare_assets() -> Result<AssetSource, String> {
     if let Some(parent) = root.as_ref().and_then(|r| r.parent()) {
         let n = lr::remove_stale_extracts(parent);
         if n > 0 {
-            eprintln!("lazer resources: removed {n} leftover .extract-* folder(s) from {}", parent.display());
+            crate::errsay!("lazer resources: removed {n} leftover .extract-* folder(s) from {}", parent.display());
         }
     }
     let why = match (lr::find_lazer_install(), &root) {
@@ -182,7 +182,7 @@ pub fn prepare_assets() -> Result<AssetSource, String> {
             match lr::ensure_extracted(&install, root) {
                 Ok(ex) => {
                     if let Some(rep) = &ex.report {
-                        eprintln!(
+                        crate::errsay!(
                             "lazer resources: extracted {} files and {} classic skin files ({:.1} MB) from {} to {} in {:.0} ms",
                             rep.lazer_files,
                             rep.classic_files,
@@ -206,7 +206,7 @@ pub fn prepare_assets() -> Result<AssetSource, String> {
         {
             return Ok(AssetSource::Nuget(c));
         }
-        eprintln!("lazer resources: {why}; using the earlier extraction in {}", c.display());
+        crate::errsay!("lazer resources: {why}; using the earlier extraction in {}", c.display());
         return Ok(AssetSource::OldCache(c));
     }
     if let Some(d) = dev_dir("lazer") {

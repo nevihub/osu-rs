@@ -1,6 +1,6 @@
 #!/bin/bash
 # Prepares a release. The release itself is GitHub's signed build (.github/workflows/release.yml): pushing a
-# version tag builds osu-rs-setup.exe and osu-rs-portable.zip and leaves a draft release named after the tag.
+# version tag builds osu-rs-setup.exe, osu-rs-portable.zip and osu-rs-linux.zip and leaves a draft release named after the tag.
 # This script never pushes, tags or creates a release itself. It fetches origin/main and asserts a clean main
 # that matches that fetched tip (FETCH_HEAD, never a stale local ref), sets the README release badge (line 13)
 # and commits it locally, writes draft release notes to a file for editing, then STOPs and prints the commands
@@ -134,7 +134,7 @@ The release is GitHub's signed build: run these commands by hand, in order:
        git push origin main
 
   2. Tag and push the tag (this starts .github/workflows/release.yml, which builds a draft
-     release named $VERSION with osu-rs-setup.exe and osu-rs-portable.zip):
+     release named $VERSION with osu-rs-setup.exe, osu-rs-portable.zip and osu-rs-linux.zip):
        git tag $VERSION && git push origin $VERSION
 
   3. Once that draft release exists, publish it with your edited notes:

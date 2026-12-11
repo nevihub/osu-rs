@@ -204,7 +204,7 @@ pub fn wait_first_frame(max: std::time::Duration) {
 pub fn startup_lap(what: &str, t: &mut Instant) {
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     if ms >= 1.0 && !FIRST_FRAME_DONE.load(std::sync::atomic::Ordering::Relaxed) {
-        println!("startup: {what} {ms:.1} ms (at {:.0} ms)", since_start_ms());
+        crate::say!("startup: {what} {ms:.1} ms (at {:.0} ms)", since_start_ms());
     }
     *t = Instant::now();
 }

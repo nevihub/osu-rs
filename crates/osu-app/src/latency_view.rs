@@ -130,28 +130,28 @@ pub fn audio_json(a: &AudioStats, reopens_in_play: u32, sound_one_shots_dropped:
 /// The audio lines of the exit summary: callbacks and their durations, underruns, missing source reads, the
 /// cpal counters (where they are reported), the hit-latency breakdown and the hit-sound attempt/drop counts.
 pub fn print_summary(a: &AudioStats, h: &HitLatency, audio_reopens: u32) {
-    println!(
+    crate::say!(
         "audio: callbacks {}, max callback gap {:.2} ms, buffer {} frames, re-opened {} times",
         a.callback_count, a.max_callback_gap_ms, a.buffer_frames, audio_reopens
     );
-    println!("audio: underruns {} (source: {})", a.underruns, a.underrun_source);
+    crate::say!("audio: underruns {} (source: {})", a.underruns, a.underrun_source);
     let cd = a.callback_duration;
-    println!(
+    crate::say!(
         "audio: callback duration p50 {} ms, p95 {} ms, p99 {} ms, max {:.3} ms ({} callbacks)",
         pct_ms(cd.p50), pct_ms(cd.p95), pct_ms(cd.p99), cd.max_ms, cd.n
     );
-    println!("audio: missing source reads {}", a.missing_source_reads);
+    crate::say!("audio: missing source reads {}", a.missing_source_reads);
     if cpal_counters_available(a) {
-        println!("audio: cpal realtime-denied {}, xruns {}", a.cpal_realtime_denied, a.cpal_xruns);
+        crate::say!("audio: cpal realtime-denied {}, xruns {}", a.cpal_realtime_denied, a.cpal_xruns);
     } else {
-        println!("audio: cpal realtime-denied/xruns not reported on the cpal WASAPI path (counters unavailable there)");
+        crate::say!("audio: cpal realtime-denied/xruns not reported on the cpal WASAPI path (counters unavailable there)");
     }
     if h.keyed > 0 {
         for (label, value) in overlay_rows(h) {
-            println!("{label}: {value}");
+            crate::say!("{label}: {value}");
         }
-        println!("  (device = Windows-reported; speakers/headphones not included)");
-        println!(
+        crate::say!("  (device = Windows-reported; speakers/headphones not included)");
+        crate::say!(
             "  device: Windows stream latency {} ms, period {:.2} ms, buffer {:.2} ms",
             a.windows_stream_latency_ms.map_or("n/a".to_string(), |v| format!("{v:.2}")),
             a.period_ms,
@@ -160,14 +160,14 @@ pub fn print_summary(a: &AudioStats, h: &HitLatency, audio_reopens: u32) {
     } else if h.hits > 0 {
         // No key press stamps in this mode (autoplay/watch): the keyed parts have no data, but every hit
         // sound still has its mix and device parts.
-        println!(
+        crate::say!(
             "hit sounds (no key stamps): {} recorded; mix p50 {:.2} / p95 {:.2} / p99 {:.2} ms, device p50 {:.2} / p95 {:.2} / p99 {:.2} ms",
             h.hits,
             h.mix_all.p50_ms, h.mix_all.p95_ms, h.mix_all.p99_ms,
             h.device_all.p50_ms, h.device_all.p95_ms, h.device_all.p99_ms
         );
     }
-    println!(
+    crate::say!(
         "hit sounds: attempted {}, recorded {}, dropped {} (queue full {}, no voice {})",
         h.attempted_hitsounds, h.hits, h.dropped_hitsounds(), h.dropped_queue_full, h.dropped_no_voice
     );

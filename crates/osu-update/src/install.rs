@@ -1,8 +1,9 @@
 //! Telling an installed copy from a portable one, and putting a downloaded update in place.
 //!
 //! Installed: the Inno Setup installer is run silently over the existing install (`tools/installer/osu-rs.iss`), after the game has
-//! quit. Portable: the new files of `osu-rs-portable.zip` replace the old ones; a running exe cannot be overwritten on Windows but it
-//! can be renamed, so each file in the way is renamed to `<name>.osu-rs-old` first and the leftovers are deleted on the next start.
+//! quit. Portable: the new files of the portable zip (`osu-rs-portable.zip` on Windows, `osu-rs-linux.zip` on Linux) replace the old
+//! ones; a running exe cannot be overwritten on Windows but it can be renamed, so each file in the way is renamed to `<name>.osu-rs-old`
+//! first and the leftovers are deleted on the next start. On Linux the binary's mode from the zip is kept on the staged file.
 //!
 //! lazer: osu.Desktop/Updater/VelopackUpdateManager.cs `restartToApplyUpdate` (`WaitExitThenApplyUpdates`: the update is applied after
 //! the game has exited, and lazer restarts into it)
@@ -25,11 +26,14 @@ pub enum InstallError {
     Zip(#[from] zip::result::ZipError),
     #[error("the package has no osu-rs.exe")]
     NoExe,
+    #[error("the package has no osu-rs binary")]
+    NoBinary,
 }
 
 /// Installed when the installer's uninstaller sits beside the exe, portable otherwise. (The portable zip holds no `unins000.exe`.)
+/// Off Windows always portable: a Linux binary unpacked beside a Wine install must not take that install's uninstaller as its own.
 pub fn install_kind(exe: &Path) -> InstallKind {
-    if exe.parent().is_some_and(|d| d.join(UNINSTALLER).is_file()) {
+    if cfg!(windows) && exe.parent().is_some_and(|d| d.join(UNINSTALLER).is_file()) {
         InstallKind::Installed
     } else {
         InstallKind::Portable
@@ -80,7 +84,12 @@ pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError>
     let mut names: Vec<(usize, PathBuf)> = Vec::new();
     for i in 0..archive.len() {
         let f = archive.by_index(i)?;
-        if f.is_dir() {
+        // regular files only: no directories, symlinks or other types (a type of 0 is a zip with no unix type)
+        if !f.is_file() || f.unix_mode().is_some_and(|m| m & 0o170000 != 0 && m & 0o170000 != 0o100000) {
+            continue;
+        }
+        // On Linux a `..` is refused outright: `enclosed_name` would normalise `a/../b` to `b`
+        if cfg!(target_os = "linux") && f.name().is_ok_and(|n| Path::new(n.as_ref()).components().any(|c| matches!(c, std::path::Component::ParentDir))) {
             continue;
         }
         // `enclosed_name` refuses `..` and absolute paths
@@ -88,13 +97,14 @@ pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError>
             names.push((i, p));
         }
     }
-    let top = names.first().and_then(|(_, p)| p.components().next()).map(|c| c.as_os_str().to_owned());
-    let one_folder = names.len() > 1 && names.iter().all(|(_, p)| p.components().count() > 1 && p.components().next().map(|c| c.as_os_str().to_owned()) == top);
+    let one_folder = one_folder_deep(&names.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>());
     let mut plan: Vec<(usize, PathBuf)> = Vec::new();
     let mut has_exe = false;
     for (i, p) in names {
         let rel: PathBuf = if one_folder { p.components().skip(1).collect() } else { p };
-        let target = if rel.as_os_str().eq_ignore_ascii_case("osu-rs.exe") {
+        // the binary is `osu-rs` (exact) on Linux, `osu-rs.exe` (any case, as before) on Windows
+        let binary = if cfg!(target_os = "linux") { rel == Path::new("osu-rs") } else { rel.as_os_str().eq_ignore_ascii_case("osu-rs.exe") };
+        let target = if binary {
             has_exe = true;
             exe.to_path_buf()
         } else {
@@ -103,20 +113,38 @@ pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError>
         plan.push((i, target));
     }
     if !has_exe {
-        return Err(InstallError::NoExe);
+        return Err(if cfg!(target_os = "linux") { InstallError::NoBinary } else { InstallError::NoExe });
     }
 
     // 1. unpack beside the targets under a temporary name, so a failure here changes nothing
     let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new(); // (staged, target)
     let mut stage = |staged: &mut Vec<(PathBuf, PathBuf)>, i: usize, target: &Path| -> Result<(), InstallError> {
+        // a symlinked folder in the install (the install folder itself included) would carry the swap outside it
+        for anc in target.ancestors().skip(1) {
+            if fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(io::Error::other(format!("{} is a symlink; not updating through it", anc.display())).into());
+            }
+            if anc == dir {
+                break;
+            }
+        }
         if let Some(d) = target.parent() {
             fs::create_dir_all(d)?;
         }
         let tmp = with_suffix(target, ".osu-rs-new");
         let mut f = archive.by_index(i)?;
+        #[cfg(unix)]
+        let mode = f.unix_mode();
         let mut out = fs::File::create(&tmp)?;
-        staged.push((tmp, target.to_path_buf()));
+        staged.push((tmp.clone(), target.to_path_buf()));
         io::copy(&mut f, &mut out)?;
+        out.sync_all()?; // a write error that surfaces only at writeback must fail before the swap
+        drop(out);
+        #[cfg(unix)]
+        if let Some(m) = mode && m & 0o777 != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(m & 0o777))?;
+        }
         Ok(())
     };
     for (i, target) in &plan {
@@ -129,6 +157,18 @@ pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError>
     }
 
     // 2. rename what is in the way, then move the new files in
+    move_staged_into_place(staged)
+}
+
+/// Whether every path sits under one shared first folder, so the package is one folder deep.
+fn one_folder_deep(paths: &[PathBuf]) -> bool {
+    let top = paths.first().and_then(|p| p.components().next()).map(|c| c.as_os_str().to_owned());
+    paths.len() > 1 && paths.iter().all(|p| p.components().count() > 1 && p.components().next().map(|c| c.as_os_str().to_owned()) == top)
+}
+
+/// Renames what is in the way to `<name>.osu-rs-old`, then moves each staged file in. On failure the old files are
+/// put back (newest first) and the leftovers removed, so a half-applied swap keeps the old version running next start.
+fn move_staged_into_place(staged: Vec<(PathBuf, PathBuf)>) -> Result<(), InstallError> {
     let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new(); // (target, where the old file went)
     let result = (|| -> io::Result<()> {
         for (tmp, target) in &staged {
@@ -184,121 +224,4 @@ pub fn remove_leftovers(dir: &Path) {
         }
     }
     walk(dir, 0);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    fn make_zip(path: &Path, files: &[(&str, &[u8])]) {
-        let mut w = zip::ZipWriter::new(fs::File::create(path).unwrap());
-        let opts = zip::write::SimpleFileOptions::default();
-        for (n, b) in files {
-            w.start_file(*n, opts).unwrap();
-            w.write_all(b).unwrap();
-        }
-        w.finish().unwrap();
-    }
-
-    fn read(p: &Path) -> String {
-        fs::read_to_string(p).unwrap()
-    }
-
-    #[test]
-    fn an_uninstaller_beside_the_exe_means_installed() {
-        let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("osu-rs.exe");
-        fs::write(&exe, "x").unwrap();
-        assert_eq!(install_kind(&exe), InstallKind::Portable);
-        fs::write(d.path().join("unins000.exe"), "x").unwrap();
-        assert_eq!(install_kind(&exe), InstallKind::Installed);
-    }
-
-    #[test]
-    fn the_swap_replaces_the_exe_and_keeps_the_old_one_aside_until_the_next_start() {
-        let d = tempfile::tempdir().unwrap();
-        let app = d.path().join("app");
-        fs::create_dir_all(app.join("LICENSES")).unwrap();
-        fs::write(app.join("osu-rs.exe"), "old exe").unwrap();
-        fs::write(app.join("README.txt"), "old readme").unwrap();
-        fs::write(app.join("LICENSES").join("a.txt"), "old a").unwrap();
-        fs::write(app.join("user-notes.txt"), "mine").unwrap();
-        let zip = d.path().join("osu-rs-portable.zip");
-        make_zip(&zip, &[("osu-rs.exe", b"new exe"), ("README.txt", b"new readme"), ("LICENSES/a.txt", b"new a"), ("LICENSES/b.txt", b"new b")]);
-
-        swap_portable_file(fs::File::open(&zip).unwrap(), &app.join("osu-rs.exe")).unwrap();
-
-        assert_eq!(read(&app.join("osu-rs.exe")), "new exe");
-        assert_eq!(read(&app.join("README.txt")), "new readme");
-        assert_eq!(read(&app.join("LICENSES").join("a.txt")), "new a");
-        assert_eq!(read(&app.join("LICENSES").join("b.txt")), "new b");
-        assert_eq!(read(&app.join("user-notes.txt")), "mine", "files the package does not hold are left alone");
-        assert_eq!(read(&app.join("osu-rs.exe.osu-rs-old")), "old exe", "the running exe was renamed, not overwritten");
-
-        remove_leftovers(&app);
-        assert!(!app.join("osu-rs.exe.osu-rs-old").exists());
-        assert!(!app.join("LICENSES").join("a.txt.osu-rs-old").exists());
-        assert_eq!(read(&app.join("osu-rs.exe")), "new exe");
-        assert_eq!(read(&app.join("user-notes.txt")), "mine");
-    }
-
-    #[test]
-    fn a_package_one_folder_deep_and_an_exe_with_another_name() {
-        let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("osu-app.exe");
-        fs::write(&exe, "old").unwrap();
-        let zip = d.path().join("p.zip");
-        make_zip(&zip, &[("osu-rs-portable/osu-rs.exe", b"new"), ("osu-rs-portable/README.txt", b"r")]);
-        swap_portable_file(fs::File::open(&zip).unwrap(), &exe).unwrap();
-        assert_eq!(read(&exe), "new", "the package's exe replaces the running one by path");
-        assert_eq!(read(&d.path().join("README.txt")), "r");
-        assert!(!d.path().join("osu-rs-portable").exists());
-    }
-
-    #[test]
-    fn a_package_without_an_exe_or_a_broken_zip_changes_nothing() {
-        let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("osu-rs.exe");
-        fs::write(&exe, "old").unwrap();
-        let zip = d.path().join("p.zip");
-        make_zip(&zip, &[("README.txt", b"r")]);
-        assert!(matches!(swap_portable_file(fs::File::open(&zip).unwrap(), &exe), Err(InstallError::NoExe)));
-        fs::write(&zip, "this is not a zip").unwrap();
-        assert!(matches!(swap_portable_file(fs::File::open(&zip).unwrap(), &exe), Err(InstallError::Zip(_))));
-        assert_eq!(read(&exe), "old");
-        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2, "no staged or renamed files are left");
-    }
-
-    #[test]
-    fn a_failure_halfway_puts_the_old_files_back() {
-        let d = tempfile::tempdir().unwrap();
-        let exe = d.path().join("osu-rs.exe");
-        fs::write(&exe, "old exe").unwrap();
-        // the second file cannot be moved aside (a folder holds the name its old copy would get): the exe's move is undone
-        fs::write(d.path().join("README.txt"), "old readme").unwrap();
-        fs::create_dir(d.path().join("README.txt.osu-rs-old")).unwrap();
-        fs::write(d.path().join("README.txt.osu-rs-old").join("keep"), "x").unwrap();
-        let zip = d.path().join("p.zip");
-        make_zip(&zip, &[("osu-rs.exe", b"new exe"), ("README.txt", b"r")]);
-        assert!(swap_portable_file(fs::File::open(&zip).unwrap(), &exe).is_err());
-        assert_eq!(read(&exe), "old exe");
-        assert_eq!(read(&d.path().join("README.txt")), "old readme");
-        assert!(!d.path().join("osu-rs.exe.osu-rs-old").exists());
-        assert!(!d.path().join("osu-rs.exe.osu-rs-new").exists());
-    }
-
-    #[test]
-    fn names_that_climb_out_of_the_folder_are_skipped() {
-        let d = tempfile::tempdir().unwrap();
-        let app = d.path().join("app");
-        fs::create_dir(&app).unwrap();
-        let exe = app.join("osu-rs.exe");
-        fs::write(&exe, "old").unwrap();
-        let zip = d.path().join("p.zip");
-        make_zip(&zip, &[("osu-rs.exe", b"new"), ("../evil.txt", b"x")]);
-        swap_portable_file(fs::File::open(&zip).unwrap(), &exe).unwrap();
-        assert_eq!(read(&exe), "new");
-        assert!(!d.path().join("evil.txt").exists());
-    }
 }
