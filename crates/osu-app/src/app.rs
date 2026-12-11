@@ -359,8 +359,6 @@ pub(crate) struct App {
     /// The slot the background is uploaded into once the dim shows it.
     background_slot: Option<osu_menu::Img>,
     background: Option<osu_menu::Img>,
-    /// `--play-keys`: the next one to press.
-    key_next: usize,
     /// The play is over (see `end`); the owner of the window takes it from here.
     over: bool,
     /// The raw input thread (`None`: Z, X, the mouse buttons and the cursor come through winit).
@@ -979,7 +977,6 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         background_rx: None,
         background_slot: None,
         background: None,
-        key_next: 0,
         over: false,
         qpc: raw.as_ref().map_or_else(QpcBase::new, |r| *r.base()),
         raw,
@@ -1084,7 +1081,7 @@ impl App {
                 }
             }
         }
-        let (qpc, path, probing) = (self.qpc, self.input_path(), probe::enabled());
+        let (qpc, path) = (self.qpc, self.input_path());
         let (audio, stats, trail) = (&self.audio, &mut self.stats, &mut self.trail);
         let (sounds, sound_buf) = (&mut self.sounds, &mut self.sound_buf);
         let key_overlay = &mut self.key_overlay;
@@ -1093,7 +1090,7 @@ impl App {
             key_overlay.observe_counting(input, t, pf.keys_counting(t));
             // The stamps of a key press, for the audio latency breakdown: the raw-input thread's reading and ours now.
             let mut stamps = osu_audio::HitStamps::default();
-            if let InputKind::Button { button, down } = ev.kind {
+            if let InputKind::Button { down, .. } = ev.kind {
                 let seen = rawinput::qpc_now();
                 if down {
                     stamps = hit_stamps(path, ev.stamp_qpc, seen);
@@ -1110,9 +1107,6 @@ impl App {
                 // the end-to-end latency (input to presented frame) is known only from the raw-input thread's own stamp
                 if path == probe::Path::Raw {
                     stats.pending_stamp.get_or_insert(ev.stamp_qpc);
-                }
-                if probing {
-                    probe::record(probe::Record { path, button, down, stamp_qpc: ev.stamp_qpc, seen_qpc: seen, map_ms: t });
                 }
             }
             if let Some(p) = sounds.as_mut() {
@@ -1267,7 +1261,7 @@ impl App {
     /// best saved before it sets `new_best`. A failed save is told to the player.
     fn save_score(&mut self, sm: &crate::input::Summary, failed: bool) -> crate::scores::ScoreRecord {
         let rec = self.score_record(sm, failed);
-        if !self.scorable || self.score_saved || self.args.exit_after.is_some() || !self.args.play_keys.is_empty() {
+        if !self.scorable || self.score_saved || self.args.exit_after.is_some() {
             // Scripted test runs leave no scores.
             return rec;
         }
@@ -2133,55 +2127,6 @@ impl App {
         }
     }
 
-    /// Presses the `--play-keys` that are due.
-    fn scripted_keys(&mut self) {
-        let elapsed = self.start.elapsed().as_secs_f64();
-        while let Some((t, name)) = self.args.play_keys.get(self.key_next).cloned() {
-            if elapsed < t {
-                break;
-            }
-            self.key_next += 1;
-            let code = match name.as_str() {
-                "esc" | "escape" => KeyCode::Escape,
-                "enter" => KeyCode::Enter,
-                "up" => KeyCode::ArrowUp,
-                "down" => KeyCode::ArrowDown,
-                "r" => KeyCode::KeyR,
-                // test only: the frame on screen is saved (F12's screenshot)
-                "shot" => {
-                    crate::screenshot::request();
-                    continue;
-                }
-                "space" => KeyCode::Space,
-                "t" => KeyCode::KeyT,
-                "i" => KeyCode::KeyI,
-                "o" => KeyCode::KeyO,
-                "p" => KeyCode::KeyP,
-                "left" => KeyCode::ArrowLeft,
-                "right" => KeyCode::ArrowRight,
-                "pageup" => KeyCode::PageUp,
-                "pagedown" => KeyCode::PageDown,
-                // Alt and Plus or Minus: the beatmap offset.
-                "altplus" | "altminus" => {
-                    println!("play-keys: {name} at {elapsed:.1} s");
-                    self.alt = true;
-                    self.key(if name == "altplus" { KeyCode::Equal } else { KeyCode::Minus }, true, false);
-                    self.alt = false;
-                    continue;
-                }
-                other => {
-                    crate::diag_warn!("--play-keys: unknown key {other:?}");
-                    continue;
-                }
-            };
-            println!("play-keys: {name} at {elapsed:.1} s");
-            self.key(code, true, false);
-            if let Some(m) = self.lazer_play.as_mut() {
-                // the script has no release: the overlays get one
-                m.key(code, false);
-            }
-        }
-    }
 
     /// The frame-rate cap: when the frame just started was due, the one after it is due a period later.
     fn schedule_next_frame(&mut self) {
@@ -2283,7 +2228,6 @@ impl App {
             },
             None => None,
         };
-        self.scripted_keys();
         self.tick_lazer_overlays();
         self.tick_replay_overlay();
         // Hold to retry: the restart comes once the key has been held for lazer's hold time.

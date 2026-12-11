@@ -7,8 +7,6 @@
 //!
 //! The Argon look (`skin.rs`) stays the look when no skin index exists or with `--skin argon`.
 
-#[cfg(test)]
-mod all_skins;
 pub mod beatmap;
 mod draw;
 pub mod hud;

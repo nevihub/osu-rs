@@ -45,10 +45,6 @@ pub fn app_data_dir() -> Option<PathBuf> {
     roaming_base().map(|b| b.join("osu-rs"))
 }
 
-/// The local variant of [`app_data_dir`]: `%LOCALAPPDATA%\osu-rs` on Windows, the same folder elsewhere.
-pub fn local_osu_rs_dir() -> Option<PathBuf> {
-    local_base().map(|b| b.join("osu-rs"))
-}
 
 /// The player's lazer data folder (read-only here): `%APPDATA%\osu` on Windows,
 /// `$XDG_DATA_HOME/osu` or `~/.local/share/osu` on Linux.

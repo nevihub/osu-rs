@@ -543,7 +543,7 @@ pub struct LazerSettings {
     first: bool,
     inputs: Vec<Input>,
     mouse_down: bool,
-    /// The hub's window state as of the last `paint`/`script_word` (the real left button, the focus, the
+    /// The hub's window state as of the last `paint` (the real left button, the focus, the
     /// beatmap listing up): read by `frame`'s danger-hold check, which runs inside a hub borrow and so
     /// cannot borrow the hub itself (`hub::with` panics on a second borrow).
     hold_physical_down: bool,
@@ -934,8 +934,8 @@ impl LazerSettings {
         if b == MouseButton::Left {
             self.mouse_down = down;
             // The hub's physical-button state is recorded by the window owner from the raw event
-            // before routing (`game.rs hub_event`), and by `script_word` for scripted clicks: this
-            // runs inside a hub borrow on both paths, so borrowing the hub here panics.
+            // before routing (`game.rs hub_event`): this runs inside a hub borrow,
+            // so borrowing the hub here panics.
         }
         self.inputs.push(Input::MouseButton(b, down));
     }
@@ -1392,47 +1392,6 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
     })
 }
 
-/// `OSU_RS_UI_SCRIPT` words for the overlay (test only): `lclick:XxY` (window pixels), `lrclick:XxY`, `lkey:<key name>`, `lscroll:N`. False: not one of them,
-/// or the overlay is not open.
-pub fn script_word(word: &str) -> bool {
-    if !is_open() {
-        return false;
-    }
-    crate::hub::with(|h| {
-        let Some(l) = h.lazer_options.as_mut() else { return false };
-        let xy = |n: &str| -> Option<[f32; 2]> {
-            let p: Vec<f32> = n.split('x').filter_map(|v| v.parse().ok()).collect();
-            if let [x, y] = p[..] { Some([x, y]) } else { None }
-        };
-        if let Some(p) = word.strip_prefix("lclick:").and_then(xy) {
-            l.mouse_move(p);
-            h.mouse_left_down = true;
-            l.mouse_button(MouseButton::Left, true, p);
-            // the press and the release are one frame apart, as a real click
-            l.hold_physical_down = h.mouse_left_down;
-            l.hold_focused = h.window_focused;
-            l.hold_listing_open = h.lazer_listing.as_ref().is_some_and(crate::lazer_listing::LazerListing::is_open);
-            l.frame();
-            h.mouse_left_down = false;
-            l.mouse_button(MouseButton::Left, false, p);
-            l.hold_physical_down = h.mouse_left_down;
-            l.frame();
-            h.pointer = p;
-            true
-        } else if let Some(name) = word.strip_prefix("lkey:") {
-            match crate::keys::key_of_name(name) {
-                Some(code) => l.key_down(code, None, false, false),
-                None => crate::diag_warn!("ui script: no key named {name}"),
-            }
-            true
-        } else if let Some(n) = word.strip_prefix("lscroll:").and_then(|n| n.parse::<f32>().ok()) {
-            l.scroll(n);
-            true
-        } else {
-            false
-        }
-    })
-}
 
 #[cfg(test)]
 mod tests {
@@ -1664,38 +1623,6 @@ mod tests {
         assert!(s.screenshot_cursor && s.screenshot_png && s.background_source == 2 && s.seasonal == 0);
     }
 
-    #[test]
-    #[ignore = "overlay timings with local resources"]
-    fn settings_panel_timing() {
-        let size = [1280.0, 720.0];
-        let start = Instant::now();
-        let assets = load_assets().expect("local settings assets");
-        let assets_time = start.elapsed();
-        let start = Instant::now();
-        let mut panel = LazerSettings::build(assets.take_fonts().unwrap(), &assets.path, size, initial_skin_names(), assets.glyphs);
-        panel.tree.update();
-        let build = start.elapsed();
-        let start = Instant::now();
-        panel.open();
-        panel.frame();
-        let first_frame = start.elapsed();
-        println!("settings panel: assets {:.2} ms, build {:.2} ms, open and first frame {:.2} ms", assets_time.as_secs_f64() * 1000.0, build.as_secs_f64() * 1000.0, first_frame.as_secs_f64() * 1000.0);
-        panel.started -= std::time::Duration::from_secs(1);
-        for _ in 0..10 {
-            panel.frame();
-        }
-        let run = |panel: &mut LazerSettings, refresh_again| {
-            let start = Instant::now();
-            for _ in 0..1000 {
-                panel.frame();
-                if refresh_again {
-                    panel.tree.update();
-                }
-            }
-            start.elapsed().as_secs_f64() * 1000.0
-        };
-        println!("settings idle frame: {:.2} us with unconditional extra update, {:.2} us with conditional update", run(&mut panel, true), run(&mut panel, false));
-    }
 
     /// The overlay's pop in and pop out sounds are handed to the host, panned left as lazer's `SettingsPanel` does (skipped without `.assets/lazer`).
     #[test]

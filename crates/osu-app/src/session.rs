@@ -196,22 +196,7 @@ mod tests {
 
     /// A WAV of silence (stereo, 32-bit float, 48 kHz), long enough for the clock to run on.
     fn quiet_wav(frames: usize) -> Vec<u8> {
-        let data = frames * 8;
-        let mut o = Vec::new();
-        o.extend_from_slice(b"RIFF");
-        o.extend_from_slice(&(36 + data as u32).to_le_bytes());
-        o.extend_from_slice(b"WAVEfmt ");
-        o.extend_from_slice(&16u32.to_le_bytes());
-        o.extend_from_slice(&3u16.to_le_bytes());
-        o.extend_from_slice(&2u16.to_le_bytes());
-        o.extend_from_slice(&48_000u32.to_le_bytes());
-        o.extend_from_slice(&(48_000u32 * 8).to_le_bytes());
-        o.extend_from_slice(&8u16.to_le_bytes());
-        o.extend_from_slice(&32u16.to_le_bytes());
-        o.extend_from_slice(b"data");
-        o.extend_from_slice(&(data as u32).to_le_bytes());
-        o.resize(o.len() + data, 0);
-        o
+        crate::wav_bytes(2, 48_000, 32, &vec![0u8; frames * 8])
     }
 
     fn args() -> Args {

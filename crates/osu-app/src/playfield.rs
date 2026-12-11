@@ -204,9 +204,6 @@ impl Playfield {
         self.traceable && self.first_adjustable != Some(i)
     }
 
-    pub fn index(&self) -> &VisibleIndex {
-        &self.index
-    }
 
     /// Takes the combo colours from a legacy skin (and its settings) instead of the map's own list.
     /// lazer: DrawableHitObject.UpdateComboColour.

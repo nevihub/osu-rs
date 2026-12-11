@@ -104,8 +104,6 @@ pub fn route_overlay_key(
 
 enum PlayInput {
     Ui(Input),
-    HitPress(Button),
-    HitRelease(Button),
 }
 
 pub struct PlayMenus {
@@ -401,7 +399,7 @@ impl PlayMenus {
         self.mouse_left = false;
         self.mouse_right = false;
         self.inputs.retain(|ev| {
-            !matches!(ev, PlayInput::Ui(Input::MouseButton(_, true) | Input::Key(_, true)) | PlayInput::HitPress(_))
+            !matches!(ev, PlayInput::Ui(Input::MouseButton(_, true) | Input::Key(_, true)))
         });
         let t = self.now();
         self.tree.set_clock_time(ClockId(0), t);
@@ -442,13 +440,7 @@ impl PlayMenus {
         }
     }
 
-    pub fn hit_press(&mut self, button: Button) {
-        self.inputs.push(PlayInput::HitPress(button));
-    }
 
-    pub fn hit_release(&mut self, button: Button) {
-        self.inputs.push(PlayInput::HitRelease(button));
-    }
 
     // ---- frames ----
 
@@ -485,61 +477,29 @@ impl PlayMenus {
         self.tree.set_clock_time(ClockId(0), t);
         std::mem::swap(&mut self.inputs, &mut self.inputs_scratch);
         for i in 0..self.inputs_scratch.len() {
-            let input = match &self.inputs_scratch[i] {
-                PlayInput::Ui(u) => PlayInput::Ui(*u),
-                PlayInput::HitPress(b) => PlayInput::HitPress(*b),
-                PlayInput::HitRelease(b) => PlayInput::HitRelease(*b),
-            };
+            let PlayInput::Ui(input) = self.inputs_scratch[i];
             match input {
-                PlayInput::Ui(input) => {
-                    match input {
-                        Input::MouseMove(pos) => {
-                            self.pointer = self.tree.to_local_space(self.resume.node(), pos);
-                        }
-                        Input::MouseButton(MouseButton::Left, down) => self.mouse_left = down,
-                        Input::MouseButton(MouseButton::Right, down) => self.mouse_right = down,
-                        _ => {}
-                    }
-                    let before = self.events.borrow().len();
-                    self.input.update(&mut self.tree, t, &[input]);
-                    if let Input::MouseButton(b, true) = input {
-                        let btn = match b {
-                            MouseButton::Left => Some(Button::MouseLeft),
-                            MouseButton::Right => Some(Button::MouseRight),
-                            _ => None,
-                        };
-                        let mut evs = self.events.borrow_mut();
-                        for ev in &mut evs[before..] {
-                            if matches!(ev, PlayMenuEvent::ResumeConfirmed(None)) {
-                                *ev = PlayMenuEvent::ResumeConfirmed(btn);
-                            }
-                        }
+                Input::MouseMove(pos) => {
+                    self.pointer = self.tree.to_local_space(self.resume.node(), pos);
+                }
+                Input::MouseButton(MouseButton::Left, down) => self.mouse_left = down,
+                Input::MouseButton(MouseButton::Right, down) => self.mouse_right = down,
+                _ => {}
+            }
+            let before = self.events.borrow().len();
+            self.input.update(&mut self.tree, t, &[input]);
+            if let Input::MouseButton(b, true) = input {
+                let btn = match b {
+                    MouseButton::Left => Some(Button::MouseLeft),
+                    MouseButton::Right => Some(Button::MouseRight),
+                    _ => None,
+                };
+                let mut evs = self.events.borrow_mut();
+                for ev in &mut evs[before..] {
+                    if matches!(ev, PlayMenuEvent::ResumeConfirmed(None)) {
+                        *ev = PlayMenuEvent::ResumeConfirmed(btn);
                     }
                 }
-                PlayInput::HitPress(button) => {
-                    match button {
-                        Button::Z => self.key_z = true,
-                        Button::X => self.key_x = true,
-                        Button::MouseLeft => self.mouse_left = true,
-                        Button::MouseRight => self.mouse_right = true,
-                    }
-                    let before = self.events.borrow().len();
-                    let mut p = Pending::default();
-                    self.resume.press(&mut self.tree, &mut p);
-                    self.play_pending(&mut p);
-                    let mut evs = self.events.borrow_mut();
-                    for ev in &mut evs[before..] {
-                        if matches!(ev, PlayMenuEvent::ResumeConfirmed(None)) {
-                            *ev = PlayMenuEvent::ResumeConfirmed(Some(button));
-                        }
-                    }
-                }
-                PlayInput::HitRelease(button) => match button {
-                    Button::Z => self.key_z = false,
-                    Button::X => self.key_x = false,
-                    Button::MouseLeft => self.mouse_left = false,
-                    Button::MouseRight => self.mouse_right = false,
-                },
             }
         }
         self.inputs_scratch.clear();

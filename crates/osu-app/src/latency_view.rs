@@ -295,21 +295,7 @@ mod tests {
             AudioConfig::default(),
             FakeDeviceConfig { sample_rate: 48_000, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(10) },
         );
-        let mut wav = Vec::new();
-        let data = 480usize * 8;
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&(36 + data as u32).to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&3u16.to_le_bytes());
-        wav.extend_from_slice(&2u16.to_le_bytes());
-        wav.extend_from_slice(&48_000u32.to_le_bytes());
-        wav.extend_from_slice(&(48_000u32 * 8).to_le_bytes());
-        wav.extend_from_slice(&8u16.to_le_bytes());
-        wav.extend_from_slice(&32u16.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&(data as u32).to_le_bytes());
-        wav.extend(std::iter::repeat_n(0u8, data));
+        let wav = crate::wav_bytes(2, 48_000, 32, &vec![0u8; 480 * 8]);
         let id = audio.load_sample(wav).unwrap();
         dev.step();
         let ms = |v: f64| (v * osu_audio::qpc_freq() as f64 / 1000.0) as i64;

@@ -200,40 +200,6 @@ mod tests {
         assert!(CACHE.start(|| panic!("successful reads are cached")).is_none());
     }
 
-    #[test]
-    #[ignore = "mod select timings with local resources"]
-    fn mod_open_timing() {
-        use osu_lazer::mod_select::footer::MapInfo;
-        use osu_lazer::song_select::host::SongSelectHost;
-        use std::time::Instant;
-        let assets = crate::skin::asset_dir().expect("local resources");
-        let fonts = crate::lazer_select::read_fonts(&assets).unwrap();
-        let make_host = || SongSelectHost::new(fonts.clone(), &assets, [1280.0, 720.0], Vec::new());
-        let map = MapInfo { stars: 0.0, bpm: 0.0, cs: 5.0, ar: 5.0, od: 5.0, hp: 5.0 };
-        let mut cold = make_host();
-        cold.frame(0.0);
-        let start = Instant::now();
-        let presets = without_fun_mods(load_lazer().unwrap_or_default().into_iter().chain(load_own()).collect());
-        cold.set_presets(presets.clone());
-        cold.open_mods(&[], map);
-        let cold_open = start.elapsed();
-        let start = Instant::now();
-        cold.frame(16.0);
-        let cold_frame = start.elapsed();
-
-        let mut warm = make_host();
-        warm.set_presets(presets);
-        warm.prepare_mods(map);
-        warm.frame(0.0);
-        let start = Instant::now();
-        warm.open_mods(&[], map);
-        let warm_open = start.elapsed();
-        let start = Instant::now();
-        warm.frame(16.0);
-        let warm_frame = start.elapsed();
-        assert!(cold.mods_open() && warm.mods_open());
-        println!("mod open: {:.2} -> {:.2} ms; first frame {:.2} -> {:.2} ms", cold_open.as_secs_f64() * 1000.0, warm_open.as_secs_f64() * 1000.0, cold_frame.as_secs_f64() * 1000.0, warm_frame.as_secs_f64() * 1000.0);
-    }
 
     fn preset(name: &str, codes: &[&str]) -> ModPreset {
         ModPreset {

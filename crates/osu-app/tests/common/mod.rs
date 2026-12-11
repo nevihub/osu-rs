@@ -41,3 +41,19 @@ pub fn game_command_with(settings_json: &str) -> (Command, tempfile::TempDir) {
 pub fn game_command() -> (Command, tempfile::TempDir) {
     game_command_with("{}")
 }
+/// Fails the test, or with `OSU_RS_ALLOW_SKIP=1` prints SKIPPED and returns `true`.
+pub fn missing(what: &str) -> bool {
+    skipped!("{what}");
+    true
+}
+
+/// The golden JSON at `rel` (a path under the repository root, e.g. `reference/golden/ui/events/esc-pause.json`),
+/// or `None` when it is missing (said through `skipped!`, so a missing golden fails unless skipping is allowed).
+pub fn golden(rel: &str) -> Option<serde_json::Value> {
+    let p = root().join(rel);
+    if !p.exists() {
+        skipped!("{} is missing", p.display());
+        return None;
+    }
+    Some(read_json(&p))
+}

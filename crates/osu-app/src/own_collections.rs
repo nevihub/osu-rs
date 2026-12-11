@@ -139,16 +139,6 @@ fn upsert_and_save_to(path: &Path, collection: &CollectionInfo) -> Result<(), St
     save_all_to_result(path, &own, &deleted)
 }
 
-/// Saves a deletion from the manage dialog: the collection leaves the own list and its ID joins the deleted
-/// list, so a lazers collection with that ID stays deleted here (its files are read-only). A failed write is
-/// returned, as in [`upsert_and_save`].
-pub fn delete_and_save(id: &str) -> Result<(), String> {
-    if crate::settings::built_for_tests() {
-        return Ok(());
-    }
-    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (no app-data folder is set)".to_string()) };
-    delete_and_save_to(&path, id)
-}
 
 fn delete_and_save_to(path: &Path, id: &str) -> Result<(), String> {
     let mut own = load_own_from(path);

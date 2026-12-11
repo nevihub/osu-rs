@@ -54,9 +54,6 @@ struct Game<'r, 's> {
     /// The command line as typed; each play starts from it with the settings under it.
     base_args: Args,
     mods: ModifiersState,
-    /// `OSU_RS_UI_SCRIPT` (test only): words acted on one by one, 0.7 s apart: `overlay`, `options`, `scroll:N`.
-    ui_script: Vec<String>,
-    ui_next: Instant,
     /// The screen flow of a run with no menus (the one map named on the command line); with menus it is the menu screen's.
     solo_flow: ScreenFlow,
     /// the main menu's browse button was pressed: open the beatmap listing at the next settle
@@ -153,13 +150,6 @@ fn cursor_after_options(play_wants: Option<bool>, menu_present: bool) -> bool {
         Some(w) => w,
         None => !menu_present,
     }
-}
-
-/// Steps of `OSU_RS_UI_SCRIPT` are this far apart.
-const UI_SCRIPT_STEP: Duration = Duration::from_millis(700);
-
-fn ui_script() -> Vec<String> {
-    std::env::var("OSU_RS_UI_SCRIPT").map(|v| v.split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect()).unwrap_or_default()
 }
 
 /// The command line with the player's settings filled in where it said nothing.
@@ -291,8 +281,6 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         watcher: settings::Watcher::new(),
         base_args: args,
         mods: ModifiersState::empty(),
-        ui_script: ui_script(),
-        ui_next: Instant::now() + UI_SCRIPT_STEP,
         solo_flow: ScreenFlow::standalone(),
         listing_wanted: false,
         skin_panel: Default::default(),
@@ -426,8 +414,6 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
         watcher: settings::Watcher::new(),
         base_args: args.clone(),
         mods: ModifiersState::empty(),
-        ui_script: ui_script(),
-        ui_next: Instant::now() + UI_SCRIPT_STEP,
         solo_flow: ScreenFlow::standalone(),
         listing_wanted: false,
         skin_panel: Default::default(),
@@ -910,35 +896,6 @@ impl Game<'_, '_> {
         self.load_stable_ui_if_wanted();
     }
 
-    /// `OSU_RS_UI_SCRIPT` (test only).
-    fn run_ui_script(&mut self) {
-        if self.ui_script.is_empty() || Instant::now() < self.ui_next {
-            return;
-        }
-        let word = self.ui_script.remove(0);
-        self.ui_next = Instant::now() + UI_SCRIPT_STEP;
-        match word.as_str() {
-            "overlay" => hub::with(|h| h.overlay.toggle()),
-            "options" => self.toggle_options(),
-            "shot" => crate::screenshot::request(),
-            w if crate::lazer_settings::script_word(w) => self.sync_settings(),
-            w => {
-                if let Some(n) = w.strip_prefix("scroll:").and_then(|n| n.parse::<f32>().ok()) {
-                    hub::with(|h| h.options.wheel(-n));
-                } else if let Some(n) = w.strip_prefix("click:") {
-                    let p: Vec<f32> = n.split('x').filter_map(|v| v.parse().ok()).collect();
-                    if let [x, y] = p[..] {
-                        hub::with(|h| {
-                            h.pointer = [x, y];
-                            h.options.click([x, y]);
-                            h.options.release();
-                        });
-                        self.sync_settings();
-                    }
-                }
-            }
-        }
-    }
 
     /// Back in the menus the sound device returns to shared mode (exclusive is for play only, unless `--exclusive`
     /// asked for the whole run).
@@ -1192,9 +1149,6 @@ impl Game<'_, '_> {
                                 player.since = Instant::now();
                                 player
                             });
-                            if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
-                                println!("flow: results entered while player fades out");
-                            }
                             println!("timing: results screen built {:.1} ms after the play ended", t.elapsed().as_secs_f64() * 1000.0);
                         } else if menu.screens.screen() == crate::screen_flow::Screen::Results {
                             menu.results_unavailable();
@@ -1290,9 +1244,6 @@ impl Game<'_, '_> {
                     play.set_beatmap_offset(ms);
                 }
                 let loader = menu.loader_started();
-                if loader.is_some() && std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
-                    println!("flow: player entering while loader content fades out");
-                }
                 play.retain_loader(loader);
                 let Some(gfx) = menu.detach() else { return };
                 let t = Instant::now();
@@ -1424,7 +1375,7 @@ impl ApplicationHandler for Game<'_, '_> {
         let mut set = settings::current();
         // Test runs (and --windowed) stay in a window so they never take over the screen.
         let a = &self.args;
-        if a.windowed || a.menu_script.is_some() || !a.play_keys.is_empty() || a.exit_after.is_some() {
+        if a.windowed || a.menu_script.is_some() || a.exit_after.is_some() {
             set.display = DisplayMode::Windowed;
         }
         if let Some(d) = a.display {
@@ -1661,7 +1612,6 @@ impl ApplicationHandler for Game<'_, '_> {
         if redraw {
             let t1 = Instant::now();
             hub::with(|h| h.overlay.record(t0, t1));
-            self.run_ui_script();
         }
         self.settle(el);
     }
@@ -1855,7 +1805,7 @@ mod prepare_play_tests {
             menu: None, lib: Some(lib), play: None, first_play: None, kit, args: args.clone(),
             proxy: el.create_proxy(), window: None, started: false, failed: None,
             applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
-            mods: ModifiersState::empty(), ui_script: Vec::new(), ui_next: Instant::now(),
+            mods: ModifiersState::empty(),
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
@@ -1918,7 +1868,7 @@ mod prepare_play_tests {
             menu: Some(menu), lib: Some(Arc::clone(&lib)), play: None, first_play: None, kit, args: args.clone(),
             proxy: el.create_proxy(), window: None, started: false, failed: None,
             applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
-            mods: ModifiersState::empty(), ui_script: Vec::new(), ui_next: Instant::now(),
+            mods: ModifiersState::empty(),
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
@@ -1946,21 +1896,7 @@ mod prepare_play_tests {
             data.extend_from_slice(&s.to_le_bytes());
             data.extend_from_slice(&s.to_le_bytes());
         }
-        let mut wav = Vec::new();
-        wav.extend_from_slice(b"RIFF");
-        wav.extend_from_slice(&((36 + data.len()) as u32).to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt ");
-        wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&2u16.to_le_bytes());
-        wav.extend_from_slice(&rate.to_le_bytes());
-        wav.extend_from_slice(&(rate * 4).to_le_bytes());
-        wav.extend_from_slice(&4u16.to_le_bytes());
-        wav.extend_from_slice(&16u16.to_le_bytes());
-        wav.extend_from_slice(b"data");
-        wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        wav.extend_from_slice(&data);
-        wav
+        crate::wav_bytes(2, rate, 16, &data)
     }
 
     /// The other half of the loader rule: when the prepared play is pushed (`Build::Start`), the preview
@@ -2007,7 +1943,7 @@ mod prepare_play_tests {
             menu: Some(menu), lib: Some(Arc::clone(&lib)), play: None, first_play: None, kit, args: args.clone(),
             proxy: el.create_proxy(), window: None, started: false, failed: None,
             applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
-            mods: ModifiersState::empty(), ui_script: Vec::new(), ui_next: Instant::now(),
+            mods: ModifiersState::empty(),
             solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,

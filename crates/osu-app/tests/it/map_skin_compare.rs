@@ -19,13 +19,9 @@
 //! node classes (legacy HUD pieces) for the Argon case. Needs a GPU adapter and `.assets/lazer-classic`; a test without them fails
 //! (`OSU_RS_ALLOW_SKIP=1` skips).
 
-use crate::common::root;
+use crate::common::{missing, root};
 use serde_json::Value;
 
-fn missing(what: &str) -> bool {
-    skipped!("{what}");
-    true
-}
 
 /// Which map folder, golden and our layers one comparison covers.
 struct Case {

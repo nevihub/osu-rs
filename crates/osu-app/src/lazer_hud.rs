@@ -534,10 +534,6 @@ impl PpFeed {
         self.update(judgements)
     }
 
-    #[doc(hidden)]
-    pub fn restart_test(&self, bytes: Arc<[u8]>, rate: f64) -> Option<Self> {
-        Self::start(bytes, Arc::clone(&self.end_times), &Mods::none(), &ModExtras::default(), rate, self.wait)
-    }
 
     #[doc(hidden)]
     pub fn done_count_test(&self) -> u32 {

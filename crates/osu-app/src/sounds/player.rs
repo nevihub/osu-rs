@@ -215,27 +215,13 @@ mod tests {
     use osu_audio::{AudioConfig, FakeDeviceConfig};
 
     fn wav() -> Vec<u8> {
-        let frames = 64usize;
-        let data = frames * 8;
-        let mut o = Vec::new();
-        o.extend_from_slice(b"RIFF");
-        o.extend_from_slice(&(36 + data as u32).to_le_bytes());
-        o.extend_from_slice(b"WAVEfmt ");
-        o.extend_from_slice(&16u32.to_le_bytes());
-        o.extend_from_slice(&3u16.to_le_bytes());
-        o.extend_from_slice(&2u16.to_le_bytes());
-        o.extend_from_slice(&44_100u32.to_le_bytes());
-        o.extend_from_slice(&(44_100u32 * 8).to_le_bytes());
-        o.extend_from_slice(&8u16.to_le_bytes());
-        o.extend_from_slice(&32u16.to_le_bytes());
-        o.extend_from_slice(b"data");
-        o.extend_from_slice(&(data as u32).to_le_bytes());
-        for i in 0..frames {
+        let mut data = Vec::with_capacity(64 * 8);
+        for i in 0..64usize {
             let v = (i as f32 * 0.05).sin() * 0.2;
-            o.extend_from_slice(&v.to_le_bytes());
-            o.extend_from_slice(&v.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
         }
-        o
+        crate::wav_bytes(2, 44_100, 32, &data)
     }
 
     /// More sound files than the engine can hold: the play goes on without the extra ones.

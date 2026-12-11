@@ -1264,22 +1264,6 @@ pub fn draw_practice_line(scene: &mut Scene, line: &str, w: f32, h: f32) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    #[ignore = "font loading timing with local resources"]
-    fn overlay_fonts_timing() {
-        let assets = crate::skin::asset_dir().expect("local assets");
-        let first = std::time::Instant::now();
-        let cold = super::read_fonts(&assets).unwrap();
-        let cold_ms = first.elapsed().as_secs_f64() * 1000.0;
-        let warm = std::time::Instant::now();
-        for _ in 0..1000 {
-            std::hint::black_box(super::read_fonts(&assets).unwrap());
-        }
-        let warm_us = warm.elapsed().as_secs_f64() * 1000.0;
-        let cached = super::read_fonts(&assets).unwrap();
-        assert!(cold.font_names().eq(cached.font_names()));
-        println!("overlay fonts: {cold_ms:.2} ms initial store, {warm_us:.2} us cached store");
-    }
 
     #[test]
     fn selection_cache_recomputes_combo_after_edit() {
@@ -1470,26 +1454,13 @@ mod tests {
 
     /// A 440 Hz sine as a WAV (stereo, 32-bit float, 48 kHz).
     fn sine_wav(frames: usize) -> Vec<u8> {
-        let mut o = Vec::new();
-        let data = frames * 8;
-        o.extend_from_slice(b"RIFF");
-        o.extend_from_slice(&(36 + data as u32).to_le_bytes());
-        o.extend_from_slice(b"WAVEfmt ");
-        o.extend_from_slice(&16u32.to_le_bytes());
-        o.extend_from_slice(&3u16.to_le_bytes());
-        o.extend_from_slice(&2u16.to_le_bytes());
-        o.extend_from_slice(&48_000u32.to_le_bytes());
-        o.extend_from_slice(&(48_000u32 * 8).to_le_bytes());
-        o.extend_from_slice(&8u16.to_le_bytes());
-        o.extend_from_slice(&32u16.to_le_bytes());
-        o.extend_from_slice(b"data");
-        o.extend_from_slice(&(data as u32).to_le_bytes());
+        let mut data = Vec::with_capacity(frames * 8);
         for i in 0..frames {
             let v = (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.5;
-            o.extend_from_slice(&v.to_le_bytes());
-            o.extend_from_slice(&v.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
         }
-        o
+        crate::wav_bytes(2, 48_000, 32, &data)
     }
 
     /// How many frames of the left channel sound after a play: the position of the last loud frame.

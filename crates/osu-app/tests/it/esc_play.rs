@@ -11,21 +11,13 @@
 //! decided): lazer then resumes at once, ours shows the orange cursor when the pointer is in the playfield (`App::begin_resume`; the tests
 //! `resume_input::*pause*` and `keyboard_continue_*` encode that). Proves `ShowFailNow` and that the quit comes out of the fail overlay's Back.
 
+use crate::common::golden;
 use osu_app::lazer_play::{route_overlay_key, OverlayKeyAction, OverlayKeyState, PlayMenuEvent, PlayMenus};
 use osu_audio::{AudioConfig, AudioEngine, FakeDeviceConfig};
 use osu_lazer::overlay::PlayInfo;
 use osu_render::FontStore;
-use std::path::Path;
 use winit::keyboard::KeyCode;
 
-fn golden(name: &str) -> Option<serde_json::Value> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../reference/golden/ui/events/{name}.json"));
-    let Ok(text) = std::fs::read_to_string(&p) else {
-        skipped!("{} is missing (osu-lazer/check/capture_esc.sh)", p.display());
-        return None;
-    };
-    Some(serde_json::from_str(&text).expect("golden json"))
-}
 
 /// The times (host ms) at which the trace shows `drawable_type` becoming `state` ("visible" or "hidden").
 fn overlay_times(g: &serde_json::Value, drawable_type: &str, state: &str) -> Vec<f64> {
@@ -68,7 +60,7 @@ fn settle(m: &mut PlayMenus, audio: &AudioEngine) -> Vec<PlayMenuEvent> {
 
 #[test]
 fn escape_pauses_and_continues_like_lazer() {
-    let Some(g) = golden("esc-pause") else { return };
+    let Some(g) = golden("reference/golden/ui/events/esc-pause.json") else { return };
     let Some((mut m, audio, _dev)) = menus() else { return };
     let esc = escapes(&g);
     let shown = overlay_times(&g, "PauseOverlay", "visible");
@@ -100,7 +92,7 @@ fn escape_pauses_and_continues_like_lazer() {
 
 #[test]
 fn escape_during_the_fail_animation_shows_the_overlay_and_on_it_quits() {
-    let Some(g) = golden("esc-fail") else { return };
+    let Some(g) = golden("reference/golden/ui/events/esc-fail.json") else { return };
     let Some((mut m, audio, _dev)) = menus() else { return };
     let esc = escapes(&g);
     assert_eq!(esc, vec![8000.0, 12000.0]);

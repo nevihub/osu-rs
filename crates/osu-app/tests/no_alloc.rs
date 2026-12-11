@@ -69,26 +69,13 @@ fn read_json(p: &Path) -> serde_json::Value {
 }
 
 fn wav(frames: usize) -> Vec<u8> {
-    let data = frames * 8;
-    let mut o = Vec::new();
-    o.extend_from_slice(b"RIFF");
-    o.extend_from_slice(&(36 + data as u32).to_le_bytes());
-    o.extend_from_slice(b"WAVEfmt ");
-    o.extend_from_slice(&16u32.to_le_bytes());
-    o.extend_from_slice(&3u16.to_le_bytes());
-    o.extend_from_slice(&2u16.to_le_bytes());
-    o.extend_from_slice(&44_100u32.to_le_bytes());
-    o.extend_from_slice(&(44_100u32 * 8).to_le_bytes());
-    o.extend_from_slice(&8u16.to_le_bytes());
-    o.extend_from_slice(&32u16.to_le_bytes());
-    o.extend_from_slice(b"data");
-    o.extend_from_slice(&(data as u32).to_le_bytes());
+    let mut data = Vec::with_capacity(frames * 8);
     for i in 0..frames {
         let v = (i as f32 * 0.05).sin() * 0.2;
-        o.extend_from_slice(&v.to_le_bytes());
-        o.extend_from_slice(&v.to_le_bytes());
+        data.extend_from_slice(&v.to_le_bytes());
+        data.extend_from_slice(&v.to_le_bytes());
     }
-    o
+    osu_app::wav_bytes(2, 44_100, 32, &data)
 }
 
 /// Every sample name has a file of its own.

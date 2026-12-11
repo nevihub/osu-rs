@@ -11,7 +11,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--no-fail-practice] [--no-mouse-buttons] [--no-raw-input] [--preview-delay MS]
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
                [--screen main-menu|song-select|mod-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
-               [--windowed] [--display windowed|borderless|fullscreen] [--stats] [--backend auto|dx12|vulkan] [--sound-report --replay <frames.json>] [--menu-script a,b,c]
+               [--windowed] [--display windowed|borderless|fullscreen] [--stats] [--backend auto|dx12|vulkan] [--menu-script a,b,c]
                [--fixture <folder> --times 5644,6044 [--fixture-name N]]
 without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
@@ -76,9 +76,6 @@ pub struct Args {
     /// Switch the sound device to exclusive mode only while a map plays (the "Exclusive audio output" setting); the
     /// menus stay in shared mode, so other programs keep their sound there.
     pub exclusive_in_play: bool,
-    /// Play the `--replay` through the judge and the sound director with no window and no device, then print what
-    /// sounded.
-    pub sound_report: bool,
     /// Pictures: drive the judge with the frames of this replay file (`reference/golden/*.frames.json`).
     pub replay: Option<PathBuf>,
     /// `--skin`: the words of a skin name from the index, or `argon`. `None`: the skin lazer has selected.
@@ -100,9 +97,6 @@ pub struct Args {
     /// `--menu-script a,b,c`: test-only. Steps the menu takes by itself, one every 0.4 s: key names (`enter`, `esc`,
     /// `up`, `down`, `left`, `right`, `pgup`, `pgdn`, `home`, `end`, `tab`, `backspace`, `f1` to `f10`) or text to type.
     pub menu_script: Option<Vec<String>>,
-    /// `--play-keys 5:esc,6:down,6.5:enter`: test-only. Keys pressed by themselves during a play: seconds since the
-    /// play window opened, then a key name (`esc`, `enter`, `up`, `down`, `r`).
-    pub play_keys: Vec<(f64, String)>,
     /// `--fixture <folder>`: the gameplay fixture run (see `fixture.rs`): pictures and a record of what was drawn and
     /// which samples sounded, at `--times`, for the comparison with lazer's `ui-tree player` oracle target.
     pub fixture: Option<PathBuf>,
@@ -212,7 +206,6 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         hitsound_volume: None,
         exclusive: false,
         exclusive_in_play: false,
-        sound_report: false,
         replay: None,
         skin: None,
         loop_points: None,
@@ -222,7 +215,6 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
         preview_delay: None,
         loop_cycles: 0,
         menu_script: None,
-        play_keys: Vec::new(),
         windowed: false,
         display: None,
         stats: false,
@@ -307,7 +299,6 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--hitsound-volume" => a.hitsound_volume = Some(fraction(&mut it, "--hitsound-volume")?),
             "--effects-volume" => a.effects_volume = Some(fraction(&mut it, "--effects-volume")?),
             "--exclusive" => a.exclusive = true,
-            "--sound-report" => a.sound_report = true,
             "--replay" => a.replay = Some(value(&mut it, "--replay")?.into()),
             "--skin" => {
                 let mut words = Vec::new();
@@ -340,14 +331,6 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
             "--menu-script" => {
                 let v = value(&mut it, "--menu-script")?;
                 a.menu_script = Some(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect());
-            }
-            "--play-keys" => {
-                let v = value(&mut it, "--play-keys")?;
-                for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    let (t, k) = item.split_once(':').ok_or_else(|| format!("--play-keys: {item:?} is not seconds:key"))?;
-                    let t: f64 = t.parse().map_err(|_| format!("--play-keys: bad time in {item:?}"))?;
-                    a.play_keys.push((t, k.to_ascii_lowercase()));
-                }
             }
             "--fixture" => a.fixture = Some(value(&mut it, "--fixture")?.into()),
             "--fixture-name" => a.fixture_name = Some(value(&mut it, "--fixture-name")?),
@@ -418,11 +401,8 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
     if a.audio_wav.is_some() && (a.osu.is_none() || a.to <= 0.0 || a.audio_step <= 0.0) {
         return Err("--audio-wav needs --osu <map>, --to <gameplay ms> and an --audio-step above 0".into());
     }
-    if a.sound_report && a.replay.is_none() {
-        return Err("--sound-report needs --replay <frames.json>".into());
-    }
     // No words and no file: the song menu opens (windowed play only).
-    if a.words.is_empty() && a.osz.is_none() && a.osu.is_none() && (a.offscreen() || a.sound_report || a.list_only) {
+    if a.words.is_empty() && a.osz.is_none() && a.osu.is_none() && (a.offscreen() || a.list_only) {
         return Err("give search words or --osz".into());
     }
     Ok(a)

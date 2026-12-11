@@ -103,3 +103,27 @@ pub mod timed;
 pub mod ui_assets;
 pub mod updater;
 pub mod visible;
+/// Builds a WAV file: a canonical 44-byte header for `channels` channels at `rate` Hz and `bits` bits
+/// per sample (32-bit samples are IEEE float, the rest PCM), then `data` itself. Test support shared by the
+/// crate's unit tests and its integration tests, so it is `#[doc(hidden)]` rather than `#[cfg(test)]`
+/// (integration tests link this library built without `cfg(test)`).
+#[doc(hidden)]
+pub fn wav_bytes(channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
+    let block_align = channels * (bits / 8);
+    let format: u16 = if bits == 32 { 3 } else { 1 };
+    let mut out = Vec::with_capacity(44 + data.len());
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&format.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(data);
+    out
+}

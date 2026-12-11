@@ -715,9 +715,6 @@ impl<'r, 's> MenuApp<'r, 's> {
         Self::moved(self.screens.enter_song_select());
         self.leaving = (!crate::settings::fast_mode()).then(Instant::now);
         self.select_arrives(false);
-        if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
-            println!("flow: song select entered while main menu suspends");
-        }
         // lazer: SongSelect.OnEntering `if (!music.IsPlaying) music.DuckMomentarily(0, silent at once, restored over 800 ms OutQuint)`: no abrupt start at the preview point
         if self.preview.playing.is_none() {
             crate::track_fx::duck_momentarily(0.0, osu_lazer::track_audio::song_select_enter_duck());
@@ -916,9 +913,6 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.stable_loader = None;
         self.flow.retire_loader();
         self.select_arrives(true);
-        if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
-            println!("flow: loader exiting while song select resumes");
-        }
         self.loader = None;
         self.loader_md5.clear();
         crate::settings::save_now();
@@ -1084,7 +1078,6 @@ impl<'r, 's> MenuApp<'r, 's> {
             l.set_flow_blur(blur);
             l.pump_picture(r);
         }
-        let t0 = Instant::now();
         let loader = self.flow.loader.as_mut().map(|run| {
             run.resize(w as f32, h as f32);
             run.frame()
@@ -1096,9 +1089,6 @@ impl<'r, 's> MenuApp<'r, 's> {
             run.set_hotkey_retry_progress(fill);
             run.frame()
         });
-        if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() && t0.elapsed().as_millis() > 20 {
-            println!("flow frame took {:.1} ms (loader {}, results {})", t0.elapsed().as_secs_f64() * 1000.0, loader.is_some(), results.is_some());
-        }
         for a in loader.into_iter().flatten() {
             self.loader_action(a);
         }
@@ -1229,9 +1219,6 @@ impl<'r, 's> MenuApp<'r, 's> {
             ResultsAction::Back => {
                 self.retire_results();
                 Self::moved(self.screens.back());
-                if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
-                    println!("flow: results exiting while song select resumes");
-                }
                 self.select_arrives(true);
             }
             // `ReplayDownloadButton`'s action for a local replay: the replay player for that score
@@ -2076,9 +2063,6 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
         let word = self.script[self.script_at].clone();
         self.script_at += 1;
-        if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() {
-            println!("script word {:?} at {:.0} ms of the run (screen {:?})", word, crate::hub::since_start_ms(), self.screens.screen());
-        }
         self.script_next = Instant::now() + script_step();
         // test only: `shot` saves the frame on screen (F12's screenshot)
         if word == "shot" {
@@ -2316,7 +2300,6 @@ impl<'r, 's> MenuApp<'r, 's> {
                 l.draw_outgoing(&mut self.scene, w as f32, h as f32);
             }
             self.flow.draw_outgoing(&mut self.scene, [w as f32, h as f32]);
-            let t0 = Instant::now();
             if let Some(run) = self.flow.loader.as_mut() {
                 run.draw(&mut self.scene);
             }
@@ -2325,9 +2308,6 @@ impl<'r, 's> MenuApp<'r, 's> {
             }
             if let Some(run) = self.flow.results.as_mut() {
                 run.draw(&mut self.scene);
-            }
-            if std::env::var_os("OSU_RS_FLOW_TRACE").is_some() && t0.elapsed().as_millis() > 20 {
-                println!("flow draw took {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
             }
         } else if main_on {
             // lazer's main menu over the beatmap's picture

@@ -15,7 +15,7 @@
 //!
 //! Skips (saying so) when a golden or `.assets/lazer` is missing.
 
-use crate::common::{read_json, root};
+use crate::common::golden;
 use osu_app::lazer_play::PlayMenus;
 use osu_app::play_keys::{RetryHold, RETRY_FADE_OUT_MS, RETRY_HOLD_MS, RETRY_RELEASE_HOLD_MS};
 use osu_app::sounds::plan::Builtin;
@@ -28,14 +28,6 @@ use osu_render::FontStore;
 use osu_ui::Tree;
 use serde_json::Value;
 
-fn golden(rel: &str) -> Option<Value> {
-    let p = root().join(rel);
-    if !p.exists() {
-        skipped!("{} is missing (see this file's header)", p.display());
-        return None;
-    }
-    Some(read_json(&p))
-}
 
 fn series(g: &Value, name: &str) -> Vec<(f64, f64)> {
     g["probes"]

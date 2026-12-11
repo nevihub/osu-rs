@@ -30,10 +30,6 @@ impl InputFrame {
         }
     }
 
-    /// True while any of the four hit buttons is down.
-    pub fn any_button(&self) -> bool {
-        self.z || self.x || self.mouse_left || self.mouse_right
-    }
 }
 
 /// The result of one hit object: the mark and the map time it was given.

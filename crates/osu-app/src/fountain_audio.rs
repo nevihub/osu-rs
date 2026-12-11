@@ -193,21 +193,7 @@ mod tests {
     use osu_skin::{Skin, SkinOptions};
 
     fn minimal_wav(sample_byte: u8) -> Vec<u8> {
-        let mut out = Vec::with_capacity(48);
-        out.extend_from_slice(b"RIFF");
-        out.extend_from_slice(&(40u32).to_le_bytes());
-        out.extend_from_slice(b"WAVEfmt ");
-        out.extend_from_slice(&(16u32).to_le_bytes());
-        out.extend_from_slice(&(1u16).to_le_bytes());
-        out.extend_from_slice(&(1u16).to_le_bytes());
-        out.extend_from_slice(&(44100u32).to_le_bytes());
-        out.extend_from_slice(&(88200u32).to_le_bytes());
-        out.extend_from_slice(&(2u16).to_le_bytes());
-        out.extend_from_slice(&(16u16).to_le_bytes());
-        out.extend_from_slice(b"data");
-        out.extend_from_slice(&(4u32).to_le_bytes());
-        out.extend_from_slice(&[sample_byte, 0, sample_byte, 0]);
-        out
+        crate::wav_bytes(1, 44_100, 16, &[sample_byte, 0, sample_byte, 0])
     }
 
     #[test]

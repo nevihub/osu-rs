@@ -130,7 +130,6 @@ fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
         background_rx: None,
         background_slot: None,
         background: None,
-        key_next: 0,
         over: false,
         qpc: QpcBase::new(),
         raw: None,

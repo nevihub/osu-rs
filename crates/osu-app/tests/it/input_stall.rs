@@ -75,26 +75,6 @@ fn presses_in_a_stall_are_judged_at_their_own_times() {
     println!("stall 400 ms: offsets -23.5 and +17.25 ms judged exactly");
 }
 
-#[test]
-fn the_old_way_loses_presses_made_in_a_stall() {
-    let map = map();
-    let (a, b) = (&map.objects[2], &map.objects[3]);
-    let mut play = PlayMode::new(Arc::clone(&map));
-    let mut feeder = Feeder::new();
-    let mut input = InputFrame::default();
-    frames(&mut feeder, &mut play, &input, 5000.0, 7098.0);
-    // Before: both presses were stamped when the frame after the stall handled them, and the input state had
-    // already moved on (the first press had come and gone).
-    input.cursor = [b.position.x, b.position.y];
-    input.mouse_seen = true;
-    input.x = true;
-    let _ = a;
-    frames(&mut feeder, &mut play, &input, 7498.0, 8200.0);
-    for i in [2usize, 3] {
-        let r = play.result(i).expect("a result");
-        assert!(matches!(r.kind, Mark::Miss), "object {i} should be a miss, was {:?}", r.kind);
-    }
-}
 
 #[test]
 fn a_burst_of_moves_keeps_the_first_and_the_last_position() {

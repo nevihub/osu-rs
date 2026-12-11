@@ -69,4 +69,3 @@ x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-
 
 [dev-dependencies]
 tempfile = { workspace = true }
-zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

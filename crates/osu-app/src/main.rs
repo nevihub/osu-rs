@@ -1,7 +1,7 @@
 // A GUI exe: a double-click opens no console window. `console::init` brings terminal output back.
 #![windows_subsystem = "windows"]
 
-use osu_app::{app, args, console, game, loader, offscreen, sounds};
+use osu_app::{app, args, console, game, loader, offscreen};
 use std::process::ExitCode;
 
 #[cfg(feature = "memprof")]
@@ -54,7 +54,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
     // first-launch download, a failure shown to the player) clears the crash marker when the guard drops
     // at the end of `run`; only a native crash leaves it for the next start to read. A pure argument
     // error never gets here: `args::parse` runs before `arm`, in `main`.
-    let _gpu_exit = if !(args.list_only || args.offscreen() || args.sound_report) {
+    let _gpu_exit = if !(args.list_only || args.offscreen()) {
         args.backend = osu_app::gpu_guard::arm(args.backend);
         Some(osu_app::gpu_guard::exit_guard())
     } else {
@@ -65,7 +65,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
     // goes on without them (its screens say what is missing); a window needs them.
     match osu_app::skin::prepare_assets() {
         Ok(src) => eprintln!("lazer resources: {src:?}"),
-        Err(msg) if args.list_only || args.offscreen() || args.sound_report => osu_app::diag_warn!("{}", osu_app::firstrun::describe_missing(&msg)),
+        Err(msg) if args.list_only || args.offscreen() => osu_app::diag_warn!("{}", osu_app::firstrun::describe_missing(&msg)),
         // No lazer and no earlier download: a first-launch screen downloads ppy's public resources package (once).
         Err(msg) => {
             if !osu_app::firstrun::run(&msg, &args)? {
@@ -92,7 +92,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
         let out = osu_app::dropped::import_all(&files, || loader::open_library(&args), osu_app::own_skins::dir().as_deref());
         eprintln!("import: {}", out.message);
     }
-    if !(args.list_only || args.offscreen() || args.sound_report)
+    if !(args.list_only || args.offscreen())
         && osu_app::settings::presentation() == osu_app::settings::Presentation::Lazer
     {
         osu_app::mod_presets::warm_up();
@@ -107,11 +107,9 @@ fn run(mut args: args::Args) -> Result<(), String> {
         osu_app::startup_tips::start();
         return game::run(args);
     }
-    let offscreen_run = args.offscreen() || args.sound_report;
+    let offscreen_run = args.offscreen();
     let Some(loaded) = loader::load(&args, !offscreen_run)? else { return Ok(()) };
-    if args.sound_report {
-        sounds::report::run(&args, loaded)
-    } else if args.audio_wav.is_some() {
+    if args.audio_wav.is_some() {
         osu_app::audio_render::run(&args, loaded)
     } else if args.fixture.is_some() {
         osu_app::fixture::run(&args, loaded)

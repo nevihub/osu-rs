@@ -236,23 +236,7 @@ mod tests {
 
     /// A mono 16-bit 44.1 kHz WAV of `frames` frames (non-silent sample data).
     fn wav(frames: u32) -> Vec<u8> {
-        let data = frames * 2;
-        let mut b = Vec::new();
-        b.extend_from_slice(b"RIFF");
-        b.extend_from_slice(&(36 + data).to_le_bytes());
-        b.extend_from_slice(b"WAVE");
-        b.extend_from_slice(b"fmt ");
-        b.extend_from_slice(&16u32.to_le_bytes());
-        b.extend_from_slice(&1u16.to_le_bytes());
-        b.extend_from_slice(&1u16.to_le_bytes());
-        b.extend_from_slice(&44100u32.to_le_bytes());
-        b.extend_from_slice(&88200u32.to_le_bytes());
-        b.extend_from_slice(&2u16.to_le_bytes());
-        b.extend_from_slice(&16u16.to_le_bytes());
-        b.extend_from_slice(b"data");
-        b.extend_from_slice(&data.to_le_bytes());
-        b.resize(b.len() + data as usize, 1);
-        b
+        crate::wav_bytes(1, 44_100, 16, &vec![1u8; frames as usize * 2])
     }
 
     #[test]

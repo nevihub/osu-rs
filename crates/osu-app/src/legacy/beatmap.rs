@@ -242,51 +242,7 @@ mod tests {
         assert_eq!(pic.key(), pic_b.key());
     }
 
-    /// Time of one reload of the user's skin chain (the lazer HUD and playfield pictures), which each map change paid three times before
-    /// maps without a skin of their own were left out of the chain. Run: `cargo test --profile fasttest -p osu-app --lib -- --ignored map_switch --nocapture`
-    /// (needs `.assets/lazer-classic`).
-    #[test]
-    #[ignore = "a timing, run by hand"]
-    fn map_switch_timing() {
-        use crate::lazer_hud::StackSource;
-        use std::time::Instant;
-        let Some(classic) = super::super::classic_skin() else {
-            eprintln!("SKIPPED: no .assets/lazer-classic");
-            return;
-        };
-        drop(classic);
-        let names: Vec<String> = Vec::new();
-        let read = |_: &str| None;
-        let reload = |map: Option<&MapSkin>| {
-            let t = Instant::now();
-            let p = super::super::pick_classic_for_builtin().unwrap();
-            let stack = match map {
-                Some(m) => m.stack(p.user, p.fallback),
-                None => osu_skin::SkinStack::new(p.user, p.fallback),
-            };
-            let mut tree = osu_ui::Tree::new();
-            let source = StackSource(std::sync::Arc::new(stack));
-            let hud = osu_lazer::hud::legacy::LegacyHudSkin::load(&mut tree, &source, "skin:timing");
-            let field = osu_lazer::legacy::LegacyFieldSkin::load(&mut tree, &source, "skin:timing");
-            (t.elapsed().as_secs_f64() * 1000.0, hud.is_ok(), field.is_ok())
-        };
-        let mut times: Vec<f64> = (0..5).map(|_| reload(None).0).collect();
-        times.sort_by(|a, b| a.total_cmp(b));
-        let (ms, hud_ok, field_ok) = reload(None);
-        eprintln!("one reload of the user's skin chain: median {:.1} ms (min {:.1}, max {:.1}); hud loaded {hud_ok}, field loaded {field_ok}", times[2], times[0], times[4]);
-        // the map changes: the key the caches compare, before (md5 of the map) and after
-        let a = MapSkin::read(PLAIN_A.as_bytes(), &names, &read, true, true).unwrap();
-        let b = MapSkin::read(PLAIN_B.as_bytes(), &names, &read, true, true).unwrap();
-        let old_key = |osu: &str| format!("map:{}:11", osu_core::golden::md5_hex(osu.as_bytes()));
-        let reloads_before = usize::from(old_key(PLAIN_A) != old_key(PLAIN_B)) * 3;
-        let reloads_after = if for_play_with_inert(&a) == for_play_with_inert(&b) { 0 } else { 3 };
-        eprintln!("map change A -> B: {reloads_before} reloads before ({:.1} ms), {reloads_after} after ({:.1} ms); load of the chain took {ms:.1} ms", reloads_before as f64 * ms, reloads_after as f64 * ms);
-    }
 
-    /// The cache key of the chain for a play of `m` as the app builds it (`app::skin_key`): the map's name only when its skin is in the chain.
-    fn for_play_with_inert(m: &MapSkin) -> Option<String> {
-        (!m.is_inert()).then(|| m.key())
-    }
 
     #[test]
     fn only_pictures_a_lookup_asks_for_are_read_and_the_osu_gives_the_colours() {

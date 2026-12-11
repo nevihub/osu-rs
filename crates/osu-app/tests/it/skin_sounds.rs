@@ -17,18 +17,7 @@ const GAMEPLAY: &str = "Gameplay.Argon.combobreak.wav Gameplay.Argon.drum-hitcla
 
 /// A wav with one sample of data, so it is not silent.
 fn wav() -> Vec<u8> {
-    let mut v = b"RIFF".to_vec();
-    v.extend(40u32.to_le_bytes());
-    v.extend(b"WAVEfmt ");
-    v.extend(16u32.to_le_bytes());
-    v.extend([1, 0, 1, 0]);
-    v.extend(44100u32.to_le_bytes());
-    v.extend(88200u32.to_le_bytes());
-    v.extend([2, 0, 16, 0]);
-    v.extend(b"data");
-    v.extend(4u32.to_le_bytes());
-    v.extend([1, 2, 3, 4]);
-    v
+    osu_app::wav_bytes(1, 44_100, 16, &[1, 2, 3, 4])
 }
 
 fn memory() -> Resources {

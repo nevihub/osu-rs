@@ -9,13 +9,9 @@
 //!
 //! Needs `reference/maps/audio-samples/sample.mp3` and the golden; a test without them fails (`OSU_RS_ALLOW_SKIP=1` skips).
 
-use crate::common::{read_json, root};
-use std::path::{Path, PathBuf};
+use crate::common::{golden, missing, read_json, root};
+use std::path::Path;
 
-fn missing(what: &str) -> bool {
-    skipped!("{what}");
-    true
-}
 
 struct Render {
     /// Interleaved stereo.
@@ -62,17 +58,10 @@ fn render(dir: &Path, name: &str, map: &str, extra: &[&str], to: u32) -> Render 
     Render { data, start_frame: nums("start_frame"), gameplay_ms: nums("gameplay_ms") }
 }
 
-fn golden() -> Option<serde_json::Value> {
-    let p: PathBuf = root().join("reference/golden/audio-compare.json");
-    if !p.exists() && missing(&format!("{} is missing (tools/audio-compare/make_golden.py makes it)", p.display())) {
-        return None;
-    }
-    Some(read_json(&p))
-}
 
 #[test]
 fn the_music_starts_and_sounds_as_lazers_does() {
-    let Some(g) = golden() else { return };
+    let Some(g) = golden("reference/golden/audio-compare.json") else { return };
     let mp3 = root().join("reference/maps/audio-samples/sample.mp3");
     if !mp3.exists() && missing(&format!("{} is missing", mp3.display())) {
         return;
@@ -123,7 +112,7 @@ fn band_db(x: &[f32]) -> f64 {
 
 #[test]
 fn the_spinning_loop_is_cut_when_the_spinner_ends_as_in_lazer() {
-    let Some(g) = golden() else { return };
+    let Some(g) = golden("reference/golden/audio-compare.json") else { return };
     let dir = tempfile::tempdir().unwrap();
     let sp = &g["spinner"];
     let first = sp["first_window_ms"].as_f64().unwrap();

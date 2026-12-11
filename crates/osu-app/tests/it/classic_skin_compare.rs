@@ -21,13 +21,8 @@
 //! Needs python with numpy, a GPU adapter, `.assets/lazer-classic` and the golden; a test without them fails (`OSU_RS_ALLOW_SKIP=1` skips).
 
 use std::process::Command;
-use crate::common::{root};
+use crate::common::{missing, root};
 
-/// Fails the test, or with `OSU_RS_ALLOW_SKIP=1` prints SKIPPED and returns `true`.
-fn missing(what: &str) -> bool {
-    skipped!("{what}");
-    true
-}
 
 fn python() -> Option<&'static str> {
     ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))

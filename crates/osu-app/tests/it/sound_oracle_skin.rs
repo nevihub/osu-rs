@@ -43,20 +43,7 @@ const SKIN_INI: &str = "[General]\nName: osu-rs sound lookup test\nVersion: 2.7\
 
 /// A wav with a few samples (the bytes `check/make_sound_test_skin.py` writes).
 fn wav(byte: u8) -> Vec<u8> {
-    let data = [byte, 0, byte, 0];
-    let mut v = Vec::with_capacity(48);
-    v.extend_from_slice(b"RIFF");
-    v.extend_from_slice(&((36 + data.len()) as u32).to_le_bytes());
-    v.extend_from_slice(b"WAVEfmt ");
-    v.extend_from_slice(&16u32.to_le_bytes());
-    v.extend_from_slice(&[1, 0, 1, 0]);
-    v.extend_from_slice(&44100u32.to_le_bytes());
-    v.extend_from_slice(&88200u32.to_le_bytes());
-    v.extend_from_slice(&[2, 0, 16, 0]);
-    v.extend_from_slice(b"data");
-    v.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    v.extend_from_slice(&data);
-    v
+    osu_app::wav_bytes(1, 44_100, 16, &[byte, 0, byte, 0])
 }
 
 /// The test skin folder in a temp folder, as the oracle's `--skin-folder` imported it.

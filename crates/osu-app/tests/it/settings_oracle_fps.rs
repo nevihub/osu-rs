@@ -7,21 +7,13 @@
 //!
 //! lazer: osu.Game/Overlays/Settings/Sections/Graphics/{RendererSettings,LayoutSettings,VideoSettings}.cs
 
-use crate::common::root;
+use crate::common::{golden, root};
 use osu_app::lazer_settings::{apply_change, build_model, resolution_items, DEFAULT_RESOLUTION};
 use osu_app::settings::{DisplayMode, FrameLimit, Settings};
 use osu_lazer::settings::model::{SettingChange, FLAGS};
 use osu_lazer::settings::slice::{SettingsSlice, SliceConfig};
 use serde_json::Value;
 
-fn golden() -> Option<Value> {
-    let path = root().join("reference/golden/settings-a/settings-a.json");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        skipped!("no golden {}", path.display());
-        return None;
-    };
-    Some(serde_json::from_str(&text).expect("golden json"))
-}
 
 fn entry<'a>(g: &'a Value, id: &str) -> &'a Value {
     g["settings"].as_array().expect("settings").iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("golden has no {id}"))
@@ -35,7 +27,7 @@ fn flag_spec(key: &str) -> &'static osu_lazer::settings::model::FlagSpec {
 /// the model and stored in osu-rs's settings. The hardware toggle changes nothing else: video is out of scope.
 #[test]
 fn show_fps_and_hardware_rows_match_the_oracle_golden() {
-    let Some(g) = golden() else { return };
+    let Some(g) = golden("reference/golden/settings-a/settings-a.json") else { return };
 
     let fps = entry(&g, "show_fps");
     assert_eq!(fps["lazer"], "OsuSetting.ShowFpsDisplay");
@@ -79,7 +71,7 @@ fn show_fps_and_hardware_rows_match_the_oracle_golden() {
 /// window's own size always listed.
 #[test]
 fn resolution_rows_match_the_oracle_golden() {
-    let Some(g) = golden() else { return };
+    let Some(g) = golden("reference/golden/settings-a/settings-a.json") else { return };
 
     let win = entry(&g, "resolution_windowed");
     assert_eq!(win["lazer"], "FrameworkSetting.WindowedSize");
