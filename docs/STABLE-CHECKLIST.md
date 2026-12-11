@@ -1,6 +1,6 @@
 # osu-rs stable look checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 0, PORTED 60, PARTIAL 2, MISSING 2 (64 rows); OUT 4 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 0, PORTED 60, PARTIAL 4, MISSING 0 (64 rows); OUT 4 rows, not counted.
 
 **PROVEN share of in-scope rows:** 0.0 % (0 of 64). Recount: the status column of this file; no stable capture exists yet, so nothing can be PROVEN.
 
@@ -121,9 +121,9 @@ Plainly: rows marked "stable capture" in the notes below need the owner's stable
 |---|---|---|
 | Esc opens the pause menu (Continue, Retry, Back) | PORTED | `crates/osu-app/src/app.rs:1546` (`stable: opens the pause menu`), `app.rs:1675` (`open_pause`) |
 | Pause menu layout: chamfered buttons, 1080p design scaled and centred | PORTED | `crates/osu-app/src/screens.rs:1-3` (header), `screens.rs:85` (`button_rect`), `screens.rs:142` (`draw_pause`). Measured against `09-pause.png` by `stable_screens_against_stable_captures` (`crates/osu-app/tests/it/stable_screens.rs`): button colour edges within 1 px (stable x 695-1224, tops 254/501/749), button text within 2 px, gradient strips mean 4.2-4.7; bottom blue line was (32,92,176) at rows 980-985, now stable's (0,78,155) at 979-985 (colour error 22.3, now 0). The skin pictures' faint Japanese ghost words behind the labels are not drawn (buttons are drawn shapes, not the `pause-*` pictures) |
-| Resume: a countdown before the play continues | MISSING | none. `app.rs:1740` (`begin_resume`) resumes on the lazer click or at once in a break. LEAD from memory of stable: a countdown exists; the owner confirms on stable |
+| Resume: what stable does before the play continues | PARTIAL | `app.rs` (`begin_resume`) resumes on lazer's click-the-cursor marker, or at once in a break. LEAD (memory): stable also asks for a click on the cursor marker, so no countdown was added; `docs/research/stable-fail-resume-timings.md` found no pause or resume in the owner's three recordings. Needs a stable pause/resume recording to settle |
 | Fail screen: text and buttons | PORTED | `screens.rs:142` (`draw_pause`, with its `fail_text` argument). Against `13-fail-screen.png` (whose Back button is hovered: outer 669-1250 x 741-878, ours within 2 px; the hovered button grows 1.1x with no brightening, ours now matching). Stable's two top-left lines are its replay hints ("Press F1 to view replay" / "Press F2 to save replay"); ours are the practice lines the app passes in ("Failed at ... s" / "Press R to retry"), measured by place only (line tops within 1-4 px, left edges exact), words differ on purpose |
-| Fail: the playfield greys and the music slows | MISSING | none found: no slowdown in `crates/osu-app/src/app.rs` or `play.rs` for the fail. LEAD from memory of stable; the owner confirms on stable |
+| Fail: the playfield greys and the music slows | PARTIAL | `crates/osu-app/src/app.rs` (`tick_stable_fail_sweep`): on fail under Presentation=Stable the music rate runs down over `STABLE_FAIL_SLOW_MS` 1000 ms with the pitch following the speed, the objects fade with it (`crates/osu-app/src/playfield.rs` `fail_alpha`), then the music pauses and the fail screen opens; the picture's grey is lazer-only now (`frame.rs`). Measured from the owner's recordings: slow phase 1000-1100 ms in both fail events, background unchanged during it (`docs/research/stable-fail-resume-timings.md`). Test `app::stable_fail_tests::the_fail_run_down_factor_runs_from_one_to_zero_over_the_slowdown`. `shortcut:` linear run-down curve (recordings have no audio), objects fade without greying, and the fail screen's 230-430 ms dim and button fade-in is not drawn (it appears at once) |
 | Quick retry: the held key fades to black | PORTED | `crates/osu-app/src/app.rs:178` (stable's `keyQuickRetry`) |
 
 ## Results

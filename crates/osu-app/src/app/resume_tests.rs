@@ -120,6 +120,7 @@ fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
         resume_cursor: None,
         resume_left_down_balance: 0,
         resume_left_down_at: None,
+        fail_pitch_restore: None,
         pointer: [0.0, 0.0],
         result: None,
         result_life: Vec::new(),

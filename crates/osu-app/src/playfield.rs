@@ -122,6 +122,8 @@ pub struct Playfield {
     pub cinema: bool,
     /// The Blinds mod (BL), when this play has it.
     pub blinds: Option<osu_lazer::playfield::blinds::Blinds>,
+    /// Stable fail: the objects' alpha multiplier while the music runs down (1 normally; see `App`'s stable fail sweep).
+    pub fail_alpha: f32,
 }
 
 impl Playfield {
@@ -177,7 +179,7 @@ impl Playfield {
         let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
         let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
         let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false, cinema: false, blinds: None }
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false, cinema: false, blinds: None, fail_alpha: 1.0 }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.
@@ -470,7 +472,7 @@ impl Playfield {
             return;
         }
         let Some(look) = self.circle_look(o, t, fate, o.time_fade_in) else { return };
-        let look = anim::CircleLook { alpha: look.alpha * self.hidden_circle(o, t), ..look };
+        let look = anim::CircleLook { alpha: look.alpha * self.hidden_circle(o, t) * self.fail_alpha, ..look };
         let center = [it.pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), it.pos[1]];
         crate::drawlog::object("HitCircle", o.start_time);
         if let Some(l) = ctx.legacy {
@@ -516,10 +518,10 @@ impl Playfield {
         {
             crate::drawlog::object(if matches!(o.kind, HitObjectKind::Slider(_)) { "SliderHeadCircle" } else { "HitCircle" }, o.start_time);
             if let Some(l) = ctx.legacy {
-                l.approach_circle(scene, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha });
+                l.approach_circle(scene, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha * self.fail_alpha });
                 return;
             }
-            skin::approach_circle(scene, ctx.assets, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha });
+            skin::approach_circle(scene, ctx.assets, it.pos, o.scale, it.colour, Approach { scale: ap.scale, alpha: ap.alpha * self.fail_alpha });
         }
     }
 
@@ -530,7 +532,8 @@ impl Playfield {
         let head_hit = matches!(self.head_fate(i, t, ctx), Fate::Hit(_));
         let alpha = anim::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in, head_hit)
             * anim::slider_out_alpha(t, o.end_time)
-            * if self.map.mods.hidden { hidden::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in) } else { 1.0 };
+            * if self.map.mods.hidden { hidden::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in) } else { 1.0 }
+            * self.fail_alpha;
         if alpha <= 0.0 {
             return;
         }
@@ -590,7 +593,8 @@ impl Playfield {
         let o = &self.map.objects[i];
         let HitObjectKind::Spinner(sp) = &o.kind else { return };
         let alpha = anim::spinner_alpha(t, o.start_time, o.end_time, o.time_preempt)
-            * if self.map.mods.hidden { hidden::spinner_alpha(t, o.end_time, o.time_preempt) } else { 1.0 };
+            * if self.map.mods.hidden { hidden::spinner_alpha(t, o.end_time, o.time_preempt) } else { 1.0 }
+            * self.fail_alpha;
         if alpha <= 0.0 {
             return;
         }
@@ -646,7 +650,7 @@ impl Playfield {
         let o = &self.map.objects[i];
         let HitObjectKind::Slider(s) = &o.kind else { return };
         let it = &self.items[i];
-        let out = anim::slider_out_alpha(t, o.end_time);
+        let out = anim::slider_out_alpha(t, o.end_time) * self.fail_alpha;
         if out <= 0.0 {
             return;
         }
@@ -732,7 +736,7 @@ impl Playfield {
         let o = &self.map.objects[i];
         let HitObjectKind::Slider(s) = &o.kind else { return };
         let it = &self.items[i];
-        let out = anim::slider_out_alpha(t, o.end_time);
+        let out = anim::slider_out_alpha(t, o.end_time) * self.fail_alpha;
         if out <= 0.0 {
             return;
         }
@@ -778,7 +782,7 @@ impl Playfield {
             scale,
             accent: it.colour,
             dim: look.dim,
-            alpha: look.alpha * self.hidden_head(o, s, t),
+            alpha: look.alpha * self.hidden_head(o, s, t) * self.fail_alpha,
             hidden: self.hidden_head(o, s, t),
             fade: out,
             since_hit: look.since_hit,

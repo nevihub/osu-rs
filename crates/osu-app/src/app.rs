@@ -313,6 +313,8 @@ pub(crate) struct App {
     /// presses after raw confirmation are swallowed one-for-one in order without letting a confirming click hit Skip.
     resume_left_down_balance: i32,
     resume_left_down_at: Option<Instant>,
+    /// Stable fail: the pitch mode to give back when the slowdown sweep ends (the sweep resamples so the pitch falls with the speed).
+    fail_pitch_restore: Option<SpeedMode>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
     scene: Scene,
@@ -967,6 +969,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         resume_cursor: None,
         resume_left_down_balance: 0,
         resume_left_down_at: None,
+        fail_pitch_restore: None,
         pointer: [0.0, 0.0],
         result: None,
         result_life: Vec::new(),
@@ -1158,6 +1161,8 @@ impl App {
         self.resume_cursor = None;
         self.resume_left_down_balance = 0;
         self.resume_left_down_at = None;
+        self.fail_pitch_restore = None;
+        self.pf.fail_alpha = 1.0;
         if let Some(f) = self.lazer_field.as_mut() {
             f.restart();
         }
@@ -1482,6 +1487,8 @@ impl App {
         self.trail.clear();
         self.result_shown = false;
         self.fail_at = None;
+        self.fail_started = None;
+        self.fail_pitch_restore = None;
     }
 
     fn practice_view(&self) -> PracticeView {
@@ -1750,6 +1757,10 @@ impl App {
 
     /// Esc during a play: the pause menu.
     fn open_pause(&mut self) {
+        // Stable's fail slowdown is not pausable: the fail screen follows it on its own.
+        if self.stable_fail_sweeping() {
+            return;
+        }
         // Leaving focused relative play for the pause menu (the settings panel reaches here through
         // `pause_for_options`): hand the virtual position to the host cursor before it is forgotten, so the
         // menu's pointer stands where the drawn cursor was. A focus-loss pause never warps (`sens.focused`
@@ -2354,9 +2365,8 @@ impl App {
                 // lazer: FailAnimationContainer.Start: the track keeps playing while its frequency runs down (the clock follows it
                 // and stops at the end), through the low-pass and high-pass filters at half volume.
                 self.audio.start_fail_effect();
-            } else {
-                self.audio.pause();
             }
+            // Stable keeps the music running and runs it down first (`stable_fail.rs`).
             self.paused = true;
             self.judge.set_paused(true);
             self.play_sounds();
@@ -2365,13 +2375,18 @@ impl App {
             if let Some(sm) = self.judge.snapshot() {
                 self.save_score(&sm, true);
             }
+            if !self.lazer_results() {
+                self.start_stable_fail_sweep();
+            }
             // Leaving focused relative play for the fail screen: hand the virtual position to the host
             // cursor (the fail overlay's pointer stands where the drawn cursor was), then forget it — a
             // retry from here reseeds from the handed-off OS cursor.
-            self.hand_off_relative_cursor();
-            self.sens.cursor.reset();
-            self.screen = PlayPhase::Fail;
-            self.sel = 0;
+            if self.lazer_results() {
+                self.hand_off_relative_cursor();
+                self.sens.cursor.reset();
+                self.screen = PlayPhase::Fail;
+                self.sel = 0;
+            }
             if self.lazer_overlays() {
                 // lazer: FailAnimationContainer.Start (2.5 s of effects and the fail sound), then the FailOverlay
                 self.fail_started = Some(Instant::now());
@@ -2393,10 +2408,13 @@ impl App {
                     }
                 }
             }
-            if let Some(w) = &self.window {
+            if self.lazer_results()
+                && let Some(w) = &self.window
+            {
                 w.set_cursor_visible(true);
             }
         }
+        self.tick_stable_fail_sweep();
         // The section loop: at point B the play goes back to a little before point A.
         if self.fail_at.is_none()
             && !self.paused
@@ -3391,63 +3409,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod loader_atlas_tests {
-    use super::*;
-
-    #[test]
-    fn loader_atlas_prewarms_in_slices_and_skips_unused_fallback_pictures() {
-        let dir = crate::skin::asset_dir().expect("lazer assets");
-        let hud = crate::lazer_hud::LazerHud::from_parts(crate::lazer_hud::Parts::read(&dir).unwrap());
-        let field = crate::lazer_field::LazerField::from_parts(crate::lazer_field::Parts::read(&dir).unwrap());
-        let renderer = || pollster::block_on(osu_render::Renderer::new_offscreen(320, 180, osu_render::RenderConfig::default())).unwrap();
-        let mut before = renderer();
-        let image = hud.prewarm_images()[0];
-        before.prewarm_ui_images(&[image]);
-        let started = Instant::now();
-        let old = Assets::load(&mut before);
-        before.prewarm_ui_images(hud.prewarm_images());
-        before.prewarm_ui_images(field.prewarm_images());
-        let baseline = started.elapsed();
-        drop(before);
-
-        let total = hud.prewarm_images().len() + field.prewarm_images().len();
-        let mut kit = Kit {
-            text_upload: crate::skin::BitmapFont::read(&dir, "Fonts.Torus.Torus-Bold", crate::skin::BitmapFont::CHARSET),
-            lazer_hud: Some(hud),
-            lazer_field: Some(field),
-            ..Kit::default()
-        };
-        assert!(kit.text_upload.is_some());
-        let mut host = renderer();
-        // Song select has already used the UI pipelines by the time the loader appears.
-        host.prewarm_ui_images(&[image]);
-        let mut frames = 0;
-        let mut worst = Duration::ZERO;
-        while kit.hud_uploaded + kit.field_uploaded < total || kit.text_upload.is_some() {
-            let previous = kit.hud_uploaded + kit.field_uploaded;
-            let started = Instant::now();
-            kit.prewarm_loader_atlas(&mut host);
-            worst = worst.max(started.elapsed());
-            frames += 1;
-            assert!(frames < 100);
-            assert!(kit.hud_uploaded + kit.field_uploaded - previous <= 12);
-        }
-
-        let started = Instant::now();
-        let mut actual = kit.assets.take().unwrap();
-        actual.ensure(&mut host, false, false, false);
-        let attach = started.elapsed();
-        assert!(frames > 1);
-        let width = |assets: &Assets| assets.torus_bold.as_ref().unwrap().width("LOOP 1.0s", 16.0, 0.0);
-        assert_eq!(width(&actual), width(&old));
-        assert!(actual.approach.is_none() && actual.repeat_edge.is_none() && actual.counter.is_none() && actual.blinds_panel.is_none());
-        let available = |assets: &Assets| [assets.approach.is_some(), assets.repeat_edge.is_some(), assets.counter.is_some(), assets.blinds_panel.is_some()];
-        assert!(available(&old).into_iter().any(|v| v));
-        actual.ensure(&mut host, true, true, true);
-        assert_eq!(available(&actual), available(&old));
-        println!("attach pictures and uploads: old {:.3} ms, new remaining {:.3} ms, {frames} loader slices, largest slice {:.3} ms", baseline.as_secs_f64() * 1e3, attach.as_secs_f64() * 1e3, worst.as_secs_f64() * 1e3);
-    }
-}
+mod loader_atlas_tests;
 
 // hook (options/overlay): what the options panel changes while a play is up.
 impl App {
@@ -3574,3 +3536,4 @@ mod pacing_impl;
 mod sensitivity;
 #[cfg(test)]
 mod resume_tests;
+mod stable_fail;
