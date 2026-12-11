@@ -1,5 +1,5 @@
 {
-  "_note": "Set 2026-12-07 from bash tools/check/bloat-budget.sh --calibrate: counts at their current value, sizes +5 %, own lines +5 % and 50. Raise one only with a reason in the commit message. Lowered 2026-12-10 after the bloat trim (osu-app, audio, lazer, menu, skin, ui) to the new counts plus a small margin.",
+  "_note": "Set 2026-12-07 from bash tools/check/bloat-budget.sh --calibrate: counts at their current value, sizes +5 %, own lines +5 % and 50. Raise one only with a reason in the commit message. Lowered 2026-12-10 after the bloat trim (osu-app, audio, lazer, menu, skin, ui) to the new counts plus a small margin. Lowered again 2026-12-10 after sharing the changelog/notification panel code (osu-app and osu-update at their new counts plus 20).",
   "budgets": {
     "exe_mb": 20.5,
     "deps_total": 388,
@@ -7,7 +7,7 @@
     "unused_deps": 0,
     "big_files": 3,
     "shortcuts": 261,
-    "own_lines.osu-app": 12450,
+    "own_lines.osu-app": 12110,
     "own_lines.osu-audio": 8600,
     "own_lines.osu-core": 376,
     "own_lines.osu-judge": 73,
@@ -18,6 +18,6 @@
     "own_lines.osu-skin": 2150,
     "own_lines.osu-stretch": 870,
     "own_lines.osu-ui": 6720,
-    "own_lines.osu-update": 910
+    "own_lines.osu-update": 876
   }
 }

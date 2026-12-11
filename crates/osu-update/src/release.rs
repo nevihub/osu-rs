@@ -7,8 +7,11 @@
 //! lazer: osu.Desktop/Updater/VelopackUpdateManager.cs `PerformUpdateCheck` (Velopack's `GithubSource` reads the same list and takes
 //! the newest release of the chosen stream; `ReleaseStream.Tachyon` there is `prerelease: true`)
 
+use crate::http::Http;
+use crate::updater::lock;
 use crate::version::Version;
 use serde_json::Value;
+use std::sync::{Arc, Mutex};
 
 /// The asset an installed copy downloads.
 pub const SETUP_ASSET: &str = "osu-rs-setup.exe";
@@ -167,9 +170,62 @@ pub fn release_notes(releases: &[Release]) -> Vec<ReleaseNote> {
     notes
 }
 
-/// The changelog entries in an answer (see [`release_notes`]).
-pub fn parse_release_notes(json: &str) -> Result<Vec<ReleaseNote>, ParseError> {
-    Ok(release_notes(&parse_releases(json)?))
+/// How much of the releases answer is read (the `per_page=15` list is far smaller).
+pub(crate) const RELEASES_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// `GET /releases`, parsed: the one request behind both the update check (`crate::updater::check`) and the notes fetch below.
+pub fn fetch_releases(http: &dyn Http, releases_url: &str) -> Result<Vec<Release>, crate::updater::UpdateError> {
+    Ok(parse_releases(&http.get_text(releases_url, RELEASES_LIMIT)?)?)
+}
+
+/// `GET /releases`, as the changelog panel lists it: every release (drafts aside), newest first, with plain-text notes.
+/// The same request and TLS setup as the update check; the caller runs it on a worker thread (see [`ReleaseNotesFetch`]).
+pub fn fetch_release_notes(http: &dyn Http, releases_url: &str) -> Result<Vec<ReleaseNote>, crate::updater::UpdateError> {
+    Ok(release_notes(&fetch_releases(http, releases_url)?))
+}
+
+/// What a background release-notes fetch reports.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotesStatus {
+    Loading,
+    Ready(Vec<ReleaseNote>),
+    /// The request or the answer failed; the message is for the log, the panel shows its own line.
+    Failed(String),
+}
+
+/// A running (or finished) release-notes fetch. Dropping it does not stop the thread; the result is simply never read.
+#[derive(Clone)]
+pub struct ReleaseNotesFetch {
+    status: Arc<Mutex<NotesStatus>>,
+}
+
+impl ReleaseNotesFetch {
+    /// Starts the fetch on a worker thread, so opening the changelog never blocks a frame. The host polls [`Self::status`]
+    /// and keeps the `Ready` list for the session.
+    pub fn start(http: Arc<dyn Http>, releases_url: String) -> ReleaseNotesFetch {
+        let f = ReleaseNotesFetch { status: Arc::new(Mutex::new(NotesStatus::Loading)) };
+        let status = f.status.clone();
+        let spawned = std::thread::Builder::new().name("osu-rs-changelog".into()).spawn(move || {
+            let result = fetch_release_notes(http.as_ref(), &releases_url);
+            *lock(&status) = match result {
+                Ok(notes) => NotesStatus::Ready(notes),
+                Err(e) => NotesStatus::Failed(e.to_string()),
+            };
+        });
+        if let Err(e) = spawned {
+            *lock(&f.status) = NotesStatus::Failed(e.to_string());
+        }
+        f
+    }
+
+    pub fn status(&self) -> NotesStatus {
+        lock(&self.status).clone()
+    }
+
+    /// Whether the fetch is still going.
+    pub fn busy(&self) -> bool {
+        matches!(self.status(), NotesStatus::Loading)
+    }
 }
 
 /// A release body as plain text: headings lose their `#`, bullets keep their `-`, links keep their text, and the bold, italic,
@@ -349,7 +405,7 @@ mod tests {
           {{"tag_name":"2026.1211.0-beta","draft":true,"name":"Draft","published_at":"2026-12-11T00:00:00Z","body":"secret","prerelease":true,"assets":[]}}
         ]"#
         );
-        let notes = parse_release_notes(&json).unwrap();
+        let notes = release_notes(&parse_releases(&json).unwrap());
         assert_eq!(notes.len(), 2, "the draft is not listed");
         assert_eq!(notes[0].version, cur("2026.1210.0-beta"), "newest first, whatever the API order");
         assert_eq!(notes[0].name, "Winter update");
@@ -359,7 +415,7 @@ mod tests {
         assert_eq!(notes[1].version, cur("2026.1206.1-beta"));
         assert_eq!(notes[1].name, "", "a null name is empty");
         assert_eq!(notes[1].body, "", "a null body is empty");
-        assert!(parse_release_notes("not json").is_err());
+        assert!(parse_releases("not json").is_err());
     }
 
     #[test]

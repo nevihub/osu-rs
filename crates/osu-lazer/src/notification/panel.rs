@@ -12,15 +12,8 @@
 //! the host.
 
 use super::*;
+use crate::drawer::{Drawer, SlidePanel};
 use crate::hud::util::osu_text;
-use crate::song_select::menu::osu_scroll_container;
-
-/// lazer: `WaveContainer.SHADOW_OPACITY`, `APPEAR_DURATION`, `DISAPPEAR_DURATION` (the panel's `mainContent` edge effect)
-const SHADOW_OPACITY: f32 = 0.2;
-const APPEAR_DURATION: f64 = 800.0;
-const DISAPPEAR_DURATION: f64 = 500.0;
-/// framework: `ScrollContainer.ScrollDistance`
-const SCROLL_DISTANCE: f32 = 80.0;
 
 pub(super) struct Section {
     /// its `notifications` flow
@@ -32,13 +25,9 @@ pub(super) struct Section {
 }
 
 pub(super) struct Panel {
-    /// the overlay itself: `X = WIDTH` while hidden
-    pub root: NodeId,
-    main: NodeId,
-    scroll_content: NodeId,
+    /// the shared sliding-panel shell (`drawer`): the overlay itself (`X = WIDTH` while hidden), its container and scroll flow
+    pub drawer: Drawer,
     pub sections: Vec<Section>,
-    visible: bool,
-    scroll: f32,
     /// the sections whose "clear all" was clicked, handled in the next `update`
     clear_requests: Rc<RefCell<Vec<usize>>>,
 }
@@ -47,30 +36,9 @@ impl NotificationOverlay {
     /// Builds the panel next to the toast tray in `parent` (anchored top right and as high as it, hidden at `x = WIDTH`) and gives the
     /// "clear all" buttons their handlers. A host that never calls this has toasts only.
     pub fn attach_panel(&mut self, tree: &mut Tree, input: &mut InputManager, parent: NodeId) {
-        let p = PURPLE;
-        // lazer: NotificationOverlay.load: `X = WIDTH; Width = WIDTH; RelativeSizeAxes = Axes.Y`
-        let root = named(tree, parent, "NotificationOverlay");
-        tree.set_anchor(root, Anchor::TOP_RIGHT);
-        tree.set_origin(root, Anchor::TOP_RIGHT);
-        tree.set_relative_size_axes(root, Axes::Y);
-        tree.set_height(root, 1.0);
-        tree.set_width(root, WIDTH);
-        tree.set_position(root, v2(WIDTH, 0.0));
-        let main = named(tree, root, "Container");
-        tree.set_relative_size_axes(main, Axes::BOTH);
-        tree.set_width(main, 1.0);
-        tree.set_height(main, 1.0);
-        tree.set_masking(main, true);
-        tree.set_edge_effect(main, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 10.0, roundness: 0.0, offset: v2(0.0, 0.0), colour: Color4::new(0.0, 0.0, 0.0, 0.0), hollow: true });
-        // `PopOut` ran at load with no duration
-        tree.set_alpha(main, 0.0);
-        let bg = fill_box(tree, main);
-        tree.set_colour(bg, col(p.background4()));
-        let (scroll, scroll_content, bar) = osu_scroll_container(tree, main);
-        // the bar is hidden while the content fits
-        tree.set_alpha(bar, 0.0);
-        tree.set_masking(scroll, true);
-        let sections_flow = tree.add(scroll_content, Kind::FillFlow);
+        // lazer: NotificationOverlay.load's panel shape (the shared `drawer` shell, `PopOut` run at load with no duration)
+        let drawer = Drawer::new(tree, parent, "NotificationOverlay", WIDTH, PURPLE);
+        let sections_flow = tree.add(drawer.scroll_content, Kind::FillFlow);
         tree.set_relative_size_axes(sections_flow, Axes::X);
         tree.set_width(sections_flow, 1.0);
         tree.set_auto_size_axes(sections_flow, Axes::Y);
@@ -80,21 +48,21 @@ impl NotificationOverlay {
             build_section(tree, input, sections_flow, "NOTIFICATIONS", false, 0, &clear_requests),
             build_section(tree, input, sections_flow, "RUNNING TASKS", true, 1, &clear_requests),
         ];
-        self.panel = Some(Panel { root, main, scroll_content, sections, visible: false, scroll: 0.0, clear_requests });
+        self.panel = Some(Panel { drawer, sections, clear_requests });
     }
 
     /// `mainContent`, for the tests that compare its tree.
     pub fn panel_main(&self) -> Option<NodeId> {
-        self.panel.as_ref().map(|p| p.main)
+        self.panel.as_ref().map(|p| p.drawer.main)
     }
 
     /// The panel's root, for the host to place (the tray's rig puts it where the oracle's overlay is).
     pub fn panel_root(&self) -> Option<NodeId> {
-        self.panel.as_ref().map(|p| p.root)
+        self.panel.as_ref().map(|p| p.drawer.root)
     }
 
     pub fn is_visible(&self) -> bool {
-        self.panel.as_ref().is_some_and(|p| p.visible)
+        self.panel.as_ref().is_some_and(|p| p.drawer.is_visible())
     }
 
     /// `OverlayContainer.ToggleVisibility` (Ctrl+N, the toolbar's button)
@@ -109,13 +77,10 @@ impl NotificationOverlay {
     /// `NotificationOverlay.PopIn`: the panel slides in, and the toasts go into it at once.
     pub fn show(&mut self, tree: &mut Tree, time: f64) {
         let Some(panel) = self.panel.as_mut() else { return };
-        if panel.visible {
+        if panel.drawer.is_visible() {
             return;
         }
-        panel.visible = true;
-        tree.apply_op(panel.root, Op::MoveToX { x: 0.0, duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
-        tree.apply_op(panel.main, Op::FadeTo { alpha: 1.0, duration: TRANSITION_LENGTH / 2.0, easing: Easing::OutQuint });
-        tree.apply_op(panel.main, Op::FadeEdgeEffectTo { alpha: SHADOW_OPACITY, duration: APPEAR_DURATION, easing: Easing::Out });
+        panel.drawer.show(tree);
         // `toastTray.FlushAllToasts(true)`
         let toasts: Vec<Rc<Item>> = self.items.iter().filter(|i| i.place.get() == Place::Toast && !i.closed.get()).cloned().collect();
         for i in toasts {
@@ -126,13 +91,10 @@ impl NotificationOverlay {
     /// `NotificationOverlay.PopOut`: everything is read, the panel slides out.
     pub fn hide(&mut self, tree: &mut Tree, _time: f64) {
         let Some(panel) = self.panel.as_mut() else { return };
-        if !panel.visible {
+        if !panel.drawer.is_visible() {
             return;
         }
-        panel.visible = false;
-        tree.apply_op(panel.root, Op::MoveToX { x: WIDTH, duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
-        tree.apply_op(panel.main, Op::FadeTo { alpha: 0.0, duration: TRANSITION_LENGTH / 2.0, easing: Easing::OutQuint });
-        tree.apply_op(panel.main, Op::FadeEdgeEffectTo { alpha: 0.0, duration: DISAPPEAR_DURATION, easing: Easing::In });
+        panel.drawer.hide(tree);
         // `markAllRead`: `Notification.Read = true`; a `SimpleNotification` fades its light out
         for i in &self.items {
             if i.closed.get() || i.read.replace(true) {
@@ -157,21 +119,17 @@ impl NotificationOverlay {
     /// The wheel over the panel: `ScrollContainer.OnScroll`, a step of 80 per notch, clamped to the content.
     pub fn scroll(&mut self, tree: &mut Tree, notches: f32) {
         let Some(panel) = self.panel.as_mut() else { return };
-        let content_h = tree.draw_rectangle(panel.scroll_content).h;
-        let view_h = tree.draw_rectangle(panel.main).h;
-        let max = (content_h - view_h).max(0.0);
-        panel.scroll = (panel.scroll + SCROLL_DISTANCE * -notches).clamp(0.0, max);
-        tree.set_position(panel.scroll_content, v2(0.0, -panel.scroll));
+        panel.drawer.scroll(tree, notches);
     }
 
     /// How far the panel's content is scrolled (pixels from the top).
     pub fn scroll_offset(&self) -> f32 {
-        self.panel.as_ref().map_or(0.0, |p| p.scroll)
+        self.panel.as_ref().map_or(0.0, |p| p.drawer.scroll_offset())
     }
 
     /// Whether `screen` is over the shown panel.
     pub fn panel_contains(&self, tree: &Tree, screen: Vec2) -> bool {
-        self.panel.as_ref().is_some_and(|p| p.visible && tree.contains(p.main, screen))
+        self.panel.as_ref().is_some_and(|p| p.drawer.panel_contains(tree, screen))
     }
 
     /// The flow of the section that takes a notification of this kind (`addPermanently`: the first section that accepts its type, else the first).
@@ -243,6 +201,27 @@ impl NotificationOverlay {
                 tree.set_text(s.count, &n.to_string());
             }
         }
+    }
+}
+
+impl SlidePanel for NotificationOverlay {
+    fn is_visible(&self) -> bool {
+        NotificationOverlay::is_visible(self)
+    }
+    fn toggle(&mut self, tree: &mut Tree, time: f64) {
+        NotificationOverlay::toggle(self, tree, time)
+    }
+    fn hide(&mut self, tree: &mut Tree, time: f64) {
+        NotificationOverlay::hide(self, tree, time)
+    }
+    fn scroll(&mut self, tree: &mut Tree, notches: f32) {
+        NotificationOverlay::scroll(self, tree, notches)
+    }
+    fn scroll_offset(&self) -> f32 {
+        NotificationOverlay::scroll_offset(self)
+    }
+    fn panel_contains(&self, tree: &Tree, screen: Vec2) -> bool {
+        NotificationOverlay::panel_contains(self, tree, screen)
     }
 }
 

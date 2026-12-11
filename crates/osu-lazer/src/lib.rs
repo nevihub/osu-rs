@@ -22,6 +22,7 @@ pub mod colour;
 pub mod collections_slice;
 pub mod cursor;
 pub mod dialog;
+pub mod drawer;
 pub mod dropdown_core;
 pub mod osu_dropdown;
 pub mod fast_mode;

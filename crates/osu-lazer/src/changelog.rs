@@ -11,10 +11,10 @@
 //! entries; this is one scrolling list of plain-text release bodies (headings and bullets kept, links reduced to their text by
 //! `osu_update`), with no per-release page and no drag scrolling. Upgrade when a release needs a page or a link of its own.
 
+use crate::drawer::{Drawer, SlidePanel};
 use crate::hud::util::osu_text;
-use crate::song_select::menu::osu_scroll_container;
 use crate::song_select::theme::OverlayColourProvider;
-use crate::song_select::ui::{col, fill_box, font, named};
+use crate::song_select::ui::{col, font};
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
 use osu_ui::icons::add_sprite_icon;
 use osu_ui::*;
@@ -22,10 +22,6 @@ use std::path::Path;
 
 /// The panel's width (the notification panel's 320 is too narrow for release notes).
 pub const WIDTH: f32 = 560.0;
-/// lazer: `NotificationOverlay.TRANSITION_LENGTH`
-const TRANSITION_LENGTH: f64 = 600.0;
-/// framework: `ScrollContainer.ScrollDistance`
-const SCROLL_DISTANCE: f32 = 80.0;
 /// lazer: `OverlayColourScheme.Purple`, the changelog overlay's `OverlayColourProvider`
 const PURPLE: OverlayColourProvider = OverlayColourProvider::PURPLE;
 /// The horizontal padding of the listing (`WaveOverlayContainer.HORIZONTAL_PADDING` in lazer's listing)
@@ -77,45 +73,24 @@ fn format_date(date: &str) -> String {
 
 /// The changelog panel, built hidden at the right edge of `parent`.
 pub struct ChangelogOverlay {
-    /// The overlay root: anchored top right, `X = WIDTH` while hidden.
+    /// The overlay root: anchored top right, `X = WIDTH` while hidden (the drawer's root).
     pub root: NodeId,
-    main: NodeId,
-    scroll_content: NodeId,
+    /// The shared sliding-panel shell (`drawer`): root, masked container and scroll flow.
+    drawer: Drawer,
     /// The flow the status line and the release entries are added to (rebuilt by the setters).
     entries_flow: NodeId,
     /// The roots currently in `entries_flow`, so a setter can take them out again.
     entries: Vec<NodeId>,
     /// How many of `entries` are releases (a status line is one node and no release).
     release_count: usize,
-    visible: bool,
-    scroll: f32,
 }
 
 impl ChangelogOverlay {
     pub fn new(tree: &mut Tree, parent: NodeId, glyphs: ChangelogGlyphs) -> ChangelogOverlay {
         let p = PURPLE;
-        // lazer: NotificationOverlay.load's panel shape, at this panel's width
-        let root = named(tree, parent, "ChangelogOverlay");
-        tree.set_anchor(root, Anchor::TOP_RIGHT);
-        tree.set_origin(root, Anchor::TOP_RIGHT);
-        tree.set_relative_size_axes(root, Axes::Y);
-        tree.set_height(root, 1.0);
-        tree.set_width(root, WIDTH);
-        tree.set_position(root, v2(WIDTH, 0.0));
-        let main = named(tree, root, "Container");
-        tree.set_relative_size_axes(main, Axes::BOTH);
-        tree.set_width(main, 1.0);
-        tree.set_height(main, 1.0);
-        tree.set_masking(main, true);
-        tree.set_edge_effect(main, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 10.0, roundness: 0.0, offset: v2(0.0, 0.0), colour: Color4::new(0.0, 0.0, 0.0, 0.0), hollow: true });
-        tree.set_alpha(main, 0.0);
-        let bg = fill_box(tree, main);
-        tree.set_colour(bg, col(p.background4()));
-        let (scroll, scroll_content, bar) = osu_scroll_container(tree, main);
-        // the bar does not move (see the module shortcut)
-        tree.set_alpha(bar, 0.0);
-        tree.set_masking(scroll, true);
-        let content = tree.add(scroll_content, Kind::FillFlow);
+        // lazer: NotificationOverlay.load's panel shape, at this panel's width (the shared `drawer` shell)
+        let drawer = Drawer::new(tree, parent, "ChangelogOverlay", WIDTH, PURPLE);
+        let content = tree.add(drawer.scroll_content, Kind::FillFlow);
         tree.set_type_name(content, "ChangelogContent");
         tree.set_relative_size_axes(content, Axes::X);
         tree.set_width(content, 1.0);
@@ -150,38 +125,26 @@ impl ChangelogOverlay {
         tree.set_auto_size_axes(entries_flow, Axes::Y);
         tree.set_direction(entries_flow, FillDirection::Vertical);
         tree.set_padding(entries_flow, MarginPadding { left: PADDING, top: 10.0, right: PADDING, bottom: 30.0 });
-        ChangelogOverlay { root, main, scroll_content, entries_flow, entries: Vec::new(), release_count: 0, visible: false, scroll: 0.0 }
+        ChangelogOverlay { root: drawer.root, drawer, entries_flow, entries: Vec::new(), release_count: 0 }
     }
 
     pub fn is_visible(&self) -> bool {
-        self.visible
+        self.drawer.is_visible()
     }
 
     /// `OverlayContainer.PopIn`: the panel slides in from the right.
     pub fn show(&mut self, tree: &mut Tree, _time: f64) {
-        if self.visible {
-            return;
-        }
-        self.visible = true;
-        tree.apply_op(self.root, Op::MoveToX { x: 0.0, duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
-        tree.apply_op(self.main, Op::FadeTo { alpha: 1.0, duration: TRANSITION_LENGTH / 2.0, easing: Easing::OutQuint });
-        tree.apply_op(self.main, Op::FadeEdgeEffectTo { alpha: 0.2, duration: 800.0, easing: Easing::Out });
+        self.drawer.show(tree);
     }
 
     /// `OverlayContainer.PopOut` (lazer's `OnPressed` Back hides the listing).
     pub fn hide(&mut self, tree: &mut Tree, _time: f64) {
-        if !self.visible {
-            return;
-        }
-        self.visible = false;
-        tree.apply_op(self.root, Op::MoveToX { x: WIDTH, duration: TRANSITION_LENGTH, easing: Easing::OutQuint });
-        tree.apply_op(self.main, Op::FadeTo { alpha: 0.0, duration: TRANSITION_LENGTH / 2.0, easing: Easing::OutQuint });
-        tree.apply_op(self.main, Op::FadeEdgeEffectTo { alpha: 0.0, duration: 500.0, easing: Easing::In });
+        self.drawer.hide(tree);
     }
 
     /// `OverlayContainer.ToggleVisibility` (the toolbar's changelog button).
     pub fn toggle(&mut self, tree: &mut Tree, time: f64) {
-        if self.visible {
+        if self.drawer.is_visible() {
             self.hide(tree, time);
         } else {
             self.show(tree, time);
@@ -190,21 +153,17 @@ impl ChangelogOverlay {
 
     /// The wheel over the panel: a step of 80 per notch, clamped to the content.
     pub fn scroll(&mut self, tree: &mut Tree, notches: f32) {
-        let content_h = tree.draw_rectangle(self.scroll_content).h;
-        let view_h = tree.draw_rectangle(self.main).h;
-        let max = (content_h - view_h).max(0.0);
-        self.scroll = (self.scroll + SCROLL_DISTANCE * -notches).clamp(0.0, max);
-        tree.set_position(self.scroll_content, v2(0.0, -self.scroll));
+        self.drawer.scroll(tree, notches);
     }
 
     /// How far the panel's content is scrolled (pixels from the top).
     pub fn scroll_offset(&self) -> f32 {
-        self.scroll
+        self.drawer.scroll_offset()
     }
 
     /// Whether `screen` is over the shown panel.
     pub fn panel_contains(&self, tree: &Tree, screen: Vec2) -> bool {
-        self.visible && tree.contains(self.main, screen)
+        self.drawer.panel_contains(tree, screen)
     }
 
     /// How many releases the panel lists (0 while a status line shows).
@@ -217,8 +176,7 @@ impl ChangelogOverlay {
             tree.remove(n);
         }
         self.release_count = 0;
-        self.scroll = 0.0;
-        tree.set_position(self.scroll_content, v2(0.0, 0.0));
+        self.drawer.reset_scroll(tree);
     }
 
     /// One wrapped plain-text block in `parent` (a release body, a status line): `OsuTextFlowContainer` at the parent's width,
@@ -332,6 +290,27 @@ impl ChangelogOverlay {
             stack.extend(nd.children.iter().rev().copied());
         }
         out
+    }
+}
+
+impl SlidePanel for ChangelogOverlay {
+    fn is_visible(&self) -> bool {
+        ChangelogOverlay::is_visible(self)
+    }
+    fn toggle(&mut self, tree: &mut Tree, time: f64) {
+        ChangelogOverlay::toggle(self, tree, time)
+    }
+    fn hide(&mut self, tree: &mut Tree, time: f64) {
+        ChangelogOverlay::hide(self, tree, time)
+    }
+    fn scroll(&mut self, tree: &mut Tree, notches: f32) {
+        ChangelogOverlay::scroll(self, tree, notches)
+    }
+    fn scroll_offset(&self) -> f32 {
+        ChangelogOverlay::scroll_offset(self)
+    }
+    fn panel_contains(&self, tree: &Tree, screen: Vec2) -> bool {
+        ChangelogOverlay::panel_contains(self, tree, screen)
     }
 }
 
