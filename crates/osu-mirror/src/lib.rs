@@ -77,9 +77,9 @@ pub trait Http: Send + Sync {
     fn get(&self, url: &str) -> Result<HttpResponse, MirrorError>;
 }
 
-/// The real transport: `ureq` over rustls (ring provider, bundled web roots).
+/// The real transport: the one `ureq` client of `osu-update`, with this crate's own timeouts and redirect limit.
 pub struct UreqHttp {
-    agent: ureq::Agent,
+    agent: osu_update::Agent,
 }
 
 impl Default for UreqHttp {
@@ -92,16 +92,17 @@ impl UreqHttp {
     pub fn new() -> UreqHttp {
         use std::time::Duration;
         // the one TLS setup and User-Agent (`osu-rs/<version>`) every web call of osu-rs shares
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .tls_config(osu_update::ring_tls())
-            .user_agent(osu_update::user_agent())
-            .http_status_as_error(false)
-            .max_redirects(3)
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_recv_response(Some(Duration::from_secs(30)))
-            .timeout_per_read(Some(Duration::from_secs(30)))
-            .build()
-            .into();
+        let agent = osu_update::make_agent(
+            &osu_update::user_agent(),
+            osu_update::AgentConfig {
+                http_status_as_error: Some(false),
+                max_redirects: Some(3),
+                timeout_connect: Some(Duration::from_secs(10)),
+                timeout_recv_response: Some(Duration::from_secs(30)),
+                timeout_per_read: Some(Duration::from_secs(30)),
+                ..osu_update::AgentConfig::default()
+            },
+        );
         UreqHttp { agent }
     }
 }

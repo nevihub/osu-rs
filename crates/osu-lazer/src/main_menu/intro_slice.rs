@@ -113,15 +113,7 @@ impl IntroSlice {
 
     /// Runs frames `0, step, 2 * step ... end` (inclusive).
     pub fn run(&mut self, end: f64) {
-        let mut i = 0i64;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t);
-            i += 1;
-        }
+        crate::slice_rig::run_steps(end, |t| self.step(t));
     }
 
     /// One more frame at the same time `t`, no snapshot: what the oracle's picture shows. The oracle dumps the tree at the end of a frame and the
@@ -189,10 +181,7 @@ impl IntroSlice {
     }
 
     pub fn dump(&self) -> Vec<String> {
-        let state = |id: NodeId| (if self.loaded.get(id.0 as usize).copied().unwrap_or(false) { "Loaded" } else { "Ready" }, self.tree.node(id).is_alive);
-        let mut lines = Vec::new();
-        osu_ui::dump::dump_node(&self.tree, self.root(), &state, &mut lines);
-        lines
+        crate::slice_rig::dump_loaded(&self.tree, self.root(), &self.loaded)
     }
 
     pub fn document(&self) -> Value {
@@ -200,33 +189,30 @@ impl IntroSlice {
             .snapshots
             .iter()
             .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                let mut v = json!({ "time": s.time, "host_time": s.time, "node_count": nodes.len(), "nodes": nodes });
+                let mut v = crate::slice_rig::snapshot_json(s.time, &s.lines, None);
                 if !s.visualiser.is_empty() {
                     v["visualiser"] = json!(s.visualiser);
                 }
                 v
             })
             .collect();
-        json!({
-            "schema": 1,
-            "lazer_version": "2026.1203.0",
-            "target": match self.intro.kind() {
+        let mut doc = crate::slice_rig::document(
+            match self.intro.kind() {
                 IntroKind::Circles => "intro-circles",
                 IntroKind::Welcome if self.fixed_bins.is_some() => "intro-welcome-vis",
                 IntroKind::Welcome => "intro-welcome",
                 IntroKind::Triangles => "intro",
             },
-            "size": [self.width, self.height],
-            "step_ms": STEP_MS,
-            "skin": "argon",
-            "root": "an intro on osu-ui (osu-lazer intro slice)",
-            "renderer": "osu-render/wgpu",
-            "snapshots": snapshots,
-        })
+            self.width,
+            self.height,
+            "an intro on osu-ui (osu-lazer intro slice)",
+            snapshots,
+        );
+        doc["renderer"] = json!("osu-render/wgpu");
+        doc
     }
 
     pub fn write_document(&self, out: &Path) -> std::io::Result<()> {
-        std::fs::write(out, serde_json::to_string(&self.document()).expect("serialise"))
+        crate::slice_rig::write_document(out, self.document())
     }
 }

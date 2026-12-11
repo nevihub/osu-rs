@@ -27,7 +27,6 @@ use crate::hover::LastHoverPlayback;
 use crate::hud::hold::HoldForMenuButton;
 use crate::hud::textures::{install_icons, HudTextures};
 use crate::main_menu::beat::BeatSource;
-use crate::main_menu::logo::OsuLogo;
 use crate::report::Reporter;
 use crate::track_audio::{LoaderFilter, MAX_LOWPASS_CUTOFF};
 use crate::sound::{add_skinnable_sound, SkinnableSound};
@@ -97,14 +96,6 @@ enum Task {
     PushPlayer,
 }
 
-struct Tracking {
-    logo: OsuLogo,
-    start_time: Option<f64>,
-    start_position: Vec2,
-    duration: f64,
-    easing: Easing,
-}
-
 /// The loader in the tree.
 pub struct PlayerLoaderScreen {
     pub root: NodeId,
@@ -147,12 +138,8 @@ pub struct PlayerLoaderScreen {
     last_background: Option<(bool, f32)>,
     last_user_blocked: bool,
     pane_active: bool,
-    tracking: Option<Tracking>,
-    logo: Option<OsuLogo>,
     beatmap: LoaderBeatmap,
     black_layer: Option<NodeId>,
-    /// `Scheduler.AddDelayed(StartTracking, ...)` of `LogoArriving`: (when, tracking duration)
-    pending_tracking: Option<(f64, f64)>,
 }
 
 impl PlayerLoaderScreen {
@@ -325,11 +312,8 @@ impl PlayerLoaderScreen {
             last_background: None,
             last_user_blocked: false,
             pane_active: true,
-            tracking: None,
-            logo: None,
             beatmap: beatmap.clone(),
             black_layer: None,
-            pending_tracking: None,
         }
     }
 
@@ -449,8 +433,6 @@ impl PlayerLoaderScreen {
 
     /// `ContentOut`
     fn content_out(&mut self, tree: &mut Tree) {
-        // logoTracking?.Dispose()
-        self.stop_tracking();
         tree.apply_op(self.content, Op::ScaleTo { scale: v2(0.7, 0.7), duration: self.dur(CONTENT_OUT_DURATION * 2.0), easing: Easing::OutQuint });
         let s = tree.apply_op(self.content, Op::FadeOut { duration: self.dur(CONTENT_OUT_DURATION), easing: Easing::OutQuint });
         // OnComplete: the filters are removed (`RemoveAndDisposeImmediately`)
@@ -543,79 +525,7 @@ impl PlayerLoaderScreen {
         self.push_check_at = Some(now);
     }
 
-    // ---- the logo ----
-
-    /// `LogoArriving(logo, resuming)`: the logo moves to the middle, shrinks and tracks the facade of the metadata display.
-    pub fn logo_arriving(&mut self, tree: &mut Tree, logo: &OsuLogo, resuming: bool, now: f64) {
-        self.logo = Some(logo.clone());
-        let ln = logo.node();
-        let duration = self.dur(300.0);
-        if !resuming {
-            tree.apply_op(ln, Op::MoveTo { position: v2(0.5, 0.5), duration, easing: Easing::OutQuint });
-        }
-        tree.apply_op(ln, Op::ScaleTo { scale: v2(0.15, 0.15), duration, easing: Easing::OutQuint });
-        if self.quick_restart {
-            let s = tree.delay(ln, self.dur(QUICK_RESTART_INITIAL_DELAY));
-            tree.seq_append_op(s, Op::FadeIn { duration: self.dur(350.0), easing: Easing::None });
-        } else {
-            tree.apply_op(ln, Op::FadeIn { duration: self.dur(350.0), easing: Easing::None });
-        }
-        // Scheduler.AddDelayed(() => logoTracking = content.StartTracking(logo, resuming ? 0 : 500, InOutExpo), resuming ? 0 : 250)
-        let at = now + self.dur(if resuming { 0.0 } else { 250.0 });
-        self.pending_tracking = Some((at, self.dur(if resuming { 0.0 } else { 500.0 })));
-    }
-
-    /// `LogoSuspending` / `LogoExiting`
-    pub fn logo_leaving(&mut self, tree: &mut Tree, suspending: bool) {
-        self.stop_tracking();
-        if let (true, Some(logo)) = (suspending, self.logo.as_ref()) {
-            let ln = logo.node();
-            tree.apply_op(ln, Op::FadeOut { duration: self.dur(CONTENT_OUT_DURATION / 2.0), easing: Easing::OutQuint });
-            let s = tree.node(ln).scale;
-            tree.apply_op(ln, Op::ScaleTo { scale: s * 0.8, duration: self.dur(CONTENT_OUT_DURATION * 2.0), easing: Easing::OutQuint });
-        }
-        self.logo = None;
-    }
-
-    fn stop_tracking(&mut self) {
-        if let Some(t) = self.tracking.take() {
-            t.logo.set_tracking(false);
-        }
-        self.pending_tracking = None;
-    }
-
-    /// `LogoTrackingContainer.UpdateAfterChildren`
-    fn update_tracking(&mut self, tree: &mut Tree, now: f64) {
-        let Some(t) = self.tracking.as_mut() else { return };
-        let logo = t.logo.clone();
-        let ln = logo.node();
-        // Account for the scale of the actual OsuLogo, as SizeForFlow only accounts for the sprite scale.
-        let size = logo.size_for_flow(tree) * tree.node(ln).scale.x;
-        tree.set_size(self.metadata.facade, v2(size, size));
-        let Some(parent) = tree.node(ln).parent else { return };
-        let centre = {
-            let q = tree.screen_space_draw_quad(self.metadata.facade);
-            (q.tl + q.tr + q.br + q.bl) * 0.25
-        };
-        let abs = tree.to_local_space(parent, centre);
-        let factor = tree.relative_to_absolute_factor(parent);
-        let local = v2(abs.x / factor.x, abs.y / factor.y);
-        let current = tree.node(ln).position;
-        if current != local {
-            if t.start_time.is_none() {
-                t.start_time = Some(now);
-                t.start_position = current;
-            }
-            if t.duration != 0.0 {
-                let elapsed = now - t.start_time.unwrap_or(now);
-                let amount = t.easing.apply((elapsed / t.duration).min(1.0)) as f32;
-                let p = t.start_position + (local - t.start_position) * amount;
-                tree.set_position(ln, p);
-            } else {
-                tree.set_position(ln, local);
-            }
-        }
-    }
+    // shortcut: lazer's `PlayerLoader.LogoArriving`/`LogoTrackingContainer` tracking is not ported: this host supplies no shared logo, so no logo can arrive or track. Wire the shared logo across stages to port it.
 
     // ---- loading the player ----
 
@@ -745,15 +655,6 @@ impl PlayerLoaderScreen {
                 Task::PushPlayer => self.push_player(tree),
             }
         }
-        if let Some((at, duration)) = self.pending_tracking
-            && now >= at
-        {
-            self.pending_tracking = None;
-            if let (true, Some(logo)) = (self.is_current, self.logo.clone()) {
-                logo.set_tracking(true);
-                self.tracking = Some(Tracking { logo, start_time: None, start_position: Vec2::ZERO, duration, easing: Easing::InOutExpo });
-            }
-        }
 
         // PlayerLoader.Update
         if self.is_current {
@@ -835,7 +736,6 @@ impl PlayerLoaderScreen {
         self.pane_scroll.update_after_children(tree, elapsed);
         self.metadata.update_after_children(tree);
         self.circulars.update(tree);
-        self.update_tracking(tree, now);
         !first
     }
 

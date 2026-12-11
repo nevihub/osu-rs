@@ -29,7 +29,6 @@ serde_json = { workspace = true }
 rtrb = { workspace = true }
 winit = { workspace = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"

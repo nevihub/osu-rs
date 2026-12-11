@@ -55,6 +55,7 @@ pub mod star_fountain;
 pub mod settings;
 mod slider_sound;
 pub mod slice;
+pub mod slice_rig;
 pub mod song_select;
 pub mod sound;
 pub mod text;

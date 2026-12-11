@@ -1,4 +1,5 @@
-//! The one HTTP client of this program: `ureq` 3 with rustls on `ring`, set up by `osu_update::ring_tls`.
+//! The skin-package download: the one HTTP client of `osu-update` (`osu_update::make_agent`, `ureq` 3 with rustls
+//! on `ring`), with this download's own timeouts below.
 //! It implements [`osu_skin::nuget::Downloader`], so tests swap it for a fake and never touch the network.
 
 use osu_skin::nuget::Downloader;
@@ -6,7 +7,7 @@ use std::io::{Read, Write};
 use std::time::Duration;
 
 pub struct Http {
-    agent: ureq::Agent,
+    agent: osu_update::Agent,
 }
 
 impl Default for Http {
@@ -18,19 +19,17 @@ impl Default for Http {
 impl Http {
     pub fn new() -> Self {
         // No total time limit (a package is 120 MB on a slow line); a stalled connection still ends after 30 s.
-        let config = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_per_read(Some(Duration::from_secs(30)))
-            .user_agent(osu_update::user_agent())
-            .tls_config(osu_update::ring_tls())
-            .build();
-        Self { agent: config.into() }
+        let agent = osu_update::make_agent(
+            &osu_update::user_agent(),
+            osu_update::AgentConfig { timeout_connect: Some(Duration::from_secs(15)), timeout_per_read: Some(Duration::from_secs(30)), ..osu_update::AgentConfig::default() },
+        );
+        Self { agent }
     }
 }
 
 impl Downloader for Http {
     fn download(&self, url: &str, out: &mut dyn Write, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<(), String> {
-        let mut resp = self.agent.get(url).call().map_err(|e| describe(&e))?;
+        let mut resp = self.agent.get(url).call().map_err(|e| osu_update::describe_error(&e))?;
         let total = resp.body().content_length();
         let mut reader = resp.body_mut().as_reader();
         let mut buf = vec![0u8; 256 * 1024];
@@ -54,16 +53,5 @@ impl Downloader for Http {
             Some(t) if t != done => Err(format!("the connection ended after {done} of {t} bytes")),
             _ => Ok(()),
         }
-    }
-}
-
-/// An error in the player's words: what was reached and what was not.
-fn describe(e: &ureq::Error) -> String {
-    match e {
-        ureq::Error::StatusCode(code) => format!("the server answered HTTP {code}"),
-        ureq::Error::HostNotFound => "the server's name was not found (no internet connection?)".to_string(),
-        ureq::Error::ConnectionFailed => "the connection failed (no internet connection?)".to_string(),
-        ureq::Error::Timeout(_) => "the server did not answer in time".to_string(),
-        other => other.to_string(),
     }
 }

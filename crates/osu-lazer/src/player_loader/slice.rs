@@ -41,10 +41,7 @@ pub struct SliceConfig {
     pub config: LoaderConfig,
 }
 
-pub struct Snapshot {
-    pub time: f64,
-    pub lines: Vec<String>,
-}
+pub use crate::slice_rig::Snapshot;
 
 pub struct PlayerLoaderSlice {
     pub tree: Tree,
@@ -146,17 +143,8 @@ impl PlayerLoaderSlice {
         self.time
     }
 
-    /// Runs frames `0, step, 2 * step ... end` (inclusive).
     pub fn run(&mut self, end: f64) {
-        let mut i = 0i64;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t);
-            i += 1;
-        }
+        crate::slice_rig::run_steps(end, |t| self.step(t));
     }
 
     /// One frame of the stepped clock at `t`.
@@ -244,29 +232,12 @@ impl PlayerLoaderSlice {
     }
 
     pub fn document(&self, png_stem: &str) -> Value {
-        let snapshots: Vec<Value> = self
-            .snapshots
-            .iter()
-            .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "png": format!("{png_stem}.t{}.png", s.time), "node_count": nodes.len(), "nodes": nodes })
-            })
-            .collect();
-        json!({
-            "schema": 1,
-            "lazer_version": "2026.1203.0",
-            "target": "player-loader",
-            "size": [self.width, self.height],
-            "step_ms": STEP_MS,
-            "skin": "argon",
-            "root": "PlayerLoader on osu-ui (osu-lazer player loader slice)",
-            "renderer": "osu-render/wgpu",
-            "snapshots": snapshots,
-        })
+        let mut doc = crate::slice_rig::document("player-loader", self.width, self.height, "PlayerLoader on osu-ui (osu-lazer player loader slice)", crate::slice_rig::snapshots_json(&self.snapshots, Some(png_stem)));
+        doc["renderer"] = json!("osu-render/wgpu");
+        doc
     }
 
     pub fn write_document(&self, out: &Path) -> std::io::Result<()> {
-        let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("player-loader");
-        std::fs::write(out, serde_json::to_string(&self.document(stem)).expect("serialise"))
+        crate::slice_rig::write_document(out, self.document(&crate::slice_rig::png_stem(out, "player-loader")))
     }
 }

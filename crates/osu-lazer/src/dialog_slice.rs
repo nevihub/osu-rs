@@ -12,17 +12,15 @@ use crate::results::accuracy::Fixups;
 use crate::rng;
 use crate::song_select::host::{scaling_content, set_scaling};
 use osu_ui::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use crate::slice::STEP_MS;
+pub use crate::slice_rig::script_input;
 
-pub struct Snapshot {
-    pub time: f64,
-    pub lines: Vec<String>,
-}
+pub use crate::slice_rig::Snapshot;
 
 /// What the dialog's buttons did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,15 +151,7 @@ impl DialogSlice {
 
     /// Runs frames `0, step, 2 * step ... end` (inclusive).
     pub fn run(&mut self, end: f64, icon: Option<Texture>) {
-        let mut i = 0i64;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t, icon.clone());
-            i += 1;
-        }
+        crate::slice_rig::run_steps(end, |t| self.step(t, icon.clone()));
     }
 
     /// One frame of the stepped clock at `t`.
@@ -180,9 +170,7 @@ impl DialogSlice {
             self.push_confirm_exit(icon);
         }
         let mut inputs: Vec<Input> = std::mem::take(&mut self.extra_inputs);
-        while t > 0.0 && self.script_done < self.script.len() && self.script[self.script_done]["t"].as_f64().unwrap_or(f64::MAX) <= t {
-            let e = self.script[self.script_done].clone();
-            self.script_done += 1;
+        for e in crate::slice_rig::drain_script(&self.script, &mut self.script_done, t, true) {
             script_input(&e, &mut inputs);
         }
         self.input.update(&mut self.tree, t, &inputs);
@@ -208,68 +196,14 @@ impl DialogSlice {
     }
 
     pub fn dump(&self) -> Vec<String> {
-        let state = |id: NodeId| (self.tree.node(id).load_state.name(), self.tree.node(id).is_alive);
-        let mut lines = Vec::new();
-        osu_ui::dump::dump_node(&self.tree, self.overlay.node(), &state, &mut lines);
-        lines
+        crate::slice_rig::dump(&self.tree, self.overlay.node())
     }
 
     pub fn document(&self, target: &str) -> Value {
-        let snapshots: Vec<Value> = self
-            .snapshots
-            .iter()
-            .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "node_count": nodes.len(), "nodes": nodes })
-            })
-            .collect();
-        json!({
-            "schema": 1,
-            "lazer_version": "2026.1203.0",
-            "target": target,
-            "size": [self.width, self.height],
-            "step_ms": STEP_MS,
-            "skin": "argon",
-            "root": "DialogOverlay on osu-ui (osu-lazer dialog slice)",
-            "snapshots": snapshots,
-        })
+        crate::slice_rig::document(target, self.width, self.height, "DialogOverlay on osu-ui (osu-lazer dialog slice)", crate::slice_rig::snapshots_json(&self.snapshots, None))
     }
 
     pub fn write_document(&self, out: &Path, target: &str) -> std::io::Result<()> {
-        std::fs::write(out, serde_json::to_string(&self.document(target)).expect("serialise"))
-    }
-}
-
-/// An input event of an oracle script as the framework's input.
-pub fn script_input(e: &Value, inputs: &mut Vec<Input>) {
-    match e["type"].as_str().unwrap_or("") {
-        "move" => inputs.push(Input::MouseMove(v2(e["x"].as_f64().unwrap_or(0.0) as f32, e["y"].as_f64().unwrap_or(0.0) as f32))),
-        "key" | "key_down" | "key_up" => {
-            let kind = e["type"].as_str().unwrap_or("key");
-            let key = Key::parse(e["key"].as_str().expect("key name"));
-            if kind != "key_up" {
-                inputs.push(Input::Key(key, true));
-            }
-            if kind != "key_down" {
-                inputs.push(Input::Key(key, false));
-            }
-        }
-        "click" | "mouse_down" | "mouse_up" => {
-            let name = e["button"].as_str().unwrap_or("left");
-            let mut chars = name.chars();
-            let capitalised: String = chars.next().map(|c| c.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default();
-            let b = MouseButton::parse(&capitalised);
-            if e["type"].as_str() != Some("mouse_up") {
-                inputs.push(Input::MouseButton(b, true));
-            }
-            if e["type"].as_str() != Some("mouse_down") {
-                inputs.push(Input::MouseButton(b, false));
-            }
-        }
-        "scroll" => inputs.push(Input::Scroll {
-            delta: v2(e["dx"].as_f64().unwrap_or(0.0) as f32, e["dy"].as_f64().unwrap_or(0.0) as f32),
-            precise: e["precise"].as_bool().unwrap_or(false),
-        }),
-        other => panic!("unknown script event type {other}"),
+        crate::slice_rig::write_document(out, self.document(target))
     }
 }

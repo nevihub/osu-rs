@@ -12,16 +12,13 @@ use crate::main_menu::events::load_fonts;
 use crate::rng;
 use crate::song_select::host::{scaling_content, set_scaling};
 use osu_ui::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use crate::slice::STEP_MS;
 
-pub struct Snapshot {
-    pub time: f64,
-    pub lines: Vec<String>,
-}
+pub use crate::slice_rig::Snapshot;
 
 pub struct SliceConfig {
     pub width: u32,
@@ -111,15 +108,7 @@ impl SettingsSlice {
 
     /// Runs frames `0, step, 2 * step ... end` (inclusive).
     pub fn run(&mut self, end: f64) {
-        let mut i = 0i64;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t);
-            i += 1;
-        }
+        crate::slice_rig::run_steps(end, |t| self.step(t));
     }
 
     pub fn step(&mut self, t: f64) {
@@ -131,9 +120,7 @@ impl SettingsSlice {
             self.input.update(&mut self.tree, t, &[Input::MouseMove(v2(-100.0, -100.0))]);
         }
         let mut inputs: Vec<Input> = Vec::new();
-        while self.script_done < self.script.len() && self.script[self.script_done]["t"].as_f64().unwrap_or(f64::MAX) <= t {
-            let e = self.script[self.script_done].clone();
-            self.script_done += 1;
+        for e in crate::slice_rig::drain_script(&self.script, &mut self.script_done, t, false) {
             if e["type"] == "section" {
                 // the panel's own `ScrollTo(section)` (the sidebar button's action), without the animation
                 let i = e["index"].as_u64().unwrap_or(0) as usize;
@@ -184,27 +171,10 @@ impl SettingsSlice {
     }
 
     pub fn document(&self, target: &str) -> Value {
-        let snapshots: Vec<Value> = self
-            .snapshots
-            .iter()
-            .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "node_count": nodes.len(), "nodes": nodes })
-            })
-            .collect();
-        json!({
-            "schema": 1,
-            "lazer_version": "2026.1203.0",
-            "target": target,
-            "size": [self.width, self.height],
-            "step_ms": STEP_MS,
-            "skin": "argon",
-            "root": "SettingsPanel on osu-ui (osu-lazer settings slice)",
-            "snapshots": snapshots,
-        })
+        crate::slice_rig::document(target, self.width, self.height, "SettingsPanel on osu-ui (osu-lazer settings slice)", crate::slice_rig::snapshots_json(&self.snapshots, None))
     }
 
     pub fn write_document(&self, out: &Path, target: &str) -> std::io::Result<()> {
-        std::fs::write(out, serde_json::to_string(&self.document(target)).expect("serialise"))
+        crate::slice_rig::write_document(out, self.document(target))
     }
 }

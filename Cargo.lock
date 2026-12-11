@@ -1776,7 +1776,6 @@ dependencies = [
  "rtrb",
  "serde_json",
  "tempfile",
- "ureq",
  "webview2-com",
  "windows",
  "winit",
@@ -1868,7 +1867,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
- "ureq",
 ]
 
 [[package]]

@@ -19,7 +19,7 @@ use crate::rng;
 use super::accuracy::Fixups;
 use osu_judge::HitResult;
 use osu_ui::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -133,10 +133,7 @@ pub struct SliceConfig {
     pub config: Config,
 }
 
-pub struct Snapshot {
-    pub time: f64,
-    pub lines: Vec<String>,
-}
+pub use crate::slice_rig::Snapshot;
 
 pub struct ResultsSlice {
     pub tree: Tree,
@@ -259,17 +256,8 @@ impl ResultsSlice {
         self.screen.select_score(&mut self.tree, &mut env, id, self.time);
     }
 
-    /// Runs frames `0, step, 2 * step ... end` (inclusive).
     pub fn run(&mut self, end: f64) {
-        let mut i = 0i64;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t);
-            i += 1;
-        }
+        crate::slice_rig::run_steps(end, |t| self.step(t));
     }
 
     /// The screen's per-frame work: `Update` of the components, the commands of the handlers, then the scroll containers after the children.
@@ -297,9 +285,7 @@ impl ResultsSlice {
         // the script's inputs for this frame
         let mut inputs: Vec<Input> = Vec::new();
         // the oracle's first frame (time 0) runs before its script starts: an input of script time 0 happens one step later
-        while t > 0.0 && self.script_done < self.script.len() && self.script[self.script_done]["t"].as_f64().unwrap_or(f64::MAX) <= t {
-            let e = self.script[self.script_done].clone();
-            self.script_done += 1;
+        for e in crate::slice_rig::drain_script(&self.script, &mut self.script_done, t, true) {
             self.script_input(&e, &mut inputs);
         }
         self.input.update(&mut self.tree, t, &inputs);
@@ -327,10 +313,7 @@ impl ResultsSlice {
 
     /// The dumped tree as the oracle's dump lines.
     pub fn dump(&self) -> Vec<String> {
-        let state = |id: NodeId| (self.tree.node(id).load_state.name(), self.tree.node(id).is_alive);
-        let mut lines = Vec::new();
-        osu_ui::dump::dump_node_cached(&self.tree, self.screen.node(), &state, &mut lines);
-        lines
+        crate::slice_rig::dump_cached(&self.tree, self.screen.node())
     }
 
     fn script_input(&mut self, e: &Value, inputs: &mut Vec<Input>) {
@@ -367,27 +350,10 @@ impl ResultsSlice {
     }
 
     pub fn document(&self, target: &str) -> Value {
-        let snapshots: Vec<Value> = self
-            .snapshots
-            .iter()
-            .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "node_count": nodes.len(), "nodes": nodes })
-            })
-            .collect();
-        json!({
-            "schema": 1,
-            "lazer_version": "2026.1203.0",
-            "target": target,
-            "size": [self.width, self.height],
-            "step_ms": STEP_MS,
-            "skin": "argon",
-            "root": "SoloResultsScreen on osu-ui (osu-lazer results slice)",
-            "snapshots": snapshots,
-        })
+        crate::slice_rig::document(target, self.width, self.height, "SoloResultsScreen on osu-ui (osu-lazer results slice)", crate::slice_rig::snapshots_json(&self.snapshots, None))
     }
 
     pub fn write_document(&self, out: &Path) -> std::io::Result<()> {
-        std::fs::write(out, serde_json::to_string(&self.document("results")).expect("serialise"))
+        crate::slice_rig::write_document(out, self.document("results"))
     }
 }

@@ -102,20 +102,8 @@ impl ToolbarSlice {
 
     /// Runs the settle frames before t = 0 (the toolbar slides in with the pointer at (0, 0), as the oracle's does), then frames `0 ... end`.
     pub fn run(&mut self, end: f64) {
-        let mut t = -3000.0;
-        while t < 0.0 {
-            self.step(t);
-            t += STEP_MS;
-        }
-        let mut i = 0i64;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t);
-            i += 1;
-        }
+        // the oracle's frames before time 0 (3000 ms of them), then the stepped clock from 0
+        crate::slice_rig::run_steps_from(end, -750, |t| self.step(t));
     }
 
     /// The oracle's `move` with `"to"`: the centre of the nth present drawable of that class.
@@ -144,9 +132,7 @@ impl ToolbarSlice {
             // the oracle's mouse is at (0, 0)
             inputs.push(Input::MouseMove(v2(0.0, 0.0)));
         }
-        while t > 0.0 && self.script_done < self.script.len() && self.script[self.script_done]["t"].as_f64().unwrap_or(f64::MAX) <= t {
-            let mut e = self.script[self.script_done].clone();
-            self.script_done += 1;
+        for mut e in crate::slice_rig::drain_script(&self.script, &mut self.script_done, t, true) {
             if let Some(class) = e["to"].as_str() {
                 let c = self.find_centre(class, e["nth"].as_u64().unwrap_or(0) as usize);
                 e["x"] = json!(c.x);
@@ -204,14 +190,16 @@ impl ToolbarSlice {
             .snapshots
             .iter()
             .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "node_count": nodes.len(), "nodes": nodes, "screen_offset_px": s.screen.0, "screen_grey": s.screen.1 })
+                let mut v = crate::slice_rig::snapshot_json(s.time, &s.lines, None);
+                v["screen_offset_px"] = json!(s.screen.0);
+                v["screen_grey"] = json!(s.screen.1);
+                v
             })
             .collect();
-        json!({ "schema": 1, "lazer_version": "2026.1203.0", "target": target, "size": [self.width, self.height], "step_ms": STEP_MS, "skin": "argon", "root": "Toolbar on osu-ui (osu-lazer toolbar slice)", "snapshots": snapshots })
+        crate::slice_rig::document(target, self.width, self.height, "Toolbar on osu-ui (osu-lazer toolbar slice)", snapshots)
     }
 
     pub fn write_document(&self, out: &Path, target: &str) -> std::io::Result<()> {
-        std::fs::write(out, serde_json::to_string(&self.document(target)).expect("serialise"))
+        crate::slice_rig::write_document(out, self.document(target))
     }
 }

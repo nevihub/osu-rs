@@ -45,8 +45,7 @@ use std::rc::Rc;
 /// When the overlay finishes loading in the oracle's run (`pause-events.json`: the first `overlay visible` entry).
 pub const OVERLAY_LOADED_AT: f64 = 252.0;
 
-/// The frame step of the capture (`step_ms`).
-pub const STEP_MS: f64 = 4.0;
+pub use crate::slice_rig::STEP_MS;
 
 /// Numbers the player's load takes from the framework's `RNG` before the overlay's first triangles (`DefaultSmokeSegment..ctor`, 10 draws).
 const SMOKE_DRAWS: usize = 10;
@@ -69,11 +68,7 @@ pub struct SliceConfig {
     pub assets: std::path::PathBuf,
 }
 
-/// The tree dump of the overlay at one time.
-pub struct Snapshot {
-    pub time: f64,
-    pub lines: Vec<String>,
-}
+pub use crate::slice_rig::Snapshot;
 
 /// The `Player` hierarchy around a `PauseOverlay`, run on the stepped clock.
 pub struct PauseSlice {
@@ -259,17 +254,8 @@ impl PauseSlice {
         self.time
     }
 
-    /// Runs frames `0, step, 2 * step ... end` (inclusive).
     pub fn run(&mut self, end: f64) {
-        let mut i = 0u64;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t);
-            i += 1;
-        }
+        crate::slice_rig::run_steps(end, |t| self.step(t));
     }
 
     /// One frame of the stepped clock at `t`: the script's input, the input manager, the scripted environment, the tree's update, then
@@ -281,9 +267,7 @@ impl PauseSlice {
         // the script's inputs for this frame
         let mut inputs: Vec<Input> = Vec::new();
         let mut own: Vec<Value> = Vec::new();
-        while self.script_done < self.script.len() && self.script[self.script_done]["t"].as_f64().unwrap_or(f64::MAX) <= t {
-            let e = self.script[self.script_done].clone();
-            self.script_done += 1;
+        for e in crate::slice_rig::drain_script(&self.script, &mut self.script_done, t, false) {
             self.script_input(&e, t, &mut inputs, &mut own);
         }
         self.input.update(&mut self.tree, t, &inputs);
@@ -593,37 +577,19 @@ impl PauseSlice {
     /// The output document in the oracle's `ui-tree` shape (`reference/golden/SCHEMA.md`); `png_stem` names the snapshot pictures
     /// (`{png_stem}.t{time}.png`).
     pub fn document(&self, png_stem: &str, script_name: &str) -> Value {
-        let snapshots: Vec<Value> = self
-            .snapshots
-            .iter()
-            .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "png": format!("{png_stem}.t{}.png", s.time), "node_count": nodes.len(), "nodes": nodes })
-            })
-            .collect();
-        json!({
-            "schema": 1,
-            "lazer_version": "2026.1203.0",
-            "target": "pause-menu",
-            "size": [self.width, self.height],
-            "step_ms": STEP_MS,
-            "map_md5": "b69150e0875bcee5b20034483b3dd7fd",
-            "skin": "argon",
-            "root": "PauseOverlay on osu-ui (osu-lazer slice)",
-            "renderer": "osu-render/wgpu",
-            "trace_version": 1,
-            "input_script": script_name,
-            "snapshots": snapshots,
-            "script": self.script,
-            "trace": self.trace,
-        })
+        let mut doc = crate::slice_rig::document("pause-menu", self.width, self.height, "PauseOverlay on osu-ui (osu-lazer slice)", crate::slice_rig::snapshots_json(&self.snapshots, Some(png_stem)));
+        doc["map_md5"] = json!("b69150e0875bcee5b20034483b3dd7fd");
+        doc["renderer"] = json!("osu-render/wgpu");
+        doc["trace_version"] = json!(1);
+        doc["input_script"] = json!(script_name);
+        doc["script"] = json!(self.script);
+        doc["trace"] = json!(self.trace);
+        doc
     }
 
     /// Writes the document to `out` (JSON).
     pub fn write_document(&self, out: &Path) -> std::io::Result<()> {
-        let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("slice");
-        let script = "pause-events.json";
-        std::fs::write(out, serde_json::to_string(&self.document(stem, script)).expect("serialise"))
+        crate::slice_rig::write_document(out, self.document(&crate::slice_rig::png_stem(out, "slice"), "pause-events.json"))
     }
 }
 

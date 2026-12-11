@@ -19,17 +19,14 @@ use crate::song_select::theme::OverlayColourProvider;
 use crate::song_select::ui::{named, Circulars, Glyphs};
 use crate::text_edit::{EditKey, KeyMods};
 use osu_ui::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use crate::slice::STEP_MS;
 
-pub struct Snapshot {
-    pub time: f64,
-    pub lines: Vec<String>,
-}
+pub use crate::slice_rig::Snapshot;
 
 pub struct SliceConfig {
     pub width: u32,
@@ -144,17 +141,8 @@ impl CollectionsSlice {
         self.time
     }
 
-    /// Runs frames `0, step, 2 * step ... end` (inclusive).
     pub fn run(&mut self, end: f64) {
-        let mut i = 0i64;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t);
-            i += 1;
-        }
+        crate::slice_rig::run_steps(end, |t| self.step(t));
     }
 
     fn push_delete_dialog(&mut self, coll: &CollectionInfo) {
@@ -185,9 +173,7 @@ impl CollectionsSlice {
             self.overlay.load_complete();
         }
         let mut inputs: Vec<Input> = std::mem::take(&mut self.extra_inputs);
-        while t > 0.0 && self.script_done < self.script.len() && self.script[self.script_done]["t"].as_f64().unwrap_or(f64::MAX) <= t {
-            let e = self.script[self.script_done].clone();
-            self.script_done += 1;
+        for e in crate::slice_rig::drain_script(&self.script, &mut self.script_done, t, true) {
             self.script_event(&e, &mut inputs);
         }
         self.input.update(&mut self.tree, t, &inputs);
@@ -299,34 +285,14 @@ impl CollectionsSlice {
     }
 
     pub fn dump(&self) -> Vec<String> {
-        let state = |id: NodeId| (if self.loaded.get(id.0 as usize).copied().unwrap_or(false) { "Loaded" } else { "Ready" }, self.tree.node(id).is_alive);
-        let mut lines = Vec::new();
-        osu_ui::dump::dump_node(&self.tree, self.holder, &state, &mut lines);
-        lines
+        crate::slice_rig::dump_loaded(&self.tree, self.holder, &self.loaded)
     }
 
     pub fn document(&self, target: &str) -> Value {
-        let snapshots: Vec<Value> = self
-            .snapshots
-            .iter()
-            .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "node_count": nodes.len(), "nodes": nodes })
-            })
-            .collect();
-        json!({
-            "schema": 1,
-            "lazer_version": "2026.1203.0",
-            "target": target,
-            "size": [self.width, self.height],
-            "step_ms": STEP_MS,
-            "skin": "argon",
-            "root": "DependencyProvidingContainer (MusicController, ManageCollectionsDialog, DialogOverlay) on osu-ui (osu-lazer collections slice)",
-            "snapshots": snapshots,
-        })
+        crate::slice_rig::document(target, self.width, self.height, "DependencyProvidingContainer (MusicController, ManageCollectionsDialog, DialogOverlay) on osu-ui (osu-lazer collections slice)", crate::slice_rig::snapshots_json(&self.snapshots, None))
     }
 
     pub fn write_document(&self, out: &Path, target: &str) -> std::io::Result<()> {
-        std::fs::write(out, serde_json::to_string(&self.document(target)).expect("serialise"))
+        crate::slice_rig::write_document(out, self.document(target))
     }
 }

@@ -214,17 +214,8 @@ impl MainMenuSlice {
         self.time
     }
 
-    /// Runs frames `0, step, 2 * step ... end` (inclusive).
     pub fn run(&mut self, end: f64) {
-        let mut i = 0i64;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t);
-            i += 1;
-        }
+        crate::slice_rig::run_steps(end, |t| self.step(t));
     }
 
     fn dump_root(&self) -> NodeId {
@@ -270,9 +261,7 @@ impl MainMenuSlice {
         // the script's inputs for this frame
         let mut inputs: Vec<Input> = Vec::new();
         // the oracle's first frame (time 0) runs before its script starts: an input of script time 0 happens one step later
-        while t > 0.0 && self.script_done < self.script.len() && self.script[self.script_done]["t"].as_f64().unwrap_or(f64::MAX) <= t {
-            let e = self.script[self.script_done].clone();
-            self.script_done += 1;
+        for e in crate::slice_rig::drain_script(&self.script, &mut self.script_done, t, true) {
             self.script_input(&e, t, &mut inputs, &mut entries);
         }
         self.screen.begin_frame(t);
@@ -348,10 +337,7 @@ impl MainMenuSlice {
     ///
     /// A node whose parent was never present stays `Ready` (`Drawable.UpdateSubTree` never reaches it).
     pub fn dump(&self) -> Vec<String> {
-        let state = |id: NodeId| (if self.loaded.get(id.0 as usize).copied().unwrap_or(false) { "Loaded" } else { "Ready" }, self.tree.node(id).is_alive);
-        let mut lines = Vec::new();
-        osu_ui::dump::dump_node(&self.tree, self.dump_root(), &state, &mut lines);
-        lines
+        crate::slice_rig::dump_loaded(&self.tree, self.dump_root(), &self.loaded)
     }
 
     // ---- script ----
@@ -608,33 +594,23 @@ impl MainMenuSlice {
             .snapshots
             .iter()
             .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                let mut snap = json!({ "time": s.time, "host_time": s.time, "png": format!("{png_stem}.t{}.png", s.time), "node_count": nodes.len(), "nodes": nodes });
+                let mut snap = crate::slice_rig::snapshot_json(s.time, &s.lines, Some(png_stem));
                 if self.target == Target::MenuVis {
                     snap["visualiser"] = json!(s.visualiser);
                 }
                 snap
             })
             .collect();
-        json!({
-            "schema": 1,
-            "lazer_version": "2026.1203.0",
-            "target": self.target.name(),
-            "size": [self.width, self.height],
-            "step_ms": STEP_MS,
-            "skin": "argon",
-            "root": "MainMenu on osu-ui (osu-lazer main menu slice)",
-            "renderer": "osu-render/wgpu",
-            "trace_version": 1,
-            "snapshots": snapshots,
-            "script": self.script,
-            "trace": self.trace,
-        })
+        let mut doc = crate::slice_rig::document(self.target.name(), self.width, self.height, "MainMenu on osu-ui (osu-lazer main menu slice)", snapshots);
+        doc["renderer"] = json!("osu-render/wgpu");
+        doc["trace_version"] = json!(1);
+        doc["script"] = json!(self.script);
+        doc["trace"] = json!(self.trace);
+        doc
     }
 
     pub fn write_document(&self, out: &Path) -> std::io::Result<()> {
-        let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("main-menu");
-        std::fs::write(out, serde_json::to_string(&self.document(stem)).expect("serialise"))
+        crate::slice_rig::write_document(out, self.document(&crate::slice_rig::png_stem(out, "main-menu")))
     }
 }
 
