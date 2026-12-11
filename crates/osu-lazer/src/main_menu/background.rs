@@ -261,8 +261,23 @@ mod tests {
 
     #[test]
     fn resolve_chooses_right_target_for_each_setting() {
-        // Skin + Welcome intro -> Intro/Welcome/menu-background. The other
-        // settings' cases are covered by crates/osu-app/tests/it/menu_bg.rs.
+        // Skin + default skin -> Default rotating texture
+        let t = MenuBackgroundTarget::resolve(
+            BackgroundSource::Skin,
+            Some("argon"),
+            true,
+            Some((3, "bg.jpg")),
+            6,
+            false,
+        );
+        assert_eq!(
+            t,
+            MenuBackgroundTarget::Default {
+                texture: "Menu/menu-background-7".into(),
+            }
+        );
+
+        // Skin + Welcome intro -> Intro/Welcome/menu-background
         let t = MenuBackgroundTarget::resolve(
             BackgroundSource::Skin,
             Some("argon"),
@@ -275,6 +290,59 @@ mod tests {
             t,
             MenuBackgroundTarget::Default {
                 texture: "Intro/Welcome/menu-background".into(),
+            }
+        );
+
+        // Skin + custom skin -> SkinBackground
+        let t = MenuBackgroundTarget::resolve(
+            BackgroundSource::Skin,
+            Some("MySkin"),
+            false,
+            Some((3, "bg.jpg")),
+            0,
+            false,
+        );
+        assert_eq!(
+            t,
+            MenuBackgroundTarget::Skin {
+                skin_key: "MySkin".into(),
+                fallback_texture: "Menu/menu-background-1".into(),
+            }
+        );
+
+        // Beatmap -> BeatmapBackground
+        let t = MenuBackgroundTarget::resolve(
+            BackgroundSource::Beatmap,
+            Some("MySkin"),
+            false,
+            Some((3, "bg.jpg")),
+            0,
+            false,
+        );
+        assert_eq!(
+            t,
+            MenuBackgroundTarget::Beatmap {
+                set: 3,
+                file: "bg.jpg".into(),
+                fallback_texture: "Menu/menu-background-1".into(),
+            }
+        );
+
+        // BeatmapWithStoryboard (no storyboard support) -> BeatmapBackground
+        let t = MenuBackgroundTarget::resolve(
+            BackgroundSource::BeatmapWithStoryboard,
+            Some("MySkin"),
+            false,
+            Some((4, "bg2.png")),
+            1,
+            false,
+        );
+        assert_eq!(
+            t,
+            MenuBackgroundTarget::Beatmap {
+                set: 4,
+                file: "bg2.png".into(),
+                fallback_texture: "Menu/menu-background-2".into(),
             }
         );
     }

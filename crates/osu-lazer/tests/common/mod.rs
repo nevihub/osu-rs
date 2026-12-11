@@ -40,15 +40,15 @@ pub fn run(py: &str, args: &[&Path]) -> Result<String, String> {
     if out.status.success() { Ok(text) } else { Err(text) }
 }
 
-/// The golden JSON at `path`, or `None` (after `skipped!`) when it cannot be read.
+/// The golden JSON at `path`, or `None` (after `skipped!`) when it is missing. A golden that exists but
+/// cannot be read or parsed panics, so a damaged file never passes as skipped.
 pub fn golden_json(path: &Path) -> Option<serde_json::Value> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Some(serde_json::from_str(&text).expect("golden json")),
-        Err(_) => {
-            skipped!("no golden {}", path.display());
-            None
-        }
+    if !path.exists() {
+        skipped!("no golden {}", path.display());
+        return None;
     }
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    Some(serde_json::from_str(&text).expect("golden json"))
 }
 
 /// The golden JSON at `path`, or `None` silently when it cannot be read (the caller says so itself).
