@@ -48,7 +48,7 @@ const PINK: Color = [0.933, 0.463, 0.565, 1.0];
 const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
 const GREY: Color = [0.62, 0.62, 0.62, 1.0];
 const HEADING_BLUE: Color = [0.361, 0.843, 0.988, 1.0];
-const BUTTON: Color = [0.055, 0.475, 0.604, 1.0];
+const BUTTON: Color = [0.055, 0.518, 0.647, 1.0];
 const BUTTON_HOT: Color = [0.1, 0.6, 0.75, 1.0];
 const BACK_PINK: Color = [0.933, 0.2, 0.6, 1.0];
 
@@ -1029,8 +1029,11 @@ impl Options {
                 let btn_over = hot[0] >= BTN_L && hot[0] < BTN_R && hot[1] >= it.y + 14.0 && hot[1] < it.y + 54.0;
                 let c = if waiting { BACK_PINK } else if btn_over { BUTTON_HOT } else { BUTTON };
                 scene.pill([left + (BTN_L + BTN_R) / 2.0 * k, (top + bh / 2.0) * k], [(BTN_R - BTN_L) * k, bh * k], 0.0, 2.0 * k, c, 1.0 * k, [0.0, 0.0, 0.0, 0.25], 0.0, 0.0, Blend::Alpha);
-                // A lighter lower half stands in for stable's vertical gradient (shortcut: two flat bands).
-                scene.rect([left + (BTN_L + 1.0) * k, (top + bh / 2.0) * k], [(BTN_R - BTN_L - 2.0) * k, (bh / 2.0 - 1.0) * k], [1.0, 1.0, 1.0, if waiting { 0.0 } else { 0.07 }]);
+                // Stable's top gradient (captures + skin `button-middle`): 0.84 of the flat colour rising to flat over 16 px to the flat rgb8(14,132,165) (`.assets/stable-options` 02, 03, 08); hover unmeasured.
+                for i in 0..if waiting { 0 } else { 16u32 } {
+                    let f = 0.84 + 0.16 * i as f32 / 15.0;
+                    scene.rect([left + (BTN_L + 1.0) * k, (top + i as f32) * k], [(BTN_R - BTN_L - 2.0) * k, k], [c[0] * f, c[1] * f, c[2] * f, 1.0]);
+                }
                 let text = match it.field {
                     Field::KeyLeft | Field::KeyRight if waiting => format!("{}: press a key", it.label),
                     Field::KeyLeft => format!("{}: {}", it.label, set.key_left.label),

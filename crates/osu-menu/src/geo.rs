@@ -57,7 +57,13 @@ pub struct Geo {
 pub mod m {
     pub const LIST_TOP: f32 = 115.0;
     pub const LIST_BOTTOM: f32 = 955.0;
-    pub const FOCUS_Y: f32 = 505.0;
+    /// Window y of the line the selected row is scrolled to (its slot centre). Measured against the captures
+    /// 02-b and 03: their selected panels' detected centres are 494.5 and 515, the reveal offset (`menu.rs`)
+    /// puts the slot centres 10 px either side of the focus line, and the panel picture's colour-run centre
+    /// sits about 5.5 px above the slot centre in both pictures, so the focus line is 494.5 + 10 + 5.5 = 510
+    /// and 515 - 10 + 5.5 = 510.5, not the 505 the detected centres alone suggest. At 505 the whole list sat
+    /// 5-6 px above stable in both captures.
+    pub const FOCUS_Y: f32 = 511.0;
     pub const PITCH: f32 = 130.4;
     pub const PANEL_H: f32 = 120.0;
     /// Left edge of the selected panel.

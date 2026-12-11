@@ -7,7 +7,7 @@
 //! | what | value | from |
 //! |---|---|---|
 //! | panel pitch / body height | 130.4 / 120 px | tops of six panels in 03 |
-//! | selected panel left, centre | x 1058, y ~505 | 03, 02-b |
+//! | selected panel left, slot centre | x 1058, y 511 (see `geo::m::FOCUS_Y`) | 03, 02-b |
 //! | panel picture scale | 0.97 of the base scale | body rows 15..190 of the @2x picture = 120 px |
 //! | text in a panel | Light 22 title, Regular 16 artist, Bold 16 difficulty | width fits with the hdmx advances |
 //! | info block | Light 25 title, Regular 17, Bold 16, Regular 16, Regular 11 | same |
