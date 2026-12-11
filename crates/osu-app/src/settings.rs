@@ -109,6 +109,22 @@ impl DisplayMode {
     fn from_name(s: &str) -> Option<Self> {
         Self::CHOICES.into_iter().find(|m| m.name().eq_ignore_ascii_case(s))
     }
+
+    fn bits(self) -> u8 {
+        match self {
+            DisplayMode::Windowed => 0,
+            DisplayMode::Borderless => 1,
+            DisplayMode::Fullscreen => 2,
+        }
+    }
+
+    fn from_bits(b: u8) -> Self {
+        match b {
+            0 => DisplayMode::Windowed,
+            1 => DisplayMode::Borderless,
+            _ => DisplayMode::Fullscreen,
+        }
+    }
 }
 
 /// Where the screens, HUD and transitions come from (docs/LAZER-PORT.md, "Three separate choices").
@@ -1248,6 +1264,9 @@ static FRAME_LIMIT: AtomicU64 = AtomicU64::new(FRAME_LIMIT_UNLIMITED);
 /// mode (index) and the cursor sensitivity (f64 bits).
 static RAW_INPUT: AtomicBool = AtomicBool::new(true);
 static DISABLE_WIN_KEY: AtomicBool = AtomicBool::new(true);
+/// `display` as bits (0 Windowed, 1 Borderless, 2 Fullscreen, the `Settings::default`): read on every raw
+/// mouse report while confining the cursor, so it must not copy the whole settings to be read.
+static DISPLAY_MODE: AtomicU8 = AtomicU8::new(2);
 static CONFINE_MOUSE: AtomicU32 = AtomicU32::new(1);
 static SENSITIVITY: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000);
 
@@ -1306,6 +1325,7 @@ fn publish(s: &Settings) {
     FRAME_LIMIT.store(s.frame_limit.bits(), Ordering::Relaxed);
     RAW_INPUT.store(s.raw_input, Ordering::Relaxed);
     DISABLE_WIN_KEY.store(s.disable_win_key, Ordering::Relaxed);
+    DISPLAY_MODE.store(s.display.bits(), Ordering::Relaxed);
     CONFINE_MOUSE.store(u32::from(s.confine_mouse.min(2)), Ordering::Relaxed);
     SENSITIVITY.store(s.sensitivity.clamp(0.1, 10.0).to_bits(), Ordering::Relaxed);
     SAMPLE_VOLUME.store(s.sample.to_bits(), Ordering::Relaxed);
@@ -1548,6 +1568,13 @@ pub fn raw_input() -> bool {
 pub fn disable_win_key() -> bool {
     let _ = cell();
     DISABLE_WIN_KEY.load(Ordering::Relaxed)
+}
+
+/// The display mode now. Starts the settings (file read) on the first call; lock-free after that, for the
+/// per-report cursor-confinement read.
+pub fn display_mode() -> DisplayMode {
+    let _ = cell();
+    DisplayMode::from_bits(DISPLAY_MODE.load(Ordering::Relaxed))
 }
 
 /// The confine-mouse mode index now: Never 0, DuringGameplay 1, Always 2 (lazer: `OsuSetting.ConfineMouseMode`).
@@ -1898,6 +1925,23 @@ mod tests {
         assert_eq!((back.presentation, back.controls), (Presentation::Stable, Controls::Stable));
         assert_eq!(Presentation::from_bits(Presentation::Stable.bits()), Presentation::Stable);
         assert_eq!(Controls::from_bits(0), Controls::Lazer);
+    }
+
+    /// The lock-free display-mode read (per raw mouse report) follows a live change at once, with no
+    /// settings copy: the atomic published by `update_live` is what `display_mode` reads.
+    #[test]
+    fn display_mode_read_follows_a_live_change() {
+        let saved = current().display;
+        assert_eq!(display_mode(), saved);
+        update_live(|s| s.display = DisplayMode::Windowed);
+        assert_eq!(display_mode(), DisplayMode::Windowed);
+        update_live(|s| s.display = DisplayMode::Borderless);
+        assert_eq!(display_mode(), DisplayMode::Borderless);
+        update_live(|s| s.display = saved);
+        assert_eq!(display_mode(), saved);
+        for mode in DisplayMode::CHOICES {
+            assert_eq!(DisplayMode::from_bits(mode.bits()), mode);
+        }
     }
 
     #[test]

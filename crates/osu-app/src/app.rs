@@ -1153,6 +1153,7 @@ impl App {
         self.score_saved = false;
         self.new_best = false;
         self.screen = PlayPhase::Play;
+        self.restore_sweep_audio(); // a retry during the stable fail sweep gives its rate and pitch mode back
         self.fail_at = None;
         // lazer: a retry makes a new `Player`, whose pause cooldown starts unset
         self.last_pause_at = None;
@@ -1161,7 +1162,6 @@ impl App {
         self.resume_cursor = None;
         self.resume_left_down_balance = 0;
         self.resume_left_down_at = None;
-        self.fail_pitch_restore = None;
         self.pf.fail_alpha = 1.0;
         if let Some(f) = self.lazer_field.as_mut() {
             f.restart();
@@ -1216,7 +1216,7 @@ impl App {
 
     /// Jumps the play to map time `t`: the music, the judge (objects before `t` are not played), the sounds, the replay.
     fn seek_to(&mut self, t: f64) {
-        let t = t.max(self.lead_in);
+        let t = t.max(self.lead_in).min(self.pf.end_ms()); // within the map, like the replay arrow-key seek: no jumping past the last notes
         self.drain_input();
         self.audio_seek(self.offsets.audio_time(t, self.rate));
         self.judge.seek(t);
@@ -1486,9 +1486,9 @@ impl App {
         self.mods = mods;
         self.trail.clear();
         self.result_shown = false;
+        self.restore_sweep_audio();
         self.fail_at = None;
         self.fail_started = None;
-        self.fail_pitch_restore = None;
     }
 
     fn practice_view(&self) -> PracticeView {

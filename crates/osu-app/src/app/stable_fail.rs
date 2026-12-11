@@ -49,6 +49,18 @@ impl App {
         }
     }
 
+    /// Gives back what the fail sweep took: the play's own rate and the pitch mode it switched away from.
+    /// The sweep's end calls this; so does a retry (or a rebuilt map) while the sweep is still running,
+    /// which must not start the new attempt at the swept-down rate in the switched pitch mode.
+    pub(super) fn restore_sweep_audio(&mut self) {
+        if self.fail_started.is_some() {
+            self.audio.set_rate(self.rate);
+        }
+        if let Some(mode) = self.fail_pitch_restore.take() {
+            let _ = self.audio.set_speed_mode(mode);
+        }
+    }
+
     /// Stable presentation: the fail slowdown is running (the play failed, the fail screen has not shown yet).
     pub(super) fn stable_fail_sweeping(&self) -> bool {
         !self.lazer_results() && self.fail_at.is_some() && self.screen == PlayPhase::Play && self.fail_started.is_some()
@@ -70,10 +82,7 @@ impl App {
             return;
         }
         self.audio.pause();
-        self.audio.set_rate(self.rate);
-        if let Some(mode) = self.fail_pitch_restore.take() {
-            let _ = self.audio.set_speed_mode(mode);
-        }
+        self.restore_sweep_audio();
         // Leaving focused relative play for the fail screen, as the lazer fail does at its start.
         self.hand_off_relative_cursor();
         self.sens.cursor.reset();

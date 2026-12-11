@@ -151,7 +151,7 @@ impl App {
         crate::input_modes::confine_grab_wanted(
             crate::input_modes::OsuConfineMouseMode::from_index(crate::settings::confine_mouse_mode()),
             state,
-            crate::settings::current().display,
+            crate::settings::display_mode(),
             true,
         )
     }

@@ -1532,3 +1532,72 @@ fn a_new_play_seeds_its_cursor_at_the_carried_over_pointer_not_the_centre() {
     assert_eq!(app.input.cursor, want, "the cursor starts where the mouse is, carried over from song select");
     assert!(app.input.mouse_seen);
 }
+
+/// One circle at 10 s, for the seek and held-key tests below.
+const ONE_CIRCLE_AT_10S: &[u8] = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
+
+/// Retrying while the stable fail run-down is sweeping must give the new attempt its rate and pitch
+/// mode back, not the swept-down ones (the sweep switches both every frame while it runs).
+#[test]
+fn retry_during_the_stable_fail_sweep_restores_the_play_rate_and_pitch_mode() {
+    let (mut app, dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.practice_entry.holding = false;
+    app.rate = 1.25;
+    app.pitch_kept = true;
+    app.audio.set_rate(app.rate);
+    assert_eq!(app.audio.speed_mode(), SpeedMode::PreservePitch);
+    app.fail_at = Some(9_000.0);
+    app.start_stable_fail_sweep();
+    // Half-way through the run-down: the rate is swept down and pitch-keeping is off.
+    app.audio.set_rate(app.rate * 0.5);
+    assert_eq!(app.audio.speed_mode(), SpeedMode::Resample);
+    app.restart(true);
+    app.audio.play();
+    assert_eq!(app.audio.speed_mode(), SpeedMode::PreservePitch, "the pitch mode the sweep took comes back at the retry");
+    // The engine has no rate getter: the fake device steps 10 ms of fake time a step (480 frames at
+    // 48 kHz), so the clock's advance per step is the rate in force.
+    let mut dev = dev.downcast::<osu_audio::FakeAudioDevice>().expect("the harness device");
+    let at_one = app.clock.now_ms();
+    for _ in 0..20 {
+        dev.step();
+    }
+    let streamed_rate = (app.clock.now_ms() - at_one) / 200.0;
+    assert!((streamed_rate - app.rate).abs() < 0.05, "the rate the sweep ran down to ({streamed_rate}) comes back at the retry ({})", app.rate);
+    assert_eq!(app.fail_pitch_restore, None);
+}
+
+/// The practice seek-forward key near the end of a map must land at the end, not jump past the last
+/// notes (the replay arrow-key path already clamps to the end; the practice path must too).
+#[test]
+fn practice_seek_forward_near_the_end_lands_at_the_end_not_past_it() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    let end = app.pf.end_ms();
+    app.seek_to(end - 1000.0);
+    app.seek_by(5_000.0);
+    let landed = app.map_time();
+    assert!(landed < end + 500.0 && landed > end - 500.0, "seek +5 s from end-1 s must land at the end ({end}), landed {landed}");
+    assert_eq!(app.screen, PlayPhase::Play);
+    assert!(!app.result_shown, "landing at the end must not finish the play at once");
+    assert!(results_due_after(true, false, false, end + crate::screens::RESULTS_OPEN_MS, end, app.rate, crate::screens::RESULTS_OPEN_MS), "the normal finish opens after the results delay past the end");
+}
+
+/// A hit key held through a seek must not hit what the seek lands on: lazer carries only releases over
+/// a restart (`PassThroughInputManager.syncReleasedInputs`), and the press after a release hits again.
+#[test]
+fn a_key_held_through_a_seek_does_not_hit_and_a_fresh_press_does() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.practice_entry.holding = false;
+    app.input.mouse_seen = true;
+    app.input.cursor = [256.0, 192.0];
+    app.input.z = true;
+    app.feeder.frame(app.judge.as_mut(), &app.input, 9_000.0);
+    app.seek_to(10_000.0);
+    app.feeder.frame(app.judge.as_mut(), &app.input, 10_000.0);
+    assert!(app.judge.result(0).is_none(), "a key held through the seek must not hit the circle under the cursor");
+    app.feed_events(&[
+        TimedInput { time_ms: 10_010.0, kind: InputKind::Button { button: Button::Z, down: false }, stamp_qpc: 0 },
+        TimedInput { time_ms: 10_020.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 },
+    ]);
+    let r = app.judge.result(0).expect("the fresh press hits the circle");
+    assert!(!r.skipped && r.kind != crate::skin::Judgement::Miss, "a fresh press after the release hits, got {:?}", r.kind);
+}
