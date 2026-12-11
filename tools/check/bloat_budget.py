@@ -7,7 +7,10 @@ Measures (each exits 1 when over its budget):
   unused_deps          dependencies no code uses (cargo machete; skipped with a note when it is not installed)
   big_files            source files over 2,500 lines
   own_lines.<crate>    lines of each crate's src files that carry no `// lazer:` marker (our own code; ported code grows with
-                       lazer and is not budgeted)
+                       lazer and is not budgeted) and no `// stable:` marker
+  stable_lines.<crate> lines of each crate's src files that carry a `// stable:` marker and no `// lazer:` one: the stable
+                       look, matched to the owner's captures because stable has no source to port; budgeted apart so
+                       the stable look's growth does not eat the budget of our own lazer-side code
   shortcuts            `shortcut:` notes
 
 Usage:
@@ -61,7 +64,7 @@ def measure():
         if n > BIG:
             big.append((f.relative_to(ROOT).as_posix(), n))
         if "// lazer:" not in text:
-            key = f"own_lines.{crate}"
+            key = f"{'stable_lines' if '// stable:' in text else 'own_lines'}.{crate}"
             out[key] = out.get(key, 0) + n
     out["big_files"] = len(big)
     out["shortcuts"] = sum(

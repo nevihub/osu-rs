@@ -16,6 +16,7 @@
 //! linearly by about 2.5 % over each beat and snaps back; a hovered bar turns pink without growing. The startup
 //! hold still has no measurement (the recording starts long after launch, so no launch is captured):
 //! `shortcut:` hold 1500 ms, upgrade when a launch capture exists.
+// stable: matched to the owner's stable captures (stable has no source to port); counted in stable_lines, tools/check/bloat_budget.py
 
 use crate::screens::{Rect, View};
 use crate::ui_assets::{UiAssets, W};

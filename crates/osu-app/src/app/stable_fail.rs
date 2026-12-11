@@ -1,5 +1,6 @@
 //! Stable's fail (Presentation=Stable): the music and the objects run down over about a second before the fail
 //! screen opens. Measured from the owner's stable recordings, `docs/research/stable-fail-resume-timings.md`.
+// stable: matched to the owner's stable captures (stable has no source to port); counted in stable_lines, tools/check/bloat_budget.py
 use super::*;
 
 /// Stable fail: how long the music and the objects run down before the fail screen appears.

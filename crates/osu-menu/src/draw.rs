@@ -11,6 +11,7 @@
 //! | panel picture scale | 0.97 of the base scale | body rows 15..190 of the @2x picture = 120 px |
 //! | text in a panel | Light 22 title, Regular 16 artist, Bold 16 difficulty | width fits with the hdmx advances |
 //! | info block | Light 25 title, Regular 17, Bold 16, Regular 16, Regular 11 | same |
+// stable: matched to the owner's stable captures (stable has no source to port); counted in stable_lines, tools/check/bloat_budget.py
 
 use crate::geo::{Geo, Lay, Rect, Row};
 use crate::colour::star_colour;

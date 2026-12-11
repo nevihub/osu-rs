@@ -32,6 +32,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 
 - **Oracle is the truth.** A rule matches lazer once a test compares it to an oracle file in `reference/golden`. Golden files change only by re-running the oracle. When a test disagrees with a golden file, the Rust code is what changes.
 - **Port from source.** Read the lazer code in `reference/upstream/osu` and mark ported logic with `// lazer: <file> <Class.Method>`. Use `f32` where lazer uses `float` and `f64` where it uses `double`, so results match to the last digits.
+- **Stable look.** A file that only draws the stable look (Presentation=Stable) carries one `// stable: <captures it matches>` line under its module doc; the bloat check counts it in `stable_lines.<crate>`, not `own_lines`.
 - **Unfinished work fails loudly.** Use `todo!("what is missing")` or return an error, and list it in your report. Every function either does the real thing or stops the program.
 - **Time is audio time.** Rules take times as `f64` milliseconds. Results are the same at any frame rate.
 - **Measure, then optimize.** A speed claim comes with the number and the command that produced it.

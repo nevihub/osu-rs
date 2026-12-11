@@ -11,6 +11,7 @@
 //!
 //! The panel changes [`crate::settings`] live; the window owner applies the change (see `game`). A row says in grey
 //! what an option needs to take effect when it is not immediate.
+// stable: matched to the owner's stable captures (stable has no source to port); counted in stable_lines, tools/check/bloat_budget.py
 
 use crate::settings::{self, Controls, DisplayMode, Presentation, FrameLimit, Settings};
 use crate::ui_assets::{self, Aller, W};

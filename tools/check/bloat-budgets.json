@@ -1,23 +1,25 @@
 {
-  "_note": "Set 2026-12-07 from bash tools/check/bloat-budget.sh --calibrate: counts at their current value, sizes +5 %, own lines +5 % and 50. Raise one only with a reason in the commit message. Lowered 2026-12-10 after the bloat trim (osu-app, audio, lazer, menu, skin, ui) to the new counts plus a small margin. Lowered again 2026-12-10 after sharing the changelog/notification panel code (osu-app and osu-update at their new counts plus 20). A limit lowered after a trim is not raised again within 7 days: a feature that needs the room shares or moves code first, and a raise names the lines it could not move (2026-12-10: osu-app went 11950 -> 12450 -> 12110 -> 12162 within four hours of the trim).",
+  "_note": "Set 2026-12-07 from bash tools/check/bloat-budget.sh --calibrate: counts at their current value, sizes +5 %, own lines +5 % and 50. Raise one only with a reason in the commit message. Lowered 2026-12-10 after the bloat trim (osu-app, audio, lazer, menu, skin, ui) to the new counts plus a small margin. Lowered again 2026-12-10 after sharing the changelog/notification panel code (osu-app and osu-update at their new counts plus 20). A limit lowered after a trim is not raised again within 7 days: a feature that needs the room shares or moves code first, and a raise names the lines it could not move (2026-12-10: osu-app went 11950 -> 12450 -> 12110 -> 12162 within four hours of the trim). 2026-12-11 (user decision): stable-look files carry a `// stable:` marker and count in stable_lines.<crate> instead of own_lines, because stable has no source to port and every stable line otherwise ate the own-code budget; own_lines lowered to the new counts plus about 50, stable_lines set with room for the stable push (osu-app 1878 -> 2700, osu-menu 805 -> 1000).",
   "budgets": {
-    "exe_mb": 20.5,
-    "deps_total": 388,
-    "deps_duplicated": 6,
-    "unused_deps": 0,
     "big_files": 3,
-    "shortcuts": 261,
-    "own_lines.osu-app": 12410,
+    "deps_duplicated": 6,
+    "deps_total": 388,
+    "exe_mb": 20.5,
+    "own_lines.osu-app": 10580,
     "own_lines.osu-audio": 8600,
     "own_lines.osu-core": 376,
     "own_lines.osu-judge": 73,
     "own_lines.osu-lazer": 7300,
     "own_lines.osu-library": 2377,
-    "own_lines.osu-menu": 4250,
+    "own_lines.osu-menu": 3450,
     "own_lines.osu-render": 5040,
     "own_lines.osu-skin": 2150,
     "own_lines.osu-stretch": 870,
     "own_lines.osu-ui": 6720,
-    "own_lines.osu-update": 876
+    "own_lines.osu-update": 876,
+    "shortcuts": 261,
+    "stable_lines.osu-app": 2700,
+    "stable_lines.osu-menu": 1000,
+    "unused_deps": 0
   }
 }
