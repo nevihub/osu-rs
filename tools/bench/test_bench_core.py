@@ -79,6 +79,81 @@ class WindowMode(unittest.TestCase):
         self.assertTrue(core.check_window_mode("borderless", "Composed: Flip", [1920, 1080], [1920, 1080])[0])
 
 
+class ResultsMerge(unittest.TestCase):
+    """The 2026-12-11 stale date: a file finished 2026-12-11 printed 'Run date 2026-12-08' because the merge kept the
+    old top-level date. The date now comes from the scenarios in the merged file."""
+
+    def fresh(self, date, sc_id="exclusive-unlimited", finished=None):
+        return {"schema": 1, "date": date, "finished": finished or f"{date}T01:00:00", "scenarios": [{"id": sc_id}]}
+
+    def test_replacing_the_only_scenario_takes_the_new_date(self):
+        old = self.fresh("2026-12-08")
+        merged = core.merge_results(old, self.fresh("2026-12-11"))
+        self.assertEqual(merged["date"], "2026-12-11")
+        self.assertEqual(merged["finished"], "2026-12-11T01:00:00")
+        self.assertEqual([s["id"] for s in merged["scenarios"]], ["exclusive-unlimited"])
+        self.assertEqual(merged["scenarios"][0]["date"], "2026-12-11")
+
+    def test_kept_legacy_scenarios_span_to_the_old_date(self):
+        old = {"date": "2026-12-08", "finished": "2026-12-08T02:00:00",
+               "scenarios": [{"id": "exclusive-unlimited"}, {"id": "borderless-unlimited"}]}
+        merged = core.merge_results(old, self.fresh("2026-12-11"))
+        self.assertEqual(merged["date"], "2026-12-08 to 2026-12-11")
+        self.assertEqual([s["id"] for s in merged["scenarios"]], ["borderless-unlimited", "exclusive-unlimited"])
+
+    def test_same_day_merge_stays_one_date_and_no_old_file_works(self):
+        merged = core.merge_results(self.fresh("2026-12-11", "a"), self.fresh("2026-12-11", "b"))
+        self.assertEqual(merged["date"], "2026-12-11")
+        self.assertEqual(core.merge_results(None, self.fresh("2026-12-11"))["date"], "2026-12-11")
+
+    def test_scenario_own_dates_span(self):
+        old = {"date": "2026-12-08", "scenarios": [{"id": "a", "date": "2026-12-10"}]}
+        merged = core.merge_results(old, self.fresh("2026-12-11", "b"))
+        self.assertEqual(merged["date"], "2026-12-10 to 2026-12-11")
+
+
+class LazerExclusive(unittest.TestCase):
+    def test_lazer_composed_is_the_known_limitation_note(self):
+        ok, note = core.check_window_mode("exclusive", "Composed: Flip", [1920, 1080], [1920, 1080], client="lazer")
+        self.assertFalse(ok)
+        self.assertTrue(core.is_no_exclusive_note(note))
+        self.assertIn("no exclusive mode on this renderer", note)
+
+    def test_other_clients_composed_is_still_a_failure(self):
+        ok, note = core.check_window_mode("exclusive", "Composed: Flip", [1920, 1080], [1920, 1080], client="osu-rs")
+        self.assertFalse(ok)
+        self.assertFalse(core.is_no_exclusive_note(note))
+
+    def test_lazer_non_composed_passes(self):
+        self.assertTrue(core.check_window_mode("exclusive", "Hardware: Legacy Flip", [1920, 1080], [1920, 1080], client="lazer")[0])
+
+
+class LaunchDiagnosisText(unittest.TestCase):
+    def state(self, **kw):
+        s = {"foreground_pid": 999, "foreground_exe": "explorer.exe", "foreground_title": "Desktop",
+             "foreground_rect": [0, 0, 1920, 1080], "desktop": [1920, 1080], "client_pids": [4242], "windows": []}
+        s.update(kw)
+        return s
+
+    def test_no_window(self):
+        self.assertIn("no client window yet", core.launch_diagnosis(self.state()))
+
+    def test_window_but_not_foreground(self):
+        txt = core.launch_diagnosis(self.state(windows=[{"pid": 4242, "title": "osu!", "size": [1920, 1080]}]))
+        self.assertIn("not foreground", txt)
+        self.assertIn("explorer.exe", txt)
+
+    def test_foreground_but_too_small(self):
+        txt = core.launch_diagnosis(self.state(foreground_pid=4242, foreground_exe="osu!.exe",
+                                               windows=[{"pid": 4242, "title": "osu!", "size": [1366, 768]}]))
+        self.assertIn("no client window covers the desktop", txt)
+
+    def test_covering_and_foreground(self):
+        txt = core.launch_diagnosis(self.state(foreground_pid=4242,
+                                               windows=[{"pid": 4242, "title": "osu!", "size": [1920, 1080]}]))
+        self.assertIn("covers the desktop and is foreground", txt)
+
+
 class Launch(unittest.TestCase):
     def test_first_of_three_lit_samples(self):
         s = [(0.0, 0.0), (0.05, 0.9), (0.10, 0.1), (0.15, 0.85), (0.20, 0.9), (0.25, 0.95), (0.30, 0.9)]
@@ -177,6 +252,24 @@ class Chart(unittest.TestCase):
             self.assertEqual(sorted(names), ["bench-dark-narrow.svg", "bench-dark.svg", "bench-light-narrow.svg", "bench-light.svg"])
             for n in names:
                 ET.parse(os.path.join(d, n))
+
+    def test_run_date_spans_scenario_dates(self):
+        results = {"schema": 1, "date": "2026-12-08", "pc": {}, "scenarios": [
+            {"id": "a", "date": "2026-12-10"}, {"id": "b", "date": "2026-12-11"}]}
+        self.assertEqual(bench_chart.run_date(results), "2026-12-10 to 2026-12-11")
+        self.assertEqual(bench_chart.run_date({"date": "2026-12-08", "scenarios": [{"id": "a"}]}), "2026-12-08")
+
+    def test_no_exclusive_mode_is_a_caveat_not_incomplete(self):
+        note = "lazer: no exclusive mode on this renderer (asked for exclusive fullscreen but PresentMon saw 'Composed: Flip')"
+        sc = {"id": "exclusive-unlimited", "kind": "play", "window_mode": "exclusive", "cap": "unlimited",
+              "map_search": "gaster blaster", "seconds": 60, "settle_seconds": 5, "clients": ["lazer"],
+              "rounds_requested": 9, "runs": [], "complete": True, "incomplete_reasons": [],
+              "window_mode_notes": [note], "setup": {}, "summary": {}}
+        svg = bench_chart.render({"schema": 1, "date": "2026-12-11", "pc": {}, "scenarios": [sc]}, "light", "wide")
+        ET.fromstring(svg)
+        txt = " ".join("".join(t.itertext()) for t in ET.fromstring(svg).iter("{http://www.w3.org/2000/svg}text"))
+        self.assertIn("no exclusive mode on this renderer", txt)
+        self.assertNotIn("INCOMPLETE", txt)
 
     def test_no_data_says_not_measured(self):
         empty = {"schema": 1, "date": "2000-01-01", "pc": {}, "scenarios": []}

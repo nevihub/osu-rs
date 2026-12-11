@@ -52,10 +52,30 @@ def pick_scenario(results, wanted=None):
             if s["id"] == wanted:
                 return s
         raise SystemExit(f"no play scenario '{wanted}' in the results (have: {', '.join(s['id'] for s in play) or 'none'})")
-    for s in play:
-        if s.get("complete"):
+    complete = [s for s in play if s.get("complete")]
+    for s in complete:
+        if not s.get("window_mode_notes"):
             return s
+    if complete:
+        return complete[0]
     return play[0] if play else None
+
+
+def _iso_date(value):
+    return value[:10] if isinstance(value, str) and len(value) >= 10 and value[4] == "-" and value[7] == "-" \
+        and value[:4].isdigit() and value[5:7].isdigit() and value[8:10].isdigit() else None
+
+
+def run_date(results):
+    """The footer date: the span of the scenarios' own dates when every scenario carries one (a merged file can hold
+    scenarios from different days), else the file's top-level date (which run_bench.merge_results keeps correct for new
+    files)."""
+    scenarios = results.get("scenarios", [])
+    dates = [_iso_date(s.get("date")) or _iso_date(s.get("finished")) for s in scenarios]
+    if scenarios and all(dates):
+        uniq = sorted(set(dates))
+        return uniq[0] if len(uniq) == 1 else f"{uniq[0]} to {uniq[-1]}"
+    return results.get("date", "unknown")
 
 
 def launch_scenario(results, kind):
@@ -125,6 +145,8 @@ def scenario_line(sc):
     else:
         head += f", {sc.get('seconds')} s window after {sc.get('settle_seconds')} s settle"
     head += f", rounds {rounds}, order rotated each round, " + ("complete" if sc.get("complete") else "INCOMPLETE (" + "; ".join(sc.get("incomplete_reasons") or ["?"]) + ")")
+    for note in sc.get("window_mode_notes") or []:
+        head += f", {note}"
     bits = []
     for c, setup in (sc.get("setup") or {}).items():
         exe = setup.get("exe", {})
@@ -141,7 +163,7 @@ def footer_lines(results, play):
     lines = []
     if results.get("sample"):
         lines.append("SAMPLE DATA: made-up numbers to test the chart script, not a measurement of any client.")
-    lines.append(f"Run date {results.get('date', 'unknown')}. PC: {cpu}, {pc.get('gpu_driver', 'unknown GPU')}, {pc.get('ram_gb', '?')} GB RAM, "
+    lines.append(f"Run date {run_date(results)}. PC: {cpu}, {pc.get('gpu_driver', 'unknown GPU')}, {pc.get('ram_gb', '?')} GB RAM, "
                  f"{pc.get('os', 'unknown OS')}, {desktop[0]}x{desktop[1]} at {pc.get('refresh_hz', '?')} Hz. "
                  f"Frames from {results.get('presentmon', 'PresentMon')}.")
     for sc in results.get("scenarios", []):
@@ -192,11 +214,15 @@ def render(results, theme, layout, scenario=None):
         notes.append(f"Gameplay bars: {play['id']} ({play.get('window_mode')}, cap {play.get('cap')}).")
         if not play.get("complete"):
             notes.append("INCOMPLETE: " + "; ".join(play.get("incomplete_reasons") or ["a client did not finish"]))
+        # known limitation kept with its runs (lazer exclusive on Automatic/D3D 11 stays composed): say it plainly
+        # instead of an INCOMPLETE line -- the scenario's rounds all ran, this client cannot do the requested mode
+        for note in play.get("window_mode_notes") or []:
+            notes.append(note)
     for sc in results.get("scenarios", []):
         if sc is not play and not sc.get("complete") and sc.get("kind") == "launch":
             notes.append(f"Launch scenario {sc['id']} INCOMPLETE: " + "; ".join(sc.get("incomplete_reasons") or []))
     for i, ln in enumerate(wrap(notes, 125 if wide else 62)):
-        bad = "INCOMPLETE" in ln or ln.startswith("No gameplay")
+        bad = "INCOMPLETE" in ln or "no exclusive mode" in ln or ln.startswith("No gameplay")
         parts.append(f'<text x="20" y="{y + 12}" font-size="12" font-weight="{600 if bad else 400}" fill="{t["warn"] if bad else t["muted"]}">{escape(ln)}</text>')
         y += 16
     y += 14

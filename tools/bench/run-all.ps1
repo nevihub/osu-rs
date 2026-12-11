@@ -203,6 +203,9 @@ foreach ($r in $ran) {
     $line = '{0,-22} {1,-18} {2,6} min' -f $r.Id, $status, $r.Minutes
     if ($r.Note) { $line += "  [$($r.Note)]" }
     $lines += $line
+    if ($sc -and $sc.window_mode_notes) {
+        foreach ($why in @($sc.window_mode_notes)) { $lines += '    - ' + ([string]$why).Substring(0, [math]::Min(150, ([string]$why).Length)) }
+    }
     if ($status -ne 'complete') {
         $bad += $r.Id
         $reasons = if ($sc -and $sc.incomplete_reasons) { @($sc.incomplete_reasons) } else { @('see ' + $log) }

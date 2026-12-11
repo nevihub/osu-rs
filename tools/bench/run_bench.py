@@ -695,7 +695,7 @@ def run_one(name, args, sc, run_dir, idx):
     stats = analyse_presents(csv_path, t0, t1, refresh_hz=args._pc.get("refresh_hz"))
     res.update(stats)
     res["resolution"] = {"window": (res.get("window_at_end") or {}).get("size"), "desktop": list(desktop_size())}
-    ok, note = core.check_window_mode(sc["window_mode"], stats.get("present_mode"), res["resolution"]["window"], res["resolution"]["desktop"])
+    ok, note = core.check_window_mode(sc["window_mode"], stats.get("present_mode"), res["resolution"]["window"], res["resolution"]["desktop"], client=name)
     res["window_mode_check"] = {"ok": ok, "note": note}
     if stats.get("first_present_qpc_s"):
         res["launch_to_first_present_s"] = stats["first_present_qpc_s"] - creation
@@ -732,6 +732,33 @@ def window_covers_desktop(client, share=0.9):
     return any(ww * wh >= share * dw * dh for _, _, (ww, wh), _ in client.windows())
 
 
+def launch_window_state(client):
+    """Snapshot for bench_core.launch_diagnosis: foreground pid/exe/title/rect, desktop size, the client's windows.
+    Every Win32 call is guarded: this is diagnostics on a failing path and must never mask the real failure."""
+    state = {"client_pids": sorted(client.pids()), "windows": []}
+    try:
+        state["desktop"] = list(desktop_size())
+    except Exception:
+        state["desktop"] = [0, 0]
+    try:
+        state["foreground_pid"] = foreground_pid()
+        hwnd = u32.GetForegroundWindow()
+        r = wintypes.RECT()
+        if hwnd and u32.GetWindowRect(hwnd, ctypes.byref(r)):
+            state["foreground_rect"] = [r.left, r.top, r.right, r.bottom]
+        buf = ctypes.create_unicode_buffer(256)
+        if hwnd and u32.GetWindowTextW(hwnd, buf, 256):
+            state["foreground_title"] = buf.value
+        state["foreground_exe"] = proctree.snapshot().get(state["foreground_pid"], (None, None))[1]
+    except Exception:
+        state.setdefault("foreground_pid", None)
+    try:
+        state["windows"] = [{"pid": pid, "title": title, "size": list(size)} for _, title, size, pid in client.windows()]
+    except Exception:
+        pass
+    return state
+
+
 def arm_menu_reader(client, marks):
     """Start reading osu-rs's stdout for the interactive-menu line. Called before the client is resumed, so a fast launch is
     timed when its line arrives and not when the harness got round to reading it."""
@@ -761,6 +788,8 @@ def run_launch(name, args, sc, run_dir, idx):
     marks = {}
     samples = []
     skipped_samples = 0
+    diag = None
+    last_diag = last_focus = 0.0
     try:
         piped = name == "osu-rs"
         # 1. PresentMon first, before the client exists (by exe name: there is no pid yet).
@@ -775,6 +804,7 @@ def run_launch(name, args, sc, run_dir, idx):
             arm_menu_reader(client, marks)
         # 4. Only now let the client run; its launch clock starts at this instant.
         client.resume()
+        log(f"{name}: started pid {client.pid}")
         creation = client.creation_perf()
         deadline = time.perf_counter() + args.startup_timeout
         while time.perf_counter() < deadline:
@@ -791,6 +821,23 @@ def run_launch(name, args, sc, run_dir, idx):
                         break
                 else:
                     skipped_samples += 1
+                    # LEAD (2026-12-11 warm launch, lazer 0 of 9): window_covers_desktop needs the client foreground, but
+                    # this path never called focus() -- gameplay does (drive), which is the one asymmetry between the
+                    # working borderless gameplay runs and the failing launch runs. Log the window state once a second
+                    # (foreground pid/exe/rect, desktop, client windows) so the next failure says which half failed, and
+                    # bring the client window forward the same way drive() does, throttled so sampling stays on time.
+                    now = time.perf_counter()
+                    if now - last_diag >= 1.0:
+                        last_diag = now
+                        state = launch_window_state(client)
+                        diag = core.launch_diagnosis(state)
+                        log(f"{name} launch: {diag}")
+                        wins = client.windows()
+                        if wins and state.get("foreground_pid") not in client.pids() and now - last_focus >= 2.0:
+                            last_focus = now
+                            hwnd = max(wins, key=lambda x: x[2][0] * x[2][1])[0]
+                            if focus(hwnd, client.pids()):
+                                log(f"{name} launch: brought the client window to the foreground")
                 time.sleep(0.05)
         if piped:
             if "menu" not in marks:
@@ -802,7 +849,8 @@ def run_launch(name, args, sc, run_dir, idx):
             t = core.first_stable_lit(samples)
             if t is None:
                 raise Skip("the client's window never showed a lit menu (pixel milestone) before the timeout"
-                           + ("" if samples else "; its window never covered the desktop"))
+                           + ("" if samples else "; its window never covered the desktop")
+                           + (f"; last launch state: {diag}" if diag else ""))
             res["launch_to_menu_s"] = t - creation
             res["milestone"] = "pixel: the client's window on top, then a dark sample, then 3 consecutive samples with >= 80 % of a 12x12 grid not near black"
             res["pixel_samples"] = len(samples)
@@ -1038,6 +1086,7 @@ def run_scenario(args, out, clients):
           "window_mode": "borderless" if args.scenario == "launch" else args.scenario, "cap": args.cap}
     orders = core.round_orders(clients, args.rounds)
     runs, failures, setup, mode_problems = [], [], {}, []
+    mode_notes = []  # known limitations kept with the run recorded, not failures (lazer exclusive: see bench_core.check_window_mode)
     gave_up = set()
     if sc["kind"] == "launch" and args.start == "warm":
         for name in clients:  # one unmeasured launch per client so the files are in the OS cache
@@ -1067,7 +1116,14 @@ def run_scenario(args, out, clients):
                 log(f"{name}: FAILED round {rnd}: {type(e).__name__}: {e}")
             else:
                 r["position_in_round"] = pos
-                if sc["kind"] == "play" and not r["window_mode_check"]["ok"]:
+                if sc["kind"] == "play" and not r["window_mode_check"]["ok"] and core.is_no_exclusive_note(r["window_mode_check"]["note"]):
+                    # lazer cannot reach exclusive flip on its Automatic/D3D 11 renderer (STRONG, framework source in
+                    # bench_core.check_window_mode): the run itself was good, only the requested mode is unavailable, so
+                    # keep the run and record the caveat on the scenario instead of failing every round as INCOMPLETE.
+                    runs.append(r)
+                    if r["window_mode_check"]["note"] not in mode_notes:
+                        mode_notes.append(r["window_mode_check"]["note"])
+                elif sc["kind"] == "play" and not r["window_mode_check"]["ok"]:
                     mode_problems.append((name, r["window_mode_check"]["note"]))
                     failures.append({"client": name, "round": rnd, "reason": r["window_mode_check"]["note"]})
                 else:
@@ -1083,7 +1139,7 @@ def run_scenario(args, out, clients):
             time.sleep(args.pause)
     mode_problems = sorted(set(mode_problems))
     fixed = {"window_mode": sc["window_mode"], "cap": sc["cap"], "map_search": args.map_search, "seconds": args.seconds,
-             "settle_seconds": args.settle, "presentmon_mode": args._pm.mode}
+             "settle_seconds": args.settle, "presentmon_mode": args._pm.mode, "window_mode_notes": mode_notes}
     if args._pm.mode == "off":
         mode_problems.append(("all", "PresentMon was off: this run checks the automation and holds no frame numbers"))
     if sc["kind"] == "launch":
@@ -1221,17 +1277,17 @@ def main():
                "pc": args._pc, "presentmon": pm_line[0] if pm_line else "?", "assets": assets, "external": {},
                "click_to_photon": NOT_MEASURED, "scenarios": [sc]}
     # a second scenario in the same folder is merged into one file: later runs add to the earlier results
+    # (bench_core.merge_results recomputes the top-level date from the scenarios in the file)
     prev = os.path.join(out, "bench-results.json")
+    old = None
     if os.path.isfile(prev):
         with open(prev) as f:
             old = json.load(f)
-        old["scenarios"] = [s for s in old.get("scenarios", []) if s["id"] != sc["id"]] + [sc]
-        old["finished"] = results["finished"]
-        if assets:
-            old["assets"] = assets
-        results = old
+    results = core.merge_results(old, results)
     path = write_results(out, results)
     print(f"\nscenario {sc['id']}: {'COMPLETE' if sc['complete'] else 'INCOMPLETE'}")
+    for r in sc.get("window_mode_notes") or []:
+        print(f"  note: {r}")
     for r in sc["incomplete_reasons"]:
         print(f"  - {r}")
     for c, m in sc["summary"].items():

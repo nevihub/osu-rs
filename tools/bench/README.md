@@ -22,10 +22,21 @@ chart script without starting a game.
   the client exe's SHA-256 and product version, the GPU and driver. The PC is recorded once: CPU, RAM, OS, power plan.
 - **Window mode is checked, not assumed.** Exclusive needs a non-composed present path; borderless needs a window the size
   of the desktop. PresentMon cannot tell exclusive fullscreen from a borderless window that got Independent Flip, so the
-  result records what it saw and the chart footer prints it. A run that misses the mode does not count.
-- **Nothing hides a gap.** A client that is skipped or fails in some round, or runs in the wrong mode, makes the scenario
-  `incomplete` (exit code 2, reasons in `incomplete_reasons`, stated under the chart legend and in its footer). A client
-  with two failures and no good run is not tried again that scenario. There is no summary file that leaves it out.
+  result records what it saw and the chart footer prints it. A run that misses the mode does not count. One exception,
+  recorded rather than hidden: lazer in `WindowMode=Fullscreen` with `Renderer=Automatic` cannot reach exclusive flip at
+  all — Automatic resolves to Direct3D 11 on Windows (osu-framework `GameHost.GetPreferredRenderersForCurrentPlatform`),
+  whose Veldrid swapchain is a windowed Win32 swapchain and nothing in the framework calls DXGI `SetFullscreenState`, so
+  SDL's exclusive display-mode switch leaves its presents `Composed: Flip` (2026-12-11: present-to-display 8.2 ms, the
+  same as its borderless runs). Such rounds ran fine, so they are kept, the scenario is not failed for them, and both say
+  "lazer: no exclusive mode on this renderer" (`window_mode_notes` in the results, printed by the chart and the summary).
+  `SizeFullscreen=9999x9999` is framework's own default sentinel for native size, not a harness error. Whether
+  `Renderer=OpenGL` (the legacy GL renderer, the only one with exclusive-capability detection in the framework) reaches a
+  flip on this PC is unproven — and forcing it could blind the GDI pixel guards used to drive lazer in a true exclusive
+  surface — so the harness does not force it; try it by hand in `framework.ini` for one short exclusive run to find out.
+- **Nothing hides a gap.** A client that is skipped or fails in some round, or runs in the wrong mode (other than the
+  lazer exclusive limitation above), makes the scenario `incomplete` (exit code 2, reasons in `incomplete_reasons`, stated
+  under the chart legend and in its footer). A client with two failures and no good run is not tried again that scenario.
+  There is no summary file that leaves it out.
 - **Median and spread.** Every metric is the median over the rounds with p25, p75, min and max and the round count.
 
 ## Run the benchmark
@@ -74,7 +85,10 @@ python tools/readme/bench_chart.py D:/bench-out/bench-results.json --assets asse
 
 `--out` defaults to a new temp folder (`--ab`/`--workload`: `%TEMP%\osu-rs-bench`), may be on any drive, and must not be inside the repo (one resolver, `run_bench.resolve_out`, for every entry point). Invocations with the same `--out` add their
 scenario to one `bench-results.json` (a rerun of a scenario replaces it); per-run folders hold the PresentMon CSV and
-`run.json`. `--cap vsync` runs the same scenarios with every client on vsync (the late-frame counts mean most there: with
+`run.json`. The file's top-level `date` is recomputed on every merge from the dates of the scenarios in it (each scenario
+is stamped with its invocation's date; legacy scenarios without one count as the old file's date), so a folder reused days
+later no longer prints the first run's date — it prints the span, e.g. `2026-12-08 to 2026-12-11`, or the single new date
+once every scenario has been rerun. `--cap vsync` runs the same scenarios with every client on vsync (the late-frame counts mean most there: with
 an unlimited cap most frames are never displayed); `run-all.ps1` does not run it (stable's frame limiter would need a manual change).
 `--clients osu-rs,stable` runs a subset, which is then not the three-client comparison. `--pm-check` records 3 s of PresentMon on
 a muted osu-rs by pid and by name. The sequence and its background are in `QUIET-PC-QUEUE.md`.
@@ -132,6 +146,8 @@ Gameplay scenarios, per run, over `--seconds` (default 60) of gameplay, starting
 | lazer, stable | They have no hook. Only while the client's own window (or a window of a process it started) is on top and about the size of the desktop, the screen is sampled about every 50 ms; the milestone is the first of three consecutive samples in which at least 80 % of a 12x12 point grid is not near black, after one dark sample (their intros are mostly black, their menus draw a background over the whole screen). A pixel milestone is up to one sample late and reads the first drawn menu, not a signed-in one. Checked on 2026-12-08 with `--shots` against real launches of both: the screenshot taken at the milestone shows the main menu (lazer 7.5 to 16.5 s, stable 12 to 26 s on a busy PC). The first version sampled the whole desktop from process creation, so the user's own desktop counted as "lit": every lazer and stable launch read 0.007 to 0.014 s. `--shots` adds `shot-launch-menu.png` to each launch folder. |
 
 Order of a launch: PresentMon starts first (by exe name, before the client exists), then the client is created suspended inside its job, then the stdout reader (osu-rs) is armed, and only then the client is resumed; the pixel sampler starts in the next statement. The launch clock starts at the resume, so a fast launch is not timed late by the harness's own set-up (the earlier version resumed the client first and read stdout and sampled pixels only after the capture was acknowledged).
+
+If the pixel milestone never fires, the log now says why once a second (`<client> launch: ...` lines: foreground pid/exe/title/rect, desktop size, the client's windows — which half of "on top and covering the desktop" failed), the timeout reason carries the last such line, and the harness brings the client window to the foreground the same way gameplay driving does (the launch path previously never focused the window at all, while `window_covers_desktop` requires the client to be foreground; found 2026-12-11, lazer warm launch 0 of 9 while the same borderless gameplay runs worked).
 
 `launch_to_first_present_s` (the resume to the first present PresentMon saw) is stored next to it for reference.
 Launch runs in borderless only: GDI cannot read an exclusive fullscreen surface. **Cold** needs `--cold-cmd`, a command

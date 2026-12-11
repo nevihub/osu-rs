@@ -92,13 +92,33 @@ def dominant(modes):
     return max(modes.items(), key=lambda kv: kv[1])[0]
 
 
-def check_window_mode(requested, present_mode, window_size, desktop):
+NO_EXCLUSIVE_PREFIX = "lazer: no exclusive mode on this renderer"
+
+
+def is_no_exclusive_note(note):
+    """True for the known-limitation note below (lazer asked for exclusive fullscreen, PresentMon saw it composed)."""
+    return isinstance(note, str) and note.startswith(NO_EXCLUSIVE_PREFIX)
+
+
+def check_window_mode(requested, present_mode, window_size, desktop, client=None):
     """(ok, note). PresentMon cannot tell exclusive fullscreen from an Independent Flip borderless window, so for
-    exclusive the check only rejects a composed present path; borderless must cover the desktop."""
+    exclusive the check only rejects a composed present path; borderless must cover the desktop.
+
+    lazer on Windows with Renderer=Automatic resolves to Direct3D 11 (osu-framework GameHost.GetPreferredRenderersForCurrentPlatform
+    puts Direct3D11 first on Windows): a Veldrid Win32 windowed swapchain (VeldridDevice creates it from the window handle), and
+    nothing in osu-framework ever calls DXGI SetFullscreenState -- SDL exclusive fullscreen only switches the display mode
+    (SDL3Window.Windowing UpdateWindowStateAndSize). Its presents therefore stay Composed: Flip even in WindowMode=Fullscreen,
+    as the 2026-12-11 run showed (present-to-display 8.2 ms, the same as its borderless runs, against osu-rs exclusive 0.3 ms).
+    That is a platform limitation of this renderer, not a failed run: the note says so and the caller keeps the run with the
+    caveat recorded (see run_bench.run_scenario). SizeFullscreen=9999x9999 in the ini is framework's own default sentinel for
+    "native size" (FrameworkConfigManager default, read in getBestFullscreenDisplayMode), so the harness must leave it alone."""
     if requested == "exclusive":
         if present_mode is None:
             return False, "no present mode in the measured window"
         if present_mode.lower().startswith("composed"):
+            if client == "lazer":
+                return False, (f"{NO_EXCLUSIVE_PREFIX} (asked for exclusive fullscreen but PresentMon saw '{present_mode}'; "
+                               "lazer with Renderer=Automatic/Direct3D 11 stays composed by the desktop)")
             return False, f"asked for exclusive fullscreen but PresentMon saw '{present_mode}' (composed by the desktop)"
         return True, f"present mode '{present_mode}'"
     if requested == "borderless":
@@ -199,6 +219,35 @@ def first_stable_lit(samples, fraction=0.8, need=3, dark=0.2):
     return None
 
 
+def launch_diagnosis(state, share=0.9):
+    """One-line classification of a launch window state, for the log and the timeout reason. `state` (gathered by
+    run_bench from Win32): {foreground_pid, foreground_exe, foreground_title, foreground_rect [l,t,r,b] or None,
+    desktop [w,h], client_pids [..], windows [{pid, title, size [w,h]}]}. The 2026-12-11 warm launch failed 0 of 9 with
+    only "its window never covered the desktop" -- this says which half of window_covers_desktop failed (not foreground,
+    or window smaller than the desktop), which process actually held the foreground, and what the client windows were."""
+    windows = state.get("windows") or []
+    desktop = state.get("desktop") or [0, 0]
+    dw, dh = desktop[0] or 0, desktop[1] or 0
+    fg_pid = state.get("foreground_pid")
+    fg = f"foreground pid {fg_pid}"
+    if state.get("foreground_exe"):
+        fg += f" ({state['foreground_exe']})"
+    if state.get("foreground_title"):
+        fg += f" title {state['foreground_title']!r}"
+    if state.get("foreground_rect"):
+        l, t, r, b = state["foreground_rect"]
+        fg += f" rect {r - l}x{b - t} at ({l},{t})"
+    wins = ", ".join(f"pid {w.get('pid')} {w.get('title')!r} {w['size'][0]}x{w['size'][1]}" for w in windows if w.get("size"))
+    base = f"{fg}; desktop {dw}x{dh}; client windows: {wins or 'none'}"
+    if not windows:
+        return f"no client window yet; {base}"
+    if fg_pid not in (state.get("client_pids") or []):
+        return f"client window exists but is not foreground; {base}"
+    if dw and dh and not any(w["size"][0] * w["size"][1] >= share * dw * dh for w in windows if w.get("size")):
+        return f"client is foreground but no client window covers the desktop; {base}"
+    return f"client window covers the desktop and is foreground; {base}"
+
+
 # ---------------------------------------------------------------------------------------------- completeness
 def scenario_status(clients, rounds_requested, runs, failures, mode_problems):
     """(complete, reasons). Complete means every client has a good run in every round and no run missed the requested
@@ -213,6 +262,72 @@ def scenario_status(clients, rounds_requested, runs, failures, mode_problems):
     for c, note in mode_problems:
         reasons.append(f"{c}: {note}")
     return (not reasons), reasons
+
+
+# ---------------------------------------------------------------------------------------------- results file merge / date
+def _iso_date(value):
+    """The YYYY-MM-DD head of an ISO date or datetime string, or None."""
+    if isinstance(value, str) and len(value) >= 10 and value[4] == "-" and value[7] == "-" and value[:4].isdigit() and value[5:7].isdigit() and value[8:10].isdigit():
+        return value[:10]
+    return None
+
+
+def date_span(dates):
+    """One date when all inputs agree, "first to last" when they span days, None when there is no usable date."""
+    uniq = sorted({d for d in dates if _iso_date(d)})
+    if not uniq:
+        return None
+    return uniq[0] if len(uniq) == 1 else f"{uniq[0]} to {uniq[-1]}"
+
+
+def _date_parts(value):
+    """The YYYY-MM-DD pieces of a stored date (a span "a to b" contributes both ends)."""
+    if not isinstance(value, str):
+        return []
+    return [p.strip() for p in value.split(" to ") if _iso_date(p)]
+
+
+def merge_results(old, new):
+    """Merge one scenario invocation's fresh results into the results file already in the --out folder (the whole merge,
+    pure so it can be tested). A rerun of a scenario replaces it; `finished` and `assets` come from the new invocation when
+    present. The top-level `date` is recomputed from the scenarios actually in the merged file: each scenario carries its
+    own `date` (stamped here from the new invocation's date when it has none), and legacy scenarios without one are
+    attributed to the old file's top-level date. Before this, the old file's `date` was kept verbatim, so a folder reused
+    days later printed the first run's date (2026-12-08 on a file finished 2026-12-11, whose scenarios were all new)."""
+    new_scenarios = []
+    for s in new.get("scenarios", []):
+        s = dict(s)
+        if not s.get("date"):
+            d = _iso_date(new.get("date")) or _iso_date(new.get("finished"))
+            if d:
+                s["date"] = d
+        new_scenarios.append(s)
+    new_ids = {s.get("id") for s in new_scenarios}
+    if not old:
+        merged = dict(new)
+        merged["scenarios"] = new_scenarios
+        merged["date"] = date_span([s.get("date") or s.get("finished") for s in new_scenarios]) or new.get("date")
+        return merged
+    merged = dict(old)
+    old_top_dates = _date_parts(old.get("date"))
+    kept = []
+    for s in old.get("scenarios", []):
+        if s.get("id") not in new_ids:
+            kept.append(dict(s))
+    merged["scenarios"] = kept + new_scenarios
+    if new.get("finished"):
+        merged["finished"] = new["finished"]
+    if new.get("assets"):
+        merged["assets"] = new["assets"]
+    dates = []
+    for i, s in enumerate(merged["scenarios"]):
+        d = _iso_date(s.get("date")) or _iso_date(s.get("finished"))
+        if d:
+            dates.append(d)
+        elif i < len(kept):
+            dates.extend(old_top_dates)
+    merged["date"] = date_span(dates) or new.get("date") or old.get("date")
+    return merged
 
 
 def build_scenario(scenario_id, kind, clients, rounds_requested, orders, runs, failures, setup, mode_problems, **fixed):
