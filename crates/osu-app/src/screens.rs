@@ -145,7 +145,8 @@ pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, h
     scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, if kind == PauseKind::Fail { 0.80 } else { 0.72 }]);
     // The strip along the bottom (stable's "Visual Settings" bar, collapsed).
     crisp(scene, [0.0, v.y(980.0)], [v.w, v.h - v.y(980.0)], [0.0, 0.0, 0.0, 0.85]);
-    crisp(scene, [0.0, v.y(980.0)], [v.w, 6.0 * v.s], rgb8(32, 92, 176));
+    // Measured on `09-pause.png`: the blue line is rows 979-985 of (0, 78, 155).
+    crisp(scene, [0.0, v.y(979.0)], [v.w, 7.0 * v.s], rgb8(0, 78, 155));
     ui.text(scene, v.x(8.0), v.y(1012.0), 42.2 * v.s, rgb8(160, 205, 235), Align::Left, W::Bold, "Visual");
     ui.text(scene, v.x(120.0), v.y(1044.0), 42.2 * v.s, WHITE, Align::Left, W::Bold, "Settings");
     if let Some(t) = fail_text {
@@ -161,7 +162,8 @@ pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, h
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
             r = Rect { x: cx - r.w * k / 2.0, y: cy - r.h * k / 2.0, w: r.w * k, h: r.h * k };
         }
-        button(scene, r, 24.0 * v.s, colours(*c), if hot { 0.10 } else { 0.0 }, v.s);
+        // No brightening on hover: the fail capture's hovered Back button has the plain button's colours (it only grows).
+        button(scene, r, 24.0 * v.s, colours(*c), 0.0, v.s);
         ui.text(scene, r.x + r.w / 2.0, r.y + r.h / 2.0 - 2.5 * v.s, 62.0 * v.s * if hot { 1.1 } else { 1.0 }, WHITE, Align::Center, W::Light, label(*c));
     }
     ui.stable_look(None);
@@ -262,8 +264,9 @@ pub fn draw_back(scene: &mut Scene, ui: &UiAssets, b: Rect, v: &View, hover: boo
         let right = b.x + b.w - 12.0 * v.s * t;
         scene.rect([b.x, b.y + b.h * t], [right - b.x, b.h / rows as f32 + 0.5], lerp(col, rgb8(200, 30, 120), t * 0.6));
     }
-    scene.disc([b.x + 30.0 * v.s, b.y + b.h / 2.0], 15.0 * v.s, WHITE, WHITE, Blend::Alpha);
-    scene.chevron([b.x + 29.0 * v.s, b.y + b.h / 2.0], std::f32::consts::PI, 13.0 * v.s, 3.0 * v.s, col, Blend::Alpha);
+    // The white circle's centre, measured on `13-results.png` (its ink starts at x = 6).
+    scene.disc([b.x + 21.0 * v.s, b.y + b.h / 2.0], 15.0 * v.s, WHITE, WHITE, Blend::Alpha);
+    scene.chevron([b.x + 20.0 * v.s, b.y + b.h / 2.0], std::f32::consts::PI, 13.0 * v.s, 3.0 * v.s, col, Blend::Alpha);
     ui.text(scene, b.x + 56.0 * v.s, b.y + b.h / 2.0, 28.0 * v.s, WHITE, Align::Left, W::Regular, "back");
 }
 
@@ -305,34 +308,41 @@ fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVi
     }
     // The top band with the map's names.
     scene.rect([0.0, 0.0], [v.w, v.y(135.0) - 1.0], [0.09, 0.05, 0.055, 0.82]);
-    ui.text(scene, v.x(8.0), v.y(26.0), 42.0 * s, WHITE, Align::Left, W::Regular, r.title);
-    ui.text(scene, v.x(8.0), v.y(63.0), 31.0 * s, WHITE, Align::Left, W::Light, &format!("Beatmap by {}", r.creator));
-    ui.text(scene, v.x(8.0), v.y(96.0), 31.0 * s, WHITE, Align::Left, W::Light, r.played);
+    // Line centres measured on `13-results.png` (ink 8-48, 51-79, 82-110).
+    ui.text(scene, v.x(8.0), v.y(21.0), 42.0 * s, WHITE, Align::Left, W::Regular, r.title);
+    ui.text(scene, v.x(8.0), v.y(62.0), 29.0 * s, WHITE, Align::Left, W::Light, &format!("Beatmap by {}", r.creator));
+    ui.text(scene, v.x(8.0), v.y(93.0), 31.0 * s, WHITE, Align::Left, W::Light, r.played);
     match ui.tex.get("ranking-title") {
-        Some(img) => draw_img(scene, *img, [v.x(1620.0), v.y(66.0)], 128.0 * s, WHITE),
+        // Ink x 1363-1867, centred (1615, 87) at 1080/768 per picture pixel, as on `13-results.png`.
+        Some(img) => draw_img(scene, *img, [v.x(1615.0), v.y(87.0)], img.size[1] * SKIN_K * s, WHITE),
         None => ui.text(scene, v.x(1870.0), v.y(70.0), 150.0 * s, WHITE, Align::Right, W::Light, "Ranking"),
     }
-    // Score box.
-    crisp(scene, [v.x(14.0), v.y(158.0)], [846.0 * s, 98.0 * s], rgb8(227, 204, 164));
+    // Score box (x 15-859, y 158-255 on `13-results.png`, darkening towards its foot).
+    for i in 0..24 {
+        let t = i as f32 / 24.0;
+        crisp(scene, [v.x(15.0), v.y(158.0) + 98.0 * s * t], [845.0 * s, 98.0 * s / 24.0 + 0.6], lerp(rgb8(227, 204, 164), rgb8(178, 159, 125), t));
+    }
     ui.text(scene, v.x(26.0), v.y(208.0), 84.0 * s, [1.0, 1.0, 1.0, 0.4], Align::Left, W::Light, "Score");
-    shadowed(scene, ui, v.x(256.0), v.y(210.0), 130.0 * s, WHITE, Align::Left, W::Bold, &format!("{:08}", sm.total_score), 3.0 * s);
+    shadowed(scene, ui, v.x(253.0), v.y(206.0), 104.0 * s, WHITE, Align::Left, W::Bold, &format!("{:08}", sm.total_score), 3.0 * s);
     // shortcut: stable's own mark for a new best was not seen (no screenshot); a small gold line on the score box stands
     // in. Replace it when a stable results screenshot of a beaten best exists.
     if r.new_best {
         ui.text(scene, v.x(844.0), v.y(178.0), 30.0 * s, rgb8(255, 204, 34), Align::Right, W::Bold, "New personal best!");
     }
-    // The blue panel with the counts.
-    let (px, py, pw, ph) = (v.x(14.0), v.y(278.0), 846.0 * s, 562.0 * s);
+    // The blue panel with the counts (x 15-859, y 278-839 on `13-results.png`): flat to its middle, then darkening.
+    let (px, py, pw, ph) = (v.x(15.0), v.y(278.0), 845.0 * s, 562.0 * s);
     for i in 0..28 {
         let t = i as f32 / 28.0;
-        crisp_row(scene, [px, py + ph * t], [pw, ph / 28.0 + 0.6], lerp(rgb8(62, 125, 211), rgb8(55, 110, 187), t), i == 0, i == 27);
+        let c = if t < 0.5 { rgb8(62, 125, 211) } else { lerp(rgb8(62, 125, 211), rgb8(38, 91, 164), (t - 0.5) * 2.0) };
+        crisp_row(scene, [px, py + ph * t], [pw, ph / 28.0 + 0.6], c, i == 0, i == 27);
     }
     ui.text(scene, v.x(24.0), v.y(325.0), 90.0 * s, [0.12, 0.25, 0.6, 0.45], Align::Left, W::Light, "Results");
+    // The icons at 0.7 px per picture pixel, as the skin layout draws them (measured on `13-results.png`).
     let judge = |scene: &mut Scene, name: &str, fallback: &str, col: Color, cx: f32, cy: f32| match ui.tex.get(name) {
-        Some(img) => draw_img(scene, *img, [v.x(cx), v.y(cy)], 100.0 * s, WHITE),
+        Some(img) => draw_img(scene, *img, [v.x(cx), v.y(cy)], img.size[1] * 0.7 * s, WHITE),
         None => ui.text(scene, v.x(cx), v.y(cy), 46.0 * s, col, Align::Center, W::Semi, fallback),
     };
-    let count = |scene: &mut Scene, n: u32, cx: f32, cy: f32| shadowed(scene, ui, v.x(cx), v.y(cy), 104.0 * s, WHITE, Align::Left, W::Regular, &format!("{n}x"), 2.5 * s);
+    let count = |scene: &mut Scene, n: u32, cx: f32, cy: f32| shadowed(scene, ui, v.x(cx), v.y(cy), 88.0 * s, WHITE, Align::Left, W::Regular, &format!("{n}x"), 2.5 * s);
     let rows = [360.0, 495.0, 630.0];
     judge(scene, "hit300", "300", rgb8(120, 215, 255), 90.0, rows[0]);
     count(scene, sm.great, 180.0, rows[0]);
@@ -347,31 +357,45 @@ fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVi
     count(scene, r.geki_katu.1, 630.0, rows[1]);
     judge(scene, "hit0", "X", rgb8(255, 70, 80), 540.0, rows[2]);
     count(scene, sm.miss, 630.0, rows[2]);
-    // Combo and accuracy.
-    ui.text(scene, v.x(18.0), v.y(715.0), 67.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Combo");
-    shadowed(scene, ui, v.x(33.0), v.y(779.0), 112.0 * s, WHITE, Align::Left, W::Regular, &format!("{}x", sm.max_combo), 2.5 * s);
-    ui.text(scene, v.x(418.0), v.y(715.0), 67.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Accuracy");
-    shadowed(scene, ui, v.x(438.0), v.y(779.0), 112.0 * s, WHITE, Align::Left, W::Regular, &format!("{:.2}%", sm.accuracy * 100.0), 2.5 * s);
+    // Combo and accuracy (label and value ink measured on `13-results.png`).
+    ui.text(scene, v.x(18.0), v.y(711.0), 67.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Combo");
+    shadowed(scene, ui, v.x(33.0), v.y(777.0), 90.0 * s, WHITE, Align::Left, W::Regular, &format!("{}x", sm.max_combo), 2.5 * s);
+    ui.text(scene, v.x(418.0), v.y(711.0), 67.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Accuracy");
+    // Sizes fitted per string on `13-results.png`: Aller's widths differ from the score glyphs' by string.
+    shadowed(scene, ui, v.x(438.0), v.y(776.0), 80.0 * s, WHITE, Align::Left, W::Regular, &format!("{:.2}%", sm.accuracy * 100.0), 2.5 * s);
     // The performance graph's panel (under the "Perfect" picture). Its numbers show only while the pointer is over it.
     draw_graph_panel(scene, ui, graph_rect(v), s, sm);
     // "Full combo" where stable says Perfect.
     if is_full_combo(sm) {
         match ui.tex.get("ranking-perfect") {
-            Some(img) => scene.image(img.id, [v.x(570.0), v.y(965.0)], [520.0 * s, 520.0 * s * img.size[1] / img.size[0]], 0.0, WHITE, Blend::Alpha),
-            None => shadowed(scene, ui, v.x(570.0), v.y(965.0), 150.0 * s, rgb8(255, 175, 30), Align::Center, W::Regular, "Perfect", 3.0 * s),
+            // Ink x 271-899, y 887-1047 on `13-results.png`: centred (585, 964) at 1080/768 per picture pixel.
+            Some(img) => draw_img(scene, *img, [v.x(585.0), v.y(964.0)], img.size[1] * SKIN_K * s, WHITE),
+            None => shadowed(scene, ui, v.x(585.0), v.y(964.0), 150.0 * s, rgb8(255, 175, 30), Align::Center, W::Regular, "Perfect", 3.0 * s),
         }
     }
     // The rank letter.
+    // The grade's ink is x 1424-1877, y 160-718 on `13-results.png`: picture centred (1650, 451), 1.52 px per picture pixel.
     let key = format!("ranking-{}", r.rank);
     match ui.tex.get(key.as_str()) {
-        Some(img) => draw_img(scene, *img, [v.x(1650.0), v.y(430.0)], 560.0 * s, WHITE),
-        None => ui.text(scene, v.x(1650.0), v.y(430.0), 640.0 * s, rank_colour(r.rank), Align::Center, W::Bold, r.rank.trim_end_matches('H')),
+        Some(img) => draw_img(scene, *img, [v.x(1650.0), v.y(451.0)], img.size[1] * 1.52 * s, WHITE),
+        None => ui.text(scene, v.x(1650.0), v.y(451.0), 640.0 * s, rank_colour(r.rank), Align::Center, W::Bold, r.rank.trim_end_matches('H')),
     }
+    let n_mods = r.mods.len();
     for (i, m) in r.mods.iter().enumerate() {
         let name = format!("selection-mod-{}", m.replace("hr", "hardrock"));
         if let Some(img) = ui.tex.get(name.as_str()) {
-            draw_img(scene, *img, [v.x(1840.0 - 100.0 * i as f32), v.y(590.0)], 90.0 * s, WHITE);
+            draw_img(scene, *img, [v.x(1832.0 - 46.5 * (n_mods - 1 - i) as f32), v.y(585.0)], img.size[1] * SKIN_K * s, WHITE);
         }
+    }
+    // Retry and Watch replay flush right, as in the skin layout (no Retry on a watched replay).
+    let retry_hot = retry_rect(v).contains(r.pointer[0], r.pointer[1]);
+    if !r.watched && let Some(img) = ui.tex.get("pause-retry") {
+        let a = if retry_hot { BUTTON_ALPHA_HOT } else { BUTTON_ALPHA };
+        pic_tl(scene, v, *img, [1920.0 - img.size[0] * SKIN_K, RETRY_Y - img.size[1] * SKIN_K / 2.0], SKIN_K, [1.0, 1.0, 1.0, a]);
+    }
+    if let Some(img) = ui.tex.get("pause-replay") {
+        let y = if r.watched { RETRY_Y } else { REPLAY_Y };
+        pic_tl(scene, v, *img, [1920.0 - img.size[0] * SKIN_K, y - img.size[1] * SKIN_K / 2.0], SKIN_K, [1.0, 1.0, 1.0, BUTTON_ALPHA]);
     }
     let [px, py] = r.pointer;
     if graph_rect(v).contains(px, py) {
@@ -410,7 +434,8 @@ const REPLAY_Y: f32 = 944.5;
 const BUTTON_ALPHA: f32 = 0.55;
 const BUTTON_ALPHA_HOT: f32 = 1.0;
 /// Score font: pixels per glyph pixel the glyph is drawn at, and its cell (glyph width times this) in a run.
-const SCORE_FONT: (f32, f32) = (1.78, 1.97);
+/// The cell was 1.97 on the Aristia digits; the default skin's digits on `13-results.png` run 14 px wider (469 against 455).
+const SCORE_FONT: (f32, f32) = (1.78, 2.03);
 const COUNT_FONT: (f32, f32) = (1.52, 1.58);
 /// Centre rows of the three hit-count lines, the columns of the icons and of the numbers (left edge of the first glyph).
 const COUNT_ROWS: [f32; 3] = [352.2, 487.7, 622.2];
@@ -418,7 +443,9 @@ const ICON_X: [f32; 2] = [90.0, 540.0];
 const COUNT_X: [f32; 2] = [180.0, 629.5];
 /// The hit icons are drawn at this many pixels per picture pixel (the skin's `hit100.png` is made at twice the size).
 const ICON_SCALE: f32 = 0.7;
-const SCORE_AT: [f32; 2] = [296.5, 211.3];
+/// The score run's centre: stable centres it (lazer: `LegacyRankingPanel`'s score text, Origin Centre), so a skin with
+/// narrower digits keeps the same centre instead of the same left edge. Ink centre x 492.5 on `13-results.png`.
+const SCORE_AT: [f32; 2] = [492.5, 211.3];
 const COMBO_AT: [f32; 2] = [33.0, 770.2];
 const ACCURACY_AT: [f32; 2] = [436.0, 770.2];
 /// The life curve: left end, width at full reveal, the y of full health, the drop to no health, the line's thickness.
@@ -553,13 +580,25 @@ fn pic_c(scene: &mut Scene, v: &View, img: Img, at: [f32; 2], k: f32, color: Col
 
 /// `text` in the skin's score font, its first cell at design x `x` and the glyphs' middle at design y `cy`.
 fn glyph_text(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, at: [f32; 2], font: (f32, f32)) {
+    glyph_run(scene, ui, v, text, at[0], at[1], font);
+}
+
+/// `text` in the skin's score font, centred on design x `cx` (the score digits).
+fn glyph_text_centred(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, cx: f32, cy: f32, font: (f32, f32)) {
+    let glyphs: Vec<Option<Img>> = text.chars().map(|c| ui.glyphs.get(&c).copied()).collect();
+    let widths: Vec<f32> = glyphs.iter().map(|g| g.map_or(25.0, |g| g.size[0])).collect();
+    let total: f32 = widths.iter().sum::<f32>() * font.1;
+    glyph_run(scene, ui, v, text, cx - total / 2.0, cy, font);
+}
+
+fn glyph_run(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, x0: f32, cy: f32, font: (f32, f32)) {
     let glyphs: Vec<Option<Img>> = text.chars().map(|c| ui.glyphs.get(&c).copied()).collect();
     let widths: Vec<f32> = glyphs.iter().map(|g| g.map_or(25.0, |g| g.size[0])).collect();
     let cells = glyph_cells(&widths, font.1);
     for (i, g) in glyphs.iter().enumerate() {
         if let Some(g) = g {
-            let cx = at[0] + (cells[i] + cells[i + 1]) / 2.0;
-            pic_c(scene, v, *g, [cx, at[1]], font.0, WHITE);
+            let cx = x0 + (cells[i] + cells[i + 1]) / 2.0;
+            pic_c(scene, v, *g, [cx, cy], font.0, WHITE);
         }
     }
 }
@@ -586,18 +625,19 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
     }
     // The top band with the map's names.
     scene.rect([0.0, 0.0], [v.w, v.y(135.0)], [0.0, 0.0, 0.0, 0.77]);
-    ui.text(scene, v.x(8.0), v.y(26.0), 42.0 * s, WHITE, Align::Left, W::Regular, r.title);
-    ui.text(scene, v.x(8.0), v.y(63.0), 31.0 * s, WHITE, Align::Left, W::Light, &format!("Beatmap by {}", r.creator));
-    ui.text(scene, v.x(8.0), v.y(96.0), 31.0 * s, WHITE, Align::Left, W::Light, r.played);
+    // Line centres measured on `13-results.png` (ink 8-48, 51-79, 82-110).
+    ui.text(scene, v.x(8.0), v.y(21.0), 42.0 * s, WHITE, Align::Left, W::Regular, r.title);
+    ui.text(scene, v.x(8.0), v.y(62.0), 29.0 * s, WHITE, Align::Left, W::Light, &format!("Beatmap by {}", r.creator));
+    ui.text(scene, v.x(8.0), v.y(93.0), 31.0 * s, WHITE, Align::Left, W::Light, r.played);
     if let Some(img) = ui.tex.get("ranking-title") {
-        // shortcut: stable's place for the title picture was not seen (the user's skin hides it); top right.
-        pic_tl(scene, v, *img, [1920.0 - img.size[0] * SKIN_K, 0.0], SKIN_K, WHITE);
+        // Measured on `13-results.png`: the picture's ink is x 1363-1867, so its right edge sits at 1877, not flush.
+        pic_tl(scene, v, *img, [1920.0 - 43.0 - img.size[0] * SKIN_K, 0.0], SKIN_K, WHITE);
     }
     // The panel picture, and the numbers on it.
     if let Some(img) = ui.tex.get("ranking-panel") {
         pic_tl(scene, v, *img, PANEL_AT, SKIN_K, WHITE);
     }
-    glyph_text(scene, ui, v, &format!("{:08}", sm.total_score), SCORE_AT, SCORE_FONT);
+    glyph_text_centred(scene, ui, v, &format!("{:08}", sm.total_score), SCORE_AT[0], SCORE_AT[1], SCORE_FONT);
     let counts = [[sm.great, r.geki_katu.0], [sm.ok, r.geki_katu.1], [sm.meh, sm.miss]];
     let icons = [["hit300", "hit300g"], ["hit100", "hit100k"], ["hit50", "hit0"]];
     for row in 0..3 {
@@ -605,7 +645,7 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
             if let Some(img) = ui.tex.get(icons[row][col]) {
                 pic_c(scene, v, *img, [ICON_X[col], COUNT_ROWS[row] + 4.5], ICON_SCALE, WHITE);
             }
-            glyph_text(scene, ui, v, &counts[row][col].to_string(), [COUNT_X[col], COUNT_ROWS[row]], COUNT_FONT);
+            glyph_text(scene, ui, v, &format!("{}x", counts[row][col]), [COUNT_X[col], COUNT_ROWS[row]], COUNT_FONT);
         }
     }
     if let Some(img) = ui.tex.get("ranking-maxcombo") {
@@ -614,7 +654,7 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
     if let Some(img) = ui.tex.get("ranking-accuracy") {
         pic_tl(scene, v, *img, [432.0, 700.0], SKIN_K, WHITE);
     }
-    glyph_text(scene, ui, v, &format!("{}", sm.max_combo), COMBO_AT, COUNT_FONT);
+    glyph_text(scene, ui, v, &format!("{}x", sm.max_combo), COMBO_AT, COUNT_FONT);
     glyph_text(scene, ui, v, &format!("{:.2}%", sm.accuracy * 100.0), ACCURACY_AT, COUNT_FONT);
     // The graph with the life curve, and PERFECT for a play with no combo break.
     if let Some(img) = ui.tex.get("ranking-graph") {
@@ -629,7 +669,8 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
     // The grade and the mods.
     let key = format!("ranking-{}", r.rank);
     match ui.tex.get(key.as_str()) {
-        Some(img) => pic_c(scene, v, *img, GRADE_AT, SKIN_K, WHITE),
+        // 1.08 times SKIN_K: at SKIN_K the default skin's grade measured 36x38 px small on `13-results.png`.
+        Some(img) => pic_c(scene, v, *img, GRADE_AT, SKIN_K * 1.08, WHITE),
         None => ui.text(scene, v.x(GRADE_AT[0]), v.y(GRADE_AT[1]), 640.0 * s, rank_colour(r.rank), Align::Center, W::Bold, r.rank.trim_end_matches('H')),
     }
     let n = r.mods.len();
