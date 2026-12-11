@@ -13,6 +13,6 @@ pub mod updater;
 pub mod version;
 
 pub use http::{ring_tls, user_agent, Http, HttpError, UreqHttp};
-pub use release::{InstallKind, Stream, Update};
-pub use updater::{Config, Ready, Status, Updater};
+pub use release::{InstallKind, Release, ReleaseNote, Stream, Update};
+pub use updater::{fetch_release_notes, Config, NotesStatus, Ready, ReleaseNotesFetch, Status, Updater, RELEASES_URL};
 pub use version::{Version, BUILD_VERSION};

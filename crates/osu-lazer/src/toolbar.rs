@@ -9,8 +9,10 @@
 //! lazer: osu.Game/Overlays/Toolbar/ToolbarClock.cs, ClockDisplay.cs, DigitalClockDisplay.cs, AnalogClockDisplay.cs
 //! lazer: osu.Game/Graphics/UserInterface/HotkeyDisplay.cs HotkeyDisplay (the tooltip's hotkey), osu.Game/Graphics/Containers/ConstrainedIconContainer.cs
 //!
-//! osu-rs has no online features: with `ToolbarOptions::grey_offline` the buttons that lead to them (news, changelog, wiki, rankings, beatmap
-//! listing, chat, social, user, notifications, music) are drawn dimmed and do nothing when clicked; the oracle compare runs without it.
+//! osu-rs has no online features: with `ToolbarOptions::grey_offline` the buttons that lead to them (news, wiki, rankings, beatmap
+//! listing, chat, social, user, music) are drawn dimmed and do nothing when clicked; the oracle compare runs without it. The
+//! changelog and notification buttons are osu-rs's own in that mode (undimmed, their clicks report events); without it the changelog
+//! button keeps lazer's text and does nothing, as the oracle runs it.
 //!
 //! shortcut: `HotkeyDisplay` shows fixed default key names (lazer reads the bindings from its realm), `ToolbarGlobalAction` hotkeys are not
 //! handled here (the app's key routing does Ctrl+O and Alt+Home), the volume bar of the music button follows `set_volume` and the wheel is
@@ -84,6 +86,9 @@ pub enum ToolbarEvent {
     ToggleBeatmapListing,
     /// `ToolbarNotificationButton`: `NotificationOverlay.ToggleVisibility`
     ToggleNotifications,
+    /// osu-rs only (the grey-offline toolbar): the changelog button toggles the osu-rs releases panel. Lazer has no such event
+    /// here because its changelog button is online; see the module note.
+    ToggleChangelog,
     /// `ToolbarHomeButton`: `Toolbar.OnHome`
     Home,
     /// `ToolbarClock.OnClick`: the mode changed (the new one)
@@ -189,6 +194,8 @@ pub struct Toolbar {
     shared: Rc<Shared>,
     buttons: Vec<Button>,
     settings_background: Option<NodeId>,
+    /// osu-rs: the changelog button's overlay-open background (the grey-offline toolbar only shows it lit)
+    changelog_background: Option<NodeId>,
     /// osu-rs: the beatmap listing button's enabled flag and its content (greyed while the downloads setting is off)
     listing: Option<(Rc<Cell<bool>>, NodeId)>,
     icons: Vec<(NodeId, NodeId)>,
@@ -263,6 +270,7 @@ impl Toolbar {
             shared: shared.clone(),
             buttons: Vec::new(),
             settings_background: None,
+            changelog_background: None,
             listing: None,
             icons: Vec::new(),
             clock: ClockParts {
@@ -380,7 +388,10 @@ impl Toolbar {
         tree.set_height(right_flow, 1.0);
         tree.set_auto_size_axes(right_flow, Axes::X);
         me.add_button(tree, input, right_flow, spec("ToolbarNewsButton", g.news.clone(), "news", "get up-to-date on community happenings", None, true, 1.0, true, true), &playback, grey, false);
-        me.add_button(tree, input, right_flow, spec("ToolbarChangelogButton", g.changelog.clone(), "changelog", "track recent dev updates in the osu! ecosystem", None, true, 1.0, true, true), &playback, grey, false);
+        // osu-rs: in the grey-offline (app) toolbar this button is ours — osu-rs's own releases, undimmed and clickable (the last
+        // argument is `offline_works`, passed `grey` so the oracle path keeps lazer's text and silence)
+        let changelog_desc = if grey { "track recent osu-rs updates" } else { "track recent dev updates in the osu! ecosystem" };
+        me.add_button(tree, input, right_flow, spec("ToolbarChangelogButton", g.changelog.clone(), "changelog", changelog_desc, None, true, 1.0, true, true), &playback, grey, grey);
         me.add_button(tree, input, right_flow, spec("ToolbarWikiButton", g.wiki.clone(), "wiki", "knowledge base", None, true, 1.0, true, true), &playback, grey, false);
         me.add_button(tree, input, right_flow, spec("ToolbarRankingsButton", g.ranking.clone(), "rankings", "find out who's the best right now", None, true, 1.0, true, true), &playback, grey, false);
         me.add_button(tree, input, right_flow, spec("ToolbarBeatmapListingButton", g.beatmap.clone(), "beatmap listing", "browse for new beatmaps", h("CTRL-B"), true, 1.0, true, true), &playback, grey, false);
@@ -494,6 +505,9 @@ impl Toolbar {
             if spec.type_name == "ToolbarSettingsButton" {
                 self.settings_background = Some(sb);
             }
+            if spec.type_name == "ToolbarChangelogButton" {
+                self.changelog_background = Some(sb);
+            }
         }
         // the tooltip
         let tip = tree.add(content, Kind::FillFlow);
@@ -517,7 +531,10 @@ impl Toolbar {
         // input
         tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
         let shared = self.shared.clone();
-        let (is_settings, is_home, is_listing, is_notif) = (spec.type_name == "ToolbarSettingsButton", spec.type_name == "ToolbarHomeButton", spec.type_name == "ToolbarBeatmapListingButton", spec.type_name == "ToolbarNotificationButton");
+        let (is_settings, is_home, is_listing, is_notif, is_changelog) =
+            (spec.type_name == "ToolbarSettingsButton", spec.type_name == "ToolbarHomeButton", spec.type_name == "ToolbarBeatmapListingButton", spec.type_name == "ToolbarNotificationButton", spec.type_name == "ToolbarChangelogButton");
+        // the changelog click is reported only on the grey-offline toolbar, which passes `offline_works = grey` for it
+        let changelog_live = is_changelog && offline_works;
         if is_listing {
             self.listing = Some((enabled.clone(), flow));
         }
@@ -553,6 +570,8 @@ impl Toolbar {
                             shared.events.borrow_mut().push(ToolbarEvent::ToggleBeatmapListing);
                         } else if is_notif {
                             shared.events.borrow_mut().push(ToolbarEvent::ToggleNotifications);
+                        } else if changelog_live {
+                            shared.events.borrow_mut().push(ToolbarEvent::ToggleChangelog);
                         } else if is_home {
                             shared.events.borrow_mut().push(ToolbarEvent::Home);
                         }
@@ -832,6 +851,17 @@ impl Toolbar {
     /// `ToolbarOverlayToggleButton.stateChanged` of the settings button: the overlay's `State`.
     pub fn set_settings_open(&self, tree: &mut Tree, open: bool) {
         if let Some(b) = self.settings_background {
+            if open {
+                tree.apply_op(b, Op::FadeIn { duration: 200.0, easing: Easing::OutQuint });
+            } else {
+                tree.apply_op(b, Op::FadeOut { duration: 200.0, easing: Easing::OutQuint });
+            }
+        }
+    }
+
+    /// `ToolbarOverlayToggleButton.stateChanged` of the changelog button (osu-rs's releases panel, shown by the host).
+    pub fn set_changelog_open(&self, tree: &mut Tree, open: bool) {
+        if let Some(b) = self.changelog_background {
             if open {
                 tree.apply_op(b, Op::FadeIn { duration: 200.0, easing: Easing::OutQuint });
             } else {

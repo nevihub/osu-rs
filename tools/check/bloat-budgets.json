@@ -7,7 +7,7 @@
     "unused_deps": 0,
     "big_files": 3,
     "shortcuts": 261,
-    "own_lines.osu-app": 11950,
+    "own_lines.osu-app": 12450,
     "own_lines.osu-audio": 8600,
     "own_lines.osu-core": 376,
     "own_lines.osu-judge": 73,
@@ -18,6 +18,6 @@
     "own_lines.osu-skin": 2150,
     "own_lines.osu-stretch": 870,
     "own_lines.osu-ui": 6720,
-    "own_lines.osu-update": 885
+    "own_lines.osu-update": 910
   }
 }

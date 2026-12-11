@@ -7,9 +7,10 @@
 //! the player clicked ([`take_actions`]) for the window's owner.
 //!
 //! Hidden: during a play and the player loader (lazer: `OsuScreen.ShowToolbar`/`HideOverlaysOnEnter`), and when the presentation is Stable.
-//! Greyed out and unclickable: the buttons that lead to something online (news, changelog, wiki, rankings, beatmap listing, chat, the social
-//! overlay and the user button), because osu-rs has no online side; the music and notification buttons are shown too, as their overlays do not
-//! exist here (shortcut: they do nothing).
+//! Greyed out and unclickable: the buttons that lead to something online (news, wiki, rankings, beatmap listing, chat, the social
+//! overlay and the user button), because osu-rs has no online side; the changelog and notification buttons are osu-rs's own (the
+//! releases panel and the notification panel), and the music button is shown too, as its overlay does not exist here (shortcut: it
+//! does nothing).
 
 use crate::settings;
 use osu_lazer::hover::LastHoverPlayback;
@@ -38,6 +39,8 @@ pub enum ToolbarAction {
     ToggleBeatmapListing,
     /// the notification button (the same as Ctrl+N)
     ToggleNotifications,
+    /// the changelog button: osu-rs's releases panel
+    ToggleChangelog,
 }
 
 pub struct LazerToolbar {
@@ -55,6 +58,7 @@ pub struct LazerToolbar {
     /// the screen wants the toolbar (lazer's own screens only; not during a play)
     wanted: bool,
     settings_open: bool,
+    changelog_open: bool,
     actions: Vec<ToolbarAction>,
     /// the `settings::generation()` the clock's setting values were read at
     seen_generation: u64,
@@ -108,6 +112,7 @@ impl LazerToolbar {
             bank: crate::lazer_select::SampleBank::new(Some(assets.to_path_buf())),
             wanted: false,
             settings_open: false,
+            changelog_open: false,
             actions: Vec::new(),
             seen_generation: settings::generation(),
         }
@@ -169,6 +174,11 @@ impl LazerToolbar {
             self.toolbar.set_settings_open(&mut self.tree, open);
             self.fx.set_open(t, open);
         }
+        let changelog_open = crate::changelog::is_open();
+        if changelog_open != self.changelog_open {
+            self.changelog_open = changelog_open;
+            self.toolbar.set_changelog_open(&mut self.tree, changelog_open);
+        }
         let g = settings::generation();
         if g != self.seen_generation {
             self.seen_generation = g;
@@ -185,6 +195,7 @@ impl LazerToolbar {
                 ToolbarEvent::ToggleSettings => self.actions.push(ToolbarAction::ToggleSettings),
                 ToolbarEvent::Home => self.actions.push(ToolbarAction::Home),
                 ToolbarEvent::ToggleNotifications => self.actions.push(ToolbarAction::ToggleNotifications),
+                ToolbarEvent::ToggleChangelog => self.actions.push(ToolbarAction::ToggleChangelog),
                 ToolbarEvent::ToggleBeatmapListing => self.actions.push(ToolbarAction::ToggleBeatmapListing),
                 ToolbarEvent::ClockMode(m) => {
                     settings::update(|s| s.clock_mode = m.name().to_string());

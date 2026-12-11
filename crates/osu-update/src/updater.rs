@@ -8,7 +8,7 @@
 //! match. The state goes to [`Status::Failed`] and the UI shows nothing, as lazer's does.
 
 use crate::http::{Http, HttpError};
-use crate::release::{parse_releases, pick_update, InstallKind, Stream, Update};
+use crate::release::{parse_release_notes, parse_releases, pick_update, InstallKind, ReleaseNote, Stream, Update};
 use crate::version::Version;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -162,6 +162,57 @@ pub enum UpdateError {
     /// GitHub gave no `digest` for the asset: nothing to check the file against, so it is not installed.
     #[error("the release gives no SHA-256 for {0}")]
     NoDigest(String),
+}
+
+/// `GET /releases`, as the changelog panel lists it: every release (drafts aside), newest first, with plain-text notes.
+/// The same request and TLS setup as [`check`]; the caller runs it on a worker thread (see [`ReleaseNotesFetch`]).
+pub fn fetch_release_notes(http: &dyn Http, releases_url: &str) -> Result<Vec<ReleaseNote>, UpdateError> {
+    let body = http.get_text(releases_url, RELEASES_LIMIT)?;
+    Ok(parse_release_notes(&body)?)
+}
+
+/// What a background release-notes fetch reports.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotesStatus {
+    Loading,
+    Ready(Vec<ReleaseNote>),
+    /// The request or the answer failed; the message is for the log, the panel shows its own line.
+    Failed(String),
+}
+
+/// A running (or finished) release-notes fetch. Dropping it does not stop the thread; the result is simply never read.
+#[derive(Clone)]
+pub struct ReleaseNotesFetch {
+    status: Arc<Mutex<NotesStatus>>,
+}
+
+impl ReleaseNotesFetch {
+    /// Starts the fetch on a worker thread, so opening the changelog never blocks a frame. The host polls [`Self::status`]
+    /// and keeps the `Ready` list for the session.
+    pub fn start(http: Arc<dyn Http>, releases_url: String) -> ReleaseNotesFetch {
+        let f = ReleaseNotesFetch { status: Arc::new(Mutex::new(NotesStatus::Loading)) };
+        let status = f.status.clone();
+        let spawned = std::thread::Builder::new().name("osu-rs-changelog".into()).spawn(move || {
+            let result = fetch_release_notes(http.as_ref(), &releases_url);
+            *lock(&status) = match result {
+                Ok(notes) => NotesStatus::Ready(notes),
+                Err(e) => NotesStatus::Failed(e.to_string()),
+            };
+        });
+        if let Err(e) = spawned {
+            *lock(&f.status) = NotesStatus::Failed(e.to_string());
+        }
+        f
+    }
+
+    pub fn status(&self) -> NotesStatus {
+        lock(&self.status).clone()
+    }
+
+    /// Whether the fetch is still going.
+    pub fn busy(&self) -> bool {
+        matches!(self.status(), NotesStatus::Loading)
+    }
 }
 
 /// `GET /releases`, and the update in it, if any.

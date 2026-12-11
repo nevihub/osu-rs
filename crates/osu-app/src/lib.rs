@@ -10,6 +10,7 @@ pub mod break_dim;
 pub mod app;
 pub mod args;
 pub mod console;
+pub mod changelog;
 pub mod clipboard;
 pub mod cursor;
 pub mod diag;

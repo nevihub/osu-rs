@@ -609,6 +609,10 @@ impl Game<'_, '_> {
         if crate::updater::route_panel(event, self.mods) {
             return true;
         }
+        // osu-rs's changelog panel: shown, the same (the toolbar above it was already asked, so its button toggles it shut)
+        if crate::changelog::route_panel(event, self.mods) {
+            return true;
+        }
         // Presentation=Lazer: lazer's settings overlay, while it is open, takes the pointer and the keys
         // the beatmap listing is an overlay of its own; it takes the pointer and keys while it is open
         let before = hub::with(|h| h.pointer);
@@ -981,6 +985,9 @@ impl Game<'_, '_> {
                 crate::lazer_toolbar::ToolbarAction::ToggleNotifications => {
                     crate::updater::panel_input(crate::updater::PanelEvent::Toggle);
                 }
+                crate::lazer_toolbar::ToolbarAction::ToggleChangelog => {
+                    crate::changelog::panel_input(crate::changelog::PanelEvent::Toggle);
+                }
                 crate::lazer_toolbar::ToolbarAction::Home => {
                     if let Some(m) = self.menu.as_mut().filter(|m| m.toolbar_wanted()) {
                         m.go_home();
@@ -1002,6 +1009,7 @@ impl Game<'_, '_> {
         let in_gameplay = self.play.is_some() || self.pending.is_some();
         // lazer: `Player` turns the overlays off while the play runs (not paused, failed or over)
         crate::updater::set_activation_disabled(self.play.as_ref().is_some_and(|p| !p.can_export()));
+        crate::changelog::set_activation_disabled(self.play.as_ref().is_some_and(|p| !p.can_export()));
         if crate::updater::frame(in_gameplay, [s.width as f32, s.height as f32]) {
             self.quit(el);
         }

@@ -138,6 +138,8 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
     crate::lazer_settings::paint(target, size);
     crate::lazer_toolbar::paint(target, size);
     crate::lazer_volume::paint(target, size);
+    // the changelog panel draws under the update toasts, which take their clicks first (`updater::route`)
+    crate::changelog::paint(target, size);
     crate::updater::paint(target, size);
     // A frame whose screen did not call `feed_tablet` is read here, a little after it read input.
     with(|h| {
@@ -260,6 +262,8 @@ pub fn paint_host(scene: &mut Scene, host: &mut Renderer) {
     crate::lazer_toolbar::paint(target, size);
     startup_lap("paint_host: toolbar paint", &mut t);
     crate::lazer_volume::paint(target, size);
+    // the changelog panel draws under the update toasts, which take their clicks first (`updater::route`)
+    crate::changelog::paint(target, size);
     crate::updater::paint(target, size);
     startup_lap("paint_host: volume, updater paint", &mut t);
     with(|h| {

@@ -135,6 +135,42 @@ fn the_worker_thread_reaches_ready() {
     assert!(u.ready().is_some(), "{:?}", u.status());
 }
 
+const NOTES: &str = r#"[
+    {"tag_name":"2026.1208.0-beta","name":"Second","published_at":"2026-12-08T00:00:00Z","body":"Fixes\n\n- **a** fix","prerelease":true,"assets":[]},
+    {"tag_name":"2026.1210.0-beta","name":"First listed last","published_at":"2026-12-10T00:00:00Z","body":null,"prerelease":true,"assets":[]}
+]"#;
+
+#[test]
+fn release_notes_come_from_the_releases_request_newest_first() {
+    let web = FakeWeb::new(Ok(NOTES.to_string()));
+    let notes = updater::fetch_release_notes(web.as_ref(), updater::RELEASES_URL).unwrap();
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0].name, "First listed last");
+    assert_eq!(notes[0].date, "2026-12-10");
+    assert_eq!(notes[0].body, "");
+    assert_eq!(notes[1].body, "Fixes\n\n- a fix");
+    assert_eq!(web.requests.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_changelog_fetch_runs_in_the_background_and_reports_failure_quietly() {
+    let web = FakeWeb::new(Ok(NOTES.to_string()));
+    let f = osu_update::ReleaseNotesFetch::start(web, updater::RELEASES_URL.to_string());
+    let t = std::time::Instant::now();
+    while f.busy() && t.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(matches!(f.status(), osu_update::NotesStatus::Ready(ref n) if n.len() == 2), "{:?}", f.status());
+
+    let down = FakeWeb::new(Err(404));
+    let f = osu_update::ReleaseNotesFetch::start(down, updater::RELEASES_URL.to_string());
+    let t = std::time::Instant::now();
+    while f.busy() && t.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(matches!(f.status(), osu_update::NotesStatus::Failed(_)), "{:?}", f.status());
+}
+
 #[test]
 fn a_cancel_stops_the_download() {
     let d = tempfile::tempdir().unwrap();

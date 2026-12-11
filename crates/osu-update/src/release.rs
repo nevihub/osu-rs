@@ -1,8 +1,8 @@
-//! GitHub's releases JSON, and which release is an update.
+//! GitHub's releases JSON, which release is an update, and the release notes the changelog panel lists.
 //!
-//! The API answer is `GET /repos/nevihub/osu-rs/releases`: an array of releases, each with `tag_name`, `draft`, `prerelease`, `html_url`
-//! and `assets` (`name`, `size`, `browser_download_url` and, since 2025, `digest`: `"sha256:<hex>"`). `/releases/latest` is not used: it
-//! skips pre-releases, and every release before 1.0 is a `-beta`.
+//! The API answer is `GET /repos/nevihub/osu-rs/releases`: an array of releases, each with `tag_name`, `name`, `published_at`, `body`,
+//! `draft`, `prerelease`, `html_url` and `assets` (`name`, `size`, `browser_download_url` and, since 2025, `digest`: `"sha256:<hex>"`).
+//! `/releases/latest` is not used: it skips pre-releases, and every release before 1.0 is a `-beta`.
 //!
 //! lazer: osu.Desktop/Updater/VelopackUpdateManager.cs `PerformUpdateCheck` (Velopack's `GithubSource` reads the same list and takes
 //! the newest release of the chosen stream; `ReleaseStream.Tachyon` there is `prerelease: true`)
@@ -52,10 +52,28 @@ pub struct Asset {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub tag: String,
+    /// The release's title (`name`); empty when GitHub gives none.
+    pub name: String,
+    /// `published_at` as given (`2026-12-10T12:34:56Z`); empty when absent.
+    pub published_at: String,
+    /// The release notes as written (`body`, Markdown); empty when absent or null.
+    pub body: String,
     pub version: Version,
     pub prerelease: bool,
     pub url: String,
     pub assets: Vec<Asset>,
+}
+
+/// One release as the changelog panel lists it: the version, its title, the day it came out (`YYYY-MM-DD`, empty when GitHub gave
+/// no date) and its notes as plain text (see [`markdown_to_plain`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseNote {
+    pub version: Version,
+    pub tag: String,
+    pub name: String,
+    pub date: String,
+    pub body: String,
+    pub prerelease: bool,
 }
 
 /// An update the check found: the release and the asset this copy downloads.
@@ -105,6 +123,9 @@ fn parse_release(v: &Value) -> Option<Release> {
         .unwrap_or_default();
     Some(Release {
         tag,
+        name: v.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+        published_at: v.get("published_at").and_then(Value::as_str).unwrap_or_default().to_string(),
+        body: v.get("body").and_then(Value::as_str).unwrap_or_default().to_string(),
         version,
         prerelease: v.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
         url: v.get("html_url").and_then(Value::as_str).unwrap_or_default().to_string(),
@@ -120,6 +141,134 @@ pub fn parse_releases(json: &str) -> Result<Vec<Release>, ParseError> {
         Value::Object(_) => Ok(parse_release(&v).into_iter().collect()),
         _ => Err(ParseError::Shape),
     }
+}
+
+/// The date of a release: the first ten characters of `published_at` (`2026-12-10` of `2026-12-10T12:34:56Z`), or the whole
+/// string when it is shorter.
+fn date_of(published_at: &str) -> String {
+    published_at.chars().take(10).collect()
+}
+
+/// The releases as changelog entries, newest version first (GitHub already lists them that way; the sort only guarantees it).
+/// Drafts and tags that are not versions are already gone (see [`parse_releases`]).
+pub fn release_notes(releases: &[Release]) -> Vec<ReleaseNote> {
+    let mut notes: Vec<ReleaseNote> = releases
+        .iter()
+        .map(|r| ReleaseNote {
+            version: r.version.clone(),
+            tag: r.tag.clone(),
+            name: r.name.clone(),
+            date: date_of(&r.published_at),
+            body: markdown_to_plain(&r.body),
+            prerelease: r.prerelease,
+        })
+        .collect();
+    notes.sort_by(|a, b| b.version.cmp(&a.version));
+    notes
+}
+
+/// The changelog entries in an answer (see [`release_notes`]).
+pub fn parse_release_notes(json: &str) -> Result<Vec<ReleaseNote>, ParseError> {
+    Ok(release_notes(&parse_releases(json)?))
+}
+
+/// A release body as plain text: headings lose their `#`, bullets keep their `-`, links keep their text, and the bold, italic,
+/// code and strikethrough markers go. Blank lines are kept (at most one in a row), so paragraphs stay readable.
+///
+/// shortcut: this is not a Markdown engine: tables, HTML and reference-style links stay as written. Upgrade when a release body
+/// needs them.
+pub fn markdown_to_plain(body: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for raw in body.lines() {
+        let mut line = raw.trim_end().to_string();
+        let trimmed = line.trim();
+        // a horizontal rule is a paragraph break, nothing more
+        if trimmed.len() >= 3 && trimmed.bytes().all(|b| b == b'-' || b == b'*' || b == b'_' || b == b' ') && trimmed.bytes().any(|b| b == b'-' || b == b'*' || b == b'_') {
+            if out.last().is_some_and(|l| !l.is_empty()) {
+                out.push(String::new());
+            }
+            continue;
+        }
+        // blockquote markers
+        while let Some(rest) = line.trim_start().strip_prefix("> ") {
+            line = rest.to_string();
+        }
+        let mut text = line.trim_start().to_string();
+        // headings: `# Title` -> `Title`
+        if let Some(rest) = text.strip_prefix('#') {
+            text = rest.trim_start_matches('#').trim_start().to_string();
+        }
+        // bullets and task lists keep a `-`
+        for marker in ["- ", "* ", "+ "] {
+            if let Some(rest) = text.strip_prefix(marker) {
+                let rest = rest.strip_prefix("[ ] ").or_else(|| rest.strip_prefix("[x] ")).or_else(|| rest.strip_prefix("[X] ")).unwrap_or(rest);
+                text = format!("- {rest}");
+                break;
+            }
+        }
+        let text = inline_plain(&text);
+        // at most one blank line in a row, and none at the start
+        if text.is_empty() {
+            if out.last().is_some_and(|l| !l.is_empty()) {
+                out.push(text);
+            }
+        } else {
+            out.push(text);
+        }
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
+/// `[text](url)` and `![alt](url)` become their text; `**`, `__`, `~~`, backticks and `*` emphasis markers are dropped.
+fn inline_plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '!' && chars.peek() == Some(&'[') {
+            continue;
+        }
+        if c == '[' {
+            // collect to `](`, then skip to the `)`; without that shape the `[` is kept as written
+            let mut text = String::new();
+            let mut probe = chars.clone();
+            let mut found = false;
+            for p in probe.by_ref() {
+                if p == ']' {
+                    found = probe.peek() == Some(&'(');
+                    break;
+                }
+                text.push(p);
+            }
+            if found {
+                chars = probe;
+                chars.next();
+                for p in chars.by_ref() {
+                    if p == ')' {
+                        break;
+                    }
+                }
+                out.push_str(&text);
+                continue;
+            }
+        }
+        if c == '*' || c == '`' {
+            continue;
+        }
+        if c == '~' && chars.peek() == Some(&'~') {
+            chars.next();
+            continue;
+        }
+        if c == '_' && chars.peek() == Some(&'_') {
+            // `__bold__`: drop the pair (a lone `_` in a word stays)
+            chars.next();
+            continue;
+        }
+        out.push(c);
+    }
+    out.trim_end().to_string()
 }
 
 /// The newest release of `stream` that is newer than `current` and carries the asset `kind` needs.
@@ -188,6 +337,37 @@ mod tests {
         assert!(pick_update(&cur("2026.1206.1-beta"), Stream::Release, &r, InstallKind::Installed).is_none(), "betas are not on the release stream");
         // the old release has no zip, and is not newer anyway; the new one has both
         assert!(pick_update(&cur("2026.1206.0-beta"), Stream::Beta, &parse_releases(&json()).unwrap()[1..], InstallKind::Portable).is_none());
+    }
+
+    #[test]
+    fn release_notes_are_newest_first_with_name_date_and_plain_body() {
+        let body = "# What's new\n\n- **Faster** [select](https://example.invalid/select) and `skim`\n* a second fix\n\n> quoted __note__\n\n---\n\nDone ~~soon~~.";
+        let json = format!(
+            r#"[
+          {{"tag_name":"2026.1206.1-beta","name":null,"published_at":"2026-12-06T01:02:03Z","body":null,"prerelease":true,"assets":[]}},
+          {{"tag_name":"2026.1210.0-beta","name":"Winter update","published_at":"2026-12-10T12:34:56Z","body":{body:?},"prerelease":true,"assets":[]}},
+          {{"tag_name":"2026.1211.0-beta","draft":true,"name":"Draft","published_at":"2026-12-11T00:00:00Z","body":"secret","prerelease":true,"assets":[]}}
+        ]"#
+        );
+        let notes = parse_release_notes(&json).unwrap();
+        assert_eq!(notes.len(), 2, "the draft is not listed");
+        assert_eq!(notes[0].version, cur("2026.1210.0-beta"), "newest first, whatever the API order");
+        assert_eq!(notes[0].name, "Winter update");
+        assert_eq!(notes[0].date, "2026-12-10");
+        assert!(notes[0].prerelease);
+        assert_eq!(notes[0].body, "What's new\n\n- Faster select and skim\n- a second fix\n\nquoted note\n\nDone soon.");
+        assert_eq!(notes[1].version, cur("2026.1206.1-beta"));
+        assert_eq!(notes[1].name, "", "a null name is empty");
+        assert_eq!(notes[1].body, "", "a null body is empty");
+        assert!(parse_release_notes("not json").is_err());
+    }
+
+    #[test]
+    fn markdown_becomes_readable_plain_text() {
+        assert_eq!(markdown_to_plain("## Title\n\n- [ ] a task\n- [x] done\n\n![alt](https://x/i.png) kept"), "Title\n\n- a task\n- done\n\nalt kept");
+        assert_eq!(markdown_to_plain("\n\n\ntext\n\n\n\nmore\n\n"), "text\n\nmore", "blank runs collapse to one");
+        assert_eq!(markdown_to_plain(""), "");
+        assert_eq!(markdown_to_plain("a [bracket] and snake_case stay"), "a [bracket] and snake_case stay");
     }
 
     #[test]
