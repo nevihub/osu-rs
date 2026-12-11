@@ -65,7 +65,8 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
-    /// A click on the stable main menu: a bar acts, the cookie opens the bars, anything else does nothing.
+    /// A click on the stable main menu: a bar acts, the cookie toggles the bars (measured in stable:
+    /// open about 430 ms, shut about 1830 ms), anything else does nothing.
     pub(super) fn stable_main_click_at(&mut self, px: f32, py: f32) {
         if !self.stable_main_on() {
             return;
@@ -81,7 +82,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             Some(crate::stable_main::MainButton::Exit) => self.exit = Some(self.screens.quit()),
             None => {
                 if crate::stable_main::hit_cookie(&v, layout, self.stable_pulse, px, py) {
-                    self.stable_main.open_now(now);
+                    self.stable_main.toggle_cookie(now);
                 }
             }
         }

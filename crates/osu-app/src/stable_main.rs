@@ -9,8 +9,13 @@
 //! the skin's `menu-background` picture when the skin has one ([`draw_background`]'s caller supplies it).
 //!
 //! The intro is stable's shape: the cookie alone in the middle, pulsing, then it slides left and the bars come out
-//! from behind it. Clicking the cookie opens the bars at once. Timings are a hand fit (no stable timing capture):
-//! `shortcut:` hold 1500 ms and slide 700 ms, measured against stable when it is next run.
+//! from behind it. Clicking the cookie toggles the bars.
+//!
+//! Timings measured from real stable frames (`docs/research/stable-menu-timings.md`, walkthrough at 30 fps):
+//! the open slide is about 430 ms and the click-close about 1830 ms, both ease-out; the cookie's beat pulse rises
+//! linearly by about 2.5 % over each beat and snaps back; a hovered bar turns pink without growing. The startup
+//! hold still has no measurement (the recording starts long after launch, so no launch is captured):
+//! `shortcut:` hold 1500 ms, upgrade when a launch capture exists.
 
 use crate::screens::{Rect, View};
 use crate::ui_assets::{UiAssets, W};
@@ -20,9 +25,14 @@ use osu_render::{rgb8, Align, Blend, Color, Corners, PictureId, Scene, UiQuad, U
 use std::time::{Duration, Instant};
 
 /// How long the cookie sits alone in the middle before the bars come out (ms).
+/// shortcut: 1500 ms is a hand fit; no stable launch is captured in the recordings to measure it from.
 pub const INTRO_HOLD_MS: f64 = 1500.0;
-/// How long the slide from the shut menu to the open one takes (ms).
-pub const INTRO_SLIDE_MS: f64 = 700.0;
+/// How long the slide from the shut menu to the open one takes (ms): measured about 430 ms in stable
+/// (two click-opens in the walkthrough, cookie centre 480 -> 345 at half scale over frames at 30 fps).
+pub const INTRO_SLIDE_MS: f64 = 430.0;
+/// How long clicking the cookie to shut the bars takes (ms): measured about 1830 ms in stable (two
+/// click-closes, ease-out; far slower than opening).
+pub const CLOSE_SLIDE_MS: f64 = 1830.0;
 /// Cookie centre x in the design with the bars shut, and with them open.
 pub const COOKIE_CLOSED_X: f32 = 960.0;
 pub const COOKIE_OPEN_X: f32 = 690.0;
@@ -74,23 +84,30 @@ pub struct Layout {
     pub cookie_center: [f32; 2],
 }
 
-fn smooth(t: f32) -> f32 {
+/// Ease-out quadratic: fast start, settling tail. Both stable slides follow this shape in the frames
+/// (the open reaches about 80 % of its travel by its halfway frame; the close decelerates the same way).
+fn ease_out_quad(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    1.0 - (1.0 - t) * (1.0 - t)
 }
 
 /// The layout `ms` after the menu first showed.
 pub fn layout_at(ms: f64) -> Layout {
-    let open = smooth(((ms - INTRO_HOLD_MS) / INTRO_SLIDE_MS) as f32);
+    let open = ease_out_quad(((ms - INTRO_HOLD_MS) / INTRO_SLIDE_MS) as f32);
     Layout {
         open,
         cookie_center: [COOKIE_CLOSED_X + (COOKIE_OPEN_X - COOKIE_CLOSED_X) * open, 540.0],
     }
 }
 
-/// The cookie's beat pulse: full size on the beat, easing back to rest over about 180 ms.
-pub fn pulse_scale(since_beat_ms: f64, _beat_ms: f64) -> f32 {
-    1.0 + 0.045 * (-since_beat_ms.max(0.0) / 180.0).exp() as f32
+/// The cookie's beat pulse: measured in stable as a slow rise of about 2.5 % over the beat, snapping back
+/// to rest at the beat (a 10-frame sawtooth at 30 fps in the recording, on the menu track's beat).
+pub fn pulse_scale(since_beat_ms: f64, beat_ms: f64) -> f32 {
+    if beat_ms <= 0.0 {
+        return 1.0;
+    }
+    let t = (since_beat_ms.max(0.0) / beat_ms).clamp(0.0, 1.0) as f32;
+    1.0 + 0.025 * t
 }
 
 fn x(v: &View, design: f32) -> f32 {
@@ -111,14 +128,13 @@ pub fn button_rect(v: &View, b: MainButton) -> Rect {
     }
 }
 
-/// The button's rectangle at opening `open` (the bars slide out from behind the cookie), grown a little on hover.
-pub fn button_rect_at(v: &View, b: MainButton, open: f32, hover: bool) -> Rect {
+/// The button's rectangle at opening `open`: the bars slide out from behind the cookie by up to about
+/// 300 design px (measured from the bars' right edge during the slide; the cookie moving left uncovers
+/// most of the travel). A hovered bar keeps this rectangle: in stable it only turns pink (see
+/// [`draw_button`]), it does not grow.
+pub fn button_rect_at(v: &View, b: MainButton, open: f32, _hover: bool) -> Rect {
     let mut r = button_rect(v, b);
-    r.x -= (1.0 - open) * 520.0 * v.s;
-    if hover {
-        let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        r = Rect { x: cx - r.w * 1.05 / 2.0, y: cy - r.h * 1.08 / 2.0, w: r.w * 1.05, h: r.h * 1.08 };
-    }
+    r.x -= (1.0 - open) * 300.0 * v.s;
     r
 }
 
@@ -143,11 +159,15 @@ pub struct StableMain {
     started: Instant,
     welcomed: bool,
     beat: BeatSynced,
+    /// A click-driven slide in progress (or finished): when it began, the open fraction it started
+    /// from, the one it ends at, and its full duration in ms. `None` until the cookie is first clicked,
+    /// when the startup intro ([`layout_at`]) drives the menu.
+    slide: Option<(Instant, f32, f32, f64)>,
 }
 
 impl StableMain {
     pub fn new(started: Instant) -> Self {
-        StableMain { started, welcomed: false, beat: BeatSynced::new(60.0) }
+        StableMain { started, welcomed: false, beat: BeatSynced::new(60.0), slide: None }
     }
 
     pub fn elapsed_ms(&self, now: Instant) -> f64 {
@@ -155,15 +175,38 @@ impl StableMain {
     }
 
     pub fn layout(&self, now: Instant) -> Layout {
-        layout_at(self.elapsed_ms(now))
+        let open = match self.slide {
+            None => layout_at(self.elapsed_ms(now)).open,
+            Some((at, from, to, dur_ms)) => {
+                let t = if dur_ms > 0.0 { (now.duration_since(at).as_secs_f64() * 1000.0 / dur_ms) as f32 } else { 1.0 };
+                from + (to - from) * ease_out_quad(t)
+            }
+        };
+        Layout { open, cookie_center: [COOKIE_CLOSED_X + (COOKIE_OPEN_X - COOKIE_CLOSED_X) * open, 540.0] }
     }
 
     /// Opens the bars at once (the cookie was clicked during the intro).
     pub fn open_now(&mut self, now: Instant) {
+        self.slide = None;
         let open_after = INTRO_HOLD_MS + INTRO_SLIDE_MS + 50.0;
         if self.elapsed_ms(now) < open_after {
             self.started = now - Duration::from_millis(open_after as u64);
         }
+    }
+
+    /// Starts a click slide toward `to` (1 = bars out, 0 = shut) from wherever the menu is now, timed
+    /// by the measured full-travel durations (open [`INTRO_SLIDE_MS`], close [`CLOSE_SLIDE_MS`]).
+    fn slide_to(&mut self, now: Instant, to: f32) {
+        let from = self.layout(now).open;
+        let full = if to > from { INTRO_SLIDE_MS } else { CLOSE_SLIDE_MS };
+        let dur = (full * (to - from).abs() as f64).max(1.0);
+        self.slide = Some((now, from, to, dur));
+    }
+
+    /// The cookie was clicked: in stable it toggles the bars (open about 430 ms, shut about 1830 ms).
+    pub fn toggle_cookie(&mut self, now: Instant) {
+        let open = self.layout(now).open;
+        self.slide_to(now, if open > 0.5 { 0.0 } else { 1.0 });
     }
 
     /// `true` the first time it is asked: the welcome sound plays once, when the menu first shows.
@@ -214,7 +257,9 @@ pub fn draw_background(scene: &mut Scene, v: &View, bg: Option<Img>, open: f32) 
         }
     }
     if open > 0.0 {
-        scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, 0.45 * open]);
+        // Measured about 0.35 alpha on the open menu (a static background patch keeps about 66 % of its
+        // brightness with the bars out in the walkthrough frames).
+        scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, 0.35 * open]);
     }
 }
 
@@ -224,19 +269,24 @@ fn draw_button(scene: &mut Scene, ui: &UiAssets, v: &View, b: MainButton, open: 
     let top = BUTTON_TOPS[b.slot()];
     let rows = (r.h / 2.0).ceil().max(1.0) as usize;
     let step = r.h / rows as f32;
-    let lift = if hot { 0.14 } else { 0.0 };
+    // Hover measured in stable: the bar turns pink (about (240, 110, 160)) and shows its tooltip line,
+    // without growing; unhovered it is the purple gradient below. (The tooltip text itself is not drawn:
+    // same shortcut as before, see the research doc.)
+    let stops = if hot {
+        [rgb8(248, 118, 170), rgb8(238, 96, 158), rgb8(228, 78, 140)]
+    } else {
+        [rgb8(140, 110, 216), rgb8(112, 84, 196), rgb8(96, 70, 178)]
+    };
     for i in 0..rows {
         let t = (i as f32 + 0.5) / rows as f32;
         let dy = top + t * BUTTON_H;
         let right = x(v, button_right(dy)) + (r.x - x(v, BUTTON_X));
-        let stops = [rgb8(140, 110, 216), rgb8(112, 84, 196), rgb8(96, 70, 178)];
         let c = if t < 0.5 { lerp(stops[0], stops[1], t * 2.0) } else { lerp(stops[1], stops[2], (t - 0.5) * 2.0) };
-        let c = lerp(c, WHITE, lift);
         let w = (right - r.x).max(0.0);
         scene.rect([r.x, r.y + i as f32 * step], [w, step + 0.5], c);
     }
     let cy = r.y + r.h / 2.0;
-    let size = 80.0 * v.s * if hot { 1.08 } else { 1.0 };
+    let size = 80.0 * v.s;
     ui.text(scene, r.x + 125.0 * v.s, cy, size, WHITE, Align::Left, W::Light, b.label());
     // The small mark at the bar's right, as in the capture: Play's two key circles, Options' two squares, Exit's door.
     let mx = r.x + 430.0 * v.s;
@@ -335,14 +385,18 @@ pub fn draw(scene: &mut Scene, ui: &UiAssets, v: &View, bg: Option<Img>, layout:
     scene.set_window_space(false);
 }
 
-/// How long the stable loading screen shows at the very least, even when the map loads faster (ms), so the
-/// player sees it as stable shows it.
-pub const LOADER_MIN_MS: f64 = 600.0;
+/// How long the stable loading screen shows at the very least, even when the map loads faster (ms). Measured
+/// in the walkthrough: a play start from song select wipes the panels away in about 230 ms straight into the
+/// gameplay background — no loading screen at all when the map is ready at once. This minimum keeps our
+/// (needed, while the play builds) loader screen to that wipe's length instead of holding it longer.
+pub const LOADER_MIN_MS: f64 = 230.0;
 
 /// The stable look's loading screen before a play: the map is being prepared behind it (the flow's `Load`), and
-/// once it is ready the screen hands over (`Start`) — but never before [`LOADER_MIN_MS`].
+/// once it is ready the screen hands over (`Start`) — but never before [`LOADER_MIN_MS`]. (Stable's screen
+/// fades, about 200 ms measured menu-to-song-select, belong to the screen flow, not to this screen.)
 /// shortcut: drawn from memory of stable's loading screen (dimmed picture, a turning ring, the map's name);
-/// no stable capture of it exists yet, upgrade when one is taken.
+/// the walkthrough's play start shows no loader (the map was ready, panels wiped in about 230 ms), so a slow
+/// load's real stable screen is still unmeasured — upgrade when one is captured.
 pub struct StableLoader {
     started: Instant,
     loaded: bool,
@@ -411,7 +465,7 @@ mod tests {
         assert_eq!(shut.open, 0.0);
         assert_eq!(shut.cookie_center, [COOKIE_CLOSED_X, 540.0]);
         let mid = layout_at(INTRO_HOLD_MS + INTRO_SLIDE_MS / 2.0);
-        assert!((mid.open - 0.5).abs() < 1e-6, "half-way open, got {}", mid.open);
+        assert!((mid.open - 0.75).abs() < 1e-6, "ease-out: three quarters open half-way through the slide, got {}", mid.open);
         assert!(mid.cookie_center[0] > COOKIE_OPEN_X && mid.cookie_center[0] < COOKIE_CLOSED_X);
         let open = layout_at(INTRO_HOLD_MS + INTRO_SLIDE_MS);
         assert_eq!(open.open, 1.0);
@@ -420,10 +474,35 @@ mod tests {
     }
 
     #[test]
-    fn the_pulse_is_largest_on_the_beat_and_decays() {
-        assert!((pulse_scale(0.0, 500.0) - 1.045).abs() < 1e-6);
-        assert!(pulse_scale(180.0, 500.0) < pulse_scale(0.0, 500.0));
-        assert!(pulse_scale(2000.0, 500.0) > 0.999 && pulse_scale(2000.0, 500.0) < 1.001, "back at rest, got {}", pulse_scale(2000.0, 500.0));
+    fn the_pulse_rises_over_the_beat_and_snaps_back() {
+        // Measured in stable: a linear rise of about 2.5 % per beat, back at rest on the beat itself.
+        assert!((pulse_scale(0.0, 500.0) - 1.0).abs() < 1e-6);
+        assert!((pulse_scale(250.0, 500.0) - 1.0125).abs() < 1e-6);
+        assert!((pulse_scale(500.0, 500.0) - 1.025).abs() < 1e-6);
+        assert!((pulse_scale(2000.0, 500.0) - 1.025).abs() < 1e-6, "clamped at the top until the next beat");
+        assert_eq!(pulse_scale(100.0, 0.0), 1.0, "no beat length, no pulse");
+    }
+
+    #[test]
+    fn measured_open_and_close_slide_durations() {
+        // Open: about 430 ms, three quarters travelled half-way (ease-out); shut again well after.
+        assert_eq!(INTRO_SLIDE_MS, 430.0);
+        assert_eq!(CLOSE_SLIDE_MS, 1830.0);
+        let t0 = Instant::now();
+        let mut m = StableMain::new(t0 - Duration::from_millis(60_000));
+        assert_eq!(m.layout(t0).open, 1.0, "long-open menu starts open");
+        m.toggle_cookie(t0);
+        let mid_close = m.layout(t0 + Duration::from_millis((CLOSE_SLIDE_MS / 2.0) as u64));
+        assert!((mid_close.open - 0.25).abs() < 0.02, "half-way through the measured close, a quarter remains, got {}", mid_close.open);
+        assert_eq!(m.layout(t0 + Duration::from_millis(CLOSE_SLIDE_MS as u64)).open, 0.0, "shut at the measured close length");
+        let t1 = t0 + Duration::from_millis(CLOSE_SLIDE_MS as u64);
+        m.toggle_cookie(t1);
+        assert_eq!(m.layout(t1 + Duration::from_millis(INTRO_SLIDE_MS as u64)).open, 1.0, "open again at the measured open length");
+    }
+
+    #[test]
+    fn the_loader_minimum_is_the_measured_wipe_length() {
+        assert_eq!(LOADER_MIN_MS, 230.0, "the measured song-select wipe length");
     }
 
     #[test]
