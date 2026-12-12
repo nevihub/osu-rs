@@ -31,6 +31,10 @@ struct GoldenSnap {
     components_alpha: f64,
     present: usize,
     present_types: Vec<String>,
+    /// the scroll container's `OsuScrollbar` in the golden dump: (quad in window px, alpha, size, draw_colour, present, blending, corner_radius)
+    scrollbar: (Vec<f64>, f64, [f64; 2], [f64; 4], bool, String, f64),
+    /// its Box child: (present, alpha)
+    scrollbar_box: (bool, f64),
 }
 
 fn golden(file: &str) -> Option<Vec<GoldenSnap>> {
@@ -51,12 +55,13 @@ fn golden(file: &str) -> Option<Vec<GoldenSnap>> {
             nodes.iter().find(|n| n["path"] == p).unwrap_or_else(|| panic!("{file}: no node {p}"))
         };
         let board = find("DrawableGameplayLeaderboard")["path"].as_str().expect("board path").to_string();
-        // the present count leaves out the scroll container's hidden `OsuScrollbar` subtree (its Box is `present` in the dump
-        // under an alpha-0 parent): the port does not model the scroll (see the shortcuts in `hud/leaderboard.rs`)
-        let scrollbar = format!("{board}.0.1");
-        let in_board = |n: &Value| {
-            n["path"].as_str().is_some_and(|p| (p == board || p.starts_with(&format!("{board}."))) && p != scrollbar && !p.starts_with(&format!("{scrollbar}.")))
-        };
+        let in_board = |n: &Value| n["path"].as_str().is_some_and(|p| p == board || p.starts_with(&format!("{board}.")));
+        // the scroll container's scrollbar subtree (hidden: alpha 0, its Box present on its own under it) is compared
+        // field by field below, like every other node of the leaderboard
+        let scrollbar_path = format!("{board}.0.1");
+        let sb = nodes.iter().find(|n| n["path"] == scrollbar_path).unwrap_or_else(|| panic!("{file}: no OsuScrollbar at {scrollbar_path}"));
+        let sb_box = nodes.iter().find(|n| n["path"] == format!("{scrollbar_path}.0")).unwrap_or_else(|| panic!("{file}: no scrollbar Box"));
+        let nums = |v: &Value, k: &str, n: usize| -> Vec<f64> { (0..n).map(|i| v[k][i].as_f64().unwrap_or(0.0)).collect() };
         let score = find("DrawableGameplayLeaderboardScore")["path"].as_str().expect("score path").to_string();
         // `present_nodes` (ours) keeps a node only when its whole chain is present (the `--only-present` pruning); the full dump
         // marks each node by its own alpha, so prune the golden the same way by walking each node's path from the board.
@@ -84,13 +89,25 @@ fn golden(file: &str) -> Option<Vec<GoldenSnap>> {
             components_alpha: alpha(components),
             present: nodes.iter().filter(|n| in_board(n) && chain_present(n["path"].as_str().expect("path"))).count(),
             present_types: nodes.iter().filter(|n| in_board(n) && chain_present(n["path"].as_str().expect("path"))).map(|n| n["type"].as_str().expect("type").to_string()).collect(),
+            scrollbar: (
+                nums(sb, "quad", 8),
+                alpha(sb),
+                [sb["size"][0].as_f64().expect("scrollbar width"), sb["size"][1].as_f64().expect("scrollbar height")],
+                [nums(sb, "draw_colour", 4)[0], nums(sb, "draw_colour", 4)[1], nums(sb, "draw_colour", 4)[2], nums(sb, "draw_colour", 4)[3]],
+                sb["present"] == true,
+                sb["blending"].as_str().expect("scrollbar blending").to_string(),
+                sb["corner_radius"].as_f64().expect("scrollbar corner radius"),
+            ),
+            scrollbar_box: (sb_box["present"] == true, alpha(sb_box)),
         });
     }
     Some(out)
 }
 
-/// Ours at one snapshot: `(main alpha, ruleset alpha, right width, components alpha, present nodes, their types)`.
-type OursSnap = (f64, f64, f64, f64, usize, Vec<String>);
+/// Ours at one snapshot: `(main alpha, ruleset alpha, right width, components alpha, present nodes, their types,
+/// scrollbar (quad scaled to 1920-wide window px, alpha, size, draw_colour, present, blending, corner_radius),
+/// scrollbar Box (present, alpha))`.
+type OursSnap = (f64, f64, f64, f64, usize, Vec<String>, (Vec<f64>, f64, [f64; 2], [f64; 4], bool, String, f64), (bool, f64));
 
 fn ours(mode: HudVisibilityMode, want: &[GoldenSnap], state: &dyn Fn(f64) -> (bool, bool)) -> Option<Vec<OursSnap>> {
     let assets = root().join(".assets/lazer");
@@ -132,6 +149,18 @@ fn ours(mode: HudVisibilityMode, want: &[GoldenSnap], state: &dyn Fn(f64) -> (bo
             let dump = present_nodes(&tree, board.root);
             let mut types: Vec<String> = dump.iter().map(|n| n["type"].as_str().unwrap_or("?").to_string()).collect();
             types.sort();
+            // the full dump (not present-pruned) for the scrollbar subtree: it is hidden (alpha 0) under the board
+            let mut lines = Vec::new();
+            osu_ui::dump::dump_node(&tree, board.root, &|id| ("Loaded", tree.node(id).is_alive), &mut lines);
+            let full: Vec<Value> = lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
+            let sb = full.iter().find(|n| n["type"] == "OsuScrollbar").expect("our OsuScrollbar");
+            let sb_box = full.iter().find(|n| n["type"] == "Box" && n["path"].as_str().is_some_and(|p| p.ends_with(&format!("{}.0", sb["path"].as_str().expect("scrollbar path"))))).expect("our scrollbar Box");
+            // our rig is 1366 UI units wide; the golden's quads are window px at 1920 wide
+            let scale = 1920.0 / 1366.0;
+            let sb_nums = |v: &Value, k: &str, n: usize| -> Vec<f64> { (0..n).map(|i| v[k][i].as_f64().unwrap_or(0.0)).collect() };
+            let sb_colour = sb_nums(sb, "draw_colour", 4);
+            let sb_box_colour = sb_nums(sb_box, "draw_colour", 4);
+            let _ = sb_box_colour;
             out.push((
                 f64::from(tree.node(hud.main_components).alpha),
                 f64::from(tree.node(hud.ruleset_components).alpha),
@@ -139,6 +168,16 @@ fn ours(mode: HudVisibilityMode, want: &[GoldenSnap], state: &dyn Fn(f64) -> (bo
                 f64::from(tree.node(board.score_components()).alpha),
                 dump.len(),
                 types,
+                (
+                    sb_nums(sb, "quad", 8).iter().map(|v| v * scale).collect(),
+                    sb["alpha"].as_f64().unwrap_or(1.0),
+                    [sb["size"][0].as_f64().expect("scrollbar width"), sb["size"][1].as_f64().expect("scrollbar height")],
+                    [sb_colour[0], sb_colour[1], sb_colour[2], sb_colour[3]],
+                    sb["present"] == true,
+                    sb["blending"].as_str().expect("scrollbar blending").to_string(),
+                    sb["corner_radius"].as_f64().expect("scrollbar corner radius"),
+                ),
+                (sb_box["present"] == true, sb_box["alpha"].as_f64().unwrap_or(1.0)),
             ));
             next += 1;
         }
@@ -158,6 +197,26 @@ fn check(file: &str, mode: HudVisibilityMode, state: &dyn Fn(f64) -> (bool, bool
         assert!((w.components_alpha - o.3).abs() <= 0.004, "{file} t={t}: components alpha {} vs lazer {}", o.3, w.components_alpha);
         if o.4 != w.present {
             panic!("{file} t={t}: present nodes of the gameplay leaderboard {} vs lazer {}:\nours: {:?}\nlazer: {:?}", o.4, w.present, o.5, w.present_types);
+        }
+        // the scrollbar subtree (no exclusion): alpha, size, present flags, blending and corner radius at every
+        // snapshot; quad and draw_colour where the golden's board is axis-aligned (before the fail, whose screen
+        // rotation/greying is the FailAnimationContainer's, proven under "Fail: screen animation", not this rig's)
+        let (wq, wa, ws, wc, wp, wb, wr) = &w.scrollbar;
+        let (oq, oa, os_, oc, op, ob, or_) = &o.6;
+        assert!((wa - oa).abs() <= 0.004, "{file} t={t}: scrollbar alpha {oa} vs lazer {wa}");
+        assert!((ws[0] - os_[0]).abs() <= 0.5 && (ws[1] - os_[1]).abs() <= 0.5, "{file} t={t}: scrollbar size {os_:?} vs lazer {ws:?}");
+        assert_eq!(*wp, *op, "{file} t={t}: scrollbar present");
+        assert_eq!(wb, ob, "{file} t={t}: scrollbar blending");
+        assert!((wr - or_).abs() <= 0.5, "{file} t={t}: scrollbar corner radius {or_} vs lazer {wr}");
+        assert_eq!(w.scrollbar_box, o.7, "{file} t={t}: scrollbar Box (present, alpha) {} vs lazer {:?}", o.7.1, w.scrollbar_box);
+        let axis_aligned = (wq[1] - wq[7]).abs() < 0.01 && (wq[0] - wq[6]).abs() < 0.01;
+        if axis_aligned {
+            for (i, (x, y)) in oq.iter().zip(wq.iter()).enumerate() {
+                assert!((x - y).abs() <= 0.5, "{file} t={t}: scrollbar quad[{i}] {x} vs lazer {y}");
+            }
+            for i in 0..4 {
+                assert!((oc[i] - wc[i]).abs() <= 0.004, "{file} t={t}: scrollbar draw_colour[{i}] {} vs lazer {}", oc[i], wc[i]);
+            }
         }
     }
 }

@@ -21,6 +21,7 @@ using osu.Game.Scoring;
 using osu.Game.Scoring.Legacy;
 using osu.Game.Screens;
 using osu.Game.Screens.Play;
+using osu.Game.Utils;
 using osuTK;
 
 namespace LazerOracle
@@ -129,6 +130,35 @@ namespace LazerOracle
 
             if (!game.Completed)
                 throw new InvalidOperationException("judge: the replay never reached the end of gameplay");
+
+            // Guard against a capture fault seen twice (2026-12-11): a judge run with a speed mod
+            // (e.g. --mods "DT:SpeedChange=1.25") came out with the play running at rate 1 because
+            // the track adjustments never bound. Early in the play the recorded passes must advance
+            // by step_ms * rate per host step. InterpolatingFramedClock may split one host step into
+            // several passes (at high rates two), so the check uses the median early increment times
+            // the passes-per-step it implies, and fails the run (no file is written) when that does
+            // not match step_ms * rate.
+            {
+                double rate = ModUtils.CalculateRateWithMods(map.Mods);
+                var times = game.Passes?.Times;
+                if (times != null && times.Count > 110)
+                {
+                    var diffs = new List<double>();
+                    for (int i = 10; i < 110; i++)
+                        diffs.Add(times[i + 1] - times[i]);
+                    diffs.Sort();
+                    double median = diffs.Count % 2 == 0
+                        ? (diffs[diffs.Count / 2 - 1] + diffs[diffs.Count / 2]) / 2
+                        : diffs[diffs.Count / 2];
+                    double expected = game.StepMs * rate;
+                    int perStep = Math.Max(1, (int)Math.Round(expected / median));
+                    double advance = median * perStep;
+                    if (Math.Abs(advance - expected) > 0.02 * expected)
+                        throw new InvalidOperationException(
+                            $"judge: early passes advance by {advance:F3} ms per host step (median increment {median:F3} x {perStep}), " +
+                            $"but step_ms x rate is {expected:F3} (step {game.StepMs} x rate {rate}); the track adjustments did not bind, refusing to write the capture");
+                }
+            }
 
             if (collectPp)
                 writePpReplay(absOut, map, game, profile);

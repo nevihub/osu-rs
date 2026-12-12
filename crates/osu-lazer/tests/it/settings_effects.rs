@@ -63,6 +63,36 @@ fn snaking_off_matches_lazer() {
     check("snaking-off", "", PlaySettings { snaking_in: false, snaking_out: false, ..Default::default() });
 }
 
+/// Snaking in alone (`osu:SnakingInSliders=on,osu:SnakingOutSliders=off`; golden `settings-effects/snaking-in-only.json`,
+/// `check/capture_snaking.sh`, two identical runs but `wall_ms`/`host_time`): snapshots mid snake-in (5392, 6680, 7076 ms
+/// gameplay) and during the sliders the out-snake would have clipped (6260, 6900, 7300, 7692 ms).
+#[test]
+fn snaking_in_only_matches_lazer() {
+    check("snaking-in-only", "", PlaySettings { snaking_in: true, snaking_out: false, ..Default::default() });
+}
+
+/// Snaking out alone (in off, out on; golden `settings-effects/snaking-out-only.json`, same capture script and times):
+/// the bodies stay whole before their start (5392, 6100, 6680, 7076 ms gameplay) and shrink from the ball's side on
+/// their last span (6260, 6900, 7300, 7692 ms).
+#[test]
+fn snaking_out_only_matches_lazer() {
+    check("snaking-out-only", "", PlaySettings { snaking_in: false, snaking_out: true, ..Default::default() });
+}
+
+/// Planted fault: swapping the snaking-in and snaking-out wiring fails the in-only compare.
+#[test]
+#[should_panic(expected = "tree check against")]
+fn snaking_swapped_wiring_fails_the_in_only_compare() {
+    check("snaking-in-only", "", PlaySettings { snaking_in: false, snaking_out: true, ..Default::default() });
+}
+
+/// Planted fault: the same swap fails the out-only compare.
+#[test]
+#[should_panic(expected = "tree check against")]
+fn snaking_swapped_wiring_fails_the_out_only_compare() {
+    check("snaking-out-only", "", PlaySettings { snaking_in: true, snaking_out: false, ..Default::default() });
+}
+
 #[test]
 fn combo_colour_normalisation_matches_lazer() {
     check("combo-norm-80", "", PlaySettings { combo_norm: 0.8, ..Default::default() });

@@ -9,8 +9,9 @@
 //! Shortcuts: only the tracked score exists (no online or replay-cohort rows, so no `ScorePosition`, no sorting and no quit state;
 //! the position text is "-" as lazer shows for a score without a position), the panel is in its final state at once (lazer's
 //! `FinishTransforms(true)` in `LoadComplete`; a later change of the position would run the 500 ms elastic transitions, not modelled; a
-//! change of `Expanded` is: `set_play_state`), `Flow.LayoutDuration = 450` (a slide when rows move, there is one row) is left out, the scroll is not
-//! modelled (the row always fits `Height = 300`), `avatarLayer.CreateProxy()` (the avatar drawn above the right layer) is left out (osu-ui has
+//! change of `Expanded` is: `set_play_state`), `Flow.LayoutDuration = 450` (a slide when rows move, there is one row) is left out, the scroll offset is not
+//! modelled (the one row fits `Height = 300`, so lazers scrollbar stays faded out at full height: `OsuScrollbar` below),
+//! `avatarLayer.CreateProxy()` (the avatar drawn above the right layer) is left out (osu-ui has
 //! no proxy drawables, so the right layer's translucent gradient covers the avatar's right half in the pixel output; it is not part of
 //! the oracle's dump), and the avatar is the default guest avatar (`Online/avatar-guest`) as the oracle's offline user has.
 //! Upgrade with a proxy node in osu-ui and the online model.
@@ -40,6 +41,8 @@ pub struct GameplayLeaderboard {
     pub root: NodeId,
     pub flow: NodeId,
     score: LeaderboardScore,
+    /// the scroll container's `OsuScrollbar` (lazers `Scrollbar`, second child of the scroll container)
+    scrollbar: NodeId,
     visible: bool,
 }
 
@@ -102,10 +105,27 @@ impl GameplayLeaderboard {
         tree.set_alpha(flow, 0.0);
         tree.set_relative_size_axes(content, Axes::X);
         tree.set_auto_size_axes(content, Axes::Y);
+        // lazer: OsuScrollContainer.OsuScrollbar (the ScrollbarContainer of the InputDisabledScrollContainer): anchored
+        // TopRight with 3 px margins, width 10 (`SCROLL_BAR_WIDTH`), RelativeSizeAxes Y, additive, corner radius 5, its
+        // Box filling it; colour `OsuColour.Gray8` (#888). The one row fits the 300 height, so ScrollContainer fades it
+        // out (200 ms) and ResizeTo clamps its height to the full height (Size (10, 1) with relative Y).
+        let scrollbar = composite(tree, scroll, "OsuScrollbar");
+        tree.set_anchor(scrollbar, Anchor::TOP_RIGHT);
+        tree.set_origin(scrollbar, Anchor::TOP_RIGHT);
+        tree.set_relative_size_axes(scrollbar, Axes::Y);
+        tree.set_size(scrollbar, v2(10.0, 1.0));
+        tree.set_margin(scrollbar, MarginPadding { left: 3.0, right: 3.0, ..MarginPadding::ZERO });
+        tree.set_colour(scrollbar, col(hex("888888")));
+        tree.set_alpha(scrollbar, 0.0);
+        tree.set_blending(scrollbar, BlendingParameters::ADDITIVE);
+        tree.set_masking(scrollbar, true);
+        tree.set_corner_radius(scrollbar, 5.0);
+        let scrollbar_box = box_node(tree, scrollbar);
+        fill_parent(tree, scrollbar_box);
         fill_parent(tree, scroll);
         tree.set_width(root, 260.0 + x_offset);
         tree.set_height(root, 300.0);
-        let mut leaderboard = GameplayLeaderboard { root, flow, score, visible: false };
+        let mut leaderboard = GameplayLeaderboard { root, flow, score, scrollbar, visible: false };
         leaderboard.set_visibility(tree, true, true, false);
         leaderboard
     }
@@ -146,6 +166,11 @@ impl GameplayLeaderboard {
     /// The tracked score's text components: they fade with the panel's expansion.
     pub fn score_components(&self) -> NodeId {
         self.score.components
+    }
+
+    /// The scroll container's scrollbar node (hidden while the row fits, as in lazer).
+    pub fn scrollbar(&self) -> NodeId {
+        self.scrollbar
     }
 }
 
