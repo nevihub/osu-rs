@@ -10,7 +10,6 @@
 //! They are not compared: the regions below are the parts that are the same in every oracle run.
 
 use osu_lazer::settings::slice::{oracle_model, SettingsSlice, SliceConfig};
-use std::process::Command;
 use crate::common::{root, python, feed_atlas_order};
 
 const TIMES: [f64; 2] = [1500.0, 3000.0];
@@ -51,7 +50,7 @@ fn check_pixels(regions: &[(&str, &str)]) {
     for (i, t) in TIMES.iter().enumerate() {
         let name = format!("settings.t{t}.png");
         let snap = i.to_string();
-        let mut cmd = Command::new(py);
+        let mut cmd = py.command();
         cmd.arg("-I")
             .arg(root().join("tools/ui-compare/ui_compare.py"))
             .arg("png")

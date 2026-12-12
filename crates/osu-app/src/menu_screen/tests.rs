@@ -2,6 +2,9 @@ use super::*;
 
 #[test]
 fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
+    // The score store is process-wide (see `scores::test_lock`): hold it so a sibling test's import or clear
+    // cannot land between the import below and `watch_score`'s read (that race left `results_md5` empty).
+    let _lock = crate::scores::test_lock();
     let dir = tempfile::tempdir().unwrap();
     let map = include_bytes!("../../../../reference/maps/long_hard.osu");
     let mut edited_map = map.to_vec();
@@ -127,9 +130,13 @@ struct Fixture {
     _dir: tempfile::TempDir,
     lib: Arc<Library>,
     md5: String,
+    // Held for the fixture's life: the score store and the live settings are process-wide, so tests using a
+    // fixture must not run beside a sibling that imports/clears scores or switches the presentation.
+    _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 fn fixture() -> Fixture {
+    let lock = crate::scores::test_lock();
     let dir = tempfile::tempdir().unwrap();
     let map = include_bytes!("../../../../reference/maps/long_hard.osu");
     let md5 = osu_core::golden::md5_hex(map);
@@ -147,7 +154,7 @@ fn fixture() -> Fixture {
     std::fs::write(&index, library.to_string()).unwrap();
     let lib = Arc::new(Library::open_with_cache(Some(&index), dir.path(), None).unwrap());
     crate::scores::import_lazer(vec![crate::scores::tests::sample(&md5, 1_000_000, 1, true)]);
-    Fixture { _dir: dir, lib, md5 }
+    Fixture { _dir: dir, lib, md5, _lock: lock }
 }
 
 fn menu_on_song_select<'a>(lib: &'a Arc<Library>, list: &'a mut StableMenu, args: &'a crate::args::Args) -> MenuApp<'a, 'a> {
@@ -438,6 +445,10 @@ fn watching_a_replay_from_results_returns_to_song_select_both_ways() {
 #[test]
 fn attach_builds_the_settings_panel_and_toolbar_before_the_first_frame() {
     let fx = fixture();
+    // The Lazer presentation is this check's precondition (the toolbar is not wanted under Stable, and
+    // `ensure_lazer` then builds no lazer menu for it to hang on). Pin it instead of inheriting whatever a
+    // sibling test or an `OSU_RS_SETTINGS` file left live; `fixture`'s lock keeps it pinned for the test.
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
     let args = crate::args::parse(std::iter::empty()).unwrap();
     let mut list = StableMenu::new(Arc::clone(&fx.lib));
     let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
@@ -460,7 +471,11 @@ fn attach_builds_the_settings_panel_and_toolbar_before_the_first_frame() {
     );
     assert!(
         crate::hub::with(|h| h.lazer_toolbar.is_some()),
-        "the toolbar must be built at attach, before any frame"
+        "the toolbar must be built at attach, before any frame (presentation Lazer: {}, lazer screens built: {}, main menu built: {}, screen MainMenu: {})",
+        crate::settings::presentation() == crate::settings::Presentation::Lazer,
+        menu.lazer.is_some(),
+        menu.lazer_menu.is_some(),
+        menu.screens.screen() == Shown::MainMenu
     );
 }
 

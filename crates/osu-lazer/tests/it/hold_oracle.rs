@@ -20,7 +20,6 @@ use osu_lazer::hud::hold::{HoldForMenuButton, HoldFrame};
 use osu_render::{RenderConfig, Renderer, Scene};
 use osu_ui::*;
 use serde_json::Value;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::common::{present_nodes, python, root};
@@ -225,7 +224,7 @@ fn a_hold_that_ignores_the_delay_fails_the_400_ms_compare() {
 }
 
 fn check_tree_of(g: &Value, always_show: bool, hold_ms: f64, last: f64) {
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let mut rig = Rig::with_always_show(always_show);
     rig.hold_ms = hold_ms;
     let out = std::env::temp_dir().join(format!("osu-lazer-hold-oracle-{}", std::process::id()));
@@ -241,7 +240,7 @@ fn check_tree_of(g: &Value, always_show: bool, hold_ms: f64, last: f64) {
     let (a, b) = (out.join("golden.json"), out.join("ours.json"));
     std::fs::write(&a, wrap(theirs, "oracle HoldForMenuButton").to_string()).expect("write");
     std::fs::write(&b, wrap(ours, "osu-lazer HoldForMenuButton").to_string()).expect("write");
-    let o = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("40").arg(&a).arg(&b).output().expect("python runs");
+    let o = py.command().arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("40").arg(&a).arg(&b).output().expect("python runs");
     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "the button's tree differs from lazer's (files kept in {}):\n{text}", out.display());
     let _ = std::fs::remove_dir_all(out);

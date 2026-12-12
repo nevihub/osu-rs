@@ -56,7 +56,7 @@ fn tree_check(width: u32, height: u32, dir: &str) {
     let ours = dir_tmp.join(format!("pl-{width}.json"));
     s.write_document(&ours).expect("write the dump");
     let Some((ok, text)) = python_run(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]) else {
-        skipped!("no python");
+        skipped!("no python (tried python3, python, py -3)");
         return;
     };
     // exit 1 is "some nodes differ" (judged below against the known list); a crash prints a traceback

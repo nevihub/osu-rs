@@ -7,14 +7,13 @@
 
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json, Capture};
 use std::path::Path;
-use crate::common::{out_dir, python, run};
+use crate::common::{out_dir, python_and_files, run};
 
 /// `map`: the reference map (and its autoplay golden); `golden`: the oracle dump's name in `argon-playfield`.
 fn check(map: &str, golden: &str) {
     let dump = root().join(format!("reference/golden/ui/argon-playfield/{golden}.json"));
-    let ok = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join(format!("reference/maps/{map}.osu")).exists() && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
-    let Some(py) = python().filter(|_| ok) else {
-        skipped!("python, {} or the lazer assets are missing", dump.display());
+    let needed = [dump.clone(), assets().join("Fonts.Torus.Torus-Regular.bin"), root().join(format!("reference/maps/{map}.osu")), root().join(format!("reference/golden/{map}.NM.autoplay.json"))];
+    let Some(py) = python_and_files(&needed) else {
         return;
     };
     let dir = out_dir("argon-playfield", golden);

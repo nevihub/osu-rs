@@ -27,7 +27,7 @@ fn retry_button_hover_and_click_and_back_match_the_oracle() {
     let golden = root().join("reference/golden/results-buttons/results.json");
     let assets = root().join(".assets/lazer");
     let Some(py) = python() else {
-        skipped!("no python");
+        skipped!("no python (tried python3, python, py -3)");
         return;
     };
     if !golden.exists() || !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
@@ -79,7 +79,7 @@ fn retry_button_hover_and_click_and_back_match_the_oracle() {
     let tmp = std::env::temp_dir().join(format!("osu-rs-results-buttons-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("temp dir");
     let run = |args: &[&str]| {
-        let o = std::process::Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
+        let o = py.command().arg("-I").args(args).current_dir(root()).output().expect("python runs");
         (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     };
     let (want, got, whole) = (tmp.join("oracle.json"), tmp.join("ours.json"), tmp.join("ours-whole.json"));

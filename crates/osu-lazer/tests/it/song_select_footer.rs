@@ -12,13 +12,12 @@
 
 use osu_lazer::song_select::footer_slice::{FooterSlice, SliceConfig, ORACLE_MAP};
 use std::path::Path;
-use std::process::Command;
 use crate::common::{root, python, feed_atlas_order};
 
 const TIMES: [f64; 5] = [0.0, 300.0, 600.0, 1000.0, 3000.0];
 
-fn compare(py: &str, golden: &Path, ours: &Path) -> String {
-    let out = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(golden).arg(ours).output().expect("python runs");
+fn compare(py: crate::common::Py, golden: &Path, ours: &Path) -> String {
+    let out = py.command().arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(golden).arg(ours).output().expect("python runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     // exit 1 is "some nodes differ" (judged by the caller); a crash or a bad input is not
     assert!(out.status.code().is_some_and(|c| c <= 1) && !text.contains("Traceback"), "ui_compare.py failed ({}):\n{text}", out.status);
@@ -264,7 +263,7 @@ fn check_pixels(case: &str, mods: &str, regions: &[(&str, &str)]) {
     for (i, t) in TIMES.iter().enumerate().filter(|(_, t)| **t >= 600.0) {
         let name = format!("footer.t{t}.png");
         let snap = i.to_string();
-        let mut cmd = Command::new(py);
+        let mut cmd = py.command();
         cmd.arg("-I")
             .arg(root().join("tools/ui-compare/ui_compare.py"))
             .arg("png")

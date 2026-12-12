@@ -52,7 +52,7 @@ fn clicking_the_contracted_panel_expands_it_like_the_oracle() {
     let golden = root().join("reference/golden/results-second/results.json");
     let assets = root().join(".assets/lazer");
     let Some(py) = python() else {
-        skipped!("no python");
+        skipped!("no python (tried python3, python, py -3)");
         return;
     };
     if !golden.exists() || !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
@@ -94,7 +94,7 @@ fn clicking_the_contracted_panel_expands_it_like_the_oracle() {
     let tmp = std::env::temp_dir().join(format!("osu-rs-results-second-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("temp dir");
     let run = |args: &[&str]| {
-        let o = std::process::Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
+        let o = py.command().arg("-I").args(args).current_dir(root()).output().expect("python runs");
         (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     };
     s.write_document(&tmp.join("ours-whole.json")).expect("write the dump");

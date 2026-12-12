@@ -17,7 +17,6 @@ use crate::common::{library, python, root};
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use serde_json::Value;
 use std::path::Path;
-use std::process::Command;
 
 /// Nodes the golden has under the header's dropdown menus (re-rooted paths) that the port does not build yet.
 const KNOWN_DROPDOWN_BOXES: [&str; 2] = ["0.1.0.0.1.1.0.0.2.0.1.1.0.0", "0.1.0.0.1.2.0.0.2.0.1.1.0.0"];
@@ -66,7 +65,7 @@ fn has(doc: &Value, time: f64, ty: &str) -> bool {
 #[test]
 fn details_tab_matches_the_oracle() {
     let Some(py) = python() else {
-        skipped!("python is missing");
+        skipped!("no python (tried python3, python, py -3)");
         return;
     };
     let golden_path = root().join("reference/golden/ui/events/song-select-details.json");
@@ -102,7 +101,7 @@ fn details_tab_matches_the_oracle() {
     let (g, o) = (std::env::temp_dir().join(format!("osu-lazer-details-golden-{pid}.json")), std::env::temp_dir().join(format!("osu-lazer-details-{pid}.json")));
     std::fs::write(&g, serde_json::to_string(&golden).expect("json")).expect("write");
     std::fs::write(&o, serde_json::to_string(&ours).expect("json")).expect("write");
-    let out = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(&g).arg(&o).output().expect("python runs");
+    let out = py.command().arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(&g).arg(&o).output().expect("python runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     if std::env::var_os("OSU_LAZER_KEEP_DUMPS").is_some() {
         eprintln!("dumps kept at {} and {}", g.display(), o.display());

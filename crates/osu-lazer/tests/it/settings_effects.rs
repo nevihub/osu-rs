@@ -4,7 +4,7 @@
 //! one setting from lazer's default; the compare fails when the setting is ignored, because the default tree differs from the golden then.
 //! Skips when the goldens, `.assets/lazer`, the reference maps or python are missing.
 
-use crate::common::{out_dir, python, run};
+use crate::common::{out_dir, python_and_files, run};
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json, Capture, PlaySettings};
 use std::path::Path;
 
@@ -17,9 +17,8 @@ fn check(golden: &str, mods: &str, cfg: PlaySettings) {
 fn check_in(dir_name: &str, golden: &str, mods: &str, cfg: PlaySettings) {
     let map = "linear";
     let dump = root().join(format!("reference/golden/{dir_name}/{golden}.json"));
-    let ok = dump.exists() && assets().join("Fonts.Torus.Torus-Regular.bin").exists() && root().join(format!("reference/maps/{map}.osu")).exists() && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
-    let Some(py) = python().filter(|_| ok) else {
-        skipped!("python, {} or the lazer assets are missing", dump.display());
+    let needed = [dump.clone(), assets().join("Fonts.Torus.Torus-Regular.bin"), root().join(format!("reference/maps/{map}.osu")), root().join(format!("reference/golden/{map}.NM.autoplay.json"))];
+    let Some(py) = python_and_files(&needed) else {
         return;
     };
     let dir = out_dir("settings-effects", golden);

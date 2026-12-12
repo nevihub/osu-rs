@@ -20,7 +20,6 @@ use osu_ui::icons::IconStore;
 use osu_ui::{Input, Key, MouseButton};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const W: u32 = 1280;
 const H: u32 = 720;
@@ -64,7 +63,7 @@ fn golden_samples(g: &Value) -> Vec<(f64, String)> {
 fn check(name: &str, want_answer: Answer) {
     let Some(assets) = assets() else { return };
     let Some(g) = golden_json(&root().join(format!("reference/golden/dialog-events/{name}.json"))) else { return };
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let s = run_slice(&g, &assets);
 
     // the answer: the oracle's callbacks are no-ops, so it is read from its trace instead: the clicked button's select
@@ -102,7 +101,7 @@ fn check(name: &str, want_answer: Answer) {
         golden_doc["snapshots"].as_array().expect("snapshots").iter().filter(|x| x["time"].as_f64().is_some_and(|t| t >= 300.0)).cloned().collect(),
     );
     std::fs::write(&golden_path, golden_doc.to_string()).expect("write golden");
-    let o = Command::new(py)
+    let o = py.command()
         .arg("-I")
         .arg(root().join("tools/ui-compare/ui_compare.py"))
         .arg("tree")
@@ -133,7 +132,7 @@ fn dialog_click_matches_lazer() {
 fn clear_scores_dialog_matches_lazer() {
     let Some(assets) = assets() else { return };
     let Some(g) = golden_json(&root().join("reference/golden/dialog-events/clear-scores.json")) else { return };
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let times: Vec<f64> = g["snapshots"].as_array().expect("snapshots").iter().map(|s| s["time"].as_f64().expect("time")).collect();
     let icon = IconStore::load(&assets).expect("icon fonts").solid('\u{f1f8}');
     let mut s = DialogSlice::new(SliceConfig { width: W, height: H, snapshot_times: times.clone(), assets, script: slice_script(&g), push_at: None });
@@ -164,7 +163,7 @@ fn clear_scores_dialog_matches_lazer() {
     let mut golden_doc = g.clone();
     golden_doc["snapshots"] = Value::Array(golden_doc["snapshots"].as_array().expect("snapshots").iter().filter(|x| x["time"].as_f64().is_some_and(|t| t >= 300.0)).cloned().collect());
     std::fs::write(&golden_path, golden_doc.to_string()).expect("write golden");
-    let o = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("40").arg(&golden_path).arg(&ours_path).output().expect("python runs");
+    let o = py.command().arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("40").arg(&golden_path).arg(&ours_path).output().expect("python runs");
     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "clear-scores: tree differs from lazer's (ours kept in {}):\n{text}", out.display());
     let _ = std::fs::remove_dir_all(out);

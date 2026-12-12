@@ -242,6 +242,10 @@ fn ensure(size: [f32; 2]) -> bool {
         return true;
     }
     let Some(assets) = crate::skin::asset_dir() else {
+        // Not silent: a wanted toolbar that cannot be built says so once (the fonts failure below already
+        // warns per attempt; this one is only reached again when a frame asks, so warn once per process).
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| crate::diag_warn!("lazer toolbar unavailable: no .assets/lazer folder"));
         return false;
     };
     let fonts = match crate::lazer_select::read_fonts(&assets) {

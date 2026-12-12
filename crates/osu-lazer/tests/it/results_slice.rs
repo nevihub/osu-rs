@@ -190,7 +190,7 @@ fn tree_results_with_flair_matches_the_oracle() {
     let golden = root().join("reference/golden/results-flair/a/results.json");
     let assets = root().join(".assets/lazer");
     let Some(py) = python() else {
-        skipped!("no python");
+        skipped!("no python (tried python3, python, py -3)");
         return;
     };
     if !golden.exists() || !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
@@ -201,7 +201,7 @@ fn tree_results_with_flair_matches_the_oracle() {
     std::fs::create_dir_all(&tmp).expect("temp dir");
     let subset = tmp.join("oracle.json");
     let run = |args: &[&str]| {
-        let o = std::process::Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
+        let o = py.command().arg("-I").args(args).current_dir(root()).output().expect("python runs");
         (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     };
     let (ok, text) = run(&["crates/osu-lazer/check/results_subset.py", golden.to_str().expect("path"), subset.to_str().expect("path")]);

@@ -96,7 +96,7 @@ enum PressMode {
 fn compare(keep: impl Fn(&str) -> bool, golden_file: &str, mode: PressMode) -> Option<(bool, String)> {
     let path = root().join("reference/golden/resume").join(golden_file);
     let Some(py) = python() else {
-        skipped!("no python");
+        skipped!("no python (tried python3, python, py -3)");
         return None;
     };
     if !path.exists() || !root().join(".assets/lazer/Fonts.Torus.Torus-Regular.bin").exists() {

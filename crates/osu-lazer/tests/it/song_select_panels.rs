@@ -142,7 +142,7 @@ fn compare(name: &str, golden_file: &str, script_file: &str, root_type: &str, sk
     let (g, o) = (std::env::temp_dir().join(format!("osu-lazer-panels-{name}-golden-{pid}.json")), std::env::temp_dir().join(format!("osu-lazer-panels-{name}-{pid}.json")));
     std::fs::write(&g, serde_json::to_string(&golden).expect("json")).expect("write");
     std::fs::write(&o, serde_json::to_string(&ours).expect("json")).expect("write");
-    let out = std::process::Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("100000").arg(&g).arg(&o).output().expect("python runs");
+    let out = py.command().arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("100000").arg(&g).arg(&o).output().expect("python runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     if std::env::var_os("OSU_LAZER_KEEP_DUMPS").is_some() {
         eprintln!("dumps kept at {} and {}", g.display(), o.display());

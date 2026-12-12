@@ -71,8 +71,8 @@ fn our_frames() -> Option<&'static Path> {
 /// region outside the dump all end non-zero), `RESULT: PASS`, and one `ok` line for every requested region (`-v` prints them all).
 /// The whole frame is not judged (`--skip-whole`: the ReplayOverlay and the leaderboard are not ported); regions deeper in the tree
 /// (`--auto-depth`) are still compared and any failure there fails the run.
-fn run_compare(py: &str, golden_png: &Path, ours_png: &Path, dump: &Path, snapshot: usize, regions: &[(String, String)]) -> Result<(), String> {
-    let mut cmd = Command::new(py);
+fn run_compare(py: crate::common::Py, golden_png: &Path, ours_png: &Path, dump: &Path, snapshot: usize, regions: &[(String, String)]) -> Result<(), String> {
+    let mut cmd = py.command();
     cmd.arg("-I")
         .arg(root().join("tools/ui-compare/ui_compare.py"))
         .arg("png")
@@ -108,7 +108,7 @@ fn run_compare(py: &str, golden_png: &Path, ours_png: &Path, dump: &Path, snapsh
 }
 
 fn compare(snapshot: usize, regions: &[&str]) -> Result<(), String> {
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let Some(ours) = our_frames() else { skipped!("our frames are missing"); return Ok(()) };
     let golden = root().join("reference/golden/ui/hud-only");
     let t = TIMES[snapshot];
@@ -151,7 +151,7 @@ fn argon_hud_regions_match_oracle_when_settled() {
 #[test]
 fn argon_song_progress_matches_oracle() {
     // the progress region is not in REGIONS: compare it on its own
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let Some(ours) = our_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud-only");
     let regions = [("progress".to_string(), format!("{ROOT}.4.0.7"))];
@@ -204,7 +204,7 @@ fn break_frames() -> Option<&'static Path> {
 #[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn break_arrows_match_oracle() {
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let Some(ours) = break_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud-only");
     let regions: Vec<(String, String)> = [("glow_l", "0.0.0"), ("glow_r", "0.0.1"), ("blur_l", "1.0.0"), ("blur_r", "1.0.1")]
@@ -266,7 +266,7 @@ fn classic_frames() -> Option<&'static Path> {
 }
 
 fn compare_classic(snapshot: usize, regions: &[&str]) -> Result<(), String> {
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let Some(ours) = classic_frames() else { skipped!("our frames are missing"); return Ok(()) };
     let golden = root().join("reference/golden/ui/hud-only");
     let t = TIMES[snapshot];
@@ -307,11 +307,11 @@ fn classic_hud_regions_match_oracle_when_settled() {
 /// - t=2000 `0.4.0.3.2.1`: the health marker's flash is one frame (4 ms) ahead of lazer's.
 #[test]
 fn classic_hud_tree_matches_oracle() {
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let Some(ours) = classic_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud/linear-classic-1080.json");
     let subset = ours.join("golden-subset.json");
-    let out = Command::new(py)
+    let out = py.command()
         .arg("-I")
         .arg(root().join("crates/osu-lazer/check/hud_subset.py"))
         .arg(&golden)
@@ -319,7 +319,7 @@ fn classic_hud_tree_matches_oracle() {
         .output()
         .expect("python runs");
     assert!(out.status.success(), "hud_subset.py failed: {}", String::from_utf8_lossy(&out.stderr));
-    let out = Command::new(py)
+    let out = py.command()
         .arg("-I")
         .arg(root().join("tools/ui-compare/ui_compare.py"))
         .arg("tree")
@@ -367,9 +367,9 @@ fn tree_unexpected(golden: &Path, ours: &Path, ours_dir: &Path, known: &dyn Fn(f
 
 /// [`tree_unexpected`] for a golden with `expected` snapshots.
 fn tree_unexpected_n(golden: &Path, ours: &Path, ours_dir: &Path, expected: usize, known: &dyn Fn(f64, &str, &str) -> bool) -> Vec<String> {
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let subset = ours_dir.join(format!("golden-subset-{}", golden.file_name().expect("name").to_string_lossy()));
-    let out = Command::new(py)
+    let out = py.command()
         .arg("-I")
         .arg(root().join("crates/osu-lazer/check/hud_subset.py"))
         .arg(golden)
@@ -377,7 +377,7 @@ fn tree_unexpected_n(golden: &Path, ours: &Path, ours_dir: &Path, expected: usiz
         .output()
         .expect("python runs");
     assert!(out.status.success(), "hud_subset.py failed: {}", String::from_utf8_lossy(&out.stderr));
-    let out = Command::new(py)
+    let out = py.command()
         .arg("-I")
         .arg(root().join("tools/ui-compare/ui_compare.py"))
         .arg("tree")
@@ -599,7 +599,7 @@ const TRIANGLES_REGIONS: [(&str, &str); 13] = [
 ];
 
 fn compare_triangles(snapshot: usize, regions: &[&str]) -> Result<(), String> {
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let Some(ours) = triangles_frames() else { skipped!("our frames are missing"); return Ok(()) };
     let golden = root().join("reference/golden/ui/hud-only");
     let t = TIMES[snapshot];
@@ -667,7 +667,7 @@ fn hud_fade_in_matches_oracle() {
 #[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn skip_button_pixels_match_oracle() {
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let Some(ours) = our_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud-only");
     let regions = [("skip".to_string(), "0.0.1.1.0.0.0.2.2.4".to_string())];

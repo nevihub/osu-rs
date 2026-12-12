@@ -1672,6 +1672,8 @@ mod tests {
     /// the difficulty with a saved S groups under S, the other stays Unplayed; clearing its scores puts it back.
     #[test]
     fn grouping_by_rank_achieved_reads_the_local_scores() {
+        // `scores::test_lock`: this test imports into and clears from the process-wide score store.
+        let _lock = crate::scores::test_lock();
         use osu_lazer::song_select::carousel::Model;
         use osu_lazer::song_select::criteria::GroupMode;
 

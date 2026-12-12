@@ -14,7 +14,6 @@ use osu_lazer::slice::{PauseSlice, SliceConfig, STEP_MS};
 use osu_render::{RenderConfig, Renderer, Scene};
 use osu_ui::*;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::counting::count;
 use crate::common::{root, python, feed_atlas_order};
@@ -43,8 +42,8 @@ fn out_dir(name: &str) -> PathBuf {
 }
 
 /// `ui_compare.py <mode> <golden> <ours> <extra...>`; the script's output when it fails.
-fn compare(py: &str, mode: &str, golden: &Path, ours: &Path, extra: &[&str]) -> Result<String, String> {
-    let out = Command::new(py)
+fn compare(py: crate::common::Py, mode: &str, golden: &Path, ours: &Path, extra: &[&str]) -> Result<String, String> {
+    let out = py.command()
         .arg("-I")
         .arg(root().join("tools/ui-compare/ui_compare.py"))
         .arg(mode)

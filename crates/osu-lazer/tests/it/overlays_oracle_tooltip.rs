@@ -12,7 +12,6 @@ use osu_lazer::song_select::host::{scaling_content, set_scaling};
 use osu_lazer::tooltip::OsuTooltipContainer;
 use osu_ui::*;
 use serde_json::{json, Value};
-use std::process::Command;
 
 const STEP: f64 = 4.0;
 /// the target's centre in window pixels (UI (350,250) at the 1.40625 scale of 1920x1080), as the oracle scripted it
@@ -100,7 +99,7 @@ fn plain_text_tooltip_matches_lazer() {
         skipped!("{} is missing", path.display());
         return;
     }
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let g: Value = serde_json::from_str(&std::fs::read_to_string(&path).expect("golden")).expect("golden json");
 
     let mut ours_snaps = Vec::new();
@@ -147,7 +146,7 @@ fn plain_text_tooltip_matches_lazer() {
     let (a, b) = (out.join("golden.json"), out.join("ours.json"));
     std::fs::write(&a, wrap(theirs).to_string()).expect("write golden");
     std::fs::write(&b, wrap(ours).to_string()).expect("write ours");
-    let o = Command::new(py)
+    let o = py.command()
         .arg("-I")
         .arg(root().join("tools/ui-compare/ui_compare.py"))
         .arg("tree")

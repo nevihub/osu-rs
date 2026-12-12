@@ -9,8 +9,7 @@
 use osu_lazer::argon::SkinKind;
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json_skin, Capture};
 use std::path::Path;
-use std::process::Command;
-use crate::common::{out_dir, python, run};
+use crate::common::{out_dir, python_and_files, run};
 
 /// `map`: the reference map (and its autoplay golden); `golden`: the oracle dump's name in `legacy-playfield`.
 /// `only`: the hit object and layer types that are ported and checked so far (`None`: all of them).
@@ -26,19 +25,24 @@ fn check_in(folder: &str, map: &str, golden: &str, only: Option<&[&str]>) {
 /// `check_in` with, for `Some(name)`, the user skin `.assets/test-skins/<name>` in front of the classic skin (the oracle's `--skin-folder`).
 fn check_with_skin(folder: &str, map: &str, golden: &str, only: Option<&[&str]>, user_skin: Option<&str>) {
     let dump = root().join(format!("reference/golden/ui/{folder}/{golden}.json"));
-    let ok = dump.exists()
-        && assets().join("Fonts.Torus.Torus-Regular.bin").exists()
-        && root().join(".assets/lazer-classic/hitcircle@2x.png").exists()
-        && user_skin.is_none_or(|n| root().join(format!(".assets/test-skins/{n}/skin.ini")).exists())
-        && root().join(format!("reference/maps/{map}.osu")).exists()
-        && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
-    let Some(py) = python().filter(|_| ok) else {
-        skipped!("python, {} or the lazer assets are missing", dump.display());
+    // Each prerequisite named on its own: the user skin (`anim-judgements`, made by `check/make_test_skins.py`
+    // and not in git) is the one a checkout without generated test skins lacks, and it must read as that file.
+    let mut needed = vec![
+        dump.clone(),
+        assets().join("Fonts.Torus.Torus-Regular.bin"),
+        root().join(".assets/lazer-classic/hitcircle@2x.png"),
+        root().join(format!("reference/maps/{map}.osu")),
+        root().join(format!("reference/golden/{map}.NM.autoplay.json")),
+    ];
+    if let Some(n) = user_skin {
+        needed.push(root().join(format!(".assets/test-skins/{n}/skin.ini")));
+    }
+    let Some(py) = python_and_files(&needed) else {
         return;
     };
     let dir = out_dir("legacy-playfield", golden);
     let subset = dir.join("golden-subset.json");
-    let mut subset_cmd = Command::new(py);
+    let mut subset_cmd = py.command();
     subset_cmd.arg("-I").arg(root().join("crates/osu-lazer/check/subset_objects.py")).arg(&dump).arg(&subset);
     if let Some(only) = only {
         subset_cmd.env("OSU_LAZER_PF_ONLY", only.join(","));

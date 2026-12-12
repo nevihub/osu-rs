@@ -74,7 +74,7 @@ fn compare(health_offset: f64) -> Option<(bool, String)> {
 fn compare_with(golden: &str, fade_playfield: bool, health_offset: f64, load_before_first_ms: f64) -> Option<(bool, String)> {
     let path = root().join(format!("reference/golden/fail-layer/{golden}.json"));
     let Some(py) = python() else {
-        skipped!("no python");
+        skipped!("no python (tried python3, python, py -3)");
         return None;
     };
     if !path.exists() {

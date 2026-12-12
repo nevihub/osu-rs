@@ -10,7 +10,6 @@
 //! The calibrate button is not compared: its triangles draw from lazer's shared random stream.
 
 use crate::common::{feed_atlas_order, python, root};
-use std::process::Command;
 
 fn check_pixels(golden_dir: &str, step: Option<(f64, f64)>, regions: &[(&str, &str)]) {
     use osu_render::{RenderConfig, Renderer, Scene};
@@ -44,7 +43,7 @@ fn check_pixels(golden_dir: &str, step: Option<(f64, f64)>, regions: &[(&str, &s
         return;
     }
     let ours = ours.expect("the frame at 1000 ms was drawn");
-    let mut cmd = Command::new(py);
+    let mut cmd = py.command();
     cmd.arg("-I")
         .arg(root().join("tools/ui-compare/ui_compare.py"))
         .arg("png")

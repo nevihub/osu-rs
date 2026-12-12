@@ -16,7 +16,6 @@ use crate::common::{pixel_lock, python, root, slice_script};
 use osu_lazer::song_select::data::{CollectionInfo, SetInfo};
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use serde_json::Value;
-use std::process::Command;
 
 use super::song_select_drag::check;
 
@@ -98,7 +97,7 @@ fn reduce(doc: &mut Value, keep: &[f64]) {
 #[test]
 fn panel_context_menu_matches_the_oracle() {
     let Some(py) = python() else {
-        skipped!("python is missing");
+        skipped!("no python (tried python3, python, py -3)");
         return;
     };
     let root = root();
@@ -131,7 +130,7 @@ fn panel_context_menu_matches_the_oracle() {
     let (g, o) = (std::env::temp_dir().join(format!("osu-lazer-panel-menu-golden-{pid}.json")), std::env::temp_dir().join(format!("osu-lazer-panel-menu-{pid}.json")));
     std::fs::write(&g, serde_json::to_string(&golden).expect("json")).expect("write");
     std::fs::write(&o, serde_json::to_string(&ours).expect("json")).expect("write");
-    let out = Command::new(py).arg("-I").arg(root.join("tools/ui-compare/ui_compare.py")).arg("tree").arg(&g).arg(&o).arg("--show").arg("40").output().expect("python runs");
+    let out = py.command().arg("-I").arg(root.join("tools/ui-compare/ui_compare.py")).arg("tree").arg(&g).arg(&o).arg("--show").arg("40").output().expect("python runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     if std::env::var_os("OSU_LAZER_KEEP_DUMPS").is_some() {
         eprintln!("dumps kept at {} and {}", g.display(), o.display());

@@ -9,13 +9,12 @@
 //!
 //! Skips (and says so) when the goldens, `.assets/lazer`, `.assets/lazer-classic`, the reference maps, python or a GPU adapter are missing.
 
-use crate::common::python;
+use crate::common::python_and_files;
 use osu_lazer::argon::SkinKind;
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, Capture};
 use osu_render::{RenderConfig, Renderer, Scene};
 use osu_ui::{EmitOptions, Emitter};
 use std::path::PathBuf;
-use std::process::Command;
 
 fn check(map: &str, golden: &str) {
     check_in("legacy-pixels-a", map, golden, None);
@@ -25,14 +24,17 @@ fn check(map: &str, golden: &str) {
 /// the classic skin (the oracle's `--skin-folder`).
 fn check_in(folder: &str, map: &str, golden: &str, user_skin: Option<&str>) {
     let dump = root().join(format!("reference/golden/ui/{folder}/{golden}.json"));
-    let ok = dump.exists()
-        && assets().join("Fonts.Torus.Torus-Regular.bin").exists()
-        && root().join(".assets/lazer-classic/hitcircle@2x.png").exists()
-        && user_skin.is_none_or(|n| root().join(format!(".assets/test-skins/{n}/skin.ini")).exists())
-        && root().join(format!("reference/maps/{map}.osu")).exists()
-        && root().join(format!("reference/golden/{map}.NM.autoplay.json")).exists();
-    let Some(py) = python().filter(|_| ok) else {
-        skipped!("python, {} or the lazer assets are missing", dump.display());
+    let mut needed = vec![
+        dump.clone(),
+        assets().join("Fonts.Torus.Torus-Regular.bin"),
+        root().join(".assets/lazer-classic/hitcircle@2x.png"),
+        root().join(format!("reference/maps/{map}.osu")),
+        root().join(format!("reference/golden/{map}.NM.autoplay.json")),
+    ];
+    if let Some(n) = user_skin {
+        needed.push(root().join(format!(".assets/test-skins/{n}/skin.ini")));
+    }
+    let Some(py) = python_and_files(&needed) else {
         return;
     };
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
@@ -57,7 +59,7 @@ fn check_in(folder: &str, map: &str, golden: &str, user_skin: Option<&str>) {
     }
     let script = root().join("crates/osu-lazer/check/playfield_pixels.py");
     let keep = std::env::var_os("OSU_LAZER_KEEP").is_some();
-    let mut cmd = Command::new(py);
+    let mut cmd = py.command();
     cmd.arg("-I").arg(&script).arg(&dump).arg(&dir).arg(map).arg("--skip-overlay").args(["--pixel-tol", "24", "--mask-type", "ParticleExplosion", "--mask-type", "DrawableOsuJudgement", "--mask-pad", "110"]);
     if keep {
         cmd.arg("-v");

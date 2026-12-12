@@ -113,7 +113,7 @@ fn tree_root_only(rig: &Rig, out: &mut Vec<Value>) {
 fn the_delayed_resume_countdown_matches_lazer() {
     let path = root().join("reference/golden/resume/resume-delayed.json");
     let Some(py) = python() else {
-        skipped!("no python");
+        skipped!("no python (tried python3, python, py -3)");
         return;
     };
     if !path.exists() || !root().join(".assets/lazer/Fonts.Torus.Torus-Regular.bin").exists() {

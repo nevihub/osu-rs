@@ -9,7 +9,6 @@
 use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json, Capture};
 use osu_lazer::argon::SkinKind;
 use std::path::Path;
-use std::process::Command;
 use crate::common::{out_dir, python, run};
 
 /// Which of the golden's snapshots are compared (by index): the rest are played through but left out of both sides.
@@ -42,7 +41,7 @@ fn check(types: Option<&str>, pick: Pick) {
     };
     let dir = out_dir("play-states", types.unwrap_or("all"));
     let subset = dir.join("golden-subset.json");
-    let mut cmd = Command::new(py);
+    let mut cmd = py.command();
     cmd.arg("-I").arg(root().join("crates/osu-lazer/check/subset_objects.py")).arg(&dump).arg(&subset);
     if let Some(t) = types {
         cmd.env("OSU_LAZER_PF_ONLY", t);

@@ -12,7 +12,6 @@
 use osu_lazer::toolbar_slice::{SliceConfig, ToolbarSlice};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use crate::common::{root, python};
 
 const TIMES: [f64; 7] = [0.0, 700.0, 1500.0, 2300.0, 3000.0, 4500.0, 6000.0];
@@ -125,7 +124,7 @@ fn a_ui_that_ignores_the_scale_fails_the_1_25_compare() {
 
 fn check_tree(golden_rel: &str, prefer_24_hour: bool, ui_scale: f32) {
     let Some(py) = python() else {
-        skipped!("python is missing");
+        skipped!("no python (tried python3, python, py -3)");
         return;
     };
     let Some((path, doc)) = golden_at(golden_rel) else { return };
@@ -136,7 +135,7 @@ fn check_tree(golden_rel: &str, prefer_24_hour: bool, ui_scale: f32) {
     let ours = std::env::temp_dir().join(format!("osu-lazer-toolbar-{tag}.json"));
     reduce(&path, &reduced);
     s.write_document(&ours, "toolbar").expect("write the dump");
-    let out = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(&reduced).arg(&ours).output().expect("python runs");
+    let out = py.command().arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(&reduced).arg(&ours).output().expect("python runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     if std::env::var_os("OSU_LAZER_KEEP_DUMPS").is_some() {
         eprintln!("dumps kept at {} and {}", reduced.display(), ours.display());

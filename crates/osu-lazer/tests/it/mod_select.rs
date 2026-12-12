@@ -13,7 +13,6 @@
 use osu_lazer::mod_select::slice::{ModSelectSlice, SliceConfig, ORACLE_MAP};
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 use crate::common::{root, python};
 
 const TIMES: [f64; 6] = [0.0, 100.0, 300.0, 600.0, 1000.0, 3000.0];
@@ -27,8 +26,8 @@ fn slice(width: u32, height: u32, times: &[f64], script: serde_json::Value) -> O
     Some(ModSelectSlice::new(SliceConfig { width, height, snapshot_times: times.to_vec(), assets, script, map: ORACLE_MAP }))
 }
 
-fn compare(py: &str, golden: &Path, ours: &Path) -> String {
-    let out = Command::new(py)
+fn compare(py: crate::common::Py, golden: &Path, ours: &Path) -> String {
+    let out = py.command()
         .arg("-I")
         .arg(root().join("tools/ui-compare/ui_compare.py"))
         .arg("tree")

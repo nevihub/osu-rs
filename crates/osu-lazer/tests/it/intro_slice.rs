@@ -62,7 +62,7 @@ fn check_kind(golden: &str, width: u32, height: u32, kind: IntroKind) {
         std::fs::rename(&o2, &ours).expect("replace");
     }
     let Some((ok, text)) = python_run(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path")]) else {
-        skipped!("no python");
+        skipped!("no python (tried python3, python, py -3)");
         return;
     };
     assert!(ok, "intro at {width}x{height}:\n{text}");

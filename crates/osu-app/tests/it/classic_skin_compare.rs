@@ -20,13 +20,8 @@
 //!
 //! Needs python with numpy, a GPU adapter, `.assets/lazer-classic` and the golden; a test without them fails (`OSU_RS_ALLOW_SKIP=1` skips).
 
-use std::process::Command;
-use crate::common::{missing, root};
+use crate::common::{missing, python, root};
 
-
-fn python() -> Option<&'static str> {
-    ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
-}
 
 /// Runs our side and the strict compare; returns the compare's exit code and its output.
 fn compare(fail_on_known: bool) -> Option<(i32, String)> {
@@ -40,7 +35,7 @@ fn compare(fail_on_known: bool) -> Option<(i32, String)> {
         }
     }
     let Some(py) = python() else {
-        missing("python is not on the PATH");
+        missing("no python (tried python3, python, py -3)");
         return None;
     };
     let dump: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&golden).unwrap()).unwrap();
@@ -63,7 +58,7 @@ fn compare(fail_on_known: bool) -> Option<(i32, String)> {
             return None;
         }
     }
-    let mut cmd = Command::new(py);
+    let mut cmd = py.command();
     cmd.current_dir(&root)
         .arg(root.join("tools/ui-compare/gameplay_diff.py"))
         .args([golden.to_str().unwrap(), out.path().join("ours.json").to_str().unwrap(), "--no-png", "--strict", "--known"])

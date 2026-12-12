@@ -16,7 +16,6 @@ use osu_lazer::notification::{NotificationGlyphs, NotificationOverlay, Notificat
 use osu_render::{RenderConfig, Renderer, Scene};
 use osu_ui::*;
 use serde_json::Value;
-use std::process::Command;
 
 use crate::common::{present_nodes, python, root};
 
@@ -143,7 +142,7 @@ fn run(g: &Value, mut f: impl FnMut(&Value, &mut Rig)) {
 #[test]
 fn panel_tree_matches_lazer() {
     let Some(g) = golden() else { return };
-    let Some(py) = python() else { panic!("python is missing") };
+    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let out = std::env::temp_dir().join(format!("osu-lazer-panel-oracle-{}", std::process::id()));
     std::fs::create_dir_all(&out).expect("temp dir");
     let (mut theirs, mut ours) = (Vec::new(), Vec::new());
@@ -156,7 +155,7 @@ fn panel_tree_matches_lazer() {
     let (a, b) = (out.join("golden.json"), out.join("ours.json"));
     std::fs::write(&a, wrap(theirs, "oracle NotificationOverlay mainContent").to_string()).expect("write");
     std::fs::write(&b, wrap(ours, "osu-lazer NotificationOverlay mainContent").to_string()).expect("write");
-    let o = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("40").arg(&a).arg(&b).output().expect("python runs");
+    let o = py.command().arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("40").arg(&a).arg(&b).output().expect("python runs");
     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     assert!(o.status.success(), "the panel's tree differs from lazer's (files kept in {}):\n{text}", out.display());
     let _ = std::fs::remove_dir_all(out);

@@ -517,6 +517,17 @@ pub fn record(rec: ScoreRecord) -> Result<(), String> {
     r
 }
 
+/// Test builds only: serializes the tests that drive the one process-wide score store (and, through it, the
+/// live settings) through [`import_lazer`]/[`records_for`]. Under `cargo test` one binary's tests are threads
+/// of one process, so a sibling's `import_lazer(Vec::new())` at its end (or its own import) can land between
+/// another test's import and its read and make the score vanish mid-test. Hold the guard for the whole test.
+/// Under nextest each test is its own process and the lock is uncontended.
+#[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(())).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Lists the scores of the player's lazer with the saved plays (see `lazer_scores.rs`); they replace the ones imported before.
 pub fn import_lazer(records: Vec<ScoreRecord>) {
     if let Ok(mut g) = store().lock() {

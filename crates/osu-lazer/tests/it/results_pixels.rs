@@ -20,7 +20,6 @@ use crate::common::{feed_atlas_order, python, root};
 use osu_lazer::results::screen::ScreenConfig;
 use osu_lazer::results::slice::{oracle_score, ResultsSlice, SliceConfig};
 use osu_lazer::results::Config;
-use std::process::Command;
 
 const TIMES: [f64; 11] = [100.0, 300.0, 600.0, 800.0, 1000.0, 1500.0, 2000.0, 2800.0, 3000.0, 3500.0, 4500.0];
 
@@ -111,7 +110,7 @@ fn check_pixels(set: &str, times: &[f64]) {
         std::fs::write(masked.join(&file), std::fs::read(golden.join(&file)).expect("golden")).expect("copy"); // not fs::copy: it keeps the golden's read-only flag
         mask(&masked.join(&file), *t);
         mask(&out.join(&file), *t);
-        let o = Command::new(py)
+        let o = py.command()
             .arg("-I")
             .arg(root().join("tools/ui-compare/ui_compare.py"))
             .arg("png")

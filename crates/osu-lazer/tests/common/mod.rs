@@ -14,32 +14,89 @@ pub fn root() -> PathBuf {
     manifest_dir().join("../..")
 }
 
-/// The python that runs the compare scripts, or `None` when there is none.
-pub fn python() -> Option<&'static str> {
-    ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
+/// The one missing-interpreter text every python-running check uses.
+pub const NO_PYTHON: &str = "no python (tried python3, python, py -3)";
+
+/// A python interpreter found by [`python`]: a program plus any launcher prefix (`py -3` on Windows).
+#[derive(Clone, Copy, Debug)]
+pub struct Py {
+    program: &'static str,
+    prefix: &'static [&'static str],
+}
+
+impl Py {
+    /// A command running this interpreter (the caller adds `-I` and the script).
+    pub fn command(self) -> Command {
+        let mut cmd = Command::new(self.program);
+        cmd.args(self.prefix);
+        cmd
+    }
+}
+
+/// The python that runs the compare scripts, or `None` when there is none: `python3`, then `python`, then
+/// `py -3` (Windows). A candidate counts only when `--version` prints a Python 3 version, so a Windows Store
+/// stub (or a Python 2 named `python`) never passes as the interpreter.
+pub fn python() -> Option<Py> {
+    let probe = |program: &'static str, prefix: &'static [&'static str]| {
+        let out = Command::new(program).args(prefix).arg("--version").output().ok()?;
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        out.status.success().then_some(Py { program, prefix }).filter(|_| text.contains("Python 3"))
+    };
+    probe("python3", &[]).or_else(|| probe("python", &[])).or_else(|| probe("py", &["-3"]))
+}
+
+/// `Some(py)` when a python and every path in `paths` are there. Otherwise names each missing prerequisite
+/// through `skipped!` (so a missing generated test skin reads as that file, not as "python or the lazer
+/// assets") and returns `None`; the caller returns after it, the `OSU_RS_ALLOW_SKIP=1` path.
+pub fn python_and_files(paths: &[PathBuf]) -> Option<Py> {
+    let mut missing: Vec<String> = Vec::new();
+    let py = python();
+    if py.is_none() {
+        missing.push(NO_PYTHON.into());
+    }
+    for p in paths {
+        if !p.exists() {
+            missing.push(p.display().to_string());
+        }
+    }
+    if !missing.is_empty() {
+        skipped!("missing prerequisites: {}", missing.join(", "));
+        return None;
+    }
+    py
 }
 
 /// Runs `args` under python (`-I`, in the repository root): `(passed, stdout + stderr)`. No python is a failure, never a pass.
 pub fn python_run(args: &[&str]) -> Option<(bool, String)> {
-    let py = ["python", "python3"].into_iter().find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success())).expect("python is needed for the compare scripts");
-    let out = Command::new(py).arg("-I").args(args).current_dir(root()).output().expect("python runs");
+    let py = python().expect(NO_PYTHON);
+    let out = py.command().arg("-I").args(args).current_dir(root()).output().expect("python runs");
     Some((out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
 }
 
-/// A per-test temp folder `osu-lazer-<tag>-<pid>[-<name>]`, made if needed.
-pub fn out_dir(tag: &str, name: &str) -> PathBuf {
+/// A temp folder unique to this call (`osu-lazer-<tag>-<pid>-<counter>[-<name>]`). The counter (and the pid)
+/// keep two checks in one process from sharing a folder: under `cargo test` the tests of one binary run as
+/// threads of one process, and a sibling removing the shared folder made another's compare tool report its
+/// inputs missing (`golden.json` not found) even though this check had just written them.
+fn unique_temp_dir(tag: &str, name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(if name.is_empty() {
-        format!("osu-lazer-{tag}-{}", std::process::id())
+        format!("osu-lazer-{tag}-{}-{n}", std::process::id())
     } else {
-        format!("osu-lazer-{tag}-{}-{name}", std::process::id())
+        format!("osu-lazer-{tag}-{}-{n}-{name}", std::process::id())
     });
     std::fs::create_dir_all(&dir).expect("temp dir");
     dir
 }
 
+/// A per-test temp folder, unique to this call (see `unique_temp_dir`).
+pub fn out_dir(tag: &str, name: &str) -> PathBuf {
+    unique_temp_dir(tag, name)
+}
+
 /// Runs `args` under `py` (`-I`): `Ok(stdout + stderr)` when python succeeded, `Err(..)` otherwise.
-pub fn run(py: &str, args: &[&Path]) -> Result<String, String> {
-    let out = Command::new(py).arg("-I").args(args).output().expect("python runs");
+pub fn run(py: Py, args: &[&Path]) -> Result<String, String> {
+    let out = py.command().arg("-I").args(args).output().expect("python runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     if out.status.success() { Ok(text) } else { Err(text) }
 }
@@ -183,14 +240,18 @@ pub fn present_nodes(tree: &osu_ui::Tree, root: osu_ui::NodeId) -> Vec<serde_jso
 }
 
 /// What `ui_compare.py tree A B` says about two lists of snapshots (`{time, gameplay_time, nodes}`) wrapped as dumps: `(passed, report)`.
-pub fn compare_trees(py: &str, theirs: Vec<serde_json::Value>, ours: Vec<serde_json::Value>, size: [u32; 2], tag: &str) -> (bool, String) {
-    let out = std::env::temp_dir().join(format!("osu-lazer-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&out).expect("temp dir");
+pub fn compare_trees(py: Py, theirs: Vec<serde_json::Value>, ours: Vec<serde_json::Value>, size: [u32; 2], tag: &str) -> (bool, String) {
+    let out = unique_temp_dir(tag, "");
     let wrap = |snaps: Vec<serde_json::Value>, what: &str| serde_json::json!({ "schema": 1, "target": "player", "size": size, "root": what, "snapshots": snaps });
     let (a, b) = (out.join("golden.json"), out.join("ours.json"));
-    std::fs::write(&a, wrap(theirs, "oracle").to_string()).expect("write");
-    std::fs::write(&b, wrap(ours, "osu-lazer").to_string()).expect("write");
-    let o = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("60").arg(&a).arg(&b).output().expect("python runs");
+    std::fs::write(&a, wrap(theirs, "oracle").to_string()).unwrap_or_else(|e| panic!("cannot write {}: {e}", a.display()));
+    std::fs::write(&b, wrap(ours, "osu-lazer").to_string()).unwrap_or_else(|e| panic!("cannot write {}: {e}", b.display()));
+    // Say so here, with the path, if an input is gone before the compare tool reads it: a python traceback
+    // (`FileNotFoundError: .../golden.json`) reads like a missing prerequisite but is this check's own race.
+    for p in [&a, &b] {
+        assert!(p.is_file(), "missing prerequisite: {} (written by this check, gone before ui_compare.py read it)", p.display());
+    }
+    let o = py.command().arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg("--show").arg("60").arg(&a).arg(&b).output().expect("python runs");
     let text = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
     let _ = std::fs::remove_dir_all(out);
     (o.status.success(), text)

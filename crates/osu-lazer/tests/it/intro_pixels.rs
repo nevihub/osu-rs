@@ -9,7 +9,6 @@ use crate::common::{feed_atlas_order, python, root};
 use osu_lazer::main_menu::intro_any::IntroKind;
 use osu_lazer::main_menu::intro_slice::{IntroSlice, IntroSliceConfig, STEP_MS};
 use std::path::PathBuf;
-use std::process::Command;
 
 fn golden_dir(base: &str, name: &str) -> PathBuf {
     match std::env::var_os("OSU_RS_INTRO_PX_DIR") {
@@ -58,7 +57,7 @@ fn check_pixels(base: &str, name: &str, kind: IntroKind, fixed_spectrum: bool, t
     s.write_document(&out.join(format!("{name}.json"))).expect("write the dump");
     for (i, t) in times.iter().enumerate() {
         let file = format!("{name}.t{t}.png");
-        let mut cmd = Command::new(py);
+        let mut cmd = py.command();
         cmd.arg("-I")
             .arg(root().join("tools/ui-compare/ui_compare.py"))
             .arg("png")

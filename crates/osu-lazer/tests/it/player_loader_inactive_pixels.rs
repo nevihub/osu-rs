@@ -18,7 +18,6 @@
 
 use crate::common::{feed_atlas_order, python, root};
 use osu_lazer::player_loader::LoaderConfig;
-use std::process::Command;
 
 /// Rectangles (x0, y0, x1, y1) painted black in both pictures before they are compared.
 /// The source line of the metadata grid: the oracle's beatmap source is Japanese (CJK glyphs of a fallback font that `.assets/lazer` does not hold).
@@ -83,7 +82,7 @@ fn check(dir: &str, active_at: Option<f64>, all: &[f64], compared: &[f64]) {
         std::fs::write(masked.join(&file), std::fs::read(golden.join(&file)).expect("golden")).expect("copy"); // not fs::copy: it keeps the golden's read-only flag
         mask(&masked.join(&file));
         mask(&out.join(&file));
-        let o = Command::new(py)
+        let o = py.command()
             .arg("-I")
             .arg(root().join("tools/ui-compare/ui_compare.py"))
             .arg("png")

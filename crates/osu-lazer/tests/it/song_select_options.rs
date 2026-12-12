@@ -13,7 +13,6 @@ use osu_lazer::song_select::options_popover::{OptionsBeatmap, OptionsCaps};
 use osu_lazer::song_select::options_slice::{OptionsSlice, SliceConfig};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use crate::common::{root, python};
 
 /// The oracle's dump cut to the subtree at `0.1`, renumbered from `0`.
@@ -63,7 +62,7 @@ pub fn oracle_slice(times: &[f64], caps: OptionsCaps) -> Option<(OptionsSlice, P
 #[test]
 fn options_popover_matches_the_oracle() {
     let Some(py) = python() else {
-        skipped!("python is missing");
+        skipped!("no python (tried python3, python, py -3)");
         return;
     };
     let times = [0.0, 900.0, 1000.0, 1008.0, 1016.0, 1032.0, 1048.0, 1064.0, 1100.0, 1200.0, 1400.0, 1700.0, 2000.0, 2300.0, 2700.0, 2800.0, 3000.0, 3700.0, 4000.0];
@@ -75,7 +74,7 @@ fn options_popover_matches_the_oracle() {
     let ours = std::env::temp_dir().join(format!("osu-lazer-song-select-options-{pid}.json"));
     reduce(&golden, &reduced);
     s.write_document(&ours, "song-select-options").expect("write the dump");
-    let out = Command::new(py).arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(&reduced).arg(&ours).output().expect("python runs");
+    let out = py.command().arg("-I").arg(root().join("tools/ui-compare/ui_compare.py")).arg("tree").arg(&reduced).arg(&ours).output().expect("python runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     if std::env::var_os("OSU_LAZER_KEEP_DUMPS").is_some() {
         eprintln!("dumps kept at {} and {}", reduced.display(), ours.display());
