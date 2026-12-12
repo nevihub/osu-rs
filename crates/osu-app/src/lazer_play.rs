@@ -15,6 +15,7 @@ use osu_lazer::actions::global_action_bindings;
 use osu_lazer::hover::LastHoverPlayback;
 use osu_lazer::overlay::{add_fail_overlay, add_pause_overlay, GameplayMenuOverlay, MenuActions, PlayInfo};
 use osu_lazer::report::Pending;
+use osu_lazer::delayed_resume::{add_delayed_resume_overlay, DelayedResumeOverlay};
 use osu_lazer::resume::{add_resume_overlay_with_skin, ResumeOverlay, ResumeSkin};
 use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
 use osu_render::{FontStore, Scene};
@@ -118,6 +119,8 @@ pub struct PlayMenus {
     pause: GameplayMenuOverlay,
     fail: GameplayMenuOverlay,
     resume: ResumeOverlay,
+    /// the countdown an Autopilot or Touch Device play resumes through instead of `resume`
+    delayed_resume: DelayedResumeOverlay,
     events: Rc<RefCell<Vec<PlayMenuEvent>>>,
     info: Rc<Cell<PlayInfo>>,
     sink: Rc<RefCell<Vec<TraceEvent>>>,
@@ -199,6 +202,9 @@ impl PlayMenus {
         tree.set_size(adjust, v2(osu_render::PLAYFIELD_SIZE[0], osu_render::PLAYFIELD_SIZE[1]));
         place_playfield(&mut tree, adjust, size);
         let resume = add_resume_overlay_with_skin(&mut tree, &mut input, adjust, push(PlayMenuEvent::ResumeConfirmed(None)), ResumeSkin { triangles, trail_texture, legacy });
+        // lazer: DrawableOsuRuleset.CreateResumeOverlay picks one resume overlay per play; both live here and the app shows
+        // the delayed countdown for Autopilot and Touch Device, the click-to-resume cursor otherwise
+        let delayed_resume = add_delayed_resume_overlay(&mut tree, &mut input, adjust, push(PlayMenuEvent::ResumeConfirmed(None)));
         let hover = LastHoverPlayback::default();
         let play_info = |info: &Rc<Cell<PlayInfo>>| {
             let info = info.clone();
@@ -236,6 +242,7 @@ impl PlayMenus {
             pause,
             fail,
             resume,
+            delayed_resume,
             events,
             info,
             sink,
@@ -277,7 +284,7 @@ impl PlayMenus {
 
     /// An overlay is up (the window's keys and pointer go here).
     pub fn is_active(&self) -> bool {
-        self.pause.is_visible() || self.fail.is_visible() || self.resume.is_visible()
+        self.pause.is_visible() || self.fail.is_visible() || self.resume.is_visible() || self.delayed_resume.is_visible()
     }
 
     /// An overlay is up or still fading out, or the pause loop plays, or inputs (e.g. a button release) are queued: the frame has work.
@@ -287,6 +294,10 @@ impl PlayMenus {
 
     pub fn fail_visible(&self) -> bool {
         self.fail.is_visible()
+    }
+
+    pub fn delayed_resume_visible(&self) -> bool {
+        self.delayed_resume.is_visible()
     }
 
     pub fn has_any_key_down(&self) -> bool {
@@ -305,6 +316,7 @@ impl PlayMenus {
         self.info.set(info);
         let mut p = Pending::default();
         self.resume.hide(&mut self.tree);
+        self.delayed_resume.hide(&mut self.tree);
         self.pause.set_retries(&mut self.tree, retries);
         self.pause.show(&mut self.tree, &mut p);
         self.play_pending(&mut p);
@@ -343,6 +355,20 @@ impl PlayMenus {
         self.input.update(&mut self.tree, t, &[Input::MouseMove(v2(pointer[0], pointer[1]))]);
         // lazer: OsuResumeOverlay.LocalCursor tracks the real pointer position, matching hit-testing.
         self.resume.set_local_cursor_input(&mut self.tree, self.pointer, self.mouse_left || self.key_z, self.mouse_right || self.key_x);
+    }
+
+    /// `DrawableRuleset.RequestResume` for an Autopilot or Touch Device play: the pause overlay hid and the delayed
+    /// countdown shows where the ruleset is (`DelayedResumeOverlay`, scaled 0.65). No click confirms it; its `Update`
+    /// fires `ResumeConfirmed` when the count reaches zero, and the app restarts the clock there.
+    pub fn show_delayed_resume(&mut self) {
+        let t = self.now();
+        self.tree.set_clock_time(ClockId(0), t);
+        if self.pause.is_visible() {
+            let mut p = Pending::default();
+            self.pause.hide(&mut self.tree, &mut p);
+        }
+        self.resume.hide(&mut self.tree);
+        self.delayed_resume.show(&mut self.tree, t);
     }
 
     /// Processes a pointer move in window pixels immediately while `OsuResumeOverlay` is up.
@@ -415,6 +441,7 @@ impl PlayMenus {
         self.pause.hide(&mut self.tree, &mut p);
         self.fail.hide(&mut self.tree, &mut p);
         self.resume.hide(&mut self.tree);
+        self.delayed_resume.hide(&mut self.tree);
         self.input.cancel_all_mouse_buttons(&mut self.tree, t);
         self.events.borrow_mut().clear();
     }
@@ -506,8 +533,16 @@ impl PlayMenus {
         self.resume.set_local_cursor_input(&mut self.tree, self.pointer, self.mouse_left || self.key_z, self.mouse_right || self.key_x);
         self.resume.pre_update(&mut self.tree, t);
         self.input.update(&mut self.tree, t, &[]);
+        // lazer: DelayedResumeOverlay.Update (its countdown samples go out with this frame's sounds; at zero it fires
+        // ResumeConfirmed, which the app answers by restarting the gameplay clock)
+        {
+            let mut p = Pending::default();
+            self.delayed_resume.update(&mut self.tree, t, &mut p);
+            self.play_pending(&mut p);
+        }
         self.tree.update();
         self.resume.update_circulars(&mut self.tree);
+        self.delayed_resume.update_circulars(&mut self.tree);
         self.tree.update();
         self.found_scratch.clear();
         {

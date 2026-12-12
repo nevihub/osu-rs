@@ -21,6 +21,7 @@ pub mod changelog;
 pub mod colour;
 pub mod collections_slice;
 pub mod cursor;
+pub mod delayed_resume;
 pub mod dialog;
 pub mod drawer;
 pub mod dropdown_core;

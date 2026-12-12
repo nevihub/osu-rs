@@ -70,8 +70,9 @@ pub fn options_from_mods(mods: &[Mod]) -> PlayOptions {
         o.flashlight_follow_delay = fl.double("FollowDelay");
     }
     o.auto = has("AT");
-    // Cinema is Autoplay with the playfield hidden; Touch Device changes nothing in play
+    // Cinema is Autoplay with the playfield hidden; Touch Device changes no rule of the map (its resume is the delayed countdown)
     o.cinema = has("CN");
+    o.touch_device = has("TD");
     o.blinds = has("BL");
     if let Some(cl) = mods.iter().find(|m| m.def.acronym == "CL") {
         o.classic = Some(osu_menu::ClassicOptions {
@@ -226,6 +227,9 @@ pub fn mods_from_options(o: &PlayOptions) -> Vec<Mod> {
         mods[i].set_setting("MinimumAccuracy", SettingValue::Double(c.minimum_accuracy));
         mods[i].set_setting("AccuracyJudgeMode", SettingValue::Enum(usize::from(!c.maximum_achievable)));
         mods[i].set_setting("Restart", SettingValue::Bool(c.restart));
+    }
+    if o.touch_device {
+        add(&mut mods, "TD");
     }
     if o.cinema {
         add(&mut mods, "CN");

@@ -7,6 +7,7 @@ mod circle_states;
 mod collections_dialog_oracle;
 mod dialog_behaviour;
 mod dialog_slice;
+mod delayed_resume_oracle;
 mod fps_counter;
 mod fail_drop;
 mod failing_layer;

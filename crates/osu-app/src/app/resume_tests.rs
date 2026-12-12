@@ -1628,3 +1628,43 @@ fn an_import_line_in_a_direct_play_waits_out_gameplay_then_shows() {
     assert!(app.pending_import_notices.is_empty(), "shown on the pause");
     assert_eq!(app.notice.as_ref().map(|(t, _)| t.as_ref()), Some("Imported 1 beatmap set"));
 }
+
+#[test]
+fn autopilot_continue_shows_the_delayed_countdown_and_a_click_does_not_skip_it() {
+    // lazer: DrawableOsuRuleset.CreateResumeOverlay gives an Autopilot play the DelayedResumeOverlay, not the
+    // click-to-resume cursor: Continue shows the countdown, the clock stays stopped, a click confirms nothing, and
+    // Escape cancels back to the pause menu (Player.Pause while resuming: CancelResume).
+    let (mut app, _dev) = test_app();
+    let assets = crate::skin::asset_dir().expect("lazer assets");
+    let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
+    menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
+    app.lazer_play = Some(menus);
+    app.mods.assist.autopilot = true;
+    app.from_menu = true;
+    app.paused = true;
+    app.screen = PlayPhase::Pause;
+
+    // at map time 0 this map is in its opening break, where lazer resumes at once; play from inside the objects
+    app.seek_to(10_000.0);
+    app.paused = true;
+    app.screen = PlayPhase::Pause;
+    app.begin_resume();
+    assert!(app.resume_wait, "the countdown waits like the resume overlay does");
+    assert!(app.paused, "the gameplay clock must not restart when the countdown starts");
+    assert!(app.lazer_play.as_ref().unwrap().delayed_resume_visible(), "Continue shows the delayed countdown");
+
+    // a click at the centre confirms nothing (the countdown is not skipped)
+    app.feed_events(&[
+        TimedInput { time_ms: 100.0, kind: InputKind::Move { cursor: [640.0, 360.0] }, stamp_qpc: 0 },
+        TimedInput { time_ms: 100.0, kind: InputKind::Button { button: Button::MouseLeft, down: true }, stamp_qpc: 0 },
+        TimedInput { time_ms: 101.0, kind: InputKind::Button { button: Button::MouseLeft, down: false }, stamp_qpc: 0 },
+    ]);
+    app.tick_lazer_overlays();
+    assert!(app.resume_wait && app.paused, "a click during the countdown must not resume");
+
+    // Escape cancels the countdown back to the pause menu
+    app.key(KeyCode::Escape, true, false);
+    assert!(!app.resume_wait, "Escape cancels the countdown");
+    assert!(app.paused && app.screen == PlayPhase::Pause, "Escape brings the pause menu back");
+    assert!(!app.lazer_play.as_ref().unwrap().delayed_resume_visible(), "the countdown hid with the cancel");
+}

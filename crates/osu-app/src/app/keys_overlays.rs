@@ -370,6 +370,16 @@ impl App {
         let at = self.renderer.as_ref().map(|r| r.playfield_to_screen(self.input.cursor));
         // lazer: Player.Resume: a break resumes at once (`breakTracker.IsBreakTime` -> completeResume), without the orange cursor
         let in_break = self.pf.is_break_time(self.map_time());
+        // lazer: DrawableOsuRuleset.CreateResumeOverlay: Autopilot and Touch Device get the DelayedResumeOverlay (the
+        // countdown shows wherever the cursor is and resumes by itself; the clock restarts only when it completes)
+        if self.play && self.replay.is_none() && !self.args.auto && !in_break && (self.mods.assist.autopilot || self.args.extras.touch_device) && self.lazer_play.is_some() {
+            self.resume_wait = true;
+            self.resume_cursor = None;
+            if let Some(m) = self.lazer_play.as_mut() {
+                m.show_delayed_resume();
+            }
+            return;
+        }
         if let (Some((w, h)), Some(at), true) = (size, at, self.play && self.replay.is_none() && !self.args.auto && self.input.mouse_seen && !in_break) {
             let inside = at[0] >= 0.0 && at[1] >= 0.0 && at[0] <= w as f32 && at[1] <= h as f32;
             if inside && self.lazer_play.is_some() {

@@ -33,6 +33,9 @@ pub struct ModExtras {
     pub blinds: bool,
     /// Cinema (CN): Autoplay with the playfield and the HUD hidden and the picture undimmed
     pub cinema: bool,
+    /// Touch Device (TD): no rule of the map changes; `DrawableOsuRuleset.CreateResumeOverlay` gives its plays the
+    /// delayed resume countdown instead of the click-to-resume cursor
+    pub touch_device: bool,
 }
 
 impl ModExtras {
@@ -56,6 +59,7 @@ impl ModExtras {
             metronome: o.map_mods.target_practice.is_some_and(|t| t.metronome),
             blinds: o.blinds,
             cinema: o.cinema,
+            touch_device: o.touch_device,
         }
     }
 
@@ -175,6 +179,7 @@ impl ModExtras {
                 }
                 "BL" => extras.blinds = true,
                 "CN" => extras.cinema = true,
+                "TD" => extras.touch_device = true,
                 _ => core.push(code),
             }
         }
@@ -241,6 +246,9 @@ impl ModExtras {
         }
         if self.cinema {
             v.push("CN");
+        }
+        if self.touch_device {
+            v.push("TD");
         }
         v
     }

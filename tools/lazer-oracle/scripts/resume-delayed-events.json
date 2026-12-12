@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "note": "delayed resume overlay (target resume --pause-at 4500 --mods AP, live play of linear.osu): the pointer rests in the playfield, the play is paused, the pointer goes to Continue and clicks it at 5000 (the ruleset shows its DelayedResumeOverlay: the countdown runs, no click is asked for), a click at the centre at 6200 changes nothing (no input skips the countdown; it completes on its own)",
+  "events": [
+    { "t": 200, "type": "move", "x": 700, "y": 420, "note": "the pointer, inside the playfield" },
+    { "t": 4800, "type": "move", "to": "DialogButton", "nth": 0, "note": "Continue" },
+    { "t": 5000, "type": "click", "button": "left", "note": "Continue: Player.Resume shows the delayed resume overlay" },
+    { "t": 6000, "type": "move", "x": 960, "y": 540, "note": "the centre of the window, where the countdown stands" },
+    { "t": 6200, "type": "click", "button": "left", "note": "a click during the countdown: nothing happens" }
+  ]
+}

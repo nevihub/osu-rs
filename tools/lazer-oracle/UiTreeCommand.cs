@@ -934,7 +934,9 @@ namespace LazerOracle
                     {
                         // a normal (not replay) player with no input at all: every object is missed until health reaches zero and lazer's own fail sequence runs
                         applySettings(LocalConfig);
-                        SelectedMods.Value = Array.Empty<osu.Game.Rulesets.Mods.Mod>();
+                        // --mods (any acronym of the osu! ruleset) sets the play's mods: with AP (or TD) the ruleset's resume
+                        // overlay is the DelayedResumeOverlay instead of OsuResumeOverlay (DrawableOsuRuleset.CreateResumeOverlay)
+                        SelectedMods.Value = LoadedMap.ParseModCodes(ExtraMods).Select(code => LoadedMap.CreateModWithSettings(new OsuRuleset(), code)).ToArray();
                         Add(stack = new OsuScreenStack { RelativeSizeAxes = Axes.Both });
                         var player = new TestPlayer(allowPause: true, showResults: false);
                         player.OnLoadComplete += _ => removeRealTimeFromGameplayClock(player.GameplayClockContainer, FreezeHost!.StepSource);
@@ -974,7 +976,9 @@ namespace LazerOracle
                             };
                             pauseAt = PauseAt ?? 600;
                             pauseAction = () => { if (!player.Pause()) throw new InvalidOperationException("resume: Player.Pause() refused"); };
-                            RootDescription = "OsuResumeOverlay of a live play (no mods): paused at --pause-at, resumed by the script's click on Continue";
+                            RootDescription = string.IsNullOrWhiteSpace(ExtraMods)
+                                ? "OsuResumeOverlay of a live play (no mods): paused at --pause-at, resumed by the script's click on Continue"
+                                : $"ResumeOverlay of a live play (mods: {ExtraMods}): paused at --pause-at, resumed by the script's click on Continue";
                         }
 
                         deferredPush = () => stack.Push(player);

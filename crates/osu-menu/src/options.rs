@@ -142,6 +142,9 @@ pub struct PlayOptions {
     pub auto: bool,
     /// Cinema (lazer's CN): Autoplay with the playfield, the HUD and the dim hidden (only the picture and the sound).
     pub cinema: bool,
+    /// Touch Device (lazer's TD): changes no rule of the map; its resume overlay is the delayed countdown
+    /// (`DrawableOsuRuleset.CreateResumeOverlay`).
+    pub touch_device: bool,
     /// Blinds (lazer's BL): panels close in from the sides of the playfield as health rises.
     pub blinds: bool,
     /// Difficulty values that replace the map's own, 0 to 10.
@@ -181,6 +184,7 @@ impl Default for PlayOptions {
             easy_retries: 2,
             auto: false,
             cinema: false,
+            touch_device: false,
             blinds: false,
             ar: None,
             cs: None,
