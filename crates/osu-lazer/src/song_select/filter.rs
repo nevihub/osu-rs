@@ -15,8 +15,9 @@ use std::cmp::Ordering;
 /// Folded searchable text of one set and its difficulty names.
 pub struct SetText {
     hay: String,
-    /// `hay` and the folded difficulty names (each followed by `\0`): one search rejects a set whose metadata and difficulty names all miss
-    all_hay: String,
+    /// The folded difficulty names (each followed by `\0`): with `hay` it covers everything a term can match (the name part of
+    /// the old `all_hay`, which also cloned `hay`; the junction between the two is checked in `term_bits`).
+    diff_hay: String,
     /// byte offsets in `hay` of the seven fields (`author` .. `tags`) and the end
     field_offsets: [u32; 8],
 }
@@ -34,12 +35,12 @@ impl SetText {
             hay.push('\0');
         }
         off[7] = hay.len() as u32;
-        let mut all_hay = hay.clone();
+        let mut diff_hay = String::new();
         for d in &s.difficulties {
-            all_hay.extend(d.name.chars().map(fold));
-            all_hay.push('\0');
+            diff_hay.extend(d.name.chars().map(fold));
+            diff_hay.push('\0');
         }
-        SetText { hay, all_hay, field_offsets: off }
+        SetText { hay, diff_hay, field_offsets: off }
     }
 
     /// The folded text of field `i` (without the separator).
@@ -73,6 +74,18 @@ fn bit(bits: &[u64], i: usize) -> bool {
 
 fn set_bit(bits: &mut [u64], i: usize) {
     bits[i >> 6] |= 1 << (i & 63);
+}
+
+/// Whether the term occurs across the junction of `hay` and `diff_hay` (the old `all_hay` was their concatenation): only the
+/// last `term.len() - 1` bytes of `hay` and the first ones of `diff_hay` can take part in such a match.
+fn spans_junction(finder: &memchr::memmem::Finder<'_>, hay: &[u8], diff_hay: &[u8], term_len: usize) -> bool {
+    if term_len <= 1 {
+        return false;
+    }
+    let mut window = Vec::with_capacity(hay.len().min(term_len - 1) + diff_hay.len().min(term_len - 1));
+    window.extend_from_slice(&hay[hay.len().saturating_sub(term_len - 1)..]);
+    window.extend_from_slice(&diff_hay[..diff_hay.len().min(term_len - 1)]);
+    finder.find(&window).is_some()
 }
 
 impl SearchIndex {
@@ -155,12 +168,16 @@ impl SearchIndex {
                     }
                 }
                 None => {
+                    // a term can only match across the `hay`/`diff_hay` junction if it contains the `\0` separator there
+                    let term_has_nul = term.as_bytes().contains(&0);
                     for si in 0..n_sets {
                         let (a, b) = (self.diff_base[si] as usize, self.diff_base[si + 1] as usize);
-                        if finder.find(self.sets[si].all_hay.as_bytes()).is_none() {
+                        let set = &self.sets[si];
+                        let in_hay = finder.find(set.hay.as_bytes()).is_some();
+                        if !in_hay && finder.find(set.diff_hay.as_bytes()).is_none() && !(term_has_nul && spans_junction(&finder, set.hay.as_bytes(), set.diff_hay.as_bytes(), term.len())) {
                             continue;
                         }
-                        if finder.find(self.sets[si].hay.as_bytes()).is_some() {
+                        if in_hay {
                             for i in a..b {
                                 set_bit(&mut out, i);
                             }
@@ -454,5 +471,156 @@ mod tests {
     fn utf16_order_not_code_point_order() {
         // U+FF61 (BMP, 0xFF61) sorts after U+10000 (surrogates 0xD800..) in UTF-16, before it in code points
         assert_eq!(ordinal_sort_by_case("\u{FF61}", "\u{10000}"), Ordering::Greater);
+    }
+
+    /// A tiny deterministic generator for the search tests (no rand dependency).
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn pick<'a>(&mut self, pool: &[&'a str]) -> &'a str {
+            pool[(self.next() % pool.len() as u64) as usize]
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn generated_sets(rng: &mut Rng, n: usize) -> Vec<SetInfo> {
+        const CREATORS: [&str; 6] = ["peppy", "Remmi", "Azeria", "Blue Dragon", "x", ""];
+        const ARTISTS: [&str; 6] = ["Camellia", "DJ Sharpnel", "siromaru", "AAAA", "夜桜の歌", ""];
+        const TITLES: [&str; 7] = ["Blue Archive", "TitIe [Easy]", "a b c", "Stream Burst!!", "にゃんこ大戦争", "x", ""];
+        const SOURCES: [&str; 4] = ["osu!", "Taiko no Tatsujin", "", "beatmania"];
+        const TAGS: [&str; 5] = ["jumpstream 4k", "stream burst", "chordjack stamina", "abc def", ""];
+        const NAMES: [&str; 7] = ["Normal", "[Hard]", "Insane", "Extra", "Expert+", "a", ""];
+        (0..n)
+            .map(|i| {
+                let mut s = SetInfo::new(i as u64 + 1, rng.pick(&TITLES), rng.pick(&ARTISTS), rng.pick(&CREATORS));
+                s.title_unicode = rng.pick(&TITLES).to_string();
+                s.artist_unicode = rng.pick(&ARTISTS).to_string();
+                s.source = rng.pick(&SOURCES).to_string();
+                s.tags = rng.pick(&TAGS).to_string();
+                for _ in 0..=rng.below(5) {
+                    s.difficulties.push(super::super::data::DifficultyInfo { name: rng.pick(&NAMES).to_string(), ..Default::default() });
+                }
+                s
+            })
+            .collect()
+    }
+
+    /// The old rule, written out inside the test: `all_hay` is `hay` cloned with the difficulty names appended, a set whose
+    /// `all_hay` misses the term is skipped, a set whose `hay` hits matches every difficulty, else a difficulty matches by its
+    /// folded name. The index after the suffix-only change must give these flat difficulty indices for every term.
+    fn old_reference(sets: &[SetInfo], term: &str) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut flat = 0usize;
+        for s in sets {
+            let fields = [&s.creator, &s.artist, &s.artist_unicode, &s.title, &s.title_unicode, &s.source, &s.tags];
+            let mut hay = String::new();
+            for f in fields {
+                hay.extend(f.chars().map(fold));
+                hay.push('\0');
+            }
+            let mut all_hay = hay.clone();
+            for d in &s.difficulties {
+                all_hay.extend(d.name.chars().map(fold));
+                all_hay.push('\0');
+            }
+            if all_hay.contains(term) {
+                if hay.contains(term) {
+                    for _ in &s.difficulties {
+                        out.push(flat);
+                        flat += 1;
+                    }
+                    continue;
+                }
+                for d in &s.difficulties {
+                    if fold_str(&d.name).contains(term) {
+                        out.push(flat);
+                    }
+                    flat += 1;
+                }
+            } else {
+                flat += s.difficulties.len();
+            }
+        }
+        out
+    }
+
+    fn flat_bits(index: &mut SearchIndex, term: &str) -> Vec<usize> {
+        let bits = index.term_bits(&OptionalTextFilter::new(term));
+        (0..index.diff_base[index.diff_base.len() - 1] as usize).filter(|&i| bit(&bits, i)).collect()
+    }
+
+    #[test]
+    fn suffix_only_index_matches_the_old_all_hay_rule() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let sets = generated_sets(&mut rng, 300);
+        let mut index = SearchIndex::new(&sets);
+
+        let mut terms: Vec<String> = ["", "zzz", "insane", "INSANE", "Expert+", "a", "ab", "normal", "hard", "stream", "burst", "夜桜", "にゃん", "[easy]", "easy]", "\0", "s\0i", "x\0x"].iter().map(|s| s.to_string()).collect();
+        // a term spanning the junction (end of `hay`, start of the first difficulty name) and substrings of the generated text
+        for s in &sets[..40] {
+            if let (Some(last), Some(first)) = (s.tags.chars().last(), s.difficulties.first()) {
+                let first_c: String = first.name.chars().next().map_or_else(String::new, |c| c.to_string());
+                terms.push(format!("{last}\0{first_c}"));
+            }
+            for word in [s.title.as_str(), s.artist.as_str(), s.difficulties.first().map_or("", |d| d.name.as_str())] {
+                if word.len() >= 3 {
+                    if let Some(mid) = word.get(1..word.len() - 1) {
+                        terms.push(mid.to_string());
+                    }
+                    if let Some(head) = word.get(..2) {
+                        terms.push(head.to_string());
+                    }
+                }
+            }
+        }
+        for term in &terms {
+            let f = OptionalTextFilter::new(term);
+            assert_eq!(f.match_mode(), MatchMode::Substring, "{term:?} must stay a substring term");
+            assert_eq!(flat_bits(&mut index, term), old_reference(&sets, f.folded_term()), "term {term:?}");
+        }
+        // typed prefixes, in order, exercise the cached-prefix path of `term_bits`
+        for base in ["insane", "expert+", "stream burst", "camellia"] {
+            for len in 1..=base.len() {
+                let term = &base[..len];
+                let f = OptionalTextFilter::new(term);
+                assert_eq!(flat_bits(&mut index, term), old_reference(&sets, f.folded_term()), "prefix {term:?}");
+            }
+        }
+        // several terms at once are the intersection of the old answers
+        let pair = [OptionalTextFilter::new("stream"), OptionalTextFilter::new("insane")];
+        let both: Vec<usize> = {
+            let bits = index.terms_bits(&pair);
+            (0..index.diff_base[index.diff_base.len() - 1] as usize).filter(|&i| bit(&bits, i)).collect()
+        };
+        let stream = old_reference(&sets, &fold_str("stream"));
+        let want: Vec<usize> = stream.into_iter().filter(|i| old_reference(&sets, &fold_str("insane")).contains(i)).collect();
+        assert_eq!(both, want, "two terms");
+    }
+
+    /// Measurement (ignored): bytes the index's per-set strings hold for a generated library of 20,000 sets, before and after
+    /// the suffix-only change -- run by hand with
+    /// `cargo test -p osu-lazer --lib suffix_only -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measurement: prints index bytes, run by hand"]
+    fn measure_index_bytes() {
+        let mut rng = Rng(0x853C_49E6_748F_EA9B);
+        let sets = generated_sets(&mut rng, 20_000);
+        let index = SearchIndex::new(&sets);
+        let hay: usize = index.sets.iter().map(|s| s.field_offsets[7] as usize).sum();
+        let suffix: usize = index.sets.iter().map(|s| s.diff_hay.len()).sum();
+        // before the change each set also held `all_hay`, a second copy of `hay` with the suffix appended
+        eprintln!("20,000 sets: hay {hay} bytes, difficulty suffix {suffix} bytes; held before {} bytes, after {} bytes, saved {} bytes", 2 * hay + suffix, hay + suffix, hay);
     }
 }

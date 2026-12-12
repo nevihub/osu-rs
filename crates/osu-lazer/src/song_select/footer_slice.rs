@@ -15,7 +15,7 @@ use crate::mod_select::footer::MapInfo;
 use crate::mod_select::model::{Mod, ModDef, SettingKind, SettingValue};
 use crate::rng;
 use osu_ui::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 pub use crate::slice::STEP_MS;
@@ -23,10 +23,7 @@ pub use crate::slice::STEP_MS;
 /// `linear.osu`'s difficulty as the oracle's `BeatmapInfo` has it (the footer's multiplier reads it).
 pub const ORACLE_MAP: MapInfo = MapInfo { stars: 0.0, bpm: 0.0, cs: 4.0, ar: 8.0, od: 5.0, hp: 6.0 };
 
-pub struct Snapshot {
-    pub time: f64,
-    pub lines: Vec<String>,
-}
+pub use crate::slice_rig::Snapshot;
 
 pub struct SliceConfig {
     pub width: u32,
@@ -109,15 +106,7 @@ impl FooterSlice {
 
     /// Runs frames `0, step, 2 * step ... end` (inclusive).
     pub fn run(&mut self, end: f64) {
-        let mut i = 0i64;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t);
-            i += 1;
-        }
+        crate::slice_rig::run_steps(end, |t| self.step(t));
     }
 
     /// One frame of the stepped clock at `t`.
@@ -142,34 +131,14 @@ impl FooterSlice {
     }
 
     pub fn dump(&self) -> Vec<String> {
-        let state = |id: NodeId| (self.tree.node(id).load_state.name(), self.tree.node(id).is_alive);
-        let mut lines = Vec::new();
-        osu_ui::dump::dump_node(&self.tree, self.footer.root, &state, &mut lines);
-        lines
+        crate::slice_rig::dump(&self.tree, self.footer.root)
     }
 
     pub fn document(&self, target: &str) -> Value {
-        let snapshots: Vec<Value> = self
-            .snapshots
-            .iter()
-            .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "node_count": nodes.len(), "nodes": nodes })
-            })
-            .collect();
-        json!({
-            "schema": 1,
-            "lazer_version": "2026.1203.0",
-            "target": target,
-            "size": [self.width, self.height],
-            "step_ms": STEP_MS,
-            "skin": "argon",
-            "root": "ScreenFooter of the song select on osu-ui (osu-lazer footer slice)",
-            "snapshots": snapshots,
-        })
+        crate::slice_rig::document(target, self.width, self.height, "ScreenFooter of the song select on osu-ui (osu-lazer footer slice)", crate::slice_rig::snapshots_json(&self.snapshots, None))
     }
 
     pub fn write_document(&self, out: &Path, target: &str) -> std::io::Result<()> {
-        std::fs::write(out, serde_json::to_string(&self.document(target)).expect("serialise"))
+        crate::slice_rig::write_document(out, self.document(target))
     }
 }

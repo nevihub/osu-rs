@@ -278,10 +278,6 @@ impl OsuLogo {
         self.0.action.borrow().clone()
     }
 
-    pub fn is_tracking(&self) -> bool {
-        self.0.tracking.get()
-    }
-
     pub fn set_tracking(&self, v: bool) {
         self.0.tracking.set(v);
     }

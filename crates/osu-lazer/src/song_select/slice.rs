@@ -39,10 +39,7 @@ pub struct SliceConfig {
     pub script: Value,
 }
 
-pub struct Snapshot {
-    pub time: f64,
-    pub lines: Vec<String>,
-}
+pub use crate::slice_rig::Snapshot;
 
 pub struct SongSelectSlice {
     pub tree: Tree,
@@ -143,18 +140,10 @@ impl SongSelectSlice {
         self.time
     }
 
-    /// Runs frames `0, step, 2 * step ... end` (inclusive).
+    /// Runs frames `0, step, 2 * step ... end` (inclusive); the oracle builds the screen while its clock is still frozen, so
+    /// `PRE_ROLL_FRAMES` frames run before time 0.
     pub fn run(&mut self, end: f64) {
-        // the oracle builds the screen while its clock is still frozen: a few frames run before time 0
-        let mut i = -PRE_ROLL_FRAMES;
-        loop {
-            let t = i as f64 * STEP_MS;
-            if t > end {
-                break;
-            }
-            self.step(t);
-            i += 1;
-        }
+        crate::slice_rig::run_steps_from(end, -PRE_ROLL_FRAMES, |t| self.step(t));
     }
 
     /// One frame of the stepped clock at `t`.
@@ -182,9 +171,7 @@ impl SongSelectSlice {
         let mut inputs: Vec<Input> = Vec::new();
         let mut own: Vec<Value> = Vec::new();
         // the oracle's first frame (time 0) runs before its script starts: an input of script time 0 happens one step later
-        while t > 0.0 && self.script_done < self.script.len() && self.script[self.script_done]["t"].as_f64().unwrap_or(f64::MAX) <= t {
-            let e = self.script[self.script_done].clone();
-            self.script_done += 1;
+        for e in crate::slice_rig::drain_script(&self.script, &mut self.script_done, t, true) {
             self.script_input(&e, t, &mut inputs, &mut own);
         }
         // what the handlers took last frame reaches the model now (the carousel acts on a press in its next update)
@@ -280,10 +267,7 @@ impl SongSelectSlice {
     ///
     /// A node whose parent was never present stays `Ready` (`Drawable.UpdateSubTree` never reaches it).
     pub fn dump(&self) -> Vec<String> {
-        let state = |id: NodeId| (if self.loaded.get(id.0 as usize).copied().unwrap_or(false) { "Loaded" } else { "Ready" }, self.tree.node(id).is_alive);
-        let mut lines = Vec::new();
-        osu_ui::dump::dump_node(&self.tree, self.screen.root, &state, &mut lines);
-        lines
+        crate::slice_rig::dump_loaded(&self.tree, self.screen.root, &self.loaded)
     }
 
     // ---- script ----
@@ -562,33 +546,16 @@ impl SongSelectSlice {
     }
 
     pub fn document(&self, png_stem: &str) -> Value {
-        let snapshots: Vec<Value> = self
-            .snapshots
-            .iter()
-            .map(|s| {
-                let nodes: Vec<Value> = s.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect();
-                json!({ "time": s.time, "host_time": s.time, "png": format!("{png_stem}.t{}.png", s.time), "node_count": nodes.len(), "nodes": nodes })
-            })
-            .collect();
-        json!({
-            "schema": 1,
-            "lazer_version": "2026.1203.0",
-            "target": "song-select",
-            "size": [self.width, self.height],
-            "step_ms": STEP_MS,
-            "skin": "argon",
-            "root": "BeatmapCarousel on osu-ui (osu-lazer song select slice)",
-            "renderer": "osu-render/wgpu",
-            "trace_version": 1,
-            "snapshots": snapshots,
-            "script": self.script,
-            "trace": self.trace,
-        })
+        let mut doc = crate::slice_rig::document("song-select", self.width, self.height, "BeatmapCarousel on osu-ui (osu-lazer song select slice)", crate::slice_rig::snapshots_json(&self.snapshots, Some(png_stem)));
+        doc["renderer"] = json!("osu-render/wgpu");
+        doc["trace_version"] = json!(1);
+        doc["script"] = json!(self.script);
+        doc["trace"] = json!(self.trace);
+        doc
     }
 
     pub fn write_document(&self, out: &Path) -> std::io::Result<()> {
-        let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or("song-select");
-        std::fs::write(out, serde_json::to_string(&self.document(stem)).expect("serialise"))
+        crate::slice_rig::write_document(out, self.document(&crate::slice_rig::png_stem(out, "song-select")))
     }
 }
 
