@@ -78,14 +78,36 @@ enum Pixels {
     Rgba(Vec<u8>),
     /// Every pixel is (255, 255, 255, a): the alpha bytes.
     WhiteAlpha(Vec<u8>),
+    /// Alpha bytes alone: white under nonzero alpha, transparent black (0, 0, 0, 0) under zero alpha (lazer's Noto palette).
+    AlphaTransparentBlack(Vec<u8>),
 }
 
-impl PageImage {
+impl Pixels {
     fn pixel(&self, i: usize) -> [u8; 4] {
-        match &self.px {
+        match self {
             Pixels::Rgba(v) => [v[i * 4], v[i * 4 + 1], v[i * 4 + 2], v[i * 4 + 3]],
             Pixels::WhiteAlpha(a) => [255, 255, 255, a[i]],
+            Pixels::AlphaTransparentBlack(a) => if a[i] == 0 { [0, 0, 0, 0] } else { [255, 255, 255, a[i]] },
         }
+    }
+
+    #[cfg(test)]
+    fn stored_bytes(&self) -> usize {
+        match self {
+            Pixels::Rgba(v) | Pixels::WhiteAlpha(v) | Pixels::AlphaTransparentBlack(v) => v.len(),
+        }
+    }
+}
+
+/// Lossless storage: the alpha bytes alone when every pixel proves the white or transparent-black form, else the RGBA.
+fn compress(rgba: Vec<u8>) -> Pixels {
+    let px = rgba.as_chunks::<4>().0;
+    if px.iter().all(|p| p[..3] == [255, 255, 255]) {
+        Pixels::WhiteAlpha(px.iter().map(|p| p[3]).collect())
+    } else if px.iter().all(|p| if p[3] == 0 { p[..3] == [0, 0, 0] } else { p[..3] == [255, 255, 255] }) {
+        Pixels::AlphaTransparentBlack(px.iter().map(|p| p[3]).collect())
+    } else {
+        Pixels::Rgba(rgba)
     }
 }
 
@@ -123,16 +145,14 @@ impl SharedPage {
                 },
             };
             let img = match image::load_from_memory(png) {
-                Ok(img) => img.to_rgba8(),
+                Ok(img) => img.into_rgba8(),
                 Err(e) => {
                     eprintln!("font page PNG: {e}; its glyphs are left blank");
                     return PageImage { w: 0, h: 0, px: Pixels::WhiteAlpha(Vec::new()) };
                 }
             };
             let (w, h) = img.dimensions();
-            // font pages are white with an alpha channel: keep the alpha alone (a quarter of the bytes) when every pixel is white
-            let rgba = img.into_raw();
-            let px = if rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [255, 255, 255]) { Pixels::WhiteAlpha(rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect()) } else { Pixels::Rgba(rgba) };
+            let px = compress(img.into_raw());
             PageImage { w, h, px }
         })
     }
@@ -575,7 +595,7 @@ fn load_character(texture_name: Option<TextureNaming>, font: &Loaded, font_name:
             let d = (y * w + x) * 4;
             if (x as i64) < readable_w && (y as i64) < readable_h {
                 let s = (c.y as usize + y) * page.w as usize + c.x as usize + x;
-                let mut px = page.pixel(s);
+                let mut px = page.px.pixel(s);
                 // lazer: framework RawCachingGlyphStore.createCachedPageInfo / createTextureUpload (the glyph store `Game.AddFont` makes for every
                 // font of the game's `FontStore`): a page is cached as its alpha bytes alone and each glyph pixel is rebuilt as
                 // `Rgba32(255, 255, 255, alpha)`, whatever colours the PNG holds. Venera's and Noto's pages hold black under their transparent
@@ -638,5 +658,72 @@ mod tests {
         std::fs::write(dir.join("Fonts.NoPage.NoPage-Regular.bin"), [1u8, 2, 3]).unwrap();
         assert!(store.add_font_files(&dir, "Fonts.NoPage.NoPage-Regular").is_err(), "no page 0");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn reconstructed(px: &Pixels, n: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(n * 4);
+        for i in 0..n {
+            out.extend_from_slice(&px.pixel(i));
+        }
+        out
+    }
+
+    /// A shortened form is chosen only when every pixel proves it, and reconstructs the page exactly; anything else keeps its colours.
+    #[test]
+    fn alpha_only_storage_reconstructs_every_pixel_it_is_chosen_for() {
+        let white = vec![255, 255, 255, 0, 255, 255, 255, 128, 255, 255, 255, 255];
+        let px = compress(white.clone());
+        assert!(matches!(px, Pixels::WhiteAlpha(_)), "all-white page keeps the white form");
+        assert_eq!(reconstructed(&px, 3), white);
+        let noto = vec![0, 0, 0, 0, 255, 255, 255, 17, 0, 0, 0, 0, 255, 255, 255, 255];
+        let px = compress(noto.clone());
+        assert!(matches!(px, Pixels::AlphaTransparentBlack(_)), "transparent-black page takes the alpha form");
+        assert_eq!(px.stored_bytes(), 4, "one byte a pixel, not four");
+        assert_eq!(reconstructed(&px, 4), noto);
+        let coloured = vec![0, 0, 0, 0, 200, 100, 50, 255];
+        let px = compress(coloured.clone());
+        assert!(matches!(px, Pixels::Rgba(_)), "coloured ink keeps RGBA");
+        assert_eq!(reconstructed(&px, 2), coloured);
+        let mixed = vec![255, 255, 255, 0, 0, 0, 0, 0];
+        let px = compress(mixed.clone());
+        assert!(matches!(px, Pixels::Rgba(_)), "mixed transparent colours keep RGBA");
+        assert_eq!(reconstructed(&px, 2), mixed);
+        assert!(matches!(compress(Vec::new()), Pixels::WhiteAlpha(_)));
+    }
+
+    /// Every installed Noto page reconstructs byte-for-byte from its alpha bytes; prints the saving vs the old RGBA storage.
+    #[test]
+    fn every_installed_noto_page_reconstructs_from_its_alpha_bytes() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+        if !dir.exists() {
+            eprintln!("skipped: no lazer assets at {}", dir.display());
+            return;
+        }
+        let mut names: Vec<_> = std::fs::read_dir(&dir).expect("assets readable").filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned())).filter(|n| n.starts_with("Fonts.Noto.") && n.ends_with(".png")).collect();
+        names.sort();
+        assert!(!names.is_empty(), "installed Noto pages missing from {}", dir.display());
+        let (mut white, mut alpha_black, mut rgba_pages) = (0usize, 0usize, 0usize);
+        let (mut pixels, mut stored, mut before) = (0usize, 0usize, 0usize);
+        for name in &names {
+            let img = image::open(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")).into_rgba8();
+            let (w, h) = img.dimensions();
+            let decoded = img.into_raw();
+            let px = compress(decoded.clone());
+            let n = (w * h) as usize;
+            match &px {
+                Pixels::WhiteAlpha(_) => { white += 1; before += n; }
+                Pixels::AlphaTransparentBlack(_) => { alpha_black += 1; before += n * 4; }
+                Pixels::Rgba(_) => { rgba_pages += 1; before += n * 4; }
+            }
+            assert_eq!(reconstructed(&px, n), decoded, "{name}: reconstruction differs from the decoded RGBA");
+            pixels += n;
+            stored += px.stored_bytes();
+        }
+        eprintln!(
+            "noto pages: {} (white {white}, alpha+transparent-black {alpha_black}, rgba {rgba_pages}); pixels {pixels}; stored {stored} bytes, before {before} bytes ({} MiB saved if every page is decoded)",
+            names.len(),
+            (before - stored) as f64 / 1048576.0
+        );
+        assert_eq!(rgba_pages, 0, "every installed Noto page was expected to take an alpha-only form");
     }
 }

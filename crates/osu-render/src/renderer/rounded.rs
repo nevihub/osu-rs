@@ -19,6 +19,9 @@ impl Renderer {
         let (fw, fh) = (aw as u32, ah as u32);
         let stale = self.frame_pic.as_ref().is_none_or(|(_, size)| *size != [fw, fh]);
         if stale {
+            // the old size's depth attachment goes with the old frame texture; the new size's is made lazily
+            // by the first pass that draws sliders into it (or by slider prewarm, see `ensure_frame_depth`)
+            self.frame_depth = None;
             if let Some((id, _)) = self.frame_pic.take() {
                 self.pictures[id as usize] = None;
             }
@@ -50,9 +53,6 @@ impl Renderer {
                 self.builder.picture_versions.resize(index + 1, 0);
             }
             self.frame_pic = Some((index as u32, [fw, fh]));
-            // The depth attachment a slider-drawing scene pass into this texture needs (same size as the target).
-            let (dv, dm) = depth_texture(&self.device, fw, fh);
-            self.frame_depth = Some((dv, dm, [fw, fh]));
         }
         let (id, _) = self.frame_pic?;
         let tv = self.pictures[id as usize].as_ref()?._view.clone();
@@ -76,5 +76,18 @@ impl Renderer {
         composite.ui_quad(&q);
         composite.pop_masking();
         Some(tv)
+    }
+
+    /// Makes the frame texture's depth attachment if it has none yet; no frame texture, no attachment.
+    pub(super) fn ensure_frame_depth(&mut self) {
+        if let Some((_, size)) = self.frame_pic {
+            ensure_depth(&mut self.frame_depth, &self.device, size);
+        }
+    }
+
+    /// Drops the frame texture and its depth (scaling off); the next rounded frame makes them again.
+    pub(super) fn release_rounded_frame(&mut self) {
+        self.frame_depth = None;
+        if let Some((id, _)) = self.frame_pic.take() && let Some(slot) = self.pictures.get_mut(id as usize) { *slot = None; }
     }
 }

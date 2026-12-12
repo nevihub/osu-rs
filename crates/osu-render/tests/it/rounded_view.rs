@@ -14,7 +14,7 @@
 //! frame colour. The radius on the screen is 10 for `Everything` (the root container) and 10 x 0.9375 for `ExcludeOverlays` (that container
 //! lies in the root's `DrawSizePreservingFillContainer`, 1024 x 768 at 1280 x 720): the fit of the corner arc to the oracle's pixels.
 
-use osu_render::Scene;
+use osu_render::{gpu_memory, rgb8, tessellate_slider, Scene, SliderId};
 use crate::common::renderer_sized;
 
 const VIEW: [f32; 4] = [256.0, 108.0, 768.0, 504.0];
@@ -146,6 +146,38 @@ fn fractional_frame_edges_match_lazer() {
     assert!(worst.0 <= 0.08, "edge coverage differs from lazer by {:.3} at {}", worst.0, worst.1);
     let c = coverage(px(&ours, 600, 71), BACK, FRONT);
     assert!((c - 0.22).abs() < 0.05, "first row coverage {c}");
+}
+
+/// The frame texture's depth attachment is made only for slider work: a rounded frame without sliders allocates
+/// none, preparing a slider mesh makes the surface-sized and frame-sized attachments, and a frame without scaling
+/// releases the frame's.
+#[test]
+fn rounded_depth_is_made_only_for_an_offscreen_slider_pass() {
+    const V2: [f32; 4] = [64.0, 48.0, 512.0, 384.0];
+    let base = gpu_memory().depth;
+    let mut r = renderer_sized(640, 480);
+    assert_eq!(gpu_memory().depth, base, "constructing a renderer allocates no depth");
+    let mut plain = Scene::new();
+    plain.view = Some(V2);
+    plain.corner_radius = 10.0;
+    plain.set_window_space(true);
+    r.render(&plain).unwrap();
+    assert_eq!(gpu_memory().depth, base, "a rounded frame without sliders allocates no frame depth");
+    let path: Vec<[f32; 2]> = (0..40).map(|i| [40.0 + i as f32 * 10.0, 100.0 + (i as f32 * 0.3).sin() * 40.0]).collect();
+    r.add_slider_meshes([(SliderId(0), tessellate_slider(&path))]);
+    assert_eq!(gpu_memory().depth, base + 640 * 480 * 4 + 512 * 384 * 4, "preparing meshes makes both attachments");
+    let mut sliders = Scene::new();
+    sliders.view = Some(V2);
+    sliders.corner_radius = 10.0;
+    sliders.set_window_space(true);
+    sliders.slider_body_cached(SliderId(0), 25.0, rgb8(255, 255, 255), rgb8(40, 80, 200), 0.15, 1.0, 0.0, 1.0);
+    r.render(&sliders).unwrap();
+    assert_eq!(gpu_memory().depth, base + 640 * 480 * 4 + 512 * 384 * 4, "the offscreen slider pass reuses them");
+    assert!(r.read_pixels().is_ok());
+    r.render(&Scene::new()).unwrap();
+    assert_eq!(gpu_memory().depth, base + 640 * 480 * 4, "an unrounded frame releases the frame depth");
+    drop(r);
+    assert_eq!(gpu_memory().depth, base, "dropping the renderer releases the rest");
 }
 
 /// The frame texture holds only the view's whole pixels, so the scissor of the pass drawn into it must stay inside

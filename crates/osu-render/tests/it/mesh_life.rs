@@ -48,6 +48,27 @@ fn a_second_map_frees_the_first_maps_meshes_and_a_restart_keeps_them() {
     assert_eq!(got.as_raw(), fresh.read_pixels().unwrap().as_raw());
 }
 
+/// The depth attachment is made only for slider work: constructing a renderer and drawing slider-less frames
+/// allocates none, preparing slider meshes makes the surface-sized one, and a resize releases the stale one.
+#[test]
+fn depth_is_made_only_for_slider_work_and_released_on_resize() {
+    let base = osu_render::gpu_memory().depth;
+    let mut r = renderer_sized(640, 480);
+    assert_eq!(osu_render::gpu_memory().depth, base, "constructing a renderer allocates no depth");
+    r.render(&Scene::new()).unwrap();
+    assert_eq!(osu_render::gpu_memory().depth, base, "a pass without sliders allocates no depth");
+    assert_eq!(add(&mut r, 0, &[path(0.0)]), 1);
+    assert_eq!(osu_render::gpu_memory().depth, base + 640 * 480 * 4, "preparing meshes makes the surface depth");
+    r.render(&scene(0, 1)).unwrap();
+    assert_eq!(osu_render::gpu_memory().depth, base + 640 * 480 * 4, "the slider pass reuses it");
+    r.resize(320, 240);
+    assert_eq!(osu_render::gpu_memory().depth, base, "a resize releases the stale depth");
+    r.render(&scene(0, 1)).unwrap();
+    assert_eq!(osu_render::gpu_memory().depth, base + 320 * 240 * 4, "made again at the new size");
+    drop(r);
+    assert_eq!(osu_render::gpu_memory().depth, base, "dropping the renderer releases it");
+}
+
 #[test]
 fn a_pie_covers_its_slice_once() {
     let mut r = renderer_sized(640, 480);

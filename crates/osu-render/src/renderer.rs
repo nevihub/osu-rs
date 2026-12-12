@@ -219,8 +219,8 @@ pub struct Renderer {
     height: u32,
     /// The size `write_globals` last wrote (the surface, or `Scene::view`).
     globals_size: [f32; 2],
-    depth_view: wgpu::TextureView,
-    _depth_mem: Tracked,
+    /// Surface-sized depth attachment, made by the first slider pass or prewarm: a menu holds none.
+    depth_view: Option<(wgpu::TextureView, Tracked, [u32; 2])>,
     cfg: RenderConfig,
     present_mode: Option<wgpu::PresentMode>,
     adapter_name: String,
@@ -411,6 +411,13 @@ fn depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::TextureView, T
         .create_view(&wgpu::TextureViewDescriptor::default());
     // Depth24PlusStencil8: 4 bytes a texel on most drivers
     (view, Tracked::new(Kind::Depth, texture_bytes(w, h, 4, 1)))
+}
+
+fn ensure_depth(slot: &mut Option<(wgpu::TextureView, Tracked, [u32; 2])>, device: &wgpu::Device, size: [u32; 2]) {
+    if slot.as_ref().is_none_or(|(_, _, s)| *s != size) {
+        let (view, mem) = depth_texture(device, size[0], size[1]);
+        *slot = Some((view, mem, size));
+    }
 }
 
 fn offscreen_target(device: &wgpu::Device, format: wgpu::TextureFormat, w: u32, h: u32) -> Target {
@@ -709,11 +716,9 @@ impl Renderer {
                 .expect("spawn the UI pipeline thread");
             rx
         });
-        let (depth_view, _depth_mem) = depth_texture(&device, w, h);
         let layout = Layout::for_window(w as f32, h as f32);
         let mut r = Self {
-            depth_view,
-            _depth_mem,
+            depth_view: None,
             shape_buf: GrowBuf::new(&device, "shape instances", wgpu::BufferUsages::VERTEX),
             slider_inst_buf: GrowBuf::new(&device, "slider instances", wgpu::BufferUsages::VERTEX),
             mesh_vb: GrowBuf::new(&device, "slider mesh vertices", wgpu::BufferUsages::VERTEX),
@@ -820,7 +825,8 @@ impl Renderer {
                 self.target = offscreen_target(&self.device, self.format, w, h);
             }
         }
-        (self.depth_view, self._depth_mem) = depth_texture(&self.device, w, h);
+        self.depth_view = None; // the next slider pass makes the new size's
+        self.frame_depth = None;
         self.builder.layout = Layout::for_window(w as f32, h as f32);
         self.globals_size = [w as f32, h as f32];
         self.write_globals();
@@ -949,9 +955,13 @@ impl Renderer {
             self.ui_gpu = Some(g);
         }
         let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
-        for &img in images {
-            if self.builder.ui_rects.get(img.0 as usize).is_none_or(Option::is_none) {
-                ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, img.0);
+        let missing: Vec<crate::UiImage> = images.iter().copied().filter(|img| self.builder.ui_rects.get(img.0 as usize).is_none_or(Option::is_none)).collect();
+        if !missing.is_empty() {
+            ui.presize_images(&self.device, &missing); // the known batch grows each page straight to its final window
+            for &img in &missing {
+                if self.builder.ui_rects.get(img.0 as usize).is_none_or(Option::is_none) {
+                    ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, img.0);
+                }
             }
         }
         ui.atlas.flush(&self.device, &self.queue);
@@ -1401,6 +1411,7 @@ impl Renderer {
             }
         }
         self.upload_meshes_now();
+        if n > 0 { ensure_depth(&mut self.depth_view, &self.device, [self.width, self.height]); self.ensure_frame_depth(); } // made at prepare time, not mid-play
         n
     }
 
@@ -1421,6 +1432,7 @@ impl Renderer {
                 n += 1;
             }
         }
+        if n > 0 { ensure_depth(&mut self.depth_view, &self.device, [self.width, self.height]); self.ensure_frame_depth(); }
         n
     }
 
@@ -1701,6 +1713,7 @@ impl Renderer {
         let (own_view, radius) = if scene.view.is_some() { (scene.view, scene.corner_radius) } else { (vs.view, vs.corner_radius) };
         let round = radius > 0.0 && own_view.is_some();
         if !round && scene.under.is_none() && scene.over.is_none() {
+            self.release_rounded_frame(); // scaling is off: the frame targets are obsolete
             return self.render_pass(frame, scene, PassMode { first: true, clear: true, use_view: true, offscreen: false, backdrop_clear: false, kind: PassKind::Scene }, &vs);
         }
         let Frame { surface, view, acquire_time } = frame;
@@ -1718,6 +1731,7 @@ impl Renderer {
             _ => None,
         };
         let rounded = frame_view.is_some();
+        if !rounded { self.release_rounded_frame(); }
         // (scene, the scene's view applies, drawn into the frame texture, clears with the backdrop)
         type PassSpec<'a> = (&'a Scene, bool, bool, bool, PassKind);
         let mut passes: [Option<PassSpec>; 4] = [None; 4];
@@ -1859,6 +1873,8 @@ impl Renderer {
         // full-size depth+stencil clear for a buffer nothing reads, so it gets no depth attachment at all
         // and the flat (depth-less) shape/UI pipelines. Pixels are unchanged: nothing drawn then tests depth.
         let has_sliders = self.builder.batches.iter().any(|b| matches!(b, Batch::Sliders { .. }));
+        // this pass's depth attachment, made at the first slider pass of this size (a menu keeps none)
+        if has_sliders { if mode.offscreen { self.ensure_frame_depth() } else { ensure_depth(&mut self.depth_view, &self.device, [self.width, self.height]) } }
         let has_regions = !self.builder.regions.is_empty();
         if has_regions {
             self.prepare_buffered();
@@ -1903,15 +1919,10 @@ impl Renderer {
                     // The target of this segment: the window, or the frame buffer of the innermost open container.
                     let top = self.target_stack.last().copied();
                     let region = top.map(|(r, _)| self.builder.regions[r as usize]);
-                    // The depth attachment must match the colour target's size: the surface's for a direct
-                    // pass, the frame texture's (`aw` x `ah`) for a rounded scene pass drawn offscreen.
-                    let main_depth_view: &wgpu::TextureView = if mode.offscreen && has_sliders {
-                        &self.frame_depth.as_ref().expect("rounded frame depth made with the frame texture").0
-                    } else {
-                        &self.depth_view
-                    };
-                    let depth_att = has_sliders.then_some(wgpu::RenderPassDepthStencilAttachment {
-                        view: main_depth_view,
+                    // depth matches the colour target (surface, or frame texture offscreen); absent without sliders or in a buffered region
+                    let main_depth_view: Option<&wgpu::TextureView> = if has_sliders && region.is_none() { Some(if mode.offscreen { &self.frame_depth.as_ref().expect("rounded frame depth ensured for a slider pass").0 } else { &self.depth_view.as_ref().expect("surface depth ensured for a slider pass").0 }) } else { None };
+                    let depth_att = main_depth_view.map(|view| wgpu::RenderPassDepthStencilAttachment {
+                        view,
                         depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
                         stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Discard }),
                     });

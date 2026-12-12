@@ -195,6 +195,12 @@ impl UiGpu {
         }
     }
 
+    /// Notes the final page bounds for a known batch (see [`UiAtlas::presize_batch`]); standalones are skipped.
+    pub fn presize_images(&mut self, device: &wgpu::Device, images: &[crate::UiImage]) {
+        let rects: Vec<_> = images.iter().filter_map(|img| crate::registry::ui_image_data(img.0)).filter(|d| d.place.page != crate::ui_place::STANDALONE).map(|d| (d.place.page, crate::ui_atlas::block_rect((d.place.x as usize, d.place.y as usize, d.w as usize, d.h as usize)))).collect();
+        if !rects.is_empty() { self.atlas.presize_batch(device, &rects); }
+    }
+
     /// Packs a registered picture into the atlas and records where it is.
     pub fn upload_image(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, rects: &mut Vec<Option<UiRect>>, handle: u32) {
         let Some(data) = crate::registry::ui_image_data(handle) else { return };

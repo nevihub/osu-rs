@@ -206,7 +206,7 @@ fn write_block(l0: &mut [u8], stride: usize, origin: (usize, usize), rgba: &[u8]
 }
 
 /// The rectangle [`write_block`] writes for a picture: it and its padding, clipped to the page.
-fn block_rect((x, y, w, h): (usize, usize, usize, usize)) -> Rect {
+pub(crate) fn block_rect((x, y, w, h): (usize, usize, usize, usize)) -> Rect {
     let pad = PAD as usize;
     [x.saturating_sub(pad), y.saturating_sub(pad), (x + w + pad).min(PAGE_PX), (y + h + pad).min(PAGE_PX)]
 }
@@ -295,6 +295,16 @@ impl UiAtlas {
             self.write_region(device, queue, slot, white, &block);
         }
         true
+    }
+
+    /// Raises each page's bounds to the batch's final window before upload (bounds only grow by max, in any order), so [`UiAtlas::fit`] grows once.
+    pub fn presize_batch(&mut self, device: &wgpu::Device, rects: &[(u32, [usize; 4])]) {
+        for &(global, rect) in rects {
+            let (slot, _) = self.page_slot(device, global);
+            let page = self.pages[slot].as_mut().expect("page");
+            page.bounds[2] = page.bounds[2].max((rect[2] + REACH as usize).min(PAGE_PX) as u32);
+            page.bounds[3] = page.bounds[3].max((rect[3] + REACH as usize).min(PAGE_PX) as u32);
+        }
     }
 
     /// Writes `block` (the rows of `rect`) to level 0 of a page and marks it dirty for the next [`UiAtlas::flush`].
@@ -631,5 +641,74 @@ mod tests {
             let bad = got.iter().zip(&above).position(|(a, b)| a != b);
             assert!(bad.is_none(), "level {level} differs at byte {:?} of {} (gpu {:?}, cpu {:?})", bad, got.len(), bad.map(|i| got[i]), bad.map(|i| above[i]));
         }
+    }
+
+    /// Presizing reaches the final window at once (fresh page and held page alike), with the sequential uploads' texels.
+    #[test]
+    fn presizing_a_batch_reaches_the_final_window_at_once_with_the_same_texels() {
+        let Ok(r) = pollster::block_on(crate::Renderer::new_offscreen(16, 16, crate::RenderConfig::default())) else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let (device, queue) = r.gpu_for_tests();
+        // pictures whose bounds force several window sizes when uploaded one by one
+        let places: [(usize, usize, usize, usize); 6] = [(25, 24, 20, 20), (100, 24, 150, 80), (300, 24, 200, 300), (25, 400, 400, 200), (500, 400, 120, 120), (25, 700, 600, 120)];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut datas = Vec::new();
+        for &(x, y, w, h) in &places {
+            let rgba: Vec<u8> = (0..w * h * 4)
+                .map(|i| {
+                    if i % 4 == 3 {
+                        255
+                    } else {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 7;
+                        seed ^= seed << 17;
+                        (seed % 256) as u8
+                    }
+                })
+                .collect();
+            datas.push(UiImageData { rgba: rgba.into(), w: w as u32, h: h as u32, wrap_s: Wrap::None, wrap_t: Wrap::None, place: crate::ui_place::Placement { page: 7, x: x as u32, y: y as u32 } });
+        }
+        let size_of = |a: &UiAtlas| a.pages.iter().flatten().next().expect("one page").size;
+        let levels_of = |a: &mut UiAtlas| {
+            a.flush(device, queue);
+            read_levels(device, queue, a.pages.iter().flatten().next().expect("one page"))
+        };
+        let rects: Vec<(u32, [usize; 4])> = datas.iter().map(|d| (7, block_rect((d.place.x as usize, d.place.y as usize, d.w as usize, d.h as usize)))).collect();
+
+        // sequential control: several distinct window sizes on the way to the final one
+        let mut seq = UiAtlas::default();
+        let mut sizes = Vec::new();
+        for d in &datas {
+            seq.add(device, queue, d).expect("added");
+            sizes.push(size_of(&seq));
+        }
+        let final_size = *sizes.last().expect("one size");
+        let distinct: std::collections::HashSet<_> = sizes.iter().collect();
+        assert!(distinct.len() > 1, "the control grows several times: {sizes:?}");
+        let seq_levels = levels_of(&mut seq);
+
+        // presized from empty: the final window from the first upload on
+        let mut pre = UiAtlas::default();
+        pre.presize_batch(device, &rects);
+        let mut pre_sizes = Vec::new();
+        for d in &datas {
+            pre.add(device, queue, d).expect("added");
+            pre_sizes.push(size_of(&pre));
+        }
+        assert!(pre_sizes.iter().all(|s| *s == final_size), "presized from empty: {pre_sizes:?}");
+        assert_eq!(levels_of(&mut pre), seq_levels, "presized texels differ from the sequential ones");
+
+        // presized on a page already holding the first picture: one growth, to the final window
+        let mut grown = UiAtlas::default();
+        grown.add(device, queue, &datas[0]).expect("added");
+        assert_ne!(size_of(&grown), final_size, "the first picture alone is small");
+        grown.presize_batch(device, &rects[1..]);
+        for d in &datas[1..] {
+            grown.add(device, queue, d).expect("added");
+            assert_eq!(size_of(&grown), final_size, "one growth to the final window");
+        }
+        assert_eq!(levels_of(&mut grown), seq_levels, "grown texels differ from the sequential ones");
     }
 }
