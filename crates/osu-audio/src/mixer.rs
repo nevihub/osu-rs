@@ -49,9 +49,9 @@ const PLL_LARGE_CORR_FRAC: f64 = 0.20;
 /// Never snaps backwards.
 const SNAP_FORWARD_THRESHOLD_MS: f64 = 100.0;
 
-/// Pre-resampled interleaved stereo `f32` hit-sound buffer at the device rate.
+/// Pre-resampled interleaved stereo `f32` hit-sound buffer at the device rate (`samples` frozen/shared).
 pub(crate) struct SampleBuffer {
-    pub samples: Vec<f32>,
+    pub samples: Arc<[f32]>,
     pub frames: usize,
     /// How many copies of this sample sound at once (`Sample.PlaybackConcurrency`, BASS's `SampleLoad` `max`): a play beyond it silences
     /// the longest-playing copy of the same sample (`BassFlags.SampleOverrideLongestPlaying`).
@@ -995,7 +995,7 @@ mod tests {
             false,
         );
         let long = 48_000;
-        tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: vec![0.1; long * 2], frames: long, concurrency: MAX_VOICES }) }).unwrap();
+        tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: Arc::from(vec![0.1; long * 2]), frames: long, concurrency: MAX_VOICES }) }).unwrap();
         let mut out = vec![0.0f32; 128 * 2];
         m.render(&mut out, Duration::from_millis(5));
         shared.triggers.push(Trigger { sample: 0, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay: true });
@@ -1004,7 +1004,7 @@ mod tests {
         }
         assert_eq!(m.voices.len(), 1, "the voice plays past frame 38 400");
         // the voice is now beyond the new sample's length; the swap and the next callbacks must neither panic nor play it
-        tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: vec![0.2; 1000 * 2], frames: 1000, concurrency: MAX_VOICES }) }).unwrap();
+        tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: Arc::from(vec![0.2; 1000 * 2]), frames: 1000, concurrency: MAX_VOICES }) }).unwrap();
         m.render(&mut out, Duration::from_millis(5));
         assert!(m.voices.is_empty());
         assert!(out.iter().all(|x| *x == 0.0), "no part of the new sample plays for the old voice");
@@ -1020,7 +1020,7 @@ mod tests {
         let mut m = Mixer::new(rx, g_tx, shared.clock.clone(), shared.stats.clone(), shared.volumes.clone(), shared.track_fx.clone(), shared.triggers.clone(), shared.loops.clone(), shared.sample_ids.clone(), 48_000, 2, 0.0, SpeedMode::default(), false);
         let long = 48_000;
         for (id, concurrency) in [(0, 3), (1, 6)] {
-            tx.push(Cmd::RegisterSample { id: SampleId(id), sample: Arc::new(SampleBuffer { samples: vec![0.1; long * 2], frames: long, concurrency }) }).unwrap();
+            tx.push(Cmd::RegisterSample { id: SampleId(id), sample: Arc::new(SampleBuffer { samples: Arc::from(vec![0.1; long * 2]), frames: long, concurrency }) }).unwrap();
         }
         let mut out = vec![0.0f32; 128 * 2];
         m.render(&mut out, Duration::from_millis(5));

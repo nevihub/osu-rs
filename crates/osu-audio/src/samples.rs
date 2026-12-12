@@ -58,11 +58,7 @@ impl AudioEngine {
 
     fn decode_sample(&self, bytes: Vec<u8>, concurrency: usize) -> Result<SampleSource, AudioError> {
         let decoded = decode_sample_bytes(bytes, self.cfg.gapless)?;
-        Ok(SampleSource {
-            samples: decoded.samples,
-            rate: decoded.sample_rate,
-            concurrency: concurrency.clamp(1, MAX_VOICES),
-        })
+        Ok(SampleSource { samples: crate::decode::freeze_samples(decoded.samples), rate: decoded.sample_rate, concurrency: concurrency.clamp(1, MAX_VOICES) })
     }
 
     fn register_sample(&self, ctrl: &mut ControlState, slot: usize, source: &SampleSource) -> Result<SampleId, AudioError> {

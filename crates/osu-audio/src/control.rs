@@ -4,21 +4,21 @@
 //! `music`, `transport`, `samples` and `reopen`.
 
 use super::*;
+use crate::decode::freeze_samples;
 
-/// A loaded sample as decoded (stereo, at the file's own rate), kept so it can be
-/// converted again when the device rate changes.
+/// Decoded stereo PCM at the file's rate, frozen/shared so an equal device rate shares it.
 pub(crate) struct SampleSource {
-    pub(crate) samples: Vec<f32>,
+    pub(crate) samples: Arc<[f32]>,
     pub(crate) rate: u32,
     /// `Sample.PlaybackConcurrency`
     pub(crate) concurrency: usize,
 }
 
 impl SampleSource {
+    /// Device-rate buffer: equal/silent rates share the frozen PCM, others resample (same PCM as before).
     pub(crate) fn for_device(&self, device_rate: u32) -> Arc<SampleBuffer> {
-        let samples = resample_stereo_offline(&self.samples, self.rate, device_rate);
-        let frames = samples.len() / 2;
-        Arc::new(SampleBuffer { samples, frames, concurrency: self.concurrency })
+        let samples = if self.rate == device_rate || self.samples.is_empty() { Arc::clone(&self.samples) } else { freeze_samples(resample_stereo_offline(&self.samples, self.rate, device_rate)) };
+        Arc::new(SampleBuffer { frames: samples.len() / 2, concurrency: self.concurrency, samples })
     }
 }
 
@@ -189,4 +189,47 @@ pub(crate) fn open_stream(cfg: &AudioConfig, sh: &Shared) -> Result<Streams, Aud
         .take()
         .expect("open_real_device always constructs a mixer on Ok");
     Ok((backend, info, cmd_tx, garbage_rx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode::decode_sample_bytes;
+
+    #[test]
+    fn for_device_pcm_matches_the_old_resample_at_equal_and_unequal_rates() {
+        for frames in [0usize, 1, 3, 257, 4_096] {
+            let pcm: Vec<f32> = (0..frames * 2).map(|i| ((i * 37 % 101) as f32 - 50.0) / 40.0).collect();
+            for (rate, dev) in [(44_100u32, 44_100u32), (44_100, 48_000), (48_000, 44_100), (22_050, 96_000)] {
+                let source = SampleSource { samples: freeze_samples(pcm.clone()), rate, concurrency: 6 };
+                let expect = resample_stereo_offline(&pcm, rate, dev);
+                let buffer = source.for_device(dev);
+                assert_eq!(&*buffer.samples, &expect[..], "{frames} frames {rate}->{dev}");
+                assert_eq!(Arc::ptr_eq(&buffer.samples, &source.samples), rate == dev || expect.is_empty());
+            }
+        }
+    }
+    // Real skin set (skipped if unlinked): retained bytes before (source+copy capacities) vs after (each frozen payload once).
+    #[test]
+    fn retained_sample_bytes_on_the_real_skin_set() {
+        let inputs = crate::manifest_dir().join("../../reference/library/skinwav");
+        let names: Vec<String> = std::fs::read_dir(&inputs).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".wav")).collect()).unwrap_or_default();
+        if names.is_empty() { eprintln!("skip: no skinwav set at {}", inputs.display()); return; }
+        let (mut files, mut before_own, mut after_own, mut before_48k, mut after_48k) = (0usize, 0usize, 0usize, 0usize, 0usize);
+        for name in &names {
+            let Ok(decoded) = decode_sample_bytes(std::fs::read(inputs.join(name)).unwrap(), true) else { continue };
+            let (rate, before_src) = (decoded.sample_rate, decoded.samples.capacity() * 4);
+            let source = SampleSource { samples: freeze_samples(decoded.samples), rate, concurrency: SAMPLE_CONCURRENCY };
+            files += 1;
+            for (dev, before, after) in [(rate, &mut before_own, &mut after_own), (48_000u32, &mut before_48k, &mut after_48k)] {
+                let old_copy = resample_stereo_offline(&source.samples, rate, dev);
+                *before += before_src + old_copy.capacity() * 4;
+                let buffer = source.for_device(dev);
+                assert_eq!(&*buffer.samples, &old_copy[..], "{name} @{dev}");
+                *after += source.samples.len() * 4 + if Arc::ptr_eq(&buffer.samples, &source.samples) { 0 } else { buffer.samples.len() * 4 };
+            }
+        }
+        eprintln!("RETAINED skinwav files={files} before@own_rate={before_own} after@own_rate={after_own} before@48k={before_48k} after@48k={after_48k}");
+        assert!(files > 0 && after_own < before_own && after_48k <= before_48k);
+    }
 }

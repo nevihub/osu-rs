@@ -455,6 +455,11 @@ pub(crate) fn resample_stereo_offline(
     out
 }
 
+/// Shares PCM as `Arc<[f32]>` with spare capacity dropped; load-time only, never on the callback thread.
+pub(crate) fn freeze_samples(mut samples: Vec<f32>) -> Arc<[f32]> {
+    samples.shrink_to_fit(); Arc::from(samples.into_boxed_slice())
+}
+
 /// A sample with no sound in it: what an empty or header-only skin file becomes.
 pub(crate) fn silent_audio(sample_rate: u32) -> DecodedAudio {
     DecodedAudio {
