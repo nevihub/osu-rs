@@ -33,6 +33,10 @@
   </picture>
 </p>
 
+> **Beta.** osu-rs is beta software: expect bugs and missing pieces, and keep backups of anything you care about.
+>
+> **The benchmark numbers on this page are not reliable yet.** They come from a few runs on one PC, not a controlled test, and may not match what you see.
+
 osu-rs plays osu!standard maps with lazer's rules and lazer's look, and adds tools for practice. It needs no osu! account and sends nothing to osu! servers.
 
 It is an unofficial client, made to sit next to osu!. You keep playing ranked in osu! and practise here.
@@ -65,7 +69,7 @@ It is an unofficial client, made to sit next to osu!. You keep playing ranked in
 - **No lazer needed.** Without lazer installed, the first start downloads ppy's public resource packages once from nuget.org (about 120 MB) and checks their SHA-256.
 - **Open.** MIT licensed. The checking tool and every test are in this repo.
 
-These numbers come from beta runs on one PC. A fair rerun on a quiet PC, with a script you can run yourself, comes before 1.0.
+**These numbers are not reliable.** They come from beta runs on one PC, not a controlled test. A fair rerun on a quiet PC, with a script you can run yourself, comes before 1.0.
 
 ## Install
 
