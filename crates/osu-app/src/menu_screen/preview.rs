@@ -74,3 +74,379 @@ impl Preview {
         self.apply_volumes();
     }
 }
+
+/// A decode for the worker thread.
+pub(super) struct Job {
+    pub(super) id: u64,
+    pub(super) lib: Arc<Library>,
+    pub(super) d: DifficultyRef,
+    pub(super) max_ms: f64,
+    /// Where the track starts: from this far ahead of the preview point (negative: before it), or from 0 (the next track of the menu).
+    pub(super) start: TrackStart,
+}
+
+/// Where in the song a music job starts (lazer: `WorkingBeatmap.PrepareTrackForPreview` with an offset; `MusicController.NextTrack`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TrackStart {
+    /// the preview point plus this many ms
+    Preview(f64),
+    /// the start of the song
+    Zero,
+}
+
+struct Done {
+    id: u64,
+    music: Result<DecodedMusic, String>,
+    read_ms: f64,
+    decode_ms: f64,
+}
+
+/// What a preview plays: the set and its audio file (difficulties of one set can use different songs).
+pub(super) type PreviewKey = (usize, String);
+
+/// A new preview is needed when the set changed or the selection's (set, audio file) is not what plays.
+pub(super) fn preview_needs_restart(playing: Option<&PreviewKey>, want: &PreviewKey, set_changed: bool) -> bool {
+    set_changed || playing != Some(want)
+}
+
+/// How long a selection must rest before its preview starts. lazer's song select has debounced it already (`SongSelect.SELECTION_DEBOUNCE`,
+/// then `MusicController` changes the track in the same frame): none. The stable menu waits `stable_delay`.
+pub(super) fn preview_rest(lazer: bool, stable_delay: Duration) -> Duration {
+    if lazer { Duration::ZERO } else { stable_delay }
+}
+
+/// What was asked for last, to say how long it took.
+struct Asked {
+    id: u64,
+    key: PreviewKey,
+    changed_at: Instant,
+    rest_ms: f64,
+}
+
+/// The music preview of the selected set. `engine` is `None` when no sound device opens (a muted run still opens
+/// one, at volume 0, so the sound path can be measured).
+///
+/// The file is read on the window thread (a few ms), then a worker thread seeks into it and decodes
+/// [`PREVIEW_MS`] from the preview point; a newer selection cancels an older decode. The window thread installs the
+/// result and starts it.
+pub(super) struct Preview {
+    pub(super) engine: Option<Rc<AudioEngine>>,
+    settings: AudioSettings,
+    want: Option<(DifficultyRef, Instant)>,
+    /// How long the selection must rest before `want` starts (the stable menu's `delay`, nothing for lazer's song select)
+    want_rest: Duration,
+    pub(super) playing: Option<PreviewKey>,
+    jobs: Option<Sender<Job>>,
+    done: Receiver<Done>,
+    latest: Arc<AtomicU64>,
+    next_id: u64,
+    asked: Option<Asked>,
+    /// The segment's length in ms while it plays (for the loop): an estimate until the decode has finished.
+    pub(super) segment_ms: f64,
+    /// `segment_ms` is exact (the decode behind the preview's head has finished).
+    pub(super) segment_done: bool,
+    /// Where in the song the preview segment starts (ms): the clock of the playing engine is relative to it.
+    from_ms: f64,
+    delay: Duration,
+    pub(super) lib: Arc<Library>,
+    /// Where the next track starts (the intro starts 2.6 s ahead of the preview point; a next track starts at 0).
+    start: TrackStart,
+    /// The track plays round (song select: from the restart point) or ends and the menu picks the next one (`Track.Looping`).
+    pub(super) looping: bool,
+    /// The wanted track is not handed to the worker before this time (the intro starts it 600 ms in).
+    not_before: Option<Instant>,
+    /// A fade-in the next installed track gets: its length (ms) and whether it is `InCubic` (the intro's) or linear.
+    pending_fade: Option<(f64, bool)>,
+    /// The running fade-in: the start of the track, length and shape.
+    fade_in: Option<(Instant, f64, bool)>,
+    /// The goodbye: the time it started (the track dims to 3 % in 200 ms, then to 0 over the rest of 3 s, `Easing.In`).
+    pub(super) outro: Option<Instant>,
+    /// the goodbye has its voice (`MenuVoice`): the track dims to 3 % then fades over 3 s; without it a plain 500 ms `Out` fade
+    pub(super) outro_voice: bool,
+    /// The volume factor the hold-to-exit overlay asks for.
+    pub(super) hold: f64,
+    /// The factor last given to the engine.
+    applied: f64,
+    /// The track reached its end (looping off): the app starts the next one.
+    pub(super) ended: bool,
+}
+
+impl Preview {
+    /// The product of every volume factor now (hold-to-exit overlay, the track's fade-in, the goodbye's fade).
+    pub(super) fn factor(&self) -> f64 {
+        let mut f = self.hold;
+        if let Some((at, ms, cubic)) = self.fade_in {
+            let t = (at.elapsed().as_secs_f64() * 1000.0 / ms).clamp(0.0, 1.0);
+            f *= if cubic { osu_ui::Easing::InCubic.apply(t) } else { t };
+        }
+        if let Some(at) = self.outro {
+            let ms = at.elapsed().as_secs_f64() * 1000.0;
+            // lazer: IntroScreen.cs IntroScreen.OnResuming: `track.VolumeTo(0, 500, Easing.Out)` without the voice
+            f *= if !self.outro_voice {
+                1.0 - osu_ui::Easing::Out.apply((ms / 500.0).clamp(0.0, 1.0))
+            } else if ms < 200.0 {
+                1.0 + (0.03 - 1.0) * ms / 200.0
+            } else {
+                let u = ((ms - 200.0) / 2800.0).clamp(0.0, 1.0);
+                0.03 * (1.0 - u * u)
+            };
+        }
+        f
+    }
+
+    /// Gives the engine the volumes (the one place that sets them while the menu plays): the settings times [`Preview::factor`].
+    pub(super) fn apply_volumes(&mut self) {
+        let f = self.factor();
+        self.applied = f;
+        if let Some(e) = &self.engine {
+            e.set_volumes(self.settings.master * f as f32, self.settings.music, crate::track_fx::effects_gain());
+        }
+    }
+
+    /// Whether the next track decoded by the worker is wanted from `at`, in this shape.
+    pub(super) fn plan_next(&mut self, start: TrackStart, not_before: Option<Instant>, fade: Option<(f64, bool)>) {
+        self.start = start;
+        self.not_before = not_before;
+        self.pending_fade = fade;
+    }
+
+    /// The track ended (looping is off) since the last call.
+    pub(super) fn take_ended(&mut self) -> bool {
+        std::mem::take(&mut self.ended)
+    }
+
+    pub(super) fn new(lib: Arc<Library>, args: &Args, engine: Option<Rc<AudioEngine>>) -> Self {
+        let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume).with_hitsound(args.hitsound_volume);
+        let settings = if args.mute { s.muted() } else { s };
+        if let Some(e) = &engine {
+            e.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
+        }
+        let (jtx, jrx) = channel::<Job>();
+        let (dtx, drx) = channel::<Done>();
+        let latest = Arc::new(AtomicU64::new(0));
+        let worker_latest = Arc::clone(&latest);
+        std::thread::Builder::new()
+            .name("osu-rs preview decode".into())
+            .spawn(move || {
+                while let Ok(mut job) = jrx.recv() {
+                    // Only the newest request is worth decoding.
+                    while let Ok(newer) = jrx.try_recv() {
+                        job = newer;
+                    }
+                    if worker_latest.load(Ordering::Acquire) != job.id {
+                        continue;
+                    }
+                    let started = Instant::now();
+                    let cancel = || worker_latest.load(Ordering::Acquire) != job.id;
+                    let result = prepare_preview(&job, &cancel);
+                    if cancel() {
+                        continue;
+                    }
+                    let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+                    let (music, read_ms) = match result {
+                        Ok((m, r)) => (Ok(m), r),
+                        Err(e) => (Err(e), 0.0),
+                    };
+                    if dtx.send(Done { id: job.id, music, read_ms, decode_ms: total_ms - read_ms }).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok();
+        Preview {
+            engine,
+            settings,
+            want: None,
+            want_rest: Duration::ZERO,
+            playing: None,
+            jobs: Some(jtx),
+            done: drx,
+            latest,
+            next_id: 0,
+            asked: None,
+            segment_ms: 0.0,
+            segment_done: true,
+            from_ms: 0.0,
+            delay: args.preview_delay.unwrap_or(PREVIEW_DELAY),
+            lib,
+            start: TrackStart::Preview(0.0),
+            looping: true,
+            not_before: None,
+            pending_fade: None,
+            fade_in: None,
+            outro: None,
+            outro_voice: true,
+            hold: 1.0,
+            applied: 1.0,
+            ended: false,
+        }
+    }
+
+    /// The menu is left (a play starts): the preview stops and the engine is handed over (it is the run's one engine;
+    /// nothing is closed), and any decode in flight is dropped.
+    pub(super) fn suspend(&mut self) {
+        if let Some(e) = self.engine.take() {
+            e.pause();
+            // The decoded track (60 to 100 MB) goes now, so the play's own decode does not start beside it.
+            let _ = e.unload_music();
+        }
+        self.segment_ms = 0.0;
+        self.want = None;
+        self.playing = None;
+        self.asked = None;
+        self.next_id += 1;
+        self.latest.store(self.next_id, Ordering::Release);
+    }
+
+    /// The menu is back: the run's engine is used for the preview again, in the state of a fresh one.
+    pub(super) fn resume(&mut self, engine: Option<Rc<AudioEngine>>) {
+        if let Some(e) = &engine {
+            crate::session::reset_engine(e, &self.settings);
+        }
+        self.engine = engine;
+    }
+
+    /// The preview track is still installed and wanted: a loader that kept it playing (its music was decoded
+    /// off the engine) hands it straight back to song select on Back, filters reopening, no restart.
+    pub(super) fn still_playing(&self) -> bool {
+        self.engine.is_some() && self.playing.is_some()
+    }
+
+    /// Where the music is in the song (ms) while the preview plays: the beat of the carousel follows it.
+    pub(super) fn track_time_ms(&self) -> Option<f64> {
+        let e = self.engine.as_ref()?;
+        (self.segment_ms > 0.0 && e.is_playing()).then(|| self.from_ms + e.clock().now_ms())
+    }
+
+    pub(super) fn key_of(&self, d: DifficultyRef) -> PreviewKey {
+        (d.set.0, self.lib.difficulty(d).map(|(_, diff)| diff.audio_file.clone()).unwrap_or_default())
+    }
+
+    pub(super) fn selected(&mut self, d: DifficultyRef, set_changed: bool) {
+        self.selected_with(d, set_changed, preview_rest(false, self.delay));
+    }
+
+    /// lazer's song select: `Beatmap.Value` changes once its own `SELECTION_DEBOUNCE` has run, and `MusicController.changeBeatmap`
+    /// restarts the track at once, so the preview starts without another rest.
+    pub(super) fn selected_lazer(&mut self, d: DifficultyRef, set_changed: bool) {
+        self.selected_with(d, set_changed, preview_rest(true, self.delay));
+    }
+
+    pub(super) fn selected_with(&mut self, d: DifficultyRef, set_changed: bool, rest: Duration) {
+        let key = self.key_of(d);
+        if self.engine.is_some() && preview_needs_restart(self.playing.as_ref(), &key, set_changed) {
+            self.want = Some((d, Instant::now()));
+            self.want_rest = rest;
+            // Whatever is being decoded for an earlier selection is stale.
+            self.next_id += 1;
+            self.latest.store(self.next_id, Ordering::Release);
+            self.asked = None;
+        }
+    }
+
+    /// Once per frame: hands the wanted preview to the worker when the selection has rested, installs a finished
+    /// one, and keeps the playing segment looping.
+    pub(super) fn tick(&mut self) {
+        // The output device may have changed (headphones unplugged): re-open it so the preview keeps playing.
+        if let Some(e) = self.engine.as_ref()
+            && let Some(Ok(())) = e.recover()
+        {
+            crate::say!("audio output re-opened (menu)");
+            crate::diag::info("audio_recover", "audio output re-opened on the menu");
+        }
+        self.start_wanted();
+        self.install_finished();
+        if let Some(e) = self.engine.as_ref()
+            && self.segment_ms > 0.0
+        {
+            if !self.segment_done
+                && let Some(p) = e.music_progress()
+                && (p.complete || p.error.is_some())
+            {
+                self.segment_done = true;
+                self.segment_ms = p.duration_ms;
+                crate::say!("preview: the whole track is decoded, {:.1} s of music from {:.1} s", p.duration_ms / 1000.0, self.from_ms / 1000.0);
+            }
+            if e.clock().now_ms() >= self.segment_ms - 50.0 {
+                if self.looping {
+                    e.seek(0.0);
+                } else if self.segment_done && !self.ended {
+                    // lazer: `MusicController` plays the next track when the current one ends (`Track.HasCompleted`)
+                    self.ended = true;
+                    self.segment_ms = 0.0;
+                }
+            }
+        }
+        // volume factors that move with time (the fades); only a changed factor is sent
+        if self.fade_in.is_some() || self.outro.is_some() || (self.factor() - self.applied).abs() > 1e-6 {
+            self.apply_volumes();
+        }
+        if let Some((at, ms, _)) = self.fade_in
+            && at.elapsed().as_secs_f64() * 1000.0 >= ms
+        {
+            self.fade_in = None;
+        }
+    }
+
+    pub(super) fn start_wanted(&mut self) {
+        let Some((d, at)) = self.want else { return };
+        if at.elapsed() < self.want_rest || self.engine.is_none() || self.not_before.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        self.not_before = None;
+        self.want = None;
+        // `selected` already made a new id the latest; the job carries it.
+        let id = self.next_id;
+        let key = self.key_of(d);
+        self.asked = Some(Asked { id, key, changed_at: at, rest_ms: at.elapsed().as_secs_f64() * 1000.0 });
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(Job { id, lib: Arc::clone(&self.lib), d, max_ms: FULL_TRACK_MS, start: std::mem::replace(&mut self.start, TrackStart::Preview(0.0)) });
+        }
+    }
+
+    pub(super) fn install_finished(&mut self) {
+        while let Ok(done) = self.done.try_recv() {
+            let Some((key, changed_at, rest_ms)) = self.asked.as_ref().filter(|a| a.id == done.id).map(|a| (a.key.clone(), a.changed_at, a.rest_ms)) else { continue };
+            let Some(engine) = self.engine.clone() else { continue };
+            let installed = Instant::now();
+            let music = match done.music {
+                Ok(m) => m,
+                Err(e) => {
+                    crate::diag_warn!("music preview: {e}");
+                    continue;
+                }
+            };
+            let (from_ms, len_ms, complete) = (music.starts_at_ms(), music.duration_ms(), music.is_complete());
+            if engine.install_music(music).is_err() {
+                continue;
+            }
+            // the track's own fade-in (the intro's `VolumeTo(1, 2600, InCubic)`, a next track's) starts with the track
+            self.fade_in = self.pending_fade.take().map(|(ms, cubic)| (Instant::now(), ms, cubic));
+            engine.seek(0.0);
+            self.ended = false;
+            self.apply_volumes();
+            engine.play();
+            self.playing = Some(key);
+            self.segment_ms = len_ms;
+            self.segment_done = complete;
+            self.from_ms = from_ms;
+            crate::say!(
+                "preview: music playing {:.0} ms after the selection changed (rest {:.0}, read {:.1}, decode of the head {:.1}, {:.1} s of music from {:.1} s, install {:.1} ms)",
+                changed_at.elapsed().as_secs_f64() * 1000.0,
+                rest_ms,
+                done.read_ms,
+                done.decode_ms,
+                len_ms / 1000.0,
+                from_ms / 1000.0,
+                installed.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        // Closing the job channel ends the worker.
+        self.jobs.take();
+    }
+}

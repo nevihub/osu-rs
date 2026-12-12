@@ -1,7 +1,7 @@
 {
   "_note": "Set 2026-12-07 from bash tools/check/bloat-budget.sh --calibrate: counts at their current value, sizes +5 %, own lines +5 % and 50. Raise one only with a reason in the commit message. Lowered 2026-12-10 after the bloat trim (osu-app, audio, lazer, menu, skin, ui) to the new counts plus a small margin. Lowered again 2026-12-10 after sharing the changelog/notification panel code (osu-app and osu-update at their new counts plus 20). A limit lowered after a trim is not raised again within 7 days: a feature that needs the room shares or moves code first, and a raise names the lines it could not move (2026-12-10: osu-app went 11950 -> 12450 -> 12110 -> 12162 within four hours of the trim). 2026-12-11 (user decision): stable-look files carry a `// stable:` marker and count in stable_lines.<crate> instead of own_lines, because stable has no source to port and every stable line otherwise ate the own-code budget; own_lines lowered to the new counts plus about 50, stable_lines set with room for the stable push (osu-app 1878 -> 2700, osu-menu 805 -> 1000). 2026-12-11: own_lines is now counted per block (tools/check/bloat_budget.py classify_counts: a `// lazer:` marker marks the lines to the end of the item it marks, a module-doc marker the whole file); own_lines budgets reset to the new measured counts plus 3 %, including osu-mirror, osu-pp and osu-replay, which had no key before.",
   "budgets": {
-    "big_files": 2,
+    "big_files": 0,
     "deps_duplicated": 6,
     "deps_total": 388,
     "exe_mb": 20.5,
