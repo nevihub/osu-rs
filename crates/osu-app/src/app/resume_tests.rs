@@ -27,6 +27,7 @@ fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
         plan: None,
         section: SectionLoop::new(),
         notice: None,
+        pending_import_notices: Vec::new(),
         pitch_kept: true,
         pitch_manual: false,
         gate: MusicGate::new(true, 0.0),
@@ -1600,4 +1601,30 @@ fn a_key_held_through_a_seek_does_not_hit_and_a_fresh_press_does() {
     ]);
     let r = app.judge.result(0).expect("the fresh press hits the circle");
     assert!(!r.skipped && r.kind != crate::skin::Judgement::Miss, "a fresh press after the release hits, got {:?}", r.kind);
+}
+
+/// A dropped-file import finishing during a direct play: kept back while the play runs, shown on the pause —
+/// lazer's `NotificationOverlay` holds its posts while `Player` has the overlays disabled (active gameplay).
+#[test]
+fn an_import_line_in_a_direct_play_waits_out_gameplay_then_shows() {
+    use crate::input_modes::LocalUserPlayingState;
+    assert!(super::play_control::import_poll_wanted(false), "a direct play polls its imports itself");
+    assert!(!super::play_control::import_poll_wanted(true), "a menu play leaves its outcome to the menu loop");
+    assert!(!super::play_control::import_notices_ready(LocalUserPlayingState::Playing));
+    assert!(super::play_control::import_notices_ready(LocalUserPlayingState::Break));
+    assert!(super::play_control::import_notices_ready(LocalUserPlayingState::NotPlaying));
+
+    // Gameplay already under way at the fake clock's start (the first circle is inside the lead-in's reach, the
+    // second far ahead), so the play is in active gameplay, not in the lead-in break.
+    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,1000,1,0,0:0:0:0:\n256,192,60000,1,0,0:0:0:0:\n";
+    let (mut app, _dev) = test_app_with_map(osu_text);
+    assert_eq!(app.local_user_playing_state(), LocalUserPlayingState::Playing, "the test play is in active gameplay");
+    app.note_import_outcome("Imported 1 beatmap set".into());
+    assert_eq!(app.pending_import_notices, ["Imported 1 beatmap set"], "kept back during gameplay");
+    assert!(app.notice.is_none(), "nothing shows mid-play");
+
+    app.paused = true;
+    app.flush_import_notices();
+    assert!(app.pending_import_notices.is_empty(), "shown on the pause");
+    assert_eq!(app.notice.as_ref().map(|(t, _)| t.as_ref()), Some("Imported 1 beatmap set"));
 }

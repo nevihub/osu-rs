@@ -186,6 +186,8 @@ pub(crate) struct App {
     plan: Option<Arc<SoundPlan>>,
     section: SectionLoop,
     notice: Option<(std::sync::Arc<str>, Instant)>,
+    /// Dropped-file import lines a direct play has taken but lazer would not show yet (see `poll_dropped_imports` in play_control.rs).
+    pending_import_notices: Vec<String>,
     /// Music speed keeps the pitch (osu-audio's `SpeedMode::PreservePitch`) or changes it with the speed.
     pitch_kept: bool,
     /// T was pressed in this play: the mods no longer choose the pitch mode.
@@ -680,6 +682,7 @@ pub fn retry_hold_fade(retry_hold: &crate::play_keys::RetryHold, hold_now: f64) 
 
 impl App {
     fn frame(&mut self) {
+        self.poll_dropped_imports();
         if let Some(limit) = self.args.exit_after
             && self.start.elapsed().as_secs_f64() >= limit
         {

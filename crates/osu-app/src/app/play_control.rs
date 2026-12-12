@@ -3,6 +3,19 @@
 
 use super::*;
 
+/// Only a direct play polls finished imports itself: a menu play's outcome belongs to the menu loop, which also
+/// swaps in the refreshed library (`Game::tick_scan`).
+pub(super) fn import_poll_wanted(from_menu: bool) -> bool {
+    !from_menu
+}
+
+/// Whether a kept import line may show now: lazer's notification processing is off exactly while the local user is
+/// playing (`Player.updateGameplayState` → `OverlayActivationMode.Disabled`; `NotificationOverlay.Update` holds the
+/// post scheduler then). A break, a pause, a fail and the results are on again.
+pub(super) fn import_notices_ready(state: crate::input_modes::LocalUserPlayingState) -> bool {
+    state != crate::input_modes::LocalUserPlayingState::Playing
+}
+
 impl App {
     /// Map time now: the music clock plus the offsets (a positive offset puts gameplay time later than the audio, so
     /// the notes come earlier; see [`crate::offsets`]).
@@ -334,6 +347,58 @@ impl App {
 
     pub(crate) fn notify(&mut self, text: impl Into<String>) {
         self.notice = Some((std::sync::Arc::<str>::from(text.into()), Instant::now()));
+    }
+
+    /// Takes the finished dropped-file imports of a direct play (one started straight into its map, with no menu
+    /// behind it to poll `dropped::take`): the line is logged at once, and the message is kept until lazer would
+    /// show a notification, then posted (see [`flush_import_notices`]). A play from the menu never polls: the menu
+    /// loop takes the outcome when the play ends, library and all. The refreshed library itself has no menu to swap
+    /// into here, so it is dropped; the imported skins' names are kept for the skin menu, as the menu loop keeps them.
+    // lazer: osu.Game/Database/RealmArchiveModelImporter.cs Import posts its ProgressNotification through
+    // INotificationOverlay.Post; osu.Game/Overlays/NotificationOverlay.cs Post queues it on postScheduler and Update
+    // runs that scheduler only while processingPosts (off while OverlayActivationMode is Disabled, 250 ms back on after).
+    // osu.Game/Screens/Play/Player.cs updateGameplayState sets Disabled exactly while LocalUserPlayingState is Playing.
+    pub(super) fn poll_dropped_imports(&mut self) {
+        if !import_poll_wanted(self.from_menu) {
+            return;
+        }
+        while let Some(done) = crate::dropped::take() {
+            if let Some(names) = done.skin_names {
+                crate::hub::with(|h| {
+                    if let Some(panel) = &mut h.lazer_options {
+                        panel.refresh_skins(names);
+                    } else {
+                        h.pending_skin_names = Some(names);
+                    }
+                });
+            }
+            self.note_import_outcome(done.message);
+        }
+        self.flush_import_notices();
+    }
+
+    /// One finished import in a direct play: the line is logged at once (the quit path shows it), and the message
+    /// waits in the pending queue for [`flush_import_notices`].
+    pub(super) fn note_import_outcome(&mut self, message: String) {
+        crate::errsay!("import: {}", message);
+        self.pending_import_notices.push(message);
+        self.flush_import_notices();
+    }
+
+    /// Posts the kept import lines once the play leaves active gameplay (a break, a pause, a fail, the results):
+    /// lazer's toast (`INotificationOverlay.Post`, the port's `updater::post_simple`) under Presentation=Lazer, the
+    /// play's own notice otherwise and whenever the toast cannot be set up — the places the screenshot toast uses.
+    pub(super) fn flush_import_notices(&mut self) {
+        if self.pending_import_notices.is_empty() || !import_notices_ready(self.local_user_playing_state()) {
+            return;
+        }
+        let size = self.renderer.as_ref().map(|r| r.size());
+        for text in std::mem::take(&mut self.pending_import_notices) {
+            let posted = crate::settings::presentation() == crate::settings::Presentation::Lazer && size.is_some_and(|(w, h)| crate::updater::post_simple(&text, None, [w as f32, h as f32]));
+            if !posted {
+                self.notify(text);
+            }
+        }
     }
 
     pub(super) fn set_rate(&mut self, rate: f64) {

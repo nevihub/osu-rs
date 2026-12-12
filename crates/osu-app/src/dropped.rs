@@ -1,7 +1,7 @@
-//! Files dropped on the window: `.osz` beatmap sets go into this program's songs folder and show up in the song list
-//! without a restart; `.osk` skins go into this program's skins folder and show up in the skin picker; `.osr`
+//! Files dropped on the window: `.osz` and `.olz` beatmap sets go into this program's songs folder and show up in the
+//! song list without a restart; `.osk` skins go into this program's skins folder and show up in the skin picker; `.osr`
 //! replays go into the replays folder with a saved score made from them (lazer's handled extensions:
-//! `ArchiveImportIPCChannel` imports `.osz`, `.osk` and `.osr`).
+//! `BeatmapImporter.HandledExtensions` is `.osz` and `.olz`, `ArchiveImportIPCChannel` imports `.osz`, `.osk` and `.osr`).
 //!
 //! The work runs on a thread so the window never stops: a short wait gathers the files of one drop (winit sends one
 //! event per file), the songs folder gets the sets, and the library is opened again with them (the same way the
@@ -54,7 +54,8 @@ pub enum Kind {
 
 pub fn kind_of(p: &Path) -> Kind {
     match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("osz") => Kind::Beatmap,
+        // lazer: BeatmapImporter.HandledExtensions (`.osz`, `.olz`): one road, the same zip layout.
+        Some("osz") | Some("olz") => Kind::Beatmap,
         Some("osk") => Kind::Skin,
         Some("osr") => Kind::Replay,
         _ => Kind::Other,
@@ -116,6 +117,19 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
     let mut notes: Vec<String> = Vec::new();
     let mut skins = Vec::new();
     let mut replays = 0usize;
+    // The library is opened once, here, when a replay needs its map's names or a set needs importing into it; a failed
+    // open only stops the sets (the error is noted with them, below), never a replay.
+    let sets: Vec<&PathBuf> = files.iter().filter(|f| kind_of(f) == Kind::Beatmap).collect();
+    let needs_library = !sets.is_empty() || (replays_dir.is_some() && files.iter().any(|f| kind_of(f) == Kind::Replay));
+    let mut open_library = Some(open_library);
+    let mut opened: Option<Library> = None;
+    let mut open_err: Option<String> = None;
+    if needs_library {
+        match open_library.take().expect("the library is opened once")() {
+            Ok(lib) => opened = Some(lib),
+            Err(e) => open_err = Some(e),
+        }
+    }
     for f in files.iter().filter(|f| kind_of(f) == Kind::Skin) {
         match skins_dir {
             Some(dir) => match crate::own_skins::import_osk(f, dir) {
@@ -128,7 +142,7 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
     for f in files.iter().filter(|f| kind_of(f) == Kind::Replay) {
         let name = f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned());
         match replays_dir {
-            Some(dir) => match import_osr(f, dir) {
+            Some(dir) => match import_osr_with_library(f, dir, opened.as_ref()) {
                 Ok(rec) => {
                     if crate::scores::records_for(&rec.md5).iter().any(|r| r.date_ms == rec.date_ms) {
                         notes.push(format!("{name}: already imported"));
@@ -144,12 +158,11 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
             None => notes.push("cannot import a replay: no replays folder is set".into()),
         }
     }
-    let sets: Vec<&PathBuf> = files.iter().filter(|f| kind_of(f) == Kind::Beatmap).collect();
     let mut library = None;
     let mut added = 0usize;
     if !sets.is_empty() {
-        match open_library() {
-            Ok(mut lib) => {
+        match opened {
+            Some(mut lib) => {
                 for s in &sets {
                     match lib.import_osz(s) {
                         Ok(_) => added += 1,
@@ -161,12 +174,16 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
                     library = Some((lib, model));
                 }
             }
-            Err(e) => notes.push(e),
+            None => {
+                if let Some(e) = open_err {
+                    notes.push(e);
+                }
+            }
         }
     }
     let others = files.iter().filter(|f| kind_of(f) == Kind::Other).count();
     if others > 0 {
-        notes.push(format!("{others} dropped file{} ignored: only .osz, .osk and .osr files are imported", if others == 1 { " was" } else { "s were" }));
+        notes.push(format!("{others} dropped file{} ignored: only .osz, .olz, .osk and .osr files are imported", if others == 1 { " was" } else { "s were" }));
     }
     let mut parts = Vec::new();
     if added > 0 {
@@ -188,9 +205,28 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
 /// is returned for [`crate::scores::record`]. A file that is not a readable replay is refused here, before
 /// anything is copied.
 ///
-/// shortcut: the score's title, difficulty and tick counts are not in an `.osr`, and its total score is
-/// kept as the file holds it; upgrade when a dropped replay can be matched to its map through the library.
+/// shortcut: the tick counts are not in an `.osr` (kept 0; upgrade by judging the replay frames against its map)
+/// and its total score is kept as the file holds it. The title, difficulty and set id are not in the file either:
+/// [`import_osr_with_library`] fills them from the open library by MD5 when the map is there, and they stay empty
+/// when it is not (including a set dropped in the same batch, imported after the replay).
 pub fn import_osr(path: &Path, dir: &Path) -> Result<crate::scores::ScoreRecord, String> {
+    import_osr_with_library(path, dir, None)
+}
+
+/// The score's title, difficulty and set id for the map with `md5` in `lib`, found the way a normal play's score
+/// fills them (`loader::load_difficulty`: the set's artist and title with the difficulty in brackets, the
+/// difficulty's name, the set's online id). `None` when no difficulty in the library has that MD5.
+fn names_for_md5(lib: &Library, md5: &str) -> Option<(String, String, Option<u64>)> {
+    for set in lib.sets() {
+        if let Some(d) = set.difficulties.iter().find(|d| d.md5.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(md5))) {
+            return Some((format!("{} - {} [{}]", set.artist, set.title, d.name), d.name.clone(), set.online_id));
+        }
+    }
+    None
+}
+
+/// [`import_osr`] with the open library for the title lookup: `None` leaves the names empty.
+fn import_osr_with_library(path: &Path, dir: &Path, library: Option<&Library>) -> Result<crate::scores::ScoreRecord, String> {
     let osr = crate::replays::read(path)?;
     // Refuse a replay whose mods this game cannot set up at all (Fun mods are dropped inside, with a line).
     let setup = crate::replays::setup_of(&osr)?;
@@ -199,6 +235,8 @@ pub fn import_osr(path: &Path, dir: &Path) -> Result<crate::scores::ScoreRecord,
     if md5.len() != 32 || !md5.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("not a replay this game can import: its beatmap hash is not an MD5".to_string());
     }
+    // The validated MD5 only keys this in-memory lookup; nothing from the file becomes a path here.
+    let (title, difficulty, set_id) = library.and_then(|lib| names_for_md5(lib, &md5)).unwrap_or_default();
     let date_ms = osr.date_ms();
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dest = dir.join(format!("{md5}-{date_ms}.osr"));
@@ -229,9 +267,9 @@ pub fn import_osr(path: &Path, dir: &Path) -> Result<crate::scores::ScoreRecord,
     let rank = named.unwrap_or_else(|| crate::scores::grade(accuracy, u32::from(osr.miss), crate::scores::silver_mods(&codes), !passed).to_string());
     Ok(crate::scores::ScoreRecord {
         md5,
-        set_id: None,
-        title: String::new(),
-        difficulty: String::new(),
+        set_id,
+        title,
+        difficulty,
         date_ms,
         score: u64::try_from(osr.total_score).unwrap_or(0),
         accuracy,

@@ -279,6 +279,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         plan: plan_used,
         section,
         notice: startup_notice.map(|t: String| (t.into(), Instant::now())),
+        pending_import_notices: Vec::new(),
         pitch_kept,
         pitch_manual: false,
         gate: MusicGate::new(music_complete, audio_first.max(0.0)),

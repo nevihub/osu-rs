@@ -6,6 +6,68 @@ fn a_replay_file_is_a_drop_kind() {
 }
 
 #[test]
+fn an_olz_file_is_a_beatmap_drop_kind() {
+    assert_eq!(kind_of(Path::new("sets/map.OLZ")), Kind::Beatmap);
+}
+
+fn osu_text() -> Vec<u8> {
+    b"osu file format v14\n\n[General]\nAudioFilename: Song.MP3\nMode: 0\n\n[Metadata]\nTitle:Test Title\nArtist:Some Artist\nCreator:Mapper\nVersion:Normal\nBeatmapSetID:777\n\n[TimingPoints]\n0,500,4,2,0,60,1,0\n\n[HitObjects]\n256,192,1000,1,0\n".to_vec()
+}
+
+fn zip_file(path: &Path, entries: &[(&str, Vec<u8>)]) {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    let opts = zip::write::SimpleFileOptions::default();
+    for (n, d) in entries {
+        z.start_file(*n, opts).unwrap();
+        z.write_all(d).unwrap();
+    }
+    z.finish().unwrap();
+}
+
+/// An `.olz` is an `.osz` under lazer's other extension: it imports into the songs folder and lists there.
+#[test]
+fn an_olz_imports_like_an_osz() {
+    let tmp = tempfile::tempdir().unwrap();
+    let songs = tmp.path().join("songs");
+    let olz = tmp.path().join("1 Some Artist - Test Title.olz");
+    zip_file(&olz, &[("a.osu", osu_text()), ("Song.MP3", b"mp3".to_vec())]);
+    let open_songs = songs.clone();
+    let out = import_all_in(&[olz], move || Library::open_with_stable(None, &open_songs, None, None).map_err(|e| e.to_string()), None, None);
+    let (lib, _model) = out.library.expect("the .olz was imported");
+    assert_eq!(lib.sets().len(), 1);
+    assert!(out.message.contains("Imported 1 beatmap set"), "{}", out.message);
+}
+
+/// The library lookup behind an imported replay's names: the fields a normal play's score carries.
+#[test]
+fn a_replay_import_fills_its_names_from_the_library() {
+    let tmp = tempfile::tempdir().unwrap();
+    let songs = tmp.path().join("songs");
+    let osz = tmp.path().join("set.osz");
+    zip_file(&osz, &[("a.osu", osu_text()), ("Song.MP3", b"mp3".to_vec())]);
+    let mut lib = Library::open_with_stable(None, &songs, None, None).unwrap();
+    lib.import_osz(&osz).unwrap();
+    let md5 = lib.sets()[0].difficulties[0].md5.clone().unwrap();
+
+    let src = osr_file(tmp.path(), &md5, |_| {});
+    let rec = import_osr_with_library(&src, &tmp.path().join("replays"), Some(&lib)).unwrap();
+    assert_eq!(rec.title, "Some Artist - Test Title [Normal]");
+    assert_eq!(rec.difficulty, "Normal");
+    assert_eq!(rec.set_id, Some(777));
+}
+
+/// A replay whose map is not in the open library keeps the empty names it had.
+#[test]
+fn a_replay_whose_map_is_not_in_the_library_keeps_empty_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = Library::open_with_stable(None, &tmp.path().join("songs"), None, None).unwrap();
+    let src = osr_file(tmp.path(), &"d".repeat(32), |_| {});
+    let rec = import_osr_with_library(&src, &tmp.path().join("replays"), Some(&lib)).unwrap();
+    assert_eq!((rec.title.as_str(), rec.difficulty.as_str(), rec.set_id), ("", "", None));
+}
+
+#[test]
 fn an_osr_is_copied_under_its_score_name_and_read_back_as_a_score() {
     let tmp = tempfile::tempdir().unwrap();
     let mut osr = osu_replay::Osr::new(&"a".repeat(32), "tester");

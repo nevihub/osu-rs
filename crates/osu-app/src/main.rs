@@ -46,7 +46,7 @@ fn main() -> ExitCode {
 fn run(mut args: args::Args) -> Result<(), String> {
     // One windowed game per data folder (lazer: `Program.Main`'s `IsPrimaryInstance` check): this launch
     // takes the instance name, or — when another copy already holds it — hands its importable files
-    // (`.osz` / `.osk` / `.osr` words, `--osz`, `--replay`) to that copy and ends; a bare second launch
+    // (`.osz` / `.olz` / `.osk` / `.osr` words, `--osz`, `--replay`) to that copy and ends; a bare second launch
     // ends with nothing handed over. Modes that open no window, time-boxed bench/test runs (`--exit-after`,
     // `--menu-script`) and the offscreen picture never take part: they run beside a game as they always
     // have. `--mute` only silences the sound, so a muted windowed launch still takes part.
