@@ -91,6 +91,9 @@ const SEEK_WAIT: Duration = Duration::from_secs(10);
 /// Progress of a load that may still be running. Shared by the buffer and the worker.
 pub(crate) struct StreamState {
     done: AtomicBool,
+    /// The first decode failed (set by `finish` with an error). A later follow-loop error is recorded in
+    /// `error` too, but does not stop the worker, so seekers must tell the two apart.
+    load_failed: AtomicBool,
     /// Frames in the track (or stretch) once fully decoded; `usize::MAX` before (and after a failed decode).
     total_frames: AtomicUsize,
     error: Mutex<Option<String>>,
@@ -103,6 +106,7 @@ impl StreamState {
     fn new() -> Self {
         Self {
             done: AtomicBool::new(false),
+            load_failed: AtomicBool::new(false),
             total_frames: AtomicUsize::new(usize::MAX),
             error: Mutex::new(None),
             wake: Condvar::new(),
@@ -123,7 +127,14 @@ impl StreamState {
         self.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    fn load_failed(&self) -> bool {
+        self.load_failed.load(Ordering::Acquire)
+    }
+
     fn finish(&self, total: usize, error: Option<String>) {
+        if error.is_some() {
+            self.load_failed.store(true, Ordering::Release);
+        }
         if error.is_none() {
             self.total_frames.store(total, Ordering::Relaxed);
         }
@@ -200,6 +211,10 @@ struct Window {
     pins: Mutex<Pins>,
     /// One past the last frame of the highest chunk published.
     high_water: AtomicUsize,
+    /// Bumped by every `prepare_seek`: a chunk whose decode failed is only retried after the next seek.
+    seek_gen: AtomicU64,
+    /// Chunks a follow-loop decode failed on, with the `seek_gen` of the attempt: `(chunk, gen)`.
+    failed: Mutex<Vec<(usize, u64)>>,
 }
 
 /// The chunks a windowed buffer wants right now.
@@ -291,6 +306,8 @@ impl MusicBuffer {
             first_chunk: home_chunk,
             pins: Mutex::new(Pins { home: home_chunk, recent: [usize::MAX; RECENT_PINS] }),
             high_water: AtomicUsize::new(0),
+            seek_gen: AtomicU64::new(0),
+            failed: Mutex::new(Vec::new()),
         };
         Self::build(shift, slots, rate, Some(window))
     }
@@ -499,7 +516,14 @@ impl MusicBuffer {
     fn next_missing(&self) -> Option<(usize, bool)> {
         let w = self.window.as_ref()?;
         let limit = self.chunk_limit();
-        let missing = |i: usize| i < limit && !self.has_chunk(i);
+        // A chunk that failed to decode at the current seek generation stays missing (it plays as
+        // silence) until the next seek, instead of being retried in a loop.
+        let generation = w.seek_gen.load(Ordering::Relaxed);
+        let failed: Vec<usize> = {
+            let f = w.failed.lock().unwrap_or_else(|e| e.into_inner());
+            f.iter().filter(|&&(_, g)| g == generation).map(|&(c, _)| c).collect()
+        };
+        let missing = |i: usize| i < limit && !failed.contains(&i) && !self.has_chunk(i);
         let pc = self.playhead_chunk(w);
         let hint = w.last_hint.load(Ordering::Relaxed);
         for base in [pc, hint] {
@@ -524,6 +548,51 @@ impl MusicBuffer {
             }
         }
         None
+    }
+
+    /// Whether `chunk` failed to decode at the current seek generation (see `next_missing`).
+    fn failed_now(&self, chunk: usize) -> bool {
+        let Some(w) = &self.window else { return false };
+        let generation = w.seek_gen.load(Ordering::Relaxed);
+        w.failed.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(c, g)| c == chunk && g == generation)
+    }
+
+    /// Records that the decode starting at generation `generation` could not make `chunk`.
+    fn mark_failed(&self, chunk: usize, generation: u64) {
+        if let Some(w) = &self.window {
+            let mut f = w.failed.lock().unwrap_or_else(|e| e.into_inner());
+            f.retain(|&(c, _)| c != chunk);
+            f.push((chunk, generation));
+        }
+    }
+
+    /// Drops failure marks for chunks that are there now (a retry succeeded).
+    fn clear_failed_present(&self) {
+        if let Some(w) = &self.window {
+            w.failed.lock().unwrap_or_else(|e| e.into_inner()).retain(|&(c, _)| !self.has_chunk(c));
+        }
+    }
+
+    /// Drops failure marks at and past `from` (the track turned out to end there).
+    fn clear_failed_from(&self, from: usize) {
+        if let Some(w) = &self.window {
+            w.failed.lock().unwrap_or_else(|e| e.into_inner()).retain(|&(c, _)| c < from);
+        }
+    }
+
+    /// Whether every chunk of `need` that is missing failed at the current seek generation: a seek there
+    /// has done its retry and need not wait any longer.
+    fn need_all_failed(&self, need: &Range<usize>) -> bool {
+        let mut any = false;
+        for i in need.clone() {
+            if !self.has_chunk(i) {
+                any = true;
+                if !self.failed_now(i) {
+                    return false;
+                }
+            }
+        }
+        any
     }
 
     /// Takes the chunks the window no longer wants out of their slots and frees those nobody can still be reading.
@@ -591,6 +660,8 @@ impl MusicBuffer {
                 pins.recent[0] = c;
             }
         }
+        // A new seek: chunks that failed to decode become worth one more attempt.
+        w.seek_gen.fetch_add(1, Ordering::Relaxed);
         w.last_hint.store(c, Ordering::Relaxed);
         // The interpolation reads a frame before and two after the position; the stretcher a little more.
         let need = (frame.saturating_sub(2) >> self.shift)..(c + 2).min(self.chunk_limit()).max(c + 1);
@@ -603,7 +674,9 @@ impl MusicBuffer {
         }
         self.state.ping();
         let deadline = Instant::now() + SEEK_WAIT;
-        while !need.clone().all(|i| self.has_chunk(i)) && Instant::now() < deadline && self.state.error().is_none() {
+        // Stop waiting when the load itself failed, or when every missing chunk around the target has
+        // just failed again (it will play as silence until a later seek).
+        while !need.clone().all(|i| self.has_chunk(i)) && Instant::now() < deadline && !self.state.load_failed() && !self.need_all_failed(&need) {
             self.state.nap(1);
         }
     }
@@ -851,6 +924,9 @@ fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
         };
         let track_frame = buf.origin_frame() + m * cf;
         let start_ms = (track_frame > 0).then(|| track_frame as f64 * 1000.0 / rate);
+        // Seek generation this attempt belongs to: a failure is marked with it, so only a later seek
+        // (which bumps the generation) makes the chunk worth retrying.
+        let gen_at_start = buf.window.as_ref().map_or(0, |w| w.seek_gen.load(Ordering::Relaxed));
         let mut w = ChunkWriter::new(&buf, Some(buf.origin_frame()));
         let mut stopped = false;
         let mut last_checked = usize::MAX;
@@ -887,6 +963,7 @@ fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
                 if !stopped && first.max_ms.is_none() && !first.origin_unknown {
                     buf.state.correct_total(reached);
                 }
+                buf.clear_failed_present();
             }
             Err(e) => {
                 // A chunk past the end of the track: the finished length overestimated it (a probe count).
@@ -894,13 +971,31 @@ fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
                 // The worker lives on: a later seek back into real audio must still be filled.
                 if e.to_string().contains("beyond the end") {
                     drop(w);
+                    // Correct the length now, or the phantom chunk is retried for ever: nothing measured
+                    // it, because the final real chunk was already there (or was made with `stopped`) and
+                    // no decode ran on to measure the end. The chunk before the phantom is present and
+                    // full, so the track ends exactly at the phantom chunk's first frame.
+                    if first.max_ms.is_none() && !first.origin_unknown && (m == 0 || buf.has_chunk(m - 1)) {
+                        buf.state.correct_total(m * cf);
+                    }
+                    buf.clear_failed_from(m);
                     buf.state.nap(50);
                     continue;
                 }
+                // A damaged region: record the error once (the load's error path, `music_progress`), play
+                // the chunk as silence (it stays missing), and live on: the next seek into it retries.
+                let failed_chunk = w.next_chunk().max(m);
+                drop(w);
                 if !nobody_else() {
-                    *buf.state.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.to_string());
+                    let mut slot = buf.state.error.lock().unwrap_or_else(|x| x.into_inner());
+                    if slot.is_none() {
+                        *slot = Some(e.to_string());
+                    }
+                    drop(slot);
+                    buf.state.ping();
                 }
-                return;
+                buf.mark_failed(failed_chunk, gen_at_start);
+                continue;
             }
         }
         drop(w);
@@ -1580,6 +1675,248 @@ mod tests {
         settle(buf);
         assert_frames_equal(buf, &full, far.saturating_sub(2), far + buf.chunk_frames(), "measure far seek");
         println!("MEASURE {path}: far seek to {far} settled, resident_chunks={}", buf.resident_chunks());
+    }
+
+    /// A stereo float WAV whose header claims `claimed` frames while the file holds `real` frames.
+    /// Frame `i` is `((i % 997) + 1) / 1000` on both channels (never silence, so a wrong frame shows).
+    fn wav_claiming(real: usize, claimed: usize) -> Vec<u8> {
+        let mut o = Vec::new();
+        o.extend_from_slice(b"RIFF");
+        o.extend_from_slice(&(36 + (claimed as u32) * 8).to_le_bytes());
+        o.extend_from_slice(b"WAVEfmt ");
+        o.extend_from_slice(&16u32.to_le_bytes());
+        o.extend_from_slice(&3u16.to_le_bytes()); // IEEE float
+        o.extend_from_slice(&2u16.to_le_bytes());
+        o.extend_from_slice(&44_100u32.to_le_bytes());
+        o.extend_from_slice(&(44_100u32 * 8).to_le_bytes());
+        o.extend_from_slice(&8u16.to_le_bytes());
+        o.extend_from_slice(&32u16.to_le_bytes());
+        o.extend_from_slice(b"data");
+        o.extend_from_slice(&((claimed as u32) * 8).to_le_bytes());
+        for v in wav_frame_values(real) {
+            o.extend_from_slice(&v.to_le_bytes());
+            o.extend_from_slice(&v.to_le_bytes());
+        }
+        o
+    }
+
+    fn wav_frame_values(frames: usize) -> Vec<f32> {
+        (0..frames).map(|i| ((i % 997) + 1) as f32 / 1000.0).collect()
+    }
+
+    /// The probe proves 15 chunks but the file ends exactly at the start of chunk 14 (14 * 1024 frames).
+    /// The first decode stops at the window end (after the last real chunk) with the claimed length; the
+    /// follow loop must then correct the length when it asks for the phantom chunk 14, and rest — not
+    /// retry the non-existent chunk every 50 ms with the seek bar still showing the claimed length.
+    #[test]
+    fn a_probe_overestimate_ending_on_a_chunk_boundary_corrects_the_length_and_the_worker_rests() {
+        let (real, claimed) = (14 * 1024usize, 15 * 1024usize);
+        let l = load_streaming(&Bytes::new(wav_claiming(real, claimed)), window_plan(true, None, 44_100), false, 50.0, &|| false).unwrap();
+        let buf = &l.buffer;
+        let t = Instant::now();
+        while !buf.state.is_done() {
+            assert!(t.elapsed() < Duration::from_secs(10), "the load did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The length is corrected and nothing is missing any more (the worker rests).
+        let t = Instant::now();
+        while buf.state.total_frames() != Some(real) || !buf.settled() {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "total {:?} (claimed {claimed}) after {:?}: the phantom chunk is retried for ever",
+                buf.state.total_frames(),
+                t.elapsed()
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(buf.state.error(), None);
+        let want = wav_frame_values(real);
+        {
+            let _g = buf.read_guard();
+            assert_eq!(buf.frame((real - 1) as isize), (want[real - 1], want[real - 1]));
+            assert_eq!(buf.frame(real as isize), (0.0, 0.0), "past the corrected end is silence");
+        }
+        // A seek to the end is instant now (the phantom chunk is no longer wanted).
+        seek_to(buf, real - 100);
+        let _g = buf.read_guard();
+        assert_eq!(buf.frame((real - 100) as isize), (want[real - 100], want[real - 100]));
+    }
+
+    /// Shorter than one chunk, and zero-length/header-only files, through load, seek and loop restart:
+    /// each ends in a clear result (a total, or an error at load), never a panic or a spinning worker.
+    #[test]
+    fn a_track_shorter_than_a_chunk_and_empty_files_never_panic_or_spin() {
+        // 100 frames: less than one 1024-frame chunk.
+        let l = load_streaming(&Bytes::new(wav_claiming(100, 100)), window_plan(true, None, 44_100), false, 50.0, &|| false).unwrap();
+        let buf = &l.buffer;
+        let t = Instant::now();
+        while !(buf.state.is_done() && buf.settled()) {
+            assert!(t.elapsed() < Duration::from_secs(10), "short track did not settle");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(buf.state.total_frames(), Some(100));
+        let want = wav_frame_values(100);
+        seek_to(buf, 50);
+        seek_to(buf, 0); // loop restart
+        {
+            let _g = buf.read_guard();
+            assert_eq!(buf.frame(0), (want[0], want[0]));
+            assert_eq!(buf.frame(99), (want[99], want[99]));
+        }
+        seek_to(buf, 500); // past the end: ignored, silence
+        {
+            let _g = buf.read_guard();
+            assert_eq!(buf.frame(500), (0.0, 0.0));
+        }
+        assert!(buf.settled());
+
+        // Zero frames present and claimed, and zero present but claimed: a finished empty track.
+        for claimed in [0usize, 250] {
+            let l = load_streaming(&Bytes::new(wav_claiming(0, claimed)), window_plan(true, None, 44_100), false, 50.0, &|| false).unwrap();
+            let buf = &l.buffer;
+            let t = Instant::now();
+            while !(buf.state.is_done() && buf.settled()) {
+                assert!(t.elapsed() < Duration::from_secs(10), "empty track (claimed {claimed}) did not settle");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(buf.state.total_frames(), Some(0), "claimed {claimed}");
+            assert_eq!(buf.state.error(), None, "claimed {claimed}");
+            seek_to(buf, 0);
+            let _g = buf.read_guard();
+            assert_eq!(buf.frame(0), (0.0, 0.0));
+        }
+
+        // No audio at all: a clear error at load, not a silent hang.
+        for (label, bytes) in [("empty", Vec::new()), ("riff only", b"RIFF\x04\x00\x00\x00WAVE".to_vec()), ("garbage", vec![0x13u8; 500])] {
+            let r = load_streaming(&Bytes::new(bytes), window_plan(true, None, 44_100), false, 50.0, &|| false);
+            assert!(matches!(r, Err(AudioError::Decode(_))), "{label}: loaded without an error");
+        }
+    }
+
+    fn ogg_crc_table() -> [u32; 256] {
+        let mut t = [0u32; 256];
+        for (i, e) in t.iter_mut().enumerate() {
+            let mut r = (i as u32) << 24;
+            for _ in 0..8 {
+                r = if r & 0x8000_0000 != 0 { (r << 1) ^ 0x04c1_1db7 } else { r << 1 };
+            }
+            *e = r;
+        }
+        t
+    }
+
+    fn ogg_crc(tab: &[u32; 256], data: &[u8]) -> u32 {
+        let mut r = 0u32;
+        for &b in data {
+            r = (r << 8) ^ tab[(((r >> 24) as u8) ^ b) as usize];
+        }
+        r
+    }
+
+    /// An OGG Vorbis file (from lazer's test sample) whose middle is six repeats of its last audio page
+    /// (275164 healthy frames), followed by `giant_pages` pages of one unterminated packet: every segment
+    /// is 255, so no packet ever ends and the OGG demuxer fails with "packet buffer would exceed max
+    /// size" when a decode reaches the middle. The probe (start/end pages) and decodes that stop before
+    /// the middle succeed. With `giant_pages == 0` the same file is healthy and decodes fully.
+    fn ogg_with_an_unterminated_middle(giant_pages: usize) -> Vec<u8> {
+        let (_, ogg) = files().into_iter().find(|(n, _)| n.ends_with(".ogg")).unwrap();
+        let tab = ogg_crc_table();
+        let mut poss = Vec::new();
+        let mut i = 0;
+        while i + 4 <= ogg.len() {
+            if &ogg[i..i + 4] == b"OggS" {
+                poss.push(i);
+            }
+            i += 1;
+        }
+        assert_eq!(poss.len(), 5, "the fixture layout changed: {poss:?}");
+        let granule = |at: usize| i64::from_le_bytes(ogg[at + 6..at + 14].try_into().unwrap());
+        let serial = u32::from_le_bytes(ogg[14..18].try_into().unwrap());
+        let span = granule(poss[4]) - granule(poss[3]);
+        let mut out = ogg[..poss[3]].to_vec(); // header pages + first audio page
+        let mut seq = 3u32;
+        let mut end = granule(poss[2]);
+        for _ in 0..6 {
+            end += span;
+            let mut page = ogg[poss[4]..].to_vec();
+            page[5] = 0; // not the last page any more
+            page[6..14].copy_from_slice(&end.to_le_bytes());
+            page[18..22].copy_from_slice(&seq.to_le_bytes());
+            page[22..26].fill(0);
+            let c = ogg_crc(&tab, &page);
+            page[22..26].copy_from_slice(&c.to_le_bytes());
+            out.extend_from_slice(&page);
+            seq += 1;
+        }
+        for j in 0..giant_pages {
+            end += 2048;
+            let mut page = Vec::with_capacity(27 + 255 + 255 * 255);
+            page.extend_from_slice(b"OggS");
+            page.push(0);
+            page.push((if j == 0 { 0 } else { 1 }) | if j + 1 == giant_pages { 4 } else { 0 });
+            page.extend_from_slice(&end.to_le_bytes());
+            page.extend_from_slice(&serial.to_le_bytes());
+            page.extend_from_slice(&seq.to_le_bytes());
+            page.extend_from_slice(&0u32.to_le_bytes());
+            page.push(255);
+            page.resize(page.len() + 255, 255); // segment table: no packet ever terminates
+            page.resize(27 + 255 + 255 * 255, 0);
+            let c = ogg_crc(&tab, &page);
+            page[22..26].copy_from_slice(&c.to_le_bytes());
+            out.extend_from_slice(&page);
+            seq += 1;
+        }
+        out
+    }
+
+    /// A decode error in the follow loop must not kill the worker: the damaged region is silence, the error
+    /// is recorded once, and a later seek to healthy audio that is not decoded yet is filled again.
+    #[test]
+    fn a_decode_error_in_the_middle_plays_silence_retries_on_seek_and_the_worker_lives_on() {
+        let healthy = full_bits(&ogg_with_an_unterminated_middle(0), true);
+        assert_eq!(healthy.len() / 2, 275_164, "the healthy file decodes fully");
+        let bad = ogg_with_an_unterminated_middle(300);
+        let l = load_streaming(&Bytes::new(bad), window_plan(true, None, 44_100), false, 50.0, &|| false).unwrap();
+        let buf = &l.buffer;
+        // The pinned window behind the head is decoded; the worker then waits inside its decode.
+        let t = Instant::now();
+        while !buf.has_chunk(129) {
+            assert!(t.elapsed() < Duration::from_secs(20), "the head chunks were not made");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(buf.state.is_done() && buf.state.error().is_none(), "the load itself is fine: {:?}", buf.state.error());
+        // Seek to healthy audio past the pinned window: the waiting decode runs on through the healthy
+        // middle and into the damaged region, where the demuxer fails.
+        seek_to(buf, 200 * 1024);
+        let t = Instant::now();
+        while buf.state.error().is_none() {
+            assert!(t.elapsed() < Duration::from_secs(20), "the damaged middle was never reported");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let first_error = buf.state.error().unwrap();
+        assert!(first_error.contains("packet buffer"), "{first_error}");
+        // The damaged region (chunk 268 is where the healthy audio ends) reads as silence.
+        {
+            let _g = buf.read_guard();
+            assert_eq!(buf.frame((268 * 1024 + 100) as isize), (0.0, 0.0));
+            assert_eq!(buf.frame((300 * 1024) as isize), (0.0, 0.0));
+        }
+        // The worker is alive: a seek to healthy audio that has not been decoded yet is filled.
+        seek_to(buf, 150 * 1024);
+        let t = Instant::now();
+        while !buf.has_chunk(150) {
+            assert!(t.elapsed() < Duration::from_secs(10), "chunk 150 never arrived: the worker died with the middle");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_frames_equal(buf, &healthy, 150 * 1024, 151 * 1024, "healthy audio after the damaged middle");
+        // A seek into the damaged region retries (and fails again without overwriting the reported error),
+        // and seeking back to healthy audio still works afterwards.
+        let t = Instant::now();
+        seek_to(buf, 300 * 1024);
+        assert!(t.elapsed() < Duration::from_secs(9), "seeking into the damaged region waited {:?}", t.elapsed());
+        assert_eq!(buf.state.error().as_deref(), Some(first_error.as_str()), "the error is surfaced once");
+        seek_to(buf, 160 * 1024);
+        assert_frames_equal(buf, &healthy, 160 * 1024, 161 * 1024, "healthy audio after the retry");
     }
 
     fn wait_done_only(buf: &MusicBuffer) {

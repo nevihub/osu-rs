@@ -1065,6 +1065,40 @@ fn settle_music(engine: &AudioEngine) {
     }
 }
 
+/// A track shorter than one chunk, and a zero-length (header-only) track, through the engine: load, play,
+/// seek and loop restart. The empty file is a clear load error; the header-only one is silence. Neither
+/// panics nor spins.
+#[test]
+fn short_and_empty_music_through_the_engine_loads_plays_seeks_and_loops() {
+    // Resample mode: the pitch stretcher holds back tens of ms before it first sounds, which would hide
+    // a 100-frame track (2 ms) entirely.
+    let (engine, mut dev) = AudioEngine::new_fake(
+        AudioConfig { speed_mode: SpeedMode::Resample, ..AudioConfig::default() },
+        FakeDeviceConfig { sample_rate: 44_100, channels: 2, buffer_frames: 441, output_delay: Duration::from_millis(10) },
+    );
+    engine.load_music_streaming(const_wav(44_100, 4_800, 0.5), 0.0).unwrap();
+    let done = wait_complete(&engine);
+    assert!(done.complete && done.error.is_none() && done.frames == 4_800, "{done:?}");
+    engine.play();
+    let out = render(&mut dev, 4_800);
+    assert!(out.iter().any(|&s| s.abs() > 0.01), "the 4800 frames sound");
+    engine.seek(0.0); // loop restart
+    let out = render(&mut dev, 4_800);
+    assert!(out.iter().any(|&s| s.abs() > 0.01), "after the restart the 4800 frames sound again");
+
+    let (engine, mut dev) = fake(44_100, 441);
+    engine.load_music_streaming(wav(44_100, 2, Fmt::F32, 0, |_| vec![]), 0.0).unwrap();
+    let done = wait_complete(&engine);
+    assert!(done.complete && done.error.is_none() && done.frames == 0, "{done:?}");
+    engine.play();
+    assert!(render(&mut dev, 4_800).iter().all(|&s| s == 0.0), "a zero-length track is silent");
+    engine.seek(1_000.0);
+    assert!(render(&mut dev, 4_800).iter().all(|&s| s == 0.0));
+    engine.seek(0.0);
+    assert!(render(&mut dev, 4_800).iter().all(|&s| s == 0.0));
+    assert!(engine.load_music_streaming(Vec::new(), 0.0).is_err(), "zero bytes is a load error");
+}
+
 fn resident_music_chunks(engine: &AudioEngine) -> usize {
     engine.lock().music.clone().expect("music loaded").resident_chunks()
 }
@@ -1104,6 +1138,10 @@ fn windowed_music_plays_the_same_samples_as_a_full_load_through_seeks_loops_and_
 
             both(&|e| e.seek(0.0));
             both(&|e| e.play());
+            // `prepare_seek` only guarantees the target's chunk and the next one; this render needs nearly
+            // three chunks, and the fake device renders them in a tight loop with no pacing for the worker
+            // to decode chunk 2 in (a real device gives it 0.7 s of playing time). Wait for the window.
+            settle_music(&win);
             check("from the front", 48_000, &mut dev_full, &mut dev_win);
             // far forward, out of the window: the seek waits for the audio, which plays at once
             both(&|e| e.seek(35_000.0));
@@ -1114,6 +1152,9 @@ fn windowed_music_plays_the_same_samples_as_a_full_load_through_seeks_loops_and_
             both(&|e| e.seek(29_000.0));
             check("short seek back", 24_000, &mut dev_full, &mut dev_win);
             both(&|e| e.set_rate(1.5));
+            // At 1.5x this render plays 1.5 s of music: past what the seek guaranteed, so wait for the
+            // window ahead of the playhead (see "from the front").
+            settle_music(&win);
             check("speed 1.5", 48_000, &mut dev_full, &mut dev_win);
             settle_music(&win);
             // back to near the start, outside the window of 38 s
