@@ -10,9 +10,10 @@ fn encode_then_parse_round_trips_existing_files() {
     assert_eq!(parse(&encode(&[a.clone(), b.clone()])), vec![a, b]);
 }
 
-/// A file whose name is not valid UTF-8 (arbitrary bytes on Unix) must survive the hand-over intact:
-/// the running game imports the real file, not a lossy spelling of it.
-#[cfg(unix)]
+/// A file whose name is not valid UTF-8 (arbitrary bytes on Linux) must survive the hand-over intact:
+/// the running game imports the real file, not a lossy spelling of it. macOS file systems refuse such a
+/// name outright ("Illegal byte sequence"), so no such file can exist there to hand over.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_non_unicode_file_name_survives_the_handoff() {
     use std::os::unix::ffi::OsStringExt;

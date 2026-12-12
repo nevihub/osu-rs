@@ -164,6 +164,19 @@ fn add_stable_rules(mods: &mut osu_core::Mods) {
     settings::with_stable_rules(mods, settings::stable_rules());
 }
 
+/// The size the window is created with, in physical pixels: the saved windowed size in Windowed mode (its
+/// minimum is 640x480), an explicit `--size` over that, and the fixed starts otherwise.
+fn opening_window_size(mode: DisplayMode, windowed: [u32; 2], cli_size: Option<(u32, u32)>, first_play: bool) -> PhysicalSize<u32> {
+    if mode == DisplayMode::Windowed {
+        let (w, h) = cli_size.unwrap_or((windowed[0], windowed[1]));
+        PhysicalSize::new(w.max(640), h.max(480))
+    } else if first_play {
+        PhysicalSize::new(1280, 960)
+    } else {
+        PhysicalSize::new(1280, 720)
+    }
+}
+
 fn fullscreen_of(mode: DisplayMode, window: &Window, fullscreen_size: [u32; 2]) -> Option<Fullscreen> {
     fullscreen_on_size(mode, window.current_monitor(), fullscreen_size)
 }
@@ -1492,14 +1505,9 @@ impl ApplicationHandler for Game<'_, '_> {
         if let Some(d) = a.display {
             set.display = d;
         }
-        // lazer: the window opens at `WindowedSize` in Windowed mode (its minimum is 640x480).
-        let size = if set.display == DisplayMode::Windowed {
-            PhysicalSize::new(set.windowed_size[0].max(640), set.windowed_size[1].max(480))
-        } else if self.first_play.is_some() {
-            PhysicalSize::new(1280, 960)
-        } else {
-            PhysicalSize::new(1280, 720)
-        };
+        // lazer: the window opens at `WindowedSize` in Windowed mode (its minimum is 640x480); an explicit
+        // `--size` (physical pixels, on every platform) wins over the saved size for this run.
+        let size = opening_window_size(set.display, set.windowed_size, a.size_cli.then_some(a.size), self.first_play.is_some());
         if a.stats {
             crate::hub::with(|h| h.overlay.set_visible(true));
         }
@@ -1832,7 +1840,7 @@ mod screenshot_key_tests {
 
 #[cfg(test)]
 mod focus_tests {
-    use super::{FocusAction, FocusGuard};
+    use super::{opening_window_size, DisplayMode, FocusAction, FocusGuard};
     use std::time::{Duration, Instant};
     use winit::dpi::PhysicalSize;
 
@@ -1854,6 +1862,15 @@ mod focus_tests {
         let (mut g, t) = (FocusGuard::default(), Instant::now());
         assert_eq!(g.on_focus(false, false, t), FocusAction::None);
         assert_eq!(g.on_focus(true, false, t), FocusAction::None);
+    }
+
+    #[test]
+    fn an_explicit_size_wins_over_the_saved_windowed_size() {
+        let saved = [1366, 768];
+        assert_eq!(opening_window_size(DisplayMode::Windowed, saved, Some((800, 600)), false), PhysicalSize::new(800, 600));
+        assert_eq!(opening_window_size(DisplayMode::Windowed, saved, None, false), PhysicalSize::new(1366, 768));
+        assert_eq!(opening_window_size(DisplayMode::Windowed, saved, Some((320, 200)), false), PhysicalSize::new(640, 480), "the windowed minimum still applies");
+        assert_eq!(opening_window_size(DisplayMode::Borderless, saved, Some((800, 600)), true), PhysicalSize::new(1280, 960), "not windowed: the fixed start stands");
     }
 
     #[test]

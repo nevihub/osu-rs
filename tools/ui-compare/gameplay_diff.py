@@ -543,7 +543,7 @@ def main():
                 if "only" in b:
                     print(f"t={sn['time']}: slider body {b['key']} only in {b['only']}")
                 else:
-                    print(f"t={sn['time']}: body {b['key']} radius {b["radius_ours"]:.2f} vs {b["radius_lazer"]:.2f} alpha {b['alpha_ours']:.3f} vs {b['alpha_lazer']:.3f} vertices {b['n_vertices_ours']} vs {b['n_vertices_lazer']}")
+                    print(f"t={sn['time']}: body {b['key']} radius {b['radius_ours']:.2f} vs {b['radius_lazer']:.2f} alpha {b['alpha_ours']:.3f} vs {b['alpha_lazer']:.3f} vertices {b['n_vertices_ours']} vs {b['n_vertices_lazer']}")
         if "samples" in report:
             s = report["samples"]
             print(f"samples: lazer {s['lazer_count']}, ours {s['ours_count']}, paired {s['paired']}, only ours {len(s['only_ours'])}, only lazer {len(s['only_lazer'])}")

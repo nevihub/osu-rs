@@ -2439,11 +2439,26 @@ mod timer_tests {
             eprintln!("adapter {} has no TIMESTAMP_QUERY: nothing to check", r.adapter_name());
             return;
         }
-        r.render(&Scene::new()).unwrap();
-        r.wait_idle();
-        let (device, timer) = (r.device.clone(), r.gpu_timer.as_mut().expect("timer"));
-        let first = timer.collect(&device);
+        // Render until a sound result is picked up: Metal sometimes resolves a frame's end sample stale
+        // (see `GpuTimer::collect`), and that frame is dropped rather than reported, the next ones are not.
+        // The scene draws (an empty pass gets no end-of-fragment sample on Metal at all).
+        let mut scene = Scene::new();
+        for i in 0..30 {
+            scene.disc([((i % 8) * 8) as f32, ((i / 8) * 8) as f32], 6.0, [1.0, 0.5, 0.2, 0.8], [0.2, 0.5, 1.0, 0.8], Blend::Alpha);
+        }
+        let device = r.device.clone();
+        let mut first = None;
+        for _ in 0..30 {
+            r.render(&scene).unwrap();
+            r.wait_idle();
+            let timer = r.gpu_timer.as_mut().expect("timer");
+            if let Some(got) = timer.collect(&device) {
+                first = Some(got);
+                break;
+            }
+        }
         assert!(first.is_some(), "the finished readback is picked up");
+        let timer = r.gpu_timer.as_mut().expect("timer");
         for _ in 0..5 {
             assert!(timer.collect(&device).is_none(), "the same frame is not reported again");
         }

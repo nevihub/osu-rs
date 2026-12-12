@@ -194,7 +194,27 @@ fn same_game_running(pid: u32) -> bool {
     target.is_some_and(|p| p == me || p.to_string_lossy().trim_end_matches(" (deleted)") == me.to_string_lossy())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn same_game_running(pid: u32) -> bool {
+    // libproc's `proc_pidpath` (macOS 10.5+): the path of the program `pid` runs, or a negative return.
+    #[link(name = "proc")]
+    unsafe extern "C" {
+        fn proc_pidpath(pid: i32, buffer: *mut std::ffi::c_void, buffersize: u32) -> i32;
+    }
+    let Ok(me) = std::env::current_exe() else { return false };
+    let mut buf = [0u8; 4096];
+    // SAFETY: `buf` outlives the call and its length is passed; a pid that is not running yields a negative return.
+    let n = unsafe { proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return false;
+    }
+    let path = PathBuf::from(String::from_utf8_lossy(&buf[..n as usize]).into_owned());
+    // Both sides canonicalised: a path through a symlinked folder (`/var` -> `/private/var`) is the same program.
+    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    canon(&path) == canon(&me)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn same_game_running(_pid: u32) -> bool {
     false
 }

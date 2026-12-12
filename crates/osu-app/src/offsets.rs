@@ -498,6 +498,9 @@ mod tests {
         assert_eq!(beatmap_offset("22e758c998dfd69050b54e4bbefcbdca", &l, &again), 12.1);
     }
 
+    // The values checked are the Windows PC's own lazer data (3 beatmap offsets of 12.1 ms); another machine's
+    // lazer data legitimately differs, as the lazer_db tests above already say for the same data folder.
+    #[cfg_attr(not(windows), ignore = "checks this Windows PC's lazer values; another machine's data differs")]
     #[test]
     fn the_real_offsets_file_has_the_values_of_this_pc() {
         let (l, why) = LazerOffsets::load();

@@ -83,15 +83,25 @@ impl GpuTimer {
             let slice = s.readback.slice(..(16 * s.n) as u64);
             if let Ok(data) = slice.get_mapped_range() {
                 let mut per = [0u64; PASS_KINDS];
+                // A pair with its end before its start is not a measurement: on Metal the resolved end sample
+                // sometimes lags a frame or two behind the start (raw pairs from the M4 showed ends repeating an
+                // earlier frame's end while starts were fresh), which used to be reported as a 0 ns frame.
+                // Such a result is dropped whole, so the caller keeps showing no GPU time until a sound one lands.
+                let mut sound = true;
                 for k in 0..s.n {
                     let t0 = u64::from_le_bytes(data[16 * k..16 * k + 8].try_into().unwrap());
                     let t1 = u64::from_le_bytes(data[16 * k + 8..16 * k + 16].try_into().unwrap());
                     if t1 >= t0 {
                         per[s.kinds[k] as usize] += ((t1 - t0) as f64 * self.period as f64) as u64;
+                    } else {
+                        sound = false;
                     }
                 }
                 drop(data);
-                fresh = Some((Duration::from_nanos(per.iter().sum()), per));
+                let total: u64 = per.iter().sum();
+                if sound && total > 0 {
+                    fresh = Some((Duration::from_nanos(total), per));
+                }
                 s.readback.unmap();
             }
         }

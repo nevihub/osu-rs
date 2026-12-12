@@ -39,6 +39,8 @@ pub struct Args {
     pub fps_cap_cli: bool,
     pub exit_after: Option<f64>,
     pub size: (u32, u32),
+    /// `--size` was given on the command line (an explicit size beats the saved windowed size for the window).
+    pub size_cli: bool,
     pub png: Option<PathBuf>,
     pub at: f64,
     /// `--settle MS`: before a picture, the overlays that run on the window's clock (the stats overlay) run this many real ms.
@@ -202,6 +204,7 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
         fps_cap_cli: false,
         exit_after: None,
         size: (1280, 720),
+        size_cli: false,
         png: None,
         at: 0.0,
         settle: 0.0,
@@ -277,6 +280,7 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
                 let v = value_text(&mut it, "--size")?;
                 let (w, h) = v.split_once('x').ok_or("--size WxH")?;
                 a.size = (w.parse().map_err(|_| "--size WxH")?, h.parse().map_err(|_| "--size WxH")?);
+                a.size_cli = true;
             }
             Some("--png") => a.png = Some(value(&mut it, "--png")?.into()),
             Some("--at") => a.at = number(&mut it, "--at")?,
