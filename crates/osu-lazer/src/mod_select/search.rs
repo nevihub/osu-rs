@@ -132,6 +132,16 @@ impl SearchBox {
         self.view.borrow_mut().insert(tree, s, to)
     }
 
+    /// One IME event for the box (framework: the bound `TextBox`'s composition/result callbacks).
+    pub fn ime(&mut self, tree: &mut Tree, event: &ImeEvent, to: &mut dyn Reporter) {
+        self.view.borrow_mut().ime(tree, event, to);
+    }
+
+    /// The IME candidate-window rectangle (`updateImeWindowPosition`), if the box has the focus.
+    pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        self.view.borrow().ime_rect(tree)
+    }
+
     /// A `PlatformAction` key (arrows, Home, End, Delete, Backspace, Ctrl+A/C/V/X) while focused. Returns `(handled, text changed)`.
     pub fn edit_key(&mut self, tree: &mut Tree, key: EditKey, mods: KeyMods, to: &mut dyn Reporter) -> (bool, bool) {
         self.view.borrow_mut().edit_key(tree, key, mods, to)

@@ -8,6 +8,11 @@
 //!
 //! shortcut: the `OsuCaret`'s `CaretBeatSyncedContainer` beats at the oracle's default timing point (a beat every 1000 ms from 0, as
 //! `BeatSyncedContainer` finds it with no track), when a map's own timing matters.
+//!
+//! IME composition characters are inserted with the framework's creation-time `Alpha = 0.6` (spelled here as a fade to
+//! 0.6-alpha white, the same mechanism the falling-in fade uses) and faded back to white on the result
+//! (`CompositionFinalized`); the framework has no separate underline drawable — the IME's selection range is the caret
+//! selection the layout already draws.
 
 use crate::report::{Reporter, SamplePlay};
 use crate::rng;
@@ -54,6 +59,14 @@ pub fn play_feedback_sample(kind: Feedback, fraction: f64, now: f64, last: &mut 
     play.frequency = pitch;
     play.report(to);
     *last = now;
+}
+
+/// Reports nothing. Used only for the focus-loss finalize, which queues no sample (framework: `onImeResult(false, _)`
+/// with a non-disabled box plays nothing): its effects are the composition fade and a layout invalidation.
+struct DiscardReporter;
+
+impl Reporter for DiscardReporter {
+    fn report(&mut self, _kind: &str, _event: &str, _details: &[(&str, String)]) {}
 }
 
 /// How a box differs from the next one.
@@ -128,6 +141,8 @@ pub struct TextBoxView {
     changes: Vec<String>,
     /// `OnCommit` since the last `take_commits`
     commits: u32,
+    /// framework: the `TextInputSource` bound to this box while it has focus (winit events in, framework updates out)
+    ime_translator: ImeTranslator,
 }
 
 impl TextBoxView {
@@ -212,6 +227,7 @@ impl TextBoxView {
             now: 0.0,
             changes: Vec::new(),
             commits: 0,
+            ime_translator: ImeTranslator::new(),
         }
     }
 
@@ -271,6 +287,8 @@ impl TextBoxView {
             return;
         }
         self.focused = true;
+        // framework: `bindInput` on focus (a held-back empty preedit from a previous focus must not cancel later)
+        self.ime_translator.reset_ime();
         // lazer: OsuTextBox.OnFocus (DrawBorder boxes only; FocusedTextBox resets it to 0 and never sets one)
         if self.border_colour.is_some() {
             tree.set_border_thickness(self.root, 3.0);
@@ -289,6 +307,10 @@ impl TextBoxView {
             return;
         }
         self.focused = false;
+        // framework: `TextBox.OnFocusLost` finalizes the composition (not a user event) and unbinds text input
+        self.ime_translator.reset_ime();
+        self.edit.finalize_ime_composition(false);
+        self.apply_effects(tree, &mut DiscardReporter);
         // BasicTextBox.OnFocusLost
         if self.bg_focused != self.bg_unfocused {
             tree.clear_transforms(self.background, None);
@@ -344,6 +366,85 @@ impl TextBoxView {
         self.edit.on_text_input(s);
         self.apply_effects(tree, to);
         self.text != before
+    }
+
+    /// One platform IME event (`ImeEvent`) for this box: translated to framework updates (`TextInputSource`) and applied.
+    /// Returns whether the box has the focus (the only time IME events can arrive for it).
+    pub fn ime(&mut self, tree: &mut Tree, event: &ImeEvent, to: &mut dyn Reporter) -> bool {
+        if !self.focused {
+            return false;
+        }
+        for update in self.ime_translator.push(event.clone()) {
+            self.ime_update(tree, &update, to);
+        }
+        true
+    }
+
+    /// One framework IME update for this box. `Disabled` cancels a composition that is still marked active (winit ends
+    /// some compositions with `Disabled` alone; a commit or empty preedit has already cleared it by then).
+    pub fn ime_update(&mut self, tree: &mut Tree, update: &ImeUpdate, to: &mut dyn Reporter) {
+        if !self.focused {
+            return;
+        }
+        match update {
+            ImeUpdate::Composition { text, selection_start, selection_length } => {
+                self.edit.handle_ime_composition(text, *selection_start, *selection_length);
+            }
+            ImeUpdate::Result(text) => {
+                self.edit.handle_ime_result(text);
+            }
+            ImeUpdate::Disabled => {
+                self.edit.cancel_ime_composition();
+            }
+            ImeUpdate::Enabled => {}
+        }
+        self.apply_effects(tree, to);
+    }
+
+    /// Whether an IME composition is active in this box (`TextBox.ImeCompositionActive`).
+    pub fn ime_composition_active(&self) -> bool {
+        self.focused && self.edit.ime_composition_active()
+    }
+
+    /// framework: `TextBox.updateImeWindowPosition`: the screen-space rectangle (logical position and size) the IME
+    /// candidate window should sit at — the composition range while composing, else the selection range. `None` while
+    /// the box has no focus (text input is not bound then).
+    pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        if !self.focused {
+            return None;
+        }
+        let (start, end) = if self.edit.ime_composition_len() > 0 {
+            (self.edit.ime_composition_start(), self.edit.ime_composition_start() + self.edit.ime_composition_len())
+        } else {
+            (self.edit.selection_left(), self.edit.selection_right())
+        };
+        let flow_x = tree.draw_position(self.flow).x;
+        let pos_at = |index: usize| -> f32 {
+            if index > 0 {
+                if index < self.chars.len() {
+                    return tree.draw_position(self.chars[index]).x + flow_x;
+                }
+                let d = self.chars[index - 1];
+                return tree.draw_position(d).x + tree.draw_size(d).x + flow_x;
+            }
+            0.0
+        };
+        let draw_width = tree.draw_size(self.root).x;
+        let draw_height = tree.draw_size(self.root).y;
+        let (mut start_x, mut end_x) = (
+            pos_at(start) - self.text_container_pos_x + self.left_right_padding,
+            pos_at(end) - self.text_container_pos_x + self.left_right_padding,
+        );
+        if self.left_right_padding <= draw_width - self.left_right_padding {
+            start_x = start_x.clamp(self.left_right_padding, draw_width - self.left_right_padding);
+            end_x = end_x.clamp(self.left_right_padding, draw_width - self.left_right_padding);
+        } else {
+            // DrawWidth is probably zero/invalid; the framework's sane fallback
+            start_x = 0.0;
+            end_x = 0.0;
+        }
+        let pos = tree.to_screen_space(self.root, v2(start_x, 0.0));
+        Some((pos, v2(end_x - start_x, draw_height)))
     }
 
     /// A key that makes a `PlatformAction` while the box has the focus (`TextBox.OnPressed`). Returns `(handled, text changed)`.
@@ -456,7 +557,13 @@ impl TextBoxView {
     fn apply_effects(&mut self, tree: &mut Tree, to: &mut dyn Reporter) {
         for e in self.edit.take_effects() {
             match e {
-                Effect::Insert { index, ch, instant } => self.add_character(tree, index, ch, instant),
+                Effect::Insert { index, ch, instant, composition } => self.add_character(tree, index, ch, instant, composition),
+                Effect::CompositionFinalized { index, count } => {
+                    // framework: `onImeResult`: `d.FadeTo(1, 200, Easing.Out)` for every composition drawable
+                    for &ch in self.chars.iter().skip(index).take(count) {
+                        tree.apply_op(ch, Op::FadeColour { colour: col(Color4::WHITE), duration: 200.0, easing: Easing::Out });
+                    }
+                }
                 Effect::Remove { index, chars, instant } => self.remove_characters(tree, index, &chars, instant),
                 Effect::TextChanged => {
                     self.text = self.edit.text();
@@ -479,8 +586,9 @@ impl TextBoxView {
         self.text = self.edit.text();
     }
 
-    /// lazer: TextBox.AddCharacterToFlow + `Show` (a `FallingDownContainer`)
-    fn add_character(&mut self, tree: &mut Tree, index: usize, c: char, instant: bool) {
+    /// lazer: TextBox.AddCharacterToFlow + `Show` (a `FallingDownContainer`); a composition character also gets the
+    /// creation-time `Alpha = 0.6` (here: the Show fade targets 0.6-alpha white instead of white).
+    fn add_character(&mut self, tree: &mut Tree, index: usize, c: char, instant: bool, composition: bool) {
         // remove all characters to the right, give them the depth that makes room, add the new one, then add them back: the flow orders its
         // children by child id, so this is what puts the new character in the middle
         let right: Vec<NodeId> = self.chars[index..].to_vec();
@@ -497,7 +605,8 @@ impl TextBoxView {
         // FallingDownContainer.Show: `this.FadeColour(col.Opacity(0)).FadeColour(col, caret_move_time * 2, Easing.Out)`
         let s = tree.delay(ch, 0.0);
         tree.seq_append_op(s, Op::FadeColour { colour: col(Color4::new(1.0, 1.0, 1.0, 0.0)), duration: 0.0, easing: Easing::None });
-        tree.seq_append_op(s, Op::FadeColour { colour: col(Color4::WHITE), duration: CARET_MOVE_TIME * 2.0, easing: Easing::Out });
+        let shown = if composition { Color4::new(1.0, 1.0, 1.0, 0.6) } else { Color4::WHITE };
+        tree.seq_append_op(s, Op::FadeColour { colour: col(shown), duration: CARET_MOVE_TIME * 2.0, easing: Easing::Out });
         if instant {
             // `d => d.FinishTransforms()`
             tree.finish_transforms(ch, None);
@@ -696,6 +805,15 @@ pub fn install_mouse_handler(input: &mut InputManager, node: NodeId, view: Rc<Re
                 EventKind::MouseUp { button: MouseButton::Left, .. } => {
                     view.mouse_up();
                     false
+                }
+                // framework: the IME callbacks reach the bound box directly (`handleImeComposition`/`handleImeResult`)
+                EventKind::ImeComposition { text, selection_start, selection_length } => {
+                    view.ime_update(tree, &ImeUpdate::Composition { text: text.clone(), selection_start: *selection_start, selection_length: *selection_length }, ctx);
+                    true
+                }
+                EventKind::ImeResult { text } => {
+                    view.ime_update(tree, &ImeUpdate::Result(text.clone()), ctx);
+                    true
                 }
                 _ => false,
             }

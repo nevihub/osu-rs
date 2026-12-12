@@ -473,6 +473,20 @@ impl Dropdown {
         }
     }
 
+    /// One IME event for the search text box.
+    pub(super) fn ime(&self, tree: &mut Tree, event: &ImeEvent) {
+        let before = self.search.borrow().text().to_string();
+        self.search.borrow_mut().ime(tree, event, &mut *self.pending.borrow_mut());
+        if self.search.borrow().text() != before {
+            self.sync_search();
+        }
+    }
+
+    /// The IME candidate-window rectangle of this dropdown's search box, if it has the focus.
+    pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        self.search.borrow().ime_rect(tree)
+    }
+
     /// A text editing key of the search text box (Backspace, Delete, Home, End, Ctrl+A, ...). Returns whether it handled the key.
     pub(super) fn edit_key(&self, tree: &mut Tree, key: EditKey, mods: KeyMods) -> bool {
         let (handled, changed) = self.search.borrow_mut().edit_key(tree, key, mods, &mut *self.pending.borrow_mut());
@@ -2009,6 +2023,13 @@ impl FilterControl {
         true
     }
 
+    /// One IME event for the open dropdown's search text box. Returns whether one was open.
+    pub fn dropdown_ime(&mut self, tree: &mut Tree, event: &ImeEvent) -> bool {
+        let Some(d) = self.dropdowns.iter().find(|d| d.is_open()) else { return false };
+        d.ime(tree, event);
+        true
+    }
+
     pub fn set_show_converts(&mut self, v: bool) {
         if self.show_converts != v {
             self.show_converts = v;
@@ -2038,6 +2059,23 @@ impl FilterControl {
         if self.search.borrow_mut().insert(tree, s, &mut self.pending) {
             self.dirty = true;
         }
+    }
+
+    /// One IME event for the dropdown's search box.
+    pub fn ime(&mut self, tree: &mut Tree, event: &ImeEvent) {
+        let before = self.search.borrow().text().to_string();
+        self.search.borrow_mut().ime(tree, event, &mut self.pending);
+        if self.search.borrow().text() != before {
+            self.dirty = true;
+        }
+    }
+
+    /// The IME candidate-window rectangle: the open dropdown's search box if one is open, else the search box.
+    pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        if let Some(d) = self.dropdowns.iter().find(|d| d.is_open()) {
+            return d.ime_rect(tree);
+        }
+        self.search.borrow().ime_rect(tree)
     }
 
     /// lazer: FilterControl.AddToSearch (a clicked source, tag or genre of the details area): appended after a space unless it is in there.

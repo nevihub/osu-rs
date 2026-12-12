@@ -247,6 +247,11 @@ impl LazerListing {
         self.inputs.push(Input::Scroll { delta, precise });
     }
 
+    /// One IME event for the search box.
+    pub fn ime(&mut self, event: &osu_ui::ImeEvent) {
+        self.overlay.ime(&mut self.tree, event);
+    }
+
     /// Escape closes; Backspace and typed text go to the search box.
     pub fn key_down(&mut self, code: KeyCode, text: Option<&str>, ctrl: bool) {
         if code == KeyCode::Escape {
@@ -422,6 +427,14 @@ impl LazerListing {
 
 // ---- the hub's copy and the window's events ----
 
+/// The listing search box's IME candidate-window rectangle (window pixels), if it has the focus.
+pub fn ime_rect() -> Option<(osu_ui::Vec2, osu_ui::Vec2)> {
+    crate::hub::with(|h| {
+        let l = h.lazer_listing.as_ref()?;
+        if l.is_open() { l.overlay.ime_rect(&l.tree) } else { None }
+    })
+}
+
 /// Whether the listing is up and taking input.
 pub fn is_open() -> bool {
     crate::hub::with(|h| h.lazer_listing.as_ref().is_some_and(LazerListing::is_open))
@@ -544,6 +557,10 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
             WindowEvent::MouseWheel { delta, .. } => {
                 let (delta, precise) = crate::scroll_input::from_winit(delta);
                 l.scroll_delta(delta, precise);
+                true
+            }
+            WindowEvent::Ime(ime) => {
+                l.ime(&crate::game::ime_event_of(ime));
                 true
             }
             WindowEvent::KeyboardInput { event: ke, .. } => {

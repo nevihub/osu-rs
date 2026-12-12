@@ -1000,6 +1000,11 @@ impl LazerSettings {
         }
     }
 
+    /// One IME event for the search box.
+    pub fn ime(&mut self, event: &osu_ui::ImeEvent) {
+        self.panel.ime(&mut self.tree, event);
+    }
+
     // ---- frames ----
 
     fn now(&self) -> f64 {
@@ -1156,6 +1161,14 @@ impl LazerSettings {
 }
 
 // ---- the hub's copy and the window's events ----
+
+/// The settings search box's IME candidate-window rectangle (window pixels), if it has the focus.
+pub fn ime_rect() -> Option<(osu_ui::Vec2, osu_ui::Vec2)> {
+    crate::hub::with(|h| {
+        let l = h.lazer_options.as_ref()?;
+        if l.is_open() { l.panel.ime_rect(&l.tree) } else { None }
+    })
+}
 
 /// Whether the settings overlay is up and taking input (the old panel is `hub.options.is_open()`).
 pub fn is_open() -> bool {
@@ -1374,6 +1387,10 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
             WindowEvent::MouseWheel { delta, .. } => {
                 let (delta, precise) = crate::scroll_input::from_winit(delta);
                 l.scroll_delta(delta, precise);
+                true
+            }
+            WindowEvent::Ime(ime) => {
+                l.ime(&crate::game::ime_event_of(ime));
                 true
             }
             WindowEvent::KeyboardInput { event: ke, .. } => {

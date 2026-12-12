@@ -376,6 +376,19 @@ impl SongSelectScreen {
         self.filter.type_text(tree, s);
     }
 
+    /// One IME event: to the open dropdown's search box, else the song search box.
+    pub fn ime(&mut self, tree: &mut Tree, event: &ImeEvent) {
+        if self.filter.dropdown_ime(tree, event) {
+            return;
+        }
+        self.filter.ime(tree, event);
+    }
+
+    /// The IME candidate-window rectangle of the focused box.
+    pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        self.filter.ime_rect(tree)
+    }
+
     pub fn backspace(&mut self, tree: &mut Tree) {
         self.filter.edit_key(tree, crate::text_edit::EditKey::BackSpace);
     }

@@ -47,6 +47,13 @@ pub enum Key {
 pub enum Event {
     /// Typed text (not key presses): goes into the search box.
     Text(String),
+    /// IME preedit (winit `Ime::Preedit`): the whole composing text with its selection as byte indices; empty text
+    /// means the preedit was cleared (cancelled, or the window's synthetic clear right before a commit).
+    ImePreedit { text: String, cursor: Option<(usize, usize)> },
+    /// IME commit (winit `Ime::Commit`): the confirmed text, appended to the search query.
+    ImeCommit(String),
+    /// IME disabled (winit `Ime::Disabled`): any composition still showing is dropped.
+    ImeDisabled,
     Key(Key),
     /// Mouse wheel in notches; positive scrolls the list up.
     Wheel(f32),
@@ -128,6 +135,14 @@ pub struct Menu {
     pub(crate) geo: Geo,
     pub(crate) mouse: Option<[f32; 2]>,
     pub(crate) caret_t: f32,
+    /// The IME composition being composed into the search box (shown after `query`, with its selection underlined).
+    pub(crate) ime_composition: String,
+    /// The IME selection inside `ime_composition`, in characters.
+    pub(crate) ime_selection: (usize, usize),
+    /// An empty preedit was received and held back: a following commit drops it, anything else flushes it (cancel).
+    pub(crate) ime_pending_empty: bool,
+    /// Where the search caret sat at the last draw (for the IME candidate window), in window pixels.
+    pub(crate) search_caret_rect: Option<([f32; 2], [f32; 2])>,
     pub(crate) options: PlayOptions,
     pub(crate) focus: Override,
     headers: HeaderCache,
@@ -248,6 +263,10 @@ impl Menu {
             geo: Geo::new(1280, 720),
             mouse: None,
             caret_t: 0.0,
+            ime_composition: String::new(),
+            ime_selection: (0, 0),
+            ime_pending_empty: false,
+            search_caret_rect: None,
             options: PlayOptions::default(),
             focus: Override::Ar,
             headers: HashMap::new(),
@@ -801,6 +820,23 @@ impl Menu {
                     self.query_changed();
                 }
             }
+            Event::ImePreedit { text, cursor } => self.ime_preedit(text, cursor),
+            Event::ImeCommit(t) => {
+                // a commit drops the held-back synthetic empty preedit (it is a result, not a cancellation)
+                self.ime_pending_empty = false;
+                self.ime_composition.clear();
+                self.ime_selection = (0, 0);
+                let before = self.query.len();
+                self.query.extend(t.chars().filter(|c| !c.is_control()));
+                if self.query.len() != before {
+                    self.query_changed();
+                }
+            }
+            Event::ImeDisabled => {
+                self.ime_pending_empty = false;
+                self.ime_composition.clear();
+                self.ime_selection = (0, 0);
+            }
             Event::Key(k) => self.key(k, &mut out),
             Event::Wheel(n) => {
                 let max = self.lay().max_scroll();
@@ -819,6 +855,52 @@ impl Menu {
         }
         self.sync(&mut out);
         out
+    }
+
+    /// One IME preedit for the search box (the search caret is always at the end, so the composition replaces the
+    /// previous one at the end of the query). An empty preedit is held back one step: the window sends one right
+    /// before every commit, and only a following non-commit event makes it the cancellation it looks like.
+    fn ime_preedit(&mut self, text: String, cursor: Option<(usize, usize)>) {
+        if self.overlay {
+            self.ime_pending_empty = false;
+            self.ime_composition.clear();
+            self.ime_selection = (0, 0);
+            return;
+        }
+        if text.is_empty() {
+            self.ime_pending_empty = true;
+            return;
+        }
+        self.ime_pending_empty = false;
+        self.ime_selection = match cursor {
+            Some((start, end)) => {
+                // winit's cursor bytes are char boundaries; floor anyway so a stray offset cannot panic
+                let to_chars = |byte: usize| {
+                    let mut byte = byte.min(text.len());
+                    while byte > 0 && !text.is_char_boundary(byte) {
+                        byte -= 1;
+                    }
+                    text[..byte].chars().count()
+                };
+                let start = to_chars(start);
+                (start, to_chars(end).max(start))
+            }
+            None => {
+                let n = text.chars().count();
+                (n, n)
+            }
+        };
+        self.ime_composition = text;
+        self.caret_t = 0.0;
+    }
+
+    /// The IME candidate-window rectangle (window pixels) while the search box is the focused text box: on the
+    /// song select with no options overlay up. `None` anywhere else (IME then stays disallowed on the window).
+    pub fn ime_rect(&self) -> Option<([f32; 2], [f32; 2])> {
+        if self.overlay {
+            return None;
+        }
+        self.search_caret_rect
     }
 
     fn query_changed(&mut self) {

@@ -480,6 +480,20 @@ impl OsuDropdown {
         }
     }
 
+    /// One IME event for the search box (`DropdownSearchBar` forwards the IME callbacks to its text box).
+    pub fn ime(&self, tree: &mut Tree, event: &ImeEvent, to: &mut dyn Reporter) {
+        let before = self.search.borrow().text().to_string();
+        self.search.borrow_mut().ime(tree, event, to);
+        if self.search.borrow().text() != before {
+            self.sync_search();
+        }
+    }
+
+    /// The IME candidate-window rectangle of the search box, if it has the focus.
+    pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        self.search.borrow().ime_rect(tree)
+    }
+
     /// A text editing key (Backspace, Delete, the arrows, Home, End) of the search text box. Returns whether it was handled.
     pub fn search_key(&self, tree: &mut Tree, key: EditKey, mods: KeyMods, to: &mut dyn Reporter) -> bool {
         let (handled, changed) = self.search.borrow_mut().edit_key(tree, key, mods, to);

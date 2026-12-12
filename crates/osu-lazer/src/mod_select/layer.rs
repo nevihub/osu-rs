@@ -122,6 +122,18 @@ impl ModsLayer {
         }
     }
 
+    /// One IME event while open.
+    pub fn ime(&mut self, tree: &mut Tree, event: &ImeEvent) {
+        if self.open {
+            self.overlay.ime(tree, event, &mut self.pending);
+        }
+    }
+
+    /// The IME candidate-window rectangle of the focused box while open.
+    pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        if self.open { self.overlay.ime_rect(tree) } else { None }
+    }
+
     /// The numbers of the difficulty changed while the overlay is on screen.
     pub fn set_map(&mut self, map: MapInfo) {
         self.map = map;

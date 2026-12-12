@@ -444,6 +444,8 @@ pub struct Options {
     message: Option<String>,
     /// The search text.
     query: String,
+    /// Where the search caret sat at the last paint (window pixels), for the IME candidate window.
+    search_caret: Option<(osu_ui::Vec2, osu_ui::Vec2)>,
 }
 
 impl Default for Options {
@@ -464,6 +466,7 @@ impl Default for Options {
             skins: Vec::new(),
             message: None,
             query: String::new(),
+            search_caret: None,
         }
     }
 }
@@ -841,6 +844,27 @@ impl Options {
         true
     }
 
+    /// An IME commit for the search box: the confirmed text joins the query like typed text, without consuming a
+    /// key capture. shortcut: the composition is not shown in this panel (only its commit lands); upgrade when the
+    /// panel grows composition drawing like the stable song select's.
+    pub fn ime_commit(&mut self, text: &str) {
+        if !self.open || self.capture.is_some() {
+            return;
+        }
+        for c in text.chars().filter(|c| !c.is_control()) {
+            if self.query.chars().count() < QUERY_MAX && !(c == ' ' && (self.query.is_empty() || self.query.ends_with(' '))) {
+                let mut q = self.query.clone();
+                q.push(c);
+                self.set_query(q);
+            }
+        }
+    }
+
+    /// The IME candidate-window rectangle at the search caret, as last painted (window pixels).
+    pub fn ime_rect(&self) -> Option<(osu_ui::Vec2, osu_ui::Vec2)> {
+        if self.open { self.search_caret } else { None }
+    }
+
     // ---- drawing ------------------------------------------------------------------------------------------------
 
     /// Draws the panel. `pointer` is the window pixel under the pointer.
@@ -922,6 +946,7 @@ impl Options {
         self.icon(scene, 273.5, sy + 3.5, 27, WHITE, '\u{f002}');
         let typed = if self.query.is_empty() { "Type to search!" } else { self.query.as_str() };
         self.tx(scene, 300.0, sy, 25, W::Light, WHITE, Align::Left, typed);
+        self.search_caret = Some((osu_ui::v2(self.left() + (300.0 + self.width(25, W::Light, typed)) * k, sy * k), osu_ui::v2(2.0 * k, 25.0 * k)));
 
         // The strip: icons, the lit one white, with the pink marker; icons of sections this client has no settings for
         // are drawn dimmer.

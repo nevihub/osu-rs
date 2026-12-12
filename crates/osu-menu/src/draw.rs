@@ -241,7 +241,8 @@ impl Menu {
 
         // The rows of the local ranking count only for the difficulty they were made for.
         let scores: &[crate::scores::ScoreRow] = self.scores.as_ref().filter(|(d, _)| Some(*d) == sel_d).map_or(&[], |(_, r)| r.as_slice());
-        let (query, ignored) = (self.query.as_str(), self.crit.ignored.as_slice());
+        let shown_query = format!("{}{}", self.query, self.ime_composition);
+        let (query, ignored) = (shown_query.as_str(), self.crit.ignored.as_slice());
         let scan_note = self.scan_note.as_deref();
         let mut p = Painter { scene, fonts: &mut self.fonts, pics: &mut self.pic_cache, sf: look::fonts(), k: g.k, tmp: String::new() };
         if backdrop {
@@ -266,7 +267,8 @@ impl Menu {
             // Under the search note, small and grey: the background scan of the stable Songs folder.
             p.st(g.w - 24.0 * g.s, 146.0 * g.s + 52.0 * g.s, 14, [1.0, 1.0, 1.0, 0.6], Align::Right, Weight::Regular, note, 600.0 * g.s);
         }
-        draw_search(&mut p, &g, query, caret_on, counts, total, scanning, ignored);
+        let caret_rect = draw_search(&mut p, &g, query, self.query.len(), self.ime_selection, caret_on, counts, total, scanning, ignored);
+        self.search_caret_rect = Some(caret_rect);
         draw_top(&mut p, &g, info.as_ref(), &opts, sort, reverse, group, mouse);
         draw_ranking(&mut p, &g, scores);
         draw_bottom(&mut p, &g, &opts, mouse, focus);
@@ -401,7 +403,7 @@ fn draw_scroll(p: &mut Painter, g: &Geo, scroll: f32, max: f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_search(p: &mut Painter, g: &Geo, query: &str, caret_on: bool, counts: (usize, usize), total: usize, scanning: usize, ignored: &[String]) {
+fn draw_search(p: &mut Painter, g: &Geo, query: &str, committed_len: usize, ime_selection: (usize, usize), caret_on: bool, counts: (usize, usize), total: usize, scanning: usize, ignored: &[String]) -> ([f32; 2], [f32; 2]) {
     let s = g.s;
     let x = g.rx(1525.0);
     let base = 146.0 * s;
@@ -409,6 +411,7 @@ fn draw_search(p: &mut Painter, g: &Geo, query: &str, caret_on: bool, counts: (u
     let max_w = g.w - x - 24.0 * s;
     if query.is_empty() {
         p.st(x, base, 17, WHITE, Align::Left, Weight::Bold, "Type to search!", max_w);
+        ([x, base - 19.0 * s], [2.0 * s, 24.0 * s])
     } else {
         let clean = p.clean(query);
         let mut start = 0;
@@ -418,9 +421,27 @@ fn draw_search(p: &mut Painter, g: &Geo, query: &str, caret_on: bool, counts: (u
         let shown = clean[start..].to_string();
         let w = p.width(&shown, 17, Weight::Bold);
         p.st(x, base, 17, WHITE, Align::Left, Weight::Bold, &shown, max_w);
-        if caret_on {
-            p.rect(x + w + 2.0 * s, base - 19.0 * s, 2.0 * s, 24.0 * s, WHITE);
+        // The IME composition (after the committed query) carries its selection underlined, with the caret at the
+        // selection's start. Byte offsets into `shown` are taken from the raw query lengths: `clean` swaps undrawable
+        // characters one-for-one, so this is exact unless such a character sits before the composition.
+        let comp_byte = |chars_into_comp: usize| -> usize {
+            let comp = &query[committed_len.min(query.len())..];
+            let byte = committed_len + comp.chars().take(chars_into_comp).map(char::len_utf8).sum::<usize>();
+            byte.saturating_sub(start).min(shown.len())
+        };
+        let composing = query.len() > committed_len;
+        let caret_x = if composing { x + p.width(&shown[..comp_byte(ime_selection.0)], 17, Weight::Bold) } else { x + w };
+        if composing {
+            let a = caret_x;
+            let b = x + p.width(&shown[..comp_byte(ime_selection.1)], 17, Weight::Bold);
+            if b > a {
+                p.rect(a, base + 4.0 * s, b - a, 2.0 * s, [1.0, 1.0, 1.0, 0.8]);
+            }
         }
+        if caret_on {
+            p.rect(caret_x + 2.0 * s, base - 19.0 * s, 2.0 * s, 24.0 * s, WHITE);
+        }
+        let caret_rect = ([caret_x, base - 19.0 * s], [2.0 * s, 24.0 * s]);
         let note = if scanning > 0 {
             format!("reading maps, {scanning} left")
         } else if !ignored.is_empty() {
@@ -429,6 +450,7 @@ fn draw_search(p: &mut Painter, g: &Geo, query: &str, caret_on: bool, counts: (u
             format!("{} of {} sets", counts.0, total)
         };
         p.st(g.w - 24.0 * s, base + 30.0 * s, 14, [1.0, 1.0, 1.0, 0.85], Align::Right, Weight::Regular, &note, 600.0 * s);
+        caret_rect
     }
 }
 

@@ -822,6 +822,38 @@ impl ManageCollectionsDialog {
         }
     }
 
+    /// One IME event for the focused box (the dialog's text boxes).
+    pub fn ime(&self, tree: &mut Tree, event: &ImeEvent) {
+        match self.i.focused.get() {
+            Focus::Search => {
+                let before = self.i.search.borrow().text().to_string();
+                self.i.search.borrow_mut().ime(tree, event, &mut *self.i.pending.borrow_mut());
+                if self.i.search.borrow().text() != before {
+                    self.sync_search(tree);
+                }
+            }
+            Focus::NewEntry => {
+                self.i.new_box.borrow_mut().ime(tree, event, &mut *self.i.pending.borrow_mut());
+            }
+            Focus::Item(row) => {
+                if let Some(item) = self.i.items.borrow_mut().iter_mut().find(|i| i.row == row) {
+                    item.text_box.ime(tree, event, &mut *self.i.pending.borrow_mut());
+                }
+            }
+            Focus::None => {}
+        }
+    }
+
+    /// The IME candidate-window rectangle of the focused box, if any.
+    pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        match self.i.focused.get() {
+            Focus::Search => self.i.search.borrow().ime_rect(tree),
+            Focus::NewEntry => self.i.new_box.borrow().ime_rect(tree),
+            Focus::Item(row) => self.i.items.borrow().iter().find(|i| i.row == row).and_then(|i| i.text_box.ime_rect(tree)),
+            Focus::None => None,
+        }
+    }
+
     fn sync_search(&self, tree: &mut Tree) {
         let term = self.i.search.borrow().text().to_string();
         *self.i.search_term.borrow_mut() = term;

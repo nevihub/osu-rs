@@ -146,3 +146,38 @@ fn click_drag_and_double_click_edit_like_frameworks_text_box() {
     r.type_text("Q");
     assert_eq!(r.text(), "Q");
 }
+
+/// IME composition in the song search box, end to end through the view (STRONG: the model sequences are the framework's,
+/// `TestSceneTextBoxEvents`; a real IME cannot be driven in a test).
+#[test]
+fn ime_composition_in_the_search_box_commits_and_cancels() {
+    let mut r = Rig::new();
+    r.slice.screen.filter.set_search_text(&mut r.slice.tree, "");
+    r.run_to(r.t + 32.0);
+    assert_eq!(r.text(), "");
+    // composing step by step, as Windows IME reports it (byte cursor ranges)
+    let pre = |text: &str, cursor: (usize, usize)| ImeEvent::Preedit { text: text.to_string(), cursor: Some(cursor) };
+    r.slice.screen.ime(&mut r.slice.tree, &ImeEvent::Enabled);
+    r.slice.screen.ime(&mut r.slice.tree, &pre("にほ", (6, 6)));
+    r.run_to(r.t + 32.0);
+    assert_eq!(r.text(), "にほ", "the composition is in the box while composing");
+    // the candidate window rect sits at the composition, inside the search box
+    let rect = r.slice.screen.ime_rect(&r.slice.tree).expect("a focused box reports its IME rect");
+    let centres = r.char_centres();
+    assert!(!centres.is_empty());
+    assert!(rect.0.x >= centres[0].x - 30.0 && rect.0.x <= centres[centres.len() - 1].x + 30.0, "rect at the text: {rect:?} over {centres:?}");
+    r.slice.screen.ime(&mut r.slice.tree, &pre("にほんご", (12, 12)));
+    assert_eq!(r.text(), "にほんご");
+    // confirming: winit's synthetic empty preedit, then the commit
+    r.slice.screen.ime(&mut r.slice.tree, &pre("", (0, 0)));
+    r.slice.screen.ime(&mut r.slice.tree, &ImeEvent::Commit("にほんご".into()));
+    r.slice.screen.ime(&mut r.slice.tree, &ImeEvent::Disabled);
+    r.run_to(r.t + 32.0);
+    assert_eq!(r.text(), "にほんご");
+    // composing again and cancelling with an empty preedit removes only the composition
+    r.slice.screen.ime(&mut r.slice.tree, &pre("あい", (6, 6)));
+    assert_eq!(r.text(), "にほんごあい");
+    r.slice.screen.ime(&mut r.slice.tree, &pre("", (0, 0)));
+    r.slice.screen.ime(&mut r.slice.tree, &ImeEvent::Disabled);
+    assert_eq!(r.text(), "にほんご");
+}

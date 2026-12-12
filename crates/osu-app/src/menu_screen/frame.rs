@@ -398,6 +398,7 @@ impl<'r, 's> MenuApp<'r, 's> {
                     run.scroll_delta(delta, precise);
                 }
             }
+            WindowEvent::Ime(ime) => self.ime_event(&ime),
             WindowEvent::KeyboardInput { event, .. } if self.flow_active() || self.stable_loader.is_some() => self.flow_key(&event),
             // The stable main menu: a click acts on its bars (or opens them on the cookie); Enter and Esc
             // work as its bars do (Play row, then Solo; Esc back to the first row from the Solo row).

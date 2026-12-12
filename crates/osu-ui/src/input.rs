@@ -19,7 +19,12 @@
 //! ran. The same shape is what the oracle's `framework-fixtures` writes under `events` for the input fixtures (one JSON object per
 //! entry: `{"kind", "target", "event", "handled", ...details}`).
 //!
-//! Not ported (and `todo!` where reachable): touch, tablet, joystick, MIDI, text input, `PassThroughInputManager`, `IsMaskedAway`
+//! Text input from the OS keyboard (IME composition and results) arrives as `ImeEvent` and is turned into framework-shaped
+//! `ImeUpdate`s by `ImeTranslator` (framework: `TextInputSource` behind `SDLWindowTextInput`); `InputManager::handle_ime`
+//! offers them to the focused drawable as `ImeComposition`/`ImeResult` events. Whether the window allows IME at all, and
+//! where the candidate window sits, is the window owner's job (`set_ime_allowed`/`set_ime_cursor_area` in winit terms).
+//!
+//! Not ported (and `todo!` where reachable): touch, tablet, joystick, MIDI, `PassThroughInputManager`, `IsMaskedAway`
 //! culling (`shortcut:` positional input already stops at masking containers; it only differs for drawables outside the window),
 //! `IRequireHighFrequencyMousePosition`.
 
@@ -320,6 +325,120 @@ pub enum Input {
     CursorLeft,
 }
 
+/// One IME event from the window (winit `WindowEvent::Ime`), in this crate's words. The window only sends these while IME
+/// is allowed (`Window::set_ime_allowed`); the cursor range of a `Preedit` is byte-indexed into `text` (winit's contract).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImeEvent {
+    /// winit `Ime::Enabled` (a composition session started)
+    Enabled,
+    /// winit `Ime::Disabled` (the session ended; no more preedit/commit until the next `Enabled`)
+    Disabled,
+    /// winit `Ime::Preedit(text, cursor)`: the whole composing text, with the IME's selection as byte indices.
+    /// An empty `text` means the preedit was cleared (cancelled, or winit's synthetic clear right before a `Commit`).
+    Preedit { text: String, cursor: Option<(usize, usize)> },
+    /// winit `Ime::Commit(text)`: the confirmed result text.
+    Commit(String),
+}
+
+/// One IME update in framework shape (`TextInputSource`'s `OnImeComposition`/`OnImeResult`, framework
+/// `SDLWindowTextInput.handleTextEditing`/`handleTextInput`): a composition's whole text with its selection in
+/// *character* indices, or a result. `ImeTranslator` produces these from `ImeEvent`s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImeUpdate {
+    Enabled,
+    Disabled,
+    Composition { text: String, selection_start: usize, selection_length: usize },
+    Result(String),
+}
+
+/// framework: `TextInputSource` (the SDL/winit-facing part): tracks `ImeActive` and turns platform IME events into the
+/// framework's composition/result calls. winit sends a synthetic empty `Preedit` immediately before every `Commit`, which
+/// the framework's SDL path does not produce (a commit arrives as a result), so an empty preedit is held back: a following
+/// `Commit` drops it, anything else flushes it as the cancellation it is.
+#[derive(Clone, Debug, Default)]
+pub struct ImeTranslator {
+    /// framework: `TextInputSource.ImeActive`
+    active: bool,
+    pending_empty_preedit: bool,
+}
+
+impl ImeTranslator {
+    pub fn new() -> ImeTranslator {
+        ImeTranslator::default()
+    }
+
+    /// framework: `TextInputSource.ImeActive`
+    pub fn ime_active(&self) -> bool {
+        self.active
+    }
+
+    /// framework: `TextInputSource.ResetIme` (clears the active flag and any held-back empty preedit)
+    pub fn reset_ime(&mut self) {
+        self.active = false;
+        self.pending_empty_preedit = false;
+    }
+
+    /// One platform event in, the framework updates out (usually one; an empty preedit followed by anything but a commit
+    /// yields the cancellation and that event).
+    pub fn push(&mut self, event: ImeEvent) -> Vec<ImeUpdate> {
+        let mut out = Vec::new();
+        if self.pending_empty_preedit && !matches!(event, ImeEvent::Commit(_)) {
+            self.pending_empty_preedit = false;
+            out.push(ImeUpdate::Composition { text: String::new(), selection_start: 0, selection_length: 0 });
+        }
+        match event {
+            ImeEvent::Enabled => out.push(ImeUpdate::Enabled),
+            ImeEvent::Disabled => {
+                self.active = false;
+                out.push(ImeUpdate::Disabled);
+            }
+            ImeEvent::Preedit { text, cursor } => {
+                if text.is_empty() {
+                    // framework: `TriggerImeComposition` sets `ImeActive = false` for empty text, before invoking
+                    self.active = false;
+                    self.pending_empty_preedit = true;
+                } else {
+                    self.active = true;
+                    let (selection_start, selection_length) = match cursor {
+                        Some((start, end)) => {
+                            let start = byte_to_char_index(&text, start);
+                            let end = byte_to_char_index(&text, end);
+                            (start, end.saturating_sub(start))
+                        }
+                        None => (text.chars().count(), 0),
+                    };
+                    out.push(ImeUpdate::Composition { text, selection_start, selection_length });
+                }
+            }
+            ImeEvent::Commit(text) => {
+                // the held-back synthetic empty preedit is dropped: this is a result, not a cancellation
+                self.pending_empty_preedit = false;
+                self.active = false;
+                out.push(ImeUpdate::Result(text));
+            }
+        }
+        out
+    }
+
+    /// Flushes a held-back empty preedit (a cancellation) if one is waiting.
+    pub fn flush(&mut self) -> Vec<ImeUpdate> {
+        if self.pending_empty_preedit {
+            self.pending_empty_preedit = false;
+            vec![ImeUpdate::Composition { text: String::new(), selection_start: 0, selection_length: 0 }]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+fn byte_to_char_index(text: &str, byte: usize) -> usize {
+    let mut byte = byte.min(text.len());
+    while byte > 0 && !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    text[..byte].chars().count()
+}
+
 /// framework: InputState (the mouse and keyboard parts)
 #[derive(Clone, Debug)]
 pub struct InputState {
@@ -369,6 +488,10 @@ pub enum EventKind {
     KeyBindingRelease { action: u32 },
     /// `KeyBindingScrollEvent<T>`
     KeyBindingScroll { action: u32, amount: f32, precise: bool },
+    /// framework: `TextBox`'s IME composition callback (the whole composing text and its selection, in characters)
+    ImeComposition { text: String, selection_start: usize, selection_length: usize },
+    /// framework: `TextBox`'s IME result callback (the confirmed text)
+    ImeResult { text: String },
 }
 
 impl EventKind {
@@ -392,6 +515,8 @@ impl EventKind {
             EventKind::KeyBindingPress { .. } => "KeyBindingPress",
             EventKind::KeyBindingRelease { .. } => "KeyBindingRelease",
             EventKind::KeyBindingScroll { .. } => "KeyBindingScroll",
+            EventKind::ImeComposition { .. } => "ImeComposition",
+            EventKind::ImeResult { .. } => "ImeResult",
         }
     }
 
@@ -409,6 +534,8 @@ impl EventKind {
                 | EventKind::KeyDown { .. }
                 | EventKind::KeyBindingPress { .. }
                 | EventKind::KeyBindingScroll { .. }
+                | EventKind::ImeComposition { .. }
+                | EventKind::ImeResult { .. }
         )
     }
 }
@@ -543,6 +670,8 @@ pub struct InputManager {
     hover_updated: bool,
     sink: Option<Sink>,
     seq: u64,
+    /// framework: the bound `TextInputSource` (one per window in practice)
+    ime_translator: ImeTranslator,
     /// Write the events a handler-less key binding container takes to the sink too (off: only drawables with a handler are traced).
     pub trace_binding_containers: bool,
 }
@@ -576,6 +705,7 @@ impl InputManager {
             hover_updated: false,
             sink: None,
             seq: 0,
+            ime_translator: ImeTranslator::new(),
             trace_binding_containers: false,
         }
     }
@@ -641,6 +771,31 @@ impl InputManager {
     /// `InputManager.ChangeFocus` (used by code outside handlers).
     pub fn change_focus(&mut self, tree: &mut Tree, target: Option<NodeId>) -> bool {
         self.change_focus_inner(tree, target)
+    }
+
+    /// framework: `TextInputSource` events reaching the bound `TextBox`: the updates are offered to the focused
+    /// drawable (the one that activated text input) as `ImeComposition`/`ImeResult` events. Returns whether the
+    /// focused drawable handled any of them. `Enabled`/`Disabled` alone are not offered (the framework has no
+    /// such drawable event; a `Disabled` still flushes a held-back cancellation composition first).
+    pub fn handle_ime(&mut self, tree: &mut Tree, event: ImeEvent) -> bool {
+        let updates = self.ime_translator.push(event);
+        let mut handled = false;
+        for update in updates {
+            let kind = match update {
+                ImeUpdate::Composition { text, selection_start, selection_length } => Some(EventKind::ImeComposition { text, selection_start, selection_length }),
+                ImeUpdate::Result(text) => Some(EventKind::ImeResult { text }),
+                ImeUpdate::Enabled | ImeUpdate::Disabled => None,
+            };
+            if let (Some(kind), Some(focused)) = (kind, self.focused) {
+                handled |= self.trigger(tree, focused, kind);
+            }
+        }
+        handled
+    }
+
+    /// framework: `TextInputSource.ImeActive`
+    pub fn ime_active(&self) -> bool {
+        self.ime_translator.ime_active()
     }
 
     /// True if any key is currently tracked as pressed.
@@ -1507,8 +1662,34 @@ fn trace_of(tree: &Tree, ev: &UiEvent, handled: bool) -> TraceEvent {
             d.push(("amount".into(), f32s(*amount)));
             d.push(("precise".into(), precise.to_string()));
         }
+        EventKind::ImeComposition { text, selection_start, selection_length } => {
+            d.push(("text".into(), json_string(text)));
+            d.push(("selection_start".into(), selection_start.to_string()));
+            d.push(("selection_length".into(), selection_length.to_string()));
+        }
+        EventKind::ImeResult { text } => {
+            d.push(("text".into(), json_string(text)));
+        }
     }
     TraceEvent { kind: "event".into(), target: tree.node(ev.target).name.clone(), node: Some(ev.target), event: ev.kind.name().into(), handled, details: d, time: ev.time, seq: 0, sub: 0 }
+}
+
+fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn name_of(tree: &Tree, n: Option<NodeId>) -> String {

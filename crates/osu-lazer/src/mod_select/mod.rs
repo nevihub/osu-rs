@@ -13,6 +13,7 @@ pub mod footer;
 pub mod layer;
 pub mod model;
 pub mod overlay;
+mod overlay_ime;
 pub mod parts;
 mod preset_column;
 mod preset_tooltip;

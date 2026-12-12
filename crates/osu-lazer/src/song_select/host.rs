@@ -643,6 +643,43 @@ impl SongSelectHost {
         self.screen.type_text(&mut self.tree, s);
     }
 
+    /// One IME event, routed like `type_text` (the focused text box's composition/result callbacks).
+    pub fn ime(&mut self, event: &ImeEvent) {
+        if self.options_open() || self.dialogs.is_visible() {
+            return;
+        }
+        if self.collections_open() {
+            self.collections_dialog.ime(&mut self.tree, event);
+            return;
+        }
+        if self.mods_open() {
+            if let Some(m) = self.mods.as_mut() {
+                m.ime(&mut self.tree, event);
+            }
+            return;
+        }
+        self.screen.ime(&mut self.tree, event);
+    }
+
+    /// Whether a text box has the focus and IME should be allowed on the window (so gameplay keys never open a candidate window).
+    pub fn ime_allowed(&self) -> bool {
+        self.ime_rect().is_some()
+    }
+
+    /// The IME candidate-window rectangle (screen space, logical units) of the focused text box, if any.
+    pub fn ime_rect(&self) -> Option<(Vec2, Vec2)> {
+        if self.options_open() || self.dialogs.is_visible() {
+            return None;
+        }
+        if self.collections_open() {
+            return self.collections_dialog.ime_rect(&self.tree);
+        }
+        if self.mods_open() {
+            return self.mods.as_ref().and_then(|m| m.ime_rect(&self.tree));
+        }
+        self.screen.ime_rect(&self.tree)
+    }
+
     pub fn backspace(&mut self) {
         if self.mods_open() || self.dialogs.is_visible() {
             // the key press `Backspace` reaches the overlay through `key` as well: nothing more to do here

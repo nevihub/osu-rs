@@ -255,6 +255,45 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
+    /// One IME event: to lazer's focused text box (through the song select host), else to the stable search box.
+    /// The loader/results screens have no text box, and the stable main menu none either, so those drop it.
+    pub(super) fn ime_event(&mut self, ime: &winit::event::Ime) {
+        let event = crate::game::ime_event_of(ime);
+        if self.lazer_on() && !self.list.menu.overlay_open() {
+            if let Some(l) = self.lazer.as_mut() {
+                l.host.ime(&event);
+            }
+            return;
+        }
+        if self.list.menu.overlay_open() {
+            return;
+        }
+        // the stable search box only exists on the song select (its last drawn caret rect must not leak IME
+        // onto the loader/results/main screens)
+        if self.screens.screen() != Shown::SongSelect {
+            return;
+        }
+        match &event {
+            osu_ui::ImeEvent::Preedit { text, cursor } => self.dispatch(osu_menu::Event::ImePreedit { text: text.clone(), cursor: *cursor }),
+            osu_ui::ImeEvent::Commit(text) => self.dispatch(osu_menu::Event::ImeCommit(text.clone())),
+            osu_ui::ImeEvent::Disabled => self.dispatch(osu_menu::Event::ImeDisabled),
+            osu_ui::ImeEvent::Enabled => {}
+        }
+    }
+
+    /// The focused text box's IME candidate-window rectangle (view-local pixels), if any: lazer's (through the host),
+    /// else the stable search box's.
+    pub(crate) fn ime_rect(&self) -> Option<(osu_ui::Vec2, osu_ui::Vec2)> {
+        if self.lazer_on() && !self.list.menu.overlay_open() {
+            return self.lazer.as_ref().and_then(|l| l.host.ime_rect());
+        }
+        if self.screens.screen() != Shown::SongSelect {
+            return None;
+        }
+        let (pos, size) = self.list.menu.ime_rect()?;
+        Some((osu_ui::v2(pos[0], pos[1]), osu_ui::v2(size[0], size[1])))
+    }
+
     /// A key press for the stable menu: its keys go as keys, anything typed goes to the search box.
     pub(super) fn stable_key(&mut self, event: &winit::event::KeyEvent) {
         let code = match event.physical_key {

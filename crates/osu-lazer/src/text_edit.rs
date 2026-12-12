@@ -12,8 +12,10 @@
 //! selection, dragging selects (a word at a time after a double-click), a double-click selects the word and a third click
 //! within `DoubleClickTime` selects all.
 //!
-//! shortcut: no IME composition, when the box is used with a composing keyboard (the IME part of the framework's `TextBox`:
-//! `handleImeComposition`/`FinalizeImeComposition` are left out; the mouse handlers' composition finalisation goes with them).
+//! The IME composition is ported too (`handleImeComposition`, `handleImeResult`, `onImeComposition`, `onImeResult`,
+//! `FinalizeImeComposition`, `CancelImeComposition`, `sanitizeComposition`, `matchBeginningEnd`): the composition text sits in
+//! the text at `ime_composition_start` with the IME's selection as the selection, common editing actions are swallowed while
+//! it is active, and the mouse handlers finalize it first. lazer: `OsuTextBox.OnImeComposition`/`OnImeResult` (the sounds).
 
 use crate::clipboard;
 
@@ -160,8 +162,11 @@ impl Feedback {
 /// What a view does after an edit, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
-    /// a character was added at `index` (`AddCharacterToFlow`, then `Show`); `instant`: `FinishTransforms` follows (`Text = ...`)
-    Insert { index: usize, ch: char, instant: bool },
+    /// a character was added at `index` (`AddCharacterToFlow`, then `Show`); `instant`: `FinishTransforms` follows (`Text = ...`);
+    /// `composition`: an IME composition character (its drawable's `Alpha` is set to 0.6 on creation)
+    Insert { index: usize, ch: char, instant: bool, composition: bool },
+    /// `onImeResult`: the composition characters at `index..index + count` fade to full alpha (`FadeTo(1, 200, Easing.Out)`)
+    CompositionFinalized { index: usize, count: usize },
     /// the characters `index..index + chars.len()` were removed (`removeCharacters`: they fall and expire; `instant`: `TextFlow.Clear()`)
     Remove { index: usize, chars: Vec<char>, instant: bool },
     /// `Current.Value = Text` (the end of a text change)
@@ -224,6 +229,12 @@ pub struct TextEdit {
     effects: Vec<Effect>,
     /// `textChanging`
     text_changing: bool,
+    /// framework: `TextBox.imeCompositionStart` (index of the first composition character)
+    ime_composition_start: usize,
+    /// framework: `TextBox.imeCompositionLength` (the count of `imeCompositionDrawables`)
+    ime_composition_length: usize,
+    /// framework: `TextInputSource.ImeActive` (the last composition event was non-empty)
+    ime_source_active: bool,
 }
 
 impl Default for TextEdit {
@@ -250,6 +261,9 @@ impl TextEdit {
             selection_started: false,
             effects: Vec::new(),
             text_changing: false,
+            ime_composition_start: 0,
+            ime_composition_length: 0,
+            ime_source_active: false,
         }
     }
 
@@ -337,6 +351,8 @@ impl TextEdit {
     /// framework: `TextBox.Text = value` (`setText`): replaces the text, the characters appear at once.
     pub fn set_text(&mut self, value: &str) {
         let began = self.begin_text_change();
+        // framework: `setText` finalizes any active composition first (`IsLoaded` is always true here)
+        self.finalize_ime_composition(false);
         if !self.text.is_empty() {
             let chars = std::mem::take(&mut self.text);
             // `TextFlow.Clear()`: the characters go without falling
@@ -364,9 +380,18 @@ impl TextEdit {
         }
     }
 
+    /// framework: `PlatformActionExtensions.IsCommonTextEditingAction` (every action this box handles is one)
+    fn is_common_text_editing_action(_action: PlatformAction) -> bool {
+        true
+    }
+
     /// framework: `TextBox.OnPressed` (the box has the focus). Returns whether the action was handled.
     pub fn on_pressed(&mut self, action: PlatformAction) -> bool {
         use PlatformAction::*;
+        // framework: common editing actions are swallowed while a composition is active (the IME owns them)
+        if Self::is_common_text_editing_action(action) && self.ime_composition_active() {
+            return true;
+        }
         let last = self.bounds();
         match action {
             Cut | Copy => {
@@ -504,6 +529,10 @@ impl TextEdit {
 
     /// framework: `TextBox.moveSelection`
     fn move_selection(&mut self, offset: i64, expand: bool) {
+        // framework: the caret does not move while the IME is composing
+        if self.ime_source_active {
+            return;
+        }
         let (old_start, old_end) = self.bounds();
         if expand {
             self.selection_end = self.clamp_len(self.selection_end as i64 + offset);
@@ -564,8 +593,14 @@ impl TextEdit {
         removed
     }
 
-    /// framework: `TextBox.InsertString`
+    fn can_add_character(&self, c: char) -> bool {
+        // framework: `canAddCharacter` (`CanAddCharacter`, and no control characters)
+        !(c.is_control()) && (self.can_add)(c, self.selection_left())
+    }
+
+    /// framework: `TextBox.InsertString` (finalizes a composition first, then the private `insertString`)
     pub fn insert_string(&mut self, value: &str) {
+        self.finalize_ime_composition(false);
         self.insert_string_inner(value, false);
     }
 
@@ -573,14 +608,23 @@ impl TextEdit {
         if value.is_empty() {
             return;
         }
+        self.insert_chars_inner(&value.chars().collect::<Vec<_>>(), instant, false);
+    }
+
+    /// framework: `TextBox.insertString` with its drawable-creation callback (the composition inserts); returns how
+    /// many characters were actually added.
+    fn insert_chars_inner(&mut self, value: &[char], instant: bool, composition: bool) -> usize {
+        if value.is_empty() {
+            return 0;
+        }
         if self.disabled {
             self.notify_input_error();
-            return;
+            return 0;
         }
         let began = self.begin_text_change();
-        for c in value.chars() {
-            // framework: `canAddCharacter`: the box's filter, and no control characters
-            if !(self.can_add)(c, self.selection_left()) || c.is_control() {
+        let mut added = 0;
+        for &c in value {
+            if !self.can_add_character(c) {
                 self.notify_input_error();
                 continue;
             }
@@ -593,14 +637,16 @@ impl TextEdit {
             }
             let at = self.selection_left();
             self.text.insert(at, c);
-            self.effects.push(Effect::Insert { index: at, ch: c, instant });
+            self.effects.push(Effect::Insert { index: at, ch: c, instant, composition });
             self.selection_start = at + 1;
             self.selection_end = at + 1;
             // framework: typing stops an ongoing drag selection (`insertString`)
             self.ignore_ongoing_drag_selection = true;
             self.invalidate();
+            added += 1;
         }
         self.end_text_change(began);
+        added
     }
 
     /// lazer: `OsuTextBox.NotifyInputError`
@@ -620,6 +666,8 @@ impl TextEdit {
 
     /// framework: `TextBox.Commit` (the focus handling is the view's)
     pub fn commit(&mut self) {
+        // framework: `Commit` finalizes any active composition first
+        self.finalize_ime_composition(false);
         let text = self.text();
         let is_new = text != self.last_commit;
         self.last_commit = text;
@@ -642,6 +690,8 @@ impl TextEdit {
             // framework: `ReadOnly` (our `disabled` is the nearest state the views have)
             return true;
         }
+        // framework: `OnMouseDown` finalizes the composition (a user event)
+        self.finalize_ime_composition(true);
         let last = self.bounds();
         let last_length = self.selection_length();
         if self.last_double_click_time.is_some_and(|t| now - t < DOUBLE_CLICK_TIME) {
@@ -674,7 +724,12 @@ impl TextEdit {
     /// framework: `TextBox.OnDrag`: extend the selection to `index` — a word at a time while a double-click word is held,
     /// a character at a time otherwise. Typing during the drag, and a triple-click in progress, stop it.
     pub fn on_drag(&mut self, index: usize) {
-        if self.disabled || self.ignore_ongoing_drag_selection || self.triple_click_ongoing {
+        if self.disabled {
+            return;
+        }
+        // framework: `OnDrag` finalizes the composition (a user event)
+        self.finalize_ime_composition(true);
+        if self.ignore_ongoing_drag_selection || self.triple_click_ongoing {
             return;
         }
         let last = self.bounds();
@@ -704,6 +759,8 @@ impl TextEdit {
     /// or everything when clipboard export is not allowed, and remember it for the drag that may follow.
     pub fn on_double_click(&mut self, index: usize, now: f64) -> bool {
         self.last_double_click_time = Some(now);
+        // framework: `OnDoubleClick` finalizes the composition (a user event)
+        self.finalize_ime_composition(true);
         if self.text.is_empty() {
             return true;
         }
@@ -728,6 +785,224 @@ impl TextEdit {
     pub fn on_mouse_up(&mut self) {
         self.double_click_word = None;
         self.triple_click_ongoing = false;
+    }
+
+    // ---- IME composition (framework: `TextBox` native text handling) ----
+
+    /// framework: `TextBox.ImeCompositionActive`
+    pub fn ime_composition_active(&self) -> bool {
+        self.ime_source_active || self.ime_composition_length > 0
+    }
+
+    /// framework: `TextInputSource.ImeActive`
+    pub fn ime_source_active(&self) -> bool {
+        self.ime_source_active
+    }
+
+    /// framework: `TextInputSource.ResetIme`
+    pub fn reset_ime(&mut self) {
+        self.ime_source_active = false;
+    }
+
+    /// framework: `TextBox.imeCompositionStart`
+    pub fn ime_composition_start(&self) -> usize {
+        self.ime_composition_start
+    }
+
+    /// framework: `TextBox.imeCompositionLength`
+    pub fn ime_composition_len(&self) -> usize {
+        self.ime_composition_length
+    }
+
+    /// The composition text currently in the box (framework: `Text.Substring(imeCompositionStart, imeCompositionLength)`)
+    pub fn ime_composition_text(&self) -> String {
+        self.text[self.ime_composition_start..self.ime_composition_start + self.ime_composition_length].iter().collect()
+    }
+
+    /// framework: `TextBox.handleImeComposition` (a user event): `TriggerImeComposition` sets `ImeActive` from the text first.
+    pub fn handle_ime_composition(&mut self, composition: &str, selection_start: usize, selection_length: usize) {
+        self.ime_source_active = !composition.is_empty();
+        self.on_ime_composition(composition, selection_start, selection_length, true);
+    }
+
+    /// framework: `TextBox.handleImeResult`: replaces the composition with the result, then finalizes it as successful.
+    pub fn handle_ime_result(&mut self, result: &str) {
+        // framework: `TriggerImeResult` clears `ImeActive`
+        self.ime_source_active = false;
+        self.on_ime_composition(result, result.chars().count(), 0, false);
+        self.on_ime_result(true, true);
+    }
+
+    /// framework: `TextBox.FinalizeImeComposition`
+    pub fn finalize_ime_composition(&mut self, user_event: bool) {
+        if !self.ime_composition_active() {
+            return;
+        }
+        // framework: `textInput.ResetIme()`, then the scheduled `onImeResult` runs at once
+        self.ime_source_active = false;
+        self.on_ime_result(user_event, false);
+    }
+
+    /// framework: `TextBox.CancelImeComposition` (removes the composition from the text)
+    pub fn cancel_ime_composition(&mut self) {
+        if !self.ime_composition_active() {
+            return;
+        }
+        self.ime_source_active = false;
+        self.on_ime_composition("", 0, 0, false);
+    }
+
+    /// framework: `TextBox.onImeComposition`
+    fn on_ime_composition(&mut self, new_composition: &str, new_selection_start: usize, new_selection_length: usize, user_event: bool) {
+        if self.disabled {
+            // don't raise error if the composition text is empty (it can be generated indirectly, eg. an IME reset)
+            if user_event && !new_composition.is_empty() {
+                self.notify_input_error();
+                // framework: reset the IME so it does not falsely report an active composition
+                self.reset_ime();
+            }
+            return;
+        }
+
+        let old_start = self.selection_start;
+        let old_end = self.selection_end;
+        let mut new_composition: Vec<char> = new_composition.chars().collect();
+        let mut new_selection_start = new_selection_start;
+        let mut new_selection_length = new_selection_length;
+
+        if self.ime_composition_length == 0 {
+            // the start of a new composition
+            self.ime_composition_start = self.selection_left();
+            if new_composition.is_empty() {
+                // an empty event when the IME first activates or changes mode: no selection is removed yet
+                // (the framework only updates the IME window position here; the view recomputes it from the selection)
+                self.invalidate();
+                return;
+            }
+            if self.has_selection() {
+                self.remove_selection();
+            }
+        }
+
+        let began = self.begin_text_change();
+
+        if self.sanitize_composition(&mut new_composition, &mut new_selection_start, &mut new_selection_length) {
+            self.notify_input_error();
+        }
+
+        let old_composition: Vec<char> = self.text[self.ime_composition_start..self.ime_composition_start + self.ime_composition_length].to_vec();
+        let (match_beginning, match_end) = match_beginning_end(&old_composition, &new_composition);
+
+        // how many characters have been removed, starting from `matchBeginning`
+        let remove_count = old_composition.len() - match_end - match_beginning;
+        if remove_count > 0 {
+            self.selection_start = self.ime_composition_start + match_beginning;
+            self.selection_end = self.selection_start + remove_count;
+            self.remove_selection();
+            self.ime_composition_length -= remove_count;
+        }
+
+        // how many characters have been added, starting from `matchBeginning`
+        let add_count = new_composition.len() - match_end - match_beginning;
+        if add_count > 0 {
+            let added: Vec<char> = new_composition[match_beginning..match_beginning + add_count].to_vec();
+            // set up selection for `insertString`
+            self.selection_start = self.ime_composition_start + match_beginning;
+            self.selection_end = self.selection_start;
+            let inserted = self.insert_chars_inner(&added, false, true);
+            self.ime_composition_length += inserted;
+        }
+
+        // the selection the IME asked for (a hint to the user; not used in the compositing logic)
+        self.selection_start = self.ime_composition_start + new_selection_start;
+        self.selection_end = self.selection_start + new_selection_length;
+
+        if user_event {
+            let moved = old_start != self.selection_start || old_end != self.selection_end;
+            self.on_ime_composition_sound(&new_composition.iter().collect::<String>(), remove_count, add_count, moved);
+        }
+
+        self.end_text_change(began);
+        self.invalidate();
+    }
+
+    /// framework: `TextBox.onImeResult`
+    fn on_ime_result(&mut self, user_event: bool, successful: bool) {
+        if self.disabled && user_event {
+            self.notify_input_error();
+            // framework: no return here, so a composition is still finalized when the box was disabled
+        }
+        if self.ime_composition_length > 0 {
+            self.effects.push(Effect::CompositionFinalized { index: self.ime_composition_start, count: self.ime_composition_length });
+            // move the cursor to the end of the finalized composition
+            self.selection_start = self.ime_composition_start + self.ime_composition_length;
+            self.selection_end = self.selection_start;
+            if user_event {
+                // lazer: `OsuTextBox.OnImeResult` (both the successful and the premature branch play TextConfirm)
+                let _ = successful;
+                self.feedback(Feedback::TextConfirm);
+            }
+        }
+        self.ime_composition_length = 0;
+        self.invalidate();
+    }
+
+    /// framework: `TextBox.sanitizeComposition`
+    fn sanitize_composition(&mut self, composition: &mut Vec<char>, selection_start: &mut usize, selection_length: &mut usize) -> bool {
+        let mut sanitized = false;
+        let mut index = 0;
+        while index < composition.len() {
+            if !self.can_add_character(composition[index]) {
+                composition.remove(index);
+                sanitized = true;
+                if index < *selection_start {
+                    *selection_start -= 1;
+                } else if index < *selection_start + *selection_length {
+                    *selection_length -= 1;
+                }
+                // do not advance: the next character moved into this index
+            } else {
+                index += 1;
+            }
+        }
+
+        // trim the composition if it goes beyond the length limit
+        let length_without_composition = self.text.len() - self.ime_composition_length;
+        if length_without_composition + composition.len() > self.length_limit {
+            // shortcut: `length_limit - length_without_composition` cannot go negative here (`LengthLimit` is at least
+            // the text without composition in every box); saturating keeps a lowered limit from panicking.
+            composition.truncate(self.length_limit.saturating_sub(length_without_composition));
+            sanitized = true;
+        }
+
+        // keep the selection within bounds
+        if *selection_start > composition.len() {
+            *selection_start = composition.len();
+            sanitized = true;
+        }
+        if *selection_start + *selection_length > composition.len() {
+            *selection_length = composition.len() - *selection_start;
+            sanitized = true;
+        }
+        sanitized
+    }
+
+    /// lazer: `OsuTextBox.OnImeComposition` (the sounds)
+    fn on_ime_composition_sound(&mut self, new_composition: &str, removed: usize, added: usize, caret_moved: bool) {
+        if new_composition.is_empty() {
+            // 0 removed: nothing changed, no sample; otherwise the composition ended (backspace or cancel)
+            if removed > 0 {
+                self.feedback(Feedback::TextRemove);
+            }
+            return;
+        }
+        if added > 0 {
+            self.feedback(Feedback::TextAdd);
+        } else if removed > 0 {
+            self.feedback(Feedback::TextRemove);
+        } else if caret_moved {
+            self.feedback(Feedback::CaretMove);
+        }
     }
 
     /// framework: `TextBox.onTextSelectionChanged` with lazer's `OsuTextBox` sounds.
@@ -764,6 +1039,29 @@ impl TextEdit {
             self.selection_started = false;
         }
     }
+}
+
+/// framework: `TextBox.matchBeginningEnd`: how many characters match from the beginning and from the end
+/// (characters matched from the beginning will not match from the end).
+fn match_beginning_end(a: &[char], b: &[char]) -> (usize, usize) {
+    let min_length = a.len().min(b.len());
+    let mut match_beginning = 0;
+    for i in 0..min_length {
+        if a[i] == b[i] {
+            match_beginning = i + 1;
+        } else {
+            break;
+        }
+    }
+    let mut match_end = 0;
+    for i in 1..=(min_length - match_beginning) {
+        if a[a.len() - i] == b[b.len() - i] {
+            match_end = i;
+        } else {
+            break;
+        }
+    }
+    (match_beginning, match_end)
 }
 
 /// framework: `TextBox.findSeparatorIndex`: from `pos` towards `direction`, the first character whose
@@ -1102,5 +1400,212 @@ mod tests {
         t.on_text_input("abc");
         assert_eq!(t.text(), "ab");
         assert!(t.take_effects().contains(&Effect::InputError));
+    }
+
+    // IME composition tests: STRONG (read from the framework source and its TestSceneTextBoxEvents; no oracle
+    // capture yet — a `framework-fixtures` text-box fixture driven with TriggerImeComposition/TriggerImeResult
+    // would make these PROVEN).
+
+    #[test]
+    fn ime_composition_step_by_step_then_commit() {
+        // composing "にほんご" the way Windows IME reports it: a changing preedit and cursor range per keystroke
+        let mut t = TextEdit::new();
+        t.handle_ime_composition("にほ", 2, 0);
+        assert_eq!(t.text(), "にほ");
+        assert_eq!(t.ime_composition_text(), "にほ");
+        assert!(t.ime_composition_active() && t.ime_source_active());
+        assert_eq!(kinds(&mut t), vec![Feedback::TextAdd]);
+        t.handle_ime_composition("にほん", 3, 0);
+        assert_eq!(t.text(), "にほん");
+        assert_eq!(kinds(&mut t), vec![Feedback::TextAdd]);
+        t.handle_ime_composition("にほんご", 4, 0);
+        assert_eq!((t.ime_composition_start(), t.ime_composition_len()), (0, 4));
+        // the IME selection is the hint the IME gave (here: caret at the end, nothing selected)
+        assert_eq!((t.selection_start(), t.selection_end()), (4, 4));
+        t.take_effects();
+        // confirming: the result replaces the composition and finalizes it (caret after it, TextConfirm)
+        t.handle_ime_result("にほんご");
+        assert_eq!(t.text(), "にほんご");
+        assert!(!t.ime_composition_active());
+        assert_eq!((t.selection_start(), t.selection_end()), (4, 4));
+        assert_eq!(kinds(&mut t), vec![Feedback::TextConfirm]);
+        // plain typing works again from there
+        t.on_text_input("!");
+        assert_eq!(t.text(), "にほんご!");
+    }
+
+    #[test]
+    fn ime_composition_changes_only_the_changed_part() {
+        // the candidate replaces the middle: matching head and tail stay, only the middle is removed and added
+        let mut t = typed("ab");
+        t.handle_ime_composition("にほん", 3, 0);
+        t.take_effects();
+        t.handle_ime_composition("に日本語ん", 5, 0);
+        assert_eq!(t.text(), "abに日本語ん");
+        assert_eq!(t.ime_composition_text(), "に日本語ん");
+        t.take_effects();
+        // a caret move inside the composition (left arrow in the IME) only moves the IME selection
+        t.handle_ime_composition("に日本語ん", 2, 0);
+        assert_eq!((t.selection_start(), t.selection_end()), (4, 4));
+        assert_eq!(kinds(&mut t), vec![Feedback::CaretMove]);
+        // backspace inside the composition removes a composition character, with the TextRemove sample
+        t.handle_ime_composition("に日本ん", 2, 0);
+        assert_eq!(t.text(), "abに日本ん");
+        assert_eq!(kinds(&mut t), vec![Feedback::TextRemove]);
+    }
+
+    #[test]
+    fn ime_composition_cancelled_by_empty_preedit() {
+        // Escape in the IME cancels: an empty preedit removes the composition, focus and plain text survive
+        let mut t = typed("x");
+        t.handle_ime_composition("にほ", 2, 0);
+        t.take_effects();
+        t.handle_ime_composition("", 0, 0);
+        assert_eq!(t.text(), "x");
+        assert!(!t.ime_composition_active());
+        assert_eq!((t.selection_start(), t.selection_end()), (1, 1));
+        assert_eq!(kinds(&mut t), vec![Feedback::TextRemove]);
+        t.on_text_input("W");
+        assert_eq!(t.text(), "xW");
+        // CancelImeComposition (no user event) removes silently
+        t.handle_ime_composition("にほ", 2, 0);
+        t.take_effects();
+        t.cancel_ime_composition();
+        assert_eq!(t.text(), "xW");
+        assert!(kinds(&mut t).is_empty());
+    }
+
+    #[test]
+    fn ime_starting_removes_the_selection() {
+        // framework TestStartingCompositionRemovesSelection: no TextRemove sample for the removed selection
+        let mut t = typed("default");
+        t.on_key(EditKey::A, CTRL);
+        t.take_effects();
+        t.handle_ime_composition("にほんご", 4, 0);
+        assert_eq!(t.text(), "にほんご");
+        assert!(!kinds(&mut t).contains(&Feedback::TextRemove));
+    }
+
+    #[test]
+    fn ime_empty_preedit_at_start_removes_nothing() {
+        // an empty preedit before any text (IME activation/mode change) must not remove the selection
+        let mut t = typed("abc");
+        t.on_key(EditKey::A, CTRL);
+        t.take_effects();
+        t.handle_ime_composition("", 0, 0);
+        assert_eq!(t.text(), "abc");
+        assert_eq!(t.selected_text(), "abc");
+        assert!(!t.ime_composition_active());
+        assert!(t.take_effects().iter().all(|e| !matches!(e, Effect::Feedback { .. })));
+    }
+
+    #[test]
+    fn ime_common_actions_are_swallowed_while_composing() {
+        let mut t = typed("ab");
+        t.handle_ime_composition("に", 1, 0);
+        t.take_effects();
+        // left, backspace, select-all and paste are the IME's while composing: handled, but nothing happens
+        assert!(t.on_key(EditKey::Left, NONE));
+        assert!(t.on_key(EditKey::BackSpace, NONE));
+        assert!(t.on_key(EditKey::A, CTRL));
+        assert_eq!(t.text(), "abに");
+        assert_eq!((t.selection_start(), t.selection_end()), (3, 3));
+        assert!(t.take_effects().iter().all(|e| !matches!(e, Effect::Feedback { .. })));
+    }
+
+    #[test]
+    fn ime_finalize_by_click_keeps_the_composition_text() {
+        let mut t = typed("ab");
+        t.handle_ime_composition("にほ", 2, 0);
+        t.take_effects();
+        // a mouse down finalizes (user event: TextConfirm) and then places the caret where clicked
+        t.on_mouse_down(1, false, 1000.0);
+        assert_eq!(t.text(), "abにほ");
+        assert!(!t.ime_composition_active());
+        assert_eq!((t.selection_start(), t.selection_end()), (1, 1));
+        assert_eq!(kinds(&mut t), vec![Feedback::TextConfirm]);
+    }
+
+    #[test]
+    fn ime_focus_loss_finalizes_without_a_sample() {
+        // framework OnFocusLost: FinalizeImeComposition(false) — the text stays, no sound
+        let mut t = TextEdit::new();
+        t.handle_ime_composition("にほ", 2, 0);
+        t.take_effects();
+        t.finalize_ime_composition(false);
+        assert_eq!(t.text(), "にほ");
+        assert_eq!((t.selection_start(), t.selection_end()), (2, 2));
+        assert!(t.take_effects().iter().all(|e| !matches!(e, Effect::Feedback { .. })));
+        // finalizing with nothing active is a no-op
+        t.finalize_ime_composition(true);
+        assert!(t.take_effects().is_empty());
+    }
+
+    #[test]
+    fn ime_invalid_selection_is_clamped_with_input_error() {
+        // framework TestInvalidCompositionInvokesInputError
+        let mut t = TextEdit::new();
+        t.handle_ime_composition("abcd", 5, 0);
+        assert_eq!(t.text(), "abcd");
+        assert_eq!((t.selection_start(), t.selection_end()), (4, 4));
+        assert!(t.take_effects().contains(&Effect::InputError));
+        t.handle_ime_composition("abcd", 3, 2);
+        assert_eq!((t.selection_start(), t.selection_end()), (3, 4));
+        assert!(t.take_effects().contains(&Effect::InputError));
+    }
+
+    #[test]
+    fn ime_invalid_characters_are_removed_from_the_composition() {
+        let mut t = TextEdit::new();
+        t.handle_ime_composition("12\t34", 5, 0);
+        assert_eq!(t.text(), "1234");
+        assert_eq!(t.ime_composition_text(), "1234");
+        assert!(t.take_effects().contains(&Effect::InputError));
+    }
+
+    #[test]
+    fn ime_length_limit_truncates_the_composition() {
+        // framework TestLengthLimitTruncatesComposition
+        let mut t = typed("default").with_length_limit(7 + 4 - 1);
+        t.handle_ime_composition("にほんご", 4, 0);
+        assert_eq!(t.text(), "defaultにほん");
+        assert_eq!(t.ime_composition_len(), 3);
+        assert!(t.take_effects().contains(&Effect::InputError));
+    }
+
+    #[test]
+    fn ime_setting_text_finalizes_the_composition() {
+        let mut t = TextEdit::new();
+        t.handle_ime_composition("にほ", 2, 0);
+        t.take_effects();
+        t.set_text("some new text");
+        assert_eq!(t.text(), "some new text");
+        assert!(!t.ime_composition_active());
+    }
+
+    #[test]
+    fn ime_disabled_box_rejects_the_composition() {
+        // framework TestDisablingCurrentStopsComposition: finalize(false) on disable keeps the text;
+        // a later user composition is an input error and resets the IME
+        let mut t = TextEdit::new();
+        t.handle_ime_composition("にほ", 2, 0);
+        t.disabled = true;
+        t.finalize_ime_composition(false);
+        assert_eq!(t.text(), "にほ");
+        t.take_effects();
+        t.handle_ime_composition("にほん", 3, 0);
+        assert_eq!(t.text(), "にほ");
+        assert!(!t.ime_source_active());
+        assert!(t.take_effects().contains(&Effect::InputError));
+    }
+
+    #[test]
+    fn ime_result_without_a_composition_inserts_the_result() {
+        // a commit with no preedit (some IMEs): the result is inserted and confirmed
+        let mut t = typed("ab");
+        t.handle_ime_result("にほ");
+        assert_eq!(t.text(), "abにほ");
+        assert_eq!((t.selection_start(), t.selection_end()), (4, 4));
+        assert_eq!(kinds(&mut t), vec![Feedback::TextConfirm]);
     }
 }

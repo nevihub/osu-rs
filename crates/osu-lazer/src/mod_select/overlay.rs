@@ -64,7 +64,7 @@ pub enum ModSelectEvent {
 }
 
 #[derive(Clone)]
-enum PresetPopover {
+pub(crate) enum PresetPopover {
     Add(Rc<AddPresetUi>),
     Edit(Rc<EditPresetUi>),
 }
@@ -226,7 +226,7 @@ struct Section {
 }
 
 /// `ModCustomisationPanel` with its header.
-struct Customisation {
+pub(crate) struct Customisation {
     root: NodeId,
     content: NodeId,
     scroll: Scroll,
@@ -251,7 +251,7 @@ struct Customisation {
     /// a click on the blocking layer (`ModCustomisationPanel.OnClick`)
     collapse_request: Rc<Cell<bool>>,
     /// The seed box that has the keyboard (`SettingsNumberBox`), if any.
-    seed_focus: Rc<RefCell<Option<Rc<SeedBox>>>>,
+    pub(crate) seed_focus: Rc<RefCell<Option<Rc<SeedBox>>>>,
 }
 
 /// lazer: `ModSelectHotkeyStyle` (`OsuSetting.ModSelectHotkeyStyle`, default `Sequential`).
@@ -277,7 +277,7 @@ pub struct ModSelect {
     header: NodeId,
     above: NodeId,
     close: IconButton,
-    custom: Customisation,
+    pub(crate) custom: Customisation,
     /// `ModSpeedHotkeyHandler`
     pub hotkeys: NodeId,
     key_events: Rc<RefCell<Vec<ModSelectEvent>>>,
@@ -300,7 +300,7 @@ pub struct ModSelect {
     /// the `PopoverContainer` of the main area (`ModSelectOverlay`'s own), its content and its dismiss layer: what `popovers` is made of
     popover_nodes: (NodeId, NodeId, NodeId),
     /// the open `AddPresetPopover` or `EditPresetPopover`
-    preset_popover: Option<PresetPopover>,
+    pub(crate) preset_popover: Option<PresetPopover>,
     /// Enter in the popover (the create/save happens in the next `update`, where the input manager is at hand)
     pending_preset_submit: bool,
     /// the modifier keys held (`InputState.Keyboard.Keys`)
@@ -1583,6 +1583,16 @@ impl SeedBox {
         self.view.borrow_mut().insert(tree, s, to);
     }
 
+    /// One IME event for the number box (its filter sanitizes the composition like any other text).
+    pub(crate) fn ime(&self, tree: &mut Tree, event: &ImeEvent, to: &mut dyn Reporter) {
+        self.view.borrow_mut().ime(tree, event, to);
+    }
+
+    /// The IME candidate-window rectangle of the number box, if it has the focus.
+    pub(crate) fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        self.view.borrow().ime_rect(tree)
+    }
+
     /// A `PlatformAction` key (arrows, Home, End, Delete, Backspace, Ctrl+A/C/V/X). Returns whether it was handled.
     fn edit_key(&self, tree: &mut Tree, key: EditKey, mods: KeyMods, to: &mut dyn Reporter) -> bool {
         self.view.borrow_mut().edit_key(tree, key, mods, to).0
@@ -1798,7 +1808,7 @@ fn is_text_key(key: Key) -> bool {
 
 impl ModSelect {
     /// `SearchTextBox.Current.BindValueChanged`: every column filters by the new term, then, with the focus, the preselection follows.
-    fn apply_search_term(&mut self, tree: &mut Tree) {
+    pub(crate) fn apply_search_term(&mut self, tree: &mut Tree) {
         let term = self.search.text().to_string();
         let terms: Vec<&str> = term.split(' ').filter(|t| !t.is_empty()).collect();
         if let Some(col) = self.preset.as_mut() {
@@ -1945,7 +1955,7 @@ impl ModSelect {
     }
 
     /// The dropdown whose menu is open (`Dropdown` takes the keys while its search bar has the focus).
-    fn open_dropdown(&self) -> Option<Rc<OsuDropdown>> {
+    pub(crate) fn open_dropdown(&self) -> Option<Rc<OsuDropdown>> {
         self.custom.sections.iter().flat_map(|s| s.controls.iter()).find_map(|c| match c {
             Control::Dropdown(d, _) if d.is_open() => Some(d.clone()),
             _ => None,

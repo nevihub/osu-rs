@@ -201,6 +201,17 @@ fn pick_exclusive(modes: &[([u32; 2], u32, u16)], size: [u32; 2]) -> Option<usiz
     modes.iter().enumerate().filter(|(_, (s, _, _))| *s == size).max_by_key(|(_, (_, hz, b))| (*hz, *b)).map(|(i, _)| i)
 }
 
+/// One winit IME event in this app's words (framework: `SDLWindowTextInput`'s platform callbacks).
+pub(crate) fn ime_event_of(ime: &winit::event::Ime) -> osu_ui::ImeEvent {
+    use winit::event::Ime;
+    match ime {
+        Ime::Enabled => osu_ui::ImeEvent::Enabled,
+        Ime::Disabled => osu_ui::ImeEvent::Disabled,
+        Ime::Preedit(text, cursor) => osu_ui::ImeEvent::Preedit { text: text.clone(), cursor: *cursor },
+        Ime::Commit(text) => osu_ui::ImeEvent::Commit(text.clone()),
+    }
+}
+
 /// Whether the panel's change from `old` to `new` needs the window to switch mode.
 fn display_changed(old: &Settings, new: &Settings) -> bool {
     old.display != new.display || old.fullscreen_size != new.fullscreen_size
@@ -592,6 +603,54 @@ impl Game<'_, '_> {
         }
     }
 
+    /// Keeps the window's IME allowed exactly while a text box has the focus (framework: `TextInputSource` activation
+    /// on focus, deactivation on focus loss), with the candidate window at the box's caret/selection rectangle
+    /// (`updateImeWindowPosition`). Listing and settings draw in window pixels; the menu screens draw inside the
+    /// view rectangle, so their rectangle gains the view's origin. Called once per redraw; winit is only told again
+    /// when something actually changed.
+    fn sync_ime(&self) {
+        type ImeSyncKey = (bool, i32, i32, u32, u32);
+        thread_local! {
+            static LAST: std::cell::Cell<Option<ImeSyncKey>> = const { std::cell::Cell::new(None) };
+        }
+        let Some(w) = &self.window else { return };
+        let mut rect: Option<(osu_ui::Vec2, osu_ui::Vec2)> = None;
+        let mut in_view = false;
+        if crate::lazer_listing::is_open() {
+            rect = crate::lazer_listing::ime_rect();
+        } else if crate::lazer_settings::is_open() {
+            rect = crate::lazer_settings::ime_rect();
+        } else if hub::with(|h| h.options.is_open()) {
+            rect = hub::with(|h| h.options.ime_rect());
+        } else if let Some(m) = &self.menu {
+            rect = m.ime_rect();
+            in_view = rect.is_some();
+        }
+        let allowed = rect.is_some();
+        let (mut px, mut py, mut pw, mut ph) = (0i32, 0i32, 0u32, 0u32);
+        if let Some((pos, size)) = rect {
+            let (ox, oy) = if in_view {
+                osu_render::view_state().view.map_or((0.0, 0.0), |v| (v[0], v[1]))
+            } else {
+                (0.0, 0.0)
+            };
+            px = (pos.x + ox).round() as i32;
+            py = (pos.y + oy).round() as i32;
+            pw = size.x.max(0.0).round() as u32;
+            ph = size.y.max(0.0).round() as u32;
+        }
+        let key = (allowed, px, py, pw, ph);
+        if LAST.with(|l| l.get()) == Some(key) {
+            return;
+        }
+        LAST.with(|l| l.set(Some(key)));
+        w.set_ime_allowed(allowed);
+        if allowed {
+            w.set_ime_purpose(winit::window::ImePurpose::Normal);
+            w.set_ime_cursor_area(winit::dpi::PhysicalPosition::new(px, py), winit::dpi::PhysicalSize::new(pw, ph));
+        }
+    }
+
     fn hub_event(&mut self, event: &WindowEvent) -> bool {
         // the real left-button state, recorded before any overlay can capture the press or the release:
         // a dialog hold in another tree (Maintenance's, song select's) aborts against this, because its
@@ -621,6 +680,17 @@ impl Game<'_, '_> {
         }
         // lazer's toolbar sits above the settings overlay: its bar takes the presses over it
         if crate::lazer_toolbar::route(event) {
+            return true;
+        }
+        // the stable options overlay's search box: IME is allowed while it is open (sync_ime), and a commit enters
+        // its text; the composition itself is not shown there (shortcut: stable options has no composition drawing,
+        // upgrade when its paint grows one)
+        if let WindowEvent::Ime(ime) = event
+            && hub::with(|h| h.options.is_open())
+        {
+            if let winit::event::Ime::Commit(text) = ime {
+                hub::with(|h| h.options.ime_commit(text));
+            }
             return true;
         }
         // lazer's notification panel (Ctrl+N): shown, it blocks the keys and the mouse below the toolbar, and a click outside closes it
@@ -1618,6 +1688,7 @@ impl ApplicationHandler for Game<'_, '_> {
         {
             let s = w.inner_size();
             crate::scaling::update((s.width, s.height));
+            self.sync_ime();
         }
         // `ExcludeOverlays`: the overlays see the pointer in window pixels, the screens in their rectangle
         let raw = if crate::scaling::overlays_unscaled() { crate::scaling::copy_pointer(&event) } else { None };

@@ -111,3 +111,97 @@ fn the_sink_sees_events_and_what_a_screen_reports() {
     drop(names);
     manager.report(&tree, Some(b), "sample", "Hover", &[]);
 }
+
+// IME translation (STRONG: ported from framework `TextInputSource`/`SDLWindowTextInput` behaviour against winit's
+// documented event sequences; the winit bytecursor and synthetic-empty-preedit rules are winit 0.30's contract).
+
+#[test]
+fn ime_translator_turns_winit_preedits_into_framework_compositions() {
+    let mut t = ImeTranslator::new();
+    assert_eq!(t.push(ImeEvent::Enabled), vec![ImeUpdate::Enabled]);
+    assert!(!t.ime_active());
+    // byte cursor (6, 9) into "にほんご" (3 bytes a character) is character selection (2, 3)
+    assert_eq!(
+        t.push(ImeEvent::Preedit { text: "にほんご".into(), cursor: Some((6, 9)) }),
+        vec![ImeUpdate::Composition { text: "にほんご".into(), selection_start: 2, selection_length: 1 }]
+    );
+    assert!(t.ime_active());
+    // no cursor range: the caret is at the end
+    assert_eq!(
+        t.push(ImeEvent::Preedit { text: "にほ".into(), cursor: None }),
+        vec![ImeUpdate::Composition { text: "にほ".into(), selection_start: 2, selection_length: 0 }]
+    );
+}
+
+#[test]
+fn ime_translator_drops_the_synthetic_empty_preedit_before_a_commit() {
+    let mut t = ImeTranslator::new();
+    let _ = t.push(ImeEvent::Preedit { text: "にほ".into(), cursor: Some((6, 6)) });
+    // winit clears the preedit right before the commit: held back, then dropped by the commit
+    assert!(t.push(ImeEvent::Preedit { text: String::new(), cursor: None }).is_empty());
+    assert_eq!(t.push(ImeEvent::Commit("にほ".into())), vec![ImeUpdate::Result("にほ".into())]);
+    assert!(!t.ime_active());
+    assert_eq!(t.push(ImeEvent::Disabled), vec![ImeUpdate::Disabled]);
+}
+
+#[test]
+fn ime_translator_flushes_an_empty_preedit_as_a_cancellation() {
+    let mut t = ImeTranslator::new();
+    let _ = t.push(ImeEvent::Preedit { text: "にほ".into(), cursor: Some((6, 6)) });
+    assert!(t.push(ImeEvent::Preedit { text: String::new(), cursor: None }).is_empty());
+    // anything but a commit makes the held empty preedit a cancellation composition
+    assert_eq!(
+        t.push(ImeEvent::Disabled),
+        vec![
+            ImeUpdate::Composition { text: String::new(), selection_start: 0, selection_length: 0 },
+            ImeUpdate::Disabled
+        ]
+    );
+    // and a fresh preedit flushes it the same way
+    let _ = t.push(ImeEvent::Preedit { text: "あ".into(), cursor: Some((3, 3)) });
+    assert!(t.push(ImeEvent::Preedit { text: String::new(), cursor: None }).is_empty());
+    assert_eq!(
+        t.push(ImeEvent::Preedit { text: "い".into(), cursor: Some((3, 3)) }),
+        vec![
+            ImeUpdate::Composition { text: String::new(), selection_start: 0, selection_length: 0 },
+            ImeUpdate::Composition { text: "い".into(), selection_start: 1, selection_length: 0 },
+        ]
+    );
+}
+
+#[test]
+fn ime_events_reach_the_focused_drawable_through_the_input_manager() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(200.0, 200.0));
+    let b = tree.add(root, Kind::Box);
+    tree.set_name(b, "box");
+    tree.set_input(b, InputProps { accepts_focus: true, ..InputProps::DEFAULT });
+
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let mut manager = InputManager::new();
+    let log = seen.clone();
+    manager.set_handler(
+        b,
+        Box::new(move |_tree, _ctx, ev| {
+            log.borrow_mut().push(match &ev.kind {
+                EventKind::ImeComposition { text, selection_start, selection_length } => format!("composition:{text}:{selection_start}:{selection_length}"),
+                EventKind::ImeResult { text } => format!("result:{text}"),
+                other => format!("other:{}", other.name()),
+            });
+            true
+        }),
+    );
+    tree.update();
+    assert!(manager.change_focus(&mut tree, Some(b)));
+    seen.borrow_mut().clear();
+
+    assert!(manager.handle_ime(&mut tree, ImeEvent::Preedit { text: "に".into(), cursor: Some((3, 3)) }));
+    assert!(manager.ime_active());
+    // the synthetic empty preedit is held back (nothing offered yet)
+    assert!(!manager.handle_ime(&mut tree, ImeEvent::Preedit { text: String::new(), cursor: None }));
+    assert!(manager.handle_ime(&mut tree, ImeEvent::Commit("に".into())));
+    assert!(!manager.ime_active());
+
+    assert_eq!(seen.borrow().as_slice(), ["composition:に:1:0", "result:に"]);
+}

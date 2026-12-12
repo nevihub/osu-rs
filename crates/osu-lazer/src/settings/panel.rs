@@ -627,6 +627,21 @@ impl SettingsPanel {
         }
     }
 
+    /// One IME event for the search box.
+    pub fn ime(&mut self, tree: &mut Tree, event: &ImeEvent) {
+        self.search.view.borrow_mut().set_clock(self.now);
+        let before = self.search.view.borrow().text().to_string();
+        self.search.view.borrow_mut().ime(tree, event, &mut self.search_pending);
+        if self.search.view.borrow().text() != before {
+            self.apply_search(tree);
+        }
+    }
+
+    /// The IME candidate-window rectangle of the search box, if it has the focus.
+    pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        self.search.view.borrow().ime_rect(tree)
+    }
+
     pub fn backspace(&mut self, tree: &mut Tree) {
         self.search.view.borrow_mut().set_clock(self.now);
         let (_, changed) = self.search.view.borrow_mut().edit_key(tree, EditKey::BackSpace, KeyMods::default(), &mut self.search_pending);

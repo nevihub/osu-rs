@@ -60,13 +60,13 @@ struct PresetFields {
 }
 
 /// `AddPresetPopover`'s parts and state.
-pub(super) struct AddPresetUi {
+pub(crate) struct AddPresetUi {
     fields: PresetFields,
     create_btn: ShearedButton,
 }
 
 /// `EditPresetPopover`'s parts and state.
-pub(super) struct EditPresetUi {
+pub(crate) struct EditPresetUi {
     fields: PresetFields,
     scroll: RefCell<Scroll>,
     scroll_content: NodeId,
@@ -266,6 +266,16 @@ impl PresetFields {
         self.fields[self.focused.get()].view.borrow_mut().insert(tree, s, to);
     }
 
+    /// One IME event for the focused field.
+    fn ime(&self, tree: &mut Tree, event: &ImeEvent, to: &mut dyn Reporter) {
+        self.fields[self.focused.get()].view.borrow_mut().ime(tree, event, to);
+    }
+
+    /// The IME candidate-window rectangle of the focused field.
+    fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        self.fields[self.focused.get()].view.borrow().ime_rect(tree)
+    }
+
     fn key_down(&self, tree: &mut Tree, key: Option<Key>, edit: Option<EditKey>, mods: KeyMods, to: &mut dyn Reporter) -> PopoverKey {
         match key {
             Some(Key::ESCAPE) => return PopoverKey::Close,
@@ -378,6 +388,16 @@ impl AddPresetUi {
     /// `TextBox.OnTextInput` of the focused box.
     pub(super) fn type_text(&self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) {
         self.fields.type_text(tree, s, to);
+    }
+
+    /// One IME event for the focused box.
+    pub(super) fn ime(&self, tree: &mut Tree, event: &ImeEvent, to: &mut dyn Reporter) {
+        self.fields.ime(tree, event, to);
+    }
+
+    /// The IME candidate-window rectangle of the focused box.
+    pub(super) fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        self.fields.ime_rect(tree)
     }
 
     /// One key: Tab (`TabbableContentContainer`), Enter (`GlobalAction.Select`: `createButton.TriggerClick()`), Escape, and the text editing keys.
@@ -493,6 +513,16 @@ impl EditPresetUi {
 
     pub(super) fn type_text(&self, tree: &mut Tree, s: &str, to: &mut dyn Reporter) {
         self.fields.type_text(tree, s, to);
+    }
+
+    /// One IME event for the focused box.
+    pub(super) fn ime(&self, tree: &mut Tree, event: &ImeEvent, to: &mut dyn Reporter) {
+        self.fields.ime(tree, event, to);
+    }
+
+    /// The IME candidate-window rectangle of the focused box.
+    pub(super) fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        self.fields.ime_rect(tree)
     }
 
     pub(super) fn key_down(&self, tree: &mut Tree, key: Option<Key>, edit: Option<EditKey>, mods: KeyMods, to: &mut dyn Reporter) -> PopoverKey {

@@ -499,6 +499,21 @@ impl BeatmapListingOverlay {
         }
     }
 
+    /// One IME event for the search box (`FocusedTextBox`'s composition/result callbacks).
+    pub fn ime(&mut self, tree: &mut Tree, event: &ImeEvent) {
+        self.search.set_clock(self.now);
+        let before = self.search.text().to_string();
+        self.search.ime(tree, event, &mut self.search_pending);
+        if self.search.text() != before {
+            self.text_changed(tree);
+        }
+    }
+
+    /// The IME candidate-window rectangle of the search box, if it has the focus.
+    pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
+        if self.shown { self.search.ime_rect(tree) } else { None }
+    }
+
     pub fn backspace(&mut self, tree: &mut Tree) {
         self.search.set_clock(self.now);
         let (_, changed) = self.search.edit_key(tree, EditKey::BackSpace, KeyMods::default(), &mut self.search_pending);
