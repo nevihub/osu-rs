@@ -1402,9 +1402,8 @@ mod tests {
         assert!(t.take_effects().contains(&Effect::InputError));
     }
 
-    // IME composition tests: STRONG (read from the framework source and its TestSceneTextBoxEvents; no oracle
-    // capture yet — a `framework-fixtures` text-box fixture driven with TriggerImeComposition/TriggerImeResult
-    // would make these PROVEN).
+    // IME composition tests: STRONG (read from the framework source and its TestSceneTextBoxEvents). The view-level
+    // behaviour is PROVEN against lazer's own search box by `text_box_ime_oracle` (reference/golden/text-box-ime).
 
     #[test]
     fn ime_composition_step_by_step_then_commit() {

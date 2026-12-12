@@ -1,0 +1,357 @@
+{
+ "schema": 1,
+ "note": "the song select search box IME composition (target song-select, one set, 1920x1080; the box has the focus): S1 compose ni-ho-n-go one kana at a time then with the IME selection over the last two, result converts to kanji; S2 a candidate that changes only the middle; S3 composition starting over a select-all; S4 cancel by an empty composition; S5 Left, Backspace and Ctrl+A while composing (the IME owns them) and the same keys after the result; S6 a click inside the box mid-composition (x 1058 is in the right half of the second kana, centres 1033.8/1053.2/1073.0 from a scout capture, so the caret lands at 2); S7 a click outside the box mid-composition (focus loss); S8 a result with no composition before it; S9 a composition into the box at its 1000 length limit. Between sequences Ctrl+A + Backspace empties the box. Snapshots follow every step (see the capture command in crates/osu-lazer/tests/it/text_box_ime_oracle.rs).",
+ "events": [
+  {
+   "t": 1200,
+   "type": "ime_composition",
+   "text": "に",
+   "sel_start": 1,
+   "sel_length": 0
+  },
+  {
+   "t": 1600,
+   "type": "ime_composition",
+   "text": "にほ",
+   "sel_start": 2,
+   "sel_length": 0
+  },
+  {
+   "t": 2000,
+   "type": "ime_composition",
+   "text": "にほんご",
+   "sel_start": 2,
+   "sel_length": 2
+  },
+  {
+   "t": 2400,
+   "type": "ime_result",
+   "text": "日本語"
+  },
+  {
+   "t": 2900,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 3000,
+   "type": "key",
+   "key": "A"
+  },
+  {
+   "t": 3100,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 3200,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 3600,
+   "type": "ime_composition",
+   "text": "にほん",
+   "sel_start": 3,
+   "sel_length": 0
+  },
+  {
+   "t": 4000,
+   "type": "ime_composition",
+   "text": "に日本ん",
+   "sel_start": 4,
+   "sel_length": 0
+  },
+  {
+   "t": 4400,
+   "type": "ime_result",
+   "text": "に日本ん"
+  },
+  {
+   "t": 4800,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 4900,
+   "type": "key",
+   "key": "A"
+  },
+  {
+   "t": 5000,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 5100,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 5400,
+   "type": "text",
+   "text": "default"
+  },
+  {
+   "t": 5700,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 5800,
+   "type": "key",
+   "key": "A"
+  },
+  {
+   "t": 5900,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 6100,
+   "type": "ime_composition",
+   "text": "にほんご",
+   "sel_start": 4,
+   "sel_length": 0
+  },
+  {
+   "t": 6500,
+   "type": "ime_result",
+   "text": "にほんご"
+  },
+  {
+   "t": 6900,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 7000,
+   "type": "key",
+   "key": "A"
+  },
+  {
+   "t": 7100,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 7200,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 7600,
+   "type": "ime_composition",
+   "text": "あい",
+   "sel_start": 2,
+   "sel_length": 0
+  },
+  {
+   "t": 8000,
+   "type": "ime_composition",
+   "text": "",
+   "sel_start": 0,
+   "sel_length": 0
+  },
+  {
+   "t": 8400,
+   "type": "ime_composition",
+   "text": "にほ",
+   "sel_start": 2,
+   "sel_length": 0
+  },
+  {
+   "t": 8800,
+   "type": "key",
+   "key": "Left"
+  },
+  {
+   "t": 9000,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 9200,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 9300,
+   "type": "key",
+   "key": "A"
+  },
+  {
+   "t": 9400,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 9500,
+   "type": "ime_result",
+   "text": "にほ"
+  },
+  {
+   "t": 9900,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 10100,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 10200,
+   "type": "key",
+   "key": "A"
+  },
+  {
+   "t": 10300,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 10500,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 10700,
+   "type": "ime_composition",
+   "text": "にほんご",
+   "sel_start": 4,
+   "sel_length": 0
+  },
+  {
+   "t": 11100,
+   "type": "move",
+   "x": 1058,
+   "y": 40
+  },
+  {
+   "t": 11200,
+   "type": "mouse_down",
+   "button": "left"
+  },
+  {
+   "t": 11300,
+   "type": "mouse_up",
+   "button": "left"
+  },
+  {
+   "t": 11500,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 11800,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 11900,
+   "type": "key",
+   "key": "A"
+  },
+  {
+   "t": 12000,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 12100,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 12400,
+   "type": "ime_composition",
+   "text": "にほ",
+   "sel_start": 2,
+   "sel_length": 0
+  },
+  {
+   "t": 12800,
+   "type": "move",
+   "x": 120,
+   "y": 120
+  },
+  {
+   "t": 12900,
+   "type": "mouse_down",
+   "button": "left"
+  },
+  {
+   "t": 13000,
+   "type": "mouse_up",
+   "button": "left"
+  },
+  {
+   "t": 13500,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 14000,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 14100,
+   "type": "key",
+   "key": "A"
+  },
+  {
+   "t": 14200,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 14300,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 14900,
+   "type": "ime_result",
+   "text": "にほ"
+  },
+  {
+   "t": 15400,
+   "type": "key_down",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 15500,
+   "type": "key",
+   "key": "A"
+  },
+  {
+   "t": 15600,
+   "type": "key_up",
+   "key": "ControlLeft"
+  },
+  {
+   "t": 15700,
+   "type": "key",
+   "key": "BackSpace"
+  },
+  {
+   "t": 16200,
+   "type": "text",
+   "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "t": 16900,
+   "type": "ime_composition",
+   "text": "にほんご",
+   "sel_start": 4,
+   "sel_length": 0
+  },
+  {
+   "t": 17500,
+   "type": "ime_result",
+   "text": "にほんご"
+  }
+ ]
+}

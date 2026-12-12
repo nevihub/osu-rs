@@ -153,6 +153,27 @@ namespace LazerOracle
                         UiTrace.Input(ev, "text", text: ev.Text);
                         break;
                     }
+
+                    case "ime_composition":
+                    {
+                        // composition reaches the focused TextBox the same way (the framework's ManualTextInputSource does exactly this in its test scenes)
+                        var source = Dependencies.Get<osu.Framework.Input.TextInputSource>();
+                        var trigger = typeof(osu.Framework.Input.TextInputSource).GetMethod("TriggerImeComposition", BindingFlags.NonPublic | BindingFlags.Instance)
+                                      ?? throw new InvalidOperationException("TextInputSource.TriggerImeComposition not found");
+                        trigger.Invoke(source, new object[] { ev.Text!, ev.SelStart, ev.SelLength });
+                        UiTrace.Input(ev, "ime_composition", text: ev.Text);
+                        break;
+                    }
+
+                    case "ime_result":
+                    {
+                        var source = Dependencies.Get<osu.Framework.Input.TextInputSource>();
+                        var trigger = typeof(osu.Framework.Input.TextInputSource).GetMethod("TriggerImeResult", BindingFlags.NonPublic | BindingFlags.Instance)
+                                      ?? throw new InvalidOperationException("TextInputSource.TriggerImeResult not found");
+                        trigger.Invoke(source, new object[] { ev.Text! });
+                        UiTrace.Input(ev, "ime_result", text: ev.Text);
+                        break;
+                    }
                 }
             }
 

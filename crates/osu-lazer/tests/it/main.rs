@@ -103,6 +103,7 @@ mod song_select_panel_bg;
 mod song_select_search_keys;
 mod text_box_mouse;
 mod text_box_mouse_oracle;
+mod text_box_ime_oracle;
 mod song_select_sort_group;
 mod song_select_star_slider;
 mod song_select_oracle_details;

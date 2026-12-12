@@ -806,6 +806,15 @@ pub fn install_mouse_handler(input: &mut InputManager, node: NodeId, view: Rc<Re
                     view.mouse_up();
                     false
                 }
+                // framework: `TextBox.OnFocus`/`OnFocusLost` (the focus loss finalizes a composition, not a user event)
+                EventKind::Focus { .. } => {
+                    view.take_focus(tree);
+                    false
+                }
+                EventKind::FocusLost { .. } => {
+                    view.kill_focus(tree);
+                    false
+                }
                 // framework: the IME callbacks reach the bound box directly (`handleImeComposition`/`handleImeResult`)
                 EventKind::ImeComposition { text, selection_start, selection_length } => {
                     view.ime_update(tree, &ImeUpdate::Composition { text: text.clone(), selection_start: *selection_start, selection_length: *selection_length }, ctx);
