@@ -42,6 +42,7 @@ mod mod_select_presets;
 mod mod_select_text;
 mod mod_select_textbox;
 mod mods_playfield;
+mod playfield_clock;
 mod notification;
 mod notification_panel;
 mod notification_toast;

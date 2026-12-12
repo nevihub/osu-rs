@@ -11,6 +11,9 @@ Measures (each exits 1 when over its budget):
   stable_lines.<crate> lines of each crate's src files that carry a `// stable:` marker and no `// lazer:` one: the stable
                        look, matched to the owner's captures because stable has no source to port; budgeted apart so
                        the stable look's growth does not eat the budget of our own lazer-side code
+  hidden_lazer_doc_lines.<crate>  informational only, never budgeted: lines of each crate's files whose module doc
+                       starts with `//! lazer:` (counted wholly as ported by classify_counts) that no explicit
+                       `// lazer:` marker's item covers -- how much our own code the whole-file rule hides
   shortcuts            `shortcut:` notes
 
 Usage:
@@ -162,27 +165,26 @@ def _item_end(clean, start):
     return len(clean) - 1
 
 
-def classify_counts(text):
-    """(own, stable) line counts for one source file; the rest of its lines are ported.
-
-    Ported lines run from a `// lazer:` marker (also `///`/`//!` forms) to the end of the item it marks:
-    a doc marker above a function/impl/struct/const marks that item (brace-matched on cleaned code, so
-    braces in strings and comments do not count); a comment marker inside a body marks the next statement
-    or block; a marker in the `//!` module doc at the very top (before the first code line) marks the
-    whole file. A file that only draws the stable look keeps today's rule: a `// stable:` marker and no
-    `// lazer:` marker anywhere counts every line as stable.
-    """
-    lines = text.splitlines()
-    total = len(lines)
-    if "// stable:" in text and "// lazer:" not in text:
-        return 0, total
-    for line in lines:  # the module doc at the top is `//!` lines (and blank lines) before the first code
+def _is_whole_file_lazer_doc(lines):
+    """True when the module doc at the very top (`//!` lines, and blank lines, before the first code line)
+    carries a `// lazer:` marker: classify_counts then counts the whole file as ported."""
+    for line in lines:
         s = line.strip()
         if s == "" or s.startswith("//!") or s.startswith("#!["):
             if s.startswith("//!") and LAZER_MARK.search(line):
-                return 0, 0
+                return True
             continue
         break
+    return False
+
+
+def _ported_mask(text, lines):
+    """One boolean per line: covered by an explicit `// lazer:` marker's item (see classify_counts).
+
+    The whole-file module-doc rule is not applied here: a top `//! lazer:` marker covers the first item
+    below it, as a comment marker in a body would, and every other covered line needs its own marker.
+    """
+    total = len(lines)
     clean = _cleaned_lines(text)
     clean += [""] * (total - len(clean))
     ported = [False] * total
@@ -211,7 +213,39 @@ def classify_counts(text):
                     break
         for k in range(max(0, start), min(total, max(end, start) + 1)):
             ported[k] = True
-    return total - sum(ported), 0
+    return ported
+
+
+def classify_counts(text):
+    """(own, stable) line counts for one source file; the rest of its lines are ported.
+
+    Ported lines run from a `// lazer:` marker (also `///`/`//!` forms) to the end of the item it marks:
+    a doc marker above a function/impl/struct/const marks that item (brace-matched on cleaned code, so
+    braces in strings and comments do not count); a comment marker inside a body marks the next statement
+    or block; a marker in the `//!` module doc at the very top (before the first code line) marks the
+    whole file. A file that only draws the stable look keeps today's rule: a `// stable:` marker and no
+    `// lazer:` marker anywhere counts every line as stable.
+    """
+    lines = text.splitlines()
+    total = len(lines)
+    if "// stable:" in text and "// lazer:" not in text:
+        return 0, total
+    if _is_whole_file_lazer_doc(lines):
+        return 0, 0
+    return total - sum(_ported_mask(text, lines)), 0
+
+
+def hidden_lazer_doc_lines(text):
+    """Lines a whole-file `//! lazer:` module doc hides from own_lines: in a file classify_counts counts
+    wholly as ported only because its top module doc carries the marker, the lines no explicit marker's
+    item covers (the same lines every other file would count as own, blank lines included). 0 for every
+    other file, stable files included. Informational only; never budgeted."""
+    lines = text.splitlines()
+    if "// stable:" in text and "// lazer:" not in text:
+        return 0
+    if not _is_whole_file_lazer_doc(lines):
+        return 0
+    return len(lines) - sum(_ported_mask(text, lines))
 
 
 def measure():
@@ -250,6 +284,7 @@ def measure():
         out[f"own_lines.{crate}"] = out.get(f"own_lines.{crate}", 0) + own
         if stable:
             out[f"stable_lines.{crate}"] = out.get(f"stable_lines.{crate}", 0) + stable
+        out[f"hidden_lazer_doc_lines.{crate}"] = out.get(f"hidden_lazer_doc_lines.{crate}", 0) + hidden_lazer_doc_lines(text)
     out["big_files"] = len(big)
     out["shortcuts"] = sum(
         1
@@ -295,6 +330,8 @@ def main():
     bad = 0
     print(f"{'measure':28} {'now':>10} {'budget':>10}  verdict")
     for k in sorted(set(budgets) | set(vals)):
+        if k.startswith("hidden_lazer_doc_lines."):
+            continue  # informational only (see hidden_lazer_doc_lines): printed below, never budgeted
         v, b = vals.get(k), budgets.get(k)
         if v is None:
             verdict = "did not run"
@@ -308,6 +345,11 @@ def main():
         else:
             verdict = "ok"
         print(f"{k:28} {'' if v is None else v:>10} {'' if b is None else b:>10}  {verdict}")
+    hidden = {k: v for k, v in vals.items() if k.startswith("hidden_lazer_doc_lines.")}
+    if hidden:
+        print("informational only (no budget, not a verdict): lines hidden by a whole-file `//! lazer:` doc")
+        for k in sorted(hidden):
+            print(f"{k:28} {hidden[k]:>10}")
     for path, n in big:
         print(f"big file: {path} ({n})")
     grew = grew_files(a.base, big)

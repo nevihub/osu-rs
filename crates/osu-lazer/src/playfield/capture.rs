@@ -282,13 +282,16 @@ impl Capture {
     pub fn from_parts_with(map: &str, map_bytes: &[u8], frames: Vec<osu_judge::ReplayFrame>, width: u32, height: u32, kind: SkinKind, codes: &str, cfg: &PlaySettings) -> Capture {
         let root = root();
         // (osu-core knows the difficulty and rate mods; the others change what is drawn only)
-        let core_codes: Vec<&str> = codes.split('+').filter(|c| matches!(*c, "HR" | "EZ" | "DT" | "HT" | "HD") || c.starts_with("CL") || c.starts_with("TP")).collect();
+        let core_codes: Vec<&str> = codes.split('+').filter(|c| matches!(c.split(':').next(), Some("HR" | "EZ" | "DT" | "HT" | "HD")) || c.starts_with("CL") || c.starts_with("TP")).collect();
         let mods = Mods::from_codes(&core_codes.join("+")).expect("mod codes");
         let visibility = crate::argon::visibility::VisibilityMods { hidden: codes.contains("HD"), only_fade_approach_circles: false, traceable: codes.contains("TC"), increase_first_object_visibility: cfg.first_object_vis, target_practice: codes.contains("TP") };
         let playable = Arc::new(load_playable(map_bytes, &mods).expect("map"));
         let judge = Judge::new(Arc::clone(&playable));
         let first = &playable.objects[0];
-        let driver = ReplayPasses::new(&frames, first.start_time, first.time_preempt, STEP_MS);
+        // lazer: the reference clock runs at the mods' rate (`ReferenceClock::with_start_rate` in osu-judge, the
+        // derived hand-over: the track takes over when the time minus the 15 ms platform offset, rate-adjusted,
+        // reaches 0). At rate 1 this is the sequence the NM captures were taken with, unchanged.
+        let driver = ReplayPasses::new_with_rate(&frames, first.start_time, first.time_preempt, STEP_MS, playable.mods.rate);
 
         let mut tree = Tree::new();
         tree.set_fonts(fonts());

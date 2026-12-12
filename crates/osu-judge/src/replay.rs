@@ -381,11 +381,17 @@ impl ReplayPasses {
     /// `first_object_time`: `objects[0].start_time`; `first_object_preempt`: its `time_preempt` (with 2000 ms, how long before it the play starts; also the dummy frame of an empty
     /// replay, which stands on a dummy frame); `step`: the host frame time in ms.
     pub fn new(frames: &[ReplayFrame], first_object_time: f64, first_object_preempt: f64, step: f64) -> Self {
+        Self::new_with_rate(frames, first_object_time, first_object_preempt, step, 1.0)
+    }
+
+    /// [`ReplayPasses::new`] at playback `rate` (the mods' rate): the reference clock steps by the host
+    /// `step` times the rate and hands over by lazer's derived rule ([`ReferenceClock`]).
+    pub fn new_with_rate(frames: &[ReplayFrame], first_object_time: f64, first_object_preempt: f64, step: f64, rate: f64) -> Self {
         let dummy = [ReplayFrame { time: first_object_time - first_object_preempt, x: 0.0, y: 0.0, left: false, right: false }];
         let frames: &[ReplayFrame] = if frames.is_empty() { &dummy } else { frames };
         Self {
             cursor: FrameCursor::new(frames),
-            clock: ReferenceClock::with_start(first_object_time - first_object_preempt.max(2000.0), step),
+            clock: ReferenceClock::with_start_rate(first_object_time - first_object_preempt.max(2000.0), step, rate),
             gameplay_start: first_object_time - first_object_preempt.max(2000.0),
             reference: 0.0,
             manual: 0.0,

@@ -442,7 +442,10 @@ fn attach_builds_the_settings_panel_and_toolbar_before_the_first_frame() {
     let mut list = StableMenu::new(Arc::clone(&fx.lib));
     let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
     crate::lazer_settings::warm_up();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Wait on the warmed-assets thread's own completion (the ready signal `assets_ready` reads), not on a
+    // wall-clock budget: the old 10 s deadline failed on a loaded CI machine while the thread was still
+    // legitimately loading. The 120 s outer limit only guards a hang (a thread that never finishes).
+    let deadline = Instant::now() + Duration::from_secs(120);
     while !crate::lazer_settings::assets_ready() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(2));
     }

@@ -446,6 +446,22 @@ pub struct Options {
     query: String,
     /// Where the search caret sat at the last paint (window pixels), for the IME candidate window.
     search_caret: Option<(osu_ui::Vec2, osu_ui::Vec2)>,
+    /// The IME composition being composed into the search box (shown after `query`, with its selection underlined),
+    /// as the stable song search shows it (`osu_menu::Menu::ime_preedit`).
+    ime_composition: String,
+    /// The IME selection inside `ime_composition`, in characters.
+    ime_selection: (usize, usize),
+    /// An empty preedit was held back one step: the window sends one right before every commit, and only a
+    /// following non-commit event (the IME disabling) makes it the cancellation it looks like.
+    ime_pending_empty: bool,
+}
+
+/// One paint of the search line (see `Options::search_line`): the text to show, the IME selection's underline
+/// span and the caret offset, the last two in design pixels from the text's left edge.
+struct SearchLine {
+    text: String,
+    underline: Option<(f32, f32)>,
+    caret: f32,
 }
 
 impl Default for Options {
@@ -467,6 +483,9 @@ impl Default for Options {
             message: None,
             query: String::new(),
             search_caret: None,
+            ime_composition: String::new(),
+            ime_selection: (0, 0),
+            ime_pending_empty: false,
         }
     }
 }
@@ -504,6 +523,9 @@ impl Options {
         self.capture = None;
         self.dropdown = None;
         self.message = None;
+        self.ime_composition.clear();
+        self.ime_selection = (0, 0);
+        self.ime_pending_empty = false;
         self.last = Some(Instant::now());
         if open && self.skins.is_empty() {
             self.skins = settings::skin_names();
@@ -791,7 +813,11 @@ impl Options {
         }
         match code {
             KeyCode::Escape => {
-                if self.dropdown.is_some() {
+                if !self.ime_composition.is_empty() {
+                    // Cancelling the composition first (where the IME does not eat the key itself and send the
+                    // cancellation as `ime_disabled`): the committed query is untouched.
+                    self.ime_disabled();
+                } else if self.dropdown.is_some() {
                     self.dropdown = None;
                 } else if !self.query.is_empty() {
                     // LEAD: stable clears the search text first and closes on the next Escape.
@@ -844,10 +870,55 @@ impl Options {
         true
     }
 
+    /// One IME preedit for the search box (the search caret is always at the end, so the composition replaces the
+    /// previous one at the end of the query; `cursor` is winit's byte selection inside `text`). An empty preedit
+    /// is held back one step, as in the stable song search (`osu_menu::Menu::ime_preedit`): the window sends one
+    /// right before every commit, and only a following non-commit event makes it the cancellation it looks like.
+    pub fn ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
+        if !self.open || self.capture.is_some() {
+            self.ime_pending_empty = false;
+            self.ime_composition.clear();
+            self.ime_selection = (0, 0);
+            return;
+        }
+        if text.is_empty() {
+            self.ime_pending_empty = true;
+            return;
+        }
+        self.ime_pending_empty = false;
+        self.ime_selection = match cursor {
+            Some((start, end)) => {
+                // winit's cursor bytes are char boundaries; floor anyway so a stray offset cannot panic
+                let to_chars = |byte: usize| {
+                    let mut byte = byte.min(text.len());
+                    while byte > 0 && !text.is_char_boundary(byte) {
+                        byte -= 1;
+                    }
+                    text[..byte].chars().count()
+                };
+                let start = to_chars(start);
+                (start, to_chars(end).max(start))
+            }
+            None => {
+                let n = text.chars().count();
+                (n, n)
+            }
+        };
+        self.ime_composition = text.to_string();
+    }
+
+    /// The IME was disabled (the composition cancelled): whatever was being composed is dropped, never committed.
+    pub fn ime_disabled(&mut self) {
+        self.ime_pending_empty = false;
+        self.ime_composition.clear();
+        self.ime_selection = (0, 0);
+    }
+
     /// An IME commit for the search box: the confirmed text joins the query like typed text, without consuming a
-    /// key capture. shortcut: the composition is not shown in this panel (only its commit lands); upgrade when the
-    /// panel grows composition drawing like the stable song select's.
+    /// key capture, and the composition it came from is gone. The composition itself is drawn by the paint, after
+    /// the query with its selection underlined (see `search_line`), as in the stable song search.
     pub fn ime_commit(&mut self, text: &str) {
+        self.ime_disabled();
         if !self.open || self.capture.is_some() {
             return;
         }
@@ -860,9 +931,42 @@ impl Options {
         }
     }
 
+    /// What the search line shows: the committed query with the composition after it (or the placeholder when both
+    /// are empty), the composition selection's underline span and the caret's offset from the text's left edge, in
+    /// design pixels. The caret sits at the selection's start while composing, at the end of the shown text otherwise.
+    fn search_line(&self) -> SearchLine {
+        let comp_byte = |chars: usize| self.ime_composition.char_indices().nth(chars).map_or(self.ime_composition.len(), |(b, _)| b);
+        let composing = !self.ime_composition.is_empty();
+        let shown = if self.query.is_empty() && !composing {
+            "Type to search!".to_string()
+        } else {
+            format!("{}{}", self.query, self.ime_composition)
+        };
+        let (sel0, sel1) = (self.ime_selection.0.min(self.ime_composition.chars().count()), self.ime_selection.1.min(self.ime_composition.chars().count()));
+        let caret = if composing {
+            self.width(25, W::Light, &format!("{}{}", self.query, &self.ime_composition[..comp_byte(sel0)]))
+        } else {
+            self.width(25, W::Light, &shown)
+        };
+        let underline = if composing && sel1 > sel0 {
+            let a = self.width(25, W::Light, &format!("{}{}", self.query, &self.ime_composition[..comp_byte(sel0)]));
+            let b = self.width(25, W::Light, &format!("{}{}", self.query, &self.ime_composition[..comp_byte(sel1)]));
+            Some((a, b))
+        } else {
+            None
+        };
+        SearchLine { text: shown, underline, caret }
+    }
+
     /// The IME candidate-window rectangle at the search caret, as last painted (window pixels).
     pub fn ime_rect(&self) -> Option<(osu_ui::Vec2, osu_ui::Vec2)> {
         if self.open { self.search_caret } else { None }
+    }
+
+    /// The search caret's rectangle in window pixels for a paint at search-line design y `sy`, scale `k` and
+    /// caret offset `caret` (design pixels from the text's left edge, see `search_line`).
+    fn caret_rect(&self, sy: f32, k: f32, caret: f32) -> (osu_ui::Vec2, osu_ui::Vec2) {
+        (osu_ui::v2(self.left() + (300.0 + caret) * k, sy * k), osu_ui::v2(2.0 * k, 25.0 * k))
     }
 
     // ---- drawing ------------------------------------------------------------------------------------------------
@@ -944,9 +1048,15 @@ impl Options {
         // Search: it sticks to the top.
         let sy = (244.5 - sc).max(43.0);
         self.icon(scene, 273.5, sy + 3.5, 27, WHITE, '\u{f002}');
-        let typed = if self.query.is_empty() { "Type to search!" } else { self.query.as_str() };
-        self.tx(scene, 300.0, sy, 25, W::Light, WHITE, Align::Left, typed);
-        self.search_caret = Some((osu_ui::v2(self.left() + (300.0 + self.width(25, W::Light, typed)) * k, sy * k), osu_ui::v2(2.0 * k, 25.0 * k)));
+        let line = self.search_line();
+        self.tx(scene, 300.0, sy, 25, W::Light, WHITE, Align::Left, &line.text);
+        // The IME composition's selection is underlined, just under the baseline (as in the stable song search).
+        if let Some((a, b)) = line.underline
+            && b > a
+        {
+            scene.rect([left + (300.0 + a) * k, (sy + 14.0) * k], [(b - a) * k, 2.0 * k], [1.0, 1.0, 1.0, 0.8]);
+        }
+        self.search_caret = Some(self.caret_rect(sy, k, line.caret));
 
         // The strip: icons, the lit one white, with the pink marker; icons of sections this client has no settings for
         // are drawn dimmer.
@@ -1187,6 +1297,90 @@ mod tests {
         assert!(o.is_open(), "the first Escape only clears the text");
         o.key_event(KeyCode::Escape, None, false);
         assert!(!o.is_open());
+    }
+
+    #[test]
+    fn ime_composition_shows_after_the_query_underlined_with_the_caret_at_its_selection() {
+        let mut o = Options::default();
+        o.set_open(true);
+        o.set_query("vo".into());
+        // A three-character composition; winit's selection is the first character, in bytes.
+        o.ime_preedit("あいう", Some((0, 3)));
+        assert_eq!(o.query(), "vo", "composing does not commit anything");
+        let line = o.search_line();
+        assert_eq!(line.text, "voあいう");
+        let whole = o.width(25, W::Light, "vo");
+        assert_eq!(line.caret, whole, "the caret sits at the composition selection's start");
+        let (a, b) = line.underline.expect("the selection is underlined");
+        assert_eq!(a, whole);
+        assert!(b > a, "the underline spans the selected character");
+        assert_eq!(b, o.width(25, W::Light, "voあ"));
+        // The candidate window rect paint stores is at that caret (panel slid fully in).
+        o.slide = 1.0;
+        let (pos, size) = o.caret_rect(43.0, 2.0, line.caret);
+        assert_eq!(pos.x, (300.0 + whole) * 2.0);
+        assert_eq!(pos.y, 86.0);
+        assert_eq!((size.x, size.y), (4.0, 50.0));
+        o.search_caret = Some((pos, size));
+        assert_eq!(o.ime_rect(), Some((pos, size)));
+        o.set_open(false);
+        assert_eq!(o.ime_rect(), None, "no candidate window while the panel is closed");
+        assert!(o.ime_composition.is_empty(), "closing drops the composition");
+    }
+
+    #[test]
+    fn ime_preedit_selection_bytes_floor_to_characters() {
+        let mut o = Options::default();
+        o.set_open(true);
+        o.ime_preedit("あいう", Some((4, 7)));
+        assert_eq!(o.ime_selection, (1, 2));
+        o.ime_preedit("ab", None);
+        assert_eq!(o.ime_selection, (2, 2), "no cursor leaves the caret at the end");
+        assert_eq!(o.search_line().underline, None, "an empty selection has no underline");
+    }
+
+    #[test]
+    fn ime_commit_enters_its_text_and_clears_the_composition() {
+        let mut o = Options::default();
+        o.set_open(true);
+        o.set_query("vo".into());
+        o.ime_preedit("あ", Some((0, 3)));
+        // The window sends an empty preedit right before the commit: held back, the composition still shows.
+        o.ime_preedit("", None);
+        assert_eq!(o.ime_composition, "あ");
+        o.ime_commit("あ");
+        assert_eq!(o.query(), "voあ");
+        assert!(o.ime_composition.is_empty());
+        let line = o.search_line();
+        assert_eq!(line.text, "voあ");
+        assert_eq!(line.caret, o.width(25, W::Light, "voあ"), "the caret is at the end of the committed text");
+    }
+
+    #[test]
+    fn ime_disabled_and_escape_cancel_the_composition_without_touching_the_query() {
+        let mut o = Options::default();
+        o.set_open(true);
+        o.set_query("ab".into());
+        o.ime_preedit("c", None);
+        o.ime_disabled();
+        assert!(o.ime_composition.is_empty());
+        assert_eq!(o.query(), "ab");
+        o.ime_preedit("c", None);
+        o.key_event(KeyCode::Escape, None, false);
+        assert!(o.ime_composition.is_empty(), "Escape cancels the composition first");
+        assert_eq!(o.query(), "ab", "and does not clear the committed query");
+        assert!(o.is_open());
+    }
+
+    #[test]
+    fn ime_preedit_is_refused_while_a_key_row_waits_for_a_key() {
+        let mut o = Options::default();
+        o.set_open(true);
+        o.capture = Some(Field::KeyLeft);
+        o.ime_preedit("c", None);
+        assert!(o.ime_composition.is_empty());
+        o.ime_commit("c");
+        assert_eq!(o.query(), "", "a commit does not consume a key capture either");
     }
 
     #[test]
