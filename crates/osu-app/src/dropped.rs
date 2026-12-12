@@ -139,6 +139,25 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
             None => notes.push("cannot import a skin: no app-data folder is set".into()),
         }
     }
+    // Sets first, so a replay dropped with its set finds the map in the open library for its names.
+    let mut added = 0usize;
+    if !sets.is_empty() {
+        match opened.as_mut() {
+            Some(lib) => {
+                for s in &sets {
+                    match lib.import_osz(s) {
+                        Ok(_) => added += 1,
+                        Err(e) => notes.push(format!("{}: {e}", s.file_name().map_or_else(|| s.display().to_string(), |n| n.to_string_lossy().into_owned()))),
+                    }
+                }
+            }
+            None => {
+                if let Some(e) = open_err.take() {
+                    notes.push(e);
+                }
+            }
+        }
+    }
     for f in files.iter().filter(|f| kind_of(f) == Kind::Replay) {
         let name = f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned());
         match replays_dir {
@@ -159,27 +178,11 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
         }
     }
     let mut library = None;
-    let mut added = 0usize;
-    if !sets.is_empty() {
-        match opened {
-            Some(mut lib) => {
-                for s in &sets {
-                    match lib.import_osz(s) {
-                        Ok(_) => added += 1,
-                        Err(e) => notes.push(format!("{}: {e}", s.file_name().map_or_else(|| s.display().to_string(), |n| n.to_string_lossy().into_owned()))),
-                    }
-                }
-                if added > 0 {
-                    let model = osu_menu::PreparedModel::new(&lib);
-                    library = Some((lib, model));
-                }
-            }
-            None => {
-                if let Some(e) = open_err {
-                    notes.push(e);
-                }
-            }
-        }
+    if added > 0
+        && let Some(lib) = opened.take()
+    {
+        let model = osu_menu::PreparedModel::new(&lib);
+        library = Some((lib, model));
     }
     let others = files.iter().filter(|f| kind_of(f) == Kind::Other).count();
     if others > 0 {
@@ -208,7 +211,7 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
 /// shortcut: the tick counts are not in an `.osr` (kept 0; upgrade by judging the replay frames against its map)
 /// and its total score is kept as the file holds it. The title, difficulty and set id are not in the file either:
 /// [`import_osr_with_library`] fills them from the open library by MD5 when the map is there, and they stay empty
-/// when it is not (including a set dropped in the same batch, imported after the replay).
+/// when it is not. A batch import runs the sets first ([`import_all_in`]), so a set dropped with its replay is found.
 pub fn import_osr(path: &Path, dir: &Path) -> Result<crate::scores::ScoreRecord, String> {
     import_osr_with_library(path, dir, None)
 }

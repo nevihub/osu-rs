@@ -32,9 +32,11 @@ const MAX_IN_FLIGHT: usize = 4;
 /// `PanelSetBackground` at its maximum size, a very tall window).
 const MINIMUM_DISPLAY_RATIO: f64 = 512.0 / 80.0;
 
-/// Requests kept waiting at most; older ones (panels long scrolled away) are dropped and asked again when their
-/// panel is next taken from the pool.
-const MAX_PENDING: usize = 64;
+// Requests waiting for a free decode slot, newest first. The queue is not capped by dropping: a panel asks
+// for its picture once (`requested` latches in `PanelBackground`), so a dropped request would never be asked
+// again while that panel stays on screen. The queue holds only keys (a set index and a file name); decodes
+// still start only up to `MAX_IN_FLIGHT`, newest first, so a fast scroll's panels are served before the
+// scrolled-away ones without losing any.
 
 struct Job {
     generation: u64,
@@ -141,15 +143,18 @@ impl PanelPictures {
         }
     }
 
+    /// Queues one frame's requests: newest at the back (a frame's batch goes in reversed), so the panels on
+    /// screen are served before those that scrolled away. Nothing is dropped (see the queue's comment).
+    fn queue_batch(&mut self, batch: Vec<BgKey>) {
+        self.pending.extend(batch.into_iter().rev());
+    }
+
     /// One frame: queue the view's requests (centre-out), start decodes up to the in-flight cap, and deliver every finished
     /// picture (a cached one at once) to its panel.
     pub fn pump(&mut self, tree: &mut Tree, view: &mut CarouselView, lib: &Arc<Library>) {
         // Newest requests are served first (the back of the queue; a frame's batch goes in reversed so its centre is
         // served first): after a fast scroll the panels on screen must not wait behind those that scrolled away.
-        self.pending.extend(view.take_panel_picture_requests().into_iter().rev());
-        while self.pending.len() > MAX_PENDING {
-            self.pending.pop_front();
-        }
+        self.queue_batch(view.take_panel_picture_requests());
         // finished decodes first: they free the in-flight slots the queue is waiting for
         while let Ok(done) = self.rx.try_recv() {
             if done.generation != self.generation {
@@ -241,5 +246,23 @@ mod tests {
         assert_eq!((w, h), (100, 16));
         // not a picture at all
         assert!(decode_panel(b"this is not an image").is_none());
+    }
+
+    /// A fast scroll hands out more requests than the worker can start at once: every one is served eventually
+    /// (newest first), because a panel never re-asks for the picture it already asked for — a dropped request
+    /// would leave its panel without a picture for the rest of its stay on screen.
+    #[test]
+    fn queued_picture_requests_are_never_dropped() {
+        let mut pp = PanelPictures::new();
+        for s in 0..200u32 {
+            pp.queue_batch(vec![BgKey { set: s, file: "bg.jpg".into() }]);
+        }
+        let mut served = Vec::new();
+        while let Some(k) = pp.pending.pop_back() {
+            served.push(k.set);
+        }
+        assert_eq!(served.len(), 200, "every queued request is served");
+        assert_eq!(served[0], 199, "the newest request is served first");
+        assert_eq!(served[199], 0, "the oldest request is served last, not dropped");
     }
 }

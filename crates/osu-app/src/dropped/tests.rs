@@ -57,6 +57,33 @@ fn a_replay_import_fills_its_names_from_the_library() {
     assert_eq!(rec.set_id, Some(777));
 }
 
+/// A set and its replay dropped in one batch: the replay's names are looked up in the library after the set
+/// is imported, so they are filled whichever order the files arrived in.
+#[test]
+fn a_replay_dropped_with_its_set_gets_its_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let songs = tmp.path().join("songs");
+    let osz = tmp.path().join("set.osz");
+    zip_file(&osz, &[("a.osu", osu_text()), ("Song.MP3", b"mp3".to_vec())]);
+    // The replay must name the map's MD5, learned by importing the set once beside the probe.
+    let md5 = {
+        let mut probe = Library::open_with_stable(None, &tmp.path().join("probe-songs"), None, None).unwrap();
+        probe.import_osz(&osz).unwrap();
+        probe.sets()[0].difficulties[0].md5.clone().unwrap()
+    };
+    let src = osr_file(tmp.path(), &md5, |o| o.health_graph = "0|100,100|50,".into());
+    let open_songs = songs.clone();
+    // The replay is listed first, as a drop may order them.
+    let out = import_all_in(&[src, osz], move || Library::open_with_stable(None, &open_songs, None, None).map_err(|e| e.to_string()), None, Some(&tmp.path().join("replays")));
+    assert!(out.message.contains("Imported 1 beatmap set"), "{}", out.message);
+    assert!(out.message.contains("Imported 1 replay"), "{}", out.message);
+    let recs = crate::scores::records_for(&md5);
+    assert_eq!(recs.len(), 1, "the replay was recorded once");
+    assert_eq!(recs[0].title, "Some Artist - Test Title [Normal]");
+    assert_eq!(recs[0].difficulty, "Normal");
+    assert_eq!(recs[0].set_id, Some(777));
+}
+
 /// A replay whose map is not in the open library keeps the empty names it had.
 #[test]
 fn a_replay_whose_map_is_not_in_the_library_keeps_empty_names() {

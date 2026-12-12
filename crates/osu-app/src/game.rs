@@ -201,6 +201,19 @@ fn pick_exclusive(modes: &[([u32; 2], u32, u16)], size: [u32; 2]) -> Option<usiz
     modes.iter().enumerate().filter(|(_, (s, _, _))| *s == size).max_by_key(|(_, (_, hz, b))| (*hz, *b)).map(|(i, _)| i)
 }
 
+/// The window-pixel origin a focused box's IME rectangle gains: the view rectangle's corner while the box is
+/// drawn inside the view (the menu screens always; the listing, settings and options while they are not drawn
+/// over the whole window under `ExcludeOverlays`), and `(0, 0)` while it is drawn in window pixels or no view
+/// rect is set. `sync_ime`'s rectangles are view-local in the first case and window pixels in the second
+/// (`hub::paint` draws the overlays into the view-sized main scene unless `ExcludeOverlays` splits them out).
+fn ime_view_origin(menu: bool, unscaled: bool, view: Option<[f32; 4]>) -> (f32, f32) {
+    if menu || !unscaled {
+        view.map_or((0.0, 0.0), |v| (v[0], v[1]))
+    } else {
+        (0.0, 0.0)
+    }
+}
+
 /// One winit IME event in this app's words (framework: `SDLWindowTextInput`'s platform callbacks).
 pub(crate) fn ime_event_of(ime: &winit::event::Ime) -> osu_ui::ImeEvent {
     use winit::event::Ime;
@@ -605,9 +618,8 @@ impl Game<'_, '_> {
 
     /// Keeps the window's IME allowed exactly while a text box has the focus (framework: `TextInputSource` activation
     /// on focus, deactivation on focus loss), with the candidate window at the box's caret/selection rectangle
-    /// (`updateImeWindowPosition`). Listing and settings draw in window pixels; the menu screens draw inside the
-    /// view rectangle, so their rectangle gains the view's origin. Called once per redraw; winit is only told again
-    /// when something actually changed.
+    /// (`updateImeWindowPosition`). A rectangle drawn inside the view gains the view's origin (see
+    /// [`ime_view_origin`]). Called once per redraw; winit is only told again when something actually changed.
     fn sync_ime(&self) {
         type ImeSyncKey = (bool, i32, i32, u32, u32);
         thread_local! {
@@ -615,7 +627,7 @@ impl Game<'_, '_> {
         }
         let Some(w) = &self.window else { return };
         let mut rect: Option<(osu_ui::Vec2, osu_ui::Vec2)> = None;
-        let mut in_view = false;
+        let mut from_menu = false;
         if crate::lazer_listing::is_open() {
             rect = crate::lazer_listing::ime_rect();
         } else if crate::lazer_settings::is_open() {
@@ -624,16 +636,12 @@ impl Game<'_, '_> {
             rect = hub::with(|h| h.options.ime_rect());
         } else if let Some(m) = &self.menu {
             rect = m.ime_rect();
-            in_view = rect.is_some();
+            from_menu = rect.is_some();
         }
         let allowed = rect.is_some();
         let (mut px, mut py, mut pw, mut ph) = (0i32, 0i32, 0u32, 0u32);
         if let Some((pos, size)) = rect {
-            let (ox, oy) = if in_view {
-                osu_render::view_state().view.map_or((0.0, 0.0), |v| (v[0], v[1]))
-            } else {
-                (0.0, 0.0)
-            };
+            let (ox, oy) = ime_view_origin(from_menu, crate::scaling::overlays_unscaled(), osu_render::view_state().view);
             px = (pos.x + ox).round() as i32;
             py = (pos.y + oy).round() as i32;
             pw = size.x.max(0.0).round() as u32;
@@ -682,14 +690,17 @@ impl Game<'_, '_> {
         if crate::lazer_toolbar::route(event) {
             return true;
         }
-        // the stable options overlay's search box: IME is allowed while it is open (sync_ime), and a commit enters
-        // its text; the composition itself is not shown there (shortcut: stable options has no composition drawing,
-        // upgrade when its paint grows one)
+        // the stable options overlay's search box: IME is allowed while it is open (sync_ime); the composition is
+        // drawn in the box, a commit enters its text and a closed input method drops the composition
         if let WindowEvent::Ime(ime) = event
             && hub::with(|h| h.options.is_open())
         {
-            if let winit::event::Ime::Commit(text) = ime {
-                hub::with(|h| h.options.ime_commit(text));
+            use winit::event::Ime;
+            match ime {
+                Ime::Preedit(text, cursor) => hub::with(|h| h.options.ime_preedit(text, *cursor)),
+                Ime::Commit(text) => hub::with(|h| h.options.ime_commit(text)),
+                Ime::Disabled => hub::with(|h| h.options.ime_disabled()),
+                Ime::Enabled => {}
             }
             return true;
         }
@@ -2107,5 +2118,24 @@ mod display_tests {
         assert_eq!(pick_exclusive(&modes, [1920, 1080]), Some(1), "the fastest 1920x1080");
         assert_eq!(pick_exclusive(&modes, [9999, 9999]), Some(2), "Default: the largest, then the fastest");
         assert_eq!(pick_exclusive(&modes, [800, 600]), None, "not offered");
+    }
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::*;
+
+    /// The candidate window follows the caret: a rect drawn inside the scaled view gains the view's corner in
+    /// window pixels (the menu always; the listing/settings/options while they share the view under Everything
+    /// scaling); a rect drawn over the whole window (`ExcludeOverlays`) gains nothing.
+    #[test]
+    fn ime_rectangles_gain_the_view_origin_exactly_when_drawn_in_the_view() {
+        let view = Some([256.0, 108.0, 768.0, 504.0]);
+        assert_eq!(ime_view_origin(true, true, view), (256.0, 108.0), "the menu screens sit in the view under ExcludeOverlays too");
+        assert_eq!(ime_view_origin(true, false, view), (256.0, 108.0));
+        assert_eq!(ime_view_origin(false, false, view), (256.0, 108.0), "an overlay in the shared view keeps the corner");
+        assert_eq!(ime_view_origin(false, true, view), (0.0, 0.0), "an overlay over the whole window is already in window pixels");
+        assert_eq!(ime_view_origin(true, false, None), (0.0, 0.0), "no view rect, no corner");
+        assert_eq!(ime_view_origin(false, false, None), (0.0, 0.0));
     }
 }
