@@ -63,3 +63,7 @@ Settled decisions only, by date. Do not ask for these again. Where a line says r
 - Maintenance, Language and Exclusive audio stay in scope; do not mark them OUT. Maintenance acts only on osu-rs's own data (its scores and imported maps), never on the lazer library, which stays read-only.
 - Releases ship a Linux build alongside the Windows one (user, 2026-12-11). Built by GitHub's release workflow like the Windows build, never uploaded from a local machine.
 - BSD-3-Clause code may be ported when it sits in its own file with the full licence notice at the top (user, 2026-12-11, for the AMD AOCL-LibM sine, cosine and atan2 that make Linux match Windows bit for bit).
+
+## 2026-12-12
+
+- A native macOS build of osu-rs is in scope, with osu-rs vs lazer benchmarks on the Mac mini. Windows stays first; Mac-only code goes behind `cfg(target_os = "macos")`.
