@@ -243,15 +243,16 @@ fn import_osr_with_library(path: &Path, dir: &Path, library: Option<&Library>) -
     let date_ms = osr.date_ms();
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dest = dir.join(format!("{md5}-{date_ms}.osr"));
-    // The file is the record of an import (and of this game's own plays, saved under the same name): a second
-    // drop of the same replay, passed or failed, adds no second score.
-    if dest.is_file() {
-        return Err("already imported".to_string());
+    // The copy under this name is this program's own replays folder spelling; if it is already there (an
+    // earlier drop copied it but recording the score then failed, or this game saved the play itself), the
+    // record below is still returned: the caller records the score unless one with this date is already
+    // saved, so a second drop retries a failed save instead of reporting "already imported" forever.
+    if !dest.is_file() {
+        // Beside, then moved, as in `replays::save`: a crash leaves no torn `.osr`.
+        let tmp = dest.with_extension("osr.tmp");
+        std::fs::copy(path, &tmp).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     }
-    // Beside, then moved, as in `replays::save`: a crash leaves no torn `.osr`.
-    let tmp = dest.with_extension("osr.tmp");
-    std::fs::copy(path, &tmp).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     let codes: Vec<String> = osr.mod_codes().split('+').filter(|c| !c.is_empty()).map(str::to_string).collect();
     let judged = f64::from(osr.n300) + f64::from(osr.n100) + f64::from(osr.n50) + f64::from(osr.miss);
     let accuracy = if judged > 0.0 {

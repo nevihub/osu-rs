@@ -9,7 +9,7 @@
 //! (the folder of the settings file, [`crate::settings::file_path`]'s parent): two copies only block each
 //! other when they would share that folder, so a trial copy run against a temp settings file
 //! (`OSU_RS_SETTINGS`, as the tests do) runs next to the installed game, and two users each get their own
-//! game. A launch that finds the name taken connects and writes one absolute path per line (nothing for a
+//! game. A launch that finds the name taken connects and writes one length-prefixed frame of absolute paths (none for a
 //! bare launch); the listener passes the paths to a callback; the game's callback is
 //! [`crate::dropped::drop_file`], the same road as a file dropped on the window. When the name cannot be
 //! taken and nobody answers there either (a busy pipe whose owner just died), the launch goes on without
@@ -100,32 +100,123 @@ pub fn pipe_name() -> String {
     socket_path().to_string_lossy().into_owned()
 }
 
-/// The message for `files`: one absolute path per line.
-/// A name holding a line break cannot travel one per line, so it is left out (the running game would read it as two).
-pub fn encode(files: &[PathBuf]) -> String {
-    let mut s = String::new();
-    for f in files.iter().filter(|f| !f.to_string_lossy().contains(['\n', '\r'])) {
-        let abs = std::path::absolute(f).unwrap_or_else(|_| f.clone());
-        s.push_str(&abs.to_string_lossy());
-        s.push('\n');
+/// The hand-over frame: a version byte, a path count, then each absolute path as a length-prefixed run of the
+/// OS string's own units — raw bytes on Unix (a name may hold arbitrary bytes), UTF-16 code units (little-endian,
+/// unpaired surrogates included) on Windows. Length-prefixed, so a name holding a line break travels intact, and
+/// bounded throughout: the pipe's data is untrusted (any program can write to it), so [`decode_paths`] rejects a
+/// malformed frame whole instead of guessing at it.
+const FRAME_VERSION: u8 = 1;
+/// At most this many paths in one frame, and this many units-bytes in one path (any real path fits; the rest is junk).
+const MAX_FRAME_PATHS: u32 = 64;
+const MAX_PATH_BYTES: u32 = 1 << 16;
+
+fn os_bytes(path: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes().to_vec()
     }
-    s
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().flat_map(u16::to_le_bytes).collect()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        path.to_string_lossy().into_owned().into_bytes()
+    }
 }
 
-/// The importable files in a message: lines naming an existing `.osz` / `.osk` / `.osr` file by absolute path. Anything else is
-/// dropped, so a stray program writing to the pipe can only make the game import a map or skin file already on this PC.
-pub fn parse(message: &str) -> Vec<PathBuf> {
-    message
-        .lines()
-        .map(|l| l.trim_end_matches('\r'))
-        .filter(|l| !l.is_empty())
-        .map(PathBuf::from)
+fn path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        if bytes.contains(&0) {
+            return None;
+        }
+        Some(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        if !bytes.len().is_multiple_of(2) {
+            return None;
+        }
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        if units.contains(&0) {
+            return None;
+        }
+        // `from_wide` keeps unpaired surrogates (the std `OsString` on Windows is WTF-8 backed)
+        Some(PathBuf::from(std::ffi::OsString::from_wide(&units)))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        Some(PathBuf::from(String::from_utf8(bytes.to_vec()).ok()?))
+    }
+}
+
+/// The frame for `files`: their absolute paths, at most [`MAX_FRAME_PATHS`] of them, none overlong.
+pub fn encode(files: &[PathBuf]) -> Vec<u8> {
+    let encoded: Vec<Vec<u8>> = files
+        .iter()
+        .take(MAX_FRAME_PATHS as usize)
+        .map(|f| os_bytes(&std::path::absolute(f).unwrap_or_else(|_| f.clone())))
+        .filter(|b| b.len() <= MAX_PATH_BYTES as usize)
+        .collect();
+    let mut out = vec![FRAME_VERSION];
+    out.extend((encoded.len() as u32).to_le_bytes());
+    for bytes in &encoded {
+        out.extend((bytes.len() as u32).to_le_bytes());
+        out.extend(bytes);
+    }
+    out
+}
+
+/// The paths in a frame, exactly as sent. `None` for anything malformed: wrong version, a count or length over
+/// the bounds, a truncated or overlong path, an odd UTF-16 length, a NUL unit, or trailing bytes.
+pub fn decode_paths(frame: &[u8]) -> Option<Vec<PathBuf>> {
+    let mut at = 1usize;
+    let take = |at: &mut usize| -> Option<u32> {
+        let b = frame.get(*at..*at + 4)?;
+        *at += 4;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    if frame.first() != Some(&FRAME_VERSION) {
+        return None;
+    }
+    let count = take(&mut at)?;
+    if count > MAX_FRAME_PATHS {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let len = take(&mut at)? as usize;
+        if len > MAX_PATH_BYTES as usize {
+            return None;
+        }
+        let bytes = frame.get(at..at + len)?;
+        at += len;
+        out.push(path_from_bytes(bytes)?);
+    }
+    if at != frame.len() {
+        return None;
+    }
+    Some(out)
+}
+
+/// The importable files in a frame: existing `.osz` / `.osk` / `.osr` files by absolute path. Anything else —
+/// including a malformed frame — is dropped, so a stray program writing to the pipe can only make the game import
+/// a map or skin file already on this PC.
+pub fn parse(frame: &[u8]) -> Vec<PathBuf> {
+    decode_paths(frame)
+        .unwrap_or_default()
+        .into_iter()
         .filter(|p| p.is_absolute() && kind_of(p) != Kind::Other && p.is_file())
         .collect()
 }
 
 /// True when every word names an existing importable file (the launch is "open these files").
-pub fn all_importable(words: &[String]) -> bool {
+pub fn all_importable(words: &[std::ffi::OsString]) -> bool {
     !words.is_empty()
         && words.iter().all(|w| {
             let p = Path::new(w);
@@ -160,7 +251,7 @@ impl Drop for Listener {
 }
 
 /// Hands `words` to the running game. `true` when one took them and this launch should exit.
-pub fn hand_over(words: &[String]) -> bool {
+pub fn hand_over(words: &[std::ffi::OsString]) -> bool {
     #[cfg(any(windows, unix))]
     {
         all_importable(words) && imp::send_to(&pipe_name(), &words.iter().map(PathBuf::from).collect::<Vec<_>>()).is_ok()
@@ -199,8 +290,8 @@ pub enum Claim {
 
 /// Takes the instance name, or hands `files` to whoever holds it.
 ///
-/// Tries to become the primary instance; when the name is taken, sends `files` (one absolute path per
-/// line, nothing for a bare launch) and reports [`Claim::HandedOver`]. When the send also fails — the
+/// Tries to become the primary instance; when the name is taken, sends `files` (one frame, nothing for a
+/// bare launch) and reports [`Claim::HandedOver`]. When the send also fails — the
 /// owner died between the two, or its pipe stays busy — it retries becoming primary a few times (lazer
 /// waits 3 s per file for the answer) and then gives up as [`Claim::Unavailable`], so the launch goes on.
 pub fn claim_or_handover(files: &[PathBuf], on_files: impl Fn(Vec<PathBuf>) + Send + 'static) -> Claim {
@@ -305,7 +396,7 @@ mod imp {
                     let mut buf = Vec::new();
                     // A client that never closes cannot grow this past the cap.
                     if (&mut file).take(1 << 20).read_to_end(&mut buf).is_ok() {
-                        let files = parse(&String::from_utf8_lossy(&buf));
+                        let files = parse(&buf);
                         if !files.is_empty() {
                             on_files(files);
                         }
@@ -326,7 +417,7 @@ mod imp {
         let msg = super::encode(files);
         for _ in 0..20 {
             match std::fs::OpenOptions::new().write(true).open(name) {
-                Ok(mut f) => return f.write_all(msg.as_bytes()),
+                Ok(mut f) => return f.write_all(&msg),
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => std::thread::sleep(std::time::Duration::from_millis(50)),
                 Err(e) => return Err(e),
             }
@@ -376,7 +467,7 @@ mod imp {
                 let mut buf = Vec::new();
                 // A client that never closes cannot grow this past the cap.
                 if stream.take(1 << 20).read_to_end(&mut buf).is_ok() {
-                    let files = parse(&String::from_utf8_lossy(&buf));
+                    let files = parse(&buf);
                     if !files.is_empty() {
                         on_files(files);
                     }
@@ -394,7 +485,7 @@ mod imp {
         let msg = super::encode(files);
         for _ in 0..20 {
             match std::os::unix::net::UnixStream::connect(name) {
-                Ok(mut s) => return s.write_all(msg.as_bytes()),
+                Ok(mut s) => return s.write_all(&msg),
                 Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => std::thread::sleep(std::time::Duration::from_millis(50)),
                 Err(e) => return Err(e),
             }

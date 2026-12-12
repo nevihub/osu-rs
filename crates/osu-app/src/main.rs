@@ -16,7 +16,7 @@ fn main() -> ExitCode {
     osu_app::hub::mark_start();
     osu_app::diag::init();
     osu_app::qos::init_process();
-    let args = match args::parse(std::env::args().skip(1)) {
+    let args = match args::parse_os(std::env::args_os().skip(1)) {
         Ok(a) => a,
         Err(msg) => {
             let mut text = String::new();
@@ -54,7 +54,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
         None
     } else {
         let importable = |p: &std::path::Path| osu_app::dropped::kind_of(p) != osu_app::dropped::Kind::Other && p.is_file();
-        let mut files: Vec<std::path::PathBuf> = args.words.iter().map(std::path::PathBuf::from).filter(|p| importable(p)).collect();
+        let mut files: Vec<std::path::PathBuf> = args.words.iter().map(std::path::PathBuf::from).chain(args.file_words.iter().cloned()).filter(|p| importable(p)).collect();
         if let Some(osz) = &args.osz && importable(osz) {
             files.push(osz.clone());
         }
@@ -124,14 +124,13 @@ fn run(mut args: args::Args) -> Result<(), String> {
     }
     // `.osz`, `.osk` and `.osr` files dropped on the exe (or named alone): import them (sets into the songs folder,
     // skins into the skins folder, replays into the replays folder), then open the song menu.
-    let dropped = !args.words.is_empty()
-        && args.words.iter().all(|w| {
-            let p = std::path::Path::new(w);
+    let dropped = !(args.words.is_empty() && args.file_words.is_empty())
+        && args.words.iter().map(std::path::Path::new).chain(args.file_words.iter().map(|p| p.as_path())).all(|p| {
             osu_app::dropped::kind_of(p) != osu_app::dropped::Kind::Other && p.is_file()
         });
     if dropped && args.osz.is_none() && args.osu.is_none() {
         let words = std::mem::take(&mut args.words);
-        let files: Vec<std::path::PathBuf> = words.iter().map(std::path::PathBuf::from).collect();
+        let files: Vec<std::path::PathBuf> = words.iter().map(std::path::PathBuf::from).chain(std::mem::take(&mut args.file_words)).collect();
         let out = osu_app::dropped::import_all(&files, || loader::open_library(&args), osu_app::own_skins::dir().as_deref());
         osu_app::errsay!("import: {}", out.message);
     }
@@ -144,7 +143,7 @@ fn run(mut args: args::Args) -> Result<(), String> {
             osu_lazer::main_menu::events::Assets::warm_intro_logos(&dir);
         }
     }
-    if args.words.is_empty() && args.osz.is_none() && args.osu.is_none() {
+    if args.words.is_empty() && args.file_words.is_empty() && args.osz.is_none() && args.osu.is_none() {
         // The song menu will open a window: start the GPU, the fonts and the skin pictures now, beside the library open.
         osu_app::ui_assets::warm_up_menu(args.backend);
         osu_app::startup_tips::start();

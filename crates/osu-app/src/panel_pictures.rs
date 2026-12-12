@@ -73,10 +73,32 @@ fn decode_panel(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     Some((rgba.as_raw().clone(), rgba.width(), rgba.height()))
 }
 
+/// Spawns the decode worker; `None` when the thread could not be made (the caller keeps the requests queued
+/// and retries on a later request, rather than wedging the queue on a channel nobody drains).
+fn spawn_worker() -> Option<(Sender<Job>, Receiver<Done>)> {
+    let (tx, jobs) = channel::<Job>();
+    let (done_tx, rx) = channel::<Done>();
+    std::thread::Builder::new()
+        .name("osu-rs panel pictures".into())
+        .spawn(move || {
+            while let Ok(job) = jobs.recv() {
+                let pixels = job.lib.read_file(SetId(job.key.set as usize), &job.key.file).ok().and_then(|b| decode_panel(&b));
+                if done_tx.send(Done { generation: job.generation, key: job.key, pixels }).is_err() {
+                    return;
+                }
+            }
+        })
+        .ok()?;
+    Some((tx, rx))
+}
+
 /// Reads panel pictures off the frame thread and hands finished textures to the carousel view.
 pub struct PanelPictures {
     tx: Option<Sender<Job>>,
-    rx: Receiver<Done>,
+    rx: Option<Receiver<Done>>,
+    /// the worker died since the last finished decode: it is restarted once, on the next request
+    /// (a poison picture that kills it again must not loop restarts forever)
+    restart_tried: bool,
     generation: u64,
     cache: std::collections::HashMap<BgKey, Texture>,
     /// the cache's keys, oldest first (eviction order)
@@ -89,25 +111,46 @@ pub struct PanelPictures {
 
 impl PanelPictures {
     pub fn new() -> PanelPictures {
-        let (tx, jobs) = channel::<Job>();
-        let (done_tx, rx) = channel::<Done>();
-        std::thread::Builder::new()
-            .name("osu-rs panel pictures".into())
-            .spawn(move || {
-                while let Ok(job) = jobs.recv() {
-                    let pixels = job.lib.read_file(SetId(job.key.set as usize), &job.key.file).ok().and_then(|b| decode_panel(&b));
-                    if done_tx.send(Done { generation: job.generation, key: job.key, pixels }).is_err() {
-                        return;
-                    }
-                }
-            })
-            .ok();
-        PanelPictures { tx: Some(tx), rx, generation: 0, cache: Default::default(), order: VecDeque::new(), in_flight: HashSet::new(), failed: HashSet::new(), pending: VecDeque::new() }
+        let (tx, rx) = spawn_worker().map(|(tx, rx)| (Some(tx), Some(rx))).unwrap_or((None, None));
+        PanelPictures { tx, rx, restart_tried: false, generation: 0, cache: Default::default(), order: VecDeque::new(), in_flight: HashSet::new(), failed: HashSet::new(), pending: VecDeque::new() }
+    }
+
+    /// The worker is gone (its result channel disconnected, or a job send was refused): drop the channels and
+    /// release its in-flight keys back to the queue, so the panels behind them can be served by a restarted
+    /// worker instead of the queue wedging at a full in-flight cap.
+    fn note_worker_dead(&mut self) {
+        self.tx = None;
+        self.rx = None;
+        let released: Vec<BgKey> = self.in_flight.drain().collect();
+        for key in released.into_iter().rev() {
+            self.pending.push_front(key);
+        }
+    }
+
+    /// A live worker, restarting it once when it died: `true` when jobs can be sent. The restart is tried once
+    /// per death (until a decode finishes, proving the new worker alive); after that, requests stay queued.
+    fn ensure_worker(&mut self) -> bool {
+        if self.tx.is_some() {
+            return true;
+        }
+        if self.restart_tried {
+            return false;
+        }
+        self.restart_tried = true;
+        match spawn_worker() {
+            Some((tx, rx)) => {
+                self.tx = Some(tx);
+                self.rx = Some(rx);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The library's sets were replaced: cached pictures (keyed by set index) and queued jobs no longer mean the same thing.
     pub fn clear(&mut self) {
         self.generation += 1;
+        self.restart_tried = false;
         self.cache.clear();
         self.order.clear();
         self.in_flight.clear();
@@ -149,6 +192,29 @@ impl PanelPictures {
         self.pending.extend(batch.into_iter().rev());
     }
 
+    /// Takes the cached pictures out of the queue for delivery: a request whose picture is already decoded is
+    /// answered at once, decode slots or no (lazer's texture store resolves it from cache), and requests for
+    /// failed or in-flight keys are dropped (the in-flight decode delivers when it lands). The rest stay queued,
+    /// newest first as they were.
+    fn take_cached(&mut self) -> Vec<(BgKey, Texture)> {
+        let mut deliveries = Vec::new();
+        let mut remaining = VecDeque::new();
+        while let Some(key) = self.pending.pop_back() {
+            if self.failed.contains(&key) || self.in_flight.contains(&key) {
+                continue;
+            }
+            match self.cache.get(&key).cloned() {
+                Some(t) => {
+                    self.touch(&key);
+                    deliveries.push((key, t));
+                }
+                None => remaining.push_front(key),
+            }
+        }
+        self.pending = remaining;
+        deliveries
+    }
+
     /// One frame: queue the view's requests (centre-out), start decodes up to the in-flight cap, and deliver every finished
     /// picture (a cached one at once) to its panel.
     pub fn pump(&mut self, tree: &mut Tree, view: &mut CarouselView, lib: &Arc<Library>) {
@@ -156,7 +222,26 @@ impl PanelPictures {
         // served first): after a fast scroll the panels on screen must not wait behind those that scrolled away.
         self.queue_batch(view.take_panel_picture_requests());
         // finished decodes first: they free the in-flight slots the queue is waiting for
-        while let Ok(done) = self.rx.try_recv() {
+        let mut drained = Vec::new();
+        let mut worker_dead = false;
+        if let Some(rx) = &self.rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(done) => drained.push(done),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        worker_dead = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if worker_dead {
+            self.note_worker_dead();
+        }
+        for done in drained {
+            // a finished decode proves the worker alive: a later death may restart it again
+            self.restart_tried = false;
             if done.generation != self.generation {
                 continue;
             }
@@ -182,21 +267,26 @@ impl PanelPictures {
                 }
             }
         }
+        // a cached picture answers its request at once, however busy the worker is
+        for (key, t) in self.take_cached() {
+            view.set_panel_picture(tree, &key, t);
+        }
         while self.in_flight.len() < MAX_IN_FLIGHT {
             let Some(key) = self.pending.pop_back() else { break };
             if self.failed.contains(&key) || self.in_flight.contains(&key) {
                 continue;
             }
-            if let Some(t) = self.cache.get(&key).cloned() {
-                self.touch(&key);
-                view.set_panel_picture(tree, &key, t);
-                continue;
+            if !self.ensure_worker() {
+                // no worker (dead, and its one restart spent or refused): the request stays queued for a later frame
+                self.pending.push_back(key);
+                break;
             }
             self.in_flight.insert(key.clone());
-            if let Some(tx) = &self.tx {
-                let _ = tx.send(Job { generation: self.generation, key, lib: Arc::clone(lib) });
-            } else {
-                self.in_flight.remove(&key);
+            let sent = self.tx.as_ref().is_some_and(|tx| tx.send(Job { generation: self.generation, key: key.clone(), lib: Arc::clone(lib) }).is_ok());
+            if !sent {
+                // the worker died between the check and the send: release the key and the channels
+                // (`note_worker_dead` requeues every in-flight key, this one included)
+                self.note_worker_dead();
                 break;
             }
         }
@@ -246,6 +336,51 @@ mod tests {
         assert_eq!((w, h), (100, 16));
         // not a picture at all
         assert!(decode_panel(b"this is not an image").is_none());
+    }
+
+    /// A request for an already-cached picture is answered at once, even with every decode slot busy
+    /// (a panel reused for a set whose picture finished decoding while it was pooled asks again and must not wait).
+    #[test]
+    fn a_cached_picture_answers_at_once_even_when_the_worker_is_busy() {
+        let mut pp = PanelPictures::new();
+        let cached_key = BgKey { set: 7, file: "bg.jpg".into() };
+        let tex = Texture::from_rgba_large("bg.jpg", "test", vec![255, 0, 0, 255], 1, 1, 1.0).unwrap();
+        pp.insert(cached_key.clone(), tex);
+        // every decode slot busy with other sets
+        for s in 0..MAX_IN_FLIGHT as u32 {
+            pp.in_flight.insert(BgKey { set: 100 + s, file: "bg.jpg".into() });
+        }
+        pp.queue_batch(vec![BgKey { set: 9, file: "bg.jpg".into() }, cached_key.clone()]);
+        let deliveries = pp.take_cached();
+        assert_eq!(deliveries.len(), 1, "the cached picture is delivered without a free decode slot");
+        assert_eq!(deliveries[0].0, cached_key);
+        assert_eq!(pp.pending.len(), 1, "the uncached request stays queued for a slot");
+        assert_eq!(pp.pending.front().unwrap().set, 9);
+    }
+
+    /// A dead worker (its result channel disconnected, or its job channel refusing sends) must not wedge the
+    /// queue: its in-flight keys are released back to the queue, and the worker is restarted once per death.
+    #[test]
+    fn a_dead_worker_releases_its_keys_and_restarts_once() {
+        let mut pp = PanelPictures::new();
+        let (ka, kb, kc) = (
+            BgKey { set: 1, file: "bg.jpg".into() },
+            BgKey { set: 2, file: "bg.jpg".into() },
+            BgKey { set: 3, file: "bg.jpg".into() },
+        );
+        pp.in_flight.insert(ka.clone());
+        pp.in_flight.insert(kb.clone());
+        pp.queue_batch(vec![kc.clone()]);
+        pp.note_worker_dead();
+        assert!(pp.in_flight.is_empty(), "the dead worker's keys are released, not wedged in flight");
+        assert!(pp.pending.contains(&ka) && pp.pending.contains(&kb) && pp.pending.contains(&kc), "released keys are queued again: {:?}", pp.pending);
+        assert!(pp.tx.is_none() && pp.rx.is_none(), "the dead channels are dropped");
+
+        assert!(pp.ensure_worker(), "the next request restarts the worker once");
+        assert!(pp.tx.is_some() && pp.rx.is_some());
+        pp.note_worker_dead();
+        assert!(!pp.ensure_worker(), "a second death with no result in between is not restarted again");
+        assert!(pp.tx.is_none(), "no worker, no wedged sends: requests stay queued");
     }
 
     /// A fast scroll hands out more requests than the worker can start at once: every one is served eventually

@@ -192,6 +192,11 @@ fn labelled_text_box(tree: &mut Tree, input: &mut InputManager, parent: NodeId, 
                     view.borrow_mut().mouse_up();
                     false
                 }
+                // framework: `TextBox.OnFocusLost` finalizes a composition when the click went elsewhere
+                EventKind::FocusLost { .. } => {
+                    view.borrow_mut().kill_focus(tree);
+                    false
+                }
                 _ => false,
             }),
         );

@@ -1668,3 +1668,44 @@ fn autopilot_continue_shows_the_delayed_countdown_and_a_click_does_not_skip_it()
     assert!(app.paused && app.screen == PlayPhase::Pause, "Escape brings the pause menu back");
     assert!(!app.lazer_play.as_ref().unwrap().delayed_resume_visible(), "the countdown hid with the cancel");
 }
+
+/// With "hold to pause" on (`AlwaysRequireHoldingForPause`), Escape during the Autopilot countdown does
+/// not cancel it at once: the press only begins the hold (`HoldButton.OnPressed` -> `BeginConfirm`), a
+/// release aborts it (`OnReleased` -> `AbortConfirm`), and holding it to the delay cancels the resume
+/// back to the pause menu (`Player.Pause` while resuming -> `CancelResume`) — the hold delay is zeroed
+/// here so the completion is one frame tick, not a sleep.
+/// lazer: HoldForMenuButton.cs HoldButton.OnPressed/OnReleased (320/346), Player.cs Pause (1079-1083)
+#[test]
+fn escape_during_the_countdown_begins_a_hold_when_holding_to_pause_is_on() {
+    crate::settings::update_live(|s| {
+        s.require_hold = true;
+        s.hold_delay = 0.0;
+    });
+    let (mut app, _dev) = test_app();
+    let assets = crate::skin::asset_dir().expect("lazer assets");
+    let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
+    menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
+    app.lazer_play = Some(menus);
+    app.mods.assist.autopilot = true;
+    app.from_menu = true;
+    app.seek_to(10_000.0);
+    app.paused = true;
+    app.screen = PlayPhase::Pause;
+    app.begin_resume();
+    assert!(app.resume_wait, "the countdown is up");
+
+    app.key(KeyCode::Escape, true, false);
+    assert!(app.resume_wait, "the press only begins the hold: the countdown is not cancelled at once");
+    app.key(KeyCode::Escape, false, false);
+    assert!(app.resume_wait, "releasing the key aborts the hold: the countdown is still up");
+
+    app.key(KeyCode::Escape, true, false);
+    app.tick_lazer_overlays();
+    assert!(!app.resume_wait, "holding Escape to the delay cancels the countdown");
+    assert!(app.paused && app.screen == PlayPhase::Pause, "the pause menu is back");
+    assert!(!app.lazer_play.as_ref().unwrap().delayed_resume_visible(), "the countdown hid with the cancel");
+    crate::settings::update_live(|s| {
+        s.require_hold = false;
+        s.hold_delay = 200.0;
+    });
+}

@@ -745,9 +745,13 @@ impl CarouselView {
         tree.set_hit_test(node, HitTest::Delegate(live.core().top_level));
         let mut live = live;
         live.core_mut().free_after_use(tree);
-        // `PanelBeatmapStandalone.FreeAfterUse`: `beatmapBackground.Beatmap = null` (the set panel keeps its sprite in the pool)
-        if let Kinded::Standalone(p) = &mut live.panel {
-            p.background.free_after_use(tree);
+        // `PanelBeatmapStandalone.FreeAfterUse`: `beatmapBackground.Beatmap = null`;
+        // `PanelBeatmapSet.FreeAfterUse`: the scheduled retrieval is cancelled and the beatmap nulled too
+        // (our set panel keeps a landed sprite, but re-asks when it has none — `PanelBackground::return_to_pool`)
+        match &mut live.panel {
+            Kinded::Standalone(p) => p.background.free_after_use(tree),
+            Kinded::Set(p) => p.background.return_to_pool(),
+            _ => {}
         }
         match live.panel {
             Kinded::Set(p) if self.pools.set.len() < POOL_MAX => self.pools.set.push(p),

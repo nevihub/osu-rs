@@ -143,6 +143,14 @@ pub struct TextBoxView {
     commits: u32,
     /// framework: the `TextInputSource` bound to this box while it has focus (winit events in, framework updates out)
     ime_translator: ImeTranslator,
+    /// lazer: `FocusedTextBox.HoldFocus` (`RequestsFocus`): the box retakes the focus whenever nothing has it
+    hold_focus: bool,
+    /// Whether `update` keeps this node's input-manager focus flags in step with the view-side focus (the dropdown
+    /// search boxes opt out: their parent menu owns the focus, here the menu root, and closes on its loss)
+    sync_input_focus: bool,
+    /// lazer: `SettingsSearchTextBox` under `SettingsPanel`, whose `PopIn` sets `HoldFocus = true` and whose
+    /// `PopOut` clears it (the panel's shown state decides here, from its root's position)
+    settings_search: bool,
 }
 
 impl TextBoxView {
@@ -228,6 +236,9 @@ impl TextBoxView {
             changes: Vec::new(),
             commits: 0,
             ime_translator: ImeTranslator::new(),
+            hold_focus: false,
+            sync_input_focus: true,
+            settings_search: tree.node(root).type_name == Some("SettingsSearchTextBox"),
         }
     }
 
@@ -265,6 +276,53 @@ impl TextBoxView {
 
     pub fn has_focus(&self) -> bool {
         self.focused
+    }
+
+    /// lazer: `FocusedTextBox.HoldFocus = true` (the song-select search box, the collections search box; the
+    /// settings search box's is set by its panel, see [`Self::settings_search`])
+    pub fn set_hold_focus(&mut self, hold: bool) {
+        self.hold_focus = hold;
+    }
+
+    /// Stops `update` from mirroring the view-side focus onto this node's input-manager flags (the dropdown
+    /// search boxes: their menu owns the focus, and the box loses it when the menu closes, in `update`)
+    pub fn set_sync_input_focus(&mut self, sync: bool) {
+        self.sync_input_focus = sync;
+    }
+
+    /// framework: `TextBox.AcceptsFocus` is true and `FocusedTextBox.RequestsFocus` is `HoldFocus`. Owners model
+    /// the focus view-side (`take_focus`/`kill_focus` above), so this keeps the node's input-manager flags in step
+    /// each frame: accepting focus always (a click outside then reaches the box as `FocusLost`, which finalizes an
+    /// IME composition, `TextBox.OnFocusLost`), requesting it while held (the box retakes it at once, as lazer's
+    /// `focusTopMostRequestingDrawable` does) or while the view has it but the input manager does not yet (an
+    /// owner-modelled `TakeFocus`). The settings search box requests it only while its panel is shown
+    /// (lazer: `SettingsPanel.PopIn`/`PopOut`).
+    fn sync_input_props(&mut self, tree: &mut Tree) {
+        if !self.sync_input_focus {
+            return;
+        }
+        let mut props = tree.node(self.root).input;
+        let shown = !self.settings_search || self.settings_panel_shown(tree);
+        let want_requests = shown && (self.hold_focus || self.settings_search || (self.focused && !props.has_focus));
+        if props.accepts_focus && props.requests_focus == want_requests {
+            return;
+        }
+        props.accepts_focus = true;
+        props.requests_focus = want_requests;
+        tree.set_input(self.root, props);
+    }
+
+    /// The settings panel's root (`OracleSettingsPanel`) is on screen: `PopIn` moves it to x 0, `PopOut` to -width.
+    fn settings_panel_shown(&self, tree: &Tree) -> bool {
+        let mut next = tree.node(self.root).parent;
+        while let Some(p) = next {
+            let n = tree.node(p);
+            if n.type_name == Some("OracleSettingsPanel") {
+                return n.position.x > -1.0;
+            }
+            next = n.parent;
+        }
+        true
     }
 
     pub fn has_selection(&self) -> bool {
@@ -653,6 +711,7 @@ impl TextBoxView {
 
     /// `Update`: the caret's beat. `now` is the frame's time.
     pub fn update(&mut self, tree: &mut Tree, now: f64) {
+        self.sync_input_props(tree);
         self.now = now;
         // OsuCaret.CaretBeatSyncedContainer.OnNewBeat (`MinimumBeatLength = 300`: the control point's 1000 ms qualifies).
         // The beat container is reached only while the caret is present (focused, or fading out after focus

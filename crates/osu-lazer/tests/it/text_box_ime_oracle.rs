@@ -15,9 +15,8 @@
 //! (`TriggerImeComposition`/`TriggerImeResult`, the framework's own test hook); here the same steps are replayed
 //! as winit IME events (`Preedit` with byte cursor ranges, `Commit`, and `Disabled` after a cancelling empty
 //! preedit) through the screen's `ImeTranslator` and text box, while the slice's own script handling drives the
-//! keys and clicks. The box node is made focus-accepting and focused in the input manager (as lazer's
-//! `FocusedTextBox` is) so a click outside reaches it as a focus loss; the production wiring of that in
-//! `FilterControl` is a proposal in the report, not this test.
+//! keys and clicks. The box node takes the input manager's focus itself (as lazer's `FocusedTextBox` with
+//! `HoldFocus` is), so a click outside reaches it as a focus loss through the real screen path.
 //!
 //! Stages (text, caret, selection): S1 にほんご built kana by kana, the IME selection over the last two, then a
 //! result converting to 日本語; S2 a candidate changing only the middle (にほん -> に日本ん); S3 a composition
@@ -28,7 +27,7 @@
 //! an input error). Composing characters sit at alpha 0.6, finalized ones at 1.
 
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
-use osu_ui::{ImeEvent, InputProps, NodeId, Tree};
+use osu_ui::ImeEvent;
 use serde_json::Value;
 
 use super::song_select_drag::check;
@@ -89,14 +88,6 @@ fn caret_and_selection(caret: (f64, f64), chars: &[CharInfo]) -> (usize, Option<
         let right = at(x + w - 1.5);
         (left, Some((left, right)))
     }
-}
-
-fn find_inner(tree: &Tree, id: NodeId) -> Option<NodeId> {
-    let n = tree.node(id);
-    if n.type_name == Some("InnerTextBox") {
-        return Some(id);
-    }
-    n.children.iter().find_map(|&c| find_inner(tree, c))
 }
 
 /// The byte index of character `index` in `text` (winit cursor ranges are byte-indexed).
@@ -179,12 +170,8 @@ fn the_search_box_ime_composition_acts_like_lazers() {
     };
 
     let mut t = run_until(&mut slice, &mut ime_done, 0.0, 400.0);
-    // the box takes the input manager's focus (lazer: `FocusedTextBox`), so a click outside reaches it as a focus loss
-    let tcell = find_inner(&slice.tree, slice.tree.root()).expect("the search box");
-    let mut props: InputProps = slice.tree.node(tcell).input;
-    props.accepts_focus = true;
-    slice.tree.set_input(tcell, props);
-    assert!(slice.input.change_focus(&mut slice.tree, Some(tcell)), "the search box takes the focus");
+    // the real screen path: the search box must take (and retake) the input manager's focus itself
+    // (lazer: `FocusedTextBox` with `HoldFocus`), so a click outside reaches it as a focus loss.
     t = run_until(&mut slice, &mut ime_done, t, *times.last().unwrap());
     let ours = slice.document("text-box-ime");
 

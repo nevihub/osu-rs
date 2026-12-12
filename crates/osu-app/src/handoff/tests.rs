@@ -10,6 +10,18 @@ fn encode_then_parse_round_trips_existing_files() {
     assert_eq!(parse(&encode(&[a.clone(), b.clone()])), vec![a, b]);
 }
 
+/// A file whose name is not valid UTF-8 (arbitrary bytes on Unix) must survive the hand-over intact:
+/// the running game imports the real file, not a lossy spelling of it.
+#[cfg(unix)]
+#[test]
+fn a_non_unicode_file_name_survives_the_handoff() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join(std::ffi::OsString::from_vec(b"bad\xffname.osz".to_vec()));
+    std::fs::write(&f, b"x").unwrap();
+    assert_eq!(parse(&encode(std::slice::from_ref(&f))), vec![f]);
+}
+
 #[test]
 fn parse_drops_everything_that_is_not_an_importable_absolute_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -17,9 +29,35 @@ fn parse_drops_everything_that_is_not_an_importable_absolute_file() {
     let other = dir.path().join("note.txt");
     std::fs::write(&ok, b"x").unwrap();
     std::fs::write(&other, b"x").unwrap();
-    let msg = format!("{}\r\n\nmissing.osz\n{}\n{}\n", ok.display(), other.display(), dir.path().join("gone.osk").display());
-    assert_eq!(parse(&msg), vec![ok]);
-    assert!(parse("").is_empty());
+    let frame = encode(&[ok.clone(), other, dir.path().join("gone.osk")]);
+    assert_eq!(parse(&frame), vec![ok]);
+    assert!(parse(&[]).is_empty());
+    assert!(parse(&encode(&[])).is_empty(), "a bare launch's frame carries no files");
+}
+
+#[test]
+fn malformed_frames_are_rejected_whole() {
+    // the pipe data is untrusted: nothing a stray writer sends may panic or half-parse
+    let good = encode(&[PathBuf::from(if cfg!(windows) { r"C:\maps\a.osz" } else { "/maps/a.osz" })]);
+    let mut cases: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        vec![FRAME_VERSION],
+        vec![99, 0, 0, 0, 0],                                     // wrong version
+        vec![FRAME_VERSION, 65, 0, 0, 0],                         // count over the bound
+        vec![FRAME_VERSION, 1, 0, 0, 0, 9, 0, 0, 0, b'a'],        // truncated path
+        vec![FRAME_VERSION, 1, 0, 0, 0, 1, 0, 0, 0, 0],           // NUL in the path
+    ];
+    let mut trailing = good.clone();
+    trailing.push(b'x');
+    cases.push(trailing);
+    let mut overlong_len = vec![FRAME_VERSION, 1, 0, 0, 0];
+    overlong_len.extend((MAX_PATH_BYTES + 1).to_le_bytes());
+    cases.push(overlong_len);
+    for (i, frame) in cases.iter().enumerate() {
+        assert_eq!(decode_paths(frame), None, "case {i} must be rejected");
+        assert!(parse(frame).is_empty(), "case {i} imports nothing");
+    }
+    assert!(decode_paths(&good).is_some(), "the well-formed frame decodes");
 }
 
 #[test]
@@ -27,7 +65,7 @@ fn launch_words_are_importable_only_when_all_are_files() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.osz");
     std::fs::write(&a, b"x").unwrap();
-    let a = a.to_string_lossy().into_owned();
+    let a = a.into_os_string();
     assert!(all_importable(std::slice::from_ref(&a)));
     assert!(!all_importable(&[]));
     assert!(!all_importable(&[a, "map.osu".into()]));
@@ -151,11 +189,13 @@ fn claim_takes_a_dead_name_hands_over_and_a_dropped_holder_frees_the_name() {
     assert!(freed.is_some(), "the dropped holder's name is free again");
 }
 
-/// A file name with a line break would arrive as two names (one of them maybe another real file): it is not sent.
+/// A file name with a line break travels intact now: the frame is length-prefixed, not one name per line.
+/// Unix only: Windows refuses a line break in a file name, so no such file can exist there.
+#[cfg(unix)]
 #[test]
-fn a_name_with_a_line_break_is_not_handed_over() {
-    let ok = std::path::PathBuf::from(if cfg!(windows) { r"C:\maps\a.osz" } else { "/maps/a.osz" });
-    let bad = std::path::PathBuf::from(if cfg!(windows) { "C:\\skins\\Default.osk\nTrial.osk" } else { "/skins/Default.osk\nTrial.osk" });
-    let msg = super::encode(&[ok.clone(), bad]);
-    assert_eq!(msg, format!("{}\n", ok.display()));
+fn a_name_with_a_line_break_survives_the_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("line\nbreak.osz");
+    std::fs::write(&f, b"x").unwrap();
+    assert_eq!(parse(&encode(std::slice::from_ref(&f))), vec![f]);
 }

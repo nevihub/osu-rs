@@ -261,7 +261,7 @@ impl OsuDropdown {
         let search_root = tree.add(search_bar, Kind::Container);
         tree.set_type_name(search_root, "DropdownSearchTextBox");
         rel(tree, search_root, Axes::BOTH);
-        let search = TextBoxView::build(
+        let mut search = TextBoxView::build(
             tree,
             search_root,
             TextBoxCfg {
@@ -282,7 +282,9 @@ impl OsuDropdown {
                 caret_start_width: 0.0,
             },
         );
-        // the search box's mouse handling (click places the caret, drag selects, double-click the word)
+        // the search box's mouse handling (click places the caret, drag selects, double-click the word); the
+        // dropdown root owns the input manager's focus while open (its loss closes the menu), so this box does not take it itself
+        search.set_sync_input_focus(false);
         let search_shared = Rc::new(RefCell::new(search));
         tree.set_input(search_root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
         crate::text_box_view::install_mouse_handler(input, search_root, search_shared.clone());

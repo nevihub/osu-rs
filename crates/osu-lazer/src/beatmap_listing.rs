@@ -156,7 +156,7 @@ pub struct BeatmapListingOverlay {
     cards_flow: NodeId,
     message: NodeId,
     loading_text: NodeId,
-    search: TextBoxView,
+    search: Rc<RefCell<TextBoxView>>,
     search_pending: Pending,
     tabs: Vec<Tab>,
     cards: Vec<CardNodes>,
@@ -332,6 +332,10 @@ impl BeatmapListingOverlay {
             },
         );
         tree.set_padding(tb.text_container, pad(0.0, 40.0, 0.0, 0.0));
+        // the box's mouse handling and focus loss (`TextBox.OnMouseDown` / `OnFocusLost`), as in lazer
+        let search_shared = Rc::new(RefCell::new(tb));
+        tree.set_input(box_root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        crate::text_box_view::install_mouse_handler(input, box_root, search_shared.clone());
         let icon = osu_ui::icons::add_sprite_icon(tree, box_root, glyphs.search.clone());
         tree.set_size(icon, v2(20.0, 20.0));
         anchor_origin(tree, icon, Anchor::CENTRE_RIGHT);
@@ -440,7 +444,7 @@ impl BeatmapListingOverlay {
             cards_flow,
             message,
             loading_text,
-            search: tb,
+            search: search_shared,
             search_pending: Pending::default(),
             tabs,
             cards: Vec::new(),
@@ -493,37 +497,37 @@ impl BeatmapListingOverlay {
     /// Typed text goes to the search box (`FocusedTextBox`).
     pub fn type_text(&mut self, tree: &mut Tree, s: &str) {
         let s: String = s.chars().filter(|c| !c.is_control()).collect();
-        self.search.set_clock(self.now);
-        if self.search.insert(tree, &s, &mut self.search_pending) {
+        self.search.borrow_mut().set_clock(self.now);
+        if self.search.borrow_mut().insert(tree, &s, &mut self.search_pending) {
             self.text_changed(tree);
         }
     }
 
     /// One IME event for the search box (`FocusedTextBox`'s composition/result callbacks).
     pub fn ime(&mut self, tree: &mut Tree, event: &ImeEvent) {
-        self.search.set_clock(self.now);
-        let before = self.search.text().to_string();
-        self.search.ime(tree, event, &mut self.search_pending);
-        if self.search.text() != before {
+        self.search.borrow_mut().set_clock(self.now);
+        let before = self.search.borrow().text().to_string();
+        self.search.borrow_mut().ime(tree, event, &mut self.search_pending);
+        if self.search.borrow().text() != before {
             self.text_changed(tree);
         }
     }
 
     /// The IME candidate-window rectangle of the search box, if it has the focus.
     pub fn ime_rect(&self, tree: &Tree) -> Option<(Vec2, Vec2)> {
-        if self.shown { self.search.ime_rect(tree) } else { None }
+        if self.shown { self.search.borrow().ime_rect(tree) } else { None }
     }
 
     pub fn backspace(&mut self, tree: &mut Tree) {
-        self.search.set_clock(self.now);
-        let (_, changed) = self.search.edit_key(tree, EditKey::BackSpace, KeyMods::default(), &mut self.search_pending);
+        self.search.borrow_mut().set_clock(self.now);
+        let (_, changed) = self.search.borrow_mut().edit_key(tree, EditKey::BackSpace, KeyMods::default(), &mut self.search_pending);
         if changed {
             self.text_changed(tree);
         }
     }
 
-    pub fn search_text(&self) -> &str {
-        self.search.text()
+    pub fn search_text(&self) -> String {
+        self.search.borrow().text().to_string()
     }
 
     /// The key samples the search box played since the last call: `(name, frequency)`.
@@ -684,7 +688,7 @@ impl BeatmapListingOverlay {
             self.searched_once = true;
             self.loading = true;
             self.set_loading(tree, true);
-            self.shared.events.borrow_mut().push(ListingEvent::Search { text: self.search.text().trim().to_string(), status: self.shared.status.get() });
+            self.shared.events.borrow_mut().push(ListingEvent::Search { text: self.search.borrow().text().trim().to_string(), status: self.shared.status.get() });
         }
         // `BeatmapListingOverlay.Update`: the next page when scrolled within 500 of the end
         if self.shown
@@ -702,8 +706,8 @@ impl BeatmapListingOverlay {
 
     /// The host's search went out (the next page too): `loading` is on until the answer.
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) {
-        self.search.update(tree, self.now);
-        self.search.update_after_children(tree);
+        self.search.borrow_mut().update(tree, self.now);
+        self.search.borrow_mut().update_after_children(tree);
         self.scroll.update_after_children(tree, elapsed);
     }
 

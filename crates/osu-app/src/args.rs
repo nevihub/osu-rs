@@ -19,6 +19,10 @@ play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game
 #[derive(Debug, Clone)]
 pub struct Args {
     pub words: Vec<String>,
+    /// Words that are not valid UTF-8 (`std::env::args_os`): on Unix a file name with arbitrary bytes, on
+    /// Windows one with unpaired UTF-16 units. They can only be file paths (a search word is text), so they
+    /// travel here losslessly and never join the search words.
+    pub file_words: Vec<PathBuf>,
     /// 1-based number of the match to play.
     pub pick: usize,
     pub mods: Mods,
@@ -142,16 +146,22 @@ impl Args {
     }
 }
 
-fn value<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<String, String> {
+fn value<I: Iterator<Item = std::ffi::OsString>>(it: &mut I, flag: &str) -> Result<std::ffi::OsString, String> {
     it.next().ok_or_else(|| format!("{flag} needs a value"))
+}
+
+/// A flag's value as text (every flag but the path-valued ones takes text; a non-UTF-8 value is refused, not mangled).
+fn value_text<I: Iterator<Item = std::ffi::OsString>>(it: &mut I, flag: &str) -> Result<String, String> {
+    let v = value(it, flag)?;
+    v.to_str().map(str::to_string).ok_or_else(|| format!("{flag} needs text"))
 }
 
 /// The slowest and fastest play speed (the menu's speed, `--rate`, DT and HT all stay inside).
 pub const MIN_RATE: f64 = 0.25;
 pub const MAX_RATE: f64 = 3.0;
 
-fn number<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<f64, String> {
-    let v = value(it, flag)?;
+fn number<I: Iterator<Item = std::ffi::OsString>>(it: &mut I, flag: &str) -> Result<f64, String> {
+    let v = value_text(it, flag)?;
     match v.parse::<f64>() {
         Ok(n) if n.is_finite() => Ok(n),
         _ => Err(format!("{flag}: {v:?} is not a number")),
@@ -159,7 +169,7 @@ fn number<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<f64, Str
 }
 
 /// A volume: 0 to 1.
-fn fraction<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<f32, String> {
+fn fraction<I: Iterator<Item = std::ffi::OsString>>(it: &mut I, flag: &str) -> Result<f32, String> {
     let v = number(it, flag)?;
     if !(0.0..=1.0).contains(&v) {
         return Err(format!("{flag} takes a number from 0 to 1"));
@@ -167,10 +177,19 @@ fn fraction<I: Iterator<Item = String>>(it: &mut I, flag: &str) -> Result<f32, S
     Ok(v as f32)
 }
 
+/// Parses text arguments (the tests and in-game callers); see [`parse_os`] for the real command line.
 pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
+    parse_os(it.map(std::ffi::OsString::from))
+}
+
+/// Parses `std::env::args_os` arguments: a word that is not valid UTF-8 lands in [`Args::file_words`] as a
+/// path (never panicking or lossily mangled, as `std::env::args` would), and path-valued flags take their
+/// value as an `OsString` whole.
+pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, String> {
     let mut it = it.peekable();
     let mut a = Args {
         words: Vec::new(),
+        file_words: Vec::new(),
         pick: 1,
         mods: Mods::none(),
         extras: crate::mod_extras::ModExtras::default(),
@@ -230,61 +249,61 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
     };
     let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--pick" => {
+        match arg.to_str() {
+            Some("--pick") => {
                 let n = number(&mut it, "--pick")?;
                 if n < 1.0 || n.fract() != 0.0 {
                     return Err("--pick counts from 1".into());
                 }
                 a.pick = n as usize;
             }
-            "--mods" => {
-                let (core, extras) = crate::mod_extras::ModExtras::split_codes(&value(&mut it, "--mods")?)?;
+            Some("--mods") => {
+                let (core, extras) = crate::mod_extras::ModExtras::split_codes(&value_text(&mut it, "--mods")?)?;
                 a.mods = Mods::from_codes(&core).map_err(|e| e.to_string())?;
                 a.extras = extras;
                 a.extras.apply_score_flags(&mut a.mods);
             }
-            "--rate" => a.rate = Some(number(&mut it, "--rate")?),
-            "--index" => a.index = Some(value(&mut it, "--index")?.into()),
-            "--osz" => a.osz = Some(value(&mut it, "--osz")?.into()),
-            "--osu" => a.osu = Some(value(&mut it, "--osu")?.into()),
-            "--list" => a.list_only = true,
-            "--fps-cap" => {
+            Some("--rate") => a.rate = Some(number(&mut it, "--rate")?),
+            Some("--index") => a.index = Some(value(&mut it, "--index")?.into()),
+            Some("--osz") => a.osz = Some(value(&mut it, "--osz")?.into()),
+            Some("--osu") => a.osu = Some(value(&mut it, "--osu")?.into()),
+            Some("--list") => a.list_only = true,
+            Some("--fps-cap") => {
                 a.fps_cap = Some(number(&mut it, "--fps-cap")?);
                 a.fps_cap_cli = true;
             }
-            "--exit-after" => a.exit_after = Some(number(&mut it, "--exit-after")?),
-            "--size" => {
-                let v = value(&mut it, "--size")?;
+            Some("--exit-after") => a.exit_after = Some(number(&mut it, "--exit-after")?),
+            Some("--size") => {
+                let v = value_text(&mut it, "--size")?;
                 let (w, h) = v.split_once('x').ok_or("--size WxH")?;
                 a.size = (w.parse().map_err(|_| "--size WxH")?, h.parse().map_err(|_| "--size WxH")?);
             }
-            "--png" => a.png = Some(value(&mut it, "--png")?.into()),
-            "--at" => a.at = number(&mut it, "--at")?,
-            "--settle" => a.settle = number(&mut it, "--settle")?,
-            "--png-dir" => a.png_dir = Some(value(&mut it, "--png-dir")?.into()),
-            "--audio-wav" => a.audio_wav = Some(value(&mut it, "--audio-wav")?.into()),
-            "--audio-step" => a.audio_step = number(&mut it, "--audio-step")?,
-            "--audio-music" => a.audio_music = Some(value(&mut it, "--audio-music")?.into()),
-            "--from" => a.from = number(&mut it, "--from")?,
-            "--to" => a.to = number(&mut it, "--to")?,
-            "--step" => a.step = number(&mut it, "--step")?,
-            "--auto" => a.auto = true,
-            "--offset" => a.offset = number(&mut it, "--offset")?,
-            "--start-at" => a.start_at = Some(number(&mut it, "--start-at")?),
-            "--mute" => a.mute = true,
-            "--windowed" => a.windowed = true,
-            "--stats" => a.stats = true,
-            "--display" => {
-                a.display = Some(match value(&mut it, "--display")?.as_str() {
+            Some("--png") => a.png = Some(value(&mut it, "--png")?.into()),
+            Some("--at") => a.at = number(&mut it, "--at")?,
+            Some("--settle") => a.settle = number(&mut it, "--settle")?,
+            Some("--png-dir") => a.png_dir = Some(value(&mut it, "--png-dir")?.into()),
+            Some("--audio-wav") => a.audio_wav = Some(value(&mut it, "--audio-wav")?.into()),
+            Some("--audio-step") => a.audio_step = number(&mut it, "--audio-step")?,
+            Some("--audio-music") => a.audio_music = Some(value(&mut it, "--audio-music")?.into()),
+            Some("--from") => a.from = number(&mut it, "--from")?,
+            Some("--to") => a.to = number(&mut it, "--to")?,
+            Some("--step") => a.step = number(&mut it, "--step")?,
+            Some("--auto") => a.auto = true,
+            Some("--offset") => a.offset = number(&mut it, "--offset")?,
+            Some("--start-at") => a.start_at = Some(number(&mut it, "--start-at")?),
+            Some("--mute") => a.mute = true,
+            Some("--windowed") => a.windowed = true,
+            Some("--stats") => a.stats = true,
+            Some("--display") => {
+                a.display = Some(match value_text(&mut it, "--display")?.as_str() {
                     "windowed" => crate::settings::DisplayMode::Windowed,
                     "borderless" => crate::settings::DisplayMode::Borderless,
                     "fullscreen" => crate::settings::DisplayMode::Fullscreen,
                     v => return Err(format!("--display takes windowed, borderless or fullscreen, not {v:?}")),
                 })
             }
-            "--backend" => {
-                let v = value(&mut it, "--backend")?;
+            Some("--backend") => {
+                let v = value_text(&mut it, "--backend")?;
                 a.backend = match v.to_ascii_lowercase().as_str() {
                     "auto" => osu_render::BackendPreference::Auto,
                     "dx12" | "d3d12" => osu_render::BackendPreference::Dx12,
@@ -293,29 +312,29 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                     _ => return Err(format!("--backend: expected auto, dx12, or vulkan, got {v:?}")),
                 };
             }
-            "--no-hitsounds" => a.no_hitsounds = true,
-            "--volume" => a.volume = Some(fraction(&mut it, "--volume")?),
-            "--music-volume" => a.music_volume = Some(fraction(&mut it, "--music-volume")?),
-            "--hitsound-volume" => a.hitsound_volume = Some(fraction(&mut it, "--hitsound-volume")?),
-            "--effects-volume" => a.effects_volume = Some(fraction(&mut it, "--effects-volume")?),
-            "--exclusive" => a.exclusive = true,
-            "--replay" => a.replay = Some(value(&mut it, "--replay")?.into()),
-            "--skin" => {
-                let mut words = Vec::new();
-                while let Some(w) = it.next_if(|w| !w.starts_with("--")) {
-                    words.push(w);
+            Some("--no-hitsounds") => a.no_hitsounds = true,
+            Some("--volume") => a.volume = Some(fraction(&mut it, "--volume")?),
+            Some("--music-volume") => a.music_volume = Some(fraction(&mut it, "--music-volume")?),
+            Some("--hitsound-volume") => a.hitsound_volume = Some(fraction(&mut it, "--hitsound-volume")?),
+            Some("--effects-volume") => a.effects_volume = Some(fraction(&mut it, "--effects-volume")?),
+            Some("--exclusive") => a.exclusive = true,
+            Some("--replay") => a.replay = Some(value(&mut it, "--replay")?.into()),
+            Some("--skin") => {
+                let mut words: Vec<String> = Vec::new();
+                while let Some(w) = it.next_if(|w| !w.to_str().is_some_and(|s| s.starts_with("--"))) {
+                    words.push(w.to_str().ok_or("--skin needs a skin name or argon")?.to_string());
                 }
                 if words.is_empty() {
                     return Err("--skin needs a skin name or argon".into());
                 }
                 a.skin = Some(words.join(" "));
             }
-            "--ar" => ar = Some(number(&mut it, "--ar")? as f32),
-            "--cs" => cs = Some(number(&mut it, "--cs")? as f32),
-            "--od" => od = Some(number(&mut it, "--od")? as f32),
-            "--hp" => hp = Some(number(&mut it, "--hp")? as f32),
-            "--loop" => {
-                let v = value(&mut it, "--loop")?;
+            Some("--ar") => ar = Some(number(&mut it, "--ar")? as f32),
+            Some("--cs") => cs = Some(number(&mut it, "--cs")? as f32),
+            Some("--od") => od = Some(number(&mut it, "--od")? as f32),
+            Some("--hp") => hp = Some(number(&mut it, "--hp")? as f32),
+            Some("--loop") => {
+                let v = value_text(&mut it, "--loop")?;
                 let (x, y) = v.split_once(',').ok_or("--loop <a_ms>,<b_ms>")?;
                 let (x, y): (f64, f64) = (x.trim().parse().map_err(|_| "--loop <a_ms>,<b_ms>")?, y.trim().parse().map_err(|_| "--loop <a_ms>,<b_ms>")?);
                 if y <= x {
@@ -323,32 +342,34 @@ pub fn parse<I: Iterator<Item = String>>(it: I) -> Result<Args, String> {
                 }
                 a.loop_points = Some((x, y));
             }
-            "--fail" => a.fail = true,
-            "--no-fail-practice" => a.fail = false,
-            "--no-mouse-buttons" => a.no_mouse_buttons = true,
-            "--no-raw-input" => a.no_raw_input = true,
-            "--preview-delay" => a.preview_delay = Some(std::time::Duration::from_secs_f64(number(&mut it, "--preview-delay")?.max(0.0) / 1000.0)),
-            "--menu-script" => {
-                let v = value(&mut it, "--menu-script")?;
+            Some("--fail") => a.fail = true,
+            Some("--no-fail-practice") => a.fail = false,
+            Some("--no-mouse-buttons") => a.no_mouse_buttons = true,
+            Some("--no-raw-input") => a.no_raw_input = true,
+            Some("--preview-delay") => a.preview_delay = Some(std::time::Duration::from_secs_f64(number(&mut it, "--preview-delay")?.max(0.0) / 1000.0)),
+            Some("--menu-script") => {
+                let v = value_text(&mut it, "--menu-script")?;
                 a.menu_script = Some(v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect());
             }
-            "--fixture" => a.fixture = Some(value(&mut it, "--fixture")?.into()),
-            "--fixture-name" => a.fixture_name = Some(value(&mut it, "--fixture-name")?),
-            "--osu-set-dir" => a.osu_set_dir = Some(PathBuf::from(value(&mut it, "--osu-set-dir")?)),
-            "--times" => {
-                let v = value(&mut it, "--times")?;
+            Some("--fixture") => a.fixture = Some(value(&mut it, "--fixture")?.into()),
+            Some("--fixture-name") => a.fixture_name = Some(value_text(&mut it, "--fixture-name")?),
+            Some("--osu-set-dir") => a.osu_set_dir = Some(PathBuf::from(value(&mut it, "--osu-set-dir")?)),
+            Some("--times") => {
+                let v = value_text(&mut it, "--times")?;
                 for item in v.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                     a.fixture_times.push(item.parse::<f64>().ok().filter(|t| t.is_finite()).ok_or_else(|| format!("--times: {item:?} is not a number"))?);
                 }
             }
-            "--screen" => a.screen = Some(value(&mut it, "--screen")?),
-            "--window-inactive" => a.window_inactive = true,
-            "--hud-warmup" => a.hud_warmup = number(&mut it, "--hud-warmup")?,
-            "--scores" => a.scores = number(&mut it, "--scores")? as u32,
-            "--loop-cycles" => a.loop_cycles = number(&mut it, "--loop-cycles")? as u32,
-            "-h" | "--help" => return Err(String::new()),
-            s if s.starts_with("--") => return Err(format!("unknown option {s}")),
-            _ => a.words.push(arg),
+            Some("--screen") => a.screen = Some(value_text(&mut it, "--screen")?),
+            Some("--window-inactive") => a.window_inactive = true,
+            Some("--hud-warmup") => a.hud_warmup = number(&mut it, "--hud-warmup")?,
+            Some("--scores") => a.scores = number(&mut it, "--scores")? as u32,
+            Some("--loop-cycles") => a.loop_cycles = number(&mut it, "--loop-cycles")? as u32,
+            Some("-h" | "--help") => return Err(String::new()),
+            Some(s) if s.starts_with("--") => return Err(format!("unknown option {s}")),
+            Some(s) => a.words.push(s.to_string()),
+            // not text at all: a file name with arbitrary bytes (Unix) or unpaired UTF-16 units (Windows)
+            None => a.file_words.push(PathBuf::from(arg)),
         }
     }
     for (flag, v, lo, hi) in [("--ar", ar, 0.0, 11.0), ("--cs", cs, 0.0, 10.0), ("--od", od, 0.0, 11.0), ("--hp", hp, 0.0, 10.0)] {
@@ -466,6 +487,33 @@ mod tests {
         assert_eq!(parse_words("song --backend vulkan").unwrap().backend, osu_render::BackendPreference::Vulkan);
         assert_eq!(parse_words("song --backend auto").unwrap().backend, osu_render::BackendPreference::Auto);
         assert!(parse_words("song --backend metal").is_err());
+    }
+
+    /// A non-UTF-8 word (a file name with arbitrary bytes, or with unpaired UTF-16 units on Windows) is a
+    /// file word: kept losslessly as a path, never panicking `args_os` callers or joining the search words;
+    /// a non-UTF-8 flag value that must be text is an error, and a path-valued flag takes its value whole.
+    #[test]
+    fn a_non_unicode_word_is_a_file_word() {
+        #[cfg(windows)]
+        use std::os::windows::ffi::OsStringExt;
+        #[cfg(unix)]
+        let raw = {
+            use std::os::unix::ffi::OsStringExt;
+            let mut v = b"bad".to_vec();
+            v.push(0xff);
+            v.extend(b"name.osz");
+            std::ffi::OsString::from_vec(v)
+        };
+        #[cfg(windows)]
+        let raw = std::ffi::OsString::from_wide(&[0x62, 0x61, 0x64, 0xD800, 0x2E, 0x6F, 0x73, 0x7A]);
+        #[cfg(not(any(windows, unix)))]
+        let raw = std::ffi::OsString::from("song");
+        let a = parse_os([std::ffi::OsString::from("song"), raw.clone(), std::ffi::OsString::from("--osu"), raw.clone()].into_iter()).unwrap();
+        assert_eq!(a.words, ["song"], "the text word is a search word");
+        assert_eq!(a.file_words, [PathBuf::from(&raw)], "the non-UTF-8 word is the file, intact");
+        assert_eq!(a.osu.as_deref(), Some(std::path::Path::new(&raw)), "a path flag takes its value whole");
+        #[cfg(any(windows, unix))]
+        assert!(parse_os([std::ffi::OsString::from("--rate"), raw].into_iter()).is_err(), "a number that is not text is refused");
     }
 
     #[test]

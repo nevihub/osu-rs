@@ -35,6 +35,9 @@ pub enum PlayMenuEvent {
     Quit,
     /// The orange cursor was clicked (`ResumeAction`): the play goes on, consuming the confirming button until release.
     ResumeConfirmed(Option<Button>),
+    /// Escape or the pause key was held to its delay while a resume overlay was up: cancel the resume and
+    /// bring the pause overlay back (`Player.Pause` while resuming: `DrawableRuleset.CancelResume`).
+    CancelResume,
 }
 
 /// What `route_overlay_key` wants `App` to do when the resume overlay is up.
@@ -87,6 +90,22 @@ pub fn route_overlay_key(
         return OverlayKeyAction::PassThrough;
     }
     if state.resume_wait {
+        // lazer: HoldForMenuButton.HoldButton.OnPressed/OnReleased (Back and PauseGameplay): with
+        // `AlwaysRequireHoldingForPause` the press only begins the hold and a release aborts it
+        // (`BeginConfirm`/`AbortConfirm`); the completed hold confirms, and `Player.Pause` then cancels the
+        // resume (`CancelResume`, Player.cs:1079-1083). Without the setting the press confirms at once.
+        if crate::settings::require_hold() && (code == KeyCode::Escape || code == state.pause_key) {
+            let now = m.now();
+            let delay = crate::settings::hold_delay();
+            if pressed {
+                if !repeat {
+                    m.resume_cancel_hold.press(now, delay);
+                }
+            } else {
+                m.resume_cancel_hold.release_with(now, delay);
+            }
+            return OverlayKeyAction::Consumed;
+        }
         if pressed && !repeat && (code == KeyCode::Escape || code == state.pause_key) {
             return OverlayKeyAction::CancelResumeToPause;
         }
@@ -136,6 +155,9 @@ pub struct PlayMenus {
     loop_sample: Option<(Option<SampleId>, Option<LoopHandle>)>,
     /// A pause loop that was started (`Gameplay/pause-loop`).
     loop_playing: bool,
+    /// Escape/pause held during a resume overlay (`HoldButton.BeginConfirm` with `AlwaysRequireHoldingForPause`):
+    /// completes at the hold delay in `frame_into` as [`PlayMenuEvent::CancelResume`], aborts on release.
+    resume_cancel_hold: crate::play_keys::RetryHold,
     /// When the running loop started fading in (`GameplayMenuOverlay.startPauseLoop`: `VolumeTo(1, 200, InQuint)`).
     loop_started_at: Option<f64>,
     /// When the overlay hid while its loop was still fading out, and the volume then (`stopPauseLoop`: `VolumeTo(0, 200, OutQuad)`).
@@ -257,6 +279,7 @@ impl PlayMenus {
             assets: assets.to_path_buf(),
             loop_sample: None,
             loop_playing: false,
+            resume_cancel_hold: crate::play_keys::RetryHold::default(),
             loop_started_at: None,
             loop_hiding: None,
             pending_samples: Vec::new(),
@@ -368,6 +391,7 @@ impl PlayMenus {
             self.pause.hide(&mut self.tree, &mut p);
         }
         self.resume.hide(&mut self.tree);
+        self.resume_cancel_hold = crate::play_keys::RetryHold::default();
         self.delayed_resume.show(&mut self.tree, t);
     }
 
@@ -442,6 +466,7 @@ impl PlayMenus {
         self.fail.hide(&mut self.tree, &mut p);
         self.resume.hide(&mut self.tree);
         self.delayed_resume.hide(&mut self.tree);
+        self.resume_cancel_hold = crate::play_keys::RetryHold::default();
         self.input.cancel_all_mouse_buttons(&mut self.tree, t);
         self.events.borrow_mut().clear();
     }
@@ -533,9 +558,13 @@ impl PlayMenus {
         self.resume.set_local_cursor_input(&mut self.tree, self.pointer, self.mouse_left || self.key_z, self.mouse_right || self.key_x);
         self.resume.pre_update(&mut self.tree, t);
         self.input.update(&mut self.tree, t, &[]);
-        // lazer: DelayedResumeOverlay.Update (its countdown samples go out with this frame's sounds; at zero it fires
-        // ResumeConfirmed, which the app answers by restarting the gameplay clock)
-        {
+        // a completed Escape/pause hold cancels the resume before the countdown can complete this frame
+        // (`HoldButton.Confirm` -> `Player.Pause` -> `CancelResume`); otherwise the countdown runs
+        if self.resume_cancel_hold.fired_with(t, crate::settings::hold_delay()) {
+            self.events.borrow_mut().push(PlayMenuEvent::CancelResume);
+        } else {
+            // lazer: DelayedResumeOverlay.Update (its countdown samples go out with this frame's sounds; at zero it fires
+            // ResumeConfirmed, which the app answers by restarting the gameplay clock)
             let mut p = Pending::default();
             self.delayed_resume.update(&mut self.tree, t, &mut p);
             self.play_pending(&mut p);

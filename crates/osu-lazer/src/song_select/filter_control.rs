@@ -760,7 +760,7 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
     tree.set_masking(tbroot, true);
     tree.set_corner_radius(tbroot, 5.0);
     rel(tree, tbroot, Axes::BOTH);
-    let search = TextBoxView::build(
+    let mut search = TextBoxView::build(
         tree,
         tbroot,
         TextBoxCfg {
@@ -781,6 +781,8 @@ pub(super) fn sheared_dropdown(tree: &mut Tree, input: &mut InputManager, root: 
             caret_start_width: 0.0,
         },
     );
+    // the dropdown menu owns the focus while open (`Menu.OnFocusLost` closes it): this box does not take the input manager's focus itself
+    search.set_sync_input_focus(false);
     tree.set_alpha(search.placeholder, 0.0);
     // the menu's text box has not been focused yet: its caret's beat container has not run `LoadComplete`
     search.set_unloaded_caret(tree);
@@ -1567,7 +1569,7 @@ impl FilterControl {
         // the inner text box is the cell's content: build it as the cell's child instead
         tree.set_type_name(tcell, "InnerTextBox");
         tree.set_masking(tcell, true);
-        let tb = TextBoxView::build(
+        let mut tb = TextBoxView::build(
             tree,
             tcell,
             TextBoxCfg {
@@ -1588,6 +1590,8 @@ impl FilterControl {
                 caret_start_width: 0.0,
             },
         );
+        // lazer: FilterControl.cs `SongSelectSearchTextBox { HoldFocus = true }`
+        tb.set_hold_focus(true);
         tree.set_corner_radius(tcell, BUTTON_CORNER_RADIUS);
         rel(tree, tcell, Axes::BOTH);
         centre_left(tree, tcell);

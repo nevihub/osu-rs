@@ -204,7 +204,7 @@ impl ResumeHarness {
             match e {
                 PlayMenuEvent::Resume => self.begin_resume(resume_at),
                 PlayMenuEvent::ResumeConfirmed(_) => self.close_menu(),
-                PlayMenuEvent::Retry | PlayMenuEvent::Quit => {}
+                PlayMenuEvent::Retry | PlayMenuEvent::Quit | PlayMenuEvent::CancelResume => {}
             }
         }
         evs

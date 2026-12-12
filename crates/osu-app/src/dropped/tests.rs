@@ -168,14 +168,44 @@ fn a_replay_whose_hash_is_not_an_md5_is_refused() {
     assert!(std::fs::read_dir(tmp.path().join("replays")).map_or(true, |mut d| d.next().is_none()), "nothing was copied");
 }
 
-/// The same replay twice, passed or failed, is one import.
+/// The same replay twice, passed or failed, is one import: the second call still returns the record (the
+/// caller records it only if no score with its date is saved yet), and no second copy is made.
 #[test]
 fn a_replay_already_in_the_folder_is_not_imported_again() {
     let tmp = tempfile::tempdir().unwrap();
     let src = osr_file(tmp.path(), &"b".repeat(32), |o| o.health_graph = "0|100,100|0,".into());
     let first = import_osr(&src, &tmp.path().join("replays")).unwrap();
     assert!(!first.passed, "the health graph ends at zero");
-    assert_eq!(import_osr(&src, &tmp.path().join("replays")).unwrap_err(), "already imported");
+    let second = import_osr(&src, &tmp.path().join("replays")).unwrap();
+    assert_eq!((second.md5.clone(), second.date_ms, second.passed), (first.md5.clone(), first.date_ms, first.passed));
+    let copies: Vec<_> = std::fs::read_dir(tmp.path().join("replays")).unwrap().filter_map(|e| e.ok()).collect();
+    assert_eq!(copies.len(), 1, "still exactly one copy in the folder");
+}
+
+/// The `.osr` was copied on the first drop but recording its score failed there: dropping it again must retry
+/// the score (the copy alone is not the import), and a third drop must not record it twice.
+#[test]
+fn a_replay_whose_score_save_failed_records_on_the_second_drop() {
+    let tmp = tempfile::tempdir().unwrap();
+    let uniq = {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CTR: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        format!("{:032x}", nanos ^ ((std::process::id() as u128) << 64) ^ (CTR.fetch_add(1, Ordering::Relaxed) as u128))
+    };
+    let src = osr_file(tmp.path(), &uniq, |o| o.health_graph = "0|100,100|50,".into());
+    let replays = tmp.path().join("replays");
+    // First drop: the file is copied (as the import does before recording) but no score is recorded.
+    let first = import_osr(&src, &replays).unwrap();
+    assert!(crate::scores::records_for(&first.md5).is_empty(), "no score recorded yet");
+    // Second drop of the same file: the score is recorded now.
+    let out = import_all_in(std::slice::from_ref(&src), || Library::open_with_stable(None, &tmp.path().join("songs"), None, None).map_err(|e| e.to_string()), None, Some(&replays));
+    assert!(out.message.contains("Imported 1 replay"), "{}", out.message);
+    assert_eq!(crate::scores::records_for(&first.md5).len(), 1, "the retry recorded the score");
+    // Third drop: already recorded, so nothing is added.
+    let out = import_all_in(std::slice::from_ref(&src), || Library::open_with_stable(None, &tmp.path().join("songs"), None, None).map_err(|e| e.to_string()), None, Some(&replays));
+    assert!(out.message.contains("already imported"), "{}", out.message);
+    assert_eq!(crate::scores::records_for(&first.md5).len(), 1, "still one score");
 }
 
 /// A replay that names its rank (lazer's and this game's own do) keeps it: a pass with misses and an empty health

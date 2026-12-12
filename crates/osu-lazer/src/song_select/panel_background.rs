@@ -136,6 +136,13 @@ impl PanelBackground {
         match key {
             Some(k) => {
                 if self.key.as_ref() == Some(&k) && self.pending.is_none() {
+                    // the hash guard, unless this panel was pooled with no picture: its earlier load's result was
+                    // cached by the caller undelivered, so it must ask again (lazer: `PanelBeatmapSet.FreeAfterUse`
+                    // nulls `Beatmap`, cancelling the load; the next assignment starts a fresh one)
+                    if self.sprite.is_none() {
+                        self.requested = false;
+                        self.time_since_unpool = 0.0;
+                    }
                     return;
                 }
                 if self.pending.as_ref().is_some_and(|(p, _)| *p == k) {
@@ -150,8 +157,17 @@ impl PanelBackground {
         }
     }
 
-    /// `PanelBeatmapSet.FreeAfterUse` cancels the scheduled retrieval only; `PanelBeatmapStandalone.FreeAfterUse` also nulls the
-    /// beatmap. This is the standalone form (the set panel keeps its picture in the pool, as lazer's does).
+    /// `PanelBeatmapSet.FreeAfterUse` (`PanelBeatmapSet.cs`): cancels the scheduled retrieval and nulls the beatmap —
+    /// keeping a landed picture is our shortcut (the same pixels are reloaded in lazer, faded in again).
+    pub fn return_to_pool(&mut self) {
+        self.pending = None;
+        if self.sprite.is_none() {
+            self.requested = false;
+            self.time_since_unpool = 0.0;
+        }
+    }
+
+    /// `PanelBeatmapStandalone.FreeAfterUse` also nulls the beatmap (the sprite expires with it).
     pub fn free_after_use(&mut self, tree: &mut Tree) {
         self.pending = None;
         self.apply_key(tree, None);
@@ -320,6 +336,25 @@ mod tests {
         assert!(!b.awaiting_picture(&key) && !b.has_picture());
         assert_eq!(b.update(&mut tree, 1072.0, 16.0, CENTRE.0, CENTRE.1, CENTRE.2), Some(key.clone()));
         assert!(b.awaiting_picture(&key), "the second panel asks on its own trigger");
+    }
+
+    #[test]
+    fn reused_panel_without_a_picture_asks_again() {
+        // a set panel asked for its picture, was pooled before it landed (the finished texture is cached by the
+        // caller, undelivered: no live panel awaited it), and is prepared for the same set again: it must ask again
+        // (lazer: `PanelBeatmapSet.FreeAfterUse` nulls `Beatmap` — cancelling the load — and the next assignment
+        // starts a fresh one; the cached texture then answers at once)
+        let key = BgKey { set: 3, file: "bg.jpg".into() };
+        let (mut tree, mut b) = bg_with(Some(key.clone()));
+        assert_eq!(b.update(&mut tree, 1050.0, 16.0, CENTRE.0, CENTRE.1, CENTRE.2), Some(key.clone()));
+        assert!(b.awaiting_picture(&key));
+        b.assign(&mut tree, Some(key.clone()), 2000.0);
+        assert_eq!(b.update(&mut tree, 2050.0, 16.0, CENTRE.0, CENTRE.1, CENTRE.2), Some(key.clone()), "the reused panel re-asks for its picture");
+        // with a picture already showing, the same assignment is still the hash guard: nothing is re-asked
+        let tex = Texture::from_rgba_large("bg.jpg", "test", vec![255, 0, 0, 255], 1, 1, 1.0).unwrap();
+        b.set_picture(&mut tree, tex, true);
+        b.assign(&mut tree, Some(key.clone()), 3000.0);
+        assert!(b.update(&mut tree, 3050.0, 16.0, CENTRE.0, CENTRE.1, CENTRE.2).is_none(), "a panel with its picture does not re-ask");
     }
 
     #[test]

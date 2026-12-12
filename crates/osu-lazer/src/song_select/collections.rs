@@ -339,6 +339,14 @@ fn build_row(
                     | EventKind::Drag { button: MouseButton::Left, .. }
                     | EventKind::DoubleClick { button: MouseButton::Left, .. }
                     | EventKind::MouseUp { button: MouseButton::Left, .. } => box_mouse_event(&shared, Focus::Item(row), tree, ev),
+                    // framework: `TextBox.OnFocusLost` (the row then commits in `update`, `CommitOnFocusLost`)
+                    EventKind::FocusLost { next } => {
+                        kill_focus_box(&shared, tree, Focus::Item(row));
+                        if !dialog_box_contains(&shared, *next) {
+                            requests.borrow_mut().push(Focus::None);
+                        }
+                        false
+                    }
                     _ => false,
                 }),
             );
@@ -404,9 +412,27 @@ fn register_focus_handler(d: &Shared, input: &mut InputManager, root: NodeId, fo
             | EventKind::Drag { button: MouseButton::Left, .. }
             | EventKind::DoubleClick { button: MouseButton::Left, .. }
             | EventKind::MouseUp { button: MouseButton::Left, .. } => box_mouse_event(&shared, focus, tree, ev),
+            // framework: `TextBox.OnFocusLost` finalizes a composition at once; the modelled focus follows in
+            // `update` (a click on another box of this dialog queues that box, a click elsewhere queues none,
+            // after which the search box retakes the focus: `FocusedTextBox.RequestsFocus`)
+            EventKind::FocusLost { next } => {
+                kill_focus_box(&shared, tree, focus);
+                if !dialog_box_contains(&shared, *next) {
+                    requests.borrow_mut().push(Focus::None);
+                }
+                false
+            }
             _ => false,
         }),
     );
+}
+
+/// Whether `next` is one of this dialog's text boxes (search, new entry, or a collection row's).
+fn dialog_box_contains(d: &Shared, next: Option<NodeId>) -> bool {
+    let Some(next) = next else { return false };
+    next == d.search.borrow().root
+        || next == d.new_box.borrow().root
+        || d.items.borrow().iter().any(|i| i.text_box.root == next)
 }
 
 fn kill_focus_box(d: &Shared, tree: &mut Tree, focus: Focus) {
@@ -663,7 +689,9 @@ impl ManageCollectionsDialog {
         tree.set_height(search_root, 40.0);
         tree.set_masking(search_root, true);
         tree.set_corner_radius(search_root, 5.0);
-        let search = TextBoxView::build(tree, search_root, search_text_box_cfg());
+        let mut search = TextBoxView::build(tree, search_root, search_text_box_cfg());
+        // lazer: ManageCollectionsDialog.cs `BasicSearchTextBox { HoldFocus = true }`
+        search.set_hold_focus(true);
         tree.set_shadow(search.placeholder, true);
         tree.set_padding(search.flow(), MarginPadding { right: 35.0, ..MarginPadding::default() });
         let search_icon = sprite_icon(tree, search_root, env.glyphs.search.clone(), 20.0);

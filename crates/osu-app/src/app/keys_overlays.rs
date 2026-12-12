@@ -428,6 +428,10 @@ impl App {
                 PlayMenuEvent::ResumeConfirmed(_btn) => {
                     self.close_menu();
                 }
+                // lazer: Player.Pause while resuming (a completed hold): CancelResume, then the pause overlay shows
+                PlayMenuEvent::CancelResume => {
+                    self.open_pause();
+                }
                 // `Player.Restart` through the loader (lazer: a new `PlayerLoader` with the same beatmap)
                 PlayMenuEvent::Retry => self.finish(PlayEnd::Retry),
                 // `PerformExit`
