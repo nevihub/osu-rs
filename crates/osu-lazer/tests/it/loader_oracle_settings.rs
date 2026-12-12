@@ -51,6 +51,14 @@ fn nodes_of_type(snapshot: &Value, type_name: &str) -> Vec<Value> {
     snapshot["nodes"].as_array().expect("nodes").iter().filter(|n| n["type"] == type_name).cloned().collect()
 }
 
+/// The subtree under the first node of `type_name` (itself included), in dump order.
+fn nodes_subtree(snapshot: &Value, type_name: &str) -> Vec<Value> {
+    let nodes = snapshot["nodes"].as_array().expect("nodes");
+    let Some(root) = nodes.iter().find(|n| n["type"] == type_name) else { return Vec::new() };
+    let path = root["path"].as_str().expect("path").to_string();
+    nodes.iter().filter(|n| n["path"].as_str().is_some_and(|p| p == path || p.starts_with(&format!("{path}.")))).cloned().collect()
+}
+
 fn quad_close(a: &Value, b: &Value, tol: f64) -> bool {
     a.as_array().expect("quad").iter().zip(b.as_array().expect("quad")).all(|(x, y)| (x.as_f64().unwrap() - y.as_f64().unwrap()).abs() <= tol)
 }
@@ -122,6 +130,19 @@ fn the_global_offset_link_and_volume_slider_match_the_oracle() {
             assert_eq!(g["text"], w["text"], "t={t}: link word text");
             assert!(quad_close(&g["quad"], &w["quad"], 0.5), "t={t} {:?}: quad {} vs oracle {}", w["text"], g["quad"], w["quad"]);
             assert!(colour_close(&g["draw_colour"], &w["draw_colour"]), "t={t} {:?}: colour {} vs oracle {}", w["text"], g["draw_colour"], w["draw_colour"]);
+        }
+
+        // the link's `DrawableLinkCompiler` subtree (the compiler, its `LinkHoverSounds` and its content container):
+        // same types in the same order, present, relative-to-both, quads within 0.5 px
+        let want_link = nodes_subtree(snap, "DrawableLinkCompiler");
+        let got_link = nodes_subtree(&ours_doc, "DrawableLinkCompiler");
+        assert_eq!(got_link.len(), want_link.len(), "t={t}: link compiler subtree size: ours {got_link:?}");
+        assert!(!want_link.is_empty(), "t={t}: link compiler in the golden");
+        for (g, w) in got_link.iter().zip(&want_link) {
+            assert_eq!(g["type"], w["type"], "t={t}: link compiler node type");
+            assert_eq!(g["present"], w["present"], "t={t} {:?}: link compiler present", w["type"]);
+            assert_eq!(g.get("relative_size_axes"), w.get("relative_size_axes"), "t={t} {:?}: link compiler relative axes", w["type"]);
+            assert!(quad_close(&g["quad"], &w["quad"], 0.5), "t={t} {:?}: quad {} vs oracle {}", w["type"], g["quad"], w["quad"]);
         }
 
         // every slider nub where lazer puts it (before the drag same as after, except the volume slider's)

@@ -2262,10 +2262,17 @@ impl Tree {
     // ---- FillFlowContainer ----
 
     /// framework: FlowContainer.FlowingChildren: alive and present children ordered by layout position, then ChildID.
+    /// `LinkFlow` (`osu.Game`'s `LinkFlowContainer.LinkFlow`) additionally leaves its `DrawableLinkCompiler` out: the compiler
+    /// overlays the link's word parts (its `ReceivePositionalInputAt` answers for them) instead of taking layout space.
     fn flowing_children(&self, id: NodeId, out: &mut Vec<NodeId>) {
         out.clear();
+        let is_link_flow = self.nodes[id.0 as usize].type_name == Some("LinkFlow");
         for c in &self.nodes[id.0 as usize].alive {
-            if self.nodes[c.0 as usize].is_present() {
+            let n = &self.nodes[c.0 as usize];
+            if is_link_flow && n.type_name == Some("DrawableLinkCompiler") {
+                continue;
+            }
+            if n.is_present() {
                 out.push(*c);
             }
         }

@@ -354,9 +354,6 @@ impl OffsetControl {
 
     /// lazer: BeatmapOffsetControl.scoreChanged, the "Previous play" part: the label, the hit-event timing graph, the average hit error,
     /// the calibrate button, and the "adjust the global offset" link.
-    // shortcut: the link in the `LinkFlowContainer` below the button ("adjust the global offset") attaches its hover/click handlers
-    // directly to the word nodes instead of adding a `DrawableLinkCompiler` node (`LinkFlow.FlowingChildren` leaves it out of the layout,
-    // which osu-ui's flow cannot do yet: proposal `Tree::flowing_children` skips a node named `DrawableLinkCompiler`).
     pub fn set_reference_score(&mut self, tree: &mut Tree, input: &mut InputManager, env: &Env, score: Option<ReferenceScore>) {
         let Some(score) = score else { return };
         // `lastValidScore != null && !hasEnoughUsableEvents`: keep displaying the old one
@@ -421,55 +418,66 @@ impl OffsetControl {
         let idle = env.provider.light2();
         // lazer: OsuColour.Yellow
         let hover = hex_colour("ffcc22");
+        for &word in &words {
+            tree.set_colour(word, ColourInfo::from_color4(idle));
+        }
+        let all_words: Rc<[NodeId]> = words.into();
+        // lazer: `LinkFlowContainer.AddLink` adds the words, then a `DrawableLinkCompiler` over them (left out of the flow layout)
+        let compiler = named(tree, flow.inner, "DrawableLinkCompiler");
+        tree.set_relative_size_axes(compiler, Axes::BOTH);
+        tree.set_size(compiler, v2(1.0, 1.0));
+        tree.set_input(compiler, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        // `DrawableLinkCompiler.ReceivePositionalInputAt`: any of the parts, not the compiler's own quad
+        let hit_parts = all_words.clone();
+        let hit = tree.register_hit_fn(move |tree, _, pos| hit_parts.iter().any(|&w| tree.receive_positional_input_at(w, pos)));
+        tree.set_hit_test(compiler, HitTest::Custom(hit));
+        // `OsuHoverContainer`'s children: the hover sounds and the (empty) content
+        let sounds = named(tree, compiler, "LinkHoverSounds");
+        tree.set_relative_size_axes(sounds, Axes::BOTH);
+        tree.set_size(sounds, v2(1.0, 1.0));
+        let content = tree.add(compiler, Kind::Container);
+        tree.set_relative_size_axes(content, Axes::BOTH);
+        tree.set_size(content, v2(1.0, 1.0));
         let hovered = Rc::new(Cell::new(false));
         let last_playback = env.playback.clone();
         let out = self.out.clone();
-        let all_words: Rc<[NodeId]> = words.into();
-        for &word in all_words.iter() {
-            tree.set_colour(word, ColourInfo::from_color4(idle));
-            tree.set_input(word, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-            let words_ref = all_words.clone();
-            let hovered = hovered.clone();
-            let last_playback = last_playback.clone();
-            let out = out.clone();
-            input.set_handler(
-                word,
-                Box::new(move |tree, ctx, ev| match &ev.kind {
-                    EventKind::Hover => {
-                        if !hovered.get() {
-                            hovered.set(true);
-                            // lazer: OsuHoverContainer.fadeIn
-                            for &w in words_ref.iter() {
-                                tree.apply_op(w, Op::FadeColour { colour: ColourInfo::from_color4(hover), duration: 500.0, easing: Easing::OutQuint });
-                            }
-                            // lazer: HoverSounds.OnHover
-                            if ev.mouse_buttons.is_empty() {
-                                crate::hover::play_hover_sample(ctx, ev.time, &last_playback, HoverSampleSet::Default, true);
-                            }
+        input.set_handler(
+            compiler,
+            Box::new(move |tree, ctx, ev| match &ev.kind {
+                EventKind::Hover => {
+                    if !hovered.get() {
+                        hovered.set(true);
+                        // lazer: OsuHoverContainer.fadeIn over the parts (`EffectTargets`)
+                        for &w in all_words.iter() {
+                            tree.apply_op(w, Op::FadeColour { colour: ColourInfo::from_color4(hover), duration: 500.0, easing: Easing::OutQuint });
                         }
-                        true
-                    }
-                    EventKind::HoverLost => {
-                        if hovered.get() && !words_ref.iter().any(|&w| tree.receive_positional_input_at(w, ev.mouse_position)) {
-                            hovered.set(false);
-                            // lazer: OsuHoverContainer.fadeOut
-                            for &w in words_ref.iter() {
-                                tree.apply_op(w, Op::FadeColour { colour: ColourInfo::from_color4(idle), duration: 500.0, easing: Easing::OutQuint });
-                            }
+                        // lazer: HoverSounds.OnHover
+                        if ev.mouse_buttons.is_empty() {
+                            crate::hover::play_hover_sample(ctx, ev.time, &last_playback, HoverSampleSet::Default, true);
                         }
-                        false
                     }
-                    EventKind::Click { button: MouseButton::Left, .. } => {
-                        // lazer: HoverClickSounds.OnClick
-                        crate::hover::play_click_sample(ctx, HoverSampleSet::Default, true);
-                        // lazer: BeatmapOffsetControl.scoreChanged -> settings?.ShowAtControl<AudioOffsetAdjustControl>()
-                        out.push(PlayerLoaderEvent::OpenGlobalOffset);
-                        true
+                    true
+                }
+                EventKind::HoverLost => {
+                    if hovered.get() {
+                        hovered.set(false);
+                        // lazer: OsuHoverContainer.fadeOut
+                        for &w in all_words.iter() {
+                            tree.apply_op(w, Op::FadeColour { colour: ColourInfo::from_color4(idle), duration: 500.0, easing: Easing::OutQuint });
+                        }
                     }
-                    _ => false,
-                }),
-            );
-        }
+                    false
+                }
+                EventKind::Click { button: MouseButton::Left, .. } => {
+                    // lazer: HoverClickSounds.OnClick
+                    crate::hover::play_click_sample(ctx, HoverSampleSet::Default, true);
+                    // lazer: BeatmapOffsetControl.scoreChanged -> settings?.ShowAtControl<AudioOffsetAdjustControl>()
+                    out.push(PlayerLoaderEvent::OpenGlobalOffset);
+                    true
+                }
+                _ => false,
+            }),
+        );
         osu_text_flow_add_text(tree, flow, " based off this play.", &caption2, None);
     }
 

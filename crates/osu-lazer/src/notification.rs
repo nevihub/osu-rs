@@ -13,19 +13,18 @@
 //! attached it is gone. A notification with `sticky` stays where it is until it is clicked or closed (the "update ready" one), a progress notification
 //! slides away after its 2.5 s like any toast and goes on in the background, and the rest slide away after 12 s (important) or 2.5 s.
 //! The sounds of the close button's `HoverClickSounds` are not played, nor is the drag-to-dismiss and fling of `DragContainer`
-//! ported; the pulsing `NotificationLight` (it shows only in the panel), the beat-synced rotation of `LoadingSpinner` (it spins at its
-//! constant rate) and the sound debounce's real clock are left out too. A toast that slides away leaves the flow when it starts to, as
+//! ported; the pulsing `NotificationLight` (it shows only in the panel) and the sound debounce's real clock are left out too. A toast that slides away leaves the flow when it starts to, as
 //! lazer's does (`forwardNotification`: it moves into the tray).
 //!
 //! PROVEN against the oracle target `notification-panel` (`tests/it/notification_panel.rs`): the open panel with two simple notifications and an
-//! active progress notification, from the slide-in to 3 s (the `LoadingSpinner`'s turning contents excluded: its `LoadingSpinnerBeatSyncer` rotation is
-//! not ported and the triangles are not drawn).
+//! active progress notification, from the slide-in to 3 s, including the `LoadingSpinner`'s beat-synced rotation, constant icon spin and triangles node.
 //!
 //! PROVEN against the oracle target `notification` (`crates/osu-lazer/tests/it/notification_toast.rs`): the tree of the tray with a
 //! `SimpleNotification` over its slide-in, its 12 s and its slide-out, including the shadow under the toasts.
 
 use crate::argon::spinner::damp_continuously;
 use crate::colour::{from_hex, multiply, opacity};
+use crate::main_menu::beat::{BeatSource, BeatSynced};
 use crate::song_select::theme::OverlayColourProvider;
 use crate::song_select::ui::{col, fill_box, font, gradient_v, named};
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
@@ -171,6 +170,12 @@ struct Progress {
     /// `LoadComplete`: `Scheduler.AddOnce(updateState)` (and the progress): the first `update` after the post applies the state
     pending: Cell<bool>,
     initial_progress: f32,
+    /// the spinner icon (`CircleNotch`), whose origin `LoadingSpinner.UpdateAfterChildren` recentres each frame
+    spin_icon: NodeId,
+    /// `LoadingSpinnerBeatSyncer` (`AllowMistimedEventFiring = false`, added in `LoadComplete`)
+    beat: RefCell<BeatSynced>,
+    /// `LoadingSpinner.targetRotation`: +90 per beat, reset by `PopIn` when the spinner was invisible
+    target_rotation: Cell<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,6 +319,11 @@ fn set_pulsate(tree: &mut Tree, layer: NodeId, on: bool) {
 /// `LoadingSpinner.PopIn` / `PopOut`
 fn show_spinner(tree: &mut Tree, p: &Progress, visible: bool) {
     if visible {
+        // `PopIn`: an invisible spinner restarts its beat rotation from zero
+        if tree.node(p.spinner).alpha < 0.5 {
+            p.target_rotation.set(0.0);
+            tree.apply_op(p.spin, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
+        }
         tree.apply_op(p.spin, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 500.0, easing: Easing::OutQuint });
         // a very slight delay to avoid flicker: `FadeTo(0.01f, 50).Then().FadeIn(500, OutQuint)`
         let s = tree.apply_op(p.spinner, Op::FadeTo { alpha: 0.01, duration: 50.0, easing: Easing::None });
@@ -543,10 +553,9 @@ impl NotificationOverlay {
                 tree.set_relative_size_axes(icon, Axes::BOTH);
                 tree.set_size(icon, v2(1.0, 1.0));
                 tree.set_anchor(icon, Anchor::CENTRE);
-                tree.set_origin(icon, Anchor::CENTRE);
-                // `spinner.Spin(3150, Clockwise)`
-                let s = tree.apply_op(icon, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
-                tree.seq_loop_ops(s, 0.0, None, &[Op::RotateTo { rotation: 360.0, duration: SPIN_DURATION, easing: Easing::None }]);
+                // `Origin = Anchor.Custom` (the origin position is set every frame in `update`, as `UpdateAfterChildren` does);
+                // the constant spin starts in `LoadComplete`, the first `update` after the post (the pending branch below)
+                tree.set_origin(icon, Anchor::CUSTOM);
                 // the bar along the bottom: `Height = 5`, gray until active; its fill is a box of relative width = progress
                 let bar = named(tree, main, "ProgressBar");
                 tree.set_anchor(bar, Anchor::BOTTOM_LEFT);
@@ -557,7 +566,9 @@ impl NotificationOverlay {
                 tree.set_colour(bar, col(gray(0.5)));
                 let bar_fill = fill_box(tree, bar);
                 tree.set_size(bar_fill, v2(0.0, 1.0));
-                let pr = Progress { state: Cell::new(ProgressState::Queued), icon_content, spinner, spin, bar, bar_fill, ban: self.glyphs.ban.clone(), light, light_layer, pending: Cell::new(true), initial_progress: spec.progress };
+                let mut beat = BeatSynced::new(0.0);
+                beat.allow_mistimed_event_firing = false;
+                let pr = Progress { state: Cell::new(ProgressState::Queued), icon_content, spinner, spin, bar, bar_fill, ban: self.glyphs.ban.clone(), light, light_layer, pending: Cell::new(true), initial_progress: spec.progress, spin_icon: icon, beat: RefCell::new(beat), target_rotation: Cell::new(0.0) };
                 pr.state.set(spec.state);
                 progress = Some(pr);
             }
@@ -728,12 +739,49 @@ impl NotificationOverlay {
         }
         self.arrive_in_panel(tree, time);
         for i in &self.items {
-            if let Some(p) = &i.progress
-                && p.pending.replace(false)
-            {
-                apply_state(tree, p, p.state.get());
-                if p.initial_progress > 0.0 {
-                    tree.apply_op(p.bar_fill, Op::ResizeTo { size: v2(p.initial_progress.clamp(0.0, 1.0), 1.0), duration: 100.0, easing: Easing::OutQuad });
+            if let Some(p) = &i.progress {
+                // the pending (load) frame: `LoadComplete` starts the icon's constant spin and adds the beat syncer, which only
+                // updates from the next frame (`LoadingSpinner.LoadComplete`: `spinner.Spin(3150, Clockwise)`, `AddInternal(beatSyncer)`)
+                let just_loaded = p.pending.replace(false);
+                if just_loaded {
+                    apply_state(tree, p, p.state.get());
+                    if p.initial_progress > 0.0 {
+                        tree.apply_op(p.bar_fill, Op::ResizeTo { size: v2(p.initial_progress.clamp(0.0, 1.0), 1.0), duration: 100.0, easing: Easing::OutQuad });
+                    }
+                    let s = tree.apply_op(p.spin_icon, Op::RotateTo { rotation: 0.0, duration: 0.0, easing: Easing::None });
+                    tree.seq_loop_ops(s, 0.0, None, &[Op::RotateTo { rotation: 360.0, duration: SPIN_DURATION, easing: Easing::None }]);
+                }
+                // `LoadingSpinner.UpdateAfterChildren`: the icon's custom origin (the font-awesome glyph is not centred)
+                let ds = tree.draw_size(p.spin_icon);
+                tree.set_origin_position(p.spin_icon, ds * 0.496_333_33_f32);
+                // `LoadingSpinnerBeatSyncer.Update` -> `onBeat`: with no beat sync source above the overlay the beats come off the
+                // overlay's own clock at the default 1000 ms point, as `BeatSyncedContainer` finds them
+                let fired = if just_loaded {
+                    None
+                } else {
+                    let mut beat = p.beat.borrow_mut();
+                    let fired = beat.update(&BeatSource::default(), time, 1.0);
+                    if let Some(nb) = &fired {
+                        // the beat length doubles until the rotation is smooth, and the next beat fires a third of it early
+                        let mut beat_length = nb.timing.beat_length;
+                        while beat_length < 600.0 {
+                            beat_length *= 2.0;
+                        }
+                        beat.early_activation = beat_length / 3.0;
+                    }
+                    fired
+                };
+                if let Some(nb) = fired {
+                    let mut beat_length = nb.timing.beat_length;
+                    let mut per_step = 1;
+                    while beat_length < 600.0 {
+                        beat_length *= 2.0;
+                        per_step *= 2;
+                    }
+                    if nb.beat_index % per_step == 0 {
+                        p.target_rotation.set(p.target_rotation.get() + 90.0);
+                        tree.apply_op(p.spin, Op::RotateTo { rotation: p.target_rotation.get(), duration: beat_length, easing: Easing::InOutQuart });
+                    }
                 }
             }
         }

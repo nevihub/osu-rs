@@ -1,12 +1,12 @@
-//! Song select panel backgrounds (`PanelSetBackground`), STRONG (read in the lazer source, no oracle capture yet):
+//! Song select panel backgrounds (`PanelSetBackground`), PROVEN against the oracle captures in
+//! `song_select_panel_bg.rs` (`ui/panel-bg/set.json` and `standalone.json`, two byte-identical runs): this file keeps the
+//! source-level checks (which sets ask for a picture, the plain gradient tree of a set with none).
 //! a set whose difficulty has a background file gets its picture loaded centre-out after the 50 ms assignment delay, the
 //! `PanelBeatmapBackground` sprite (FillMode.Fill) joins the panel over the gradient box and under the black gradient flow and
 //! fades in; a set with no picture file never asks and keeps the plain gradient tree.
 //!
 //! lazer: osu.Game/Screens/Select/PanelSetBackground.cs (`Beatmap`, `loadContentIfRequired`, `PanelBeatmapBackground`),
 //! PanelBeatmapSet.cs `PrepareForUse` (lowest `OnlineID` difficulty, 50 ms), BeatmapPanelBackgroundTextureLoaderStore.cs (the crop).
-//!
-//! An oracle capture on a set with a background file (every current oracle map has none) would lock this piece.
 
 use osu_lazer::song_select::data::{DifficultyInfo, SetInfo};
 use osu_lazer::song_select::grouping::NO_GROUP;

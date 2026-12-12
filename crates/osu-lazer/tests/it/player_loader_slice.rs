@@ -283,49 +283,9 @@ fn reference_slice(hits: usize, step: Option<(f64, f64)>) -> Option<PlayerLoader
     reference_slice_with(hits, step, &mut |_| {})
 }
 
-/// The golden without its `DrawableLinkCompiler`s (and their children), the paths after each shifted down by one.
-// shortcut: the slice has no `DrawableLinkCompiler` (`LinkFlow.FlowingChildren` leaves it out of the layout, which osu-ui's flow cannot do:
-// proposal for osu-ui, `Tree::flowing_children` skips a node named `DrawableLinkCompiler`); upgrade by comparing the golden as it is.
-fn without_link_compilers(golden: &Path, out: &Path) {
-    let mut doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(golden).expect("golden")).expect("json");
-    for snap in doc["snapshots"].as_array_mut().expect("snapshots") {
-        let nodes = snap["nodes"].as_array().expect("nodes").clone();
-        // (parent path, index) of each compiler
-        let compilers: Vec<(String, usize)> = nodes
-            .iter()
-            .filter(|n| n["type"] == "DrawableLinkCompiler")
-            .map(|n| {
-                let (parent, idx) = n["path"].as_str().expect("path").rsplit_once('.').expect("a compiler has a parent");
-                (parent.to_string(), idx.parse().expect("index"))
-            })
-            .collect();
-        let mut kept = Vec::new();
-        for mut n in nodes {
-            let mut parts: Vec<String> = n["path"].as_str().expect("path").split('.').map(str::to_string).collect();
-            let mut dropped = false;
-            for (parent, idx) in &compilers {
-                let depth = parent.split('.').count();
-                if parts.len() > depth && parts[..depth].join(".") == *parent {
-                    let here: usize = parts[depth].parse().expect("index");
-                    if here == *idx {
-                        dropped = true;
-                    } else if here > *idx {
-                        parts[depth] = (here - 1).to_string();
-                    }
-                }
-            }
-            if !dropped {
-                n["path"] = serde_json::json!(parts.join("."));
-                kept.push(n);
-            }
-        }
-        snap["node_count"] = serde_json::json!(kept.len());
-        snap["nodes"] = serde_json::Value::Array(kept);
-    }
-    std::fs::write(out, serde_json::to_string(&doc).expect("serialise")).expect("write");
-}
-
 /// Compares the slice with `golden` (a folder of `reference/golden/ui/player-loader`) and returns the failing nodes `(time, category, name, path)`.
+/// The golden is compared as it is: the slice now builds the `DrawableLinkCompiler` over the link's words
+/// (`LinkFlow.FlowingChildren` leaves it out of the layout, which `Tree::flowing_children` mirrors for a `LinkFlow`).
 fn compare_to(s: &PlayerLoaderSlice, golden: &str) -> Vec<(f64, String, String, String)> {
     let golden_path = root().join(format!("reference/golden/ui/player-loader/{golden}/player-loader.json"));
     assert!(golden_path.exists(), "no golden {}", golden_path.display());
@@ -333,8 +293,7 @@ fn compare_to(s: &PlayerLoaderSlice, golden: &str) -> Vec<(f64, String, String, 
     std::fs::create_dir_all(&dir_tmp).expect("temp dir");
     let ours = dir_tmp.join(format!("pl-ref-{golden}.json"));
     s.write_document(&ours).expect("write the dump");
-    let theirs = dir_tmp.join(format!("pl-ref-{golden}-golden.json"));
-    without_link_compilers(&golden_path, &theirs);
+    let theirs = golden_path.clone();
     let (ok, text) = python_run(&["tools/ui-compare/ui_compare.py", "tree", theirs.to_str().expect("path"), ours.to_str().expect("path"), "--show", "2000"]).expect("python");
     assert!(ok || !text.contains("Traceback"), "ui_compare.py crashed:\n{text}");
     assert!(text.lines().any(|l| l.starts_with("RESULT: ")), "ui_compare.py printed no RESULT line:\n{text}");

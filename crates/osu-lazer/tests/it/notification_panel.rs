@@ -116,20 +116,8 @@ fn panel_nodes(snap: &Value) -> Vec<Value> {
     out
 }
 
-/// Drops the `MainContents` of every `LoadingSpinner` with what is under it: its beat-synced rotation (`LoadingSpinnerBeatSyncer`) is not ported
-/// (see `notification.rs`), so the spinner's turning icon is left out of the compare on both sides.
-fn without_spinner_contents(nodes: Vec<Value>) -> Vec<Value> {
-    let spinners: Vec<String> = nodes.iter().filter(|n| n["type"] == "LoadingSpinner").map(|n| format!("{}.0", n["path"].as_str().expect("path"))).collect();
-    nodes
-        .into_iter()
-        .filter(|n| {
-            let p = n["path"].as_str().expect("path");
-            !spinners.iter().any(|s| p == s || p.starts_with(&format!("{s}.")))
-        })
-        .collect()
-}
-
 /// Runs the rig over the golden's snapshots; `f` sees each snapshot and the rig at its time. The toast is posted at 0 ms, after the first snapshot
+/// Nothing is cut from either side: the `LoadingSpinner`'s beat-synced rotation, constant icon spin and triangles node are ported and compared.
 /// (the oracle's first dump comes before the post is processed).
 fn run(g: &Value, mut f: impl FnMut(&Value, &mut Rig)) {
     let mut rig = Rig::new();
@@ -161,8 +149,8 @@ fn panel_tree_matches_lazer() {
     let (mut theirs, mut ours) = (Vec::new(), Vec::new());
     run(&g, |snap, rig| {
         let doc = |nodes: Vec<Value>| serde_json::json!({ "time": snap["time"], "gameplay_time": null, "node_count": nodes.len(), "nodes": nodes });
-        theirs.push(doc(without_spinner_contents(panel_nodes(snap))));
-        ours.push(doc(without_spinner_contents(present_nodes(&rig.tree, rig.ov.panel_main().expect("panel")))));
+        theirs.push(doc(panel_nodes(snap)));
+        ours.push(doc(present_nodes(&rig.tree, rig.ov.panel_main().expect("panel"))));
     });
     let wrap = |snaps: Vec<Value>, what: &str| serde_json::json!({ "schema": 1, "target": "notification-panel", "size": [W as u32, H as u32], "root": what, "snapshots": snaps });
     let (a, b) = (out.join("golden.json"), out.join("ours.json"));
@@ -176,7 +164,7 @@ fn panel_tree_matches_lazer() {
 
 /// The pixels of the panel against lazer's frames (the slide, the shadow, the text): at every snapshot under 0.4 % of the pixels differ by more than 8 levels.
 /// The worst measured is 0.31 % (2826 pixels at 3000 ms), all of them on glyph edges of the six text lines and the icon, where the text is placed a
-/// fraction of a pixel differently (the tree compare agrees to 0.2 px), plus the spinner, whose triangles and beat-synced rotation are not drawn.
+/// fraction of a pixel differently (the tree compare agrees to 0.2 px), plus the spinner's triangles particles, which are seeded differently.
 #[test]
 fn panel_pixels_match_lazer() {
     let Some(g) = golden() else { return };

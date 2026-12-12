@@ -1,5 +1,6 @@
-//! The text boxes' mouse handling against the framework's `TextBox` (STRONG, read in the source; an oracle mouse script
-//! would lock it): clicking in the song-select search box puts the caret at the click (the character whose centre is first
+//! The text boxes' mouse handling against the framework's `TextBox`, PROVEN against the oracle in
+//! `text_box_mouse_oracle.rs` (`text-box-mouse/events/text-box-mouse.json`, script `text-box-mouse.json`): this file keeps
+//! the source-level checks. Clicking in the song-select search box puts the caret at the click (the character whose centre is first
 //! past the pointer, `getCharacterClosestTo`), dragging selects, a double-click selects the word and a drag after it moves
 //! by words, a third click within 250 ms selects all.
 //!
