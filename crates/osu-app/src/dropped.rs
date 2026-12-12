@@ -1,5 +1,7 @@
 //! Files dropped on the window: `.osz` beatmap sets go into this program's songs folder and show up in the song list
-//! without a restart; `.osk` skins go into this program's skins folder and show up in the skin picker.
+//! without a restart; `.osk` skins go into this program's skins folder and show up in the skin picker; `.osr`
+//! replays go into the replays folder with a saved score made from them (lazer's handled extensions:
+//! `ArchiveImportIPCChannel` imports `.osz`, `.osk` and `.osr`).
 //!
 //! The work runs on a thread so the window never stops: a short wait gathers the files of one drop (winit sends one
 //! event per file), the songs folder gets the sets, and the library is opened again with them (the same way the
@@ -46,6 +48,7 @@ pub fn is_queued(p: &Path) -> bool {
 pub enum Kind {
     Beatmap,
     Skin,
+    Replay,
     Other,
 }
 
@@ -53,6 +56,7 @@ pub fn kind_of(p: &Path) -> Kind {
     match p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("osz") => Kind::Beatmap,
         Some("osk") => Kind::Skin,
+        Some("osr") => Kind::Replay,
         _ => Kind::Other,
     }
 }
@@ -102,10 +106,16 @@ pub fn take() -> Option<Outcome> {
     if d.is_empty() { None } else { Some(d.remove(0)) }
 }
 
-/// Imports `files`: skins into `skins_dir`, sets into the songs folder through a freshly opened library.
+/// Imports `files`: skins into `skins_dir`, sets into the songs folder through a freshly opened library,
+/// replays into this program's replays folder (with a saved score made from each).
 pub fn import_all(files: &[PathBuf], open_library: impl FnOnce() -> Result<Library, String>, skins_dir: Option<&Path>) -> Outcome {
+    import_all_in(files, open_library, skins_dir, crate::replays::dir().as_deref())
+}
+
+fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Library, String>, skins_dir: Option<&Path>, replays_dir: Option<&Path>) -> Outcome {
     let mut notes: Vec<String> = Vec::new();
     let mut skins = Vec::new();
+    let mut replays = 0usize;
     for f in files.iter().filter(|f| kind_of(f) == Kind::Skin) {
         match skins_dir {
             Some(dir) => match crate::own_skins::import_osk(f, dir) {
@@ -113,6 +123,25 @@ pub fn import_all(files: &[PathBuf], open_library: impl FnOnce() -> Result<Libra
                 Err(e) => notes.push(e),
             },
             None => notes.push("cannot import a skin: no app-data folder is set".into()),
+        }
+    }
+    for f in files.iter().filter(|f| kind_of(f) == Kind::Replay) {
+        let name = f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned());
+        match replays_dir {
+            Some(dir) => match import_osr(f, dir) {
+                Ok(rec) => {
+                    if crate::scores::records_for(&rec.md5).iter().any(|r| r.date_ms == rec.date_ms) {
+                        notes.push(format!("{name}: already imported"));
+                    } else {
+                        match crate::scores::record(rec) {
+                            Ok(()) => replays += 1,
+                            Err(e) => notes.push(format!("{name}: {e}")),
+                        }
+                    }
+                }
+                Err(e) => notes.push(format!("{name}: {e}")),
+            },
+            None => notes.push("cannot import a replay: no replays folder is set".into()),
         }
     }
     let sets: Vec<&PathBuf> = files.iter().filter(|f| kind_of(f) == Kind::Beatmap).collect();
@@ -137,7 +166,7 @@ pub fn import_all(files: &[PathBuf], open_library: impl FnOnce() -> Result<Libra
     }
     let others = files.iter().filter(|f| kind_of(f) == Kind::Other).count();
     if others > 0 {
-        notes.push(format!("{others} dropped file{} ignored: only .osz and .osk files are imported", if others == 1 { " was" } else { "s were" }));
+        notes.push(format!("{others} dropped file{} ignored: only .osz, .osk and .osr files are imported", if others == 1 { " was" } else { "s were" }));
     }
     let mut parts = Vec::new();
     if added > 0 {
@@ -146,9 +175,89 @@ pub fn import_all(files: &[PathBuf], open_library: impl FnOnce() -> Result<Libra
     if !skins.is_empty() {
         parts.push(format!("Imported skin{} {}", if skins.len() == 1 { "" } else { "s" }, skins.join(", ")));
     }
+    if replays > 0 {
+        parts.push(format!("Imported {replays} replay{}", if replays == 1 { "" } else { "s" }));
+    }
     parts.extend(notes);
     let message = if parts.is_empty() { "Nothing to import".to_string() } else { parts.join(". ") };
     Outcome { library, message, skin_names: (!skins.is_empty()).then(crate::settings::skin_names) }
+}
+
+/// Imports one `.osr` into `dir` (lazer's `ScoreImporter` road): the file is copied under the name this
+/// program's own replays use (`<md5>-<date_ms>.osr`, [`crate::replays::path_for`]) and the score it holds
+/// is returned for [`crate::scores::record`]. A file that is not a readable replay is refused here, before
+/// anything is copied.
+///
+/// shortcut: the score's title, difficulty and tick counts are not in an `.osr`, and its total score is
+/// kept as the file holds it; upgrade when a dropped replay can be matched to its map through the library.
+pub fn import_osr(path: &Path, dir: &Path) -> Result<crate::scores::ScoreRecord, String> {
+    let osr = crate::replays::read(path)?;
+    // Refuse a replay whose mods this game cannot set up at all (Fun mods are dropped inside, with a line).
+    let setup = crate::replays::setup_of(&osr)?;
+    let md5 = osr.beatmap_md5.to_ascii_lowercase();
+    // The hash becomes part of a file name: anything but 32 hex digits (a path, a drive, `..`) is refused.
+    if md5.len() != 32 || !md5.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("not a replay this game can import: its beatmap hash is not an MD5".to_string());
+    }
+    let date_ms = osr.date_ms();
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dest = dir.join(format!("{md5}-{date_ms}.osr"));
+    // The file is the record of an import (and of this game's own plays, saved under the same name): a second
+    // drop of the same replay, passed or failed, adds no second score.
+    if dest.is_file() {
+        return Err("already imported".to_string());
+    }
+    // Beside, then moved, as in `replays::save`: a crash leaves no torn `.osr`.
+    let tmp = dest.with_extension("osr.tmp");
+    std::fs::copy(path, &tmp).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let codes: Vec<String> = osr.mod_codes().split('+').filter(|c| !c.is_empty()).map(str::to_string).collect();
+    let judged = f64::from(osr.n300) + f64::from(osr.n100) + f64::from(osr.n50) + f64::from(osr.miss);
+    let accuracy = if judged > 0.0 {
+        (300.0 * f64::from(osr.n300) + 100.0 * f64::from(osr.n100) + 50.0 * f64::from(osr.n50)) / (300.0 * judged)
+    } else {
+        0.0
+    };
+    // Passed is not in the file either: the health graph's last value decides, as a fail leaves it at 0.
+    let passed = match osr.health_graph.rsplit(',').find(|s| !s.is_empty()).and_then(|s| s.rsplit('|').next()).and_then(|v| v.parse::<f64>().ok()) {
+        Some(last) => last > 0.0,
+        None => osr.perfect,
+    };
+    // A lazer or osu-rs replay names its rank itself (`SoloScoreInfo.rank`): that decides, and only "F" is a fail.
+    let named = osr.info.as_ref().and_then(|i| i.rank.clone()).filter(|r| !r.is_empty());
+    let passed = named.as_ref().map_or(passed, |r| r != "F");
+    let rank = named.unwrap_or_else(|| crate::scores::grade(accuracy, u32::from(osr.miss), crate::scores::silver_mods(&codes), !passed).to_string());
+    Ok(crate::scores::ScoreRecord {
+        md5,
+        set_id: None,
+        title: String::new(),
+        difficulty: String::new(),
+        date_ms,
+        score: u64::try_from(osr.total_score).unwrap_or(0),
+        accuracy,
+        max_combo: u32::from(osr.max_combo),
+        great: u32::from(osr.n300),
+        ok: u32::from(osr.n100),
+        meh: u32::from(osr.n50),
+        miss: u32::from(osr.miss),
+        tick_hit: 0,
+        tick_miss: 0,
+        tail_hit: 0,
+        tail_miss: 0,
+        max_basic: 0,
+        mods: codes,
+        mod_specs: crate::scores::mod_specs_of(&setup.mods, setup.extras.only_fade_approach_circles),
+        rate: setup.mods.rate,
+        offset_fixed_ms: 0.0,
+        offset_beatmap_ms: 0.0,
+        offset_extra_ms: 0.0,
+        passed,
+        rank: rank.to_string(),
+        unstable_rate: None,
+        hit_errors: Vec::new(),
+        hit_results: Vec::new(),
+        spinner: Default::default(),
+    })
 }
 
 #[cfg(test)]

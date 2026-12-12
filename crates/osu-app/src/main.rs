@@ -44,11 +44,45 @@ fn main() -> ExitCode {
 }
 
 fn run(mut args: args::Args) -> Result<(), String> {
-    // A game is already running and these are map or skin files: it imports them, this launch ends.
-    if args.osz.is_none() && args.osu.is_none() && osu_app::handoff::hand_over(&args.words) {
-        osu_app::errsay!("import: handed to the running game");
-        return Ok(());
-    }
+    // One windowed game per data folder (lazer: `Program.Main`'s `IsPrimaryInstance` check): this launch
+    // takes the instance name, or — when another copy already holds it — hands its importable files
+    // (`.osz` / `.osk` / `.osr` words, `--osz`, `--replay`) to that copy and ends; a bare second launch
+    // ends with nothing handed over. Modes that open no window, time-boxed bench/test runs (`--exit-after`,
+    // `--menu-script`) and the offscreen picture never take part: they run beside a game as they always
+    // have. `--mute` only silences the sound, so a muted windowed launch still takes part.
+    let _single_instance = if args.list_only || args.offscreen() || args.exit_after.is_some() || args.menu_script.is_some() {
+        None
+    } else {
+        let importable = |p: &std::path::Path| osu_app::dropped::kind_of(p) != osu_app::dropped::Kind::Other && p.is_file();
+        let mut files: Vec<std::path::PathBuf> = args.words.iter().map(std::path::PathBuf::from).filter(|p| importable(p)).collect();
+        if let Some(osz) = &args.osz && importable(osz) {
+            files.push(osz.clone());
+        }
+        if let Some(replay) = &args.replay && importable(replay) {
+            files.push(replay.clone());
+        }
+        let cb_args = args.clone();
+        match osu_app::handoff::claim_or_handover(&files, move |fs| {
+            fs.into_iter().for_each(|f| osu_app::dropped::drop_file(f, &cb_args));
+        }) {
+            osu_app::handoff::Claim::Primary(listener) => {
+                osu_app::errsay!("single instance: this copy is the running game");
+                Some(listener)
+            }
+            osu_app::handoff::Claim::HandedOver => {
+                if files.is_empty() {
+                    osu_app::errsay!("single instance: another copy is already running");
+                } else {
+                    osu_app::errsay!("import: handed to the running game");
+                }
+                return Ok(());
+            }
+            osu_app::handoff::Claim::Unavailable => {
+                osu_app::diag_warn!("single instance: no lock could be taken; this copy runs without hand-over");
+                None
+            }
+        }
+    };
     #[cfg(windows)]
     osu_library::clean_abandoned_realm_copies();
     // A start that opens a window proves the event loop can be made before any background work starts
@@ -88,8 +122,8 @@ fn run(mut args: args::Args) -> Result<(), String> {
             osu_app::errsay!("lazer resources: {src:?}");
         }
     }
-    // `.osz` and `.osk` files dropped on the exe (or named alone): import them (sets into the songs folder, skins into
-    // the skins folder), then open the song menu.
+    // `.osz`, `.osk` and `.osr` files dropped on the exe (or named alone): import them (sets into the songs folder,
+    // skins into the skins folder, replays into the replays folder), then open the song menu.
     let dropped = !args.words.is_empty()
         && args.words.iter().all(|w| {
             let p = std::path::Path::new(w);
