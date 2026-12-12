@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter", "sound-skin", "sound-beat", "cursor-particles", "collections-dialog" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter", "sound-skin", "sound-beat", "cursor-particles", "collections-dialog", "results-graph" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -300,7 +300,7 @@ namespace LazerOracle
             if (!TARGETS.Contains(target))
                 throw new ArgumentException($"ui-tree: unknown target {target}. Targets: {string.Join(", ", TARGETS)}.");
 
-            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "song-select" or "song-select-footer" or "song-select-options" or "pause" or "pause-menu" or "resume" or "fail" or "mod-select";
+            bool needsMap = target is "hud" or "player" or "player-loader" or "results" or "results-graph" or "song-select" or "song-select-footer" or "song-select-options" or "pause" or "pause-menu" or "resume" or "fail" or "mod-select";
 
             if (needsMap && mapPath == null)
                 throw new ArgumentException($"ui-tree: target {target} needs --map <map.osu>.");
@@ -831,6 +831,20 @@ namespace LazerOracle
                             };
                         }
 
+                        if (Environment.GetEnvironmentVariable("ORACLE_HIDE_REPLAY_OVERLAY") == "1")
+                        {
+                            // the replay overlay's scrolling message ("Watching Autoplay...") crosses the legacy HUD's mod
+                            // display; hiding it (kept present, alpha 0) lets a pixel check compare that region too
+                            player.OnLoadComplete += _ => UiTreeDump.Visit(player, d =>
+                            {
+                                if (d.GetType().Name == "ReplayOverlay")
+                                {
+                                    d.Alpha = 0;
+                                    d.AlwaysPresent = true;
+                                }
+                            });
+                        }
+
                         if (PlayfieldOnly)
                         {
                             // --playfield-only: the HUD and the break overlay (its sibling in the Player) keep running but are not drawn; the ruleset is their sibling
@@ -1135,6 +1149,26 @@ namespace LazerOracle
                     case "menu-beat":
                     {
                         SetupMenuBeatTarget();
+                        break;
+                    }
+
+                    case "results-graph":
+                    {
+                        // lazer's HitEventTimingDistributionGraph alone (800x150 at 100,100) over --map's synthetic hit events
+                        // (the `syntheticHitEvents` of --hit-events): its bars grow from Height 0 to their values over 300 ms
+                        // OutQuint from Bar.LoadComplete's scheduled updateMetrics, on the stepped clock, so snapshots during
+                        // the growth prove the fill timing. In the full results screen the same growth starts when the panel's
+                        // async content lands (wall time there), which is why the settled full-screen compare cannot see it.
+                        var graph = new osu.Game.Screens.Ranking.Statistics.HitEventTimingDistributionGraph(syntheticHitEvents(map!.Working, map.Ruleset.RulesetInfo))
+                        {
+                            Size = new Vector2(800, 150),
+                            Position = new Vector2(100, 100),
+                        };
+                        Add(new osu.Framework.Graphics.Shapes.Box { RelativeSizeAxes = Axes.Both, Colour = osuTK.Graphics.Color4.Black });
+                        Add(graph);
+                        root = graph;
+                        ready = () => graph.LoadState >= LoadState.Loaded && settled(graph);
+                        RootDescription = "HitEventTimingDistributionGraph 800x150 at 100,100 over the synthetic hit events of the --map beatmap";
                         break;
                     }
 
@@ -1795,9 +1829,11 @@ namespace LazerOracle
                     }
                 }
 
-                if (root != null && stack == null && target != "settings" && target != "toolbar")
+                if (root != null && stack == null && target != "settings" && target != "toolbar" && target != "results-graph")
                 {
                     // components added with Add(...) above: root is their child; ready when loaded
+                    // (results-graph opts out: its bars are created by a scheduled task after the graph itself loads, so it
+                    // keeps its own ready (Loaded && settled) or the clock would start before the bars exist)
                     var r = root;
                     ready = () => r.LoadState >= LoadState.Loaded;
                 }

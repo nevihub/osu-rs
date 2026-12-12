@@ -18,6 +18,7 @@ namespace LazerOracle
               sound-probe     -o <out.json>   (beat sync defaults and control point lookups, intro themed tracks, music constants and duck defaults)
               intro-screen    -o <out.json>   (IntroScreen around the sequences: themed hash/file, seeya and welcome samples, track/menu/safety delays)
               mod-probe     -o <out.json>   (System.Random streams and OsuPlayfield.BASE_SIZE.LengthFast, for the Random/Target Practice ports)
+              positional-balance -o <out.json>   (DrawableHitObject.CalculateSamplePlaybackBalance over levels x playback positions: the hitsound stereo separation)
               settings-a    -o <out.json>   (the first half of the Settings overlay rows: caption, control, default, range/options from lazer's own config managers)
               settings-b    -o <out.json>   (the settings overlay's second half: captions, controls, defaults, ranges, options, default key bindings)
               language-strings --keys <keys.txt> -o <out.json>   (lazer's translated strings for the lookups of the keys file, in every Language enum value: the language dropdown's list and default)
@@ -274,6 +275,8 @@ namespace LazerOracle
                 case "mods": ModsCommand.Run(outPath()); return 0;
 
                 case "mod-text": ModTextCommand.Run(outPath()); return 0;
+
+                case "positional-balance": PositionalBalanceCommand.Run(outPath()); return 0;
 
                 case "settings-a": SettingsACommand.Run(outPath()); return 0;
 

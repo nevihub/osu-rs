@@ -140,7 +140,10 @@ fn a_leaderboard_that_ignores_the_setting_fails_the_off_compare() {
 /// `ui-tree player --only-present --max-depth 1 --step-ms 4 --skin argon --size 1920x1080 --map reference/maps/linear.osu --times
 /// 3000,12000,16000,20000,30000 --setting ScoreDisplayMode=Standardised|Classic` (the probe's `score_counter`; each captured twice, identical but
 /// for `wall_ms`). `current` is the display score the counter was given by `ScoreProcessor.GetDisplayScore(mode)`; the counter rolls to it, so
-/// the text equals it only where it has settled (30000 ms).
+/// the text equals it only where it has settled (30000 ms). The scores fed to our counter are not the golden's `current`: they are
+/// `HudState::from_judge` of our own judge playing the oracle's autoplay frames of the same map to the snapshot's gameplay time
+/// (host 30000 ms = gameplay 29744 ms), asserted against the judge golden's judgements at that pass
+/// (`linear.NM.auto.judge.json`) first, so the classic conversion is ours and is golden-checked on the way.
 fn golden_score_counter(file: &str) -> Option<Vec<(f64, i64, String, usize)>> {
     let path = root().join("reference/golden/score-display").join(file);
     if !path.exists() {
@@ -192,17 +195,65 @@ fn ours_score_counter(classic: bool, total: i64, classic_score: i64) -> Option<(
     hud.argon_score_text(&tree)
 }
 
+/// The gameplay time of the score-display goldens' last snapshot: host 30000 ms minus the player load offset
+/// (the probe's host-to-gameplay shift; at gameplay 29744 the judge golden's last applied judgement is the one
+/// whose total/classic are the counter's settled 189168/388743).
+const SETTLED_GAMEPLAY_MS: f64 = 29744.0;
+
+/// Ours, end to end: `osu-judge` plays `linear.osu` with the oracle's autoplay frames (`linear.NM.autoplay.json`) to
+/// `SETTLED_GAMEPLAY_MS`; the resulting `HudState`'s standardised and classic scores, asserted equal to the judge
+/// golden's last judgement applied by then (`linear.NM.auto.judge.json`: its `total_score`/`classic_score` at that
+/// pass), so both the total and our classic conversion are golden-checked, not fed. `None` without the map, frames
+/// or judge golden.
+fn ours_scores_at_30000() -> Option<(i64, i64)> {
+    use osu_lazer::hud::feed::HudState;
+    use std::sync::Arc;
+    let map_path = root().join("reference/maps/linear.osu");
+    let frames_path = root().join("reference/golden/linear.NM.autoplay.json");
+    let judge_golden_path = root().join("reference/golden/linear.NM.auto.judge.json");
+    if !map_path.exists() || !frames_path.exists() || !judge_golden_path.exists() {
+        skipped!("{} (or the map or the autoplay frames) is missing", judge_golden_path.display());
+        return None;
+    }
+    let bytes = std::fs::read(&map_path).expect("linear.osu");
+    let playable = Arc::new(osu_core::load_playable(&bytes, &osu_core::Mods::none()).expect("linear playable"));
+    let frames: Value = serde_json::from_str(&std::fs::read_to_string(&frames_path).expect("autoplay frames")).expect("frames json");
+    let mut judge = osu_judge::Judge::new(playable);
+    let mut out = Vec::new();
+    for f in frames["frames"].as_array().expect("frames") {
+        let t = f["time"].as_f64().expect("frame time");
+        if t > SETTLED_GAMEPLAY_MS {
+            break;
+        }
+        judge.update(t, osu_core::Vec2::new(f["x"].as_f64().expect("frame x") as f32, f["y"].as_f64().expect("frame y") as f32), f["left"].as_bool().unwrap_or(false), f["right"].as_bool().unwrap_or(false), &mut out);
+    }
+    judge.update(SETTLED_GAMEPLAY_MS, osu_core::Vec2::new(256.0, 192.0), false, false, &mut out);
+    let state = HudState::from_judge(&judge);
+    let judge_golden: Value = serde_json::from_str(&std::fs::read_to_string(&judge_golden_path).expect("judge golden")).expect("judge golden json");
+    let passes = judge_golden["passes"].as_array().expect("judge passes");
+    let settled = judge_golden["judgements"]
+        .as_array()
+        .expect("judgements")
+        .iter()
+        .rfind(|j| passes[j["pass"].as_u64().expect("pass index") as usize].as_f64().expect("pass time") <= SETTLED_GAMEPLAY_MS)
+        .expect("a judgement by the settled snapshot");
+    assert_eq!(state.total_score, settled["total_score"].as_i64().expect("judgement total_score"), "our judge's standardised score at {SETTLED_GAMEPLAY_MS} ms against the judge golden at that pass");
+    assert_eq!(state.classic_score, settled["classic_score"].as_i64().expect("judgement classic_score"), "our classic conversion at {SETTLED_GAMEPLAY_MS} ms against the judge golden at that pass");
+    Some((state.total_score, state.classic_score))
+}
+
 /// Row "Setting: Score display mode": lazer's HUD shows `GetDisplayScore(mode)` in the counter and pads its wireframe to 6 digits (Standardised)
-/// or 8 (Classic). Fed the two goldens' scores, ours shows the same text and wireframe in each mode.
+/// or 8 (Classic). Fed our own judge's scores for the same play (see `ours_scores_at_30000`), ours shows the same text and wireframe in each mode.
 fn check_score_mode(classic: bool) {
     let (Some(std_g), Some(cl_g)) = (golden_score_counter("standardised.json"), golden_score_counter("classic.json")) else { return };
     let want = if classic { &cl_g } else { &std_g };
-    // the last snapshot is the settled one
-    let (_, std_now, _, _) = std_g.last().expect("a snapshot");
-    let (_, cl_now, _, _) = cl_g.last().expect("a snapshot");
-    assert!(*cl_now > *std_now, "the classic score is the larger one at this point of the play");
+    // the last snapshot is the settled one; our scores at that moment come from our judge, not the golden
+    let Some((std_now, cl_now)) = ours_scores_at_30000() else { return };
+    assert_eq!(std_now, std_g.last().expect("a snapshot").1, "our judge's standardised score at 30000 ms against lazer's counter");
+    assert_eq!(cl_now, cl_g.last().expect("a snapshot").1, "our judge's classic score at 30000 ms against lazer's counter");
+    assert!(cl_now > std_now, "the classic score is the larger one at this point of the play");
     let (_, _, text, wire) = want.last().expect("a snapshot");
-    let Some((ours_text, ours_wire)) = ours_score_counter(classic, *std_now, *cl_now) else { return };
+    let Some((ours_text, ours_wire)) = ours_score_counter(classic, std_now, cl_now) else { return };
     assert_eq!(&ours_text, text, "score text (classic={classic})");
     assert_eq!(ours_wire, *wire, "wireframe digits (classic={classic})");
     // before the first hit: "0" over a 6 or 8 digit wireframe
@@ -225,8 +276,9 @@ fn score_display_classic_shows_the_classic_score_as_in_lazer() {
 #[test]
 #[should_panic(expected = "classic=true")]
 fn a_counter_that_ignores_the_mode_fails_the_classic_compare() {
-    let (Some(std_g), Some(cl_g)) = (golden_score_counter("standardised.json"), golden_score_counter("classic.json")) else { return };
-    let Some((text, wire)) = ours_score_counter(false, std_g.last().expect("a snapshot").1, cl_g.last().expect("a snapshot").1) else { return };
+    let (Some(_std_g), Some(cl_g)) = (golden_score_counter("standardised.json"), golden_score_counter("classic.json")) else { return };
+    let Some((std_now, cl_now)) = ours_scores_at_30000() else { return };
+    let Some((text, wire)) = ours_score_counter(false, std_now, cl_now) else { return };
     let (_, _, want_text, want_wire) = cl_g.last().expect("a snapshot");
     assert_eq!((&text, wire), (want_text, *want_wire), "classic=true: the counter in Standardised mode against lazer's Classic");
 }

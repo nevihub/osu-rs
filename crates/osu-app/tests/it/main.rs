@@ -22,6 +22,8 @@ mod menu_flow;
 mod menu_sounds;
 mod main_menu_oracle_background;
 mod main_menu_oracle_cursor;
+mod positional_balance;
+mod fade_playfield_wiring;
 mod screen_flow;
 mod screen_scaling;
 mod skin_browser;

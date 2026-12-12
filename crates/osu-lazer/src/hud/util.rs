@@ -345,6 +345,12 @@ pub fn damp_continuously(current: f64, target: f64, half_time: f64, elapsed: f64
 
 /// `Transformable.TransformTo(member, value, duration, easing)` on a plain field, applied once per frame (a later call replaces the
 /// earlier from its own start).
+///
+/// `start` reads the start value at creation. `start_deferred` is lazer's `TransformBindableTo` on a bindable
+/// (framework `TargetGroupingTransformTracker`): the new transform is queued behind the running one, and its start value
+/// is read at its first application - after the running transform has applied this frame's value - not at creation. When
+/// the running transform is about to end, that read gives its end value where the creation-time read gives a value a
+/// fraction short of it (measured: the Argon health bar's initial fill, ahead by that fraction at every later step).
 #[derive(Clone, Copy, Debug)]
 pub struct ScalarTween {
     from: f64,
@@ -353,36 +359,67 @@ pub struct ScalarTween {
     end: f64,
     easing: Easing,
     active: bool,
+    /// A queued `start_deferred` transform (start, end, to, easing) waiting for its first application.
+    deferred: Option<(f64, f64, f64, Easing)>,
 }
 
 impl Default for ScalarTween {
     fn default() -> Self {
-        ScalarTween { from: 0.0, to: 0.0, start: 0.0, end: 0.0, easing: Easing::None, active: false }
+        ScalarTween { from: 0.0, to: 0.0, start: 0.0, end: 0.0, easing: Easing::None, active: false, deferred: None }
     }
 }
 
 impl ScalarTween {
     /// `TransformTo(field, to, duration, easing)` at `now` starting from `current`.
     pub fn start(&mut self, now: f64, current: f64, to: f64, duration: f64, easing: Easing) {
-        *self = ScalarTween { from: current, to, start: now, end: now + duration, easing, active: true };
+        *self = ScalarTween { from: current, to, start: now, end: now + duration, easing, active: true, deferred: None };
     }
 
-    /// The field's value this frame; `None` once the transform is over (the field keeps the end value).
+    /// `TransformBindableTo(bindable, to, duration, easing)` at `now`: queued behind a running transform, its start value
+    /// read at its first application (see the type doc). `current` is the field's value now, used only when nothing is
+    /// running (the field cannot move before the first application then).
+    pub fn start_deferred(&mut self, now: f64, current: f64, to: f64, duration: f64, easing: Easing) {
+        if self.active {
+            self.deferred = Some((now, now + duration, to, easing));
+        } else {
+            self.start(now, current, to, duration, easing);
+        }
+    }
+
+    fn value_at(&self, now: f64) -> f64 {
+        if now >= self.end {
+            return self.to;
+        }
+        let t = if self.end > self.start { (now - self.start) / (self.end - self.start) } else { 1.0 };
+        self.from + self.easing.apply(t) * (self.to - self.from)
+    }
+
+    /// The field's value this frame; `None` once the transform is over (the field keeps the end value). A queued
+    /// deferred transform is promoted at this call: its start value is this frame's value of the transform it replaces,
+    /// applied in the same frame (the tracker's order).
     pub fn value(&mut self, now: f64) -> Option<f64> {
         if !self.active {
             return None;
+        }
+        if let Some((start, end, to, easing)) = self.deferred.take() {
+            let from = self.value_at(now);
+            *self = ScalarTween { from, to, start, end, easing, active: true, deferred: None };
+            return Some(self.value_at(now));
         }
         if now >= self.end {
             self.active = false;
             return Some(self.to);
         }
-        let t = if self.end > self.start { (now - self.start) / (self.end - self.start) } else { 1.0 };
-        Some(self.from + self.easing.apply(t) * (self.to - self.from))
+        Some(self.value_at(now))
     }
 
-    /// `FinishTransforms`: the end value, when a transform is running.
+    /// `FinishTransforms`: the end value, when a transform is running (a queued deferred transform plays out too, so
+    /// its end value is the latest one).
     pub fn finish(&mut self) -> Option<f64> {
-        if self.active {
+        if let Some((_, _, to, _)) = self.deferred.take() {
+            self.active = false;
+            Some(to)
+        } else if self.active {
             self.active = false;
             Some(self.to)
         } else {

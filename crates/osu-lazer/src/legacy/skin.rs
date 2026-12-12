@@ -182,6 +182,9 @@ pub struct CursorPics {
     /// `GetTexture("star2")` with `ScaleAdjust * STABLE_MAGIC_SCALE_FACTOR` (`LegacyCursorParticles.load`); a skin without it has no
     /// `LegacyCursorParticles`.
     pub particles: Option<Texture>,
+    /// `OsuSkinComponents.CursorRipple`: `GetAnimation("cursor-ripple", false, false)` when a source has the plain `cursor-ripple`
+    /// picture (frame length 1000/60: `applyConfigFrameRate` is false); none: the default ring.
+    pub ripple: Option<Frames>,
     /// `LegacyCursorTrail.DisjointTrail`: the source of `cursor` has no `cursormiddle`.
     pub disjoint_trail: bool,
 }
@@ -338,6 +341,12 @@ impl LegacyFieldSkin {
             middle: cursor_layer.and_then(|l| src.texture_in(l, "cursormiddle")).and_then(magic),
             trail: src.find_provider("cursortrail").and_then(|l| src.texture_in(l, "cursortrail")).and_then(magic),
             particles: src.texture("star2").and_then(magic),
+            // lazer: OsuLegacySkinTransformer CursorRipple: `GetTexture("cursor-ripple") != null` gates `GetAnimation(.., false, false)`
+            ripple: if src.texture("cursor-ripple").is_some() {
+                animation_frames(src, "cursor-ripple", store).map(|(frames, _)| Frames { frames, frame_length_ms: 1000.0 / 60.0 })
+            } else {
+                None
+            },
             disjoint_trail: cursor_layer.is_none_or(|l| !src.exists_in(l, "cursormiddle")),
         };
         Ok(LegacyFieldSkin {

@@ -9,11 +9,12 @@
 //! Which regions are compared when:
 //! - `pp` only at t=30000: the oracle's performance counter shows lazer's own value and the HUD takes it scripted (`HudState::performance_points`,
 //!   no performance calculator yet); the other snapshots catch it mid-roll (5 to 13 /255 mean).
-//! - `wedge`, `score`, `health` and `combo` at t=6300 to 30000 (the counters are mid-roll at t=6700 and t=9000, and agree):
-//!   at t=1000 and t=2000 the health bar's initial fill differs at its tip cap arc (12 px at t=1000 around x=157..161, 75 px at
-//!   t=2000 around x=285..298, max 18/255, region mean 0.04..0.08/255); the tree quads and colours match and the row profiles
-//!   agree at 5 px sampling, so the fill progress differs by a sub-pixel amount during the initial increase animation/load fit;
-//!   `--load-at` shifts of ±4 ms are worse (measured 2026-12-11). To prove: find that sub-pixel progress difference.
+//! - `wedge`, `score`, `health` and `combo` at t=6300 to 30000 (the counters are mid-roll at t=6700 and t=9000, and agree);
+//!   `health` also at t=1000 and t=2000, during the initial increase animation. The tip differed there (max 18/255 at the cap
+//!   arc) by two framework timings now ported: a `TransformBindableTo` reads its start value at its first application, after
+//!   the running transform applies that frame (not at creation, where it is a fraction short of the running transform's end),
+//!   and the initial step's `Scheduler.AddOnce(Flash)` runs on the next scheduler pass while a judgement's runs this frame
+//!   (`hud::util::ScalarTween::start_deferred`, `hud/health.rs`).
 //! - `progress` (the song progress bar with its difficulty graph, `SegmentedGraph`) is compared alone at t=30000 below.
 
 #[path = "../../examples/hud_check.rs"]
@@ -143,6 +144,12 @@ fn argon_hud_regions_match_oracle_when_settled() {
     // t=30000: every region but the progress bar
     if let Err(e) = compare(7, &["wedge", "score", "health", "accuracy", "pp", "keys", "combo", "herr_l", "herr_r", "mods"]) {
         errors.push(e);
+    }
+    // t=1000 and t=2000: the health bar during its initial increase animation (the tip the header describes)
+    for snapshot in [0, 1] {
+        if let Err(e) = compare(snapshot, &["health"]) {
+            errors.push(e);
+        }
     }
     assert!(errors.is_empty(), "pixel regions differ from lazer:\n{}", errors.join("\n"));
 }
@@ -285,12 +292,13 @@ fn compare_classic(snapshot: usize, regions: &[&str]) -> Result<(), String> {
 }
 
 /// Which regions are compared at which snapshot: all of them at every snapshot (the legacy score counter rolls for 1 s and the combo
-/// counter animates; both start in the host frame their value changed in). `mods` is not compared: the oracle's ReplayOverlay (not
-/// ported) scrolls a message across it.
+/// counter animates; both start in the host frame their value changed in). `mods` is compared too: the classic capture hides
+/// the oracle's ReplayOverlay (`ORACLE_HIDE_REPLAY_OVERLAY=1` in `capture_hud_only.sh`), whose scrolling message otherwise
+/// crosses the mod display; ours never drew that overlay.
 #[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn classic_hud_regions_match_oracle_when_settled() {
-    const ALL: [&str; 7] = ["score", "accuracy", "progress", "health", "combo", "keys", "herr"];
+    const ALL: [&str; 8] = ["score", "accuracy", "progress", "health", "combo", "keys", "herr", "mods"];
     let mut errors = Vec::new();
     for snapshot in 0..8 {
         if let Err(e) = compare_classic(snapshot, &ALL) {
@@ -301,59 +309,15 @@ fn classic_hud_regions_match_oracle_when_settled() {
 }
 
 /// The HUD tree of the legacy skin against lazer's (`ui_compare.py tree`, every node's type, texture, text, alpha, colour and quad), at
-/// the eight snapshots. Known differences, filtered by node path (below the HUDOverlay `0`):
-/// - `0.4.0.3.0`, `0.4.0.3.1.0`: the health bar's background and fill are 1390 and 1290 px wide, bigger than osu-render takes as one
-///   picture, so ours are two tiles each (`legacy::skin::Pic`, a shortcut).
-/// - t=2000 `0.4.0.3.2.1`: the health marker's flash is one frame (4 ms) ahead of lazer's.
+/// the eight snapshots, nothing excluded. The health bar's background and fill are single pictures now (a big picture takes a
+/// texture of its own in osu-render, as in the framework), and the marker's flash follows the split judgement/step timing of
+/// `hud/health.rs` (its t=2000 flash was one frame ahead while the step queued its `AddOnce(Flash)` for the next pass).
 #[test]
 fn classic_hud_tree_matches_oracle() {
-    let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
     let Some(ours) = classic_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud/linear-classic-1080.json");
-    let subset = ours.join("golden-subset.json");
-    let out = py.command()
-        .arg("-I")
-        .arg(root().join("crates/osu-lazer/check/hud_subset.py"))
-        .arg(&golden)
-        .arg(&subset)
-        .output()
-        .expect("python runs");
-    assert!(out.status.success(), "hud_subset.py failed: {}", String::from_utf8_lossy(&out.stderr));
-    let out = py.command()
-        .arg("-I")
-        .arg(root().join("tools/ui-compare/ui_compare.py"))
-        .arg("tree")
-        .args(["--show", "1000"])
-        .arg(&subset)
-        .arg(ours.join("linear-classic-1080.json"))
-        .output()
-        .expect("python runs");
-    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.code().is_some_and(|c| c <= 1) && !text.contains("Traceback"), "ui_compare.py failed ({}):\n{text}", out.status);
-    let mut time = 0.0f64;
-    let mut snapshots = 0;
-    let mut unexpected = Vec::new();
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("tree t=") {
-            time = rest.split_whitespace().next().expect("time").parse().expect("time number");
-            let matched: u32 = rest.split("nodes matched").nth(1).and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok()).expect("nodes matched");
-            assert!(matched > 100, "t={time}: only {matched} nodes matched:\n{text}");
-            snapshots += 1;
-            continue;
-        }
-        let Some(start) = line.find("[p:") else { continue };
-        let path = line[start + 3..].split(']').next().expect("path");
-        let on = |prefix: &str| path == prefix || path.starts_with(&format!("{prefix}."));
-        let known = on("0.4.0.3.0")
-            || on("0.4.0.3.1.0")
-            || (time == 2000.0 && on("0.4.0.3.2.1"));
-        // the colour and alpha of a node under a known one
-        if !known {
-            unexpected.push(format!("t={time}: {}", line.trim()));
-        }
-    }
-    assert_eq!(snapshots, 8, "eight snapshots are compared:\n{text}");
-    assert!(unexpected.is_empty(), "the legacy HUD tree differs from lazer's:\n{}", unexpected.join("\n"));
+    let bad = tree_unexpected(&golden, &ours.join("linear-classic-1080.json"), ours, &|_, _, _| false);
+    assert!(bad.is_empty(), "the legacy HUD tree differs from lazer's:\n{}", bad.join("\n"));
 }
 
 // ---- the HUD tree of the Argon and Triangles skins, and the Triangles skin's pixels ----

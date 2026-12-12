@@ -15,7 +15,7 @@ fn clicking_ripples_do_not_allocate_in_steady_state() {
     tree.set_size(root, v2(1920.0, 1080.0));
     let host = tree.add(root, Kind::Container);
     tree.set_relative_size_axes(host, Axes::BOTH);
-    let mut ripples = CursorRipples::add(&mut tree, host);
+    let mut ripples = CursorRipples::add(&mut tree, host, None);
     let visualiser = ripples.visualiser();
     ripples.set_show(true);
     let mut gpu = Scene::new();

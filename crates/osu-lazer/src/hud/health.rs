@@ -54,7 +54,10 @@ pub struct HealthDisplay {
     /// The repeating `initialIncrease` task's next execution time.
     initial_next: Option<f64>,
     current_tween: ScalarTween,
-    flash_pending: bool,
+    /// `Scheduler.AddOnce(Flash)` from an initial-animation step: runs on the next frame's scheduler pass.
+    flash_queued: bool,
+    /// A hit judgement this frame asked for `Flash` (run this frame).
+    flash_judgement: bool,
     // ArgonHealthDisplay
     health_bar_value: f64,
     glow_bar_value: f64,
@@ -123,7 +126,8 @@ impl HealthDisplay {
             initial_health: 0.0,
             initial_next: None,
             current_tween: ScalarTween::default(),
-            flash_pending: false,
+            flash_queued: false,
+            flash_judgement: false,
             health_bar_value: 0.0,
             glow_bar_value: 0.0,
             health_tween: ScalarTween::default(),
@@ -228,10 +232,15 @@ impl HealthDisplay {
             c.update(now);
         }
 
+        // The initial step's `Scheduler.AddOnce(Flash)` from the previous frame runs in this frame's scheduler pass
+        // (framework: an `AddOnce` queued while `Scheduler.Update` is running executes on the next one); a judgement's
+        // `AddOnce(Flash)` queues before this pass and runs this frame
+        let flash_now = std::mem::take(&mut self.flash_queued);
+
         // HealthDisplay.onNewJudgement and ArgonHealthDisplay.onNewJudgement
         for j in frame.judgements {
             if j.result.is_hit() && j.result != HitResult::IgnoreHit {
-                self.flash_pending = true;
+                self.flash_judgement = true;
             }
             self.pending_miss |= !j.result.is_hit() && j.health_change < 0.0;
         }
@@ -247,8 +256,8 @@ impl HealthDisplay {
             self.initial_next = Some(next);
             // lazer: HealthDisplay.startInitialAnimation
             let new_value = (self.current + 0.05f32 as f64).min(health);
-            self.current_tween.start(now, self.current, new_value, INCREASE_DELAY, Easing::None);
-            self.flash_pending = true;
+            self.current_tween.start_deferred(now, self.current, new_value, INCREASE_DELAY, Easing::None);
+            self.flash_queued = true;
             if new_value >= health {
                 self.finish_initial_animation(now, health);
             }
@@ -259,8 +268,8 @@ impl HealthDisplay {
             self.glow_tween.start(now, self.glow_bar_value, self.current, 300.0, Easing::OutQuint);
             self.finish_miss_display(now);
         }
-        if self.flash_pending {
-            self.flash_pending = false;
+        if flash_now || self.flash_judgement {
+            self.flash_judgement = false;
             self.flash(now);
         }
 

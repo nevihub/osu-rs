@@ -5,11 +5,16 @@
 //!
 //! The ripples come from a `DrawablePool` of 20 as in lazer (`osu_ui::Tree::create_pool`), so a steady state of clicks allocates nothing.
 //!
-//! shortcut: a file skin's `cursor-ripple` animation (`OsuLegacySkinTransformer`, `OsuSkinComponents.CursorRipple`) is not drawn, the
-//! default ring is; upgrade when a skin of the user's has one.
+//! A file skin's `cursor-ripple` (`OsuLegacySkinTransformer`, `OsuSkinComponents.CursorRipple`) replaces the default ring: one frame is a
+//! plain sprite, more are a non-looping `SkinnableTextureAnimation`.
+//!
+//! shortcut: a multi-frame ripple animation's clock starts when its pool item is created here, where lazer's starts when the item loads;
+//! upgrade with an oracle capture of an animated file skin's ripples (`settings_effects.rs` proves the one-frame sprite).
 
 use crate::argon::pieces::{add_ring_piece, update_circulars};
-use osu_ui::{v2, Anchor, Axes, BlendingParameters, Easing, Kind, NodeId, Op, PoolConfig, PoolId, Tree, Vec2};
+use crate::legacy::animation::TextureAnimation;
+use crate::legacy::skin::Frames;
+use osu_ui::{v2, Anchor, Axes, BlendingParameters, ClockId, Easing, Kind, NodeId, Op, PoolConfig, PoolId, Tree, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -31,11 +36,14 @@ pub struct CursorRipples {
     /// `CursorScale`
     scale: Vec2,
     rings: Rings,
+    /// the ripples' `SkinnableTextureAnimation`s (a multi-frame file skin's `cursor-ripple`)
+    anims: Rc<RefCell<Vec<TextureAnimation>>>,
 }
 
 impl CursorRipples {
     /// `new CursorRippleVisualiser()` under `parent` (`OsuCursorContainer`'s fade container): `AddInternal(ripplePool)`.
-    pub fn add(tree: &mut Tree, parent: NodeId) -> CursorRipples {
+    /// `ripple`: the file skin's `cursor-ripple` frames (`OsuLegacySkinTransformer`), else the default ring.
+    pub fn add(tree: &mut Tree, parent: NodeId, ripple: Option<Frames>) -> CursorRipples {
         let visualiser = tree.add(parent, Kind::Container);
         tree.set_type_name(visualiser, "CursorRippleVisualiser");
         tree.set_relative_size_axes(visualiser, Axes::BOTH);
@@ -43,14 +51,16 @@ impl CursorRipples {
         tree.set_type_name(pool_node, "DrawablePool");
         let rings: Rings = Rc::default();
         let made = rings.clone();
+        let anims: Rc<RefCell<Vec<TextureAnimation>>> = Rc::default();
+        let made_anims = anims.clone();
         let pool = tree.create_pool(PoolConfig {
             initial_size: POOL_SIZE,
             maximum_size: None,
-            create: Box::new(move |tree: &mut Tree| create_ripple(tree, &made)),
+            create: Box::new(move |tree: &mut Tree| create_ripple(tree, &made, ripple.as_ref(), &made_anims)),
             prepare_for_use: Some(Box::new(prepare_for_use)),
             free_after_use: None,
         });
-        CursorRipples { pool_node, visualiser, pool, show: false, scale: Vec2::ONE, rings }
+        CursorRipples { pool_node, visualiser, pool, show: false, scale: Vec2::ONE, rings, anims }
     }
 
     pub fn visualiser(&self) -> NodeId {
@@ -80,11 +90,17 @@ impl CursorRipples {
         tree.attach(self.visualiser, ripple);
     }
 
-    /// `CircularContainer.Update` of the rings of the ripples that are in the tree.
+    /// `CircularContainer.Update` of the rings of the ripples that are in the tree; the file-skin animations advance with the clock.
     pub fn update_circulars(&self, tree: &mut Tree) {
         for &(ripple, ring) in self.rings.borrow().iter() {
             if tree.node(ripple).parent.is_some() {
                 update_circulars(tree, std::slice::from_ref(&ring));
+            }
+        }
+        if !self.anims.borrow().is_empty() {
+            let now = tree.clock_time(ClockId(0));
+            for anim in self.anims.borrow_mut().iter_mut() {
+                anim.update(tree, now);
             }
         }
     }
@@ -97,7 +113,9 @@ impl CursorRipples {
 
 /// `CursorRipple.load`: `AutoSizeAxes = Both`, `Origin = Centre`, `InternalChild = ripple = new SkinnableDrawable(CursorRipple, _ => new
 /// DefaultCursorRipple()) { Blending = Additive }`; `DefaultCursorRipple`: `AutoSizeAxes = Both`, a `RingPiece(3)` of `OBJECT_DIMENSIONS`, alpha 0.1.
-fn create_ripple(tree: &mut Tree, rings: &Rings) -> NodeId {
+/// With a file skin's frames (`OsuLegacySkinTransformer`): one frame is a plain `Sprite`, more are a `SkinnableTextureAnimation`
+/// (`GetAnimation(..., looping: false)`, centred in the skinnable like the default).
+fn create_ripple(tree: &mut Tree, rings: &Rings, ripple: Option<&Frames>, anims: &Rc<RefCell<Vec<TextureAnimation>>>) -> NodeId {
     let root = tree.new_detached(Kind::Container);
     tree.set_type_name(root, "CursorRipple");
     tree.set_auto_size_axes(root, Axes::BOTH);
@@ -106,6 +124,22 @@ fn create_ripple(tree: &mut Tree, rings: &Rings) -> NodeId {
     tree.set_type_name(skinnable, "SkinnableDrawable");
     tree.set_relative_size_axes(skinnable, Axes::BOTH);
     tree.set_blending(skinnable, BlendingParameters::ADDITIVE);
+    if let Some(frames) = ripple {
+        if let [frame] = frames.frames.as_slice() {
+            let sprite = tree.add(skinnable, Kind::Sprite);
+            tree.set_anchor(sprite, Anchor::CENTRE);
+            tree.set_origin(sprite, Anchor::CENTRE);
+            tree.set_texture(sprite, Some(frame.clone()));
+            tree.set_size(sprite, v2(frame.display_width(), frame.display_height()));
+            return root;
+        }
+        let start = tree.time_of(skinnable);
+        let anim = TextureAnimation::add(tree, skinnable, &frames.frames, frames.frame_length_ms, start).once();
+        tree.set_anchor(anim.root, Anchor::CENTRE);
+        tree.set_origin(anim.root, Anchor::CENTRE);
+        anims.borrow_mut().push(anim);
+        return root;
+    }
     let default = tree.add(skinnable, Kind::Container);
     tree.set_type_name(default, "DefaultCursorRipple");
     tree.set_auto_size_axes(default, Axes::BOTH);

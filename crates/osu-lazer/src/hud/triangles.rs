@@ -186,7 +186,10 @@ pub struct DefaultHealthDisplay {
     initial_health: f64,
     initial_next: Option<f64>,
     current_tween: ScalarTween,
-    flash_pending: bool,
+    /// `Scheduler.AddOnce(Flash)` from an initial-animation step: runs on the next frame's scheduler pass.
+    flash_queued: bool,
+    /// A hit judgement this frame asked for `Flash` (run this frame).
+    flash_judgement: bool,
     /// `fill.EdgeEffect.Colour`
     glow: TransformedValue,
 }
@@ -225,7 +228,8 @@ impl DefaultHealthDisplay {
             initial_health: 0.0,
             initial_next: None,
             current_tween: ScalarTween::default(),
-            flash_pending: false,
+            flash_queued: false,
+            flash_judgement: false,
             glow,
         };
         me.write_glow(tree);
@@ -259,10 +263,14 @@ impl DefaultHealthDisplay {
         if let Some(v) = self.current_tween.value(now) {
             self.current = v;
         }
+        // The initial step's `Scheduler.AddOnce(Flash)` from the previous frame runs in this frame's scheduler pass
+        // (see health.rs); a judgement's runs this frame
+        let flash_now = std::mem::take(&mut self.flash_queued);
+
         // HealthDisplay.onNewJudgement
         for j in frame.judgements {
             if j.result.is_hit() && j.result != HitResult::IgnoreHit {
-                self.flash_pending = true;
+                self.flash_judgement = true;
             }
         }
         // the scheduler: lazer: HealthDisplay.startInitialAnimation
@@ -275,14 +283,14 @@ impl DefaultHealthDisplay {
             }
             self.initial_next = Some(next);
             let new_value = (self.current + 0.05f32 as f64).min(health);
-            self.current_tween.start(now, self.current, new_value, INCREASE_DELAY, Easing::None);
-            self.flash_pending = true;
+            self.current_tween.start_deferred(now, self.current, new_value, INCREASE_DELAY, Easing::None);
+            self.flash_queued = true;
             if new_value >= health {
                 self.finish_initial_animation();
             }
         }
-        if self.flash_pending {
-            self.flash_pending = false;
+        if flash_now || self.flash_judgement {
+            self.flash_judgement = false;
             self.flash(now);
         }
         // the fill's own transforms (a child: updated after the display's `Update`; here before the width is read)

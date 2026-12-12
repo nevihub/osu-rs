@@ -9,14 +9,15 @@ use crate::report::SamplePlay;
 use crate::rng;
 use osu_ui::*;
 
-/// lazer: OsuGameBase.SFX_STEREO_STRENGTH
-const SFX_STEREO_STRENGTH: f64 = 0.75;
+/// lazer: OsuGameBase.SFX_STEREO_STRENGTH (0.6: the oracle's menu-cursor trace plays `UI/cursor-tap` at balance
+/// -0.225 for a press at x 600 of 1920, `(600/1920*2-1)*0.6`; golden `ui/menu-cursor/menu-cursor.json`)
+const SFX_STEREO_STRENGTH: f64 = 0.6;
 
 /// lazer: MenuCursorContainer.playTapSample. `fraction` is `activeCursor.X / DrawWidth`: where the cursor is across the container.
 fn play_tap_sample(ctx: &mut HandlerCtx, fraction: f32, base_frequency: f64) {
     const RANDOM_RANGE: f32 = 0.02;
     let mut p = SamplePlay::new("UI/cursor-tap");
-    // Scale to [-0.75, 0.75] so that the sample isn't fully panned left or right
+    // Scale to [-0.6, 0.6] so that the sample isn't fully panned left or right
     p.balance = (fraction as f64 * 2.0 - 1.0) * SFX_STEREO_STRENGTH;
     // baseFrequency - (random_range / 2f) + RNG.NextDouble(random_range): the range is a float widened to double
     p.frequency = base_frequency - (RANDOM_RANGE / 2.0) as f64 + rng::next_double_max(RANDOM_RANGE as f64);

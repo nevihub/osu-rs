@@ -65,6 +65,7 @@ mod results_oracle_pp;
 mod results_oracle_replay;
 mod results_pixels;
 mod results_slice;
+mod results_graph;
 mod results_stats;
 mod replay_overlay;
 mod resume_oracle;

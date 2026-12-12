@@ -127,7 +127,7 @@ impl Cursor {
         }
 
         // rippleVisualiser = new CursorRippleVisualiser(): AddInternal(ripplePool)
-        let ripples = CursorRipples::add(tree, fade);
+        let ripples = CursorRipples::add(tree, fade, legacy.and_then(|l| l.cursor.ripple.clone()));
 
         // new SkinnableDrawable(CursorParticles): the Argon skin has none
         let particles = tree.add(fade, Kind::Container);

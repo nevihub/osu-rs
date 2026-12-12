@@ -5,8 +5,9 @@
 //! Skips when the goldens, `.assets/lazer`, the reference maps or python are missing.
 
 use crate::common::{out_dir, python_and_files, run};
-use osu_lazer::playfield::capture::{assets, oracle_snaps, root, snapshot_json, Capture, PlaySettings};
-use std::path::Path;
+use osu_lazer::argon::SkinKind;
+use osu_lazer::playfield::capture::{assets, oracle_snaps, root, set_user_skin_dir, snapshot_json, Capture, PlaySettings};
+use std::path::{Path, PathBuf};
 
 /// `golden`: the file name under `reference/golden/settings-effects`.
 fn check(golden: &str, mods: &str, cfg: PlaySettings) {
@@ -115,6 +116,69 @@ fn cursor_trail_off_matches_lazer() {
 #[test]
 fn cursor_ripples_on_match_lazer() {
     check_in("cursor-ripples", "ripples-on", "", PlaySettings { cursor_ripples: true, ..Default::default() });
+}
+
+/// A file skin's `cursor-ripple` (`OsuLegacySkinTransformer`, `OsuSkinComponents.CursorRipple`): the made-up `ripple` test skin
+/// (classic + a plain `cursor-ripple@2x.png`, `check/make_test_skins.py`) replaces the default ring with its sprite. Golden
+/// `reference/golden/cursor-ripples/ripples-file.json`, made with `lazer-oracle ui-tree player --map reference/maps/linear.osu
+/// --only-present --skin-folder .assets/test-skins/ripple --step-ms 4 --setting osu:ShowCursorRipples=on --times
+/// 5856,6156,6272,6356,6556,6676,6816,6956,7300,7600` twice (identical apart from `wall_ms`/`host_time` and last-bit float noise
+/// in two unrelated nodes, within the tree tolerance). Our side must not feed the ring's `CircularContainer` into a sprite ripple.
+#[test]
+fn cursor_ripples_file_skin_matches_lazer() {
+    let map = "linear";
+    let dump = root().join("reference/golden/cursor-ripples/ripples-file.json");
+    let skin = root().join(".assets/test-skins/ripple/skin.ini");
+    let needed = [dump.clone(), assets().join("Fonts.Torus.Torus-Regular.bin"), root().join(format!("reference/maps/{map}.osu")), root().join(format!("reference/golden/{map}.NM.autoplay.json")), skin];
+    let Some(py) = python_and_files(&needed) else {
+        return;
+    };
+    let dir = out_dir("cursor-ripples", "ripples-file");
+    let subset = dir.join("golden-subset.json");
+    run(py, &[&root().join("crates/osu-lazer/check/subset_objects.py"), &dump, &subset]).expect("subset of the golden");
+
+    set_user_skin_dir(Some(root().join(".assets/test-skins/ripple")));
+    let mut cap = Capture::with_settings(map, 1920, 1080, SkinKind::Legacy, "", &PlaySettings { cursor_ripples: true, ..Default::default() });
+    set_user_skin_dir(None);
+    let mut json = String::new();
+    for (i, s) in oracle_snaps(&dump).iter().enumerate() {
+        let lines = cap.advance_to(s.gameplay);
+        json.push_str(&snapshot_json(map, 1920, 1080, s, "", &lines, i == 0));
+    }
+    json.push_str("]}");
+    let ours = dir.join("ours.json");
+    std::fs::write(&ours, json).expect("write ours");
+
+    // Only the `CursorRippleVisualiser` subtrees are compared (all snapshots): the whole legacy tree also carries an unrelated
+    // judgement piece whose geometry differs at 7600 ms (3.3 px, `LegacyJudgementPieceOld`), which is not what this test proves.
+    let ripple_only = |path: &Path| -> PathBuf {
+        let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).expect("dump")).expect("dump json");
+        let mut doc = doc;
+        for snap in doc["snapshots"].as_array_mut().expect("snapshots") {
+            let nodes = snap["nodes"].as_array().expect("nodes");
+            let prefix = nodes.iter().find(|n| n["type"] == "CursorRippleVisualiser").and_then(|n| n["path"].as_str()).map(str::to_string);
+            if let Some(prefix) = prefix {
+                let kept: Vec<serde_json::Value> = nodes.iter().filter(|n| {
+                    let p = n["path"].as_str().unwrap_or("");
+                    p == prefix || p.starts_with(&format!("{prefix}.")) || prefix.starts_with(&format!("{p}."))
+                }).cloned().collect();
+                snap["nodes"] = serde_json::Value::Array(kept);
+            }
+        }
+        let out = path.with_extension("ripples.json");
+        std::fs::write(&out, doc.to_string()).expect("write filtered dump");
+        out
+    };
+    let subset = ripple_only(&subset);
+    let ours = ripple_only(&ours);
+
+    match run(py, &[&root().join("tools/ui-compare/ui_compare.py"), Path::new("tree"), &subset, &ours]) {
+        Ok(text) => {
+            eprintln!("ripples-file: {}", text.lines().last().unwrap_or(""));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Err(e) => panic!("ripples-file: tree check against {} failed (ours kept in {}):\n{e}", dump.display(), dir.display()),
+    }
 }
 
 /// Row "Setting: Gameplay cursor size": `OsuSetting.GameplayCursorSize=1.5` (`OsuCursor.CalculateCursorScale`), golden `settings-effects/cursor-size-1.5.json`
