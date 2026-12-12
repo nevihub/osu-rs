@@ -123,6 +123,13 @@ impl PanelBackground {
         self.sprite.is_some()
     }
 
+    /// This panel has asked for `key`'s picture and has not got it yet (`loadContentIfRequired` handed the load out):
+    /// a finished texture reaches only the panels that asked, each at its own centre-out trigger — two standalone
+    /// panels of one set share a file but load it separately (lazer's `LoadComponentAsync` runs per panel).
+    pub fn awaiting_picture(&self, key: &BgKey) -> bool {
+        self.key.as_ref() == Some(key) && self.requested && self.sprite.is_none()
+    }
+
     /// `PrepareForUse`'s scheduled assignment (`setBackground.Beatmap = ...` after 50 ms): a new key lands at `now + 50`;
     /// `None` is `FreeAfterUse`'s `Beatmap = null`, applied at once. Re-assigning the key already held is the hash guard: nothing changes.
     pub fn assign(&mut self, tree: &mut Tree, key: Option<BgKey>, now: f64) {
@@ -291,6 +298,28 @@ mod tests {
         assert_eq!(got.map(|k| k.set), Some(4));
         assert!(b.sprite().is_none());
         assert!(!tree.node(b.container()).children.contains(&sprite));
+    }
+
+    #[test]
+    fn a_picture_reaches_only_the_panel_that_asked() {
+        // two panels of one set share a key (two standalone difficulties): the first asks at 56 ms, the second at 72 ms
+        // (PROVEN by reference/golden/ui/panel-bg/standalone.json); the finished picture reaches the first only, and the
+        // second fades in from its own request, not from the first panel's load
+        let key = BgKey { set: 1, file: "panel-bg.png".into() };
+        let (mut tree, mut a) = bg_with(Some(key.clone()));
+        let root = tree.root();
+        let mut b = build_background(&mut tree, root, &super::super::theme::OverlayColourProvider::BLUE);
+        b.assign(&mut tree, Some(key.clone()), 1000.0);
+        assert!(!a.awaiting_picture(&key) && !b.awaiting_picture(&key));
+        assert_eq!(a.update(&mut tree, 1050.0, 16.0, CENTRE.0, CENTRE.1, CENTRE.2), Some(key.clone()));
+        assert!(a.awaiting_picture(&key));
+        assert!(!b.awaiting_picture(&key), "the second panel has not asked yet");
+        let tex = Texture::from_rgba_large("panel-bg.png", "test", vec![255, 0, 0, 255], 1, 1, 1.0).unwrap();
+        a.set_picture(&mut tree, tex, true);
+        assert!(!a.awaiting_picture(&key), "the first panel has its picture");
+        assert!(!b.awaiting_picture(&key) && !b.has_picture());
+        assert_eq!(b.update(&mut tree, 1072.0, 16.0, CENTRE.0, CENTRE.1, CENTRE.2), Some(key.clone()));
+        assert!(b.awaiting_picture(&key), "the second panel asks on its own trigger");
     }
 
     #[test]

@@ -120,6 +120,7 @@ namespace LazerOracle
                         if (setting == OsuSetting.SongSelectCollectionFilter) config.SetValue(setting, e);
                         else if (setting == OsuSetting.ScoreDisplayMode) config.SetValue(setting, Enum.Parse<osu.Game.Rulesets.Scoring.ScoringMode>(e, true));
                         else if (setting == OsuSetting.HUDVisibilityMode) config.SetValue(setting, Enum.Parse<osu.Game.Configuration.HUDVisibilityMode>(e, true));
+                        else if (setting == OsuSetting.SongSelectSortingMode) config.SetValue(setting, Enum.Parse<osu.Game.Screens.Select.Filter.SortMode>(e, true));
                         else throw new ArgumentException($"--setting {name}={e}: no enum parser for this setting.");
                     }
                     else if (typed is bool b) config.SetValue(setting, b);
@@ -1588,9 +1589,17 @@ namespace LazerOracle
                         osu.Framework.Graphics.Cursor.PopoverContainer? footerPopovers = null;
                         osu.Game.Screens.Footer.ScreenStackFooter? stackFooter = null;
                         // lazer's song select reads the beatmap database: import the map as an .osz into the scratch realm of this run
+                        // ORACLE_PANEL_BG=<picture file>: pack that picture (under its file name) into every imported set's
+                        // .osz, for captures of the panels' background pictures (PanelSetBackground) on sets whose .osu
+                        // files name it. Without it the .osz holds the .osu files alone, as in every earlier capture.
+                        string? panelBg = Environment.GetEnvironmentVariable("ORACLE_PANEL_BG");
                         string osz = Path.Combine(Environment.CurrentDirectory, "oracle.osz");
                         using (var zip = System.IO.Compression.ZipFile.Open(osz, System.IO.Compression.ZipArchiveMode.Create))
+                        {
                             System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, mapFile!, "map.osu");
+                            if (!string.IsNullOrEmpty(panelBg))
+                                System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, panelBg!, Path.GetFileName(panelBg!));
+                        }
 
                         var logo = new osu.Game.Screens.Menu.OsuLogo { Alpha = 0 };
                         var leaderboards = new osu.Game.Online.Leaderboards.LeaderboardManager();
@@ -1654,6 +1663,8 @@ namespace LazerOracle
                                 string[] diffs = ExtraMaps[i].Split('+');
                                 for (int d = 0; d < diffs.Length; d++)
                                     System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, diffs[d], $"map{d + 1}.osu");
+                                if (!string.IsNullOrEmpty(panelBg))
+                                    System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, panelBg!, Path.GetFileName(panelBg!));
                             }
                             morePaths.Enqueue(more);
                         }

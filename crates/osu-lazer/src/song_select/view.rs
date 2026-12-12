@@ -293,6 +293,8 @@ impl CarouselView {
 
     /// A finished picture reaches its panel (`LoadComponentAsync`'s callback): the sprite fades in over 400 ms when the panel
     /// is over the carousel (`beatmapCarousel.ScreenSpaceDrawQuad.Intersects(sprite.ScreenSpaceDrawQuad)`), at once otherwise.
+    /// Only panels that asked for this picture take it (`PanelBackground.awaiting_picture`): two standalone panels of one set
+    /// share a file but each panel's own load starts at its own centre-out delay, so they fade in at different times.
     /// Returns whether a live panel took it.
     pub fn set_panel_picture(&mut self, tree: &mut Tree, key: &BgKey, texture: Texture) -> bool {
         let carousel_q = tree.screen_space_draw_quad(self.scroll);
@@ -303,8 +305,8 @@ impl CarouselView {
                 continue;
             }
             let panel = match &mut l.panel {
-                Kinded::Set(p) if p.background.key() == Some(key) && !p.background.has_picture() => Some(p.core.root),
-                Kinded::Standalone(p) if p.background.key() == Some(key) && !p.background.has_picture() => Some(p.core.root),
+                Kinded::Set(p) if p.background.awaiting_picture(key) => Some(p.core.root),
+                Kinded::Standalone(p) if p.background.awaiting_picture(key) => Some(p.core.root),
                 _ => None,
             };
             if let Some(root) = panel {

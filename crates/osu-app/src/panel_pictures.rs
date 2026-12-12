@@ -158,7 +158,10 @@ impl PanelPictures {
             self.in_flight.remove(&done.key);
             match done.pixels {
                 Some((rgba, w, h)) => {
-                    let texture = Texture::from_rgba_large(&done.key.file, "beatmap-panel", rgba, w, h, 2.0);
+                    // lazer: BeatmapPanelBackgroundTextureLoaderStore.limitTextureUploadSize returns a TextureUpload made
+                    // in code from the cropped image, so the sprite's texture has no store name and scale_adjust 1
+                    // (reference/golden/ui/panel-bg/: PanelBeatmapBackground texture {"name":"","width":512,"height":80,"scale_adjust":1}).
+                    let texture = Texture::from_rgba_large("", "", rgba, w, h, 1.0);
                     match texture {
                         Some(t) => {
                             self.insert(done.key.clone(), t.clone());
