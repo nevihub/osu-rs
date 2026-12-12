@@ -15,21 +15,28 @@ use crate::timing::ControlPoints;
 use crate::vec2::Vec2;
 use std::f32::consts::PI;
 
-// `f32::sin`/`cos` call the OS libm. On Windows, .NET's `MathF.Sin`/`Cos`/`Atan2` forward to the same UCRT
-// `sinf`/`cosf`/`atan2f` Rust calls, so the Random/Target Practice goldens match to the last bit. Off Windows,
-// glibc `sinf` gave 41 of 226 files out; computing in `f64` with the `libm` crate and casting gives 23.
-// shortcut: the last 23 need UCRT's own `sinf` (e.g. `sinf(0x3f462872)` is `0x3f32f450` on UCRT, one ulp above
-// the correctly rounded value every open libm returns; glibc, musl, OpenLibm, Cephes and CORE-MATH all agree with
-// each other, 2026-12-11). Upgrade only from UCRT test vectors. Effect: RD/TP positions ~1e-3 px, stars ~2e-6.
+// On Windows, .NET's `MathF.Sin`/`Cos`/`Atan2` forward to UCRT `sinf`/`cosf`/`atan2f`, the same OS calls
+// Rust makes, so the Random/Target Practice goldens match to the last bit. Off Windows no open libm returns
+// UCRT's bits (it is 1 ulp from correctly rounded for some inputs, e.g. `sinf(0x3f462872)` is `0x3f32f450`
+// on UCRT), which moved RD/TP positions by ~1e-3 px and stars by ~2e-6. `ucrt_trig` therefore reproduces
+// UCRT's answers in pure Rust off Windows; its own tests check the recorded UCRT vectors bit for bit.
+// On Windows the module is used only by those tests.
+#[allow(dead_code)]
+#[path = "ucrt_trig.rs"]
+mod ucrt_trig;
+
 #[cfg(windows)]
 fn sin_f(x: f32) -> f32 { x.sin() }
 #[cfg(not(windows))]
-fn sin_f(x: f32) -> f32 { libm::sin(f64::from(x)) as f32 }
+fn sin_f(x: f32) -> f32 { ucrt_trig::sinf(x) }
 #[cfg(windows)]
 fn cos_f(x: f32) -> f32 { x.cos() }
 #[cfg(not(windows))]
-fn cos_f(x: f32) -> f32 { libm::cos(f64::from(x)) as f32 }
+fn cos_f(x: f32) -> f32 { ucrt_trig::cosf(x) }
+#[cfg(windows)]
 fn atan2_f(y: f32, x: f32) -> f32 { y.atan2(x) }
+#[cfg(not(windows))]
+fn atan2_f(y: f32, x: f32) -> f32 { ucrt_trig::atan2f(y, x) }
 fn sin_d(x: f64) -> f64 { x.sin() }
 fn ln_d(x: f64) -> f64 { x.ln() }
 fn exp_d(x: f64) -> f64 { x.exp() }

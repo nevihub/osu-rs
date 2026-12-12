@@ -11,7 +11,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 
 | Folder | Job | May depend on |
 |---|---|---|
-| `crates/osu-core` | Game rules. Headless: runs with no window, sound or GPU. | `rosu-map`, `md5`, `libm`, `serde_json` |
+| `crates/osu-core` | Game rules. Headless: runs with no window, sound or GPU. | `rosu-map`, `md5`, `serde_json` |
 | `crates/osu-audio` | Sound output and the game clock. | `osu-stretch`, `cpal`, `symphonia`, `windows` (Windows) |
 | `crates/osu-render` | Draws a `Scene` (a list of shapes). Knows no game rules. | `wgpu`, `winit`, `bytemuck`, `fontdue`, `image`, `pollster` |
 | `crates/osu-judge` | Hit judging, combo, accuracy. Headless. Matches lazer's judge files. | `osu-core`, `serde_json` |
@@ -41,7 +41,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 - **Measure, then optimize.** A speed claim comes with the number and the command that produced it.
 - **Read crate APIs from source.** Versions here are newer than your memory: `wgpu` 30, `winit` 0.30, `cpal` 0.18, `symphonia` 0.6. Check `~/.cargo/registry/src` or `cargo doc` before using an API.
 - **The user's lazer data is read-only.** `%APPDATA%\osu` is opened only for reading; a tool that needs to open the database works on a copy in a temp folder.
-- **Licences.** MIT code (lazer, taiko-rs, rosu-map, rosu-pp) may be ported with a credit comment. GPL projects (McOsu, danser) are for ideas only.
+- **Licences.** MIT code (lazer, taiko-rs, rosu-map, rosu-pp) may be ported with a credit comment. BSD-3-Clause code may be ported in its own file with its full notice kept at the top (`crates/osu-core/src/ucrt_trig.rs`, from AMD AOCL-LibM). GPL projects (McOsu, danser) are for ideas only.
 - **Git belongs to the orchestrator.** Workers never commit, branch, stash or push. The orchestrator commits each checked merge, then pushes `main` to origin.
 - **Settled decisions.** Settled user decisions live in `docs/DECISIONS.md`. Do not ask for them again.
 - **Label what you know.** A claim about lazer's behaviour is PROVEN (oracle output or a test), STRONG (read in the source) or LEAD (a guess). A guess in code is `// shortcut: <limit>, <when to upgrade>`. A lazer question that takes over an hour becomes a `shortcut:` plus a line in your report.

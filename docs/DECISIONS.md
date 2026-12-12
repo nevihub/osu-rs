@@ -62,3 +62,4 @@ Settled decisions only, by date. Do not ask for these again. Where a line says r
 - Add a fast mode for quick map hopping: one setting, off by default. It skips the intro, makes screen changes, song select and overlays instant, starts the loader as soon as the map has loaded, and shows results without the count-up. Gameplay is unchanged.
 - Maintenance, Language and Exclusive audio stay in scope; do not mark them OUT. Maintenance acts only on osu-rs's own data (its scores and imported maps), never on the lazer library, which stays read-only.
 - Releases ship a Linux build alongside the Windows one (user, 2026-12-11). Built by GitHub's release workflow like the Windows build, never uploaded from a local machine.
+- BSD-3-Clause code may be ported when it sits in its own file with the full licence notice at the top (user, 2026-12-11, for the AMD AOCL-LibM sine, cosine and atan2 that make Linux match Windows bit for bit).
