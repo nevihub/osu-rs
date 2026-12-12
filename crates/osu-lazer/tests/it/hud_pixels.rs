@@ -10,7 +10,10 @@
 //! - `pp` only at t=30000: the oracle's performance counter shows lazer's own value and the HUD takes it scripted (`HudState::performance_points`,
 //!   no performance calculator yet); the other snapshots catch it mid-roll (5 to 13 /255 mean).
 //! - `wedge`, `score`, `health` and `combo` at t=6300 to 30000 (the counters are mid-roll at t=6700 and t=9000, and agree):
-//!   at t=1000 and t=2000 the health bar's initial fill differs by up to 18/255 at its tip (not investigated).
+//!   at t=1000 and t=2000 the health bar's initial fill differs at its tip cap arc (12 px at t=1000 around x=157..161, 75 px at
+//!   t=2000 around x=285..298, max 18/255, region mean 0.04..0.08/255); the tree quads and colours match and the row profiles
+//!   agree at 5 px sampling, so the fill progress differs by a sub-pixel amount during the initial increase animation/load fit;
+//!   `--load-at` shifts of ±4 ms are worse (measured 2026-12-11). To prove: find that sub-pixel progress difference.
 //! - `progress` (the song progress bar with its difficulty graph, `SegmentedGraph`) is compared alone at t=30000 below.
 
 #[path = "../../examples/hud_check.rs"]
@@ -18,7 +21,7 @@ mod hud_check;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use crate::common::{root, python};
+use crate::common::{compare_trees, root, python};
 
 const ROOT: &str = "0.0.1.1.0.0.0.2.2.1";
 /// (name, path below the HUDOverlay)
@@ -418,6 +421,96 @@ fn argon_hud_tree_matches_oracle() {
     let golden = root().join("reference/golden/ui/hud/linear-argon-1080.json");
     let bad = tree_unexpected(&golden, &ours.join("linear-argon-1080.json"), ours, &|_, _, _| false);
     assert!(bad.is_empty(), "the Argon HUD tree differs from lazer's:\n{}", bad.join("\n"));
+}
+
+/// The `ModDisplay` subtree of a dump, re-rooted at `0`, one document per snapshot.
+fn mod_display_docs(dump: &serde_json::Value) -> Vec<serde_json::Value> {
+    dump["snapshots"]
+        .as_array()
+        .expect("snapshots")
+        .iter()
+        .map(|snap| {
+            let nodes = snap["nodes"].as_array().expect("nodes");
+            let head = nodes.iter().find(|n| n["type"] == "ModDisplay").expect("ModDisplay node")["path"].as_str().expect("path").to_string();
+            let sub: Vec<serde_json::Value> = nodes
+                .iter()
+                .filter(|n| {
+                    let p = n["path"].as_str().expect("path");
+                    p == head || p.starts_with(&format!("{head}."))
+                })
+                .map(|n| {
+                    let mut n = n.clone();
+                    let p = n["path"].as_str().expect("path").to_string();
+                    n["path"] = serde_json::Value::String(format!("0{}", &p[head.len()..]));
+                    n
+                })
+                .collect();
+            serde_json::json!({ "time": snap["time"], "gameplay_time": snap["gameplay_time"], "node_count": sub.len(), "nodes": sub })
+        })
+        .collect()
+}
+
+/// Runs `hud_check` against the two-mod golden (`hud-mods-two/two-mods.json`, the oracle's `ui-tree player --mods HD` on
+/// `linear.osu`: Autoplay and Hidden icons, expanded at host 1000 and 1452 ms, mid-contraction at 1700 ms, contracted at
+/// 6200 ms) with `mods` as the HUD's mods.
+fn two_mod_frames(mods: &str) -> Option<PathBuf> {
+    let golden = root().join("reference/golden/hud-mods-two/two-mods.json");
+    if !golden.exists() || !root().join(".assets/lazer").exists() || !root().join("reference/golden/linear.NM.autoplay.json").exists() {
+        skipped!("{} or the lazer assets are missing", golden.display());
+        return None;
+    }
+    let out = std::env::temp_dir().join(format!("osu-lazer-hud-two-mods-{mods}-{}", std::process::id()));
+    std::fs::create_dir_all(&out).expect("temp dir");
+    let _one_at_a_time = crate::pixel_lock();
+    let args = [
+        out.to_str().expect("utf8").to_string(),
+        "linear-argon".to_string(),
+        "1080".to_string(),
+        "--golden".to_string(),
+        golden.to_str().expect("utf8").to_string(),
+        "--mods".to_string(),
+        mods.to_string(),
+    ];
+    hud_check::run(args);
+    Some(out)
+}
+
+/// Row "Mod display": the display with two mods (Autoplay and Hidden) against lazer's in `hud-mods-two/two-mods.json`
+/// (`check/capture_hud_mods.sh`, two oracle runs identical apart from `wall_ms`/`host_time`) — both icons, their order and
+/// colours, the expanded spacing at host 1000 and 1452 ms, the delayed contraction (1200 ms after the HUD loads, 500 ms
+/// OutQuint) caught mid-way at 1700 ms and settled at 6200 ms: the whole `ModDisplay` subtree at every snapshot, nothing
+/// excluded. Found and fixed: the icons are added in `AsOrdered` order (the reverse-child-id container lays out in add order
+/// and lists in reverse, which a depth of the add index gives), where this display added them reversed with no depth.
+#[test]
+fn mod_display_with_two_mods_matches_the_oracle() {
+    let Some(py) = python() else { panic!("python is missing") };
+    let Some(ours_dir) = two_mod_frames("AT,HD") else { return };
+    let golden: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root().join("reference/golden/hud-mods-two/two-mods.json")).expect("golden")).expect("golden json");
+    let ours: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(ours_dir.join("linear-argon-1080.json")).expect("ours")).expect("ours json");
+    let theirs = mod_display_docs(&golden);
+    assert_eq!(theirs.len(), 4, "the golden's four snapshots");
+    for doc in &theirs {
+        let icons = doc["nodes"].as_array().expect("nodes").iter().filter(|n| n["type"] == "ModIcon").count();
+        assert_eq!(icons, 2, "the golden shows two mod icons at {:?}", doc["time"]);
+    }
+    let (ok, text) = compare_trees(py, theirs, mod_display_docs(&ours), [1920, 1080], "mod-display-two-mods");
+    assert!(ok && text.contains("tree t=1000") && text.contains("tree t=1700") && text.contains("PASS"), "the two-mod display differs from lazer's:\n{text}");
+}
+
+/// Planted fault, kept as a test: a display built with only the first mod fails that compare (the second icon and the spacing are
+/// what the compare above proves).
+#[test]
+fn a_display_without_the_second_mod_fails_the_two_mod_compare() {
+    let Some(py) = python() else { panic!("python is missing") };
+    let Some(ours_dir) = two_mod_frames("AT") else { return };
+    let golden: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root().join("reference/golden/hud-mods-two/two-mods.json")).expect("golden")).expect("golden json");
+    let ours: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(ours_dir.join("linear-argon-1080.json")).expect("ours")).expect("ours json");
+    let (ok, text) = compare_trees(py, mod_display_docs(&golden), mod_display_docs(&ours), [1920, 1080], "mod-display-one-mod");
+    assert!(!ok, "a one-mod display still matched the two-mod golden:\n{text}");
 }
 
 /// The skip overlay (`SkipOverlay`: the `FadeContainer` that hides the button a second after it loaded, the remaining-time bar, the

@@ -231,6 +231,8 @@ pub fn run(args: impl IntoIterator<Item = String>) {
     let mut atlas_log: Option<PathBuf> = None;
     // a golden with other snapshot times (a series of the oracle), for fitting a timing
     let mut golden_path: Option<PathBuf> = None;
+    // the mods the HUD display is built with (default the autoplay's, as `simulate` makes it)
+    let mut hud_mods: Option<Vec<&'static str>> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--png" => png = true,
@@ -240,6 +242,10 @@ pub fn run(args: impl IntoIterator<Item = String>) {
             "--atlas-log" => atlas_log = Some(PathBuf::from(args.next().expect("file"))),
             "--lead" => lead = args.next().expect("ms").parse().expect("ms"),
             "--golden" => golden_path = Some(PathBuf::from(args.next().expect("file"))),
+            "--mods" => {
+                let list = args.next().expect("mod acronyms, comma separated");
+                hud_mods = Some(list.split(',').filter(|s| !s.is_empty()).map(|s| &*Box::leak(s.to_string().into_boxed_str())).collect());
+            }
             "--until" => until = args.next().expect("ms").parse().expect("ms"),
             "--bench" => bench = Some(args.next().expect("frames").parse().expect("frames")),
             other => panic!("unknown option {other}"),
@@ -263,7 +269,10 @@ pub fn run(args: impl IntoIterator<Item = String>) {
         osu_lazer::rng::next_single();
     }
     let (golden, times, layer) = golden_snapshots(&golden_path.unwrap_or_else(|| root.join(format!("reference/golden/ui/hud/{set}-{height}.json"))));
-    let play = simulate(map_name, &root);
+    let mut play = simulate(map_name, &root);
+    if let Some(mods) = hud_mods {
+        play.setup.hud_mods = mods.into_iter().map(osu_lazer::hud::mods::HudMod::from).collect();
+    }
     if dump_passes {
         let v: Vec<Value> = play.passes.iter().map(|p| serde_json::json!([p.time, p.state.total_score, p.state.accuracy, p.state.combo])).collect();
         std::fs::write(out_dir.join(format!("{set}-passes.json")), serde_json::to_vec(&v).unwrap()).expect("write passes");
@@ -289,6 +298,9 @@ pub fn run(args: impl IntoIterator<Item = String>) {
         let folder = osu_lazer::hud::legacy::FolderSkin::new(root.join(".assets/lazer-classic"));
         osu_lazer::hud::legacy::LegacyHudSkin::load(&mut tree, &folder, "skin:osu! \"classic\" (2013)").expect("the classic skin's pictures")
     });
+    // the HUD loads at `load_at` on this clock (lazer: `HUDOverlay.LoadComplete` there; the delayed mod-display contraction is
+    // scheduled from it), not at the clock's initial value an offset earlier
+    tree.set_clock_time(clock, load_at);
     let mut hud = Hud::new(&mut tree, content, overlay::HudConfig { skin, setup: play.setup.clone(), counter_stores: stores, textures, clock, playfield_skin_layer: layer, legacy });
 
     let mut renderer = if png || bench.is_some() {

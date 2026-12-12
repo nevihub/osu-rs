@@ -11,4 +11,7 @@ mkdir -p "$O"
 P=$(cd "$O" && pwd -W)
 T=$(python -c "print(','.join(str(x) for x in range(7104, 7169, 4)))")
 "$X" ui-tree fail --only-present --step-ms 4 --skin argon --size 1920x1080 --map "$(pwd -W)/reference/maps/linear.osu" --times "$T" -o "$P/fail.json" 2>&1 | tail -2
+# the layer's own 400 ms fade-out with the setting off, caught while it runs (host 300..652 ms; the layer subtree is identical
+# between two runs, a few unrelated nodes' alphas differ)
+"$X" ui-tree fail --only-present --step-ms 4 --skin argon --size 1920x1080 --map "$(pwd -W)/reference/maps/linear.osu" --setting FadePlayfieldWhenHealthLow=off --times 300,404,552,652 -o "$P/fail-off-early.json" 2>&1 | tail -2
 echo done

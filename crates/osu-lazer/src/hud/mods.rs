@@ -127,13 +127,15 @@ impl ModDisplay {
         tree.set_auto_size_axes(root, Axes::BOTH);
 
         // `foreach (Mod mod in mods.AsOrdered()) iconsContainer.Add(new ModIcon(mod, showExtendedInformation: ...) { Scale = ... })`.
-        // The `ReverseChildIDFillFlowContainer` lays its children out last-added first, so they are added in reverse here.
+        // The `ReverseChildIDFillFlowContainer` lays its children out in the order they were added (`ChildID` order) and lists them
+        // the other way round (its `Compare` sorts by reversed `ChildID`): a depth of the add index gives that list order here.
         let mut icons = Vec::new();
         let mut ordered: Vec<&HudMod> = mods.iter().collect();
         ordered.sort_by(|a, b| type_rank(mod_type(a.acronym)).cmp(&type_rank(mod_type(b.acronym))).then_with(|| a.acronym.cmp(b.acronym)));
-        for m in ordered.iter().rev() {
+        for (i, m) in ordered.iter().enumerate() {
             let (icon, nodes) = mod_icon(tree, flow, m, textures, show_extended);
             tree.set_scale(icon, v2(MOD_ICON_SCALE, MOD_ICON_SCALE));
+            tree.change_child_depth(icon, i as f32);
             icons.push(nodes);
         }
 
@@ -141,8 +143,8 @@ impl ModDisplay {
         tree.apply_op(flow, Op::SpacingTo { spacing: v2(-25.0, -25.0), duration: 0.0, easing: Easing::OutQuint });
         // HUDOverlay.LoadComplete: `ModDisplay.ExpansionMode = AlwaysExpanded` (expand(500)), then 1200 ms later `ExpandOnHover` (contract(500))
         tree.apply_op(flow, Op::SpacingTo { spacing: v2(5.0, -10.0), duration: 500.0, easing: Easing::OutQuint });
-        // shortcut: lazer schedules the second change with `Scheduler.AddDelayed(1200)` (run in `Update`); a delayed transform is the
-        // same moment to the frame
+        // lazer schedules the second change with `Scheduler.AddDelayed(1200)` (`HUDOverlay.LoadComplete`, run in `Update`); a
+        // delayed transform from the load is the same moment (PROVEN by `mod_display_with_two_mods_matches_the_oracle`)
         let s = tree.delay(flow, 1200.0);
         tree.seq_append_op(s, Op::SpacingTo { spacing: v2(-25.0, -25.0), duration: 500.0, easing: Easing::OutQuint });
 
