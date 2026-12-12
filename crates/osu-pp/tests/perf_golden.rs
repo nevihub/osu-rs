@@ -6,7 +6,6 @@
 use osu_pp::diff::perf::{PerfAttributes, PerfScore};
 use osu_pp::{performance_breakdown, Mods};
 use serde_json::Value;
-use std::path::Path;
 
 /// Largest allowed difference, relative to max(1, |expected|).
 const TOLERANCE: f64 = 1e-9;
@@ -71,7 +70,7 @@ fn expected(v: &Value) -> [f64; 11] {
 
 #[test]
 fn performance_matches_lazer_for_every_golden_case() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference");
+    let root = manifest_dir().join("../../reference");
     let mut files: Vec<_> = std::fs::read_dir(root.join("golden")).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".perf.json")).collect();
     files.sort();
     assert!(!files.is_empty(), "no reference/golden/*.perf.json: run the oracle command `perf`");
@@ -100,4 +99,8 @@ fn performance_matches_lazer_for_every_golden_case() {
     }
     println!("{cases} cases in {} maps; largest relative difference {worst:.3e}", files.len());
     assert!(bad.is_empty(), "{} values differ by more than {TOLERANCE:e}; first 25:\n{}", bad.len(), bad.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

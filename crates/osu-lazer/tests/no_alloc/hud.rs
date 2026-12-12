@@ -6,7 +6,6 @@ use osu_lazer::hud::fonts::CounterFonts;
 use osu_lazer::hud::*;
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
-use std::path::PathBuf;
 
 use crate::counting::{count, set_hook};
 
@@ -46,7 +45,7 @@ impl Rig {
     }
 
     fn with_setup(skin: HudSkin, setup: HudSetup) -> Option<Rig> {
-        let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+        let assets = crate::common::manifest_dir().join("../../.assets/lazer");
         let mut fonts = FontStore::new(100.0);
         for w in ["Regular", "Light", "SemiBold", "Bold"] {
             if fonts.add_font_files(&assets, &format!("Fonts.Torus.Torus-{w}")).is_err() || fonts.add_font_files(&assets, &format!("Fonts.Torus_Alternate.Torus-Alternate-{w}")).is_err() {
@@ -80,7 +79,7 @@ impl Rig {
         tree.set_height(content, 1.0 / scale);
         let clock = tree.add_clock(0.0);
         let legacy = if skin == HudSkin::Legacy {
-            let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer-classic");
+            let dir = crate::common::manifest_dir().join("../../.assets/lazer-classic");
             if !dir.exists() {
                 skipped!(".assets/lazer-classic is missing");
                 return None;

@@ -30,7 +30,7 @@ const ACCURACY_TOLERANCE: f64 = 1e-9;
 const HEALTH_TOLERANCE: f64 = 1e-9;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
+    crate::manifest_dir().join("../..").canonicalize().expect("repo root")
 }
 
 /// The first line of a mismatch report plus counts.

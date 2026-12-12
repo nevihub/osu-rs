@@ -7,6 +7,11 @@
 //!   modules are added as they are ported.
 //!
 //! Slice checks (docs/LAZER-PORT.md step 3) are in `examples/` and `tests/`; `check/` holds the compare helpers.
+#[cfg(test)]
+pub(crate) fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
 
 pub mod actions;
 pub mod screen_scaling;

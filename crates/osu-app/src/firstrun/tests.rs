@@ -11,7 +11,7 @@ struct Disk {
 
 fn cached(p: &nuget::Package) -> PathBuf {
     let id = p.id.to_ascii_lowercase();
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.tools/dotnet-home/.nuget/packages").join(&id).join(p.version).join(format!("{id}.{}.nupkg", p.version))
+    crate::manifest_dir().join("../../.tools/dotnet-home/.nuget/packages").join(&id).join(p.version).join(format!("{id}.{}.nupkg", p.version))
 }
 
 impl Downloader for Disk {
@@ -106,6 +106,7 @@ fn both_screens_draw_something_that_changes_with_the_state() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs the ppy.osu.Game.Resources and ppy.osu.Framework packages in the local NuGet cache (.tools/dotnet-home), which only exists on the Windows PC; without it the test's skipped! guard fails")]
 fn offline_fails_with_advice_and_a_retry_with_a_connection_finishes() {
     let p = nuget::PACKAGES[0];
     if !cached(&p).is_file() || !cached(&nuget::PACKAGES[1]).is_file() {

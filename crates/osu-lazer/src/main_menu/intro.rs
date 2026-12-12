@@ -450,7 +450,7 @@ mod flash_tests {
     /// different pictures (skipped without the lazer assets, as the intro tree tests skip).
     #[test]
     fn intro_logo_pictures_are_named_for_attach_upload() {
-        let assets_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+        let assets_dir = crate::manifest_dir().join("../../.assets/lazer");
         if !assets_dir.join("Fonts.Torus.Torus-Light.bin").exists() || !assets_dir.join("Textures.Intro.Triangles.logo-highlight.png").exists() {
             return;
         }

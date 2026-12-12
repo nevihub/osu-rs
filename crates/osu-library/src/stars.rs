@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn worker_rates_a_stable_map_once_and_the_cache_serves_the_next_open() {
-        let map = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/long_hard.osu");
+        let map = crate::manifest_dir().join("../../reference/maps/long_hard.osu");
         let Ok(bytes) = std::fs::read(&map) else { return };
         let root = tempfile::tempdir().unwrap();
         let songs = root.path().join("Songs");

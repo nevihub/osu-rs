@@ -12,7 +12,6 @@
 
 use osu_lazer::song_select::criteria::{FilterCriteria, MatchMode, OptionalRange, OptionalTextFilter};
 use serde_json::Value;
-use std::path::PathBuf;
 
 fn mode_name(m: MatchMode) -> &'static str {
     match m {
@@ -121,7 +120,7 @@ pub fn mismatches(golden: &Value) -> Vec<(Value, Value)> {
 
 #[test]
 fn every_query_makes_the_criteria_lazer_makes() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let golden_path = root.join("reference/golden/filter-query/filter-query.json");
     if !golden_path.exists() {
         skipped!("no filter-query golden");

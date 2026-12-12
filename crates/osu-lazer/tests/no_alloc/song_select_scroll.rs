@@ -7,7 +7,6 @@
 //! frames of wheel scrolling on the synthetic 82k-difficulty library. `DEBUG_ALLOC=1` prints where the first calls came from.
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use osu_lazer::song_select::synthetic::synthetic_library;
-use std::path::PathBuf;
 
 use crate::counting::{count, set_hook};
 
@@ -29,7 +28,7 @@ fn frame(s: &mut SongSelectSlice, t: &mut f64) {
 
 #[test]
 fn scrolling_the_82k_library_allocates_nothing_in_steady_state() {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let assets = crate::common::manifest_dir().join("../../.assets/lazer");
     if !assets.join("resources").exists() && !assets.exists() {
         skipped!("no .assets/lazer");
         return;
@@ -76,7 +75,7 @@ fn scrolling_the_82k_library_allocates_nothing_in_steady_state() {
 #[test]
 #[ignore = "speed budget: run by tools/check/speed-budget.sh"]
 fn budget_song_select_scroll() {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let assets = crate::common::manifest_dir().join("../../.assets/lazer");
     assert!(assets.exists(), "the speed budget needs .assets/lazer");
     let sets = synthetic_library(20_500, 4);
     let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: Vec::new(), assets, sets, select: Some((10_000, 0)), script: serde_json::Value::Null };

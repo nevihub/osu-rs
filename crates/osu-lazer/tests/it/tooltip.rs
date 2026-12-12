@@ -8,7 +8,6 @@
 use osu_lazer::main_menu::events::load_fonts;
 use osu_lazer::tooltip::{interpolate_vec2, OsuTooltipContainer};
 use osu_ui::*;
-use std::path::PathBuf;
 
 struct Rig {
     tree: Tree,
@@ -18,7 +17,7 @@ struct Rig {
 }
 
 fn rig() -> Option<Rig> {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let assets = crate::common::manifest_dir().join("../../.assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
         skipped!(".assets/lazer has no fonts");
         return None;
@@ -156,7 +155,7 @@ fn first_box(tree: &Tree, from: NodeId) -> Option<NodeId> {
 }
 
 fn host() -> Option<SongSelectHost> {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let assets = crate::common::manifest_dir().join("../../.assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
         skipped!(".assets/lazer has no fonts");
         return None;

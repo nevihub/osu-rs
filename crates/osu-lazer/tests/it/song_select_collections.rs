@@ -7,7 +7,6 @@
 use osu_lazer::song_select::data::{CollectionInfo, DifficultyInfo, SetInfo};
 use osu_lazer::song_select::host::{HostEvent, HostKey, SongSelectHost};
 use osu_ui::{MouseButton, NodeId, Tree};
-use std::path::PathBuf;
 
 fn sets() -> Vec<SetInfo> {
     ["A", "B", "C"]
@@ -22,7 +21,7 @@ fn sets() -> Vec<SetInfo> {
 }
 
 fn host() -> Option<SongSelectHost> {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let assets = crate::common::manifest_dir().join("../../.assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
         skipped!(".assets/lazer has no fonts");
         return None;

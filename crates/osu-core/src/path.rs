@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn path_to_progress_into_matches_the_allocating_version_on_every_reference_map() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps");
+        let dir = crate::manifest_dir().join("../../reference/maps");
         let mut sliders = 0;
         let mut buf = Vec::new();
         for entry in std::fs::read_dir(&dir).expect("reference/maps") {

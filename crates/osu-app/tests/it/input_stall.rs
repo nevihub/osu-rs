@@ -10,11 +10,10 @@ use osu_app::play::PlayMode;
 use osu_app::skin::Judgement as Mark;
 use osu_app::timed::{Button, Feeder, InputKind, TimedInput};
 use osu_core::{load_playable, Mods};
-use std::path::Path;
 use std::sync::Arc;
 
 fn map() -> Arc<osu_core::PlayableBeatmap> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/catmull.osu");
+    let p = crate::common::manifest_dir().join("../../reference/maps/catmull.osu");
     Arc::new(load_playable(&std::fs::read(p).unwrap(), &Mods::none()).unwrap())
 }
 

@@ -66,7 +66,7 @@ fn without_a_radius_the_corners_are_square() {
 #[test]
 fn corner_coverage_matches_lazer() {
     for (mode, radius) in [("Everything", 10.0f32), ("ExcludeOverlays", 10.0 * 0.9375)] {
-        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../reference/golden/ui-scaling-corners/{mode}.t6500.png"));
+        let golden = crate::common::manifest_dir().join(format!("../../reference/golden/ui-scaling-corners/{mode}.t6500.png"));
         if !golden.exists() {
             eprintln!("SKIPPED: {} is missing (see this file's header)", golden.display());
             assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "the golden is missing; set OSU_RS_ALLOW_SKIP=1 to skip");
@@ -116,7 +116,7 @@ fn corner_coverage_matches_lazer() {
 /// ```
 #[test]
 fn fractional_frame_edges_match_lazer() {
-    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui-scaling-frac/Everything.t6500.png");
+    let golden = crate::common::manifest_dir().join("../../reference/golden/ui-scaling-frac/Everything.t6500.png");
     if !golden.exists() {
         eprintln!("SKIPPED: {} is missing (see this test's doc)", golden.display());
         assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "the golden is missing; set OSU_RS_ALLOW_SKIP=1 to skip");

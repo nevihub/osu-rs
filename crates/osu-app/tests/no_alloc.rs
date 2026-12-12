@@ -61,7 +61,7 @@ fn count<R>(f: impl FnOnce() -> R) -> (R, usize) {
 }
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
+    manifest_dir().join("../..").canonicalize().expect("repo root")
 }
 
 fn read_json(p: &Path) -> serde_json::Value {
@@ -812,4 +812,8 @@ fn pp_feed_never_allocates_in_steady_play() {
         let _ = feed.update_test(&batch);
     });
     assert_eq!(calls, 0, "PpFeed::update touched the heap for 300 judgements ({calls} calls)");
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

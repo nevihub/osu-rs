@@ -183,8 +183,9 @@ fn import_refuses_windows_invalid_entry_names_through_the_real_import() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
 fn real_index() {
-    let index = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json");
+    let index = manifest_dir().join("../../reference/library/index.json");
     if !index.exists() {
         skipped!("real_index: {} is absent", index.display());
         return;
@@ -385,7 +386,7 @@ fn cache_is_ignored_when_the_index_changes_or_the_file_is_damaged() {
 
 #[test]
 fn real_index_cache_equals_the_json_load() {
-    let index = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json");
+    let index = manifest_dir().join("../../reference/library/index.json");
     if !index.exists() {
         skipped!("real_index_cache_equals_the_json_load: {} is absent", index.display());
         return;
@@ -642,6 +643,7 @@ fn imported_difficulty_has_the_settings_of_its_header() {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
 fn open_lazer_data_reads_the_real_database() {
     let Some(data) = osu_library::find_lazer_data_dir() else {
         skipped!("no lazer data folder on this PC");
@@ -660,6 +662,7 @@ fn open_lazer_data_reads_the_real_database() {
 /// The realm is parsed once and then read from the binary cache in osu-rs's own cache folder (never next
 /// to the realm); a changed modified time rebuilds the cache, and every source gives the same library.
 #[test]
+#[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
 fn realm_cache_rebuilds_when_the_realm_changes() {
     let Some(data) = osu_library::find_lazer_data_dir() else {
         skipped!("no lazer data folder on this PC");
@@ -726,4 +729,8 @@ fn library_open_sweeps_dead_import_folders_and_keeps_real_sets() {
     assert_eq!(lib.sets().len(), 1, "only the real set is listed");
     assert_eq!(lib.sets()[0].title, "Fake Song");
     assert_eq!(std::fs::read(real.join("Song.MP3")).unwrap(), b"mp3", "the real set is untouched");
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

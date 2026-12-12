@@ -7,7 +7,7 @@ use crate::common::renderer_sized;
 use std::path::PathBuf;
 
 fn asset_dir() -> PathBuf {
-    let d = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.assets/lazer"));
+    let d = crate::common::manifest_dir().join("../../.assets/lazer");
     assert!(d.join("Fonts.Torus.Torus-Regular.bin").exists(), "lazer fonts missing: expected {} (gitignored local setup)", d.display());
     d
 }

@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 fn assets() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer")
+    crate::common::manifest_dir().join("../../.assets/lazer")
 }
 
 #[test]

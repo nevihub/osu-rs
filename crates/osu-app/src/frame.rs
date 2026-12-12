@@ -227,7 +227,7 @@ mod transition_tests {
     /// alone, undimmed, and nothing in playfield space.
     #[test]
     fn cinema_hides_playfield_and_hud_like_the_oracle_and_leaves_the_picture_undimmed() {
-        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/mods-proof/ui-cn/linear.json");
+        let golden = crate::manifest_dir().join("../../reference/golden/mods-proof/ui-cn/linear.json");
         let Ok(text) = std::fs::read_to_string(&golden) else {
             assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "{} is missing", golden.display());
             return;

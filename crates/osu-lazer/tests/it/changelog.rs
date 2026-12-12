@@ -11,7 +11,7 @@ use osu_ui::*;
 use std::path::PathBuf;
 
 fn assets() -> Option<PathBuf> {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let assets = crate::common::manifest_dir().join("../../.assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
         skipped!(".assets/lazer has no fonts");
         return None;

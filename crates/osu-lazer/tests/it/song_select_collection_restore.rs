@@ -15,7 +15,6 @@
 use osu_lazer::song_select::data::{CollectionInfo, SetInfo};
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 
 use super::song_select_drag::check;
 
@@ -64,7 +63,7 @@ fn state(nodes: &Value) -> (String, usize) {
 }
 
 fn run_case(golden_name: &str, saved_id: &str) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let assets = root.join(".assets/lazer");
     let golden_path = root.join(format!("reference/golden/ui/events/{golden_name}.json"));
     if !assets.exists() || !golden_path.exists() {

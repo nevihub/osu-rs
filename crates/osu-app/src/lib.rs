@@ -1,5 +1,10 @@
 //! The game window: joins rules, sound and drawing. See AGENTS.md.
 #![recursion_limit = "512"] // the settings file is one `json!` literal with many keys
+#[cfg(test)]
+pub(crate) fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
 
 pub mod anim;
 #[cfg(feature = "memprof")]

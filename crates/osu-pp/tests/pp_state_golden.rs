@@ -7,7 +7,6 @@
 use osu_pp::{Judged, LivePp, Mods};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// Largest allowed difference, relative to max(1, |expected|).
 const TOLERANCE: f64 = 1e-9;
@@ -103,7 +102,7 @@ impl Tally {
 
 #[test]
 fn live_pp_matches_lazer_for_every_golden_case() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference");
+    let root = manifest_dir().join("../../reference");
     let mut files: Vec<_> = std::fs::read_dir(root.join("golden")).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".pp-state.json")).collect();
     files.sort();
     assert!(!files.is_empty(), "no reference/golden/*.pp-state.json: run the oracle command `pp-state`");
@@ -212,4 +211,8 @@ fn live_pp_matches_lazer_for_every_golden_case() {
     }
     let bad: Vec<_> = attributes.bad.iter().chain(&performance.bad).cloned().collect();
     assert!(bad.is_empty(), "{} values differ by more than {TOLERANCE:e}; first 25:\n{}", bad.len(), bad.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

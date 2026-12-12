@@ -519,7 +519,7 @@ mod tests {
     const TOLERANCE_LSB: f32 = 24.0;
 
     fn data(name: &str) -> Vec<u8> {
-        std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{name}: {e}"))
+        std::fs::read(format!("{}/tests/data/{name}", crate::manifest_dir().display())).unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 
     /// `(length_frames, samples)` of an oracle `decode-head` file.

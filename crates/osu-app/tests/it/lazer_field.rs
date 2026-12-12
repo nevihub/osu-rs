@@ -19,7 +19,6 @@ use osu_lazer::argon::SkinKind;
 use osu_lazer::playfield::capture::object_lines;
 use osu_render::Scene;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 
 fn assets() -> std::path::PathBuf {
@@ -27,7 +26,7 @@ fn assets() -> std::path::PathBuf {
 }
 
 fn load(map: &str) -> Arc<PlayableBeatmap> {
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../reference/maps/{map}.osu"))).expect("reference map");
+    let bytes = std::fs::read(crate::common::manifest_dir().join(format!("../../reference/maps/{map}.osu"))).expect("reference map");
     Arc::new(load_playable(&bytes, &Mods::none()).expect("map"))
 }
 
@@ -490,7 +489,7 @@ fn a_maps_own_pictures_come_before_the_users_skin_when_beatmap_skins_are_on() {
     }
     let map = load("linear");
     let t = map.objects[0].start_time;
-    let osu = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let osu = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference map");
     let names = vec!["hitcircle.png".to_string(), "hitcircleoverlay.png".to_string(), "storyboard.png".to_string()];
     let read = |n: &str| {
         let mut out = std::io::Cursor::new(Vec::new());
@@ -528,7 +527,7 @@ fn a_maps_own_pictures_come_before_the_users_skin_when_beatmap_skins_are_on() {
 /// (`FadeOutFromOne(1000)`), the rest of the animation is then checked against it.
 #[test]
 fn fail_animation_matches_lazer() {
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui/fail.json");
+    let golden = crate::common::manifest_dir().join("../../reference/golden/ui/fail.json");
     if !golden.exists() {
         skipped!("reference/golden/ui/fail.json is missing");
         return;

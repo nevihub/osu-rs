@@ -770,7 +770,7 @@ mod tests {
     /// A real map of the test set has a beat grid (skipped when `reference/maps` is not there).
     #[test]
     fn a_reference_map_has_timing_points() {
-        let Ok(bytes) = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/maps/long_hard.osu")) else { return };
+        let Ok(bytes) = std::fs::read(crate::manifest_dir().join("../../reference/maps/long_hard.osu")) else { return };
         let (t, e) = parse_control_points(&bytes);
         assert!(!t.is_empty() && t.iter().all(|p| p.beat_length > 0.0));
         assert!(t.windows(2).all(|w| w[0].time <= w[1].time));

@@ -13,7 +13,6 @@ use osu_lazer::song_select::grouping::NO_GROUP;
 use osu_lazer::song_select::panel_background::BgKey;
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use osu_ui::*;
-use std::path::PathBuf;
 
 fn sets() -> Vec<SetInfo> {
     (0..24)
@@ -49,7 +48,7 @@ fn background_sprites(tree: &Tree) -> Vec<NodeId> {
 
 #[test]
 fn panel_pictures_load_centre_out_and_fade_in() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let assets = root.join(".assets/lazer");
     if !assets.exists() {
         skipped!("no .assets/lazer");

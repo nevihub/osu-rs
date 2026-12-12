@@ -10,7 +10,6 @@ use osu_core::{load_playable, Mods};
 use osu_lazer::argon::SkinKind;
 use osu_render::{Corners, RenderConfig, Renderer, Scene, UiQuad, UiTexture};
 use osu_ui::Texture;
-use std::path::Path;
 use std::sync::Arc;
 
 fn skin_stack(colour: u8) -> (tempfile::TempDir, osu_skin::SkinStack) {
@@ -41,7 +40,7 @@ fn ten_plays_keep_the_pictures_of_one() {
         skipped!("no GPU adapter");
         return;
     };
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let t = map.objects[0].start_time - 400.0;
 
@@ -210,7 +209,7 @@ fn three_plays_keep_the_atlas_pages_flat_after_the_second() {
         return;
     };
     osu_render::release_ui_pixels_after_upload(true);
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let t = map.objects[0].start_time - 400.0;
     let mut flow = Flow::new(Some(assets.clone()));

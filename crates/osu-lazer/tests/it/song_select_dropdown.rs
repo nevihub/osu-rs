@@ -12,7 +12,6 @@
 use osu_lazer::song_select::data::{CollectionInfo, SetInfo};
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use serde_json::Value;
-use std::path::PathBuf;
 
 use super::song_select_drag::check;
 
@@ -66,7 +65,7 @@ fn menu(nodes: &Value) -> (Vec<(String, f64)>, Option<f64>, usize) {
 
 #[test]
 fn the_open_dropdown_filters_scrolls_and_chooses_like_lazer() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let assets = root.join(".assets/lazer");
     let golden_path = root.join("reference/golden/ui/events/song-select-dropdown.json");
     if !assets.exists() || !golden_path.exists() {
@@ -125,7 +124,7 @@ fn the_open_dropdown_filters_scrolls_and_chooses_like_lazer() {
 /// four; the names compared are normalised to `key-press`, the pitch and the pick follow the process-wide RNG.)
 #[test]
 fn the_dropdown_plays_lazers_key_and_menu_samples() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let assets = root.join(".assets/lazer");
     let golden_path = root.join("reference/golden/ui/events/song-select-dropdown.json");
     if !assets.exists() || !golden_path.exists() {

@@ -21,7 +21,7 @@ use std::sync::Arc;
 const BASES: &[&str] = &["catmull.NM.mixed", "catmull.NM.spinners", "repeat_sliders.EZ.mixed", "old_v5.NM.mixed"];
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
+    manifest_dir().join("../..").canonicalize().expect("repo root")
 }
 
 fn read_json(path: &Path) -> Value {
@@ -136,4 +136,8 @@ fn a_file_we_write_reads_back_the_same() {
     let again = Osr::decode(&osr.encode().unwrap()).unwrap();
     assert_eq!(again.frames, osr.frames);
     assert_eq!((again.beatmap_md5, again.username, again.date_ticks), (osr.beatmap_md5, osr.username, osr.date_ticks));
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

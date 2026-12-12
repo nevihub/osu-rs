@@ -123,7 +123,7 @@ fn update_and_emit_do_not_allocate_in_steady_state() {
 /// rotate. Once laid out, a frame must not touch the heap either.
 #[test]
 fn text_and_sprites_do_not_allocate_in_steady_state() {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let dir = manifest_dir().join("../../.assets/lazer");
     let mut fonts = osu_render::FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
         if fonts.add_font_files(&dir, &format!("Fonts.Torus.Torus-{w}")).is_err() {
@@ -269,4 +269,8 @@ fn pool_get_and_return_do_not_allocate_in_steady_state() {
     });
     assert_eq!(calls, 0, "a steady-state frame with pool get and return touched the heap {calls} times over 120 frames");
     assert_eq!(tree.pool_size(pool), size_before, "the pool did not need to grow");
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

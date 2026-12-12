@@ -8,7 +8,6 @@
 
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use serde_json::Value;
-use std::path::PathBuf;
 
 #[path = "../../examples/song_select_check.rs"]
 #[allow(dead_code)]
@@ -29,7 +28,7 @@ fn panels(nodes: &Value) -> Vec<(String, f64)> {
 
 #[test]
 fn dragging_the_list_follows_lazer() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let assets = root.join(".assets/lazer");
     let golden_path = root.join("reference/golden/ui/events/song-select-drag.json");
     if !assets.exists() || !golden_path.exists() {

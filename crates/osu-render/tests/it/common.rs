@@ -2,6 +2,10 @@
 
 use osu_render::{Blend, BufferedBegin, Corners, RenderConfig, Renderer};
 
+pub fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
 const NO_GPU: &str = "no usable GPU adapter: these tests need one and must not pass without it";
 
 pub fn renderer_bg(w: u32, h: u32, bg: [f32; 4]) -> Renderer {

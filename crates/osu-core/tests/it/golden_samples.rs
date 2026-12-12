@@ -6,14 +6,14 @@
 //! `plays` words describe lazer's drawables, which this crate does not have; they are checked against
 //! the list in SCHEMA.md and then left out of the comparison.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use osu_core::golden::{md5_hex, samples_json};
 use osu_core::{load_playable, Mods};
 use serde_json::Value;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
+    crate::manifest_dir().join("../..").canonicalize().expect("repo root")
 }
 
 /// The words SCHEMA.md lists for "plays".

@@ -20,17 +20,21 @@ pub const FLASHLIGHT_EVENTS_PER_PASS: u32 = 2;
 /// The oracle's frame step (`--step-ms 4`).
 pub const STEP_MS: f64 = 4.0;
 
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
 /// The repository root (the folder with `reference/`): the nearest ancestor of the crate that has `reference/maps`, so a git
 /// worktree whose `reference/` is a link to the main checkout's works as well.
 pub fn root() -> PathBuf {
-    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut dir = manifest_dir().join("../..");
     for _ in 0..8 {
         if dir.join("reference/maps").is_dir() {
             return dir;
         }
         dir = dir.join("..");
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    manifest_dir().join("../..")
 }
 
 pub fn assets() -> PathBuf {

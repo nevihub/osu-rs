@@ -5,6 +5,11 @@
 //! publishes interpolation anchors via a wait-free seqlock so [`Clock::now_ms`]
 //! is smooth at 1000+ Hz, strictly monotonic while playing (except on `seek`),
 //! and accounts for device output delay.
+#[cfg(test)]
+pub(crate) fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
 
 mod backend;
 mod clock;

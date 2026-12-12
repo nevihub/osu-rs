@@ -16,7 +16,6 @@ use osu_app::skin::Assets;
 use osu_core::{load_playable, Mods};
 use osu_lazer::hud::HudSkin;
 use osu_render::Scene;
-use std::path::Path;
 use std::sync::Arc;
 
 fn assets() -> std::path::PathBuf {
@@ -59,7 +58,7 @@ fn the_skin_and_the_presentation_choose_the_hud() {
 /// A Lazer play builds lazer's HUD tree and draws it; with no HUD (Stable) the legacy one is drawn, as before.
 #[test]
 fn a_lazer_play_builds_lazer_hud_and_a_stable_play_the_old_one() {
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let window = [1280.0, 720.0];
     let mut pf = Playfield::new((*map).clone());
@@ -103,7 +102,7 @@ fn a_lazer_play_builds_lazer_hud_and_a_stable_play_the_old_one() {
 /// The play hands the HUD every judgement with the time of the update that applied it, once, and again nothing after a restart.
 #[test]
 fn the_play_keeps_judgements_for_the_hud_with_their_update_times() {
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let mut play = PlayMode::new(Arc::clone(&map));
     let epoch = play.hud_epoch();
@@ -136,7 +135,7 @@ fn the_play_keeps_judgements_for_the_hud_with_their_update_times() {
 /// The HUD gets live performance points once the calculator (built on a thread) is ready: an autoplay of the map shows a number.
 #[test]
 fn live_performance_points_reach_the_hud() {
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let window = [1280.0, 720.0];
     let pf = Playfield::new((*map).clone());
@@ -174,7 +173,7 @@ fn live_performance_points_reach_the_hud() {
 /// Per-object live pp matches lazer's `pp-replay` oracle around slider heads, ticks/repeats, tails, and slider ends.
 #[test]
 fn live_pp_matches_lazer_per_judgement_around_slider_head_tick_tail() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let bytes = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let frames_json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("reference/golden/repeat_sliders.NM.mixed.frames.json")).expect("frames")).unwrap();
@@ -254,7 +253,7 @@ fn live_pp_matches_lazer_per_judgement_around_slider_head_tick_tail() {
 /// Two objects judged in a single HUD update frame each advance with their own score state, not reusing the frame's final state.
 #[test]
 fn live_pp_handles_two_objects_judged_in_one_frame() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let bytes = std::fs::read(root.join("reference/maps/linear.osu")).expect("linear map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let window = [1280.0, 720.0];
@@ -305,7 +304,7 @@ fn live_pp_handles_two_objects_judged_in_one_frame() {
 /// After a practice seek, live pp uses the timed difficulty attributes at the seeked object index (not object 0).
 #[test]
 fn live_pp_after_practice_seek_matches_lazer_at_that_object() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let bytes = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let window = [1280.0, 720.0];
@@ -449,7 +448,7 @@ SliderTickRate:1
 /// With the HUD active, seeking to a circle and judging it before the next `hud.update` must not drop that first pp update.
 #[test]
 fn live_pp_after_seek_judged_before_hud_update_is_not_dropped() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let bytes = std::fs::read(root.join("reference/maps/linear.osu")).expect("linear map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let window = [1280.0, 720.0];
@@ -543,7 +542,7 @@ fn live_pp_backward_lookup_on_long_map_is_fast() {
 /// Offscreen `--hud-warmup 0`: advancing the replay past the first hit before `hud.update` attaches must not lose that pp update.
 #[test]
 fn live_pp_before_hud_attaches_is_not_lost() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let bytes = std::fs::read(root.join("reference/maps/linear.osu")).expect("linear map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let window = [1280.0, 720.0];
@@ -590,7 +589,7 @@ fn live_pp_before_hud_attaches_is_not_lost() {
 /// Changing practice rate during a break (with no new judgements) must publish the recalculated pp at once instead of dimming.
 #[test]
 fn live_pp_rate_change_during_break_publishes_at_once() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let bytes = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let window = [1280.0, 720.0];
@@ -643,7 +642,7 @@ fn live_pp_startup_backlog_evaluates_only_latest() {
     use osu_app::lazer_hud::PpFeed;
     use osu_lazer::hud::HudJudgement;
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let bytes: Arc<[u8]> = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map").into();
     let map = load_playable(&bytes, &Mods::none()).expect("map");
     let end_times: Arc<[f64]> = map.objects.iter().map(|o| o.end_time).collect();
@@ -682,7 +681,7 @@ fn live_pp_full_ring_keeps_the_last_judgement() {
     use osu_app::lazer_hud::PpFeed;
     use osu_lazer::hud::HudJudgement;
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let bytes: Arc<[u8]> = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map").into();
     let map = load_playable(&bytes, &Mods::none()).expect("map");
     let end_times: Arc<[f64]> = map.objects.iter().map(|o| o.end_time).collect();
@@ -718,7 +717,7 @@ fn live_pp_full_ring_keeps_the_last_judgement() {
 /// Practice seek clears stale pp immediately and reuses the existing pp worker and its attribute cache.
 #[test]
 fn live_pp_seek_clears_stale_value_and_reuses_cache() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let bytes = std::fs::read(root.join("reference/maps/repeat_sliders.osu")).expect("repeat_sliders map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let frames_json: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("reference/golden/repeat_sliders.NM.mixed.frames.json")).expect("frames")).unwrap();

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 fn package_file(p: &Package) -> PathBuf {
     let id = p.id.to_ascii_lowercase();
     let home = std::env::var_os("OSU_RS_NUGET_CACHE")
-        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.tools/dotnet-home/.nuget/packages"), PathBuf::from);
+        .map_or_else(|| manifest_dir().join("../../.tools/dotnet-home/.nuget/packages"), PathBuf::from);
     home.join(&id).join(p.version).join(format!("{id}.{}.nupkg", p.version))
 }
 
@@ -34,6 +34,7 @@ impl Downloader for FromDisk {
 }
 
 #[test]
+#[cfg_attr(not(windows), ignore = "needs the ppy.osu.Game.Resources and ppy.osu.Framework packages in the local NuGet cache (.tools/dotnet-home), which only exists on the Windows PC; without it the test's skipped! guard fails")]
 fn extraction_from_the_packages_equals_extraction_from_their_dlls() {
     for p in nuget::PACKAGES {
         if !package_file(&p).is_file() {
@@ -92,4 +93,8 @@ fn a_package_with_another_hash_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let err = nuget::ensure_from_nuget(&tmp.path().join("r"), nuget::NUGET_BASE, &nuget::PACKAGES, &Wrong, &mut |_| {}).unwrap_err();
     assert!(matches!(err, nuget::NugetError::Hash { .. }), "{err}");
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

@@ -6,7 +6,6 @@
 //! Run: `OSU_RS_LAZER_DIR=<folder with osu.Game.Resources.dll> cargo test -p osu-skin --release --test lazer_resources_real -- --nocapture`
 
 use osu_skin::lazer_resources as lr;
-use std::path::PathBuf;
 
 /// Files `.assets/lazer` holds that the extraction does not write: classic cursor pictures an old extraction
 /// (filter `Cursor`) put there under the name `Skins.Legacy.<file>`. They are in `lazer-classic` and nothing reads
@@ -18,7 +17,7 @@ const OLD_DEV_LEFTOVERS: [&str; 4] = ["Skins.Legacy.cursor-smoke@2x.png", "Skins
 #[ignore = "needs a lazer install (OSU_RS_LAZER_DIR) and .assets/lazer; run with --ignored"]
 fn extraction_matches_the_dev_assets_byte_for_byte() {
     let install = lr::find_lazer_install().expect("no lazer install (set OSU_RS_LAZER_DIR)");
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    let assets = manifest_dir().join("../../.assets");
     assert!(assets.join("lazer").is_dir() && assets.join("lazer-classic").is_dir(), "no .assets/lazer and .assets/lazer-classic");
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("lazer-resources");
@@ -44,4 +43,8 @@ fn extraction_matches_the_dev_assets_byte_for_byte() {
         let classic_name = n.strip_prefix("Skins.Legacy.").unwrap();
         assert_eq!(std::fs::read(assets.join("lazer").join(n)).unwrap(), std::fs::read(ex.classic_dir.join(classic_name)).unwrap(), "{n}");
     }
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

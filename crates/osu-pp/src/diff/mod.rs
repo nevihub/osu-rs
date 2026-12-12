@@ -548,7 +548,7 @@ mod tests {
     /// Every object of several maps, under several mods: the incremental sums equal the full recomputation bit for bit.
     #[test]
     fn incremental_sums_equal_the_full_recomputation_bit_for_bit() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps");
+        let dir = crate::manifest_dir().join("../../reference/maps");
         let mods_list = [
             ("NM", DiffMods::NONE),
             ("HD", DiffMods { hidden: true, ..DiffMods::NONE }),

@@ -3,10 +3,9 @@
 
 use osu_app::playfield::Playfield;
 use osu_core::{load_playable, Mods};
-use std::path::Path;
 
 fn playfield() -> Playfield {
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/spinner_heavy.osu")).expect("reference map");
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/spinner_heavy.osu")).expect("reference map");
     Playfield::new(load_playable(&bytes, &Mods::none()).expect("map"))
 }
 
@@ -53,7 +52,7 @@ fn the_score_completing_is_break_time() {
 /// term of `updateBreakTime`) needs a play, so the probes stop at the map's end.
 #[test]
 fn break_time_matches_lazer_on_every_probe() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden");
+    let dir = crate::common::manifest_dir().join("../../reference/golden");
     let files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().unwrap().to_string_lossy().ends_with(".breaks.json")).collect();
     if files.is_empty() {
         skipped!("no reference/golden/*.breaks.json (lazer-oracle breaks)");

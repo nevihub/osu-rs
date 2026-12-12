@@ -26,7 +26,6 @@
 
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use serde_json::Value;
-use std::path::PathBuf;
 
 use super::song_select_drag::check;
 
@@ -62,7 +61,7 @@ fn caret_and_selection(caret: (f64, f64), edges: &[f64]) -> (usize, Option<(usiz
 
 #[test]
 fn the_search_box_mouse_acts_like_lazers() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let assets = root.join(".assets/lazer");
     let golden_path = root.join("reference/golden/text-box-mouse/events/text-box-mouse.json");
     if !assets.exists() || !golden_path.exists() {

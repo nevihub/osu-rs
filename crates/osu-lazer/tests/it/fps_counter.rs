@@ -6,10 +6,9 @@
 use osu_lazer::fps_counter::{get_colour, FpsCounter, FpsFrame, FpsTooltip};
 use osu_lazer::main_menu::events::load_fonts;
 use osu_ui::*;
-use std::path::PathBuf;
 
 fn tree() -> Option<Tree> {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let assets = crate::common::manifest_dir().join("../../.assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
         skipped!(".assets/lazer has no fonts");
         return None;
@@ -81,7 +80,7 @@ fn counter_fades_to_seventy_percent_when_nothing_is_wrong() {
 /// as lime), and the tooltip rows the kept run shows at each snapshot.
 #[test]
 fn counter_and_tooltip_tree_match_the_oracle() {
-    let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui/fps-counter/fps-counter.json");
+    let golden_path = crate::common::manifest_dir().join("../../reference/golden/ui/fps-counter/fps-counter.json");
     let Ok(text) = std::fs::read_to_string(&golden_path) else {
         skipped!("no golden {}", golden_path.display());
         return;

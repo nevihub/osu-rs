@@ -114,7 +114,7 @@ fn png_bytes(size: u32) -> Vec<u8> {
 }
 
 fn main() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let dir = manifest_dir().join("assets");
     std::fs::create_dir_all(&dir).expect("assets dir");
     std::fs::write(dir.join("icon.ico"), ico_bytes(&[16, 32, 48, 256])).expect("write icon.ico");
     std::fs::write(dir.join("icon64.png"), png_bytes(64)).expect("write icon64.png");
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn committed_window_png_is_the_drawing() {
-        let png = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icon64.png")).unwrap();
+        let png = std::fs::read(manifest_dir().join("assets/icon64.png")).unwrap();
         let img = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!((img.width(), img.height()), (64, 64));
         assert!(img.into_raw() == rgba(64), "assets/icon64.png is stale: run the make_icon example");
@@ -156,4 +156,8 @@ mod tests {
         let b = ico_bytes(&[16, 32, 48, 256]);
         assert_eq!(&b[..6], &[0, 0, 1, 0, 4, 0]);
     }
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

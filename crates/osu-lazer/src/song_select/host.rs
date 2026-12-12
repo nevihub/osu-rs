@@ -1332,8 +1332,8 @@ mod transition_tests {
                 s
             })
             .collect();
-        let assets = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.assets/lazer"));
-        let mut host = SongSelectHost::new(FontStore::new(100.0), assets, [1366.0, 768.0], sets);
+        let assets = crate::manifest_dir().join("../../.assets/lazer");
+        let mut host = SongSelectHost::new(FontStore::new(100.0), &assets, [1366.0, 768.0], sets);
         host.frame(0.0);
         host.frame(100.0);
         host.screen.filter.set_group(&mut host.tree, GroupMode::Artist);

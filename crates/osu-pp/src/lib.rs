@@ -24,6 +24,11 @@
 //!
 //! shortcut: Wind Up, Wind Down and Adaptive Speed change the rate while playing; lazer's `CalculateRateWithMods` takes their rate at
 //! time 0 (their start value, 1.0 for Wind Up and Wind Down), and so do we (they pass no rate); upgrade if the app plays them.
+#[cfg(test)]
+pub(crate) fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
 
 pub mod diff;
 
@@ -576,7 +581,7 @@ mod tests {
     use super::*;
 
     fn map_dir() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps")
+        crate::manifest_dir().join("../../reference/maps")
     }
 
     /// A v14 map of circles at the given times.

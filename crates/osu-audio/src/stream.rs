@@ -991,7 +991,6 @@ pub(crate) fn load_streaming(
 mod tests {
     use super::*;
     use crate::decode::decode_audio_bytes;
-    use std::path::PathBuf;
     use std::time::Instant;
 
     const SHIFT: u32 = 10; // 1024-frame chunks: many boundaries in a short test file
@@ -1000,10 +999,10 @@ mod tests {
     fn files() -> Vec<(String, Vec<u8>)> {
         let mut v = Vec::new();
         for n in ["gap_info_cbr.mp3", "gap_xing_vbr.mp3", "gap_no_tag.mp3"] {
-            v.push((n.to_string(), std::fs::read(format!("{}/tests/data/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap()));
+            v.push((n.to_string(), std::fs::read(format!("{}/tests/data/{n}", crate::manifest_dir().display())).unwrap()));
         }
         for n in ["test-sample.mp3", "test-sample.ogg"] {
-            let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/upstream/osu/osu.Game.Tests/Resources/Samples").join(n);
+            let p = crate::manifest_dir().join("../../reference/upstream/osu/osu.Game.Tests/Resources/Samples").join(n);
             v.push((n.to_string(), std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))));
         }
         v

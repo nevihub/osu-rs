@@ -3,6 +3,11 @@
 //! This phase turns an `.osu` file and a set of mods into the objects osu!lazer plays
 //! ([`load_playable`]). Every number follows lazer's source; the oracle files in
 //! `reference/golden` check it.
+#[cfg(test)]
+pub(crate) fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
 
 mod approx;
 mod beat_sync;

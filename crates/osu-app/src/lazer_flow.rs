@@ -1267,7 +1267,7 @@ mod tests {
     /// A Random, Mirror or Target Practice play is rated on the map it was played on: the seed and the axis are in the record.
     #[test]
     fn a_record_rates_its_own_random_seed_mirror_axis_and_hidden_setting() {
-        let osu = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/maps/catmull.osu")).unwrap();
+        let osu = std::fs::read(crate::manifest_dir().join("../../reference/maps/catmull.osu")).unwrap();
         let rec = |mods: &[&str], specs: &[&str]| ScoreRecord {
             md5: "m".into(),
             set_id: None,

@@ -16,7 +16,7 @@ fn fake_install(root: &Path, beatmap_dir: &str) -> PathBuf {
     .unwrap();
     let set = if Path::new(beatmap_dir).is_absolute() { PathBuf::from(beatmap_dir) } else { install.join(beatmap_dir) }.join("1 Artist - Title");
     std::fs::create_dir_all(&set).unwrap();
-    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu"), set.join("a.osu")).unwrap();
+    std::fs::copy(crate::common::manifest_dir().join("../../reference/maps/linear.osu"), set.join("a.osu")).unwrap();
     install
 }
 

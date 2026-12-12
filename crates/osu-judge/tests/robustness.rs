@@ -6,7 +6,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -65,7 +65,7 @@ fn counting<R>(f: impl FnOnce() -> R) -> (R, usize) {
 // ---------------------------------------------------------------------------------------------
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
+    manifest_dir().join("../..").canonicalize().expect("repo root")
 }
 
 fn map_text(od: u8, ar: u8, objects: &str) -> String {
@@ -487,4 +487,8 @@ fn a_first_frame_far_past_the_objects_counts_them_as_not_played() {
     j.update(9500.0, Vec2::new(0.0, 0.0), false, false, &mut out);
     assert!(j.all_judged());
     assert_eq!(out.len(), 1);
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

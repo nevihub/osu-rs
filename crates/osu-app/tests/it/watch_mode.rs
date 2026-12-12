@@ -4,10 +4,9 @@ use osu_app::input::{HitErrorMark, Judging, WatchMode};
 use osu_app::playfield::Playfield;
 use osu_app::skin::Judgement;
 use osu_core::{load_playable, HitObjectKind, Mods};
-use std::path::PathBuf;
 
 fn map(name: &str) -> osu_core::PlayableBeatmap {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps").join(name);
+    let p = crate::common::manifest_dir().join("../../reference/maps").join(name);
     let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("cannot read {}: {e}", p.display()));
     load_playable(&bytes, &Mods::from_codes("NM").unwrap()).unwrap()
 }

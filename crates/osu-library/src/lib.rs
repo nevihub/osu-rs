@@ -7,6 +7,11 @@
 //!
 //! The crate never parses hit objects. It reads only the header fields of a `.osu` file
 //! that are needed to list a difficulty.
+#[cfg(test)]
+pub(crate) fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
 
 mod cache;
 mod error;

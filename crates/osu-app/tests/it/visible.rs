@@ -2,10 +2,9 @@
 
 use osu_app::visible::VisibleIndex;
 use osu_core::{load_playable, Mods};
-use std::path::PathBuf;
 
 fn map(name: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps").join(name);
+    let p = crate::common::manifest_dir().join("../../reference/maps").join(name);
     std::fs::read(&p).unwrap_or_else(|e| panic!("cannot read {}: {e}", p.display()))
 }
 

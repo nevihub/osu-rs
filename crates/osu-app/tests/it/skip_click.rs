@@ -15,7 +15,7 @@ use osu_ui::*;
 use std::path::PathBuf;
 
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    crate::common::manifest_dir().join("../..")
 }
 
 /// `gameplay_time` of the snapshot at host time `host`.

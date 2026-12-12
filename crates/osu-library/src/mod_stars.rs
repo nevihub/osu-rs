@@ -256,7 +256,7 @@ mod tests {
     }
 
     fn map_bytes() -> Option<Vec<u8>> {
-        let map = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/long_hard.osu");
+        let map = crate::manifest_dir().join("../../reference/maps/long_hard.osu");
         match std::fs::read(&map) {
             Ok(b) => Some(b),
             Err(e) => {

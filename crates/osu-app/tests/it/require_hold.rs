@@ -10,7 +10,6 @@
 //! 2796,2800,2812,2900,3000,3004,3008,3016,3040,3100,3200 --script reference/golden/require-hold/script.json --setting AlwaysRequireHoldingForPause=on`.
 
 use osu_app::play_keys::{pause_key_action, PauseKeyAction, RetryHold};
-use std::path::Path;
 
 const PRESS_AT: f64 = 2800.0;
 const HOLD_MS: f64 = 200.0;
@@ -18,7 +17,7 @@ const FADE_MS: f64 = 250.0;
 
 /// When the play screen's fade began in the golden: from the first snapshot whose alpha is below 1 (`alpha = 1 - (t - start) / 250`).
 fn golden_fade_start(name: &str) -> Option<f64> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../reference/golden/require-hold/{name}.json"));
+    let p = crate::common::manifest_dir().join(format!("../../reference/golden/require-hold/{name}.json"));
     let Ok(text) = std::fs::read_to_string(&p) else {
         skipped!("{} is missing (see this file's header)", p.display());
         return None;

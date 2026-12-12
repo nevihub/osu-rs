@@ -14,7 +14,6 @@
 
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use serde_json::Value;
-use std::path::PathBuf;
 
 use super::song_select_drag::check;
 
@@ -31,7 +30,7 @@ fn search_box(nodes: &Value) -> (String, Option<(f64, f64)>) {
 
 #[test]
 fn the_search_box_edits_and_sounds_like_lazers() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::manifest_dir().join("../..");
     let assets = root.join(".assets/lazer");
     let golden_path = root.join("reference/golden/ui/events/song-select-search.json");
     if !assets.exists() || !golden_path.exists() {

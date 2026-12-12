@@ -68,7 +68,7 @@ struct Args {
 }
 
 fn parse_args() -> Args {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = manifest_dir().join("../..");
     let mut positional = Vec::new();
     let mut golden = root.join("reference/golden/ui/circle");
     let mut backdrop = true;
@@ -87,7 +87,7 @@ fn parse_args() -> Args {
 }
 
 fn assets() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer")
+    manifest_dir().join("../../.assets/lazer")
 }
 
 fn fonts() -> FontStore {
@@ -231,7 +231,7 @@ impl Replay {
 
 fn run_set(args: &Args, set: &str, fallback_times: &[f64], renderer: &mut Renderer, textures: &mut TextureStore) {
     let snaps = golden_snaps(&args.golden, set, args.height, fallback_times);
-    let map = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference/maps/linear.osu");
+    let map = std::fs::read(manifest_dir().join("../../reference/maps/linear.osu")).expect("reference/maps/linear.osu");
     let playable = load_playable(&map, &Mods::none()).expect("linear.osu");
 
     let mut tree = Tree::new();
@@ -336,4 +336,8 @@ fn main() {
     let mut renderer = pollster::block_on(Renderer::new_offscreen(args.width, args.height, cfg)).expect("no usable GPU adapter");
     run_set(&args, "player-argon", &[3000.0, 6000.0, 10000.0], &mut renderer, &mut textures);
     run_set(&args, "player-argon-hit", &[6500.0, 6700.0, 6900.0, 7300.0], &mut renderer, &mut textures);
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

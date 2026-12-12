@@ -4,14 +4,14 @@
 //! 1e-6 ms, positions and sizes within 1e-3 osu! pixels. The test prints the largest difference seen per field.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use osu_core::golden::{md5_hex, objects_json};
 use osu_core::{load_playable, Mods};
 use serde_json::Value;
 
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().expect("repo root")
+    crate::manifest_dir().join("../..").canonicalize().expect("repo root")
 }
 
 #[derive(Clone, Copy, Debug)]

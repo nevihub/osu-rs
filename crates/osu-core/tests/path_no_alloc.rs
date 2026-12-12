@@ -40,7 +40,7 @@ static A: Counting = Counting;
 
 #[test]
 fn reusing_the_buffer_does_not_allocate() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps");
+    let dir = manifest_dir().join("../../reference/maps");
     let map = load_playable(&std::fs::read(dir.join("repeat_sliders.osu")).expect("map"), &Mods::none()).expect("loads");
     let sliders: Vec<_> = map.objects.iter().filter_map(|o| if let HitObjectKind::Slider(s) = &o.kind { Some(s) } else { None }).collect();
     assert!(!sliders.is_empty());
@@ -58,4 +58,8 @@ fn reusing_the_buffer_does_not_allocate() {
     }
     ARMED.with(|a| a.set(false));
     assert_eq!(HEAP_CALLS.load(Ordering::SeqCst), 0);
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

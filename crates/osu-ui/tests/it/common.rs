@@ -24,9 +24,13 @@ impl Sink for Recorder {
     }
 }
 
+pub fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
 /// The lazer fonts the tests lay text out with (`.assets/lazer`, gitignored): `None` when this checkout does not have them.
 pub fn fonts() -> Option<FontStore> {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let dir = manifest_dir().join("../../.assets/lazer");
     let mut store = FontStore::new(100.0);
     for w in ["Regular", "Light", "SemiBold", "Bold"] {
         store.add_font_files(&dir, &format!("Fonts.Torus.Torus-{w}")).ok()?;

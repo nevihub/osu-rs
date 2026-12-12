@@ -226,7 +226,7 @@ mod tests {
     /// The warm-up decode lands both intro logo pictures for `oversized` to take; a later build decodes inline and matches.
     #[test]
     fn warmed_intro_logo_pictures_serve_the_large_texture() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+        let dir = crate::manifest_dir().join("../../.assets/lazer");
         if !dir.join("Textures.Intro.Triangles.logo-highlight.png").exists() {
             return;
         }
@@ -248,7 +248,7 @@ mod tests {
     /// registration, one upload), while the other intro picture stays a different texture.
     #[test]
     fn large_texture_gets_one_registration_per_store_and_name() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+        let dir = crate::manifest_dir().join("../../.assets/lazer");
         if !dir.join("Textures.Intro.Triangles.logo-highlight.png").exists() || !dir.join("Textures.Intro.Triangles.logo-background.png").exists() {
             return;
         }

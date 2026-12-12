@@ -7,11 +7,10 @@ use osu_app::offscreen::Replay;
 use osu_app::play::PlayMode;
 use osu_core::{load_playable, HitObjectKind, Mods};
 use osu_judge::HitResult;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 fn map(name: &str, mods: &str) -> Arc<osu_core::PlayableBeatmap> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps").join(name);
+    let p = crate::common::manifest_dir().join("../../reference/maps").join(name);
     let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("cannot read {}: {e}", p.display()));
     Arc::new(load_playable(&bytes, &Mods::from_codes(mods).unwrap()).unwrap())
 }
@@ -108,7 +107,7 @@ fn bonus_counter_follows_the_judges_bonus_ticks_snd_spin() {
 /// pass, so it shows the previous pass's value) and the SPM text (`Math.Truncate(SpinsPerMinute)`).
 #[test]
 fn spinner_rotation_and_spm_match_lazer() {
-    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui/spinner-argon.json");
+    let golden = crate::common::manifest_dir().join("../../reference/golden/ui/spinner-argon.json");
     if !golden.exists() {
         skipped!("reference/golden/ui/spinner-argon.json is missing");
         return;

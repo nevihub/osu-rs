@@ -8,11 +8,10 @@ use osu_app::mod_extras::ModExtras;
 use osu_app::play::PlayMode;
 use osu_core::{load_playable, Mods, PlayableBeatmap};
 use osu_lazer::playfield::flashlight::FlashlightSettings;
-use std::path::Path;
 use std::sync::Arc;
 
 fn load(map: &str) -> Arc<PlayableBeatmap> {
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../reference/maps/{map}.osu"))).expect("reference map");
+    let bytes = std::fs::read(crate::common::manifest_dir().join(format!("../../reference/maps/{map}.osu"))).expect("reference map");
     Arc::new(load_playable(&bytes, &Mods::none()).expect("map"))
 }
 

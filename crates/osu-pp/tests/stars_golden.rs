@@ -7,7 +7,6 @@
 
 use osu_pp::{attributes, Attributes, Mods};
 use serde_json::Value;
-use std::path::Path;
 
 /// Largest allowed difference, relative to max(1, |expected|).
 const TOLERANCE: f64 = 1e-12;
@@ -65,7 +64,7 @@ fn actual_of(a: &Attributes) -> [f64; 12] {
 #[test]
 fn stars_match_lazer_for_every_golden_case() {
     // `OSU_PP_STARS_ROOT=<dir with maps/ and golden/>` points the test at other maps and oracle files (a wider check outside git)
-    let root = std::env::var_os("OSU_PP_STARS_ROOT").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference"), std::path::PathBuf::from);
+    let root = std::env::var_os("OSU_PP_STARS_ROOT").map_or_else(|| manifest_dir().join("../../reference"), std::path::PathBuf::from);
     let mut files: Vec<_> = std::fs::read_dir(root.join("golden")).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".stars.json")).collect();
     files.sort();
     assert!(!files.is_empty(), "no reference/golden/*.stars.json: run tools/lazer-oracle/make-golden.ps1 -Stage stars");
@@ -114,4 +113,8 @@ fn stars_match_lazer_for_every_golden_case() {
     }
     println!("largest absolute star difference: {:.6e} at {}", max_star_diff.0, max_star_diff.1);
     assert!(bad.is_empty(), "{} of {} attribute values differ by more than {TOLERANCE:e}; first 25:\n{}", bad.len(), cases * 12, bad.iter().take(25).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

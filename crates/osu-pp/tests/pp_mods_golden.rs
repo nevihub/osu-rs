@@ -10,7 +10,6 @@
 use osu_pp::diff::perf::{PerfAttributes, PerfScore};
 use osu_pp::{attributes, performance_breakdown, Attributes, Mods};
 use serde_json::Value;
-use std::path::Path;
 
 /// Largest allowed difference of a difficulty attribute, relative to max(1, |expected|) (the bound `stars_golden` holds).
 const STARS_TOLERANCE: f64 = 1e-12;
@@ -75,7 +74,7 @@ fn perf_expected(v: &Value) -> [f64; 11] {
 
 #[test]
 fn stars_and_pp_match_lazer_for_every_mod() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference");
+    let root = manifest_dir().join("../../reference");
     let dir = root.join("golden/pp-mods");
     let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}: run `make-golden.ps1 -Stage pp-mods`", dir.display())).filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".pp-mods.json")).collect();
     files.sort();
@@ -139,4 +138,8 @@ fn stars_and_pp_match_lazer_for_every_mod() {
         sets.dedup();
         println!("failing mod sets: {}", sets.join(" | "));    }
     assert!(bad.is_empty(), "{} values differ from lazer; first 40:\n{}", bad.len(), bad.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

@@ -1,8 +1,6 @@
 //! `System.Random(seed)` of .NET, compared with the numbers lazer's runtime printed (`reference/golden/mod-probe.json`): Random,
 //! Target Practice and the seeds of both depend on it being exact.
 
-use std::path::Path;
-
 use osu_core::{load_playable, nightcore_events, BeatSample, DotNetRandom, Mods};
 
 /// Nightcore's drum beats against lazer's own `NightcoreBeatContainer` (oracle `ui-tree player --mods NC --trace`, goldens
@@ -12,7 +10,7 @@ use osu_core::{load_playable, nightcore_events, BeatSample, DotNetRandom, Mods};
 /// time within 10 ms. The reference maps have tick rate 1 or 0.5, so the hat (tick rates that are multiples of 2) is not exercised.
 #[test]
 fn nightcore_beats_match_lazer() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::manifest_dir().join("../..");
     let mut checked = 0;
     for map in ["linear", "multi_bpm", "long_hard"] {
         let dump = root.join(format!("reference/golden/mods-proof/ui-nc/{map}.json"));
@@ -62,7 +60,7 @@ fn nightcore_beats_match_lazer() {
 
 #[test]
 fn dotnet_random_matches_the_oracle_streams() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/mod-probe.json");
+    let path = crate::manifest_dir().join("../../reference/golden/mod-probe.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
         assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "{} is missing; run make-golden.ps1 -Stage mods", path.display());
         return;

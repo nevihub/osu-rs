@@ -9,7 +9,6 @@
 use osu_lazer::song_select::data::{DifficultyInfo, SetInfo};
 use osu_lazer::song_select::slice::{SliceConfig, SongSelectSlice};
 use osu_ui::*;
-use std::path::PathBuf;
 
 fn sets() -> Vec<SetInfo> {
     let mut s = SetInfo::new(1, "Title", "Artist", "mapper");
@@ -26,7 +25,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = crate::common::manifest_dir().join("../..");
         let assets = root.join(".assets/lazer");
         assert!(assets.exists(), "no .assets/lazer");
         let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: vec![], assets, sets: sets(), select: Some((0, 0)), script: serde_json::Value::Null };

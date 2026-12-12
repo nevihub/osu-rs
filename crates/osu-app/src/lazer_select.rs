@@ -1420,7 +1420,7 @@ mod tests {
     /// The same on this PC's real library (the oracle's index): song select's `ar>9` keeps exactly the difficulties the index stores an AR over 9 for.
     #[test]
     fn the_real_library_filters_on_ar_before_any_selection() {
-        let index = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json");
+        let index = crate::manifest_dir().join("../../reference/library/index.json");
         let Ok(bytes) = std::fs::read(&index) else {
             skipped!("{} is missing", index.display());
             return;
@@ -1603,7 +1603,7 @@ mod tests {
     }
 
     fn background_matches_at(folder: &str, w: u32, h: u32) {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/ui").join(folder);
+        let dir = crate::manifest_dir().join("../../reference/golden/ui").join(folder);
         let Ok(picture) = image::open(dir.join("picture.png")) else {
             skipped!("{} is missing", dir.display());
             return;

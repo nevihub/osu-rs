@@ -357,6 +357,7 @@ mod tests {
 
     /// The index made from the database is the index `skins.json` gives, entry by entry.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
     fn the_database_index_equals_the_oracle_index() {
         let Some(dir) = osu_library::find_lazer_data_dir() else {
             skipped!("no lazer data folder");
@@ -400,6 +401,7 @@ mod tests {
 
     /// The offsets made from the database are the ones `offsets.json` gives.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
     fn the_database_offsets_equal_the_oracle_offsets() {
         let Some(dir) = osu_library::find_lazer_data_dir() else {
             skipped!("no lazer data folder");

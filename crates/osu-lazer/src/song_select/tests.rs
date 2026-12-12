@@ -38,7 +38,7 @@ fn flash_interval_follows_the_prime_factors_of_the_bar() {
 #[test]
 fn slice_shows_panels_around_the_selection() {
     use super::slice::{SliceConfig, SongSelectSlice};
-    let assets = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.assets/lazer"));
+    let assets = crate::manifest_dir().join("../../.assets/lazer");
     if !assets.exists() {
         skipped!("{} is missing", assets.display());
         return;
@@ -64,7 +64,7 @@ fn slice_shows_panels_around_the_selection() {
 /// A slice of 200 synthetic sets run for a second, or `None` without `.assets/lazer` (the fonts).
 fn settled_slice() -> Option<super::slice::SongSelectSlice> {
     use super::slice::{SliceConfig, SongSelectSlice};
-    let assets = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.assets/lazer"));
+    let assets = crate::manifest_dir().join("../../.assets/lazer");
     if !assets.exists() {
         skipped!("{} is missing", assets.display());
         return None;

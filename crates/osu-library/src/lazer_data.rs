@@ -596,6 +596,7 @@ mod tests {
     /// A damaged file is an error or a different library, never a panic or a runaway allocation: the real file cut short
     /// at many lengths and with bytes overwritten at many places.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
     fn a_damaged_database_does_not_panic() {
         let Some(data) = std::env::var_os("OSU_REALM_ORACLE_DATA").map(PathBuf::from).or_else(find_lazer_data_dir) else {
             skipped!("no lazer data folder");
@@ -721,7 +722,7 @@ mod tests {
     }
 
     fn oracle_inputs(env_var: &str, rel: &str) -> Option<(PathBuf, PathBuf)> {
-        let file = std::env::var_os(env_var).map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(rel), PathBuf::from);
+        let file = std::env::var_os(env_var).map_or_else(|| crate::manifest_dir().join("../..").join(rel), PathBuf::from);
         let data = std::env::var_os("OSU_REALM_ORACLE_DATA").map(PathBuf::from).or_else(find_lazer_data_dir);
         let data = data.filter(|_| file.is_file());
         if data.is_none() {
@@ -733,6 +734,7 @@ mod tests {
     /// The user's own database (read through the temporary copy) opens and lists its osu!standard mod presets without an error. Not compared
     /// with the oracle: no oracle command lists presets, so what the reader returns is STRONG (the schema was read from lazer's source) only.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
     fn mod_presets_of_the_real_database_read() {
         let Some(data) = find_lazer_data_dir() else {
             skipped!("no lazer data folder");
@@ -749,6 +751,7 @@ mod tests {
     /// wrote to `reference/library/skins.json` from the same database. `OSU_REALM_ORACLE_SKINS` names a freshly
     /// written file elsewhere.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
     fn skins_match_the_oracle_skin_index_field_by_field() {
         let Some((data, file)) = oracle_inputs("OSU_REALM_ORACLE_SKINS", "reference/library/skins.json") else { return };
         let want: OracleSkins = serde_json::from_slice(&std::fs::read(&file).unwrap()).expect("the oracle skin index parses");
@@ -810,6 +813,7 @@ mod tests {
     /// PROVEN against the oracle: the offsets read in Rust equal what the C# `offsets` command wrote to
     /// `reference/library/offsets.json`. `OSU_REALM_ORACLE_OFFSETS` names a freshly written file elsewhere.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
     fn offsets_match_the_oracle_offsets_field_by_field() {
         let Some((data, file)) = oracle_inputs("OSU_REALM_ORACLE_OFFSETS", "reference/library/offsets.json") else { return };
         let want: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).expect("the oracle offsets parse");
@@ -868,6 +872,7 @@ mod tests {
     /// PROVEN against lazer's own stored values: for every 4th difficulty of this PC's library, the header parser (what imported and stable
     /// sets get their AR/CS/OD/HP from) gives the numbers `client.realm` stores for the same `.osu` file.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
     fn the_header_parser_gives_the_difficulty_settings_lazer_stored() {
         let Some(data) = find_lazer_data_dir() else {
             skipped!("no lazer data folder");
@@ -896,9 +901,10 @@ mod tests {
     /// local data. `OSU_REALM_ORACLE_INDEX` names a freshly written index elsewhere, `OSU_REALM_ORACLE_DATA` another
     /// data folder.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
     fn matches_the_oracle_index_field_by_field() {
         let index = std::env::var_os("OSU_REALM_ORACLE_INDEX")
-            .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/index.json"), PathBuf::from);
+            .map_or_else(|| crate::manifest_dir().join("../../reference/library/index.json"), PathBuf::from);
         let data = std::env::var_os("OSU_REALM_ORACLE_DATA").map(PathBuf::from).or_else(find_lazer_data_dir);
         let Some(data) = data.filter(|_| index.is_file()) else {
             skipped!("no lazer data folder or no {}", index.display());

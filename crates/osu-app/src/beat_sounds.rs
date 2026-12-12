@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(skin_sample_id(&audio, "Gameplay/nightcore-kick", &[&skin]), None, "a name the skin lacks falls through to the resources");
 
         // through the player's path: a BeatSounds built with the skin resolves those names from it at preload
-        let osu = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/maps/linear.osu")).expect("reference/maps/linear.osu");
+        let osu = std::fs::read(crate::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference/maps/linear.osu");
         let map = osu_core::load_playable(&osu, &osu_core::Mods::none()).expect("linear.osu");
         let mut beats = BeatSounds::with_skins(&map, true, true, Some(skin), None, None).expect("nightcore and metronome on");
         beats.preload(&audio);

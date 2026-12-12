@@ -7,7 +7,6 @@
 use osu_lazer::main_menu::events::load_fonts;
 use osu_lazer::volume::{MeterKind, VolumeAction, VolumeEvent, VolumeGlyphs, VolumeOverlay};
 use osu_ui::*;
-use std::path::PathBuf;
 
 struct Rig {
     tree: Tree,
@@ -17,7 +16,7 @@ struct Rig {
 }
 
 fn rig() -> Option<Rig> {
-    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/lazer");
+    let assets = crate::common::manifest_dir().join("../../.assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
         skipped!(".assets/lazer has no fonts");
         return None;

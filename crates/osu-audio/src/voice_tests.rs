@@ -1,7 +1,6 @@
 //! Tests for hit-sound voices, looping voices, sample loading and conversion, and
 //! re-opening the device (all on the fake device).
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::*;
@@ -117,7 +116,7 @@ fn max_step(x: &[f32]) -> f32 {
 }
 
 fn ref_file(rel: &str) -> Vec<u8> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference").join(rel);
+    let p = crate::manifest_dir().join("../../reference").join(rel);
     std::fs::read(&p).unwrap_or_else(|e| panic!("test file {} missing: {e}", p.display()))
 }
 
@@ -655,7 +654,7 @@ fn wait_complete(engine: &AudioEngine) -> MusicProgress {
 }
 
 fn data_file(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    std::fs::read(format!("{}/tests/data/{name}", crate::manifest_dir().display())).unwrap()
 }
 
 #[test]

@@ -1276,7 +1276,7 @@ mod tests {
     use osu_core::{load_playable, Mods};
 
     fn map(codes: &str) -> PlayableBeatmap {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/catmull.osu");
+        let p = crate::manifest_dir().join("../../reference/maps/catmull.osu");
         load_playable(&std::fs::read(p).expect("test map"), &Mods::from_codes(codes).unwrap()).unwrap()
     }
 

@@ -486,7 +486,7 @@ mod tests {
         use std::path::{Path, PathBuf};
 
         fn root() -> PathBuf {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+            crate::manifest_dir().join("../..")
         }
 
         /// What we and BASS may differ by, in 16-bit steps. Every file matches exactly (0) except 24-bit PCM (1): BASS
@@ -539,7 +539,7 @@ mod tests {
 
         #[test]
         fn synthetic_wavs_match_bass() {
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/riff");
+            let dir = crate::manifest_dir().join("tests/data/riff");
             let names = names_in(&dir, ".wav");
             assert!(names.len() >= 27, "the committed fixtures are missing from {}", dir.display());
             for name in names {

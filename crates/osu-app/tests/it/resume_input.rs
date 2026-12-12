@@ -10,12 +10,11 @@ use osu_core::{load_playable, Mods};
 use osu_lazer::overlay::PlayInfo;
 use osu_render::FontStore;
 use osu_ui::MouseButton;
-use std::path::Path;
 use std::sync::Arc;
 use winit::keyboard::KeyCode;
 
 fn map() -> Arc<osu_core::PlayableBeatmap> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/catmull.osu");
+    let p = crate::common::manifest_dir().join("../../reference/maps/catmull.osu");
     Arc::new(load_playable(&std::fs::read(p).unwrap(), &Mods::none()).unwrap())
 }
 

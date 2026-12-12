@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 fn root_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    crate::common::manifest_dir()
 }
 
 fn num(v: &Json) -> f32 {

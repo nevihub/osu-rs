@@ -2207,7 +2207,9 @@ pub fn global_text_search_starts_active() -> bool {
 mod hotkey_tests {
     use super::*;
 
-    const INPUT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/upstream/osu/osu.Game/Overlays/Mods/Input");
+    fn input_dir() -> std::path::PathBuf {
+        crate::manifest_dir().join("../../reference/upstream/osu/osu.Game/Overlays/Mods/Input")
+    }
 
     /// The keys `Key.X` names in a C# fragment, in order.
     fn keys_in(s: &str) -> Vec<String> {
@@ -2229,7 +2231,7 @@ mod hotkey_tests {
     #[test]
     fn sequential_keys_match_the_lazer_source() {
         // lazer: SequentialModHotkeyHandler.Create
-        let Ok(src) = std::fs::read_to_string(format!("{INPUT_DIR}/SequentialModHotkeyHandler.cs")) else { return };
+        let Ok(src) = std::fs::read_to_string(format!("{}/SequentialModHotkeyHandler.cs", input_dir().display())) else { return };
         let mut rows: Vec<String> = Vec::new();
         for line in src.lines().filter(|l| l.contains("new[] { Key.")) {
             rows.push(keys_in(line).concat());
@@ -2241,7 +2243,7 @@ mod hotkey_tests {
     #[test]
     fn classic_keys_match_the_lazer_source() {
         // lazer: ClassicModHotkeyHandler.mod_type_lookup: the keys and how many mod classes each lists
-        let Ok(src) = std::fs::read_to_string(format!("{INPUT_DIR}/ClassicModHotkeyHandler.cs")) else { return };
+        let Ok(src) = std::fs::read_to_string(format!("{}/ClassicModHotkeyHandler.cs", input_dir().display())) else { return };
         let mut want: Vec<(String, usize)> = Vec::new();
         for line in src.lines().filter(|l| l.trim_start().starts_with("[Key.")) {
             want.push((keys_in(line)[0].clone(), line.matches("typeof(").count()));

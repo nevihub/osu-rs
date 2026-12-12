@@ -143,7 +143,7 @@ fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
 }
 
 fn test_app() -> (App, Box<dyn std::any::Any>) {
-    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/catmull.osu");
+    let p = crate::manifest_dir().join("../../reference/maps/catmull.osu");
     test_app_with_map(&std::fs::read(p).unwrap())
 }
 

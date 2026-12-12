@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    crate::manifest_dir().join("../..")
 }
 
 struct OldClock {

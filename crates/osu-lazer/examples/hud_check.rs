@@ -38,7 +38,7 @@ const CLOCK_OFFSET: f64 = 256.0;
 const STEP_MS: f64 = 4.0;
 
 fn root_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    manifest_dir().join("../..")
 }
 
 /// One update pass of `osu-judge`'s replay, with what the HUD needs.
@@ -391,4 +391,8 @@ fn counter_text_stores(tree: &mut Tree, f: CounterFonts) -> osu_lazer::hud::coun
 #[allow(dead_code)]
 fn main() {
     run(std::env::args().skip(1));
+}
+
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

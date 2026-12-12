@@ -12,7 +12,6 @@ use osu_app::skin::Assets;
 use osu_core::{load_playable, Mods};
 use osu_lazer::hud::HudSkin;
 use osu_render::{RenderConfig, Renderer, Scene};
-use std::path::Path;
 use std::sync::Arc;
 
 const WINDOW: [f32; 2] = [1280.0, 720.0];
@@ -67,7 +66,7 @@ fn counter_digits_draw_from_the_first_frame_after_a_restart() {
         skipped!("no GPU adapter");
         return;
     };
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let mut pf = Playfield::new((*map).clone());
     let assets_none = Assets::default();
@@ -132,7 +131,7 @@ fn file_skin_digits_draw_from_the_first_frame_after_restarts_and_reloads() {
         skipped!("no GPU adapter");
         return;
     };
-    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/maps/linear.osu")).expect("reference map");
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference map");
     let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
     let mut pf = Playfield::new((*map).clone());
     let assets_none = Assets::default();

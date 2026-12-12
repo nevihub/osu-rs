@@ -177,10 +177,14 @@ pub struct SkinIndex {
     pub skins: Vec<SkinEntry>,
 }
 
+fn manifest_dir() -> std::path::PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
+}
+
 impl SkinIndex {
     /// The index file in the repository, `reference/library/skins.json`, found from this crate's folder.
     pub fn default_path() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/library/skins.json")
+        manifest_dir().join("../../reference/library/skins.json")
     }
 
     /// Loads `skins.json`, from the binary copy in the default cache folder (`%APPDATA%\osu-rs\cache`) when it
