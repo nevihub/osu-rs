@@ -60,6 +60,58 @@ fn reusing_the_buffer_does_not_allocate() {
     assert_eq!(HEAP_CALLS.load(Ordering::SeqCst), 0);
 }
 
+/// Audit finding 9 regression: one `load_playable` must not heap-collect every hit-object line into a
+/// `Vec<&str>`, nor clone every slider's control points for the distance check. `heap_calls` counts
+/// alloc+dealloc+realloc on the loading thread. Before the fix one load was 101,759 heap calls on
+/// long_hard.osu and 8,119 on catmull.osu; after it they are 91,384 and 7,079 (each Catmull slider still
+/// clones once, for the unoptimised distance check). The bounds sit between the two so the old code fails
+/// while small unrelated drift does not. The printed time is corrected only by eye: this Mac builds with
+/// other workers, so timings here are rough.
+#[test]
+fn load_playable_heap_calls_and_time() {
+    use osu_core::PathType;
+    let dir = manifest_dir().join("../../reference/maps");
+    for (name, max_calls) in [("long_hard.osu", 96_000usize), ("catmull.osu", 7_800usize)] {
+        let bytes = std::fs::read(dir.join(name)).expect("map");
+        let mods = Mods::none();
+        // Warm once so any one-off lazy init is outside the counted and timed runs.
+        let _ = load_playable(&bytes, &mods).expect("map loads");
+        HEAP_CALLS.store(0, Ordering::SeqCst);
+        ARMED.with(|a| a.set(true));
+        let map = load_playable(&bytes, &mods).expect("map loads");
+        let (objects, sliders, catmull) = {
+            let mut sliders = 0usize;
+            let mut catmull = 0usize;
+            for o in &map.objects {
+                if let HitObjectKind::Slider(s) = &o.kind {
+                    sliders += 1;
+                    if s.path.control_points().iter().any(|c| c.path_type == Some(PathType::Catmull)) {
+                        catmull += 1;
+                    }
+                }
+            }
+            (map.objects.len(), sliders, catmull)
+        };
+        ARMED.with(|a| a.set(false));
+        let calls = HEAP_CALLS.load(Ordering::SeqCst);
+        drop(map);
+        let start = std::time::Instant::now();
+        let mut total_objects = 0usize;
+        for _ in 0..20 {
+            let m = load_playable(&bytes, &mods).expect("map loads");
+            total_objects += m.objects.len();
+        }
+        let elapsed = start.elapsed();
+        eprintln!(
+            "LOAD_PLAYABLE {name} objects={objects} sliders={sliders} catmull={catmull} heap_calls_one_load={calls} \
+             time_twenty_loads={elapsed:?} per_load={:?} timed_objects={total_objects}",
+            elapsed / 20
+        );
+        assert_eq!(total_objects, objects * 20, "timed loads of {name} returned different objects");
+        assert!(calls <= max_calls, "{name}: {calls} heap calls in one load, over the {max_calls} bound (audit finding 9)");
+    }
+}
+
 fn manifest_dir() -> std::path::PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

@@ -512,28 +512,41 @@ struct ObjectParser {
 impl ObjectParser {
     /// lazer: ConvertHitObjectParser.Parse. `Ok(None)` for hold notes, which the osu! ruleset ignores.
     fn parse(&mut self, text: &str) -> Result<Option<LegacyObject>, LineError> {
-        let split: Vec<&str> = text.split(',').collect();
-        if split.len() < 5 {
-            return err("hit object line has too few fields");
-        }
+        // lazer: `text.Split(',')`, indexed unchecked. Only fields 0..=10 are ever read, so they are pulled
+        // into stack locals instead of a heap Vec (audit finding 9): `fN.is_some()` is exactly
+        // `split.len() > N`, a trailing comma gives a present empty field (as `Split` does), and fields
+        // past 10 are never looked at, so trailing extras stay ignored. Extracting slices cannot fail, so
+        // pulling fields 5..=10 up front does not change which line errors first.
+        let mut fields = text.split(',');
+        let Some(f0) = fields.next() else { return err("hit object line has too few fields") };
+        let Some(f1) = fields.next() else { return err("hit object line has too few fields") };
+        let Some(f2) = fields.next() else { return err("hit object line has too few fields") };
+        let Some(f3) = fields.next() else { return err("hit object line has too few fields") };
+        let Some(f4) = fields.next() else { return err("hit object line has too few fields") };
+        let f5 = fields.next();
+        let f6 = fields.next();
+        let f7 = fields.next();
+        let f8 = fields.next();
+        let f9 = fields.next();
+        let f10 = fields.next();
 
         // compare: osu-stable HitObjectManager_LoadSave.cs L837-L838
-        let x = parse_f32_limit(split[0], MAX_COORDINATE_VALUE as f32)?.clamp(0.0, 512.0);
-        let y = parse_f32_limit(split[1], MAX_COORDINATE_VALUE as f32)?.clamp(0.0, 512.0);
+        let x = parse_f32_limit(f0, MAX_COORDINATE_VALUE as f32)?.clamp(0.0, 512.0);
+        let y = parse_f32_limit(f1, MAX_COORDINATE_VALUE as f32)?.clamp(0.0, 512.0);
         let pos = if self.version >= FIRST_LAZER_VERSION {
             Vec2::new(x, y)
         } else {
             Vec2::new(x as i32 as f32, y as i32 as f32)
         };
 
-        let start_time = parse_f64(split[2])? + self.offset;
-        let mut kind_bits = parse_i32(split[3])?;
+        let start_time = parse_f64(f2)? + self.offset;
+        let mut kind_bits = parse_i32(f3)?;
         let combo_offset = (kind_bits & 0b111_0000) >> 4;
         kind_bits &= !0b111_0000;
         let combo = kind_bits & 4 != 0;
         kind_bits &= !4;
         // The sound type must parse, like in lazer.
-        let sound_type = parse_i32(split[4])?;
+        let sound_type = parse_i32(f4)?;
 
         let result = if kind_bits & 1 != 0 {
             let new_combo = self.first_object || self.last_was_spinner || combo;
@@ -541,8 +554,8 @@ impl ObjectParser {
 
             // lazer creates the circle first; a sample string that fails afterwards still leaves it as "last object".
             let mut info = SampleBankInfo::default();
-            if split.len() > 5 {
-                read_custom_sample_banks(split[5], &mut info, false)?;
+            if let Some(sample) = f5 {
+                read_custom_sample_banks(sample, &mut info, false)?;
             }
 
             LegacyObject {
@@ -556,12 +569,13 @@ impl ObjectParser {
                 convert_distance: 0.0,
             }
         } else if kind_bits & 2 != 0 {
-            if split.len() < 7 {
+            // `split.len() < 7`: the fields are pulled in order, so field 6 present means field 5 is too.
+            let (Some(path_str), Some(repeat_str)) = (f5, f6) else {
                 return err("slider line has too few fields");
-            }
+            };
 
             let mut length: Option<f64> = None;
-            let mut repeat_count = parse_i32(split[6])?;
+            let mut repeat_count = parse_i32(repeat_str)?;
             if repeat_count > 9000 {
                 return err("Repeat count is way too high");
             }
@@ -569,8 +583,8 @@ impl ObjectParser {
             // osu-stable treated the first span of the slider as a repeat, but no repeats are happening.
             repeat_count = (repeat_count - 1).max(0);
 
-            if split.len() > 7 {
-                let l = parse_f64_limit(split[7], MAX_COORDINATE_VALUE, false)?.max(0.0);
+            if let Some(length_str) = f7 {
+                let l = parse_f64_limit(length_str, MAX_COORDINATE_VALUE, false)?.max(0.0);
                 if l != 0.0 {
                     length = Some(l);
                 }
@@ -578,24 +592,28 @@ impl ObjectParser {
 
             // lazer: the slider's own sample banks, then the per-node ones. Each node starts from a copy of the slider's.
             let mut info = SampleBankInfo::default();
-            if split.len() > 10 {
-                read_custom_sample_banks(split[10], &mut info, true)?;
+            if let Some(banks) = f10 {
+                read_custom_sample_banks(banks, &mut info, true)?;
             }
 
             // One node for each repeat, plus the start and end nodes.
             let nodes = repeat_count as usize + 2;
             let mut node_infos: Vec<SampleBankInfo> = vec![info.clone(); nodes];
 
-            if split.len() > 9 && !split[9].is_empty() {
-                for (node, sets) in node_infos.iter_mut().zip(split[9].split('|')) {
+            if let Some(node_banks) = f9
+                && !node_banks.is_empty()
+            {
+                for (node, sets) in node_infos.iter_mut().zip(node_banks.split('|')) {
                     read_custom_sample_banks(sets, node, false)?;
                 }
             }
 
             let mut node_sounds = vec![sound_type; nodes];
 
-            if split.len() > 8 && !split[8].is_empty() {
-                for (node, adds) in node_sounds.iter_mut().zip(split[8].split('|')) {
+            if let Some(node_sounds_str) = f8
+                && !node_sounds_str.is_empty()
+            {
+                for (node, adds) in node_sounds.iter_mut().zip(node_sounds_str.split('|')) {
                     // int.TryParse: a bad number is sound type 0.
                     *node = adds.trim().parse::<i32>().unwrap_or(0);
                 }
@@ -604,16 +622,21 @@ impl ObjectParser {
             let mut node_samples: Vec<Vec<HitSample>> =
                 node_sounds.iter().zip(&node_infos).map(|(&sound, node)| convert_sound_type(sound, node)).collect();
 
-            let control_points = convert_path_string(split[5], pos, self.version)?;
+            let control_points = convert_path_string(path_str, pos, self.version)?;
 
             // Build the path the way lazer's ConvertSlider holds it (no catmull optimisation) to read its
-            // distance; the final slider path uses the optimised one.
+            // distance; the final slider path uses the optimised one. Only a Catmull slider needs both
+            // paths, so only it clones the control points; every other slider moves them into the final
+            // path and reads the check distance from it (`optimise_catmull` only changes Catmull segments,
+            // see path.rs `calculate_sub_path`).
             let has_catmull = control_points.iter().any(|c| c.path_type == Some(PathType::Catmull));
-            let path = SliderPath::new(control_points.clone(), length, true);
-            let check_distance = if has_catmull {
-                SliderPath::new(control_points, length, false).distance()
+            let (path, check_distance) = if has_catmull {
+                let check_distance = SliderPath::new(control_points.clone(), length, false).distance();
+                (SliderPath::new(control_points, length, true), check_distance)
             } else {
-                path.distance()
+                let path = SliderPath::new(control_points, length, true);
+                let check_distance = path.distance();
+                (path, check_distance)
             };
 
             // lazer: createSlider. Zero-length sliders cannot have repeats.
@@ -638,16 +661,16 @@ impl ObjectParser {
                 convert_distance: check_distance,
             }
         } else if kind_bits & 8 != 0 {
-            if split.len() < 6 {
+            let Some(end_str) = f5 else {
                 return err("spinner line has too few fields");
-            }
-            let end = parse_f64(split[5])?;
+            };
+            let end = parse_f64(end_str)?;
             let duration = (end + self.offset - start_time).max(0.0);
             self.last_was_spinner = true;
 
             let mut info = SampleBankInfo::default();
-            if split.len() > 6 {
-                read_custom_sample_banks(split[6], &mut info, false)?;
+            if let Some(sample) = f6 {
+                read_custom_sample_banks(sample, &mut info, false)?;
             }
 
             // Spinners cannot have combo offset.
@@ -667,7 +690,7 @@ impl ObjectParser {
             self.last_was_spinner = false;
             return Ok(None);
         } else {
-            return err(format!("Unknown hit object type: {}", split[3]));
+            return err(format!("Unknown hit object type: {}", f3));
         };
 
         self.first_object = false;
@@ -992,6 +1015,58 @@ mod tests {
         // A failed line does not clear the first-object flag.
         let o = p.parse("0,0,1000,1,0").unwrap().unwrap();
         assert!(o.new_combo);
+    }
+
+    #[test]
+    fn missing_fields_are_line_errors_and_keep_parser_state() {
+        let mut p = parser(14, 0.0);
+        // Fewer than the five fields lazer indexes unchecked (split[0..=4]).
+        assert!(p.parse("").is_err());
+        assert!(p.parse("100,100,1000,1").is_err());
+        // Present-but-empty required fields fail to parse, as before.
+        assert!(p.parse("100,,1000,1,0").is_err());
+        // A slider also needs the repeat count (field 6), a spinner the end time (field 5).
+        assert!(p.parse("100,100,1000,2,0,L|200:100").is_err());
+        assert!(p.parse("256,192,1000,8,0").is_err());
+        // None of the failures above clears the first-object flag.
+        let o = p.parse("0,0,1000,1,0").unwrap().unwrap();
+        assert!(o.new_combo);
+    }
+
+    #[test]
+    fn trailing_commas_and_extra_fields_keep_exact_old_meaning() {
+        let mut p = parser(14, 0.0);
+        // A trailing comma is a present empty sample string (Split semantics): banks stay open.
+        let o = p.parse("256,192,1000,1,0,").unwrap().unwrap();
+        assert_eq!(o.samples.len(), 1);
+        assert!(!o.samples[0].bank_specified);
+        // Fields past the ones a kind reads are ignored, as with the old collected split.
+        let o = p.parse("256,192,1100,1,2,2:3:5:60:,ignored,also-ignored").unwrap().unwrap();
+        assert_eq!(o.samples.len(), 2);
+        assert_eq!(o.samples[0].volume, 60);
+        let o = p.parse("100,100,1200,2,0,L|200:100,5,100,,,,ignored").unwrap().unwrap();
+        match o.kind {
+            LegacyKind::Slider { repeat_count, .. } => assert_eq!(repeat_count, 4),
+            _ => panic!("expected slider"),
+        }
+        // Spinner with a trailing comma: the empty sample string is a no-op.
+        let mut p = parser(14, 0.0);
+        let o = p.parse("256,192,1000,8,0,3000,").unwrap().unwrap();
+        match o.kind {
+            LegacyKind::Spinner { duration } => assert_eq!(duration, 2000.0),
+            _ => panic!("expected spinner"),
+        }
+    }
+
+    #[test]
+    fn unknown_type_error_keeps_the_raw_type_field() {
+        let mut p = parser(14, 0.0);
+        // 16 is only the combo-offset bit: masked away, no kind flag remains.
+        let e = match p.parse("0,0,1000,16,0") {
+            Ok(_) => panic!("expected unknown type error"),
+            Err(e) => e,
+        };
+        assert_eq!(e.to_string(), "Unknown hit object type: 16");
     }
 
     #[test]
