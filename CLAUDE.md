@@ -24,6 +24,8 @@ End every run that changed something with these three headings, in this order:
 
 ## Orchestrator: review before a big merge
 
+No automatic GPT-6.2 Sol review (user decision 2026-12-11: "stop using 6.2 for auto reviews for this project"). Merge on the checks and your own reading of the diff. The rest of this section applies only when the user asks for a review; use the model they name.
+
 Before committing a large or risky diff (lock-free or unsafe code, renderer passes, judging or pp maths, anything touching many crates), get one fresh-eyes review: `delegate_task` with `role: "review"`, provider `codex`, model `gpt-6.2-sol`, `reasoningEffort: high`, given the diff (not my conclusions), asked for only the problems that would block the merge with file, line and a failing case. Verify each finding before acting on it. Whole-area audits still use the council.
 
 At most two review rounds per change (user decision 2026-12-08). The brief asks for at most 5 findings a player could hit in normal use, and leaves out sub-second timing races, hand-edited settings files, allocation counts and style. Fix verified findings myself when small. If round two still blocks, stop: cut the scope or ask the user, never a third round.
@@ -34,7 +36,7 @@ After merging a change to the playfield, HUD, renderer, fonts, audio or `osu-app
 
 ## Orchestrator: bloat watch
 
-At every merge, run `bash tools/check/bloat-budget.sh` (seconds): exe size, dependencies (total, duplicated, unused through `cargo machete`), source files over 2,500 lines, our own non-ported lines per crate, and `shortcut:` notes, against `tools/check/bloat-budgets.json`. When a measure goes over, start a review of the diff that caused it: `delegate_task`, `role: "review"`, provider `codex`, model `gpt-6.2-sol`, `reasoningEffort: high`, asked for what can be deleted, merged or moved without changing behaviour, with file and line. Verify each claim before acting. A file past 2,500 lines also gets the `improve-codebase-architecture` review offered to the user. Raise a budget only with a reason in the commit message.
+At every merge, run `bash tools/check/bloat-budget.sh` (seconds): exe size, dependencies (total, duplicated, unused through `cargo machete`), source files over 2,500 lines, our own non-ported lines per crate, and `shortcut:` notes, against `tools/check/bloat-budgets.json`. When a measure goes over, read the diff that caused it for what can be deleted, merged or moved without changing behaviour (no automatic GPT-6.2 Sol review, user decision 2026-12-11). A file past 2,500 lines also gets the `improve-codebase-architecture` review offered to the user. Raise a budget only with a reason in the commit message.
 
 ## Orchestrator: releases
 
