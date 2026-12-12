@@ -26,34 +26,59 @@ pub const HOST_STEP_MS: f64 = 16.0;
 /// lazer: FramedBeatmapClock sets `DriftRecoveryHalfLife = 80` on its InterpolatingFramedClock.
 const DRIFT_RECOVERY_HALF_LIFE: f64 = 80.0;
 
+/// lazer: FramedBeatmapClock.WINDOWS_BASE_AUDIO_OFFSET. In the oracle's fresh temp config
+/// `AudioUseExperimentalWasapi` defaults to false (osu.Framework FrameworkConfigManager), so the
+/// −25 experimental part does not apply and the platform offset is this, rate-adjusted; the other
+/// offsets (user, online, per-beatmap) are 0 there.
+const WINDOWS_BASE_AUDIO_OFFSET: f64 = 15.0;
+
+/// lazer: InterpolatingFramedClock.AllowableErrorMilliseconds (two 60 fps frames, times the rate).
+const ALLOWABLE_ERROR_MS: f64 = 1000.0 / 60.0 * 2.0;
+
 /// The gameplay clock that FrameStabilityContainer uses as its reference, as the headless oracle host drives it.
 ///
-/// lazer: MasterGameplayClockContainer starts at `min(0, first object - 2000)`. Until it reaches the track's start
-/// (time 0) it is a DecouplingFramedClock running on the host's step. Two passes after it has reached 0 the track
-/// is the source of an InterpolatingFramedClock (FramedBeatmapClock.interpolatedTrack), which then moves by the
-/// host step and damps its error towards the source (osu.Framework InterpolatingFramedClock.ProcessFrame).
-/// The error at the hand-over is one step, so the clock runs slow for a while and then settles on the source.
+/// The chain (all times here are the final, offset-applied ones this clock returns; the decoupled time is the
+/// final time minus the platform offset):
+///
+/// - `MasterGameplayClockContainer` seeks its `FramedBeatmapClock` to `StartTime = min(0, gameplay start)`.
+///   `FramedBeatmapClock.Seek` seeks the decoupling clock to `StartTime - TotalAppliedOffset`. At that moment the
+///   track has no mod adjustments bound yet (they are bound in `StartGameplayClock.addAdjustmentsToTrack`, after
+///   the seek), so the track rate is 1 and the total offset is the platform offset at rate 1: 15 ms. The decoupled
+///   seek position `StartTime - 15` is negative, the track seek clamps to 0 and fails, so the decoupling clock
+///   runs on its own (`pendingSourceRestartAfterNegativeSeek`) and the first reading is `StartTime`.
+/// - The scheduled `StartGameplayClock` then binds the mods' adjustments (track rate becomes the mods' rate) and
+///   starts the decoupling clock (its source stays stopped: the seek failed). From the next reading the platform
+///   offset is rate-adjusted to `15 * rate`, so the first advance is one host step at the rate plus the offset
+///   change `15 * rate - 15`. While the decoupled time is negative it advances by host step × rate per frame
+///   (lazer: `DecouplingFramedClock.ProcessFrame`, realtime elapsed × Rate).
+/// - In the frame where the decoupled time first reaches 0 (final time first reaches `15 * rate`) the decoupling
+///   clock seeks the track to it and starts the track, but still reports its own time that frame. The track's
+///   first update only sets its reference time (its seek cleared it), so on the next frame the decoupled time
+///   stalls at the crossing value while the already-interpolating clock (`FramedBeatmapClock.interpolatedTrack`)
+///   advances a step and damps back towards the stalled source: an error of one map step, decaying by half every
+///   80 ms of real time (lazer: `InterpolatingFramedClock.ProcessFrame`). In final times that is a source starting
+///   one map step behind the crossing pass and reaching it on the next pass. Beyond `AllowableErrorMilliseconds`
+///   the interpolating clock snaps to the source and stops interpolating until the next elapsed frame.
 ///
 /// The step is the host's frame time: [`HOST_STEP_MS`] (16 ms, the golden files' `step_ms`) by default, 4 ms for the
-/// oracle's `player` runs ([`ReferenceClock::with_step`]). The map-time step is the host step times the playback
-/// rate ([`ReferenceClock::with_start_rate`]): lazer: `DecouplingFramedClock.ProcessFrame` advances the decoupled
-/// clock by the realtime elapsed times its `Rate`, and `InterpolatingFramedClock.ProcessFrame` advances the
-/// interpolated time by the realtime elapsed times `Rate` while damping with the unscaled realtime elapsed.
+/// oracle's `player` runs ([`ReferenceClock::with_step`]).
 pub struct ReferenceClock {
     /// The host step in real ms.
     step: f64,
     /// The playback rate (the mods' rate; 1.0 by default).
     rate: f64,
+    /// The final (offset-applied) time of the last reading.
     time: f64,
     started: bool,
-    /// The first advance still owes the fitted first-step term (see `next_time`).
-    first_advance_pending: bool,
-    /// The source (track) time once interpolating.
+    /// The rate-adjusted platform offset currently applied (15 at the seek, `15 * rate` once the track
+    /// adjustments are bound; see the struct doc).
+    offset: f64,
+    /// The source (track) final time once the decoupled clock has handed over to the track.
     source: Option<f64>,
+    /// Whether the interpolating clock is damping towards the source (it stops for one frame after snapping
+    /// to it past the allowable error).
+    interpolating: bool,
 }
-
-/// The clock time of the pass where the interpolating clock takes over (see [`ReferenceClock::next_time`]).
-const HANDOVER_TIME_MS: f64 = 16.0;
 
 impl ReferenceClock {
     /// A clock at the default [`HOST_STEP_MS`].
@@ -74,7 +99,7 @@ impl ReferenceClock {
 
     /// A clock at playback `rate`: its map-time steps are the host `step` times the rate.
     pub fn with_start_rate(gameplay_start: f64, step: f64, rate: f64) -> Self {
-        Self { step, rate, time: gameplay_start.min(0.0), started: false, first_advance_pending: true, source: None }
+        Self { step, rate, time: gameplay_start.min(0.0), started: false, offset: WINDOWS_BASE_AUDIO_OFFSET, source: None, interpolating: false }
     }
 
     /// The time of the first update frame, then of each following one.
@@ -84,33 +109,46 @@ impl ReferenceClock {
         if !self.started {
             self.started = true;
         } else if let Some(source) = &mut self.source {
-            // lazer: InterpolatingFramedClock.ProcessFrame while interpolating.
+            // The track (now the decoupled clock's source) advances one map step; on the first frame after the
+            // hand-over this only brings the source back to the crossing pass (the stall in the struct doc).
             *source += map_step;
-            let current = self.time + map_step;
-            // lazer: Interpolation.DampContinuously -> Damp(current, target, 0.5, elapsed / halfTime) -> Lerp, with the
-            // realtime (unscaled) elapsed, so the damping amount uses the host step, not the map step.
-            let amount = 1.0 - 0.5_f64.powf(self.step / DRIFT_RECOVERY_HALF_LIFE);
-            self.time = (current + (*source - current) * amount).max(self.time);
+            if self.interpolating {
+                // lazer: InterpolatingFramedClock.ProcessFrame while interpolating.
+                let current = self.time + map_step;
+                // lazer: Interpolation.DampContinuously -> Damp(current, target, 0.5, elapsed / halfTime) -> Lerp, with the
+                // realtime (unscaled) elapsed, so the damping amount uses the host step, not the map step.
+                let amount = 1.0 - 0.5_f64.powf(self.step / DRIFT_RECOVERY_HALF_LIFE);
+                let damped = current + (*source - current) * amount;
+                if (*source - damped).abs() <= ALLOWABLE_ERROR_MS * self.rate {
+                    self.time = damped.max(self.time);
+                } else {
+                    // Past the allowable error the interpolating clock takes the source time and stops
+                    // interpolating until the next frame with source elapsed (the branch below).
+                    self.time = (*source).max(self.time);
+                    self.interpolating = false;
+                }
+            } else {
+                self.time = (*source).max(self.time);
+                // lazer: InterpolatingFramedClock.ProcessFrame, not interpolating: take the source time, and
+                // start interpolating from the next frame if the source elapsed.
+                self.interpolating = map_step != 0.0;
+            }
         } else {
-            // shortcut: the first advance also carries `(rate - 1) * 15` ms, fitted to the golden files at rates
-            // 0.75, 1.0 and 1.5 (their second passes step 8.25, 16 and 31.5 ms at a 16 ms host step, whatever the
-            // start time). 15 ms is FramedBeatmapClock's Windows platform offset, which the rate-adjusted offset
-            // clocks apply; upgrade when the hand-over below is derived from the clock chain with offsets modelled,
-            // and confirm at a non-default rate (no such judge file exists yet).
-            let extra = if self.first_advance_pending { (self.rate - 1.0) * 15.0 } else { 0.0 };
-            self.first_advance_pending = false;
+            // The first advance also carries the platform offset's change from its rate-1 value at the seek
+            // (15 ms) to its rate-adjusted value once the track adjustments are bound (15 * rate); see the
+            // struct doc. After that the offset no longer changes, so the extra is 0.
+            let rate_adjusted_offset = WINDOWS_BASE_AUDIO_OFFSET * self.rate;
+            let extra = rate_adjusted_offset - self.offset;
+            self.offset = rate_adjusted_offset;
             self.time += map_step + extra;
         }
 
-        // shortcut: the hand-over to the interpolating clock is fitted, not derived. The oracle's `player --step-ms 4` passes on
-        // repeat_sliders.osu follow `time_k = s_k + 4 * r^((s_k - 12) / 4)` (r = 0.5^(step / half life), s_k the source on the
-        // step grid) to 1e-9: the clock runs undamped until the first pass at or after 16 ms of real time (16 * rate in
-        // map time: at 0.75 the stacks passes hand over at 12.25 ms, the first at or after 12), where the source starts
-        // one step behind it. At a 16 ms host step and rate 1 that pass is the second non-negative one, which is what this
-        // clock counted before the step was a parameter. Upgrade when the hand-over is read from InterpolatingFramedClock
-        // with the track's start (seek to 0) modelled.
-        if self.source.is_none() && self.time >= HANDOVER_TIME_MS * self.rate {
+        // lazer: DecouplingFramedClock.ProcessFrame: when the decoupled time reaches 0 it seeks and starts the
+        // track (and reports its own time that frame). The decoupled time is the final time minus the applied
+        // offset. The track value starting one map step behind the crossing pass is that stall, seen next frame.
+        if self.source.is_none() && self.time - self.offset >= 0.0 {
             self.source = Some(self.time - map_step);
+            self.interpolating = true;
         }
 
         self.time
@@ -643,7 +681,7 @@ mod tests {
     fn a_rate_aware_clock_steps_by_the_host_step_times_the_rate() {
         // The golden files' reference passes at a 16 ms host step (mods-proof HT and NC, start time 0):
         // 0.75 steps 12 ms map time after a first step of 8.25, then damps towards the source one step
-        // behind from the first pass at or after 16 ms; 1.5 steps 24 ms after a first step of 31.5.
+        // behind from the first pass whose decoupled time reaches 0; 1.5 steps 24 ms after a first step of 31.5.
         let mut ht = ReferenceClock::with_start_rate(0.0, HOST_STEP_MS, 0.75);
         let ht_passes: Vec<f64> = (0..5).map(|_| ht.next_time()).collect();
         assert_eq!(ht_passes[..3], [0.0, 8.25, 20.25]);
@@ -657,6 +695,14 @@ mod tests {
         // rate 1 is unchanged, including before the hand-over
         let mut nm = ReferenceClock::with_start_rate(-1968.0, HOST_STEP_MS, 1.0);
         assert_eq!((0..4).map(|_| nm.next_time()).collect::<Vec<_>>(), [-1968.0, -1952.0, -1936.0, -1920.0]);
+
+        // DT 2.0 on repeat_sliders (start -1968): the decoupled time reaches 0 at the pass at 31 ms
+        // (final time >= 15 * rate = 30), one pass earlier than a 16 * rate hand-over would give, so the
+        // next pass already damps towards the stalled source instead of stepping straight to 63.
+        let mut dt2 = ReferenceClock::with_start_rate(-1968.0, HOST_STEP_MS, 2.0);
+        let dt2_passes: Vec<f64> = (0..65).map(|_| dt2.next_time()).collect();
+        let at_crossing = dt2_passes.iter().position(|&t| t == 31.0).expect("a pass at 31 ms");
+        assert!((dt2_passes[at_crossing + 1] - 58.857_618_025_475_97).abs() < 1e-9, "DT2 passes around the hand-over: {:?}", &dt2_passes[at_crossing - 1..at_crossing + 3]);
     }
 
     #[test]

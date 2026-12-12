@@ -570,6 +570,12 @@ impl Mods {
         if a.strict_tracking && self.classic.is_some() {
             return bad("ST and CL cannot be combined");
         }
+        // lazer: OsuModTraceable.IncompatibleMods is IHidesApproachCircles (Hidden, Target Practice and the
+        // Fun scale tweens in the osu! ruleset) and OsuModDepth (a Fun mod `Mods` does not carry): Traceable
+        // needs approach circles shown. PROVEN against the oracle: `TC+HD` is rejected there.
+        if self.traceable && (self.hidden || self.target_practice.is_some()) {
+            return bad("TC cannot be combined with HD or TP");
+        }
         Ok(())
     }
 
@@ -768,6 +774,11 @@ mod tests {
         assert!(Mods::from_codes("NM+TC").unwrap().traceable);
         assert!(!Mods::from_codes("NM").unwrap().traceable);
         assert!(!Mods::none().traceable);
+        // lazer: OsuModTraceable.IncompatibleMods (IHidesApproachCircles: HD, TP); TC+DT and TC+BL are legal
+        assert!(Mods::from_codes("TC+HD").is_err());
+        assert!(Mods::from_codes("TC+TP:Seed=1").is_err());
+        assert!(Mods::from_codes("TC+DT").is_ok());
+        assert!(Mods::from_codes("TC+BL").is_ok());
     }
 
     #[test]

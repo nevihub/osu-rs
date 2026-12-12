@@ -289,11 +289,14 @@ fn collect_cases(dir: &Path, cases: &mut Vec<Case>) {
         let file = path.file_name().unwrap().to_string_lossy().to_string();
 
         let Some(stem) = file.strip_suffix(".judge.json") else { continue };
-        // <map>.<mods>.<profile>
-        let mut parts = stem.rsplitn(3, '.');
-        let profile = parts.next().unwrap().to_string();
-        let mods = parts.next().unwrap_or("NM").to_string();
-        let map = parts.next().unwrap_or("").to_string();
+        // <map>.<mods>.<profile>: the mods tag may itself contain dots (a rate setting such as
+        // `DT_SpeedChange=1.25`), so the profile is the last segment and the map the first.
+        let Some((before_profile, profile)) = stem.rsplit_once('.') else { continue };
+        let (map, mods) = match before_profile.split_once('.') {
+            Some((m, mo)) => (m.to_string(), mo.to_string()),
+            None => (before_profile.to_string(), "NM".to_string()),
+        };
+        let profile = profile.to_string();
 
         cases.push(Case { name: file.clone(), map, mods, profile, judge_path: path, dir: dir.to_path_buf() });
     }
@@ -320,8 +323,9 @@ fn split_play_mods(codes: &str) -> (String, FailConditions) {
     for code in codes.split(|ch: char| ch == '+' || ch == ',' || ch.is_whitespace()).filter(|x| !x.is_empty()) {
         let (acronym, settings) = code.split_once(':').unwrap_or((code, ""));
         match acronym {
-            "NC" => core.push("DT".to_string()),
-            "DC" => core.push("HT".to_string()),
+            // Nightcore/Daycore are Double/Half Time here, settings (SpeedChange) kept.
+            "NC" => core.push(if settings.is_empty() { "DT".to_string() } else { format!("DT:{settings}") }),
+            "DC" => core.push(if settings.is_empty() { "HT".to_string() } else { format!("HT:{settings}") }),
             // Cinema is Autoplay with the playfield hidden: the judgements are the auto player's
             "CN" => {}
             "PF" => c.perfect = true,

@@ -141,9 +141,10 @@ fn default_step_passes_equal_run_replay() {
     }
 }
 
-/// The clock before the step was a parameter: the source starts at the second non-negative pass.
+/// The derived hand-over at rate 1 and a 16 ms host step: the decoupled time (the final time minus the
+/// 15 ms platform offset at rate 1) reaches 0, so the source starts at the first pass at or after 15 ms.
 fn counting_clock(first: f64, n: usize) -> Vec<f64> {
-    let (mut time, mut source, mut count) = ((first - 2000.0).min(0.0), None::<f64>, 0);
+    let (mut time, mut source) = ((first - 2000.0).min(0.0), None::<f64>);
     let mut out = Vec::new();
     for i in 0..n {
         if i > 0 {
@@ -156,11 +157,8 @@ fn counting_clock(first: f64, n: usize) -> Vec<f64> {
                 time += 16.0;
             }
         }
-        if source.is_none() && time >= 0.0 {
-            count += 1;
-            if count == 2 {
-                source = Some(time - 16.0);
-            }
+        if source.is_none() && time >= 15.0 {
+            source = Some(time - 16.0);
         }
         out.push(time);
     }
