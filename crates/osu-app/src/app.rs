@@ -452,14 +452,23 @@ impl Kit {
         {
             let r = &mut *host;
             let started = Instant::now();
-            for _ in 0..12 {
-                if let Some(&image) = hud.get(self.hud_uploaded) {
-                    r.prewarm_ui_images(&[image]);
-                    self.hud_uploaded += 1;
-                } else if let Some(&image) = field.get(self.field_uploaded) {
-                    r.prewarm_ui_images(&[image]);
-                    self.field_uploaded += 1;
+            // Batch the prewarm: up to 12 pictures per loader call as before, but submitted in small contiguous
+            // slices (HUD first, then field, then the text-font steps) so each call flushes the atlas once per
+            // slice instead of once per picture. The existing 2 ms allowance is checked between slices.
+            let mut remaining = 12;
+            while remaining > 0 {
+                if self.hud_uploaded < hud.len() {
+                    let n = (hud.len() - self.hud_uploaded).min(remaining).min(4);
+                    r.prewarm_ui_images(&hud[self.hud_uploaded..self.hud_uploaded + n]);
+                    self.hud_uploaded += n;
+                    remaining -= n;
+                } else if self.field_uploaded < field.len() {
+                    let n = (field.len() - self.field_uploaded).min(remaining).min(4);
+                    r.prewarm_ui_images(&field[self.field_uploaded..self.field_uploaded + n]);
+                    self.field_uploaded += n;
+                    remaining -= n;
                 } else if let Some(text) = self.text_upload.as_mut() {
+                    remaining -= 1;
                     match text.step(r) {
                         Some(true) => {}
                         Some(false) => assets.set_text(self.text_upload.take()),

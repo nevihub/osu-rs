@@ -61,10 +61,12 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# Linux clipboard (src/clipboard.rs): x11rb is already in Cargo.lock as winit's dependency, with the
-# same features winit enables, so adding it here changes no locked package. Off Windows only.
+# Linux clipboard (src/clipboard.rs): it uses only `RustConnection` and the core xproto protocol (selection
+# ownership and properties), so no X11 extension or libxcb features are enabled here. On Linux winit enables its
+# own x11rb features for its X11 backend; feature unification keeps those, and this direct dependency adds none.
+# Off Windows only.
 [target.'cfg(not(windows))'.dependencies]
-x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "randr", "resource_manager", "xinput", "xkb"] }
+x11rb = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 tempfile = { workspace = true }

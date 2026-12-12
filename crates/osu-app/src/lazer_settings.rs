@@ -771,7 +771,10 @@ impl LazerSettings {
         if self.device_refresh.is_none() && self.pending_devices.is_none() {
             self.device_refresh = start_device_refresh();
         }
-        self.apply_pending_skins();
+        // Materialize the skin choice list now, before the panel shows: the rows are built only here (and by
+        // `apply_pending_skins` while the panel is open), never for the hidden panel at startup.
+        self.drain_pending_skins();
+        self.materialize_pending_skins();
         self.apply_pending_devices();
         self.reload_values();
         // The hidden panel does not tick. Start PopIn on the current clock, even after a long wait.
@@ -844,10 +847,22 @@ impl LazerSettings {
     }
 
     fn apply_pending_skins(&mut self) {
-        use mpsc::TryRecvError;
         if self.is_open() && self.panel.model.skin.is_menu_open() {
             return;
         }
+        self.drain_pending_skins();
+        // Hidden panel: retain the names in `pending_skins` (just strings) and build no dropdown rows. The rows
+        // materialize in `prepare_open`, before the panel is shown, so opening, the dropdown and its labels are
+        // unchanged while startup never builds the (possibly hundreds of) hidden skin rows.
+        if !self.is_open() {
+            return;
+        }
+        self.materialize_pending_skins();
+    }
+
+    /// Takes a finished skin-name refresh into `pending_skins` without building any rows.
+    fn drain_pending_skins(&mut self) {
+        use mpsc::TryRecvError;
         if let Some(refresh) = &self.skin_refresh {
             match refresh.try_recv() {
                 Ok(names) => self.refresh_skins(names),
@@ -855,6 +870,11 @@ impl LazerSettings {
                 Err(TryRecvError::Empty) => {}
             }
         }
+    }
+
+    /// Builds the skin dropdown rows for the pending names (`Choice::set_items` rebuilds the menu rows) and
+    /// selects the saved skin. Runs only at settings preparation or while the panel is open.
+    fn materialize_pending_skins(&mut self) {
         if let Some(names) = self.pending_skins.take() {
             let skin = &self.panel.model.skin;
             let index = settings::current().skin.as_ref().and_then(|name| names.iter().position(|item| item.eq_ignore_ascii_case(name)));
@@ -1257,7 +1277,8 @@ fn build_panel(size: [f32; 2], assets: &SettingsAssets) -> Result<(), String> {
     if let Some(names) = imported {
         built.refresh_skins(names);
     }
-    built.apply_pending_skins();
+    // Do not apply the names here: that built every hidden skin-dropdown row at startup. They stay in
+    // `pending_skins` (or the warm receiver) and materialize in `prepare_open` when settings is first opened.
     built.tree.update();
     crate::hub::with(|h| h.lazer_options = Some(built));
     Ok(())
@@ -1802,6 +1823,65 @@ mod tests {
         let zulu = position(&l, "DropdownMenuItem", "Zulu").unwrap();
         click(&mut l, zulu);
         assert_eq!(settings::current().skin.as_deref(), Some("Zulu"));
+    }
+
+    /// Startup builds no hidden skin rows: full names wait in `pending_skins` (imported or drained from the warm
+    /// refresh while closed) and materialize at `prepare_open`, with the saved skin's label intact.
+    #[test]
+    fn hidden_skin_rows_are_not_built_until_settings_open() {
+        fn dropdown_rows(l: &LazerSettings) -> usize {
+            all_nodes(l)
+                .iter()
+                .filter(|n| {
+                    let node = l.tree.node(**n);
+                    node.type_name == Some("DropdownMenuItem") || node.name == "DropdownMenuItem"
+                })
+                .count()
+        }
+        let assets = crate::skin::asset_dir().expect("assets");
+        settings::update_live(|s| s.skin = None);
+        let mut l = LazerSettings::build(
+            crate::lazer_select::read_fonts(&assets).unwrap(),
+            &assets,
+            [1920.0, 1080.0],
+            vec!["argon".into(), "Zulu".into()],
+            SettingsGlyphs::load(&assets),
+        );
+        let initial_rows = dropdown_rows(&l);
+        let names: Vec<String> = std::iter::once("argon".to_string())
+            .chain((0..59).map(|i| format!("skin-{i:02}")))
+            .collect();
+        // The startup path: names arrived (imported at build, or the warm refresh finished) and a tree update ran.
+        l.refresh_skins(names.clone());
+        l.tree.update();
+        assert_eq!(dropdown_rows(&l), initial_rows, "hidden skin rows were built at startup");
+        assert_eq!(l.panel.model.skin.items(), ["argon", "Zulu"]);
+        // A frame's pending-skin drain while closed retains the names but still builds nothing.
+        l.apply_pending_skins();
+        assert_eq!(dropdown_rows(&l), initial_rows);
+        assert_eq!(l.panel.model.skin.items(), ["argon", "Zulu"]);
+        assert!(l.pending_skins.is_some());
+
+        settings::update_live(|s| s.skin = Some("Skin-42".into()));
+        l.open();
+        assert_eq!(l.panel.model.skin.items(), names);
+        assert_eq!(l.panel.model.skin.text(), "skin-42");
+        assert_eq!(dropdown_rows(&l), initial_rows - 2 + names.len());
+
+        // The warm-refresh path while closed behaves the same: drained to pending, built only on the next open.
+        l.close();
+        let (send, recv) = mpsc::channel();
+        l.skin_refresh = Some(recv);
+        send.send(vec!["argon".into(), "Alpha".into(), "Zulu".into()]).unwrap();
+        let open_rows = dropdown_rows(&l);
+        l.apply_pending_skins();
+        assert_eq!(dropdown_rows(&l), open_rows);
+        assert_eq!(l.panel.model.skin.items(), names);
+        settings::update_live(|s| s.skin = None);
+        l.open();
+        assert_eq!(l.panel.model.skin.items(), ["argon", "Alpha", "Zulu"]);
+        assert_eq!(l.panel.model.skin.text(), "argon");
+        assert_eq!(dropdown_rows(&l), open_rows - names.len() + 3);
     }
 
     /// The window route (`route`) and `paint` call into the panel inside a hub borrow: a left click

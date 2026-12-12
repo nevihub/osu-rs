@@ -22,6 +22,8 @@ use osu_lazer::hud::mods::HudMod;
 use osu_lazer::hud::{Hud, HudFrame, HudJudgement, HudSetup, HudSkin, HudTextures, KeyState};
 use osu_render::{FontStore, Scene, UiImage};
 use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Tree, Vec2};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -48,94 +50,140 @@ pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, sk
 }
 
 /// The skin chain of a file skin as the HUD reads it (`ISkinSource` over `DefaultLegacySkin` and the user's skin).
-/// Shared (`Arc`) so one opened skin serves a play's legacy load, HUD and playfield; each reader drops a
-/// picture's decode once it has copied it, so a reader decodes what it draws.
-pub(crate) struct StackSource(pub(crate) Arc<osu_skin::SkinStack>);
+/// Shared (`Arc`) so one opened skin serves a play's legacy load, HUD and playfield.
+///
+/// Successful probes are kept for the rest of the reader (one `StackSource` per HUD/field load), byte-bounded:
+/// the readers probe-then-consume the same pictures many times (`exists_in` then `texture_in` for the spinner and
+/// cursor pieces, the circle fallback for all three main circles, animated probes then the frames), and each probe
+/// used to decode the picture and evict it again. The cached `Arc<Texture>` shares its pixels with every answer;
+/// the stack's own decode cache entry is still evicted per probe, so retention stays within the bound, and the
+/// whole cache is released when the reader (this source) goes. Only successes are cached: a missing or broken
+/// picture keeps the stack's own negative answer and is re-asked exactly as before.
+pub(crate) struct StackSource {
+    stack: Arc<osu_skin::SkinStack>,
+    probes: RefCell<ProbeCache>,
+}
+
+/// Decoded pictures one reader probed, by (layer, requested name): the layer is part of the key, so provider
+/// order and the map skin's gate (checked before every lookup) are unchanged.
+struct ProbeCache {
+    entries: HashMap<(usize, String), Arc<osu_skin::Texture>>,
+    /// Insertion order, oldest first: what the bound evicts.
+    order: VecDeque<(usize, String)>,
+    bytes: usize,
+}
+
+/// The most decoded pixels one reader's probe cache retains (FIFO-evicted past this).
+const PROBE_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 impl StackSource {
+    pub(crate) fn new(stack: Arc<osu_skin::SkinStack>) -> Self {
+        StackSource { stack, probes: RefCell::new(ProbeCache { entries: HashMap::new(), order: VecDeque::new(), bytes: 0 }) }
+    }
+
     fn image(t: &osu_skin::Texture) -> SkinImage {
         SkinImage { name: t.file.trim_end_matches(".png").to_string(), width: t.width, height: t.height, scale: t.scale, rgba: t.rgba.clone() }
+    }
+
+    /// The layer's decode of `name` (`None` when the layer may not answer, has no such picture, or it does not
+    /// decode), from the probe cache when this reader asked before.
+    fn probe(&self, layer: usize, name: &str) -> Option<Arc<osu_skin::Texture>> {
+        if !self.stack.serves_textures(layer) {
+            return None;
+        }
+        let key = (layer, name.to_string());
+        if let Some(hit) = self.probes.borrow().entries.get(&key) {
+            return Some(Arc::clone(hit));
+        }
+        let tex = self.stack.layer(layer).texture(name).ok().flatten()?;
+        self.cache_probe(key, &tex);
+        Some(tex)
+    }
+
+    /// Retains one successful decode in the bounded cache (a picture larger than the bound is not retained) and
+    /// drops the stack's cache entry, as the probes always did: our `Arc` now holds the pixels.
+    fn cache_probe(&self, key: (usize, String), tex: &Arc<osu_skin::Texture>) {
+        if tex.rgba.len() <= PROBE_CACHE_MAX_BYTES {
+            let mut cache = self.probes.borrow_mut();
+            if !cache.entries.contains_key(&key) {
+                cache.bytes += tex.rgba.len();
+                cache.entries.insert(key.clone(), Arc::clone(tex));
+                cache.order.push_back(key);
+                while cache.bytes > PROBE_CACHE_MAX_BYTES {
+                    let Some(old) = cache.order.pop_front() else { break };
+                    if let Some(evicted) = cache.entries.remove(&old) {
+                        cache.bytes -= evicted.rgba.len();
+                    }
+                }
+            }
+        }
+        self.stack.evict_texture(tex);
+    }
+
+    /// The numbered frames `name{sep}0`, ... through the probe cache, with the frame length `animation_in_layer`
+    /// computes for these specs (`apply_config_frame_rate`: the layer's `AnimationFramerate`, else 1000/count;
+    /// a single frame runs at 60 fps through the caller's default). `None` when frame 0 is absent, as the
+    /// existence probe answered before (a plain picture is `texture_in`, never this).
+    fn animation(&self, layer: usize, name: &str, sep: &str) -> Option<SkinAnimation> {
+        let mut frames = Vec::new();
+        let mut i = 0;
+        while let Some(tex) = self.probe(layer, &format!("{name}{sep}{i}")) {
+            frames.push(StackSource::image(&tex));
+            i += 1;
+        }
+        if frames.is_empty() {
+            return None;
+        }
+        let frame_length_ms = if frames.len() == 1 {
+            1000.0 / 60.0
+        } else {
+            match self.stack.layer(layer).config().animation_framerate().filter(|r| *r > 0) {
+                Some(rate) => (1000.0f32 / rate as f32) as f64,
+                None => 1000.0 / frames.len() as f64,
+            }
+        };
+        Some(SkinAnimation { frames, frame_length_ms })
     }
 }
 
 impl LegacySkinSource for StackSource {
     fn layers(&self) -> usize {
-        self.0.layers().len()
+        self.stack.layers().len()
     }
 
     fn texture_in(&self, layer: usize, name: &str) -> Option<SkinImage> {
-        // lazer: `BeatmapSkinProvidingContainer.AllowTextureLookup`: the map's skin answers only with `BeatmapSkins` on
-        if !self.0.serves_textures(layer) {
-            return None;
-        }
-        let t = self.0.layer(layer).texture(name).ok().flatten()?;
-        let img = StackSource::image(&t);
-        // The answer carries its own pixels now: the cache's decode goes (the stack is read at load only).
-        self.0.evict_texture(&t);
-        Some(img)
+        // lazer: `BeatmapSkinProvidingContainer.AllowTextureLookup`: the map layer answers only with `BeatmapSkins` on
+        // (`probe` checks the gate); the answer's pixels are the probe cache's shared `Arc`.
+        self.probe(layer, name).map(|t| StackSource::image(&t))
     }
 
-    /// Existence without the copy `texture_in` makes of the pixels: the decoded `Arc<Texture>` answers, then goes.
+    /// Existence through the probe cache: a picture probed here answers `texture_in` later without decoding again.
     fn exists_in(&self, layer: usize, name: &str) -> bool {
-        if !self.0.serves_textures(layer) {
-            return false;
-        }
-        let t = self.0.layer(layer).texture(name).ok().flatten();
-        if let Some(t) = &t {
-            self.0.evict_texture(t);
-        }
-        t.is_some()
+        self.probe(layer, name).is_some()
     }
 
-    /// The numbered frames without building them: `name{sep}0` answers, as `frames_in` asks first; its decode goes.
+    /// The numbered frames exist when `name{sep}0` probes (and stays cached for the `frames_in` that follows).
     fn animated_in(&self, layer: usize, name: &str, sep: &str) -> bool {
-        if !self.0.serves_textures(layer) {
-            return false;
-        }
-        let t = self.0.layer(layer).texture(&format!("{name}{sep}0")).ok().flatten();
-        if let Some(t) = &t {
-            self.0.evict_texture(t);
-        }
-        t.is_some()
+        self.probe(layer, &format!("{name}{sep}0")).is_some()
     }
 
     fn animation_in(&self, layer: usize, name: &str) -> Option<SkinAnimation> {
         // the numbered frames only: a plain image is `texture_in`
-        if !self.0.serves_textures(layer) {
-            return None;
-        }
-        self.0.layer(layer).texture(&format!("{name}-0")).ok().flatten()?;
-        let spec = osu_skin::AnimationSpec { apply_config_frame_rate: true, ..osu_skin::AnimationSpec::new(name, true, true) };
-        let anim = self.0.animation_in_layer(layer, &spec).ok().flatten()?;
-        let frames = anim.frames.iter().map(|t| StackSource::image(t)).collect();
-        for t in &anim.frames {
-            self.0.evict_texture(t);
-        }
-        Some(SkinAnimation { frames, frame_length_ms: anim.frame_length_ms.unwrap_or(1000.0 / 60.0) })
+        self.animation(layer, name, "-")
     }
 
     fn frames_in(&self, layer: usize, name: &str, sep: &str) -> Option<SkinAnimation> {
         // `GetTextures(name, animatable: true, animationSeparator: sep)`: the numbered frames only (a plain image is `texture_in`)
-        if !self.0.serves_textures(layer) {
-            return None;
-        }
-        self.0.layer(layer).texture(&format!("{name}{sep}0")).ok().flatten()?;
-        let spec = osu_skin::AnimationSpec { separator: sep, apply_config_frame_rate: true, ..osu_skin::AnimationSpec::new(name, true, true) };
-        let anim = self.0.animation_in_layer(layer, &spec).ok().flatten()?;
-        let frames = anim.frames.iter().map(|t| StackSource::image(t)).collect();
-        for t in &anim.frames {
-            self.0.evict_texture(t);
-        }
-        Some(SkinAnimation { frames, frame_length_ms: anim.frame_length_ms.unwrap_or(1000.0 / 60.0) })
+        self.animation(layer, name, sep)
     }
 
     fn is_default_layer(&self, layer: usize) -> bool {
-        self.0.layer(layer).options().is_classic_default
+        self.stack.layer(layer).options().is_classic_default
     }
 
     /// The settings of the osu! ruleset's pieces over the chain (`ISkinSource.GetConfig`: the first source that answers).
     fn field_config(&self) -> osu_lazer::legacy::LegacyFieldConfig {
-        let stack = &self.0;
+        let stack = &self.stack;
         let colour = |c: osu_skin::Colour| osu_ui::Color4::new(f32::from(c.r) / 255.0, f32::from(c.g) / 255.0, f32::from(c.b) / 255.0, f32::from(c.a) / 255.0);
         let hit_circle = stack.font(osu_skin::Font::HitCircle);
         let score = stack.font(osu_skin::Font::Score);
@@ -162,9 +210,9 @@ impl LegacySkinSource for StackSource {
     }
 
     fn config(&self) -> LegacyHudConfig {
-        let score = self.0.font(osu_skin::Font::Score);
-        let combo = self.0.font(osu_skin::Font::Combo);
-        let text = self.0.custom_colour("InputOverlayText").map(|l| l.value);
+        let score = self.stack.font(osu_skin::Font::Score);
+        let combo = self.stack.font(osu_skin::Font::Combo);
+        let text = self.stack.custom_colour("InputOverlayText").map(|l| l.value);
         LegacyHudConfig {
             score_prefix: score.prefix,
             score_overlap: score.overlap,
@@ -753,7 +801,7 @@ impl LazerHud {
         if self.legacy.as_ref().is_some_and(|(n, _)| *n == opened.load_key) {
             return Ok(());
         }
-        let source = StackSource(Arc::clone(&opened.stack));
+        let source = StackSource::new(Arc::clone(&opened.stack));
         let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{}", opened.load_key)).map_err(|e| format!("the HUD pictures of {name}: {e}"))?;
         // The HUD holds what it drew from: probed and uncropped decodes left in the cache go now.
         opened.stack.clear_cache();
@@ -764,7 +812,7 @@ impl LazerHud {
     /// The HUD pictures of a skin chain already opened, as the file skin `key`. The glyph stores of the skin read before are replaced,
     /// so the tree's stores stay the same few however many skins are read.
     pub fn load_skin_stack(&mut self, key: &str, stack: osu_skin::SkinStack) -> Result<(), String> {
-        let source = StackSource(Arc::new(stack));
+        let source = StackSource::new(Arc::new(stack));
         let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{key}")).map_err(|e| e.to_string())?;
         self.legacy = Some((key.to_string(), skin));
         Ok(())
@@ -1176,6 +1224,76 @@ mod tests {
         let extras = ModExtras { nightcore: true, ..ModExtras::default() };
         let hud = hud_mods(&mods, &extras, false);
         assert_eq!((hud[0].acronym, hud[0].extended.as_str()), ("NC", "1.30x"));
+    }
+
+    /// The probe cache: a picture probed by existence, animation or frames answers later requests with the same
+    /// decoded pixels (shared `Arc`, so no second decode), broken/missing names answer as before and are not
+    /// retained, the byte bound holds, and layer order / the map skin's gate are unchanged.
+    #[test]
+    fn probe_cache_shares_decodes_and_keeps_lookup_semantics() {
+        fn save(dir: &std::path::Path, name: &str, pixel: [u8; 4]) {
+            image::RgbaImage::from_pixel(4, 4, image::Rgba(pixel)).save(dir.join(name)).expect("picture");
+        }
+        fn skin(dir: &std::path::Path) -> osu_skin::Skin {
+            osu_skin::Skin::from_folder(dir, osu_skin::SkinOptions::default()).expect("skin folder")
+        }
+        let user_dir = tempfile::tempdir().expect("user folder");
+        save(user_dir.path(), "hitcircle.png", [10, 0, 0, 255]);
+        for i in 0..3 {
+            save(user_dir.path(), &format!("followpoint-{i}.png"), [20 + i as u8, 0, 0, 255]);
+        }
+        std::fs::write(user_dir.path().join("broken.png"), b"not a picture").expect("broken picture");
+        let fallback_dir = tempfile::tempdir().expect("fallback folder");
+        save(fallback_dir.path(), "hitcircle.png", [30, 0, 0, 255]);
+        save(fallback_dir.path(), "fallbackonly.png", [7, 0, 0, 255]);
+        let stack = Arc::new(osu_skin::SkinStack::new(skin(user_dir.path()), Some(skin(fallback_dir.path()))));
+        let src = StackSource::new(Arc::clone(&stack));
+
+        // Exists then texture, twice: the same decoded pixels come back (a re-decode would allocate a new `Arc`).
+        assert!(src.exists_in(0, "hitcircle"));
+        let first = src.texture_in(0, "hitcircle").expect("hitcircle");
+        assert_eq!(&first.rgba[0..4], &[10, 0, 0, 255], "the user's layer wins over the fallback");
+        let again = src.texture_in(0, "hitcircle").expect("hitcircle again");
+        assert!(Arc::ptr_eq(&first.rgba, &again.rgba), "the second texture request decoded again");
+
+        // Animated probe, then the frames twice (and through `animation_in`): same decodes, same frame length.
+        assert!(src.animated_in(0, "followpoint", "-"));
+        let frames = src.frames_in(0, "followpoint", "-").expect("frames");
+        assert_eq!(frames.frames.len(), 3);
+        assert_eq!(frames.frame_length_ms, 1000.0 / 3.0);
+        let frames_again = src.animation_in(0, "followpoint").expect("frames again");
+        for (a, b) in frames.frames.iter().zip(&frames_again.frames) {
+            assert!(Arc::ptr_eq(&a.rgba, &b.rgba), "a frame decoded again");
+        }
+        assert_eq!(&frames.frames[1].rgba[0..4], &[21, 0, 0, 255]);
+
+        // Retain only successes, within the bound; the stack's own decode cache holds no pixels after the probes.
+        let cached = src.probes.borrow();
+        assert_eq!(cached.bytes, 4 * 64, "hitcircle plus three followpoint frames of 4x4 RGBA");
+        assert!(cached.bytes <= PROBE_CACHE_MAX_BYTES);
+        drop(cached);
+        assert_eq!(stack.cache_stats().1, 0);
+
+        // Broken and missing pictures are absent, as before, and are not retained.
+        assert!(!src.exists_in(0, "broken"));
+        assert!(src.texture_in(0, "broken").is_none());
+        assert!(!src.exists_in(0, "nosuchpicture"));
+        assert_eq!(src.probes.borrow().bytes, 4 * 64);
+
+        // Provider order through the chain: only the fallback has this picture.
+        assert!(!src.exists_in(0, "fallbackonly"));
+        let only = src.texture("fallbackonly").expect("the fallback's picture");
+        assert_eq!(&only.rgba[0..4], &[7, 0, 0, 255]);
+
+        // The map skin's layer answers nothing with `BeatmapSkins` off, even for a picture it has.
+        let map_dir = tempfile::tempdir().expect("map folder");
+        save(map_dir.path(), "hitcircle.png", [99, 0, 0, 255]);
+        let gated = StackSource::new(Arc::new(
+            osu_skin::SkinStack::new(skin(user_dir.path()), None).with_beatmap(skin(map_dir.path()), false, true),
+        ));
+        assert!(!gated.exists_in(0, "hitcircle"));
+        assert!(gated.texture_in(0, "hitcircle").is_none());
+        assert_eq!(&gated.texture("hitcircle").expect("the user's hitcircle").rgba[0..4], &[10, 0, 0, 255]);
     }
 
     #[test]
