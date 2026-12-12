@@ -1529,27 +1529,9 @@ impl Tree {
     }
 
     /// framework: Drawable.ApplyRelativeAxes
-    fn apply_relative_axes(&self, id: NodeId, axes: Axes, mut v: Vec2, fill_mode: FillMode) -> Vec2 {
-        if axes != Axes::NONE {
-            let conv = self.relative_factor_of_parent(id);
-            if axes.has(Axes::X) {
-                v.x *= conv.x;
-            }
-            if axes.has(Axes::Y) {
-                v.y *= conv.y;
-            }
-            let ratio = self.nodes[id.0 as usize].fill_aspect_ratio;
-            // FillMode only makes sense if both axes are relatively sized
-            if axes == Axes::BOTH && fill_mode != FillMode::Stretch {
-                if fill_mode == FillMode::Fill {
-                    v = Vec2::splat(v.x.max(v.y * ratio));
-                } else if fill_mode == FillMode::Fit {
-                    v = Vec2::splat(v.x.min(v.y * ratio));
-                }
-                v.y /= ratio;
-            }
-        }
-        v
+    fn apply_relative_axes(&self, id: NodeId, axes: Axes, v: Vec2, fill_mode: FillMode) -> Vec2 {
+        let conv = if axes == Axes::NONE { Vec2::ONE } else { self.relative_factor_of_parent(id) };
+        Self::apply_axes_with(conv, axes, v, fill_mode, self.nodes[id.0 as usize].fill_aspect_ratio)
     }
 
     /// framework: Drawable.DrawSize
@@ -1639,7 +1621,7 @@ impl Tree {
     }
 
     /// framework: Drawable.computeAnchorPosition
-    fn compute_anchor_position(size: Vec2, anchor: Anchor) -> Vec2 {
+    pub(crate) fn compute_anchor_position(size: Vec2, anchor: Anchor) -> Vec2 {
         let mut r = Vec2::ZERO;
         if anchor.has(Anchor::X1) {
             r.x = size.x / 2.0;

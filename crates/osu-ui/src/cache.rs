@@ -416,24 +416,32 @@ impl Tree {
                 (dc.di, dc.ci)
             }
         };
-        self.compute(id, &pdi, &pci);
+        // The parent's geometry (`Geom`, geometry.rs), computed once here (one ancestor walk); `compute`
+        // threads it down so no node below re-walks its ancestors for its draw size, anchor or origin.
+        let pgeom = match self.hot[id.0 as usize].parent {
+            NO_PARENT => None,
+            p => Some(self.geom_of(NodeId(p))),
+        };
+        self.compute(id, &pdi, &pci, pgeom.as_ref());
     }
 
-    fn compute(&mut self, id: NodeId, pdi: &DrawInfo, pci: &DrawColourInfo) {
+    fn compute(&mut self, id: NodeId, pdi: &DrawInfo, pci: &DrawColourInfo, pgeom: Option<&crate::geometry::Geom>) {
         let h = self.hot[id.0 as usize];
         let inv = h.inv;
         let di_stale = inv & INV_DI != 0;
-        let di = if di_stale {
-            let di = self.child_draw_info(id, pdi);
+        // The node's own draw size (from the threaded parent geometry, `Geom` in geometry.rs) is reused for
+        // its colour interpolation, its origin and the geometry handed to its children.
+        let (di, draw_size) = if di_stale {
+            let (di, draw_size) = self.child_draw_info_with(id, pdi, pgeom);
             self.draw_cache[id.0 as usize].di = di;
-            di
+            (di, draw_size)
         } else {
-            self.draw_cache[id.0 as usize].di
+            (self.draw_cache[id.0 as usize].di, self.draw_size_with(id, pgeom))
         };
         // a gradient parent colour is interpolated over the child's quad, so it depends on the DrawInfo too
         let ci_stale = inv & INV_CI != 0 || (di_stale && !pci.colour.has_single_colour);
         let ci = if ci_stale {
-            let ci = self.child_draw_colour_info(id, pci, pdi, &di);
+            let ci = self.child_draw_colour_info_with(id, pci, pdi, &di, draw_size, pgeom);
             self.draw_cache[id.0 as usize].ci = ci;
             ci
         } else {
@@ -459,12 +467,13 @@ impl Tree {
                 }
             }
             if di_stale || ci_stale {
+                let geom = self.geom_below(id, draw_size);
                 let mut i = 0;
                 while i < self.nodes[id.0 as usize].alive.len() {
                     let c = self.nodes[id.0 as usize].alive[i];
                     i += 1;
                     if self.hot[c.0 as usize].present() {
-                        self.compute(c, &di, &ci);
+                        self.compute(c, &di, &ci, Some(&geom));
                     }
                 }
             }

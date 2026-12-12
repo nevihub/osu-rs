@@ -2,7 +2,7 @@
 //! easings), with the framework's own float behaviour, so lazer screens can be ported close to line by line.
 //!
 //! - `math`, `colour`, `easing`: value types and curves.
-//! - `node`, `tree`: the scene graph, its properties, per-frame update (lifetime, transforms, flow layout, autosize) and geometry.
+//! - `node`, `tree`, `geometry`: the scene graph, its properties, per-frame update (lifetime, transforms, flow layout, autosize) and geometry.
 //! - `transform`: `TransformSequence` semantics (Delay, Then, Loop, rewinding on backwards clock seeks).
 //! - `cache`: the invalidation model (flags set by the property setters, caches of `DrawInfo`, `DrawColourInfo` and what each leaf
 //!   draws, work counts that let `Tree::update` skip idle subtrees). `Tree::update` ends with `Tree::refresh`.
@@ -16,6 +16,7 @@ pub mod colour;
 pub mod dump;
 pub mod easing;
 pub mod emit;
+pub(crate) mod geometry;
 pub mod grid;
 pub mod icons;
 pub mod input;
