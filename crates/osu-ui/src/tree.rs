@@ -2010,7 +2010,7 @@ impl Tree {
         }
 
         // GridContainer.Update: the cells are laid out before the children update
-        if self.nodes[id.0 as usize].kind == Kind::Grid && (self.nodes[id.0 as usize].layout_dirty || self.reference) {
+        if self.nodes[id.0 as usize].kind == Kind::Grid && (self.nodes[id.0 as usize].layout_dirty || self.reference) && self.grid_due(id, clock) {
             self.nodes[id.0 as usize].layout_dirty = false;
             self.grid_layout(id);
             self.sync_busy(id);

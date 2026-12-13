@@ -1,0 +1,6 @@
+{
+    "schema": 1,
+    "events": [
+        {"t":1500,"type":"key","key":"Enter"}
+    ]
+}

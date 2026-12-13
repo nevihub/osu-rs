@@ -19,6 +19,7 @@ using osu.Game.Rulesets.Scoring;
 using osu.Game.Scoring;
 using osu.Game.Screens.Play;
 using osu.Game.Screens.Ranking;
+using osu.Game.Screens.Ranking.Statistics;
 
 namespace LazerOracle
 {
@@ -66,6 +67,27 @@ namespace LazerOracle
                     UiTreeDump.Visit(avatar, child => ready |= child is DrawableAvatar && child.LoadState == LoadState.Loaded);
                     pending |= !ready;
                 }
+            });
+            return pending;
+        }
+
+        // StatisticsPanel.populateStatistics and PerformanceBreakdownChart.setPerformance
+        // each hide their own spinner when the asynchronous work is complete. Use their
+        // visibility state, which changes before the visual fade-out starts.
+        public static bool AwaitingStatistics(Drawable root)
+        {
+            bool pending = false;
+            UiTreeDump.Visit(root, d =>
+            {
+                if (d is not StatisticsPanel panel || !panel.IsPresent || panel.State.Value != Visibility.Visible)
+                    return;
+
+                UiTreeDump.Visit(panel, child =>
+                {
+                    if (child is osu.Game.Graphics.UserInterface.LoadingSpinner spinner &&
+                        spinner.State.Value == Visibility.Visible)
+                        pending = true;
+                });
             });
             return pending;
         }

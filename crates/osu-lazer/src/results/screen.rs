@@ -425,6 +425,7 @@ impl ResultsScreen {
 
     /// `UpdateAfterChildren` of the scroll containers.
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) {
+        self.stats.update_after_children(tree);
         self.list.update_after_children(tree, elapsed);
         self.scroll.update_after_children(tree, elapsed);
         self.collections.after_children(tree, elapsed);

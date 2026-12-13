@@ -169,6 +169,7 @@ pub fn build(tree: &mut Tree, parent: NodeId, with_spinner: bool) -> PerfChart {
     tree.apply_op(spinner, Op::FadeIn { duration: 500.0, easing: Easing::OutQuint });
     tree.end_delayed_sequence(spinner, 50.0, false);
     let content = tree.add(root, Kind::Grid);
+    tree.measure_grid_once_per_frame(content);
     tree.set_alpha(content, 0.0);
     tree.set_relative_size_axes(content, Axes::X);
     tree.set_auto_size_axes(content, Axes::Y);

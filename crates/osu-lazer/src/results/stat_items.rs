@@ -263,6 +263,7 @@ fn simple_table(tree: &mut Tree, parent: NodeId, timed: &[HitEvent]) -> NodeId {
     tree.set_relative_size_axes(root, Axes::X);
     tree.set_auto_size_axes(root, Axes::Y);
     let grid = tree.add(root, Kind::Grid);
+    tree.measure_grid_once_per_frame(grid);
     tree.set_relative_size_axes(grid, Axes::X);
     tree.set_auto_size_axes(grid, Axes::Y);
     tree.set_grid_dimensions(grid, &[Dimension::AUTO_SIZE], &[Dimension::DISTRIBUTED]);

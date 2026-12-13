@@ -215,6 +215,8 @@ namespace LazerOracle
         public static bool ResultsFlair;
         /// Two local results and a stepped clock that waits for asynchronous guest textures.
         public static bool ResultsPanels;
+        /// <summary>--results-stats: keep game time fixed during a single score's asynchronous statistics loads.</summary>
+        public static bool ResultsStats;
 
         /// <summary>--window-active-at ms (with --window-inactive): the window is active again from that time (ms after the screen is ready).</summary>
         public static double? WindowActiveAt;
@@ -296,6 +298,8 @@ namespace LazerOracle
 
         public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath, bool pixels = false, string renderer = "d3d11", string windowMode = "hidden", string? scriptPath = null, bool trace = false, string? importMaps = null)
         {
+            if (ResultsStats && (target != "results" || !SyntheticHitEvents || ResultsPanels || pixels))
+                throw new ArgumentException("--results-stats requires ui-tree results --hit-events without --results-panels or --pixels.");
             if (ResultsPanels && (target != "results" || pixels))
                 throw new ArgumentException("--results-panels requires ui-tree results without --pixels.");
 
@@ -1792,7 +1796,7 @@ namespace LazerOracle
                             MaxCombo = 321,
                             Rank = ScoreRank.A,
                             Date = FIXED_DATE,
-                            User = new osu.Game.Online.API.Requests.Responses.APIUser { Username = "oracle", Id = ResultsPanels ? 0 : 2 },
+                            User = new osu.Game.Online.API.Requests.Responses.APIUser { Username = "oracle", Id = ResultsPanels || ResultsStats ? 0 : 2 },
                             Statistics = new Dictionary<HitResult, int> { [HitResult.Great] = 300, [HitResult.Ok] = 12, [HitResult.Meh] = 3, [HitResult.Miss] = 2, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
                             MaximumStatistics = new Dictionary<HitResult, int> { [HitResult.Great] = 317, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
                         };
@@ -2165,17 +2169,22 @@ namespace LazerOracle
                 if (Failure != null || startHostTime == null)
                     return;
 
-                // Keep game time fixed while the framework completes an outstanding image request.
+                // Keep game time fixed during pending image, beatmap and performance loads.
                 // A frozen frame still updates the real drawables, schedulers and load callbacks.
-                if (ResultsPanels && root != null && ResultsOracle.AwaitingImages(root))
+                if ((ResultsPanels || ResultsStats) && root != null &&
+                    (ResultsOracle.AwaitingImages(root) || (ResultsStats && ResultsOracle.AwaitingStatistics(root))))
                 {
+                    bool firstWait = resultsWaitStarted == null;
                     resultsWaitStarted ??= Environment.TickCount64;
                     if (Environment.TickCount64 - resultsWaitStarted > 10000)
-                        throw new TimeoutException($"Results panel asset did not finish loading at {Clock.CurrentTime - startHostTime.Value} ms");
+                        throw new TimeoutException($"Results panel did not finish loading at {Clock.CurrentTime - startHostTime.Value} ms");
                     FreezeHost!.Frozen = true;
-                    return;
+                    // Include the first visible frame of the statistics panel before
+                    // servicing callbacks with the stepped clock paused.
+                    if (!ResultsStats || !firstWait)
+                        return;
                 }
-                if (ResultsPanels)
+                else if (ResultsPanels || ResultsStats)
                 {
                     resultsWaitStarted = null;
                     FreezeHost!.Frozen = false;

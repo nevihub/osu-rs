@@ -59,6 +59,8 @@ pub struct GridState {
     pub cells: Vec<Vec<Option<NodeId>>>,
     /// `cellColumns`: the widest row.
     n_cols: usize,
+    measure_once: bool,
+    last_measured: Option<f64>,
 }
 
 impl Tree {
@@ -88,20 +90,10 @@ impl Tree {
             g.content.push(Vec::new());
             g.cells.push(Vec::new());
         }
-        for r in 0..g.content.len() {
-            while g.content[r].len() <= column {
-                g.content[r].push(None);
-                g.cells[r].push(None);
-            }
-        }
+        // The rectangular cells array grows to the widest row.
         g.n_cols = g.n_cols.max(column + 1);
-        // every row is padded to the widest one (the framework's `cells[r, c]` array is rectangular)
-        let n_cols = g.n_cols;
-        for r in 0..g.content.len() {
-            while g.content[r].len() < n_cols {
-                g.content[r].push(None);
-                g.cells[r].push(None);
-            }
+        for row in g.content.iter_mut().chain(&mut g.cells) {
+            row.resize(g.n_cols, None);
         }
         g.content[row][column] = Some(content);
         g.cells[row][column] = Some(cell);
@@ -109,14 +101,23 @@ impl Tree {
         content
     }
 
+    /// A framework grid measures before its children update. For nested auto sizes,
+    /// defer a second measurement on the same clock tick, but keep updating children.
+    pub fn measure_grid_once_per_frame(&mut self, id: NodeId) {
+        self.grid_mut(id).measure_once = true;
+    }
+
+    pub(crate) fn grid_due(&mut self, id: NodeId, clock: ClockId) -> bool {
+        let now = self.clock_time(clock);
+        let Some(grid) = self.n(id).grid.as_mut() else { return true };
+        !grid.measure_once || grid.last_measured.replace(now) != Some(now)
+    }
+
     /// framework: GridContainer.layoutCells
     pub(crate) fn grid_layout(&mut self, id: NodeId) {
         // the buffers are the tree's, so a layout allocates only when a grid has more cells than any before it
+        let Some(g) = self.nodes[id.0 as usize].grid.as_deref() else { return };
         let mut sc = std::mem::take(&mut self.grid_scratch);
-        let Some(g) = self.nodes[id.0 as usize].grid.as_deref() else {
-            self.grid_scratch = sc;
-            return;
-        };
         let n_rows = g.content.len();
         let n_cols = g.n_cols;
         let draw = self.draw_size(id);

@@ -3,8 +3,8 @@
 //! lazer: osu.Game/Screens/Ranking/Statistics/StatisticsPanel.cs StatisticsPanel (a `VisibilityContainer`),
 //! osu.Game/Graphics/UserInterface/LoadingSpinner.cs LoadingSpinner (`Show`/`Hide`)
 //!
-//! shortcut: the playable beatmap lookup and the `LoadComponentAsync` of the content take no thread here; the content is built on the
-//! frame after the panel first shows and added `LOAD_FRAMES` frames later (LEAD: the real delay is a thread-pool round trip, a few frames).
+//! The local score already has its hit events. Lazer schedules the content on the first
+//! visible frame. Its children start updating on the next pass. Performance can arrive later.
 
 use super::buttons::loading_spinner;
 use super::data::ResultsScore;
@@ -16,14 +16,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub const SIDE_PADDING: f32 = 20.0;
-/// Frames between the first presence and the content being added (the background load).
-const LOAD_FRAMES: u32 = 2;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Stage {
     /// `Score.BindValueChanged(populateStatistics, true)` ran in `load`; its `Schedule` waits for the panel to be present
     WaitPresent,
-    Loading(u32),
+    Scheduled(f64),
     Done,
 }
 
@@ -31,8 +28,6 @@ pub struct StatsPanel {
     pub root: NodeId,
     pub content: NodeId,
     pub spinner: NodeId,
-    /// the spinner's `MainContents`
-    spinner_main: NodeId,
     visible: bool,
     was_opened: bool,
     stage: Stage,
@@ -58,7 +53,6 @@ impl StatsPanel {
         let content = container(tree, inner);
         rel_both(tree, content);
         let spinner = loading_spinner(tree, inner, 60.0);
-        let spinner_main = tree.node(spinner).children[0];
 
         let clicks: Rc<RefCell<u32>> = Rc::default();
         {
@@ -76,16 +70,8 @@ impl StatsPanel {
                 }),
             );
         }
-        let mut p = StatsPanel { root, content, spinner, spinner_main, visible: false, was_opened: false, stage: Stage::Done, graph: None, heatmap: None, perf: None, late_performance: None, score, clicks };
-        // populateStatistics: `spinner.Show()` (the panel is not present yet, so none of it runs before the first show)
-        if p.score.is_some() {
-            p.stage = Stage::WaitPresent;
-            tree.apply_op(spinner_main, Op::ScaleTo { scale: v2(1.0, 1.0), duration: 500.0, easing: Easing::OutQuint });
-            let s = tree.apply_op(spinner, Op::FadeTo { alpha: 0.01, duration: 50.0, easing: Easing::None });
-            let s = tree.seq_then(s, 0.0);
-            tree.seq_append_op(s, Op::FadeIn { duration: 500.0, easing: Easing::OutQuint });
-        }
-        p
+        let stage = if score.is_some() { Stage::WaitPresent } else { Stage::Done };
+        StatsPanel { root, content, spinner, visible: false, was_opened: false, stage, graph: None, heatmap: None, perf: None, late_performance: None, score, clicks }
     }
 
     /// lazer: the continuation of `PerformanceBreakdownChart.computePerformance` (`setPerformance`). A result that comes before the content is built
@@ -124,25 +110,30 @@ impl StatsPanel {
         }
     }
 
-    /// The scheduled work of the panel: once present, build the content in the background, then add it and hide the spinner.
-    pub fn update(&mut self, tree: &mut Tree, env: &mut Env) {
+    /// The graph's bars now have their first height, including on the pass
+    /// that loaded the statistics content.
+    pub fn update_after_children(&mut self, tree: &mut Tree) {
         if let Some(g) = &mut self.graph {
             g.update(tree);
         }
+    }
+
+    /// Schedule the already available play data on the first visible pass.
+    pub fn update(&mut self, tree: &mut Tree, env: &mut Env) {
         if let Some(h) = &mut self.heatmap {
             h.update(tree);
         }
         match self.stage {
             Stage::WaitPresent => {
-                if tree.node(self.root).is_present() {
-                    self.stage = Stage::Loading(0);
+                if tree.node(self.spinner).loaded() {
+                    // lazer: LoadingSpinner.cs LoadingSpinner.LoadComplete. VisibilityContainer
+                    // binds its state here. The score is already local, so the scheduled
+                    // completion hides the spinner before its 50 ms fade can advance.
+                    class(tree, self.spinner, "LoadingSpinnerBeatSyncer");
+                    self.stage = Stage::Scheduled(tree.time_of(self.root));
                 }
             }
-            Stage::Loading(n) => {
-                if n + 1 < LOAD_FRAMES {
-                    self.stage = Stage::Loading(n + 1);
-                    return;
-                }
+            Stage::Scheduled(start) => {
                 self.stage = Stage::Done;
                 let score = self.score.clone().expect("populate without a score");
                 let built = super::stat_items::build(tree, env, self.content, &score);
@@ -154,11 +145,13 @@ impl StatsPanel {
                     perf.set_performance(tree, &b);
                 }
                 self.perf = Some(perf);
-                // spinner.Hide(); content.Add(d); d.FadeIn(250, Easing.OutQuint)
-                tree.apply_op(self.spinner_main, Op::ScaleTo { scale: v2(0.6, 0.6), duration: 500.0, easing: Easing::OutQuint });
-                tree.apply_op(self.spinner, Op::FadeOut { duration: 250.0, easing: Easing::OutQuint });
+                // lazer: StatisticsPanel.cs StatisticsPanel.populateStatistics.
+                // The fade starts when the scheduled task completes, before the
+                // first pass that updates the attached content.
                 tree.set_alpha(flow, 0.0);
+                let sequence = tree.begin_absolute_sequence(flow, start, false);
                 tree.apply_op(flow, Op::FadeIn { duration: 250.0, easing: Easing::OutQuint });
+                tree.end_absolute_sequence(sequence);
             }
             Stage::Done => {}
         }

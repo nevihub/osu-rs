@@ -356,6 +356,7 @@ pub fn spinner_parts(tree: &mut Tree, s: NodeId, beat_syncer: bool) {
     tree.set_scale(spin, v2(0.6, 0.6));
     let icon = class(tree, spin, "SpriteIcon");
     rel_both(tree, icon);
+    tree.set_origin(icon, Anchor::CUSTOM);
     tree.set_anchor(icon, Anchor::CENTRE);
     let tri_c = class(tree, s, "Container");
     rel_both(tree, tri_c);
@@ -369,7 +370,7 @@ pub fn spinner_parts(tree: &mut Tree, s: NodeId, beat_syncer: bool) {
     centre(tree, tri);
     tree.set_alpha(tri, 0.4);
     tree.set_colour(tri, ColourInfo::gradient_vertical(SrgbColour(Color4::new(1.0, 1.0, 1.0, 0.0)), SrgbColour(Color4::new(1.0, 1.0, 1.0, 1.0))));
-    // the oracle's `LoadingLayer` has a beat syncer in its spinner, a bare `LoadingSpinner` of the statistics panel has none
+    // LoadingSpinner.LoadComplete adds the beat syncer when the spinner is first reached.
     if beat_syncer {
         class(tree, s, "LoadingSpinnerBeatSyncer");
     }

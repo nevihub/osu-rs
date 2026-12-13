@@ -26,6 +26,30 @@ fn a_parent_can_finish_its_first_update_before_child_load_complete() {
 }
 
 #[test]
+fn a_grid_can_measure_once_while_its_child_keeps_updating() {
+    for once in [true, false] {
+        let mut tree = Tree::new();
+        let grid = tree.add(tree.root(), Kind::Grid);
+        tree.set_grid_dimensions(grid, &[Dimension::AUTO_SIZE], &[Dimension::DISTRIBUTED]);
+        let content = tree.add_grid_cell(grid, 0, 0, Kind::Box);
+        let cell = tree.node(content).parent.unwrap();
+        tree.set_height(content, 20.0);
+        if once {
+            tree.measure_grid_once_per_frame(grid);
+        }
+        tree.update();
+        assert_eq!(tree.draw_size(cell).y, 20.0);
+        tree.set_height(content, 26.0);
+        tree.update();
+        assert_eq!(tree.draw_size(content).y, 26.0);
+        assert_eq!(tree.draw_size(cell).y, if once { 20.0 } else { 26.0 });
+        tree.set_clock_time(ClockId(0), 4.0);
+        tree.update();
+        assert_eq!(tree.draw_size(cell).y, 26.0);
+    }
+}
+
+#[test]
 fn deferred_children_keep_the_first_layout_until_the_next_pass() {
     let mut tree = Tree::new();
     let parent = tree.add(tree.root(), Kind::Container);
