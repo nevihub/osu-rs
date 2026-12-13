@@ -5,11 +5,32 @@
 # Prints one line per picture and a last line "real-setup: N pictures, M problems". Exit 1 when there are problems.
 set -uo pipefail
 ROOT="$(git rev-parse --show-toplevel)"; cd "$ROOT"
-OUT="${1:-${TMPDIR:-${TEMP:-/tmp}}/osu-rs-real-setup}"
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1 ;;
+  *) if [ "${OS:-}" = "Windows_NT" ]; then IS_WINDOWS=1; else IS_WINDOWS=0; fi ;;
+esac
+if [ $# -ge 1 ] && [ -n "$1" ]; then
+  OUT="$1"
+elif [ "$IS_WINDOWS" = 1 ]; then
+  OUT="${TMPDIR:-${TEMP:-/tmp}}/osu-rs-real-setup"
+else
+  # An isolated per-run folder on Unix, so concurrent runs and the player's files are never touched.
+  OUT="$(mktemp -d "${TMPDIR:-/tmp}/osu-rs-real-setup.XXXXXX")" || exit 1
+fi
 mkdir -p "$OUT"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-V:/cargo-target/osu-rs-orch}"
+# $CARGO_TARGET_DIR is respected as given; the defaults keep the historical Windows folder on Windows and
+# use this checkout's own target/ everywhere else (the .cargo/config V: folder is a Windows path).
+if [ -z "${CARGO_TARGET_DIR:-}" ]; then
+  if [ "$IS_WINDOWS" = 1 ]; then
+    export CARGO_TARGET_DIR="V:/cargo-target/osu-rs-orch"
+  else
+    export CARGO_TARGET_DIR="$ROOT/target"
+  fi
+fi
 cargo build -q --profile fasttest -p osu-app || { echo "real-setup: build failed"; exit 1; }
-EXE="$CARGO_TARGET_DIR/fasttest/osu-app.exe"
+EXE_SUFFIX=""
+[ "$IS_WINDOWS" = 1 ] && EXE_SUFFIX=".exe"
+EXE="$CARGO_TARGET_DIR/fasttest/osu-app$EXE_SUFFIX"
 # map:time pairs that reach circles, sliders (repeats, ticks, catmull), a spinner and stacks
 SHOTS="catmull:9000 repeat_sliders:6000 spinner_heavy:5000 stacks:4000 bezier_heavy:3000"
 pictures=0; problems=0

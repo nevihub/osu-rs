@@ -4,6 +4,17 @@
 
 use crate::settings::DisplayMode;
 
+/// Map supported window buttons consistently across screens and overlays.
+pub(crate) fn ui_button(button: winit::event::MouseButton) -> Option<osu_ui::MouseButton> {
+    use winit::event::MouseButton;
+    match button {
+        MouseButton::Left => Some(osu_ui::MouseButton::Left),
+        MouseButton::Right => Some(osu_ui::MouseButton::Right),
+        MouseButton::Middle => Some(osu_ui::MouseButton::Middle),
+        _ => None,
+    }
+}
+
 /// Whether the local player is in a play, in a break or paused, or not playing at all.
 ///
 /// lazer: osu.Game/Screens/Play/LocalUserPlayingState.cs LocalUserPlayingState

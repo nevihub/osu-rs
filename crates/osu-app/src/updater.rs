@@ -22,7 +22,7 @@ use osu_update::updater::Ready;
 use osu_update::{Config, Http, InstallKind, Status, Stream, Updater, UreqHttp, Version};
 use std::cell::RefCell;
 use std::sync::Arc;
-use winit::event::{ElementState, MouseButton as WinMouseButton, WindowEvent};
+use winit::event::{ElementState, WindowEvent};
 
 /// lazer: `NotificationsStrings.DownloadingUpdate`
 pub const TEXT_DOWNLOADING: &str = "Downloading update...";
@@ -506,6 +506,11 @@ impl Ui {
                 }
             }
             Cmd::PostReady => {
+                #[cfg(target_os = "macos")]
+                if !exe_path().as_deref().is_some_and(osu_update::install::can_stage_update) {
+                    self.post(NotificationSpec::simple("To update, move osu-rs.app to a writable folder such as ~/Applications and reopen it.", None));
+                    return;
+                }
                 let mut spec = NotificationSpec::completion(TEXT_READY, self.panel.overlay.glyphs());
                 // no notification panel to wait in: it stays until clicked or closed
                 spec.sticky = true;
@@ -757,12 +762,7 @@ pub fn route(event: &WindowEvent) -> bool {
                 false
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let b = match button {
-                    WinMouseButton::Left => MouseButton::Left,
-                    WinMouseButton::Right => MouseButton::Right,
-                    WinMouseButton::Middle => MouseButton::Middle,
-                    _ => return false,
-                };
+                let Some(b) = crate::input_modes::ui_button(*button) else { return false };
                 let down = *state == ElementState::Pressed;
                 let over = ui.panel.overlay.contains(&ui.panel.tree, v2(pointer[0], pointer[1]));
                 // a release is always passed on (a press that began on a toast ends on it); only presses over a toast are used up
@@ -893,8 +893,7 @@ pub fn apply(ready: &Ready, restart: bool, exe: Option<&std::path::Path>) -> boo
             let Some(exe) = exe else { return true };
             // One locked handle: the zip that was hashed is the zip that is unpacked, and nobody can change it in between.
             let Some(file) = open_checked(ready) else { return false };
-            // the portable package is a zip on both platforms (the asset this platform picked); the swap
-            // takes `osu-rs` on Linux and `osu-rs.exe` on Windows, keeping the Linux binary's mode
+            // Swap the complete signed app bundle on macOS and the portable executable elsewhere.
             let swapped = osu_update::install::swap_portable_file(file, exe);
             match swapped {
                 Ok(()) => {

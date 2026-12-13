@@ -26,7 +26,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Instant;
-use winit::event::{ElementState, MouseButton as WinMouseButton, WindowEvent};
+use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 /// The window modes of the dropdown, in the order of the model's items.
@@ -1362,15 +1362,6 @@ pub fn paint(scene: &mut Scene, window: (u32, u32)) {
     });
 }
 
-fn ui_button(b: WinMouseButton) -> Option<MouseButton> {
-    match b {
-        WinMouseButton::Left => Some(MouseButton::Left),
-        WinMouseButton::Right => Some(MouseButton::Right),
-        WinMouseButton::Middle => Some(MouseButton::Middle),
-        _ => None,
-    }
-}
-
 /// The window's events while the overlay is open: it takes every pointer and key event (Ctrl+O and the other global keys excepted).
 /// Returns true when the event is used up.
 pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
@@ -1400,7 +1391,7 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
                 false
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if let Some(b) = ui_button(*button) {
+                if let Some(b) = crate::input_modes::ui_button(*button) {
                     l.mouse_button(b, *state == ElementState::Pressed, pointer);
                 }
                 true

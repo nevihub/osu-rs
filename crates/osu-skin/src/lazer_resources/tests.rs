@@ -235,6 +235,18 @@ fn finds_the_install() {
 }
 
 #[test]
+fn discovers_lazer_inside_an_app_bundle_without_overriding_an_explicit_install() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = tmp.path().join("Applications/osu!.app");
+    let mac = app.join("Contents/MacOS");
+    install_with(&mac, b"x");
+    assert_eq!(find_lazer_in(std::slice::from_ref(&app)).unwrap().dir, mac);
+    let other = tmp.path().join("elsewhere");
+    install_with(&other, b"y");
+    assert_eq!(find_lazer_in(&[other.clone(), app]).unwrap().dir, other);
+}
+
+#[test]
 fn compares_folders() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));

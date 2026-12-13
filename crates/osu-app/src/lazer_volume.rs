@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
-use winit::event::{ElementState, MouseButton as WinMouseButton, WindowEvent};
+use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 pub struct LazerVolume {
@@ -280,12 +280,7 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
             false
         }
         WindowEvent::MouseInput { state, button, .. } => {
-            let b = match button {
-                WinMouseButton::Left => MouseButton::Left,
-                WinMouseButton::Right => MouseButton::Right,
-                WinMouseButton::Middle => MouseButton::Middle,
-                _ => return false,
-            };
+            let Some(b) = crate::input_modes::ui_button(*button) else { return false };
             let down = *state == ElementState::Pressed;
             crate::hub::with(|h| {
                 let p = h.seen_pointer();

@@ -4,6 +4,7 @@
 //! quit. Portable: the new files of the portable zip (`osu-rs-portable.zip` on Windows, `osu-rs-linux.zip` on Linux) replace the old
 //! ones; a running exe cannot be overwritten on Windows but it can be renamed, so each file in the way is renamed to `<name>.osu-rs-old`
 //! first and the leftovers are deleted on the next start. On Linux the binary's mode from the zip is kept on the staged file.
+//! On macOS, exchange the whole signed application with its replacement in one filesystem operation.
 //!
 //! lazer: osu.Desktop/Updater/VelopackUpdateManager.cs `restartToApplyUpdate` (`WaitExitThenApplyUpdates`: the update is applied after
 //! the game has exited, and lazer restarts into it)
@@ -76,8 +77,16 @@ fn detach(cmd: &mut std::process::Command) {
 #[cfg(not(windows))]
 fn detach(_cmd: &mut std::process::Command) {}
 
-/// Unpacks a zip that is already open, so the caller can hash and unpack the very same handle.
-pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError> {
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+pub use macos::{can_stage_update, swap_portable_file};
+#[cfg(not(target_os = "macos"))]
+pub use swap_flat_zip as swap_portable_file;
+
+/// Unpack a flat Windows or Linux package using the same open file the caller hashed.
+pub fn swap_flat_zip(zip: fs::File, exe: &Path) -> Result<(), InstallError> {
     let dir = exe.parent().ok_or_else(|| io::Error::other("the exe has no folder"))?;
     let mut archive = zip::ZipArchive::new(io::BufReader::new(zip))?;
     // the package may be one folder deep (`osu-rs-portable/osu-rs.exe`)
@@ -89,7 +98,7 @@ pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError>
             continue;
         }
         // On Linux a `..` is refused outright: `enclosed_name` would normalise `a/../b` to `b`
-        if cfg!(target_os = "linux") && f.name().is_ok_and(|n| Path::new(n.as_ref()).components().any(|c| matches!(c, std::path::Component::ParentDir))) {
+        if cfg!(unix) && f.name().is_ok_and(|n| Path::new(n.as_ref()).components().any(|c| matches!(c, std::path::Component::ParentDir))) {
             continue;
         }
         // `enclosed_name` refuses `..` and absolute paths
@@ -103,7 +112,7 @@ pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError>
     for (i, p) in names {
         let rel: PathBuf = if one_folder { p.components().skip(1).collect() } else { p };
         // the binary is `osu-rs` (exact) on Linux, `osu-rs.exe` (any case, as before) on Windows
-        let binary = if cfg!(target_os = "linux") { rel == Path::new("osu-rs") } else { rel.as_os_str().eq_ignore_ascii_case("osu-rs.exe") };
+        let binary = if cfg!(unix) { rel == Path::new("osu-rs") } else { rel.as_os_str().eq_ignore_ascii_case("osu-rs.exe") };
         let target = if binary {
             has_exe = true;
             exe.to_path_buf()
@@ -113,7 +122,7 @@ pub fn swap_portable_file(zip: fs::File, exe: &Path) -> Result<(), InstallError>
         plan.push((i, target));
     }
     if !has_exe {
-        return Err(if cfg!(target_os = "linux") { InstallError::NoBinary } else { InstallError::NoExe });
+        return Err(if cfg!(unix) { InstallError::NoBinary } else { InstallError::NoExe });
     }
 
     // 1. unpack beside the targets under a temporary name, so a failure here changes nothing

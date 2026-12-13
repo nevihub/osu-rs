@@ -1,9 +1,17 @@
 """Bloat budgets: how big the code and the program are, against tools/check/bloat-budgets.json.
 
 Measures (each exits 1 when over its budget):
-  exe_mb               the release exe (repo-root osu-rs.exe, the desktop copy)
+  exe_mb               the Windows release exe (repo-root osu-rs.exe, the desktop copy), when that file is present;
+                       on a non-Windows host with no osu-rs.exe it is reported as not run (Windows artifact),
+                       never as if it had run, and exe_mb_native takes its place there
+  exe_mb_native        this host's repo-root binary (osu-rs.exe on Windows, osu-rs elsewhere), only when it differs
+                       from exe_mb: budgeted only when a budget key is set for it, otherwise informational
   deps_total           packages in the dependency graph (cargo metadata)
-  deps_duplicated      crates linked in more than one version (cargo tree -d)
+  deps_duplicated      crates linked in more than one version for the Windows release target
+                       (cargo tree -d --target x86_64-pc-windows-msvc), on every host, so the existing Windows
+                       budget keeps meaning the same thing on a Mac
+  deps_duplicated_native  the same count for this host's target (cargo tree -d, no --target), only when the host
+                       is not the Windows target: budgeted only when a budget key is set for it, otherwise informational
   unused_deps          dependencies no code uses (cargo machete; skipped with a note when it is not installed)
   big_files            source files over 2,500 lines
   own_lines.<crate>    our own lines per crate, counted per block (see classify_counts): lines from a `// lazer:` marker
@@ -24,6 +32,7 @@ Raise a budget only with a reason in the commit message.
 """
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -32,6 +41,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BIG = 2500
+WINDOWS_TARGET = "x86_64-pc-windows-msvc"
+# Budget keys that are enforced only when tools/check/bloat-budgets.json sets a budget for them: they describe
+# this host, so a Windows run (which never emits them) must not fail because a Mac budget exists in the file.
+NATIVE_KEYS = ("deps_duplicated_native", "exe_mb_native")
 
 
 def run(cmd):
@@ -248,23 +261,98 @@ def hidden_lazer_doc_lines(text):
     return len(lines) - sum(_ported_mask(text, lines))
 
 
-def measure():
-    out = {}
-    exe = ROOT / "osu-rs.exe"
-    if exe.exists():
-        out["exe_mb"] = round(exe.stat().st_size / 1048576, 2)
+def parse_host_triple(rustc_vv):
+    """The `host:` line of `rustc -vV` output, or "" when it is not there."""
+    for line in rustc_vv.splitlines():
+        if line.startswith("host:"):
+            return line.split(":", 1)[1].strip()
+    return ""
 
-    meta_r = run(["cargo", "metadata", "--format-version", "1", "--locked"])
+
+def host_triple(run_fn=None):
+    """This host's Rust target triple (from rustc -vV); "" when rustc does not answer."""
+    r = (run_fn or run)(["rustc", "-vV"])
+    return parse_host_triple(r.stdout or "") if r.returncode == 0 else ""
+
+
+def count_duplicated(tree_stdout):
+    """Duplicated crates in `cargo tree -d --depth 0` output: one per `name vX` line."""
+    return len({l.split()[0] for l in tree_stdout.splitlines() if re.match(r"^[a-z0-9_-]+ v", l)})
+
+
+def measure_exe(root=None, exe_suffix=None):
+    """exe_mb (the Windows desktop exe, when present) and exe_mb_native (this host's binary, when different).
+
+    On Windows both names are osu-rs.exe, so only exe_mb is emitted, exactly as before. On another host a
+    present osu-rs.exe still counts as exe_mb, and a present osu-rs counts as exe_mb_native instead of
+    silently standing in for the Windows artifact.
+    """
+    root = ROOT if root is None else Path(root)
+    if exe_suffix is None:
+        exe_suffix = ".exe" if os.name == "nt" else ""
+    out = {}
+    win_exe = root / "osu-rs.exe"
+    if win_exe.exists():
+        out["exe_mb"] = round(win_exe.stat().st_size / 1048576, 2)
+    native_exe = root / f"osu-rs{exe_suffix}"
+    if native_exe != win_exe and native_exe.exists():
+        out["exe_mb_native"] = round(native_exe.stat().st_size / 1048576, 2)
+    return out
+
+
+def measure_deps(run_fn=None):
+    """deps_total, deps_duplicated (the Windows release target, on every host) and, when this host is not
+    that target, deps_duplicated_native (this host's own target). A tree that does not run leaves its key
+    out, so the verdict loop reports it as not run (and fails) instead of aborting the other measures."""
+    run_fn = run_fn or run
+    out = {}
+    meta_r = run_fn(["cargo", "metadata", "--format-version", "1", "--locked"])
     try:
         out["deps_total"] = len(json.loads(meta_r.stdout)["packages"])
     except (ValueError, KeyError, TypeError):
         print("note: cargo metadata did not run; deps_total and deps_duplicated skipped", file=sys.stderr)
+        return out
+    tree = run_fn(["cargo", "tree", "-d", "--depth", "0", "-e", "normal", "--locked", "--target", WINDOWS_TARGET])
+    if tree.returncode != 0:
+        print(f"note: cargo tree --target {WINDOWS_TARGET} did not run; deps_duplicated skipped: {tree.stderr.strip()[:300]}", file=sys.stderr)
     else:
-        tree = run(["cargo", "tree", "-d", "--depth", "0", "-e", "normal", "--locked"])
-        if tree.returncode != 0:
-            sys.exit(f"cargo tree failed: {tree.stderr.strip()[:300]}")
-        dup = tree.stdout
-        out["deps_duplicated"] = len({l.split()[0] for l in dup.splitlines() if re.match(r"^[a-z0-9_-]+ v", l)})
+        out["deps_duplicated"] = count_duplicated(tree.stdout)
+    if host_triple(run_fn) != WINDOWS_TARGET:
+        native = run_fn(["cargo", "tree", "-d", "--depth", "0", "-e", "normal", "--locked"])
+        if native.returncode != 0:
+            print(f"note: cargo tree (native target) did not run; deps_duplicated_native skipped: {native.stderr.strip()[:300]}", file=sys.stderr)
+        else:
+            out["deps_duplicated_native"] = count_duplicated(native.stdout)
+    return out
+
+
+def measure_verdict(key, value, budget, *, is_windows, is_windows_target_host):
+    """(verdict text, counts as a failure) for one measure: the rules main() has always applied, plus the
+    host distinctions -- a Windows-only measure that cannot run here is unsupported, not a failure and not
+    a pass, and a native measure is informational until a budget key is set for it."""
+    if key == "exe_mb" and value is None and not is_windows:
+        return "did not run (Windows exe, unsupported on this host)", False
+    if key in NATIVE_KEYS:
+        applicable = not is_windows_target_host if key == "deps_duplicated_native" else not is_windows
+        if not applicable:
+            return "not applicable on this host", False
+        if value is None:
+            return "did not run", budget is not None
+        if budget is None:
+            return "no budget set (informational)", False
+    elif value is None:
+        return "did not run", key != "unused_deps"
+    elif budget is None:
+        return "NO BUDGET", True
+    if value is not None and budget is not None and value > budget:
+        return "OVER BUDGET", True
+    return "ok", False
+
+
+def measure():
+    out = {}
+    out.update(measure_exe())
+    out.update(measure_deps())
 
     if shutil.which("cargo-machete"):
         r = run(["cargo", "machete"])
@@ -327,23 +415,15 @@ def main():
             print(f"grew: {path} {before} -> {after}")
         return 0
     budgets = json.loads(Path(a.budgets).read_text(encoding="utf-8"))["budgets"]
+    is_windows_target_host = host_triple() == WINDOWS_TARGET
     bad = 0
     print(f"{'measure':28} {'now':>10} {'budget':>10}  verdict")
     for k in sorted(set(budgets) | set(vals)):
         if k.startswith("hidden_lazer_doc_lines."):
             continue  # informational only (see hidden_lazer_doc_lines): printed below, never budgeted
         v, b = vals.get(k), budgets.get(k)
-        if v is None:
-            verdict = "did not run"
-            bad += k != "unused_deps"
-        elif b is None:
-            verdict = "NO BUDGET"
-            bad += 1
-        elif v > b:
-            verdict = "OVER BUDGET"
-            bad += 1
-        else:
-            verdict = "ok"
+        verdict, failed = measure_verdict(k, v, b, is_windows=os.name == "nt", is_windows_target_host=is_windows_target_host)
+        bad += failed
         print(f"{k:28} {'' if v is None else v:>10} {'' if b is None else b:>10}  {verdict}")
     hidden = {k: v for k, v in vals.items() if k.startswith("hidden_lazer_doc_lines.")}
     if hidden:

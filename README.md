@@ -12,7 +12,7 @@
 <p align="center">
   <a href="../../releases"><img src="https://img.shields.io/badge/release-2026.1212.2--beta-e8649f" alt="Release 2026.1212.2-beta" /></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-e8649f" alt="Built with Rust" /></a>
-  <a href="../../releases"><img src="https://img.shields.io/badge/platform-Windows-555" alt="Platform: Windows" /></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/platforms-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-555" alt="Windows, Linux and macOS" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e8649f" alt="License: MIT" /></a>
 </p>
 
@@ -94,13 +94,17 @@ The [earlier fullscreen runs](docs/bench/windows-exclusive-1000.json) used diffe
 
 ## Install
 
-Download `osu-rs-setup.exe` or `osu-rs-portable.zip` from [Releases](../../releases). The installer needs no admin rights.
+Choose the file for your system on the [Releases page](../../releases). Available platforms vary by release. For Apple Silicon, you can also build a bundle locally with `python3 tools/make-pack.py out/pack-macos --zip out/osu-rs-macos.zip` after setting up Rust as described below.
 
-The installer registers `.osz` and `.osk` for your user, so a downloaded map or skin opens in osu-rs. It becomes the default only when no other program owns the type. The portable zip registers nothing.
+| System | Download | First launch |
+|---|---|---|
+| Windows x64 | `osu-rs-setup.exe` or `osu-rs-portable.zip` | Run the per-user installer without admin rights, or extract the zip and run `osu-rs.exe`. |
+| Linux x86-64 | `osu-rs-linux.zip` | Extract the zip and run `./osu-rs`. The included README lists the Vulkan, audio and window libraries. |
+| macOS on Apple Silicon | `osu-rs-macos.zip` | Extract `osu-rs.app` and move it into a writable Applications folder. The app is ad-hoc signed without Apple notarization. |
 
-If lazer is installed somewhere unusual, set `OSU_RS_LAZER_DIR` to the folder that holds `osu.Game.Resources.dll`.
+The Windows installer registers `.osz` and `.osk` for your user. It becomes the default only when no other program owns the type. The portable zip registers nothing.
 
-osu-rs runs on 64 bit Windows PCs from about 2010 on. Linux, macOS and ARM come later.
+On macOS, osu-rs looks for `osu!.app` in your own and the system Applications folders. For a custom installation, set `OSU_RS_LAZER_DIR` to the folder holding `osu.Game.Resources.dll` or the app bundle. If lazer is absent, the first launch downloads the resources from NuGet.
 
 ## "Can I get banned?"
 
@@ -131,13 +135,16 @@ An answer counts only when two fresh oracle runs agree, and answer files are nev
 
 ## Building
 
-Needs Windows and stable Rust.
+Use stable Rust. The repository's Cargo defaults assume the Windows development machine has sccache and a V: drive. On macOS or Linux, override them in the shell before building.
 
 ```sh
-cargo build --release -p osu-app
+export RUSTC_WRAPPER="" CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked --release -p osu-app
 ```
 
-That exe is tuned for your own processor. To make one you can share, run `python tools/make-pack.py <folder>`.
+On Ubuntu, install `libasound2-dev libwayland-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config` first. On macOS, install Xcode command line tools. On Windows use the MSVC toolchain and set `CARGO_TARGET_DIR` to a writable directory and `RUSTC_WRAPPER` to an empty value if needed.
+
+The development build targets your processor. To build a portable package, run `python3 tools/make-pack.py <new-output-folder>` (use `python` on Windows). Unstamped builds skip the automatic update check.
 
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) explains how the crates map onto lazer and osu-framework, and [`docs/LAZER-INDEX.md`](docs/LAZER-INDEX.md) lists every ported lazer file. Contributor rules are in [`AGENTS.md`](AGENTS.md).
 

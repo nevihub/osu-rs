@@ -4,7 +4,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 ## What is signed
 
-The release files on the [releases page](https://github.com/nevihub/osu-rs/releases): `osu-rs.exe` (inside both downloads) and `osu-rs-setup.exe`. They are built by [`.github/workflows/release.yml`](../.github/workflows/release.yml) on GitHub's servers from the tagged source in this repository, and signed there. No file built on a personal PC is signed.
+The [release workflow](../.github/workflows/release.yml) builds from the tagged source. When SignPath is enabled it signs the Windows `osu-rs.exe` inside both downloads and `osu-rs-setup.exe`. The Linux zip has no signing step. On macOS, `tools/make-pack.py` ad-hoc signs `osu-rs.app` and verifies the bundle before archiving it. This checks the bundle's integrity but provides no Apple Developer ID or notarization. The updater checks each downloaded archive against its GitHub SHA-256 digest before installation.
 
 Releases contain only code from this repository and its open-source Rust dependencies (listed in `Cargo.lock`). They contain none of osu!'s game files: those are read from the player's osu!lazer install or downloaded on first launch (see below).
 

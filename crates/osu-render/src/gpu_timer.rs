@@ -1,10 +1,7 @@
 //! GPU time of each render pass of a frame, from timestamp queries read back a frame or two later.
 //!
-//! A ring of `SLOTS` slots, each with a query set of `2 * MAX_PASSES` entries, a buffer the queries resolve into and a buffer that
-//! can be mapped. A frame takes a free slot, writes each pass's start and end into it, resolves and copies the result
-//! and maps the copy after submit. The renderer never waits: it polls the device without blocking, picks up the
-//! slots whose map has completed, and reports the newest result. If every slot is still in flight the frame is
-//! simply not timed.
+//! Each slot holds start/end queries, a resolve buffer and a mappable copy. Poll without blocking
+//! and skip timing a frame if all slots are in flight.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -34,6 +31,7 @@ pub(crate) struct GpuTimer {
     /// Nanoseconds per timestamp tick.
     period: f32,
     current: Option<usize>,
+    deferred: Option<usize>,
 }
 
 impl GpuTimer {
@@ -63,7 +61,7 @@ impl GpuTimer {
                 n: 0,
             })
             .collect();
-        Self { slots, period: queue.get_timestamp_period(), current: None }
+        Self { slots, period: queue.get_timestamp_period(), current: None, deferred: None }
     }
 
     /// The newest result that has arrived since the last call, or `None` (a frame is never reported twice). Picks up finished
@@ -83,10 +81,7 @@ impl GpuTimer {
             let slice = s.readback.slice(..(16 * s.n) as u64);
             if let Ok(data) = slice.get_mapped_range() {
                 let mut per = [0u64; PASS_KINDS];
-                // A pair with its end before its start is not a measurement: on Metal the resolved end sample
-                // sometimes lags a frame or two behind the start (raw pairs from the M4 showed ends repeating an
-                // earlier frame's end while starts were fresh), which used to be reported as a 0 ns frame.
-                // Such a result is dropped whole, so the caller keeps showing no GPU time until a sound one lands.
+                // A stale end sample invalidates the whole frame. Never report it as zero GPU time.
                 let mut sound = true;
                 for k in 0..s.n {
                     let t0 = u64::from_le_bytes(data[16 * k..16 * k + 8].try_into().unwrap());
@@ -111,7 +106,7 @@ impl GpuTimer {
     /// Takes a slot for the frame about to be recorded; the frame is not timed when all are busy. A frame that failed before
     /// its submit leaves its slot not mapping, so it is free again.
     pub fn begin_frame(&mut self) {
-        self.current = self.slots.iter().position(|s| !s.mapping);
+        self.current = self.slots.iter().enumerate().position(|(i, s)| !s.mapping && Some(i) != self.deferred);
         if let Some(i) = self.current {
             self.slots[i].n = 0;
         }
@@ -133,8 +128,12 @@ impl GpuTimer {
         })
     }
 
-    /// Resolves this frame's queries and copies them to the readback buffer (call after the passes ended).
+    /// On Metal the end-of-fragment sample can lag a resolve in the same command buffer.
+    /// Leave this slot untouched and resolve it in the next submission, without a CPU wait.
     pub fn resolve(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if cfg!(target_os = "macos") {
+            std::mem::swap(&mut self.current, &mut self.deferred);
+        }
         if let Some(i) = self.current {
             let s = &self.slots[i];
             if s.n > 0 {

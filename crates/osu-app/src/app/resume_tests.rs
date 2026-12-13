@@ -817,6 +817,20 @@ fn continue_without_a_resume_cursor_syncs_the_gameplay_cursor_to_the_pointer() {
     assert_eq!(app.input.cursor, expected, "Continue must sync the gameplay cursor to the real pointer");
 }
 
+/// Exercise the windowed, unconfined path with raw input available and a known surface size.
+fn pointer_app(high_precision: bool, sensitivity: f64) -> (App, Box<dyn std::any::Any>) {
+    let (mut app, dev) = test_app();
+    app.renderer = Some(pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap());
+    app.sens.raw_thread_active = true;
+    crate::settings::update_live(|s| {
+        s.raw_input = high_precision;
+        s.sensitivity = sensitivity;
+        s.confine_mouse = 0;
+        s.display = crate::settings::DisplayMode::Windowed;
+    });
+    (app, dev)
+}
+
 /// High precision mouse at the `App` level: relative deltas accumulate scaled at every sensitivity (1.00x
 /// included, the far-off OS sample never pulling the virtual cursor back), `pointer` follows the virtual
 /// cursor, and a stationary tap judges at the virtual position — across a resize, where the virtual
@@ -958,16 +972,7 @@ fn toggling_high_precision_off_hands_off_and_a_held_button_releases_through_wini
 #[test]
 fn confine_never_relative_lock_exits_and_reenters_through_the_play() {
     let saved = crate::settings::current();
-    let (mut app, _dev) = test_app();
-    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
-    app.renderer = Some(renderer);
-    app.sens.raw_thread_active = true;
-    crate::settings::update_live(|s| {
-        s.raw_input = true;
-        s.sensitivity = 0.5;
-        s.confine_mouse = 0; // Never
-        s.display = crate::settings::DisplayMode::Windowed;
-    });
+    let (mut app, _dev) = pointer_app(true, 0.5);
     assert!(!app.relative_cursor_lock_wanted(true), "no seeding report yet: no lock");
     assert_eq!(app.sens_move([500.0, 300.0], Some([0.0, 0.0])), [500.0, 300.0], "seeded");
     assert!(app.relative_cursor_lock_wanted(true), "engaged in play: the physical cursor is locked to the window");
@@ -1005,16 +1010,7 @@ fn confine_never_relative_lock_exits_and_reenters_through_the_play() {
 #[test]
 fn outside_raw_presses_are_refused_on_the_relative_route_but_releases_and_zx_pass() {
     let saved = crate::settings::current();
-    let (mut app, _dev) = test_app();
-    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
-    app.renderer = Some(renderer);
-    app.sens.raw_thread_active = true;
-    crate::settings::update_live(|s| {
-        s.raw_input = true;
-        s.sensitivity = 2.0;
-        s.confine_mouse = 0;
-        s.display = crate::settings::DisplayMode::Windowed;
-    });
+    let (mut app, _dev) = pointer_app(true, 2.0);
     assert_eq!(app.sens_move([100.0, 100.0], Some([0.0, 0.0])), [100.0, 100.0], "seeded on the relative route");
     assert!(!app.raw_mouse_scope_accepted(Button::MouseLeft, true, [900.0, 300.0]), "a press past the edge is refused");
     assert!(!app.raw_mouse_scope_accepted(Button::MouseRight, true, [400.0, -12.0]), "a title-bar press is refused");
@@ -1035,16 +1031,7 @@ fn drain_key_press_in_the_same_round_as_motion_judges_at_the_moved_cursor() {
     use crate::rawinput::{RawEvent, RawKind};
     let saved = crate::settings::current();
     for hp_on in [false, true] {
-        let (mut app, _dev) = test_app();
-        let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
-        app.renderer = Some(renderer);
-        app.sens.raw_thread_active = true;
-        crate::settings::update_live(|s| {
-            s.raw_input = hp_on;
-            s.sensitivity = 1.0;
-            s.confine_mouse = 0; // Never: fractional positions stand
-            s.display = crate::settings::DisplayMode::Windowed;
-        });
+        let (mut app, _dev) = pointer_app(hp_on, 1.0);
         let r = app.renderer.as_ref().unwrap();
         let origin = osu_render::view_state().view.map(|v| [v[0], v[1]]).unwrap_or([0.0, 0.0]);
         let surface = |pf: [f32; 2]| { let v = r.playfield_to_screen(pf); [v[0] + origin[0], v[1] + origin[1]] };
@@ -1119,16 +1106,7 @@ fn a_click_through_the_notifications_panel_does_not_resume() {
 #[test]
 fn unconfined_exit_warps_to_the_scaled_candidate_and_relocks_only_on_reentry() {
     let saved = crate::settings::current();
-    let (mut app, _dev) = test_app();
-    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
-    app.renderer = Some(renderer);
-    app.sens.raw_thread_active = true;
-    crate::settings::update_live(|s| {
-        s.raw_input = true;
-        s.sensitivity = 2.0;
-        s.confine_mouse = 0; // Never
-        s.display = crate::settings::DisplayMode::Windowed;
-    });
+    let (mut app, _dev) = pointer_app(true, 2.0);
     assert_eq!(app.sens_move([400.0, 300.0], Some([0.0, 0.0])), [400.0, 300.0], "seeded inside (golden step 2)");
     assert_eq!(app.sens_move([999.0, 999.0], Some([5.0, -10.0])), [410.0, 280.0], "scaled inside (golden step 6)");
     assert!(app.relative_cursor_lock_wanted(true), "locked while the virtual cursor is inside");
@@ -1148,16 +1126,7 @@ fn unconfined_exit_warps_to_the_scaled_candidate_and_relocks_only_on_reentry() {
 #[test]
 fn a_resize_rebases_a_stationary_tap_before_the_next_input() {
     let saved = crate::settings::current();
-    let (mut app, _dev) = test_app();
-    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
-    app.renderer = Some(renderer);
-    app.sens.raw_thread_active = true;
-    crate::settings::update_live(|s| {
-        s.raw_input = true;
-        s.sensitivity = 2.0;
-        s.confine_mouse = 0;
-        s.display = crate::settings::DisplayMode::Windowed;
-    });
+    let (mut app, _dev) = pointer_app(true, 2.0);
     assert_eq!(app.sens_move([100.0, 100.0], Some([0.0, 0.0])), [100.0, 100.0]);
     let drawn = [256.0_f32, 192.0];
     app.input.cursor = drawn;
@@ -1178,33 +1147,8 @@ fn a_resize_rebases_a_stationary_tap_before_the_next_input() {
 fn drain_click_over_the_volume_overlay_never_reaches_gameplay() {
     use crate::rawinput::{RawEvent, RawKind};
     let saved = crate::settings::current();
-    crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, 1.0, false, [800.0, 600.0]);
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    for _ in 0..5 {
-        crate::lazer_volume::paint(&mut Scene::new(), (800, 600));
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let mut over = None;
-    'scan: for y in (0..600).step_by(10) {
-        for x in (0..800).step_by(10) {
-            if crate::lazer_volume::press_over_present([x as f32, y as f32]) {
-                over = Some([x as f32, y as f32]);
-                break 'scan;
-            }
-        }
-    }
-    let over = over.expect("a shown volume overlay must cover some window point");
-
-    let (mut app, _dev) = test_app();
-    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
-    app.renderer = Some(renderer);
-    app.sens.raw_thread_active = true;
-    crate::settings::update_live(|s| {
-        s.raw_input = true;
-        s.sensitivity = 2.0;
-        s.confine_mouse = 0;
-        s.display = crate::settings::DisplayMode::Windowed;
-    });
+    let over = shown_volume_overlay_point([800.0, 600.0]);
+    let (mut app, _dev) = pointer_app(true, 2.0);
     assert_eq!(app.sens_move(over, Some([0.0, 0.0])), over, "the drawn cursor is seeded over the overlay");
     let qpc = crate::rawinput::qpc_now();
     app.raw = Some(crate::rawinput::RawInput::test_queue(vec![
@@ -1225,12 +1169,7 @@ fn drain_click_over_the_volume_overlay_never_reaches_gameplay() {
 #[test]
 fn winit_click_over_the_volume_overlay_at_the_drawn_cursor_is_consumed() {
     let saved = crate::settings::current();
-    crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, 1.0, false, [1280.0, 720.0]);
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    for _ in 0..5 {
-        crate::lazer_volume::paint(&mut Scene::new(), (1280, 720));
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    shown_volume_overlay_point([1280.0, 720.0]);
     let (mut app, _dev) = test_app();
     let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
     app.renderer = Some(renderer);
@@ -1256,15 +1195,7 @@ fn winit_click_over_the_volume_overlay_at_the_drawn_cursor_is_consumed() {
 fn hp_off_key_press_judges_at_the_last_window_routed_cursor() {
     use crate::rawinput::{RawEvent, RawKind};
     let saved = crate::settings::current();
-    let (mut app, _dev) = test_app();
-    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
-    app.renderer = Some(renderer);
-    app.sens.raw_thread_active = true;
-    crate::settings::update_live(|s| {
-        s.raw_input = false;
-        s.confine_mouse = 0;
-        s.display = crate::settings::DisplayMode::Windowed;
-    });
+    let (mut app, _dev) = pointer_app(false, 1.0);
     let last_window_routed = [100.0_f32, 120.0];
     app.input.cursor = last_window_routed;
     app.input.mouse_seen = true;
@@ -1283,16 +1214,7 @@ fn hp_off_key_press_judges_at_the_last_window_routed_cursor() {
 #[test]
 fn an_absolute_pen_tap_after_a_resize_judges_at_its_fresh_os_sample() {
     let saved = crate::settings::current();
-    let (mut app, _dev) = test_app();
-    let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(800, 600, Default::default())).unwrap();
-    app.renderer = Some(renderer);
-    app.sens.raw_thread_active = true;
-    crate::settings::update_live(|s| {
-        s.raw_input = true;
-        s.sensitivity = 2.0;
-        s.confine_mouse = 0;
-        s.display = crate::settings::DisplayMode::Windowed;
-    });
+    let (mut app, _dev) = pointer_app(true, 2.0);
     assert_eq!(app.sens_move([100.0, 100.0], None), [100.0, 100.0], "an absolute report passes through unscaled");
     app.input.cursor = [256.0, 192.0];
     app.input.mouse_seen = true;

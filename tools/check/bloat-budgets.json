@@ -3,6 +3,7 @@
   "budgets": {
     "big_files": 0,
     "deps_duplicated": 6,
+    "deps_duplicated_native": 9,
     "deps_total": 388,
     "exe_mb": 20.5,
     "own_lines.osu-app": 48623,
@@ -19,7 +20,7 @@
     "own_lines.osu-skin": 3559,
     "own_lines.osu-stretch": 1738,
     "own_lines.osu-ui": 11441,
-    "own_lines.osu-update": 160,
+    "own_lines.osu-update": 247,
     "shortcuts": 261,
     "stable_lines.osu-app": 2800,
     "stable_lines.osu-menu": 1000,

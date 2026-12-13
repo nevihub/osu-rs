@@ -5,6 +5,47 @@ use std::sync::Mutex;
 #[cfg(test)]
 mod tests;
 
+/// Phase timer for start-up: prints `render-init: <phase> <ms>` lines when `OSU_RENDER_TRACE` is set.
+pub(super) struct Trace(Option<Instant>);
+
+impl Trace {
+    pub(super) fn new() -> Self {
+        Trace(std::env::var_os("OSU_RENDER_TRACE").map(|_| Instant::now()))
+    }
+    pub(super) fn lap(&mut self, phase: &str) {
+        if let Some(t) = self.0.as_mut() {
+            println!("render-init: {phase} {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+            *t = Instant::now();
+        }
+    }
+}
+
+pub(super) fn pick_present_mode(pref: PresentPreference, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    use wgpu::PresentMode::*;
+    let chain: &[wgpu::PresentMode] = match pref {
+        PresentPreference::LowestLatency | PresentPreference::Immediate => &[Immediate, Mailbox, Fifo],
+        PresentPreference::Mailbox => &[Mailbox, Fifo],
+        PresentPreference::Vsync => &[Fifo],
+    };
+    chain.iter().copied().find(|m| supported.contains(m)).unwrap_or(Fifo)
+}
+
+/// The retry's present mode: Fifo when listed, else the first listed (an unsupported mode can crash the driver).
+fn safe_present_mode(supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if supported.contains(&wgpu::PresentMode::Fifo) {
+        wgpu::PresentMode::Fifo
+    } else {
+        supported.first().copied().unwrap_or(wgpu::PresentMode::Fifo)
+    }
+}
+
+/// UI pipelines on a helper thread at start-up, never on Vulkan (Intel's driver died before the first frame, T480s)
+/// and never on GL: its compiles hold wgpu's GL context lock, so the settings' first frame on a T14 waited forever
+/// on an Intel GL compile. On those backends the frame thread makes each pipeline on first use.
+pub(super) fn ui_pipeline_thread(backend: wgpu::Backend, window: bool) -> bool {
+    window && backend != wgpu::Backend::Vulkan && backend != wgpu::Backend::Gl
+}
+
 /// Backends to try in order. `WGPU_BACKEND` (for example `vulkan`, `dx12`, `vulkan,dx12`) overrides: then only that
 /// set is tried. Otherwise the preference's first choice (on Windows `Auto` is Vulkan, see the shortcut below; `Dx12`
 /// gives DXGI's `FLIP_DISCARD` swap chain with a frame-latency waitable object and `ALLOW_TEARING` for `Immediate`),

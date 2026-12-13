@@ -454,14 +454,24 @@ fn local_data_dir() -> Option<PathBuf> {
 }
 
 /// Finds the player's lazer. `OSU_RS_LAZER_DIR` wins when set; it is also searched one level down (`lib/app`,
-/// `current`) so a folder holding an unpacked release works too. `Err` lists where it looked.
+/// `current`) or inside an application bundle. `Err` lists where it looked.
 pub fn find_lazer_install() -> Result<LazerInstall, ResourceError> {
     if lazer_hidden() {
         return Err(ResourceError::NotInstalled { looked: "nowhere: OSU_RS_NO_LAZER is set".to_string() });
     }
     let env_dir = std::env::var_os("OSU_RS_LAZER_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     let local = local_data_dir();
-    find_lazer_in(&install_candidates(env_dir, local.as_deref()))
+    let candidates = install_candidates(env_dir, local.as_deref());
+    #[cfg(target_os = "macos")]
+    let candidates = {
+        let mut paths = candidates;
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            paths.push(PathBuf::from(home).join("Applications/osu!.app"));
+        }
+        paths.push(PathBuf::from("/Applications/osu!.app"));
+        paths
+    };
+    find_lazer_in(&candidates)
 }
 
 /// `OSU_RS_NO_LAZER=1` makes this program behave as on a PC that never had osu!lazer: no install, no lazer data folder,
@@ -473,7 +483,7 @@ pub fn lazer_hidden() -> bool {
 /// [`find_lazer_install`] over an explicit candidate list.
 pub fn find_lazer_in(cands: &[PathBuf]) -> Result<LazerInstall, ResourceError> {
     for c in cands {
-        for sub in ["", "current", "lib/app"] {
+        for sub in ["", "current", "lib/app", "Contents/MacOS"] {
             let d = if sub.is_empty() { c.clone() } else { c.join(sub) };
             if d.join(GAME_DLL).is_file() {
                 return Ok(LazerInstall { dir: d });

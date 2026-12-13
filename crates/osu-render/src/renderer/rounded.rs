@@ -25,7 +25,6 @@ impl Renderer {
             if let Some((id, _)) = self.frame_pic.take() {
                 self.pictures[id as usize] = None;
             }
-            let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("osu-render rounded frame"),
                 size: wgpu::Extent3d { width: fw, height: fh, depth_or_array_layers: 1 },
@@ -36,22 +35,7 @@ impl Renderer {
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             });
-            let tv = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let group = ui.view_group(&self.device, &tv);
-            let pic = PictureGpu { _mem: Tracked::new(Kind::Pictures, texture_bytes(fw, fh, 4, 1)), texture, size: [fw, fh], group, _view: tv };
-            let index = match self.pictures.iter().position(Option::is_none) {
-                Some(i) => {
-                    self.pictures[i] = Some(pic);
-                    i
-                }
-                None => {
-                    self.pictures.push(Some(pic));
-                    self.pictures.len() - 1
-                }
-            };
-            if self.builder.picture_versions.len() <= index {
-                self.builder.picture_versions.resize(index + 1, 0);
-            }
+            let index = self.insert_picture(texture, [fw, fh]);
             self.frame_pic = Some((index as u32, [fw, fh]));
         }
         let (id, _) = self.frame_pic?;

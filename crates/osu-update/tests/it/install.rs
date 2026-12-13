@@ -1,14 +1,14 @@
 //! The portable zip swap and the install-kind pick, against temp folders.
 
-use osu_update::install::{install_kind, remove_leftovers, swap_portable_file, InstallError};
+use osu_update::install::{install_kind, remove_leftovers, swap_flat_zip, InstallError};
 use osu_update::InstallKind;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-/// The binary name in the portable package on this host (`osu-rs` on Linux, `osu-rs.exe` elsewhere).
+/// The binary name in the portable package for flat archives (`osu-rs` on Unix, `osu-rs.exe` on Windows).
 fn binary_name() -> &'static str {
-    if cfg!(target_os = "linux") { "osu-rs" } else { "osu-rs.exe" }
+    if cfg!(unix) { "osu-rs" } else { "osu-rs.exe" }
 }
 
 fn make_zip(path: &Path, files: &[(&str, &[u8], u32)]) {
@@ -50,7 +50,7 @@ fn the_swap_replaces_the_exe_and_keeps_the_old_one_aside_until_the_next_start() 
     let zip = d.path().join("osu-rs-portable.zip");
     make_zip(&zip, &[(bin, b"new exe", 0o644), ("README.txt", b"new readme", 0o644), ("LICENSES/a.txt", b"new a", 0o644), ("LICENSES/b.txt", b"new b", 0o644)]);
 
-    swap_portable_file(fs::File::open(&zip).unwrap(), &app.join(bin)).unwrap();
+    swap_flat_zip(fs::File::open(&zip).unwrap(), &app.join(bin)).unwrap();
 
     assert_eq!(read(&app.join(bin)), "new exe");
     assert_eq!(read(&app.join("README.txt")), "new readme");
@@ -69,14 +69,14 @@ fn the_swap_replaces_the_exe_and_keeps_the_old_one_aside_until_the_next_start() 
 #[test]
 fn a_package_one_folder_deep_and_an_exe_with_another_name() {
     let bin = binary_name();
-    let other = if cfg!(target_os = "linux") { "osu-app" } else { "osu-app.exe" };
+    let other = if cfg!(unix) { "osu-app" } else { "osu-app.exe" };
     let d = tempfile::tempdir().unwrap();
     let exe = d.path().join(other);
     fs::write(&exe, "old").unwrap();
     let zip = d.path().join("p.zip");
     let entry = format!("osu-rs-portable/{bin}");
     make_zip(&zip, &[(entry.as_str(), b"new", 0o644), ("osu-rs-portable/README.txt", b"r", 0o644)]);
-    swap_portable_file(fs::File::open(&zip).unwrap(), &exe).unwrap();
+    swap_flat_zip(fs::File::open(&zip).unwrap(), &exe).unwrap();
     assert_eq!(read(&exe), "new", "the package's exe replaces the running one by path");
     assert_eq!(read(&d.path().join("README.txt")), "r");
     assert!(!d.path().join("osu-rs-portable").exists());
@@ -90,13 +90,13 @@ fn a_package_without_an_exe_or_a_broken_zip_changes_nothing() {
     fs::write(&exe, "old").unwrap();
     let zip = d.path().join("p.zip");
     make_zip(&zip, &[("README.txt", b"r", 0o644)]);
-    let missing = swap_portable_file(fs::File::open(&zip).unwrap(), &exe);
-    #[cfg(target_os = "linux")]
+    let missing = swap_flat_zip(fs::File::open(&zip).unwrap(), &exe);
+    #[cfg(unix)]
     assert!(matches!(missing, Err(InstallError::NoBinary)), "{missing:?}");
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     assert!(matches!(missing, Err(InstallError::NoExe)), "{missing:?}");
     fs::write(&zip, "this is not a zip").unwrap();
-    assert!(matches!(swap_portable_file(fs::File::open(&zip).unwrap(), &exe), Err(InstallError::Zip(_))));
+    assert!(matches!(swap_flat_zip(fs::File::open(&zip).unwrap(), &exe), Err(InstallError::Zip(_))));
     assert_eq!(read(&exe), "old");
     assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2, "no staged or renamed files are left");
 }
@@ -113,7 +113,7 @@ fn a_failure_halfway_puts_the_old_files_back() {
     fs::write(d.path().join("README.txt.osu-rs-old").join("keep"), "x").unwrap();
     let zip = d.path().join("p.zip");
     make_zip(&zip, &[(bin, b"new exe", 0o644), ("README.txt", b"r", 0o644)]);
-    assert!(swap_portable_file(fs::File::open(&zip).unwrap(), &exe).is_err());
+    assert!(swap_flat_zip(fs::File::open(&zip).unwrap(), &exe).is_err());
     assert_eq!(read(&exe), "old exe");
     assert_eq!(read(&d.path().join("README.txt")), "old readme");
     assert!(!d.path().join(format!("{bin}.osu-rs-old")).exists());
@@ -130,12 +130,12 @@ fn names_that_climb_out_of_the_folder_are_skipped() {
     fs::write(&exe, "old").unwrap();
     let zip = d.path().join("p.zip");
     make_zip(&zip, &[(bin, b"new", 0o644), ("../evil.txt", b"x", 0o644)]);
-    swap_portable_file(fs::File::open(&zip).unwrap(), &exe).unwrap();
+    swap_flat_zip(fs::File::open(&zip).unwrap(), &exe).unwrap();
     assert_eq!(read(&exe), "new");
     assert!(!d.path().join("evil.txt").exists());
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 #[test]
 fn an_exe_name_in_any_case_replaces_the_running_one() {
     let d = tempfile::tempdir().unwrap();
@@ -143,11 +143,11 @@ fn an_exe_name_in_any_case_replaces_the_running_one() {
     fs::write(&exe, "old").unwrap();
     let zip = d.path().join("p.zip");
     make_zip(&zip, &[("OSU-RS.EXE", b"new", 0o644)]);
-    swap_portable_file(fs::File::open(&zip).unwrap(), &exe).unwrap();
+    swap_flat_zip(fs::File::open(&zip).unwrap(), &exe).unwrap();
     assert_eq!(read(&exe), "new");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn the_linux_zip_swap_replaces_the_binary_keeps_its_mode_and_leaves_other_files() {
     let d = tempfile::tempdir().unwrap();
@@ -160,7 +160,7 @@ fn the_linux_zip_swap_replaces_the_binary_keeps_its_mode_and_leaves_other_files(
     let zip = d.path().join("osu-rs-linux.zip");
     make_zip(&zip, &[("osu-rs", b"new binary", 0o755), ("README.txt", b"new readme", 0o644), ("LICENSES/b.txt", b"new b", 0o644)]);
 
-    swap_portable_file(fs::File::open(&zip).unwrap(), &app.join("osu-rs")).unwrap();
+    swap_flat_zip(fs::File::open(&zip).unwrap(), &app.join("osu-rs")).unwrap();
 
     assert_eq!(read(&app.join("osu-rs")), "new binary");
     assert_eq!(read(&app.join("README.txt")), "new readme");
@@ -178,7 +178,7 @@ fn the_linux_zip_swap_replaces_the_binary_keeps_its_mode_and_leaves_other_files(
     assert_eq!(read(&app.join("osu-rs")), "new binary");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_linux_zip_without_the_exact_binary_changes_nothing() {
     let d = tempfile::tempdir().unwrap();
@@ -187,11 +187,11 @@ fn a_linux_zip_without_the_exact_binary_changes_nothing() {
     let zip = d.path().join("p.zip");
     // `OSU-RS` and `osu-rs.exe` are not the Linux binary name
     make_zip(&zip, &[("OSU-RS", b"new", 0o755), ("osu-rs.exe", b"windows", 0o755)]);
-    assert!(matches!(swap_portable_file(fs::File::open(&zip).unwrap(), &exe), Err(InstallError::NoBinary)));
+    assert!(matches!(swap_flat_zip(fs::File::open(&zip).unwrap(), &exe), Err(InstallError::NoBinary)));
     assert_eq!(read(&exe), "old");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn linux_names_with_a_dotdot_component_are_skipped_not_normalised() {
     let d = tempfile::tempdir().unwrap();
@@ -201,13 +201,13 @@ fn linux_names_with_a_dotdot_component_are_skipped_not_normalised() {
     fs::write(&exe, "old").unwrap();
     let zip = d.path().join("p.zip");
     make_zip(&zip, &[("osu-rs", b"new", 0o755), ("a/../evil.txt", b"x", 0o644)]);
-    swap_portable_file(fs::File::open(&zip).unwrap(), &exe).unwrap();
+    swap_flat_zip(fs::File::open(&zip).unwrap(), &exe).unwrap();
     assert_eq!(read(&exe), "new");
     assert!(!app.join("evil.txt").exists(), "`a/../evil.txt` was not normalised to `evil.txt`");
     assert!(!app.join("a").exists());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_swap_through_a_symlinked_folder_is_refused() {
     let d = tempfile::tempdir().unwrap();
@@ -220,13 +220,13 @@ fn a_swap_through_a_symlinked_folder_is_refused() {
     fs::write(&exe, "old").unwrap();
     let zip = d.path().join("p.zip");
     make_zip(&zip, &[("osu-rs", b"new", 0o755), ("LICENSES/b.txt", b"x", 0o644)]);
-    assert!(swap_portable_file(fs::File::open(&zip).unwrap(), &exe).is_err());
+    assert!(swap_flat_zip(fs::File::open(&zip).unwrap(), &exe).is_err());
     assert_eq!(read(&exe), "old");
     assert!(!outside.join("b.txt").exists(), "nothing was written through the symlink");
     assert!(!app.join("osu-rs.osu-rs-new").exists(), "the staged binary was cleaned up");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_swap_into_a_symlinked_install_folder_is_refused() {
     let d = tempfile::tempdir().unwrap();
@@ -237,11 +237,11 @@ fn a_swap_into_a_symlinked_install_folder_is_refused() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let zip = d.path().join("p.zip");
     make_zip(&zip, &[("osu-rs", b"new", 0o755)]);
-    assert!(swap_portable_file(fs::File::open(&zip).unwrap(), &link.join("osu-rs")).is_err());
+    assert!(swap_flat_zip(fs::File::open(&zip).unwrap(), &link.join("osu-rs")).is_err());
     assert_eq!(read(&real.join("osu-rs")), "old");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_symlink_entry_is_not_extracted() {
     let d = tempfile::tempdir().unwrap();
@@ -256,7 +256,7 @@ fn a_symlink_entry_is_not_extracted() {
         w.add_symlink("evil-link", "osu-rs", opts).unwrap();
         w.finish().unwrap();
     }
-    swap_portable_file(fs::File::open(&zip).unwrap(), &exe).unwrap();
+    swap_flat_zip(fs::File::open(&zip).unwrap(), &exe).unwrap();
     assert_eq!(read(&exe), "new");
     assert!(!d.path().join("evil-link").exists());
 }

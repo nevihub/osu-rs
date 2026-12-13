@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 mod rounded;
 mod startup;
+use startup::{Trace, pick_present_mode, ui_pipeline_thread};
 
 // Metal needs one more drawable than the requested queue depth. A third drawable
 // reduces nextDrawable stalls at high FPS. Keep the shorter queue for VSync.
@@ -358,48 +359,6 @@ fn note_fill(stats: &mut FrameStats, px: f32, target_px: f32, what: &str, set: u
             println!("fill: big {what} set {set} {:.0}% of the target, alpha {alpha:.2}", 100.0 * px / target_px);
         }
     }
-}
-
-/// Phase timer for start-up: prints `render-init: <phase> <ms>` lines when `OSU_RENDER_TRACE` is set.
-struct Trace(Option<Instant>);
-
-impl Trace {
-    fn new() -> Self {
-        Trace(std::env::var_os("OSU_RENDER_TRACE").map(|_| Instant::now()))
-    }
-    fn lap(&mut self, phase: &str) {
-        if let Some(t) = self.0.as_mut() {
-            println!("render-init: {phase} {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
-            *t = Instant::now();
-        }
-    }
-}
-
-
-fn pick_present_mode(pref: PresentPreference, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
-    use wgpu::PresentMode::*;
-    let chain: &[wgpu::PresentMode] = match pref {
-        PresentPreference::LowestLatency | PresentPreference::Immediate => &[Immediate, Mailbox, Fifo],
-        PresentPreference::Mailbox => &[Mailbox, Fifo],
-        PresentPreference::Vsync => &[Fifo],
-    };
-    chain.iter().copied().find(|m| supported.contains(m)).unwrap_or(Fifo)
-}
-
-/// The retry's present mode: Fifo when listed, else the first listed (an unsupported mode can crash the driver).
-fn safe_present_mode(supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
-    if supported.contains(&wgpu::PresentMode::Fifo) {
-        wgpu::PresentMode::Fifo
-    } else {
-        supported.first().copied().unwrap_or(wgpu::PresentMode::Fifo)
-    }
-}
-
-/// UI pipelines on a helper thread at start-up, never on Vulkan (Intel's driver died before the first frame, T480s)
-/// and never on GL: its compiles hold wgpu's GL context lock, so the settings' first frame on a T14 waited forever
-/// on an Intel GL compile. On those backends the frame thread makes each pipeline on first use.
-fn ui_pipeline_thread(backend: wgpu::Backend, window: bool) -> bool {
-    window && backend != wgpu::Backend::Vulkan && backend != wgpu::Backend::Gl
 }
 
 fn depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::TextureView, Tracked) {
@@ -955,6 +914,15 @@ impl Renderer {
         Some(id)
     }
 
+    // A picture can be the very first UI resource. Reuse the worker's bind groups and
+    // pipelines even in that case, instead of starting a second synchronous compilation.
+    fn ensure_ui(&mut self) {
+        self.ui_gpu.get_or_insert_with(|| {
+            self.ui_pending.take().and_then(|rx| rx.recv().ok())
+                .unwrap_or_else(|| UiGpu::new(&self.device, self.format, &self.bgl))
+        });
+    }
+
     /// Makes the UI pipelines on first use and packs the registered UI pictures the scene draws that the atlas lacks,
     /// ahead of the first frame that draws them, avoiding cold-start mipmap and upload spikes during gameplay.
     pub fn prewarm_ui_images(&mut self, images: &[crate::UiImage]) {
@@ -963,13 +931,8 @@ impl Renderer {
         if images.is_empty() {
             return;
         }
-        if self.ui_gpu.is_none()
-            && let Some(h) = self.ui_pending.take()
-            && let Ok(g) = h.recv()
-        {
-            self.ui_gpu = Some(g);
-        }
-        let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
+        self.ensure_ui();
+        let ui = self.ui_gpu.as_mut().unwrap();
         let missing: Vec<crate::UiImage> = images.iter().copied().filter(|img| self.builder.ui_rects.get(img.0 as usize).is_none_or(Option::is_none)).collect();
         if !missing.is_empty() {
             ui.presize_images(&self.device, &missing); // the known batch grows each page straight to its final window
@@ -1012,13 +975,8 @@ impl Renderer {
     }
 
     fn prepare_ui(&mut self, scene: &Scene) {
-        if self.ui_gpu.is_none()
-            && let Some(h) = self.ui_pending.take()
-            && let Ok(g) = h.recv()
-        {
-            self.ui_gpu = Some(g);
-        }
-        let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
+        self.ensure_ui();
+        let ui = self.ui_gpu.as_mut().unwrap();
         for &h in &scene.ui.used {
             if self.builder.ui_rects.get(h as usize).is_none_or(Option::is_none) {
                 ui.upload_image(&self.device, &self.queue, &mut self.builder.ui_rects, h);
@@ -1048,7 +1006,6 @@ impl Renderer {
         if width == 0 || height == 0 || width > max || height > max || rgba.len() != (width as usize) * (height as usize) * 4 {
             return None;
         }
-        let ui = self.ui_gpu.get_or_insert_with(|| UiGpu::new(&self.device, self.format, &self.bgl));
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("osu-render picture"),
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -1059,27 +1016,28 @@ impl Renderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let group = ui.view_group(&self.device, &view);
-        let pic = PictureGpu { _mem: Tracked::new(Kind::Pictures, texture_bytes(width, height, 4, 1)), texture, size: [width, height], group, _view: view };
-        let index = match self.pictures.iter().position(Option::is_none) {
-            Some(i) => {
-                self.pictures[i] = Some(pic);
-                i
-            }
-            None => {
-                self.pictures.push(Some(pic));
-                self.pictures.len() - 1
-            }
-        };
-        if self.builder.picture_versions.len() <= index {
-            self.builder.picture_versions.resize(index + 1, 0);
-        }
-        // a new version, so that a cached container that drew the picture of a removed id draws this one
-        self.builder.picture_versions[index] = self.builder.picture_versions[index].wrapping_add(1);
+        let index = self.insert_picture(texture, [width, height]);
         let id = crate::PictureId(index as u32);
         self.write_picture(id, rgba);
         Some(id)
+    }
+
+    fn insert_picture(&mut self, texture: wgpu::Texture, size: [u32; 2]) -> usize {
+        self.ensure_ui();
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let group = self.ui_gpu.as_ref().unwrap().view_group(&self.device, &view);
+        let mem = Tracked::new(Kind::Pictures, texture_bytes(size[0], size[1], 4, 1));
+        let pic = PictureGpu { _mem: mem, texture, size, group, _view: view };
+        let index = self.pictures.iter().position(Option::is_none).unwrap_or(self.pictures.len());
+        if index == self.pictures.len() {
+            self.pictures.push(None);
+            self.builder.picture_versions.push(0);
+        }
+        self.pictures[index] = Some(pic);
+        // A container cached with a previous occupant of this slot must redraw.
+        let version = &mut self.builder.picture_versions[index];
+        *version = version.wrapping_add(1);
+        index
     }
 
     /// Replaces the pixels of a picture with ones of the same size. Returns false for an id that is gone or another size.
@@ -2454,21 +2412,21 @@ mod timer_tests {
             eprintln!("adapter {} has no TIMESTAMP_QUERY: nothing to check", r.adapter_name());
             return;
         }
-        // Render until a sound result is picked up: Metal sometimes resolves a frame's end sample stale
-        // (see `GpuTimer::collect`), and that frame is dropped rather than reported, the next ones are not.
-        // The scene draws (an empty pass gets no end-of-fragment sample on Metal at all).
+        // Metal needs real fragment work and resolves each sample in the following submission.
         let mut scene = Scene::new();
         for i in 0..30 {
             scene.disc([((i % 8) * 8) as f32, ((i / 8) * 8) as f32], 6.0, [1.0, 0.5, 0.2, 0.8], [0.2, 0.5, 1.0, 0.8], Blend::Alpha);
         }
         let device = r.device.clone();
         let mut first = None;
-        for _ in 0..30 {
+        for frame in 0..30 {
             r.render(&scene).unwrap();
             r.wait_idle();
-            let timer = r.gpu_timer.as_mut().expect("timer");
-            if let Some(got) = timer.collect(&device) {
-                first = Some(got);
+            first = r.gpu_timer.as_mut().unwrap().collect(&device);
+            if frame == 0 && cfg!(target_os = "macos") {
+                assert!(first.is_none(), "never resolve Metal's end sample in the pass's own submission");
+            }
+            if first.is_some() {
                 break;
             }
         }

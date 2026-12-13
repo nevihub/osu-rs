@@ -46,7 +46,7 @@ fn sha(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// The asset this host platform's installed copy downloads (the setup on Windows, the Linux zip on Linux).
+/// The asset this host platform's installed copy downloads.
 fn asset() -> &'static str {
     InstallKind::Installed.asset_name()
 }
@@ -197,12 +197,12 @@ fn a_cancel_stops_the_download() {
 #[test]
 fn a_portable_copy_downloads_the_asset_for_this_platform() {
     // a release carrying every platform's asset: the download is the portable asset of the host
-    // (osu-rs-portable.zip on Windows, osu-rs-linux.zip on Linux), whichever kind an installed copy would take
     let digest = sha(FILE);
     let all = format!(
         r#"[{{"tag_name":"2026.1208.0-beta","prerelease":true,"assets":[
             {{"name":"osu-rs-setup.exe","size":{size},"browser_download_url":"https://example.invalid/setup","digest":"sha256:{digest}"}},
             {{"name":"osu-rs-portable.zip","size":{size},"browser_download_url":"https://example.invalid/zip","digest":"sha256:{digest}"}},
+            {{"name":"osu-rs-macos.zip","size":{size},"browser_download_url":"https://example.invalid/macos-zip","digest":"sha256:{digest}"}},
             {{"name":"osu-rs-linux.zip","size":{size},"browser_download_url":"https://example.invalid/linux-zip","digest":"sha256:{digest}"}}]}}]"#,
         size = FILE.len()
     );

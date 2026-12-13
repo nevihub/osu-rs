@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Instant;
-use winit::event::{ElementState, MouseButton as WinMouseButton, WindowEvent};
+use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 pub struct LazerListing {
@@ -518,15 +518,6 @@ pub fn play_samples(engine: &osu_audio::AudioEngine) {
     });
 }
 
-fn ui_button(b: WinMouseButton) -> Option<MouseButton> {
-    match b {
-        WinMouseButton::Left => Some(MouseButton::Left),
-        WinMouseButton::Right => Some(MouseButton::Right),
-        WinMouseButton::Middle => Some(MouseButton::Middle),
-        _ => None,
-    }
-}
-
 /// The window's events while the listing is open: it takes every pointer and key event (Ctrl+O, Ctrl+F11 and Ctrl+B excepted).
 /// Returns true when the event is used up.
 pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
@@ -549,7 +540,7 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
                 false
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                if let Some(b) = ui_button(*button) {
+                if let Some(b) = crate::input_modes::ui_button(*button) {
                     l.mouse_button(b, *state == ElementState::Pressed);
                 }
                 true

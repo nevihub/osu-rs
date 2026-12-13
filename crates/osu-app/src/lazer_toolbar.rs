@@ -23,7 +23,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
-use winit::event::{ElementState, MouseButton as WinMouseButton, WindowEvent};
+use winit::event::{ElementState, WindowEvent};
 
 /// `SettingsPanel.WIDTH` (the panel plus its sidebar): the screens move by 5 % of it.
 const SETTINGS_WIDTH: f32 = 570.0;
@@ -314,12 +314,7 @@ pub fn route(event: &WindowEvent) -> bool {
                 false
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let b = match button {
-                    WinMouseButton::Left => MouseButton::Left,
-                    WinMouseButton::Right => MouseButton::Right,
-                    WinMouseButton::Middle => MouseButton::Middle,
-                    _ => return false,
-                };
+                let Some(b) = crate::input_modes::ui_button(*button) else { return false };
                 let down = *state == ElementState::Pressed;
                 // a release is always passed on (a press that began on the bar ends on it); only presses over the bar are used up
                 let over = t.toolbar.contains(&t.tree, v2(pointer[0], pointer[1]));

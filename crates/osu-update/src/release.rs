@@ -19,20 +19,26 @@ pub const SETUP_ASSET: &str = "osu-rs-setup.exe";
 pub const PORTABLE_ASSET: &str = "osu-rs-portable.zip";
 /// The asset a Linux copy downloads (there is no Linux installer; every Linux copy is the portable zip).
 pub const LINUX_ASSET: &str = "osu-rs-linux.zip";
+/// A signed macOS application bundle, replaced as one unit.
+pub const MACOS_ASSET: &str = "osu-rs-macos.zip";
 
 /// Which shipped build an asset is picked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Windows,
     Linux,
+    MacOs,
 }
 
 impl Platform {
-    /// The platform this build runs on. Only the Windows and Linux builds ship.
-    ///
-    /// shortcut: any other platform is treated as Windows. Upgrade when a third build ships.
     pub fn host() -> Platform {
-        if cfg!(target_os = "linux") { Platform::Linux } else { Platform::Windows }
+        if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else if cfg!(target_os = "linux") {
+            Platform::Linux
+        } else {
+            Platform::Windows
+        }
     }
 }
 
@@ -53,8 +59,7 @@ pub enum InstallKind {
 }
 
 impl InstallKind {
-    /// The asset a copy of this kind on `platform` downloads. Windows is unchanged (the setup for an installed
-    /// copy, the portable zip otherwise); Linux has no installer, so both kinds take the Linux zip.
+    /// Only Windows has an installer. Other systems always take their native zip.
     pub fn asset_name_on(self, platform: Platform) -> &'static str {
         match platform {
             Platform::Windows => match self {
@@ -62,6 +67,7 @@ impl InstallKind {
                 InstallKind::Portable => PORTABLE_ASSET,
             },
             Platform::Linux => LINUX_ASSET,
+            Platform::MacOs => MACOS_ASSET,
         }
     }
 
@@ -359,10 +365,14 @@ fn inline_plain(s: &str) -> String {
 /// shortcut: never a downgrade. lazer allows one (`AllowVersionDowngrade`) when the release stream is switched to a lower one;
 /// osu-rs only moves forward. Upgrade when there is a stable release to go back to.
 pub fn pick_update(current: &Version, stream: Stream, releases: &[Release], kind: InstallKind) -> Option<Update> {
+    // Release archives are architecture-specific. Never offer an incompatible binary to a local build.
+    if !cfg!(any(all(target_os = "macos", target_arch = "aarch64"), all(any(windows, target_os = "linux"), target_arch = "x86_64"))) {
+        return None;
+    }
     pick_update_on(current, stream, releases, kind, Platform::host())
 }
 
-/// [`pick_update`] for a named platform instead of the host's, so both platforms' choices are testable anywhere.
+/// [`pick_update`] for a named platform instead of the host's, so all platforms' choices are testable anywhere.
 pub fn pick_update_on(current: &Version, stream: Stream, releases: &[Release], kind: InstallKind, platform: Platform) -> Option<Update> {
     releases
         .iter()
@@ -440,6 +450,24 @@ mod tests {
         assert!(pick_update_on(&cur("2026.1206.1-beta"), Stream::Beta, &linux_only, InstallKind::Portable, Platform::Windows).is_none());
         assert!(pick_update_on(&cur("2026.1206.1-beta"), Stream::Beta, &linux_only, InstallKind::Installed, Platform::Windows).is_none());
         assert!(pick_update_on(&cur("2026.1206.1-beta"), Stream::Release, &r, InstallKind::Portable, Platform::Linux).is_none(), "betas are not on the release stream");
+    }
+
+    #[test]
+    fn macos_requires_its_own_bundle_even_when_the_other_archives_are_available() {
+        let mut r = parse_releases(&json()).unwrap();
+        let v = cur("2026.1206.1-beta");
+        assert!(pick_update_on(&v, Stream::Beta, &r, InstallKind::Portable, Platform::MacOs).is_none());
+        let mut asset = r[0].assets[2].clone();
+        asset.name = MACOS_ASSET.into();
+        asset.url = "https://x/zip-macos".into();
+        r[0].assets.push(asset);
+        for kind in [InstallKind::Portable, InstallKind::Installed] {
+            let update = pick_update_on(&v, Stream::Beta, &r, kind, Platform::MacOs).unwrap();
+            assert_eq!(update.asset.url, "https://x/zip-macos");
+            assert_eq!(update.asset.sha256.as_deref(), Some(HEX));
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(Platform::host(), Platform::MacOs);
     }
 
     #[test]

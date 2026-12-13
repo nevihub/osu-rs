@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Speed budgets: times and memory of the hot paths against `speed-budgets.json`. Run it through `speed-budget.sh`.
 
-    python tools/check/speed_budget.py                 # runs each measure RUNS times (default 3), takes the minimum
-    python tools/check/speed_budget.py --runs 10 --calibrate    # prints min / median / max per measure, no verdict
-    python tools/check/speed_budget.py --only renderer,memory   # a group: playfield, scroll, pp, renderer, memory
-    python tools/check/speed_budget.py --skip-build
+    python3 tools/check/speed_budget.py                 # runs each measure RUNS times (default 3), takes the minimum
+    python3 tools/check/speed_budget.py --runs 10 --calibrate    # prints min / median / max per measure, no verdict
+    python3 tools/check/speed_budget.py --only renderer,memory   # a group: playfield, scroll, pp, renderer, memory
+    python3 tools/check/speed_budget.py --skip-build
 
 Each measure is the minimum over the runs (noise only adds time), compared with its budget; one over budget exits 1.
-Windows only (the memory numbers come from the OS peak counters, see `tools/bench/memrun.py`).
+Cross-platform except the memory group: its numbers come from the Windows peak working-set/private counters
+(see `tools/bench/memrun.py`), so on a non-Windows host that group is reported as unsupported and not run --
+never as run (there is no PresentMon measure in this script). Asking for `--only memory` where it cannot run
+exits 1, because then nothing ran; in a full run the unsupported group is named in the final line instead.
 """
 import argparse
 import json
@@ -19,19 +22,33 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# memrun is imported lazily, inside group_memory: it loads the Windows psapi DLL at import time, so importing
+# it here would kill every group on a non-Windows host before anything ran.
 sys.path.insert(0, str(ROOT / "tools" / "bench"))
-import memrun  # noqa: E402
 
 PROFILE = os.environ.get("SPEED_BUDGET_PROFILE", "fasttest")
+_WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]|^\\\\")
+
+
+def sane_metadata_target(path, *, is_windows):
+    """A target_directory from cargo metadata, made safe for this host: on Windows it is kept as cargo
+    resolved it (`.cargo/config.toml` sets a folder on V:); elsewhere a Windows drive path from that same
+    config is not a usable folder, so fall back to this checkout's own `target/`."""
+    if is_windows or not (_WINDOWS_PATH.match(path) or re.search(r"/[A-Za-z]:/", path)):
+        p = Path(path)
+        return p if p.is_absolute() else ROOT / p
+    return ROOT / "target"
+
+
 def _target_dir():
-    """Where cargo builds: CARGO_TARGET_DIR, else what cargo itself resolves (`.cargo/config.toml` sets a folder on V:)."""
+    """Where cargo builds: CARGO_TARGET_DIR when set (respected as given), else what cargo itself resolves."""
     if os.environ.get("CARGO_TARGET_DIR"):
         return Path(os.environ["CARGO_TARGET_DIR"])
     r = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT, capture_output=True, text=True,
                        encoding="utf8", errors="replace")
     if r.returncode != 0:
         sys.exit(f"cargo metadata failed: {r.stderr.strip()[:300]}")
-    return Path(json.loads(r.stdout)["target_directory"])
+    return sane_metadata_target(json.loads(r.stdout)["target_directory"], is_windows=os.name == "nt")
 
 
 TARGET = _target_dir()
@@ -42,7 +59,8 @@ MAPS = ROOT / "reference" / "maps"
 
 def cargo(*args, capture=False):
     cmd = ["cargo", args[0], "--profile", PROFILE, *args[1:]]
-    return subprocess.run(cmd, cwd=ROOT, capture_output=capture, text=True, encoding="utf8", errors="replace")
+    return subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, CARGO_TARGET_DIR=str(TARGET)),
+                          capture_output=capture, text=True, encoding="utf8", errors="replace")
 
 
 def test_lines(package, test, filter_, tag="BUDGET"):
@@ -100,14 +118,32 @@ def group_renderer():
             env = app_env({"screen_scaling": scaling}, tmp, True)
             r = subprocess.run([str(exe), *app_args(tmp)], capture_output=True, text=True, env=env)
             m = re.search(r"median paint\+render\+idle ([0-9.]+) ms, median render cpu ([0-9.]+) ms", r.stdout)
-            if not m:
-                raise SystemExit("osu-app printed no bench line: " + r.stdout[-500:] + r.stderr[-500:])
+            if r.returncode or not m:
+                raise SystemExit(f"osu-app renderer probe failed (exit {r.returncode}): " + r.stdout[-500:] + r.stderr[-500:])
             out[f"frame_{label}_total_ms"] = float(m.group(1))
             out[f"frame_{label}_cpu_ms"] = float(m.group(2))
     return out
 
 
+def unsupported_reason(group, platform=None):
+    """Why `group` cannot run on this platform, or None when it can. Only memory is platform-bound: its
+    peak working-set/private numbers are Windows OS counters (tools/bench/memrun.py); no PresentMon
+    measure exists in this script, so nothing here is silently dressed up as one."""
+    if group == "memory" and (platform or os.name) != "nt":
+        return "memory is unsupported on this platform: peak working-set/private counters are Windows-only (tools/bench/memrun.py)"
+    return None
+
+
+def runnable_groups(groups, platform=None):
+    return [g for g in groups if unsupported_reason(g, platform) is None]
+
+
 def group_memory():
+    reason = unsupported_reason("memory")
+    if reason:
+        raise SystemExit(reason + "; memory not run")
+    import memrun  # noqa: PLC0415 -- lazy: memrun loads psapi at import, Windows only
+
     exe = BIN / f"osu-app{EXE}"
     with tempfile.TemporaryDirectory() as tmp:
         env = app_env({}, tmp, True)
@@ -147,13 +183,26 @@ def main():
     ap.add_argument("--skip-build", action="store_true")
     ap.add_argument("--budgets", default=str(Path(__file__).with_name("speed-budgets.json")))
     a = ap.parse_args()
+    if a.runs < 1:
+        ap.error("--runs must be positive")
     budgets = json.loads(Path(a.budgets).read_text(encoding="utf8"))
-    groups = a.only.split(",")
+    groups = [g for g in a.only.split(",") if g]
+    unknown = [g for g in groups if g not in GROUPS]
+    if unknown:
+        ap.error(f"unknown group(s): {', '.join(unknown)} (known: {', '.join(GROUPS)})")
+    unsupported = {g: unsupported_reason(g) for g in groups}
+    unsupported = {g: why for g, why in unsupported.items() if why}
+    selected = runnable_groups(groups)
+    for g, why in unsupported.items():
+        print(f"note: {why}; {g} not run", file=sys.stderr)
+    if not selected:
+        print("no runnable measures: every selected group is unsupported on this platform; nothing was run")
+        return 1
     if not a.skip_build:
         build()
     runs = {}
     for i in range(a.runs):
-        for g in groups:
+        for g in selected:
             for k, v in GROUPS[g]().items():
                 runs.setdefault(k, []).append(v)
         print(f"run {i + 1}/{a.runs} done", file=sys.stderr)
@@ -172,10 +221,20 @@ def main():
         bad += not ok
         print(f"{k:34} {min(v):10.3f} {b['budget']:10.3f}  {b['unit']:4}  {'ok' if ok else 'OVER BUDGET'}")
     for k in budgets:
-        if k not in runs and any(k in GROUP_KEYS.get(g, ()) for g in groups):
+        if k not in runs and any(k in GROUP_KEYS.get(g, ()) for g in groups if g not in unsupported):
             print(f"{k:34} {'missing':>10}  the measure did not run")
             bad += 1
-    print("all within budget" if not bad else f"{bad} measure(s) over budget or without one")
+    if unsupported:
+        for g in unsupported:
+            keys = GROUP_KEYS.get(g, ())
+            print(f"{g:34} {'unsupported':>10}  {'/'.join(keys)}: Windows-only measures, not run on this platform")
+    tail = f" ({', '.join(unsupported)} unsupported on this platform, not run)" if unsupported else ""
+    if bad:
+        print(f"{bad} measure(s) over budget or without one{tail}")
+    elif unsupported:
+        print(f"all runnable measures within budget{tail}")
+    else:
+        print("all within budget")
     return 1 if bad else 0
 
 

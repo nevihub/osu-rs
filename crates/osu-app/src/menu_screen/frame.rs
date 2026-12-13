@@ -246,7 +246,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         } else {
             self.list.menu.draw_backdrop = true;
             self.list.menu.build(&mut self.scene, w, h);
-            self.images.pump_host(&mut self.list.menu, host);
+            self.images.pump(&mut self.list.menu, host);
         }
         fl!("build the scene");
         if lazer_on && !flow_on {
@@ -373,13 +373,7 @@ impl<'r, 's> MenuApp<'r, 's> {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } if self.flow_active() => {
-                let b = match button {
-                    MouseButton::Left => Some(osu_ui::MouseButton::Left),
-                    MouseButton::Right => Some(osu_ui::MouseButton::Right),
-                    MouseButton::Middle => Some(osu_ui::MouseButton::Middle),
-                    _ => None,
-                };
-                if let Some(b) = b {
+                if let Some(b) = crate::input_modes::ui_button(button) {
                     let down = state == ElementState::Pressed;
                     if let Some(run) = self.flow.loader.as_mut() {
                         run.mouse_button(b, down);
@@ -409,12 +403,7 @@ impl<'r, 's> MenuApp<'r, 's> {
                 self.stable_main_key(&event);
             }
             WindowEvent::MouseInput { state, button, .. } if self.main_active() => {
-                let b = match button {
-                    MouseButton::Left => Some(osu_ui::MouseButton::Left),
-                    MouseButton::Right => Some(osu_ui::MouseButton::Right),
-                    MouseButton::Middle => Some(osu_ui::MouseButton::Middle),
-                    _ => None,
-                };
+                let b = crate::input_modes::ui_button(button);
                 if let (Some(b), true) = (b, self.main_idle())
                     && let Some(m) = self.lazer_menu.as_mut()
                 {
@@ -443,13 +432,7 @@ impl<'r, 's> MenuApp<'r, 's> {
                         self.dispatch(Event::Click { x: self.cursor[0], y: self.cursor[1] });
                     }
                 } else if let Some(l) = self.lazer.as_mut() {
-                    let b = match button {
-                        MouseButton::Left => Some(osu_ui::MouseButton::Left),
-                        MouseButton::Right => Some(osu_ui::MouseButton::Right),
-                        MouseButton::Middle => Some(osu_ui::MouseButton::Middle),
-                        _ => None,
-                    };
-                    if let Some(b) = b {
+                    if let Some(b) = crate::input_modes::ui_button(button) {
                         l.host.mouse_button(b, down);
                     }
                 } else if down && button == MouseButton::Left {
