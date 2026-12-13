@@ -72,6 +72,11 @@ pub struct PlayMode {
     spin: Vec<f32>,
     /// What the spinner's displays need from its updates (lazer: `SpinnerSpmCalculator`, `completedFullSpins`).
     spinner_state: Vec<SpinnerState>,
+    /// Objects whose per-object state above may be non-default since the last `clear`, each at most once
+    /// (kept in sync with `touch_flags`): `clear` resets only these, so a short practice loop does not pay
+    /// for the whole map. Every writer of the per-object state marks its object first (see `mark_touched`).
+    touched: Vec<u32>,
+    touch_flags: Vec<bool>,
     /// Slider and spinner indices, ascending by start time.
     sliders: Vec<u32>,
     spinners: Vec<u32>,
@@ -89,6 +94,8 @@ pub struct PlayMode {
     paused: bool,
     last_time: f64,
     end_time: f64,
+    /// The earliest object start time, computed once: the results' span reads it on every snapshot.
+    first_start: f64,
     // Timing error statistics over the hits that have one (circles and slider heads that were hit).
     err_count: u32,
     err_sum: f64,
@@ -146,6 +153,20 @@ struct SectionAcc {
     err_count: u32,
     mean: f64,
     sum_squares: f64,
+}
+
+/// Records object `i` in `touched` (once, via `flags`) for the next `clear`: the caller is about to write
+/// per-object state of `i`, and `clear` resets exactly the recorded objects. Taking the two fields rather
+/// than `&mut PlayMode` lets callers mark while another field (the map, the judge) is borrowed.
+/// Invariant: an object whose per-object state is non-default is always recorded, so untouched objects
+/// still hold the defaults `PlayMode::new` gave them and `clear` need not visit them.
+fn mark_touched(touched: &mut Vec<u32>, flags: &mut [bool], i: usize) {
+    if let Some(f) = flags.get_mut(i)
+        && !*f
+    {
+        *f = true;
+        touched.push(i as u32);
+    }
 }
 
 fn mark_of(r: HitResult) -> Mark {
@@ -232,6 +253,7 @@ impl PlayMode {
             }
         }
         let end_time = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max);
+        let first_start = map.objects.iter().map(|o| o.start_time).fold(f64::INFINITY, f64::min);
         // one judgement per object plus one per nested part of each slider
         let judgements = n + parts.iter().map(Vec::len).sum::<usize>();
         Self {
@@ -247,6 +269,8 @@ impl PlayMode {
             seen_tracking: vec![false; n],
             spin: vec![0.0; n],
             spinner_state: vec![SpinnerState::default(); n],
+            touched: Vec::with_capacity(n),
+            touch_flags: vec![false; n],
             sliders,
             spinners,
             longest_slider,
@@ -260,6 +284,7 @@ impl PlayMode {
             paused: false,
             last_time: f64::NEG_INFINITY,
             end_time,
+            first_start,
             err_count: 0,
             err_sum: 0.0,
             err_series: Vec::with_capacity(n),
@@ -303,15 +328,23 @@ impl PlayMode {
 
     /// Everything recorded about results is forgotten.
     fn clear(&mut self) {
-        self.heads.iter_mut().for_each(|h| *h = None);
-        self.slider_results.iter_mut().for_each(|h| *h = None);
-        self.shakes.iter_mut().for_each(|h| *h = None);
-        self.parts.iter_mut().for_each(|p| p.iter_mut().for_each(|r| *r = None));
-        self.follow.iter_mut().for_each(Vec::clear);
-        self.tracked.iter_mut().for_each(|t| *t = false);
-        self.seen_tracking.iter_mut().for_each(|t| *t = false);
-        self.spin.iter_mut().for_each(|s| *s = 0.0);
-        self.spinner_state.iter_mut().for_each(SpinnerState::reset);
+        // Only objects touched since the last clear can hold non-default per-object state (see
+        // `mark_touched`), so a short practice loop resets the handful of objects it played, not the
+        // whole map. The aggregate state below is scalars and whole-play lists, cleared as before.
+        for k in 0..self.touched.len() {
+            let i = self.touched[k] as usize;
+            self.heads[i] = None;
+            self.slider_results[i] = None;
+            self.shakes[i] = None;
+            self.parts[i].iter_mut().for_each(|r| *r = None);
+            self.follow[i].clear();
+            self.tracked[i] = false;
+            self.seen_tracking[i] = false;
+            self.spin[i] = 0.0;
+            self.spinner_state[i].reset();
+            self.touch_flags[i] = false;
+        }
+        self.touched.clear();
         self.marks.clear();
         self.sound_out.clear();
         self.muted_beat_time = None;
@@ -384,6 +417,7 @@ impl PlayMode {
         // lazer: DrawableHitCircle.CheckForResult: a click the hit policy answered with `ClickAction.Shake` shakes the circle, or the
         // slider of a head; the shake begins at the click.
         for &(i, _) in self.judge.shakes() {
+            mark_touched(&mut self.touched, &mut self.touch_flags, i);
             self.shakes[i] = Some(time);
         }
         let mut raised = std::mem::take(&mut self.raised);
@@ -417,6 +451,7 @@ impl PlayMode {
         if j.nested != Some(NestedKind::SpinnerTick) || !j.result.is_hit() {
             return;
         }
+        mark_touched(&mut self.touched, &mut self.touch_flags, j.index);
         let now = j.time + j.time_offset;
         let o = &self.map.objects[j.index];
         let st = &mut self.spinner_state[j.index];
@@ -432,6 +467,7 @@ impl PlayMode {
 
     /// Records one judgement the judge raised.
     fn apply(&mut self, j: &Judgement) {
+        mark_touched(&mut self.touched, &mut self.touch_flags, j.index);
         let map = Arc::clone(&self.map);
         let o = &map.objects[j.index];
         match (&o.kind, j.nested) {
@@ -576,6 +612,7 @@ impl PlayMode {
             if objs[i].start_time - objs[i].time_preempt > time {
                 continue;
             }
+            mark_touched(&mut self.touched, &mut self.touch_flags, i);
             // lazer: SliderInputManager.PostProcessHeadJudgement: a head hit in this pass's input updates the tracking at once, so
             // the slider's `Update` of this very pass already sees it.
             let manager = self.judge.slider_tracking(i).unwrap_or(false);
@@ -606,6 +643,7 @@ impl PlayMode {
         let lo = self.spinners.partition_point(|&i| objs[i as usize].start_time < time - self.longest_spinner - 500.0);
         for &i in &self.spinners[lo..hi.max(lo)] {
             let i = i as usize;
+            mark_touched(&mut self.touched, &mut self.touch_flags, i);
             let on = self.judge.spinner_view(i).is_some_and(|v| v.spinning);
             self.spin[i] += (if on { 1.0 } else { 0.0 } - self.spin[i]) * k;
             if let Some(v) = self.judge.spinner_view(i) {
@@ -873,7 +911,6 @@ impl Judging for PlayMode {
         let s = self.judge.score();
         let n = f64::from(self.err_count);
         let (early_ms, late_ms) = crate::input::early_late(&self.err_series);
-        let first = self.map.objects.iter().map(|o| o.start_time).fold(f64::INFINITY, f64::min);
         let (great, ok, meh, miss) = (s.count(HitResult::Great), s.count(HitResult::Ok), s.count(HitResult::Meh), s.count(HitResult::Miss));
         let (tick_hit, tick_miss) = (s.count(HitResult::LargeTickHit), s.count(HitResult::LargeTickMiss));
         // lazer: SliderTailCircle.CreateJudgement: a Classic play (`NoSliderHeadAccuracy` on) judges its
@@ -913,7 +950,7 @@ impl Judging for PlayMode {
             hit_events: osu_judge::hit_events(&self.map, &self.played).into(),
             early_ms,
             late_ms,
-            span_ms: (if first.is_finite() { first } else { 0.0 }, self.end_time),
+            span_ms: (if self.first_start.is_finite() { self.first_start } else { 0.0 }, self.end_time),
         })
     }
 }
@@ -987,5 +1024,172 @@ mod tests {
         let results: Vec<String> = play.played.iter().map(|j| format!("{:?}/{:?}", j.nested, j.result)).collect();
         let sm = play.snapshot().expect("the play's numbers");
         assert_eq!((sm.tail_hit, sm.tail_miss), (1, 1), "one classic tail hit, one missed; judgements: {results:?}");
+    }
+
+    /// A map of `n` circles 500 ms apart on one spot, Relax on (as in `stall_suppresses_old_hits_and_keeps_judging`).
+    fn many_circles(n: usize) -> Arc<PlayableBeatmap> {
+        let mut mods = osu_core::Mods::none();
+        mods.assist.relax = true;
+        let mut text = String::from(
+            "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n",
+        );
+        for i in 0..n {
+            text.push_str(&format!("256,192,{},1,0\n", 1000 + (i as i64) * 500));
+        }
+        Arc::new(osu_core::load_playable(text.as_bytes(), &mods).unwrap())
+    }
+
+    /// `clear` (the seek/restart path) resets the objects the attempt touched and forgets the rest of the
+    /// attempt, and replaying the same inputs afterwards reproduces the same numbers: a short loop pays
+    /// for its objects, not for the map, without stale results, follow events or spinner state showing.
+    #[test]
+    fn seek_resets_touched_objects_and_replaying_reproduces_the_attempt() {
+        let mut mods = osu_core::Mods::none();
+        mods.assist.relax = true;
+        let map = Arc::new(osu_core::load_playable(
+            b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1040,1,0\n256,192,1080,1,0\n256,192,1250,1,0\n",
+            &mods,
+        ).unwrap());
+        let mut play = PlayMode::new(map);
+        let input = InputFrame { cursor: [256.0, 192.0], ..Default::default() };
+        play.feed(1000.0, &input);
+        play.feed(1300.0, &input);
+        assert_eq!(play.played.len(), 3, "all three circles judged");
+        let mut touched = play.touched.clone();
+        touched.sort_unstable();
+        assert_eq!(touched, [0, 1, 2], "exactly the judged objects are marked for the next clear");
+        assert!(play.result(0).is_some() && play.result(1).is_some() && play.result(2).is_some());
+        let before = play.snapshot().expect("the attempt's numbers");
+        let epoch = play.hud_epoch();
+
+        // Non-monotonic seek back, then the same seek again with nothing touched in between.
+        play.seek(900.0);
+        assert_ne!(play.hud_epoch(), epoch, "a seek still bumps the epoch the HUD/field rebuild on");
+        assert!(play.touched.is_empty() && play.touch_flags.iter().all(|f| !f), "the seek consumed the touched set");
+        assert!(play.marks.is_empty(), "the attempt's hit errors are forgotten");
+        assert!(play.result(0).is_none() && play.result(1).is_none() && play.result(2).is_none(), "no stale results after seeking back");
+        let epoch = play.hud_epoch();
+        play.seek(900.0);
+        assert_ne!(play.hud_epoch(), epoch, "an empty seek still bumps the epoch");
+        assert!(play.result(0).is_none(), "seeking again with nothing touched changes nothing");
+
+        // The same inputs after the seeks reproduce the attempt's judgements and numbers.
+        play.feed(1000.0, &input);
+        play.feed(1300.0, &input);
+        assert_eq!(play.played.len(), 3, "the circles are judged again after the seek");
+        let after = play.snapshot().expect("the replayed attempt's numbers");
+        assert_eq!(
+            (after.great, after.ok, after.meh, after.miss, after.total_score),
+            (before.great, before.ok, before.meh, before.miss, before.total_score),
+            "replaying after a seek reproduces the attempt"
+        );
+        assert_eq!(after.accuracy, before.accuracy);
+    }
+
+    /// The per-object state a slider attempt writes (follow events, part marks, tracking, shakes, spinner
+    /// state) is reset by `clear` for touched objects, including state written outside the judgement path.
+    #[test]
+    fn reset_clears_every_per_object_field_of_a_touched_slider() {
+        let mods = osu_core::Mods::from_codes("CL").unwrap();
+        let map = Arc::new(osu_core::load_playable(
+            b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,2,0,L|240:100,1,140\n340,100,3000,2,0,L|480:100,1,140\n",
+            &mods,
+        ).unwrap());
+        let mut play = PlayMode::new(map);
+        let mut t = 900.0;
+        while t <= 3600.0 {
+            let cursor: [f32; 2] = if t < 1000.0 {
+                [100.0, 100.0]
+            } else if t <= 1500.0 {
+                [100.0 + 140.0 * ((t - 1000.0) / 500.0) as f32, 100.0]
+            } else if t <= 3250.0 {
+                [340.0, 100.0]
+            } else {
+                [512.0, 384.0]
+            };
+            play.feed(t, &InputFrame { cursor, z: true, mouse_seen: true, ..Default::default() });
+            t += 25.0;
+        }
+        assert!(play.touch_flags[0] && play.touch_flags[1], "both sliders were played and marked");
+        assert!(!play.follow[0].is_empty(), "the tracked slider wrote follow events");
+
+        // Write every per-object field of the (touched) first slider, as the various writers do.
+        play.shakes[0] = Some(1234.0);
+        play.tracked[0] = true;
+        play.seen_tracking[0] = true;
+        play.spin[0] = 0.75;
+        play.follow[0].push(FollowEvent::Break(9999.0));
+        play.parts[0][0] = Some(NestedMark { hit: true, time_ms: 77.0 });
+        if let Some(mut r) = play.slider_results[0] {
+            r.time_ms = 4242.0;
+            play.slider_results[0] = Some(r);
+        }
+        let st = &mut play.spinner_state[0];
+        st.disc = 42.0;
+        st.completed_spins = 7;
+        st.bonus = Some(SpinnerBonus { time_ms: 1.0, score: 100, max: true });
+        st.flash = Some(1.0);
+        st.spin_fade = Some((1.0, 0.5));
+
+        play.reset();
+        assert!(play.touched.is_empty() && play.touch_flags.iter().all(|f| !f));
+        assert!(play.heads[0].is_none() && play.slider_results[0].is_none() && play.shakes[0].is_none(), "results and shakes forgotten");
+        assert!(play.parts[0].iter().all(|p| p.is_none()), "part marks forgotten");
+        assert!(play.follow[0].is_empty(), "follow events forgotten");
+        assert!(!play.tracked[0] && !play.seen_tracking[0] && play.spin[0] == 0.0, "tracking and spin forgotten");
+        let st = &play.spinner_state[0];
+        assert_eq!(st.disc, 0.0);
+        assert_eq!(st.completed_spins, 0);
+        assert!(st.bonus.is_none() && st.flash.is_none() && st.spin_fade.is_none(), "spinner state forgotten");
+        assert!(play.result(0).is_none() && play.slider_result(0).is_none() && play.shake_start(0).is_none());
+        assert!(play.nested(0, 0, 1000.0).is_none(), "no stale part mark reads through the judge");
+    }
+
+    /// On a long map, playing only its first object marks only that object: the reset cost of a short loop
+    /// at the map's start does not grow with the objects it never reached.
+    #[test]
+    fn short_attempt_on_a_long_map_touches_only_the_objects_it_played() {
+        let mut play = PlayMode::new(many_circles(600));
+        let input = InputFrame { cursor: [256.0, 192.0], ..Default::default() };
+        play.feed(1000.0, &input);
+        play.feed(1300.0, &input);
+        assert_eq!(play.played.len(), 1, "only the first circle is due by 1300");
+        assert_eq!(play.touched, [0], "599 untouched objects need no reset work");
+        play.seek(900.0);
+        assert!(play.touched.is_empty());
+        assert!(play.result(0).is_none() && play.result(599).is_none());
+    }
+
+    /// Focused measurement (not a pass/fail gate): the cost of `seek` + re-feeding the first circle, and of
+    /// `clear` with one touched object, on a 4000-object map. Run with:
+    /// `cargo test -p osu-app --lib seek_reset_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement only; see the doc comment for the command"]
+    fn seek_reset_cost_scales_with_touched_objects() {
+        let mut play = PlayMode::new(many_circles(4000));
+        let input = InputFrame { cursor: [256.0, 192.0], ..Default::default() };
+        play.feed(1000.0, &input);
+        play.feed(1300.0, &input);
+        assert_eq!(play.touched, [0]);
+
+        const N: usize = 2000;
+        let t0 = std::time::Instant::now();
+        for _ in 0..N {
+            play.seek(900.0);
+            play.feed(1000.0, &input);
+            play.feed(1300.0, &input);
+        }
+        let per_seek = t0.elapsed().as_nanos() as f64 / N as f64;
+        eprintln!("seek back + re-feed first circle on a 4000-object map: {per_seek:.0} ns/iter (touched={})", play.touched.len());
+
+        // `clear` alone, with its one touched object re-marked each iteration.
+        let t0 = std::time::Instant::now();
+        for _ in 0..N {
+            mark_touched(&mut play.touched, &mut play.touch_flags, 0);
+            play.clear();
+        }
+        let per_clear = t0.elapsed().as_nanos() as f64 / N as f64;
+        eprintln!("clear() with 1 touched object on a 4000-object map: {per_clear:.0} ns/iter");
+        assert!(play.touched.is_empty());
     }
 }

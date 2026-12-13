@@ -18,7 +18,7 @@ use crate::visible::VisibleIndex;
 use osu_core::{HitObject, HitObjectKind, NestedKind, PlayableBeatmap, Slider, Spinner};
 use osu_render::{rgb8, Color, Scene, SliderId};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// lazer: ArgonSkin.SetDefaultConfiguration combo colours (used when the map defines none).
 const DEFAULT_COMBO: [[u8; 3]; 6] = [[241, 116, 0], [0, 241, 53], [0, 82, 241], [241, 0, 0], [232, 235, 0], [92, 0, 241]];
@@ -64,6 +64,30 @@ fn lead_in_for(first: Option<(f64, f64)>, audio_lead_in: f64) -> f64 {
     time
 }
 
+struct StackedPath {
+    points: Box<[[f32; 2]]>,
+    cum: Box<[f64]>,
+}
+
+impl Item {
+    fn stacked_path(&self, slider: &Slider) -> &StackedPath {
+        self.path.get_or_init(|| {
+            let points: Box<[_]> = slider.path.calculated_path().iter().map(|p| [self.pos[0] + p.x, self.pos[1] + p.y]).collect();
+            // Keep the original rounding: lengths are measured after adding the stacked offset in f32.
+            let mut cum = Vec::with_capacity(points.len());
+            let mut acc = 0.0f64;
+            for (i, p) in points.iter().enumerate() {
+                if i > 0 {
+                    let q = points[i - 1];
+                    acc += f64::from(p[0] - q[0]).hypot(f64::from(p[1] - q[1]));
+                }
+                cum.push(acc);
+            }
+            StackedPath { points, cum: cum.into_boxed_slice() }
+        })
+    }
+}
+
 struct Item {
     /// Stacked position of the object.
     pos: [f32; 2],
@@ -72,10 +96,9 @@ struct Item {
     colour: Color,
     /// Number shown on the circle (1-based index in combo).
     number: u32,
-    /// Slider path in playfield coordinates (stacked); empty for other objects.
-    points: Vec<[f32; 2]>,
-    /// Length of the path up to each point (lazer: SliderPath cumulative length); empty for other objects.
-    cum: Vec<f64>,
+    /// Only the fallback painter needs a second, stacked copy of the path. The lazer field
+    /// has its own meshes. Legacy prewarming fills this before the first draw.
+    path: OnceLock<StackedPath>,
     /// Largest `time_preempt` among the nested objects of a slider.
     nested_preempt: f64,
     /// Frame number this slider was last drawn in; the renderer keeps its mesh only while it is drawn.
@@ -105,6 +128,7 @@ pub struct Playfield {
     index: VisibleIndex,
     items: Vec<Item>,
     scratch: Vec<u32>,
+    shifted: Vec<[f32; 2]>,
     frame: u64,
     /// Scratch for the hit error bar (kept to avoid allocating every frame).
     pub errors: Vec<HitErrorMark>,
@@ -143,29 +167,12 @@ impl Playfield {
             .map(|o| {
                 let sp = o.stacked_position();
                 let ep = o.stacked_end_position();
-                let (points, cum): (Vec<[f32; 2]>, Vec<f64>) = match &o.kind {
-                    HitObjectKind::Slider(s) => {
-                        let pts: Vec<[f32; 2]> = s.path.calculated_path().iter().map(|p| [sp.x + p.x, sp.y + p.y]).collect();
-                        let mut cum = Vec::with_capacity(pts.len());
-                        let mut acc = 0.0f64;
-                        for (i, p) in pts.iter().enumerate() {
-                            if i > 0 {
-                                let q = pts[i - 1];
-                                acc += f64::from(p[0] - q[0]).hypot(f64::from(p[1] - q[1]));
-                            }
-                            cum.push(acc);
-                        }
-                        (pts, cum)
-                    }
-                    _ => (Vec::new(), Vec::new()),
-                };
                 Item {
                     pos: [sp.x, sp.y],
                     end_pos: [ep.x, ep.y],
                     colour: palette[o.combo_index_with_offsets.rem_euclid(palette.len() as i32) as usize],
                     number: (o.index_in_combo + 1).max(1) as u32,
-                    points,
-                    cum,
+                    path: OnceLock::new(),
                     nested_preempt: match &o.kind {
                         HitObjectKind::Slider(s) => s.nested.iter().map(|n| n.time_preempt).fold(0.0, f64::max),
                         _ => 0.0,
@@ -182,7 +189,7 @@ impl Playfield {
         let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
         let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
         let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false, cinema: false, blinds: None, fail_alpha: 1.0, screen_opened: None }
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false, cinema: false, blinds: None, fail_alpha: 1.0, screen_opened: None }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.
@@ -207,7 +214,11 @@ impl Playfield {
 
     /// The sliders of the map as jobs for [`crate::prewarm`]: each one's mesh id and path, in map order.
     pub fn slider_jobs(&self) -> Vec<crate::prewarm::Job> {
-        self.items.iter().enumerate().filter(|(_, it)| !it.points.is_empty()).map(|(i, it)| (SliderId(self.slider_id_base + i as u64), it.points.clone())).collect()
+        self.map.objects.iter().enumerate().filter_map(|(i, o)| {
+            let HitObjectKind::Slider(s) = &o.kind else { return None };
+            let points = &self.items[i].stacked_path(s).points;
+            (!points.is_empty()).then(|| (SliderId(self.slider_id_base + i as u64), points.to_vec()))
+        }).collect()
     }
 
     /// Whether the approach circle of object `i` is hidden by the Hidden mod. lazer: `OsuModHidden.applyHiddenState`
@@ -572,11 +583,14 @@ impl Playfield {
         // A shaking slider sends its path moved by the shake each frame; the frame after, the real path again.
         let cached = it.last_drawn.wrapping_add(1) == self.frame && shake.is_none() && !it.shaken;
         it.shaken = shake.is_some();
-        let shifted: Vec<[f32; 2]> = match shake {
-            Some(dx) => it.points.iter().map(|p| [p[0] + dx, p[1]]).collect(),
-            None => Vec::new(),
+        let stacked = it.stacked_path(s);
+        let path: &[[f32; 2]] = if let Some(dx) = shake {
+            self.shifted.clear();
+            self.shifted.extend(stacked.points.iter().map(|p| [p[0] + dx, p[1]]));
+            &self.shifted
+        } else {
+            &stacked.points
         };
-        let path: &[[f32; 2]] = if shake.is_some() { &shifted } else { &it.points };
         if let Some(l) = ctx.legacy {
             let points: &[[f32; 2]] = if cached { &[] } else { path };
             if crate::drawlog::on() {
@@ -585,7 +599,7 @@ impl Playfield {
                     radius: 64.0 * o.scale,
                     alpha,
                     range: (a as f32, b as f32),
-                    vertices: visible_vertices(&it.points, &it.cum, a, b),
+                    vertices: visible_vertices(&stacked.points, &stacked.cum, a, b),
                 });
             }
             l.slider_body(scene, SliderId(self.slider_id_base + i as u64), points, o.scale, fail_col, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32), traceable);
@@ -1002,17 +1016,18 @@ impl Playfield {
     /// between. From the arrow's own end, the first vertex that is not (almost) at the arrow's position is the
     /// one it points at. The smoothing lazer applies to the rotation over a few frames is left out.
     fn arrow_angle(&self, it: &Item, s: &Slider, at_end: bool, range: (f64, f64), pos: [f32; 2]) -> f32 {
-        let total = it.cum.last().copied().unwrap_or(0.0);
+        let stacked = it.stacked_path(s);
+        let total = stacked.cum.last().copied().unwrap_or(0.0);
         let d0 = range.0.clamp(0.0, 1.0) * total;
         let d1 = range.1.clamp(0.0, 1.0) * total;
         let far = |v: [f32; 2]| (v[0] - pos[0]).abs() > 1e-3 || (v[1] - pos[1]).abs() > 1e-3;
-        let first = it.cum.partition_point(|&c| c < d0);
-        let past = it.cum.partition_point(|&c| c <= d1);
+        let first = stacked.cum.partition_point(|&c| c < d0);
+        let past = stacked.cum.partition_point(|&c| c <= d1);
         let mut aim: Option<[f32; 2]> = None;
         if at_end {
             for k in (first..past).rev() {
-                if far(it.points[k]) {
-                    aim = Some(it.points[k]);
+                if far(stacked.points[k]) {
+                    aim = Some(stacked.points[k]);
                     break;
                 }
             }
@@ -1021,7 +1036,7 @@ impl Playfield {
                 aim = Some([it.pos[0] + q.x, it.pos[1] + q.y]);
             }
         } else {
-            for &point in it.points.iter().take(past).skip(first) {
+            for &point in stacked.points.iter().take(past).skip(first) {
                 if far(point) {
                     aim = Some(point);
                     break;
@@ -1407,6 +1422,25 @@ mod tests {
         pf.build_scene(&mut scene, after, &ctx);
         pf.live_sliders(after, &ctx, &mut out);
         assert!(out.iter().all(|l| l.index != i || !l.tracking), "not tracked after its end");
+    }
+
+    #[test]
+    fn stacked_paths_are_lazy_and_legacy_prewarm_reuses_them() {
+        let pf = Playfield::new(map("NM"));
+        assert!(pf.items.iter().all(|it| it.path.get().is_none()));
+        let jobs = pf.slider_jobs();
+        assert!(!jobs.is_empty());
+        for (id, points) in &jobs {
+            let i = (id.0 - pf.slider_id_base) as usize;
+            let o = &pf.map.objects[i];
+            let HitObjectKind::Slider(s) = &o.kind else { panic!("job for a non-slider") };
+            let pos = o.stacked_position();
+            let expected: Vec<_> = s.path.calculated_path().iter().map(|p| [pos.x + p.x, pos.y + p.y]).collect();
+            assert_eq!(points, &expected);
+            let path = pf.items[i].path.get().unwrap();
+            assert!(std::ptr::eq(path, pf.items[i].stacked_path(s)));
+            assert_eq!(points.len(), path.cum.len());
+        }
     }
 
     #[test]
