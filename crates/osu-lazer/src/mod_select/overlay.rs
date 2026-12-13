@@ -556,14 +556,22 @@ impl ModSelect {
                 non_filtered += 1;
             }
         }
-        // `customisationPanel.ExpandedState.Value = Collapsed`
-        self.custom.collapse_request.set(true);
+        // PopOut collapses immediately. The host stops updating this layer once hidden.
+        self.custom.collapse_request.set(false);
+        set_expanded(tree, &mut self.custom, false);
         // `Hide()`: `SearchTextBox.Current.Value = string.Empty`
         if self.search.set_text(tree, "") {
             self.apply_search_term(tree);
         }
         // the focus manager lets go of a hidden overlay's text box once it is no longer present
         self.blur_at = Some(now + crate::fast_mode::duration(216.0));
+    }
+
+    pub(super) fn update_blur(&mut self, tree: &mut Tree, now: f64) {
+        if self.blur_at.is_some_and(|t| now >= t) {
+            self.blur_at = None;
+            self.set_text_box_focus(tree, false);
+        }
     }
 
     /// `ScheduleAfterChildren(() => { columnScroll.ScrollToEnd(false); columnScroll.ScrollTo(0); })`: the columns scroll in from the right.
@@ -582,6 +590,12 @@ impl ModSelect {
     /// Whether the customisation panel is expanded (`ExpandedState != Collapsed`).
     pub fn customisation_expanded(&self) -> bool {
         self.custom.expanded
+    }
+
+    /// The columns scroll's target (`ScrollContainer.Target`).
+    #[cfg(test)]
+    pub(super) fn column_scroll_target(&self) -> f64 {
+        self.column_scroll.target
     }
 
     /// Changes whenever the selection does.
@@ -807,10 +821,7 @@ impl ModSelect {
     /// One frame: panel clicks, panel states, the scrolls and the customisation panel. `elapsed` is ms since the last frame.
     pub fn update(&mut self, tree: &mut Tree, input: &mut InputManager, elapsed: f64, now: f64) {
         self.now = now;
-        if self.blur_at.is_some_and(|t| now >= t) {
-            self.blur_at = None;
-            self.set_text_box_focus(tree, false);
-        }
+        self.update_blur(tree, now);
         // the close button
         if self.close.clicked.replace(false) {
             self.key_events.borrow_mut().push(ModSelectEvent::Close);
@@ -2066,6 +2077,19 @@ impl ModSelect {
         {
             let extent = self.column_scroll.scrollable_extent(tree);
             self.column_scroll.scroll_to(tree, if ek == EditKey::Home { 0.0 } else { extent }, true);
+            return true;
+        }
+        // framework: ScrollContainer.OnKeyDown (PageUp / PageDown): the same container handles keyboard scrolling and sits in the
+        // non-positional queue before the focused text box (which takes no page keys), so a page key scrolls the columns by one
+        // displayable width (`OnUserScroll(Target +/- DisplayableContent)`)
+        if let Some(k) = key
+            && !self.column_scroll.handle.is_dragging()
+            && (k == Key::parse("PageUp") || k == Key::parse("PageDown"))
+        {
+            let delta = if k == Key::parse("PageDown") { 1.0 } else { -1.0 };
+            let page = self.column_scroll.displayable_content(tree) as f64;
+            let target = self.column_scroll.target;
+            self.column_scroll.scroll_to(tree, target + delta * page, true);
             return true;
         }
         let Some(key) = key else {

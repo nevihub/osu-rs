@@ -547,11 +547,15 @@ impl Playfield {
             && let Some(ap) = look.approach
         {
             crate::drawlog::object(if matches!(o.kind, HitObjectKind::Slider(_)) { "SliderHeadCircle" } else { "HitCircle" }, o.start_time);
+            // lazer: DrawableHitCircle places both pieces inside ShakeContainer.
+            let center = [it.pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), it.pos[1]];
+            let colour = self.fail_colour(it.colour);
+            let approach = Approach { scale: ap.scale, alpha: ap.alpha * self.fail_alpha };
             if let Some(l) = ctx.legacy {
-                l.approach_circle(scene, it.pos, o.scale, self.fail_colour(it.colour), Approach { scale: ap.scale, alpha: ap.alpha * self.fail_alpha });
-                return;
+                l.approach_circle(scene, center, o.scale, colour, approach);
+            } else {
+                skin::approach_circle(scene, ctx.assets, center, o.scale, colour, approach);
             }
-            skin::approach_circle(scene, ctx.assets, it.pos, o.scale, self.fail_colour(it.colour), Approach { scale: ap.scale, alpha: ap.alpha * self.fail_alpha });
         }
     }
 

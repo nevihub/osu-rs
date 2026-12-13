@@ -200,7 +200,7 @@ impl Legacy {
         let n = b.frames.len();
         if n > 0 {
             crate::drawlog::layer("ball");
-            let i = if n == 1 { 0 } else { ((e.max(0.0) / delay) as usize) % n };
+            let i = if n == 1 { 0 } else { (((e.max(0.0) + 1e-7) / delay) as usize) % n };
             // lazer: AllowSliderBallTint: the combo colour replaces the skin's `SliderBall` colour.
             let col = if b.allow_tint { accent } else { b.colour };
             b.frames[i].draw_k(scene, center, scale, angle, [col[0], col[1], col[2], alpha], Blend::Alpha);

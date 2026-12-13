@@ -1322,40 +1322,13 @@ pub fn host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
 /// Home and End come through `host_key`.
 pub fn mods_host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
     use winit::keyboard::KeyCode as K;
-    let letter = match code {
-        K::KeyA => 'A',
-        K::KeyB => 'B',
-        K::KeyC => 'C',
-        K::KeyD => 'D',
-        K::KeyE => 'E',
-        K::KeyF => 'F',
-        K::KeyG => 'G',
-        K::KeyH => 'H',
-        K::KeyI => 'I',
-        K::KeyJ => 'J',
-        K::KeyK => 'K',
-        K::KeyL => 'L',
-        K::KeyM => 'M',
-        K::KeyN => 'N',
-        K::KeyO => 'O',
-        K::KeyP => 'P',
-        K::KeyQ => 'Q',
-        K::KeyR => 'R',
-        K::KeyS => 'S',
-        K::KeyT => 'T',
-        K::KeyU => 'U',
-        K::KeyV => 'V',
-        K::KeyW => 'W',
-        K::KeyX => 'X',
-        K::KeyY => 'Y',
-        K::KeyZ => 'Z',
-        K::Tab => return Some(HostKey::Tab),
-        K::Backspace => return Some(HostKey::Backspace),
-        K::Delete => return Some(HostKey::Delete),
-        K::ControlLeft | K::ControlRight => return Some(HostKey::Ctrl),
-        _ => return None,
-    };
-    Some(HostKey::Letter(letter))
+    Some(match code {
+        K::Tab => HostKey::Tab,
+        K::Backspace => HostKey::Backspace,
+        K::Delete => HostKey::Delete,
+        K::ControlLeft | K::ControlRight => HostKey::Ctrl,
+        _ => HostKey::Letter((b'A' + crate::keys::LETTERS.iter().position(|&key| key == code)? as u8) as char),
+    })
 }
 
 /// The practice settings in one line for the corner of the screen (`None` when everything is at its default).

@@ -760,6 +760,14 @@ fn focus_loss_during_a_break_does_not_pause() {
     assert_eq!(app.screen, PlayPhase::Play);
 }
 
+#[test]
+fn focus_loss_on_the_results_screen_does_not_pause() {
+    let (mut app, _dev) = test_app();
+    app.screen = PlayPhase::Results;
+    app.window_event(WindowEvent::Focused(false));
+    assert!(!app.paused);
+}
+
 /// Item 4 (cooldown): a pause within 1 s of gameplay time after the last pause is ignored, in
 /// both presentations (the shared pause-key path); after the cooldown a pause works again.
 // lazer: Player.PauseCooldownActive (`CurrentTime < lastPauseActionTime + 1000`, set by `Pause`)
@@ -1362,7 +1370,11 @@ fn a_quick_restart_starts_at_the_skip_target_and_a_normal_restart_at_the_lead_in
     let target = crate::play_keys::skip_target(first, lead_in).expect("a 20 s intro must be skippable");
     assert!(target > lead_in + 1000.0, "the test map needs a long intro (lead_in {lead_in}, target {target})");
 
+    app.retry_hold.press(0.0, crate::play_keys::RETRY_HOLD_MS);
+    app.pause_hold.press(0.0, crate::play_keys::RETRY_HOLD_MS);
+    app.hold_mouse = Some(Button::MouseLeft);
     app.restart(true);
+    assert!(!app.retry_hold.active() && !app.pause_hold.active() && app.hold_mouse.is_none());
     let at = app.map_time();
     assert!((at - target).abs() < 250.0, "a quick restart starts at the skip target {target} (map_time {at})");
     assert!(app.scorable, "skipping only the empty intro keeps the play a score");
@@ -1735,7 +1747,9 @@ fn practice_keys_change_real_rate_difficulty_loop_and_offset_state() {
     assert_eq!(app.rate, 1.05);
     app.key(KeyCode::BracketLeft, true, false);
     assert_eq!(app.rate, 1.0);
+    app.args.extras.cinema = true;
     app.key(KeyCode::ArrowUp, true, false);
+    assert!(app.pf.cinema);
     app.key(KeyCode::ArrowUp, true, true);
     app.key(KeyCode::PageUp, true, false);
     assert_eq!(app.pf.map.difficulty.ar, 5.1);
@@ -1756,6 +1770,21 @@ fn practice_keys_change_real_rate_difficulty_loop_and_offset_state() {
     app.key(KeyCode::Comma, true, false);
     assert_eq!(app.offsets.extra_ms, 0.0);
     assert!(!app.scorable);
+    app.restart(true);
+    assert!(!app.scorable, "the rebuilt difficulty persists across attempts");
+}
+
+#[test]
+fn a_loop_stays_practice_until_cleared_and_restarted() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.section.set_a(-1000.0);
+    app.set_loop_point(true);
+    assert!(app.section.range().is_some() && !app.scorable);
+    app.restart(true);
+    assert!(!app.scorable);
+    app.clear_loop();
+    app.restart(true);
+    assert!(app.scorable);
 }
 
 /// A play the player loader prepared starts at its negative lead-in, as one started without the loader does: the

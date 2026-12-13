@@ -349,6 +349,13 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
         vec![(args.at, args.png.clone().ok_or("no --png")?)]
     };
 
+    let (window, origin) = crate::scaling::field_area([w as f32, h as f32]);
+    let update_field = |field: Option<&mut crate::lazer_field::LazerField>, judge: &mut dyn Judging, pf: &mut Playfield, t, input: &InputFrame| {
+        let Some(field) = field else { return };
+        let (cursor, left, right) = crate::lazer_field::FieldView::input_of(pf, t, input);
+        let in_break = pf.is_break_time(t);
+        field.update(judge, &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t, window, origin, cursor, left, right, in_break });
+    };
     // The section loop played through `--loop-cycles` times: each attempt goes from the lead-in before point A to
     // point B, where the play jumps back, exactly as the window does.
     if let (Some(rp), Some((a, _))) = (replay.as_mut(), section.range()) {
@@ -367,11 +374,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                 let counting = pf.keys_counting(f.time);
                 keys.observe_counting(&input, f.time, counting);
                 judge.frame(f.time, &input);
-                if let Some(lf) = lazer_field.as_mut() {
-                    let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
-                    let break_time = pf.is_break_time(f.time);
-                    lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: crate::scaling::field_area([w as f32, h as f32]).0, origin: crate::scaling::field_area([w as f32, h as f32]).1, cursor, left, right, in_break: break_time });
-                }
+                update_field(lazer_field.as_mut(), judge.as_mut(), &mut pf, f.time, &input);
                 if let Some(target) = section.check_settled(f.time, judge.as_ref(), lead_in, &pf.map) {
                     break target;
                 }
@@ -408,11 +411,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                     let counting = pf.keys_counting(f.time);
                     keys.observe_counting(&input, f.time, counting);
                     judge.frame(f.time, &input);
-                    if let Some(lf) = lazer_field.as_mut() {
-                        let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, f.time, &input);
-                        let break_time = pf.is_break_time(f.time);
-                        lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: crate::scaling::field_area([w as f32, h as f32]).0, origin: crate::scaling::field_area([w as f32, h as f32]).1, cursor, left, right, in_break: break_time });
-                    }
+                    update_field(lazer_field.as_mut(), judge.as_mut(), &mut pf, f.time, &input);
                     trail.push(f.time, input.cursor);
                 });
             }
@@ -457,11 +456,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
             h.update(judge.as_mut(), &crate::lazer_hud::PlayView { pf: &pf, t, input: &input, keys: &keys, window: info.window, mods: &args.mods, rate: args.mods.rate, auto: replay.is_some(), hold: Default::default() });
             hud_at = Some(t);
         }
-        if let Some(lf) = lazer_field.as_mut() {
-            let (cursor, left, right) = crate::lazer_field::FieldView::input_of(&pf, t, &input);
-            let break_time = pf.is_break_time(t);
-            lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t, window: crate::scaling::field_area(info.window).0, origin: crate::scaling::field_area(info.window).1, cursor, left, right, in_break: break_time });
-        }
+        update_field(lazer_field.as_mut(), judge.as_mut(), &mut pf, t, &input);
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, lazer_hud.as_mut(), lazer_field.as_mut());
         // OSU_RS_STATS=1 shows the stats overlay (Ctrl+F11) in the picture, to check where it sits; OSU_RS_STATS=hover also puts

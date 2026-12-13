@@ -153,7 +153,7 @@ impl App {
         self.trail.clear();
         self.result_shown = false;
         self.result = None;
-        self.scorable = scorable_after_restart(self.scorable_base, self.rate, self.start_rate);
+        self.scorable = scorable_after_restart(self.scorable_base, self.rate, self.start_rate) && self.section.range().is_none();
         self.score_saved = false;
         self.new_best = false;
         self.screen = PlayPhase::Play;
@@ -162,6 +162,11 @@ impl App {
         // lazer: a retry makes a new `Player`, whose pause cooldown starts unset
         self.last_pause_at = None;
         self.fail_started = None;
+        // lazer: Player.Restart creates a new Player with idle hold buttons.
+        self.retry_hold = crate::play_keys::RetryHold::default();
+        self.pause_hold = crate::play_keys::RetryHold::default();
+        self.hold_mouse = None;
+        self.hold_confirm = None;
         self.resume_wait = false;
         self.resume_cursor = None;
         self.resume_left_down_balance = 0;
@@ -507,6 +512,7 @@ impl App {
             self.section.set_a(t);
             self.notify(format!("loop point A at {:.1} s", t / 1000.0));
         }
+        self.scorable &= self.section.range().is_none();
         self.judge.set_section(self.section.range());
     }
 
@@ -535,6 +541,7 @@ impl App {
     pub(super) fn install_map(&mut self, mods: Mods, map: PlayableBeatmap) {
         let t = self.map_time().max(self.lead_in);
         self.scorable = false;
+        self.scorable_base = false; // A retry keeps the rebuilt difficulty.
         // The old judge's loops stop first.
         self.judge.set_paused(true);
         self.play_sounds();
@@ -558,6 +565,8 @@ impl App {
         self.prewarm = Some(start_prewarm(&pf, &self.args));
         pf.background = self.pf.background.take();
         self.pf = pf;
+        self.attach_legacy_mods();
+        self.lead_in = self.pf.lead_in_ms();
         self.mod_list = hud_mod_list(self.args.auto, &mods, &self.args.extras);
         self.mods = mods;
         self.trail.clear();

@@ -1500,4 +1500,56 @@ mod transition_tests {
         events.extend(host.frame(3900.0));
         assert!(!events.iter().any(|e| matches!(e, HostEvent::ModsChanged(_))), "Up after Control was released in mod select changed the mods");
     }
+
+    /// lazer: `ModSelectOverlay.PopOut` collapses the customisation panel (`ExpandedState = Collapsed`) while it fades out, and the
+    /// framework's `ScrollContainer.OnKeyDown` pages the columns on PageUp / PageDown.
+    #[test]
+    fn closing_the_mod_select_collapses_its_customisation_panel_and_page_keys_page_the_columns() {
+        use crate::mod_select::model::{Mod, ModDef};
+
+        let assets = crate::manifest_dir().join("../../.assets/lazer");
+        let map = crate::mod_select::footer::MapInfo { stars: 1.0, bpm: 120.0, cs: 4.0, ar: 5.0, od: 5.0, hp: 5.0 };
+        let dt = Mod::new(ModDef::find("DT").unwrap());
+        let mut host = SongSelectHost::new(FontStore::new(100.0), &assets, [1366.0, 768.0], Vec::new());
+        host.frame(0.0);
+        host.frame(100.0);
+        host.open_mods(std::slice::from_ref(&dt), map);
+        host.frame(200.0);
+        host.frame(300.0);
+        host.frame(500.0);
+        let column_target = |host: &SongSelectHost| host.mods.as_ref().map_or(0.0, ModsLayer::column_scroll_target);
+        assert_eq!(column_target(&host), 0.0, "the columns scroll in to the start");
+
+        // PageDown / PageUp page the columns by one displayable width.
+        host.key(HostKey::PageDown, true);
+        host.key(HostKey::PageDown, false);
+        host.frame(600.0);
+        let paged = column_target(&host);
+        assert!(paged > 0.0, "PageDown scrolled the columns (target {paged})");
+        host.key(HostKey::PageUp, true);
+        host.key(HostKey::PageUp, false);
+        host.frame(700.0);
+        assert!(column_target(&host) < paged, "PageUp scrolled the columns back (target {}, was {paged})", column_target(&host));
+
+        // Hovering the customisation header (DT has settings) opens the panel.
+        let expanded = |host: &SongSelectHost| host.mods.as_ref().is_some_and(ModsLayer::customisation_expanded);
+        let point = host.mods.as_ref().unwrap().customisation_header_point(&host.tree);
+        host.mouse_move(point.x, point.y);
+        host.frame(800.0);
+        host.frame(900.0);
+        assert!(expanded(&host), "hovering the header opens the customisation panel");
+
+        // Closing collapses it at once, not on the next opening.
+        host.key(HostKey::F(1), true);
+        host.key(HostKey::F(1), false);
+        host.frame(1000.0);
+        assert!(!host.mods_open(), "F1 closed the mod select");
+        assert!(!expanded(&host), "closing collapsed the customisation panel");
+        host.open_mods(std::slice::from_ref(&dt), map);
+        assert!(!expanded(&host), "reopening does not resurrect the expanded panel to collapse during PopIn");
+        host.mouse_move(5.0, 5.0);
+        host.frame(1100.0);
+        host.frame(1200.0);
+        assert!(!expanded(&host), "the panel stays collapsed after reopening (the pointer is not over its header)");
+    }
 }

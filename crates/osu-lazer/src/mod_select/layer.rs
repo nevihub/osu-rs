@@ -69,6 +69,24 @@ impl ModsLayer {
         self.open
     }
 
+    /// Whether the customisation panel is expanded (`ExpandedState != Collapsed`).
+    #[cfg(test)]
+    pub(crate) fn customisation_expanded(&self) -> bool {
+        self.overlay.customisation_expanded()
+    }
+
+    /// The middle of the customisation panel's header (what the pointer hovers to open it), in screen space.
+    #[cfg(test)]
+    pub(crate) fn customisation_header_point(&self, tree: &Tree) -> Vec2 {
+        self.overlay.customisation_header_point(tree)
+    }
+
+    /// The columns scroll's target (`ScrollContainer.Target`).
+    #[cfg(test)]
+    pub(crate) fn column_scroll_target(&self) -> f64 {
+        self.overlay.column_scroll_target()
+    }
+
     pub fn selected(&self) -> &[Mod] {
         &self.mods
     }
@@ -82,7 +100,7 @@ impl ModsLayer {
         self.overlay.set_selected(mods);
         self.overlay.set_hotkey_style(super::overlay::global_hotkey_style());
         self.footer_version = u64::MAX;
-        self.open = true;
+        self.set_open(tree, true);
         self.overlay.show(tree, 0.0);
         self.footer.show(tree, footer_delay);
         self.scroll_pending = true;
@@ -93,7 +111,7 @@ impl ModsLayer {
         if !self.open {
             return;
         }
-        self.open = false;
+        self.set_open(tree, false);
         self.overlay.hide(tree, self.now);
         self.footer.hide(tree);
     }
@@ -153,10 +171,21 @@ impl ModsLayer {
         self.footer_version = u64::MAX;
     }
 
-    /// One frame while open: the overlay's panels and scrolls, the footer's numbers. `dt` is ms since the last frame.
+    // lazer: OverlayContainer.ReceivePositionalInputAtSubTree stops accepting clicks as soon as Hide starts.
+    fn set_open(&mut self, tree: &mut Tree, open: bool) {
+        self.open = open;
+        for id in [self.overlay.root, self.footer.root] {
+            let mut props = tree.node(id).input;
+            props.block_positional_subtree = !open;
+            tree.set_input(id, props);
+        }
+    }
+
+    /// The overlay's panels, scrolls and footer numbers. `dt` is in milliseconds.
     pub fn frame(&mut self, tree: &mut Tree, input: &mut InputManager, dt: f64, now: f64) -> Vec<ModsEvent> {
         let mut out = Vec::new();
         if !self.open {
+            self.overlay.update_blur(tree, now);
             return out;
         }
         if self.scroll_pending {

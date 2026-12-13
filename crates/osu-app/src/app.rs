@@ -1891,9 +1891,6 @@ impl App {
                         self.toggle_pause();
                         self.notify("paused: the window lost the focus");
                     }
-                } else if !self.paused {
-                    self.toggle_pause();
-                    self.notify("paused: the window lost the focus");
                 }
             }
             WindowEvent::Focused(true) => {

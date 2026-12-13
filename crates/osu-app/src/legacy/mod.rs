@@ -66,7 +66,8 @@ impl Anim {
         if n == 1 || e <= 0.0 {
             return &self.frames[0];
         }
-        let i = (e / self.frame_ms.max(1e-3)).floor() as usize;
+        // Match the boundary tolerance in osu_lazer::legacy::animation (250 ms at 60 fps is frame 15).
+        let i = ((e + 1e-7) / self.frame_ms.max(1e-3)) as usize;
         &self.frames[if self.looping { i % n } else { i.min(n - 1) }]
     }
 }
@@ -357,6 +358,8 @@ mod tests {
         assert_eq!(a.at(0.0).size[0], 1.0);
         assert_eq!(a.at(15.0).size[0], 2.0);
         assert_eq!(a.at(35.0).size[0], 1.0);
+        let fast = Anim { frames: (0..16).map(|i| img(i as f32)).collect(), frame_ms: 1000.0 / 60.0, looping: true };
+        assert_eq!((fast.at(249.0).size[0], fast.at(250.0).size[0]), (14.0, 15.0));
         let b = Anim { looping: false, ..a };
         assert_eq!(b.at(1000.0).size[0], 3.0);
     }
