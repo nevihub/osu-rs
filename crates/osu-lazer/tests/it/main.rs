@@ -113,6 +113,7 @@ mod song_select_star_slider;
 mod song_select_oracle_details;
 mod song_select_oracle_footer;
 mod song_select_oracle_probe;
+mod song_select_random;
 mod sound_oracle_beat;
 mod song_select_oracle_start;
 mod spinner_pool;

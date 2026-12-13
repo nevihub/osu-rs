@@ -205,7 +205,9 @@ From the repository root, use Python 3.9 or newer to rebuild these private fixtu
 python3 -BI tools/lazer-oracle/capture_port.py --oracle tools/lazer-oracle/bin/lazer-oracle.dll
 ```
 
-Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|clock|flashlight|blinds|audio|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. A matching pair must agree on the full trace, including every event and node. Only elapsed wall time and the host clock timestamps are ignored for that check. After every requested probe has a match, the script installs the original output files unchanged.
+Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|clock|flashlight|blinds|audio|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. A matching pair must agree on the full trace, including every event and node. Only elapsed wall time and the host clock timestamps are ignored for that check. After every requested probe has a match, the script installs the original output files unchanged.
+
+`random-selection` exercises `BeatmapCarousel.NextRandom` and `PreviousRandom` on a synthetic library with one or five sets. The real grouping filter supplies the item list, and the carousel resolves the selected item on each layout. It covers grouped sets, individual difficulties, filtering, history across mode changes and a press before the first layout. A fixed seed isolates the sequence of picks. Live sessions use fresh seeds.
 
 The `inactive-volume` command exercises `OsuGame.updateActiveState` with a manual clock through focus loss, regain and interruption. `gameplay-wheel` sends real key and scroll inputs through both the global Alt handler and the player's wheel handler. The script parks the pointer away from the meters. Both probes run silently without accessing the player's settings.
 
@@ -219,6 +221,7 @@ Run the following commands from the repository root with the built oracle on you
 
 ```sh
 lazer-oracle metadata-language -o reference/golden/metadata-language/metadata-language.json
+lazer-oracle random-selection -o reference/golden/song-select-probe/random-selection.json
 lazer-oracle clock-offsets -o reference/golden/clock-offsets/clock-offsets.json
 lazer-oracle ui-tree flashlight --size 1920x1080 --step-ms 4 --times 0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,304,400,500,544,548,600,700,704,800,900,996,1000,1004,1100,1200,1300,1804,1900,2000 --script tools/lazer-oracle/scripts/flashlight.json -o reference/golden/ui/flashlight/flashlight.json
 ```

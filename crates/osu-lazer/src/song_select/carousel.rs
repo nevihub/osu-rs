@@ -278,28 +278,6 @@ impl DragScroll for ScrollModel {
     }
 }
 
-/// A seed that differs every session (lazer's `RNG` is a time-seeded `Random`).
-fn session_seed() -> u64 {
-    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-    // splitmix64 of the clock, never 0 (xorshift stays at 0)
-    let mut z = ns.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    (z ^ (z >> 31)) | 1
-}
-
-/// A small xorshift (lazer's `RNG` is a time-seeded `Random`; the sequence is not part of any check).
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % n as u64) as usize
-    }
-}
-
 pub struct Carousel {
     pub sets: Vec<SetInfo>,
     index: SearchIndex,
@@ -371,7 +349,7 @@ pub struct Carousel {
 
     visited: std::collections::HashSet<(u32, u16)>,
     history: Vec<(u32, u16, u32)>,
-    rng: Rng,
+    rng: crate::rng::DotNetRandom,
     /// lazer: `OsuSetting.RandomSelectAlgorithm` is `Random` (any beatmap, repeats allowed) instead of `RandomPermutation`
     pub true_random: bool,
 }
@@ -387,6 +365,13 @@ struct Pass {
 
 impl Carousel {
     pub fn new(sets: Vec<SetInfo>) -> Carousel {
+        use std::hash::{BuildHasher, RandomState};
+        Self::with_seed(sets, RandomState::new().hash_one(()) as i32)
+    }
+
+    /// lazer: BeatmapCarousel.cs NextRandom draws with RNG.Next(count). A separate
+    /// stream keeps the picks independent of visual effects and reproducible from a seed.
+    pub fn with_seed(sets: Vec<SetInfo>, seed: i32) -> Carousel {
         let index = SearchIndex::new(&sets);
         let n = sets.len();
         let mut flat_base = Vec::with_capacity(n + 1);
@@ -453,7 +438,7 @@ impl Carousel {
             events: Vec::new(),
             visited: Default::default(),
             history: Vec::new(),
-            rng: Rng(session_seed()),
+            rng: crate::rng::DotNetRandom::new(seed),
             true_random: false,
         }
     }
@@ -1520,7 +1505,11 @@ impl Carousel {
     }
 
     fn selection_y(&self) -> Option<f64> {
-        self.selection.model.and_then(|m| self.item_of(m)).map(|i| self.items[i].y)
+        self.selection.item.and_then(|i| self.items.get(i)).map(|item| item.y)
+    }
+
+    fn random_index(&mut self, len: usize) -> usize {
+        self.rng.next_int(len.try_into().expect("carousel larger than a .NET list")) as usize
     }
 
     /// lazer: BeatmapCarousel.NextRandom (RandomSelectAlgorithm.RandomPermutation, the default)
@@ -1528,19 +1517,21 @@ impl Carousel {
         if self.entries.is_empty() {
             return false;
         }
-        let before = self.selection.model.and_then(|m| if let Model::Beatmap(s, d, g) = m { Some((s, d, g)) } else { None });
+        // lazer: BeatmapCarousel.NextRandom records CurrentSelectionItem, which can be
+        // missing while filtered out or before the new selection's first layout.
+        let before = match self.selection.item.and(self.selection.model) {
+            Some(Model::Beatmap(s, d, g)) => Some((s, d, g)),
+            _ => None,
+        };
         if let Some((s, d, g)) = before {
             self.history.push((s, d, g));
             self.visited.insert((s, d));
         }
         let success = if self.together { self.next_random_set() } else { self.next_random_beatmap() };
-        if !success {
-            if before.is_some() {
-                self.history.pop();
-            }
-            return false;
+        if !success && before.is_some() {
+            self.history.pop();
         }
-        true
+        success
     }
 
     fn next_random_beatmap(&mut self) -> bool {
@@ -1550,7 +1541,7 @@ impl Carousel {
             if visible.is_empty() {
                 return false;
             }
-            let pick = visible[self.rng.next(visible.len())];
+            let pick = visible[self.random_index(visible.len())];
             let from = self.selection_y();
             self.play_spin_after_next(from, Model::Set(pick.0, pick.2));
             self.events.push(Event::RequestSelection(pick.0, pick.1, pick.2));
@@ -1569,7 +1560,7 @@ impl Carousel {
         if not_visited.is_empty() {
             return false;
         }
-        let pick = not_visited[self.rng.next(not_visited.len())];
+        let pick = not_visited[self.random_index(not_visited.len())];
         let from = self.selection_y();
         self.play_spin_after_next(from, Model::Set(pick.0, pick.2));
         self.events.push(Event::RequestSelection(pick.0, pick.1, pick.2));
@@ -1588,7 +1579,7 @@ impl Carousel {
             if sets.is_empty() {
                 return false;
             }
-            let (s, g) = sets[self.rng.next(sets.len())];
+            let (s, g) = sets[self.random_index(sets.len())];
             let from = self.selection_y();
             self.play_spin_after_next(from, Model::Set(s, g));
             self.select_recommended_difficulty_for_set(s, g);
@@ -1607,7 +1598,7 @@ impl Carousel {
         if not_visited.is_empty() {
             return false;
         }
-        let (s, g) = not_visited[self.rng.next(not_visited.len())];
+        let (s, g) = not_visited[self.random_index(not_visited.len())];
         let from = self.selection_y();
         self.play_spin_after_next(from, Model::Set(s, g));
         self.select_recommended_difficulty_for_set(s, g);
@@ -1623,7 +1614,9 @@ impl Carousel {
             // going back may be in another grouping mode: the beatmap first, the same group when it still has it
             let key = if self.contains_beatmap(s, d, g) { Some(g) } else { self.first_instance(s, d) };
             let Some(key) = key else { return false };
-            if let Some(cur) = self.current_beatmap() {
+            // lazer: BeatmapCarousel.PreviousRandom only unvisits the current map in RandomPermutation.
+            // True random keeps its visits in case the player switches back to Never repeat.
+            if !self.true_random && let Some(cur) = self.current_beatmap() {
                 self.visited.remove(&cur);
             }
             // PreviousRandom reads the distance immediately; with no current item it is 0, and it plays only when a beatmap is selected

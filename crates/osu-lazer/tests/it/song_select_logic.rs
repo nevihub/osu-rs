@@ -38,6 +38,7 @@ fn carousel(sets: Vec<SetInfo>) -> Carousel {
 fn true_random_may_pick_the_beatmap_already_selected() {
     let mut c = carousel(vec![set(1, "only", "Zed", "bob", &[("Hard", 4.0)])]);
     c.set_current_beatmap(Some((0, 0)));
+    c.update(4.0); // resolve CurrentSelectionItem
     c.take_events();
     assert!(!c.next_random(), "never repeat: nothing else to pick");
     assert!(!c.take_events().iter().any(|e| matches!(e, Event::RequestSelection(..))));
@@ -57,6 +58,7 @@ fn random_spin_stays_silent_without_a_prior_selection() {
     assert_eq!(spins(&mut c), 0);
     let mut c = carousel(sets());
     c.set_current_beatmap(Some((0, 0)));
+    c.update(4.0);
     c.take_events();
     assert!(c.next_random());
     assert_eq!(spins(&mut c), 2, "spin then select-random");
