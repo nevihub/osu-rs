@@ -1536,14 +1536,13 @@ impl ApplicationHandler for Game<'_, '_> {
         crate::say!("startup: event loop resumed at {:.0} ms", crate::hub::since_start_ms());
         // Hidden until the first frame is on it: a new window is white until something is presented.
         let attrs = Window::default_attributes().with_title("osu-rs").with_window_icon(crate::icon::window_icon()).with_inner_size(size).with_visible(false);
-        // Created already in its final mode (no window first, then a switch), except exclusive fullscreen:
+        // On macOS request exclusive fullscreen directly. Otherwise winit queues a second
+        // display switch after AppKit's transition, stalling the main thread during play.
         // DXGI refuses to create a swap chain for a window already in exclusive fullscreen
         // (`CreateSwapChainForHwnd` returns DXGI_ERROR_INVALID_CALL for every swap effect, format and flag
         // on the T480s's Intel driver), while a swap chain made borderless resizes into the mode switch.
-        // So a fullscreen window starts borderless, the renderer is made on it, and the exclusive switch
-        // happens below once the swap chain exists. Without a monitor it falls back to borderless on the
-        // default monitor, or a window when that is not asked for either.
-        let enter_exclusive_after = set.display == DisplayMode::Fullscreen;
+        // Other platforms keep the borderless start and switch once the swap chain exists.
+        let enter_exclusive_after = !cfg!(target_os = "macos") && set.display == DisplayMode::Fullscreen;
         let monitor = el.primary_monitor().or_else(|| el.available_monitors().next());
         let create_fullscreen = if enter_exclusive_after { Some(Fullscreen::Borderless(None)) } else { fullscreen_on_size(set.display, monitor, set.fullscreen_size) };
         let attrs = attrs.with_fullscreen(create_fullscreen);
