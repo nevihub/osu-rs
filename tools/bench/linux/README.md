@@ -1,0 +1,29 @@
+# Linux gameplay benchmark
+
+Use this runner to check the native game on a Linux desktop. It runs muted autoplay and records frame intervals, CPU, memory and audio callback statistics for each play. Python 3.9 or newer is enough.
+
+Build the release following the [project instructions](../../../README.md#building). Run from the repository root in the desktop session you want to test. Use a chart from the local library with enough time left for the full run.
+
+```sh
+python3 tools/bench/linux/run_linux_bench.py --dry-run
+python3 tools/bench/linux/run_linux_bench.py --exe target/release/osu-app --runs 1 --seconds 10
+python3 tools/bench/linux/run_linux_bench.py --session wayland --backend vulkan --runs 8 --seconds 60
+python3 tools/bench/linux/run_linux_bench.py --session x11 --frame-limit 480 --start-at 60000 --runs 8 --seconds 60
+```
+
+The default plan uses the first result for `gaster blaster`, Vulkan, borderless mode and a 1,000 FPS cap. Set `--map-words "search terms"` and `--pick N` to choose another difficulty. The first successful run pins the chart's MD5 for subsequent runs. Pass `--map-md5 HASH` to require a specific chart from the start.
+
+- `--session auto` uses winit's usual preference for Wayland when both displays exist. An explicit choice leaves only that display available to the child. The runner checks the environment and graphics backend. It cannot verify compositor behaviour.
+- `--display-mode windowed --size 1280x720` checks the actual window size. An exclusive fullscreen run that falls back to borderless fails validation.
+- `--dry-run` shows the plan without launching a game. The runner writes settings, stdout, diagnostics and a JSON and text report to a fresh temporary folder. Use `--out DIR` to choose a new or empty directory outside the repository.
+- Exit code 0 means all runs passed, 1 means the plan was refused and 2 means the series was incomplete. A crash, early exit, missing diagnostic record, wrong chart or mismatched graphics setting invalidates the run. The report includes the reasons.
+
+## Reading the results
+
+The summary gives the median, quartiles, range and sample count for each metric. Use at least eight runs on a quiet desktop for comparisons and keep settings, monitor, driver, chart, start position and game version in the report. The game records the time between frame starts, the work done before returning from present, and the time to first gameplay frame. The measurement includes lead-in unless you set `--start-at` in map milliseconds.
+
+A process sampler checks resident memory and CPU time twice per second via `/proc`. Its window includes startup. The game's own CPU and memory numbers cover play. CPU is a percentage of one core. Private memory on Linux is an estimate from resident minus shared pages. Muting leaves device callbacks enabled, so underruns and callback gaps still measure scheduling.
+
+**The in-app p99 cannot be compared to a Windows PresentMon p99.** It includes frame pacing and says nothing about scan-out or dropped frames. For comparisons to lazer, collect present timings with the same external Vulkan tool in both clients and use the same presentation path. Keep those timings separate from the game's own measurements.
+
+Run the parser and driver tests without a display or game with `python3 -B -I -m unittest discover tools/bench/linux`.

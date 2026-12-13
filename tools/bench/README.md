@@ -5,6 +5,8 @@ separately. Windows only, Python 3 standard library only. The code that does not
 PresentMon CSV analysis, completeness) is in `bench_core.py`; `python -m unittest discover tools/bench` tests it and the
 chart script without starting a game.
 
+For Linux, use the [native gameplay runner](linux/README.md) to check Wayland or X11 with muted autoplay.
+
 ## Muted 1080p comparison at a 1,000 FPS cap
 
 Use a quiet Windows desktop already set to 1920×1080, the portable test copy of lazer and the
