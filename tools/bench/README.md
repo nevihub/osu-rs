@@ -5,7 +5,7 @@ separately. Windows only, Python 3 standard library only. The code that does not
 PresentMon CSV analysis, completeness) is in `bench_core.py`; `python -m unittest discover tools/bench` tests it and the
 chart script without starting a game.
 
-For Linux, use the [native gameplay runner](linux/README.md) to check Wayland or X11 with muted autoplay.
+Use the [Linux runner](linux/README.md) for Wayland or X11 and the [macOS runner](macos/README.md) for Metal. Both support muted autoplay from a local archive with isolated data.
 
 ## Inspect saved diagnostics on Windows, Linux or macOS
 

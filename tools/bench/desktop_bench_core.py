@@ -1,10 +1,10 @@
-"""Pure parts of the Linux benchmark (no processes, no /proc, no display): command/env/settings builders,
+"""Pure parts of the Linux and macOS benchmarks (no processes, no /proc, no display): command/env/settings builders,
 stdout-marker and diagnostics-JSON parsing, /proc text parsing, statistics, and completeness checks.
-`run_linux_bench.py` drives the game; `test_linux_bench.py` feeds synthetic input to everything here.
+`desktop_bench.py` drives the game. The platform tests use synthetic input.
 
 The numbers come from the game's own diagnostics file (`OSU_RS_DIAG_DIR`, see crates/osu-app/src/diag.rs):
 the play's `frame_interval` histogram is the time between frame starts inside the app, not a presented or
-displayed interval (there is no PresentMon on Linux). The harness validates each run against what was
+displayed interval. The harness validates each run against what was
 requested (backend, display mode, map) and fails the run loudly on any mismatch.
 """
 import math
@@ -13,8 +13,8 @@ import statistics
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from diag_metrics import SUMMARY_METRICS, play_metrics, stats, summarize_runs
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from diag_metrics import SUMMARY_METRICS, numeric, play_metrics, stats, summarize_runs
 
 # ---------------------------------------------------------------------------------------------- request -> game inputs
 DISPLAY_MODES = ("windowed", "borderless", "fullscreen")
@@ -25,9 +25,12 @@ def check_request(req):
     """Errors in a request dict {session, backend, display_mode, frame_limit, size, map_words, pick, seconds}.
     Empty list = runnable. Pure, so the same refusal happens in --dry-run and in tests."""
     errs = []
-    if req.get("session") not in ("auto", "wayland", "x11"):
+    mac = req.get("session") == "cocoa"
+    if not mac and req.get("session") not in ("auto", "wayland", "x11"):
         errs.append(f"--session: expected auto, wayland or x11, got {req.get('session')!r}")
-    if req.get("backend") not in BACKENDS:
+    if mac and req.get("backend") != "metal":
+        errs.append("macOS runs require Metal")
+    if not mac and req.get("backend") not in BACKENDS:
         errs.append(f"--backend: expected auto or vulkan on Linux, got {req.get('backend')!r}")
     if req.get("display_mode") not in DISPLAY_MODES:
         errs.append(f"--display-mode: expected {'|'.join(DISPLAY_MODES)}, got {req.get('display_mode')!r}")
@@ -44,7 +47,9 @@ def check_request(req):
         if req.get("display_mode") != mode:
             errs.append(f"{flag} only applies with --display-mode {mode}")
     words = str(req.get("map_words") or "").split()
-    if not words or any(w.startswith("--") for w in words):
+    if req.get("osz") and words:
+        errs.append("--osz and --map-words are mutually exclusive")
+    if not req.get("osz") and (not words or any(w.startswith("--") for w in words)):
         errs.append("--map-words needs search terms without command-line options")
     if req.get("start_at_ms") is not None and not math.isfinite(req["start_at_ms"]):
         errs.append("--start-at must be a finite time")
@@ -76,10 +81,11 @@ def build_command(req, exe):
     """The muted autoplay command. --display is always passed: --exit-after alone forces a windowed window
     (crates/osu-app/src/game.rs `resumed`), so without it borderless/fullscreen would silently not happen."""
     cmd = [exe]
-    cmd += req["map_words"].split()
+    cmd += ["--osz", req["osz"]] if req.get("osz") else req["map_words"].split()
     cmd += ["--pick", str(req["pick"]), "--auto", "--mute", "--skin", req.get("skin") or "argon",
             "--display", req["display_mode"], "--exit-after", str(req["seconds"])]
-    if req["backend"] != "auto":
+    # The game accepts Metal via WGPU_BACKEND, not as a CLI preference.
+    if req["backend"] not in ("auto", "metal"):
         cmd += ["--backend", req["backend"]]
     if req.get("size"):
         cmd += ["--size", req["size"]]
@@ -94,8 +100,22 @@ def build_env(req, base, diag_dir, settings_path):
     """Session/backend environment for the child. Returns (env, errors): a Wayland run without
     WAYLAND_DISPLAY (and an X11 run without DISPLAY) is an error, never a silent fallback."""
     env = dict(base)
+    # This override takes priority over WGPU_BACKEND inside the renderer.
+    env.pop("OSU_RENDER_BACKENDS", None)
+    if req.get("osz"):
+        # --osz imports its set into the configured songs folder. Isolate all
+        # writes and prevent picking up a private index from the parent repo.
+        env = {k: v for k, v in env.items() if not k.startswith(("OSU_RS_", "OSU_RENDER_", "WGPU_"))}
+        home = Path(settings_path).parent / "home"
+        env.update(HOME=str(home), XDG_DATA_HOME=str(home / "data"), XDG_CACHE_HOME=str(home / "cache"),
+                   XDG_CONFIG_HOME=str(home / "config"), OSU_RS_SONGS=str(home / "songs"),
+                   OSU_RS_STABLE_SONGS="", OSU_RS_NO_LAZER="1", OSU_RS_ASSETS=req["assets"])
     env["OSU_RS_SETTINGS"] = settings_path
     env["OSU_RS_DIAG_DIR"] = diag_dir
+    if req.get("gpu_timing"):
+        env["OSU_RS_GPU_TIMING"] = "1"
+    else:
+        env.pop("OSU_RS_GPU_TIMING", None)
     errs = []
     # winit 0.30 probes the Wayland socket first and ignores WINIT_UNIX_BACKEND.
     # Popen closes inherited file descriptors so a WAYLAND_SOCKET fd would be stale.
@@ -173,6 +193,9 @@ def validate_run(metrics, markers, req):
     failed run (the scenario is then incomplete), never a silently kept number."""
     if not metrics:
         return "no usable diagnostics play"
+    for field in ("settings", "window", "audio", "memory_mb"):
+        if metrics.get(field) is not None and not isinstance(metrics[field], dict):
+            return f"invalid {field} in diagnostics"
     if markers.get("fell_back_to_borderless") and req["display_mode"] == "fullscreen":
         return "display mode mismatch: the game fell back from fullscreen to borderless (see stdout)"
     if req["backend"] != "auto":
@@ -192,18 +215,36 @@ def validate_run(metrics, markers, req):
     want = {"unlimited": "Unlimited", "vsync": "VSync"}.get(limit, f"{limit} fps")
     if got_limit != want:
         return f"frame limit mismatch: requested {want!r}, the game ran {got_limit!r}"
-    md5 = (metrics.get("map") or {}).get("md5", "")
+    beatmap = metrics.get("map")
+    md5 = beatmap.get("md5", "") if isinstance(beatmap, dict) else ""
     if not isinstance(md5, str) or not re.fullmatch("[a-fA-F0-9]{32}", md5):
         return "missing beatmap MD5 in diagnostics"
     if req.get("map_md5") and md5.lower() != req["map_md5"].lower():
         return f"map mismatch: requested {req['map_md5']}, got {md5}"
     if markers.get("exit_reason") != "--exit-after":
         return f"play ended early or without its exit marker ({markers.get('exit_reason', 'unknown')})"
-    if req.get("size"):
-        window = metrics["window"]
+    if req.get("gpu_timing"):
+        timing = metrics.get("gpu_time")
+        if not isinstance(timing, dict) or not numeric(timing.get("p99_ms")):
+            return "GPU timestamps requested but unavailable"
+    wall = metrics.get("wall_ms")
+    if not numeric(wall) or wall < req["seconds"] * 1000 - 100:
+        return f"short or missing play duration: expected {req['seconds']} seconds, got {wall!r} ms"
+    window = metrics.get("window") or {}
+    if window.get("mode") and window["mode"] != want_display:
+        return f"display mode mismatch: window reports {window['mode']}, expected {want_display}"
+    size = req.get("size") or req.get("fullscreen_size")
+    if size:
         actual = f"{window.get('width')}x{window.get('height')}"
-        if actual != req["size"]:
-            return f"window size mismatch: requested {req['size']}, got {actual}"
+        if actual != size:
+            return f"window size mismatch: requested {size}, got {actual}"
+    if req.get("session") == "cocoa":
+        # Old macOS builds filled these with placeholder zeros.
+        memory = metrics.get("memory_mb") or {}
+        for name, value in (("CPU time", metrics.get("cpu_ms")), ("resident memory", memory.get("working_set_peak")),
+                            ("physical footprint", memory.get("phys_footprint_peak"))):
+            if not numeric(value) or value <= 0:
+                return f"missing macOS {name} measurement"
     return None
 
 

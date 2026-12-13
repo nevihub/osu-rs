@@ -11,9 +11,9 @@ import sys
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import linux_bench_core as core  # noqa: E402
-import run_linux_bench as drv  # noqa: E402  (imported for its parser/table only; nothing is launched)
+sys.path.insert(0, os.path.dirname(HERE))
+import desktop_bench_core as core  # noqa: E402
+import desktop_bench as drv  # noqa: E402  (imported for its parser/table only; nothing is launched)
 
 
 def req(**kw):
