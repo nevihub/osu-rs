@@ -10,10 +10,18 @@ Same look as tools/readme/roadmap.py. A SAMPLE results file is drawn with "SAMPL
 for docs/bench, so made-up numbers cannot reach the README.
 """
 import argparse
+import hashlib
 import json
 import os
 import textwrap
 from html import escape
+
+if __package__:
+    from . import paired_chart
+else:
+    import sys
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import paired_chart
 
 CLIENTS = [("osu-rs", "osu-rs"), ("stable", "osu! stable"), ("lazer", "osu!lazer")]  # legend order of the old chart
 NOT_MEASURED = "not measured"
@@ -186,6 +194,8 @@ def wrap(lines, width):
 
 def render(results, theme, layout, scenario=None):
     t = THEMES[theme]
+    if results.get("scenario") == "exclusive-1000":
+        return paired_chart.render(results, t, layout == "wide")
     play = pick_scenario(results, scenario)
     wide = layout == "wide"
     W = 880 if wide else 460
@@ -251,8 +261,9 @@ def write_all(results, out, scenario=None):
     for theme in THEMES:
         for layout in ("wide", "narrow"):
             name = f"bench-{theme}{'' if layout == 'wide' else '-narrow'}.svg"
+            svg = render(results, theme, layout, scenario)
             with open(os.path.join(out, name), "w", encoding="utf-8", newline="\n") as f:
-                f.write(render(results, theme, layout, scenario))
+                f.write(svg)
             names.append(name)
     return names
 
@@ -264,8 +275,9 @@ def main():
     ap.add_argument("--out", default=None, help="output folder (default: docs/bench)")
     ap.add_argument("--assets", default=None, help="JSON {install_mb: {...}, download_mb: {...}, source: '...'} that replaces the results' assets")
     args = ap.parse_args()
-    with open(args.results, encoding="utf-8") as f:
-        results = json.load(f)
+    with open(args.results, "rb") as f:
+        raw = f.read()
+    results = json.loads(raw)
     if args.assets:
         with open(args.assets, encoding="utf-8") as f:
             results["assets"] = json.load(f)
@@ -274,6 +286,16 @@ def main():
     out = os.path.abspath(args.out) if args.out else docs
     if results.get("sample") and os.path.normcase(out) == docs:
         raise SystemExit("refusing to write SAMPLE results into docs/bench (pass --out somewhere else)")
+    play = pick_scenario(results, args.scenario) if "scenarios" in results else None
+    if play and play["id"] == "exclusive-1000":
+        if results.get("sample"):
+            raise SystemExit("refusing to publish a SAMPLE pair")
+        results = paired_chart.extract(play, play.get("date") or results["date"], hashlib.sha256(raw).hexdigest())
+        paired_chart.medians(results)
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, "windows-1000.json"), "w", encoding="utf-8") as f:
+            json.dump(results, f, indent=2)
+            f.write("\n")
     for name in write_all(results, out, args.scenario):
         print(name)
 

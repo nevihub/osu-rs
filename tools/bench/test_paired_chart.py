@@ -1,0 +1,76 @@
+"""Run anywhere with python -I -m unittest discover tools/bench -p test_paired_chart.py."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[2]
+DOCS = ROOT / "docs" / "bench"
+sys.path[:0] = [str(ROOT / "tools" / name) for name in ("bench", "readme")]
+import bench_chart
+import bench_core
+import paired_chart
+
+
+class PublicPair(unittest.TestCase):
+    def setUp(self):
+        self.data = json.loads((DOCS / "windows-1000.json").read_bytes())
+
+    def test_all_published_charts_match_the_runs(self):
+        with tempfile.TemporaryDirectory() as out:
+            names = bench_chart.write_all(self.data, out)
+            self.assertEqual(len(names), 4)
+            for name in names:
+                svg = (Path(out) / name).read_text(encoding="utf-8")
+                self.assertEqual(svg, (DOCS / name).read_text(encoding="utf-8"))
+                labels = list(ET.fromstring(svg).itertext())
+                for value in ("996.0 FPS", "926.7 FPS", "1.74 ms", "2.25 ms",
+                              "193.2 MiB", "896.2 MiB", "55.0%", "175.4%"):
+                    self.assertIn(value, labels)
+                self.assertNotIn("latency", svg.lower())
+                self.assertNotIn("osu! stable", svg)
+
+    def test_invalid_pairs_are_refused_before_writing(self):
+        rows = self.data["runs"]
+        for changes in ({"runs": rows[:-1]}, {"runs": rows[:1] + rows[:-1]}, {"sample": True},
+                        {"runs": [rows[0][:-1] + [None]] + rows[1:]}):
+            with tempfile.TemporaryDirectory() as out:
+                with self.assertRaises(ValueError):
+                    bench_chart.write_all({**self.data, **changes}, out)
+                self.assertFalse(list(Path(out).iterdir()))
+
+    def test_export_uses_raw_runs_and_excludes_private_data(self):
+        d = self.data
+        sc = dict(id=d["scenario"], clients=list(d["modes"]), complete=True, rounds_requested=d["rounds"],
+                  seconds=d["seconds"], map_search=d["map_search"], cap="1000", window_mode="exclusive", runs=[])
+        for rnd, client, fps, gap, mem, cpu in d["runs"]:
+            mode = d["modes"][client]
+            sc["runs"].append(dict(round=rnd, client=client, foreground_at_end=True, pid=42, measured_pid=42,
+                                   resolution=dict(window=[1920, 1080], desktop=[1920, 1080]),
+                                   setup=dict(refresh_hz=280, exe="private"), present_mode=mode,
+                                   present_modes_in_window={mode: 100}, frames_in_window=100, avg_fps=fps,
+                                   present_interval_ms=dict(p99=gap),
+                                   memory_cpu=dict(working_set_mb_avg=mem, cpu_percent_of_one_core_avg=cpu)))
+        self.assertEqual(paired_chart.extract(sc, d["date"], d["source_sha256"]), d)
+        for change in ({"foreground_at_end": False}, {"measured_pid": 23}, {"present_mode": "other"},
+                       {"setup": {"refresh_hz": 60}}, {"start_crashes": [1]}):
+            with self.assertRaises(ValueError):
+                paired_chart.extract({**sc, "runs": sc["runs"][:-1] + [{**sc["runs"][-1], **change}]}, "", "")
+
+
+class Capture(unittest.TestCase):
+    def test_only_one_source_and_mode_inside_measured_window(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "test.csv"
+            header = "CPUStartQPCTimeInMs,ProcessID,SwapChainAddress,PresentMode,MsBetweenPresents\n"
+            base = "500,2,0x55,startup,1\n1100,1,0x12,flip,1\n"
+            def capture(last):
+                path.write_text(header + base + last)
+                return bench_core.analyse_presents(path, 1, 2, expected_pid=1)
+            self.assertEqual(capture("1200,1,0x12,flip,1")["frames_in_window"], 2)
+            for row in ("1200,1,0x33,flip,1", "1200,2,0x12,flip,1", "1200,1,0x12,composed,1",
+                        "1200,1,0x12,flip,nan", "1200,1,0x12,flip,NA"):
+                with self.assertRaises(ValueError):
+                    capture(row)

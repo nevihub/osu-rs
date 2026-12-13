@@ -12,6 +12,7 @@ A stats object is {n, median, p25, p75, min, max}. A scenario is complete only w
 and every run reached the requested window mode and cap; otherwise `complete` is false and the reasons are listed.
 """
 import csv
+import math
 import statistics
 
 MIN_ROUNDS = 8
@@ -169,7 +170,7 @@ def pick_col(header, *names):
     return None
 
 
-def analyse_presents(csv_path, t0, t1, refresh_hz=None):
+def analyse_presents(csv_path, t0, t1, refresh_hz=None, *, expected_pid=None):
     """Read a PresentMon CSV; frames starting in [t0, t1] (time.perf_counter seconds; PresentMon --qpc_time_ms shares that
     clock) give the frame statistics: interval percentiles, the present modes seen, frames that were never displayed
     (PresentMon's Dropped column, else MsUntilDisplayed = NA) and late frames (a displayed frame stayed on screen for
@@ -184,13 +185,33 @@ def analyse_presents(csv_path, t0, t1, refresh_hz=None):
         c_drop = pick_col(header, "Dropped")
         if not c_time or not c_between:
             raise RuntimeError(f"unexpected PresentMon columns: {header}")
+        # The paired preset uses --qpc_time_ms. Raw QPC ticks and relative seconds
+        # cannot be compared to time.perf_counter() by dividing by 1000.
+        strict = expected_pid is not None
+        if strict and (c_time != "CPUStartQPCTimeInMs" or not {"ProcessID", "SwapChainAddress"} <= set(header)):
+            raise ValueError("expected PresentMon QPC milliseconds, process ID and swap chain")
+        chains = set()
         rows = []
         for r in rd:
             try:
-                rows.append((float(r[c_time]) / 1000.0, float(r[c_between]), r.get(c_disp) if c_disp else None,
-                             r.get("PresentMode"), r.get(c_chg) if c_chg else None, r.get(c_drop) if c_drop else None))
-            except (ValueError, KeyError, AttributeError, TypeError):
+                stamp, gap = float(r[c_time]) / 1000.0, float(r[c_between])
+            except (ValueError, KeyError, TypeError):
+                if strict:
+                    raise ValueError(f"malformed PresentMon row {rd.line_num}") from None
                 continue
+            if strict:
+                if not math.isfinite(stamp):
+                    raise ValueError("invalid PresentMon timestamp")
+                if t0 <= stamp <= t1:
+                    if r["ProcessID"] != str(expected_pid) or not r["SwapChainAddress"]:
+                        raise ValueError("PresentMon source does not match the measured process")
+                    chains.add(r["SwapChainAddress"])
+                    if len(chains) > 1:
+                        raise ValueError("multiple swap chains in the measured window")
+                    if not math.isfinite(gap) or gap < 0:
+                        raise ValueError("invalid presentation interval")
+            rows.append((stamp, gap, r.get(c_disp) if c_disp else None,
+                         r.get("PresentMode"), r.get(c_chg) if c_chg else None, r.get(c_drop) if c_drop else None))
     first_present = rows[0][0] if rows else None
     win = [r for r in rows if t0 <= r[0] <= t1]
     between = sorted(r[1] for r in win)
@@ -198,6 +219,8 @@ def analyse_presents(csv_path, t0, t1, refresh_hz=None):
     modes = {}
     for r in win:
         modes[r[3]] = modes.get(r[3], 0) + 1
+    if strict and (len(modes) != 1 or not win[0][3]):
+        raise ValueError("missing or mixed presentation modes during gameplay")
     res = {"present_modes_in_window": modes, "present_mode": dominant(modes), "first_present_qpc_s": first_present,
            "frames_total_in_csv": len(rows), "frames_in_window": len(win)}
     if between:

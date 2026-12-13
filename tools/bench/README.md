@@ -24,6 +24,27 @@ window and desktop sizes, and refresh rate. A size check uses the Win32 window r
 cannot establish internal render resolution. The usual lazer composed-mode caveat below still applies.
 This preset measures gameplay only. It does not measure speaker latency or replace the three-client chart.
 
+### Rebuild the README graphics
+
+From the repository root, regenerate all four light, dark, desktop and mobile SVGs with the
+[public per-run data](../../docs/bench/windows-1000.json). The export keeps the SHA-256 of the original
+results file and omits local paths. Each bar is a median of run-level measurements. The frame pacing
+bar uses the median of the per-run 99th percentiles, so each round carries the same weight.
+
+```sh
+python -I tools/readme/bench_chart.py docs/bench/windows-1000.json
+python -I -m unittest discover tools/bench -p test_paired_chart.py
+```
+
+To check a fresh capture, run the following with an output directory outside the checkout.
+The export needs at least eight complete rounds in alternating order. It rejects missing metrics,
+changes in presentation mode for either client and inconsistent refresh rates. The chart shows each
+client's presentation mode separately. Review the map, settings, hardware and README text before publishing.
+
+```powershell
+python -I tools/readme/bench_chart.py D:/bench-out-1000/bench-results.json --scenario exclusive-1000 --out D:/bench-chart
+```
+
 ## How the comparison is kept fair
 
 - **Interleaved rounds.** One invocation is one scenario. A round runs every client once; the order rotates each round

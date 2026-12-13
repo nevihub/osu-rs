@@ -708,7 +708,8 @@ def run_one(name, args, sc, run_dir, idx):
         return res
     if not os.path.isfile(csv_path):
         raise Skip("PresentMon wrote no CSV: " + pm_tail(pm_out) + " (PresentMon needs an administrator terminal: see tools/bench/README.md, \"Run the benchmark\")")
-    stats = analyse_presents(csv_path, t0, t1, refresh_hz=args._pc.get("refresh_hz"))
+    stats = analyse_presents(csv_path, t0, t1, refresh_hz=args._pc.get("refresh_hz"),
+                            expected_pid=res["measured_pid"] if sc["cap"] == "1000" else None)
     if sc["cap"] == "1000" and not (0 < (stats.get("avg_fps") or 0) <= 1010):
         raise Skip(f"missing frame intervals or average exceeds 1000 FPS by over 1%: {stats.get('avg_fps')}")
     res.update(stats)

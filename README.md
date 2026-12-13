@@ -25,6 +25,15 @@
   <a href="#building">Build from source</a>
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
+    <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
+    <img alt="Windows gameplay at 1080p with a 1,000 FPS cap. osu-rs averaged 996.0 FPS and osu!lazer 926.7 FPS. See the benchmark section for frame pacing, memory, CPU and test limitations." src="docs/bench/bench-light.svg" width="100%">
+  </picture>
+</p>
+
 > **Beta.** Expect bugs and missing pieces. Keep backups of anything you care about.
 
 osu-rs plays osu!standard maps with lazer's rules and lazer's look, and adds tools for practice. It needs no osu! account and sends nothing to osu! servers.
@@ -79,7 +88,7 @@ In a typical osu-rs run, 99% of frame submissions came within 1.74 ms of the pre
 - osu-rs opened the map directly with the Argon skin. Lazer went through its menus, and the test didn't verify its skin. This can affect memory use.
 - The clients handled muting differently, and the measured sections of the map could differ by a few seconds.
 
-Tested December 12, 2026 on a Ryzen 5 5600X and GeForce RTX 2060 with PresentMon 2.6.1, [osu-rs `f7a70b0`](https://github.com/nevihub/osu-rs/commit/f7a70b01cdcecf8283837384f525b1f8c88181ce) and osu!lazer 2026.1204.0-tachyon. [Run the same benchmark](tools/bench/README.md#muted-1080p-comparison-at-a-1000-fps-cap).
+Tested December 12, 2026 on a Ryzen 5 5600X and GeForce RTX 2060 with PresentMon 2.6.1, [osu-rs `f7a70b0`](https://github.com/nevihub/osu-rs/commit/f7a70b01cdcecf8283837384f525b1f8c88181ce) and osu!lazer 2026.1204.0-tachyon. [Results for all 16 runs](docs/bench/windows-1000.json) · [Run the same benchmark](tools/bench/README.md#muted-1080p-comparison-at-a-1000-fps-cap).
 
 ## Install
 
