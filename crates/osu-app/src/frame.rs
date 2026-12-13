@@ -305,7 +305,8 @@ mod transition_tests {
         let index = osu_skin::SkinIndex { lazer_version: String::new(), files_root: dir.path().into(), selected_skin_id: None, selected_skin_found: false, settings: Default::default(), skins: Vec::new() };
         let skin = osu_skin::Skin::from_folder(dir.path(), Default::default()).unwrap();
         let fallback = osu_skin::Skin::from_folder(&crate::legacy::classic_dir().unwrap(), osu_skin::SkinOptions { is_classic_default: true, ..Default::default() }).unwrap();
-        let legacy = crate::legacy::load_skins(&mut renderer, skin, Some(fallback), &index).unwrap();
+        let mut legacy = crate::legacy::load_skins(&mut renderer, skin, Some(fallback), &index).unwrap();
+        legacy.auto_cursor_size = true;
         let assets = crate::skin::Assets::default();
         let ctx = DrawCtx { assets: &assets, judge: &judge, legacy: Some(&legacy) };
         let t = 9900.0;
@@ -323,6 +324,8 @@ mod transition_tests {
         assert!(!draw(250.0).iter().any(|item| item.layer.starts_with("cursor")));
         let faded = draw(375.0);
         let full = draw(750.0);
+        let size = |layer| full.iter().find(|item| item.layer == layer).unwrap().size;
+        assert_eq!(size("cursor"), size("cursortrail"), "the two 16 px textures share the auto scale");
         for layer in ["cursor", "cursortrail"] {
             let full = full.iter().find(|item| item.layer == layer).unwrap();
             let faded = faded.iter().find(|item| item.layer == layer).unwrap();
@@ -510,10 +513,11 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
     let [r, g, b] = trail.tint(t);
     let tint = [r, g, b, player.alpha];
     let draw_unit = unit * player.scale;
+    let size = l.cursor_scale(pf.map.difficulty.cs) * draw_unit;
     scene.set_window_space(true);
     crate::drawlog::space(crate::drawlog::Space::Window);
     let pos = if input.mouse_seen {
-        l.cursor_trail(scene, draw_unit, tint, trail.points().map(|(pt, p)| (t - pt, draw_at(at(p)))));
+        l.cursor_trail(scene, size, tint, trail.points().map(|(pt, p)| (t - pt, draw_at(at(p)))));
         input.cursor
     } else {
         // shortcut: auto cursor, with a trail sampled from its own past positions.
@@ -521,7 +525,7 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
             let age = k as f64 * TRAIL_STEP_MS;
             (age, draw_at(at(auto_cursor(pf, t - age))))
         });
-        l.cursor_trail(scene, draw_unit, tint, pts);
+        l.cursor_trail(scene, size, tint, pts);
         auto_cursor(pf, t)
     };
     // lazer: LegacyCursorParticles: `star2` stars from the cursor in breaks and while a kiai slider or spinner is tracked.
@@ -531,8 +535,7 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
         stars.update(t, at(pos), input.z || input.mouse_left, input.x || input.mouse_right, spew.0, spew.1);
         l.cursor_stars(scene, draw_unit, tint, stars.alive(t).map(|(p, s, a, alpha)| (draw_at(p), s, a, alpha)));
     }
-    let map_scale = pf.map.objects.first().map_or(0.5, |o| o.scale);
-    l.cursor(scene, draw_at(at(pos)), [t, pf.lead_in_ms().min(0.0)], info.keys.cursor.scale(t), map_scale, draw_unit, tint);
+    l.cursor(scene, draw_at(at(pos)), [t, pf.lead_in_ms().min(0.0)], info.keys.cursor.scale(t), size, tint);
     crate::drawlog::clear();
     scene.set_window_space(false);
 }

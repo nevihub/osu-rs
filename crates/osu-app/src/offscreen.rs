@@ -316,7 +316,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
     let mut input = InputFrame::default();
     let mut trail = Trail::new();
     if let Some(l) = legacy.as_mut() {
-        l.apply_play_settings(&crate::settings::current(), &mut trail);
+        l.apply_play_settings(&crate::settings::current(), pf.map.difficulty.cs, &mut trail);
     }
     let mut keys = crate::legacy::overlay::KeyOverlay::new();
     // The scoreboard: the saved plays of this map (the user's own score file), as the window shows it.

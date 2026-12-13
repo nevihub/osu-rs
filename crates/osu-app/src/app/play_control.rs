@@ -569,7 +569,7 @@ impl App {
         self.lead_in = self.pf.lead_in_ms();
         self.mod_list = hud_mod_list(self.args.auto, &mods, &self.args.extras);
         self.mods = mods;
-        self.trail.clear();
+        self.configure_cursor(&crate::settings::current());
         self.result_shown = false;
         self.restore_sweep_audio();
         self.fail_at = None;

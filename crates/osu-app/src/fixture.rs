@@ -110,16 +110,6 @@ fn trace_entry(plan: &SoundPlan, step: f64, e: &TimedSound) -> Option<Value> {
     })
 }
 
-/// lazer's own gameplay settings over the user's: the oracle runs on a fresh lazer storage.
-fn lazer_defaults(l: &mut crate::legacy::Legacy) {
-    l.cursor_size = 1.0;
-    l.auto_cursor_size = false;
-    l.hit_lighting = true;
-    // lazer's setting is on, but the oracle's working beatmap has no beatmap skin (`OracleBeatmap.GetSkin()` is null), so
-    // the map's own combo colours never reach its player: compare with the skin's colours.
-    l.map_colours = false;
-}
-
 pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let dir = args.fixture.as_ref().ok_or("--fixture needs a folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -136,8 +126,12 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         }
         crate::legacy::Selection::Argon => None,
     };
+    let mut trail = Trail::new();
     if let Some(l) = legacy.as_mut() {
-        lazer_defaults(l);
+        // OracleBeatmap.GetSkin returns null for a bare file. Pin the fresh oracle's cursor and lighting.
+        l.map_colours = false;
+        let defaults = crate::settings::Settings { cursor_size: 1.0, auto_cursor_size: false, hit_lighting: true, ..Default::default() };
+        l.apply_play_settings(&defaults, loaded.map.difficulty.cs, &mut trail);
     }
     let skin_name = legacy.as_ref().map_or_else(|| "argon".to_string(), |l| l.name.clone());
 
@@ -177,7 +171,6 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     let layout = Layout::for_window(w as f32, h as f32);
     let mut scene = Scene::new();
     let mut input = InputFrame::default();
-    let mut trail = Trail::new();
     let mut keys = crate::legacy::overlay::KeyOverlay::new();
     let mut mod_list = crate::legacy::overlay::ModList::default();
     mod_list.push("AT");

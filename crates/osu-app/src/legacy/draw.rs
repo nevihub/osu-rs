@@ -689,14 +689,9 @@ impl Legacy {
     /// lazer: LegacyCursor (the `cursor` picture, rotating once per 10 s when `CursorRotate`, 1.3 times larger
     /// while a button is held when `CursorExpand`) and `cursormiddle` (not rotated). Drawn in window space. `clock` is the map time and the
     /// gameplay clock's start, where the rotation begins; `expand` the scale the buttons give it (1 to 1.3).
-    #[allow(clippy::too_many_arguments)]
-    pub fn cursor(&self, scene: &mut Scene, pos: [f32; 2], clock: [f64; 2], expand: f32, map_scale: f32, unit: f32, tint: [f32; 4]) {
+    pub fn cursor(&self, scene: &mut Scene, pos: [f32; 2], clock: [f64; 2], expand: f32, size: f32, tint: [f32; 4]) {
         let [t, spin_from] = clock;
         let Some(c) = &self.cursor else { return };
-        // lazer: the cursor sits in the playfield (Playfield.Cursor), so its picture, already shrunk by
-        // STABLE_MAGIC_SCALE_FACTOR, is drawn at the playfield's scale `unit` (OsuPlayfieldAdjustmentContainer: 1.6 *
-        // min(w/1024, h/768)) times the cursor size.
-        let size = self.cursor_size * unit * if self.auto_cursor_size { 1.8 * map_scale } else { 1.0 };
         // lazer: LegacyCursor.Expand / Contract (`overlay::CursorExpand` follows the inputs at their own times).
         let cur = if c.expand { expand } else { 1.0 };
         // lazer: `Spin(REVOLUTION_DURATION)` starts in `LoadComplete`, when the gameplay clock stands at its start (the
@@ -729,37 +724,41 @@ impl Legacy {
         }
     }
 
+    /// lazer: OsuCursor.CalculateCursorScale also drives CursorTrail.CursorScale.
+    pub(crate) fn cursor_scale(&self, cs: f32) -> f32 {
+        osu_lazer::playfield::Playfield::cursor_scale_for(self.cursor_size, self.auto_cursor_size, cs)
+    }
+
     /// A smooth trail's spacing depends on the configured cursor size.
-    pub(crate) fn apply_play_settings(&mut self, s: &crate::settings::Settings, trail: &mut crate::cursor::Trail) {
+    pub(crate) fn apply_play_settings(&mut self, s: &crate::settings::Settings, cs: f32, trail: &mut crate::cursor::Trail) {
         self.cursor_size = s.cursor_size;
         self.auto_cursor_size = s.auto_cursor_size;
         self.hit_lighting = s.hit_lighting;
-        let (mode, life) = self.trail_mode();
-        trail.set_mode(mode, life);
+        self.configure_trail(cs, trail);
     }
 
     /// How this skin's cursor trail lays parts down, and how long they live. lazer: LegacyCursorTrail
     /// (`InterpolateMovements`, `IntervalMultiplier`, `AvoidDrawingNearCursor`, `FadeDuration`).
-    pub fn trail_mode(&self) -> (crate::cursor::TrailMode, f64) {
+    fn configure_trail(&self, cs: f32, trail: &mut crate::cursor::Trail) {
         use crate::cursor::TrailMode;
-        match self.cursor.as_ref().and_then(|c| c.trail.as_ref().map(|t| (t, c.trail_disjoint))) {
+        let (mode, life) = match self.cursor.as_ref().and_then(|c| c.trail.as_ref().map(|t| (t, c.trail_disjoint))) {
             Some((_, true)) | None => (TrailMode::Disjoint, 150.0),
             Some((tr, false)) => {
-                let scale = self.cursor_size;
-                (TrailMode::Spaced { interval: tr.size[0] * scale / 2.5 * (1.0 / scale.max(1.0)), avoid_near_cursor: true }, 500.0)
+                let scale = self.cursor_scale(cs);
+                (TrailMode::Spaced { interval: tr.size[0] * scale / 2.5 * (1.0 / self.cursor_size.max(1.0)), avoid_near_cursor: true }, 500.0)
             }
-        }
+        };
+        trail.set_mode(mode, life);
     }
 
     /// lazer: LegacyCursorTrail. A stamp of the `cursortrail` picture for each trail point of the last 150 ms (separate
     /// stamps, normal blending) or 500 ms (smooth trail, additive).
     /// `points` are `(age in ms, position in window space)`.
-    pub fn cursor_trail(&self, scene: &mut Scene, unit: f32, tint: [f32; 4], points: impl Iterator<Item = (f64, [f32; 2])>) {
+    pub fn cursor_trail(&self, scene: &mut Scene, size: f32, tint: [f32; 4], points: impl Iterator<Item = (f64, [f32; 2])>) {
         let Some(c) = &self.cursor else { return };
         let Some(tr) = &c.trail else { return };
         let life = if c.trail_disjoint { 150.0 } else { 500.0 };
         let blend = if c.trail_disjoint { Blend::Alpha } else { Blend::Additive };
-        let size = self.cursor_size * unit;
         crate::drawlog::layer("cursortrail");
         for (age, p) in points {
             if !(0.0..life).contains(&age) {
