@@ -64,6 +64,11 @@ const NEXT_TRACK_FADE_MS: f64 = 220.0;
 /// How long a track the menu decodes: the whole song (lazer's `MusicController` plays tracks to their end).
 const FULL_TRACK_MS: f64 = 3_600_000.0;
 
+// lazer: MusicController.getBeatmapSets. Only sets with an osu!standard difficulty are playable here.
+fn playable_sets(lib: &Library) -> impl Iterator<Item = usize> + Clone + '_ {
+    lib.sets().iter().enumerate().filter_map(|(s, set)| (!set.difficulties.is_empty()).then_some(s))
+}
+
 /// `PreviewTime` of a `.osu` file's `[General]` section; `None` when absent or negative.
 ///
 /// lazer: LegacyBeatmapDecoder moves every time of a file older than format version 5 by 24 ms (osu-core does the same
@@ -219,8 +224,7 @@ pub(crate) struct MenuApp<'r, 's> {
     window_active: bool,
     /// The sound engine the flow screens' samples play on after the preview let go of it.
     flow_engine: Option<Rc<AudioEngine>>,
-    /// The sets the menu music played, oldest first (the random permutation).
-    track_history: Vec<usize>,
+    playlist: osu_lazer::music::Playlist,
     /// Test only: the names of the screen sounds that were played, in order.
     #[cfg(test)]
     cues: Vec<String>,
@@ -301,7 +305,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             prepared_select: None,
             window_active: true,
             flow_engine: None,
-            track_history: Vec::new(),
+            playlist: osu_lazer::music::Playlist::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as i32)),
             #[cfg(test)]
             cues: Vec::new(),
         };
@@ -1222,7 +1226,7 @@ impl<'r, 's> MenuApp<'r, 's> {
                 // lazer: IntroScreen.LoadComplete with MenuMusic on: a random usable set (`RNG.Next`) is the first beatmap, its
                 // picture behind the main menu (background source Beatmap)
                 self.select_random_start();
-                lap("ensure_lazer: select_random_set", &mut t);
+                lap("ensure_lazer: select_random_start", &mut t);
                 if let Some(d) = self.list.menu.selection() {
                     l.select(d.set.0 as u32, d.index as u16);
                     lap("ensure_lazer: lazer select", &mut t);
@@ -1273,60 +1277,75 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
-    /// Moves the old menu's cursor to a random set's first difficulty (a different one each session); the lazer screens follow it.
+    /// lazer: IntroScreen.load. Unlike song-select random, the initial
+    /// selection is not recorded in the controller's previous/next list.
     fn select_random_start(&mut self) {
-        self.select_random_set();
+        if let Some(set) = self.playlist.initial(playable_sets(&self.lib), crate::settings::menu_music()) {
+            self.list.menu.select(DifficultyRef { set: osu_library::SetId(set), index: 0 });
+        }
     }
 
-    /// lazer: `MusicController.NextTrack` with `RandomPermutation` (`MenuMusic` on): another random set than the ones played lately.
-    /// The menu's cursor moves to it and the lazer screens, the picture and the music follow. `false`: no usable set.
-    fn next_track(&mut self) -> bool {
-        if !self.select_random_set() {
+    /// lazer: MusicKeyBindingHandler.OnPressed, GlobalActionContainer.DefaultKeyBindings.
+    /// Song select owns F1 and F3. Its media keys still reach the track controller.
+    fn music_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        if event.state != ElementState::Pressed || event.repeat || !self.lazer_on() || self.preview.outro.is_some() {
             return false;
         }
-        let Some(d) = self.list.menu.selection() else { return false };
-        crate::say!("menu music: the track ended, next set {}", d.set.0);
-        if let Some(l) = self.lazer.as_mut() {
-            l.select(d.set.0 as u32, d.index as u16);
+        let main = self.main_active();
+        if main {
+            if !self.lazer_menu.as_ref().is_some_and(|m| m.allows_track_control()) {
+                return false;
+            }
+        } else if self.screens.screen() != Shown::SongSelect || self.list.menu.overlay_open()
+            || self.lazer.as_ref().is_some_and(|l| l.host.mods_open() || l.host.dialogs.is_visible() || l.host.collections_open())
+        {
+            return false;
         }
-        self.lazer_set = Some(d.set.0 as u32);
-        self.preview.plan_next(TrackStart::Zero, Some(Instant::now() + Duration::from_millis(NEXT_TRACK_DELAY_MS)), Some((NEXT_TRACK_FADE_MS, false)));
-        self.preview.selected(d, true);
+        let PhysicalKey::Code(code) = event.physical_key else { return false };
+        self.music_shortcut(code, main)
+    }
+
+    /// lazer: MusicKeyBindingHandler.OnPressed.
+    fn music_shortcut(&mut self, code: winit::keyboard::KeyCode, main: bool) -> bool {
+        use winit::keyboard::KeyCode as K;
+        match code {
+            K::F1 | K::F3 if !main => return false,
+            K::MediaPlayPause | K::F3 => self.preview.toggle_pause(),
+            K::MediaTrackNext | K::F5 => self.change_track(false),
+            K::MediaTrackPrevious | K::F1 => self.change_track(true),
+            _ => return false,
+        }
         true
     }
 
-    /// Moves the old menu's cursor to a random set that was not played lately (and the history to it). `false`: none found.
-    fn select_random_set(&mut self) -> bool {
-        let n = self.lib.sets().len();
-        if n == 0 {
-            return false;
-        }
-        let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        for round in 0..2 {
-            // a few tries: a set the menu's list hides (no osu!standard difficulty) or without a picture is skipped
-            for _ in 0..64 {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                let d = DifficultyRef { set: osu_library::SetId((x % n as u64) as usize), index: 0 };
-                if self.track_history.contains(&d.set.0) {
-                    continue;
-                }
-                // a set with a picture: the menu shows it (lazer would also take one without, and show its default picture)
-                let has_picture = self.lib.sets().get(d.set.0).is_some_and(|s| s.difficulties.iter().any(|x| !x.background_file.is_empty()));
-                if has_picture && self.list.menu.select(d) {
-                    self.track_history.push(d.set.0);
-                    return true;
-                }
+    /// lazer: MusicController.prev/next, SeekTo and changeTrack.
+    fn change_track(&mut self, previous: bool) {
+        use osu_lazer::music::{Request, TrackChange};
+        let current = self.preview.requested.or_else(|| self.list.menu.selection());
+        let request = if previous {
+            Request::Previous { track_ms: self.preview.position_ms() }
+        } else {
+            Request::Next
+        };
+        let change = self.playlist.navigate(playable_sets(&self.lib), current.map(|d| d.set.0), request,
+                                            crate::settings::true_random(), self.preview.engine.is_some());
+        let TrackChange::Play(set) = change else {
+            if change == TrackChange::Restart {
+                self.preview.restart();
             }
-            // every usable set was played: the permutation starts again
-            if round == 0 {
-                let last = self.track_history.last().copied();
-                self.track_history.clear();
-                self.track_history.extend(last);
-            }
+            return;
+        };
+        let d = DifficultyRef { set: osu_library::SetId(set), index: 0 };
+        if !self.list.menu.select(d) {
+            return;
         }
-        false
+        crate::say!("menu music: {} set {}", if previous { "previous" } else { "next" }, set);
+        if let Some(l) = self.lazer.as_mut() {
+            l.select(set as u32, 0);
+        }
+        self.lazer_set = Some(set as u32);
+        self.preview.plan_next(TrackStart::Zero, Some(Instant::now() + Duration::from_millis(NEXT_TRACK_DELAY_MS)), Some((NEXT_TRACK_FADE_MS, false)));
+        self.preview.selected_lazer(d, true);
     }
 
     /// Swaps in a library reopened after the stable scan: the menu keeps its search, options and selection (by md5);
@@ -1341,7 +1360,8 @@ impl<'r, 's> MenuApp<'r, 's> {
     pub(crate) fn swap_library_prepared(&mut self, lib: Arc<Library>, model: osu_menu::PreparedModel, prepared: Option<crate::lazer_select::PreparedSelect>) {
         self.loader_osu = None;
         self.list.menu.replace_library_with(Arc::clone(&lib), model);
-        self.preview.lib = Arc::clone(&lib);
+        self.playlist.reset();
+        self.preview.replace_library(Arc::clone(&lib));
         let reserved = self.images.slots_reserved;
         self.images = MenuImages::new(Arc::clone(&lib));
         self.images.slots_reserved = reserved;
@@ -1803,60 +1823,3 @@ fn lap(what: &str, t: &mut Instant) {
 
 #[cfg(test)]
 mod tests;
-
-/// The pick's byte hand-over and the prepared-data pairing, on a one-set library.
-#[cfg(test)]
-mod pick_handover_tests {
-    use super::*;
-    use osu_library::SetId;
-
-    fn menu_with_lib() -> (tempfile::TempDir, Arc<Library>, MenuApp<'static, 'static>) {
-        let dir = tempfile::tempdir().unwrap();
-        let index = dir.path().join("index.json");
-        let library = serde_json::json!({
-            "schema": 1, "files_root": dir.path(), "sets": [{
-                "title": "T", "artist": "A", "creator": "C", "files": {},
-                "difficulties": [
-                    {"difficulty_name": "N", "md5": "m0", "osu_sha256": "a", "audio_file": "", "background_file": "", "length_ms": 1.0, "bpm": 1.0},
-                    {"difficulty_name": "H", "md5": "m1", "osu_sha256": "b", "audio_file": "", "background_file": "", "length_ms": 1.0, "bpm": 1.0},
-                ]
-            }]
-        });
-        std::fs::write(&index, library.to_string()).unwrap();
-        let lib = Arc::new(Library::open_with_cache(Some(&index), dir.path(), None).unwrap());
-        let args: &'static Args = Box::leak(Box::new(crate::args::parse(std::iter::empty()).unwrap()));
-        let list: &'static mut StableMenu = Box::leak(Box::new(StableMenu::new(Arc::clone(&lib))));
-        let menu = MenuApp::new(&lib, list, args.mods, args, None, None, None);
-        (dir, lib, menu)
-    }
-
-    /// The bytes read at the pick are handed to that difficulty's load once, and never to another difficulty
-    /// (nor twice): a stale hand-over would load the wrong map.
-    #[test]
-    fn loader_bytes_are_taken_once_for_their_own_difficulty() {
-        let (_dir, _lib, mut menu) = menu_with_lib();
-        let n = DifficultyRef { set: SetId(0), index: 0 };
-        let h = DifficultyRef { set: SetId(0), index: 1 };
-        menu.loader_osu = Some((n, vec![1, 2, 3]));
-        assert_eq!(menu.take_loader_osu(h), None, "another difficulty's bytes are not served");
-        assert_eq!(menu.take_loader_osu(n), None, "and they were dropped with that ask, not kept");
-        menu.loader_osu = Some((n, vec![4, 5]));
-        assert_eq!(menu.take_loader_osu(n), Some(vec![4, 5]));
-        assert_eq!(menu.take_loader_osu(n), None, "taken once");
-    }
-
-    /// A library swap without a preparation clears the one stored for the old library (it must never be paired
-    /// with the new one); a swap bringing one stores it for the first build while no lazer screen exists yet.
-    #[test]
-    fn a_swap_replaces_or_clears_the_stored_preparation() {
-        let (_dir, lib, mut menu) = menu_with_lib();
-        let prep = crate::lazer_select::PreparedSelect::prepare(&lib);
-        menu.set_prepared_select(Some(prep));
-        assert!(menu.prepared_select.is_some());
-        menu.swap_library(Arc::clone(&lib), osu_menu::PreparedModel::new(&lib));
-        assert!(menu.prepared_select.is_none(), "the unprepared swap clears the old library's preparation");
-        let prep = crate::lazer_select::PreparedSelect::prepare(&lib);
-        menu.swap_library_prepared(Arc::clone(&lib), osu_menu::PreparedModel::new(&lib), Some(prep));
-        assert!(menu.prepared_select.is_some(), "the prepared swap stores its preparation for the first build");
-    }
-}

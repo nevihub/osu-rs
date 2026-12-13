@@ -128,6 +128,8 @@ pub(super) struct Preview {
     /// How long the selection must rest before `want` starts (the stable menu's `delay`, nothing for lazer's song select)
     want_rest: Duration,
     pub(super) playing: Option<PreviewKey>,
+    pub(super) requested: Option<DifficultyRef>,
+    paused: bool,
     jobs: Option<Sender<Job>>,
     done: Receiver<Done>,
     latest: Arc<AtomicU64>,
@@ -242,6 +244,8 @@ impl Preview {
             want: None,
             want_rest: Duration::ZERO,
             playing: None,
+            requested: None,
+            paused: false,
             jobs: Some(jtx),
             done: drx,
             latest,
@@ -268,7 +272,12 @@ impl Preview {
     /// The menu is left (a play starts): the preview stops and the engine is handed over (it is the run's one engine;
     /// nothing is closed), and any decode in flight is dropped.
     pub(super) fn suspend(&mut self) {
-        if let Some(e) = self.engine.take() {
+        self.clear_track();
+        self.engine = None;
+    }
+
+    fn clear_track(&mut self) {
+        if let Some(e) = &self.engine {
             e.pause();
             // The decoded track (60 to 100 MB) goes now, so the play's own decode does not start beside it.
             let _ = e.unload_music();
@@ -276,9 +285,27 @@ impl Preview {
         self.segment_ms = 0.0;
         self.want = None;
         self.playing = None;
+        self.requested = None;
+        self.paused = false;
         self.asked = None;
         self.next_id += 1;
         self.latest.store(self.next_id, Ordering::Release);
+    }
+
+    /// Keep queued and playing indices paired with the same map across a library refresh.
+    pub(super) fn replace_library(&mut self, lib: Arc<Library>) {
+        let old = std::mem::replace(&mut self.lib, lib);
+        let Some(d) = self.requested else { return };
+        if d.set.0 >= old.sets().len() { return } // protected intro music outside the list
+        let Some(now) = self.lib.restore_difficulty(&old, d) else {
+            self.clear_track();
+            return;
+        };
+        self.requested = Some(now);
+        if let Some((id, _)) = &mut self.want { *id = now }
+        if let Some(a) = &mut self.asked { a.key.0 = now.set.0 }
+        if let Some((set, _)) = &mut self.playing
+            && *set == d.set.0 { *set = now.set.0 }
     }
 
     /// The menu is back: the run's engine is used for the preview again, in the state of a fresh one.
@@ -301,6 +328,40 @@ impl Preview {
         (self.segment_ms > 0.0 && e.is_playing()).then(|| self.from_ms + e.clock().now_ms())
     }
 
+    /// lazer: MusicController.prev checks the absolute song time even when paused.
+    pub(super) fn position_ms(&self) -> f64 {
+        if self.segment_ms <= 0.0 || self.want.is_some() || self.asked.is_some() {
+            return 0.0;
+        }
+        self.engine.as_ref().map_or(0.0, |e| self.from_ms + e.clock().now_ms())
+    }
+
+    /// lazer: MusicController.TogglePause. A pending decode must honour a pause
+    /// pressed after navigation and before the new track reaches the mixer.
+    pub(super) fn toggle_pause(&mut self) {
+        let Some(e) = &self.engine else { return };
+        if self.requested.is_none() { return }
+        self.paused = !self.paused;
+        if self.paused {
+            e.pause();
+        } else if self.segment_ms > 0.0 {
+            e.play();
+        }
+    }
+
+    /// lazer: MusicController.prev -> SeekTo(0). The engine's time zero for
+    /// a preview segment is the preview point, so reload from the file start.
+    pub(super) fn restart(&mut self) {
+        if self.from_ms == 0.0 {
+            if let Some(e) = &self.engine { e.seek(0.0) }
+        } else if let Some(d) = self.requested {
+            let paused = self.paused;
+            self.plan_next(TrackStart::Zero, None, None);
+            self.selected_lazer(d, true);
+            self.paused = paused;
+        }
+    }
+
     pub(super) fn key_of(&self, d: DifficultyRef) -> PreviewKey {
         (d.set.0, self.lib.difficulty(d).map(|(_, diff)| diff.audio_file.clone()).unwrap_or_default())
     }
@@ -318,6 +379,8 @@ impl Preview {
     pub(super) fn selected_with(&mut self, d: DifficultyRef, set_changed: bool, rest: Duration) {
         let key = self.key_of(d);
         if self.engine.is_some() && preview_needs_restart(self.playing.as_ref(), &key, set_changed) {
+            self.paused = false;
+            self.requested = Some(d);
             self.want = Some((d, Instant::now()));
             self.want_rest = rest;
             // Whatever is being decoded for an earlier selection is stale.
@@ -350,7 +413,7 @@ impl Preview {
                 self.segment_ms = p.duration_ms;
                 crate::say!("preview: the whole track is decoded, {:.1} s of music from {:.1} s", p.duration_ms / 1000.0, self.from_ms / 1000.0);
             }
-            if e.clock().now_ms() >= self.segment_ms - 50.0 {
+            if !self.paused && e.clock().now_ms() >= self.segment_ms - 50.0 {
                 if self.looping {
                     e.seek(0.0);
                 } else if self.segment_done && !self.ended {
@@ -389,7 +452,7 @@ impl Preview {
 
     pub(super) fn install_finished(&mut self) {
         while let Ok(done) = self.done.try_recv() {
-            let Some((key, changed_at, rest_ms)) = self.asked.as_ref().filter(|a| a.id == done.id).map(|a| (a.key.clone(), a.changed_at, a.rest_ms)) else { continue };
+            let Some(Asked { key, changed_at, rest_ms, .. }) = self.asked.take_if(|a| a.id == done.id) else { continue };
             let Some(engine) = self.engine.clone() else { continue };
             let installed = Instant::now();
             let music = match done.music {
@@ -408,7 +471,7 @@ impl Preview {
             engine.seek(0.0);
             self.ended = false;
             self.apply_volumes();
-            engine.play();
+            if !self.paused { engine.play() }
             self.playing = Some(key);
             self.segment_ms = len_ms;
             self.segment_done = complete;

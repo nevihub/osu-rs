@@ -156,26 +156,11 @@ pub struct Timing {
 
 /// The `[TimingPoints]` of a `.osu` file that start a beat grid (uninherited points).
 pub fn parse_timing(osu: &[u8]) -> Vec<Timing> {
-    let text = String::from_utf8_lossy(osu);
     let mut out = Vec::new();
-    let mut inside = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            inside = line == "[TimingPoints]";
-            continue;
-        }
-        if !inside || line.is_empty() {
-            continue;
-        }
-        let f: Vec<&str> = line.split(',').collect();
-        let (Some(t), Some(l)) = (f.first().and_then(|v| v.trim().parse::<f64>().ok()), f.get(1).and_then(|v| v.trim().parse::<f64>().ok())) else { continue };
-        let uninherited = f.get(6).map_or(l > 0.0, |v| v.trim() != "0");
-        if uninherited && l > 0.0 {
-            out.push(Timing { time: t, beat_length: l, meter: f.get(2).and_then(|v| v.trim().parse().ok()).unwrap_or(4) });
-        }
-    }
-    out.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+    crate::lazer_menu::read_menu_points(osu, |time, beat_length, meter, _| {
+        out.push(Timing { time, beat_length, meter });
+    }, |_| {});
+    out.sort_by(|a, b| a.time.total_cmp(&b.time));
     out
 }
 
@@ -1384,7 +1369,7 @@ pub fn draw_practice_line(scene: &mut Scene, line: &str, w: f32, h: f32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     #[test]
     fn selection_cache_recomputes_combo_after_edit() {
@@ -1573,6 +1558,9 @@ mod tests {
     #[test]
     fn timing_points_keep_only_uninherited_ones() {
         let osu = b"osu file format v14\n[TimingPoints]\n0,400,4,1,0,100,1,0\n1000,-50,4,1,0,100,0,0\n2000,500,3,1,0,100,1,1\n[Colours]\n";
+        let early = b"osu file format v4\n[TimingPoints]\n100,500,3\n";
+        assert_eq!(parse_timing(early)[0].time, 124.0);
+        assert_eq!(crate::lazer_menu::parse_control_points(early).0[0].time, 124.0);
         let t = parse_timing(osu);
         assert_eq!(t, vec![Timing { time: 0.0, beat_length: 400.0, meter: 4 }, Timing { time: 2000.0, beat_length: 500.0, meter: 3 }]);
     }
@@ -1789,7 +1777,7 @@ mod tests {
     }
 
     /// One set of two difficulties in a temporary library index (md5s `md5-a` / `md5-b`).
-    fn two_difficulty_library() -> (tempfile::TempDir, Arc<Library>) {
+    pub(crate) fn two_difficulty_library() -> (tempfile::TempDir, Arc<Library>) {
         let tmp = tempfile::tempdir().expect("temp dir");
         let hash = "a".repeat(64);
         let diff = |name: &str, md5: &str| {

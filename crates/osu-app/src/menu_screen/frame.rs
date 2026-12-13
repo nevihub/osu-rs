@@ -135,7 +135,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             crate::track_fx::apply(&e);
         }
         if self.preview.take_ended() && self.main_idle() && self.preview.outro.is_none() {
-            self.next_track();
+            self.change_track(false);
         }
         self.sync_scores();
         self.open_clicked_scores();
@@ -394,6 +394,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             }
             WindowEvent::Ime(ime) => self.ime_event(&ime),
             WindowEvent::KeyboardInput { event, .. } if self.flow_active() || self.stable_loader.is_some() => self.flow_key(&event),
+            WindowEvent::KeyboardInput { event, .. } if self.music_key(&event) => {}
             // The stable main menu: a click acts on its bars (or opens them on the cookie); Enter and Esc
             // work as its bars do (Play row, then Solo; Esc back to the first row from the Solo row).
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.stable_main_on() => {

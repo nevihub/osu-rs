@@ -169,6 +169,10 @@ Text box IME (2026-12-11): script events `ime_composition` (`text`, `sel_start`,
 
 Pins that make traces repeat: the host clock is frozen while a pushed screen loads; the beatmap clock's real-time stopwatch is replaced by the step clock; every beatmap's track is stepped; the mouse is "in the window" and the game "active". Limit: async loads after a beatmap change (song-select details wedge) finish in wall time, so keep snapshots 650 ms or more after one.
 
+### Menu music navigation
+
+`capture_port.py --only music` runs `ui-tree song-select --music-navigation` in a scratch Realm with one, three and five sets. The probe records the controller's playlist order, seeds the framework RNG and steps the real next and previous commands. It stops the virtual track before seeking to 4999, 5000 and 5001 ms, so the restart decision uses the requested time. It also follows history across changes to the random algorithm and attempts both directions with controls disabled. The probe runs the controller scheduler in isolation so animations do not consume random draws during navigation.
+
 ### Deleting an imported set
 
 `capture_port.py --only deletion` runs `ui-tree song-select --set-deletion` on three sets imported into a scratch Realm. The script right-clicks a different set from the one selected, opens Delete, releases the first hold early, then holds to confirm. The snapshots capture the dialog overlay, selected difficulty hash, usable sets from the beatmap manager and visible set panels. The final snapshot gives the carousel time to process the Realm notification.

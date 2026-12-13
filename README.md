@@ -69,6 +69,8 @@ It is an unofficial client, made to sit next to osu!. You keep playing ranked in
 - **No lazer needed.** Without lazer installed, the first start downloads ppy's public resource packages once from nuget.org (about 120 MB) and checks their SHA-256.
 - **Open.** MIT licensed. The checking tool and every test are in this repo.
 
+On the main menu, press **F1** for the previous track, **F3** to pause or resume, and **F5** for the next track. After five seconds, Previous restarts the current song. The media keys also work in song select, where F1 and F3 open Mods and Options.
+
 ## Practise a section
 
 Press `I` at the start and `O` at the end. Each repeat starts 1.5 seconds of map time before the first point. The HUD shows misses, accuracy, mean hit error and unstable rate for the section. Press `P` to clear it. Use `Alt` + `←` or `→` to jump between the map's existing bookmarks. A jump outside the section clears the loop.

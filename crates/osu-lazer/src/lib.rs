@@ -41,6 +41,7 @@ pub mod lang;
 mod lang_data;
 pub mod legacy;
 pub mod main_menu;
+pub mod music;
 pub mod mod_select;
 pub mod overlay;
 pub mod notification;

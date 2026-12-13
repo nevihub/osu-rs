@@ -29,6 +29,7 @@ mod legacy_pixels;
 mod legacy_playfield;
 mod legacy_store_reload;
 mod main_menu_slice;
+mod music_navigation;
 mod main_menu_oracle_beat;
 mod main_menu_oracle_buttons;
 mod main_menu_oracle_sounds;

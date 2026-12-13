@@ -28,8 +28,7 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     });
     std::fs::write(&index, library.to_string()).unwrap();
     let lib = Arc::new(Library::open_with_cache(Some(&index), dir.path(), None).unwrap());
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&lib));
+    let (args, mut list) = menu_inputs(&lib);
     let mut menu = MenuApp::new(&lib, &mut list, args.mods, &args, None, None, None);
     let assets = crate::skin::asset_dir().unwrap();
     menu.lazer = Some(lazer_select::LazerSelect::new(Arc::clone(&lib), osu_render::FontStore::new(100.0), assets, [1280.0, 720.0]));
@@ -77,21 +76,7 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
 /// map is silence of the map's length instead of a failed decode.
 #[test]
 fn a_virtual_audio_preview_is_silent_music_not_an_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let map = include_bytes!("../../../../reference/maps/long_hard.osu");
-    let folder = dir.path().join("a").join("aa");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("aa"), map).unwrap();
-    let index = dir.path().join("index.json");
-    let library = serde_json::json!({
-        "schema": 1, "files_root": dir.path(), "sets": [{
-            "title": "Silent preview", "artist": "Tester", "creator": "Tester", "files": {},
-            "difficulties": [{"difficulty_name": "Virtual", "md5": "m", "osu_sha256": "aa",
-                "audio_file": "virtual", "background_file": "", "length_ms": 400000.0, "bpm": 120.0}]
-        }]
-    });
-    std::fs::write(&index, library.to_string()).unwrap();
-    let lib = Arc::new(Library::open_with_cache(Some(&index), dir.path(), None).unwrap());
+    let (_dir, lib, _) = track_library("virtual", 400_000.0);
     let job = Job {
         id: 1,
         lib: Arc::clone(&lib),
@@ -135,8 +120,7 @@ struct Fixture {
     _lock: std::sync::MutexGuard<'static, ()>,
 }
 
-fn fixture() -> Fixture {
-    let lock = crate::scores::test_lock();
+fn track_library(audio: &str, length_ms: f64) -> (tempfile::TempDir, Arc<Library>, String) {
     let dir = tempfile::tempdir().unwrap();
     let map = include_bytes!("../../../../reference/maps/long_hard.osu");
     let md5 = osu_core::golden::md5_hex(map);
@@ -148,13 +132,62 @@ fn fixture() -> Fixture {
         "schema": 1, "files_root": dir.path(), "sets": [{
             "title": "Esc test", "artist": "Tester", "creator": "Tester", "files": {},
             "difficulties": [{"difficulty_name": "Normal", "md5": md5, "osu_sha256": "aa",
-                "audio_file": "audio.mp3", "background_file": "", "length_ms": 20000.0, "bpm": 120.0}]
+                "audio_file": audio, "background_file": "", "length_ms": length_ms, "bpm": 120.0}]
         }]
     });
     std::fs::write(&index, library.to_string()).unwrap();
     let lib = Arc::new(Library::open_with_cache(Some(&index), dir.path(), None).unwrap());
+    (dir, lib, md5)
+}
+
+fn menu_inputs(lib: &Arc<Library>) -> (Args, StableMenu) {
+    (crate::args::parse(std::iter::empty()).unwrap(), StableMenu::new(Arc::clone(lib)))
+}
+
+fn fixture() -> Fixture {
+    let lock = crate::scores::test_lock();
+    let (dir, lib, md5) = track_library("audio.mp3", 20000.0);
     crate::scores::import_lazer(vec![crate::scores::tests::sample(&md5, 1_000_000, 1, true)]);
     Fixture { _dir: dir, lib, md5, _lock: lock }
+}
+
+#[test]
+fn music_keys_restart_at_song_zero_and_a_pending_pause_survives_install() {
+    use winit::keyboard::KeyCode::*;
+    let (_dir, lib, _) = track_library("virtual", 400_000.0);
+    let (args, mut list) = menu_inputs(&lib);
+    let (audio, mut device) = AudioEngine::new_fake(Default::default(), Default::default());
+    let audio = Rc::new(audio);
+    let mut menu = MenuApp::new(&lib, &mut list, args.mods, &args, None, Some(audio.clone()), None);
+    let d = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+    let install = |m: &mut MenuApp, expected: f64| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while (m.preview.segment_ms - expected).abs() > 0.1 {
+            m.preview.start_wanted();
+            m.preview.install_finished();
+            assert!(Instant::now() < deadline, "preview did not load");
+            std::thread::yield_now();
+        }
+    };
+    assert!(!menu.music_shortcut(F1, false) && !menu.music_shortcut(F3, false));
+    menu.preview.selected_lazer(d, true);
+    assert!(menu.music_shortcut(F3, true));
+    install(&mut menu, 401_000.0 - 288_695.0);
+    assert!(!audio.is_playing());
+    // 288695 ms at 44.1 kHz is frame 12731449.5. The virtual track rounds up.
+    assert_eq!((menu.preview.position_ms() * 44.1).round() as u64, 12_731_450);
+    assert!(menu.music_shortcut(MediaTrackPrevious, false));
+    install(&mut menu, 401_000.0);
+    assert_eq!(menu.preview.position_ms(), 0.0);
+    assert!(!audio.is_playing());
+    assert!(menu.music_shortcut(MediaPlayPause, false));
+    device.step();
+    assert!(audio.is_playing());
+    audio.seek(8000.0);
+    assert!(menu.music_shortcut(F1, true));
+    assert!(menu.preview.position_ms() < 5000.0);
+    assert!(menu.music_shortcut(F5, true));
+    assert_eq!(menu.list.menu.selection(), Some(d));
 }
 
 fn menu_on_song_select<'a>(lib: &'a Arc<Library>, list: &'a mut StableMenu, args: &'a crate::args::Args) -> MenuApp<'a, 'a> {
@@ -203,8 +236,7 @@ fn frames(menu: &mut MenuApp, n: usize) {
 #[test]
 fn esc_on_results_returns_to_song_select_and_starts_nothing() {
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     // Autoplay -> the play finishes -> results -> Esc
     let launch = start_play(&mut menu, &fx, true);
@@ -221,8 +253,7 @@ fn esc_on_results_returns_to_song_select_and_starts_nothing() {
 #[test]
 fn quitting_an_autoplay_play_returns_to_song_select_and_starts_nothing() {
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     let launch = start_play(&mut menu, &fx, true);
     assert_eq!(play_ends(&mut menu, &fx, crate::app::PlayEnd::Esc, &launch), Build::Menu);
@@ -238,8 +269,7 @@ fn quitting_an_autoplay_play_returns_to_song_select_and_starts_nothing() {
 #[test]
 fn stable_main_menu_buttons_and_esc() {
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     menu.screens.stable_main_ready().unwrap();
     menu.lazer_menu = None;
@@ -297,8 +327,7 @@ fn stable_main_menu_buttons_and_esc() {
 #[test]
 fn switching_lazer_stable_lazer_restores_lazers_main_menu() {
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     let assets = crate::skin::asset_dir().unwrap();
     menu.lazer_menu = Some(lazer_menu::LazerMenu::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0]));
@@ -328,8 +357,7 @@ fn switching_lazer_stable_lazer_restores_lazers_main_menu() {
 #[test]
 fn switching_to_stable_from_song_select_makes_its_main_menu_reachable() {
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     assert_eq!(menu.screens.screen(), Shown::SongSelect);
     crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Stable);
@@ -349,8 +377,7 @@ fn switching_to_stable_from_song_select_makes_its_main_menu_reachable() {
 #[test]
 fn stable_loader_asks_for_the_load_then_hands_over() {
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     menu.screens.stable_main_ready().unwrap();
     menu.lazer_menu = None;
@@ -380,8 +407,7 @@ fn stable_loader_asks_for_the_load_then_hands_over() {
 #[test]
 fn the_stable_fade_begins_the_wipe_in_at_the_fade_in() {
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Stable);
     let now = Instant::now();
@@ -411,8 +437,7 @@ fn the_stable_fade_begins_the_wipe_in_at_the_fade_in() {
 #[test]
 fn watching_a_replay_from_results_returns_to_song_select_both_ways() {
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     for end in [crate::app::PlayEnd::Results, crate::app::PlayEnd::Esc] {
         let launch = start_play(&mut menu, &fx, false);
@@ -449,8 +474,7 @@ fn attach_builds_the_settings_panel_and_toolbar_before_the_first_frame() {
     // `ensure_lazer` then builds no lazer menu for it to hang on). Pin it instead of inheriting whatever a
     // sibling test or an `OSU_RS_SETTINGS` file left live; `fixture`'s lock keeps it pinned for the test.
     crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
     crate::lazer_settings::warm_up();
     // Wait on the warmed-assets thread's own completion (the ready signal `assets_ready` reads), not on a
@@ -491,8 +515,7 @@ fn plays(menu: &MenuApp, name: &str) -> usize {
 fn leaving_by_back_and_starting_a_map_play_lazers_sounds_once() {
     use osu_lazer::report::{CONFIRM_SELECTION, SCREEN_BACK};
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     let assets = crate::skin::asset_dir().unwrap();
     menu.lazer_menu = Some(LazerMenu::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0]));
@@ -540,8 +563,7 @@ fn closing_the_window_on_song_select_asks_for_exit_confirmation_instead_of_quitt
         s.menu_voice = false;
     });
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     let assets = crate::skin::asset_dir().unwrap();
     menu.lazer_menu = Some(LazerMenu::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0]));
@@ -581,8 +603,7 @@ fn closing_the_window_on_song_select_asks_for_exit_confirmation_instead_of_quitt
 #[test]
 fn closing_the_window_without_the_lazer_main_menu_still_quits_at_once() {
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     assert!(menu.lazer_menu.is_none());
     menu.window_event(WindowEvent::CloseRequested);
@@ -596,8 +617,7 @@ fn closing_the_window_without_the_lazer_main_menu_still_quits_at_once() {
 #[test]
 fn an_offset_changed_on_the_loader_survives_back() {
     let fx = fixture();
-    let args = crate::args::parse(std::iter::empty()).unwrap();
-    let mut list = StableMenu::new(Arc::clone(&fx.lib));
+    let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
     let store_path = fx._dir.path().join("osu-rs").join("beatmap-offsets.json");
     menu.offset_store = crate::offsets::OffsetStore::open(Some(store_path.clone()));
@@ -610,4 +630,38 @@ fn an_offset_changed_on_the_loader_survives_back() {
     menu.loader_cancelled(&crate::app::Kit::default());
     assert_eq!(crate::offsets::OffsetStore::open(Some(store_path)).get(&fx.md5), Some(7.5), "Back kept the offset changed on the loader");
     crate::scores::import_lazer(Vec::new());
+}
+
+/// The bytes read at the pick are handed to that difficulty's load once, and never to another difficulty
+/// (nor twice): a stale hand-over would load the wrong map.
+#[test]
+fn loader_bytes_are_taken_once_for_their_own_difficulty() {
+    let (_dir, lib) = lazer_select::tests::two_difficulty_library();
+    let (args, mut list) = menu_inputs(&lib);
+    let mut menu = MenuApp::new(&lib, &mut list, args.mods, &args, None, None, None);
+    let n = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+    let h = DifficultyRef { set: osu_library::SetId(0), index: 1 };
+    menu.loader_osu = Some((n, vec![1, 2, 3]));
+    assert_eq!(menu.take_loader_osu(h), None, "another difficulty's bytes are not served");
+    assert_eq!(menu.take_loader_osu(n), None, "and they were dropped with that ask, not kept");
+    menu.loader_osu = Some((n, vec![4, 5]));
+    assert_eq!(menu.take_loader_osu(n), Some(vec![4, 5]));
+    assert_eq!(menu.take_loader_osu(n), None, "taken once");
+}
+
+/// A library swap without a preparation clears the one stored for the old library (it must never be paired
+/// with the new one); a swap bringing one stores it for the first build while no lazer screen exists yet.
+#[test]
+fn a_swap_replaces_or_clears_the_stored_preparation() {
+    let (_dir, lib) = lazer_select::tests::two_difficulty_library();
+    let (args, mut list) = menu_inputs(&lib);
+    let mut menu = MenuApp::new(&lib, &mut list, args.mods, &args, None, None, None);
+    let prep = crate::lazer_select::PreparedSelect::prepare(&lib);
+    menu.set_prepared_select(Some(prep));
+    assert!(menu.prepared_select.is_some());
+    menu.swap_library(Arc::clone(&lib), osu_menu::PreparedModel::new(&lib));
+    assert!(menu.prepared_select.is_none(), "the unprepared swap clears the old library's preparation");
+    let prep = crate::lazer_select::PreparedSelect::prepare(&lib);
+    menu.swap_library_prepared(Arc::clone(&lib), osu_menu::PreparedModel::new(&lib), Some(prep));
+    assert!(menu.prepared_select.is_some(), "the prepared swap stores its preparation for the first build");
 }

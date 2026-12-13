@@ -217,7 +217,7 @@ namespace LazerOracle
         public static bool ResultsPanels;
         /// <summary>--results-stats: keep game time fixed during a single score's asynchronous statistics loads.</summary>
         public static bool ResultsStats;
-        public static bool ScoreRefresh, SetDeletion;
+        public static bool ScoreRefresh, SetDeletion, MusicNavigation;
 
         /// <summary>--window-active-at ms (with --window-inactive): the window is active again from that time (ms after the screen is ready).</summary>
         public static double? WindowActiveAt;
@@ -327,6 +327,8 @@ namespace LazerOracle
             ScriptedInputHandler? scriptInput = traceOn ? new ScriptedInputHandler() : null;
             string[] extraMaps = (importMaps ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(p => string.Join('+', p.Split('+').Select(q => Path.GetFullPath(q)))).ToArray();
 
+            if (MusicNavigation && (target != "song-select" || pixels || SetDeletion || ScoreRefresh || times.Length != 1))
+                throw new ArgumentException("--music-navigation requires one headless song-select snapshot.");
             if (SetDeletion && (target != "song-select" || pixels || extraMaps.Length != 2 || ScoreRefresh))
                 throw new ArgumentException("--set-deletion requires a headless song-select with two --import-maps and no --score-refresh.");
             if (extraMaps.Length > 0 && target is not ("song-select" or "song-select-footer" or "song-select-options"))
@@ -1797,6 +1799,10 @@ namespace LazerOracle
                                 var stepped = new SteppedTrack(Clock, 60000);
                                 tracks.Add(stepped);
                                 typeof(osu.Game.Beatmaps.WorkingBeatmap).GetField("track", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(wb, stepped);
+                                if (MusicNavigation)
+                                {
+                                    snapshotExtra = () => MusicNavigationCommand.Snapshot(music, () => Beatmap.Value, LocalConfig);
+                                }
                                 Beatmap.Value = wb;
                                 if (ExtraScores != null)
                                     addLocalScores(set.Beatmaps.First().ID, ExtraScores);

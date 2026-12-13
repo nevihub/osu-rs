@@ -86,10 +86,21 @@ pub fn script_ui_key(word: &str) -> Option<Key> {
 /// lazer: LegacyBeatmapDecoder (`[TimingPoints]`: `beatLength > 0` is a timing point, `effects & 1` is kiai, `effects & 8` omits the
 /// first bar line; an old file's times move by 24 ms before format 5, as the app's preview point does)
 pub fn parse_control_points(osu: &[u8]) -> (Vec<TimingPoint>, Vec<EffectPoint>) {
+    let (mut timing, mut effect) = (Vec::new(), Vec::new());
+    read_menu_points(osu, |time, beat_length, numerator, omit_first_bar_line| {
+        timing.push(TimingPoint { id: timing.len() as u32 + 1, time, beat_length, numerator, omit_first_bar_line });
+    }, |e| effect.push(e));
+    timing.sort_by(|a, b| a.time.total_cmp(&b.time));
+    effect.sort_by(|a, b| a.time.total_cmp(&b.time));
+    (timing, effect)
+}
+
+// lazer: LegacyBeatmapDecoder.handleTimingPoints. Send the same beat grid to
+// both menus without allocating the kiai list in song select.
+pub(crate) fn read_menu_points(osu: &[u8], mut grid: impl FnMut(f64, f64, i32, bool), mut effect: impl FnMut(EffectPoint)) {
     let text = String::from_utf8_lossy(osu);
     let old = text.trim_start_matches('\u{feff}').lines().next().and_then(|l| l.trim().strip_prefix("osu file format v")).and_then(|n| n.trim().parse::<u32>().ok()).is_some_and(|v| v < 5);
     let shift = if old { 24.0 } else { 0.0 };
-    let (mut timing, mut effect) = (Vec::new(), Vec::new());
     let mut inside = false;
     for line in text.lines() {
         let line = line.trim();
@@ -100,20 +111,18 @@ pub fn parse_control_points(osu: &[u8]) -> (Vec<TimingPoint>, Vec<EffectPoint>) 
         if !inside || line.is_empty() {
             continue;
         }
-        let f: Vec<&str> = line.split(',').map(str::trim).collect();
-        let (Some(t), Some(l)) = (f.first().and_then(|v| v.parse::<f64>().ok()), f.get(1).and_then(|v| v.parse::<f64>().ok())) else { continue };
+        let mut fields = line.split(',').map(str::trim);
+        let f: [Option<&str>; 8] = std::array::from_fn(|_| fields.next());
+        let (Some(t), Some(l)) = (f[0].and_then(|v| v.parse::<f64>().ok()), f[1].and_then(|v| v.parse::<f64>().ok())) else { continue };
         let t = t + shift;
-        let uninherited = f.get(6).map_or(l > 0.0, |v| *v != "0");
-        let effects: u32 = f.get(7).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let uninherited = f[6].map_or(l > 0.0, |v| v != "0");
+        let effects: u32 = f[7].and_then(|v| v.parse().ok()).unwrap_or(0);
         if uninherited && l > 0.0 {
-            let numerator = f.get(2).and_then(|v| v.parse::<i32>().ok()).filter(|n| *n > 0).unwrap_or(4);
-            timing.push(TimingPoint { id: timing.len() as u32 + 1, time: t, beat_length: l, numerator, omit_first_bar_line: effects & 8 != 0 });
+            let numerator = f[2].and_then(|v| v.parse::<i32>().ok()).filter(|n| *n > 0).unwrap_or(4);
+            grid(t, l, numerator, effects & 8 != 0);
         }
-        effect.push(EffectPoint { time: t, kiai: effects & 1 != 0 });
+        effect(EffectPoint { time: t, kiai: effects & 1 != 0 });
     }
-    timing.sort_by(|a, b| a.time.total_cmp(&b.time));
-    effect.sort_by(|a, b| a.time.total_cmp(&b.time));
-    (timing, effect)
 }
 
 /// The music's clock into the beat source (`IBeatSyncProvider.Clock`): `track_ms` is where the music is in the song, `None` when
@@ -418,6 +427,11 @@ impl LazerMenu {
     /// The levels of the voice the intro's visualiser takes as a second amplitude source (`AudioEngine::sample_levels`).
     pub fn set_sample_levels(&mut self, levels: &MusicLevels) {
         self.sample_levels.clone_from(levels);
+    }
+
+    // lazer: IntroScreen.AllowGlobalTrackControl is false until MainMenu becomes current.
+    pub fn allows_track_control(&self) -> bool {
+        self.intro.is_none() && !self.dialog.is_visible()
     }
 
     pub fn skip_intro(&mut self) {
