@@ -13,6 +13,7 @@ mod map_skin_compare;
 mod map_skin_sounds;
 mod hud_restart_digits;
 mod hud_score_health;
+mod hzinput;
 mod esc_play;
 mod frame_schedule;
 mod gameplay_keys_oracle;

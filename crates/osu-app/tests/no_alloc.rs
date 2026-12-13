@@ -814,6 +814,66 @@ fn pp_feed_never_allocates_in_steady_play() {
     assert_eq!(calls, 0, "PpFeed::update touched the heap for 300 judgements ({calls} calls)");
 }
 
+/// An 8 kHz flood fed the way the raw drain feeds it (one batch per frame) and the way the winit route
+/// feeds it (one event at a time): steady-state judging of moves and clicks touches no heap. Each shape
+/// plays the whole script once uncounted first (capacities, lazy statics), then counted after a reset.
+#[test]
+fn input_flood_at_8_per_ms_never_allocates() {
+    use osu_app::input::{InputFrame, Judging};
+    use osu_app::play::PlayMode;
+    use osu_app::timed::{Button, Feeder, InputKind, TimedInput};
+
+    let bytes = std::fs::read(root().join("reference/maps/catmull.osu")).unwrap();
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).unwrap());
+    // 10 s of moves at 8 per ms over the playfield, clicks on the notes inside the window.
+    let mut events: Vec<TimedInput> = (0..80_000).map(|k| TimedInput {
+        time_ms: 5000.0 + k as f64 * 0.125,
+        kind: InputKind::Move { cursor: [((k * 7) % 512) as f32, ((k * 3) % 384) as f32] },
+        stamp_qpc: 0,
+    }).collect();
+    for o in &map.objects {
+        if (5000.0..15000.0).contains(&o.start_time) {
+            events.push(TimedInput { time_ms: o.start_time, kind: InputKind::Move { cursor: [o.position.x, o.position.y] }, stamp_qpc: 0 });
+            events.push(TimedInput { time_ms: o.start_time, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 });
+            events.push(TimedInput { time_ms: o.start_time + 20.0, kind: InputKind::Button { button: Button::Z, down: false }, stamp_qpc: 0 });
+        }
+    }
+    events.sort_by(|a, b| a.time_ms.total_cmp(&b.time_ms));
+
+    fn play_script(play: &mut PlayMode, feeder: &mut Feeder, input: &mut InputFrame, events: &[TimedInput], single: bool) {
+        let mut next = 0;
+        let mut ft = 5000.0;
+        while ft <= 15000.0 {
+            let upto = events[next..].partition_point(|e| e.time_ms <= ft) + next;
+            if single {
+                for e in &events[next..upto] {
+                    feeder.run(play, input, std::slice::from_ref(e), true, |_, _, _, _| {});
+                }
+            } else {
+                feeder.run(play, input, &events[next..upto], true, |_, _, _, _| {});
+            }
+            next = upto;
+            feeder.frame(play, input, ft);
+            ft += 1000.0 / 60.0;
+        }
+    }
+
+    for single in [false, true] {
+        let mut play = PlayMode::new(Arc::clone(&map));
+        let mut feeder = Feeder::new();
+        let mut input = InputFrame::default();
+        play_script(&mut play, &mut feeder, &mut input, &events, single);
+        play.reset();
+        feeder.reset();
+        input = InputFrame::default();
+        TRACE_ON.store(1, Ordering::Relaxed);
+        let (_, calls) = count(|| play_script(&mut play, &mut feeder, &mut input, &events, single));
+        TRACE_ON.store(0, Ordering::Relaxed);
+        let traces = TRACES.with(|t| t.borrow().join(" | "));
+        assert_eq!(calls, 0, "8/ms flood (single={single}) touched the heap ({calls} calls): {traces}");
+    }
+}
+
 fn manifest_dir() -> std::path::PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }

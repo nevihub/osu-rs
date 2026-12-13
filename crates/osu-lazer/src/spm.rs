@@ -31,8 +31,9 @@ impl Default for SpmCalculator {
 
 impl SpmCalculator {
     pub fn new() -> Self {
-        // room for the samples of 595 ms at any frame rate, so a steady frame never grows the buffer
-        SpmCalculator { records: VecDeque::with_capacity(512), last_record: RotationRecord::default(), result: 0.0 }
+        // Room for the samples of 595 ms at the fastest judge-pass rate input can drive (one pass per
+        // 8 kHz mouse report: 4760 samples), so a steady frame never grows the buffer.
+        SpmCalculator { records: VecDeque::with_capacity(8192), last_record: RotationRecord::default(), result: 0.0 }
     }
 
     /// lazer: SpinnerSpmCalculator.resetState (the spinner was applied again): no samples, a result of 0.

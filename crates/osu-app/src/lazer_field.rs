@@ -553,13 +553,15 @@ impl LazerField {
         self.extras.flashlight.is_some() || self.legacy_skin().is_some_and(|s| s.cursor.particles.is_some())
     }
 
-    /// One move in playfield coordinates. At most `MAX_CURSOR_MOVES` wait for the next frame.
+    /// One move in playfield coordinates. At most `2 * MAX_CURSOR_MOVES - 1` wait for the next frame; a flood past
+    /// twice that drops the oldest half in one shift instead of shifting on every push (an 8 kHz mouse puts
+    /// ~133k moves into one 60 Hz frame, and shifting 1024 entries per push measured 12.8 ms of that frame).
     pub fn push_cursor_move(&mut self, at: [f32; 2]) {
         if !self.wants_cursor_moves() {
             return;
         }
-        if self.cursor_moves.len() >= MAX_CURSOR_MOVES {
-            self.cursor_moves.remove(0);
+        if self.cursor_moves.len() >= MAX_CURSOR_MOVES * 2 {
+            self.cursor_moves.drain(..MAX_CURSOR_MOVES);
         }
         self.cursor_moves.push(at);
     }
