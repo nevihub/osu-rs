@@ -11,26 +11,8 @@ use osu_lazer::argon::SkinKind;
 use std::path::Path;
 use crate::common::{out_dir, python, run};
 
-/// Which of the golden's snapshots are compared (by index): the rest are played through but left out of both sides.
-#[derive(Clone, Copy)]
-enum Pick {
-    All,
-    Skip(usize),
-    Only(usize),
-}
-
-impl Pick {
-    fn keeps(self, i: usize) -> bool {
-        match self {
-            Pick::All => true,
-            Pick::Skip(s) => i != s,
-            Pick::Only(o) => i == o,
-        }
-    }
-}
-
 /// Our tree at each snapshot of the golden, reduced to the hit object, follow point and judgement subtrees, against the golden's.
-fn check(types: Option<&str>, pick: Pick) {
+fn check(types: Option<&str>) {
     let map = "repeat_sliders";
     let dump = root().join("reference/golden/ui/play-states/mixed.json");
     let frames = root().join(format!("reference/golden/{map}.NM.mixed.frames.json"));
@@ -48,11 +30,6 @@ fn check(types: Option<&str>, pick: Pick) {
     }
     let out = cmd.output().expect("python runs");
     assert!(out.status.success(), "subset of the golden: {}", String::from_utf8_lossy(&out.stderr));
-    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&subset).expect("subset")).expect("subset json");
-    let kept: Vec<serde_json::Value> = doc["snapshots"].as_array().expect("snapshots").iter().enumerate().filter(|(i, _)| pick.keeps(*i)).map(|(_, v)| v.clone()).collect();
-    doc["snapshots"] = serde_json::Value::Array(kept);
-    std::fs::write(&subset, serde_json::to_vec(&doc).expect("json")).expect("write subset");
-
     let frames_doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&frames).expect("frames golden")).expect("frames json");
     let frames = osu_judge::golden::parse_frames(&frames_doc).expect("mixed frames").frames;
     let map_bytes = std::fs::read(root().join(format!("reference/maps/{map}.osu"))).expect("reference map");
@@ -62,11 +39,11 @@ fn check(types: Option<&str>, pick: Pick) {
         cap.only = Some(t.split(',').map(str::to_string).collect());
     }
     let mut json = String::new();
-    for (i, s) in snaps.iter().enumerate() {
+    // Include the Ok-hit slider head at 15116 ms. The input at 15115.333...
+    // updates it, but only the preceding host draw at 15112 sets the saved radius.
+    for s in &snaps {
         let lines = cap.advance_to(s.gameplay);
-        if pick.keeps(i) {
-            json.push_str(&snapshot_json(map, 1920, 1080, s, "", &lines, json.is_empty()));
-        }
+        json.push_str(&snapshot_json(map, 1920, 1080, s, "", &lines, json.is_empty()));
     }
     json.push_str("]}");
     let ours = dir.join("ours.json");
@@ -83,34 +60,20 @@ fn check(types: Option<&str>, pick: Pick) {
 
 #[test]
 fn judgement_pieces_ok_meh_miss_match_lazer() {
-    check(Some("JudgementContainer"), Pick::All);
+    check(Some("JudgementContainer"));
 }
 
 #[test]
 fn follow_points_match_lazer_in_a_missed_play() {
-    check(Some("FollowPointRenderer"), Pick::All);
+    check(Some("FollowPointRenderer"));
 }
 
 #[test]
 fn missed_and_late_hit_objects_with_ball_and_follow_circle_match_lazer() {
-    check(Some("DrawableHitCircle,DrawableSlider"), Pick::Skip(OK_HEAD_SNAPSHOT));
+    check(Some("DrawableHitCircle,DrawableSlider"));
 }
 
 #[test]
 fn the_whole_mixed_play_matches_lazer() {
-    check(None, Pick::Skip(OK_HEAD_SNAPSHOT));
-}
-
-/// Snapshot 12 (gameplay 15116) is 10 ms after an Ok on a slider head (hit at about 15106): the head's `CircularContainer` corner radii
-/// (`SliderHeadCircle` > ... `.1.1.0.0.4` and `.7`) are 0.83 px and 0.69 px different from ours (lazer 62.59 and 62.84, ours 61.77 and
-/// 62.15), with quad, alpha and every other node equal. The radius is `min(DrawSize)/2` read by the draw thread
-/// (`CircularContainer.GenerateDrawNodeSubtree`); ours is the previous step's size (63.55 at 15112, 61.77 at 15116), and lazer's value
-/// lies between our two steps, so lazer's draw ran at a time between ours. LEAD, not understood; every other snapshot of the play
-/// passes. Drawing is not affected (the quad is equal).
-const OK_HEAD_SNAPSHOT: usize = 12;
-
-#[test]
-#[ignore = "known gap: corner radius of an Ok-hit slider head 10 ms into its hit animation, 0.83 px off (see OK_HEAD_SNAPSHOT)"]
-fn the_ok_hit_slider_head_mid_animation_matches_lazer() {
-    check(None, Pick::Only(OK_HEAD_SNAPSHOT));
+    check(None);
 }

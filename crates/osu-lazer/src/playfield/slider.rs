@@ -874,6 +874,9 @@ impl DrawableSlider {
     /// lazer: DrawableSlider.UpdateAfterChildren (and the parts of `Update` that move pieces). `elapsed` is
     /// `Clock.ElapsedFrameTime`.
     pub fn update_after_children(&mut self, tree: &mut Tree, now: f64, elapsed: f64) {
+        // lazer: ArgonMainCirclePiece.cs FlashPiece.Update runs on each update
+        // pass, including a replay input between draws.
+        self.head.update_flash(tree);
         let completion = ((now - self.start_time) / self.slider.duration()).clamp(0.0, 1.0);
         // ArgonSliderBall.Update runs with its children, before this slider's UpdateAfterChildren turns the ball: the fill undoes the
         // rotation of the previous frame (PROVEN: oracle linear.osu at 7992 ms, ball fill 178.28 against a parent rotation of -173.98)
@@ -935,7 +938,6 @@ impl DrawableSlider {
     pub fn update_circulars(&mut self, tree: &mut Tree) {
         update_circulars(tree, &self.circulars);
         self.head.update_circulars(tree);
-        self.head.update_flash(tree);
         self.tail.update_circulars(tree);
         for r in &self.repeats {
             r.update_circulars(tree);

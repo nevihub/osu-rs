@@ -413,22 +413,17 @@ impl Capture {
             }
         }
         self.passes += 1;
-        self.frame_done = pass.time == pass.reference;
+        self.frame_done = self.passes == 1 || pass.time == pass.reference;
         pass.time
     }
 
-    /// Passes up to the first one at or after `gameplay` (ms); a file skin's capture goes on to the end of that host frame. lazer's host frame
-    /// repeats its playfield pass for every replay frame it passes over (a replay frame at 43780, then the frame's own pass at
-    /// 43780.000000000007), and the oracle's snapshot comes after the last of them: PROVEN for the old-style spinner's blink (`oldspin` at
-    /// gameplay 43780: the metre draws in both passes and the golden shows the second's). shortcut: the argon captures stop after the first
-    /// (`cursor-ripples/ripples-on` at 6016 shows a ripple that has had one update, which suggests lazer's cursor is updated once per host
-    /// frame, not per pass; ours is updated per pass), so the rule is kept to the captures that need it; upgrade when the cursor's update is
-    /// moved to once per host frame. Returns the oracle-shaped lines of the hit object subtrees there (the frame is finished, so the tree is
-    /// ready to emit).
+    /// Update to the requested host frame, including any sub-frame inputs.
+    /// Even a replay stamp at 43780 and a reference time at 43780.000000000007
+    /// are separate passes. Only the final pass supplies the captured tree.
     pub fn advance_to(&mut self, gameplay: f64) -> Vec<String> {
         loop {
             let time = self.pass();
-            if time >= gameplay - 1e-6 && (self.frame_done || !self.legacy_draws) {
+            if time >= gameplay - 1e-6 && self.frame_done {
                 if (time - gameplay).abs() > 1e-3 {
                     eprintln!("note: wanted gameplay time {gameplay}, the passes went to {time}");
                 }
@@ -438,7 +433,13 @@ impl Capture {
                 self.playfield.finish_frame(&mut self.tree);
                 return lines;
             }
-            self.playfield.finish_frame(&mut self.tree);
+            // lazer: FrameStabilityContainer.UpdateSubTree can repeat within a host
+            // frame. GameHost.UpdateFrame generates the draw tree just once after
+            // those updates. In particular, a replay input between ticks must not
+            // replace CircularContainer's radius from the previous draw.
+            if self.frame_done {
+                self.playfield.finish_frame(&mut self.tree);
+            }
         }
     }
 }
