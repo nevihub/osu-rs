@@ -30,7 +30,7 @@
     <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
     <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-    <img alt="Windows borderless gameplay at 1080p with a 1,000 FPS cap. osu-rs averaged 980.6 FPS and osu!lazer 962.9 FPS. osu-rs used less CPU and memory. Lazer had steadier frame pacing." src="docs/bench/bench-light.svg" width="100%">
+    <img alt="Windows borderless gameplay responsiveness at 1080p with a 1,000 FPS cap (lower is better). osu-rs used 57.2% CPU and 207.1 MiB RAM vs osu!lazer's 172.0% CPU and 884.9 MiB RAM; P99 frame submission interval was 2.21 ms vs 1.70 ms." src="docs/bench/bench-light.svg" width="100%">
   </picture>
 </p>
 
@@ -88,16 +88,15 @@ Use the suggested `--loop` with the same difficulty in your library, as in the s
 
 ## Windows gameplay benchmark
 
-In all eight rounds, **osu-rs used less CPU and memory and averaged slightly more FPS**. **osu!lazer had steadier frame pacing** at the 99th percentile. PresentMon recorded the same Windows presentation mode (`Composed: Flip`) for both clients in all 16 runs.
+In all eight rounds, **osu-rs used ~3× less CPU and ~4.3× less memory** than osu!lazer, while **osu!lazer had a tighter 99th-percentile frame submission interval** (`1.70 ms` vs `2.21 ms`). Both clients already ran near the 1,000 FPS cap (`980.6` vs `962.9`), so the chart focuses on responsiveness and resource use rather than raw FPS. PresentMon recorded the same Windows presentation mode (`Composed: Flip`) for both clients in all 16 runs.
 
-We ran muted autoplay on *Gaster Blaster* at 1920×1080 borderless with a 1,000 FPS cap, alternating which client went first. Each run lasted 60 seconds. The table shows the median of each client's eight runs. FPS counts frames submitted to Windows. The monitor refreshed at 280 Hz.
+We ran muted autoplay on *Gaster Blaster* at 1920×1080 borderless with a 1,000 FPS cap, alternating which client went first. Each run lasted 60 seconds. The table shows the median of each client's eight runs (lower is better). The monitor refreshed at 280 Hz.
 
-| During gameplay | osu-rs | osu!lazer |
+| During gameplay (lower is better) | osu-rs | osu!lazer |
 | --- | ---: | ---: |
-| Average FPS | 980.6 | 962.9 |
-| Gap between submissions (99th percentile) | 2.21 ms | 1.70 ms |
-| Average memory in use (process working set) | 207.1 MiB | 884.9 MiB |
-| Average CPU use (100% = one core) | 57.2% | 172.0% |
+| Frame submission interval (P99) | 2.21 ms | 1.70 ms |
+| CPU consumption (% of one logical core) | 57.2% | 172.0% |
+| Memory consumption (working set) | 207.1 MiB | 884.9 MiB |
 
 In a typical run, 99% of frames arrived within 2.21 ms of the previous submission for osu-rs and 1.70 ms for lazer. The remaining 1% took longer. The test didn't measure how long it took a keypress to appear on screen or produce a hitsound.
 

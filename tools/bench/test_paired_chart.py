@@ -26,9 +26,10 @@ class PublicPair(unittest.TestCase):
                 svg = (Path(out) / name).read_text(encoding="utf-8")
                 self.assertEqual(svg, (DOCS / name).read_text(encoding="utf-8"))
                 labels = list(ET.fromstring(svg).itertext())
-                for value in ("980.6 FPS", "962.9 FPS", "2.21 ms", "1.70 ms",
-                              "207.1 MiB", "884.9 MiB", "57.2%", "172.0%"):
+                for value in ("2.21", "1.70", "207.1", "884.9", "57.2", "172.0"):
                     self.assertIn(value, labels)
+                self.assertNotIn("980.6 FPS", labels)
+                self.assertNotIn("962.9 FPS", labels)
                 self.assertNotIn("latency", svg.lower())
                 self.assertNotIn("osu! stable", svg)
 
