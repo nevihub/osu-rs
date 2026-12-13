@@ -799,18 +799,8 @@ pub fn played_on_text(year: i32, month: u32, day: u32, hour: u32, minute: u32, s
 
 /// The local date and time now, as the results header shows it.
 pub fn played_on_now() -> String {
-    #[cfg(windows)]
-    {
-        // SAFETY: GetLocalTime only reads the clock.
-        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        played_on_text(i32::from(t.wYear), u32::from(t.wMonth), u32::from(t.wDay), u32::from(t.wHour), u32::from(t.wMinute), u32::from(t.wSecond))
-    }
-    #[cfg(not(windows))]
-    {
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let (y, mo, d, h, mi, s) = crate::diag::utc_parts(secs);
-        played_on_text(y as i32, mo, d, h, mi, s)
-    }
+    let t = crate::local_time::now();
+    played_on_text(t.year, t.month, t.day, t.hour, t.minute, t.second)
 }
 
 // ---- From the last object to the results screen ----------------------------------------------------------------

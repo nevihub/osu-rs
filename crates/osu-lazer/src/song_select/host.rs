@@ -106,7 +106,8 @@ pub fn ui_scale(window: Vec2) -> f32 {
     (window.x / TARGET_DRAW_SIZE.x).max(window.y / TARGET_DRAW_SIZE.y)
 }
 
-fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {
+/// A full-size named container shared by the scaling, screen and playfield hosts.
+pub fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {
     let n = tree.add(parent, Kind::Container);
     tree.set_type_name(n, type_name);
     tree.set_relative_size_axes(n, Axes::BOTH);

@@ -68,6 +68,7 @@ pub mod lazer_replay;
 pub mod beat_sounds;
 pub mod lazer_select;
 pub mod legacy;
+mod local_time;
 pub mod menu_images;
 pub mod menu_screen;
 pub mod music_gate;

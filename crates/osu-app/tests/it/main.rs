@@ -21,6 +21,7 @@ mod lazer_field;
 mod lazer_blinds;
 mod lazer_flashlight;
 mod lazer_hud;
+mod local_time;
 mod menu_bg;
 mod menu_flow;
 mod menu_sounds;

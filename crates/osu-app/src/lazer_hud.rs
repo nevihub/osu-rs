@@ -20,8 +20,9 @@ use osu_lazer::hud::legacy::{LegacyHudConfig, LegacyHudSkin, LegacySkinSource, S
 use osu_lazer::hud::overlay::HudConfig;
 use osu_lazer::hud::mods::HudMod;
 use osu_lazer::hud::{Hud, HudFrame, HudJudgement, HudSetup, HudSkin, HudTextures, KeyState};
+use osu_lazer::song_select::host::{container, scaling_content, set_scaling, ui_scale};
 use osu_render::{FontStore, Scene, UiImage};
-use osu_ui::{v2, Axes, ClockId, EmitOptions, Emitter, Kind, NodeId, Tree, Vec2};
+use osu_ui::{v2, ClockId, EmitOptions, Emitter, NodeId, Tree, Vec2};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -1086,7 +1087,7 @@ impl LazerHud {
             self.size = v.window;
             let root = self.tree.root();
             self.tree.set_size(root, v2(v.window[0], v.window[1]));
-            set_scaling(&mut self.tree, self.content, v.window);
+            set_scaling(&mut self.tree, self.content, v2(v.window[0], v.window[1]));
         }
         // also when the `Gameplay` scaling rectangle moves: the border follows the playfield (the setters ignore an unchanged value)
         if let Some(b) = &self.built {
@@ -1104,43 +1105,10 @@ impl LazerHud {
 fn playfield_layer(pf: &Playfield, window: [f32; 2]) -> (Vec2, Vec2) {
     let l = crate::scaling::layout(window);
     let pad = OBJECT_RADIUS * pf.map.objects.first().map_or(0.5, |o| o.scale) * l.scale;
-    let k = ui_scale(window);
+    let k = ui_scale(v2(window[0], window[1]));
     let pos = v2((l.offset[0] - pad) / k, (l.offset[1] - pad) / k);
     let size = v2((512.0 * l.scale + 2.0 * pad) / k, (384.0 * l.scale + 2.0 * pad) / k);
     (pos, size)
-}
-
-/// `ScalingContainer`'s scale: `DrawSizePreservingFillContainer` with a 1366x768 target fills the window.
-fn ui_scale(window: [f32; 2]) -> f32 {
-    (window[0] / 1366.0).max(window[1] / 768.0)
-}
-
-fn container(tree: &mut Tree, parent: NodeId, type_name: &'static str) -> NodeId {
-    let n = tree.add(parent, Kind::Container);
-    tree.set_type_name(n, type_name);
-    tree.set_relative_size_axes(n, Axes::BOTH);
-    tree.set_width(n, 1.0);
-    tree.set_height(n, 1.0);
-    n
-}
-
-/// osu.Game's `ScalingContainer` + `DrawSizePreservingFillContainer` (target 1366x768): the node the game's screens go to.
-fn scaling_content(tree: &mut Tree, root: NodeId) -> NodeId {
-    let sizeable = container(tree, root, "SizeableAlwaysInputContainer");
-    let scaling = container(tree, sizeable, "ScalingDrawSizePreservingFillContainer");
-    osu_lazer::ui_scale::apply(tree, scaling);
-    let content = container(tree, scaling, "Container");
-    let size = tree.node(tree.root()).size;
-    set_scaling(tree, content, [size.x, size.y]);
-    content
-}
-
-fn set_scaling(tree: &mut Tree, content: NodeId, window: [f32; 2]) {
-    let scale = ui_scale(window);
-    tree.set_scale(content, v2(scale, scale));
-    let inv = 1.0 / scale;
-    tree.set_width(content, inv);
-    tree.set_height(content, inv);
 }
 
 #[cfg(test)]

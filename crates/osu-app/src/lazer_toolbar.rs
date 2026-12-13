@@ -195,18 +195,9 @@ impl LazerToolbar {
     }
 }
 
-/// The wall clock's time of day (Windows: the local time).
 fn local_time() -> TimeOfDay {
-    #[cfg(windows)]
-    {
-        // SAFETY: GetLocalTime only reads the clock.
-        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        TimeOfDay { hour: u32::from(t.wHour), minute: u32::from(t.wMinute), second: u32::from(t.wSecond) }
-    }
-    #[cfg(not(windows))]
-    {
-        TimeOfDay { hour: 0, minute: 0, second: 0 }
-    }
+    let t = crate::local_time::now();
+    TimeOfDay { hour: t.hour, minute: t.minute, second: t.second }
 }
 
 // ---- the hub's copy and the window's events ----

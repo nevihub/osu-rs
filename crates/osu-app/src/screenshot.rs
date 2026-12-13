@@ -210,17 +210,10 @@ pub fn lazer_name(stamp: &str, ext: &str, exists: impl Fn(&str) -> bool) -> Stri
     (1u64..).map(|i| format!("osu_{stamp}-{i}.{ext}")).find(|n| !exists(n)).expect("names run out")
 }
 
+// lazer: ScreenshotManager.cs ScreenshotManager.getWritableStream uses DateTime.Now.
 fn stamp_now() -> String {
-    #[cfg(windows)]
-    {
-        // SAFETY: GetLocalTime only reads the clock.
-        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
-    }
-    #[cfg(not(windows))]
-    {
-        "0000-00-00_00-00-00".to_string()
-    }
+    let t = crate::local_time::now();
+    format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second)
 }
 
 fn save_lazer(img: &image::RgbaImage) -> Result<PathBuf, String> {

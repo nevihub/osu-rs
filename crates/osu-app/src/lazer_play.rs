@@ -17,7 +17,7 @@ use osu_lazer::overlay::{add_fail_overlay, add_pause_overlay, GameplayMenuOverla
 use osu_lazer::report::Pending;
 use osu_lazer::delayed_resume::{add_delayed_resume_overlay, DelayedResumeOverlay};
 use osu_lazer::resume::{add_resume_overlay_with_skin, ResumeOverlay, ResumeSkin};
-use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
+use osu_lazer::song_select::host::{container, scaling_content, set_scaling, HostSample};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
@@ -174,15 +174,6 @@ fn place_playfield(tree: &mut Tree, adjust: NodeId, window: Vec2) {
     let l = osu_render::Layout::for_window(window.x, window.y);
     tree.set_position(adjust, v2(l.offset[0], l.offset[1]));
     tree.set_scale(adjust, v2(l.scale, l.scale));
-}
-
-fn container(tree: &mut Tree, parent: NodeId, name: &'static str) -> NodeId {
-    let n = tree.add(parent, Kind::Container);
-    tree.set_type_name(n, name);
-    tree.set_relative_size_axes(n, Axes::BOTH);
-    tree.set_width(n, 1.0);
-    tree.set_height(n, 1.0);
-    n
 }
 
 impl PlayMenus {

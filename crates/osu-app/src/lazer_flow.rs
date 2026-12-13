@@ -25,7 +25,7 @@ use osu_lazer::results::events::{Outbox as ResultsOutbox, ResultsEvent};
 use osu_lazer::results::screen::{ResultsScreen, ScreenConfig};
 use osu_lazer::results::textures::ResultsTextures;
 use osu_lazer::results::{Config as ResultsConfig, Env as ResultsEnv};
-use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
+use osu_lazer::song_select::host::{container, scaling_content, set_scaling, HostSample};
 use osu_judge::HitResult;
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
@@ -97,14 +97,6 @@ impl Stage {
         let root = tree.root();
         tree.set_size(root, size);
         let content = scaling_content(&mut tree, root);
-        let container = |tree: &mut Tree, parent: NodeId, name: &'static str| {
-            let n = tree.add(parent, Kind::Container);
-            tree.set_type_name(n, name);
-            tree.set_relative_size_axes(n, Axes::BOTH);
-            tree.set_width(n, 1.0);
-            tree.set_height(n, 1.0);
-            n
-        };
         let parent = if global_actions {
             let global = container(&mut tree, content, "GlobalActionContainer");
             tree.set_key_bindings(global, Some(global_action_bindings()));
@@ -988,39 +980,10 @@ pub fn hit_events(hits: &[(f64, f64)], results: &[u8], od: f64, rate: f64) -> Ve
         .collect()
 }
 
-/// lazer: the played date as `ToLocalTime`: the offset of the local clock now (a play in another daylight-saving period shows an hour
-/// off; shortcut).
+// lazer: PlayedOnText.cs PlayedOnText uses DateTimeOffset.ToLocalTime for the score date.
 pub fn local_date(date_ms: i64) -> Option<LocalDateTime> {
-    let utc_now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
-    let offset = local_offset_secs(utc_now);
-    let secs = (date_ms.div_euclid(1000) + offset).max(0) as u64;
-    let (y, mo, d, h, mi, _) = crate::diag::utc_parts(secs);
-    Some(LocalDateTime { year: y as i32, month: mo, day: d, hour: h, minute: mi })
-}
-
-#[cfg(any(windows, test))]
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m as i64 + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-#[cfg(windows)]
-fn local_offset_secs(utc_now: i64) -> i64 {
-    // SAFETY: GetLocalTime only reads the clock.
-    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    let local = days_from_civil(i64::from(t.wYear), u32::from(t.wMonth), u32::from(t.wDay)) * 86_400 + i64::from(t.wHour) * 3600 + i64::from(t.wMinute) * 60 + i64::from(t.wSecond);
-    // the two clocks were read a moment apart: round to a quarter hour (time zones are multiples of it)
-    ((local - utc_now) as f64 / 900.0).round() as i64 * 900
-}
-
-#[cfg(not(windows))]
-fn local_offset_secs(_utc_now: i64) -> i64 {
-    0
+    let t = crate::local_time::at(date_ms.div_euclid(1000))?;
+    Some(LocalDateTime { year: t.year, month: t.month, day: t.day, hour: t.hour, minute: t.minute })
 }
 
 /// The mods and the score the pp calculators take, from a saved play.
@@ -1487,12 +1450,6 @@ mod tests {
         assert!(!run.stage.input.state.cursor_in_window, "the cursor left the window");
         assert!(run.stage.input.hovered().is_empty(), "nothing stays hovered after the cursor left");
         assert!(run.stage.mouse.is_none(), "no pointer position remains for the cursor sprite");
-    }
-
-    #[test]
-    fn days_from_civil_matches_the_epoch() {
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
     }
 
     #[test]

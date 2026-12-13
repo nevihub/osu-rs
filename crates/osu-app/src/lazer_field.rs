@@ -16,6 +16,7 @@ use crate::input::Judging;
 use osu_core::PlayableBeatmap;
 use osu_judge::Judgement;
 use osu_lazer::argon::{ArgonSkin, SkinKind};
+use osu_lazer::song_select::host::container;
 use osu_lazer::star_fountain::{FountainKind, FountainSound, KiaiFountains};
 use osu_lazer::triangles::TrianglesTextures;
 use crate::mod_extras::ModExtras;
@@ -605,7 +606,7 @@ impl LazerField {
         // `Player.createUnderlayComponents`: the fountains are under the gameplay
         let fountains = self.fountain_star.clone().map(|t| KiaiFountains::add(&mut self.tree, root, FountainKind::Gameplay, t));
         // FailAnimationContainer: Content (anchored in the centre), the black box under the ruleset, the red flash layer above it
-        let content = container(&mut self.tree, root);
+        let content = container(&mut self.tree, root, "Container");
         self.tree.set_anchor(content, Anchor::CENTRE);
         self.tree.set_origin(content, Anchor::CENTRE);
         let black = self.tree.add(content, Kind::Box);
@@ -614,7 +615,7 @@ impl LazerField {
         self.tree.set_height(black, 1.0);
         self.tree.set_colour(black, ColourInfo::from_color4(Color4::BLACK));
         self.tree.set_alpha(black, 0.0);
-        let host = container(&mut self.tree, content);
+        let host = container(&mut self.tree, content, "Container");
         let flash = self.tree.add(root, Kind::Box);
         self.tree.set_relative_size_axes(flash, Axes::BOTH);
         self.tree.set_width(flash, 1.0);
@@ -664,13 +665,4 @@ impl LazerField {
         self.builds += 1;
         self.built = Some(Built { host: content, black, flash, playfield, flashlight, epoch, left_out, cursor_gen: u64::MAX, fountains });
     }
-}
-
-fn container(tree: &mut Tree, parent: NodeId) -> NodeId {
-    let n = tree.add(parent, Kind::Container);
-    tree.set_type_name(n, "Container");
-    tree.set_relative_size_axes(n, Axes::BOTH);
-    tree.set_width(n, 1.0);
-    tree.set_height(n, 1.0);
-    n
 }
