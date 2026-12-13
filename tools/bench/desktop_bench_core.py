@@ -148,6 +148,7 @@ RX_INTERACTIVE = re.compile(r"startup: interactive main menu (\d+(?:\.\d+)?) ms"
 RX_AUDIO_UNDERRUNS = re.compile(r"audio: underruns (\d+) \(source: ([^)]*)\)")
 RX_AUDIO_CALLBACKS = re.compile(r"audio: callbacks (\d+), max callback gap ([\d.]+) ms")
 RX_FRAME_TIME = re.compile(r"frame time: average ([\d.]+) ms \(([\d.]+) fps\), worst ([\d.]+) ms")
+RX_CLOCK = re.compile(r"clock at exit: (-?\d+(?:\.\d+)?) ms \(rate (\d+(?:\.\d+)?)x, lead-in start (-?\d+) ms\)")
 
 
 def parse_stdout(text):
@@ -163,7 +164,7 @@ def parse_stdout(text):
         if m and "adapter" not in out:
             out["adapter"] = {"name": m.group(1), "backend": m.group(2), "present_mode": m.group(3),
                               "frame_latency": int(m.group(4))}
-        for key, rx in (("first_gameplay_ms", RX_FIRST_RUN), ("first_pick_ms", RX_FIRST_PICK),
+        for key, rx in (("clock", RX_CLOCK), ("first_gameplay_ms", RX_FIRST_RUN), ("first_pick_ms", RX_FIRST_PICK),
                         ("first_menu_frame_ms", RX_FIRST_MENU), ("interactive_ms", RX_INTERACTIVE)):
             m = rx.search(line)
             if m and key not in out:
@@ -230,6 +231,15 @@ def validate_run(metrics, markers, req):
     wall = metrics.get("wall_ms")
     if not numeric(wall) or wall < req["seconds"] * 1000 - 100:
         return f"short or missing play duration: expected {req['seconds']} seconds, got {wall!r} ms"
+    # A paused window still renders and exits on wall time. Allow startup and practice-entry
+    # delays, but require the map clock to cover most of the requested run.
+    if "clock" not in markers:
+        return "missing gameplay clock at exit"
+    end, rate, lead = markers["clock"]
+    start = req.get("start_at_ms")
+    elapsed = end - (lead if start is None else max(start, lead))
+    if rate <= 0 or elapsed < req["seconds"] * 1000 * rate * 0.9:
+        return f"insufficient gameplay clock progress: {elapsed:.1f} map ms at {rate}x in {req['seconds']} s"
     window = metrics.get("window") or {}
     if window.get("mode") and window["mode"] != want_display:
         return f"display mode mismatch: window reports {window['mode']}, expected {want_display}"

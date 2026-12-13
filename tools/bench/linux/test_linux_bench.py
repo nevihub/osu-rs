@@ -50,6 +50,7 @@ adapter: Fake GPU (Vulkan), present mode: Some(Fifo), frame latency: 1
 timing: first gameplay frame at 1800 ms of the run
 --- run summary ---
 frames drawn: 30001
+clock at exit: 28956.0 ms (rate 1.00x, lead-in start -1044 ms)
 frame time: average 1.001 ms (999 fps), worst 33.000 ms
 audio: callbacks 3000, max callback gap 21.50 ms, buffer 960 frames, re-opened 0 times
 audio: underruns 2 (source: late callbacks)

@@ -1872,6 +1872,10 @@ impl App {
                 // window owns the desktop pointer now).
                 self.sens.focused = false;
                 self.forget_held_keys();
+                // Timed, muted autoplay runs unattended. Window activation can briefly lose focus on startup.
+                if self.args.auto && self.args.mute && self.args.exit_after.is_some() {
+                    return;
+                }
                 if self.resume_wait {
                     // lazer: Player.Pause while IsResuming: CancelResume, then the PauseOverlay again
                     self.open_pause();

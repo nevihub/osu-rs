@@ -38,11 +38,22 @@ def diagnostics():
 
 MARKERS = """adapter: test GPU (Metal), present mode: Some(Immediate), frame latency: 1
 timing: first gameplay frame at 644 ms of the run
+clock at exit: 28956.0 ms (rate 1.00x, lead-in start -1044 ms)
 exit reason: --exit-after
 """
 
 
 class MacTests(unittest.TestCase):
+    def test_paused_autoplay_cannot_pass_on_wall_time(self):
+        metrics, _ = core.play_metrics(diagnostics())
+        paused = core.parse_stdout(MARKERS.replace("28956.0", "-1034.9"))
+        self.assertIn("clock progress", core.validate_run(metrics, paused, request()))
+        missing = core.parse_stdout(MARKERS.replace("clock at exit", "unknown"))
+        self.assertIn("missing gameplay clock", core.validate_run(metrics, missing, request()))
+        ht = core.parse_stdout(MARKERS.replace("28956.0", "32500.0").replace("1.00x", "0.75x"))
+        self.assertIsNone(core.validate_run(metrics, ht, dict(request(), start_at_ms=10000)))
+        self.assertIn("clock progress", core.validate_run(metrics, ht, dict(request(), start_at_ms=32000)))
+
     def test_dry_run_handles_bundle_and_map_spaces_without_launching(self):
         output = io.StringIO()
         with mock.patch.object(driver, "run_one", side_effect=AssertionError), contextlib.redirect_stdout(output):

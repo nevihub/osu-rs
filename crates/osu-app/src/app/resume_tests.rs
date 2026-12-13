@@ -768,6 +768,16 @@ fn focus_loss_on_the_results_screen_does_not_pause() {
     assert!(!app.paused);
 }
 
+#[test]
+fn only_timed_muted_autoplay_ignores_focus_pause() {
+    for (auto, mute, limit) in [(true, true, Some(30.0)), (false, true, Some(30.0)), (true, false, Some(30.0)), (true, true, None)] {
+        let (mut app, _dev) = test_app();
+        (app.args.auto, app.args.mute, app.args.exit_after) = (auto, mute, limit);
+        app.window_event(WindowEvent::Focused(false));
+        assert_eq!(app.paused || app.focus_pause_pending, !(auto && mute && limit.is_some()));
+    }
+}
+
 /// Item 4 (cooldown): a pause within 1 s of gameplay time after the last pause is ignored, in
 /// both presentations (the shared pause-key path); after the cooldown a pause works again.
 // lazer: Player.PauseCooldownActive (`CurrentTime < lastPauseActionTime + 1000`, set by `Pause`)
