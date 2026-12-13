@@ -69,9 +69,22 @@ fn default_picture(assets: &Path) -> Result<(Vec<u8>, [u32; 2]), String> {
 }
 
 fn save(r: &mut Renderer, scene: &Scene, path: &Path) -> Result<(), String> {
+    // OSU_RS_GPU_REPORT: keep timing on so each picture reports the pass times of a frame a moment earlier
+    // (consecutive pictures differ, so blur transitions are timed too).
+    let report = std::env::var_os("OSU_RS_GPU_REPORT").is_some();
+    if report {
+        r.set_gpu_timing(true);
+    }
     let stats = r.render(scene).map_err(|e| e.to_string())?;
-    if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
+    if report {
         crate::say!("{}", crate::diag::gpu_report_line(&stats, r.size()));
+        if let Some(d) = stats.gpu_time {
+            crate::say!(
+                "gpu-pass: total {:.3} ms; {}",
+                d.as_secs_f64() * 1e3,
+                osu_render::PassKind::NAMES.iter().zip(&stats.gpu_pass_ns).filter(|(_, ns)| **ns > 0).map(|(n, ns)| format!("{n} {:.3} ms", *ns as f64 / 1e6)).collect::<Vec<_>>().join(", ")
+            );
+        }
     }
     let img = r.read_pixels().map_err(|e| e.to_string())?;
     img.save(path).map_err(|e| format!("cannot save {}: {e}", path.display()))
@@ -105,6 +118,10 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
     osu_render::release_ui_pixels_after_upload(true);
     crate::say!("adapter: {}", r.adapter_name());
     let mut host = r;
+    // OSU_RS_GPU_REPORT also wants the fill numbers (the gpu_report_line prints them).
+    if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
+        host.set_fill_stats(true);
+    }
     let size = [w as f32, h as f32];
     osu_lazer::rng::reseed(osu_lazer::rng::ORACLE_SEED);
     let lib = one_map_library(osu, work)?;

@@ -726,7 +726,9 @@ impl FrameBuilder {
         let r = scene.runs[i as usize];
         let parts = &scene.run_parts[r.first as usize..(r.first + r.count) as usize];
         let before = self.ui.len();
-        self.push_ui(&crate::ui::ui_cmd(&r.geom.quad(&parts[0]), None, r.mask));
+        // The first part is pushed even when invisible: it is the template the others copy (an invisible
+        // template draws nothing, and each later part is filtered below exactly as its own quad would be).
+        self.push_ui_inner(&crate::ui::ui_cmd(&r.geom.quad(&parts[0]), None, r.mask), false);
         if self.ui.len() == before {
             // the picture is not in the atlas: the whole run draws nothing
             return;
@@ -735,12 +737,17 @@ impl FrameBuilder {
         self.ui.reserve(parts.len() - 1);
         let gc = r.geom.colours;
         let uniform_col = gc[0] == gc[1] && gc[0] == gc[2] && gc[0] == gc[3];
+        // The conditions of `ui_invisible`, for a run's plain quads (no triangle/shader by construction).
+        let can_skip = !matches!(r.geom.blend, crate::scene::Blend::None) && !self.masked_border(r.mask);
         if uniform_col {
             // Fast path for cursor trail: RGB is constant across the whole run, only alpha * fade varies.
             let rg = u16_norm(gc[0][0], RGB_UNIT) | (u16_norm(gc[0][1], RGB_UNIT) << 16);
             let b = u16_norm(gc[0][2], RGB_UNIT);
             let base_a = gc[0][3];
             for p in &parts[1..] {
+                if can_skip && base_a * p.fade <= 0.0 {
+                    continue;
+                }
                 let [bl, br, tr, tl] = r.geom.corners(p);
                 let mut inst = template;
                 inst.pa = [bl[0], bl[1], br[0], br[1]];
@@ -751,6 +758,9 @@ impl FrameBuilder {
             }
         } else {
             for p in &parts[1..] {
+                if can_skip && r.geom.colours(p).iter().all(|c| c[3] <= 0.0) {
+                    continue;
+                }
                 let [bl, br, tr, tl] = r.geom.corners(p);
                 let mut inst = template;
                 inst.pa = [bl[0], bl[1], br[0], br[1]];
@@ -764,6 +774,15 @@ impl FrameBuilder {
     /// One `IRenderer.DrawQuad`: resolves the picture to its place in the atlas and forms the vertex data.
     /// framework: Graphics/Rendering/RendererExtensions.cs RendererExtensions.DrawQuad
     fn push_ui(&mut self, u: &UiCmd) {
+        self.push_ui_inner(u, true);
+    }
+
+    /// Whether the mask record `mask` carries a border colour: such a quad can show pixels even at alpha 0.
+    fn masked_border(&self, mask: u32) -> bool {
+        self.masks.get(mask as usize).is_some_and(|m| m.border.iter().any(|c| c.iter().any(|v| *v != 0.0)))
+    }
+
+    fn push_ui_inner(&mut self, u: &UiCmd, skip_invisible: bool) {
         // A picture that is not in the atlas (not registered, or removed) draws nothing.
         let (rect, size, page, slot) = match (u.texture, u.fb) {
             // a frame buffer: its own texture, the whole of it, in slot 0 of a bind group of its own
@@ -781,6 +800,15 @@ impl FrameBuilder {
                 ([r.rect[0] * k[0], r.rect[1] * k[1], r.rect[2] * k[0], r.rect[3] * k[1]], r.size, r.page, r.page % crate::ui_atlas::PAGES_PER_SET)
             }
         };
+        // A quad whose every corner alpha is 0 shades nothing under Mixture/Additive (both pipelines scale the
+        // source by its alpha, ui_gpu.rs), yet a faded-out element still costs its full fill. Replace blending
+        // (None) writes rgb regardless of alpha and the special shaders may not read the colour alpha, so those
+        // stay. A masked quad can still show its mask record's border (get_rounded_color in ui.wgsl returns the
+        // border colour unscaled by the quad alpha), so masked quads stay too unless their record has no border.
+        // `push_run` passes false for its template part, which later parts copy.
+        if skip_invisible && u.blend_mode != 2 && !self.masked_border(u.mask) && u.triangle.is_none() && u.shader.is_none() && u.colours.iter().all(|c| c[3] <= 0.0) {
+            return;
+        }
         let set = match (u.fb, u.texture) {
             (Some(f), _) => FB_SET_BASE + f.region * 3 + u32::from(f.which),
             (None, UiTexture::Picture(p)) => PICTURE_SET_BASE + p.0,
@@ -882,6 +910,13 @@ impl FrameBuilder {
     }
 
     fn shape(&mut self, s: &ShapeCmd) {
+        // The shape shader premultiplies by the colour alpha (finish in shapes.wgsl), so an alpha-0 shape
+        // blends nothing; skip its fill and its upload. A Disc or Ring blends towards color2 (its vertical
+        // gradient) and a Box fills from it, so those need both alphas 0.
+        let uses_color2 = matches!(s.kind, Kind::Disc | Kind::Ring | Kind::Box);
+        if s.color[3] <= 0.0 && (!uses_color2 || s.color2[3] <= 0.0) {
+            return;
+        }
         let (unit, pos) = if s.window { (1.0, s.pos) } else { (self.layout.scale, self.layout.to_screen(s.pos)) };
         let add = if s.additive { 1.0 } else { 0.0 };
         let textured = s.kind == Kind::Textured;
@@ -930,7 +965,7 @@ impl FrameBuilder {
             Align::Right => x - width,
         };
         for &g in &glyphs {
-            if g.size[0] > 0.0 {
+            if g.size[0] > 0.0 && color[3] > 0.0 {
                 let left = (pen + g.offset[0]).round();
                 let top = (baseline - g.offset[1] - g.size[1]).round();
                 self.shapes.push(ShapeInst {

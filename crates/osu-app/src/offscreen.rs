@@ -484,7 +484,8 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 if let Some(last) = per.last() {
                     let mut sorted: Vec<u64> = per.iter().map(|p| p.iter().sum()).collect();
                     sorted.sort_unstable();
-                    crate::say!("gpu: time median {:.3} ms over {} frames; last frame by pass {:?}", sorted[sorted.len() / 2] as f64 / 1e6, per.len(), osu_render::PassKind::NAMES.iter().zip(last).map(|(n, ns)| format!("{n} {:.3} ms", *ns as f64 / 1e6)).collect::<Vec<_>>());
+                    let at = |q: f64| sorted[((sorted.len() - 1) as f64 * q) as usize] as f64 / 1e6;
+                    crate::say!("gpu: time median {:.3} ms p99 {:.3} ms over {} frames; last frame by pass {:?}", at(0.5), at(0.99), per.len(), osu_render::PassKind::NAMES.iter().zip(last).map(|(n, ns)| format!("{n} {:.3} ms", *ns as f64 / 1e6)).collect::<Vec<_>>());
                 }
             } else {
                 crate::say!("gpu: time not measured (the adapter has no timestamp queries)");
