@@ -729,6 +729,15 @@ impl Legacy {
         }
     }
 
+    /// A smooth trail's spacing depends on the configured cursor size.
+    pub(crate) fn apply_play_settings(&mut self, s: &crate::settings::Settings, trail: &mut crate::cursor::Trail) {
+        self.cursor_size = s.cursor_size;
+        self.auto_cursor_size = s.auto_cursor_size;
+        self.hit_lighting = s.hit_lighting;
+        let (mode, life) = self.trail_mode();
+        trail.set_mode(mode, life);
+    }
+
     /// How this skin's cursor trail lays parts down, and how long they live. lazer: LegacyCursorTrail
     /// (`InterpolateMovements`, `IntervalMultiplier`, `AvoidDrawingNearCursor`, `FadeDuration`).
     pub fn trail_mode(&self) -> (crate::cursor::TrailMode, f64) {

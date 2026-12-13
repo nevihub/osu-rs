@@ -755,3 +755,31 @@ fn map_sounds_on_and_off() {
     }
     println!("snd_files: map's own sounds on: {} lookups from the map, off: 0; {} lookups total", on.stats.in_beatmap, on.stats.in_beatmap + on.stats.in_skin + on.stats.in_fallback + on.stats.silent + on.stats.not_found);
 }
+
+/// A retry stops the old loop at the old time. The new spinner must still damp when the cursor stops.
+#[test]
+fn spinner_loop_fades_after_retry() {
+    let bytes = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,1000,8,0,6000\n";
+    let map = Arc::new(load_playable(bytes, &Mods::none()).unwrap());
+    let plan = plan::build(&map, &SkinLayers::default(), PlanSettings { hitsound: HITSOUND, effect: EFFECT, positional: LEVEL, always_play_first_combo_break: true }).unwrap();
+    let mut play = PlayMode::new(map).with_sounds(Arc::new(plan));
+    let mut events = Vec::new();
+    let input = |t: i32| {
+        let angle = std::f32::consts::TAU * (t.clamp(1000, 3000) - 1000) as f32 / 400.0;
+        InputFrame { cursor: [256.0 + 90.0 * angle.cos(), 192.0 + 90.0 * angle.sin()], mouse_seen: true, z: true, x: false, mouse_left: false, mouse_right: false }
+    };
+    play.frame(5500.0, &input(5500));
+    play.reset();
+    play.take_sounds(&mut events);
+    events.clear();
+    for t in (0..=3600).step_by(10) {
+        play.frame(f64::from(t), &input(t));
+        play.take_sounds(&mut events);
+    }
+    assert!(events.iter().any(|e| matches!(e.event, SoundEvent::LoopStart { .. })));
+    let last = events.iter().rev().find_map(|e| match e.event {
+        SoundEvent::LoopSet { volume, .. } if e.time > 3000.0 => Some(volume),
+        _ => None,
+    });
+    assert_eq!(last, Some(0.0));
+}

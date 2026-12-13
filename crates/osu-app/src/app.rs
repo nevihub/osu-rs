@@ -1572,17 +1572,9 @@ impl App {
             self.stats.d.skin_name = Some(self.legacy.as_ref().map_or_else(|| "argon".to_string(), |l| l.name.clone()));
             // The skin is cached across plays: the player's settings, not the skin file's or an earlier play's, rule these.
             if let Some(l) = self.legacy.as_mut() {
-                let s = crate::settings::current();
-                l.cursor_size = s.cursor_size;
-                l.auto_cursor_size = s.auto_cursor_size;
-                l.hit_lighting = s.hit_lighting;
-            }
-            match &self.legacy {
-                Some(l) => {
-                    let (mode, life) = l.trail_mode();
-                    self.trail.set_mode(mode, life);
-                }
-                None => self.trail.set_mode(crate::cursor::TrailMode::Spaced { interval: crate::cursor::argon_interval(self.gameplay_cursor_scale()), avoid_near_cursor: false }, 300.0),
+                l.apply_play_settings(&crate::settings::current(), &mut self.trail);
+            } else {
+                self.trail.set_mode(crate::cursor::TrailMode::Spaced { interval: crate::cursor::argon_interval(self.gameplay_cursor_scale()), avoid_near_cursor: false }, 300.0);
             }
             let argon_started = Instant::now();
             r.prewarm_new_ui_images(|r| {
@@ -1950,12 +1942,7 @@ impl App {
         }
         self.mouse_buttons = !(self.args.no_mouse_buttons || s.disable_mouse_buttons);
         if let Some(l) = self.legacy.as_mut() {
-            l.cursor_size = s.cursor_size;
-            l.auto_cursor_size = s.auto_cursor_size;
-            l.hit_lighting = s.hit_lighting;
-            // The smooth trail's spacing depends on the cursor size.
-            let (mode, life) = l.trail_mode();
-            self.trail.set_mode(mode, life);
+            l.apply_play_settings(s, &mut self.trail);
         } else {
             let mode = crate::cursor::TrailMode::Spaced { interval: crate::cursor::argon_interval(self.gameplay_cursor_scale()), avoid_near_cursor: false };
             self.trail.set_mode(mode, 300.0);

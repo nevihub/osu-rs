@@ -205,7 +205,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
     // One opened skin for the legacy load, lazer's HUD and playfield (each reader drops its decodes).
     let skin_started = std::time::Instant::now();
     let opened = crate::legacy::open_skin(args.skin.as_deref(), map_skin.as_ref())?;
-    let legacy = match opened.as_ref().map_or(Ok(crate::legacy::Selection::Argon), |o| crate::legacy::load_opened(&mut r, o, scope))? {
+    let mut legacy = match opened.as_ref().map_or(Ok(crate::legacy::Selection::Argon), |o| crate::legacy::load_opened(&mut r, o, scope))? {
         crate::legacy::Selection::Legacy(mut l) => {
             l.load_ms = skin_started.elapsed().as_secs_f64() * 1000.0;
             crate::say!("skin: {} ({} pictures uploaded, loaded in {:.0} ms)", l.name, l.uploaded, l.load_ms);
@@ -315,6 +315,9 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
     let mut scene = Scene::new();
     let mut input = InputFrame::default();
     let mut trail = Trail::new();
+    if let Some(l) = legacy.as_mut() {
+        l.apply_play_settings(&crate::settings::current(), &mut trail);
+    }
     let mut keys = crate::legacy::overlay::KeyOverlay::new();
     // The scoreboard: the saved plays of this map (the user's own score file), as the window shows it.
     let board: Option<Arc<[(u64, u32)]>> = Some(crate::scores::board_for(&md5).into());

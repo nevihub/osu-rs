@@ -249,7 +249,7 @@ impl Director {
         }
     }
 
-    /// Restart or seek: every loop stops and everything starts afresh. `time` is where play goes on.
+    /// Restart or seek. `time` timestamps loop stops, which can be later than the next attempt’s first pass.
     pub fn reset(&mut self, time: f64, out: &mut Vec<TimedSound>) {
         // `pause` stops the running loops (marking them touched), so they are restored below too.
         self.pause(time, out);
@@ -266,7 +266,7 @@ impl Director {
         self.free_balances.clear();
         self.combo = 0;
         self.first_break_time = None;
-        self.last_time = time;
+        self.last_time = f64::NEG_INFINITY;
     }
 
     /// One update of the judge at `time` has raised `raised`: what sounds follow.
