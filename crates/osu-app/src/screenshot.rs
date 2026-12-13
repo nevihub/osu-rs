@@ -10,20 +10,32 @@
 //! file explorer (`Storage.PresentFileExternally`, [`present_file`]).
 //!
 //! The copy runs on the GPU inside the frame after the key (`Renderer::request_capture`); the window thread only
-//! queues it. A worker thread waits for the GPU, encodes the PNG and writes it, then leaves a message for the notice.
+//! queues it. A worker thread waits for the GPU, encodes the image and writes it, then leaves a message for the notice.
 
 use osu_render::Renderer;
+use std::cell::Cell;
+use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-static WANTED: AtomicBool = AtomicBool::new(false);
+/// Snapshot the format at F12. A settings change while the GPU copy finishes
+/// must not change either the format or the destination of the pending shot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shot {
+    Stable,
+    Jpg,
+    Png,
+}
+
+thread_local! {
+    // Request, draw and capture all run on the event thread. Only the saved
+    // messages and shutter cross thread boundaries.
+    static WANTED: Cell<Option<(Shot, Option<Instant>)>> = const { Cell::new(None) };
+}
 static MESSAGES: Mutex<Vec<Message>> = Mutex::new(Vec::new());
-/// The shutter sample is due (`shutter?.Play()`).
 static SHUTTER: AtomicBool = AtomicBool::new(false);
-/// When the menu cursor was hidden for a shot (`cursorVisibility.Value = false`).
-static CURSOR_HIDDEN_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 /// lazer waits at most 1 s for the frames of a shot (`framesWaitedEvent.Wait(1000)`); a shot that never comes must not keep the cursor hidden.
 const CURSOR_HIDE_LIMIT: Duration = Duration::from_secs(1);
 
@@ -40,29 +52,20 @@ pub fn request() {
     request_with_settings(&crate::settings::current());
 }
 
-fn request_with_settings(settings: &crate::settings::Settings) {
-    if settings.presentation == crate::settings::Presentation::Lazer {
+// lazer: ScreenshotManager.cs ScreenshotManager.TakeScreenshotAsync
+pub fn request_with_settings(settings: &crate::settings::Settings) {
+    let (shot, hide) = if settings.presentation == crate::settings::Presentation::Lazer {
         SHUTTER.store(true, Ordering::Relaxed);
-        // lazer: ScreenshotManager.cs ScreenshotManager.TakeScreenshotAsync
-        if !settings.screenshot_cursor
-            && let Ok(mut hidden) = CURSOR_HIDDEN_SINCE.lock()
-        {
-            *hidden = Some(Instant::now());
-        }
-    }
-    WANTED.store(true, Ordering::Relaxed);
+        (if settings.screenshot_png { Shot::Png } else { Shot::Jpg }, !settings.screenshot_cursor)
+    } else {
+        (Shot::Stable, false)
+    };
+    WANTED.set(Some((shot, hide.then(Instant::now))));
 }
 
 /// Whether the menu cursor is drawn (lazer: `ScreenshotManager.CursorVisibility`, which `MenuCursorContainer.IsPresent` follows).
 pub fn cursor_visible() -> bool {
-    CURSOR_HIDDEN_SINCE.lock().map_or(true, |h| h.is_none_or(|t| t.elapsed() > CURSOR_HIDE_LIMIT))
-}
-
-/// The cursor is back: the shot was taken.
-fn show_cursor() {
-    if let Ok(mut h) = CURSOR_HIDDEN_SINCE.lock() {
-        *h = None;
-    }
+    WANTED.get().and_then(|(_, start)| start).is_none_or(|t| t.elapsed() > CURSOR_HIDE_LIMIT)
 }
 
 /// The shutter sample, once per press, from the frame that reads audio.
@@ -92,38 +95,46 @@ pub fn present_file(file: &Path) {
 fn explorer_command(file: &Path) -> (&'static str, Vec<std::ffi::OsString>) {
     if cfg!(windows) {
         ("explorer.exe", vec!["/select,".into(), file.as_os_str().to_owned()])
+    } else if cfg!(target_os = "macos") {
+        ("open", vec!["-R".into(), file.as_os_str().to_owned()])
     } else {
         ("xdg-open", vec![file.parent().unwrap_or(file).as_os_str().to_owned()])
     }
 }
 
-/// Consumes a pending screenshot request (`true` once after F12 was pressed).
-pub fn take_wanted() -> bool {
-    WANTED.swap(false, Ordering::Relaxed)
+/// The frame has been copied or abandoned. Restore the cursor and consume the request once.
+pub fn take_wanted() -> Option<Shot> {
+    WANTED.take().map(|(shot, _)| shot)
 }
 
-/// Reports that the current surface cannot be copied from, as a visible failure (the message queue reaches the
-/// toast under Presentation=Lazer and the notice under Stable, see `game.rs`), not only the log line `say` writes.
+/// Reports a visible failure through the same toast or notice as a completed screenshot.
 pub fn report_unsupported() {
-    show_cursor();
-    say("Screenshot failed: this display cannot be copied from. Try the DX12 backend (in Options > Graphics or --backend dx12).".into(), None);
+    take_wanted();
+    let hint = if cfg!(windows) { " Try the DX12 backend (in Options > Graphics or --backend dx12)." } else { "" };
+    say(format!("Screenshot failed: this display cannot be copied from.{hint}"), None);
 }
 
 /// Call right before drawing a frame.
 pub fn before_frame(r: &mut Renderer) {
-    if take_wanted() && !r.request_capture() {
+    if WANTED.get().is_some() && !r.request_capture() {
         report_unsupported();
     }
 }
 
-/// Hands a finished GPU capture to a worker thread to encode and save as PNG.
-pub fn spawn_save(cap: osu_render::Capture) {
-    // the frame is copied: the cursor may come back (lazer: after the file is written; the picture is already taken)
-    show_cursor();
+/// Hand the finished GPU copy to a worker. Never leave the cursor hidden after a failed frame.
+pub fn after_frame(r: &mut Renderer) {
+    let Some(shot) = take_wanted() else { return };
+    let Some(cap) = r.take_capture() else {
+        say("Screenshot failed: the frame could not be captured.".into(), None);
+        return;
+    };
     let spawned = std::thread::Builder::new().name("screenshot".into()).spawn(move || {
-        let lazer = crate::settings::current().presentation == crate::settings::Presentation::Lazer;
-        match cap.finish().map_err(|e| e.to_string()).and_then(|img| if lazer { save_lazer(&img) } else { save(&img) }) {
-            Ok(path) if lazer => say(saved_text(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), Some(path)),
+        let save = |img| {
+            let dir = if shot == Shot::Stable { folder() } else { lazer_folder() }.ok_or("no screenshot folder")?;
+            shot.save_in(&dir, &img, &stamp_now())
+        };
+        match cap.finish().map_err(|e| e.to_string()).and_then(save) {
+            Ok(path) if shot != Shot::Stable => say(saved_text(&path.file_name().unwrap_or_default().to_string_lossy()), Some(path)),
             Ok(path) => say(format!("screenshot saved: {}", path.display()), None),
             Err(e) => say(format!("screenshot failed: {e}"), None),
         }
@@ -131,12 +142,6 @@ pub fn spawn_save(cap: osu_render::Capture) {
     if spawned.is_err() {
         say("screenshot failed: could not start a thread".into(), None);
     }
-}
-
-/// Call right after drawing a frame: hands a finished copy to a worker thread.
-pub fn after_frame(r: &mut Renderer) {
-    let Some(cap) = r.take_capture() else { return };
-    spawn_save(cap);
 }
 
 /// A message to show (a saved file name or an error), if one is waiting.
@@ -152,39 +157,17 @@ fn say(text: String, file: Option<PathBuf>) {
     }
 }
 
-/// `%USERPROFILE%\Pictures\osu-rs`.
+/// The user's Pictures/osu-rs folder for the stable presentation.
 pub fn folder() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join("Pictures").join("osu-rs"))
+    std::env::home_dir().map(|home| home.join("Pictures").join("osu-rs"))
 }
 
-/// The next free name: one above the highest `screenshot<digits>.png` in `existing`, at least three digits (stable
-/// numbers its files the same way).
-pub fn next_name<'a>(existing: impl IntoIterator<Item = &'a str>) -> String {
-    let top = existing
-        .into_iter()
-        .filter_map(|n| n.strip_prefix("screenshot")?.strip_suffix(".png")?.parse::<u32>().ok())
-        .max()
-        .unwrap_or(0);
-    format!("screenshot{:03}.png", top + 1)
-}
-
-fn save(img: &image::RgbaImage) -> Result<PathBuf, String> {
-    let dir = folder().ok_or("no user profile folder")?;
-    save_in(&dir, img)
-}
-
-fn save_in(dir: &Path, img: &image::RgbaImage) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let names: Vec<String> = std::fs::read_dir(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .collect();
-    let path = dir.join(next_name(names.iter().map(String::as_str)));
-    image::DynamicImage::ImageRgba8(img.clone())
-        .to_rgb8()
-        .save_with_format(&path, image::ImageFormat::Png)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(path)
+/// Stable numbers its files one above the highest existing screenshot, with at least three digits.
+fn stable_names(dir: &Path) -> std::io::Result<impl Iterator<Item = String>> {
+    let top = std::fs::read_dir(dir)?.filter_map(|e| {
+        e.ok()?.file_name().to_str()?.strip_prefix("screenshot")?.strip_suffix(".png")?.parse::<u64>().ok()
+    }).max().unwrap_or(0);
+    Ok((u128::from(top) + 1..).map(|i| format!("screenshot{i:03}.png")))
 }
 
 /// lazer: `NotificationsStrings.ScreenshotSaved`.
@@ -193,21 +176,11 @@ pub fn saved_text(filename: &str) -> String {
 }
 
 /// lazer: `ScreenshotManager`'s `jpeg_quality`.
-const JPEG_QUALITY: u8 = 92;
+pub const JPEG_QUALITY: u8 = 92;
 
 /// lazer: `storage.GetStorageForDirectory("screenshots")` in osu-rs's own data folder (next to its settings file).
 pub fn lazer_folder() -> Option<PathBuf> {
     Some(crate::settings::file_path()?.parent()?.join("screenshots"))
-}
-
-/// lazer: `ScreenshotManager.getWritableStream`: `osu_{yyyy-MM-dd_HH-mm-ss}.{ext}`, then `-1`, `-2`, ... while the name exists.
-// lazer: osu.Game/Graphics/ScreenshotManager.cs ScreenshotManager.getWritableStream
-pub fn lazer_name(stamp: &str, ext: &str, exists: impl Fn(&str) -> bool) -> String {
-    let plain = format!("osu_{stamp}.{ext}");
-    if !exists(&plain) {
-        return plain;
-    }
-    (1u64..).map(|i| format!("osu_{stamp}-{i}.{ext}")).find(|n| !exists(n)).expect("names run out")
 }
 
 // lazer: ScreenshotManager.cs ScreenshotManager.getWritableStream uses DateTime.Now.
@@ -216,25 +189,47 @@ fn stamp_now() -> String {
     format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second)
 }
 
-fn save_lazer(img: &image::RgbaImage) -> Result<PathBuf, String> {
-    let dir = lazer_folder().ok_or("no settings folder")?;
-    save_lazer_in(&dir, img, crate::settings::current().screenshot_png, &stamp_now())
+impl Shot {
+    /// lazer: ScreenshotManager.cs ScreenshotManager.getWritableStream and TakeScreenshotAsync.
+    /// Create the file exclusively so concurrent saves cannot overwrite each other.
+    pub fn save_in(self, dir: &Path, img: &image::RgbaImage, stamp: &str) -> Result<PathBuf, String> {
+        let save = || {
+            std::fs::create_dir_all(dir)?;
+            let (path, file) = if self == Self::Stable {
+                reserve(dir, stable_names(dir)?)?
+            } else {
+                let ext = if self == Self::Png { "png" } else { "jpg" };
+                let first = format!("osu_{stamp}.{ext}");
+                let rest = (1u64..).map(|i| format!("osu_{stamp}-{i}.{ext}"));
+                reserve(dir, std::iter::once(first).chain(rest))?
+            };
+            let mut out = BufWriter::new(file);
+            let encoded = if self == Self::Jpg {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).encode_image(img)
+            } else {
+                img.write_to(&mut out, image::ImageFormat::Png)
+            };
+            if let Err(e) = encoded.and_then(|()| Ok(out.flush()?)) {
+                drop(out);
+                let _ = std::fs::remove_file(&path);
+                return Err(e);
+            }
+            Ok(path)
+        };
+        save().map_err(|e| format!("{}: {e}", dir.display()))
+    }
 }
 
-fn save_lazer_in(dir: &Path, img: &image::RgbaImage, png: bool, stamp: &str) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = dir.join(lazer_name(stamp, if png { "png" } else { "jpg" }, |n| dir.join(n).exists()));
-    let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
-    let file = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut out = std::io::BufWriter::new(file);
-    if png {
-        rgb.write_to(&mut out, image::ImageFormat::Png).map_err(|e| format!("{}: {e}", path.display()))?;
-    } else {
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY)
-            .encode_image(&rgb)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+fn reserve(dir: &Path, names: impl Iterator<Item = String>) -> std::io::Result<(PathBuf, std::fs::File)> {
+    for name in names {
+        let path = dir.join(name);
+        match std::fs::File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
     }
-    Ok(path)
+    Err(std::io::Error::other("no free screenshot name"))
 }
 
 #[cfg(test)]
@@ -243,10 +238,15 @@ mod tests {
 
     #[test]
     fn the_explorer_shows_the_file_selected() {
-        let (program, args) = explorer_command(Path::new("C:\\data\\screenshots\\osu_a.jpg"));
+        let file = Path::new("folder with spaces/osu shot.jpg");
+        let (program, args) = explorer_command(file);
+        let args: Vec<_> = args.iter().map(|s| s.to_str().unwrap()).collect();
         if cfg!(windows) {
-            assert_eq!(program, "explorer.exe");
-            assert_eq!(args, vec![std::ffi::OsString::from("/select,"), std::ffi::OsString::from("C:\\data\\screenshots\\osu_a.jpg")]);
+            assert_eq!((program, args), ("explorer.exe", vec!["/select,", file.to_str().unwrap()]));
+        } else if cfg!(target_os = "macos") {
+            assert_eq!((program, args), ("open", vec!["-R", file.to_str().unwrap()]));
+        } else {
+            assert_eq!((program, args), ("xdg-open", vec!["folder with spaces"]));
         }
     }
 
@@ -261,72 +261,28 @@ mod tests {
             settings.screenshot_cursor = visible;
             let saved = Settings::from_json(&settings.to_json(), &Settings::default());
             request_with_settings(&saved);
-            assert!(take_wanted());
             assert!(SHUTTER.swap(false, Ordering::Relaxed));
             assert_eq!(cursor_visible(), visible);
-            show_cursor();
+            assert_eq!(take_wanted(), Some(Shot::Jpg));
             assert!(cursor_visible());
         }
         // a shot that never comes: the cursor returns after lazer's 1 s limit
-        *CURSOR_HIDDEN_SINCE.lock().unwrap() = Some(Instant::now() - Duration::from_millis(1500));
+        WANTED.set(Some((Shot::Jpg, Some(Instant::now() - Duration::from_millis(1500)))));
         assert!(cursor_visible());
-        show_cursor();
-    }
-
-    #[test]
-    fn lazer_names_and_text() {
-        let taken = ["osu_2026-12-07_10-00-00.jpg", "osu_2026-12-07_10-00-00-1.jpg"];
-        let exists = |n: &str| taken.contains(&n);
-        assert_eq!(lazer_name("2026-12-07_10-00-00", "jpg", exists), "osu_2026-12-07_10-00-00-2.jpg");
-        assert_eq!(lazer_name("2026-12-07_10-00-00", "png", exists), "osu_2026-12-07_10-00-00.png");
-        assert_eq!(saved_text("a.jpg"), "Screenshot saved! Click to view.\na.jpg");
+        take_wanted();
     }
 
     #[test]
     fn an_uncopyable_display_reports_a_visible_failure() {
         // Drain anything earlier tests left, then the failure must arrive as a queued message for the toast/notice.
         while take_message().is_some() {}
+        WANTED.set(Some((Shot::Png, Some(Instant::now()))));
         report_unsupported();
+        assert!(take_wanted().is_none());
         let msg = take_message().expect("the failure is queued for the player, not only logged");
         assert!(msg.text.starts_with("Screenshot failed:"), "{}", msg.text);
         assert!(msg.text.contains("cannot be copied from"), "{}", msg.text);
         assert_eq!(msg.file, None);
         assert!(cursor_visible(), "the cursor is not left hidden by the failed shot");
-    }
-
-    #[test]
-    fn lazer_saves_jpg_and_png() {
-        let dir = std::env::temp_dir().join(format!("osu-rs-shot-lazer-{}", std::process::id()));
-        let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 100, 50, 255]));
-        let j = save_lazer_in(&dir, &img, false, "2026-12-07_10-00-00").unwrap();
-        let p = save_lazer_in(&dir, &img, true, "2026-12-07_10-00-00").unwrap();
-        assert_eq!(j.file_name().unwrap(), "osu_2026-12-07_10-00-00.jpg");
-        assert_eq!(p.file_name().unwrap(), "osu_2026-12-07_10-00-00.png");
-        let back = image::open(&j).unwrap().to_rgb8();
-        assert!(back.get_pixel(3, 3).0[0].abs_diff(200) < 6);
-        assert_eq!(image::open(&p).unwrap().to_rgb8().get_pixel(3, 3).0, [200, 100, 50]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn names_count_up_from_the_highest() {
-        assert_eq!(next_name([]), "screenshot001.png");
-        assert_eq!(next_name(["screenshot001.png", "screenshot007.png", "notes.txt", "screenshotx.png"]), "screenshot008.png");
-        assert_eq!(next_name(["screenshot999.png"]), "screenshot1000.png");
-        assert_eq!(next_name(["screenshot002.jpg"]), "screenshot001.png");
-    }
-
-    #[test]
-    fn saves_a_png_with_the_next_number() {
-        let dir = std::env::temp_dir().join(format!("osu-rs-shot-test-{}", std::process::id()));
-        let img = image::RgbaImage::from_pixel(4, 3, image::Rgba([10, 20, 30, 255]));
-        let a = save_in(&dir, &img).unwrap();
-        let b = save_in(&dir, &img).unwrap();
-        assert_eq!(a.file_name().unwrap(), "screenshot001.png");
-        assert_eq!(b.file_name().unwrap(), "screenshot002.png");
-        let back = image::open(&b).unwrap().to_rgb8();
-        assert_eq!(back.dimensions(), (4, 3));
-        assert_eq!(back.get_pixel(1, 1).0, [10, 20, 30]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

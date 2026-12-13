@@ -31,6 +31,7 @@ mod positional_balance;
 mod fade_playfield_wiring;
 mod screen_flow;
 mod screen_scaling;
+mod screenshots;
 mod skin_browser;
 mod stable_install;
 mod stable_osz_ledger;

@@ -37,6 +37,7 @@ namespace LazerOracle
               audio-gains -o <out.json>   (track, sample and gameplay gain under independent slider changes)
               inactive-volume -o <out.json>   (OsuGame focus transitions and inactive master gain)
               clock-offsets -o <out.json>   (FramedBeatmapClock offsets at three rates, with and without Windows corrections)
+              screenshots -o <out.json>   (ScreenshotManager file formats and cursor visibility through the dummy renderer)
               random-selection -o <out.json>   (BeatmapCarousel random picks and rewind in both song select modes)
               metadata-language -o <out.json>   (BeatmapMetadata title/artist through RomanisableString and the ShowUnicode toggle, as song select displays them)
               skin-index    [--data <lazer data folder>] -o <out.json>
@@ -203,6 +204,13 @@ namespace LazerOracle
                         throw new ArgumentException("clock-offsets takes no positional argument.");
 
                     ClockOffsetsCommand.Run(outPath());
+                    return 0;
+
+                case "screenshots":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("screenshots takes no positional argument.");
+
+                    ScreenshotCommand.Run(outPath());
                     return 0;
 
                 case "random-selection":
