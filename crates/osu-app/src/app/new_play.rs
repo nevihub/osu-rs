@@ -82,7 +82,9 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
             LoadedAudio::Virtual(length_ms) => AudioEngine::decode_virtual_music(length_ms, 0.0, None),
         };
         let (complete, duration_ms) = (music.is_complete(), music.duration_ms());
-        pending_music = Some(PendingMusic { music, audio_first: audio_first.max(0.0), rate, mode: args.extras.speed_mode(rate), switch_exclusive });
+        // The first seek keeps a negative lead-in: the play starts before the song, like the path without the loader.
+        // lazer: MasterGameplayClockContainer.findEarliestStartTime (the start is min(0, GameplayStartTime)).
+        pending_music = Some(PendingMusic { music, audio_first, rate, mode: args.extras.speed_mode(rate), switch_exclusive });
         (complete, duration_ms)
     } else {
         let info = match loaded_audio {

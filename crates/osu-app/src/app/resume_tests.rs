@@ -1757,3 +1757,21 @@ fn practice_keys_change_real_rate_difficulty_loop_and_offset_state() {
     assert_eq!(app.offsets.extra_ms, 0.0);
     assert!(!app.scorable);
 }
+
+/// A play the player loader prepared starts at its negative lead-in, as one started without the loader does: the
+/// map below has its first circle at 833 ms (AR 7), so lazer starts at 833 - max(2000, 900) = -1167 ms.
+/// Guards the install step (a negative first seek is kept). The loader path once clamped that seek to 0 where it builds
+/// the pending music in new_play.rs; that line is proved by the screen recording in the commit, not by this test.
+// lazer: DrawableOsuRuleset.GameplayStartTime, MasterGameplayClockContainer.findEarliestStartTime
+#[test]
+fn a_loader_prepared_play_starts_at_its_negative_lead_in() {
+    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:7\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,2,0,60,1,0\n\n[HitObjects]\n256,192,833,1,0,0:0:0:0:\n256,192,2000,1,0,0:0:0:0:\n";
+    let (mut app, _dev) = test_app_with_map(osu_text);
+    let lead_in = app.lead_in;
+    assert_eq!(lead_in, -1167.0);
+    let music = osu_audio::AudioEngine::decode_virtual_music(10_000.0, 0.0, None);
+    let pending = PendingMusic { music, audio_first: lead_in, rate: 1.0, mode: SpeedMode::PreservePitch, switch_exclusive: false };
+    app.install_pending_music(pending).unwrap();
+    let t = app.map_time();
+    assert!((t - lead_in).abs() < 50.0, "the play must start at its lead-in {lead_in} ms, not at {t} ms");
+}
