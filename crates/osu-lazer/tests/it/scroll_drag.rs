@@ -175,3 +175,84 @@ fn dragging_the_scrollbar_from_the_middle_does_not_slip() {
     r.release();
     assert_eq!(r.clicks.get(), 0);
 }
+
+/// Two real OsuScrollContainers at a 1.5x screen scale. Re-grab each thumb in
+/// mid-track, move past both ends and release. The oracle records the actual
+/// Current and Target alongside the drawable trees and drag events.
+#[test]
+fn both_scrollbar_thumbs_follow_the_oracle_through_regrabs_and_end_stops() {
+    use crate::common::{compare_trees, python_and_files, root};
+    use osu_lazer::slice_rig::{drain_script, dump, run_steps, script_input, snapshot_json};
+    use serde_json::Value;
+
+    let path = root().join("reference/golden/ui/scroll-thumb/scroll.json");
+    let Some(py) = python_and_files(std::slice::from_ref(&path)) else { return };
+    let mut golden: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let script = golden["script"].as_array().unwrap();
+    let snapshots = golden["snapshots"].as_array().unwrap();
+    let mut tree = Tree::new();
+    let mut input = InputManager::new();
+    let parent = tree.root();
+    tree.set_size(parent, v2(2048.0 / 1.5, 768.0));
+    tree.set_scale(parent, v2(1.5, 1.5));
+    let root = tree.add(parent, Kind::Container);
+    tree.set_relative_size_axes(root, Axes::BOTH);
+    let mut add = |horizontal, pos, size, extent| {
+        let scroll = Scroll::new(&mut tree, &mut input, root, "OsuScrollContainer", horizontal);
+        tree.set_position(scroll.root, pos);
+        tree.set_size(scroll.root, size);
+        let content = tree.add(scroll.content, Kind::Box);
+        tree.set_size(content, extent);
+        scroll
+    };
+    let mut vertical = add(false, v2(120.0, 80.0), v2(240.0, 400.0), v2(220.0, 1600.0));
+    let mut horizontal = add(true, v2(510.0, 480.0), v2(400.0, 120.0), v2(1600.0, 100.0));
+    let mut ours = Vec::new();
+    let mut drag = None;
+    let mut transitions = Vec::new();
+    let mut done = 0;
+    tree.update();
+    run_steps(snapshots.last().unwrap()["time"].as_f64().unwrap(), |t| {
+        tree.set_clock_time(ClockId(0), t);
+        let mut inputs = Vec::new();
+        for event in drain_script(script, &mut done, t, true) {
+            script_input(&event, &mut inputs);
+        }
+        input.update(&mut tree, t, &inputs);
+        let current_drag = input.dragged();
+        if current_drag != drag {
+            let bar = current_drag.or(drag).unwrap();
+            let path = if bar == vertical.scrollbar { "0.0.1" } else {
+                assert_eq!(bar, horizontal.scrollbar);
+                "0.1.1"
+            };
+            transitions.push((t, if current_drag.is_some() { "drag_start" } else { "drag_end" }, path));
+            drag = current_drag;
+        }
+        tree.update();
+        for s in [&mut vertical, &mut horizontal] {
+            s.update_after_children(&mut tree, if t == 0.0 { 0.0 } else { 4.0 });
+        }
+        tree.update();
+        let next = &snapshots[ours.len()];
+        if next["time"].as_f64() == Some(t) {
+            for (axis, s) in [("vertical", &vertical), ("horizontal", &horizontal)] {
+                for (field, got) in [("current", s.current), ("target", s.target)] {
+                    let want = next["scroll"][axis][field].as_f64().unwrap();
+                    assert!((want - got).abs() < 0.001, "t={t} {axis} {field}: {got} vs {want}");
+                }
+            }
+            ours.push(snapshot_json(t, &dump(&tree, root), None));
+        }
+    });
+    let expected: Vec<_> = golden["trace"].as_array().unwrap().iter().filter_map(|e| {
+        let event = e["event"].as_str()?;
+        matches!(event, "drag_start" | "drag_end").then(|| (e["t"].as_f64().unwrap(), event, e["drawable"]["path"].as_str().unwrap()))
+    }).collect();
+    assert_eq!(expected.len(), 8);
+    assert_eq!(transitions, expected);
+    assert_eq!(ours.len(), 86);
+    let theirs = std::mem::take(golden["snapshots"].as_array_mut().unwrap());
+    let (ok, text) = compare_trees(py, theirs, ours, [2048, 1152], "scroll-thumb");
+    assert!(ok, "{text}");
+}

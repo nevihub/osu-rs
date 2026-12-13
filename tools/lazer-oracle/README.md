@@ -205,7 +205,9 @@ From the repository root, use Python 3.9 or newer to rebuild these private fixtu
 python3 -BI tools/lazer-oracle/capture_port.py --oracle tools/lazer-oracle/bin/lazer-oracle.dll
 ```
 
-Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|flashlight|blinds|audio|clicks|blur|collections|panels|statistics|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. By default the full traces must agree, including every event and node. The check ignores elapsed wall time and the host clock timestamps. After every requested probe has a match, the script installs the original output files unchanged.
+Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|flashlight|blinds|audio|clicks|blur|collections|panels|statistics|scroll|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. By default the full traces must agree, including every event and node. The check ignores elapsed wall time and the host clock timestamps. After every requested probe has a match, the script installs the original output files unchanged.
+
+`--only scroll` drags the scrollbar thumbs of vertical and horizontal `OsuScrollContainer` instances at 1.5× scale. Each thumb is grabbed twice, including midway along its track, and pulled beyond both ends. The snapshots contain the containers’ `Current` and `Target` values, all drawable nodes and the drag trace.
 
 `--only statistics` opens the results for `catmull.osu` with Enter at 1500 ms. It records the first visible frame before processing the asynchronous callbacks. The stepped clock waits on the actual statistics and performance spinners until their requests finish. The test checks the complete results tree at 16 times, the visibility event and every sample in the trace. The screen entrance sound precedes tracing and has its own assertion.
 

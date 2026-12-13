@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter", "sound-skin", "sound-beat", "cursor-particles", "collections-dialog", "results-graph", "flashlight" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter", "sound-skin", "sound-beat", "scroll-thumb", "cursor-particles", "collections-dialog", "results-graph", "flashlight" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -1223,6 +1223,34 @@ namespace LazerOracle
                     case "main-menu-bg":
                     {
                         SetupMainMenuBackgroundTarget();
+                        break;
+                    }
+
+                    case "scroll-thumb":
+                    {
+                        var vertical = new OsuScrollContainer(Direction.Vertical)
+                        {
+                            Position = new Vector2(120, 80),
+                            Size = new Vector2(240, 400),
+                            Child = new osu.Framework.Graphics.Shapes.Box { Size = new Vector2(220, 1600) }
+                        };
+                        var horizontal = new OsuScrollContainer(Direction.Horizontal)
+                        {
+                            Position = new Vector2(510, 480),
+                            Size = new Vector2(400, 120),
+                            Child = new osu.Framework.Graphics.Shapes.Box { Size = new Vector2(1600, 100) }
+                        };
+                        root = new Container
+                        {
+                            RelativeSizeAxes = Axes.Both,
+                            Children = new Drawable[] { vertical, horizontal }
+                        };
+                        Add(root);
+                        snapshotExtra = () => JsonOut.Str("scroll") + ": " + JsonSerializer.Serialize(new
+                        {
+                            vertical = new { current = vertical.Current, target = vertical.Target },
+                            horizontal = new { current = horizontal.Current, target = horizontal.Target }
+                        });
                         break;
                     }
 
