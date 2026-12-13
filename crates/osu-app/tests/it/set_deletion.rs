@@ -7,7 +7,7 @@ use osu_lazer::song_select::host::{HostEvent, HostKey, SongSelectHost};
 use osu_library::Library;
 use osu_ui::MouseButton;
 use serde_json::Value;
-use std::{fs, path::Path, process::Command, sync::Arc};
+use std::{fs, path::Path, sync::Arc};
 
 fn nodes(h: &SongSelectHost, root: osu_ui::NodeId) -> Vec<Value> {
     let mut lines = Vec::new();
@@ -150,40 +150,28 @@ fn options(songs: &Path, allowed: bool) {
 fn deleting_an_import_matches_lazer_and_preserves_the_selection() {
     let Some(g) = golden("reference/golden/ui/set-deletion/delete.json") else { return };
     if !root().join(".assets/lazer").exists() { skipped!("no lazer assets"); return }
-    const CHILD: &str = "OSU_RS_DELETION_TEST_DIR";
-    let Some(home) = std::env::var_os(CHILD) else {
-        let tmp = tempfile::tempdir().unwrap();
-        let p = tmp.path();
-        let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "set_deletion::deleting_an_import_matches_lazer_and_preserves_the_selection", "--nocapture"])
-            .env(CHILD, p).env("HOME", p).env("APPDATA", p).env("LOCALAPPDATA", p).env("XDG_DATA_HOME", p)
-            .env("OSU_RS_SETTINGS", p.join("settings.json")).env("OSU_RS_NO_LAZER", "1").env_remove("OSU_RS_SONGS")
-            .status().unwrap();
-        assert!(status.success() && p.join("passed").is_file());
-        return;
-    };
-    let p = Path::new(&home);
-    let songs = loader::songs_dir();
-    assert!(songs.starts_with(p) && !songs.exists());
-    for (name, file) in [("a", "linear.osu"), ("b", "catmull.osu"), ("c", "repeat_sliders.osu")] {
-        fs::create_dir_all(songs.join(name)).unwrap();
-        fs::copy(root().join("reference/maps").join(file), songs.join(name).join("map.osu")).unwrap();
-    }
-    options(&songs, true);
-    run(&g, &songs, true);
-    run(&g, &songs, false);
-    let lib = open(&songs);
-    let first = &lib.sets()[0];
-    fs::copy(songs.join("b/map.osu"), songs.join("a/map.osu")).unwrap();
-    assert!(maintenance::delete_import(first).is_err());
-    assert_eq!(hashes(&open(&songs)).len(), 3);
-    let other = p.join("outside");
-    fs::create_dir_all(other.join("a")).unwrap();
-    fs::copy(songs.join("a/map.osu"), other.join("a/map.osu")).unwrap();
-    options(&other, false);
-    let outside = open(&other);
-    assert!(!sets_of(&outside)[0].can_delete);
-    assert!(maintenance::delete_import(&outside.sets()[0]).is_err());
-    assert!(other.join("a/map.osu").is_file());
-    fs::write(p.join("passed"), b"ok").unwrap();
+    crate::common::isolated_home("set_deletion::deleting_an_import_matches_lazer_and_preserves_the_selection", |p| {
+        let songs = loader::songs_dir();
+        assert!(songs.starts_with(p) && !songs.exists());
+        for (name, file) in [("a", "linear.osu"), ("b", "catmull.osu"), ("c", "repeat_sliders.osu")] {
+            fs::create_dir_all(songs.join(name)).unwrap();
+            fs::copy(root().join("reference/maps").join(file), songs.join(name).join("map.osu")).unwrap();
+        }
+        options(&songs, true);
+        run(&g, &songs, true);
+        run(&g, &songs, false);
+        let lib = open(&songs);
+        let first = &lib.sets()[0];
+        fs::copy(songs.join("b/map.osu"), songs.join("a/map.osu")).unwrap();
+        assert!(maintenance::delete_import(first).is_err());
+        assert_eq!(hashes(&open(&songs)).len(), 3);
+        let other = p.join("outside");
+        fs::create_dir_all(other.join("a")).unwrap();
+        fs::copy(songs.join("a/map.osu"), other.join("a/map.osu")).unwrap();
+        options(&other, false);
+        let outside = open(&other);
+        assert!(!sets_of(&outside)[0].can_delete);
+        assert!(maintenance::delete_import(&outside.sets()[0]).is_err());
+        assert!(other.join("a/map.osu").is_file());
+    });
 }

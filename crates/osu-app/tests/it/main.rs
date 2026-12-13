@@ -7,6 +7,7 @@ mod break_time;
 mod classic_skin_compare;
 mod diagnostics;
 mod hitsounds;
+mod beatmap_hitsounds;
 mod map_skin_compare;
 mod map_skin_sounds;
 mod hud_restart_digits;

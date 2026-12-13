@@ -28,6 +28,37 @@ class CaptureTests(unittest.TestCase):
                               snapshots=[dict(host_time=n * 4, time=4, sample=value)]), indent=2)
         path.write_bytes((raw + "\n").encode())
 
+    def test_hitsound_repeats_must_match_the_actual_sample_store(self):
+        attempts = []
+        def run(cmd, **kwargs):
+            attempts.append(len(attempts))
+            sample = {"name": "normal-hitnormal", "store": "skin" if len(attempts) == 1 else "beatmap"}
+            self.write(cmd, sample)
+
+        with patch.object(port.subprocess, "run", side_effect=run):
+            out = port.repeat(self.root / "port-oracle-test", "beatmap-hitsounds/on.json", ["dotnet", "oracle", "ui-tree", "player"], {})
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(json.loads(out.read_text())["snapshots"][0]["sample"]["store"], "beatmap")
+
+    def test_saved_hitsounds_only_allow_full_health_roundoff_at_the_first_hit(self):
+        folder = self.root / "beatmap-hitsounds"
+        folder.mkdir()
+        path = folder / "on.json"
+
+        def key(hp, *, t=2256, saved=True, store="skin", displayed=None):
+            player = dict(health=hp, failing_layer=dict(current=hp if displayed is None else displayed))
+            path.write_text(json.dumps(dict(schema=1, lazer_version="pinned", target="player",
+                                            snapshots=[dict(time=t, player=player)], trace=[dict(store=store)])))
+            return port.fingerprint(path, compare_saved=saved)
+
+        near = 0.9999999993982326
+        self.assertEqual(key(1), key(near))
+        self.assertNotEqual(key(1, saved=False), key(near, saved=False))
+        self.assertNotEqual(key(1), key(0.999999))
+        self.assertNotEqual(key(1), key(near, displayed=0.9))
+        self.assertNotEqual(key(1, t=2756), key(near, t=2756))
+        self.assertNotEqual(key(1), key(near, store="beatmap"))
+
     def test_only_host_timestamps_are_ignored_and_original_bytes_are_kept(self):
         def run(cmd, **kwargs):
             self.assertNotIn("ORACLE_FL_FOLLOW_DELAY_MS", kwargs["env"])

@@ -91,3 +91,25 @@ pub fn golden(rel: &str) -> Option<serde_json::Value> {
     }
     Some(read_json(&p))
 }
+
+/// Run only this test in a separate process with disposable settings and data
+/// roots. No process-global settings changes reach a sibling under cargo test.
+pub fn isolated_home(test: &str, body: impl FnOnce(&Path)) {
+    const CHILD: &str = "OSU_RS_TEST_TEMP_HOME";
+    let Some(home) = std::env::var_os(CHILD) else {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env("OSU_RS_ASSETS", root().join(".assets/lazer"))
+            .env("OSU_RS_CLASSIC", root().join(".assets/lazer-classic"))
+            .env(CHILD, p).env("HOME", p).env("APPDATA", p).env("LOCALAPPDATA", p).env("XDG_DATA_HOME", p)
+            .env("OSU_RS_SETTINGS", p.join("settings.json")).env("OSU_RS_NO_LAZER", "1").env_remove("OSU_RS_SONGS")
+            .status().unwrap();
+        assert!(status.success() && p.join("passed").is_file());
+        return;
+    };
+    let p = Path::new(&home);
+    body(p);
+    std::fs::write(p.join("passed"), b"ok").unwrap();
+}

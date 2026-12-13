@@ -208,17 +208,27 @@ namespace LazerOracle
 
                 const BindingFlags any = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance;
 
-                foreach (var src in SkinManager.AllSources)
+                string? sampleField(osu.Game.Skinning.Skin skin)
                 {
-                    if (src is not osu.Game.Skinning.Skin sk) continue;
-
                     foreach (string field in new[] { "samples", "hitSamples", "resourceHitSamples" })
                     {
                         var f = typeof(osu.Game.Skinning.Skin).GetField(field, any);
-
-                        if (f != null && ReferenceEquals(f.GetValue(sk), store))
-                            return $"skin:{sk.SkinInfo.Value.Name}{(sk == SkinManager.CurrentSkin.Value ? "" : " (fallback)")}/{field}";
+                        if (f != null && ReferenceEquals(f.GetValue(skin), store))
+                            return field;
                     }
+                    return null;
+                }
+
+                // Player inserts the working beatmap's skin above the SkinManager
+                // sources. Its hit store can contain exactly the same sample names.
+                if (target == "player" && SetFolder != null && Beatmap.Value.Skin is osu.Game.Skinning.Skin mapSkin
+                    && sampleField(mapSkin) is string layer)
+                    return $"beatmap/{layer}";
+
+                foreach (var src in SkinManager.AllSources)
+                {
+                    if (src is osu.Game.Skinning.Skin sk && sampleField(sk) is string field)
+                        return $"skin:{sk.SkinInfo.Value.Name}{(sk == SkinManager.CurrentSkin.Value ? "" : " (fallback)")}/{field}";
                 }
 
                 if (!otherStores.TryGetValue(store, out string? label))

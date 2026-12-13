@@ -16,7 +16,20 @@ FLASH_TIMES = ("0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,30
 BLINDS_TIMES = ("80256,81384,81388,81392,81488,81640,81888,82136,82384,82388,82488,89756,97220,97224,"
                 "97472,97476,97576,97876,98276,98380,98676,98976,99276,99576,99972,99976,100256")
 SIDEBAR_Y = (161.71875, 226.40625, 291.09375, 349.3125, 407.53125, 472.21875, 536.90625)
-GROUPS = ("metadata", "random", "screenshots", "clock", "flashlight", "blinds", "audio", "clicks", "blur", "collections", "panels", "statistics", "scroll", "scores", "deletion", "music", "settings")
+GROUPS = ("metadata", "random", "screenshots", "clock", "flashlight", "blinds", "audio", "clicks", "blur", "collections", "panels", "statistics", "scroll", "scores", "deletion", "music", "hitsounds", "settings")
+
+
+def sample_set(folder):
+    """The source .osu is checked in. Its tiny silent WAVs stand in for local map assets."""
+    import wave
+    folder.mkdir()
+    path = folder / "sounds.osu"
+    path.write_bytes((HERE / "scripts/beatmap-hitsounds.osu").read_bytes().replace(b"\r\n", b"\n"))
+    for name in ("normal-hitnormal", "normal-hitnormal2", "soft-hitwhistle2", "custom", "drum-hitclap"):
+        with wave.open(str(folder / (name + ".wav")), "wb") as f:
+            f.setparams((1, 2, 44100, 0, "NONE", ""))
+            f.writeframes(bytes(4410))
+    return path
 
 
 def probes(scratch):
@@ -61,6 +74,13 @@ def probes(scratch):
         "ui-tree", "results", "--map", str(ROOT / "reference/maps/linear.osu"),
         "--collections", "3", "--script", str(HERE / "scripts/results-collections.json"),
         "--size", "1280x720", "--step-ms", "20", "--times", "1400,2080,3000,4000,4600,5360", "--only-present"]
+    chart = sample_set(scratch / "sample-set")
+    for label, settings in (("on", "BeatmapHitsounds=on"), ("off", "BeatmapHitsounds=off"),
+                            ("audio-only", "BeatmapHitsounds=on,BeatmapSkins=off,BeatmapColours=off")):
+        yield "hitsounds", f"beatmap-hitsounds/{label}.json", [
+            "ui-tree", "player", "--skin", "classic", "--map", str(chart), "--set-folder", str(chart.parent),
+            "--size", "1280x720", "--step-ms", "4", "--setting", settings, "--trace", "--max-depth", "0",
+            "--times", "2256,2756,3256,3756,4256,4756,5256"]
     yield "screenshots", "screenshots/screenshots.json", ["screenshots"]
     yield "clock", "clock-offsets/clock-offsets.json", ["clock-offsets"]
     view = ["--size", "1920x1080", "--step-ms", "4", "--times"]
@@ -93,6 +113,16 @@ def fingerprint(path, *, compare_saved=False):
     data.pop("wall_ms", None)
     for snap in data.get("snapshots", []):
         snap.pop("host_time", None)
+    if compare_saved and path.parent.name == "beatmap-hitsounds" and data.get("target") == "player":
+        # The first drain tick can leave 0.9999999993982326 or 1 at the first hit.
+        # Keep the pair comparison exact. Only the two near-full health readings
+        # at that instant are interchangeable between sessions.
+        first = data["snapshots"][0]
+        if first["time"] == 2256:
+            player = first["player"]
+            hp = player["health"]
+            if 1 - 1e-9 < hp <= 1 and player["failing_layer"]["current"] == hp:
+                player["health"] = player["failing_layer"]["current"] = 1
     if data.get("target") == "results" and all("collections" in s for s in data["snapshots"]):
         # The avatar and background score calculations use wall time. Require
         # identical complete button and popover trees, real Realm memberships
@@ -118,7 +148,8 @@ def fingerprint(path, *, compare_saved=False):
 def repeat(scratch, rel, command, env):
     # Startup focus can vary in the stepped host. Require two matching *whole* traces.
     seen = {}
-    for attempt in range(1, 9 if command[2:4] == ["ui-tree", "settings"] else 3):
+    tries = 8 if command[2:4] == ["ui-tree", "settings"] else 4 if rel.startswith("beatmap-hitsounds/") else 2
+    for attempt in range(1, tries + 1):
         out = scratch / str(attempt) / rel
         out.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run([*command, "-o", str(out)], cwd=ROOT, env=env, check=True, timeout=120)
