@@ -141,11 +141,12 @@ fn mem_stage(label: &str) {
         return;
     }
     let mb = |b: u64| b as f64 / 1048576.0;
-    let (ws, pr) = crate::diag::mem_now().map_or((0.0, 0.0), |m| (mb(m.working_set), mb(m.private)));
+    let kind = crate::diag::FOOTPRINT_LABEL;
+    let (ws, footprint) = crate::diag::mem_now().map_or((0.0, 0.0), |m| (mb(m.working_set), mb(m.footprint)));
     let g = osu_render::gpu_memory();
     let (pic, pic_bytes) = osu_render::ui_registry_stats();
     crate::errsay!(
-        "memstage {label}: ws {ws:.1} private {pr:.1} | gpu {:.1} (ui {:.1}, image {:.1}, glyphs {:.1}, pictures {:.1}, framebuf {:.1}, depth {:.1}, target {:.1}, buffers {:.1}) | registry {pic} pictures {:.1} MB",
+        "memstage {label}: ws {ws:.1} {kind} {footprint:.1} | gpu {:.1} (ui {:.1}, image {:.1}, glyphs {:.1}, pictures {:.1}, framebuf {:.1}, depth {:.1}, target {:.1}, buffers {:.1}) | registry {pic} pictures {:.1} MB",
         mb(g.total()),
         mb(g.ui_pages),
         mb(g.image_pages),

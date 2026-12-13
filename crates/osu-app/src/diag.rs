@@ -147,11 +147,14 @@ const OVER_US: [u64; 3] = [8_333, 16_667, 33_000];
 /// The cut points of the small input-delay histogram (ms).
 const DELAY_EDGES_MS: [f64; 6] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
 
+pub(crate) const FOOTPRINT_LABEL: &str = if cfg!(target_os = "macos") { "phys_footprint" } else { "private" };
+
 /// Process memory at one moment, in bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mem {
     pub working_set: u64,
-    pub private: u64,
+    /// Private bytes on Windows, resident minus shared pages on Linux, physical footprint on macOS.
+    pub footprint: u64,
 }
 
 /// A thread that reads the process memory every [`MEM_EVERY`] and keeps the latest and the peak in atomics. Dropping it
@@ -164,9 +167,9 @@ struct MemSampler {
 #[derive(Default)]
 struct MemShared {
     working_set: AtomicU64,
-    private: AtomicU64,
+    footprint: AtomicU64,
     peak_working_set: AtomicU64,
-    peak_private: AtomicU64,
+    peak_footprint: AtomicU64,
     stop: std::sync::atomic::AtomicBool,
 }
 
@@ -196,8 +199,8 @@ impl MemSampler {
     fn read(&self) -> (Mem, Mem) {
         let s = &self.shared;
         (
-            Mem { working_set: s.working_set.load(Ordering::Relaxed), private: s.private.load(Ordering::Relaxed) },
-            Mem { working_set: s.peak_working_set.load(Ordering::Relaxed), private: s.peak_private.load(Ordering::Relaxed) },
+            Mem { working_set: s.working_set.load(Ordering::Relaxed), footprint: s.footprint.load(Ordering::Relaxed) },
+            Mem { working_set: s.peak_working_set.load(Ordering::Relaxed), footprint: s.peak_footprint.load(Ordering::Relaxed) },
         )
     }
 }
@@ -205,9 +208,9 @@ impl MemSampler {
 impl MemShared {
     fn store(&self, m: Mem) {
         self.working_set.store(m.working_set, Ordering::Relaxed);
-        self.private.store(m.private, Ordering::Relaxed);
+        self.footprint.store(m.footprint, Ordering::Relaxed);
         self.peak_working_set.fetch_max(m.working_set, Ordering::Relaxed);
-        self.peak_private.fetch_max(m.private, Ordering::Relaxed);
+        self.peak_footprint.fetch_max(m.footprint, Ordering::Relaxed);
     }
 }
 
@@ -384,7 +387,7 @@ impl PlayDiag {
             let (last, peak) = m.read();
             self.mem_end = last;
             self.peak.working_set = self.peak.working_set.max(peak.working_set);
-            self.peak.private = self.peak.private.max(peak.private);
+            self.peak.footprint = self.peak.footprint.max(peak.footprint);
         }
     }
 
@@ -392,7 +395,7 @@ impl PlayDiag {
     pub fn to_json(&self) -> Map<String, Value> {
         let mem_end = mem_now().unwrap_or(self.mem_end);
         let peak_ws = self.peak.working_set.max(mem_end.working_set);
-        let peak_pr = self.peak.private.max(mem_end.private);
+        let peak_footprint = self.peak.footprint.max(mem_end.footprint);
         let wall_ms = self.began.map_or(0.0, |b| b.elapsed().as_secs_f64() * 1000.0);
         let cpu_ms = (process_cpu_ms().unwrap_or(0.0) - self.cpu_start_ms).max(0.0);
         let mb = |b: u64| r3(b as f64 / (1024.0 * 1024.0));
@@ -468,9 +471,9 @@ impl PlayDiag {
                 "working_set_start": mb(self.mem_start.working_set),
                 "working_set_end": mb(mem_end.working_set),
                 "working_set_peak": mb(peak_ws),
-                "private_start": mb(self.mem_start.private),
-                "private_end": mb(mem_end.private),
-                "private_peak": mb(peak_pr),
+                (format!("{FOOTPRINT_LABEL}_start")): mb(self.mem_start.footprint),
+                (format!("{FOOTPRINT_LABEL}_end")): mb(mem_end.footprint),
+                (format!("{FOOTPRINT_LABEL}_peak")): mb(peak_footprint),
             }),
         );
         m.insert("restarts".into(), json!(self.restarts));
@@ -818,7 +821,7 @@ pub fn mem_now() -> Option<Mem> {
     // SAFETY: PROCESS_MEMORY_COUNTERS_EX starts with the fields of PROCESS_MEMORY_COUNTERS and `cb` holds its size,
     // so the call fills the longer struct; GetCurrentProcess is a pseudo handle that needs no closing.
     unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&mut c as *mut PROCESS_MEMORY_COUNTERS_EX).cast::<PROCESS_MEMORY_COUNTERS>(), c.cb) }.ok()?;
-    Some(Mem { working_set: c.WorkingSetSize as u64, private: c.PrivateUsage as u64 })
+    Some(Mem { working_set: c.WorkingSetSize as u64, footprint: c.PrivateUsage as u64 })
 }
 
 /// Bytes this process has asked the disk (or the file cache) to read so far.
@@ -835,7 +838,7 @@ pub fn io_read_bytes() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/io").ok()?;
     text.lines().find_map(|l| l.strip_prefix("read_bytes:")).and_then(|v| v.trim().parse().ok())
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn io_read_bytes() -> Option<u64> {
     None
 }
@@ -858,13 +861,13 @@ fn start_mem_log() {
     });
 }
 
-/// The `OSU_RS_MEM_LOG` line: working set, private bytes, bytes read since start and the GPU memory by kind, in MB.
+/// The `OSU_RS_MEM_LOG` line: working set, process memory footprint, bytes read since start and the GPU memory by kind, in MB.
 fn log_mem_line(m: Mem) {
     let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
     let g = osu_render::gpu_memory();
     crate::errsay!(
-        "mem: ws {:.0} private {:.0} read {:.1} | gpu {:.0} (ui pages {:.0}, image pages {:.0}, glyphs {:.0}, pictures {:.0}, frame buffers {:.0}, depth {:.0}, target {:.0}, buffers {:.0})",
-        mb(m.working_set), mb(m.private), mb(io_read_bytes().unwrap_or(0)), mb(g.total()), mb(g.ui_pages), mb(g.image_pages), mb(g.glyph_atlas), mb(g.pictures), mb(g.frame_buffers), mb(g.depth), mb(g.target), mb(g.buffers)
+        "mem: ws {:.0} {FOOTPRINT_LABEL} {:.0} read {:.1} | gpu {:.0} (ui pages {:.0}, image pages {:.0}, glyphs {:.0}, pictures {:.0}, frame buffers {:.0}, depth {:.0}, target {:.0}, buffers {:.0})",
+        mb(m.working_set), mb(m.footprint), mb(io_read_bytes().unwrap_or(0)), mb(g.total()), mb(g.ui_pages), mb(g.image_pages), mb(g.glyph_atlas), mb(g.pictures), mb(g.frame_buffers), mb(g.depth), mb(g.target), mb(g.buffers)
     );
 }
 
@@ -917,7 +920,7 @@ pub fn mem_now() -> Option<Mem> {
     let _total = f.next()?;
     let resident = f.next()? * page as u64;
     let shared = f.next()? * page as u64;
-    Some(Mem { working_set: resident, private: resident.saturating_sub(shared) })
+    Some(Mem { working_set: resident, footprint: resident.saturating_sub(shared) })
 }
 #[cfg(target_os = "linux")]
 pub fn process_cpu_ms() -> Option<f64> {
@@ -936,23 +939,31 @@ pub fn process_cpu_ms() -> Option<f64> {
     let stime: u64 = fields.get(12)?.parse().ok()?;
     Some((utime + stime) as f64 * 1000.0 / ticks as f64)
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{io_read_bytes, mem_now, process_cpu_ms};
+#[cfg(target_os = "macos")]
+use macos::{cpu_name, os_version, total_ram_mb};
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn os_version() -> String {
     String::new()
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn cpu_name() -> String {
     String::new()
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn total_ram_mb() -> u64 {
     0
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn mem_now() -> Option<Mem> {
     None
 }
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn process_cpu_ms() -> Option<f64> {
     None
 }
@@ -997,88 +1008,6 @@ mod tests {
     }
 
     #[test]
-    fn percentiles_are_close_to_the_exact_ones() {
-        let mut h = Hist::default();
-        // 1..=10_000 us, uniform: the p-th percentile is p/100 * 10 ms.
-        for us in 1..=10_000u64 {
-            h.record_us(us);
-        }
-        assert_eq!(h.count(), 10_000);
-        for (p, want_ms) in [(50.0, 5.0), (95.0, 9.5), (99.0, 9.9), (99.9, 9.99)] {
-            let got = h.percentile_ms(p);
-            assert!(got >= want_ms * 0.999 && got <= want_ms * 1.07, "p{p}: got {got}, want about {want_ms}");
-        }
-        assert_eq!(h.max_ms(), 10.0);
-        assert!((h.avg_ms() - 5.0005).abs() < 1e-3);
-        assert_eq!(h.percentile_ms(100.0), 10.0, "never above the maximum");
-    }
-
-    #[test]
-    fn a_few_slow_frames_show_in_the_tail_only() {
-        let mut h = Hist::default();
-        for _ in 0..990 {
-            h.record_ms(2.0);
-        }
-        for _ in 0..10 {
-            h.record_ms(40.0);
-        }
-        assert!(h.percentile_ms(50.0) < 2.2);
-        assert!(h.percentile_ms(99.0) < 2.2);
-        assert!(h.percentile_ms(99.9) > 37.0);
-        assert_eq!(h.count_le_ms(4.0), 990);
-        assert_eq!(Hist::default().percentile_ms(99.0), 0.0);
-    }
-
-    #[test]
-    fn frame_thresholds_count_exactly() {
-        let mut p = PlayDiag::default();
-        for ms in [2.0, 9.0, 17.0, 34.0, 100.0] {
-            p.frame_interval(Duration::from_secs_f64(ms / 1000.0));
-        }
-        assert_eq!(p.over, [4, 3, 2]);
-    }
-
-    #[test]
-    fn gpu_pass_times_fill_and_memory_reach_the_json() {
-        let mut p = PlayDiag::default();
-        let mut s = osu_render::FrameStats { gpu_time: Some(Duration::from_micros(3000)), ..Default::default() };
-        s.gpu_pass_ns[osu_render::PassKind::Scene as usize] = 2_000_000;
-        s.gpu_pass_ns[osu_render::PassKind::Effect as usize] = 1_000_000;
-        s.target_px = 1000;
-        s.fill_px = 1500;
-        s.pass_px = 1000;
-        s.big_quads = 2;
-        s.big_quad_px = 1000;
-        p.render_phases(&s);
-        let m = p.to_json();
-        assert!(m["gpu_pass_time"]["scene"]["max_ms"].as_f64().unwrap() > 1.9);
-        assert!(m["gpu_pass_time"]["effect"].is_object());
-        assert!(m["gpu_pass_time"].get("under").is_none(), "passes that never ran are left out");
-        assert_eq!(m["gpu_fill"]["quads_x_surface"]["avg"], 1.5);
-        assert_eq!(m["gpu_fill"]["big_quads"]["max"], 2);
-        assert!(m["gpu_memory_mb"]["total"].is_number());
-        // without GPU timing the note says why there is no per-pass time
-        let m = PlayDiag::default().to_json();
-        assert!(m.get("gpu_pass_time").is_none());
-    }
-
-    #[test]
-    fn rotation_keeps_the_newest_run_files() {
-        let d = tempfile::tempdir().unwrap();
-        for i in 0..25 {
-            std::fs::write(d.path().join(format!("run-20260101-0000{i:02}.json")), "{}").unwrap();
-        }
-        std::fs::write(d.path().join("latest.json"), "{}").unwrap();
-        trim_files(d.path(), KEEP_FILES);
-        let mut left: Vec<String> = std::fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        left.sort();
-        assert_eq!(left.len(), KEEP_FILES + 1, "twenty runs and latest.json");
-        assert!(left.contains(&"latest.json".to_string()));
-        assert!(!left.contains(&"run-20260101-000000.json".to_string()));
-        assert!(left.contains(&"run-20260101-000024.json".to_string()));
-    }
-
-    #[test]
     fn the_json_has_its_top_level_keys_and_events_are_capped() {
         let mut st = State::new();
         for i in 0..(MAX_EVENTS + 7) {
@@ -1110,20 +1039,15 @@ mod tests {
     }
 
     #[test]
-    fn dates_come_out_right() {
-        assert_eq!(utc_parts(0), (1970, 1, 1, 0, 0, 0));
-        assert_eq!(utc_parts(951_782_400), (2000, 2, 29, 0, 0, 0));
-        assert_eq!(utc_parts(1_000_000_000), (2001, 9, 9, 1, 46, 40));
-    }
-
-    #[test]
     fn an_export_writes_the_run_file_and_latest() {
         let d = tempfile::tempdir().unwrap();
         init_in(Some(d.path().join("diagnostics")));
         let mut p = PlayDiag::default();
         p.begin();
         p.frame_interval(Duration::from_millis(5));
-        end_play(json!({ "outcome": "quit", "play": p.to_json() }));
+        let mut record = p.to_json();
+        record.insert("outcome".into(), json!("quit"));
+        end_play(Value::Object(record));
         info("test", "a note");
         let latest = export().unwrap();
         assert_eq!(latest.file_name().unwrap(), "latest.json");
@@ -1133,7 +1057,7 @@ mod tests {
         }
         assert!(v["session"]["app"]["version"].is_string());
         assert!(v["session"]["started_utc"].as_str().unwrap().ends_with('Z'));
-        assert!(v["plays"][0]["play"]["frame_interval"]["count"] == 1);
+        assert!(v["plays"][0]["frame_interval"]["count"] == 1);
         let runs: Vec<_> = std::fs::read_dir(latest.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("run-")).collect();
         assert_eq!(runs.len(), 1);
     }

@@ -4,6 +4,7 @@ mod audio_compare;
 mod break_dim_oracle;
 mod break_time;
 mod classic_skin_compare;
+mod diagnostics;
 mod hitsounds;
 mod map_skin_compare;
 mod map_skin_sounds;

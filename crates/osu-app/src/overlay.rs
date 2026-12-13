@@ -137,20 +137,9 @@ impl Default for StatsOverlay {
     }
 }
 
-/// The working set of this process in MB.
-#[cfg(windows)]
+/// The current resident size of this process in MiB.
 pub fn working_set_mb() -> Option<f64> {
-    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-    use windows::Win32::System::Threading::GetCurrentProcess;
-    let mut c = PROCESS_MEMORY_COUNTERS { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
-    // SAFETY: `c` is a PROCESS_MEMORY_COUNTERS whose `cb` holds its size; GetCurrentProcess is a pseudo handle that needs no closing.
-    unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) }.ok()?;
-    Some(c.WorkingSetSize as f64 / (1024.0 * 1024.0))
-}
-
-#[cfg(not(windows))]
-pub fn working_set_mb() -> Option<f64> {
-    None
+    crate::diag::mem_now().map(|m| m.working_set as f64 / 1048576.0)
 }
 
 impl StatsOverlay {

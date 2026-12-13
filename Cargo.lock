@@ -1759,6 +1759,7 @@ name = "osu-app"
 version = "0.1.0"
 dependencies = [
  "image",
+ "libc",
  "osu-audio",
  "osu-core",
  "osu-judge",
