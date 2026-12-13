@@ -147,6 +147,20 @@ fn test_app() -> (App, Box<dyn std::any::Any>) {
 }
 
 #[test]
+fn disabling_clicks_by_hotkey_preserves_a_held_hit_key_and_mouse_button() {
+    let (mut app, _dev) = test_app();
+    let saved = crate::settings::current().disable_mouse_buttons;
+    let press = |button| TimedInput { time_ms: 100.0, kind: InputKind::Button { button, down: true }, stamp_qpc: 0 };
+    app.feed_events(&[press(Button::Z), press(Button::MouseRight)]);
+    app.key(KeyCode::F10, true, false);
+    app.feeder.frame(app.judge.as_mut(), &app.input, 200.0);
+    let frames = app.judge.recorded_frames().unwrap();
+    crate::settings::update_live(|s| s.disable_mouse_buttons = saved);
+    assert!(!app.mouse_buttons);
+    assert!(frames.last().is_some_and(|f| f.time == 200.0 && f.left && f.right));
+}
+
+#[test]
 fn pause_uses_exactly_one_pointer_even_during_a_screenshot() {
     let (mut app, _dev) = test_app();
     app.screen = PlayPhase::Pause;

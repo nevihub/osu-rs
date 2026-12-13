@@ -44,7 +44,7 @@ namespace LazerOracle
 
         public static void Run(string mode, string outPath)
         {
-            if (mode is not ("volume" or "wheel" or "gameplay-wheel" or "audio-gains" or "menu-voice" or "tooltip"))
+            if (mode is not ("volume" or "wheel" or "gameplay-wheel" or "gameplay-clicks" or "audio-gains" or "menu-voice" or "tooltip"))
                 throw new ArgumentException($"overlays: unknown mode {mode}.");
 
             UiTreeCommand.SeedFrameworkRng(20261204);
@@ -217,6 +217,9 @@ namespace LazerOracle
                     case "audio-gains":
                         buildGains();
                         break;
+                    case "gameplay-clicks":
+                        buildGameplayClicks();
+                        break;
                     case "gameplay-wheel":
                         buildGameplayWheel();
                         break;
@@ -329,6 +332,8 @@ namespace LazerOracle
                 manual!.CurrentTime = time;
                 if (mode == "gameplay-wheel")
                     feedGameplayWheel();
+                if (mode == "gameplay-clicks")
+                    feedGameplayClicks();
 
                 // Input entries are enqueued now (processed in this frame's subtree update). Adjust entries are fired in
                 // UpdateAfterChildren instead: in the real game Adjust arrives through input propagation, after the
@@ -366,6 +371,12 @@ namespace LazerOracle
                 if (mode == "audio-gains")
                 {
                     captureGains();
+                    return;
+                }
+
+                if (mode == "gameplay-clicks")
+                {
+                    captureGameplayClicks();
                     return;
                 }
 

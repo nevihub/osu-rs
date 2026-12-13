@@ -196,11 +196,8 @@ impl App {
         // lazer: OsuGame / GlobalAction.ToggleGameplayMouseButtons flips the saved OsuSetting.MouseDisableButtons
         let disabled = !self.mouse_buttons;
         crate::settings::update(|s| s.disable_mouse_buttons = disabled);
-        // The mouse buttons are where the hardware has them; ones already down are held, not pressed.
-        let hw = self.feeder.mouse_hardware();
-        self.input.mouse_left = self.mouse_buttons && hw[0];
-        self.input.mouse_right = self.mouse_buttons && hw[1];
-        self.feeder.hold_through(&self.input);
+        // RulesetInputManager.Handle filters new downs. Changing the setting
+        // neither releases accepted buttons nor presses ignored ones.
         self.notify(format!("mouse buttons {}", if self.mouse_buttons { "hit" } else { "do not hit" }));
     }
 

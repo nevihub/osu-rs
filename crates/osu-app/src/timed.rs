@@ -174,8 +174,10 @@ impl Feeder {
                 let slot = match button {
                     Button::Z => &mut input.z,
                     Button::X => &mut input.x,
-                    Button::MouseLeft if mouse_buttons => &mut input.mouse_left,
-                    Button::MouseRight if mouse_buttons => &mut input.mouse_right,
+                    // lazer: RulesetInputManager.Handle blocks disabled downs, but
+                    // still delivers the release of a previously accepted press.
+                    Button::MouseLeft if mouse_buttons || !down => &mut input.mouse_left,
+                    Button::MouseRight if mouse_buttons || !down => &mut input.mouse_right,
                     _ => return false,
                 };
                 if *slot == down {
@@ -196,7 +198,7 @@ impl Feeder {
 
     /// Applies `ev` to `input` and judges it at its time (never earlier than the last time given: an event that
     /// the queue delivered a hair late is judged at the time the judge already reached). Returns the time used.
-    /// A mouse button event does nothing when `mouse_buttons` is false.
+    /// Disabling mouse buttons blocks new presses. Existing holds can still end.
     pub fn event(&mut self, judge: &mut dyn Judging, input: &mut InputFrame, ev: &TimedInput, mouse_buttons: bool) -> Option<f64> {
         self.event_judged(judge, input, ev, mouse_buttons).map(|(t, _)| t)
     }

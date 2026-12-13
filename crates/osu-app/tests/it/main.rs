@@ -14,6 +14,7 @@ mod hud_score_health;
 mod esc_play;
 mod frame_schedule;
 mod gameplay_keys_oracle;
+mod gameplay_clicks;
 mod gameplay_wheel;
 mod intro_screen_oracle;
 mod input_stall;
