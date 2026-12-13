@@ -139,24 +139,54 @@ pub(crate) struct HeaderDef {
     pub sets: u32,
 }
 
-/// For each of `n` rows (ascending `start_of`, rows separated by a newline in `arena`), whether `term` occurs in it.
-/// One pass over the whole arena (SIMD `memmem`), so a keystroke costs the text size, not a call per row.
-fn rows_with(arena: &str, term: &str, n: usize, start_of: impl Fn(usize) -> usize) -> Vec<bool> {
+/// For each of `n` rows (ascending `start_of`, rows separated by a newline in `arena`), whether `term` matches the
+/// row in the given [`FastKind`](crate::filter::FastKind). One pass over the whole arena (SIMD `memmem`), so a
+/// keystroke costs the text size, not a call per row. Rows are fields joined by newlines (sets: title, artist,
+/// creator; difficulties: the name), and `term` holds no newline, so an occurrence never crosses a field edge:
+/// isolated/full boundary checks in the arena are the per-field ones (a newline or the arena edge is a field edge).
+fn rows_with_mode(arena: &str, term: &str, kind: crate::filter::FastKind, n: usize, start_of: impl Fn(usize) -> usize) -> Vec<bool> {
+    use crate::filter::FastKind;
     let mut out = vec![false; n];
+    if n == 0 {
+        return out;
+    }
+    let bytes = arena.as_bytes();
+    // Edge-of-occurrence checks for isolated/full terms (rare next to the scan itself): a newline or the arena
+    // edge is a field edge, so boundary checks on arena neighbours are the per-field ones.
+    let (first_word, last_word) = (term.chars().next().is_some_and(is_word_char), term.chars().next_back().is_some_and(is_word_char));
+    let edge = |at: usize, end: usize| match kind {
+        FastKind::Plain => true,
+        FastKind::Full => (at == 0 || bytes[at - 1] == b'\n') && (end == bytes.len() || bytes[end] == b'\n'),
+        FastKind::Isolated => {
+            let left = at == 0 || bytes[at - 1] == b'\n' || arena[..at].chars().next_back().is_some_and(is_word_char) != first_word;
+            let right = end == bytes.len() || bytes[end] == b'\n' || last_word != arena[end..].chars().next().is_some_and(is_word_char);
+            left && right
+        }
+    };
     let finder = memchr::memmem::Finder::new(term);
-    let (bytes, mut i, mut pos) = (arena.as_bytes(), 0usize, 0usize);
-    while n > 0 && let Some(off) = finder.find(&bytes[pos..]) {
+    let (mut i, mut pos) = (0usize, 0usize);
+    while let Some(off) = finder.find(&bytes[pos..]) {
         let at = pos + off;
         while i + 1 < n && start_of(i + 1) <= at {
             i += 1;
         }
-        out[i] = true;
-        if i + 1 >= n {
-            break;
+        if edge(at, at + term.len()) {
+            out[i] = true;
+            if i + 1 >= n {
+                break;
+            }
+            i += 1;
+            pos = start_of(i);
+        } else {
+            // This occurrence fails its edges; a later one in the same row may pass.
+            pos = at + 1;
         }
-        pos = start_of(i + 1);
     }
     out
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 fn names_of<'a>(names: &'a str, d: &DiffInfo) -> &'a str {
@@ -175,86 +205,113 @@ fn plural(n: i64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The header a set goes under, by lazer's rules (`BeatmapCarouselFilterGrouping.getGroups`).
-/// shortcut: a set is put under one header only (by its hardest difficulty for stars, its highest BPM, its longest
-/// length, its latest play, its first collection); lazer lists a difficulty under every header it falls in. Upgrade
-/// when a set's difficulties often straddle two headers.
-fn define_group(mode: GroupMode, s: &SetInfo, text: &str, coll_names: &[String], now_ms: i64) -> (i64, String, Option<f64>) {
-    let alpha = |name: &str| -> (i64, String, Option<f64>) {
+/// The header order of a set: headers sort by it, and in every mode it determines the header's title
+/// ([`define_group`]), so [`Model::add_headers`] buckets by order alone and builds each title once.
+/// lazer: osu.Game/Screens/Select/BeatmapCarouselFilterGrouping.cs BeatmapCarouselFilterGrouping.getGroups (the group order)
+fn group_order(mode: GroupMode, s: &SetInfo, text: &str, now_ms: i64) -> i64 {
+    let alpha = |name: &str| -> i64 {
         match name.chars().next() {
-            Some(c) if c.is_ascii_digit() => (i64::MIN, "0-9".into(), None),
-            Some(c) if c.is_ascii_alphabetic() => ((c.to_ascii_uppercase() as u8 - b'A') as i64, c.to_ascii_uppercase().to_string(), None),
-            _ => (i64::MAX, "Other".into(), None),
+            Some(c) if c.is_ascii_digit() => i64::MIN,
+            Some(c) if c.is_ascii_alphabetic() => (c.to_ascii_uppercase() as u8 - b'A') as i64,
+            _ => i64::MAX,
         }
     };
-    let date = |ms: i64| -> (i64, String, Option<f64>) {
+    let date = |ms: i64| -> i64 {
         let days = (now_ms - ms) as f64 / 86_400_000.0;
-        let (o, t) = if days < 1.0 {
-            (0, "Today".to_string())
+        if days < 1.0 {
+            0
         } else if days < 2.0 {
-            (1, "Yesterday".into())
+            1
         } else if days < 7.0 {
-            (2, "Last week".into())
+            2
         } else if days < 30.0 {
-            (3, "Last month".into())
+            3
         } else {
-            let mut found = None;
             let mut i = 60;
             while i <= 150 {
                 if days < i as f64 {
-                    found = Some((i, plural(i / 30 - 1, "month ago", "months ago")));
-                    break;
+                    return i;
                 }
                 i += 30;
             }
-            found.unwrap_or((151, "Over 5 months ago".into()))
-        };
-        (o, t, None)
+            151
+        }
     };
     match mode {
-        GroupMode::None => (0, String::new(), None),
+        GroupMode::None => 0,
         GroupMode::Artist => alpha(s.text.artist(text)),
         GroupMode::Creator => alpha(s.text.creator(text)),
         GroupMode::Title => alpha(s.text.title(text)),
         GroupMode::DateAdded => date(s.date_added.unwrap_or(0)),
         GroupMode::RecentlyPlayed => match s.last_played {
             Some(ms) => date(ms),
-            None => (i64::MAX, "Never".into(), None),
+            None => i64::MAX,
         },
         GroupMode::Bpm => {
             let bpm = s.max_bpm.round();
-            if bpm < 60.0 {
-                (60, "Under 60 BPM".into(), None)
-            } else if bpm >= 300.0 {
-                (301, "Over 300 BPM".into(), None)
-            } else {
-                let i = (((bpm - 60.0) / 10.0).floor() as i64 + 7) * 10;
-                (i, format!("{} - {} BPM", i - 10, i), None)
-            }
+            if bpm < 60.0 { 60 } else if bpm >= 300.0 { 301 } else { (((bpm - 60.0) / 10.0).floor() as i64 + 7) * 10 }
         }
         GroupMode::Difficulty => {
             let n = s.max_stars.floor() as i64;
-            let col = Some(n as f64 + 0.5);
-            if n == 0 {
-                (0, "Below 1 star".into(), Some(0.5))
-            } else if n < 15 {
-                (n, plural(n, "star", "stars"), col)
-            } else {
-                (15, "Over 15 stars".into(), col)
-            }
+            if n == 0 { 0 } else if n < 15 { n } else { 15 }
         }
         GroupMode::Length => {
             let l = s.max_len;
             for i in 1..6 {
                 if l <= i as f64 * 60_000.0 {
-                    return (i, format!("{} or less", plural(i, "minute", "minutes")), None);
+                    return i;
                 }
             }
-            if l <= 600_000.0 { (10, "10 minutes or less".into(), None) } else { (11, "Over 10 minutes".into(), None) }
+            if l <= 600_000.0 { 10 } else { 11 }
         }
         GroupMode::Collections => match s.coll {
-            u32::MAX => (i64::MAX, "Not in collection".into(), None),
-            c => (c as i64, coll_names[c as usize].clone(), None),
+            u32::MAX => i64::MAX,
+            c => c as i64,
+        },
+    }
+}
+
+/// The title (and star colour) of the header with `order` ([`group_order`]), by lazer's rules (`BeatmapCarouselFilterGrouping.getGroups`).
+/// shortcut: a set is put under one header only (by its hardest difficulty for stars, its highest BPM, its longest
+/// length, its latest play, its first collection); lazer lists a difficulty under every header it falls in. Upgrade
+/// when a set's difficulties often straddle two headers.
+fn define_group(mode: GroupMode, s: &SetInfo, coll_names: &[String], order: i64) -> (String, Option<f64>) {
+    let text = |t: &str| (t.to_string(), None);
+    match mode {
+        GroupMode::None => text(""),
+        GroupMode::Artist | GroupMode::Creator | GroupMode::Title => match order {
+            i64::MIN => text("0-9"),
+            i64::MAX => text("Other"),
+            c => (char::from(b'A' + c as u8).to_string(), None),
+        },
+        GroupMode::DateAdded | GroupMode::RecentlyPlayed => match order {
+            i64::MAX => text("Never"),
+            0 => text("Today"),
+            1 => text("Yesterday"),
+            2 => text("Last week"),
+            3 => text("Last month"),
+            151 => text("Over 5 months ago"),
+            i => (plural(i / 30 - 1, "month ago", "months ago"), None),
+        },
+        GroupMode::Bpm => match order {
+            60 => text("Under 60 BPM"),
+            301 => text("Over 300 BPM"),
+            i => (format!("{} - {} BPM", i - 10, i), None),
+        },
+        // The colour follows the set's own star count, also past 15 (the header takes its first set's).
+        GroupMode::Difficulty => match order {
+            0 => ("Below 1 star".into(), Some(0.5)),
+            15 => ("Over 15 stars".into(), Some(s.max_stars.floor() + 0.5)),
+            n => (plural(n, "star", "stars"), Some(n as f64 + 0.5)),
+        },
+        GroupMode::Length => match order {
+            10 => text("10 minutes or less"),
+            11 => text("Over 10 minutes"),
+            i => (format!("{} or less", plural(i, "minute", "minutes")), None),
+        },
+        GroupMode::Collections => match order {
+            i64::MAX => text("Not in collection"),
+            c => (coll_names[c as usize].clone(), None),
         },
     }
 }
@@ -290,6 +347,12 @@ pub(crate) struct DiffInfo {
     pub stars: Option<f64>,
     pub bpm: f64,
     pub len: f64,
+    /// AR, CS, OD, HP from the library index (lazer's stored `BeatmapDifficulty`), used directly for header
+    /// filters when `hdr_known`. The index stores the file's values clamped as lazer's decoder does, so these
+    /// are what lazer filters on; an old index without them has lazer's default 5 for all four, which is
+    /// indistinguishable from a genuine 5/5/5/5 map and keeps the read-the-file path.
+    pub hdr: [f32; 4],
+    pub hdr_known: bool,
 }
 
 /// One set in the filtered list: its difficulties are `pool[start..start + len]`, as indices into the set.
@@ -390,7 +453,9 @@ impl Model {
                 push_lower(&mut names, &d.name);
                 let n1 = names.len() as u32;
                 names.push(char::from(10));
-                diffs.push(DiffInfo { name: [n0, n1], stars: d.star_rating, bpm: d.bpm, len: d.length_ms });
+                let hdr = [d.approach_rate, d.circle_size, d.overall_difficulty, d.drain_rate];
+                let hdr_known = !(hdr[0] == 5.0 && hdr[1] == 5.0 && hdr[2] == 5.0 && hdr[3] == 5.0);
+                diffs.push(DiffInfo { name: [n0, n1], stars: d.star_rating, bpm: d.bpm, len: d.length_ms, hdr, hdr_known });
             }
             let mut idx: Vec<u16> = (0..s.difficulties.len() as u16).collect();
             idx.sort_by(|a, b| {
@@ -493,14 +558,14 @@ impl Model {
         let (text, names) = (self.text.as_str(), self.names.as_str());
         let need_header = crit.needs_header();
         let mut set_bits: Vec<bool> = vec![false; crit.terms.len()];
-        // Plain terms: which sets and which difficulty names contain them, found in one scan each.
+        // Fast terms (plain, isolated, full): which sets and which difficulty names contain them, one scan each.
         let fast: Vec<Option<(Vec<bool>, Vec<bool>)>> = crit
             .terms
             .iter()
             .map(|t| {
-                let (term, _) = t.plain_substring()?;
-                let sets = rows_with(text, term, self.sets.len(), |i| self.sets[i].text.start as usize);
-                let diffs = rows_with(names, term, self.diffs.len(), |i| self.diffs[i].name[0] as usize);
+                let (kind, term) = t.fast_kind()?;
+                let sets = rows_with_mode(text, term, kind, self.sets.len(), |i| self.sets[i].text.start as usize);
+                let diffs = rows_with_mode(names, term, kind, self.diffs.len(), |i| self.diffs[i].name[0] as usize);
                 Some((sets, diffs))
             })
             .collect();
@@ -529,9 +594,11 @@ impl Model {
                 let text_ok = number_hit
                     || crit.terms.iter().enumerate().all(|(i, t)| {
                         set_bits[i]
-                            || match (&fast[i], t.plain_substring()) {
-                                (Some((_, hit)), Some((_, exclude))) => if d.name[0] == d.name[1] { exclude } else { hit[gi] != exclude },
-                                _ => t.matches(names_of(names, d)),
+                            || match &fast[i] {
+                                // Fast terms are never exclusions, so the hit stands as-is; an empty name matches
+                                // nothing (and an exclusion term, answered per row below, would want `exclude`).
+                                Some((_, hit)) => hit[gi],
+                                None => t.matches(names_of(names, d)),
                             }
                     });
                 if !text_ok {
@@ -544,15 +611,22 @@ impl Model {
                     continue;
                 }
                 if need_header {
-                    let r = lib_ids(si, di);
-                    match headers.get(&r) {
-                        None => {
-                            pending.push(r);
+                    if d.hdr_known {
+                        // The index has the values lazer filters on: no file read, no pending scan.
+                        if d.hdr.iter().any(|v| v.is_nan()) || !crit.matches_header(d.hdr[0], d.hdr[1], d.hdr[2], d.hdr[3]) {
                             continue;
                         }
-                        Some(h) => {
-                            if h.iter().any(|v| v.is_nan()) || !crit.matches_header(h[0], h[1], h[2], h[3]) {
+                    } else {
+                        let r = lib_ids(si, di);
+                        match headers.get(&r) {
+                            None => {
+                                pending.push(r);
                                 continue;
+                            }
+                            Some(h) => {
+                                if h.iter().any(|v| v.is_nan()) || !crit.matches_header(h[0], h[1], h[2], h[3]) {
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -572,15 +646,38 @@ impl Model {
 
     /// Puts the sets (already in sort order) under their headers: each header row, then its sets.
     fn add_headers(&self, mode: GroupMode, now_ms: i64, groups: &mut Vec<Group>, headers: &mut Vec<HeaderDef>) {
-        type Key = (i64, String, Option<f64>);
-        let mut keyed: Vec<(Key, Group)> =
-            groups.drain(..).map(|g| (define_group(mode, &self.sets[g.set as usize], &self.text, &self.coll_names, now_ms), g)).collect();
-        // Stable sort: sets keep their order inside a header.
-        keyed.sort_by(|a, b| (a.0.0, &a.0.1).cmp(&(b.0.0, &b.0.1)));
-        let mut cur: Option<(i64, String)> = None;
-        for ((order, title, stars), mut g) in keyed {
-            if cur.as_ref() != Some(&(order, title.clone())) {
-                cur = Some((order, title.clone()));
+        // Bucket by header order alone (the order determines the title in every mode, see `group_order`): one
+        // integer sort of packed (order, input index) keys, stable within a bucket because the input index is the
+        // tie-break, and each bucket's title built once from its first set. The result is the same list the
+        // (order, title) stable sort produced, without a string allocation per set.
+        let input: Vec<Group> = std::mem::take(groups);
+        let mut keys: Vec<u64> = input
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let o = group_order(mode, &self.sets[g.set as usize], &self.text, now_ms);
+                // Map the order onto u32 monotonically (the i64::MIN/MAX sentinels to the ends; every real order
+                // is small), then pack (order, input index) into one sortable u64.
+                let m = if o == i64::MIN {
+                    0u32
+                } else if o == i64::MAX {
+                    u32::MAX
+                } else {
+                    (o as u32).wrapping_add(1 << 31)
+                };
+                ((m as u64) << 32) | i as u64
+            })
+            .collect();
+        keys.sort_unstable();
+        let mut cur: Option<u64> = None;
+        for key in keys {
+            let gi = (key & 0xffff_ffff) as usize;
+            let mut g = input[gi];
+            let hi = key >> 32;
+            if cur != Some(hi) {
+                cur = Some(hi);
+                let set = &self.sets[g.set as usize];
+                let (title, stars) = define_group(mode, set, &self.coll_names, group_order(mode, set, &self.text, now_ms));
                 headers.push(HeaderDef { title, stars, sets: 0 });
                 groups.push(Group { set: u32::MAX, hdr: headers.len() as u32 - 1, start: 0, len: 0 });
             }

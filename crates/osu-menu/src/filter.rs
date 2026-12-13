@@ -100,6 +100,14 @@ enum Mode {
     Full,
 }
 
+/// How [`TextFilter::fast_kind`] answers a term in one arena scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FastKind {
+    Plain,
+    Isolated,
+    Full,
+}
+
 /// lazer: FilterCriteria.OptionalTextFilter. The term is stored lower case.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFilter {
@@ -122,10 +130,19 @@ impl TextFilter {
         Self { term: term.to_lowercase(), mode, exclude }
     }
 
-    /// The lower case term and whether it is an exclusion, when it is a plain substring term (not quoted, not empty,
-    /// no line break): those are answered by one scan over the whole library text instead of one per row.
-    pub(crate) fn plain_substring(&self) -> Option<(&str, bool)> {
-        (self.mode == Mode::Substring && !self.term.is_empty() && !self.term.contains(char::from(10))).then_some((self.term.as_str(), self.exclude))
+    /// How a term can be answered by one scan over an arena (see `model::rows_with_mode`): plain substring,
+    /// isolated phrase or full field, when the term is not empty, holds no newline and is not an exclusion.
+    /// Exclusions and newline terms keep the per-row checks, exactly as before.
+    pub(crate) fn fast_kind(&self) -> Option<(FastKind, &str)> {
+        if self.exclude || self.term.is_empty() || self.term.contains(char::from(10)) {
+            return None;
+        }
+        let kind = match self.mode {
+            Mode::Substring => FastKind::Plain,
+            Mode::Isolated => FastKind::Isolated,
+            Mode::Full => FastKind::Full,
+        };
+        Some((kind, self.term.as_str()))
     }
 
     pub fn has_filter(&self) -> bool {

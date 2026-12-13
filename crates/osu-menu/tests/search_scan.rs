@@ -74,6 +74,40 @@ fn the_scan_lists_what_a_per_row_check_lists() {
     assert_eq!(rev, naive(&lib, "love"));
 }
 
+/// Quoted queries (isolated phrase, full field) listed by a plain per-row check over the parsed criteria.
+fn naive_criteria(lib: &Library, query: &str) -> (usize, usize) {
+    let crit = osu_menu::filter::parse(query);
+    let (mut s, mut d) = (0, 0);
+    for set in lib.sets() {
+        let (title, artist, creator) = (set.title.to_lowercase(), set.artist.to_lowercase(), set.creator.to_lowercase());
+        let hay = format!("{title}\n{artist}\n{creator}\n");
+        let n = set
+            .difficulties
+            .iter()
+            .filter(|df| {
+                crit.terms.iter().all(|t| t.matches_set(&hay, &title, &artist, &creator) || t.matches(&df.name.to_lowercase()))
+            })
+            .count();
+        if n > 0 {
+            s += 1;
+            d += n;
+        }
+    }
+    (s, d)
+}
+
+#[test]
+fn quoted_queries_list_what_a_per_row_check_lists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = lib(tmp.path());
+    let mut m = Menu::new(Arc::clone(&lib));
+    // Isolated phrases need whole words; full fields need the whole field. Both go through the arena scan.
+    for q in ["\"love\"", "\"lo\"", "\"sun\"", "\"love\" \"live\"", "\"love live\"", "\"sun shine\"!", "\"ark\"", "\"x\""] {
+        m.set_query(q);
+        assert_eq!(m.result_counts(), naive_criteria(&lib, q), "query {q:?}");
+    }
+}
+
 #[test]
 fn a_prepared_model_swaps_in_like_a_fresh_one() {
     let tmp = tempfile::tempdir().unwrap();
