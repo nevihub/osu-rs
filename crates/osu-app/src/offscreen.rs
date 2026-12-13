@@ -160,7 +160,27 @@ fn mem_stage(label: &str) {
     );
 }
 
-pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
+fn capture_background(args: &Args, loaded: &Loaded) -> Option<Vec<u8>> {
+    let prepare = |bytes: &[u8]| crate::menu_images::prepare(bytes, 1280, 720);
+    let name = loaded.map.metadata.background_file.replace('\\', "/");
+    let picture = || {
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(read) = &loaded.set_files {
+            return read(loaded.set_names.iter().find(|n| n.eq_ignore_ascii_case(&name))?);
+        }
+        // A map can name a picture inside its own folder only.
+        let root = args.osu.as_ref()?.canonicalize().ok()?.parent()?.to_owned();
+        let file = root.join(name).canonicalize().ok()?;
+        (file.starts_with(root) && file.is_file()).then(|| std::fs::read(file).ok())?
+    };
+    loaded.background.as_deref().and_then(prepare)
+        .or_else(|| picture().as_deref().and_then(prepare))
+        .or_else(|| prepare(&std::fs::read(crate::skin::asset_dir()?.join("Textures.Backgrounds.bg1.jpg")).ok()?))
+}
+
+pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
     if let Some(screen) = &args.screen {
         return crate::offscreen_screens::run(args, screen);
     }
@@ -202,6 +222,13 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         let (n, b) = o.stack.cache_stats();
         crate::errsay!("memstage skin cache after legacy: {n} entries, {:.1} MB", b as f64 / 1048576.0);
     }
+    let lazer = crate::settings::presentation() == crate::settings::Presentation::Lazer;
+    // lazer: OracleBeatmap.cs FileWorkingBeatmap.GetSkin returns null for a bare file.
+    // A set folder or library import still supplies its own skin and palette.
+    if lazer && args.osu.is_some() && loaded.set_files.is_none() {
+        loaded.map.combo_colours.clear();
+    }
+    let background = lazer.then(|| capture_background(args, &loaded)).flatten();
     let map = Arc::new(loaded.map);
     // `--auto` plays lazer's own auto player through the real judge, as the window's watch mode does; without it and
     // without a replay the pictures come from the judge-less `WatchMode`.
@@ -220,6 +247,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     };
     let md5 = osu_core::golden::md5_hex(&loaded.osu_bytes);
     let mut pf = Playfield::new(Arc::clone(&map));
+    if let Some(px) = background {
+        let initial = osu_lazer::song_select::background::blur_target(0.0, crate::settings::blur(), pf.cinema);
+        pf.background = Some(crate::lazer_select::PlayBackground::upload(&mut r, &px, [1280, 720], initial).ok_or("cannot upload capture background")?);
+    }
     if let Some(l) = &legacy {
         pf.recolour(l);
     }

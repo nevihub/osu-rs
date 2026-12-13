@@ -81,7 +81,8 @@ def capture_player(c, out, fps, size):
     # our app reads its look from the settings file: a temp one with lazer's look, never the player's own settings
     settings = os.path.join(out, "settings.json")
     with open(settings, "w") as f:
-        json.dump({"presentation": "lazer"}, f)
+        # OsuConfigManager.InitialiseDefaults sets DimLevel to 0.7. Leave player settings alone.
+        json.dump({"presentation": "lazer", "background_dim": 0.7}, f)
     oenv = dict(os.environ, OSU_RS_SETTINGS=settings)
     # pass 1 (one picture): only the lead-in start of our clock
     t0 = time.time()

@@ -48,6 +48,7 @@ mod notification_panel;
 mod play_attempts;
 mod play_replay;
 mod cli;
+mod offscreen_capture;
 mod offsets;
 mod practice;
 mod practice_report;
