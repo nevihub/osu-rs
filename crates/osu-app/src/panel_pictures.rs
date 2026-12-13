@@ -22,8 +22,9 @@ use std::sync::Arc;
 /// The widest a panel picture is kept (see the module shortcut).
 const MAX_PANEL_WIDTH: u32 = 1024;
 /// How many decoded panel pictures the cache keeps (lazers store purges a texture at its last reference;
-/// here the count is capped outright and the oldest goes first).
-const MAX_CACHED: usize = 48;
+/// here the count is capped outright and the oldest goes first). 18 entries at ~0.7 MiB each bounds the
+/// retained panel pixels to roughly 12 MiB instead of 48 entries' ~48 MiB.
+const MAX_CACHED: usize = 18;
 /// How many decode jobs may be on the worker thread at once: scrolling must not hitch the frame thread,
 /// and centre-out requests arrive in the order they should finish.
 const MAX_IN_FLIGHT: usize = 4;
@@ -72,7 +73,9 @@ fn decode_panel(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let (y, band) = panel_band(img.width(), img.height());
     let img = img.crop_imm(0, y, img.width(), band);
     let rgba = img.to_rgba8();
-    Some((rgba.as_raw().clone(), rgba.width(), rgba.height()))
+    let (w, h) = (rgba.width(), rgba.height());
+    // Move the pixel buffer out instead of cloning it: the decode's copy is the only one sent on.
+    Some((rgba.into_raw(), w, h))
 }
 
 /// Spawns the decode worker; `None` when the thread could not be made (the caller keeps the requests queued
@@ -156,6 +159,15 @@ impl PanelPictures {
             }
             None => false,
         }
+    }
+
+    /// Entering gameplay: drop every cached panel texture so its pixels leave memory for the play (the panels
+    /// re-decode lazily when song select is shown again). Queued/in-flight jobs and the failed set are kept:
+    /// a decode finishing during the play is delivered (or retained, spare slots only) as before, and a
+    /// picture that failed to decode stays failed this session.
+    pub fn begin_play(&mut self) {
+        self.cache.clear();
+        self.order.clear();
     }
 
     /// The library's sets were replaced: cached pictures (keyed by set index) and queued jobs no longer mean the same thing.
@@ -549,7 +561,9 @@ mod tests {
         pp2.retain_completed(key(0), tex(), true);
         pp2.retain_completed(key(5), tex(), false);
         assert!(pp2.cache.contains_key(&key(5)), "with spare capacity an undelivered picture is kept for a re-ask");
-        for s in 100..146u32 {
+        // Fill exactly to the cap with delivered pictures (the undelivered one still in, evict-first);
+        // the next delivered completion (key 146 below) then evicts it ahead of the oldest delivered.
+        for s in 100..(100 + MAX_CACHED as u32 - 2) {
             pp2.retain_completed(key(s), tex(), true);
         }
         assert_eq!(pp2.cached(), MAX_CACHED);

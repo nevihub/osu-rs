@@ -2,7 +2,8 @@
 //! star made here, and pictures of the user's skin (with lazer's classic skin as the fall-back) for rank letters,
 //! judgement icons and mod icons.
 //!
-//! The skin files are read once per process; each window uploads them again to its own renderer.
+//! The skin files are decoded once and cached until a play begins (then they are dropped and re-decoded lazily
+//! when a screen needs them again); each window uploads them again to its own renderer.
 
 use osu_menu::Img;
 use osu_render::{Align, BmFont, BmFontData, Color, Renderer, Scene};
@@ -58,7 +59,8 @@ pub const SCORE_GLYPHS: &str = "0123456789,.%x";
 const BACK_FRAMES_MAX: usize = 120;
 
 /// What the skin stack gave: pictures by name, the names the user's own skin supplies (not its fall-back), the score
-/// font's glyphs and the `menu-back` frames.
+/// font's glyphs and the `menu-back` frames. Cloned out of the cache on demand (every picture is a shared `Arc`).
+#[derive(Clone)]
 struct SkinArt {
     pics: HashMap<&'static str, Arc<Texture>>,
     user: std::collections::HashSet<&'static str>,
@@ -91,10 +93,20 @@ const MENU_PICTURES: &[&str] = &[
 /// results art (a direct play's one-frame upload measured ~500 ms; see `results_art_pump` in the tests).
 pub const RESULTS_PER_PUMP_MAX: usize = 4;
 
-/// The skin's pictures by name. A 1 x 1 picture is a skin hiding the element on purpose; for the screens that is the
-/// same as no picture (the stable art or a drawn shape stands in), except `cursormiddle`, which skins hide so often
-/// that the hiding is kept.
-static SKIN_ART_CACHE: OnceLock<SkinArt> = OnceLock::new();
+/// The skin's decoded pictures, cached until gameplay begins: entering a play clears it (see
+/// [`clear_skin_art_cache`]) so the decoded CPU pixels do not sit beside the play's GPU pages, and the next
+/// screen that needs the art re-decodes it lazily. A 1 x 1 picture is a skin hiding the element on purpose; for
+/// the screens that is the same as no picture (the stable art or a drawn shape stands in), except `cursormiddle`,
+/// which skins hide so often that the hiding is kept.
+static SKIN_ART_CACHE: Mutex<Option<SkinArt>> = Mutex::new(None);
+
+/// Drops the cached decoded skin pictures (called when a play begins). Pictures already uploaded to a renderer
+/// keep their GPU copies; the next decode happens only when a screen asks again.
+pub(crate) fn clear_skin_art_cache() {
+    if let Ok(mut art) = SKIN_ART_CACHE.lock() {
+        *art = None;
+    }
+}
 
 /// A per-process skin choice set by tests instead of the `OSU_RS_UI_SKIN` environment variable (tests must not
 /// mutate the process environment). Read once, when the cached skin art is first decoded.
@@ -106,8 +118,19 @@ pub fn set_skin_choice_for_tests(choice: impl Into<String>) {
     *SKIN_CHOICE_FOR_TESTS.lock().expect("skin choice lock") = Some(choice.into());
 }
 
-fn skin_art() -> &'static SkinArt {
-    SKIN_ART_CACHE.get_or_init(decode_skin_art)
+/// The cached skin art, decoding it first when the cache is empty (after a play cleared it). The decode runs
+/// under the lock, as `OnceLock::get_or_init` made concurrent callers wait; the clone out is `Arc`s only.
+fn skin_art() -> SkinArt {
+    let mut art = SKIN_ART_CACHE.lock().expect("skin art cache lock");
+    if art.is_none() {
+        *art = Some(decode_skin_art());
+    }
+    art.as_ref().expect("just decoded").clone()
+}
+
+/// The cached skin art when another path already decoded it (`None` after a play cleared the cache).
+fn skin_art_cached() -> Option<SkinArt> {
+    SKIN_ART_CACHE.lock().ok().and_then(|art| art.clone())
 }
 
 /// Decodes the skin art from the files (the work [`skin_art`] caches; a play's results decode runs it on a thread).
@@ -148,8 +171,8 @@ fn decode_skin_art() -> SkinArt {
     art
 }
 
-fn skin_pictures() -> &'static HashMap<&'static str, Arc<Texture>> {
-    &skin_art().pics
+fn skin_pictures() -> HashMap<&'static str, Arc<Texture>> {
+    skin_art().pics
 }
 
 /// Reads the skin's pictures on a helper thread, so that it overlaps with the window and GPU start-up (the first
@@ -434,7 +457,8 @@ impl UiAssets {
         }
         let star = r.add_image(&star_pixels(), 64, 64).map(|id| Img { id, size: [64.0, 64.0] });
         let mut tex = HashMap::new();
-        for (name, t) in skin_pictures().iter().filter(|(n, _)| SKIN_PICTURES.contains(n)) {
+        let pics = skin_pictures();
+        for (name, t) in pics.iter().filter(|(n, _)| SKIN_PICTURES.contains(n)) {
             if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
                 tex.insert(*name, Img { id, size: [t.display_width(), t.display_height()] });
             }
@@ -556,8 +580,8 @@ impl UiAssets {
         if self.results_queue_built {
             return;
         }
-        if let Some(art) = SKIN_ART_CACHE.get() {
-            self.build_results_queue(art);
+        if let Some(art) = skin_art_cached() {
+            self.build_results_queue(&art);
             return;
         }
         let Some(rx) = self.results_rx.clone() else {
@@ -575,7 +599,7 @@ impl UiAssets {
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.results_rx = None;
-                self.build_results_queue(skin_art());
+                self.build_results_queue(&skin_art());
             }
         }
     }

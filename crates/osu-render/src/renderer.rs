@@ -2012,7 +2012,7 @@ impl Renderer {
                         }
                         let ui = self.ui_gpu.as_ref().expect("a UI batch needs the UI pipelines");
                         let want = 3 + blend_mode as u32;
-                        let was_ui = (3..=8).contains(&bound);
+                        let was_ui = (3..=11).contains(&bound);
                         if bound != want {
                             stats.pipeline_switches += 1;
                             pass.set_pipeline(ui.pipes.get(flat, blend_mode as usize));

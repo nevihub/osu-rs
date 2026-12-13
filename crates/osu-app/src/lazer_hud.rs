@@ -53,22 +53,39 @@ pub fn choose(presentation: crate::settings::Presentation, legacy_skin: bool, sk
 /// The skin chain of a file skin as the HUD reads it (`ISkinSource` over `DefaultLegacySkin` and the user's skin).
 /// Shared (`Arc`) so one opened skin serves a play's legacy load, HUD and playfield.
 ///
-/// Successful probes are kept for the rest of the reader (one `StackSource` per HUD/field load), byte-bounded:
+/// Successful probes are remembered for the rest of the reader (one `StackSource` per HUD/field load), byte-bounded:
 /// the readers probe-then-consume the same pictures many times (`exists_in` then `texture_in` for the spinner and
 /// cursor pieces, the circle fallback for all three main circles, animated probes then the frames), and each probe
-/// used to decode the picture and evict it again. The cached `Arc<Texture>` shares its pixels with every answer;
-/// the stack's own decode cache entry is still evicted per probe, so retention stays within the bound, and the
-/// whole cache is released when the reader (this source) goes. Only successes are cached: a missing or broken
-/// picture keeps the stack's own negative answer and is re-asked exactly as before.
+/// used to decode the picture and evict it again. Only successes are cached: a missing or broken picture keeps the
+/// stack's own negative answer and is re-asked exactly as before.
+///
+/// The cache holds `Weak` pixel references plus each picture's metadata, never the pixels themselves: a probe
+/// whose pixels are still owned by an answer (`SkinImage`, the renderer's registry) is shared with no second
+/// decode, but once those owners drop — after GPU upload with
+/// `release_ui_pixels_after_upload(true)` — the pixels are freed instead of being retained beside the GPU atlas,
+/// and a later probe simply decodes again. The stack's own decode-cache entry is still evicted per probe, as before.
 pub(crate) struct StackSource {
     stack: Arc<osu_skin::SkinStack>,
     probes: RefCell<ProbeCache>,
 }
 
-/// Decoded pictures one reader probed, by (layer, requested name): the layer is part of the key, so provider
+/// One probed picture's metadata and a weak handle to its pixels (see [`StackSource`]).
+struct ProbeEntry {
+    name: String,
+    file: String,
+    source: u32,
+    width: u32,
+    height: u32,
+    scale: f32,
+    pixels: std::sync::Weak<[u8]>,
+    /// `width * height * 4` at probe time: what the entry counted against the bound while it lived.
+    bytes: usize,
+}
+
+/// Pictures one reader probed, by (layer, requested name): the layer is part of the key, so provider
 /// order and the map skin's gate (checked before every lookup) are unchanged.
 struct ProbeCache {
-    entries: HashMap<(usize, String), Arc<osu_skin::Texture>>,
+    entries: HashMap<(usize, String), ProbeEntry>,
     /// Insertion order, oldest first: what the bound evicts.
     order: VecDeque<(usize, String)>,
     bytes: usize,
@@ -86,34 +103,60 @@ impl StackSource {
         SkinImage { name: t.file.trim_end_matches(".png").to_string(), width: t.width, height: t.height, scale: t.scale, rgba: t.rgba.clone() }
     }
 
+    /// Forgets every probed picture (called once a HUD/field load has taken what it drew from): the metadata
+    /// goes, and with the weak handles the pixels are nobody's to retain here any more.
+    pub(crate) fn clear_probes(&self) {
+        let mut cache = self.probes.borrow_mut();
+        cache.entries.clear();
+        cache.order.clear();
+        cache.bytes = 0;
+    }
+
     /// The layer's decode of `name` (`None` when the layer may not answer, has no such picture, or it does not
-    /// decode), from the probe cache when this reader asked before.
+    /// decode), from the probe cache when this reader asked before and the pixels are still alive elsewhere.
     fn probe(&self, layer: usize, name: &str) -> Option<Arc<osu_skin::Texture>> {
         if !self.stack.serves_textures(layer) {
             return None;
         }
         let key = (layer, name.to_string());
-        if let Some(hit) = self.probes.borrow().entries.get(&key) {
-            return Some(Arc::clone(hit));
+        let hit = {
+            let cache = self.probes.borrow();
+            cache.entries.get(&key).and_then(|e| {
+                e.pixels.upgrade().map(|rgba| {
+                    Arc::new(osu_skin::Texture { name: e.name.clone(), file: e.file.clone(), source: e.source, width: e.width, height: e.height, scale: e.scale, rgba })
+                })
+            })
+        };
+        if let Some(tex) = hit {
+            return Some(tex);
+        }
+        // A miss, or a dead entry whose pixels were freed with their last owner: forget it and decode again.
+        {
+            let mut cache = self.probes.borrow_mut();
+            if let Some(dead) = cache.entries.remove(&key) {
+                cache.bytes -= dead.bytes;
+            }
         }
         let tex = self.stack.layer(layer).texture(name).ok().flatten()?;
         self.cache_probe(key, &tex);
         Some(tex)
     }
 
-    /// Retains one successful decode in the bounded cache (a picture larger than the bound is not retained) and
-    /// drops the stack's cache entry, as the probes always did: our `Arc` now holds the pixels.
+    /// Remembers one successful decode in the bounded cache (a picture larger than the bound is not remembered)
+    /// as metadata plus a weak pixel handle, and drops the stack's cache entry, as the probes always did: the
+    /// caller's answer now holds the pixels, not this cache.
     fn cache_probe(&self, key: (usize, String), tex: &Arc<osu_skin::Texture>) {
         if tex.rgba.len() <= PROBE_CACHE_MAX_BYTES {
             let mut cache = self.probes.borrow_mut();
             if !cache.entries.contains_key(&key) {
-                cache.bytes += tex.rgba.len();
-                cache.entries.insert(key.clone(), Arc::clone(tex));
+                let entry = ProbeEntry { name: tex.name.clone(), file: tex.file.clone(), source: tex.source, width: tex.width, height: tex.height, scale: tex.scale, pixels: Arc::downgrade(&tex.rgba), bytes: tex.rgba.len() };
+                cache.bytes += entry.bytes;
+                cache.entries.insert(key.clone(), entry);
                 cache.order.push_back(key);
                 while cache.bytes > PROBE_CACHE_MAX_BYTES {
                     let Some(old) = cache.order.pop_front() else { break };
                     if let Some(evicted) = cache.entries.remove(&old) {
-                        cache.bytes -= evicted.rgba.len();
+                        cache.bytes -= evicted.bytes;
                     }
                 }
             }
@@ -154,7 +197,7 @@ impl LegacySkinSource for StackSource {
 
     fn texture_in(&self, layer: usize, name: &str) -> Option<SkinImage> {
         // lazer: `BeatmapSkinProvidingContainer.AllowTextureLookup`: the map layer answers only with `BeatmapSkins` on
-        // (`probe` checks the gate); the answer's pixels are the probe cache's shared `Arc`.
+        // (`probe` checks the gate); the answer's pixels are shared with the probe cache while they live.
         self.probe(layer, name).map(|t| StackSource::image(&t))
     }
 
@@ -804,7 +847,9 @@ impl LazerHud {
         }
         let source = StackSource::new(Arc::clone(&opened.stack));
         let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{}", opened.load_key)).map_err(|e| format!("the HUD pictures of {name}: {e}"))?;
-        // The HUD holds what it drew from: probed and uncropped decodes left in the cache go now.
+        // The HUD holds what it drew from: probed and uncropped decodes left in the cache go now, and the probe
+        // cache's weak handles with them, so the registry's copies can be freed once the GPU upload drops them.
+        source.clear_probes();
         opened.stack.clear_cache();
         self.legacy = Some((opened.load_key.clone(), skin));
         Ok(())
@@ -815,6 +860,7 @@ impl LazerHud {
     pub fn load_skin_stack(&mut self, key: &str, stack: osu_skin::SkinStack) -> Result<(), String> {
         let source = StackSource::new(Arc::new(stack));
         let skin = LegacyHudSkin::load(&mut self.tree, &source, &format!("skin:{key}")).map_err(|e| e.to_string())?;
+        source.clear_probes();
         self.legacy = Some((key.to_string(), skin));
         Ok(())
     }
@@ -838,9 +884,12 @@ impl LazerHud {
     }
 
     /// A new play with the layout of `skin`: the HUD of the last play goes, the next `update` builds this play's.
+    /// Entering gameplay also drops the menu's decoded skin-art pixels (they re-decode lazily when a screen
+    /// needs them again), so they do not sit beside the play's GPU pages.
     pub fn begin_play(&mut self, skin: HudSkin) {
         self.end_play();
         self.skin = skin;
+        crate::ui_assets::clear_skin_art_cache();
         crate::overlay::set_classic_hud(skin == HudSkin::Legacy);
     }
 

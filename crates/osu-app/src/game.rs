@@ -433,6 +433,8 @@ pub fn run(args: Args) -> Result<(), String> {
     };
     let mut prep = prepare_run(&args);
     let (model, prepared, lib) = opening.join().map_err(|_| "the library thread stopped".to_string())??;
+    // The open's transients (index parsing, the prepared model) are freed by now; hand their pages back.
+    crate::app::trim_heap();
     prep.prepared_select = prepared;
     crate::say!("startup: library open at {:.0} ms", hub::since_start_ms());
     loader::refresh_stable_in_background(&args);

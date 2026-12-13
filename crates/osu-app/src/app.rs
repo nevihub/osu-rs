@@ -33,6 +33,37 @@ use winit::window::Window;
 /// The user's lazer plays at 100 % background dim: the screen behind the playfield is black.
 pub const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
+/// Hands freed heap pages back to the OS (no new dependency: the C library / Win32 entry points directly).
+/// Called after the big one-off allocations — a skin load, the library open, a play's teardown — whose freed
+/// blocks glibc's allocator otherwise keeps in its arenas for the rest of the run. A no-op where the platform
+/// offers none (macOS, musl).
+pub(crate) fn trim_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: `malloc_trim` is a plain glibc call; 0 asks it to release every fully-free top-of-heap page.
+        let _ = unsafe { malloc_trim(0) };
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn GetProcessHeap() -> *mut std::ffi::c_void;
+            fn HeapCompact(heap: *mut std::ffi::c_void, flags: u32) -> usize;
+        }
+        // SAFETY: both are the documented process-heap entry points; the handle is only read back for compaction.
+        let heap = unsafe { GetProcessHeap() };
+        if !heap.is_null() {
+            let _ = unsafe { HeapCompact(heap, 0) };
+        }
+    }
+    #[cfg(not(any(all(target_os = "linux", target_env = "gnu"), windows)))]
+    {
+        // No trim entry point: freed pages stay with the allocator (the caches above still bound what is live).
+    }
+}
+
 const SEEK_MS: f64 = 5000.0;
 /// The name on the results screen's "Played by" line (this client has no accounts).
 const PLAYER_NAME: &str = "osu-rs";
@@ -1441,6 +1472,9 @@ impl App {
             // Under lazer's screens the stable pause, fail and results art is never drawn (see `lazer_menus` in the frame):
             // its pictures (a 64 MB image page and the skin's art) are not loaded then.
             self.ui = kit.ui.take().or_else(|| (!self.lazer_results()).then(|| crate::play_ui::load_for_play(r, crate::settings::presentation() == crate::settings::Presentation::Stable)));
+            // Entering gameplay: the menu's decoded skin-art pixels are uploaded (or unused under lazer) and
+            // go now; a later screen re-decodes lazily. (`LazerHud::begin_play` does the same on its path.)
+            crate::ui_assets::clear_skin_art_cache();
             if self.background_bytes.is_some() {
                 // Only the stable play or results painter needs an atlas sprite.
                 if !self.lazer_results() {
@@ -1736,6 +1770,8 @@ impl App {
         host.clear_slider_meshes();
         host.set_clear_color(crate::game::MENU_BACKGROUND);
         w.set_cursor_visible(true);
+        // The play's decodes and uploads above are freed; return their heap pages before the menu draws again.
+        trim_heap();
         Some((w, host))
     }
 

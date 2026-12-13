@@ -10,6 +10,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::Window;
 
 /// The menu's per-frame pace cap from an explicit FPS cap and the cached monitor refresh rate (lock-free).
+/// Without an explicit cap the menu paces at the monitor's refresh (clamped to [60, 240]) instead of burning a
+/// core at twice the refresh; gameplay keeps its own cap (1000 fps, see `app`).
 pub fn pace_cap_of(fps_cap: Option<f64>, monitor_hz: f64) -> Option<f64> {
     if fps_cap.is_some() {
         return fps_cap;
@@ -17,7 +19,7 @@ pub fn pace_cap_of(fps_cap: Option<f64>, monitor_hz: f64) -> Option<f64> {
     if crate::settings::frame_limit() == crate::settings::FrameLimit::VSync {
         return None;
     }
-    Some((monitor_hz * 2.0).clamp(120.0, 600.0))
+    Some(monitor_hz.clamp(60.0, 240.0))
 }
 
 /// How often an occluded window still ticks its update (judging sounds and clocks by audio time, the menu's
@@ -115,7 +117,10 @@ mod tests {
     #[test]
     fn the_menu_pace_cap_prefers_an_explicit_cap() {
         assert_eq!(pace_cap_of(Some(144.0), 60.0), Some(144.0));
-        assert_eq!(pace_cap_of(None, 60.0), Some(120.0));
-        assert_eq!(pace_cap_of(None, 280.0), Some(560.0));
+        // No explicit cap: the monitor's refresh, clamped to [60, 240] (not twice the refresh).
+        assert_eq!(pace_cap_of(None, 60.0), Some(60.0));
+        assert_eq!(pace_cap_of(None, 144.0), Some(144.0));
+        assert_eq!(pace_cap_of(None, 30.0), Some(60.0));
+        assert_eq!(pace_cap_of(None, 280.0), Some(240.0));
     }
 }
