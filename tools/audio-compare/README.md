@@ -113,8 +113,11 @@ lazer's own sound (each capture run twice, written only when both runs are bit-i
   as the music, the burst arrives at map time (ours / lazer) +11.7 / -4.3 ms at 0.75x, +23.2 / +20.6 at 1.5x, +7.8 / -10.5 at 0.5x, +30.4 / +33.7 at 2x, against
   the 15 ms times the rate that both should show; osu-rs is on that ideal at every rate (within 1 ms), lazer's offset is about 29.5 * rate - 25 ms (map time) away from
   1x. Whether a real device behaves the same is not proven: a decision for the player, not a port.
-- Unmatched onsets in the bonus ticks of the spinner (about 90 ms apart, matched pairs 4 to 28 ms apart) remain; they are the bonus tick judgement times of the two
-  sides, not the loop.
+- The energy detector can flag rises in a spinning loop. Check the replay before treating these as bonus sounds.
+  For `misses-spinner`, run `lazer-oracle judge` with `ORACLE_STEP_MS=1`, the same mixed seed 7 frames and `--mods NF`.
+  At 43497–45438 ms the judge awarded four SmallBonus ticks and marked all five LargeBonus ticks IgnoreMiss.
+  Only the latter ticks can trigger the bonus sample. The previously reported 4–28 ms differences between
+  energy rises therefore do not establish a judgement or bonus playback error.
 
 ## Not matched (so a difference here may not be a finding)
 
