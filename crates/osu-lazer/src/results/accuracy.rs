@@ -67,12 +67,15 @@ fn lighten(c: Color4, amount: f32) -> Color4 {
 #[derive(Clone, Default)]
 pub struct Fixups {
     pub circulars: Circulars,
+    frame: std::rc::Rc<std::cell::Cell<(Option<f64>, f64)>>,
     preservers: std::rc::Rc<std::cell::RefCell<Vec<SizePreserving>>>,
     constrained: std::rc::Rc<std::cell::RefCell<Vec<NodeId>>>,
-    /// this screen's own `CircularContainer`s: only the ones `UpdateSubTree` reaches follow their size
+    /// Results badges and markers use the last drawn radius while clipped.
     own: std::rc::Rc<std::cell::RefCell<Vec<NodeId>>>,
     /// what a drawable's `load` / `LoadComplete` does, once `UpdateSubTree` first reaches the gate node
     on_update: std::rc::Rc<std::cell::RefCell<Vec<(NodeId, OnUpdate)>>>,
+    /// Children a parent made visible in ScheduleAfterChildren, ready for the next frame.
+    resume: std::rc::Rc<std::cell::RefCell<Vec<NodeId>>>,
     /// (time, container): applied at the start of the pass that shows a badge (`pre_update`)
     shows: std::rc::Rc<std::cell::RefCell<Vec<(f64, SizePreserving)>>>,
 }
@@ -87,8 +90,18 @@ impl std::ops::Deref for Fixups {
 }
 
 impl Fixups {
+    pub fn elapsed(&self) -> f64 {
+        self.frame.get().1
+    }
+
     pub fn add_preserver(&self, p: SizePreserving) {
         self.preservers.borrow_mut().push(p);
+    }
+
+    /// This subtree has already been laid out this frame. Repeated passes update its parent only.
+    pub fn resume_next_frame(&self, tree: &mut Tree, node: NodeId) {
+        tree.defer_child_updates(node, true);
+        self.resume.borrow_mut().push(node);
     }
 
     /// A `DrawSizePreservingFillContainer` to scale at `at`, before the tree's pass that makes its content present.
@@ -99,6 +112,25 @@ impl Fixups {
     /// Before the tree's pass of a frame at `now`: lazer updates a node that gets visible top down in that pass, so its size-preserving
     /// container has scaled the content before the triangles (`Reset` at `LoadComplete`) read their size (PROVEN by the oracle's pixels).
     pub fn pre_update(&self, tree: &mut Tree, now: f64) {
+        self.frame.set((Some(now), now - self.frame.get().0.unwrap_or(now)));
+        // framework: CircularContainer.cs CircularContainer.GenerateDrawNodeSubtree.
+        // Its radius reflects the last drawn frame, not the layout of a clipped subtree.
+        for &c in self.own.borrow().iter() {
+            let mut parent = Some(c);
+            while let Some(n) = parent {
+                if !tree.node(n).loaded() || !tree.node(n).is_present() || tree.is_masked_away(n) {
+                    break;
+                }
+                parent = tree.node(n).parent;
+            }
+            if parent.is_none() {
+                let ds = tree.draw_size(c);
+                tree.set_corner_radius(c, ds.x.min(ds.y) / 2.0);
+            }
+        }
+        for c in self.resume.borrow_mut().drain(..) {
+            tree.defer_child_updates(c, false);
+        }
         let mut all = self.shows.borrow_mut();
         let mut i = 0;
         while i < all.len() {
@@ -111,8 +143,9 @@ impl Fixups {
         }
     }
 
-    /// `new CircularContainer` of the screen: its `CornerRadius` follows its size while it is updated.
-    pub fn add(&self, n: NodeId) {
+    /// Badges in a score panel use the last draw pass. Other circles such as the
+    /// dialog ring use Circulars::add and only need an ordinary layout update.
+    pub(super) fn add_on_draw(&self, n: NodeId) {
         self.own.borrow_mut().push(n);
     }
 
@@ -140,6 +173,7 @@ impl Fixups {
         self.shows.borrow_mut().retain(|(_, p)| !gone.contains(&p.root) && !gone.contains(&p.content));
         self.constrained.borrow_mut().retain(|c| !gone.contains(c));
         self.own.borrow_mut().retain(|c| !gone.contains(c));
+        self.resume.borrow_mut().retain(|c| !gone.contains(c));
         self.on_update.borrow_mut().retain(|(g, _)| !gone.contains(g));
     }
 
@@ -160,12 +194,6 @@ impl Fixups {
         for &c in self.constrained.borrow().iter() {
             if super::util::is_updated(tree, c) {
                 super::widgets::constrain_icon(tree, c);
-            }
-        }
-        for &c in self.own.borrow().iter() {
-            if super::util::is_updated(tree, c) {
-                let ds = tree.draw_size(c);
-                tree.set_corner_radius(c, ds.x.min(ds.y) / 2.0);
             }
         }
         self.circulars.update(tree);
@@ -191,7 +219,7 @@ impl SizePreserving {
 
     /// `Update` (strategy `Minimum`).
     pub fn update(&self, tree: &mut Tree) {
-        if !super::util::is_updated(tree, self.root) {
+        if !tree.node(self.root).loaded() || !super::util::is_updated(tree, self.root) {
             return;
         }
         self.apply(tree);
@@ -226,7 +254,7 @@ impl DrawableRank {
         let preserving = SizePreserving::new(tree, root, v2(64.0, 32.0));
         circulars.add_preserver(preserving);
         let circle = class(tree, preserving.content, "CircularContainer");
-        circulars.add(circle);
+        circulars.add_on_draw(circle);
         tree.set_masking(circle, true);
         tree.set_relative_size_axes(circle, Axes::BOTH);
         let b = fill_box(tree, circle);
@@ -276,7 +304,7 @@ impl RankBadge {
         tree.set_size(rank_container, v2(28.0, 14.0));
         let rank_display = DrawableRank::new(tree, rank_container, rank, circulars);
         let overlay = class(tree, rank_container, "CircularContainer");
-        circulars.add(overlay);
+        circulars.add_on_draw(overlay);
         tree.set_relative_size_axes(overlay, Axes::BOTH);
         tree.set_blending(overlay, BlendingParameters::ADDITIVE);
         tree.set_masking(overlay, true);
@@ -299,7 +327,7 @@ impl RankBadge {
 
     /// `Update`: starts at -90 degrees (top) and moves counter-clockwise by the accuracy
     pub fn update(&self, tree: &mut Tree) {
-        if !super::util::is_updated(tree, self.root) {
+        if !tree.node(self.root).loaded() || !super::util::is_updated(tree, self.root) {
             return;
         }
         let t = -std::f32::consts::PI / 2.0 - (1.0 - self.display_position as f32) * std::f32::consts::PI * 2.0;
@@ -522,6 +550,11 @@ impl AccuracyCircle {
         let is_failed_s_due_to_misses = score.accuracy >= accuracy_s && score.rank == ScoreRank::A;
 
         let root = class(tree, parent, "AccuracyCircle");
+        // AccuracyCircle.LoadComplete scales to zero before the child pass. Without
+        // flair, ExpandedPanelMiddleContent finishes that transform only after the pass.
+        if !with_flair {
+            tree.defer_child_updates(root, true);
+        }
         centre(tree, root);
         tree.set_relative_size_axes(root, Axes::BOTH);
         tree.set_fill_mode(root, FillMode::Fit);
@@ -608,6 +641,9 @@ impl AccuracyCircle {
     /// `AccuracyCircle.LoadComplete`
     pub fn load_complete(&mut self, tree: &mut Tree, now: f64) {
         self.loaded = true;
+        if !self.with_flair {
+            self.fixups.resume.borrow_mut().push(self.root);
+        }
         let s = tree.apply_op(self.root, Op::ScaleTo { scale: v2(0.0, 0.0), duration: 0.0, easing: Easing::None });
         let s = tree.seq_then(s, 0.0);
         tree.seq_append_op(s, Op::ScaleTo { scale: v2(1.0, 1.0), duration: APPEAR_DURATION, easing: Easing::OutQuint });

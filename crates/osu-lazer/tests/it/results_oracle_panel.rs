@@ -1,25 +1,7 @@
-//! The results screen's contracted panel expanding on click, against lazer's own answer.
-//!
-//! Golden `reference/golden/results-second/results.json`: `ORACLE_RESULTS_SECOND=1 ui-tree results --map
-//! reference/maps/linear.osu --size 1280x720 --step-ms 4 --results-flair --script <move to the second (contracted)
-//! ScorePanel and click at 1500 ms> --times 0,1000,1500,1700,1900,2300,3000`. The oracle screen is a
-//! `SoloResultsScreen` whose leaderboard fetch returns one extra made-up score (`OracleResultsScreen` in the
-//! oracle), so the list has the played score expanded and a second, contracted panel beside it; clicking the
-//! contracted one expands it, contracts the first and scrolls it to the centre. Two fresh runs: the
-//! `ScorePanelList` subtree (avatar subtrees cut by `results_subset.py`, as in the flair compare) is identical at
-//! 1700, 1900, 2300 and 3000 ms; at 1000/1500 ms the second panel's cover wrapper alpha differs between runs
-//! (its image load finishes in wall time), and at 0 ms its `ModIcon` has not reached `LoadComplete` yet (the
-//! first-frame class of difference the flair compare lists), so those snapshots are not compared. At 1700/1900 ms
-//! ours differs only in the avatars' delayed-load fade (wall time in the oracle, the flair compare's known
-//! avatar-path differences: at 2300 ms the oracle's avatar wrappers are still fading in at 0.988) and the
-//! still-settling scroll, so those are not compared either: the resize and scroll machinery is the same
-//! `ScorePanel.updateState`/`ScorePanelList` the flair and statistics compares prove.
-//!
-//! Compared: the whole `ScorePanelList` subtree at 3000 ms (the panels swapped and settled) through
-//! `ui_compare.py tree` on both dumps after `results_subset.py` and
-//! `type_subset.py`, and our `ScoreSelected` event for the second score at the oracle's click time (1500 ms, the
-//! trace's click on the second `ScorePanel`). The panel-focus sample the expand plays (`Results/score-panel-focus`,
-//! frequency from lazer's seeded RNG stream) depends on every draw before it; not compared.
+//! Click the second score in the real two-score results capture. Compare the complete
+//! ScorePanelList at every captured step, including the outgoing panel and guest images.
+//! Reproduce with tools/lazer-oracle/capture_port.py --only panels. The oracle pauses
+//! game time while requested images load. The random pitch of the focus sound is separate.
 
 use osu_judge::HitResult;
 use osu_lazer::results::data::{stats, ResultsScore, ScoreRank};
@@ -29,7 +11,7 @@ use osu_lazer::results::slice::{oracle_score, ResultsSlice, SliceConfig};
 use osu_lazer::results::Config;
 use crate::common::{python, root};
 
-const TIMES: [f64; 1] = [3000.0];
+const TIMES: [f64; 21] = [1400.0, 1496.0, 1500.0, 1504.0, 1508.0, 1520.0, 1540.0, 1580.0, 1620.0, 1660.0, 1700.0, 1720.0, 1760.0, 1800.0, 1840.0, 1900.0, 2000.0, 2120.0, 2300.0, 2500.0, 3000.0];
 
 /// The oracle's second made-up score (`ResultsOracle.SecondScore`), on the same beatmap display as the main play.
 fn second_score() -> ResultsScore {
@@ -49,7 +31,7 @@ fn second_score() -> ResultsScore {
 
 #[test]
 fn clicking_the_contracted_panel_expands_it_like_the_oracle() {
-    let golden = root().join("reference/golden/results-second/results.json");
+    let golden = root().join("reference/golden/results-panels/results.json");
     let assets = root().join(".assets/lazer");
     let Some(py) = python() else {
         skipped!("no python (tried python3, python, py -3)");
@@ -90,7 +72,6 @@ fn clicking_the_contracted_panel_expands_it_like_the_oracle() {
     let selected: Vec<(f64, u64)> = s.events.iter().filter_map(|(t, e)| match e { ResultsEvent::ScoreSelected { id } => Some((*t, *id)), _ => None }).collect();
     assert!(selected.contains(&(1500.0, 2)), "ScoreSelected events: {selected:?} (all: {:?})", s.events);
 
-    // the ScorePanelList subtree at 0 (second panel contracted beside the expanded play) and 2300/3000 (swapped, settled)
     let tmp = std::env::temp_dir().join(format!("osu-rs-results-second-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("temp dir");
     let run = |args: &[&str]| {
@@ -98,28 +79,13 @@ fn clicking_the_contracted_panel_expands_it_like_the_oracle() {
         (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     };
     s.write_document(&tmp.join("ours-whole.json")).expect("write the dump");
-    // trim the golden to the compared snapshots
-    let mut trimmed = doc.clone();
-    trimmed["snapshots"].as_array_mut().unwrap().retain(|snap| TIMES.contains(&snap["time"].as_f64().unwrap()));
-    std::fs::write(tmp.join("oracle-trim.json"), trimmed.to_string()).expect("write trimmed golden");
-    let stages: Vec<(std::path::PathBuf, std::path::PathBuf)> = vec![
-        (tmp.join("oracle-trim.json"), tmp.join("oracle-sub.json")),
-        (tmp.join("ours-whole.json"), tmp.join("ours-sub.json")),
-    ];
-    for (from, to) in &stages {
-        let (ok, text) = run(&["crates/osu-lazer/check/results_subset.py", from.to_str().expect("path"), to.to_str().expect("path")]);
-        assert!(ok, "results_subset.py:\n{text}");
-    }
     let (want, got) = (tmp.join("oracle.json"), tmp.join("ours.json"));
-    for (from, to) in [(&tmp.join("oracle-sub.json"), &want), (&tmp.join("ours-sub.json"), &got)] {
-        let (ok, text) = run(&["crates/osu-lazer/check/type_subset.py", from.to_str().expect("path"), to.to_str().expect("path"), "ScorePanelList"]);
+    for (from, to) in [(&golden, &want), (&tmp.join("ours-whole.json"), &got)] {
+        let (ok, text) = run(&["crates/osu-lazer/check/type_subset.py", from.to_str().expect("path"), to.to_str().expect("path"), "ScorePanelList", "--complete"]);
         assert!(ok, "type_subset.py:\n{text}");
         assert_eq!(text.matches("nodes").count(), TIMES.len(), "the list is in every snapshot of {}: {text}", from.display());
     }
-    let (_, text) = run(&["tools/ui-compare/ui_compare.py", "tree", want.to_str().expect("path"), got.to_str().expect("path"), "--show", "100000"]);
+    let (ok, text) = run(&["tools/ui-compare/ui_compare.py", "tree", want.to_str().expect("path"), got.to_str().expect("path")]);
     let _ = std::fs::remove_dir_all(&tmp);
-    assert!(!text.contains("Traceback"), "ui_compare.py crashed:\n{text}");
-    let diffs: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with('[')).collect();
-    assert!(diffs.is_empty(), "{} differences (first 100):\n{}", diffs.len(), diffs.iter().take(100).copied().collect::<Vec<_>>().join("\n"));
-    assert!(text.contains("PASS"), "{text}");
+    assert!(ok && text.contains("RESULT: PASS"), "{text}");
 }

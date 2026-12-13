@@ -8,6 +8,43 @@ use osu_render::Scene;
 use osu_ui::*;
 
 #[test]
+fn a_parent_can_finish_its_first_update_before_child_load_complete() {
+    let mut tree = Tree::new();
+    let parent = tree.add(tree.root(), Kind::Container);
+    let child = tree.add(parent, Kind::Container);
+    let grandchild = tree.add(child, Kind::Box);
+    tree.defer_child_updates(parent, true);
+    tree.update();
+    tree.update_layout();
+    assert!(tree.node(parent).loaded());
+    assert_eq!(tree.node(child).load_state, LoadState::Ready);
+    assert_eq!(tree.node(grandchild).load_state, LoadState::Ready);
+    tree.defer_child_updates(parent, false);
+    tree.update();
+    assert!(tree.node(child).loaded());
+    assert!(tree.node(grandchild).loaded());
+}
+
+#[test]
+fn deferred_children_keep_the_first_layout_until_the_next_pass() {
+    let mut tree = Tree::new();
+    let parent = tree.add(tree.root(), Kind::Container);
+    let content = tree.add(parent, Kind::Container);
+    tree.set_auto_size_axes(content, Axes::Y);
+    let child = tree.add(content, Kind::Box);
+    tree.set_height(child, 20.0);
+    tree.update();
+    assert_eq!(tree.draw_size(content).y, 20.0);
+    tree.defer_child_updates(parent, true);
+    tree.set_height(child, 32.0);
+    tree.update();
+    assert_eq!(tree.draw_size(content).y, 20.0);
+    tree.defer_child_updates(parent, false);
+    tree.update();
+    assert_eq!(tree.draw_size(content).y, 32.0);
+}
+
+#[test]
 fn easings_start_at_zero_and_end_at_one() {
     for e in osu_ui::easing::ALL_EASINGS {
         let (a, b) = (e.apply(0.0), e.apply(1.0));

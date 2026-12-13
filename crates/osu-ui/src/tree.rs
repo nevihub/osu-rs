@@ -517,17 +517,13 @@ impl Tree {
         if let Some(t) = n.text.as_deref_mut() {
             // SpriteText.Size: Width and Height, each an explicit size
             let (w, h) = (t.explicit_width != Some(v.x), t.explicit_height != Some(v.y));
-            if w {
-                t.explicit_width = Some(v.x);
-            }
-            if h {
-                t.explicit_height = Some(v.y);
-            }
             let mut size = n.size;
             if w {
+                t.explicit_width = Some(v.x);
                 size.x = v.x;
             }
             if h {
+                t.explicit_height = Some(v.y);
                 size.y = v.y;
             }
             self.write_size(id, size);
@@ -1921,6 +1917,13 @@ impl Tree {
         }
     }
 
+    /// Pause child updates between a host's layout passes. Already loaded children keep
+    /// their layout, and new ones stay Ready until the next pass after resuming.
+    pub fn defer_child_updates(&mut self, id: NodeId, defer: bool) {
+        self.n(id).defer_child_updates = defer;
+        self.load_dirty = true;
+    }
+
     /// `Drawable.UpdateSubTree` -> `loadComplete`: a `Ready` node becomes `Loaded` when an update frame reaches it, which takes an alive
     /// node (the root always) whose parent is `Loaded` and present (`CompositeDrawable.UpdateSubTree` goes on to the children only while
     /// it is present). A node that is not alive, or that has a non-present ancestor, stays `Ready` (STRONG: read in `Drawable.UpdateSubTree`
@@ -1941,7 +1944,7 @@ impl Tree {
             }
             let reached = match n.parent {
                 None => id == NodeId(0),
-                Some(p) => n.is_alive && self.nodes[p.0 as usize].load_state == LoadState::Loaded && self.nodes[p.0 as usize].is_present(),
+                Some(p) => n.is_alive && self.nodes[p.0 as usize].loaded() && !self.nodes[p.0 as usize].defer_child_updates && self.nodes[p.0 as usize].is_present(),
             };
             if reached {
                 self.make_loaded(id);
@@ -1956,7 +1959,7 @@ impl Tree {
     fn make_loaded(&mut self, id: NodeId) {
         self.input_generation += 1;
         self.nodes[id.0 as usize].load_state = LoadState::Loaded;
-        if !self.nodes[id.0 as usize].is_present() {
+        if self.nodes[id.0 as usize].defer_child_updates || !self.nodes[id.0 as usize].is_present() {
             return;
         }
         let mut i = 0;
@@ -2002,7 +2005,7 @@ impl Tree {
             self.update_children_life(id, clock);
             self.sync_busy(id);
         }
-        if !self.nodes[id.0 as usize].is_present() {
+        if self.nodes[id.0 as usize].defer_child_updates || !self.nodes[id.0 as usize].is_present() {
             return;
         }
 

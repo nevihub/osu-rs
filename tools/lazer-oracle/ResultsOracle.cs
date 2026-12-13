@@ -7,6 +7,8 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using osu.Framework.Bindables;
 using osu.Framework.Graphics;
+using osu.Framework.Graphics.Containers;
+using osu.Game.Users.Drawables;
 using osu.Game.Beatmaps;
 using osu.Game.Database;
 using osu.Game.Graphics.Sprites;
@@ -42,6 +44,32 @@ namespace LazerOracle
     /// <summary>Helpers for the `results` target's extra captures (see <c>UiTreeCommand.cs</c>, case "results").</summary>
     public static class ResultsOracle
     {
+        // A pre-constructed Content may still be waiting for its 200/300 ms visible-time threshold.
+        private static readonly FieldInfo loadTriggered = typeof(DelayedLoadWrapper)
+            .GetField("DelayedLoadTriggered", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new MissingFieldException(nameof(DelayedLoadWrapper), "DelayedLoadTriggered");
+        // ClickableAvatar then starts a second async load for the actual DrawableAvatar.
+        public static bool AwaitingImages(Drawable root)
+        {
+            bool pending = false;
+            UiTreeDump.Visit(root, d =>
+            {
+                if (d is not DelayedLoadWrapper w || w.Parent is not (UpdateableAvatar or osu.Game.Users.CoverBackground)
+                    || !(bool)loadTriggered.GetValue(w)! || !w.IsAlive || !w.IsPresent)
+                    return;
+
+                if (!w.DelayedLoadCompleted)
+                    pending = true;
+                else if (w.Content is ClickableAvatar avatar && avatar.IsAlive && avatar.IsPresent)
+                {
+                    bool ready = false;
+                    UiTreeDump.Visit(avatar, child => ready |= child is DrawableAvatar && child.LoadState == LoadState.Loaded);
+                    pending |= !ready;
+                }
+            });
+            return pending;
+        }
+
         /// <summary>The fixed hash the made-up score carries when ORACLE_RESULTS_LOCAL=1 (its realm twin shares it).</summary>
         public const string LOCAL_HASH = "oracle-replay-hash";
 
@@ -57,7 +85,7 @@ namespace LazerOracle
                 Rank = ScoreRank.B,
                 Position = 2,
                 Date = UiTreeCommand.FIXED_DATE,
-                User = new APIUser { Username = "second", Id = 3 },
+                User = new APIUser { Username = "second", Id = UiTreeCommand.ResultsPanels ? 0 : 3 },
                 Statistics = new Dictionary<HitResult, int> { [HitResult.Great] = 250, [HitResult.Ok] = 30, [HitResult.Meh] = 10, [HitResult.Miss] = 5, [HitResult.LargeTickHit] = 40, [HitResult.SliderTailHit] = 15 },
                 MaximumStatistics = new Dictionary<HitResult, int> { [HitResult.Great] = 295, [HitResult.LargeTickHit] = 45, [HitResult.SliderTailHit] = 18 },
                 Mods = new[] { (osu.Game.Rulesets.Mods.Mod)new osu.Game.Rulesets.Osu.OsuRuleset().CreateModFromAcronym("HD")! },

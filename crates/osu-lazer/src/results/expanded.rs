@@ -27,13 +27,8 @@ use std::rc::Rc;
 pub struct Avatar {
     pub root: NodeId,
     load: Option<DelayedLoad>,
-    /// frames since `LoadComplete` (the `ModelBackedDrawable` loads its wrapper in the background and adds it a few frames later)
-    frames_loaded: Option<u32>,
+    pending_image: Option<NodeId>,
 }
-
-/// Frames between the avatar's `LoadComplete` and the wrapper being added (LEAD: from the oracle's dump, the wrapper is in at the
-/// third frame after the top layer shows; the real delay is a thread-pool round trip).
-const AVATAR_WRAPPER_FRAMES: u32 = 2;
 
 impl Avatar {
     /// `new UpdateableAvatar(user) { Size = size, CornerRadius = 20, CornerExponent = 2.5, Masking = true }`
@@ -43,35 +38,36 @@ impl Avatar {
         tree.set_masking(root, true);
         tree.set_corner_radius(root, 20.0);
         tree.set_corner_exponent(root, 2.5);
-        Avatar { root, load: None, frames_loaded: None }
+        Avatar { root, load: None, pending_image: None }
     }
 
-    pub fn update(&mut self, tree: &mut Tree, env: &mut Env, now: f64) {
+    pub fn update(&mut self, tree: &mut Tree, env: &mut Env) {
         if self.load.is_none() {
             if !tree.node(self.root).loaded() {
                 return;
             }
-            let n = self.frames_loaded.map_or(0, |n| n + 1);
-            self.frames_loaded = Some(n);
-            if n < AVATAR_WRAPPER_FRAMES {
-                return;
-            }
-            // ModelBackedDrawable: `new DelayedLoadWrapper(drawable)`, no transition (`UpdateableAvatar` fades in zero time)
+            // framework: ModelBackedDrawable.cs ModelBackedDrawable.LoadComplete schedules updateDrawable.
             self.load = Some(DelayedLoad::new(tree, self.root, "DelayedLoadWrapper", 200.0));
         }
         let load = self.load.as_mut().expect("wrapper");
-        if load.update(tree, now) == Delayed::Complete {
+        if load.update(tree, env.circulars.elapsed()) == Delayed::Complete {
             // ClickableAvatar { RelativeSizeAxes = Both } (an `OsuClickableContainer`: HoverClickSounds and its content container)
             let c = class(tree, load.wrapper, "ClickableAvatar");
             tree.set_relative_size_axes(c, Axes::BOTH);
             add_hover_sounds(tree, env.input, c, HoverSampleSet::Default, true, env.hover.clone(), Rc::new(Cell::new(true)));
             let content = container(tree, c);
             tree.set_relative_size_axes(content, Axes::BOTH);
+            self.pending_image = Some(content);
+        } else if let Some(content) = self.pending_image.take() {
+            // lazer: ClickableAvatar.cs ClickableAvatar.load adds its image through LoadComponentAsync.
             // `DrawableAvatar`: `RelativeSizeAxes = Both, FillMode = Fit, Anchor = Origin = Centre` with the guest picture
             let a = tree.add(content, Kind::Sprite);
             tree.set_type_name(a, "DrawableAvatar");
             tree.set_texture(a, env.textures.avatar_guest.clone());
             tree.set_relative_size_axes(a, Axes::BOTH);
+            // Its fraction is set before parenting in DrawableAvatar's constructor. Setting
+            // RelativeSizeAxes on a parented sprite would preserve the source texture size.
+            tree.set_size(a, v2(1.0, 1.0));
             anchor_origin(tree, a, Anchor::CENTRE);
             tree.set_fill_mode(a, FillMode::Fit);
             // lazer: DrawableAvatar.LoadComplete `this.FadeInFromZero(300, Easing.OutQuint)`
@@ -110,7 +106,7 @@ impl ExpandedTop {
     }
 
     /// `LoadComplete` and the per-frame update.
-    pub fn update(&mut self, tree: &mut Tree, env: &mut Env, now: f64) {
+    pub fn update(&mut self, tree: &mut Tree, env: &mut Env) {
         if !self.loaded && tree.node(self.root).loaded() {
             self.loaded = true;
             if self.play_appearance_sound {
@@ -118,7 +114,7 @@ impl ExpandedTop {
             }
         }
         if self.loaded {
-            self.avatar.update(tree, env, now);
+            self.avatar.update(tree, env);
         }
     }
 }
@@ -161,11 +157,13 @@ pub struct ExpandedMiddle {
     pub circle: AccuracyCircle,
     score_counter: TotalScoreCounter,
     stats: Vec<StatisticDisplay>,
+    stats_rows: NodeId,
     star: StarRatingDisplay,
     /// the difficulty icon's circle fill (its colour follows the star rating)
     icon_bg: IconFill,
     started: bool,
     circle_loaded: bool,
+    mod_flow: Option<NodeId>,
     last_displayed: i64,
     /// `PlayedOnText` and the text it sets in `LoadComplete`
     played_on: Option<(NodeId, String)>,
@@ -175,7 +173,7 @@ pub struct ExpandedMiddle {
 /// `CoverBackground` (a `ModelBackedDrawable` of a `DelayedLoadUnloadWrapper` of a `Cover`).
 pub struct Cover {
     pub root: NodeId,
-    load: DelayedLoad,
+    load: Option<DelayedLoad>,
     cover: Option<NodeId>,
     stage: u8,
 }
@@ -185,20 +183,18 @@ impl Cover {
         let root = class(tree, parent, "CoverBackground");
         tree.set_relative_size_axes(root, Axes::BOTH);
         tree.set_colour(root, ColourInfo::gradient_vertical(SrgbColour(with_alpha(Color4::WHITE, 0.5)), SrgbColour(with_alpha(hex("#444"), 0.0))));
-        // `LoadDelay => 300`; the wrapper is a `DelayedLoadUnloadWrapper`
-        let load = DelayedLoad::new(tree, root, "DelayedLoadUnloadWrapper", 300.0);
-        Cover { root, load, cover: None, stage: 0 }
+        Cover { root, load: None, cover: None, stage: 0 }
     }
 
-    pub fn update(&mut self, tree: &mut Tree, now: f64) {
+    pub fn update(&mut self, tree: &mut Tree, elapsed: f64) {
         match self.stage {
             0 => {
-                if self.load.update(tree, now) == Delayed::Complete {
-                    // finishLoad: the wrapper is hidden, then shown (`FadeIn(TransformDuration = 1000, OutQuint)`)
-                    let w = self.load.wrapper;
-                    tree.apply_op(w, Op::FadeOut { duration: 1000.0, easing: Easing::OutQuint });
-                    tree.finish_transforms(w, None);
-                    tree.apply_op(w, Op::FadeIn { duration: 1000.0, easing: Easing::OutQuint });
+                if !tree.node(self.root).loaded() {
+                    return;
+                }
+                let load = self.load.get_or_insert_with(|| DelayedLoad::new(tree, self.root, "DelayedLoadUnloadWrapper", 300.0));
+                if load.update(tree, elapsed) == Delayed::Complete {
+                    let w = load.wrapper;
                     // the content (`Cover`) is added to the wrapper by the load; its `LoadComplete` is the next frame
                     let cover = class(tree, w, "Cover");
                     tree.set_relative_size_axes(cover, Axes::BOTH);
@@ -274,7 +270,7 @@ impl ExpandedMiddle {
         reset_star_display(tree, env.circulars, &star);
         let (icon, icon_bg) = difficulty_icon(tree, difficulty_row, env.circulars, env.textures, 20.0, for_star_difficulty(beatmap.stars));
         anchor_origin(tree, icon, Anchor::CENTRE_LEFT);
-        let mods = mod_display(tree, difficulty_row, env.textures, &score.mods);
+        let (mods, mod_flow) = mod_display(tree, difficulty_row);
         anchor_origin(tree, mods, Anchor::CENTRE_LEFT);
 
         let name_flow = flow(tree, upper, FillDirection::Vertical, Axes::BOTH);
@@ -320,7 +316,7 @@ impl ExpandedMiddle {
         for s in &stats {
             let flow = tree.node(s.root).children[0];
             let pill = tree.node(flow).children[0];
-            env.circulars.add(pill);
+            env.circulars.add_on_draw(pill);
         }
         let mut played_on = None;
         if let Some(date) = score.date {
@@ -331,7 +327,7 @@ impl ExpandedMiddle {
             played_on = Some((t, format!("Played on {}", date.format(env.config.prefer_24_hour))));
         }
 
-        ExpandedMiddle { root, score, with_flair, circle, score_counter, stats, star, icon_bg, started: false, circle_loaded: false, last_displayed: 0, played_on, star_applied: false }
+        ExpandedMiddle { root, score, with_flair, mod_flow: Some(mod_flow), circle, score_counter, stats, stats_rows: lower, star, icon_bg, started: false, circle_loaded: false, last_displayed: 0, played_on, star_applied: false }
     }
 
     /// `ExpandedPanelMiddleContent.LoadComplete`'s scheduled task, which runs after the children's update once the content is present: the
@@ -353,6 +349,9 @@ impl ExpandedMiddle {
         }
         // Fast mode jumps to the end too: final numbers and the rank at once, no count-up or reveal.
         if !self.with_flair || crate::fast_mode::is_on() {
+            // lazer: ExpandedPanelMiddleContent.cs LoadComplete schedules FinishTransforms
+            // after the grid measured its rows. The new counter sizes affect the next pass.
+            env.circulars.resume_next_frame(tree, self.stats_rows);
             self.finish(tree, env, now);
         }
     }
@@ -362,7 +361,11 @@ impl ExpandedMiddle {
         finish_tree(tree, self.root);
         self.circle.finish(tree);
         for s in self.stats.iter_mut() {
-            s.counters().finish(tree);
+            // framework: CompositeDrawable.Size resolves the counter's new text on
+            // demand, even before the grid measures its rows again next frame.
+            let counter = s.counters();
+            counter.finish(tree);
+            tree.settle_auto_size(counter.root);
         }
         self.score_counter.counter.finish(tree);
         // TotalScoreCounter.DisplayedCount: a tick sample plays when the count changes and the debounce rate (100 ms after the
@@ -377,6 +380,10 @@ impl ExpandedMiddle {
 
     /// `LoadComplete` of the circle and the scheduled task, then the per-frame values.
     pub fn update(&mut self, tree: &mut Tree, env: &mut Env, now: f64) {
+        if let Some(f) = self.mod_flow && tree.node(f).loaded() {
+            load_mod_display(tree, f, env.textures, &self.score.mods);
+            self.mod_flow = None;
+        }
         if !self.star_applied && is_updated(tree, self.star.root) {
             self.star_applied = true;
             self.star.set_current(tree, self.score.beatmap.stars, now);
@@ -392,6 +399,9 @@ impl ExpandedMiddle {
             self.circle_loaded = true;
             self.circle.load_complete(tree, now);
         }
+        for s in &mut self.stats {
+            s.update_late(tree);
+        }
         if !self.started && self.circle_loaded && tree.node(self.root).is_present() {
             self.start(tree, env, now);
         }
@@ -400,7 +410,6 @@ impl ExpandedMiddle {
         }
         self.score_counter.counter.update(tree, now);
         for s in self.stats.iter_mut() {
-            s.update_late(tree);
             s.counters().update(tree, now);
         }
     }
@@ -433,7 +442,7 @@ fn reset_star_display(tree: &mut Tree, circulars: &super::accuracy::Fixups, star
     let circular = tree.node(star.root).children[0];
     // its radius follows its size only while it is updated (the display registered it with the ungated list)
     circulars.forget_subtree(tree, circular);
-    circulars.add(circular);
+    circulars.add_on_draw(circular);
     let background = tree.node(circular).children[0];
     let grid = tree.node(circular).children[1];
     tree.set_colour(background, ColourInfo::WHITE);

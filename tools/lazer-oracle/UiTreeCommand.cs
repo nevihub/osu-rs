@@ -213,6 +213,8 @@ namespace LazerOracle
 
         /// <summary>--results-flair (results): the screen is shown as after a play (a Player is cached for it, as <c>ResultsScreen.player</c> resolves), so the score panel plays its flair (the accuracy circle and the 3 s roll of the counters) and the retry button exists.</summary>
         public static bool ResultsFlair;
+        /// Two local results and a stepped clock that waits for asynchronous guest textures.
+        public static bool ResultsPanels;
 
         /// <summary>--window-active-at ms (with --window-inactive): the window is active again from that time (ms after the screen is ready).</summary>
         public static double? WindowActiveAt;
@@ -294,6 +296,9 @@ namespace LazerOracle
 
         public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath, bool pixels = false, string renderer = "d3d11", string windowMode = "hidden", string? scriptPath = null, bool trace = false, string? importMaps = null)
         {
+            if (ResultsPanels && (target != "results" || pixels))
+                throw new ArgumentException("--results-panels requires ui-tree results without --pixels.");
+
             if (!SKINS.Contains(skin))
                 throw new ArgumentException($"ui-tree: unknown skin {skin}. Skins: {string.Join(", ", SKINS)}.");
 
@@ -1787,7 +1792,7 @@ namespace LazerOracle
                             MaxCombo = 321,
                             Rank = ScoreRank.A,
                             Date = FIXED_DATE,
-                            User = new osu.Game.Online.API.Requests.Responses.APIUser { Username = "oracle", Id = 2 },
+                            User = new osu.Game.Online.API.Requests.Responses.APIUser { Username = "oracle", Id = ResultsPanels ? 0 : 2 },
                             Statistics = new Dictionary<HitResult, int> { [HitResult.Great] = 300, [HitResult.Ok] = 12, [HitResult.Meh] = 3, [HitResult.Miss] = 2, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
                             MaximumStatistics = new Dictionary<HitResult, int> { [HitResult.Great] = 317, [HitResult.LargeTickHit] = 50, [HitResult.SliderTailHit] = 20 },
                         };
@@ -1837,7 +1842,7 @@ namespace LazerOracle
                             };
                         }
                         // SubmittingPlayer.CreateResults sets AllowRetry = true
-                        osu.Game.Screens.Ranking.SoloResultsScreen screen = Environment.GetEnvironmentVariable("ORACLE_RESULTS_SECOND") == "1"
+                        osu.Game.Screens.Ranking.SoloResultsScreen screen = ResultsPanels || Environment.GetEnvironmentVariable("ORACLE_RESULTS_SECOND") == "1"
                             ? new OracleResultsScreen(info, ResultsOracle.SecondScore(info)) { AllowRetry = ResultsFlair }
                             : new osu.Game.Screens.Ranking.SoloResultsScreen(info) { AllowRetry = ResultsFlair };
                         root = screen;
@@ -2151,12 +2156,30 @@ namespace LazerOracle
                     FreezeHost!.Frozen = freezeLoader.CurrentPlayer?.LoadState == LoadState.Loading;
             }
 
+            private long? resultsWaitStarted;
+
             protected override void UpdateAfterChildren()
             {
                 base.UpdateAfterChildren();
 
                 if (Failure != null || startHostTime == null)
                     return;
+
+                // Keep game time fixed while the framework completes an outstanding image request.
+                // A frozen frame still updates the real drawables, schedulers and load callbacks.
+                if (ResultsPanels && root != null && ResultsOracle.AwaitingImages(root))
+                {
+                    resultsWaitStarted ??= Environment.TickCount64;
+                    if (Environment.TickCount64 - resultsWaitStarted > 10000)
+                        throw new TimeoutException($"Results panel asset did not finish loading at {Clock.CurrentTime - startHostTime.Value} ms");
+                    FreezeHost!.Frozen = true;
+                    return;
+                }
+                if (ResultsPanels)
+                {
+                    resultsWaitStarted = null;
+                    FreezeHost!.Frozen = false;
+                }
 
                 if (TraceOn) pollProbes();
 

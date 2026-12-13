@@ -41,46 +41,43 @@ pub enum Delayed {
     Complete,
 }
 
-/// `DelayedLoadWrapper`: the content is loaded once the wrapper has been visible longer than `delay`; the load takes a frame.
+/// `DelayedLoadWrapper` with a cached local texture. The scheduler adds its content
+/// on the update after the visible time exceeds the threshold.
 pub struct DelayedLoad {
     pub wrapper: NodeId,
     delay: f64,
     time_visible: f64,
-    stage: u8,
-    last: Option<f64>,
+    complete: bool,
+    scheduled: bool,
 }
 
 impl DelayedLoad {
     pub fn new(tree: &mut Tree, parent: NodeId, type_name: &'static str, delay: f64) -> DelayedLoad {
         let wrapper = class(tree, parent, type_name);
         tree.set_relative_size_axes(wrapper, Axes::BOTH);
-        DelayedLoad { wrapper, delay, time_visible: 0.0, stage: 0, last: None }
+        DelayedLoad { wrapper, delay, time_visible: 0.0, complete: false, scheduled: false }
     }
 
     pub fn is_complete(&self) -> bool {
-        self.stage >= 2
+        self.complete
     }
 
-    /// One frame at `now`: `DelayedLoadWrapper.Update` adds the elapsed frame time while the wrapper is on screen.
-    pub fn update(&mut self, tree: &Tree, now: f64) -> Delayed {
-        let elapsed = self.last.map(|l| now - l).unwrap_or(0.0);
-        self.last = Some(now);
-        match self.stage {
-            0 => {
-                if tree.node(self.wrapper).loaded() {
-                    self.time_visible += elapsed;
-                    if self.time_visible > self.delay {
-                        self.stage = 1;
-                    }
-                }
-                Delayed::Waiting
-            }
-            1 => {
-                self.stage = 2;
-                Delayed::Complete
-            }
-            _ => Delayed::Waiting,
+    // framework: DelayedLoadWrapper.cs DelayedLoadWrapper.Update / EndDelayedLoad.
+    pub fn update(&mut self, tree: &mut Tree, elapsed: f64) -> Delayed {
+        if self.complete {
+            return Delayed::Waiting;
         }
+        if !self.scheduled {
+            // Time.Elapsed includes the frame that created the wrapper.
+            self.time_visible += elapsed;
+            self.scheduled = self.time_visible > self.delay;
+            return Delayed::Waiting;
+        }
+        // framework: ModelBackedDrawable.cs ModelBackedDrawable.finishLoad. Finish the
+        // hide before starting the common cover / avatar 1000 ms fade.
+        self.complete = true;
+        tree.apply_op(self.wrapper, Op::FadeInFromZero { duration: 1000.0, easing: Easing::OutQuint });
+        Delayed::Complete
     }
 }
 
@@ -108,7 +105,7 @@ pub fn difficulty_icon(tree: &mut Tree, parent: NodeId, circulars: &super::accur
     // `DifficultyIcon.load` adds `iconContainer` to its own children: it is loaded before the icon's first update (osu-ui: LoadState)
     tree.load_now(icon_container);
     let circle = class(tree, icon_container, "CircularContainer");
-    circulars.add(circle);
+    circulars.add_on_draw(circle);
     centre(tree, circle);
     tree.set_relative_size_axes(circle, Axes::BOTH);
     tree.set_masking(circle, true);
@@ -144,7 +141,7 @@ pub fn constrain_icon(tree: &mut Tree, container: NodeId) {
 ///
 /// lazer: ModIcon (`SpriteIcon` of `OsuIcon.Mod*`; the acronym text is shown only when the glyph file is missing); an expanded
 /// `ModDisplay` lays the icons out with a 5 px gap (`ExpansionMode.AlwaysExpanded`).
-pub fn mod_display(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, mods: &[String]) -> NodeId {
+pub fn mod_display(tree: &mut Tree, parent: NodeId) -> (NodeId, NodeId) {
     let root = class(tree, parent, "ModDisplay");
     anchor_origin(tree, root, Anchor::CENTRE_LEFT);
     tree.set_scale(root, v2(0.5, 0.5));
@@ -155,11 +152,15 @@ pub fn mod_display(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, 
     tree.set_auto_size_axes(f, Axes::BOTH);
     // `ModDisplay.updateExpansionMode(0)` -> `expand(0)`: SpacingTo(5, -10)
     tree.apply_op(f, Op::SpacingTo { spacing: v2(5.0, -10.0), duration: 0.0, easing: Easing::OutQuint });
+    (root, f)
+}
+
+/// lazer: ModDisplay.cs ModDisplay.LoadComplete binds Current, calling updateDisplay.
+pub fn load_mod_display(tree: &mut Tree, f: NodeId, textures: &ResultsTextures, mods: &[String]) {
     for acronym in mods.iter().rev() {
         let icon = mod_icon(tree, f, textures, acronym);
         tree.set_scale(icon, v2(0.6, 0.6));
     }
-    root
 }
 
 /// `new ModIcon(mod)`, loaded: the extended content (extender sprite and `ExtendedIconInformation` text) behind the

@@ -184,8 +184,7 @@ pub struct ResultsScore {
     pub date: Option<LocalDateTime>,
     /// `ScoreInfo.PP`
     pub pp: Option<f64>,
-    /// What the performance calculator returns for a score without `PP` (`PerformanceStatistic` asks the difficulty cache and the
-    /// calculator in the background and shows the result a few frames after it loaded); `None` shows no value.
+    /// Background calculator answer for a score without `PP`, applied on the first update when available.
     pub pp_calculated: Option<f64>,
     /// `ScoreInfo.Position` (the rank on the leaderboard, `#n` on a contracted panel)
     pub position: Option<i32>,

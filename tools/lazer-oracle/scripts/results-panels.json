@@ -1,0 +1,7 @@
+{
+    "schema": 1,
+    "events": [
+        {"t":1500,"type":"move","to":"ScorePanel","nth":1},
+        {"t":1500,"type":"click","button":"left"}
+    ]
+}

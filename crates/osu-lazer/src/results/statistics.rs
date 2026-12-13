@@ -11,15 +11,11 @@ use super::util::*;
 use crate::hud::util::colour_for_hit_result;
 use osu_ui::*;
 
-/// Frames between the performance statistic loading and the calculator's result being shown (LEAD: from the oracle's dump the value is
-/// in by 500 ms and not yet at 100 ms; the real delay is a thread-pool round trip).
-const PERFORMANCE_FRAMES: u32 = 2;
-
 /// What a statistic displays.
 enum Kind_ {
     Accuracy { counter: RollingCounter, value: f64 },
     Counter { counter: RollingCounter, count: i32, perfect: Option<(NodeId, bool)> },
-    Performance { counter: RollingCounter, performance: Option<i32>, pending: Option<(i32, f32, Option<&'static str>)>, frames: Option<u32> },
+    Performance { counter: RollingCounter, performance: Option<i32>, pending: Option<(i32, f32, Option<&'static str>)> },
 }
 
 pub struct StatisticDisplay {
@@ -129,7 +125,7 @@ impl StatisticDisplay {
         prepare_content(tree, counter.root);
         let content = counter.root;
         // setPerformanceValue: the value rounds away from zero; the beatmap's status, the mods and a fail dim it
-        let mut performance = score.pp.map(|pp| pp.round() as i32);
+        let performance = score.pp.map(|pp| pp.round() as i32);
         // lazer: osu.Game/Screens/Ranking/Expanded/Statistics/PerformanceStatistic.cs PerformanceStatistic.setPerformanceValue
         // (first matching reason wins; `ResultsScreenStrings.NoPPFor...`)
         let tip: Option<&'static str> = if !score.beatmap.grants_performance_points {
@@ -152,8 +148,7 @@ impl StatisticDisplay {
             // `Task.Run(... CalculateAsync ...)` then `Schedule(() => setPerformanceValue(...))`
             pending = Some((pp.round() as i32, alpha, tip));
         }
-        let _ = &mut performance;
-        StatisticDisplay { root, header, content, kind: Kind_::Performance { counter, performance, pending, frames: None } }
+        StatisticDisplay { root, header, content, kind: Kind_::Performance { counter, performance, pending } }
     }
 
     /// `Appear()` inside `BeginDelayedSequence(delay)` at `now`.
@@ -181,21 +176,17 @@ impl StatisticDisplay {
         }
     }
 
-    /// The calculator's result arrives a few frames after the statistic loaded.
+    /// lazer: PerformanceStatistic.cs load schedules the background answer on the drawable.
+    /// An already calculated answer is ready on its first update.
     pub fn update_late(&mut self, tree: &mut Tree) {
-        let root = self.root;
-        if let Kind_::Performance { performance, pending, frames, .. } = &mut self.kind
-            && let Some((value, alpha, tip)) = pending.filter(|_| tree.node(root).loaded())
+        if let Kind_::Performance { performance, pending, .. } = &mut self.kind
+            && tree.node(self.root).loaded()
+            && let Some((value, alpha, tip)) = pending.take()
         {
-            let n = frames.map_or(0, |n| n + 1);
-            *frames = Some(n);
-            if n >= PERFORMANCE_FRAMES {
-                *pending = None;
-                *performance = Some(value);
-                tree.set_alpha(root, alpha);
-                if let Some(t) = tip {
-                    tree.set_tooltip_text(root, t);
-                }
+            *performance = Some(value);
+            tree.set_alpha(self.root, alpha);
+            if let Some(t) = tip {
+                tree.set_tooltip_text(self.root, t);
             }
         }
     }

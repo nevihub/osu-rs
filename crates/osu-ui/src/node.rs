@@ -346,6 +346,7 @@ pub struct Node {
     /// `Loaded` once an update frame reaches it (alive, parent loaded and present). A subtree built with `Tree::new_detached` is
     /// `NotLoaded` until `Tree::load_now` or until it is attached to a loaded parent.
     pub load_state: LoadState,
+    pub(crate) defer_child_updates: bool,
     /// `PoolableDrawable`: the pool this node belongs to (`Tree::create_pool`), 0 for none. See `pool.rs`.
     pub pool: u32,
     /// `PoolableDrawable.IsInUse`
@@ -506,6 +507,7 @@ impl Node {
             remove_when_not_alive: true,
             ever_alive: false,
             load_state: LoadState::NotLoaded,
+            defer_child_updates: false,
             pool: 0,
             in_use: false,
             waiting_prepare: false,

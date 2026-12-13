@@ -77,6 +77,17 @@ impl TopContent {
 }
 
 impl MiddleContent {
+    fn update(&mut self, tree: &mut Tree, env: &mut Env, now: f64, stars: f64) {
+        match self {
+            Self::Expanded(m) => m.update(tree, env, now),
+            Self::Contracted(m) => {
+                m.avatar.update(tree, env);
+                m.cover.update(tree, env.circulars.elapsed());
+                m.icon_bg.set(tree, crate::song_select::theme::for_star_difficulty(stars));
+            }
+        }
+    }
+
     fn root(&self) -> NodeId {
         match self {
             MiddleContent::Expanded(m) => m.root,
@@ -106,6 +117,7 @@ pub struct ScorePanel {
     state: PanelState,
     top: Option<TopContent>,
     middle: Option<MiddleContent>,
+    fading: Vec<(f64, MiddleContent)>,
     cover: Cover,
     pub score_position: Option<i32>,
     loaded: bool,
@@ -207,6 +219,7 @@ impl ScorePanel {
             state: PanelState::Contracted,
             top: None,
             middle: None,
+            fading: Vec::new(),
             cover,
             score_position: position,
             loaded: false,
@@ -294,10 +307,16 @@ impl ScorePanel {
     fn update_state(&mut self, tree: &mut Tree, env: &mut Env, now: f64) {
         let first_load = self.top.is_none();
         // topLayerContent?.FadeOut(content_fade_duration).Expire()
-        for old in [self.top.take().map(|t| t.root()), self.middle.take().map(|m| m.root())].into_iter().flatten() {
-            env.circulars.forget_subtree(tree, old);
-            let s = tree.apply_op(old, Op::FadeOut { duration: CONTENT_FADE_DURATION, easing: Easing::None });
+        if let Some(top) = self.top.take() {
+            env.circulars.forget_subtree(tree, top.root());
+            let s = tree.apply_op(top.root(), Op::FadeOut { duration: CONTENT_FADE_DURATION, easing: Easing::None });
             tree.seq_append_op(s, Op::Expire { calculate_lifetime_start: false });
+        }
+        // lazer: ScorePanel.cs ScorePanel.updateState. FadeOut().Expire() leaves the old
+        // rolling counters and badges updating alongside the replacement until the fade ends.
+        if let Some(old) = self.middle.take() {
+            tree.apply_op(old.root(), Op::FadeOut { duration: CONTENT_FADE_DURATION, easing: Easing::None });
+            self.fading.push((now + CONTENT_FADE_DURATION, old));
         }
         let size;
         match self.state {
@@ -375,19 +394,23 @@ impl ScorePanel {
             }
         }
         if self.loaded {
-            self.cover.update(tree, now);
+            self.cover.update(tree, env.circulars.elapsed());
             if let Some(TopContent::Expanded(t)) = &mut self.top {
-                t.update(tree, env, now);
+                t.update(tree, env);
             }
-            match &mut self.middle {
-                Some(MiddleContent::Expanded(m)) => m.update(tree, env, now),
-                Some(MiddleContent::Contracted(m)) => {
-                    m.avatar.update(tree, env, now);
-                    m.cover.update(tree, now);
-                    // the icon's fill was coloured with the rating at build time on its first update; keep it on the current one
-                    m.icon_bg.set(tree, crate::song_select::theme::for_star_difficulty(self.score.beatmap.stars));
+            self.fading.retain_mut(|(until, content)| {
+                if now < *until {
+                    content.update(tree, env, now, self.score.beatmap.stars);
+                    true
+                } else {
+                    // Release layout callbacks before a new widget can reuse any of these ids.
+                    env.circulars.forget_subtree(tree, content.root());
+                    tree.remove(content.root());
+                    false
                 }
-                None => {}
+            });
+            if let Some(content) = &mut self.middle {
+                content.update(tree, env, now, self.score.beatmap.stars);
             }
         }
         click

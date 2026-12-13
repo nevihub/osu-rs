@@ -69,7 +69,7 @@ pub fn build(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &ResultsScor
         tree.set_relative_size_axes(inner, Axes::X);
         tree.set_spacing(inner, v2(15.0, 15.0));
         let circulars = env.circulars.clone();
-        graph = TimingGraph::new(tree, Rc::new(move |n| circulars.add(n)), inner, &timed, 150.0);
+        graph = TimingGraph::new(tree, Rc::new(move |n| circulars.add_on_draw(n)), inner, &timed, 150.0);
         simple_table(tree, inner, &timed);
         let content = item_container(tree, flow, "Accuracy Heatmap", false);
         heatmap = Some(super::heatmap::build(tree, content, score));
