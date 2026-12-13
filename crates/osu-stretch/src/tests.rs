@@ -779,3 +779,41 @@ fn switch_from_stretched_to_exact_does_not_jump_positions() {
         assert!(worst_h < 1.5, "rate {rate}: heard_position jumped by {worst_h} frames");
     }
 }
+
+#[test]
+fn heard_position_tracks_the_straight_line_across_rate_jumps() {
+    // Ramp input: value = frame / 4e6, so the output value reads the heard position.
+    struct Src { next: usize, total: usize }
+    let mut st = Stretcher::new(48_000, 1);
+    let hop = st.hop_frames();
+    let mut src = Src { next: 0, total: 48_000 * 30 };
+    let mut read = |buf: &mut [f32]| -> usize {
+        let n = buf.len();
+        for v in buf.iter_mut() {
+            *v = if src.next < src.total { src.next as f32 / 4.0e6 } else { 0.0 };
+            src.next += 1;
+        }
+        n
+    };
+    let mut out = vec![0.0f32; hop];
+    let ms_per_frame = 1000.0 / 48_000.0;
+    // (rate, hops): warm at 1.0, jump to 2.0, back down to 0.55, up to 1.85, back to 1.0
+    for &(rate, hops) in &[(1.0f64, 30usize), (2.0, 20), (0.55, 20), (1.85, 20), (1.0, 30), (0.5, 20)] {
+        st.set_rate(rate);
+        let mut worst_hs = 0.0f64;
+        let mut worst_out = 0.0f64;
+        for _h in 0..hops {
+            st.process(&mut read, &mut out);
+            let heard_ms = st.heard_position() * ms_per_frame;
+            let straight_ms = st.straight_position() * ms_per_frame;
+            let out_ms = out[hop - 1] as f64 * 4.0e6 * ms_per_frame;
+            let hs = heard_ms - straight_ms;
+            worst_hs = worst_hs.max(hs.abs());
+            worst_out = worst_out.max((out_ms - straight_ms).abs());
+        }
+        // The sustained sound stays on the straight line (sharp hits pass
+        // through exactly on it), across every jump including the first hop.
+        assert!(worst_hs < 0.1, "rate {rate}: heard wandered {worst_hs:.3} ms off the straight line");
+        assert!(worst_out < 0.1, "rate {rate}: output wandered {worst_out:.3} ms off the straight line");
+    }
+}

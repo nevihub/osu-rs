@@ -186,6 +186,7 @@ impl AudioEngine {
         let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch;
         let playing = ctrl.playing;
+        let old_rate = ctrl.rate;
 
         ctrl.push_cmd(Cmd::SetRate {
             epoch,
@@ -196,12 +197,15 @@ impl AudioEngine {
 
         ctrl.epoch = epoch;
         ctrl.rate = rate;
+        // Until the audio callback drains the command the music still plays at
+        // the old rate, so the snapshot readers extrapolate at the old rate;
+        // the callback then re-anchors at the new rate from the same position.
         self.shared.clock.ctrl_slot.write(ClockSnapshot {
             epoch,
             seek_epoch,
             anchor_map_ms: pos_ms,
             anchor_time_ns: now_ns,
-            effective_rate: if playing { rate } else { 0.0 },
+            effective_rate: if playing { old_rate } else { 0.0 },
             playing,
         });
         Ok(())

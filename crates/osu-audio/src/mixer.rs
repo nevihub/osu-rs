@@ -220,6 +220,11 @@ struct PendingTransport {
     playing: bool,
     rate: f64,
     reset_processor: bool,
+    /// The written music stream continues across this transition (only a rate
+    /// and/or speed-processor change while playing, with no seek/track/pause in
+    /// the same drain): the next frame to write is exactly where the previous
+    /// segment left off, so a restart starts there with no skip, repeat or click.
+    continuous: bool,
 }
 
 pub(crate) struct Mixer {
@@ -268,6 +273,23 @@ pub(crate) struct Mixer {
     pll_anchor_ms: f64,
     pll_anchor_ns: u64,
     pll_effective_rate: f64,
+    /// Ring of `(callback time ns, written raw ms)` samples, one per playing
+    /// callback, for the history-based heard-position estimate (see
+    /// `heard_raw_ms`): the music at the speakers now is the written position
+    /// one output latency ago, at whatever rates were in force then. 16 samples
+    /// cover ~50-160 ms of callbacks, more than any output latency.
+    hist: [(u64, f64); 16],
+    /// Index of the oldest sample in `hist`.
+    hist_start: usize,
+    /// Number of valid samples in `hist`.
+    hist_len: usize,
+    /// Pending clock-slope switches `(effective_from_ns, rate)`, ascending by
+    /// time. At a pure rate change the slope the player hears switches one
+    /// output latency after the change (the frames already in the device buffer
+    /// were written at the old rate), so the published clock line keeps the old
+    /// slope until then and switches at the queued time (see `process_slopes`).
+    slope_q: [(u64, f64); 8],
+    slope_len: usize,
     /// The music while lazer's fail animation runs (see [`crate::fail`]).
     fail: Option<FailTape>,
     /// A start (`true`) or stop (`false`) of the fail animation asked for in this callback's commands.
@@ -331,6 +353,11 @@ impl Mixer {
             pll_anchor_ms: 0.0,
             pll_anchor_ns: 0,
             pll_effective_rate: 0.0,
+            hist: [(0, 0.0); 16],
+            hist_start: 0,
+            hist_len: 0,
+            slope_q: [(0, 0.0); 8],
+            slope_len: 0,
             fail: None,
             fail_cmd: None,
         }
@@ -360,6 +387,113 @@ impl Mixer {
         // so pushing here never overflows and never drops an `Arc` on the sound thread.
         let res = self.garbage.push(item);
         debug_assert!(res.is_ok(), "garbage ring overflowed on audio thread");
+    }
+
+    /// Records the written position at `now_ns` (the next frame to write). Only
+    /// while playing with music and no fail tape: those are the samples the
+    /// heard-position estimate interpolates.
+    fn push_history(&mut self, now_ns: u64) {
+        if !(self.playing && self.music.is_some() && self.fail.is_none()) {
+            return;
+        }
+        let w = self.written_raw_ms();
+        if self.hist_len < self.hist.len() {
+            let i = (self.hist_start + self.hist_len) % self.hist.len();
+            self.hist[i] = (now_ns, w);
+            self.hist_len += 1;
+        } else {
+            self.hist[self.hist_start] = (now_ns, w);
+            self.hist_start = (self.hist_start + 1) % self.hist.len();
+        }
+    }
+
+    fn clear_history(&mut self) {
+        self.hist_start = 0;
+        self.hist_len = 0;
+    }
+
+    /// The `i`-th oldest history sample (chronological).
+    fn hist_at(&self, i: usize) -> (u64, f64) {
+        self.hist[(self.hist_start + i) % self.hist.len()]
+    }
+
+    /// Raw music position audible now: the written position one output latency
+    /// ago, interpolated from the history ring at the rates actually in force
+    /// then. Unlike `written - latency * rate`, this does not jump by
+    /// `latency * drate` at a rate change (the frames in flight were written at
+    /// the old rate), so the PLL sees no transient to absorb after a speed
+    /// change. Falls back to `written - latency * rate` until two samples exist.
+    fn heard_raw_ms(&self, now_ns: u64, latency_ms: f64) -> f64 {
+        let fallback = self.written_raw_ms() - latency_ms * self.rate;
+        if self.hist_len == 0 {
+            return fallback;
+        }
+        let target = now_ns as i128 - (latency_ms * 1_000_000.0) as i128;
+        let at = |i: usize| self.hist_at(i);
+        if self.hist_len == 1 {
+            let (t, w) = at(0);
+            return w - (t as i128 - target) as f64 * (self.rate / 1_000_000.0);
+        }
+        // Extrapolate before the oldest sample with the first segment's slope.
+        let (t0, w0) = at(0);
+        if target <= t0 as i128 {
+            let (t1, w1) = at(1);
+            let slope = if t1 > t0 { (w1 - w0) / (t1 - t0) as f64 } else { self.rate / 1_000_000.0 };
+            return w0 + (target - t0 as i128) as f64 * slope;
+        }
+        for i in 0..self.hist_len - 1 {
+            let (ta, wa) = at(i);
+            let (tb, wb) = at(i + 1);
+            if target <= tb as i128 {
+                if tb == ta {
+                    return wb;
+                }
+                let f = (target - ta as i128) as f64 / (tb - ta) as f64;
+                return wa + (wb - wa) * f;
+            }
+        }
+        // Past the newest sample (only when the latency is zero): extrapolate
+        // with the last segment's slope.
+        let n = self.hist_len;
+        let (ta, wa) = at(n - 2);
+        let (tb, wb) = at(n - 1);
+        let slope = if tb > ta { (wb - wa) / (tb - ta) as f64 } else { self.rate / 1_000_000.0 };
+        wb + (target - tb as i128) as f64 * slope
+    }
+
+    /// Queues a clock-slope switch to `rate` at `at_ns` (a rate change heard one
+    /// output latency later). Times stay ascending; a full queue replaces its
+    /// last entry (only reachable when mashing the speed keys faster than the
+    /// output latency, where the exact kink times no longer matter).
+    fn enqueue_slope(&mut self, at_ns: u64, rate: f64) {
+        let at_ns = if self.slope_len > 0 { at_ns.max(self.slope_q[self.slope_len - 1].0) } else { at_ns };
+        if self.slope_len < self.slope_q.len() {
+            self.slope_q[self.slope_len] = (at_ns, rate);
+            self.slope_len += 1;
+        } else {
+            let last = self.slope_q.len() - 1;
+            self.slope_q[last] = (at_ns, rate);
+        }
+    }
+
+    fn clear_slopes(&mut self) {
+        self.slope_len = 0;
+    }
+
+    /// Applies every queued slope switch due by `now_ns`: the anchor line is
+    /// handed off continuously at each switch time, then continues at the new
+    /// slope. Called before the PLL prediction each callback.
+    fn process_slopes(&mut self, now_ns: u64) {
+        while self.slope_len > 0 && self.slope_q[0].0 <= now_ns {
+            let (at_ns, rate) = self.slope_q[0];
+            self.slope_q.copy_within(1..self.slope_len, 0);
+            self.slope_len -= 1;
+            if at_ns > self.pll_anchor_ns {
+                self.pll_anchor_ms += (at_ns - self.pll_anchor_ns) as f64 / 1_000_000.0 * self.pll_effective_rate;
+                self.pll_anchor_ns = at_ns;
+            }
+            self.pll_effective_rate = rate;
+        }
     }
 
     /// Starts the voice; `false` when there was nothing to start (unknown or empty sample).
@@ -425,6 +559,7 @@ impl Mixer {
                         playing: false,
                         rate,
                         reset_processor: true,
+                        continuous: false,
                     });
                 }
                 Cmd::Play {
@@ -443,6 +578,8 @@ impl Mixer {
                         playing: true,
                         rate: prev_rate,
                         reset_processor: prev_reset,
+                        // A play carries its own position: the stream starts there, not where it left off.
+                        continuous: false,
                     });
                 }
                 Cmd::Pause { epoch, map_ms } => {
@@ -457,6 +594,7 @@ impl Mixer {
                         playing: false,
                         rate: prev_rate,
                         reset_processor: prev_reset,
+                        continuous: false,
                     });
                 }
                 Cmd::Seek {
@@ -475,6 +613,7 @@ impl Mixer {
                         playing: prev_playing,
                         rate: prev_rate,
                         reset_processor: true,
+                        continuous: false,
                     });
                 }
                 Cmd::SetRate {
@@ -486,6 +625,7 @@ impl Mixer {
                     let prev_playing = transport.as_ref().map_or(self.playing, |t| t.playing);
                     let prev_seek = transport.as_ref().map_or(self.seek_epoch, |t| t.seek_epoch);
                     let prev_reset = transport.as_ref().is_some_and(|t| t.reset_processor);
+                    let continuous = transport.as_ref().is_none_or(|t| t.continuous && !t.reset_processor);
                     transport = Some(PendingTransport {
                         epoch,
                         seek_epoch: prev_seek,
@@ -494,6 +634,7 @@ impl Mixer {
                         playing: prev_playing,
                         rate,
                         reset_processor: prev_reset,
+                        continuous,
                     });
                 }
                 Cmd::SetSpeedProcessor {
@@ -507,6 +648,7 @@ impl Mixer {
                     let prev_playing = transport.as_ref().map_or(self.playing, |t| t.playing);
                     let prev_seek = transport.as_ref().map_or(self.seek_epoch, |t| t.seek_epoch);
                     let prev_rate = transport.as_ref().map_or(self.rate, |t| t.rate);
+                    let continuous = transport.as_ref().is_none_or(|t| t.continuous && !t.reset_processor);
                     transport = Some(PendingTransport {
                         epoch,
                         seek_epoch: prev_seek,
@@ -515,6 +657,7 @@ impl Mixer {
                         playing: prev_playing,
                         rate: prev_rate,
                         reset_processor: true,
+                        continuous,
                     });
                 }
                 Cmd::FailStart => self.fail_cmd = Some(true),
@@ -564,6 +707,7 @@ impl Mixer {
                         playing,
                         rate,
                         reset_processor: true,
+                        continuous: false,
                     });
                 }
             }
@@ -611,6 +755,8 @@ impl Mixer {
             .record_callback(now_ns, frame_count as u32, latency_ms, expected_ns);
 
         // 1. Drain control commands and update playback timeline + PLL clock.
+        let had_fail = self.fail.is_some();
+        let written_before = if self.music.is_some() { self.written_raw_ms() } else { 0.0 };
         let transport = self.drain_commands(now_ns);
         // any transport change (play, pause, seek, a new rate or track) ends the fail animation
         if transport.is_some() {
@@ -618,25 +764,59 @@ impl Mixer {
         }
         if let Some(tr) = transport {
             let was_playing = self.playing;
+            let old_rate = self.rate;
             self.applied_epoch = tr.epoch;
             self.seek_epoch = tr.seek_epoch;
             self.playing = tr.playing;
             self.rate = tr.rate;
 
             // A pure speed change while playing keeps the stretcher's stream (no
-            // click, no clock jump); everything else starts a new stream.
+            // click, no clock jump); a pure speed change on a processor that
+            // cannot continue restarts exactly where the written stream left off
+            // (also no click, no skip or repeat in the heard music); everything
+            // else starts a new stream.
             let continuing = was_playing
                 && tr.playing
+                && tr.continuous
                 && !tr.reset_processor
+                && !had_fail
                 && self.music.is_some()
                 && self.speed_processor.keeps_stream_on_rate_change();
+            let continuous_restart = was_playing
+                && tr.playing
+                && tr.continuous
+                && self.music.is_some()
+                && !had_fail
+                && !continuing;
 
             if continuing {
+                // The music between the command and this callback was played at
+                // the old rate, so extrapolate the anchor at the old rate. The
+                // heard slope also stays at the old rate until the buffered
+                // frames drain (one latency), so queue the slope switch there.
                 let elapsed_ms = (now_ns as i128 - tr.at_time_ns as i128) as f64 / 1_000_000.0;
-                self.pll_anchor_ms = tr.map_ms + elapsed_ms * self.rate;
+                self.process_slopes(now_ns);
+                let heard_slope = self.pll_effective_rate;
+                self.pll_anchor_ms = tr.map_ms + elapsed_ms * old_rate;
                 self.pll_anchor_ns = now_ns;
-                self.pll_effective_rate = self.rate;
+                self.pll_effective_rate = heard_slope;
                 self.pll_initialized = true;
+                self.enqueue_slope(now_ns.saturating_add(latency.as_nanos() as u64), self.rate);
+                self.push_history(now_ns);
+            } else if continuous_restart {
+                let elapsed_ms = (now_ns as i128 - tr.at_time_ns as i128) as f64 / 1_000_000.0;
+                let audible_now_ms = tr.map_ms + elapsed_ms * old_rate;
+                self.process_slopes(now_ns);
+                let heard_slope = self.pll_effective_rate;
+                self.segment_start_ms = written_before;
+                self.segment_frames = 0;
+                self.pll_anchor_ms = audible_now_ms;
+                self.pll_anchor_ns = now_ns;
+                self.pll_effective_rate = heard_slope;
+                self.pll_initialized = true;
+                self.speed_processor.restart(self.segment_start_ms);
+                self.enqueue_slope(now_ns.saturating_add(latency.as_nanos() as u64), self.rate);
+                self.push_history(now_ns);
             } else if self.playing {
                 let elapsed_ms = (now_ns as i128 - tr.at_time_ns as i128) as f64 / 1_000_000.0;
                 let audible_now_ms = tr.map_ms + elapsed_ms * self.rate;
@@ -650,6 +830,9 @@ impl Mixer {
                 self.pll_effective_rate = self.rate;
                 self.pll_initialized = true;
                 self.speed_processor.restart(self.segment_start_ms);
+                self.clear_history();
+                self.clear_slopes();
+                self.push_history(now_ns);
             } else {
                 self.segment_start_ms = tr.map_ms - self.music_offset_ms;
                 self.segment_frames = 0;
@@ -658,10 +841,13 @@ impl Mixer {
                 self.pll_effective_rate = 0.0;
                 self.pll_initialized = false;
                 self.speed_processor.restart(self.segment_start_ms);
+                self.clear_history();
+                self.clear_slopes();
             }
         } else if self.playing && self.fail.is_none() {
-            let written_raw_ms = self.written_raw_ms();
-            let audio_ms = written_raw_ms - latency_ms * self.rate + self.music_offset_ms;
+            self.process_slopes(now_ns);
+            self.push_history(now_ns);
+            let audio_ms = self.heard_raw_ms(now_ns, latency_ms) + self.music_offset_ms;
 
             if !self.pll_initialized {
                 self.pll_anchor_ms = audio_ms;
@@ -678,18 +864,22 @@ impl Mixer {
                     // Severe forward catch-up (e.g., after OS suspend). Still monotonic.
                     self.pll_anchor_ms = audio_ms;
                     self.pll_effective_rate = self.rate;
+                    self.clear_slopes();
                 } else {
                     // Anchor exactly at `predicted_ms` for 0-discontinuity handoff,
-                    // and gently steer `effective_rate` to absorb `err`.
+                    // and gently steer `effective_rate` to absorb `err`. The base
+                    // is the line's current slope (a queued rate switch may still
+                    // be pending, with the heard slope still at the old rate).
                     self.pll_anchor_ms = predicted_ms;
                     let max_frac = if err.abs() > 20.0 {
                         PLL_LARGE_CORR_FRAC
                     } else {
                         PLL_MAX_CORR_FRAC
                     };
-                    let max_corr = max_frac * self.rate;
+                    let base = self.pll_effective_rate;
+                    let max_corr = max_frac * base;
                     let corr = (err / PLL_TAU_MS).clamp(-max_corr, max_corr);
-                    self.pll_effective_rate = (self.rate + corr).max(0.01 * self.rate);
+                    self.pll_effective_rate = (base + corr).max(0.01 * base);
                 }
             }
         }
@@ -709,6 +899,9 @@ impl Mixer {
                     self.pll_effective_rate = self.rate;
                     self.pll_initialized = true;
                     self.speed_processor.restart(self.segment_start_ms);
+                    self.clear_history();
+                    self.clear_slopes();
+                    self.push_history(now_ns);
                 }
             }
             _ => {}
@@ -726,16 +919,29 @@ impl Mixer {
         }
 
         // 2. Publish lock-free clock snapshot for all `Clock::now_ms()` readers.
+        // A queued slope switch inside the next callback interval cannot be
+        // represented by one line; publish the interval's average slope instead
+        // (exact at both ends, at most half the slope jump off in the middle).
+        let publish_rate = if self.playing {
+            let mut r = self.pll_effective_rate;
+            if expected_ns > 0 && self.slope_len > 0 {
+                let (switch_ns, switch_rate) = self.slope_q[0];
+                let end_ns = now_ns.saturating_add(expected_ns);
+                if switch_ns > now_ns && switch_ns < end_ns {
+                    let f = (switch_ns - now_ns) as f64 / expected_ns as f64;
+                    r = f * r + (1.0 - f) * switch_rate;
+                }
+            }
+            r
+        } else {
+            0.0
+        };
         self.clock.audio_slot.write(ClockSnapshot {
             epoch: self.applied_epoch,
             seek_epoch: self.seek_epoch,
             anchor_map_ms: self.pll_anchor_ms,
             anchor_time_ns: self.pll_anchor_ns,
-            effective_rate: if self.playing {
-                self.pll_effective_rate
-            } else {
-                0.0
-            },
+            effective_rate: publish_rate,
             playing: self.playing,
         });
 

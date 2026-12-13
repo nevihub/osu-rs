@@ -1554,3 +1554,361 @@
         );
         assert_eq!(engine.stats().device_name, "Default");
     }
+
+    // === speed-change measurements (practice speed keys, 200 changes) ===
+
+    /// Deterministic PRNG (xorshift32) so the measurement is repeatable.
+    struct XorShift(u32);
+    impl XorShift {
+        fn next(&mut self) -> u32 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            self.0 = x;
+            x
+        }
+        fn below(&mut self, n: u32) -> u32 {
+            self.next() % n
+        }
+    }
+
+    struct Seg {
+        rate: f64,
+        callbacks: u32,
+        pause_first: bool,
+    }
+
+    /// 200 seeded rate changes (0.50..=2.00 in 0.05 steps): some paused (rate
+    /// change while paused, then resume), some back-to-back (0 or 1 callbacks
+    /// between commands), the rest playing 5..=29 callbacks (50..290 ms).
+    fn speed_plan(seed: u32) -> Vec<Seg> {
+        let mut rng = XorShift(seed);
+        let mut segs = Vec::with_capacity(200);
+        for i in 0..200 {
+            let rate = 0.50 + 0.05 * f64::from(rng.below(31));
+            if i % 17 == 8 {
+                segs.push(Seg { rate, callbacks: 10, pause_first: true });
+            } else if i % 17 == 15 {
+                segs.push(Seg { rate, callbacks: rng.below(2), pause_first: false });
+            } else {
+                segs.push(Seg { rate, callbacks: 5 + rng.below(25), pause_first: false });
+            }
+        }
+        segs
+    }
+
+    // Measurement record: some fields are printed only (in the MEASURE line).
+    #[allow(dead_code)]
+    struct Measure {
+        worst_click: f32,
+        worst_click_at: String,
+        clicks_over: usize,
+        worst_overall: f32,
+        longest_silence: usize,
+        silence_gaps_10ms: usize,
+        final_drift: f64,
+        worst_settled_drift: f64,
+        worst_heard_drift: f64,
+        resume_step_max: f32,
+        pitch_err_max: f64,
+    }
+
+    /// Measurement state for one 200-change run on the fake device.
+    /// Ground truth: cumulative music ms = integral of rate over real time of
+    /// playing callbacks. That integral is the audible trajectory: a segment's
+    /// written stream starts latency ahead, so what is at the speakers at fake
+    /// time t is the integral at t.
+    struct Meter {
+        cum: f64,
+        truth: Vec<(u64, f64)>,
+        probes: Vec<(u64, f64)>,
+        prev: (f32, f32),
+        started: bool,
+        worst_overall: f32,
+        cur_click: f32,
+        silence: usize,
+        gaps: usize,
+        longest: usize,
+        heard_l: Vec<f32>,
+        sine: Vec<f32>,
+    }
+
+    impl Meter {
+        fn new() -> Self {
+            Self {
+                cum: 1000.0,
+                truth: Vec::new(),
+                probes: Vec::new(),
+                prev: (0.0, 0.0),
+                started: false,
+                worst_overall: 0.0,
+                cur_click: 0.0,
+                silence: 0,
+                gaps: 0,
+                longest: 0,
+                heard_l: Vec::new(),
+                sine: Vec::new(),
+            }
+        }
+
+        fn reset_counters(&mut self) {
+            self.worst_overall = 0.0;
+            self.silence = 0;
+            self.gaps = 0;
+            self.longest = 0;
+            self.sine.clear();
+        }
+
+        fn scan(&mut self, buf: &[f32], count_click: bool, is_sine: bool, count_silence: bool) {
+            for f in buf.as_chunks::<2>().0.iter() {
+                if self.started {
+                    let st = (f[0] - self.prev.0).abs().max((f[1] - self.prev.1).abs());
+                    self.worst_overall = self.worst_overall.max(st);
+                    if count_click {
+                        self.cur_click = self.cur_click.max(st);
+                    }
+                    if count_silence {
+                        if f[0].abs() < 1e-6 && f[1].abs() < 1e-6 {
+                            self.silence += 1;
+                            if self.silence == 480 {
+                                self.gaps += 1;
+                            }
+                            self.longest = self.longest.max(self.silence);
+                        } else {
+                            self.silence = 0;
+                        }
+                    }
+                }
+                self.started = true;
+                self.prev = (f[0], f[1]);
+                if is_sine {
+                    self.sine.push(f[0]);
+                }
+            }
+        }
+
+        /// `n` playing callbacks at `rate`; the first two count toward the click
+        /// window when `click_window`.
+        #[allow(clippy::too_many_arguments)] // test meter: one call site shape per segment kind
+        fn play(&mut self, dev: &mut FakeAudioDevice, buf: &mut [f32], clock: &Clock, n: u32, rate: f64, click_window: bool, is_ramp: bool, is_sine: bool) {
+            for cb in 0..n {
+                dev.step_into(buf);
+                self.cum += rate * 10.0;
+                let t = dev.time_ns();
+                self.truth.push((t, self.cum));
+                self.probes.push((t, clock.now_ms()));
+                if is_ramp {
+                    self.heard_l.extend(buf.as_chunks::<2>().0.iter().map(|f| f[0]));
+                }
+                self.scan(buf, click_window && cb < 2, is_sine, true);
+            }
+        }
+
+        /// Callbacks while paused: time passes, no music, not counted.
+        fn paused(&mut self, dev: &mut FakeAudioDevice, buf: &mut [f32], n: u32) {
+            for _ in 0..n {
+                dev.step_into(buf);
+                for f in buf.as_chunks::<2>().0.iter() {
+                    self.started = true;
+                    self.prev = (f[0], f[1]);
+                }
+            }
+        }
+
+        fn truth_at(&self, t_ns: u64) -> f64 {
+            if self.truth.is_empty() {
+                return 1000.0;
+            }
+            if t_ns <= self.truth[0].0 {
+                return self.truth[0].1;
+            }
+            for w in self.truth.windows(2) {
+                if t_ns <= w[1].0 {
+                    let (t0, c0) = w[0];
+                    let (t1, c1) = w[1];
+                    if t1 == t0 {
+                        return c1;
+                    }
+                    return c0 + (c1 - c0) * (t_ns - t0) as f64 / (t1 - t0) as f64;
+                }
+            }
+            self.truth.last().unwrap().1
+        }
+
+        /// clock - audible ground truth at the last probe. The truth integral is
+        /// the audible trajectory itself (the restart math already writes the
+        /// stream latency ahead), so no delay shift applies.
+        fn last_drift(&self) -> f64 {
+            let (t, clk) = *self.probes.last().unwrap();
+            clk - self.truth_at(t)
+        }
+    }
+
+    /// Runs one 200-change plan and measures clicks, gaps, drift and pitch.
+    /// Asserts nothing (measurement); regression tests assert on these numbers.
+    fn measure_speed_run(name: &str, mode: SpeedMode, music: Vec<u8>, is_ramp: bool, is_sine: bool, delay_ms: u64) -> Measure {
+        let plan = speed_plan(0x5eed_1234);
+        let (engine, mut dev) = AudioEngine::new_fake(
+            AudioConfig { speed_mode: mode, ..AudioConfig::default() },
+            fake_cfg(delay_ms),
+        );
+        engine.load_music(music).unwrap();
+        let clock = engine.clock();
+        engine.seek(1000.0);
+        engine.play();
+        let mut buf = vec![0.0f32; 960];
+        let mut m = Meter::new();
+        // Warm-up 300 ms at 1.0, not measured.
+        m.play(&mut dev, &mut buf, &clock, 30, 1.0, false, is_ramp, is_sine);
+        m.reset_counters();
+
+        let mut clicks: Vec<(usize, f32)> = Vec::new();
+        let mut resume_step_max = 0.0f32;
+        let mut pitch_err_max = 0.0f64;
+        let mut worst_settled = 0.0f64;
+        let mut worst_heard_drift = 0.0f64;
+
+        for (i, seg) in plan.iter().enumerate() {
+            if seg.pause_first {
+                engine.pause();
+                m.paused(&mut dev, &mut buf, 3);
+                engine.set_rate(seg.rate);
+                m.paused(&mut dev, &mut buf, 2);
+                let before = m.prev;
+                engine.play();
+                // First music frame after the silence: the resume step.
+                dev.step_into(&mut buf);
+                m.cum += seg.rate * 10.0;
+                let t = dev.time_ns();
+                m.truth.push((t, m.cum));
+                m.probes.push((t, clock.now_ms()));
+                if is_ramp {
+                    m.heard_l.extend(buf.as_chunks::<2>().0.iter().map(|f| f[0]));
+                }
+                if let Some(f) = buf.as_chunks::<2>().0.first() {
+                    let s = (f[0] - before.0).abs().max((f[1] - before.1).abs());
+                    resume_step_max = resume_step_max.max(s);
+                }
+                m.scan(&buf, false, is_sine, true);
+                m.play(&mut dev, &mut buf, &clock, seg.callbacks - 1, seg.rate, false, is_ramp, is_sine);
+                m.sine.clear();
+            } else {
+                m.cur_click = 0.0;
+                engine.set_rate(seg.rate);
+                m.play(&mut dev, &mut buf, &clock, seg.callbacks, seg.rate, true, is_ramp, is_sine);
+                clicks.push((i, m.cur_click));
+                if is_sine && seg.callbacks >= 15 {
+                    let tail_start = m.sine.len().saturating_sub(4800);
+                    let tail = &m.sine[tail_start..];
+                    if tail.len() >= 4800 {
+                        let hz = measure_hz(&tail.iter().flat_map(|&v| [v, v]).collect::<Vec<_>>(), 48_000);
+                        let expect = match mode {
+                            SpeedMode::PreservePitch => 440.0,
+                            SpeedMode::Resample => 440.0 * seg.rate,
+                            SpeedMode::PitchShifted(p) => 440.0 * f64::from(p) / 1000.0,
+                        };
+                        if expect > 0.0 {
+                            pitch_err_max = pitch_err_max.max((hz / expect - 1.0).abs());
+                        }
+                    }
+                }
+                m.sine.clear();
+            }
+            if !m.probes.is_empty() {
+                worst_settled = worst_settled.max(m.last_drift().abs());
+                if is_ramp && m.heard_l.len() > 720 {
+                    // The frame at the speakers now was written one output delay
+                    // (delay_ms * 48 frames) ago; its ramp value is the heard
+                    // music position. This is the drift the player experiences:
+                    // notes (judged on the clock) vs the music actually heard.
+                    let heard_ms = ramp_ms(m.heard_l[m.heard_l.len() - (delay_ms as usize * 48)]);
+                    let clk = m.probes.last().unwrap().1;
+                    worst_heard_drift = worst_heard_drift.max((clk - heard_ms).abs());
+                }
+            }
+        }
+        let final_rate = plan.last().unwrap().rate;
+        m.play(&mut dev, &mut buf, &clock, 30, final_rate, false, is_ramp, is_sine);
+        let final_drift = m.last_drift();
+        let (t_end, clk) = *m.probes.last().unwrap();
+        let mut ramp_final = f64::NAN;
+        if is_ramp && m.heard_l.len() > 720 {
+            ramp_final = ramp_ms(m.heard_l[m.heard_l.len() - (delay_ms as usize * 48)]);
+            worst_heard_drift = worst_heard_drift.max((clk - ramp_final).abs());
+        }
+        let _ = t_end;
+        let worst_click = clicks.iter().map(|c| c.1).fold(0.0f32, f32::max);
+        let worst_at = clicks
+            .iter()
+            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+            .map(|c| format!("change {} ({:.2}x)", c.0, plan[c.0].rate))
+            .unwrap_or_default();
+        let over = clicks.iter().filter(|c| c.1 > 0.1).count();
+        eprintln!(
+            "MEASURE {name}: clicks>0.1={over}/{} worst_click={worst_click:.4} ({worst_at}) worst_overall={:.4} \
+             longest_silence={} gaps10ms={} final_drift={final_drift:+.3}ms worst_settled_drift={worst_settled:.3}ms \
+             ramp_truth_final={ramp_final:.1} clock_final={clk:.1} worst_heard_drift={worst_heard_drift:.3}ms resume_step={resume_step_max:.4} pitch_err={pitch_err_max:.4}",
+            clicks.len(),
+            m.worst_overall,
+            m.longest,
+            m.gaps,
+        );
+        Measure {
+            worst_click,
+            worst_click_at: worst_at,
+            clicks_over: over,
+            worst_overall: m.worst_overall,
+            longest_silence: m.longest,
+            silence_gaps_10ms: m.gaps,
+            final_drift,
+            worst_settled_drift: worst_settled,
+            worst_heard_drift,
+            resume_step_max,
+            pitch_err_max,
+        }
+    }
+
+    /// 200 seeded practice-speed changes (0.5x-2.0x, incl. while paused and
+    /// back-to-back): no clicks, no gaps, pitch stable, and the clock tracks
+    /// the music actually heard to well under 1 ms at every segment end.
+    ///
+    /// Click threshold: the 440 Hz sine (amplitude 0.5, through the 0.8 track
+    /// gain = 0.4) moves at most 0.0230 per sample at 1x and 0.0460 at 2x in
+    /// resample mode (pitch follows speed). A single-sample step above 0.1
+    /// (-20 dBFS, >2x the fastest natural slope) is an audible click; the
+    /// stretcher's splices and a continuous written stream stay at the natural
+    /// slope. The ramp's natural step is ~1e-5, so 0.01 is already huge there.
+    /// Drift is clock vs heard music (the ramp frame at the speakers), which is
+    /// what judging compares notes against; the offset vs the pure rate
+    /// integral is the bounded, telescoping buffer-drain term and is printed
+    /// but not asserted.
+    #[test]
+    fn speed_changes_200_no_clicks_no_gaps_no_drift() {
+        let runs = [
+            measure_speed_run("preserve sine440@44.1k", SpeedMode::PreservePitch, sine_wav(44_100, 440.0, 60), false, true, 15),
+            measure_speed_run("preserve ramp44", SpeedMode::PreservePitch, ramp_wav(60), true, false, 15),
+            measure_speed_run("resample sine440@44.1k", SpeedMode::Resample, sine_wav(44_100, 440.0, 60), false, true, 15),
+            measure_speed_run("resample ramp44", SpeedMode::Resample, ramp_wav(60), true, false, 15),
+        ];
+        for (idx, m) in runs.iter().enumerate() {
+            assert_eq!(m.silence_gaps_10ms, 0, "run {idx}: silence gap while playing");
+            assert!(m.longest_silence <= 1, "run {idx}: silent run of {} frames", m.longest_silence);
+        }
+        // Sine runs (click + pitch): indices 0 and 2.
+        for &idx in &[0usize, 2] {
+            let m = &runs[idx];
+            assert!(m.worst_click < 0.1, "run {idx}: click step {} at {}", m.worst_click, m.worst_click_at);
+            assert!(m.pitch_err_max < 0.005, "run {idx}: pitch drifted {:.4}", m.pitch_err_max);
+        }
+        // Ramp runs (click on the near-silent slope + clock-vs-heard drift).
+        for &idx in &[1usize, 3] {
+            let m = &runs[idx];
+            assert!(m.worst_click < 0.01, "run {idx}: click step {} at {}", m.worst_click, m.worst_click_at);
+            assert!(
+                m.worst_heard_drift < 1.0,
+                "run {idx}: clock drifted {:.3} ms from the heard music after 200 changes",
+                m.worst_heard_drift
+            );
+        }
+    }
