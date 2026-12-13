@@ -46,3 +46,8 @@ threads-required = "num-cpus"
 [[profile.default.overrides]]
 filter = 'test(the_pause_loop_starts_and_stops_with_the_menu_overlays)'
 threads-required = "num-cpus"
+
+# Retry wall-clock/drift measurement: asserts Instant durations and clock drift over 50 retries.
+[[profile.default.overrides]]
+filter = 'test(retry_sync)'
+threads-required = "num-cpus"

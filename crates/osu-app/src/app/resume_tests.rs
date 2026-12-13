@@ -2,7 +2,7 @@ use super::*;
 use crate::timed::{Button, InputKind, TimedInput};
 use winit::event::MouseButton;
 
-fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
+pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
     let map = Arc::new(osu_core::load_playable(osu_text, &Mods::none()).unwrap());
     let pf = Playfield::new(Arc::clone(&map));
     let (audio, dev) = osu_audio::AudioEngine::new_fake(osu_audio::AudioConfig::default(), osu_audio::FakeDeviceConfig::default());

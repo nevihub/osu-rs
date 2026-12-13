@@ -2066,6 +2066,8 @@ mod pacing_impl;
 mod sensitivity;
 #[cfg(test)]
 mod resume_tests;
+#[cfg(test)]
+mod retry_sync_tests;
 mod stable_fail;
 mod new_play;
 pub(crate) use new_play::new_play;
