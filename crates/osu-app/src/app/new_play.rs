@@ -100,9 +100,9 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         music_ms / 1000.0,
         if defer_music { " (decoded beside the preview, installed when the play starts)" } else { "" }
     );
-    // The effects bus stays at 1: the hit sound volume (and lazer's effect volume for the combo break) is in each cue.
+    // The effects and gameplay gains stay live, including samples that are already playing.
     if !defer_music {
-        crate::track_fx::set_volumes(&audio, settings.master, settings.music);
+        crate::track_fx::set_volumes(&audio, &settings);
     }
     crate::say!(
         "volumes: master {:.2}, music {:.2}, hit sounds {:.2}, effects {:.2}, positional {:.2}, map's own hit sounds {}{}",
@@ -136,7 +136,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     }
     if !args.no_hitsounds {
         let started = Instant::now();
-        let plan = Arc::new(make_plan(&pf.map, args.skin.as_deref(), &settings, &loaded.osu_bytes, loaded.set_files.as_deref(), map_skin.as_deref().is_some_and(|m| m.classic))?);
+        let plan = Arc::new(make_plan(&pf.map, args.skin.as_deref(), &settings.unscaled_samples(), &loaded.osu_bytes, loaded.set_files.as_deref(), map_skin.as_deref().is_some_and(|m| m.classic))?);
         let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
         let (player, rep, reused) = SoundPlayer::load_cached(&audio, Arc::clone(&plan), &mut kit.samples, args.skin.as_deref())?;
         let st = &plan.stats;
@@ -298,7 +298,6 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         hold_mouse: None,
         hold_confirm: None,
         sounds,
-        hitsound_seen: crate::settings::hitsound_volume(),
         beats,
         sound_buf: Vec::with_capacity(64),
         blocked_buf: Vec::with_capacity(8),

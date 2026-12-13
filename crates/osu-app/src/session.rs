@@ -130,7 +130,7 @@ pub(crate) fn reset_engine(audio: &AudioEngine, settings: &AudioSettings) {
     if let Err(e) = audio.set_speed_mode(SpeedMode::PreservePitch) {
         crate::diag_warn!("audio: cannot set the pitch mode: {e}");
     }
-    crate::track_fx::set_volumes(audio, settings.master, settings.music);
+    crate::track_fx::set_volumes(audio, settings);
 }
 
 /// A file's content fingerprint: length + FNV-1a of its bytes (the scheme `beat_sounds::sample_cache_key` and

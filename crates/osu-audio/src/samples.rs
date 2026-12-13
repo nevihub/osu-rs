@@ -168,7 +168,7 @@ impl AudioEngine {
         self.shared.stats.hits.snapshot()
     }
 
-    /// Starts a looping sound (slider slide, spinner spin) at `volume`, `balance`
+    /// Starts an effect loop (pause music, menu fountain) at `volume`, `balance`
     /// and playback frequency `ratio` (1.0 is the file's own pitch; clamped to
     /// [`LOOP_MIN_RATIO`]..=[`LOOP_MAX_RATIO`]; the sound is resampled, so its pitch
     /// and speed change together). It begins at the sample's first frame with a 2 ms
@@ -177,17 +177,20 @@ impl AudioEngine {
     /// Returns `None` if all [`MAX_LOOPS`] loops are busy or `id` is not a loaded
     /// sample. A silent sample returns a handle and plays nothing. Never allocates,
     /// locks or waits.
-    pub fn start_loop(
-        &self,
-        id: SampleId,
-        volume: f32,
-        balance: f32,
-        ratio: f32,
-    ) -> Option<LoopHandle> {
+    pub fn start_loop(&self, id: SampleId, volume: f32, balance: f32, ratio: f32) -> Option<LoopHandle> {
+        self.start_loop_on(id, volume, balance, ratio, false)
+    }
+
+    /// A slider or spinner loop uses the gameplay gain, even when effects are muted.
+    pub fn start_hit_loop(&self, id: SampleId, volume: f32, balance: f32, ratio: f32) -> Option<LoopHandle> {
+        self.start_loop_on(id, volume, balance, ratio, true)
+    }
+
+    fn start_loop_on(&self, id: SampleId, volume: f32, balance: f32, ratio: f32, gameplay: bool) -> Option<LoopHandle> {
         if !sample_is_loaded(&self.shared.sample_ids, id) {
             return None;
         }
-        let (slot, generation) = self.shared.loops.start(id.0, volume, balance, ratio)?;
+        let (slot, generation) = self.shared.loops.start(id.0, volume, balance, ratio, gameplay)?;
         Some(LoopHandle { slot, generation })
     }
 
@@ -248,10 +251,15 @@ impl AudioEngine {
 
     /// Sets linear gain multipliers (`>= 0.0`) for master, music, and effects buses.
     pub fn set_volumes(&self, master: f32, music: f32, effects: f32) {
-        let clamp_vol = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
-        self.shared.volumes[0].store(clamp_vol(master).to_bits(), Ordering::Relaxed);
-        self.shared.volumes[1].store(clamp_vol(music).to_bits(), Ordering::Relaxed);
-        self.shared.volumes[2].store(clamp_vol(effects).to_bits(), Ordering::Relaxed);
+        self.set_mix_volumes(master, music, effects, effects);
+    }
+
+    /// lazer: DrawableRuleset.cs DrawableRuleset.load binds the gameplay mixer to HitsoundVolume.
+    /// Timed hit samples and hit loops use that gain, other samples use the effect gain.
+    pub fn set_mix_volumes(&self, master: f32, music: f32, effects: f32, hitsound: f32) {
+        for (slot, v) in self.shared.volumes.iter().zip([master, music, effects, hitsound]) {
+            slot.store(clean_volume(v).to_bits(), Ordering::Relaxed);
+        }
     }
 
     /// lazer: the `AudioFilter`s of `AudioManager.TrackMixer` (`MusicController`'s duck, `PlayerLoader`; `FailAnimationContainer`'s are

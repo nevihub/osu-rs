@@ -1279,9 +1279,9 @@ static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
 static SHOW_FPS: AtomicBool = AtomicBool::new(false);
 static FADE_PLAYFIELD: AtomicBool = AtomicBool::new(true);
 static PLAYFIELD_BORDER: AtomicU32 = AtomicU32::new(0);
-/// `FrameLimit` encoded via `FrameLimit::bits`: read every menu frame and on the frame-limit hotkey.
+/// `VolumeEffect` is also used to decide whether the music should duck.
 static SAMPLE_VOLUME: AtomicU32 = AtomicU32::new(0x3F80_0000);
-static HITSOUND_VOLUME: AtomicU32 = AtomicU32::new(0x3F19_999A);
+/// `FrameLimit` encoded via `FrameLimit::bits`: read every menu frame and on the frame-limit hotkey.
 static FRAME_LIMIT: AtomicU64 = AtomicU64::new(FRAME_LIMIT_UNLIMITED);
 /// The input modes the window owner reads every settle: high precision mouse, the Windows-key block, the confine
 /// mode (index) and the cursor sensitivity (f64 bits).
@@ -1352,14 +1352,7 @@ fn publish(s: &Settings) {
     CONFINE_MOUSE.store(u32::from(s.confine_mouse.min(2)), Ordering::Relaxed);
     SENSITIVITY.store(s.sensitivity.clamp(0.1, 10.0).to_bits(), Ordering::Relaxed);
     SAMPLE_VOLUME.store(s.sample.to_bits(), Ordering::Relaxed);
-    HITSOUND_VOLUME.store(s.hitsound.to_bits(), Ordering::Relaxed);
     online_switch().store(s.online_downloads, Ordering::Relaxed);
-}
-
-/// lazer's `HitsoundVolume` now (the play follows it live).
-pub fn hitsound_volume() -> f32 {
-    let _ = cell();
-    f32::from_bits(HITSOUND_VOLUME.load(Ordering::Relaxed))
 }
 
 /// lazer's `VolumeEffect` now (the gain of the engine's effects bus).

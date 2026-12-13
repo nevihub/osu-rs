@@ -114,6 +114,7 @@ fn callback_and_game_thread_triggers_never_allocate() {
     let mut loops = Vec::with_capacity(4);
     for i in 0..3_000u32 {
         let (_, g) = count(|| {
+            engine.set_mix_volumes(0.8, 0.6, 0.4, (i % 100) as f32 / 100.0);
             for k in 0..6 {
                 engine.play_sample_timed(hit, 0.7, (k as f32 - 3.0) / 3.0, osu_audio::HitStamps { input_qpc: 5, seen_qpc: 6 });
             }
@@ -132,7 +133,7 @@ fn callback_and_game_thread_triggers_never_allocate() {
                     engine.stop_loop(h);
                 }
                 loops.push(engine.start_loop(slide, 0.8, -0.3, 1.0).unwrap());
-                loops.push(engine.start_loop(slide, 0.6, 0.3, 1.2).unwrap());
+                loops.push(engine.start_hit_loop(slide, 0.6, 0.3, 1.2).unwrap());
             }
             for (j, h) in loops.iter().enumerate() {
                 engine.set_loop_ratio(*h, 1.0 + (i % 100) as f32 / 100.0 + j as f32 * 0.1);

@@ -26,12 +26,6 @@ impl App {
     /// Starts and stops the sounds the judge asked for.
     pub(super) fn play_sounds(&mut self) {
         let Some(p) = self.sounds.as_mut() else { return };
-        // lazer: DrawableRuleset binds the gameplay mixer's volume to `HitsoundVolume`: a change in play is heard at once
-        let live = crate::settings::hitsound_volume();
-        if live != self.hitsound_seen {
-            self.hitsound_seen = live;
-            p.set_hitsound(live);
-        }
         self.judge.take_sounds(&mut self.sound_buf);
         p.apply(&self.audio, &self.sound_buf);
         self.sound_buf.clear();

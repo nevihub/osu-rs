@@ -72,7 +72,6 @@ fn fixture() -> (Arc<osu_core::PlayableBeatmap>, Arc<SoundPlan>) {
         ],
         combo_break: None,
         positional: 0.0,
-        hitsound: 1.0,
         always_play_first_combo_break: false,
         spinner_frequency_modulate: false,
         stats: Default::default(),

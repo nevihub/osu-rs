@@ -10,7 +10,7 @@
 //!   notices the slot, starts playing it, and frees it again after the fade-out.
 
 use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::latency::HitStamps;
 use crate::mixer::SampleBuffer;
@@ -195,6 +195,7 @@ pub(crate) struct LoopSlot {
     /// Packed `(generation << 2) | state` so checking generation and changing state is one atomic op.
     pub state_gen: AtomicU64,
     pub sample: AtomicU32,
+    gameplay: AtomicBool,
     volume: AtomicU32,
     balance: AtomicU32,
     ratio: AtomicU32,
@@ -205,6 +206,7 @@ impl LoopSlot {
         Self {
             state_gen: AtomicU64::new(pack_state(0, SLOT_FREE)),
             sample: AtomicU32::new(0),
+            gameplay: AtomicBool::new(false),
             volume: AtomicU32::new(0),
             balance: AtomicU32::new(0),
             ratio: AtomicU32::new(1.0f32.to_bits()),
@@ -244,7 +246,7 @@ impl LoopBank {
     }
 
     /// Claims a free slot and publishes the loop. Returns `(slot, generation)`.
-    pub fn start(&self, sample: u32, volume: f32, balance: f32, ratio: f32) -> Option<(u8, u32)> {
+    pub fn start(&self, sample: u32, volume: f32, balance: f32, ratio: f32, gameplay: bool) -> Option<(u8, u32)> {
         for (i, s) in self.slots.iter().enumerate() {
             let cur = s.state_gen.load(Ordering::Acquire);
             let (generation, st) = unpack_state(cur);
@@ -259,6 +261,7 @@ impl LoopBank {
                     .is_ok()
             {
                 s.sample.store(sample, Ordering::Relaxed);
+                s.gameplay.store(gameplay, Ordering::Relaxed);
                 s.set_volume(volume);
                 s.set_balance(balance);
                 s.set_ratio(ratio);
@@ -294,6 +297,7 @@ impl LoopBank {
 /// What one loop did to its slot in the callback (kept private to the mixer).
 pub(crate) struct LoopPlayer {
     pub sample: crate::SampleId,
+    pub gameplay: bool,
     generation: u32,
     running: bool,
     stopping: bool,
@@ -316,6 +320,7 @@ impl LoopPlayer {
     pub fn new() -> Self {
         Self {
             sample: crate::SampleId(0),
+            gameplay: false,
             generation: 0,
             running: false,
             stopping: false,
@@ -350,6 +355,7 @@ impl LoopPlayer {
                     self.running = true;
                     self.stopping = false;
                     self.generation = generation;
+                    self.gameplay = slot.gameplay.load(Ordering::Relaxed);
                     self.pos = 0.0;
                     self.env = 0.0;
                     self.vol = slot.volume();
@@ -528,10 +534,10 @@ mod tests {
 
         let bank = Arc::new(LoopBank::new());
         // Occupy slots 1..MAX_LOOPS so slot 0 is always the slot being recycled.
-        let _pin0 = bank.start(0, 1.0, 0.0, 1.0).unwrap();
+        let _pin0 = bank.start(0, 1.0, 0.0, 1.0, false).unwrap();
         let mut pins = Vec::new();
         for _ in 1..MAX_LOOPS {
-            pins.push(bank.start(0, 1.0, 0.0, 1.0).unwrap());
+            pins.push(bank.start(0, 1.0, 0.0, 1.0, false).unwrap());
         }
         // Free slot 0 to begin.
         bank.stop(_pin0.0, _pin0.1);
@@ -555,7 +561,7 @@ mod tests {
         });
 
         for iter in 0..80_000u32 {
-            let (slot, g1) = bank.start(1, 1.0, 0.0, 1.0).expect("slot 0 must be free");
+            let (slot, g1) = bank.start(1, 1.0, 0.0, 1.0, false).expect("slot 0 must be free");
             assert_eq!(slot, 0);
             stale_gen.store(g1, Ordering::Release);
             // Give the stale stopper thread a chance to enter `stop(0, g1)`.
@@ -567,7 +573,7 @@ mod tests {
                 .store(pack_state(g1, SLOT_FREE), Ordering::Release);
 
             // Immediately reuse slot 0 for a brand-new loop `g2`.
-            let (slot2, g2) = bank.start(2, 1.0, 0.0, 1.0).expect("slot 0 must be free");
+            let (slot2, g2) = bank.start(2, 1.0, 0.0, 1.0, false).expect("slot 0 must be free");
             assert_eq!(slot2, 0);
             for _ in 0..8 {
                 std::hint::spin_loop();

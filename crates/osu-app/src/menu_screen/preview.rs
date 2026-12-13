@@ -41,7 +41,8 @@ impl MenuApp<'_, '_> {
     pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
         self.fps_cap = self.args.cap_after_settings(s.fps_cap()).filter(|c| *c > 0.0);
         if !self.args.mute {
-            self.preview.set_volumes(s.master, s.music);
+            self.preview.settings.update_volumes(s);
+            self.preview.apply_volumes();
         }
         if let Some(e) = &self.preview.engine {
             self.fountain_audio.load_for_skin(e, s.skin.as_deref());
@@ -67,15 +68,6 @@ impl MenuApp<'_, '_> {
     }
 }
 
-impl Preview {
-    pub(super) fn set_volumes(&mut self, master: f32, music: f32) {
-        self.settings.master = master;
-        self.settings.music = music;
-        self.apply_volumes();
-    }
-}
-
-/// A decode for the worker thread.
 pub(super) struct Job {
     pub(super) id: u64,
     pub(super) lib: Arc<Library>,
@@ -199,7 +191,7 @@ impl Preview {
         let f = self.factor();
         self.applied = f;
         if let Some(e) = &self.engine {
-            e.set_volumes(self.settings.master * f as f32, self.settings.music, crate::track_fx::effects_gain());
+            e.set_mix_volumes(self.settings.master * f as f32, self.settings.music, self.settings.effect, self.settings.hitsound);
         }
     }
 
@@ -219,7 +211,7 @@ impl Preview {
         let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume).with_hitsound(args.hitsound_volume);
         let settings = if args.mute { s.muted() } else { s };
         if let Some(e) = &engine {
-            crate::track_fx::set_volumes(e, settings.master, settings.music);
+            crate::track_fx::set_volumes(e, &settings);
         }
         let (jtx, jrx) = channel::<Job>();
         let (dtx, drx) = channel::<Done>();

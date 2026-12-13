@@ -74,7 +74,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     }
     let reader = loaded.set_files.as_deref();
     let map_skin = reader.and_then(|read| crate::legacy::beatmap::for_play(args.skin.as_deref(), &loaded.osu_bytes, &loaded.set_names, read));
-    let plan = Arc::new(make_plan(&map, args.skin.as_deref(), &settings, &loaded.osu_bytes, reader, map_skin.as_ref().is_some_and(|m| m.classic))?);
+    let plan = Arc::new(make_plan(&map, args.skin.as_deref(), &settings.unscaled_samples(), &loaded.osu_bytes, reader, map_skin.as_ref().is_some_and(|m| m.classic))?);
     let mut replay = match &args.replay {
         Some(p) => load_replay(p, &map)?,
         None => crate::autoplay::replay(&map),
@@ -97,7 +97,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         let bytes = std::fs::read(m).map_err(|e| format!("cannot read {}: {e}", m.display()))?;
         audio.load_music(bytes).map_err(|e| format!("the music cannot be played: {e}"))?;
     }
-    audio.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
+    audio.set_mix_volumes(settings.master, settings.music, settings.effect, settings.hitsound);
     audio.set_rate(rate);
     audio.set_speed_mode(args.extras.speed_mode(rate)).map_err(|e| format!("the speed mode was not set: {e}"))?;
     let (mut player, report) = SoundPlayer::load(&audio, Arc::clone(&plan))?;

@@ -196,6 +196,7 @@ fn add_pitched(bus: &mut [f32], sample: &SampleBuffer, mut pos: u64, step: u64, 
 
 struct Voice {
     id: SampleId,
+    gameplay: bool,
     /// Next frame to play, 32.32 fixed point (a whole number while `step` is `ONE_FRAME`: a plain copy; otherwise resampled).
     pos: u64,
     /// Frames to advance per output frame, 32.32 fixed point: the playback frequency ratio (`ONE_FRAME` is the file's own pitch).
@@ -223,8 +224,8 @@ pub(crate) struct Mixer {
     garbage: Producer<Garbage>,
     clock: Arc<ClockShared>,
     stats: Arc<StatsShared>,
-    /// `[master, music, effects]` stored as `f32::to_bits()`.
-    volumes: Arc<[AtomicU32; 3]>,
+    /// `[master, music, effects, hitsound]` stored as `f32::to_bits()`.
+    volumes: Arc<[AtomicU32; 4]>,
     /// The track bus's low-pass and high-pass filters and volume adjustment (see [`crate::filter`]).
     track_fx: Arc<TrackFx>,
     low_pass: [AudioFilter; FILTER_SLOTS],
@@ -277,7 +278,7 @@ impl Mixer {
         garbage: Producer<Garbage>,
         clock: Arc<ClockShared>,
         stats: Arc<StatsShared>,
-        volumes: Arc<[AtomicU32; 3]>,
+        volumes: Arc<[AtomicU32; 4]>,
         track_fx: Arc<TrackFx>,
         triggers: Arc<TriggerQueue>,
         loop_bank: Arc<LoopBank>,
@@ -373,6 +374,7 @@ impl Mixer {
         self.voice_seq += 1;
         let voice = Voice {
             id,
+            gameplay: t.gameplay,
             pos: 0,
             step: (f64::from(clean_ratio(t.ratio)) * ONE_FRAME as f64).round() as u64,
             gain_l: volume * pl,
@@ -381,27 +383,16 @@ impl Mixer {
         };
         // lazer: Sample.PlaybackConcurrency with BassFlags.SampleOverrideLongestPlaying: at its limit a sample's new play takes over the
         // copy that has played longest
-        let (playing, longest) = self.voices.iter().enumerate().filter(|(_, v)| v.id == id).fold((0usize, None::<(usize, u64)>), |(n, best), (i, v)| (n + 1, best.filter(|&(_, s)| s <= v.seq).or(Some((i, v.seq)))));
-        if playing >= concurrency
-            && let Some((i, _)) = longest
-        {
-            self.voices[i] = voice;
-            return true;
-        }
-        if self.voices.len() < self.voices.capacity() {
+        let mut playing = 0;
+        let longest = self.voices.iter().enumerate().filter(|(_, v)| v.id == id)
+            .inspect(|_| playing += 1).min_by_key(|(_, v)| v.seq);
+        if playing < concurrency && self.voices.len() < self.voices.capacity() {
             self.voices.push(voice);
-            return true;
-        }
-        // Full: replace the oldest voice of the same sample, else the oldest voice.
-        let oldest = |same: bool| {
-            self.voices
-                .iter()
-                .enumerate()
-                .filter(|(_, v)| !same || v.id == id)
-                .min_by_key(|(_, v)| v.seq)
-                .map(|(i, _)| i)
-        };
-        if let Some(i) = oldest(true).or_else(|| oldest(false)) {
+        } else {
+            // The sample limit and the global voice limit share the same victim.
+            // Only scan the other voices if no copy of this sample is playing.
+            let oldest = longest.or_else(|| self.voices.iter().enumerate().min_by_key(|(_, v)| v.seq));
+            let Some((i, _)) = oldest else { return false };
             self.voices[i] = voice;
         }
         true
@@ -778,7 +769,12 @@ impl Mixer {
         }
         // lazer: `OsuGameBase.global_track_volume_adjust`, a `Volume` adjustment of 0.8 on every track
         let music_gain = master * f32::from_bits(self.volumes[1].load(Ordering::Relaxed)) * self.track_fx.volume() * GLOBAL_TRACK_VOLUME_ADJUST;
-        let sfx_gain = master * f32::from_bits(self.volumes[2].load(Ordering::Relaxed));
+        // lazer: Skin.cs Skin.RecycleSamples keeps hits separate from Audio.Samples.
+        // Read once per callback so held slider loops and ringing tails follow both controls.
+        let [_, _, effects, hitsound] = &*self.volumes;
+        let effect_gain = master * f32::from_bits(effects.load(Ordering::Relaxed));
+        let hit_gain = master * f32::from_bits(hitsound.load(Ordering::Relaxed));
+        let sample_gain = |gameplay| if gameplay { hit_gain } else { effect_gain };
 
         let base_segment_frames = self.segment_frames;
         let render_music = self.playing && self.music.is_some();
@@ -837,7 +833,8 @@ impl Mixer {
                 for (i, v) in self.voices.iter_mut().enumerate() {
                     if let Some(sample) = &self.samples[v.id.slot()] {
                         let sample = &sample.buffer;
-                        let (gl, gr) = (v.gain_l * sfx_gain, v.gain_r * sfx_gain);
+                        let gain = sample_gain(v.gameplay);
+                        let (gl, gr) = (v.gain_l * gain, v.gain_r * gain);
                         if probe == i {
                             let tap = &mut self.probe_scratch[..n * 2];
                             tap.fill(0.0);
@@ -856,7 +853,8 @@ impl Mixer {
                 // nothing is watched (the usual case): no per-voice test
                 for v in self.voices.iter_mut() {
                     if let Some(sample) = &self.samples[v.id.slot()] {
-                        add_voice(v, &sample.buffer, bus, n, v.gain_l * sfx_gain, v.gain_r * sfx_gain);
+                        let gain = sample_gain(v.gameplay);
+                        add_voice(v, &sample.buffer, bus, n, v.gain_l * gain, v.gain_r * gain);
                     }
                 }
             }
@@ -866,7 +864,7 @@ impl Mixer {
                 let sample = self.samples[id.slot()].as_ref()
                     .filter(|sample| sample.id == id)
                     .map(|sample| sample.buffer.as_ref());
-                player.render_add(slot, sample, bus, n, sfx_gain, self.device_rate);
+                player.render_add(slot, sample, bus, n, sample_gain(player.gameplay), self.device_rate);
             }
 
             let dst = &mut out[done * channels..(done + n) * channels];

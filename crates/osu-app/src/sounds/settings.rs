@@ -151,6 +151,19 @@ impl AudioSettings {
         self
     }
 
+    /// Control gains live on the mixer. Only the per-object sample volume belongs in a
+    /// playback cue. The trace exporter uses the configured gains without an audio engine.
+    pub fn unscaled_samples(self) -> Self {
+        Self { hitsound: 1.0, effect: 1.0, ..self }
+    }
+
+    pub fn update_volumes(&mut self, s: &crate::settings::Settings) {
+        self.master = s.master;
+        self.music = s.music;
+        self.effect = s.sample;
+        self.hitsound = s.hitsound;
+    }
+
     pub fn muted(mut self) -> Self {
         self.master = 0.0;
         self

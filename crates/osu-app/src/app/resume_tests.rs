@@ -45,7 +45,6 @@ fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>) {
         hold_mouse: None,
         hold_confirm: None,
         sounds: None,
-        hitsound_seen: 1.0,
         beats: None,
         sound_buf: Vec::new(),
         blocked_buf: Vec::new(),

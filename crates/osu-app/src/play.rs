@@ -1007,7 +1007,6 @@ mod tests {
             objects: (0..3).map(|start| ObjectCues { hit: Span { start, len: 1 }, ..Default::default() }).collect(),
             combo_break: None,
             positional: 0.0,
-            hitsound: 1.0,
             always_play_first_combo_break: false,
             spinner_frequency_modulate: false,
             stats: Default::default(),

@@ -534,7 +534,6 @@ mod tests {
             objects: (0..3).map(|_| ObjectCues::default()).collect(),
             combo_break: Some(0),
             positional: 0.0,
-            hitsound: 1.0,
             always_play_first_combo_break: always_first,
             spinner_frequency_modulate: false,
             stats: PlanStats::default(),

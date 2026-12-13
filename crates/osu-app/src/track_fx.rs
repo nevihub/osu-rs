@@ -67,8 +67,10 @@ pub fn master_factor() -> f64 {
     with(|a, now| a.master_factor(now))
 }
 
-pub fn set_volumes(engine: &AudioEngine, master: f32, music: f32) {
-    engine.set_volumes(master * master_factor() as f32, music, effects_gain());
+/// lazer: OsuGame.updateActiveState adjusts master. HoldToConfirmOverlay.load
+/// adjusts Audio.Samples and Audio.Tracks, leaving the gameplay store alone.
+pub fn set_volumes(engine: &AudioEngine, s: &crate::sounds::AudioSettings) {
+    engine.set_mix_volumes(s.master * master_factor() as f32, s.music, s.effect * hold_volume() as f32, s.hitsound);
 }
 
 /// `music.DuckMomentarily(delay, parameters)`.
@@ -99,12 +101,6 @@ pub fn set_hold_progress(progress: Option<f64>) {
 /// The factor `HoldToConfirmOverlay` leaves for the samples (`1 - progress`).
 pub fn hold_volume() -> f64 {
     with(|a, _| a.hold_volume())
-}
-
-/// The gain of the engine's effects bus: lazer's samples volume (`VolumeEffect`) times the hold-to-confirm overlay's fade, which lazer applies
-/// to the samples as well as the track.
-pub fn effects_gain() -> f32 {
-    crate::settings::sample_volume() * hold_volume() as f32
 }
 
 /// The loader screen is gone and the play replaces it (`PlayerLoader.OnSuspending`): its adjustment and filters are removed.

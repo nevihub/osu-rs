@@ -221,8 +221,6 @@ pub(crate) struct App {
     hold_confirm: Option<f64>,
     /// The hit sounds (`None`: none in this run).
     sounds: Option<SoundPlayer>,
-    /// The `HitsoundVolume` the sounds were last scaled to.
-    hitsound_seen: f32,
     /// Nightcore's drum pattern and Target Practice's metronome
     beats: Option<crate::beat_sounds::BeatSounds>,
     sound_buf: Vec<TimedSound>,
@@ -742,7 +740,7 @@ impl App {
         self.tick_focus_pause();
         crate::track_fx::set_hold_progress(Some(f64::from(retry_hold_fade(&self.retry_hold, hold_now))).filter(|p| *p > 0.0));
         crate::track_fx::apply(&self.audio);
-        crate::track_fx::set_volumes(&self.audio, self.settings.master, self.settings.music);
+        crate::track_fx::set_volumes(&self.audio, &self.settings);
         // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
         self.drain_input();
         // The pen reports this frame's input took (the stats overlay's pen timing).
@@ -1882,17 +1880,16 @@ mod loader_atlas_tests;
 
 // hook (options/overlay): what the options panel changes while a play is up.
 impl App {
-    /// Gives the play the settings the options panel changed: offset, master and music volume, the frame-rate cap,
-    /// the cursor size and the high-precision mouse mode. (Effect volume, exclusive audio and the skin start
+    /// Gives the play the settings the options panel changed: offset, all four volumes, the frame-rate cap,
+    /// the cursor size and the high-precision mouse mode. (Exclusive audio and the skin start
     /// with the next play.) The mode syncs at once (`sync_raw_mode`); the sensitivity slider keeps following
     /// the retained setting as before (hidden greyed while high precision mouse is off).
     pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
         self.sync_raw_mode();
         self.offsets.fixed_ms = self.platform_offset_ms + s.offset_ms;
         if !self.args.mute {
-            self.settings.master = s.master;
-            self.settings.music = s.music;
-            crate::track_fx::set_volumes(&self.audio, self.settings.master, self.settings.music);
+            self.settings.update_volumes(s);
+            crate::track_fx::set_volumes(&self.audio, &self.settings);
         }
         self.args.fps_cap = self.args.cap_after_settings(s.fps_cap());
         self.mouse_buttons = !(self.args.no_mouse_buttons || s.disable_mouse_buttons);

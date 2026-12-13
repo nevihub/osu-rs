@@ -47,8 +47,6 @@ pub struct SoundPlayer {
     plan: Arc<SoundPlan>,
     ids: Vec<Option<SampleId>>,
     loops: Vec<(LoopKey, LoopHandle)>,
-    /// The live hitsound volume over the one the plan was built with.
-    scale: f32,
     pub stats: PlayStats,
 }
 
@@ -81,7 +79,7 @@ impl SoundPlayer {
             }
         }
         report.ms = started.elapsed().as_secs_f64() * 1000.0;
-        Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), scale: 1.0, stats: PlayStats::default() }, report))
+        Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), stats: PlayStats::default() }, report))
     }
 
     /// Like [`load`](Self::load) for an engine that lives for the whole run: the files of the user's skin stay loaded
@@ -128,22 +126,12 @@ impl SoundPlayer {
             }
         }
         report.ms = started.elapsed().as_secs_f64() * 1000.0;
-        Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), scale: 1.0, stats: PlayStats::default() }, report, reused))
+        Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), stats: PlayStats::default() }, report, reused))
     }
 
     fn sample(&self, cue: u32) -> Option<SampleId> {
         let file = self.plan.cues[cue as usize].file?;
         self.ids[file as usize]
-    }
-
-    /// lazer: `DrawableRuleset`'s `gameplayMixer.Volume.BindTo(HitsoundVolume)`: the hit sounds of the rest of the play follow the setting.
-    /// The combo break sound is not on that mixer.
-    pub fn set_hitsound(&mut self, live: f32) {
-        self.scale = if self.plan.hitsound > 0.0 { live.max(0.0) / self.plan.hitsound } else { 1.0 };
-    }
-
-    fn gain(&self, kind: CueKind) -> f32 {
-        if matches!(kind, CueKind::ComboBreak) { 1.0 } else { self.scale }
     }
 
     pub fn apply(&mut self, audio: &AudioEngine, events: &[TimedSound]) {
@@ -159,7 +147,13 @@ impl SoundPlayer {
                     let c = &self.plan.cues[cue as usize];
                     match self.sample(cue) {
                         Some(id) => {
-                            if audio.play_sample_timed(id, c.volume * self.gain(c.kind), c.balance, stamps) {
+                            // lazer: ComboEffects.cs plays a regular effect outside DrawableRuleset.Audio.
+                            let played = if matches!(c.kind, CueKind::ComboBreak) {
+                                audio.play_sample_with(id, c.volume, c.balance)
+                            } else {
+                                audio.play_sample_timed(id, c.volume, c.balance, stamps)
+                            };
+                            if played {
                                 self.stats.shots[c.kind.index()] += 1;
                             } else {
                                 self.stats.dropped += 1;
@@ -170,7 +164,7 @@ impl SoundPlayer {
                 }
                 SoundEvent::LoopStart { key, cue, volume, balance, ratio } => {
                     if let Some(id) = self.sample(cue) {
-                        match audio.start_loop(id, volume * self.scale, balance, ratio) {
+                        match audio.start_hit_loop(id, volume, balance, ratio) {
                             Some(h) => {
                                 self.stats.loops_started += 1;
                                 self.loops.push((key, h));
@@ -181,7 +175,7 @@ impl SoundPlayer {
                 }
                 SoundEvent::LoopSet { key, volume, balance, ratio } => {
                     if let Some((_, h)) = self.loops.iter().find(|(k, _)| *k == key) {
-                        audio.set_loop_volume(*h, volume * self.scale);
+                        audio.set_loop_volume(*h, volume);
                         audio.set_loop_balance(*h, balance);
                         audio.set_loop_ratio(*h, ratio);
                     }
@@ -235,7 +229,6 @@ mod tests {
             objects: Vec::new(),
             combo_break: None,
             positional: 0.0,
-            hitsound: 0.6,
             always_play_first_combo_break: false,
             spinner_frequency_modulate: false,
             stats: PlanStats::default(),
@@ -259,7 +252,6 @@ mod tests {
                 objects: Vec::new(),
                 combo_break: None,
                 positional: 0.0,
-                hitsound: 0.6,
                 always_play_first_combo_break: false,
                 spinner_frequency_modulate: false,
                 stats: PlanStats::default(),

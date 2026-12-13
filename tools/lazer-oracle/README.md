@@ -209,6 +209,8 @@ Use `--output DIR` for a scratch copy, `--verify` to compare without replacing a
 
 The `inactive-volume` command exercises `OsuGame.updateActiveState` with a manual clock through focus loss, regain and interruption. `gameplay-wheel` sends real key and scroll inputs through both the global Alt handler and the player's wheel handler. The script parks the pointer away from the meters. Both probes run silently without accessing the player's settings.
 
+`audio-gains` measures the track and sample stores in the headless game as master, music, effect and hitsound settings change. It loads the gameplay mixer of an empty osu!standard ruleset and lets the framework combine it with the hit sample store. The app tests send known sample values through the fake output device and compare the resulting channel gains at all nine combinations.
+
 When comparing a fresh pair with a saved settings panel, `--verify` allows differences in the initial focus events before the first mouse move and the random pitches of cursor taps and sidebar sounds. It still checks all scripted inputs, subsequent focus changes, sample names and levels, timestamps within the script, and every node of the panel. These allowances apply only to the comparison with a previous session.
 
 Run the following commands from the repository root with the built oracle on your path. The tests read the JSON exactly as written.
