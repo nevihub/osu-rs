@@ -19,23 +19,13 @@
 <p align="center">
   <a href="../../releases/latest"><strong>Download</strong></a> ·
   <a href="#what-you-get">Features</a> ·
+  <a href="#windows-gameplay-benchmark">Benchmark</a> ·
   <a href="#install">Install</a> ·
   <a href="#how-we-know-it-matches-lazer">How it matches lazer</a> ·
   <a href="#building">Build from source</a>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
-    <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
-    <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-    <img alt="Latency and stability of osu-rs, osu! stable and osu!lazer: delay to screen, audio latency, worst 1% frame time, memory, CPU" src="docs/bench/bench-light.svg" width="100%">
-  </picture>
-</p>
-
-> **Beta.** osu-rs is beta software: expect bugs and missing pieces, and keep backups of anything you care about.
->
-> **The benchmark numbers on this page are not reliable yet.** They come from a few runs on one PC, not a controlled test, and may not match what you see.
+> **Beta.** Expect bugs and missing pieces. Keep backups of anything you care about.
 
 osu-rs plays osu!standard maps with lazer's rules and lazer's look, and adds tools for practice. It needs no osu! account and sends nothing to osu! servers.
 
@@ -64,12 +54,32 @@ It is an unofficial client, made to sit next to osu!. You keep playing ranked in
 
 - **Lazer, one to one.** The screens, HUD, mods, scoring, pp and star rating are ported from lazer's source and checked against lazer's own output. See [how we know](#how-we-know-it-matches-lazer).
 - **Practice tools during a play.** Change speed with `[` `]`, seek with `←` `→`, loop a section with `I` `O` `P`, and change AR and CS with the arrow and page keys, all without leaving the map.
-- **Fast.** The worst 1 % of frames take 0.69 ms where lazer takes 2.30 ms, and a play uses 305 MB of memory where lazer uses 842 MB. With exclusive audio, a key press reaches the hit sound in 3.9 ms.
 - **Your maps and skins.** osu-rs reads your lazer library and skins in place, finds osu! stable's Songs folder, and imports `.osz` and `.osk` files you drop on the window.
 - **No lazer needed.** Without lazer installed, the first start downloads ppy's public resource packages once from nuget.org (about 120 MB) and checks their SHA-256.
 - **Open.** MIT licensed. The checking tool and every test are in this repo.
 
-**These numbers are not reliable.** They come from beta runs on one PC, not a controlled test. A fair rerun on a quiet PC, with a script you can run yourself, comes before 1.0.
+## Windows gameplay benchmark
+
+With a 1,000 FPS cap on one Windows 11 PC, average FPS ranged from **995.3 to 996.9** for osu-rs and **914.3 to 937.3** for osu!lazer. These are frame submissions to Windows. The monitor refreshed at 280 Hz.
+
+We alternated which client ran first in each round. Each run measured 60 seconds of muted autoplay on *Gaster Blaster* at 1920×1080. The table shows the median of each client's eight runs.
+
+| During gameplay | osu-rs | osu!lazer |
+| --- | ---: | ---: |
+| Average FPS | 996.0 | 926.7 |
+| Gap between submissions (99th percentile) | 1.74 ms | 2.25 ms |
+| Average memory in use (process working set) | 193.2 MiB | 896.2 MiB |
+| Average CPU use (100% = one core) | 55.0% | 175.4% |
+
+In a typical osu-rs run, 99% of frame submissions came within 1.74 ms of the previous one. The test didn't measure how long it took a keypress to appear on screen or produce a hitsound.
+
+**Limits of the comparison**
+
+- Both clients requested fullscreen. osu-rs got exclusive fullscreen, while Windows composited every lazer run.
+- osu-rs opened the map directly with the Argon skin. Lazer went through its menus, and the test didn't verify its skin. This can affect memory use.
+- The clients handled muting differently, and the measured sections of the map could differ by a few seconds.
+
+Tested December 12, 2026 on a Ryzen 5 5600X and GeForce RTX 2060 with PresentMon 2.6.1, [osu-rs `f7a70b0`](https://github.com/nevihub/osu-rs/commit/f7a70b01cdcecf8283837384f525b1f8c88181ce) and osu!lazer 2026.1204.0-tachyon. [Run the same benchmark](tools/bench/README.md#muted-1080p-comparison-at-a-1000-fps-cap).
 
 ## Install
 
