@@ -108,6 +108,10 @@ Tested December 12–13, 2026 on Windows 11 with a Ryzen 5 5600X, GeForce RTX 20
 
 The [earlier fullscreen runs](docs/bench/windows-exclusive-1000.json) used different presentation modes. osu-rs got exclusive fullscreen while Windows composited lazer. We kept those results separate.
 
+## macOS gameplay
+
+On an Apple M4 in a 960 × 540 window, two 30-second muted plays at the 1,000 FPS cap averaged 949 and 973 frame starts per second. These are in-app timings from a 60 Hz desktop. See the [Mac timer comparison and remaining stalls](tools/bench/macos/README.md#gameplay-timer-on-apple-m4) and the [Linux benchmark instructions](tools/bench/linux/README.md).
+
 ## Install
 
 Choose the file for your system on the [Releases page](../../releases). Available platforms vary by release. For Apple Silicon, you can also build a bundle locally with `python3 tools/make-pack.py out/pack-macos --zip out/osu-rs-macos.zip` after setting up Rust as described below.

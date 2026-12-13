@@ -10,6 +10,41 @@ use winit::event_loop::ControlFlow;
 /// cap its p99 frame interval was worse and its CPU no lower on this machine.)
 const SPIN: Duration = Duration::from_micros(300);
 
+fn spin_margin(cap: f64) -> Duration {
+    // macOS delivers key events through the event loop. At a 1 ms budget
+    // let it handle events during the final 300 us as well.
+    if cfg!(target_os = "macos") && cap >= 1000.0 { Duration::ZERO } else { SPIN }
+}
+
+/// On macOS winit uses a CFRunLoopTimer. Its wakeups can land several frames
+/// late at 1000 fps. A strict one-shot on the main queue wakes the same loop
+/// closer to the deadline. Keep WaitUntil as a fallback and let winit handle
+/// input until the frame is due. No callback owns application state.
+#[cfg(target_os = "macos")]
+fn wake_at(deadline: Instant) {
+    use dispatch2::{DispatchObject, DispatchQueue, DispatchRetained, DispatchSource, DispatchTime};
+    extern "C" fn wake(_: *mut std::ffi::c_void) {}
+    thread_local! {
+        static TIMER: DispatchRetained<DispatchSource> = {
+            let flags = dispatch2::dispatch_source_timer_flags_t::DISPATCH_TIMER_STRICT;
+            // SAFETY: libdispatch's static timer type requires a zero handle and
+            // a timer flag mask. The main queue and handler live for the process.
+            let source = unsafe {
+                DispatchSource::new(std::ptr::addr_of!(dispatch2::_dispatch_source_type_timer).cast_mut(),
+                                    0, flags.0 as usize, Some(DispatchQueue::main()))
+            };
+            source.set_event_handler_f(wake);
+            source.activate();
+            source
+        };
+    }
+    TIMER.with(|timer| {
+        if let Ok(start) = DispatchTime::try_from(deadline.saturating_duration_since(Instant::now())) {
+            timer.set_timer(start, u64::MAX, 0);
+        }
+    });
+}
+
 impl App {
     /// The window cannot be seen (the window owner tracks it, see [`crate::pacing::Visibility`]).
     pub(crate) fn set_occluded(&mut self, occluded: bool) {
@@ -22,33 +57,23 @@ impl App {
 
     /// Decides when the next frame is drawn. The event thread never sleeps inside a handler: with a frame-rate
     /// cap it waits in the event loop (`WaitUntil`, which any event cuts short) until just before the frame is
-    /// due, spins the last 0.3 ms (taking in input the whole time) and then asks for the redraw. Occluded,
+    /// due, spins up to 0.3 ms (taking in input the whole time) and then asks for the redraw. Occluded,
     /// nothing is drawn: a slow tick keeps the update running (judging by audio time) and the redraw is ready
     /// at once when the window is uncovered again.
     pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.drain_input();
-        let Some(w) = self.window.clone() else { return };
-        if self.occluded {
-            let now = Instant::now();
-            if now < self.occluded_tick {
-                el.set_control_flow(ControlFlow::WaitUntil(self.occluded_tick));
-                return;
-            }
-            self.occluded_tick = now + crate::pacing::OCCLUDED_TICK;
-            el.set_control_flow(ControlFlow::WaitUntil(self.occluded_tick));
-            w.request_redraw();
+        if crate::pacing::occluded_wait(el, &self.window, &mut self.occluded_tick, self.occluded) {
             return;
         }
-        if self.args.fps_cap.is_some_and(|c| c > 0.0) {
+        let Some(w) = self.window.clone() else { return };
+        if let Some(cap) = self.args.fps_cap.filter(|c| *c > 0.0) {
             let now = Instant::now();
-            // macOS delivers key events through this same loop. At a 1 ms budget
-            // let it handle events during the final 300 us as well.
-            let spin = if cfg!(target_os = "macos") && self.args.fps_cap.is_some_and(|fps| fps >= 1000.0) {
-                Duration::ZERO
-            } else {
-                SPIN
-            };
+            let spin = spin_margin(cap);
             if self.next_frame > now + spin {
+                #[cfg(target_os = "macos")]
+                if spin.is_zero() {
+                    wake_at(self.next_frame);
+                }
                 el.set_control_flow(ControlFlow::WaitUntil(self.next_frame - spin));
                 return;
             }
@@ -76,4 +101,12 @@ impl App {
             self.fountain_audio.apply(&self.audio, &sounds);
         }
     }
+}
+
+#[test]
+fn high_cap_waits_in_the_macos_event_loop() {
+    assert_eq!(spin_margin(480.0), SPIN);
+    let margin = if cfg!(target_os = "macos") { Duration::ZERO } else { SPIN };
+    assert_eq!(spin_margin(1000.0), margin);
+    assert_eq!(spin_margin(2000.0), margin);
 }

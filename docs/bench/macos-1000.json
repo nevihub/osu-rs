@@ -1,0 +1,172 @@
+{
+  "date": "2026-12-13",
+  "host": "Apple M4 Mac mini, 16 GiB, macOS 26.7.3 (25G342)",
+  "rustc": "1.100.1",
+  "build": "RUSTFLAGS='' OSU_RS_VERSION=2026.1213.1-beta cargo build --locked --release -p osu-app --bin osu-app",
+  "versions": {
+    "A": {
+      "source": "ba8bc5ae8c561a8ab315bdb61e82afcdc32c5900",
+      "timer": "winit WaitUntil",
+      "sha256": "4d8c03f287f0b21756a0bf46d670ef94e42325e982dcf5ca20e49052a1e59d0e"
+    },
+    "B": {
+      "source": "A plus the macOS changes to crates/osu-app/Cargo.toml, Cargo.lock and crates/osu-app/src/app/pacing_impl.rs in this commit",
+      "pacing_impl_git_blob": "4a3597fbf5b4188e58209bcd8f3f596d18d05320",
+      "timer": "winit WaitUntil and a strict one-shot dispatch timer",
+      "sha256": "576936f1b64a1b3e827176c648f1a82315f0cb242691845adf7e0fd846f2d72c"
+    }
+  },
+  "command": "python3 -BI tools/bench/macos/run_macos_bench.py --exe \"$build\" --display-mode windowed --size 960x540 --runs 1 --seconds 30 --out \"$out\" --startup-timeout 24",
+  "cap_fps": 1000,
+  "notes": [
+    "Muted autoplay with the same packaged map, including lead-in. Each run had isolated settings and fresh data.",
+    "fps = 1000 * frame_interval.count / wall_ms. The intervals measure frame starts in the app. Present returns are CPU timestamps. No display or input latency measurements.",
+    "longest_return_gaps_by_largest_phase assigns each of the 64 longest gaps to its largest measured phase. Multiple factors may contribute."
+  ],
+  "map": {
+    "title": "Soleily - Renatus [Hard]",
+    "difficulty": "Hard",
+    "set_id": 241526,
+    "md5": "cb52bcebcc680909f0c81257e2222540"
+  },
+  "display": {
+    "width": 960,
+    "height": 540,
+    "mode": "Windowed",
+    "fullscreen_requested": false,
+    "covers_monitor": false,
+    "monitor_width": 1920,
+    "monitor_height": 1080,
+    "monitor_refresh_hz": 60
+  },
+  "graphics": {
+    "adapter": "Apple M4",
+    "backend": "Metal",
+    "driver": "",
+    "present_mode": "Immediate"
+  },
+  "runs": [
+    {
+      "version": "A",
+      "wall_ms": 30001.324,
+      "frame_interval": {
+        "count": 19717,
+        "avg_ms": 1.52,
+        "p50_ms": 0.831,
+        "p95_ms": 5.119,
+        "p99_ms": 6.655,
+        "p99_9_ms": 7.935,
+        "max_ms": 25.16
+      },
+      "fps": 657.2,
+      "frame_work_p99_ms": 0.639,
+      "present_return_p99_ms": 6.911,
+      "cpu_pct_one_core": 61.88,
+      "memory_peak_mib": {
+        "working_set": 247.6,
+        "phys_footprint": 410
+      },
+      "underruns": 0,
+      "intervals_over": {
+        "8_3_ms": 18,
+        "16_7_ms": 6,
+        "33_ms": 0
+      },
+      "longest_return_gaps_by_largest_phase": {
+        "acquire_us": 16,
+        "outside_frame_us": 48
+      }
+    },
+    {
+      "version": "B",
+      "wall_ms": 30000.872,
+      "frame_interval": {
+        "count": 29190,
+        "avg_ms": 1.027,
+        "p50_ms": 1.023,
+        "p95_ms": 1.023,
+        "p99_ms": 2.303,
+        "p99_9_ms": 5.375,
+        "max_ms": 22.001
+      },
+      "fps": 973,
+      "frame_work_p99_ms": 0.335,
+      "present_return_p99_ms": 2.303,
+      "cpu_pct_one_core": 42.92,
+      "memory_peak_mib": {
+        "working_set": 246.1,
+        "phys_footprint": 410
+      },
+      "underruns": 0,
+      "intervals_over": {
+        "8_3_ms": 13,
+        "16_7_ms": 7,
+        "33_ms": 0
+      },
+      "longest_return_gaps_by_largest_phase": {
+        "acquire_us": 64
+      }
+    },
+    {
+      "version": "B",
+      "wall_ms": 30000.657,
+      "frame_interval": {
+        "count": 28461,
+        "avg_ms": 1.053,
+        "p50_ms": 1.023,
+        "p95_ms": 1.087,
+        "p99_ms": 3.455,
+        "p99_9_ms": 9.215,
+        "max_ms": 27.338
+      },
+      "fps": 948.7,
+      "frame_work_p99_ms": 0.399,
+      "present_return_p99_ms": 3.583,
+      "cpu_pct_one_core": 38.87,
+      "memory_peak_mib": {
+        "working_set": 253.6,
+        "phys_footprint": 443.6
+      },
+      "underruns": 0,
+      "intervals_over": {
+        "8_3_ms": 38,
+        "16_7_ms": 9,
+        "33_ms": 0
+      },
+      "longest_return_gaps_by_largest_phase": {
+        "acquire_us": 64
+      }
+    },
+    {
+      "version": "A",
+      "wall_ms": 30006.107,
+      "frame_interval": {
+        "count": 19539,
+        "avg_ms": 1.534,
+        "p50_ms": 0.799,
+        "p95_ms": 5.119,
+        "p99_ms": 6.655,
+        "p99_9_ms": 7.935,
+        "max_ms": 22.302
+      },
+      "fps": 651.2,
+      "frame_work_p99_ms": 0.607,
+      "present_return_p99_ms": 6.911,
+      "cpu_pct_one_core": 60.28,
+      "memory_peak_mib": {
+        "working_set": 252.5,
+        "phys_footprint": 438.4
+      },
+      "underruns": 0,
+      "intervals_over": {
+        "8_3_ms": 15,
+        "16_7_ms": 8,
+        "33_ms": 0
+      },
+      "longest_return_gaps_by_largest_phase": {
+        "acquire_us": 14,
+        "outside_frame_us": 50
+      }
+    }
+  ]
+}

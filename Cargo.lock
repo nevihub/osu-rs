@@ -1758,6 +1758,7 @@ dependencies = [
 name = "osu-app"
 version = "0.1.0"
 dependencies = [
+ "dispatch2",
  "image",
  "libc",
  "osu-audio",
