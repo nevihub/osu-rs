@@ -26,10 +26,11 @@ class PublicPair(unittest.TestCase):
                 svg = (Path(out) / name).read_text(encoding="utf-8")
                 self.assertEqual(svg, (DOCS / name).read_text(encoding="utf-8"))
                 labels = list(ET.fromstring(svg).itertext())
-                for value in ("2.21", "1.70", "207.1", "884.9", "57.2", "172.0"):
+                for value in ("8.81", "8.90", "1.69", "1.52", "2.08", "1.98",
+                              "2.42", "2.41", "194.4", "882.5", "55.5", "170.0"):
                     self.assertIn(value, labels)
-                self.assertNotIn("980.6 FPS", labels)
-                self.assertNotIn("962.9 FPS", labels)
+                self.assertNotIn("999.5 FPS", labels)
+                self.assertNotIn("973.6 FPS", labels)
                 self.assertNotIn("latency", svg.lower())
                 self.assertNotIn("osu! stable", svg)
 
@@ -54,13 +55,14 @@ class PublicPair(unittest.TestCase):
         d = self.data
         sc = dict(id=d["scenario"], clients=list(d["modes"]), complete=True, rounds_requested=d["rounds"],
                   seconds=d["seconds"], map_search=d["map_search"], cap="1000", window_mode="borderless", runs=[])
-        for rnd, client, fps, gap, mem, cpu in d["runs"]:
+        for rnd, client, fps, p99, p99_9, worst, p2d, mem, cpu in d["runs"]:
             mode = d["modes"][client]
             sc["runs"].append(dict(round=rnd, client=client, foreground_at_end=True, pid=42, measured_pid=42,
                                    resolution=dict(window=[1920, 1080], desktop=[1920, 1080]),
                                    setup=dict(refresh_hz=280, exe="private"), present_mode=mode,
                                    present_modes_in_window={mode: 100}, frames_in_window=100, avg_fps=fps,
-                                   present_interval_ms=dict(p99=gap),
+                                   present_interval_ms=dict(p99=p99, p99_9=p99_9, worst_0_1pct_mean=worst),
+                                   present_to_display_ms=dict(p99=p2d),
                                    memory_cpu=dict(working_set_mb_avg=mem, cpu_percent_of_one_core_avg=cpu)))
         self.assertEqual(paired_chart.extract(sc, d["date"], d["source_sha256"]), d)
         for change in ({"foreground_at_end": False}, {"measured_pid": 23}, {"present_mode": "other"},

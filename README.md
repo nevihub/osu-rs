@@ -30,7 +30,7 @@
     <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
     <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-    <img alt="Windows borderless gameplay responsiveness at 1080p with a 1,000 FPS cap (lower is better). osu-rs used 57.2% CPU and 207.1 MiB RAM vs osu!lazer's 172.0% CPU and 884.9 MiB RAM; P99 frame submission interval was 2.21 ms vs 1.70 ms." src="docs/bench/bench-light.svg" width="100%">
+    <img alt="Windows borderless gameplay responsiveness at 1080p with a 1,000 FPS cap (lower is better). osu-rs used 55.5% CPU and 194.4 MiB RAM vs osu!lazer's 170.0% CPU and 882.5 MiB RAM; P99 present-to-display was 8.81 ms vs 8.90 ms, P99 frame interval 1.69 ms vs 1.52 ms, P99.9 2.08 ms vs 1.98 ms, worst 0.1% mean 2.42 ms vs 2.41 ms." src="docs/bench/bench-light.svg" width="100%">
   </picture>
 </p>
 
@@ -88,17 +88,20 @@ Use the suggested `--loop` with the same difficulty in your library, as in the s
 
 ## Windows gameplay benchmark
 
-In all eight rounds, **osu-rs used ~3× less CPU and ~4.3× less memory** than osu!lazer, while **osu!lazer had a tighter 99th-percentile frame submission interval** (`1.70 ms` vs `2.21 ms`). Both clients already ran near the 1,000 FPS cap (`980.6` vs `962.9`), so the chart focuses on responsiveness and resource use rather than raw FPS. PresentMon recorded the same Windows presentation mode (`Composed: Flip`) for both clients in all 16 runs.
+In all eight rounds, **osu-rs used ~3.1× less CPU and ~4.5× less memory** than osu!lazer, had slightly lower **P99 present-to-display time** (`8.81 ms` vs `8.90 ms`), and matched lazer's worst 0.1% tail frame gaps (`2.42 ms` vs `2.41 ms`, zero late frames in both). **osu!lazer had a slightly tighter P99 submission interval** (`1.52 ms` vs `1.69 ms`). Both clients already ran near the 1,000 FPS cap (`999.5` vs `973.6`), so the chart focuses on responsiveness and resource use rather than raw FPS. PresentMon recorded the same Windows presentation mode (`Composed: Flip`) for both clients in all 16 runs.
 
 We ran muted autoplay on *Gaster Blaster* at 1920×1080 borderless with a 1,000 FPS cap, alternating which client went first. Each run lasted 60 seconds. The table shows the median of each client's eight runs (lower is better). The monitor refreshed at 280 Hz.
 
 | During gameplay (lower is better) | osu-rs | osu!lazer |
 | --- | ---: | ---: |
-| Frame submission interval (P99) | 2.21 ms | 1.70 ms |
-| CPU consumption (% of one logical core) | 57.2% | 172.0% |
-| Memory consumption (working set) | 207.1 MiB | 884.9 MiB |
+| Present → display (P99) | 8.81 ms | 8.90 ms |
+| Frame submission interval (P99) | 1.69 ms | 1.52 ms |
+| Tail frame interval (P99.9) | 2.08 ms | 1.98 ms |
+| Worst 0.1% frame gap (mean) | 2.42 ms | 2.41 ms |
+| CPU consumption (% of one logical core) | 55.5% | 170.0% |
+| Memory consumption (working set) | 194.4 MiB | 882.5 MiB |
 
-In a typical run, 99% of frames arrived within 2.21 ms of the previous submission for osu-rs and 1.70 ms for lazer. The remaining 1% took longer. The test didn't measure how long it took a keypress to appear on screen or produce a hitsound.
+In a typical run, 99.9% of frames arrived within 2.08 ms of the previous submission for osu-rs and 1.98 ms for lazer, with zero late frames (> 1.5 refreshes) on either client. The test didn't measure how long it took a keypress to appear on screen or produce a hitsound.
 
 **Limits of the comparison**
 
@@ -106,7 +109,7 @@ In a typical run, 99% of frames arrived within 2.21 ms of the previous submissio
 - osu-rs opened the map directly with the Argon skin. Lazer went through its menus, and the test didn't verify its skin. This can affect memory use.
 - The clients handled muting differently, and the measured sections of the map could differ by a few seconds.
 
-Tested December 12–13, 2026 on Windows 11 with a Ryzen 5 5600X, GeForce RTX 2060, PresentMon 2.6.1, [osu-rs build revision](https://github.com/nevihub/osu-rs/commit/f7a70b01cdcecf8283837384f525b1f8c88181ce), [benchmark harness](https://github.com/nevihub/osu-rs/commit/1caf166134917c8f93a18e0b603f83690569fa5f) and osu!lazer 2026.1204.0-tachyon. [All 16 runs](docs/bench/windows-1000.json) · [Run the same benchmark](tools/bench/README.md#match-the-presentation-path).
+Tested December 13, 2026 on Windows 11 with a Ryzen 5 5600X, GeForce RTX 2060, PresentMon 2.6.1, [osu-rs build revision](https://github.com/nevihub/osu-rs/commit/4e4c0c19d74b0f3e6045420389f5c1a40b7d12c2), [benchmark harness](https://github.com/nevihub/osu-rs/commit/1caf166134917c8f93a18e0b603f83690569fa5f) and osu!lazer 2026.1204.0-tachyon. [All 16 runs](docs/bench/windows-1000.json) · [Run the same benchmark](tools/bench/README.md#match-the-presentation-path).
 
 The [earlier fullscreen runs](docs/bench/windows-exclusive-1000.json) used different presentation modes. osu-rs got exclusive fullscreen while Windows composited lazer. We kept those results separate.
 
