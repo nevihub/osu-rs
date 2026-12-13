@@ -22,6 +22,7 @@ mod mods;
 mod path;
 mod samples;
 mod stacking;
+pub mod storyboard_start;
 mod timing;
 mod vec2;
 

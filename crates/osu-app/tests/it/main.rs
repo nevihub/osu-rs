@@ -61,6 +61,7 @@ mod resume_input;
 mod skin_sounds;
 mod sound_oracle_skin;
 mod skip_click;
+mod storyboard_lead_in;
 mod spinner_display;
 mod stable_classic;
 mod stable_main_menu;

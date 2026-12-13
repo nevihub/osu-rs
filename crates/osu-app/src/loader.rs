@@ -76,6 +76,19 @@ pub struct Loaded {
 /// See [`Loaded::set_files`].
 pub type SetFiles = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
 
+/// Adds the set's own storyboard file to the difficulty's storyboard start.
+/// lazer: WorkingBeatmapCache.cs `GetStoryboard` decodes the difficulty and then `getMainStoryboardFilename`'s `.osb` with one
+/// decoder; `Storyboard.EarliestEventTime` feeds `MasterGameplayClockContainer.findEarliestStartTime`. This is the same whether
+/// the player shows storyboards or not: the clock reads the loaded storyboard, not the setting.
+/// A missing or unreadable `.osb` leaves the start the `.osu` alone gave (lazer logs it and uses the difficulty's storyboard).
+fn add_set_storyboard(map: &mut PlayableBeatmap, osu: &[u8], set_names: &[String], read: &dyn Fn(&str) -> Option<Vec<u8>>) {
+    let m = &map.metadata;
+    let want = osu_core::storyboard_start::main_storyboard_file_name(&m.artist, &m.title, &m.creator, &m.audio_file).to_lowercase();
+    let Some(name) = set_names.iter().find(|n| n.to_lowercase() == want) else { return };
+    let Some(osb) = read(name) else { return };
+    map.metadata.storyboard_start = osu_core::storyboard_start::earliest_event_time(osu, Some(&osb));
+}
+
 /// This client's own songs folder (unpacked `.osz` sets): `%APPDATA%\osu-rs\songs`; `OSU_RS_SONGS` names another one (tests and trials).
 pub fn songs_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("OSU_RS_SONGS") {
@@ -373,7 +386,7 @@ fn folder_set(dir: &std::path::Path) -> Result<(Option<SetFiles>, Vec<String>), 
 pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
     if let Some(p) = &args.osu {
         let bytes = std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-        let map = load_playable(&bytes, &args.mods).map_err(|e| format!("cannot load map: {e}"))?;
+        let mut map = load_playable(&bytes, &args.mods).map_err(|e| format!("cannot load map: {e}"))?;
         if with_audio {
             return Err("--osu has no audio; use it with --png or --png-dir".into());
         }
@@ -381,6 +394,9 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
             Some(dir) => folder_set(dir)?,
             None => (None, Vec::new()),
         };
+        if let Some(read) = &set_files {
+            add_set_storyboard(&mut map, &bytes, &set_names, read);
+        }
         return Ok(Some(Loaded { map, osu_bytes: bytes, title: "file".into(), audio: None, set_files, set_names, creator: String::new(), difficulty: String::new(), set_id: None, background: None }));
     }
     let mut lib = open_library(args)?;
@@ -405,7 +421,7 @@ pub fn load_difficulty_with_osu<L: std::ops::Deref<Target = Library> + 'static>(
         Some(bytes) => bytes,
         None => lib.read_osu(r).map_err(|e| e.to_string())?,
     };
-    let map = load_playable(&bytes, &args.mods).map_err(|e| format!("cannot load map: {e}"))?;
+    let mut map = load_playable(&bytes, &args.mods).map_err(|e| format!("cannot load map: {e}"))?;
     let (set, d) = lib.difficulty(r).ok_or("bad library id")?;
     let title = format!("{} - {} [{}]", set.artist, set.title, d.name);
     // lazer: WorkingBeatmapCache.cs BeatmapManagerWorkingBeatmap.GetBeatmapTrack returns null for an empty
@@ -436,6 +452,7 @@ pub fn load_difficulty_with_osu<L: std::ops::Deref<Target = Library> + 'static>(
     let (difficulty, online_id) = (d.name.clone(), set.online_id);
     let background = if d.background_file.is_empty() { None } else { lib.read_file(set_id, &d.background_file).ok() };
     let set_names = lib.file_names(set_id).unwrap_or_default();
+    add_set_storyboard(&mut map, &bytes, &set_names, &|name| lib.read_file(set_id, name).ok());
     let set_files: SetFiles = Box::new(move |name| lib.read_file(set_id, name).ok());
     Ok(Loaded { map, osu_bytes: bytes, title, audio, set_files: Some(set_files), set_names, creator, difficulty, set_id: online_id, background })
 }
@@ -443,6 +460,23 @@ pub fn load_difficulty_with_osu<L: std::ops::Deref<Target = Library> + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sets_main_osb_is_found_by_its_stable_name_without_case() {
+        let osu = include_bytes!("../../../reference/maps/long_hard.osu");
+        let mut map = load_playable(osu, &osu_core::Mods::default()).unwrap();
+        let m = &map.metadata;
+        let name = osu_core::storyboard_start::main_storyboard_file_name(&m.artist, &m.title, &m.creator, &m.audio_file);
+        let osb = b"[Events]\nSprite,Foreground,Centre,\"b.png\",0,0\n F,0,-4500,-4000,0,1\n".to_vec();
+        let names = vec!["audio.mp3".to_string(), name.to_uppercase()];
+        add_set_storyboard(&mut map, osu, &names, &|n| (n == names[1]).then(|| osb.clone()));
+        assert_eq!(map.metadata.storyboard_start, Some(-4500.0));
+        // no such file: the difficulty's own events stay
+        let mut map = load_playable(osu, &osu_core::Mods::default()).unwrap();
+        let before = map.metadata.storyboard_start;
+        add_set_storyboard(&mut map, osu, &["audio.mp3".to_string()], &|_| Some(osb.clone()));
+        assert_eq!(map.metadata.storyboard_start, before);
+    }
 
     /// A one-set library whose difficulties name no usable audio file
     /// (`virtual`, empty, a file the set does not have, and a file that is empty).

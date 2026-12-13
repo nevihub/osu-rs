@@ -136,12 +136,26 @@ pub const MINIMUM_SKIP_MS: f64 = 1000.0;
 /// lazer: `DrawableOsuRuleset.GameplayStartTime` (`first.StartTime - max(2000, first.TimePreempt)`) and
 /// `MasterGameplayClockContainer.Skip`; lazer has no break skip (only the intro, and the outro with a storyboard).
 pub fn skip_target(first: Option<(f64, f64)>, now: f64) -> Option<f64> {
+    skip_target_from(first, now, 0.0)
+}
+
+/// [`skip_target`] for a play whose clock starts at `clock_start` (`MasterGameplayClockContainer.StartTime`, earlier than 0 for a
+/// lead-in or a storyboard that begins before the music). lazer: `MasterGameplayClockContainer.Skip` always aims at
+/// `GameplayStartTime - MINIMUM_SKIP_TIME`, never at the storyboard's start; only the double skip exception below
+/// (`StartTime < -10000`, the clock still before 0, a target past 6000) goes to 0 first.
+pub fn skip_target_from(first: Option<(f64, f64)>, now: f64, clock_start: f64) -> Option<f64> {
     let (start, preempt) = first?;
     let gameplay_start = start - preempt.max(2000.0);
-    let target = gameplay_start - MINIMUM_SKIP_MS;
+    let mut target = gameplay_start - MINIMUM_SKIP_MS;
     // lazer: `if (CurrentTime > GameplayStartTime - MINIMUM_SKIP_TIME) return;` and the overlay's `inSkipPeriod` is
     // `progress > 0`, so standing exactly on the target offers nothing.
-    (now < target).then_some(target)
+    if now >= target {
+        return None;
+    }
+    if clock_start < -10_000.0 && now < 0.0 && target > 6000.0 {
+        target = 0.0;
+    }
+    Some(target)
 }
 
 /// Where a restart starts: the lead-in, or for a quick restart the skip target when the intro can be skipped from
@@ -149,9 +163,10 @@ pub fn skip_target(first: Option<(f64, f64)>, now: f64) -> Option<f64> {
 /// lazer: `PlayerLoader.prepareNewPlayer` (`AutomaticallySkipIntro |= QuickRestart`), `Player.StartGameplay`
 /// (`SkipWhenReady`), `SkipOverlay.SkipWhenReady` (the button is enabled only inside the skip period, and the
 /// overlay expires when there is nothing to skip), `MasterGameplayClockContainer.Skip`.
-/// shortcut: the 200 ms poll of `SkipWhenReady`, the double-skip first step to 0 for very long lead-ins (`StartTime < -10000`, in
-/// practice storyboards, which are out of scope) and the skip click's `UI/submit-select` sample are not modelled;
-/// the seek lands on the same target at once. Upgrade when storyboard lead-ins reach the host skip.
+/// A quick restart's `SkipWhenReady` repeats its click every 200 ms, so the double skip's first step to 0 is followed by the second
+/// at once and the restart lands on the full target.
+/// shortcut: the 200 ms poll of `SkipWhenReady` and the skip click's `UI/submit-select` sample are not modelled;
+/// the seek lands on the same target at once.
 pub fn restart_start_time(first: Option<(f64, f64)>, lead_in: f64, quick_restart: bool) -> f64 {
     if quick_restart { skip_target(first, lead_in).unwrap_or(lead_in) } else { lead_in }
 }
@@ -397,6 +412,18 @@ mod tests {
         // A first object that starts right away has no intro.
         assert_eq!(skip_target(Some((1500.0, 600.0)), -500.0), None);
         assert_eq!(skip_target(None, 0.0), None);
+    }
+
+    // lazer: MasterGameplayClockContainer.Skip: the target is GameplayStartTime - 1000 whatever the storyboard's start is, except
+    // the double skip for a clock start before -10000 (storyboards with very long intros): first to 0, then the full skip.
+    #[test]
+    fn a_storyboard_start_moves_the_clock_not_the_skip_target() {
+        let first = Some((20_000.0, 600.0));
+        assert_eq!(skip_target_from(first, -3000.0, -3000.0), Some(17_000.0));
+        assert_eq!(skip_target_from(first, -12_000.0, -12_000.0), Some(0.0));
+        assert_eq!(skip_target_from(first, 0.0, -12_000.0), Some(17_000.0));
+        // a target of 6000 or less goes straight there
+        assert_eq!(skip_target_from(Some((8000.0, 600.0)), -12_000.0, -12_000.0), Some(5000.0));
     }
 
     // lazer: PlayerLoader.prepareNewPlayer (`AutomaticallySkipIntro |= QuickRestart`), Player.StartGameplay

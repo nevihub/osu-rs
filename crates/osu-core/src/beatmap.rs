@@ -54,6 +54,9 @@ pub struct Metadata {
     /// Preview point in ms, or -1 when unset.
     pub preview_time: i32,
     pub audio_lead_in: f64,
+    /// lazer: `Storyboard.EarliestEventTime` of the difficulty's own `[Events]`. `load_playable` reads it from the `.osu`
+    /// alone; a play that also has the set's `.osb` overwrites it with `storyboard_start::earliest_event_time`.
+    pub storyboard_start: Option<f64>,
 }
 
 /// What a nested slider object is.
@@ -332,7 +335,9 @@ pub fn load_playable(osu_file: &[u8], mods: &Mods) -> Result<PlayableBeatmap, Er
     check_has_content(osu_file)?;
     let raw: legacy::RawBeatmap = rosu_map::from_bytes(osu_file)?;
     let legacy = legacy::decode(raw).map_err(Error::Unsupported)?;
-    Ok(build(legacy, mods))
+    let mut map = build(legacy, mods);
+    map.metadata.storyboard_start = crate::storyboard_start::earliest_event_time(osu_file, None);
+    Ok(map)
 }
 
 /// lazer: `Decoder.GetDecoder<Beatmap>` (reference/upstream/osu/osu.Game/Beatmaps/Formats/Decoder.cs):
@@ -375,6 +380,7 @@ fn convert_metadata(m: &RosuMetadata, general: &rosu_map::section::general::Gene
         background_file,
         preview_time,
         audio_lead_in: general.audio_lead_in,
+        storyboard_start: None,
     }
 }
 

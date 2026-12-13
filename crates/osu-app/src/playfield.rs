@@ -54,10 +54,12 @@ pub struct DrawCtx<'a> {
 }
 
 /// Playback start for a map whose first object is `(start_time, time_preempt)`.
+/// `storyboard_start` is `Storyboard.EarliestEventTime` (`osu_core::storyboard_start`).
 /// lazer: DrawableOsuRuleset.GameplayStartTime and MasterGameplayClockContainer.findEarliestStartTime.
-fn lead_in_for(first: Option<(f64, f64)>, audio_lead_in: f64) -> f64 {
+fn lead_in_for(first: Option<(f64, f64)>, audio_lead_in: f64, storyboard_start: Option<f64>) -> f64 {
     let Some((start, preempt)) = first else { return 0.0 };
     let mut time = osu_lazer::break_tracker::gameplay_start_time(Some((start, preempt))).min(0.0);
+    time = osu_core::storyboard_start::with_storyboard(time, storyboard_start);
     if audio_lead_in > 0.0 {
         time = time.min(start - audio_lead_in);
     }
@@ -247,7 +249,7 @@ impl Playfield {
     /// through `MasterGameplayClockContainer.findEarliestStartTime` (never later than map time 0, and earlier when the
     /// map's `AudioLeadIn` asks for it).
     pub fn lead_in_ms(&self) -> f64 {
-        lead_in_for(self.map.objects.first().map(|o| (o.start_time, o.time_preempt)), self.map.metadata.audio_lead_in)
+        lead_in_for(self.map.objects.first().map(|o| (o.start_time, o.time_preempt)), self.map.metadata.audio_lead_in, self.map.metadata.storyboard_start)
     }
 
     /// Time of the last thing that ends, in ms.
@@ -1316,16 +1318,16 @@ mod tests {
     #[test]
     fn lead_in_follows_lazer_start_rules() {
         // lazer: GameplayStartTime = start - max(2000, preempt); clock start = min(0, that).
-        assert_eq!(lead_in_for(None, 0.0), 0.0);
-        assert_eq!(lead_in_for(Some((10_000.0, 1200.0)), 0.0), 0.0);
-        assert_eq!(lead_in_for(Some((1000.0, 1200.0)), 0.0), -1000.0);
+        assert_eq!(lead_in_for(None, 0.0, None), 0.0);
+        assert_eq!(lead_in_for(Some((10_000.0, 1200.0)), 0.0, None), 0.0);
+        assert_eq!(lead_in_for(Some((1000.0, 1200.0)), 0.0, None), -1000.0);
         // A slow approach rate reaches past 2 s.
-        assert_eq!(lead_in_for(Some((2500.0, 3000.0)), 0.0), -500.0);
-        assert_eq!(lead_in_for(Some((1000.0, 3000.0)), 0.0), -2000.0);
+        assert_eq!(lead_in_for(Some((2500.0, 3000.0)), 0.0, None), -500.0);
+        assert_eq!(lead_in_for(Some((1000.0, 3000.0)), 0.0, None), -2000.0);
         // AudioLeadIn only counts when it reaches earlier.
-        assert_eq!(lead_in_for(Some((10_000.0, 1200.0)), 12_000.0), -2000.0);
-        assert_eq!(lead_in_for(Some((10_000.0, 1200.0)), 5000.0), 0.0);
-        assert_eq!(lead_in_for(Some((1000.0, 1200.0)), -5.0), -1000.0);
+        assert_eq!(lead_in_for(Some((10_000.0, 1200.0)), 12_000.0, None), -2000.0);
+        assert_eq!(lead_in_for(Some((10_000.0, 1200.0)), 5000.0, None), 0.0);
+        assert_eq!(lead_in_for(Some((1000.0, 1200.0)), -5.0, None), -1000.0);
     }
 
     #[test]

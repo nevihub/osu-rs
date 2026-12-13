@@ -208,7 +208,7 @@ impl App {
             return;
         }
         let first = self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt));
-        if let Some(target) = crate::play_keys::skip_target(first, self.map_time()) {
+        if let Some(target) = crate::play_keys::skip_target_from(first, self.map_time(), self.lead_in) {
             let scorable = self.scorable;
             self.seek_to(target);
             self.scorable = scorable;
