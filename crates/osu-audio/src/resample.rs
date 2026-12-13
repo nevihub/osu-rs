@@ -82,7 +82,9 @@ pub(crate) fn catmull_rom(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
 }
 
 /// Reads one stereo frame of `music` at `raw_music_ms` (silence outside the track, and in a part of it that the
-/// decode has not reached yet).
+/// decode has not reached yet). The per-frame reference the block reader is checked against in tests; the
+/// playback paths all go through [`BlockReader`]/[`render_block`] now.
+#[cfg(test)]
 #[inline]
 pub(crate) fn read_music(music: &MusicBuffer, raw_music_ms: f64) -> (f32, f32) {
     let rate = music.sample_rate();
@@ -115,65 +117,154 @@ pub(crate) fn read_music(music: &MusicBuffer, raw_music_ms: f64) -> (f32, f32) {
     )
 }
 
-/// Catmull-Rom weights for the four taps `y0..y3` at fractional position `t` (the same cubic as
-/// [`catmull_rom`], expanded per tap so a block with a constant `t` computes them once).
-#[inline]
-fn catmull_weights(t: f32) -> [f32; 4] {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    [
-        0.5 * (-t + 2.0 * t2 - t3),
-        0.5 * (2.0 - 5.0 * t2 + 3.0 * t3),
-        0.5 * (t + 4.0 * t2 - 3.0 * t3),
-        0.5 * (t3 - t2),
-    ]
+/// One frame in a 32.32 fixed-point music position (frame positions inside a block advance by integer adds,
+/// not by an `f64` multiply per frame).
+const POS_ONE: u64 = 1 << 32;
+const POS_ONE_I64: i64 = 1 << 32;
+
+/// Reads music frames at 32.32 fixed-point positions, resolving the chunk slice once per run of frames that
+/// share a chunk instead of loading the chunk slot for every frame. The end of the track is snapshotted at
+/// construction (one block's worth of frames; a worker publishing the length mid-block is picked up by the
+/// next block). Like `read_music`: silence before the track, past its end, and in a chunk that is not
+/// there yet; the four taps fall back to per-frame reads at chunk and track boundaries. The slice is only
+/// valid inside the caller's [`ReadGuard`](crate::stream::ReadGuard) on a windowed buffer (the mixer holds
+/// one around every render); nothing here keeps it past a block.
+#[derive(Clone)]
+pub(crate) struct BlockReader<'a> {
+    music: &'a MusicBuffer,
+    end: usize,
+    chunk_frames: usize,
+    shift: u32,
+    slice: Option<&'a [f32]>,
+    slice_chunk: usize,
+}
+
+impl<'a> BlockReader<'a> {
+    pub fn new(music: &'a MusicBuffer) -> Self {
+        let chunk_frames = music.chunk_frames();
+        Self {
+            music,
+            end: music.end_frame(),
+            chunk_frames,
+            shift: chunk_frames.trailing_zeros(),
+            slice: None,
+            slice_chunk: usize::MAX,
+        }
+    }
+
+    /// The slice of chunk `chunk`, resolved once and reused until the run crosses into another chunk. A
+    /// missing chunk is not cached, so a chunk published mid-block is picked up by the next frame.
+    #[inline]
+    pub(crate) fn slice_for(&mut self, chunk: usize) -> Option<&'a [f32]> {
+        if self.slice_chunk == chunk && let Some(s) = self.slice {
+            return Some(s);
+        }
+        let s = self.music.chunk_slice(chunk);
+        self.slice = s;
+        self.slice_chunk = chunk;
+        s
+    }
+
+    /// One stereo frame at fixed-point music frame position `pos` (silence outside the track). Catmull-Rom
+    /// between the frames, exactly as `read_music` computes it (the fraction is the top 24 bits of the
+    /// fixed-point fraction, exact in an `f32`, the same convention the pitched voices use).
+    #[inline]
+    pub fn read(&mut self, pos: i64) -> (f32, f32) {
+        if pos < 0 {
+            return (0.0, 0.0);
+        }
+        let idx = (pos >> 32) as usize;
+        if idx >= self.end {
+            return (0.0, 0.0);
+        }
+        let frac = (((pos as u32) >> 8) as f32) * (1.0 / 16_777_216.0);
+        if idx >= 1
+            && let Some(s) = self.slice_for((idx - 1) >> self.shift)
+        {
+            let b = ((idx - 1) & (self.chunk_frames - 1)) * 2;
+            if b + 8 <= s.len() {
+                return (
+                    catmull_rom(s[b], s[b + 2], s[b + 4], s[b + 6], frac),
+                    catmull_rom(s[b + 1], s[b + 3], s[b + 5], s[b + 7], frac),
+                );
+            }
+        }
+        let (l0, r0) = self.music.frame(idx as isize - 1);
+        let (l1, r1) = self.music.frame(idx as isize);
+        let (l2, r2) = self.music.frame(idx as isize + 1);
+        let (l3, r3) = self.music.frame(idx as isize + 2);
+        (catmull_rom(l0, l1, l2, l3, frac), catmull_rom(r0, r1, r2, r3, frac))
+    }
+}
+
+/// Renders `out.len() / 2` frames through a [`BlockReader`]: the chunk slice is resolved once per run and
+/// the position advances in 32.32 fixed point. The position of output frame `first_index + k` is
+/// `origin_pos + (first_index + k) * step` (frames), anchored at the segment origin in integer fixed
+/// point, so the frame a given index lands on is the same whatever block boundaries the caller renders
+/// in (the resample and stretcher paths agree sample for sample at speed 1). At an exact unit step on a
+/// whole frame the run is a plain slice copy (Catmull-Rom at `t == 0` is the frame itself, bit for bit);
+/// everywhere else the per-frame path above runs, falling back at chunk and track boundaries. A
+/// non-positive step (a music rate of 0) is silence, as `read_music` gives.
+pub(crate) fn render_block(music: &MusicBuffer, origin_pos: f64, step: f64, first_index: u64, out: &mut [f32]) {
+    let n = out.len() / 2;
+    if n == 0 {
+        return;
+    }
+    if !step.is_finite() || step <= 0.0 || !origin_pos.is_finite() {
+        out.fill(0.0);
+        return;
+    }
+    let step_fixed = (step * POS_ONE as f64).round() as u64;
+    let origin_fixed = (origin_pos * POS_ONE as f64) as i64;
+    let pos128 = i128::from(origin_fixed) + first_index as i128 * i128::from(step_fixed);
+    let mut pos = pos128.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+    let mut reader = BlockReader::new(music);
+    let mut done = 0usize;
+    while done < n {
+        if step_fixed == POS_ONE && pos >= 0 && (pos as u32) == 0 {
+            let idx = (pos >> 32) as usize;
+            if idx >= reader.end {
+                out[done * 2..].fill(0.0);
+                break;
+            }
+            if let Some(s) = reader.slice_for(idx >> reader.shift) {
+                let within = idx & (reader.chunk_frames - 1);
+                let avail = (s.len() / 2).saturating_sub(within);
+                let take = avail.min(n - done).min(reader.end.saturating_sub(idx));
+                if take > 0 {
+                    out[done * 2..(done + take) * 2].copy_from_slice(&s[within * 2..(within + take) * 2]);
+                    pos = pos.saturating_add((take as i64).saturating_mul(POS_ONE_I64));
+                    done += take;
+                    continue;
+                }
+            }
+        }
+        let (l, r) = reader.read(pos);
+        out[done * 2] = l;
+        out[done * 2 + 1] = r;
+        pos = pos.saturating_add(step_fixed as i64);
+        done += 1;
+    }
 }
 
 /// Renders `out.len() / 2` consecutive frames of `music` when the music rate equals the device rate and the
 /// playback speed is exactly 1: output frame `k` is the music at `base_ms + (first_index + k) * ms_per_frame`,
-/// the position [`read_music`] would be asked for, but the fractional position is worked out once for the block
+/// the position `read_music` would be asked for, but the fractional position is worked out once for the block
 /// (it is the same for every frame of it) instead of once per frame. The two agree to about 1e-8 (the per-frame
 /// position carries f64 rounding noise in its fraction).
 ///
-/// Falls back to [`read_music`] per frame wherever the block is not entirely inside the decoded track.
+/// The block reader falls back per frame at the track ends and at chunk boundaries.
 fn read_block_unit_step(music: &MusicBuffer, base_ms: f64, first_index: u64, ms_per_frame: f64, out: &mut [f32]) {
-    let n = out.len() / 2;
     let rate = music.sample_rate();
-    let raw0 = base_ms + first_index as f64 * ms_per_frame;
-    let pos0 = raw0 * (f64::from(rate) / 1000.0);
-    let slow = |out: &mut [f32]| {
-        for (k, f) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let raw_ms = base_ms + (first_index + k as u64) as f64 * ms_per_frame;
-            let (l, r) = read_music(music, raw_ms);
-            f[0] = l;
-            f[1] = r;
-        }
-    };
-    if rate == 0 || !(1.0..1.0e12).contains(&pos0) {
-        slow(out);
+    if rate == 0 {
+        out.fill(0.0);
         return;
     }
-    let idx0 = pos0.floor() as usize;
-    // Every frame of the block must be a real track frame (past the end, `read_music` gives silence).
-    if idx0.saturating_add(n) > music.end_frame() {
-        slow(out);
-        return;
-    }
-    let w = catmull_weights((pos0 - idx0 as f64) as f32);
-    for (k, f) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-        let first = idx0 - 1 + k;
-        if let Some(s) = music.window4(first) {
-            f[0] = w[0] * s[0] + w[1] * s[2] + w[2] * s[4] + w[3] * s[6];
-            f[1] = w[0] * s[1] + w[1] * s[3] + w[2] * s[5] + w[3] * s[7];
-        } else {
-            let a = music.frame(first as isize);
-            let b = music.frame(first as isize + 1);
-            let c = music.frame(first as isize + 2);
-            let d = music.frame(first as isize + 3);
-            f[0] = w[0] * a.0 + w[1] * b.0 + w[2] * c.0 + w[3] * d.0;
-            f[1] = w[0] * a.1 + w[1] * b.1 + w[2] * c.1 + w[3] * d.1;
-        }
-    }
+    let per_frame = f64::from(rate) / 1000.0;
+    // One output frame per music frame: the block reader walks the chunk slice in fixed point (a plain
+    // copy where the position lands on whole frames), falling back per frame at the track ends. The
+    // fractional position is the same for every frame, as the weights version computed it once.
+    render_block(music, base_ms * per_frame, ms_per_frame * per_frame, first_index, out);
 }
 
 /// Cubic Catmull-Rom resampler (pitch shifts with playback rate).
@@ -207,12 +298,15 @@ impl SpeedProcessor for ResamplingSpeedProcessor {
             read_block_unit_step(music, segment_start_ms, first_frame, ms_per_device_frame, out);
             return;
         }
-        for (k, f) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let raw_ms = segment_start_ms + (first_frame + k as u64) as f64 * ms_per_device_frame;
-            let (l, r) = read_music(music, raw_ms);
-            f[0] = l;
-            f[1] = r;
+        // The general case is the same block walk at a constant step (music frames per output frame):
+        // one chunk slice per run, fixed-point positions, per-frame Catmull-Rom between them.
+        let music_rate = music.sample_rate();
+        if music_rate == 0 {
+            out.fill(0.0);
+            return;
         }
+        let per_frame = f64::from(music_rate) / 1000.0;
+        render_block(music, segment_start_ms * per_frame, ms_per_device_frame * per_frame, first_frame, out);
     }
 
     fn written_raw_ms(
@@ -333,14 +427,13 @@ impl StretchSpeedProcessor {
         let in_next = &mut self.in_next;
         // Always hands over full buffers: silence before the track and past its
         // end is real input too, so the stream never ends and input index stays exact.
+        // Each pull is one block walk at a constant step (music frames per input frame), starting from
+        // the same `f64` position the per-frame version computed for its first frame.
+        let per_frame = f64::from(music.sample_rate()) / 1000.0;
+        let step = ms_per_in * per_frame;
         let mut read = |buf: &mut [f32]| -> usize {
             let n = buf.len() / 2;
-            for (i, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                let raw_ms = start + (*in_next + i as u64) as f64 * ms_per_in;
-                let (l, r) = read_music(music, raw_ms);
-                f[0] = l;
-                f[1] = r;
-            }
+            render_block(music, start * per_frame, step, *in_next, buf);
             *in_next += n as u64;
             n
         };

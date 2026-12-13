@@ -90,6 +90,25 @@
     }
 
     #[test]
+    fn shared_fill_margin_decays_back_to_the_floor_after_a_late_wakeup_and_stable_wakes() {
+        let mut f = SharedFill::new(128, 280);
+        assert_eq!(f.margin(), 32, "starts at the floor");
+        // One wake-up 1.5 periods late: the margin jumps to the full buffer at once.
+        let (underruns, _) = simulate(&mut f, 128, 100, |t| if t == 49 { 192 } else { 0 });
+        assert_eq!(underruns, 1, "only the first late wake-up cannot be predicted");
+        assert_eq!(f.margin(), 152, "a late wake-up grows the margin instantly");
+        // Stable wake-ups from here: the margin halves every 512 clean wakes back to the floor,
+        // with no underrun on the way down.
+        let (underruns, _) = simulate(&mut f, 128, 20_000, |_| 0);
+        assert_eq!(underruns, 0, "stable wake-ups never underrun while the margin decays");
+        assert_eq!(f.margin(), 32, "the margin decays back to the quarter-period floor");
+        // A fresh late wake-up still grows it instantly from the floor.
+        let (_, grew) = f.on_wake(0);
+        assert!(grew, "growth stays instant after a decay");
+        assert_eq!(f.margin(), 152);
+    }
+
+    #[test]
     fn shared_fill_with_a_full_margin_acts_like_the_old_loop() {
         // 128-frame period in a 280-frame buffer: margin 152 fills the buffer.
         let f = SharedFill::full(128, 280);

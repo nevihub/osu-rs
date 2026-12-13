@@ -19,7 +19,7 @@
 //! BASS's mixer runs at 44100 Hz.
 
 use crate::filter::{Biquad, Coeffs};
-use crate::resample::{read_music, MusicBuffer};
+use crate::resample::{BlockReader, MusicBuffer};
 
 /// lazer: `FailAnimationContainer.duration`.
 pub const DURATION_MS: f64 = 2500.0;
@@ -98,7 +98,12 @@ impl FailTape {
     /// Renders `out.len() / 2` stereo frames of the music at `rate` (tempo), filtered and at half volume.
     pub fn render(&mut self, music: &MusicBuffer, device_rate: u32, rate: f64, out: &mut [f32]) {
         let dev = f64::from(device_rate);
-        let source = music.sample_rate();
+        let source = f64::from(music.sample_rate());
+        // One chunk slice for the whole block: positions advance in 32.32 fixed point alongside the
+        // `f64` millisecond position (which still advances exactly as before and stays the position
+        // the clock reports), re-synced from it at the start of the block.
+        let mut reader = BlockReader::new(music);
+        let mut pos_fixed = (self.pos_raw_ms * (source / 1000.0) * 4294967296.0) as i64;
         for f in out.as_chunks_mut::<2>().0.iter_mut() {
             let elapsed = self.frames as f64 * 1000.0 / dev;
             if self.frames.is_multiple_of(COEFF_STEP) {
@@ -107,14 +112,16 @@ impl FailTape {
                 // lazer: a low-pass at 22049 Hz is detached
                 self.lp_coeffs = if cutoff >= MAX_LOW_PASS_CUTOFF { Coeffs::PASS } else { Coeffs::new(false, f64::from(cutoff), dev) };
             }
-            let ratio = channel_ratio(frequency(elapsed), f64::from(source));
-            let (l, r) = if ratio > 0.0 { read_music(music, self.pos_raw_ms) } else { (0.0, 0.0) };
+            let ratio = channel_ratio(frequency(elapsed), source);
+            let (l, r) = if ratio > 0.0 { reader.read(pos_fixed) } else { (0.0, 0.0) };
             let l = self.hp[0].run(&self.hp_coeffs, self.lp[0].run(&self.lp_coeffs, f64::from(l)));
             let r = self.hp[1].run(&self.hp_coeffs, self.lp[1].run(&self.lp_coeffs, f64::from(r)));
             f[0] = l as f32 * VOLUME;
             f[1] = r as f32 * VOLUME;
             self.pos_raw_ms += 1000.0 / dev * rate * ratio;
             self.frames += 1;
+            let step_fixed = (rate * ratio * (source / dev) * 4294967296.0).round() as i64;
+            pos_fixed = pos_fixed.saturating_add(step_fixed);
         }
     }
 }

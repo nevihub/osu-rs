@@ -169,7 +169,13 @@ fn fs_color(i: VOut) -> ColorOut {
     let d = dist_norm(i);
     let cov = coverage(d, i.misc.x, i.ramp.w);
     if (cov <= 0.0) {
-        discard;
+        // Outside the body: transparent black at the far depth fails LessEqual against any pre-pass depth
+        // (every slider slice ends below 1.0), so the fragment blends nothing and marks no stencil, exactly
+        // like the discard it replaces, while letting the hardware early-z the pixel instead of killing it late.
+        var o: ColorOut;
+        o.color = vec4<f32>(0.0);
+        o.depth = 1.0;
+        return o;
     }
     // lazer: ArgonSliderBody / DrawableSliderPath.ColourAt: the outer `border fraction` of the radius is
     // the border colour, the rest the body colour. One pixel of blend between the two.

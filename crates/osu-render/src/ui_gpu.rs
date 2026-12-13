@@ -9,20 +9,22 @@ use crate::ui_atlas::{UiAtlas, MIP_LEVELS, PAGES_PER_SET};
 /// The UI pipelines, made one by one on first use. Making a pipeline compiles its shaders and the driver's machine code in
 /// `create_render_pipeline`; on the T480s (DX12) the twelve in a row took ~1.8 s, nearly all in the special shader's first
 /// pipeline, and the first menu frame waited for all of them. A frame asks for the ones it draws; a helper thread (`warm`) makes the rest in the
-/// background. Slot = `flat * 6 + blend mode` (modes 0..3 plain, 3..6 with a special shader; Mixture, Additive, None).
+/// background. Slot = `flat * 9 + mode` (modes 0..3 plain masked, 3..6 with a special shader, 6..9 the root-mask
+/// fast path; each trio Mixture, Additive, None).
 pub(crate) struct UiPipes {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
     format: wgpu::TextureFormat,
-    slots: [std::sync::OnceLock<wgpu::RenderPipeline>; 12],
+    slots: [std::sync::OnceLock<wgpu::RenderPipeline>; 18],
 }
 
 impl UiPipes {
     /// The pipeline for `mode` (0..6), for a pass with the frame's depth attachment, or `flat` without one (a buffered
     /// container's frame buffer). Makes it if no thread has; waits if another thread is making it right now.
     pub fn get(&self, flat: bool, mode: usize) -> &wgpu::RenderPipeline {
-        let i = usize::from(flat) * 6 + mode;
+        debug_assert!(mode < 9, "ui mode {mode}");
+        let i = usize::from(flat) * 9 + mode;
         self.slots[i].get_or_init(|| {
             let t = std::time::Instant::now();
             let p = self.make(flat, mode);
@@ -37,8 +39,8 @@ impl UiPipes {
     /// 1.65 s where every other one took 1.4 - 3 ms, so it starts as early as possible while the main thread makes the cheap
     /// ones it draws itself. Then the menu's, the Triangles intro's frame-buffer pair (flat Mixture and flat None), the rest.
     pub fn warm(&self) {
-        for i in [3, 0, 1, 6, 8, 2, 4, 5, 7, 9, 10, 11] {
-            self.get(i >= 6, i % 6);
+        for i in [3, 0, 1, 6, 12, 9, 15, 8, 17, 2, 4, 5, 7, 10, 11, 13, 14, 16] {
+            self.get(i >= 9, i % 9);
         }
     }
 
@@ -59,13 +61,17 @@ impl UiPipes {
             wgpu::BlendFactor::Zero => wgpu::BlendState { color: replace, alpha: replace },
             _ => wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: dst, operation: wgpu::BlendOperation::Add }, alpha: one },
         };
-        let (entry, special) = if mode >= 3 { ("fs_main", " special") } else { ("fs_plain", "") };
+        let (vertex_entry, entry, special) = match mode {
+            6.. => ("vs_nomask", "fs_nomask", " nomask"),
+            3.. => ("vs_main", "fs_main", " special"),
+            _ => ("vs_main", "fs_plain", ""),
+        };
         let label = format!("ui {name}{special}{}", if flat { " flat" } else { "" });
         let target = [Some(wgpu::ColorTargetState { format: self.format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })];
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&label),
             layout: Some(&self.layout),
-            vertex: wgpu::VertexState { module: &self.module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
+            vertex: wgpu::VertexState { module: &self.module, entry_point: Some(vertex_entry), compilation_options: Default::default(), buffers: &buffers },
             primitive: wgpu::PrimitiveState::default(),
             // The frame's render pass has a depth/stencil attachment (the slider passes); quads neither test nor write it.
             depth_stencil: (!flat).then(|| wgpu::DepthStencilState {
@@ -89,7 +95,7 @@ pub(crate) struct UiGpu {
     masks_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     dummy_view: wgpu::TextureView,
-    /// The twelve pipelines, each made the first time it is asked for (see `UiPipes`).
+    /// The eighteen pipelines, each made the first time it is asked for (see `UiPipes`).
     pub pipes: std::sync::Arc<UiPipes>,
     pass_bgl: wgpu::BindGroupLayout,
     /// `PassParams` slots (`builder::PASS_STRIDE` apart), read with a dynamic offset.
@@ -108,9 +114,11 @@ pub(crate) struct UiGpu {
 impl UiGpu {
     /// `group0` is the renderer's own bind group layout (its binding 0, the globals, is the only one the shader reads).
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, group0: &wgpu::BindGroupLayout) -> Self {
+        // Visible in the vertex stage too: it asks each page's size (`textureDimensions`) once per vertex and
+        // passes it flat to the fragment stage, instead of the fragment switching over it per pixel.
         let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: true },
                 view_dimension: wgpu::TextureViewDimension::D2,

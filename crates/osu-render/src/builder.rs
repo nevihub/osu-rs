@@ -99,16 +99,43 @@ pub(crate) enum EffectKind {
     Grayscale,
 }
 
-/// `effects.wgsl` `Params`.
+/// `effects.wgsl` `Params`. The blur taps' Gaussian weights are precomputed into `weights` (100 taps packed in
+/// 25 `vec4`s) so the fragment stage never evaluates `exp()` per tap per pixel; `taps` is how many of them the
+/// radius reaches, `center` the middle tap's weight and `total` the sum the shader divides by. One slot is
+/// `buffered::PARAM_STRIDE` bytes apart on the GPU.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct EffectParams {
     pub tex_size: [f32; 2],
     pub radius: i32,
+    pub taps: i32,
     pub sigma: f32,
+    pub center: f32,
     pub direction: [f32; 2],
     pub strength: f32,
-    pub pad: f32,
+    pub total: f32,
+    // Padding to the `weights` array's WGSL offset (a `vec4` aligns to 16 there, to 4 in Rust).
+    pub _pad: [f32; 2],
+    pub weights: [[f32; 4]; 25],
+}
+
+const _: () = assert!(std::mem::size_of::<EffectParams>() == 448, "effects.wgsl Params layout");
+
+/// The blur weights of `radius`/`sigma` as `sh_Blur.fs` computes them: the centre tap, then one weight per
+/// `k = 2, 4, ..` (at `x = k - 0.5`), stopping at the first `k >= radius` (at most 100 taps), and their total.
+/// framework: sh_Blur.fs computeGauss (INV_SQRT_2PI redefined to 0.39894).
+fn blur_weights(radius: i32, sigma: f32) -> (f32, f32, i32, [[f32; 4]; 25]) {
+    let gauss = |x: f32| 0.39894 * (-0.5 * x * x / (sigma * sigma)).exp() / sigma;
+    let center = gauss(0.0);
+    let mut total = center;
+    let taps = if radius <= 0 { 0 } else { ((radius + 1) / 2).min(100) };
+    let mut weights = [[0.0; 4]; 25];
+    for t in 0..taps {
+        let factor = gauss(1.5 + 2.0 * t as f32) * 2.0;
+        total += 2.0 * factor;
+        weights[(t / 4) as usize][(t % 4) as usize] = factor;
+    }
+    (center, total, taps, weights)
 }
 
 /// Batches of the UI atlas sets are numbered from 0; from this number up a batch draws the frame buffer `set - FB_SET_BASE`
@@ -510,15 +537,24 @@ impl FrameBuilder {
         let mut count = 0u32;
         for p in b.passes() {
             let rad = p.rotation.to_radians();
+            let (center, total, taps, weights) = if p.kind == EffectKind::Blur {
+                blur_weights(p.radius, p.sigma)
+            } else {
+                (0.0, 0.0, 0, [[0.0; 4]; 25])
+            };
             self.effects.push(EffectRec {
                 kind: p.kind,
                 params: EffectParams {
                     tex_size: [size[0] as f32, size[1] as f32],
                     radius: p.radius,
+                    taps,
                     sigma: p.sigma,
+                    center,
                     direction: [rad.cos(), rad.sin()],
                     strength: p.strength,
-                    pad: 0.0,
+                    total,
+                    _pad: [0.0; 2],
+                    weights,
                 },
             });
             count += 1;
@@ -767,9 +803,20 @@ impl FrameBuilder {
         let coord = [coord[0] - inflation[0], coord[1] - inflation[1], coord[2] + inflation[0], coord[3] + inflation[1]];
         let blend_range = u.blend_range.unwrap_or(inflation);
 
-        // modes 0 to 2 are the blend modes with the plain fragment shader, 3 to 5 the same with the one that has every special
-        // case (triangle, bars, glows, flashlight, ...): the plain one needs fewer registers, so more pixels run at once
-        let mode = u.blend_mode + if u.triangle.is_some() || u.shader.is_some() { 3 } else { 0 };
+        // Modes 0 to 2 are the blend modes with the plain fragment shader, 3 to 5 the same with the one that has every special
+        // case (triangle, bars, glows, flashlight, ...), 6 to 8 the root-mask fast path (`fs_nomask`): the plain one needs
+        // fewer registers, so more pixels run at once, and the fast path additionally skips the mask table entirely.
+        // The fast path's conditions are the ones under which the plain shader's masking is a no-op: the root mask
+        // (index 0, whose scissor is the window rectangle), no blend range, no wrapping, and the window pass (a quad
+        // inside a buffered container never carries the root mask, but the stack check keeps that obvious).
+        let nomask = u.mask == 0
+            && u.triangle.is_none()
+            && u.shader.is_none()
+            && blend_range == [0.0, 0.0]
+            && u.wrap[0] == Wrap::None
+            && u.wrap[1] == Wrap::None
+            && self.region_stack.is_empty();
+        let mode = u.blend_mode + if u.triangle.is_some() || u.shader.is_some() { 3 } else if nomask { 6 } else { 0 };
         if set != self.ui_run_set || mode != self.ui_run_add {
             self.flush_ui();
             self.ui_run_set = set;

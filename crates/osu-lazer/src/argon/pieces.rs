@@ -37,17 +37,7 @@ pub fn add_circle(tree: &mut Tree, parent: NodeId, circulars: &mut Vec<NodeId>) 
 /// A node that is not drawn (itself or an ancestor not present) is not visited by `GenerateDrawNodeSubtree`, so its radius stays.
 pub fn update_circulars(tree: &mut Tree, circulars: &[NodeId]) {
     for &c in circulars {
-        let mut drawn = true;
-        let mut at = Some(c);
-        while let Some(n) = at {
-            let node = tree.node(n);
-            if !node.is_present() || !node.is_alive {
-                drawn = false;
-                break;
-            }
-            at = node.parent;
-        }
-        if !drawn {
+        if !tree.is_drawn(c) {
             continue;
         }
         let ds = tree.draw_size(c);

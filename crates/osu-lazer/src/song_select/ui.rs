@@ -85,11 +85,23 @@ impl Glyphs {
 
 /// `CircularContainer`s whose `CornerRadius` follows their size (`CircularContainer.Update`). One registry per screen.
 #[derive(Clone, Default)]
-pub struct Circulars(Rc<RefCell<Vec<NodeId>>>);
+pub struct Circulars(Rc<RefCell<CircularsState>>);
+
+#[derive(Default)]
+struct CircularsState {
+    list: Vec<NodeId>,
+    /// `Tree::size_epoch` of the last `update` walk that reached every registered node.
+    epoch: u64,
+    /// Whether that walk reached every node (a masked-away node keeps the walk alive).
+    complete: bool,
+}
 
 impl Circulars {
     pub fn add(&self, n: NodeId) {
-        self.0.borrow_mut().push(n);
+        let mut s = self.0.borrow_mut();
+        s.list.push(n);
+        // the new node has no correct radius yet: the next `update` must visit it
+        s.complete = false;
     }
 
     /// Drops the registered nodes under `root` (call before `Tree::remove(root)`: freed ids are reused).
@@ -100,20 +112,36 @@ impl Circulars {
             gone.push(n);
             stack.extend(tree.node(n).children.iter().copied());
         }
-        self.0.borrow_mut().retain(|c| !gone.contains(c));
+        self.0.borrow_mut().list.retain(|c| !gone.contains(c));
     }
 
     /// `CornerRadius = Math.Min(DrawSize.X, DrawSize.Y) / 2f` (`Update`) of every registered node still in the tree that the update reaches.
     pub fn update(&self, tree: &mut Tree) {
-        let list = self.0.borrow();
-        for &c in list.iter() {
-            // `Update` runs only where `UpdateSubTree` reaches: not under a composite that is masked away (osu-framework: CompositeDrawable.RequiresChildrenUpdate)
-            if !tree.is_updated(c) {
-                continue;
-            }
-            let ds = tree.draw_size(c);
-            tree.set_corner_radius(c, ds.x.min(ds.y) / 2.0);
+        // Skip the walk entirely when no draw size changed since a walk that reached every
+        // registered node (`Tree::size_epoch` equality means no draw size changed in between, and
+        // every node's radius was set from its current size then). A node the last walk did not
+        // reach (masked away) keeps the walk alive until it is reached once. The epoch state
+        // lives with the shared list, so `add` through any clone is seen by `update`.
+        let epoch = tree.size_epoch();
+        if self.0.borrow().complete && self.0.borrow().epoch == epoch {
+            return;
         }
+        let mut all = true;
+        {
+            let list = self.0.borrow();
+            for &c in list.list.iter() {
+                // `Update` runs only where `UpdateSubTree` reaches: not under a composite that is masked away (osu-framework: CompositeDrawable.RequiresChildrenUpdate)
+                if !tree.is_updated(c) {
+                    all = false;
+                    continue;
+                }
+                let ds = tree.draw_size(c);
+                tree.set_corner_radius(c, ds.x.min(ds.y) / 2.0);
+            }
+        }
+        let mut s = self.0.borrow_mut();
+        s.epoch = epoch;
+        s.complete = all;
     }
 }
 

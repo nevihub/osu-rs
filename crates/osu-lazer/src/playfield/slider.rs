@@ -60,6 +60,10 @@ struct Body {
     size: Vec2,
     snaked_start: Option<f64>,
     snaked_end: Option<f64>,
+    /// `path.position_at(snaked_start/end)`, computed in `set_range` when the range changes, so
+    /// `update_after_children` does not redo the lookups while the range stands.
+    cached_start_pos: osu_core::Vec2,
+    cached_end_pos: osu_core::Vec2,
     snaking_in: bool,
     snaking_out: bool,
 }
@@ -126,6 +130,11 @@ pub struct DrawableSlider {
     last_tracking_time: f64,
     /// when the last fade of the Triangles ball's box ends
     box_fade_end: f64,
+    /// The completion the ball position/rotation were computed for (they are pure functions of it,
+    /// so an unchanged completion — the whole approach phase — reuses them).
+    ball_completion: Option<f64>,
+    ball_pos: Vec2,
+    ball_rot: Option<f32>,
 }
 
 impl DrawableSlider {
@@ -376,6 +385,8 @@ impl DrawableSlider {
             size: Vec2::ZERO,
             snaked_start: None,
             snaked_end: None,
+            cached_start_pos: osu_core::Vec2::ZERO,
+            cached_end_pos: osu_core::Vec2::ZERO,
             snaking_in: skin.snaking_in,
             snaking_out: skin.snaking_out,
         };
@@ -419,6 +430,9 @@ impl DrawableSlider {
             rebuilds: 0,
             last_tracking_time: f64::MIN,
             box_fade_end: f64::MIN,
+            ball_completion: None,
+            ball_pos: Vec2::ZERO,
+            ball_rot: None,
         };
         s.load_body(tree, mesh_id);
         // AccentColour.BindValueChanged(.., true): the nested objects take the slider's colour (they already have it from the combo)
@@ -530,6 +544,8 @@ impl DrawableSlider {
         b.snaked_start = Some(p0);
         b.snaked_end = Some(p1);
         self.rebuilds += 1;
+        b.cached_start_pos = self.slider.path.position_at(p0);
+        b.cached_end_pos = self.slider.path.position_at(p1);
         self.slider.path.path_to_progress_into(&mut b.scratch, p0, p1);
         b.current.clear();
         b.current.extend(b.scratch.iter().map(|p| v2(p.x, p.y)));
@@ -887,17 +903,25 @@ impl DrawableSlider {
             let applied = tree.node(self.ball.ball_skin).rotation;
             tree.set_rotation(self.ball.ball_fill, -applied);
         }
-        // Ball.UpdateProgress
-        let pos = self.slider.curve_position_at(completion);
-        tree.set_position(self.ball.root, v2(pos.x, pos.y));
-        let distance = self.slider.path.distance();
-        let check = 0.1 / distance;
-        let a = self.slider.curve_position_at((1.0 - check).min(completion));
-        let b = self.slider.curve_position_at(1f64.min(completion + check));
-        let diff = osu_core::Vec2::new(a.x - b.x, a.y - b.y);
-        // diff.LengthFast < 0.01
-        if (diff.x * diff.x + diff.y * diff.y).sqrt() >= 0.01 {
-            let rot = -90.0 + (-(diff.x as f64).atan2(diff.y as f64) * 180.0 / std::f64::consts::PI) as f32;
+        // Ball.UpdateProgress (position and rotation are pure functions of the completion)
+        if self.ball_completion != Some(completion) {
+            self.ball_completion = Some(completion);
+            let pos = self.slider.curve_position_at(completion);
+            self.ball_pos = v2(pos.x, pos.y);
+            let distance = self.slider.path.distance();
+            let check = 0.1 / distance;
+            let a = self.slider.curve_position_at((1.0 - check).min(completion));
+            let b = self.slider.curve_position_at(1f64.min(completion + check));
+            let diff = osu_core::Vec2::new(a.x - b.x, a.y - b.y);
+            // diff.LengthFast < 0.01
+            self.ball_rot = if (diff.x * diff.x + diff.y * diff.y).sqrt() >= 0.01 {
+                Some(-90.0 + (-(diff.x as f64).atan2(diff.y as f64) * 180.0 / std::f64::consts::PI) as f32)
+            } else {
+                None
+            };
+        }
+        tree.set_position(self.ball.root, self.ball_pos);
+        if let Some(rot) = self.ball_rot {
             tree.set_rotation(self.ball.ball_skin, rot);
         }
 
@@ -905,8 +929,8 @@ impl DrawableSlider {
         let p = if self.head.result().is_hit() { completion } else { 0.0 };
         self.update_body_progress(tree, p, now);
 
-        let start_pos = self.slider.path.position_at(self.body.snaked_start.unwrap_or(0.0));
-        let end_pos = self.slider.path.position_at(self.body.snaked_end.unwrap_or(0.0));
+        let start_pos = self.body.cached_start_pos;
+        let end_pos = self.body.cached_end_pos;
         let curve = std::mem::take(&mut self.body.current);
         for r in self.repeats.iter_mut() {
             r.update_snaking_position(tree, start_pos, end_pos, &curve, now, elapsed);

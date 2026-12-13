@@ -294,6 +294,9 @@ impl LoopBank {
     }
 }
 
+/// One frame in a loop's 32.32 fixed-point position (`1.0` ratio steps it by this much).
+const LOOP_ONE: u64 = 1 << 32;
+
 /// What one loop did to its slot in the callback (kept private to the mixer).
 pub(crate) struct LoopPlayer {
     pub sample: crate::SampleId,
@@ -301,7 +304,8 @@ pub(crate) struct LoopPlayer {
     generation: u32,
     running: bool,
     stopping: bool,
-    pos: f64,
+    /// Next frame to play, 32.32 fixed point within the sample (like a one-shot `Voice`).
+    pos: u64,
     env: f32,
     vol: f32,
     bal: f32,
@@ -309,6 +313,19 @@ pub(crate) struct LoopPlayer {
     tgt_vol: f32,
     tgt_bal: f32,
     tgt_ratio: f32,
+    /// Cached pan gains for `cached_bal` (recomputed only when the balance actually moves).
+    cached_bal: f32,
+    cached_gl: f32,
+    cached_gr: f32,
+    pan_valid: bool,
+    /// Cached `vol * gain` for `cached_vol`/`cached_gain` (the envelope still multiplies per frame).
+    cached_vol: f32,
+    cached_gain: f32,
+    cached_g0: f32,
+    g0_valid: bool,
+    /// Cached fixed-point step for `cached_ratio_bits`.
+    cached_ratio_bits: u32,
+    cached_step: u64,
 }
 
 impl LoopPlayer {
@@ -324,7 +341,7 @@ impl LoopPlayer {
             generation: 0,
             running: false,
             stopping: false,
-            pos: 0.0,
+            pos: 0,
             env: 0.0,
             vol: 0.0,
             bal: 0.0,
@@ -332,6 +349,16 @@ impl LoopPlayer {
             tgt_vol: 0.0,
             tgt_bal: 0.0,
             tgt_ratio: 1.0,
+            cached_bal: 0.0,
+            cached_gl: 0.0,
+            cached_gr: 0.0,
+            pan_valid: false,
+            cached_vol: 0.0,
+            cached_gain: 0.0,
+            cached_g0: 0.0,
+            g0_valid: false,
+            cached_ratio_bits: 1.0f32.to_bits(),
+            cached_step: LOOP_ONE,
         }
     }
 
@@ -356,7 +383,7 @@ impl LoopPlayer {
                     self.stopping = false;
                     self.generation = generation;
                     self.gameplay = slot.gameplay.load(Ordering::Relaxed);
-                    self.pos = 0.0;
+                    self.pos = 0;
                     self.env = 0.0;
                     self.vol = slot.volume();
                     self.bal = slot.balance();
@@ -407,8 +434,8 @@ impl LoopPlayer {
         match sample.filter(|s| s.frames >= 2) {
             Some(s) => {
                 let nfr = s.frames;
-                let nfr_f = nfr as f64;
-                let d = &s.samples;
+                let nfr_fixed = (nfr as u64) << 32;
+                let d = &s.samples[..];
                 for k in 0..n {
                     self.vol += d_vol;
                     self.bal += d_bal;
@@ -418,27 +445,68 @@ impl LoopPlayer {
                     } else if self.env < 1.0 {
                         self.env = (self.env + 1.0 / fade_in).min(1.0);
                     }
-                    let idx = self.pos as usize;
-                    let frac = (self.pos - idx as f64) as f32;
+                    // Fixed-point step for the (possibly still lerping) ratio, cached while it is unchanged.
+                    let step = {
+                        let bits = self.ratio.to_bits();
+                        if bits == self.cached_ratio_bits {
+                            self.cached_step
+                        } else {
+                            let st = (f64::from(self.ratio) * LOOP_ONE as f64).round() as u64;
+                            self.cached_ratio_bits = bits;
+                            self.cached_step = st;
+                            st
+                        }
+                    };
+                    let idx = (self.pos >> 32) as usize;
                     let i1 = idx.min(nfr - 1);
-                    let i0 = if i1 == 0 { nfr - 1 } else { i1 - 1 };
-                    let i2 = if i1 + 1 >= nfr { i1 + 1 - nfr } else { i1 + 1 };
-                    let i3 = if i2 + 1 >= nfr { i2 + 1 - nfr } else { i2 + 1 };
-                    let l = catmull_rom(d[i0 * 2], d[i1 * 2], d[i2 * 2], d[i3 * 2], frac);
-                    let r = catmull_rom(
-                        d[i0 * 2 + 1],
-                        d[i1 * 2 + 1],
-                        d[i2 * 2 + 1],
-                        d[i3 * 2 + 1],
-                        frac,
-                    );
-                    let (gl, gr) = pan_gains(self.bal);
-                    let g = self.vol * gain * self.env;
+                    let frac_bits = self.pos as u32;
+                    let (l, r) = if step == LOOP_ONE && frac_bits == 0 {
+                        // Ratio 1.0 on whole frames: Catmull-Rom at t = 0 is the frame itself.
+                        (d[i1 * 2], d[i1 * 2 + 1])
+                    } else {
+                        // the top 24 bits of the fraction are exact in an `f32`
+                        let frac = (frac_bits >> 8) as f32 * (1.0 / 16_777_216.0);
+                        let i0 = if i1 == 0 { nfr - 1 } else { i1 - 1 };
+                        let i2 = if i1 + 1 >= nfr { i1 + 1 - nfr } else { i1 + 1 };
+                        let i3 = if i2 + 1 >= nfr { i2 + 1 - nfr } else { i2 + 1 };
+                        let l = catmull_rom(d[i0 * 2], d[i1 * 2], d[i2 * 2], d[i3 * 2], frac);
+                        let r = catmull_rom(
+                            d[i0 * 2 + 1],
+                            d[i1 * 2 + 1],
+                            d[i2 * 2 + 1],
+                            d[i3 * 2 + 1],
+                            frac,
+                        );
+                        (l, r)
+                    };
+                    // Pan gains only change when the balance moves; the volume gain only when the
+                    // (lerping) volume or the block gain does. The envelope still applies per frame.
+                    let (gl, gr) = if self.pan_valid && self.cached_bal == self.bal {
+                        (self.cached_gl, self.cached_gr)
+                    } else {
+                        let p = pan_gains(self.bal);
+                        self.cached_bal = self.bal;
+                        self.cached_gl = p.0;
+                        self.cached_gr = p.1;
+                        self.pan_valid = true;
+                        p
+                    };
+                    let g0 = if self.g0_valid && self.cached_vol == self.vol && self.cached_gain == gain {
+                        self.cached_g0
+                    } else {
+                        let v = self.vol * gain;
+                        self.cached_vol = self.vol;
+                        self.cached_gain = gain;
+                        self.cached_g0 = v;
+                        self.g0_valid = true;
+                        v
+                    };
+                    let g = g0 * self.env;
                     acc[k * 2] += l * g * gl;
                     acc[k * 2 + 1] += r * g * gr;
-                    self.pos += f64::from(self.ratio);
-                    while self.pos >= nfr_f {
-                        self.pos -= nfr_f;
+                    self.pos = self.pos.wrapping_add(step);
+                    while self.pos >= nfr_fixed {
+                        self.pos -= nfr_fixed;
                     }
                 }
             }

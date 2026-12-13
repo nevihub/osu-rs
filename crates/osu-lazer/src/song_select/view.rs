@@ -88,6 +88,8 @@ pub struct CarouselView {
     pub visually_focus_selected: bool,
     selection_focus_offset: f64,
     by_model: HashMap<Model, usize>,
+    /// `by_model` is stale (live membership changed since it was built).
+    index_dirty: bool,
     next_id: u32,
     pub events: PanelEvents,
     glyphs: Glyphs,
@@ -263,6 +265,7 @@ impl CarouselView {
             visually_focus_selected: false,
             selection_focus_offset: 0.0,
             by_model: HashMap::new(),
+            index_dirty: false,
             next_id: 0,
             events: PanelEvents::default(),
             glyphs: glyphs.clone(),
@@ -272,6 +275,7 @@ impl CarouselView {
             last_layout: (-1.0, -1.0),
             scrollbar_valid: false,
             star_delay_ms: 0.0,
+            prefer_unicode: false,
             pools: Pools::default(),
             to_display: Vec::new(),
             ordered: Vec::new(),
@@ -280,8 +284,7 @@ impl CarouselView {
             reused: 0,
             panel_picture_requests: Vec::new(),
             // lazer: LocalisationParameters.DEFAULT prefers the romanised side
-            prefer_unicode: false,
-        }
+                    }
     }
 
     /// `LocalisationParameters.PreferOriginalScript` changed (`FrameworkSetting.ShowUnicode`): the live set and standalone panels show the other side of their
@@ -358,6 +361,7 @@ impl CarouselView {
 
     /// `Carousel.Activate(item)` was called for `item`: the panel (when it has one) flashes (`Panel.Activated`).
     pub fn activated(&mut self, tree: &mut Tree, model: Model) {
+        self.rebuild_index();
         if let Some(&i) = self.by_model.get(&model) {
             self.live[i].core_mut().activated(tree);
         }
@@ -447,6 +451,11 @@ impl CarouselView {
         // lazer: BeatmapCarousel.cs BeatmapCarousel.Update / GetPanelXOffset
         let focus_target = if self.visually_focus_selected { 300.0 } else { 0.0 };
         self.selection_focus_offset = damp_continuously(self.selection_focus_offset, focus_target, 100.0, dt);
+        // The scroll container's inverse, hoisted out of the panel loop: only its Y output is
+        // needed per panel, and with an identity linear part (no rotation/scale/shear) that is
+        // `centre.y + inverse.r[2][1]` exactly, no matrix walk per panel.
+        let scroll_inv = tree.draw_info(self.scroll).inverse;
+        let scroll_identity = scroll_inv.r[0][0] == 1.0 && scroll_inv.r[0][1] == 0.0 && scroll_inv.r[1][0] == 0.0 && scroll_inv.r[1][1] == 1.0;
 
         for i in 0..self.live.len() {
             let Some(item_index) = self.live[i].item else { continue };
@@ -458,11 +467,32 @@ impl CarouselView {
                 // Interpolation.DampContinuously(c.DrawYPosition, c.Item.CarouselYPosition, 50, Time.Elapsed)
                 self.live[i].draw_y = damp_continuously(self.live[i].draw_y, item.y, 50.0, dt);
             }
-            // panel.X = GetPanelXOffset(panel)
-            let q = tree.screen_space_draw_quad(node);
-            let centre = v2((q.tl.x + q.br.x) / 2.0, (q.tl.y + q.br.y) / 2.0);
-            let pos_in_scroll = tree.to_local_space(self.scroll, centre);
-            let dist = (1.0f32 - (pos_in_scroll.y + bleed_top) / half).abs();
+            // panel.X = GetPanelXOffset(panel). Only the centre's Y (in scroll space) is used:
+            // for a plain panel quad that is the TL/BR corner Ys' mean through the cached
+            // DrawInfo — the same two transforms `screen_space_draw_quad` averages, bit for bit —
+            // instead of building the whole quad and walking to the scroll container per panel.
+            let pn = tree.node(node);
+            let plain_quad = pn.buffered.as_deref().is_none_or(|b| !b.glow) && pn.sprite.as_deref().is_none_or(|s| s.edge_smoothness == Vec2::ZERO);
+            let (centre, centre_y) = if plain_quad {
+                let di = tree.draw_info(node);
+                let ds = tree.draw_size(node);
+                let tl = di.matrix.transform(Vec2::ZERO);
+                let br = di.matrix.transform(v2(ds.x, ds.y));
+                let c = v2((tl.x + br.x) / 2.0, (tl.y + br.y) / 2.0);
+                (c, c.y)
+            } else {
+                let q = tree.screen_space_draw_quad(node);
+                let c = v2((q.tl.x + q.br.x) / 2.0, (q.tl.y + q.br.y) / 2.0);
+                (c, c.y)
+            };
+            let pos_y = if plain_quad && scroll_identity {
+                centre_y + scroll_inv.r[2][1]
+            } else if plain_quad {
+                scroll_inv.transform(centre).y
+            } else {
+                tree.to_local_space(self.scroll, centre).y
+            };
+            let dist = (1.0f32 - (pos_y + bleed_top) / half).abs();
             let selected = sel_item == Some(item_index);
             let focus_x = if selected { 0.0 } else { self.selection_focus_offset as f32 };
             let x = offset_x(dist, half) + focus_x;
@@ -476,8 +506,8 @@ impl CarouselView {
             let live = &mut self.live[i];
             // `PanelSetBackground.Update`: accumulate the unpool time and hand the load out when the delay elapses
             let bg_request = match &mut live.panel {
-                Kinded::Set(p) => p.update_background(tree, now, dt, carousel_centre_y, carousel_height, centre.y),
-                Kinded::Standalone(p) => p.update_background(tree, now, dt, carousel_centre_y, carousel_height, centre.y),
+                Kinded::Set(p) => p.update_background(tree, now, dt, carousel_centre_y, carousel_height, centre_y),
+                Kinded::Standalone(p) => p.update_background(tree, now, dt, carousel_centre_y, carousel_height, centre_y),
                 _ => None,
             };
             if let Some(key) = bg_request {
@@ -671,6 +701,7 @@ impl CarouselView {
         for &item_index in &to_display {
             let live = self.make_panel(tree, input, model, item_index, now);
             self.live.push(live);
+            self.index_dirty = true;
         }
         self.rebuild_index();
         if !to_display.is_empty() {
@@ -705,6 +736,10 @@ impl CarouselView {
     }
 
     fn rebuild_index(&mut self) {
+        if !self.index_dirty {
+            return;
+        }
+        self.index_dirty = false;
         self.by_model.clear();
         for (i, l) in self.live.iter().enumerate() {
             if l.item.is_some() {
@@ -724,6 +759,7 @@ impl CarouselView {
         tree.apply_op(node, Op::MoveToX { x: x + 100.0, duration: 200.0, easing: Easing::Out });
         self.live[i].expires_at = Some(now + 200.0);
         self.live[i].item = None;
+        self.index_dirty = true;
         // `Item = null`, `Selected.Value = false`, `Expanded.Value = false`, `KeyboardSelected.Value = false`
         match &mut self.live[i].panel {
             Kinded::Set(p) => {
@@ -794,6 +830,7 @@ impl CarouselView {
         while i < self.live.len() {
             if self.live[i].item.is_none() && self.live[i].expires_at.is_some_and(|t| now >= t) {
                 let live = self.live.swap_remove(i);
+                self.index_dirty = true;
                 self.free_panel(tree, live);
             } else {
                 i += 1;
@@ -807,6 +844,7 @@ impl CarouselView {
             self.free_panel(tree, l);
         }
         self.by_model.clear();
+        self.index_dirty = false;
     }
 
     /// New star ratings reached the model: the panels on show show them.

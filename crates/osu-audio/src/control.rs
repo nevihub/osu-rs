@@ -168,14 +168,9 @@ pub(crate) fn open_stream(cfg: &AudioConfig, sh: &Shared) -> Result<Streams, Aud
             let (garbage_tx, garbage_rx) = RingBuffer::new(GARBAGE_QUEUE_CAPACITY);
             *channels_for_mixer.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((cmd_tx, garbage_rx));
-            sh_for_mixer.mixer(
-                cmd_rx,
-                garbage_tx,
-                dev_rate,
-                dev_channels,
-                &cfg_for_mixer,
-                cfg!(windows),
-            )
+            // SteadyLatency on every real backend (WASAPI and cpal alike): cpal's reported
+            // delay carries the same driver slip the WASAPI path locks out.
+            sh_for_mixer.mixer(cmd_rx, garbage_tx, dev_rate, dev_channels, &cfg_for_mixer, true)
         },
     )?;
 

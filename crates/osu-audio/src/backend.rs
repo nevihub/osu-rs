@@ -318,6 +318,20 @@ where
     }
 }
 
+/// The period to ask `cpal` for when the caller did not pick one: 256 frames clamped into the device's
+/// supported range. The reported minimum is no guide: PipeWire's ALSA plugin reports a minimum of 1 frame,
+/// which would spin the callback at absurd wake-up rates for no latency benefit (256 frames is ~5 ms at 48 kHz).
+fn default_cpal_buffer(supported_buf: &cpal::SupportedBufferSize) -> u32 {
+    match supported_buf {
+        cpal::SupportedBufferSize::Range { min, max } => {
+            let lo = (*min).max(1);
+            let hi = (*max).max(lo);
+            256.clamp(lo, hi)
+        }
+        cpal::SupportedBufferSize::Unknown => 256,
+    }
+}
+
 /// Opens the default output device through `cpal`.
 fn open_cpal_device<F>(
     cfg: &AudioConfig,
@@ -370,10 +384,7 @@ where
 
     let requested_buf = match cfg.buffer_frames {
         Some(frames) => BufferSize::Fixed(frames.max(1)),
-        None => match supported_buf {
-            cpal::SupportedBufferSize::Range { min, .. } => BufferSize::Fixed(min.max(1)),
-            cpal::SupportedBufferSize::Unknown => BufferSize::Fixed(1),
-        },
+        None => BufferSize::Fixed(default_cpal_buffer(&supported_buf)),
     };
 
     let mut attempts: Vec<BufferSize> = vec![requested_buf];
@@ -443,10 +454,7 @@ where
     // cpal does not expose the underlying `IAudioClient::GetBufferSize()` separately.
     let period_frames = stream.buffer_size().unwrap_or(match chosen_buf {
         BufferSize::Fixed(n) => n,
-        BufferSize::Default => match supported_buf {
-            cpal::SupportedBufferSize::Range { min, .. } => min,
-            cpal::SupportedBufferSize::Unknown => 0,
-        },
+        BufferSize::Default => default_cpal_buffer(&supported_buf),
     });
 
     stream

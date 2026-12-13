@@ -60,9 +60,9 @@ pub(crate) struct WindowCfg {
 }
 
 impl WindowCfg {
-    /// 10 s behind the playhead (a short practice seek back stays instant) and 20 s ahead (the decode runs at about
-    /// 300x real time, so even at 3x speed the reader is never near the edge).
-    pub const PLAY: WindowCfg = WindowCfg { behind_ms: 10_000.0, ahead_ms: 20_000.0 };
+    /// 10 s behind the playhead (a short practice seek back stays instant) and 8 s ahead (the decode runs at about
+    /// 300x real time, so even at 3x speed the reader is never near the edge, and the decoded window stays small).
+    pub const PLAY: WindowCfg = WindowCfg { behind_ms: 10_000.0, ahead_ms: 8_000.0 };
 
     /// Everything stays: the buffer fills up as a whole decode does (tests).
     pub const fn unbounded() -> WindowCfg {
@@ -345,7 +345,7 @@ impl MusicBuffer {
     }
 
     #[inline]
-    fn chunk_frames(&self) -> usize {
+    pub(crate) fn chunk_frames(&self) -> usize {
         1usize << self.shift
     }
 
@@ -355,6 +355,14 @@ impl MusicBuffer {
         self.readers.fetch_add(1, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         ReadGuard(self)
+    }
+
+    /// The finished chunk `i` as a slice, for block readers that resolve a chunk once per run instead of per
+    /// frame. Same guard rules as [`chunk`](Self::chunk): on a windowed buffer only inside a [`ReadGuard`], and
+    /// the slice must not be kept past it.
+    #[inline]
+    pub(crate) fn chunk_slice(&self, i: usize) -> Option<&[f32]> {
+        self.chunk(i)
     }
 
     /// The finished chunk `i`, if it is there. On a windowed buffer only inside a [`ReadGuard`].
@@ -395,10 +403,13 @@ impl MusicBuffer {
     }
 
     /// Four frames `first..first + 4` as eight interleaved values, when they sit in one finished chunk.
+    /// Kept for the tests that compare the block reader against per-frame reads; playback resolves the
+    /// chunk slice once per run through [`chunk_slice`](Self::chunk_slice) instead.
     ///
     /// `None` also where the four frames cross a chunk boundary while every frame exists, so a `window4` miss is
     /// not counted here: every sound-thread caller falls back to [`MusicBuffer::frame`], which counts the frames
     /// that really are missing (and only those).
+    #[cfg(test)]
     #[inline]
     pub fn window4(&self, first: usize) -> Option<&[f32]> {
         let within = first & (self.chunk_frames() - 1);
@@ -1031,8 +1042,17 @@ pub(crate) fn load_streaming(
         return load_whole(bytes, plan, cancel);
     }
     let rate = f64::from(info.rate);
-    let slots = plan.max_ms.map_or(MAX_CHUNKS, |m| ((m / 1000.0 * rate) as usize >> plan.shift) + 3).min(MAX_CHUNKS);
     let cf = 1usize << plan.shift;
+    // Table sized from the container's frame count (an upper bound on the frames this buffer can hold, plus
+    // slack for the gapless trims the count may still include) instead of always the maximum: a 3-minute track
+    // needs a few hundred slots, not 16384. Unknown counts keep the maximum table.
+    let slots = match plan.max_ms {
+        Some(m) => (((m / 1000.0 * rate) as usize) >> plan.shift).saturating_add(3).min(MAX_CHUNKS),
+        None => match info.frames {
+            Some(f) => ((f as usize).div_ceil(cf).saturating_add(16)).clamp(64, MAX_CHUNKS),
+            None => MAX_CHUNKS,
+        },
+    };
     let wanted = plan.start_ms.filter(|s| *s > 0.0);
     let start_frame = match (wanted, stretch) {
         (Some(ms), false) => (ms * rate / 1000.0).round() as usize,

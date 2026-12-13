@@ -7,10 +7,15 @@
 struct Params {
     tex_size: vec2<f32>,
     radius: i32,
+    taps: i32,
     sigma: f32,
+    center: f32,
     direction: vec2<f32>,
     strength: f32,
-    pad: f32,
+    total: f32,
+    // The Gaussian weights of the taps, precomputed by the CPU (`builder::blur_weights`): tap `t` (at `x = 1.5 + 2t`)
+    // is `weights[t / 4][t % 4]`, so no `exp()` runs per tap per pixel.
+    weights: array<vec4<f32>, 25>,
 };
 @group(0) @binding(0) var<uniform> p: Params;
 @group(1) @binding(0) var src: texture_2d<f32>;
@@ -31,28 +36,19 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VOut {
     return o;
 }
 
-// sh_Blur.fs: INV_SQRT_2PI is redefined to 0.39894
-fn compute_gauss(x: f32, sigma: f32) -> f32 {
-    return 0.39894 * exp(-0.5 * x * x / (sigma * sigma)) / sigma;
-}
-
 @fragment
 fn fs_blur(i: VOut) -> @location(0) vec4<f32> {
-    var factor = compute_gauss(0.0, p.sigma);
-    var sum = textureSampleLevel(src, smp, i.uv, 0.0) * factor;
-    var total_factor = factor;
-    for (var k = 2; k <= 200; k += 2) {
-        let x = f32(k) - 0.5;
-        factor = compute_gauss(x, p.sigma) * 2.0;
-        total_factor += 2.0 * factor;
-        sum += textureSampleLevel(src, smp, i.uv + p.direction * x / p.tex_size, 0.0) * factor;
-        sum += textureSampleLevel(src, smp, i.uv - p.direction * x / p.tex_size, 0.0) * factor;
-        if (k >= p.radius) {
-            break;
-        }
+    // sh_Blur.fs: the centre tap, then pairs at x = 1.5, 3.5, .. up to the radius, all normalised by the total.
+    var sum = textureSampleLevel(src, smp, i.uv, 0.0) * p.center;
+    for (var t = 0; t < p.taps; t += 1) {
+        let x = f32(t) * 2.0 + 1.5;
+        let factor = p.weights[t >> 2][t & 3];
+        let off = p.direction * x / p.tex_size;
+        sum += textureSampleLevel(src, smp, i.uv + off, 0.0) * factor;
+        sum += textureSampleLevel(src, smp, i.uv - off, 0.0) * factor;
     }
     // `g_BackbufferDraw ? 0 : 1`: these passes draw into frame buffers, so the factor is 1
-    return sum / total_factor;
+    return sum / p.total;
 }
 
 @fragment

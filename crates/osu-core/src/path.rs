@@ -128,11 +128,9 @@ impl SliderPath {
         let d1 = self.progress_to_distance(p1);
 
         path.clear();
-        let mut i = 0usize;
-
-        while i < self.calculated_path.len() && self.cumulative_length[i] < d0 {
-            i += 1;
-        }
+        // `cumulative_length` is non-decreasing, so the first index at or past `d0` is a binary search
+        // (capped at the calculated path, as the old linear scan was).
+        let mut i = self.cumulative_length.partition_point(|&x| x < d0).min(self.calculated_path.len());
 
         path.push(self.interpolate_vertices(i as i32, d0));
 

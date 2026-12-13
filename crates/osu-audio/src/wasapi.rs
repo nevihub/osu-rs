@@ -78,6 +78,9 @@ const LOSS_DEFAULT_CHANGED: u8 = 2;
 
 /// Wake-ups after `Start` that are not judged: the first ones find the pre-roll and the first writes in flight.
 const FILL_WARMUP_WAKEUPS: u32 = 8;
+/// Consecutive clean wake-ups (`padding >= margin`) after which the margin halves toward its floor: a single late
+/// wake-up (one hiccup) must not tax every later frame with the full buffer's delay forever.
+const MARGIN_DECAY_WAKEUPS: u32 = 512;
 
 /// How full the shared-mode endpoint buffer is kept.
 ///
@@ -90,13 +93,19 @@ const FILL_WARMUP_WAKEUPS: u32 = 8;
 /// takes the period just queued, so the write must come before the tick after), two when the margin is a period
 /// or more, as it is with the old full buffer. A margin between those adds nothing, so there is one step: a
 /// wake-up that finds fewer than `margin` frames left (the engine took more than one period since the last write:
-/// a wake-up was a period late, the buffer ran or nearly ran dry) switches to the old full buffer for good.
-/// The worst case is the old behaviour.
+/// a wake-up was a period late, the buffer ran or nearly ran dry) switches to the old full buffer at once.
+/// After [`MARGIN_DECAY_WAKEUPS`] consecutive clean wake-ups the margin halves back toward the floor (a quarter
+/// period), so a transient hiccup does not keep the full buffer's delay for the rest of the session; growth stays
+/// instant, so the worst case is still the old behaviour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SharedFill {
     period: u32,
     buffer: u32,
     margin: u32,
+    /// The margin at rest: a quarter period (at least 16 frames, at most what the buffer has room for).
+    floor_margin: u32,
+    /// Consecutive wake-ups that found at least `margin` frames queued.
+    clean: u32,
     wakeups: u32,
 }
 
@@ -107,7 +116,7 @@ impl SharedFill {
         let period = period.max(1);
         let buffer = buffer.max(period);
         let margin = (period / 4).max(16).min(buffer - period);
-        Self { period, buffer, margin, wakeups: 0 }
+        Self { period, buffer, margin, floor_margin: margin, clean: 0, wakeups: 0 }
     }
 
     /// The old behaviour: queue the whole buffer (for the on-device comparison test).
@@ -136,16 +145,32 @@ impl SharedFill {
     }
 
     /// A wake-up that found `padding` frames queued. Returns how many frames to write and whether the margin
-    /// just grew (the delay changes by the growth, so the clock's latency estimate has to be taken again).
+    /// just changed (grew on a late wake-up, or decayed after a long clean run: either way the delay changed, so
+    /// the clock's latency estimate has to be taken again).
     pub(crate) fn on_wake(&mut self, padding: u32) -> (u32, bool) {
         self.wakeups = self.wakeups.saturating_add(1);
-        let mut grew = false;
+        let mut changed = false;
         if self.wakeups > FILL_WARMUP_WAKEUPS && padding < self.margin && self.margin < self.max_margin() {
             self.margin = self.max_margin();
-            grew = true;
+            changed = true;
+            self.clean = 0;
+        } else if padding >= self.margin {
+            self.clean = self.clean.saturating_add(1);
+            if self.clean >= MARGIN_DECAY_WAKEUPS {
+                self.clean = 0;
+                if self.margin > self.floor_margin {
+                    let halved = self.floor_margin + (self.margin - self.floor_margin) / 2;
+                    if halved < self.margin {
+                        self.margin = halved;
+                        changed = true;
+                    }
+                }
+            }
+        } else {
+            self.clean = 0;
         }
         let frames = self.target().saturating_sub(padding).min(self.buffer.saturating_sub(padding));
-        (frames, grew)
+        (frames, changed)
     }
 }
 
@@ -1715,15 +1740,15 @@ fn run_wasapi_thread<F>(
             // SAFETY: `audio_client` is active in shared mode.
             match unsafe { init.audio_client.GetCurrentPadding() } {
                 Ok(pad) => {
-                    let (frames, grew) = fill.on_wake(pad);
+                    let (frames, changed) = fill.on_wake(pad);
                     FILL_DIAG.wakeups.fetch_add(1, Ordering::Relaxed);
                     mixer.note_wake(pad, fill.wakeups() > FILL_WARMUP_WAKEUPS);
                     FILL_DIAG.min_padding.fetch_min(pad, Ordering::Relaxed);
                     FILL_DIAG.max_padding.fetch_max(pad, Ordering::Relaxed);
-                    if grew {
+                    if changed {
                         FILL_DIAG.margin_grows.fetch_add(1, Ordering::Relaxed);
                         FILL_DIAG.margin.store(fill.margin(), Ordering::Relaxed);
-                        // The delay grew with the margin: let the clock measure it again.
+                        // The delay changed with the margin: let the clock measure it again.
                         mixer.relock_latency();
                     }
                     (frames, pad)

@@ -112,10 +112,18 @@ impl Hot {
 pub(crate) struct CachedDraw {
     pub di: DrawInfo,
     pub ci: DrawColourInfo,
+    /// The node's `DrawSize` as computed by the last `compute`/`read_geometry`, valid while
+    /// `size_epoch` equals the tree's (every draw-size change bumps that epoch: `Tree::size_epoch`).
+    pub draw_size: Vec2,
+    pub size_epoch: u64,
+    /// Alive and present, with every ancestor alive and present ("drawn"), as of the last
+    /// `compute`/`read_geometry`. Cleared eagerly for a subtree when its presence or aliveness
+    /// ends (`sync_present`, life checks, `unlink`), so a clean node (`inv == 0`) reads it in O(1).
+    pub drawn: bool,
 }
 
 impl CachedDraw {
-    pub const INITIAL: CachedDraw = CachedDraw { di: DrawInfo::IDENTITY, ci: DrawColourInfo::ROOT };
+    pub const INITIAL: CachedDraw = CachedDraw { di: DrawInfo::IDENTITY, ci: DrawColourInfo::ROOT, draw_size: Vec2::ZERO, size_epoch: u64::MAX, drawn: false };
 }
 
 impl Tree {
@@ -307,6 +315,36 @@ impl Tree {
         }
     }
 
+    /// Clears the cached `drawn` bit of `id` and every node under it (their cached values may say
+    /// "drawn" while an ancestor is not present/alive any more).
+    pub(crate) fn clear_drawn(&mut self, id: NodeId) {
+        self.draw_cache[id.0 as usize].drawn = false;
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].children.len() {
+            let c = self.nodes[id.0 as usize].children[i];
+            i += 1;
+            self.clear_drawn(c);
+        }
+    }
+
+    /// Is `id` drawn: alive and present, with every ancestor alive and present? O(1) for a clean
+    /// node (its cached `drawn` bit, kept in step by `compute` and the presence/aliveness
+    /// transitions); otherwise the ancestor walk.
+    pub fn is_drawn(&self, id: NodeId) -> bool {
+        if !self.reference && self.hot[id.0 as usize].inv == 0 {
+            return self.draw_cache[id.0 as usize].drawn;
+        }
+        let mut at = Some(id);
+        while let Some(n) = at {
+            let node = &self.nodes[n.0 as usize];
+            if !node.is_present() || !node.is_alive {
+                return false;
+            }
+            at = node.parent;
+        }
+        true
+    }
+
     /// `Invalidation.Presence`: after anything that can change `IsPresent`.
     pub(crate) fn sync_present(&mut self, id: NodeId) {
         let now = self.nodes[id.0 as usize].is_present();
@@ -315,6 +353,9 @@ impl Tree {
         }
         self.input_generation += 1;
         self.hot[id.0 as usize].set_present(now);
+        if !now {
+            self.clear_drawn(id);
+        }
         // Invalidation.Presence
         self.inv_mask_presence(id);
         if now {
@@ -438,6 +479,14 @@ impl Tree {
         } else {
             (self.draw_cache[id.0 as usize].di, self.draw_size_with(id, pgeom))
         };
+        // `compute` only runs on drawn nodes (alive+present chain checked by `refresh_root`, present
+        // children recursed below): record the draw size and the drawn bit for O(1) reads.
+        {
+            let dc = &mut self.draw_cache[id.0 as usize];
+            dc.draw_size = draw_size;
+            dc.size_epoch = self.size_epoch;
+            dc.drawn = true;
+        }
         // a gradient parent colour is interpolated over the child's quad, so it depends on the DrawInfo too
         let ci_stale = inv & INV_CI != 0 || (di_stale && !pci.colour.has_single_colour);
         let ci = if ci_stale {
@@ -510,7 +559,7 @@ impl Tree {
         self.settle_sizes(NodeId(0), true);
         // an auto size that changed here changes what is drawn
         self.refresh();
-        self.read_geometry(NodeId(0), DrawInfo::IDENTITY, DrawColourInfo::ROOT);
+        self.read_geometry(NodeId(0), DrawInfo::IDENTITY, DrawColourInfo::ROOT, true);
     }
 
     /// Reading `Size`, `DrawSize` or `DrawWidth` of a composite in the framework computes its auto size first when it is stale, also when the
@@ -542,7 +591,7 @@ impl Tree {
         }
     }
 
-    fn read_geometry(&mut self, id: NodeId, pdi: DrawInfo, pci: DrawColourInfo) {
+    fn read_geometry(&mut self, id: NodeId, pdi: DrawInfo, pci: DrawColourInfo, drawn_above: bool) {
         let inv = self.hot[id.0 as usize].inv;
         let di_stale = inv & INV_DI != 0;
         let di = if di_stale {
@@ -560,13 +609,22 @@ impl Tree {
         } else {
             self.draw_cache[id.0 as usize].ci
         };
+        let h = self.hot[id.0 as usize];
+        let drawn = drawn_above && h.alive() && h.present();
+        {
+            let ds = self.draw_size(id);
+            let dc = &mut self.draw_cache[id.0 as usize];
+            dc.draw_size = ds;
+            dc.size_epoch = self.size_epoch;
+            dc.drawn = drawn;
+        }
         // the leaf record and the glyph quads (INV_GEO) are not part of what a dump reads, and are left to `refresh`
         self.hot[id.0 as usize].inv &= !(INV_DI | INV_CI);
         let mut i = 0;
         while i < self.nodes[id.0 as usize].children.len() {
             let c = self.nodes[id.0 as usize].children[i];
             i += 1;
-            self.read_geometry(c, di, ci);
+            self.read_geometry(c, di, ci, drawn);
         }
     }
 
@@ -664,5 +722,25 @@ impl Tree {
     /// sizes, and a full recompute of every cache). For tests and benches; slow.
     pub fn set_reference_mode(&mut self, on: bool) {
         self.reference = on;
+    }
+}
+
+impl Tree {
+    /// Fast path for `change_child_depth`: when `depth` keeps `child` between its neighbours in the
+    /// sorted `children` list, update the field in place without removing/reinserting.
+    pub(crate) fn try_update_depth_in_place(&mut self, parent: NodeId, child: NodeId, depth: f32) -> bool {
+        let kids = &self.nodes[parent.0 as usize].children;
+        let Some(idx) = kids.iter().position(|&c| c == child) else { return false };
+        let cid = self.nodes[child.0 as usize].child_id;
+        let key = |n: NodeId| (self.nodes[n.0 as usize].depth, self.nodes[n.0 as usize].child_id);
+        let prev_ok = idx == 0 || { let (pd, pi) = key(kids[idx - 1]); pd > depth || (pd == depth && pi < cid) };
+        let next_ok = idx + 1 == kids.len() || { let (nd, ni) = key(kids[idx + 1]); depth > nd || (depth == nd && cid < ni) };
+        if prev_ok && next_ok {
+            self.nodes[child.0 as usize].depth = depth;
+            self.input_generation += 1;
+            self.mark_layout(parent);
+            return true;
+        }
+        false
     }
 }

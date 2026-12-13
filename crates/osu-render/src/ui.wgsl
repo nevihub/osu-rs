@@ -91,6 +91,9 @@ struct VOut {
     @location(10) @interpolate(flat) m_scissor: vec4<f32>,
     @location(11) @interpolate(flat) m_p0: vec4<f32>,
     @location(12) @interpolate(flat) m_p1: vec4<f32>,
+    // The page size in texels, asked in the vertex stage: the fragment stage would otherwise switch over
+    // `textureDimensions` per pixel to find it.
+    @location(13) @interpolate(flat) page_px: vec2<f32>,
 };
 
 // The masking record of the fragment being shaded (see `VOut`), set at the top of each fragment entry point.
@@ -141,6 +144,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, i: VIn) -> VOut {
     o.m_scissor = mk.scissor;
     o.m_p0 = mk.p0;
     o.m_p1 = mk.p1;
+    o.page_px = page_px((i.ids >> 16u) & 0xFu);
     return o;
 }
 
@@ -165,6 +169,10 @@ fn distance_from_rounded_rect(mi: u32, masking_pos: vec2<f32>, offset: vec2<f32>
     }
     distance_from_shrunk_rect = max(vec2<f32>(0.0), distance_from_shrunk_rect);
     let e = cur.p0.y;
+    // e == 2 is sqrt(x*x + y*y) exactly; the pow form costs two pow calls per fragment.
+    if (e == 2.0) {
+        return sqrt(dot(distance_from_shrunk_rect, distance_from_shrunk_rect));
+    }
     return pow(pow(distance_from_shrunk_rect.x, e) + pow(distance_from_shrunk_rect.y, e), 1.0 / e);
 }
 
@@ -276,6 +284,7 @@ fn sample_ui(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
 }
 
 // The size of the texture in `slot` in texels: 1024 for an atlas page, the picture's own size for a picture that has a texture of its own.
+// Asked in the vertex stage (see `VOut.page_px`) so the fragment stage never switches over `textureDimensions` per pixel.
 fn page_px(slot: u32) -> vec2<f32> {
     switch slot {
         case 0u: { return vec2<f32>(textureDimensions(ui0)); }
@@ -576,7 +585,7 @@ fn shade_plain(i: VOut, mask_idx: u32, masking_pos: vec2<f32>, ddx: vec2<f32>, d
     let outside_border = (wrap_s == 2u && (wrapped.x < i.tex_rect.x || wrapped.x > i.tex_rect.z))
         || (wrap_t == 2u && (wrapped.y < i.tex_rect.y || wrapped.y > i.tex_rect.w));
     if (!outside_border) {
-        let rho = max(length(ddx * page_px(slot)), length(ddy * page_px(slot)));
+        let rho = max(length(ddx * i.page_px), length(ddy * i.page_px));
         let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
         texel = sample_ui(slot, wrapped, lod);
     }
@@ -631,7 +640,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         b = masks[u32(i.triangle.x)];
     }
     let resolution = i.tex_rect.zw - i.tex_rect.xy;
-    let pp = page_px(slot);
+    let pp = i.page_px;
 
     // The spinner glow and the circular progress share one call of `distance_to_progress`.
     var cp_dst = 0.0;
@@ -775,4 +784,53 @@ fn fs_plain(i: VOut) -> @location(0) vec4<f32> {
     }
     let mp = cur.row0 * frag.x + cur.row1 * frag.y + cur.row2;
     return shade_plain(i, mask_idx, mp.xy / mp.z, ddx, ddy);
+}
+
+// The quads drawn with the root mask, no blend range and no wrapping (resolved CPU-side in `push_ui`): the masking
+// record is the window's, so `get_rounded_color` takes its `colour * texel` early-out and the scissor is the window
+// rectangle (the pass size). This entry point skips the 28-float mask varyings, the mask table read of `vs_main`,
+// the masking-space divide and the masking maths; it is what almost every UI quad draws with.
+struct VOutNomask {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) colour: vec4<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) ids: u32,
+    @location(3) @interpolate(flat) page_px: vec2<f32>,
+};
+
+@vertex
+fn vs_nomask(@builtin(vertex_index) vi: u32, i: VIn) -> VOutNomask {
+    var order = array<u32, 6>(0u, 1u, 3u, 2u, 3u, 1u);
+    var pos: vec2<f32>;
+    var col: vec4<f32>;
+    var uv: vec2<f32>;
+    switch order[vi] {
+        case 0u: { pos = i.pa.xy; col = i.c_bl; uv = vec2<f32>(i.coord.x, i.coord.w); }
+        case 1u: { pos = i.pa.zw; col = i.c_br; uv = vec2<f32>(i.coord.z, i.coord.w); }
+        case 2u: { pos = i.pb.xy; col = i.c_tr; uv = vec2<f32>(i.coord.z, i.coord.y); }
+        default: { pos = i.pb.zw; col = i.c_tl; uv = vec2<f32>(i.coord.x, i.coord.y); }
+    }
+    var o: VOutNomask;
+    let tp = (pos - pass_p.origin) * pass_p.scale;
+    o.clip = vec4<f32>(tp.x / pass_p.size.x * 2.0 - 1.0, 1.0 - tp.y / pass_p.size.y * 2.0, 0.0, 1.0);
+    o.colour = col;
+    o.uv = uv;
+    o.ids = i.ids;
+    o.page_px = page_px((i.ids >> 16u) & 0xFu);
+    return o;
+}
+
+@fragment
+fn fs_nomask(i: VOutNomask) -> @location(0) vec4<f32> {
+    let frag = (i.clip.xy - pass_p.pad) / pass_p.scale + pass_p.origin;
+    let px = floor(frag);
+    if (px.x < 0.0 || px.y < 0.0 || px.x >= pass_p.size.x || px.y >= pass_p.size.y) {
+        discard;
+    }
+    let ddx = dpdx(i.uv);
+    let ddy = dpdy(i.uv);
+    let slot = (i.ids >> 16u) & 0xFu;
+    let rho = max(length(ddx * i.page_px), length(ddy * i.page_px));
+    let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
+    return i.colour * sample_ui(slot, i.uv, lod);
 }

@@ -48,6 +48,9 @@ pub struct PathState {
     pub range: [f32; 2],
     /// the renderer's mesh id of `full`
     pub id: u64,
+    /// `vertex_bounds` cache; invalidated by `set_path_vertices`/`set_path_radius` (the only writers of
+    /// `vertices`/`path_radius`). Interior mutability because readers hold `&PathState`.
+    pub(crate) bounds_cache: std::cell::Cell<Option<RectF>>,
 }
 
 impl Default for PathState {
@@ -63,6 +66,7 @@ impl Default for PathState {
             full: None,
             range: [0.0, 1.0],
             id: 0,
+            bounds_cache: std::cell::Cell::new(None),
         }
     }
 }
@@ -70,17 +74,23 @@ impl Default for PathState {
 impl PathState {
     /// framework: Path.vertexBounds (the box always includes the origin).
     pub fn vertex_bounds(&self) -> RectF {
-        if self.vertices.is_empty() {
-            return RectF::new(0.0, 0.0, 0.0, 0.0);
+        if let Some(b) = self.bounds_cache.get() {
+            return b;
         }
-        let (mut min_x, mut min_y, mut max_x, mut max_y) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for v in &self.vertices {
-            min_x = min_x.min(v.x - self.path_radius);
-            min_y = min_y.min(v.y - self.path_radius);
-            max_x = max_x.max(v.x + self.path_radius);
-            max_y = max_y.max(v.y + self.path_radius);
-        }
-        RectF::new(min_x, min_y, max_x - min_x, max_y - min_y)
+        let b = if self.vertices.is_empty() {
+            RectF::new(0.0, 0.0, 0.0, 0.0)
+        } else {
+            let (mut min_x, mut min_y, mut max_x, mut max_y) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for v in &self.vertices {
+                min_x = min_x.min(v.x - self.path_radius);
+                min_y = min_y.min(v.y - self.path_radius);
+                max_x = max_x.max(v.x + self.path_radius);
+                max_y = max_y.max(v.y + self.path_radius);
+            }
+            RectF::new(min_x, min_y, max_x - min_x, max_y - min_y)
+        };
+        self.bounds_cache.set(Some(b));
+        b
     }
 
     /// framework: Path.PositionInBoundingBox
@@ -100,6 +110,7 @@ impl Tree {
     /// `Path.Vertices = ...`
     pub fn set_path_vertices(&mut self, id: NodeId, vertices: &[Vec2]) {
         let p = self.path_state(id);
+        p.bounds_cache.set(None);
         p.vertices.clear();
         p.vertices.extend_from_slice(vertices);
         self.inv_geo(id);
@@ -117,6 +128,7 @@ impl Tree {
         if p.path_radius == radius {
             return;
         }
+        p.bounds_cache.set(None);
         p.path_radius = radius;
         self.inv_geo(id);
     }

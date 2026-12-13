@@ -54,16 +54,64 @@ pub fn bpm_to_milliseconds(bpm: f64, delimiter: i32) -> f64 {
     60000.0 / delimiter as f64 / bpm
 }
 
+/// `1 / ln(2)`.
+const INV_LN2: f64 = std::f64::consts::LOG2_E;
+/// `ln(2)` split in two: `LN2_HI` has the low 32 mantissa bits zeroed (so `k * LN2_HI` is exact for the small
+/// `k` used here) and `LN2_HI + LN2_LO` is `ln(2)` to well under one ulp.
+const LN2_HI: f64 = 0.6931467056274414;
+const LN2_LO: f64 = 4.7493250390316726e-07;
+/// `2^52 + 2^51`: adding it to a value in `[-40 * INV_LN2, 40 * INV_LN2]` rounds that value to the nearest
+/// integer (the spacing at this magnitude is 1), with no libm `round` call.
+const EXP_MAGIC: f64 = 6755399441055744.0;
+
+/// A fast `exp` for `|x| <= 40` (callers clamp to that range): range reduction `k = round(x / ln2)`,
+/// `r = x - k * ln2` in `[-ln2/2, ln2/2]`, a degree-13 Horner/Taylor polynomial for `exp(r)` (the next term is
+/// below `5e-18`), scaled by `2^k` built from its exponent bits. The operations are branch-free plain
+/// mul/add/cast/bitcast (the packed form of this is `exp256_avx` in `skills.rs`). Measured against libm `exp`
+/// it is within 1 ulp on `[-40, 40]`; a NaN input gives a NaN (the cast to `i32` saturates to 0, `r` stays NaN).
+#[inline]
+pub fn fast_exp(x: f64) -> f64 {
+    let y = x * INV_LN2;
+    let z = y + EXP_MAGIC;
+    let kf = z - EXP_MAGIC;
+    let k = kf as i32;
+    let r = x - kf * LN2_HI - kf * LN2_LO;
+    let mut p = 1.6059043836821613e-10; // 1/13!
+    p = p * r + 2.08767569878681e-09; // 1/12!
+    p = p * r + 2.505210838544172e-08; // 1/11!
+    p = p * r + 2.755731922398589e-07; // 1/10!
+    p = p * r + 2.7557319223985893e-06; // 1/9!
+    p = p * r + 2.48015873015873e-05; // 1/8!
+    p = p * r + 0.0001984126984126984; // 1/7!
+    p = p * r + 0.001388888888888889; // 1/6!
+    p = p * r + 0.008333333333333333; // 1/5!
+    p = p * r + 0.041666666666666664; // 1/4!
+    p = p * r + 0.16666666666666666; // 1/3!
+    p = p * r + 0.5; // 1/2!
+    p = p * r + 1.0;
+    p = p * r + 1.0;
+    let scale = f64::from_bits(((k + 1023) as u64) << 52);
+    p * scale
+}
+
+/// Clamps an `exp` argument to `[-40, 40]`, preserving NaN. Past 40 the logistic values below are saturated to
+/// within one rounding: `exp(-40) < 5e-18` so `1 + exp(-40)` is `1.0` in `f64`, and `exp(40)` makes the
+/// logistic under `5e-18 * max_value`.
+#[inline]
+pub fn clamp_exp_arg(x: f64) -> f64 {
+    x.clamp(-40.0, 40.0)
+}
+
 /// lazer: `DiffUtils.Logistic(x, midpointOffset, multiplier, maxValue)`.
 #[inline]
 pub fn logistic(x: f64, midpoint_offset: f64, multiplier: f64, max_value: f64) -> f64 {
-    max_value / (1.0 + (multiplier * (midpoint_offset - x)).exp())
+    max_value / (1.0 + fast_exp(clamp_exp_arg(multiplier * (midpoint_offset - x))))
 }
 
 /// lazer: `DiffUtils.Logistic(exponent, maxValue = 1)`.
 #[inline]
 pub fn logistic_exp(exponent: f64) -> f64 {
-    1.0 / (1.0 + exponent.exp())
+    1.0 / (1.0 + fast_exp(clamp_exp_arg(exponent)))
 }
 
 /// lazer: `DiffUtils.Norm(p, values)`.

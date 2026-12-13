@@ -20,7 +20,7 @@ impl AudioEngine {
     /// has not reached yet is silent. While it works, `MusicInfo::duration_ms` is an estimate;
     /// [`music_progress`](Self::music_progress) tells when it is exact. The worker ends when the music is replaced.
     ///
-    /// Only a window of the decoded music is kept in memory: 10 s behind the playhead and 20 s ahead of it, the place
+    /// Only a window of the decoded music is kept in memory: 10 s behind the playhead and 8 s ahead of it, the place
     /// the load started at and the last few jumps. The compressed file stays in memory; a seek out of the window
     /// decodes from there (a few ms: [`seek`](Self::seek) waits for it), and the samples are the same as a full
     /// decode's. Like osu!lazer's `TrackBass`, which streams from the file and holds no decoded music.

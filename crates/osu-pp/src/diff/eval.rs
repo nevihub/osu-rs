@@ -22,12 +22,106 @@ fn calc_angle_wideness(angle: f64) -> f64 {
     smoothstep(angle, deg_to_rad(40.0), deg_to_rad(140.0))
 }
 
+/// The parts of the aim evaluators that do not depend on the with/without-slider-travel variant: `Skills::process`
+/// (in `mod.rs`) makes this once per object and passes it to both aim skills, where the same expressions used to run
+/// twice (bit-identical CSE: every field is the value the corresponding expression produced). Fields whose evaluator
+/// is not entered for this object (spinner, first objects, no angle) hold harmless defaults the evaluators' early
+/// returns and guards keep them from using.
+pub struct AimShared {
+    /// lazer: AgilityEvaluator.EvaluateDifficultyOf.
+    pub agility: f64,
+    /// `small_circle_bonus` of this object (snap uses it raw, flow its sqrt, agility its 1.5 power).
+    pub small_circle_bonus: f64,
+    /// `high_bpm_bonus_snap` of this object.
+    pub high_bpm_bonus_snap: f64,
+    /// `vector_angle_repetition` of this object against the previous one.
+    pub vector_angle_repetition: f64,
+    /// `calc_angle_acuteness` of this object's angle (0 when it has none).
+    pub angle_acuteness_curr: f64,
+    /// `calc_angle_acuteness` of the previous object's angle.
+    pub angle_acuteness_last: f64,
+    /// `calc_angle_wideness` of this object's angle.
+    pub angle_wideness_curr: f64,
+    /// `calc_angle_wideness` of the previous object's angle.
+    pub angle_wideness_last: f64,
+    /// The acute-angle repetition penalty factor `0.08 + 0.92 * (1 - min(ac_curr, ac_last^3))` (snap applies it only
+    /// when the rhythms match, as before).
+    pub acute_penalty: f64,
+    /// The wide-angle repetition penalty factor `0.25 + 0.75 * (1 - min(wide_curr, wide_last^3))`.
+    pub wide_penalty: f64,
+    /// `smootherstep(milliseconds_to_bpm(adjusted_delta_time, 2), 300, 400)` for the acute bonus.
+    pub bpm_smoother: f64,
+    /// `smootherstep(curr_angle, 110deg, 60deg)` for the wiggle bonus.
+    pub wiggle_curr_smoother: f64,
+    /// `smootherstep(last_angle, 110deg, 60deg)` for the wiggle bonus.
+    pub wiggle_last_smoother: f64,
+}
+
+/// Makes the [`AimShared`] of object `i`: the variant-independent evaluator parts, each computed with the same
+/// expression the evaluators used.
+pub fn aim_shared(o: &Objects, i: usize) -> AimShared {
+    let bonus = small_circle_bonus(o, i);
+    let curr = &o.d[i];
+
+    // lazer: AgilityEvaluator.EvaluateDifficultyOf (with `bonus` in place of recomputing it).
+    let agility = if o.base(i).is_spinner() {
+        0.0
+    } else {
+        // 1.2 circles distance between centers
+        let distance_cap = NORMALISED_DIAMETER as f64 * 1.2;
+        let prev = if i > 0 { Some(&o.d[i - 1]) } else { None };
+        let travel_distance = prev.map_or(0.0, |p| p.lazy_travel_distance);
+        let distance = travel_distance + curr.lazy_jump_distance;
+        let distance_scaled = mmin(distance, distance_cap) / distance_cap;
+        let mut agility_difficulty = distance_scaled * 1000.0 / curr.adjusted_delta_time;
+        agility_difficulty *= pow(bonus, 1.5);
+        agility_difficulty *= 1.0 / (1.0 - pow(0.2, curr.adjusted_delta_time / 1000.0));
+        agility_difficulty
+    };
+
+    let mut shared = AimShared {
+        agility,
+        small_circle_bonus: bonus,
+        high_bpm_bonus_snap: high_bpm_bonus_snap(curr.adjusted_delta_time),
+        vector_angle_repetition: 1.0,
+        angle_acuteness_curr: 0.0,
+        angle_acuteness_last: 0.0,
+        angle_wideness_curr: 0.0,
+        angle_wideness_last: 0.0,
+        acute_penalty: 0.0,
+        wide_penalty: 0.0,
+        bpm_smoother: 0.0,
+        wiggle_curr_smoother: 0.0,
+        wiggle_last_smoother: 0.0,
+    };
+
+    if i > 1 && !o.base(i).is_spinner() && !o.base(i - 1).is_spinner() {
+        let last = &o.d[i - 1];
+        if let (Some(curr_angle), Some(last_angle)) = (curr.angle, last.angle) {
+            shared.angle_acuteness_curr = calc_angle_acuteness(curr_angle);
+            shared.angle_acuteness_last = calc_angle_acuteness(last_angle);
+            shared.angle_wideness_curr = calc_angle_wideness(curr_angle);
+            shared.angle_wideness_last = calc_angle_wideness(last_angle);
+            shared.acute_penalty = 0.08 + 0.92 * (1.0 - mmin(shared.angle_acuteness_curr, powi(shared.angle_acuteness_last, 3)));
+            shared.wide_penalty = 0.25 + 0.75 * (1.0 - mmin(shared.angle_wideness_curr, powi(shared.angle_wideness_last, 3)));
+            shared.bpm_smoother = smootherstep(milliseconds_to_bpm(curr.adjusted_delta_time, 2), 300.0, 400.0);
+            shared.wiggle_curr_smoother = smootherstep(curr_angle, deg_to_rad(110.0), deg_to_rad(60.0));
+            shared.wiggle_last_smoother = smootherstep(last_angle, deg_to_rad(110.0), deg_to_rad(60.0));
+            shared.vector_angle_repetition = vector_angle_repetition(o, i, i - 1, Some(shared.angle_acuteness_last));
+        } else if let Some(curr_angle) = curr.angle {
+            // flow still uses this object's acuteness when only it has an angle
+            shared.angle_acuteness_curr = calc_angle_acuteness(curr_angle);
+        }
+    }
+    shared
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // aim
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// lazer: SnapAimEvaluator.EvaluateDifficultyOf
-pub fn snap_aim(o: &Objects, i: usize, with_slider_travel_distance: bool) -> f64 {
+pub fn snap_aim(o: &Objects, i: usize, with_slider_travel_distance: bool, shared: &AimShared) -> f64 {
     let curr = &o.d[i];
     if o.base(i).is_spinner() || i <= 1 {
         return 0.0;
@@ -66,9 +160,9 @@ pub fn snap_aim(o: &Objects, i: usize, with_slider_travel_distance: bool) -> f64
     let mut snap_difficulty = curr_velocity; // Start difficulty with regular velocity.
 
     // Penalize angle repetition.
-    snap_difficulty *= vector_angle_repetition(o, i, last_i);
+    snap_difficulty *= shared.vector_angle_repetition;
 
-    if let (Some(curr_angle), Some(last_angle)) = (curr.angle, last.angle) {
+    if let (Some(_curr_angle), Some(_last_angle)) = (curr.angle, last.angle) {
         // Rewarding angles, take the smaller velocity as base.
         let velocity_influence = mmin(curr_velocity, prev_velocity);
 
@@ -76,21 +170,19 @@ pub fn snap_aim(o: &Objects, i: usize, with_slider_travel_distance: bool) -> f64
 
         // If rhythms are the same.
         if mmax(curr.adjusted_delta_time, last.adjusted_delta_time) < 1.25 * mmin(curr.adjusted_delta_time, last.adjusted_delta_time) {
-            acute_angle_bonus = calc_angle_acuteness(curr_angle);
+            acute_angle_bonus = shared.angle_acuteness_curr;
 
             // Penalize angle repetition. It is important to do it _before_ multiplying by anything because we compare raw acuteness here
-            acute_angle_bonus *= 0.08 + 0.92 * (1.0 - mmin(acute_angle_bonus, powi(calc_angle_acuteness(last_angle), 3)));
+            acute_angle_bonus *= shared.acute_penalty;
 
             // Apply acute angle bonus for BPM above 300 1/2 and distance more than one diameter
-            acute_angle_bonus *= velocity_influence
-                * smootherstep(milliseconds_to_bpm(curr.adjusted_delta_time, 2), 300.0, 400.0)
-                * smootherstep(curr_distance, 0.0, diameter * 2.0);
+            acute_angle_bonus *= velocity_influence * shared.bpm_smoother * smootherstep(curr_distance, 0.0, diameter * 2.0);
         }
 
-        let mut wide_angle_bonus = calc_angle_wideness(curr_angle);
+        let mut wide_angle_bonus = shared.angle_wideness_curr;
 
         // Penalize angle repetition. It is important to do it _before_ multiplying by velocity because we compare raw wideness here
-        wide_angle_bonus *= 0.25 + 0.75 * (1.0 - mmin(wide_angle_bonus, powi(calc_angle_wideness(last_angle), 3)));
+        wide_angle_bonus *= shared.wide_penalty;
 
         // Rescaling velocity for the wide angle bonus
         const WIDE_ANGLE_TIME_SCALE: f64 = 1.45;
@@ -119,10 +211,10 @@ pub fn snap_aim(o: &Objects, i: usize, with_slider_travel_distance: bool) -> f64
         let wiggle_bonus = velocity_influence
             * smootherstep(curr_distance, radius, diameter)
             * pow(reverse_lerp(curr_distance, diameter * 3.0, diameter), 1.8)
-            * smootherstep(curr_angle, deg_to_rad(110.0), deg_to_rad(60.0))
+            * shared.wiggle_curr_smoother
             * smootherstep(prev_distance, radius, diameter)
             * pow(reverse_lerp(prev_distance, diameter * 3.0, diameter), 1.8)
-            * smootherstep(last_angle, deg_to_rad(110.0), deg_to_rad(60.0));
+            * shared.wiggle_last_smoother;
 
         snap_difficulty += wiggle_bonus * WIGGLE_MULTIPLIER;
     }
@@ -154,9 +246,9 @@ pub fn snap_aim(o: &Objects, i: usize, with_slider_travel_distance: bool) -> f64
     }
 
     // Apply high circle size bonus
-    snap_difficulty *= small_circle_bonus(o, i);
+    snap_difficulty *= shared.small_circle_bonus;
 
-    snap_difficulty *= high_bpm_bonus_snap(curr.adjusted_delta_time);
+    snap_difficulty *= shared.high_bpm_bonus_snap;
 
     snap_difficulty
 }
@@ -165,7 +257,7 @@ fn high_bpm_bonus_snap(ms: f64) -> f64 {
     1.0 / (1.0 - pow(0.03, pow(ms / 1000.0, 0.65)))
 }
 
-fn vector_angle_repetition(o: &Objects, current: usize, previous: usize) -> f64 {
+fn vector_angle_repetition(o: &Objects, current: usize, previous: usize, acuteness_last: Option<f64>) -> f64 {
     let (cur, prev) = (&o.d[current], &o.d[previous]);
     let (Some(curr_angle), Some(last_angle)) = (cur.angle, prev.angle) else { return 1.0 };
 
@@ -197,7 +289,7 @@ fn vector_angle_repetition(o: &Objects, current: usize, previous: usize) -> f64 
 
     let angle_difference_adjusted = (2.0 * mmin(deg_to_rad(45.0), (curr_angle - last_angle).abs() * stack_factor)).cos();
 
-    let base_nerf = 1.0 - MAXIMUM_REPETITION_NERF * calc_angle_acuteness(last_angle) * angle_difference_adjusted;
+    let base_nerf = 1.0 - MAXIMUM_REPETITION_NERF * acuteness_last.unwrap_or_else(|| calc_angle_acuteness(last_angle)) * angle_difference_adjusted;
 
     powi(base_nerf + (1.0 - base_nerf) * vector_repetition * MAXIMUM_VECTOR_INFLUENCE * stack_factor, 2)
 }
@@ -209,7 +301,7 @@ fn calculate_overlap_factor(o: &Objects, first: usize, second: usize) -> f64 {
 }
 
 /// lazer: FlowAimEvaluator.EvaluateDifficultyOf
-pub fn flow_aim(o: &Objects, i: usize, with_slider_travel_distance: bool) -> f64 {
+pub fn flow_aim(o: &Objects, i: usize, with_slider_travel_distance: bool, shared: &AimShared) -> f64 {
     let curr = &o.d[i];
     if o.base(i).is_spinner() || i <= 1 {
         return 0.0;
@@ -242,7 +334,7 @@ pub fn flow_aim(o: &Objects, i: usize, with_slider_travel_distance: bool) -> f64
 
     // Apply high circle size bonus to the base velocity.
     // We use reduced CS bonus here because the bonus was made for an evaluator with a different d/t scaling
-    flow_difficulty *= small_circle_bonus(o, i).sqrt();
+    flow_difficulty *= shared.small_circle_bonus.sqrt();
 
     // Rhythm changes are harder to flow
     flow_difficulty *= 1.0
@@ -271,9 +363,9 @@ pub fn flow_aim(o: &Objects, i: usize, with_slider_travel_distance: bool) -> f64
         overlapped_notes_weight = 1.0 - o1 * o2 * o3;
     }
 
-    if let Some(ca) = curr.angle {
+    if curr.angle.is_some() {
         // Acute angles are also hard to flow
-        flow_difficulty += curr_velocity * calc_angle_acuteness(ca) * overlapped_notes_weight;
+        flow_difficulty += curr_velocity * shared.angle_acuteness_curr * overlapped_notes_weight;
     }
 
     if mmax(prev_velocity, curr_velocity) != 0.0 {
@@ -305,31 +397,7 @@ pub fn flow_aim(o: &Objects, i: usize, with_slider_travel_distance: bool) -> f64
     flow_difficulty * smootherstep(curr_distance, 0.0, NORMALISED_RADIUS as f64)
 }
 
-/// lazer: AgilityEvaluator.EvaluateDifficultyOf
-pub fn agility(o: &Objects, i: usize) -> f64 {
-    if o.base(i).is_spinner() {
-        return 0.0;
-    }
-
-    // 1.2 circles distance between centers
-    let distance_cap = NORMALISED_DIAMETER as f64 * 1.2;
-
-    let curr = &o.d[i];
-    let prev = if i > 0 { Some(&o.d[i - 1]) } else { None };
-
-    let travel_distance = prev.map_or(0.0, |p| p.lazy_travel_distance);
-    let distance = travel_distance + curr.lazy_jump_distance;
-
-    let distance_scaled = mmin(distance, distance_cap) / distance_cap;
-
-    let mut agility_difficulty = distance_scaled * 1000.0 / curr.adjusted_delta_time;
-
-    agility_difficulty *= pow(small_circle_bonus(o, i), 1.5);
-
-    agility_difficulty *= 1.0 / (1.0 - pow(0.2, curr.adjusted_delta_time / 1000.0));
-
-    agility_difficulty
-}
+// (AgilityEvaluator is part of `aim_shared` above: its value is variant-independent.)
 
 // ---------------------------------------------------------------------------------------------------------------------
 // speed
@@ -428,11 +496,15 @@ pub fn rhythm(o: &Objects, i: usize) -> f64 {
 
     let delta_difference_epsilon = current.hit_window_great * 0.3;
 
-    let mut arena: Vec<Island> = vec![Island::new(i32::MAX), Island::new(i32::MAX)];
+    // The arena and island list live on the stack: the history loop below runs at most HISTORY_OBJECTS_MAX times and
+    // pushes at most a couple of islands per iteration, so 64 slots each are ample (and this runs per object).
+    let mut arena: [Island; 64] = [Island::new(i32::MAX); 64];
+    let mut arena_len = 2usize;
     let mut island = 0usize;
     let mut previous_island = 1usize;
 
-    let mut islands: Vec<usize> = Vec::new();
+    let mut islands: [usize; 64] = [0; 64];
+    let mut islands_len = 0usize;
 
     let mut start_difficulty = 0.0; // store the difficulty of the current start of an island to buff for tighter rhythms
 
@@ -478,8 +550,9 @@ pub fn rhythm(o: &Objects, i: usize) -> f64 {
 
         // Make sure to always have the current island initialised - if we don't do it here it will only initialise on the next rhythm change
         if arena[island].delta == i32::MAX {
-            arena.push(Island::new(curr_delta as i32));
-            island = arena.len() - 1;
+            arena[arena_len] = Island::new(curr_delta as i32);
+            arena_len += 1;
+            island = arena_len - 1;
         }
 
         // calculate how much current delta difference deserves a rhythm bonus
@@ -545,7 +618,7 @@ pub fn rhythm(o: &Objects, i: usize) -> f64 {
 
                 let mut found = false;
 
-                for &existing in &islands {
+                for &existing in &islands[..islands_len] {
                     if arena[existing].almost_equals(&arena[island], delta_difference_epsilon) {
                         // only increase island occurrences if they're going one after another
                         if arena[previous_island].almost_equals(&arena[island], delta_difference_epsilon) {
@@ -563,7 +636,8 @@ pub fn rhythm(o: &Objects, i: usize) -> f64 {
                 }
 
                 if !found && arena[island].delta_count > 0 {
-                    islands.push(island);
+                    islands[islands_len] = island;
+                    islands_len += 1;
                 }
 
                 // scale down the difficulty if the object is double-tappable
@@ -584,8 +658,9 @@ pub fn rhythm(o: &Objects, i: usize) -> f64 {
                 }
 
                 previous_island = island;
-                arena.push(Island::new(curr_delta as i32));
-                island = arena.len() - 1;
+                arena[arena_len] = Island::new(curr_delta as i32);
+                arena_len += 1;
+                island = arena_len - 1;
             }
         } else if prev_delta > curr_delta + delta_difference_epsilon {
             // we're speeding up
@@ -605,8 +680,9 @@ pub fn rhythm(o: &Objects, i: usize) -> f64 {
 
             start_difficulty = effective_difficulty;
 
-            arena.push(Island::new(curr_delta as i32));
-            island = arena.len() - 1;
+            arena[arena_len] = Island::new(curr_delta as i32);
+            arena_len += 1;
+            island = arena_len - 1;
         }
 
         prev_prev_obj = prev_obj;

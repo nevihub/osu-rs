@@ -126,7 +126,7 @@ pub struct PathDraw<'a> {
     pub range: [f32; 2],
 }
 
-struct SceneSink<'a>(&'a mut Scene, &'a mut Vec<[f32; 2]>);
+struct SceneSink<'a>(&'a mut Scene, &'a mut Vec<[f32; 2]>, &'a mut std::collections::HashSet<u64>);
 
 impl Sink for SceneSink<'_> {
     #[inline]
@@ -180,12 +180,6 @@ impl Sink for SceneSink<'_> {
         }
     }
     fn path(&mut self, p: &PathDraw) {
-        // the node's vertices to the renderer's playfield space (window pixels through the node's matrix, then the layout's inverse)
-        self.1.clear();
-        for v in p.full {
-            let s = p.matrix.transform(*v - p.origin);
-            self.1.push(p.layout.to_playfield([s.x, s.y]));
-        }
         let o = p.matrix.transform(Vec2::ZERO);
         let ex = p.matrix.transform(v2(1.0, 0.0));
         let unit = ((ex.x - o.x) * (ex.x - o.x) + (ex.y - o.y) * (ex.y - o.y)).sqrt();
@@ -196,6 +190,27 @@ impl Sink for SceneSink<'_> {
         // one mesh per slider and layout
         let id = p.id ^ (u64::from(p.layout.scale.to_bits()) << 32) ^ u64::from(p.layout.offset[0].to_bits()) ^ (u64::from(p.layout.offset[1].to_bits()) << 16);
         // lazer's `SmoothPath` texture: the path's flat or gradient colours with its own edge ramp
+        if self.2.contains(&id) {
+            // This id+layout was drawn before: the renderer keeps the first points it was given for
+            // an id (and reuses them), so re-transforming and re-copying every vertex each frame
+            // only to have them ignored is wasted O(V) work. Send no points (the mesh is reused)
+            // with the same colours/ramp: `slider_body_lazer` with empty points, not
+            // `slider_body_cached`, whose flat variant drops the gradient ramp (inner colour,
+            // shadow ring, lazer edge) and would change pixels.
+            self.0.slider_body_lazer(SliderId(id), &[], radius, tint(p.border), tint(p.body), p.inner.map(tint), p.border_portion, p.shadow, alpha, p.range[0], p.range[1]);
+            return;
+        }
+        // the node's vertices to the renderer's playfield space (window pixels through the node's matrix, then the layout's inverse)
+        self.1.clear();
+        for v in p.full {
+            let s = p.matrix.transform(*v - p.origin);
+            self.1.push(p.layout.to_playfield([s.x, s.y]));
+        }
+        if self.2.len() >= 16384 {
+            // Bound the set over a long session; clearing only costs one re-send of points.
+            self.2.clear();
+        }
+        self.2.insert(id);
         self.0.slider_body_lazer(SliderId(id), self.1, radius, tint(p.border), tint(p.body), p.inner.map(tint), p.border_portion, p.shadow, alpha, p.range[0], p.range[1]);
     }
 }
@@ -568,12 +583,14 @@ fn emit_segments(tree: &Tree, sink: &mut impl Sink, id: NodeId, parent: (&DrawIn
     });
 }
 
-fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut EmitStats, layout: Layout, shaders: &QuadShaders) {
+fn put(sink: &mut impl Sink, tree: &Tree, id: NodeId, rec: &Rec, stats: &mut EmitStats, layout: Layout, shaders: Option<&QuadShaders>) {
     match rec {
         Rec::None => {}
         Rec::Quad(q) => {
             stats.quads += 1;
-            match shaders.get(id) {
+            // `shaders` is `None` for a whole walk with no custom-shader nodes (resolved once at
+            // the walk's start), so the common case skips the per-quad lookup entirely.
+            match shaders.and_then(|s| s.get(id)) {
                 Some(sh) => {
                     let mut q = *q;
                     q.shader = Some(sh);
@@ -656,6 +673,12 @@ pub struct Emitter {
     /// Nodes drawn by one of lazer's own shaders (see `shader.rs`); the owner sets them each frame.
     pub shaders: QuadShaders,
     stats: EmitStats,
+    /// Slider mesh ids (with layout mixed in, as `SceneSink::path` makes them) already sent with
+    /// points to a `Scene`; later frames send none. Cleared when the layout changes.
+    seen_paths: std::collections::HashSet<u64>,
+    seen_layout: Option<Layout>,
+    /// Whether `shaders` was non-empty at the reference walk's start (resolved once per walk).
+    shaders_active: bool,
     /// the renderer's playfield layout for the root's size (where a `Path` goes)
     layout: Option<Layout>,
     /// vertex scratch of `SceneSink::path`
@@ -681,21 +704,36 @@ impl Emitter {
     /// Draws from the tree's caches (a walk over the alive, present nodes; no geometry is computed), so `Tree::update` (or
     /// `Tree::refresh`) must have run since the last property change. If it has not, or in strict mode, this falls back to
     /// `emit_reference`, which computes everything from the properties.
+    /// A layout change mixes into every slider mesh id, so the seen set starts over.
+    fn sync_seen_layout(&mut self, tree: &Tree) {
+        let layout = layout_of(tree);
+        if self.seen_layout != Some(layout) {
+            self.seen_paths.clear();
+            self.seen_layout = Some(layout);
+        }
+    }
+
     pub fn emit(&mut self, tree: &Tree, scene: &mut Scene, options: EmitOptions) -> EmitStats {
         if options.strict || !tree.is_refreshed() {
             return self.emit_reference(tree, scene, options);
         }
+        self.sync_seen_layout(tree);
         let mut scratch = std::mem::take(&mut self.scratch);
-        let stats = self.emit_cached_to(tree, &mut SceneSink(scene, &mut scratch));
+        let mut seen = std::mem::take(&mut self.seen_paths);
+        let stats = self.emit_cached_to(tree, &mut SceneSink(scene, &mut scratch, &mut seen));
         self.scratch = scratch;
+        self.seen_paths = seen;
         stats
     }
 
     /// As `emit`, but computes every quad and colour from the properties as the framework does, without any cache.
     pub fn emit_reference(&mut self, tree: &Tree, scene: &mut Scene, options: EmitOptions) -> EmitStats {
+        self.sync_seen_layout(tree);
         let mut scratch = std::mem::take(&mut self.scratch);
-        let stats = self.emit_reference_to(tree, &mut SceneSink(scene, &mut scratch), options);
+        let mut seen = std::mem::take(&mut self.seen_paths);
+        let stats = self.emit_reference_to(tree, &mut SceneSink(scene, &mut scratch, &mut seen), options);
         self.scratch = scratch;
+        self.seen_paths = seen;
         stats
     }
 
@@ -704,7 +742,9 @@ impl Emitter {
         let mut stats = EmitStats::default();
         let root = tree.root();
         if tree.hot[root.0 as usize].present() {
-            walk_cached(tree, sink, root, &mut stats, layout_of(tree), &self.shaders);
+            // Resolved once here: `None` when no node has a custom shader this walk.
+            let shaders = if self.shaders.is_empty() { None } else { Some(&self.shaders) };
+            walk_cached(tree, sink, root, &mut stats, layout_of(tree), shaders);
         }
         self.stats = stats;
         stats
@@ -713,6 +753,7 @@ impl Emitter {
     /// `emit_reference` into any `Sink` (test hook).
     pub fn emit_reference_to<S: Sink>(&mut self, tree: &Tree, sink: &mut S, options: EmitOptions) -> EmitStats {
         self.stats = EmitStats::default();
+        self.shaders_active = !self.shaders.is_empty();
         self.layout = Some(layout_of(tree));
         let root = tree.root();
         let n = tree.node(root);
@@ -807,12 +848,15 @@ impl Emitter {
                 self.stats.texts += 1;
                 sink.text(&self.text_scratch, t.colour, t.shadow, t.blend);
             }
-            other => put(sink, tree, c, other, &mut self.stats, self.layout.expect("layout set by the walk start"), &self.shaders),
+            other => {
+                let shaders = if self.shaders_active { Some(&self.shaders) } else { None };
+                put(sink, tree, c, other, &mut self.stats, self.layout.expect("layout set by the walk start"), shaders)
+            }
         }
     }
 }
 
-fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitStats, layout: Layout, shaders: &QuadShaders) {
+fn walk_cached<S: Sink>(tree: &Tree, sink: &mut S, id: NodeId, stats: &mut EmitStats, layout: Layout, shaders: Option<&QuadShaders>) {
     stats.containers_visited += 1;
     let ch = tree.hot[id.0 as usize];
     let cflags = ch.cflags;

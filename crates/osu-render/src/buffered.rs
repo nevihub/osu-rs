@@ -205,10 +205,11 @@ pub(crate) struct BufferGpu {
     params_bg: Option<wgpu::BindGroup>,
 }
 
-/// Dynamic-offset stride of the effect parameter slots.
-pub(crate) const PARAM_STRIDE: u64 = 256;
-/// Frames a container's buffers are kept without being drawn.
-const KEEP_FRAMES: u64 = 120;
+/// Dynamic-offset stride of the effect parameter slots (an `EffectParams` with its precomputed blur weights).
+pub(crate) const PARAM_STRIDE: u64 = 512;
+/// Frames a container's buffers are kept without being drawn. Four frames covers a container hidden for a
+/// blink (a menu page switch and back) without holding tens of megabytes of menu/pause blur buffers idle.
+const KEEP_FRAMES: u64 = 4;
 
 impl BufferGpu {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {

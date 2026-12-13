@@ -9,6 +9,8 @@ use osu_render::UiShader;
 #[derive(Default, Debug, Clone)]
 pub struct QuadShaders {
     slots: Vec<Option<UiShader>>,
+    /// Slots holding a shader, so `is_empty` (the emit walk's per-frame test) is O(1).
+    count: usize,
 }
 
 impl QuadShaders {
@@ -21,6 +23,14 @@ impl QuadShaders {
             }
             self.slots.resize(i + 1, None);
         }
+        let old = self.slots[i];
+        if old.is_some() != shader.is_some() {
+            if shader.is_some() {
+                self.count += 1;
+            } else {
+                self.count -= 1;
+            }
+        }
         self.slots[i] = shader;
     }
 
@@ -30,6 +40,6 @@ impl QuadShaders {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.slots.iter().all(Option::is_none)
+        self.count == 0
     }
 }

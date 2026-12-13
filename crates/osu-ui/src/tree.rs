@@ -383,6 +383,7 @@ impl Tree {
     /// `IsAlive = false`); the subtree stays as it is.
     pub(crate) fn unlink(&mut self, parent: NodeId, child: NodeId) {
         self.input_generation += 1;
+        self.clear_drawn(child);
         let b = self.hot[child.0 as usize].busy;
         if b != 0 {
             self.busy_adjust(parent, (b as i32).wrapping_neg());
@@ -427,6 +428,7 @@ impl Tree {
         if self.nodes[child.0 as usize].depth == depth {
             return;
         }
+        if self.try_update_depth_in_place(parent, child, depth) { return; }
         let was_alive = self.nodes[parent.0 as usize].alive.contains(&child);
         self.nodes[parent.0 as usize].children.retain(|c| *c != child);
         self.nodes[parent.0 as usize].alive.retain(|c| *c != child);
@@ -1533,6 +1535,12 @@ impl Tree {
 
     /// framework: Drawable.DrawSize
     pub fn draw_size(&self, id: NodeId) -> Vec2 {
+        if !self.reference {
+            let dc = &self.draw_cache[id.0 as usize];
+            if dc.size_epoch == self.size_epoch {
+                return dc.draw_size;
+            }
+        }
         let n = &self.nodes[id.0 as usize];
         self.apply_relative_axes(id, n.relative_size_axes, n.size, n.fill_mode)
     }
@@ -2092,6 +2100,7 @@ impl Tree {
                     self.nodes[id.0 as usize].alive.retain(|a| *a != c);
                     self.nodes[c.0 as usize].is_alive = false;
                     self.hot[c.0 as usize].set_alive(false);
+                    self.clear_drawn(c);
                     changed = true;
                     if remove_when_not_alive {
                         self.nodes[id.0 as usize].children.remove(i);

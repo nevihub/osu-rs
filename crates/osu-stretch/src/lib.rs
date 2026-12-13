@@ -40,7 +40,6 @@ pub const MAX_RATE: f64 = 3.0;
 
 const HALF_MS: f64 = 10.0; // output hop; the window is twice this
 const SEEK_MS: f64 = 4.0; // search for the best splice within +/- this far
-const COARSE_STEP: usize = 4;
 const PENALTY: f64 = 0.02;
 
 // Transient handling (milliseconds; converted to frames in `new`).
@@ -130,7 +129,10 @@ pub struct Stretcher {
     // Search scratch.
     ref_mono: Vec<f32>,
     cand_mono: Vec<f32>,
-    energy: Vec<f64>,
+    /// Half-rate (pair-summed) copies for the coarse splice search, as in `find_lag`.
+    ref_dec: Vec<f32>,
+    cand_dec: Vec<f32>,
+    cand_dec_energy: Vec<f64>,
 
     // Transient handling.
     transients: bool,
@@ -149,6 +151,10 @@ pub struct Stretcher {
     ramp_out: Vec<f32>,
     det_live: bool,
     det_start: usize,
+    /// Wrapping slots of the detector ring for the next frame and for the frame `ls` before it (no per-frame
+    /// `% size` division in the detector loop).
+    det_slot: usize,
+    det_slot_lag: usize,
     d_ring: Vec<f32>,
     sum_s: f64,
     sum_l: f64,
@@ -225,7 +231,9 @@ impl Stretcher {
             out_len: 0,
             ref_mono: vec![0.0; hop],
             cand_mono: vec![0.0; cand_len],
-            energy: vec![0.0; cand_len + 1],
+            ref_dec: vec![0.0; hop / 2 + 1],
+            cand_dec: vec![0.0; cand_len / 2 + 1],
+            cand_dec_energy: vec![0.0; cand_len / 2 + 2],
             transients: true,
             ls,
             ll,
@@ -242,6 +250,8 @@ impl Stretcher {
             ramp_out: (0..rout).map(|k| (0.5 * (1.0 + (PI * (k as f64 + 0.5) / rout as f64).cos())) as f32).collect(),
             det_live: false,
             det_start: 0,
+            det_slot: 0,
+            det_slot_lag: 0,
             d_ring: vec![0.0; ls + ll],
             sum_s: 0.0,
             sum_l: 0.0,
@@ -621,6 +631,9 @@ impl Stretcher {
         if !self.det_live {
             self.det_live = true;
             self.det_start = from;
+            let size = self.ls + self.ll;
+            self.det_slot = from % size;
+            self.det_slot_lag = (self.det_slot + size - self.ls % size) % size;
             self.sum_s = 0.0;
             self.sum_l = 0.0;
             self.d_ring.fill(0.0);
@@ -644,9 +657,9 @@ impl Stretcher {
                 self.prev[k] = v;
             }
             d /= ch as f32;
-            let slot = n % size;
+            let slot = self.det_slot;
             let d_l_out = f64::from(self.d_ring[slot]);
-            let d_s_out = if n >= ls { f64::from(self.d_ring[(n - ls) % size]) } else { 0.0 };
+            let d_s_out = if n >= ls { f64::from(self.d_ring[self.det_slot_lag]) } else { 0.0 };
             self.sum_s = (self.sum_s + f64::from(d) - d_s_out).max(0.0);
             self.sum_l = (self.sum_l + d_s_out - d_l_out).max(0.0);
             self.d_ring[slot] = d;
@@ -656,26 +669,39 @@ impl Stretcher {
                 && self.pending.is_none()
                 && self.sum_s / ls as f64 > DET_RATIO * (self.sum_l / ll as f64) + DET_FLOOR
             {
-                self.begin_hole(n, to);
+                self.begin_hole(n, to, slot);
             }
+            self.det_slot = if slot + 1 >= size { 0 } else { slot + 1 };
+            let lag_next = self.det_slot_lag + 1;
+            self.det_slot_lag = if lag_next >= size { 0 } else { lag_next };
         }
         self.fill_hole(to);
     }
 
-    /// An onset was detected with the newest frame `n`: find its first sharp
-    /// frame, pick the repeat length and open a hole.
-    fn begin_hole(&mut self, n: usize, arrived: usize) {
+    /// An onset was detected with the newest frame `n` (in detector-ring slot `slot_n`): find its first
+    /// sharp frame (walking the ring backwards with wrapping slots, no divisions), pick the repeat length
+    /// and open a hole.
+    fn begin_hole(&mut self, n: usize, arrived: usize, slot_n: usize) {
         let size = self.ls + self.ll;
+        let step_back = |slot: usize| if slot == 0 { size - 1 } else { slot - 1 };
         let mut peak = 0.0f32;
-        for i in 0..self.ls {
-            peak = peak.max(self.d_ring[(n - i) % size]);
+        let mut slot = slot_n;
+        for _ in 0..self.ls {
+            peak = peak.max(self.d_ring[slot]);
+            slot = step_back(slot);
+        }
+        // Slot of frame `n - (ls - 1)`, then forwards as `i` counts down to 0.
+        let mut slot = slot_n;
+        for _ in 1..self.ls {
+            slot = step_back(slot);
         }
         let mut p = n;
         for i in (0..self.ls).rev() {
-            if self.d_ring[(n - i) % size] >= 0.1 * peak {
+            if self.d_ring[slot] >= 0.1 * peak {
                 p = n - i;
                 break;
             }
+            slot = if slot + 1 >= size { 0 } else { slot + 1 };
         }
         self.quiet_until = n + self.ls;
         self.open_hole(p, arrived);
@@ -943,33 +969,71 @@ impl Stretcher {
             }
             self.cand_mono[i] = s * inv;
         }
-        // Prefix sums of squares for the window energy.
-        self.energy[0] = 0.0;
-        for i in 0..span {
-            let v = self.cand_mono[i] as f64;
-            self.energy[i + 1] = self.energy[i] + v * v;
-        }
         let n_cand = hi - lo + 1;
         let nom_rel = nominal - lo;
+        // Full-rate score for the refine candidates only: window energy computed directly per candidate
+        // (a handful of candidates, four independent accumulators) instead of a whole-span prefix-sum
+        // chain whose latency the old coarse pass amortized but the refine cannot.
         let score = |this: &Self, j: usize| -> f64 {
             let d = dot(&this.ref_mono[..hop], &this.cand_mono[j..j + hop]) as f64;
-            let e = this.energy[j + hop] - this.energy[j];
+            let seg = &this.cand_mono[j..j + hop];
+            let (chunks, rem) = seg.as_chunks::<4>();
+            let mut acc = [0.0f64; 4];
+            for c in chunks {
+                for (i, &v) in c.iter().enumerate() {
+                    let v = f64::from(v);
+                    acc[i] += v * v;
+                }
+            }
+            let mut e = acc[0] + acc[1] + acc[2] + acc[3];
+            for &v in rem {
+                let v = f64::from(v);
+                e += v * v;
+            }
             let dist = (j as f64 - nom_rel as f64).abs() / this.seek as f64;
             d / (e + 1e-9).sqrt() - PENALTY * dist
         };
+        // Coarse search at half rate, mirroring `find_lag`: both sounds pair-summed (aligned to `lo`, so
+        // every even candidate shares the decimation), scored against the decimated energy prefix. The
+        // best few are then refined at full rate within +/- 2 frames of the coarse winner.
+        let half_hop = hop / 2;
+        for i in 0..half_hop {
+            self.ref_dec[i] = self.ref_mono[2 * i] + self.ref_mono[2 * i + 1];
+        }
+        let half_span = span / 2;
+        for i in 0..half_span {
+            self.cand_dec[i] = self.cand_mono[2 * i] + self.cand_mono[2 * i + 1];
+        }
+        self.cand_dec_energy[0] = 0.0;
+        for i in 0..half_span {
+            let v = f64::from(self.cand_dec[i]);
+            self.cand_dec_energy[i + 1] = self.cand_dec_energy[i] + v * v;
+        }
+        let d_max = (n_cand - 1) / 2;
+        let mut best_dec = (nom_rel / 2).min(d_max);
+        let mut best_dec_score = f64::NEG_INFINITY;
+        // Every second decimated candidate (every 4th frame, the old coarse grid): at half rate that is
+        // half the multiply-adds of the full-rate coarse pass this replaces. The pair-sum smoothing widens
+        // correlation peaks, so the +/- 2 full-rate refine below still lands on the peak the grid found.
+        let mut d = 0usize;
+        loop {
+            let dp = f64::from(dot(&self.ref_dec[..half_hop], &self.cand_dec[d..d + half_hop]));
+            let e = self.cand_dec_energy[d + half_hop] - self.cand_dec_energy[d];
+            let dist = ((2 * d) as f64 - nom_rel as f64).abs() / self.seek as f64;
+            let s = dp / (e + 1e-12).sqrt() - PENALTY * dist;
+            if s > best_dec_score {
+                best_dec_score = s;
+                best_dec = d;
+            }
+            if d >= d_max {
+                break;
+            }
+            d = (d + 2).min(d_max);
+        }
         let mut best = nom_rel.min(n_cand - 1);
         let mut best_score = f64::NEG_INFINITY;
-        let mut j = 0;
-        while j < n_cand {
-            let s = score(self, j);
-            if s > best_score {
-                best_score = s;
-                best = j;
-            }
-            j += COARSE_STEP;
-        }
-        let from = best.saturating_sub(COARSE_STEP - 1);
-        let to = (best + COARSE_STEP - 1).min(n_cand - 1);
+        let from = (2 * best_dec).saturating_sub(2);
+        let to = (2 * best_dec + 2).min(n_cand - 1);
         for j in from..=to {
             let s = score(self, j);
             if s > best_score {

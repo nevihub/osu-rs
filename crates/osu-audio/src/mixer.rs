@@ -164,7 +164,9 @@ const ONE_FRAME: u64 = 1 << FRAC_BITS;
 // lazer: SampleChannelBass.Frequency (BASS_ATTRIB_FREQ: the sample is played at `ratio` times its own rate, pitch and speed together)
 fn add_pitched(bus: &mut [f32], sample: &SampleBuffer, mut pos: u64, step: u64, gl: f32, gr: f32) -> u64 {
     let nfr = sample.frames;
-    let d = &sample.samples;
+    // Borrow the slice once, cut to the declared frame count so the interior indexing below is provably
+    // in range (the guards on `idx` against `nfr` then cover every tap).
+    let d = if sample.samples.len() >= nfr * 2 { &sample.samples[..nfr * 2] } else { &sample.samples[..] };
     for o in bus.as_chunks_mut::<2>().0.iter_mut() {
         let idx = (pos >> FRAC_BITS) as usize;
         if idx >= nfr {
@@ -173,15 +175,16 @@ fn add_pitched(bus: &mut [f32], sample: &SampleBuffer, mut pos: u64, step: u64, 
         // the top 24 bits of the fraction are exact in an `f32`
         let t = ((pos as u32) >> 8) as i32 as f32 * (1.0 / 16_777_216.0);
         if idx >= 1 && idx + 2 < nfr {
-            // inside the sample: the four frames around `idx` are one slice, the weights are shared by both channels
-            let f = &d[(idx - 1) * 2..(idx + 3) * 2];
+            // inside the sample: the four frames around `idx` indexed directly off the borrowed slice
+            // (no per-frame sub-slice), the weights shared by both channels
+            let b = (idx - 1) * 2;
             let (t2, t3) = (t * t, t * t * t);
             let w0 = 0.5 * (-t + 2.0 * t2 - t3);
             let w1 = 0.5 * (2.0 - 5.0 * t2 + 3.0 * t3);
             let w2 = 0.5 * (t + 4.0 * t2 - 3.0 * t3);
             let w3 = 0.5 * (t3 - t2);
-            o[0] += (f[0] * w0 + f[2] * w1 + f[4] * w2 + f[6] * w3) * gl;
-            o[1] += (f[1] * w0 + f[3] * w1 + f[5] * w2 + f[7] * w3) * gr;
+            o[0] += (d[b] * w0 + d[b + 2] * w1 + d[b + 4] * w2 + d[b + 6] * w3) * gl;
+            o[1] += (d[b + 1] * w0 + d[b + 3] * w1 + d[b + 5] * w2 + d[b + 7] * w3) * gr;
         } else {
             let i0 = idx.saturating_sub(1);
             let i2 = (idx + 1).min(nfr - 1);

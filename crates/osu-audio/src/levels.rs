@@ -4,8 +4,9 @@
 //! `ChannelGetLevel(..., 1 / 60f, LevelRetrievalFlags.Stereo)`; 256 frequency bins via `ChannelGetData(..., DataFlags.FFT512)`;
 //! a track that is not playing gives `ChannelAmplitudes.Empty`), osu.Framework/Audio/Track/ChannelAmplitudes.cs.
 //!
-//! How it works without costing the sound callback anything it could stumble on: the callback copies the music bus it just rendered
-//! into a ring of atomics ([`LevelRing::push`], one relaxed store per sample, no allocation, no lock, no wait). The game thread asks
+//! How it works without costing the sound callback anything it could stumble on: the callback computes the block's peaks in
+//! registers and copies only the newest 512 frames into a ring of atomics ([`LevelRing::push`], a handful of relaxed stores
+//! per block, no allocation, no lock, no wait). The game thread asks
 //! for the levels once per frame ([`LevelRing::read`]): it takes the peak over the newest 1/60 s and runs a 512-point FFT of the
 //! newest 512 frames itself, so the FFT never runs on the sound thread. Like BASS ("no guarantee it is in a consistent state") a
 //! read may mix two neighbouring blocks, and the read looks at the head again after copying and tries once more if the writer lapped.
@@ -68,10 +69,30 @@ impl MusicLevels {
     }
 }
 
+/// Block-peak entries kept (one per `push`): enough blocks to cover the 1/60 s peak window many times over at
+/// any callback size the mixer delivers (128+ frames), so the peaks read from registers, not from the ring.
+const BLOCK_PEAKS: usize = 256;
+const BLOCK_PEAK_MASK: usize = BLOCK_PEAKS - 1;
+
+/// One pushed block's peak, with the frame-counter range it covers (the `head` values before and after it).
+struct BlockPeak {
+    start: AtomicU64,
+    frames: AtomicU32,
+    peak_l: AtomicU32,
+    peak_r: AtomicU32,
+    /// Segment the block belongs to (bumped by `idle`, so peaks from before a stop never read out).
+    segment: AtomicU32,
+}
+
 /// The newest music frames, written by the sound callback and read by the game thread. All atomics; see the module docs.
 pub(crate) struct LevelRing {
-    /// Interleaved stereo `f32` bits.
+    /// Interleaved stereo `f32` bits: only the newest `FFT_SIZE` frames of each block are copied in (the FFT
+    /// never reads deeper, and the peaks come from [`BlockPeak`] entries now).
     data: Box<[AtomicU32]>,
+    peaks: Box<[BlockPeak]>,
+    /// Blocks pushed in total (entry `seq & mask` holds block `seq`).
+    peak_head: AtomicU64,
+    segment: AtomicU32,
     /// Frames written in total (the next frame goes to `head & mask`).
     head: AtomicU64,
     /// Frames written since the music last started to sound (0 while it does not).
@@ -86,6 +107,17 @@ impl LevelRing {
     pub fn new() -> Self {
         LevelRing {
             data: (0..RING_FRAMES * 2).map(|_| AtomicU32::new(0)).collect(),
+            peaks: (0..BLOCK_PEAKS)
+                .map(|_| BlockPeak {
+                    start: AtomicU64::new(0),
+                    frames: AtomicU32::new(0),
+                    peak_l: AtomicU32::new(0),
+                    peak_r: AtomicU32::new(0),
+                    segment: AtomicU32::new(0),
+                })
+                .collect(),
+            peak_head: AtomicU64::new(0),
+            segment: AtomicU32::new(0),
             head: AtomicU64::new(0),
             valid: AtomicU64::new(0),
             active: AtomicBool::new(false),
@@ -94,15 +126,31 @@ impl LevelRing {
         }
     }
 
-    /// Sound callback: `stereo` (interleaved) is a block of the music bus that was just rendered.
+    /// Sound callback: `stereo` (interleaved) is a block of the music bus that was just rendered (before the
+    /// filters and the music gain, so the levels stay the source levels). The block's peaks are computed in
+    /// registers over the whole block and stored as one [`BlockPeak`] entry; only the newest `FFT_SIZE`
+    /// frames are copied into the ring (all the FFT ever reads), instead of an atomic store per sample.
     #[inline]
     pub fn push(&self, stereo: &[f32], now_ns: u64, rate: u32) {
         let frames = stereo.len() / 2;
         let head = self.head.load(Ordering::Relaxed);
-        // Only the newest `RING_FRAMES` can matter: a longer block skips its start.
-        let skip = frames.saturating_sub(RING_FRAMES);
+        let (mut peak_l, mut peak_r) = (0.0f32, 0.0f32);
+        for f in stereo.as_chunks::<2>().0 {
+            peak_l = peak_l.max(f[0].abs());
+            peak_r = peak_r.max(f[1].abs());
+        }
+        let seq = self.peak_head.load(Ordering::Relaxed);
+        let entry = &self.peaks[seq as usize & BLOCK_PEAK_MASK];
+        entry.start.store(head, Ordering::Relaxed);
+        entry.frames.store(frames as u32, Ordering::Relaxed);
+        entry.peak_l.store(peak_l.to_bits(), Ordering::Relaxed);
+        entry.peak_r.store(peak_r.to_bits(), Ordering::Relaxed);
+        entry.segment.store(self.segment.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.peak_head.store(seq.wrapping_add(1), Ordering::Relaxed);
+        // Only the newest `FFT_SIZE` frames can be read back (by the FFT): a longer block skips its start.
+        let skip = frames.saturating_sub(FFT_SIZE);
         let mut at = head.wrapping_add(skip as u64);
-        for f in stereo[skip * 2..].as_chunks::<2>().0.iter() {
+        for f in stereo[skip * 2..].as_chunks::<2>().0 {
             let i = (at as usize & RING_MASK) * 2;
             self.data[i].store(f[0].to_bits(), Ordering::Relaxed);
             self.data[i + 1].store(f[1].to_bits(), Ordering::Relaxed);
@@ -118,6 +166,7 @@ impl LevelRing {
     /// Sound callback: the music did not sound in this block (paused, no music).
     #[inline]
     pub fn idle(&self, now_ns: u64) {
+        self.segment.fetch_add(1, Ordering::Relaxed);
         self.last_ns.store(now_ns, Ordering::Relaxed);
         self.valid.store(0, Ordering::Relaxed);
         self.active.store(false, Ordering::Release);
@@ -139,10 +188,37 @@ impl LevelRing {
             let recent = valid.min(RING_FRAMES as u64) as usize;
             let window = ((f64::from(rate) / 60.0).round() as usize).clamp(1, RING_FRAMES).min(recent);
             let (mut left, mut right) = (0.0f32, 0.0f32);
-            for k in 0..window {
+            // The newest part of the window is still in the ring frame for frame (exact at the edge that
+            // moves fastest); anything older comes from the per-block peaks, which are block-granular at
+            // the far edge of the window.
+            let exact = window.min(FFT_SIZE);
+            for k in 0..exact {
                 let i = (head.wrapping_sub(1 + k as u64) as usize & RING_MASK) * 2;
                 left = left.max(f32::from_bits(self.data[i].load(Ordering::Relaxed)).abs());
                 right = right.max(f32::from_bits(self.data[i + 1].load(Ordering::Relaxed)).abs());
+            }
+            if window > exact {
+                let seg = self.segment.load(Ordering::Relaxed);
+                let nblocks = self.peak_head.load(Ordering::Relaxed);
+                let win_start = head.wrapping_sub(window as u64);
+                let to_check = (nblocks as usize).min(BLOCK_PEAKS);
+                for back in 0..to_check {
+                    let entry = &self.peaks[(nblocks - 1 - back as u64) as usize & BLOCK_PEAK_MASK];
+                    if entry.segment.load(Ordering::Relaxed) != seg {
+                        continue;
+                    }
+                    let start = entry.start.load(Ordering::Relaxed);
+                    let count = u64::from(entry.frames.load(Ordering::Relaxed));
+                    let end = start.wrapping_add(count);
+                    if count == 0 || end <= win_start || start >= head {
+                        continue;
+                    }
+                    left = left.max(f32::from_bits(entry.peak_l.load(Ordering::Relaxed)));
+                    right = right.max(f32::from_bits(entry.peak_r.load(Ordering::Relaxed)));
+                    if start <= win_start {
+                        break;
+                    }
+                }
             }
             // the newest 512 frames in time order, mixed to one channel; frames from before the music started stay zero
             let mut re = [0.0f32; FFT_SIZE];
