@@ -780,6 +780,7 @@ impl App {
             crate::diag::info("audio_recover", "audio output re-opened during a play");
             print_audio_output(&self.audio, "audio output re-opened");
         }
+        self.replay_passes.clear();
         if self.replay.is_some() {
             // A replay is fed pass by pass, the way lazer's frame stability runs it: a pass for each replay frame met on
             // the way and a last one at `t`, the cursor interpolated between the frames around each. Nothing while paused.
@@ -787,24 +788,11 @@ impl App {
             // judged (missed) and the result comes.
             if !self.paused && !self.practice_entry.holding {
                 let mut passes = std::mem::take(&mut self.replay_passes);
-                passes.clear();
                 if let Some(r) = self.replay.as_mut() {
                     r.advance(t, |f| passes.push(*f));
                 }
                 for f in &passes {
                     self.input = Replay::input_of(f);
-                    // lazer: the replay's input handler moves the mouse for every replay frame it passes; the Flashlight sees
-                    // `FLASHLIGHT_EVENTS_PER_PASS` events for each (PROVEN by fit against `ui-tree player --mods FL`, see the capture)
-                    // framework: MousePositionAbsoluteInput makes a move only when the position changes, so a parked replay cursor makes none
-                    // shortcut: the passes of one redraw reach the light in one update over the whole redraw's elapsed time (lazer advances its
-                    // clock per pass), so with many passes a frame the light trails a little less; upgrade by updating the light per pass
-                    if let Some(lf) = self.lazer_field.as_mut()
-                        && lf.replay_cursor_moved(self.input.cursor)
-                    {
-                        for _ in 0..osu_lazer::playfield::capture::FLASHLIGHT_EVENTS_PER_PASS {
-                            lf.push_cursor_move(self.input.cursor);
-                        }
-                    }
                     let counting = self.pf.keys_counting(f.time);
                     self.key_overlay.observe_counting(&self.input, f.time, counting);
                     self.judge.replay_frame(f.time, &self.input, t);
@@ -1015,7 +1003,7 @@ impl App {
             let break_time = self.pf.is_break_time(t);
             // lazer: ScalingMode.Gameplay places the playfield in the user's rectangle (the HUD stays on the window)
             let field_area = crate::scaling::field_area(info.window);
-            f.update_for_player(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time }, info.window, drawable_player);
+            f.update_for_player(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time }, info.window, drawable_player, &self.replay_passes);
             f.set_cursor_visible(!self.resume_wait);
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
             if self.paused {

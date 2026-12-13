@@ -164,6 +164,148 @@ fn shown_stars_follow_the_cache_and_leave_the_stored_rating_alone() {
     assert_eq!(s.screen.model.shown_stars(set, d), stored, "back to the stored rating");
 }
 
+/// Three sets for the original-language preference: one with distinct originals, one with none (empty strings), one with only an original artist.
+fn unicode_sets() -> Vec<super::data::SetInfo> {
+    use super::data::{DifficultyInfo, SetInfo};
+    let diff = || DifficultyInfo { name: "Hard".into(), star_rating: 3.0, ..DifficultyInfo::default() };
+    let mut a = SetInfo::new(1, "RomTitleAAA", "RomArtistAAA", "mapperA");
+    a.title_unicode = "元のタイトルAAA".into();
+    a.artist_unicode = "元のアーティストAAA".into();
+    a.difficulties = vec![diff()];
+    let mut b = SetInfo::new(2, "PlainTitleBBB", "PlainArtistBBB", "mapperB");
+    b.title_unicode = String::new();
+    b.artist_unicode = String::new();
+    b.difficulties = vec![diff()];
+    let mut c = SetInfo::new(3, "RomTitleCCC", "RomArtistCCC", "mapperC");
+    c.title_unicode = String::new();
+    c.artist_unicode = "元のアーティストCCC".into();
+    c.difficulties = vec![diff()];
+    vec![a, b, c]
+}
+
+/// Every text the screen's tree shows right now.
+fn shown_texts(s: &super::slice::SongSelectSlice) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![s.screen.root];
+    while let Some(n) = stack.pop() {
+        let node = s.tree.node(n);
+        if let Some(t) = &node.text
+            && !t.text.is_empty()
+        {
+            out.push(t.text.clone());
+        }
+        stack.extend(node.children.iter().copied());
+    }
+    out
+}
+
+/// A slice on `unicode_sets` with set A's first difficulty as the global beatmap; `standalone` sorts by difficulty (standalone panels).
+fn unicode_slice(standalone: bool) -> Option<super::slice::SongSelectSlice> {
+    use super::criteria::SortMode;
+    use super::slice::{SliceConfig, SongSelectSlice};
+    let assets = crate::manifest_dir().join("../../.assets/lazer");
+    if !assets.exists() {
+        skipped!("{} is missing", assets.display());
+        return None;
+    }
+    let cfg = SliceConfig { width: 1920, height: 1080, snapshot_times: Vec::new(), assets, sets: unicode_sets(), select: Some((0, 0)), script: serde_json::Value::Null };
+    let mut s = SongSelectSlice::new(cfg);
+    if standalone {
+        s.screen.filter.set_sort(&mut s.tree, SortMode::Difficulty);
+        let mut criteria = s.screen.filter.create_criteria();
+        criteria.sort = SortMode::Difficulty;
+        s.screen.model.filter(criteria);
+    }
+    s.screen.set_global_beatmap(&mut s.tree, Some((0, 0)));
+    Some(s)
+}
+
+fn run_slice(s: &mut super::slice::SongSelectSlice, t: &mut f64, frames: u32) {
+    for _ in 0..frames {
+        s.step(*t);
+        *t += 4.0;
+    }
+}
+
+/// lazer: `RomanisableString(TitleUnicode, Title)` in `PanelBeatmapSet`/`BeatmapTitleWedge`, shown by `LocalisationParameters.PreferOriginalScript`:
+/// toggling `FrameworkSetting.ShowUnicode` re-shows the panels on show and the wedge on the other side, per field, with missing
+/// originals falling back; the selection and the scroll do not move.
+#[test]
+fn prefer_original_language_switches_set_panels_and_the_wedge_both_ways() {
+    let Some(mut s) = unicode_slice(false) else { return };
+    let mut t = 0.0;
+    run_slice(&mut s, &mut t, 250);
+    let texts = shown_texts(&s);
+    assert!(texts.contains(&"RomTitleAAA".to_string()), "romanised title shown first: {texts:?}");
+    assert!(texts.contains(&"RomArtistAAA".to_string()));
+    assert!(!texts.contains(&"元のタイトルAAA".to_string()), "original hidden first");
+    assert!(!texts.contains(&"元のアーティストAAA".to_string()));
+
+    let (selected, item, scroll) = (s.screen.selected, s.screen.model.current_selection_item(), s.screen.model.scroll.current);
+    s.screen.set_prefer_unicode(&mut s.tree, true);
+    assert!(s.screen.prefer_unicode());
+    assert_eq!(s.screen.selected, selected, "selection preserved");
+    assert_eq!(s.screen.model.current_selection_item(), item);
+    assert_eq!(s.screen.model.scroll.current, scroll, "scroll preserved");
+    run_slice(&mut s, &mut t, 60);
+    let texts = shown_texts(&s);
+    assert!(texts.contains(&"元のタイトルAAA".to_string()), "original title after toggling on: {texts:?}");
+    assert!(texts.contains(&"元のアーティストAAA".to_string()));
+    assert!(!texts.contains(&"RomTitleAAA".to_string()), "no stale romanised title");
+    assert!(!texts.contains(&"RomArtistAAA".to_string()), "no stale romanised artist");
+
+    // a set with no originals falls back to the ordinary fields while the preference is on
+    s.screen.set_global_beatmap(&mut s.tree, Some((1, 0)));
+    run_slice(&mut s, &mut t, 60);
+    let texts = shown_texts(&s);
+    assert!(texts.contains(&"PlainTitleBBB".to_string()), "fallback title: {texts:?}");
+    assert!(texts.contains(&"PlainArtistBBB".to_string()), "fallback artist");
+
+    // per field: set C has only an original artist
+    s.screen.set_global_beatmap(&mut s.tree, Some((2, 0)));
+    run_slice(&mut s, &mut t, 60);
+    let texts = shown_texts(&s);
+    assert!(texts.contains(&"RomTitleCCC".to_string()), "title falls back: {texts:?}");
+    assert!(texts.contains(&"元のアーティストCCC".to_string()), "artist prefers the original");
+    assert!(!texts.contains(&"RomArtistCCC".to_string()));
+
+    // and back off: the romanised sides return
+    s.screen.set_prefer_unicode(&mut s.tree, false);
+    assert!(!s.screen.prefer_unicode());
+    s.screen.set_global_beatmap(&mut s.tree, Some((0, 0)));
+    run_slice(&mut s, &mut t, 60);
+    let texts = shown_texts(&s);
+    assert!(texts.contains(&"RomTitleAAA".to_string()), "romanised title back: {texts:?}");
+    assert!(texts.contains(&"RomArtistAAA".to_string()));
+    assert!(!texts.contains(&"元のタイトルAAA".to_string()), "no stale original title");
+    assert!(!texts.contains(&"元のアーティストAAA".to_string()));
+}
+
+/// lazer: `PanelBeatmapStandalone`'s `RomanisableString`s. The wedge is parked on the plain set B, so set A's texts below can only come from its standalone panel.
+#[test]
+fn prefer_original_language_switches_standalone_panels_both_ways() {
+    let Some(mut s) = unicode_slice(true) else { return };
+    s.screen.set_global_beatmap(&mut s.tree, Some((1, 0)));
+    let mut t = 0.0;
+    run_slice(&mut s, &mut t, 250);
+    let texts = shown_texts(&s);
+    assert!(texts.contains(&"RomTitleAAA".to_string()), "standalone panel shows the romanised title: {texts:?}");
+    assert!(!texts.contains(&"元のタイトルAAA".to_string()));
+
+    s.screen.set_prefer_unicode(&mut s.tree, true);
+    run_slice(&mut s, &mut t, 60);
+    let texts = shown_texts(&s);
+    assert!(texts.contains(&"元のタイトルAAA".to_string()), "standalone panel shows the original title: {texts:?}");
+    assert!(texts.contains(&"元のアーティストAAA".to_string()));
+    assert!(!texts.contains(&"RomTitleAAA".to_string()), "no stale romanised title on the panel");
+
+    s.screen.set_prefer_unicode(&mut s.tree, false);
+    run_slice(&mut s, &mut t, 60);
+    let texts = shown_texts(&s);
+    assert!(texts.contains(&"RomTitleAAA".to_string()), "romanised title back: {texts:?}");
+    assert!(!texts.contains(&"元のタイトルAAA".to_string()), "no stale original title on the panel");
+}
+
 /// lazer: Panel.ReceivePositionalInputAt: a panel takes input only inside TopLevelContent (the part of its box left of it, `CORNER_RADIUS` wide, does not).
 #[test]
 fn panel_input_is_limited_to_its_visible_content() {

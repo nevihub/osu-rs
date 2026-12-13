@@ -98,7 +98,14 @@ pub struct Difficulty {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BeatmapSet {
     pub title: String,
+    /// lazer: `BeatmapMetadata.TitleUnicode` (the original-language title) of the first osu!standard difficulty.
+    /// Empty when the source has none or it is the same text as `title`: display falls back to `title` then
+    /// (lazer `BeatmapMetadataInfoExtensions.GetDisplayTitleRomanisable`; STRONG, read in the source), and an
+    /// empty string costs no second copy of the romanised text for the maps that have no distinct original.
+    pub title_unicode: String,
     pub artist: String,
+    /// lazer: `BeatmapMetadata.ArtistUnicode`; empty exactly as `title_unicode` is for `title`.
+    pub artist_unicode: String,
     pub creator: String,
     pub online_id: Option<u64>,
     /// Lazer's `BeatmapSetInfo.DateAdded` as milliseconds since 1970; `None` for imported sets and older indexes.
@@ -112,6 +119,13 @@ pub struct BeatmapSet {
     pub user_tags: Vec<String>,
     pub difficulties: Vec<Difficulty>,
     pub(crate) files: SetFiles,
+}
+
+/// An original-language title/artist for storage on a set: empty when it is absent or the same text as the
+/// romanised `plain`. lazer keeps the raw value and falls back when it is empty (STRONG, see `title_unicode`),
+/// so an equal value stored as empty displays and searches identically while costing no extra copy.
+pub(crate) fn distinct_unicode(unicode: String, plain: &str) -> String {
+    if unicode == plain { String::new() } else { unicode }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -395,7 +409,18 @@ impl Library {
         self.haystacks.get_or_init(|| {
             let mut h = Vec::with_capacity(self.sets.iter().map(|s| s.difficulties.len()).sum());
             for (si, set) in self.sets.iter().enumerate() {
-                let head = format!("{}\n{}\n{}\n", set.title, set.artist, set.creator).to_lowercase();
+                // lazer: a search term matches the romanised and the original title/artist alike
+                // (`BeatmapMetadataInfoExtensions.Match`; STRONG). The romanised text stays first, so the
+                // default search behaves as before; `title_unicode`/`artist_unicode` are empty when there is
+                // no distinct original, and then nothing is added.
+                let mut head = format!("{}\n{}\n{}\n", set.title, set.artist, set.creator);
+                for u in [&set.title_unicode, &set.artist_unicode] {
+                    if !u.is_empty() {
+                        head.push_str(u);
+                        head.push('\n');
+                    }
+                }
+                let head = head.to_lowercase();
                 for (di, d) in set.difficulties.iter().enumerate() {
                     let mut s = head.clone();
                     s.push_str(&d.name.to_lowercase());

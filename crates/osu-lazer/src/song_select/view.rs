@@ -110,6 +110,8 @@ pub struct CarouselView {
     /// `PanelSetBackground.loadContentIfRequired` handed these loads out this frame (centre-out, by construction of the delay),
     /// until `take_panel_picture_requests`
     panel_picture_requests: Vec<BgKey>,
+    /// `LocalisationParameters.PreferOriginalScript` (`FrameworkSetting.ShowUnicode`): the panels' `RomanisableString`s show it
+    pub prefer_unicode: bool,
 }
 
 impl CarouselView {
@@ -277,6 +279,27 @@ impl CarouselView {
             made: [0; 4],
             reused: 0,
             panel_picture_requests: Vec::new(),
+            // lazer: LocalisationParameters.DEFAULT prefers the romanised side
+            prefer_unicode: false,
+        }
+    }
+
+    /// `LocalisationParameters.PreferOriginalScript` changed (`FrameworkSetting.ShowUnicode`): the live set and standalone panels show the other side of their
+    /// `RomanisableString`s. Only the panels on show are touched (no refilter, no scroll or selection change); pooled panels take the flag at their next `prepare`.
+    pub fn set_prefer_unicode(&mut self, tree: &mut Tree, model: &Carousel, prefer: bool) {
+        if self.prefer_unicode == prefer {
+            return;
+        }
+        self.prefer_unicode = prefer;
+        for l in &mut self.live {
+            if l.item.is_none() {
+                continue;
+            }
+            match (&mut l.panel, l.model) {
+                (Kinded::Set(p), Model::Set(s, _)) => p.set_texts(tree, &model.sets[s as usize], prefer),
+                (Kinded::Standalone(p), Model::Beatmap(s, _, _)) => p.set_texts(tree, &model.sets[s as usize], prefer),
+                _ => {}
+            }
         }
     }
 
@@ -573,7 +596,7 @@ impl CarouselView {
                     }
                 };
                 model.visible_difficulties_into(s, g, &mut self.visible);
-                p.prepare(tree, now, item.depth_layer, set, &self.visible, s);
+                p.prepare(tree, now, item.depth_layer, set, &self.visible, s, self.prefer_unicode);
                 Kinded::Set(p)
             }
             // `GetDrawableForDisplay`: `if (!grouping.BeatmapSetsGroupedTogether) return standalonePanelPool.Get();`
@@ -592,7 +615,7 @@ impl CarouselView {
                         StandalonePanel::new(tree, input, &env, self.panels, id, now)
                     }
                 };
-                p.prepare(tree, now, item.depth_layer, set, d as usize, model.shown_stars(s, d), s);
+                p.prepare(tree, now, item.depth_layer, set, d as usize, model.shown_stars(s, d), s, self.prefer_unicode);
                 Kinded::Standalone(p)
             }
             Model::Beatmap(s, d, _) => {

@@ -623,9 +623,9 @@ impl<'r, 's> MenuApp<'r, 's> {
         let stars = diff.star_rating.or_else(|| self.stars_seen.iter().rev().find(|u| u.at == launch.difficulty).map(|u| u.stars)).unwrap_or(0.0);
         let beatmap = osu_lazer::results::data::BeatmapDisplay {
             title: set.title.clone(),
-            title_unicode: set.title.clone(),
+            title_unicode: set.title_unicode.clone(),
             artist: set.artist.clone(),
-            artist_unicode: set.artist.clone(),
+            artist_unicode: set.artist_unicode.clone(),
             creator: set.creator.clone(),
             difficulty_name: diff.name.clone(),
             stars,

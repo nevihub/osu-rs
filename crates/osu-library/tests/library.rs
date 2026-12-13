@@ -247,6 +247,7 @@ fn collections_dates_and_old_index() {
     assert_eq!(lib.collections()[0].name, "Favs");
     assert_eq!(lib.collections()[0].md5s, ["m1", "m9"]);
     let s = &lib.sets()[0];
+    assert!(s.title_unicode.is_empty() && s.artist_unicode.is_empty(), "an index without the unicode fields loads them empty");
     assert_eq!(s.date_added_ms, Some(1_700_000_000_123));
     assert_eq!(s.difficulties[0].last_played_ms, Some(1_710_000_000_000));
     assert_eq!(s.difficulties[1].last_played_ms, None);
@@ -287,6 +288,14 @@ fn fake_index(root: &Path, sets: usize) -> serde_json::Value {
             "files": { "audio.mp3": fake_hash(1), "bg.jpg": fake_hash(2), format!("a{n}.osu"): fake_hash((n % 200) as u8) },
             "difficulties": diffs,
         });
+        if n % 3 == 0 {
+            s["title_unicode"] = serde_json::json!(format!("\u{984c}\u{540d}{n}"));
+            s["artist_unicode"] = serde_json::json!(format!("\u{539f}\u{624b}{n}"));
+        } else if n % 3 == 1 {
+            // An original repeating the romanised text is no distinct original (stored empty).
+            s["title_unicode"] = serde_json::json!(format!("Title \u{30c6}{n}"));
+            s["artist_unicode"] = serde_json::json!(format!("Artist {n}"));
+        }
         if n % 4 != 0 {
             s["date_added_ms"] = serde_json::json!(1_650_000_000_000i64 + n as i64);
         }
@@ -340,6 +349,14 @@ fn cache_round_trip_equals_the_json_load() {
     assert!(second.sets()[1].tags.is_empty() && second.sets()[1].user_tags.is_empty());
     assert_eq!(second.sets()[1].difficulties[0].preview_time_ms, None);
     assert_eq!(second.sets()[0].difficulties[0].preview_time_ms, Some(30_000));
+    // The original-language fields: distinct ones survive JSON and cache, equal or absent ones are empty.
+    assert_eq!((second.sets()[0].title_unicode.as_str(), second.sets()[0].artist_unicode.as_str()), ("\u{984c}\u{540d}0", "\u{539f}\u{624b}0"));
+    assert!(second.sets()[1].title_unicode.is_empty() && second.sets()[1].artist_unicode.is_empty(), "an original equal to the romanised text is stored empty");
+    assert!(second.sets()[2].title_unicode.is_empty() && second.sets()[2].artist_unicode.is_empty(), "a set without the fields is empty");
+    assert_eq!(second.sets()[0].title, "Title \u{30c6}0", "the romanised title is unchanged");
+    assert_eq!(second.search("\u{984c}\u{540d}0").len(), 1, "the original title searches");
+    assert_eq!(second.search("\u{539f}\u{624b}0").len(), 1, "the original artist searches");
+    assert_eq!(second.search("title \u{30c6}0").len(), 1, "the romanised search still works");
 }
 
 #[test]
@@ -436,6 +453,37 @@ fn imported_sets_carry_their_preview_point() {
         let id = lib.import_osz(&osz).unwrap();
         assert_eq!(lib.sets()[id.0].difficulties[0].preview_time_ms, want, "{name}");
     }
+}
+
+#[test]
+fn imported_osu_unicode_fields_list_search_and_empty_when_absent_or_equal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let songs = tmp.path().join("songs");
+    let mut lib = Library::open(None, &songs).unwrap();
+    let with_unicode = "osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:RomajiTitleXYZ\nTitleUnicode:\u{539f}\u{984c}XYZ\nArtist:RomajiArtistXYZ\nArtistUnicode:\u{539f}\u{624b}XYZ\nCreator:C\nVersion:V\n\n[HitObjects]\n256,192,1000,1,0\n";
+    let osz = tmp.path().join("unicode.osz");
+    write_osz(&osz, &[("m.osu", with_unicode.as_bytes().to_vec())]);
+    let id = lib.import_osz(&osz).unwrap();
+    let set = &lib.sets()[id.0];
+    assert_eq!((set.title.as_str(), set.artist.as_str()), ("RomajiTitleXYZ", "RomajiArtistXYZ"), "the romanised fields are unchanged");
+    assert_eq!((set.title_unicode.as_str(), set.artist_unicode.as_str()), ("\u{539f}\u{984c}XYZ", "\u{539f}\u{624b}XYZ"));
+    assert_eq!(lib.search("\u{539f}\u{984c}xyz").len(), 1, "the original title searches");
+    assert_eq!(lib.search("\u{539f}\u{624b}xyz").len(), 1, "the original artist searches");
+    assert_eq!(lib.search("romajititlexyz").len(), 1, "the romanised search still works");
+
+    // No such lines in the .osu: empty, and the romanised search is unaffected.
+    let plain = with_unicode.replace("TitleUnicode:\u{539f}\u{984c}XYZ\n", "").replace("ArtistUnicode:\u{539f}\u{624b}XYZ\n", "");
+    let osz = tmp.path().join("plain.osz");
+    write_osz(&osz, &[("m.osu", plain.as_bytes().to_vec())]);
+    let id = lib.import_osz(&osz).unwrap();
+    assert!(lib.sets()[id.0].title_unicode.is_empty() && lib.sets()[id.0].artist_unicode.is_empty());
+
+    // Unicode lines repeating the romanised text: no distinct original, so empty too.
+    let equal = with_unicode.replace("TitleUnicode:\u{539f}\u{984c}XYZ", "TitleUnicode:RomajiTitleXYZ").replace("ArtistUnicode:\u{539f}\u{624b}XYZ", "ArtistUnicode:RomajiArtistXYZ");
+    let osz = tmp.path().join("equal.osz");
+    write_osz(&osz, &[("m.osu", equal.as_bytes().to_vec())]);
+    let id = lib.import_osz(&osz).unwrap();
+    assert!(lib.sets()[id.0].title_unicode.is_empty() && lib.sets()[id.0].artist_unicode.is_empty());
 }
 
 #[test]
@@ -720,8 +768,19 @@ fn library_open_sweeps_dead_import_folders_and_keeps_real_sets() {
     }
     std::fs::write(songs.join(".import-999998-a-file"), b"not a folder").unwrap();
 
+    // On platforms without a process-liveness check only an hour-old import may be swept.
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let fresh = songs.join(".import-999997-recent");
+        std::fs::create_dir(&fresh).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::open(songs.join(".import-999999-x")).unwrap().set_modified(old).unwrap();
+    }
+
     let lib = Library::open(None, &songs).unwrap();
 
+    #[cfg(not(any(windows, target_os = "linux")))]
+    assert!(songs.join(".import-999997-recent").exists(), "a recent import could still be running");
     assert!(!songs.join(".import-999999-x").exists(), "the dead import folder is swept at open");
     assert!(songs.join(format!(".import-{}-mine", std::process::id())).exists(), "this process's own folder stays");
     assert!(songs.join(".import-abc-x").exists() && songs.join(".import--x").exists(), "malformed names stay");

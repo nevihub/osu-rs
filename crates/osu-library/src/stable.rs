@@ -7,16 +7,15 @@
 //! changed (saving a `.osu` in place does not change its folder's time on NTFS), and is meant to run on a
 //! background thread.
 
-use crate::cache::{In, Out, checked_body, many};
+use crate::cache::{In, Out, checked_body, decode_diff, encode_diff, many, mtime_ns};
 use crate::{osu_header, BeatmapSet, Difficulty, LibraryError, SetFiles, Source};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
-use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSSTB\0";
-const VERSION: u32 = 4; // 2: AR, CS, OD, HP; 3: tags and source; 4: per-.osu size and modified time
+const VERSION: u32 = 5; // 2: AR, CS, OD, HP; 3: tags and source; 4: per-.osu size and modified time; 5: title_unicode, artist_unicode (an older cache is refused, never served stale)
 const END: u64 = 0x4F53_5253_5354_4221;
 
 /// What identifies one `.osu` file of a set folder: its name, size and modified time
@@ -38,7 +37,12 @@ pub(crate) struct FolderRec {
     /// Size and modified time of each `.osu` file read, in file-name order.
     pub osu_stamps: Vec<OsuStamp>,
     pub title: String,
+    /// `[Metadata] TitleUnicode:` of the first osu!standard difficulty, normalized as in `osu_header`
+    /// (empty when absent or the same text as `title`).
+    pub title_unicode: String,
     pub artist: String,
+    /// `[Metadata] ArtistUnicode:`, normalized against `artist` as `title_unicode` against `title`.
+    pub artist_unicode: String,
     pub creator: String,
     pub tags: String,
     pub song_source: String,
@@ -115,17 +119,10 @@ pub fn stable_cache_file(cache_dir: &Path) -> PathBuf {
     cache_dir.join("stable-index-v1.bin")
 }
 
-fn mtime_ns(m: &std::fs::Metadata) -> u64 {
-    m.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos().min(u128::from(u64::MAX)) as u64)
-}
-
 /// Reads the `.osu` files directly in the folder. Unreadable files are skipped. Read-only.
 fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64) -> FolderRec {
     let dir = songs.join(name);
-    let mut rec = FolderRec { name: name.to_string(), mtime_ns: folder_mtime_ns, osu_stamps: Vec::new(), title: String::new(), artist: String::new(), creator: String::new(), tags: String::new(), song_source: String::new(), online_id: None, diffs: Vec::new() };
+    let mut rec = FolderRec { name: name.to_string(), mtime_ns: folder_mtime_ns, osu_stamps: Vec::new(), title: String::new(), title_unicode: String::new(), artist: String::new(), artist_unicode: String::new(), creator: String::new(), tags: String::new(), song_source: String::new(), online_id: None, diffs: Vec::new() };
     let Ok(rd) = std::fs::read_dir(&dir) else { return rec };
     let mut files: Vec<String> = rd
         .filter_map(Result::ok)
@@ -145,7 +142,9 @@ fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64) -> FolderRec {
         }
         if rec.diffs.is_empty() {
             rec.title = h.title;
+            rec.title_unicode = h.title_unicode;
             rec.artist = h.artist;
+            rec.artist_unicode = h.artist_unicode;
             rec.creator = h.creator;
             rec.tags = h.tags;
             rec.song_source = h.song_source;
@@ -308,7 +307,9 @@ pub(crate) fn to_set(songs: &Path, r: FolderRec) -> Option<BeatmapSet> {
     }
     Some(BeatmapSet {
         title: r.title,
+        title_unicode: r.title_unicode,
         artist: r.artist,
+        artist_unicode: r.artist_unicode,
         creator: r.creator,
         online_id: r.online_id,
         date_added_ms: None,
@@ -330,26 +331,11 @@ fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
     for r in recs {
         o.str(&r.name);
         o.u64(r.mtime_ns);
-        o.str(&r.title);
-        o.str(&r.artist);
-        o.str(&r.creator);
-        o.str(&r.tags);
-        o.str(&r.song_source);
+        o.strs(&[&r.title, &r.title_unicode, &r.artist, &r.artist_unicode, &r.creator, &r.tags, &r.song_source]);
         o.opt(r.online_id, Out::u64);
         o.u32(r.diffs.len() as u32);
         for d in &r.diffs {
-            o.str(&d.name);
-            o.str(&d.audio_file);
-            o.str(&d.background_file);
-            o.f64(d.length_ms);
-            o.f64(d.bpm);
-            o.opt(d.md5.as_deref(), Out::str);
-            o.opt(d.preview_time_ms, Out::i64);
-            o.f32(d.approach_rate);
-            o.f32(d.circle_size);
-            o.f32(d.overall_difficulty);
-            o.f32(d.drain_rate);
-            o.str(&d.osu_ref);
+            encode_diff(&mut o, d, false);
         }
         o.u32(r.osu_stamps.len() as u32);
         for s in &r.osu_stamps {
@@ -369,26 +355,9 @@ fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
     let recs = many(&mut i, 30, |i| {
         let name = i.str()?;
         let mtime_ns = i.u64()?;
-        let (title, artist, creator, tags, song_source) = (i.str()?, i.str()?, i.str()?, i.str()?, i.str()?);
+        let [title, title_unicode, artist, artist_unicode, creator, tags, song_source] = i.strs()?;
         let online_id = i.opt(|i| i.u64())?;
-        let diffs = many(&mut *i, 30, |i| {
-            Some(Difficulty {
-                name: i.str()?,
-                audio_file: i.str()?,
-                background_file: i.str()?,
-                length_ms: i.f64()?,
-                bpm: i.f64()?,
-                star_rating: None,
-                md5: i.opt(|i| i.str())?,
-                last_played_ms: None,
-                preview_time_ms: i.opt(|i| i.i64())?,
-                approach_rate: i.f32()?,
-                circle_size: i.f32()?,
-                overall_difficulty: i.f32()?,
-                drain_rate: i.f32()?,
-                osu_ref: i.str()?,
-            })
-        })?;
+        let diffs = many(&mut *i, 30, |i| decode_diff(i, false))?;
         // One loop for both paths: without stamps the name bytes are consumed without validating or allocating.
         let ns = i.count(20)?;
         let mut osu_stamps = Vec::with_capacity(if with_stamps { ns } else { 0 });
@@ -400,7 +369,7 @@ fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
                 osu_stamps.push(OsuStamp { name: std::str::from_utf8(name).ok()?.to_owned(), len, mtime_ns });
             }
         }
-        Some(FolderRec { name, mtime_ns, osu_stamps, title, artist, creator, tags, song_source, online_id, diffs })
+        Some(FolderRec { name, mtime_ns, osu_stamps, title, title_unicode, artist, artist_unicode, creator, tags, song_source, online_id, diffs })
     })?;
     (i.at == i.b.len()).then_some(recs)
 }

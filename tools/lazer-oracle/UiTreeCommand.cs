@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter", "sound-skin", "sound-beat", "cursor-particles", "collections-dialog", "results-graph" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter", "sound-skin", "sound-beat", "cursor-particles", "collections-dialog", "results-graph", "flashlight" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -526,6 +526,7 @@ namespace LazerOracle
                 public double Rate => 1;
                 public bool IsRunning => true;
                 public void Advance(double ms) => time += ms;
+                public void Seek(double absoluteMs) => time = absoluteMs;
             }
 
             private readonly StepClock clock = new StepClock();
@@ -534,6 +535,8 @@ namespace LazerOracle
             private readonly Size size;
 
             public Action<double>? OnStep { get; set; }
+
+            void IUiStepHost.SeekTo(double absoluteMs) => clock.Seek(absoluteMs);
 
             /// <summary>While true the game clock does not move: async loads run in real time, so without this the clock would be at a different place every time a screen finished loading.</summary>
             public volatile bool Frozen = true;
@@ -1205,6 +1208,12 @@ namespace LazerOracle
                     case "main-menu-bg":
                     {
                         SetupMainMenuBackgroundTarget();
+                        break;
+                    }
+
+                    case "flashlight":
+                    {
+                        SetupFlashlightTarget();
                         break;
                     }
 

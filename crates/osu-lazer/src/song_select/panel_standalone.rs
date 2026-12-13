@@ -157,14 +157,14 @@ impl StandalonePanel {
     /// `PrepareForUse` for difficulty `d` of `set` (`computeStarRating` included: the difficulty cache answers at once here).
     // shortcut: the status of the difficulty (`BeatmapInfo.Status`) is the set's; the difficulty has none of its own in `DifficultyInfo`.
     #[allow(clippy::too_many_arguments)] // mirrors `PrepareForUse`'s inputs (set, difficulty, stars, background key)
-    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, d: usize, stars: f64, set_index: u32) {
+    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, d: usize, stars: f64, set_index: u32, prefer_unicode: bool) {
         self.core.prepare_for_use(tree, now, depth_layer);
         let diff: &DifficultyInfo = &set.difficulties[d];
         // `PrepareForUse`: the background is this beatmap's working beatmap, assigned 50 ms later
         let file = super::panel_background::difficulty_background_file(set, diff);
         self.background.assign(tree, file.map(|file| BgKey { set: set_index, file }), now);
-        tree.set_text(self.title, &set.title);
-        tree.set_text(self.artist, &set.artist);
+        // lazer: PanelBeatmapStandalone.cs `titleText.Text = new RomanisableString(beatmapSet.Metadata.TitleUnicode, beatmapSet.Metadata.Title)` (and the artist likewise)
+        self.set_texts(tree, set, prefer_unicode);
         self.status_pill.set_status(tree, set.status);
         tree.set_text(self.difficulty_text, &diff.name);
         tree.set_text_fmt(self.author_text, format_args!("mapped by {}", diff.author_of(set)));
@@ -175,6 +175,12 @@ impl StandalonePanel {
         self.others.extend(set.difficulties.iter().enumerate().filter(|(i, o)| *i != d && o.ruleset == 0).map(|(_, o)| o.star_rating));
         self.others.sort_by(f64::total_cmp);
         self.spread.update_beatmap(tree, &self.others, stars);
+    }
+
+    /// The title and artist texts for the localisation preference (`FrameworkSetting.ShowUnicode` changed): only the two text nodes.
+    pub fn set_texts(&mut self, tree: &mut Tree, set: &SetInfo, prefer_unicode: bool) {
+        tree.set_text(self.title, set.display_title(prefer_unicode));
+        tree.set_text(self.artist, set.display_artist(prefer_unicode));
     }
 
     /// A new star rating for the difficulty on show (the app's background rater finished it).

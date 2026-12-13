@@ -170,33 +170,46 @@ impl Flashlight {
         self.position = [self.position[0] + (destination[0] - self.position[0]) * k, self.position[1] + (destination[1] - self.position[1]) * k];
     }
 
-    /// One frame. `now`: the gameplay time (ms); `cursor`: the cursor on the screen (window pixels); `combo`: the score's combo;
-    /// `in_break`: `Player.IsBreakTime`; `sliders`: the sliders on the playfield, later objects first (the order they update in).
-    /// The frame has one mouse event when the cursor moved since the last one; a host that has every event of the frame calls
-    /// [`Flashlight::update_with_moves`].
+    /// A frame with the cursor position but no event list, including an auto cursor.
     pub fn update(&mut self, now: f64, cursor: [f32; 2], combo: i32, in_break: bool, sliders: &[LiveSlider]) {
-        self.update_with_events(now, cursor, combo, in_break, sliders, 1);
+        self.update_with_passes(now, [(now, cursor)], combo, in_break, sliders);
     }
 
-    /// `update` for a frame in which the cursor, when it moved, had `mouse_events` mouse events at its new position.
-    pub fn update_with_events(&mut self, now: f64, cursor: [f32; 2], combo: i32, in_break: bool, sliders: &[LiveSlider], mouse_events: u32) {
-        let moved = self.last_cursor != Some(cursor);
-        self.last_cursor = Some(cursor);
-        let n = if moved { mouse_events as usize } else { 0 };
-        self.update_with_moves(now, std::iter::repeat_n(cursor, n), combo, in_break, sliders);
+    /// lazer: FrameStabilityContainer.UpdateSubTree. Each replay pass has its own elapsed
+    /// time, even if several happened in a single redraw.
+    pub fn update_with_passes(&mut self, now: f64, passes: impl IntoIterator<Item = (f64, [f32; 2])>, combo: i32, in_break: bool, sliders: &[LiveSlider]) {
+        let mut previous = self.last_time;
+        for (time, cursor) in passes {
+            let moved = (self.last_cursor != Some(cursor)).then_some(cursor);
+            self.follow(previous.map_or(0.0, |t| time - t), moved);
+            previous = Some(time);
+        }
+        // A replay can stop short of the host clock. The next elapsed time starts at its last pass.
+        self.update_state(previous.unwrap_or(now), combo, in_break, sliders);
     }
 
-    /// One frame with the mouse events it had, in order (`OnMouseMove` runs for each, with the frame's `ElapsedFrameTime`).
+    /// Live inputs in order, all sharing this frame's elapsed time.
     pub fn update_with_moves(&mut self, now: f64, moves: impl IntoIterator<Item = [f32; 2]>, combo: i32, in_break: bool, sliders: &[LiveSlider]) {
-        // the first frame: no `ElapsedFrameTime` yet
-        let elapsed = self.last_time.map_or(0.0, |t| now - t);
+        self.follow(self.last_time.map_or(0.0, |t| now - t), moves);
+        self.update_state(now, combo, in_break, sliders);
+    }
+
+    // lazer: osu.Framework/Input/InputManager.cs InputManager.Update sends the pending moves,
+    // then one extra MouseMoveEvent to OsuFlashlight (IRequireHighFrequencyMousePosition)
+    // while the cursor is valid, including frames where it stayed still.
+    fn follow(&mut self, elapsed: f64, moves: impl IntoIterator<Item = [f32; 2]>) {
         for m in moves {
             if elapsed != 0.0 {
                 self.on_mouse_move(elapsed, m);
             }
-            // a later frame without events is not a move to where the mouse already was
             self.last_cursor = Some(m);
         }
+        if elapsed != 0.0 && let Some(destination) = self.last_cursor {
+            self.on_mouse_move(elapsed, destination);
+        }
+    }
+
+    fn update_state(&mut self, now: f64, combo: i32, in_break: bool, sliders: &[LiveSlider]) {
         match self.last_time {
             // LoadComplete: `isBreakTime.BindTo(player.IsBreakTime)` (no change event) and `UpdateFlashlightSize(GetSize())`
             None => {
@@ -293,11 +306,11 @@ mod tests {
         f.update(4.0, [100.0, 0.0], 0, false, &[]);
         // 4 ms of 120: t = 1/30, OutQuad = t * (2 - t)
         let k = (1.0f64 / 30.0) * (2.0 - 1.0 / 30.0);
-        assert!((f64::from(f.position()[0]) - 100.0 * k).abs() < 1e-3, "{:?}", f.position());
-        // a stopped cursor leaves the light where it is
-        let p = f.position();
+        // One cursor change and one high-frequency callback, then only the latter.
+        let expected = |n: i32| 100.0 * (1.0 - (1.0 - k).powi(n));
+        assert!((f64::from(f.position()[0]) - expected(2)).abs() < 1e-3);
         f.update(8.0, [100.0, 0.0], 0, false, &[]);
-        assert_eq!(f.position(), p);
+        assert!((f64::from(f.position()[0]) - expected(3)).abs() < 1e-3);
     }
 
     #[test]
@@ -313,17 +326,17 @@ mod tests {
     }
 
     #[test]
-    fn a_seek_back_leaves_the_light_as_it_was() {
+    fn seeking_back_preserves_size_and_snaps_to_the_stationary_cursor() {
         let mut f = Flashlight::new(FlashlightSettings::default());
         f.update(10_000.0, [30.0, 40.0], 0, true, &[]);
         f.update(10_100.0, [30.0, 40.0], 0, true, &[]);
         let mid = f.size();
         assert!(mid > 125.0 && mid < 312.5, "still growing: {mid}");
         // the clock went back and out of the break: the transform of the later time waits, nothing rewinds the size, the exit is delayed
-        let p = f.position();
+        assert_ne!(f.position(), [30.0, 40.0]);
         f.update(500.0, [30.0, 40.0], 0, false, &[]);
         assert_eq!(f.size(), mid);
-        assert_eq!(f.position(), p);
+        assert_eq!(f.position(), [30.0, 40.0]);
         f.update(500.0 + BREAK_FADE_DURATION - 1.0, [30.0, 40.0], 0, false, &[]);
         assert_eq!(f.size(), mid, "the exit task is not due");
         // the exit runs: a new transform replaces the waiting one
@@ -357,8 +370,10 @@ mod tests {
         a.update_with_moves(8.0, [[100.0, 0.0], [100.0, 50.0]], 0, false, &[]);
         b.on_mouse_move(8.0, [100.0, 0.0]);
         b.on_mouse_move(8.0, [100.0, 50.0]);
+        // plus the one high-frequency callback at the frame's last position
+        b.on_mouse_move(8.0, [100.0, 50.0]);
         assert_eq!(a.position(), b.position());
-        // a second event of the frame moves it further than one event does
+        // a second event of the frame moves it further than one event does (one move + high-frequency)
         let mut c = Flashlight::new(FlashlightSettings::default());
         c.update_with_moves(0.0, [], 0, false, &[]);
         c.update_with_moves(8.0, [[100.0, 0.0]], 0, false, &[]);
@@ -367,6 +382,25 @@ mod tests {
         let mut d = Flashlight::new(FlashlightSettings::default());
         d.on_mouse_move(-1000.0, [100.0, 0.0]);
         assert_eq!(d.position(), [100.0, 0.0]);
+    }
+
+    #[test]
+    fn a_stationary_frame_still_damps_toward_the_last_position() {
+        let mut f = Flashlight::new(FlashlightSettings::default());
+        // no move seen yet: the high-frequency callback does not exist
+        f.update_with_moves(0.0, [], 0, false, &[]);
+        f.update_with_moves(8.0, [], 0, false, &[]);
+        assert_eq!(f.position(), [0.0, 0.0]);
+        // a frame at the same time has no elapsed time: the move is recorded, nothing moves yet
+        f.update_with_moves(8.0, [[100.0, 50.0]], 0, false, &[]);
+        assert_eq!(f.position(), [0.0, 0.0]);
+        // a frame with no moves still gets the one high-frequency move (8 ms of 120: t = 1/15, OutQuad)
+        f.update_with_moves(16.0, [], 0, false, &[]);
+        let k = (1.0f64 / 15.0) * (2.0 - 1.0 / 15.0);
+        assert!((f64::from(f.position()[0]) - 100.0 * k).abs() < 1e-3, "{:?}", f.position());
+        let p = f.position();
+        f.update_with_moves(24.0, [], 0, false, &[]);
+        assert!(f.position()[0] > p[0] && f.position()[1] > p[1], "{p:?} -> {:?}", f.position());
     }
 
     #[test]

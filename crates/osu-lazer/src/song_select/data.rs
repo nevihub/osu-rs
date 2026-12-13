@@ -3,6 +3,7 @@
 //!
 //! lazer: osu.Game/Beatmaps/BeatmapSetInfo.cs, BeatmapInfo.cs, BeatmapMetadata.cs (only the fields song select reads)
 
+use crate::text::preferred_text;
 use std::path::PathBuf;
 
 /// lazer: osu.Game/Beatmaps/BeatmapOnlineStatus.cs (the values the filter and the pill use)
@@ -145,14 +146,24 @@ pub struct SetInfo {
 }
 
 impl SetInfo {
+    /// lazer: osu.Game/Beatmaps/BeatmapMetadataInfoExtensions.cs `GetDisplayTitleRomanisable`'s fields, `RomanisableString(TitleUnicode, Title)` as `PanelBeatmapSet`/`BeatmapTitleWedge` display it.
+    pub fn display_title(&self, prefer_unicode: bool) -> &str {
+        preferred_text(&self.title_unicode, &self.title, prefer_unicode)
+    }
+
+    /// lazer: `RomanisableString(ArtistUnicode, Artist)` (`BeatmapMetadataInfoExtensions.GetDisplayTitleRomanisable`).
+    pub fn display_artist(&self, prefer_unicode: bool) -> &str {
+        preferred_text(&self.artist_unicode, &self.artist, prefer_unicode)
+    }
+
     pub fn new(id: u64, title: &str, artist: &str, creator: &str) -> SetInfo {
         SetInfo {
             id,
             online_id: -1,
             title: title.into(),
-            title_unicode: title.into(),
+            title_unicode: String::new(),
             artist: artist.into(),
-            artist_unicode: artist.into(),
+            artist_unicode: String::new(),
             creator: creator.into(),
             source: String::new(),
             tags: String::new(),
@@ -186,5 +197,41 @@ impl SongSource for VecSource {
 
     fn background_path(&self, _set: &SetInfo, _difficulty: &DifficultyInfo) -> Option<PathBuf> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// lazer: `RomanisableString.GetPreferred` (osu-framework's `LocalisationTest`/`TestSceneRomanisableSpriteText`: either side may be empty).
+    #[test]
+    fn preferred_text_picks_the_preferred_side_and_falls_back_when_it_is_empty() {
+        assert_eq!(preferred_text("orig", "roman", true), "orig");
+        assert_eq!(preferred_text("orig", "roman", false), "roman");
+        assert_eq!(preferred_text("", "roman", true), "roman", "no original: romanised");
+        assert_eq!(preferred_text("", "roman", false), "roman");
+        assert_eq!(preferred_text("orig", "", true), "orig", "no romanised: original");
+        assert_eq!(preferred_text("orig", "", false), "orig");
+        assert_eq!(preferred_text("", "", true), "");
+        assert_eq!(preferred_text("", "", false), "");
+    }
+
+    #[test]
+    fn display_title_and_artist_prefer_unicode_and_fall_back_per_field() {
+        let mut s = SetInfo::new(1, "Romanised Title", "Romanised Artist", "mapper");
+        s.title_unicode = "元のタイトル".into();
+        s.artist_unicode = "元のアーティスト".into();
+        assert_eq!(s.display_title(true), "元のタイトル");
+        assert_eq!(s.display_title(false), "Romanised Title");
+        assert_eq!(s.display_artist(true), "元のアーティスト");
+        assert_eq!(s.display_artist(false), "Romanised Artist");
+
+        // missing originals fall back to the ordinary fields, each field on its own
+        s.title_unicode.clear();
+        assert_eq!(s.display_title(true), "Romanised Title");
+        assert_eq!(s.display_artist(true), "元のアーティスト", "the artist still prefers its original");
+        s.artist_unicode.clear();
+        assert_eq!(s.display_artist(true), "Romanised Artist");
     }
 }

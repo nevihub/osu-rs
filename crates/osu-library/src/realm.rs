@@ -624,6 +624,10 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
 
     let d_title = meta_t.col("Title", T_STRING, false, None)?;
     let d_artist = meta_t.col("Artist", T_STRING, false, None)?;
+    // lazer: BeatmapMetadata `TitleUnicode`/`ArtistUnicode` (Realm column names are the property names);
+    // a database older than the columns has neither, and then there is no distinct original to read.
+    let d_title_unicode = meta_t.col("TitleUnicode", T_STRING, false, None).ok();
+    let d_artist_unicode = meta_t.col("ArtistUnicode", T_STRING, false, None).ok();
     let d_author = meta_t.col("Author", T_LINK, false, None)?;
     let d_preview = meta_t.col("PreviewTime", T_INT, false, Some(false))?;
     let d_audio = meta_t.col("AudioFile", T_STRING, false, None)?;
@@ -667,7 +671,9 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
             }
             // Difficulties first: a set with no osu!standard one is skipped before its files are read.
             let mut title: Option<String> = None;
+            let mut title_unicode: Option<String> = None;
             let mut artist: Option<String> = None;
+            let mut artist_unicode: Option<String> = None;
             let mut creator: Option<String> = None;
             let mut tags = String::new();
             let mut song_source = String::new();
@@ -689,9 +695,17 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                         user_tags = list_strings(file, meta_t.list_root(dl, c, dr)?)?;
                     }
                     title = Some(meta_t.strings(dl, d_title)?.string(dr)?);
+                    title_unicode = Some(match d_title_unicode {
+                        Some(c) => meta_t.strings(dl, c)?.string(dr)?,
+                        None => String::new(),
+                    });
                 }
                 if artist.is_none() {
                     artist = Some(meta_t.strings(dl, d_artist)?.string(dr)?);
+                    artist_unicode = Some(match d_artist_unicode {
+                        Some(c) => meta_t.strings(dl, c)?.string(dr)?,
+                        None => String::new(),
+                    });
                 }
                 if creator.is_none() {
                     creator = Some(match meta_t.link(dl, d_author, dr)? {
@@ -742,9 +756,13 @@ pub(crate) fn read(file: &[u8]) -> R<Library> {
                 blob.push('\0');
             }
             let online_id = online.get(row)?;
+            let title = title.unwrap_or_default();
+            let artist = artist.unwrap_or_default();
             let set = BeatmapSet {
-                title: title.unwrap_or_default(),
-                artist: artist.unwrap_or_default(),
+                title_unicode: crate::distinct_unicode(title_unicode.unwrap_or_default(), &title),
+                title,
+                artist_unicode: crate::distinct_unicode(artist_unicode.unwrap_or_default(), &artist),
+                artist,
                 creator: creator.unwrap_or_default(),
                 online_id: u64::try_from(online_id).ok().filter(|&i| i > 0),
                 date_added_ms: timestamp(&added, file, row)?,

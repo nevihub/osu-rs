@@ -935,7 +935,9 @@ mod tests {
                 };
             }
             cmp!(title);
+            cmp!(title_unicode);
             cmp!(artist);
+            cmp!(artist_unicode);
             cmp!(creator);
             cmp!(online_id);
             cmp!(date_added_ms);

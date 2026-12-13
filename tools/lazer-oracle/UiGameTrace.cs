@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using osu.Framework.Allocation;
@@ -142,6 +143,18 @@ namespace LazerOracle
                         // wall time only: the stepped clock does not move, a background task (the carousel's filter) gets time to finish
                         System.Threading.Thread.Sleep((int)ev.Ms);
                         break;
+
+                    case "seek":
+                    {
+                        // jump the stepped host clock to the event's host-relative target time: the framed clock
+                        // reports the jump as one large (signed) elapsed frame time next frame, as a gameplay seek
+                        // does inside a player. Script events after this one fire when the clock reaches their
+                        // times again; events already consumed do not fire twice.
+                        double absolute = startHostTime!.Value + ev.SeekTo!.Value;
+                        FreezeHost!.SeekTo(absolute);
+                        UiTrace.Input(ev, "seek", text: ev.SeekTo.Value.ToString("R", CultureInfo.InvariantCulture));
+                        break;
+                    }
 
                     case "text":
                     {

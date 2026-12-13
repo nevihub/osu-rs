@@ -5,7 +5,12 @@ pub(crate) struct Header {
     pub mode: i32,
     pub audio: String,
     pub title: String,
+    /// `[Metadata] TitleUnicode:` as `LegacyBeatmapDecoder` reads it, normalized by [`crate::distinct_unicode`]
+    /// against `title` (empty when absent or the same text).
+    pub title_unicode: String,
     pub artist: String,
+    /// `[Metadata] ArtistUnicode:`, normalized against `artist` as `title_unicode` is against `title`.
+    pub artist_unicode: String,
     pub creator: String,
     /// `[Metadata] Tags:`
     pub tags: String,
@@ -32,7 +37,9 @@ impl Default for Header {
             mode: 0,
             audio: String::new(),
             title: String::new(),
+            title_unicode: String::new(),
             artist: String::new(),
+            artist_unicode: String::new(),
             creator: String::new(),
             tags: String::new(),
             song_source: String::new(),
@@ -79,7 +86,10 @@ pub(crate) fn parse(bytes: &[u8]) -> Header {
                     "AudioFilename" => h.audio = v.to_string(),
                     "PreviewTime" => h.preview_time_ms = v.parse::<i64>().ok().filter(|t| *t >= 0),
                     "Title" => h.title = v.to_string(),
+                    // lazer: LegacyBeatmapDecoder.handleMetadata: `TitleUnicode`/`ArtistUnicode` of `[Metadata]`
+                    "TitleUnicode" => h.title_unicode = v.to_string(),
                     "Artist" => h.artist = v.to_string(),
+                    "ArtistUnicode" => h.artist_unicode = v.to_string(),
                     "Creator" => h.creator = v.to_string(),
                     "Tags" => h.tags = v.to_string(),
                     "Source" => h.song_source = v.to_string(),
@@ -161,6 +171,10 @@ pub(crate) fn parse(bytes: &[u8]) -> Header {
     if version < 5 {
         h.preview_time_ms = h.preview_time_ms.map(|t| t + 24);
     }
+    // No distinct original (absent, or the file repeats the romanised text): store empty, which every
+    // display/search fallback treats as the romanised text (see `BeatmapSet::title_unicode`).
+    h.title_unicode = crate::distinct_unicode(std::mem::take(&mut h.title_unicode), &h.title);
+    h.artist_unicode = crate::distinct_unicode(std::mem::take(&mut h.artist_unicode), &h.artist);
     h
 }
 
@@ -243,6 +257,21 @@ fn playable_length(objects: &[Obj], timing: &[(f64, f64, bool)], slider_multipli
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_titles_are_parsed_distinct_kept_and_equal_or_missing_dropped() {
+        // lazer: LegacyBeatmapDecoder.handleMetadata reads `TitleUnicode`/`ArtistUnicode` verbatim;
+        // here an original equal to the romanised text (or absent) is empty, the fallback those readers use.
+        let h = parse("osu file format v14\n[Metadata]\nTitle:Romaji Song\nTitleUnicode:\u{539f}\u{672c}\u{8a9e} \u{30c6}\nArtist:Romaji Artist\nArtistUnicode:\u{539f}\u{624b}\nCreator:C\nVersion:V\n".as_bytes());
+        assert_eq!(h.title_unicode, "\u{539f}\u{672c}\u{8a9e} \u{30c6}");
+        assert_eq!(h.artist_unicode, "\u{539f}\u{624b}");
+
+        let h = parse(b"osu file format v14\n[Metadata]\nTitle:Same\nTitleUnicode:Same\nArtist:Same\nArtistUnicode:Same\n");
+        assert!(h.title_unicode.is_empty() && h.artist_unicode.is_empty(), "an original repeating the romanised text is no distinct original");
+
+        let h = parse(b"osu file format v14\n[Metadata]\nTitle:T\nArtist:A\n");
+        assert!(h.title_unicode.is_empty() && h.artist_unicode.is_empty(), "absent unicode fields are empty");
+    }
 
     #[test]
     fn difficulty_settings_follow_the_legacy_decoder() {

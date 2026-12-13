@@ -230,6 +230,7 @@ impl App {
         self.drain_input();
         self.audio_seek(self.offsets.audio_time(t, self.rate));
         self.judge.seek(t);
+        self.replay_passes.clear();
         // Objects before `t` were skipped: what follows is practice, not a score.
         self.scorable = false;
         self.feeder.reset();

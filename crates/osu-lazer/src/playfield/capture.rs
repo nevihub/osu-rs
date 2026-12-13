@@ -13,9 +13,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// How many mouse events lazer's flashlight sees per 4 ms step of the oracle's replay (PROVEN by fit: the light of `ui-tree player --mods
-/// FL` trails the cursor by about half of what one event per step gives, linear.osu at 5600 ms).
-pub const FLASHLIGHT_EVENTS_PER_PASS: u32 = 2;
+/// The move itself and InputManager's high-frequency position event.
+const CURSOR_EVENTS_PER_PASS: u32 = 2;
 
 /// The oracle's frame step (`--step-ms 4`).
 pub const STEP_MS: f64 = 4.0;
@@ -385,7 +384,7 @@ impl Capture {
         // cursor's break particles follow it, and it changes before the frame's input
         let break_time = self.breaks.update(pass.time, self.judge.all_judged());
         self.playfield.set_break_time(break_time);
-        self.playfield.set_input_events(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right, FLASHLIGHT_EVENTS_PER_PASS);
+        self.playfield.set_input_events(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right, CURSOR_EVENTS_PER_PASS);
         self.playfield.begin_frame(&mut self.tree, &self.judge, &self.out[from..]);
         if let Some(f) = self.flashlight.as_mut() {
             self.playfield.live_sliders(&mut self.live);
@@ -397,11 +396,11 @@ impl Capture {
                 let mut t = 0.0;
                 while t < pass.time - 4.0 {
                     let in_break = pre.update(t, false);
-                    f.update_with_events(t, at, 0, in_break, &[], FLASHLIGHT_EVENTS_PER_PASS);
+                    f.update(t, at, 0, in_break, &[]);
                     t += 4.0;
                 }
             }
-            f.update_with_events(pass.time, at, self.judge.score().combo as i32, break_time, &self.live, FLASHLIGHT_EVENTS_PER_PASS);
+            f.update(pass.time, at, self.judge.score().combo as i32, break_time, &self.live);
             if let Some(node) = self.flashlight_node {
                 f.apply(&mut self.shaders, node, Playfield::pixels_per_osu_pixel(self.window));
             }

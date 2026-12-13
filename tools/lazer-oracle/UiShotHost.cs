@@ -23,6 +23,9 @@ namespace LazerOracle
         /// <summary>Called once per update frame, after the clock moved.</summary>
         Action<double>? OnStep { get; set; }
 
+        /// <summary>Moves the stepped clock to an absolute time (a scripted `seek`); the next frame's elapsed time spans the jump.</summary>
+        void SeekTo(double absoluteMs);
+
         /// <summary>Number of update frames run so far.</summary>
         long UpdateFrames { get; }
 
@@ -47,6 +50,7 @@ namespace LazerOracle
             public double Rate => 1;
             public bool IsRunning => true;
             public void Advance(double ms) => time += ms;
+            public void Seek(double absoluteMs) => time = absoluteMs;
         }
 
         private readonly StepClock clock = new StepClock();
@@ -60,6 +64,8 @@ namespace LazerOracle
         public volatile bool Frozen = true;
         bool IUiStepHost.Frozen { get => Frozen; set => Frozen = value; }
         public osu.Framework.Timing.IClock StepSource => clock;
+
+        void IUiStepHost.SeekTo(double absoluteMs) => clock.Seek(absoluteMs);
         public long UpdateFrames { get; private set; }
 
         /// <summary>Name of the renderer that was set up, e.g. "Veldrid/Direct3D11", for the output file.</summary>

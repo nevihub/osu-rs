@@ -1,0 +1,27 @@
+{
+ "schema": 1,
+ "events": [
+  { "t": 0, "type": "move", "x": 128, "y": 96, "note": "first move: the mouse becomes valid, the light starts at 0,0 local" },
+  { "t": 100, "type": "move", "x": 768, "y": 576, "note": "single far jump" },
+  { "t": 200, "type": "move", "x": 200, "y": 200, "note": "burst of three moves at one timestamp: one frame, three events" },
+  { "t": 200, "type": "move", "x": 500, "y": 200 },
+  { "t": 200, "type": "move", "x": 800, "y": 200 },
+  { "t": 300, "type": "move", "x": 512, "y": 384, "note": "then no moves at all until t=400: the high-frequency move keeps damping" },
+  { "t": 400, "type": "move", "x": 560, "y": 400, "note": "diagonal run, one move every 16 ms" },
+  { "t": 416, "type": "move", "x": 600, "y": 420 },
+  { "t": 432, "type": "move", "x": 640, "y": 440 },
+  { "t": 448, "type": "move", "x": 680, "y": 460 },
+  { "t": 464, "type": "move", "x": 720, "y": 480 },
+  { "t": 480, "type": "move", "x": 760, "y": 500 },
+  { "t": 496, "type": "move", "x": 800, "y": 520 },
+  { "t": 512, "type": "move", "x": 840, "y": 540 },
+  { "t": 528, "type": "move", "x": 880, "y": 560 },
+  { "t": 544, "type": "move", "x": 920, "y": 580 },
+  { "t": 700, "type": "move", "x": 100, "y": 650, "note": "far jump, then stationary" },
+  { "t": 950, "type": "move", "x": 900, "y": 100, "note": "far jump just before the backward seek, so the light is far from its destination when the clock jumps" },
+  { "t": 1000, "type": "seek", "seek_to": 600, "note": "host clock jumps back to t=600; later events fire as the clock passes their times again" },
+  { "t": 1100, "type": "move", "x": 900, "y": 150, "note": "first move after the backward seek (on the second pass through t=1100)" },
+  { "t": 1200, "type": "move", "x": 450, "y": 450, "note": "mid-screen move after the backward seek" },
+  { "t": 1300, "type": "seek", "seek_to": 1800, "note": "forward seek: the next frame's elapsed time spans the jump and is capped by the follow delay" }
+ ]
+}

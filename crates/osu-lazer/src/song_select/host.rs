@@ -506,6 +506,18 @@ impl SongSelectHost {
         self.screen.filter.set_show_converts(v);
     }
 
+    /// `FrameworkSetting.ShowUnicode` (`LocalisationParameters.PreferOriginalScript`): the song select's panels and title
+    /// wedge show each set's original-script title/artist instead of the romanised ones (a missing original falls back to the ordinary
+    /// field). Call at boot and when the setting changes; the selection and scroll are preserved.
+    pub fn set_prefer_unicode(&mut self, prefer: bool) {
+        self.screen.set_prefer_unicode(&mut self.tree, prefer);
+    }
+
+    /// Whether the song select prefers original-script metadata (`FrameworkSetting.ShowUnicode`).
+    pub fn prefer_unicode(&self) -> bool {
+        self.screen.prefer_unicode()
+    }
+
     /// Sets the persisted star difficulty bounds (`OsuSetting.DisplayStarsMinimum` / `DisplayStarsMaximum`).
     pub fn set_star_bounds(&mut self, min: f64, max: f64) {
         self.screen.filter.set_star_difficulty(&mut self.tree, min, max);

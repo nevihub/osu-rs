@@ -9,7 +9,7 @@
 //! [`Library::apply_stars`](crate::Library::apply_stars). Nothing the menu touches is behind a lock the worker holds
 //! for more than a push.
 
-use crate::cache::{In, Out, checked_body, many};
+use crate::cache::{In, Out, checked_body, many, write_atomic};
 use crate::{DifficultyRef, Library, SetFiles};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -90,19 +90,7 @@ fn save(cache_dir: &Path, m: &HashMap<Md5, f64>) -> bool {
         o.f64(*v);
     }
     let bytes = o.finish(END);
-    if std::fs::create_dir_all(cache_dir).is_err() {
-        return false;
-    }
-    let file = star_cache_file(cache_dir);
-    let tmp = file.with_extension(format!("tmp{}", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_err() {
-        return false;
-    }
-    if std::fs::rename(&tmp, &file).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return false;
-    }
-    true
+    write_atomic(cache_dir, &star_cache_file(cache_dir), &bytes)
 }
 
 /// Fills `star_rating` from the cache file for every difficulty that has none. Returns how many were filled.

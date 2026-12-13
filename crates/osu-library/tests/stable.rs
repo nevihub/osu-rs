@@ -247,6 +247,26 @@ fn stable_difficulty_has_the_settings_of_its_header_through_the_cache() {
 }
 
 #[test]
+fn unicode_fields_survive_the_stable_cache_and_empty_when_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (songs, cache) = (tmp.path().join("Songs"), tmp.path().join("cache"));
+    let with_unicode = osu("Song", "Easy", 0, 3000).replace("Title:Song\n", "Title:Song\nTitleUnicode:\u{6b4c}Song\n").replace("Artist:Art\n", "Artist:Art\nArtistUnicode:\u{6b4c}\u{624b}\n");
+    set(&songs, "with unicode", &[("a.osu", with_unicode)]);
+    set(&songs, "without unicode", &[("b.osu", osu("Plain", "Easy", 0, 3000))]);
+    refresh_stable_cache(&songs, &cache).unwrap();
+    let lib = Library::open_with_stable(None, &tmp.path().join("own"), Some(&cache), Some(&songs)).unwrap();
+    let by_title = |t: &str| lib.sets().iter().find(|s| s.title == t).expect("the set");
+    let s = by_title("Song");
+    assert_eq!((s.title_unicode.as_str(), s.artist_unicode.as_str()), ("\u{6b4c}Song", "\u{6b4c}\u{624b}"), "through the stable cache file");
+    assert_eq!(s.artist, "Art", "the romanised artist is unchanged");
+    let p = by_title("Plain");
+    assert!(p.title_unicode.is_empty() && p.artist_unicode.is_empty(), "no unicode lines: empty");
+    assert_eq!(lib.search("\u{6b4c}\u{624b}").len(), 1, "the original artist searches");
+    assert_eq!(lib.search("song").len(), 1, "the romanised search still works");
+    assert_eq!(lib.search("plain").len(), 1);
+}
+
+#[test]
 fn a_giant_osu_file_is_skipped_not_read_whole() {
     use std::time::Instant;
     let tmp = tempfile::tempdir().unwrap();

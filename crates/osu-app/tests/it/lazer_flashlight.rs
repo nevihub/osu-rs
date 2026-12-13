@@ -75,49 +75,54 @@ fn a_restart_and_a_new_play_start_the_light_again() {
     assert!(field.flashlight().is_none(), "a new play: a new light");
 }
 
-/// lazer: `OsuFlashlight.OnMouseMove` runs for every mouse event of a frame, each with the frame's `ElapsedFrameTime`. A host that hands the field every
-/// move (`push_cursor_move`: the raw input path, the winit path and each replay pass) gets the light a standalone `Flashlight` fed the same
-/// events gets; a frame with one move at its end (the old way) trails behind.
+/// Feed the oracle's raw script through the live event queue, before the judge can coalesce moves.
+/// The expected positions come from the actual OsuFlashlight drawable in ui-tree flashlight.
 #[test]
-fn every_mouse_move_of_a_frame_steers_the_light() {
-    use osu_lazer::playfield::flashlight::Flashlight;
+fn live_flashlight_matches_the_framework_through_bursts_still_frames_and_seeks() {
     use osu_lazer::playfield::Playfield;
+    let Some(doc) = crate::common::golden("reference/golden/ui/flashlight/flashlight.json") else { return };
+    let snapshots = doc["snapshots"].as_array().unwrap();
+    assert_eq!(snapshots.len(), 37);
+    let mut events = doc["script"].as_array().unwrap().iter().peekable();
     let map = load("linear");
-    let window = [1280.0, 720.0];
-    let settings = FlashlightSettings::default();
-    let t0 = map.objects[0].start_time - 300.0;
-    let win = |p: [f32; 2]| Playfield::to_window(window, p[0], p[1]);
-    let (mut one, mut many, mut pair) = (field(), field(), field());
-    let (mut p1, mut p2, mut p3) = (PlayMode::new(Arc::clone(&map)), PlayMode::new(Arc::clone(&map)), PlayMode::new(Arc::clone(&map)));
-    let mut standalone = Flashlight::new(settings);
-    let mut standalone_pair = Flashlight::new(settings);
-    // the first frame has no `ElapsedFrameTime`: nobody moves
-    one.update(&mut p1, &view(&map, t0, window, [100.0, 100.0], false));
-    many.update(&mut p2, &view(&map, t0, window, [100.0, 100.0], false));
-    pair.update(&mut p3, &view(&map, t0, window, [100.0, 100.0], false));
-    standalone.update(t0, win([100.0, 100.0]), 0, false, &[]);
-    standalone_pair.update(t0, win([100.0, 100.0]), 0, false, &[]);
-    let path = [[150.0, 120.0], [220.0, 160.0], [300.0, 200.0]];
-    one.update(&mut p1, &view(&map, t0 + 16.0, window, path[2], false));
-    for p in path {
-        many.push_cursor_move(p);
+    let mut live = field();
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let window = [0, 1].map(|i| doc["size"][i].as_f64().unwrap() as f32);
+    let origin = Playfield::to_window(window, 0.0, 0.0);
+    let scale = Playfield::pixels_per_osu_pixel(window);
+    let mut cursor = [0.0; 2];
+    let mut now = 0.0;
+    let mut next = 0;
+    for _ in 0..1000 {
+        // t=0 captures LoadComplete. The first movement is delivered on the next update.
+        while now > 0.0 && events.peek().is_some_and(|e| e["type"] == "move" && e["t"].as_f64().unwrap() <= now) {
+            let sample = events.next().unwrap();
+            cursor = [
+                (sample["x"].as_f64().unwrap() as f32 - origin[0]) / scale,
+                (sample["y"].as_f64().unwrap() as f32 - origin[1]) / scale,
+            ];
+            live.push_live_move(cursor);
+        }
+        live.update(&mut play, &view(&map, now, window, cursor, false));
+        let snap = &snapshots[next];
+        if snap["time"].as_f64() == Some(now) {
+            let actual = live.flashlight().unwrap().position();
+            for axis in 0..2 {
+                let units = snap["nodes"][0]["draw_size"][axis].as_f64().unwrap();
+                let want = snap["flashlight"]["position"][axis].as_f64().unwrap() * f64::from(window[axis]) / units;
+                assert!((f64::from(actual[axis]) - want).abs() < 0.001, "{now} axis {axis}: {actual:?} vs {want}");
+            }
+            next += 1;
+            if next == snapshots.len() {
+                break;
+            }
+        }
+        if events.peek().is_some_and(|e| e["type"] == "seek" && e["t"].as_f64() == Some(now)) {
+            now = events.next().unwrap()["seek_to"].as_f64().unwrap();
+            play.seek(now);
+        }
+        now += 4.0;
     }
-    many.update(&mut p2, &view(&map, t0 + 16.0, window, path[2], false));
-    standalone.update_with_moves(t0 + 16.0, path.map(win), 0, false, &[]);
-    // a replay pass: two events at its cursor (`FLASHLIGHT_EVENTS_PER_PASS`)
-    for _ in 0..osu_lazer::playfield::capture::FLASHLIGHT_EVENTS_PER_PASS {
-        pair.push_cursor_move(path[2]);
-    }
-    pair.update(&mut p3, &view(&map, t0 + 16.0, window, path[2], false));
-    standalone_pair.update_with_events(t0 + 16.0, win(path[2]), 0, false, &[], osu_lazer::playfield::capture::FLASHLIGHT_EVENTS_PER_PASS);
-    let at = |f: &LazerField| f.flashlight().expect("light").position();
-    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
-    assert!(near(at(&many), standalone.position()), "{:?} vs {:?}", at(&many), standalone.position());
-    assert!(near(at(&pair), standalone_pair.position()), "{:?} vs {:?}", at(&pair), standalone_pair.position());
-    let dest = win(path[2]);
-    let gap = |p: [f32; 2]| (dest[0] - p[0]).hypot(dest[1] - p[1]);
-    assert!(gap(at(&many)) < gap(at(&one)), "three moves follow closer than one: {:?} vs {:?}", at(&many), at(&one));
-    // the moves were used up: a frame without events and the cursor where it was moves the light no further
-    many.update(&mut p2, &view(&map, t0 + 32.0, window, path[2], false));
-    assert!(near(at(&many), standalone.position()), "a frame without mouse events moves nothing");
+    assert_eq!(next, snapshots.len());
+    assert!(events.next().is_none());
 }

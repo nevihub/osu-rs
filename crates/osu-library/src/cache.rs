@@ -11,7 +11,7 @@ use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"OSRSLIB\0";
 /// Bump when the layout changes.
-const VERSION: u32 = 7; // 3: root is stored resolved (a relative files_root is relative to the index folder); 4: AR, CS, OD, HP; 5: tags, source, user tags; 6: collection id; 7: the themed (Protected) sets, so the realm path can use the cache too
+const VERSION: u32 = 8; // 3: root is stored resolved (a relative files_root is relative to the index folder); 4: AR, CS, OD, HP; 5: tags, source, user tags; 6: collection id; 7: the themed (Protected) sets, so the realm path can use the cache too; 8: title_unicode, artist_unicode (an older cache is refused, never served stale)
 const END: u64 = 0x4F53_5253_454E_4421;
 
 /// What identifies the index file a cache was made from.
@@ -112,6 +112,12 @@ impl Out {
         self.u32(s.len() as u32);
         self.0.extend_from_slice(s.as_bytes());
     }
+    /// Writes strings back to back, in the order given (the metadata runs the caches store).
+    pub(crate) fn strs(&mut self, ss: &[&str]) {
+        for s in ss {
+            self.str(s);
+        }
+    }
     pub(crate) fn opt<T>(&mut self, value: Option<T>, write: impl FnOnce(&mut Self, T)) {
         self.u8(u8::from(value.is_some()));
         if let Some(value) = value {
@@ -128,15 +134,62 @@ impl Out {
     }
 }
 
+/// One difficulty as the caches store it, shared by all three layouts. The lazer cache (`full`) also keeps the
+/// star rating and last-played time; the stable and imported caches never have them, so they store neither and
+/// those read back as `None`. The field order is each cache's existing wire format: do not reorder.
+pub(crate) fn encode_diff(o: &mut Out, d: &Difficulty, full: bool) {
+    o.str(&d.name);
+    o.str(&d.audio_file);
+    o.str(&d.background_file);
+    o.f64(d.length_ms);
+    o.f64(d.bpm);
+    if full {
+        o.opt(d.star_rating, Out::f64);
+    }
+    o.opt(d.md5.as_deref(), Out::str);
+    if full {
+        o.opt(d.last_played_ms, Out::i64);
+    }
+    o.opt(d.preview_time_ms, Out::i64);
+    o.f32(d.approach_rate);
+    o.f32(d.circle_size);
+    o.f32(d.overall_difficulty);
+    o.f32(d.drain_rate);
+    o.str(&d.osu_ref);
+}
+
+/// [`encode_diff`] read back.
+pub(crate) fn decode_diff(i: &mut In<'_>, full: bool) -> Option<Difficulty> {
+    Some(Difficulty {
+        name: i.str()?,
+        audio_file: i.str()?,
+        background_file: i.str()?,
+        length_ms: i.f64()?,
+        bpm: i.f64()?,
+        star_rating: if full { i.opt(|i| i.f64())? } else { None },
+        md5: i.opt(|i| i.str())?,
+        last_played_ms: if full { i.opt(|i| i.i64())? } else { None },
+        preview_time_ms: i.opt(|i| i.i64())?,
+        approach_rate: i.f32()?,
+        circle_size: i.f32()?,
+        overall_difficulty: i.f32()?,
+        drain_rate: i.f32()?,
+        osu_ref: i.str()?,
+    })
+}
+
+/// Modified time of `m` in nanoseconds since 1970 (0 when the filesystem gives none): the stamp the stable and
+/// imported caches key a `.osu` file by.
+pub(crate) fn mtime_ns(m: &std::fs::Metadata) -> u64 {
+    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos().min(u128::from(u64::MAX)) as u64)
+}
+
 /// One lazer set (`SetFiles::Lazer` only: imported and stable sets are rebuilt from disk, never cached).
 fn encode_set(o: &mut Out, s: &BeatmapSet) -> Option<()> {
-    o.str(&s.title);
-    o.str(&s.artist);
-    o.str(&s.creator);
+    o.strs(&[&s.title, &s.title_unicode, &s.artist, &s.artist_unicode, &s.creator]);
     o.opt(s.online_id, Out::u64);
     o.opt(s.date_added_ms, Out::i64);
-    o.str(&s.tags);
-    o.str(&s.song_source);
+    o.strs(&[&s.tags, &s.song_source]);
     o.u32(s.user_tags.len() as u32);
     for t in &s.user_tags {
         o.str(t);
@@ -145,20 +198,7 @@ fn encode_set(o: &mut Out, s: &BeatmapSet) -> Option<()> {
     o.str(files.blob());
     o.u32(s.difficulties.len() as u32);
     for d in &s.difficulties {
-        o.str(&d.name);
-        o.str(&d.audio_file);
-        o.str(&d.background_file);
-        o.f64(d.length_ms);
-        o.f64(d.bpm);
-        o.opt(d.star_rating, Out::f64);
-        o.opt(d.md5.as_deref(), Out::str);
-        o.opt(d.last_played_ms, Out::i64);
-        o.opt(d.preview_time_ms, Out::i64);
-        o.f32(d.approach_rate);
-        o.f32(d.circle_size);
-        o.f32(d.overall_difficulty);
-        o.f32(d.drain_rate);
-        o.str(&d.osu_ref);
+        encode_diff(o, d, true);
     }
     Some(())
 }
@@ -212,22 +252,26 @@ pub(crate) fn checked_body(b: &[u8], end: u64) -> Option<&[u8]> {
     (u64::from_le_bytes(b[body_len + 8..].try_into().ok()?) == end && u64::from_le_bytes(b[body_len..body_len + 8].try_into().ok()?) == checksum(&b[..body_len])).then_some(&b[..body_len])
 }
 
-/// Writes the cache for `index` (best effort). Returns whether it was written.
-pub(crate) fn write(dir: &Path, index: &Path, stamp: Stamp, l: &Loaded) -> bool {
-    let Some(bytes) = encode(stamp, l) else { return false };
+/// Writes `bytes` to `file` (in `dir`, created when missing) by way of a sibling temp file and a rename, the
+/// atomic best-effort write every cache file shares. `false` when any step fails; the temp file is removed then.
+pub(crate) fn write_atomic(dir: &Path, file: &Path, bytes: &[u8]) -> bool {
     if std::fs::create_dir_all(dir).is_err() {
         return false;
     }
-    let file = cache_file(dir, index);
     let tmp = file.with_extension(format!("tmp{}", std::process::id()));
     if std::fs::write(&tmp, bytes).is_err() {
         return false;
     }
-    if std::fs::rename(&tmp, &file).is_err() {
+    if std::fs::rename(&tmp, file).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return false;
     }
     true
+}
+
+/// Writes the cache for `index` (best effort). Returns whether it was written.
+pub(crate) fn write(dir: &Path, index: &Path, stamp: Stamp, l: &Loaded) -> bool {
+    encode(stamp, l).is_some_and(|bytes| write_atomic(dir, &cache_file(dir, index), &bytes))
 }
 
 // ---- reading ----
@@ -266,6 +310,14 @@ impl<'a> In<'a> {
         let n = self.u32()? as usize;
         Some(std::str::from_utf8(self.take(n)?).ok()?.to_owned())
     }
+    /// Reads `N` strings back to back (the run [`Out::strs`] wrote), in the order written.
+    pub(crate) fn strs<const N: usize>(&mut self) -> Option<[String; N]> {
+        let mut out: [String; N] = std::array::from_fn(|_| String::new());
+        for slot in &mut out {
+            *slot = self.str()?;
+        }
+        Some(out)
+    }
     /// A count that is plausible for the bytes left (each item takes at least `min` bytes).
     pub(crate) fn count(&mut self, min: usize) -> Option<usize> {
         let n = self.u32()? as usize;
@@ -291,40 +343,22 @@ pub(crate) fn many<T>(i: &mut In<'_>, min: usize, mut f: impl FnMut(&mut In<'_>)
 }
 
 fn decode_set(i: &mut In<'_>) -> Option<BeatmapSet> {
-    let title = i.str()?;
-    let artist = i.str()?;
-    let creator = i.str()?;
+    let [title, title_unicode, artist, artist_unicode, creator] = i.strs()?;
     let online_id = i.opt(|i| i.u64())?;
     let date_added_ms = i.opt(|i| i.i64())?;
-    let tags = i.str()?;
-    let song_source = i.str()?;
+    let [tags, song_source] = i.strs()?;
     let user_tags = many(i, 4, |i| i.str())?;
     let blob = i.str()?;
     // `name\0hash\0` pairs: an even number of NULs, and the blob ends with one.
     if blob.bytes().filter(|&c| c == 0).count() % 2 != 0 || (!blob.is_empty() && !blob.ends_with('\0')) {
         return None;
     }
-    let difficulties = many(i, 30, |i| {
-        Some(Difficulty {
-            name: i.str()?,
-            audio_file: i.str()?,
-            background_file: i.str()?,
-            length_ms: i.f64()?,
-            bpm: i.f64()?,
-            star_rating: i.opt(|i| i.f64())?,
-            md5: i.opt(|i| i.str())?,
-            last_played_ms: i.opt(|i| i.i64())?,
-            preview_time_ms: i.opt(|i| i.i64())?,
-            approach_rate: i.f32()?,
-            circle_size: i.f32()?,
-            overall_difficulty: i.f32()?,
-            drain_rate: i.f32()?,
-            osu_ref: i.str()?,
-        })
-    })?;
+    let difficulties = many(i, 30, |i| decode_diff(i, true))?;
     Some(BeatmapSet {
         title,
+        title_unicode,
         artist,
+        artist_unicode,
         creator,
         online_id,
         date_added_ms,
@@ -383,7 +417,9 @@ mod tests {
     fn set(title: &str) -> BeatmapSet {
         BeatmapSet {
             title: title.to_string(),
+            title_unicode: format!("{title}\u{8a9e}"),
             artist: "Artist".to_string(),
+            artist_unicode: "\u{6b4c}\u{624b}".to_string(),
             creator: "Creator".to_string(),
             online_id: Some(42),
             date_added_ms: Some(1_700_000_000_000),
@@ -419,6 +455,9 @@ mod tests {
 
         let cached = read(&dir, &realm, stamp).expect("the cache written above");
         assert_eq!(cached, fresh, "the themed sets survive the cache");
+        assert_eq!(cached.sets[0].title_unicode, "Song v1\u{8a9e}", "a distinct original title survives the cache");
+        assert_eq!(cached.sets[0].artist_unicode, "\u{6b4c}\u{624b}");
+        assert_eq!(cached.themed[0].set.title_unicode, "Welcome\u{8a9e}", "and so does a themed set's");
 
         assert!(read(&dir, &realm, Stamp { len: stamp.len + 1, ..stamp }).is_none());
         assert!(read(&dir, &realm, Stamp { secs: stamp.secs + 1, ..stamp }).is_none());

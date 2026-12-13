@@ -283,7 +283,7 @@ mod transition_tests {
         let hv = PlayView { pf: &pf, t: info.time_ms, input: &input, keys: &info.keys, window: WINDOW, mods: &Mods::none(), rate: 1.0, auto: false, hold: Default::default() };
         for time in [255.0, 275.0, 375.0, 550.0, 750.0] {
             let transform = entry(time);
-            field.update_for_player(&mut judge, &fv, WINDOW, transform);
+            field.update_for_player(&mut judge, &fv, WINDOW, transform, &[]);
             hud.update_for_player(&mut judge, &hv, transform, Some(time));
             for tree in [field.tree(), hud.tree()] {
                 assert!(tree.is_refreshed());

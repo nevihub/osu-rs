@@ -249,8 +249,8 @@ impl ExpandedMiddle {
         anchor_origin(tree, meta, Anchor::TOP_CENTRE);
         let meta_flow = flow(tree, meta_content, FillDirection::Vertical, Axes::BOTH);
         let max_width = super::panel::EXPANDED_WIDTH - PADDING * 2.0;
-        let title = if env.config.prefer_unicode { &beatmap.title_unicode } else { &beatmap.title };
-        let artist = if env.config.prefer_unicode { &beatmap.artist_unicode } else { &beatmap.artist };
+        let title = crate::text::preferred_text(&beatmap.title_unicode, &beatmap.title, env.config.prefer_unicode);
+        let artist = crate::text::preferred_text(&beatmap.artist_unicode, &beatmap.artist, env.config.prefer_unicode);
         for (s, size) in [(title, 20.0), (artist, 14.0)] {
             let t = truncating_text(tree, meta_flow, s, torus(size, FontWeight::SemiBold), max_width);
             anchor_origin(tree, t, Anchor::TOP_CENTRE);

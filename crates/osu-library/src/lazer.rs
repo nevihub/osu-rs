@@ -28,7 +28,13 @@ struct RawCollection {
 struct RawSet {
     online_id: Option<u64>,
     title: String,
+    /// `BeatmapMetadata.TitleUnicode`; absent in older indexes (empty, as when a set has no distinct original).
+    #[serde(default)]
+    title_unicode: String,
     artist: String,
+    /// `BeatmapMetadata.ArtistUnicode`; absent in older indexes.
+    #[serde(default)]
+    artist_unicode: String,
     creator: String,
     /// `BeatmapMetadata.Tags`, `Source`, `UserTags`; absent in older indexes.
     #[serde(default)]
@@ -120,7 +126,9 @@ pub(crate) fn load_index(path: &Path) -> Result<Loaded, LibraryError> {
         .sets
         .into_iter()
         .map(|s| BeatmapSet {
+            title_unicode: crate::distinct_unicode(s.title_unicode, &s.title),
             title: s.title,
+            artist_unicode: crate::distinct_unicode(s.artist_unicode, &s.artist),
             artist: s.artist,
             creator: s.creator,
             online_id: s.online_id,

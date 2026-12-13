@@ -59,7 +59,7 @@ pub fn read_fonts(assets: &Path) -> Result<FontStore, String> {
 
 /// The library as song select's sets: set `i` of the library is set `i` of the carousel and difficulty `j` is difficulty `j`, so a carousel
 /// id is a library id.
-// shortcut: the library has no ranked status or dates besides `date_added`, and no unicode title or artist; those read as their defaults.
+// shortcut: the library has no ranked status or dates besides `date_added`; those read as their defaults.
 // AR/CS/OD/HP come from the library for every difficulty (lazer's stored `BeatmapDifficulty`, or the `.osu` header for imported and stable sets), so filters on them
 // (`ar>9`) see the real numbers before any difficulty is selected.
 pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
@@ -68,6 +68,8 @@ pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
         .enumerate()
         .map(|(i, s)| {
             let mut set = SetInfo::new(i as u64, &s.title, &s.artist, &s.creator);
+            set.title_unicode = s.title_unicode.clone();
+            set.artist_unicode = s.artist_unicode.clone();
             set.online_id = s.online_id.map_or(-1, |o| o as i32);
             set.date_added_ms = s.date_added_ms.unwrap_or(0);
             // lazer: BeatmapMetadata.Tags, Source and UserTags: what the search and `tag=` / `source=` filters read
@@ -1029,6 +1031,7 @@ impl LazerSelect {
 
     /// Song select's picture follows `SongSelectBackgroundBlur` (lazer: `SongSelect.updateBackgroundDim`).
     fn follow_settings(&mut self) {
+        self.host.set_prefer_unicode(crate::settings::show_unicode());
         // lazer: FilterControl `config.BindWith(ShowConvertedBeatmaps, showConvertedBeatmapsButton.Active)`; a change refilters
         self.host.set_show_converts(crate::settings::show_converted_beatmaps());
         self.bg.set_blur(if crate::settings::song_select_blur() { background::BLUR_AMOUNT } else { 0.0 });
@@ -1456,7 +1459,8 @@ mod tests {
             })
         };
         let set = |title: &str, diffs: Vec<serde_json::Value>| {
-            serde_json::json!({ "online_id": null, "title": title, "artist": "A", "creator": "C", "date_added_ms": 0, "files": {}, "difficulties": diffs })
+            serde_json::json!({ "online_id": null, "title": title, "artist": "A", "creator": "C", "date_added_ms": 0, "files": {},
+                "title_unicode": if title == "Fast" { "速い" } else { "" }, "artist_unicode": "歌手", "difficulties": diffs })
         };
         let index = serde_json::json!({
             "schema": 1, "files_root": tmp.path(), "collections": [],
@@ -1469,6 +1473,9 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&index).expect("json")).expect("write index");
         let lib = Library::open_with_cache(Some(&path), &tmp.path().join("songs"), None).expect("library");
         let sets = sets_of(&lib);
+        assert_eq!(matching(sets.clone(), "速い"), 2);
+        assert_eq!(matching(sets.clone(), "Fast"), 2);
+        assert_eq!(matching(sets.clone(), "歌手"), 3);
         assert_eq!(matching(sets.clone(), ""), 3);
         assert_eq!(matching(sets.clone(), "ar>9"), 1, "only the AR 10 difficulty");
         assert_eq!(matching(sets.clone(), "ar>6"), 2);

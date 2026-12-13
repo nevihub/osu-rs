@@ -35,6 +35,7 @@ lazer's gameplay depends on real time in several places; judge removes each so t
 - Health and score: both processors are lazer's own (`OsuHealthProcessor`, `OsuScoreProcessor`) running inside the player. The pass recorder is the last child of the playfield, so it runs after the health processor (a frame-stable component, updated first in a pass) and after every judgement of the pass; `pass_health` is the health after the pass. Setup values that lazer keeps private (`targetMinimumHealth`, `maximumComboPortion`, the no-drain periods, ...) are read by reflection (`JudgeSetup.cs`); the health increases the drain-rate search ran over, which lazer clears, come from a probe subclass of `OsuHealthProcessor` that copies them in `ComputeDrainRate`.
 - Parallel starts of several runs sometimes hang while loading: judge gives up after 40 s with an error, `make-golden.ps1` runs it again.
 - `decode-sample <audio file>... -o <out folder>`: loads each file the way osu-framework loads a sample (`SampleBassFactory.loadSample`: `Bass.SampleLoad` with `Default | SampleOverrideLongestPlaying`, no float/mono flag) and writes `<file name>.sample.json`: `loaded`, BASS error, rate, channels, frame count, `original_resolution`, and every sample as the integer BASS stores (PROVEN, an oracle output). A file BASS cannot load has `"loaded": false` and the error name (lazer then plays nothing). Used by the `bass_golden` tests of `osu-audio` (skin WAVs symphonia rejects: GSM, MS ADPCM, odd `fmt ` chunks, cut-off files).
+- `metadata-language -o reference/golden/metadata-language/metadata-language.json` records the title and artist shown by the framework when ShowUnicode is switched off, on and off again. The command uses synthetic metadata and a temporary configuration.
 - `library-index [--data <lazer folder>] -o <out.json>`: osu!standard maps of the user's lazer library (`reference/library/index.json`).
 - `skin-index [--data <lazer folder>] -o <out.json>`: every skin in the user's lazer database plus the gameplay-relevant settings of `game.ini` (`reference/library/skins.json`).
 
@@ -64,6 +65,7 @@ Coverage: `reference/maps` holds ten maps chosen for object shapes and six chose
   "collections": [{ "name": "", "md5s": ["<difficulty md5>"] }],   // BeatmapCollection, in lazer's order (may be empty)
   "sets": [{
     "online_id": 123 /* or null */, "title": "", "artist": "", "creator": "",
+    "title_unicode": "", "artist_unicode": "",  // original-language fields, empty when absent
     "date_added_ms": 0,                      // BeatmapSetInfo.DateAdded, ms since 1970
     "files": { "<file name in set>": "<sha256>" },
     "difficulties": [{                      // osu!standard only
@@ -194,3 +196,16 @@ Known limits: PNGs depend on the GPU and driver that drew them; only English tex
 Target added 2026-12-08: `break-dim` (`BackgroundScreenBeatmap.DimmableBackground`, a `UserDimContainer`, with a white box as content; `ORACLE_DIM` sets `OsuSetting.DimLevel` (default 0.5), `ORACLE_LIGHTEN=off` turns `LightenDuringBreaks` off, `IsBreakTime` becomes true at `--pause-at` (default 1500 ms); the content container's `colour` is the `FadeColour(Gray(1 - DimLevel), 800, OutQuint)`). Golden `reference/golden/break-dim/`: `ui-tree break-dim --only-present --step-ms 4 --size 1920x1080 --pause-at 1500 --times 0,100,400,800,1200,1496,1500,1600,1900,2300,2700,3500`.
 
 Added 2026-12-08: `--setting` also takes an enum member for `ScoreDisplayMode` (`ScoreDisplayMode=Classic`). The `player` and `fail` targets' per-snapshot `"player"` member now carries `score_counter` (the HUD's `GameplayScoreCounter`: `required_digits`, `current`, `displayed`, and for the Argon counter its `text` and `wireframe`). Goldens made with them: `reference/golden/score-display/` (`ui-tree player --max-depth 1 --setting ScoreDisplayMode=...`), `replay-overlay/` (`--setting ReplaySettingsOverlay=on|off`), `require-hold/` (`--setting AlwaysRequireHoldingForPause=on|off` with an Escape script), `combo-break/` (`ui-tree fail --setting AlwaysPlayFirstComboBreak=on|off`, the trace's `combobreak` sample).
+
+## Input and metadata captures
+
+Run the following commands from the repository root with the built oracle on your path. The tests read the JSON exactly as written.
+
+```sh
+lazer-oracle metadata-language -o reference/golden/metadata-language/metadata-language.json
+lazer-oracle ui-tree flashlight --size 1920x1080 --step-ms 4 --times 0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,304,400,500,544,548,600,700,704,800,900,996,1000,1004,1100,1200,1300,1804,1900,2000 --script tools/lazer-oracle/scripts/flashlight.json -o reference/golden/ui/flashlight/flashlight.json
+```
+
+The metadata command toggles FrameworkSetting.ShowUnicode on real localised bindables. It records eight combinations of original and romanised titles and artists, including empty and null values.
+
+The flashlight target uses the real OsuFlashlight drawable in the headless host. The script drives single and burst input, stationary frames and clock jumps. Each snapshot reports the position in local UI units, size, dim, smoothness, clock and elapsed frame time. The default follow delay is 120 ms. For separate experiments, set `ORACLE_FL_FOLLOW_DELAY_MS`, `ORACLE_FL_SIZE_MULTIPLIER` or `ORACLE_FL_COMBO_BASED_SIZE=off`.

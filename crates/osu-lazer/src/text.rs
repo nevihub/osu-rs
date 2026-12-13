@@ -5,6 +5,12 @@
 
 use osu_ui::*;
 
+/// lazer: osu.Framework/Localisation/RomanisableString.cs RomanisableString.GetPreferred.
+/// The preference only matters if both spellings are available.
+pub(crate) fn preferred_text<'a>(original: &'a str, romanised: &'a str, prefer_unicode: bool) -> &'a str {
+    if romanised.is_empty() || (prefer_unicode && !original.is_empty()) { original } else { romanised }
+}
+
 /// `new OsuSpriteText()`: `Shadow = true`, `Font = OsuFont.Default`.
 pub fn add_osu_sprite_text(tree: &mut Tree, parent: NodeId) -> NodeId {
     let t = tree.add(parent, Kind::Text);

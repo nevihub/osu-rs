@@ -83,14 +83,21 @@ impl SetPanel {
 
     /// `PrepareForUse`: the texts, the status and the spread from the set; `set_index` is the set's index in the
     /// caller's list (its background key's set half). The background assignment lands 50 ms later (`assign`).
-    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, visible: &[bool], set_index: u32) {
+    /// lazer: PanelBeatmapSet.cs `titleText.Text = new RomanisableString(beatmapSet.Metadata.TitleUnicode, beatmapSet.Metadata.Title)` (and the artist likewise): the localisation preference picks the side.
+    #[allow(clippy::too_many_arguments)] // mirrors `PrepareForUse`'s inputs (set, visible difficulties, background key, localisation preference)
+    pub fn prepare(&mut self, tree: &mut Tree, now: f64, depth_layer: i32, set: &SetInfo, visible: &[bool], set_index: u32, prefer_unicode: bool) {
         self.core.prepare_for_use(tree, now, depth_layer);
         let file = super::panel_background::set_background_file(set);
         self.background.assign(tree, file.map(|file| super::panel_background::BgKey { set: set_index, file }), now);
-        tree.set_text(self.title, &set.title);
-        tree.set_text(self.artist, &set.artist);
+        self.set_texts(tree, set, prefer_unicode);
         self.status_pill.set_status(tree, set.status);
         self.set_spread(tree, set, visible);
+    }
+
+    /// The title and artist texts for the localisation preference (`FrameworkSetting.ShowUnicode` changed): only the two text nodes, no spread or background work.
+    pub fn set_texts(&mut self, tree: &mut Tree, set: &SetInfo, prefer_unicode: bool) {
+        tree.set_text(self.title, set.display_title(prefer_unicode));
+        tree.set_text(self.artist, set.display_artist(prefer_unicode));
     }
 
     /// The spread after new star ratings (or a new visibility): the same items as `prepare` builds.

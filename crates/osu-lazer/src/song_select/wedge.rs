@@ -44,10 +44,11 @@ pub struct WedgeData {
 }
 
 impl WedgeData {
-    pub fn from_set(set: &SetInfo, d: &DifficultyInfo, circles: u32, sliders: u32, spinners: u32) -> WedgeData {
+    /// lazer: BeatmapTitleWedge.cs `updateDisplay`: `new RomanisableString(metadata.TitleUnicode, metadata.Title)` (and the artist likewise), shown by the localisation preference.
+    pub fn from_set(set: &SetInfo, d: &DifficultyInfo, circles: u32, sliders: u32, spinners: u32, prefer_unicode: bool) -> WedgeData {
         WedgeData {
-            title: set.title.clone(),
-            artist: set.artist.clone(),
+            title: set.display_title(prefer_unicode).to_string(),
+            artist: set.display_artist(prefer_unicode).to_string(),
             mapper: d.author_of(set).to_string(),
             difficulty_name: d.name.clone(),
             status: "UNKNOWN".to_string(),
@@ -495,6 +496,12 @@ impl TitleWedge {
         let diffs = stat_row(tree, g2, &["Circle Size", "Approach Rate", "Accuracy", "HP Drain"], true, &p);
 
         TitleWedge { root, wrappers, title, artist, pill_text, pill_box, duration, bpm, star, difficulty, mapped_by: by, mapper, counts, diffs }
+    }
+
+    /// Only the title and artist marquees (the localisation preference changed; the rest of the wedge is untouched).
+    pub fn set_title_text(&mut self, tree: &mut Tree, title: &str, artist: &str) {
+        self.title.set_text(tree, title);
+        self.artist.set_text(tree, artist);
     }
 
     /// lazer: BeatmapTitleWedge.updateDisplay and the difficulty display's `updateDisplay`.

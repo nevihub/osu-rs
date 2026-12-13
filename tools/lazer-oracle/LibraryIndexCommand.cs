@@ -70,6 +70,7 @@ namespace LazerOracle
                 }
 
                 string? title = null, artist = null, creator = null, tags = null, songSource = null;
+                string? titleUnicode = null, artistUnicode = null;
                 List<string>? userTags = null;
                 var diffs = new List<string>();
 
@@ -83,6 +84,11 @@ namespace LazerOracle
                     var meta = map.DynamicApi.Get<IRealmObject>("Metadata");
                     title ??= meta.DynamicApi.Get<string>("Title");
                     artist ??= meta.DynamicApi.Get<string>("Artist");
+                    if (diffs.Count == 0)
+                    {
+                        titleUnicode = meta.DynamicApi.Get<string>("TitleUnicode");
+                        artistUnicode = meta.DynamicApi.Get<string>("ArtistUnicode");
+                    }
                     creator ??= meta.DynamicApi.Get<IEmbeddedObject>("Author").DynamicApi.Get<string>("Username");
                     // BeatmapMetadata.Tags / Source / UserTags of the first osu!standard difficulty (what song select's search and its `tag=` filter read)
                     tags ??= meta.DynamicApi.Get<string>("Tags");
@@ -143,6 +149,8 @@ namespace LazerOracle
 
                     w.WriteString("title", title);
                     w.WriteString("artist", artist);
+                    w.WriteString("title_unicode", titleUnicode ?? "");
+                    w.WriteString("artist_unicode", artistUnicode ?? "");
                     w.WriteString("creator", creator);
                     w.WriteString("tags", tags ?? string.Empty);
                     w.WriteString("song_source", songSource ?? string.Empty);

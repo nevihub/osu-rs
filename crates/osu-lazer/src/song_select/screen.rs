@@ -87,6 +87,9 @@ pub struct SongSelectScreen {
     panel_glyphs: Glyphs,
     /// the set whose panel menu is open, and its carousel item (for Expand)
     panel_menu_model: Option<Model>,
+    /// `LocalisationParameters.PreferOriginalScript` (`FrameworkSetting.ShowUnicode`): the panels and the title wedge show
+    /// each set's original-script title/artist instead of the romanised ones (missing originals fall back, `RomanisableString.GetPreferred`)
+    prefer_unicode: bool,
 }
 
 /// Reads the numbers of a difficulty's beatmap file.
@@ -364,6 +367,36 @@ impl SongSelectScreen {
             panel_menu,
             panel_glyphs: env.glyphs.clone(),
             panel_menu_model: None,
+            // lazer: LocalisationParameters.DEFAULT prefers the romanised side
+            prefer_unicode: false,
+        }
+    }
+
+    /// Whether the panels and the wedge prefer each set's original-script title/artist (`FrameworkSetting.ShowUnicode`).
+    pub fn prefer_unicode(&self) -> bool {
+        self.prefer_unicode
+    }
+
+    /// `FrameworkSetting.ShowUnicode` changed: the panels on show and the title wedge re-read their `RomanisableString`s on the
+    /// other side (lazer: the `LocalisationManager` bindable re-localises every `RomanisableString` text). The model, the selection and the
+    /// scroll are untouched: search and sort keep reading both sides and the romanised fields, as upstream's filter and sort do.
+    pub fn set_prefer_unicode(&mut self, tree: &mut Tree, prefer: bool) {
+        if self.prefer_unicode == prefer {
+            return;
+        }
+        self.prefer_unicode = prefer;
+        self.view.set_prefer_unicode(tree, &self.model, prefer);
+        // the wedge's displayed beatmap (its `WedgeData` keeps the shown side, so a later star arrival re-shows the same side)
+        if let (Some(data), Some((s, _))) = (self.wedge_data.as_mut(), self.selected)
+            && let Some(set) = self.model.sets.get(s as usize)
+        {
+            if data.title != set.display_title(prefer) {
+                data.title = set.display_title(prefer).to_string();
+            }
+            if data.artist != set.display_artist(prefer) {
+                data.artist = set.display_artist(prefer).to_string();
+            }
+            self.wedge.set_title_text(tree, &data.title, &data.artist);
         }
     }
 
@@ -543,7 +576,7 @@ impl SongSelectScreen {
                 ranked_ms: set.date_ranked_ms,
                 online_id: set.online_id,
             });
-            let mut data = super::wedge::WedgeData::from_set(set, diff, c, sl, sp);
+            let mut data = super::wedge::WedgeData::from_set(set, diff, c, sl, sp, self.prefer_unicode);
             data.stars = self.model.shown_stars(s, d);
             self.wedge.set_beatmap(tree, &data, self.clock);
             self.wedge_data = Some(data);

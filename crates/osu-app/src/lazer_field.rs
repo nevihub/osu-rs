@@ -199,7 +199,7 @@ pub struct LazerField {
     light: Option<Flashlight>,
     /// The mouse moves since the last `update`, for the Flashlight (see `push_cursor_move`).
     cursor_moves: Vec<[f32; 2]>,
-    /// The last live or replay position handed to the Flashlight: a sample at the same place is no move.
+    /// The last live position handed to the Flashlight: a sample at the same place is no move.
     last_move: Option<[f32; 2]>,
     sample_lengths: Option<Arc<osu_lazer::argon::SampleLengths>>,
     /// Reused each frame: the sliders the flashlight looks at.
@@ -456,10 +456,10 @@ impl LazerField {
 
     /// Feeds one frame: builds the playfield when the play has none or the judge forgot, takes the judgements, runs one pass.
     pub fn update(&mut self, judge: &mut dyn Judging, v: &FieldView) {
-        self.update_for_player(judge, v, v.window, crate::frame::PlayerTransform::IDENTITY);
+        self.update_for_player(judge, v, v.window, crate::frame::PlayerTransform::IDENTITY, &[]);
     }
 
-    pub(crate) fn update_for_player(&mut self, judge: &mut dyn Judging, v: &FieldView, window: [f32; 2], player: crate::frame::PlayerTransform) {
+    pub(crate) fn update_for_player(&mut self, judge: &mut dyn Judging, v: &FieldView, window: [f32; 2], player: crate::frame::PlayerTransform, passes: &[osu_judge::ReplayFrame]) {
         judge.set_field_feed(true);
         if v.window != self.size {
             // lazer: a resize rescales the existing playfield and its live drawables in place without recreating them
@@ -517,20 +517,18 @@ impl LazerField {
                 let light = self.light.get_or_insert_with(|| Flashlight::new(settings));
                 // OsuFlashlight: follows the mouse, sizes by combo, dims while a slider is tracked
                 b.playfield.live_sliders(&mut self.live);
-                let at = Playfield::to_window(v.window, v.cursor[0], v.cursor[1]);
-                let at = [at[0] + v.origin[0], at[1] + v.origin[1]];
-                // lazer: ModFlashlight.Flashlight (`isBreakTime` bound to `Player.IsBreakTime`)
-                // lazer: `OnMouseMove` runs for every mouse event the frame had (raw input) or every replay frame passed; a frame without
-                // any (the cursor moved by seeding, resume or the auto cursor) has the one move to where the cursor is now
-                if self.cursor_moves.is_empty() {
-                    light.update(v.t, at, j.score().combo as i32, v.in_break, &self.live);
+                let window = |[x, y]: [f32; 2]| {
+                    let w = Playfield::to_window(v.window, x, y);
+                    [w[0] + v.origin[0], w[1] + v.origin[1]]
+                };
+                let combo = j.score().combo as i32;
+                if !passes.is_empty() {
+                    let steps = passes.iter().map(|p| (p.time, window([p.x, p.y])));
+                    light.update_with_passes(v.t, steps, combo, v.in_break, &self.live);
+                } else if self.cursor_moves.is_empty() {
+                    light.update(v.t, window(v.cursor), combo, v.in_break, &self.live);
                 } else {
-                    let origin = v.origin;
-                    let moves = self.cursor_moves.drain(..).map(|m| {
-                        let w = Playfield::to_window(v.window, m[0], m[1]);
-                        [w[0] + origin[0], w[1] + origin[1]]
-                    });
-                    light.update_with_moves(v.t, moves, j.score().combo as i32, v.in_break, &self.live);
+                    light.update_with_moves(v.t, self.cursor_moves.drain(..).map(window), combo, v.in_break, &self.live);
                 }
                 light.apply(&mut self.emitter.shaders, node, Playfield::pixels_per_osu_pixel(v.window));
             }
@@ -574,12 +572,6 @@ impl LazerField {
         }
     }
 
-    /// Whether a watched replay's cursor moved since its last pass (and remembers it).
-    pub fn replay_cursor_moved(&mut self, at: [f32; 2]) -> bool {
-        let moved = self.last_move != Some(at);
-        self.last_move = Some(at);
-        moved
-    }
 
     pub fn set_cursor_visible(&mut self, visible: bool) {
         if let Some(b) = self.built.as_ref() {
