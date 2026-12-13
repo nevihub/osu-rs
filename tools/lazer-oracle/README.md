@@ -193,7 +193,7 @@ Script event `sleep` (`ms` > 0): waits in wall time while the stepped clock stan
 
 ### Pixels (`--pixels`)
 
-`UiShotHost.cs`: an osu-framework `DesktopGameHost` with the SDL3 Windows window (the class `WindowsGameHost` builds, made by reflection), Veldrid renderer pinned to Direct3D11, single-threaded execution (one update frame, then one draw frame), frame limiter off, no input handlers, "No sound" audio device, and the same stepped game clock as the headless host. The snapshot is taken in the update frame as before; the draw frame that follows reads the swap chain back (`Renderer.TakeScreenshot`, the call behind `GameHost.TakeScreenshotAsync`) just before presenting, so the PNG is the frame of exactly the dumped tree; the run fails if another update frame came in between. Size: `--size`, 1920x1080 by default, the client area is exactly that (PNG size equals it). `--window hidden` (default): the framework shows the window after its first frame, the host hides it again at once, so it is visible for one frame and then hidden while it keeps rendering; `--window visible` leaves it up. A run opens one window and closes it at the end (its process exits; stop by PID if a run hangs: `ORACLE_TIMEOUT_S` is 120 s by default and ends the host itself).
+`UiShotHost.cs` runs a single-threaded osu-framework `DesktopGameHost` with a stepped clock, no hardware input and the "No sound" device. The SDL3 window uses Veldrid with Direct3D 11 on Windows, Veldrid with Metal on macOS, and OpenGL on Linux. Each draw reads back the swap chain just before presenting. The host fails the run if a second update intervenes between dumping a tree and reading its pixels. The PNG dimensions match the client area (default 1920×1080). A hidden run suppresses the initial window reveal on macOS and Linux. On Windows it hides the window after its first frame, which can briefly appear. `--window visible` keeps it open. `ORACLE_TIMEOUT_S` defaults to 120 seconds.
 
 Targets added 2026-12-08: `resume` (a live play paused at `--pause-at` (default 600 ms; pause after the first object, or `Player.IsBreakTime` makes lazer resume at once), dump root `DrawableRuleset.ResumeOverlay`, i.e. `OsuResumeOverlay`; each snapshot has a `"cursor"` member with the gameplay cursor's `State`, `LastFrameState`, centre and hover; script `scripts/resume-events.json`, capture `crates/osu-lazer/check/capture_resume.sh`). Hit-key resume is the same target with `scripts/resume-keys.json` (Z off the orange cursor at 6000 ms, X on it at 6800 ms; golden `reference/golden/resume/resume-keys.json`, capture `crates/osu-lazer/check/capture_resume_keys.sh`). The same target with `--mods AP` (or TD) plays with those mods, so the dump root is the ruleset's `DelayedResumeOverlay` instead: the countdown after Continue at 5000 ms, a click at the centre at 6200 ms that changes nothing, samples at 5200/5868/6536/7200 ms (golden `reference/golden/resume/resume-delayed.json`, two runs identical apart from `wall_ms`, script `scripts/resume-delayed-events.json`, capture `crates/osu-lazer/check/capture_resume_delayed.sh`). Added 2026-12-09: `intro-screen -o out.json` (`IntroScreenProbeCommand.cs`: the `IntroScreen` shell's themed hash/file, seeya and welcome samples and delays, the 8 s safety and `StartTrack`'s 2600 from the methods' IL; golden `reference/golden/intro-screen/intro-screen.json`). The `fail` and `resume` snapshots also carry `"player"` (health, the failing layer's frame time and `Current`; `check/capture_failing_layer.sh`). `results --hit-events` is captured for the statistics panel by `check/capture_results_stats.sh` (its whole file differs between runs in the avatar's alpha and the spinner's trace times; `check/type_subset.py` cuts the `StatisticsPanel` subtree, which is identical).
 
@@ -220,6 +220,8 @@ From the repository root, use Python 3.9 or newer to rebuild these private fixtu
 ```sh
 python3 -BI tools/lazer-oracle/capture_port.py --oracle tools/lazer-oracle/bin/lazer-oracle.dll
 ```
+
+Use `--only particles` for the two seeded cursor scripts and the real Classic player on `linear.osu`. One script issues three moves in a single step. Both record the spewer slots, including initial and current positions, velocity, rotations and lifetime. The player trace carries the replay clock’s platform offset and live kiai stars.
 
 Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|flashlight|blinds|audio|clicks|blur|collections|panels|statistics|scroll|scores|deletion|music|hitsounds|backgrounds|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. By default the full traces must agree, including every event and node. The check ignores elapsed wall time and the host clock timestamps. After every requested probe has a match, the script installs the original output files unchanged.
 
@@ -267,3 +269,17 @@ The flashlight target uses the real OsuFlashlight drawable in the headless host.
 
 
 `--only blinds` runs `ui-tree player --mods BL` on `spinner_heavy.osu` at 27 points around its first break. Each snapshot's `player.blinds_health` lists the health changes since the previous snapshot in order, as pairs of drawable clock time in ms and new health. The drawable test uses these as inputs. The app test supplies its own autoplay, judging and health and reads only the times and expected panel geometry.
+
+### Native Classic pixel checks
+
+Build the oracle and prepare the Classic textures, reference maps and autoplay files first. Use Python with Pillow and NumPy. The first command regenerates the local test skins in `.assets/test-skins`.
+
+```sh
+python3 -BI crates/osu-lazer/check/make_test_skins.py
+python3 -BI tools/lazer-oracle/capture_classic_pixels.py --oracle tools/lazer-oracle/bin/lazer-oracle.dll
+cargo nextest run --cargo-profile fasttest -p osu-lazer --test it legacy_pixels
+```
+
+Each case runs twice at 4 ms steps. The player hides its replay controls, HUD and background before drawing. The full playfield including the cursor and judgement bursts remains in the comparison. A case is saved only after the two complete trees agree apart from run timing fields and every PNG is byte-identical. Lazer can stop replay catch-up after 10 ms of wall time on a busy machine. The tool discards those runs and retries within a bounded number of attempts. If it fails, run the affected case on a quiet machine with `--only kiai`, for example. Use `--verify` to check an existing capture without replacing it.
+
+The files live under `reference/golden/ui/legacy-native-<os>`. Regenerate on the GPU and driver used for the Rust comparisons. The macOS captures use Metal. A different host needs its own repeatable pair.

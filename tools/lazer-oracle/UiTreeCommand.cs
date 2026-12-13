@@ -641,6 +641,7 @@ namespace LazerOracle
             private Func<Drawable>? dumpRoot;
             private Func<bool> ready = () => true;
             private Action? onStart;
+            private Func<bool>? catchUpPending;
             private Func<double?> gameplayTime = () => null;
             private Func<string?>? snapshotExtra;
 
@@ -949,7 +950,13 @@ namespace LazerOracle
                                     changes = new List<double[]>();
                                     onStart += () => UiPlayerProbe.ObserveBlinds(player, changes);
                                 }
-                                snapshotExtra = () => UiPlayerProbe.Extra(player, changes);
+                                if (Environment.GetEnvironmentVariable("ORACLE_REQUIRE_CAUGHT_UP") == "1")
+                                    onStart += () =>
+                                    {
+                                        var ruleset = (osu.Game.Rulesets.UI.DrawableRuleset)typeof(Player).GetProperty("DrawableRuleset", anyInstance)!.GetValue(player)!;
+                                        catchUpPending = JudgeCommand.WatchReplayCatchUp(ruleset);
+                                    };
+                                snapshotExtra = () => UiPlayerProbe.Extra(player, changes) + playerCursorParticles(player, player.GameplayClockContainer);
                             }
 
                             if (PauseAt != null)
@@ -2226,6 +2233,13 @@ namespace LazerOracle
 
                 if (Failure != null || startHostTime == null)
                     return;
+
+                if (catchUpPending?.Invoke() == true)
+                {
+                    Failure = $"frame-stability catch-up cut off by lazer's 10 ms limit at {Clock.CurrentTime - startHostTime.Value} ms";
+                    Host.Exit();
+                    return;
+                }
 
                 if (scoreRows != null)
                 {

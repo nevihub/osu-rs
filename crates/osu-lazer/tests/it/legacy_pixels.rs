@@ -1,29 +1,19 @@
-//! The legacy (file skin) playfield's pixels against lazer's own frames (oracle `ui-tree player --skin classic --pixels --playfield-only`,
-//! goldens in `reference/golden/ui/legacy-pixels-a`, made by `check/capture_legacy_pixels.sh`; a second run into `-b` gave identical trees and
-//! pictures): slider bodies (the border ring, the track, the shadow), the ball, the follow circle, repeat arrows, ticks, the old-style spinner
-//! and the hit circles, over black. Compared by `check/playfield_pixels.py --skip-overlay` (the whole frame but the replay overlay's text and
-//! gear, the sliders' screen quads and the cursor): region mean 2/255, edge-tolerant maximum 24/255 (measured: 21 at worst, on a dozen pixels
-//! of the cursor trail's edge and the slider's; a slider border that is hard-edged instead of lazer's texel-filtered one gives 77 to 125).
-//! The judgement burst is masked (its box plus 110 px: `ParticleExplosion` draws 150 particles from an RNG that is not lazer's, a known
-//! difference listed at "Judgement pieces"); the legacy tree check (`legacy_playfield.rs`) still covers the judgement pieces.
+//! Native Classic captures from `tools/lazer-oracle/capture_classic_pixels.py`.
+//! Lazer hides the replay controls, HUD and background. Compare the entire
+//! 1920x1080 playfield, plus each slider and the cursor, with the standard
+//! 2/255 mean and 8/255 edge-tolerant maximum. Regenerate after GPU or driver changes.
 //!
 //! Skips (and says so) when the goldens, `.assets/lazer`, `.assets/lazer-classic`, the reference maps, python or a GPU adapter are missing.
 
 use crate::common::python_and_files;
 use osu_lazer::argon::SkinKind;
-use osu_lazer::playfield::capture::{assets, oracle_snaps, root, Capture};
+use osu_lazer::playfield::capture::{assets, oracle_snaps, root, Capture, PlaySettings};
 use osu_render::{RenderConfig, Renderer, Scene};
 use osu_ui::{EmitOptions, Emitter};
-use std::path::PathBuf;
 
-fn check(map: &str, golden: &str) {
-    check_in("legacy-pixels-a", map, golden, None);
-}
-
-/// `check` with the golden in `reference/golden/ui/<folder>` and, for `Some(name)`, the user skin `.assets/test-skins/<name>` in front of
-/// the classic skin (the oracle's `--skin-folder`).
-fn check_in(folder: &str, map: &str, golden: &str, user_skin: Option<&str>) {
-    let dump = root().join(format!("reference/golden/ui/{folder}/{golden}.json"));
+fn check(map: &str, golden: &str, user_skin: Option<&str>) {
+    let dir = root().join("reference/golden/ui").join(format!("legacy-native-{}", std::env::consts::OS));
+    let dump = dir.join(format!("{golden}.json"));
     let mut needed = vec![
         dump.clone(),
         assets().join("Fonts.Torus.Torus-Regular.bin"),
@@ -37,20 +27,35 @@ fn check_in(folder: &str, map: &str, golden: &str, user_skin: Option<&str>) {
     let Some(py) = python_and_files(&needed) else {
         return;
     };
+    if !py.command().args(["-I", "-c", "import numpy, PIL.Image"]).output().is_ok_and(|r| r.status.success()) {
+        skipped!("Classic pixel checks need Python with numpy and Pillow");
+        return;
+    }
     let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
     let _one_at_a_time = crate::pixel_lock();
     let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
         skipped!("no usable GPU adapter");
         return;
     };
-    let dir: PathBuf = std::env::temp_dir().join(format!("osu-lazer-legacy-pixels-{}-{golden}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("osu-lazer-legacy-pixels-{}-{golden}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     osu_lazer::playfield::capture::set_user_skin_dir(user_skin.map(|n| root().join(format!(".assets/test-skins/{n}"))));
-    let mut cap = Capture::with_skin(map, 1920, 1080, SkinKind::Legacy);
+    let mut cfg = PlaySettings { particle_quads: true, ..Default::default() };
+    if !cfg!(windows) {
+        cfg.platform_offset = 0.0;
+    }
+    let mut cap = Capture::with_settings(map, 1920, 1080, SkinKind::Legacy, "", &cfg);
     osu_lazer::playfield::capture::set_user_skin_dir(None);
     let (mut scene, mut emitter) = (Scene::new(), Emitter::new());
+    let keep = std::env::var_os("OSU_LAZER_KEEP").is_some();
+    let mut json = String::new();
     for snap in oracle_snaps(&dump) {
-        cap.advance_to(snap.gameplay);
+        let lines = cap.advance_to(snap.gameplay);
+        assert!((cap.playfield.time() - snap.gameplay).abs() < 0.001, "{golden} replay clock missed {} ms", snap.gameplay);
+        if keep {
+            let part = osu_lazer::playfield::capture::snapshot_json_skin("classic", map, 1920, 1080, &snap, "", &lines, json.is_empty());
+            json.push_str(&part);
+        }
         scene.clear();
         emitter.shaders = cap.shaders.clone();
         emitter.emit(&cap.tree, &mut scene, EmitOptions { strict: true });
@@ -58,9 +63,12 @@ fn check_in(folder: &str, map: &str, golden: &str, user_skin: Option<&str>) {
         renderer.read_pixels().expect("read pixels").save(dir.join(format!("{map}.t{}.png", snap.time))).expect("save png");
     }
     let script = root().join("crates/osu-lazer/check/playfield_pixels.py");
-    let keep = std::env::var_os("OSU_LAZER_KEEP").is_some();
+    if keep {
+        json.push_str("]}");
+        std::fs::write(dir.join("ours.json"), json).expect("save tree");
+    }
     let mut cmd = py.command();
-    cmd.arg("-I").arg(&script).arg(&dump).arg(&dir).arg(map).arg("--skip-overlay").args(["--pixel-tol", "24", "--mask-type", "ParticleExplosion", "--mask-type", "DrawableOsuJudgement", "--mask-pad", "110"]);
+    cmd.arg("-I").arg(&script).arg(&dump).arg(&dir).arg(map);
     if keep {
         cmd.arg("-v");
     }
@@ -79,47 +87,41 @@ fn check_in(folder: &str, map: &str, golden: &str, user_skin: Option<&str>) {
 }
 
 /// Linear sliders with the ball and follow circle, circles, approach circles and combo numbers.
-#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_linear_pixels_match_lazer() {
-    check("linear", "linear");
+    check("linear", "linear", None);
 }
 
 /// Repeat sliders: reverse arrows, the follow circle's pulses.
-#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_repeat_pixels_match_lazer() {
-    check("repeat_sliders", "repeat");
+    check("repeat_sliders", "repeat", None);
 }
 
 /// A catmull slider with a tick.
-#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_ticks_pixels_match_lazer() {
-    check("catmull", "ticks");
+    check("catmull", "ticks", None);
 }
 
 /// The old-style spinner (`LegacyOldStyleSpinner`).
-#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_spinner_pixels_match_lazer() {
-    check("spinner_heavy", "spinner");
+    check("spinner_heavy", "spinner", None);
 }
 
-/// The kiai flash (`LegacyKiaiFlashingDrawable`: an additive copy of the circle at alpha 0.3 on each kiai beat, faded out over the beat
-/// length minus 80 ms): linear.osu's kiai section from 58516 ms, gameplay 58300 to 59300.
-#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
+/// Kiai flashes and cursor stars share the same capture with the star fountains off.
+/// Includes the eight frames from 58816 to 59556 ms that cover both tracked sliders.
 #[test]
-fn legacy_kiai_flash_pixels_match_lazer() {
-    check("linear", "kiai");
+fn legacy_kiai_stars_and_flash_match_lazer() {
+    check("linear", "kiai", None);
 }
 
 /// A user skin without `sliderb*` and `sliderfollowcircle` (`check/make_test_skins.py`, oracle `--skin-folder`): `SkinManager` takes the
 /// ball and the follow circle from the classic skin behind it, so the picture is the classic skin's own.
-#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_missing_slider_pieces_fall_back_like_lazer() {
-    check_in("legacy-user-skin-a", "linear", "nopieces", Some("no-slider-pieces"));
+    check("linear", "nopieces", Some("no-slider-pieces"));
 }
 
 /// A user skin with `spinner-background` (old style spinner: `LegacyOldStyleSpinner`, whose metre blinks with `RNG.NextBool`). 16
@@ -127,19 +129,7 @@ fn legacy_missing_slider_pieces_fall_back_like_lazer() {
 /// stream index when the spinner starts has to be lazer's: the oracle's `ORACLE_RNG_LOG` run of this capture lists every draw (10 from the
 /// smoke segments at load, the cursor's break particles, 4 from the skip overlay's triangles, 28800 from 192 judgement bursts), all ported
 /// now; the spinner's first draw is number 29062 in both, and every later draw lands on the same pass time.
-#[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn legacy_old_style_spinner_matches_lazer() {
-    check_in("legacy-user-skin-a", "spinner_heavy", "oldspin", Some("old-spinner"));
-}
-
-/// The cursor's kiai stars (`LegacyCursorParticles` + `LegacyCursorParticleSpewer`, `--setting StarFountains=off` so the fountains stay out): linear.osu's
-/// kiai section at eight times over 58816 to 59556 ms, the cursor box included (goldens `legacy-pixels-a/kiai-stars`, two identical oracle runs).
-/// The spewer's velocity, gravity and rate show in where each star is (planted `GRAVITY` 120 and `KIAI_PER_SECOND` 50 change the counts), but the
-/// frames still differ: 608 pixels over 24 at 59016 ms in the cursor box, mostly along the cursor trail's stars and the judgement burst, not
-/// separated from the spewer's own stars yet. Ignored until they are (row "Playfield: particles").
-#[test]
-#[ignore = "kiai stars: cursor box still differs (608 px at 59016), see the checklist row"]
-fn legacy_kiai_stars_match_lazer() {
-    check("linear", "kiai-stars");
+    check("spinner_heavy", "oldspin", Some("old-spinner"));
 }

@@ -565,6 +565,21 @@ fn checker(w: u32, h: u32) -> Vec<u8> {
     v
 }
 
+/// A bright combo tint is multiplied by the graphic before clamping.
+/// Packing it as an ordinary normalised colour turns both bright channels grey.
+#[test]
+fn bright_combo_tints_survive_vertex_packing() {
+    let mut renderer = renderer_sized(W, H);
+    let image = osu_render::register_ui_image([128, 128, 128, 255].repeat(16), 4, 4).unwrap();
+    let mut scene = Scene::new();
+    scene.ui_quad(&UiQuad::new(UiTexture::Image(image), quad_rect(8.0, 8.0, 48.0, 48.0),
+        Corners::splat([0.5, 1.25, 1.5, 1.0])));
+    let output = draw(&mut renderer, &scene);
+    for (channel, expected) in output.get_pixel(29, 29).0.into_iter().zip([64, 160, 192]) {
+        assert!(channel.abs_diff(expected) <= 1, "got {channel}, expected {expected}");
+    }
+}
+
 /// Texels at 1:1 are the texels (level 0), and a picture drawn much smaller shows the mipmap average, not aliasing.
 #[test]
 fn textures_are_sampled_with_mipmaps() {

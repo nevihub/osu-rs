@@ -3,10 +3,14 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using System.Linq;
+using osu.Framework.Testing;
 using osu.Framework.Bindables;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Game.Graphics;
+using osu.Game.Beatmaps;
+using osu.Game.Screens.Play;
 using osu.Game.Rulesets.Osu.Skinning.Legacy;
 using osu.Game.Skinning;
 using osu.Game.Tests.Visual;
@@ -21,8 +25,8 @@ namespace LazerOracle
         // 400 <= t < 2000 (Direction None before 800, Left 800-1200, Right 1200-1600, Omni 1600-2000), the kiai
         // spewer at 1200 <= t < 2800. (In a play the player/playfield would drive these; here the schedule is the
         // oracle's input, as the main menu beat target's fixed provider is.) The snapshot extra reports each
-        // spewer's Active and alive particle count, the spewers' colour, and at the last snapshot every filled
-        // particle slot (start time, duration, end scale, velocity). Particle positions are not reported.
+        // spewer's Active, alive count and colour, and each filled slot at every snapshot.
+        // Include the actual FallingParticle motion functions used by ParticleSpewerDrawNode.
         // Two fresh runs must agree apart from `wall_ms`/`host_time`.
         private partial class UiGame
         {
@@ -58,32 +62,47 @@ namespace LazerOracle
                 prop.SetValue(spewer, Enum.Parse(prop.PropertyType, direction));
             }
 
-            private static string spewerExtra(object spewer, double t, bool withSlots)
+            // Read the in-game spewer after the frame-stable pass. No change to
+            // player captures unless the caller requests this additional trace.
+            private static string playerCursorParticles(Drawable root, GameplayClockContainer gameplayClock)
             {
-                var inv = CultureInfo.InvariantCulture;
-                var particles = (IEnumerable)typeof(ParticleSpewer).GetField("particles", anyInstance)!.GetValue(spewer)!;
+                if (Environment.GetEnvironmentVariable("ORACLE_CURSOR_PARTICLES") != "1") return "";
+                var clock = typeof(GameplayClockContainer).GetField("GameplayClock", anyInstance)!.GetValue(gameplayClock);
+                var platform = (OffsetCorrectionClock)typeof(FramedBeatmapClock).GetField("platformOffsetClock", anyInstance)!.GetValue(clock)!;
+                var container = root.ChildrenOfType<LegacyCursorParticles>().FirstOrDefault(c => c.IsPresent)
+                                ?? throw new InvalidOperationException("No visible legacy cursor particles");
+                var kiai = typeof(LegacyCursorParticles).GetField("kiaiSpewer", anyInstance)!.GetValue(container)!;
+                return ", \"platform_offset_ms\": " + platform.Offset.ToString("R", CultureInfo.InvariantCulture)
+                       + ", \"player_kiai_particles\": " + spewerExtra(kiai, container.Time.Current);
+            }
+
+            private static string spewerExtra(object spewer, double t)
+            {
+                var type = typeof(ParticleSpewer);
+                var particles = (IEnumerable)type.GetField("particles", anyInstance)!.GetValue(spewer)!;
+                float gravity = (float)type.GetProperty("ParticleGravity", anyInstance)!.GetValue(spewer)!;
+                float max = (float)(double)type.GetField("maxDuration", anyInstance)!.GetValue(spewer)!;
                 int alive = 0;
-                var slots = new List<string>();
+                var slots = new List<float[]>();
                 foreach (object p in particles)
                 {
-                    var type = p.GetType();
-                    float start = (float)type.GetField("StartTime")!.GetValue(p)!;
-                    float duration = (float)type.GetField("Duration")!.GetValue(p)!;
+                    var slot = p.GetType();
+                    float get(string name) => (float)slot.GetField(name)!.GetValue(p)!;
+                    float duration = get("Duration");
                     if (duration == 0) continue;
-                    if (start <= t && t < start + duration) alive++;
-                    if (withSlots)
-                    {
-                        var velocity = (osuTK.Vector2)type.GetField("Velocity")!.GetValue(p)!;
-                        float endScale = (float)type.GetField("EndScale")!.GetValue(p)!;
-                        slots.Add("[" + start.ToString("R", inv) + ", " + duration.ToString("R", inv) + ", " + endScale.ToString("R", inv)
-                                  + ", " + velocity.X.ToString("R", inv) + ", " + velocity.Y.ToString("R", inv) + "]");
-                    }
+                    float start = get("StartTime");
+                    float age = (float)t - start;
+                    float sample(string method) => (float)slot.GetMethod(method)!.Invoke(p, new object[] { age })!;
+                    float alpha = sample("AlphaAtTime");
+                    if (age >= 0 && alpha > 0) alive++;
+                    var pos = (osuTK.Vector2)slot.GetField("StartPosition")!.GetValue(p)!;
+                    var velocity = (osuTK.Vector2)slot.GetField("Velocity")!.GetValue(p)!;
+                    var at = (osuTK.Vector2)slot.GetMethod("PositionAtTime")!.Invoke(p, new object[] { age, gravity, max })!;
+                    slots.Add(new[] { start, duration, get("EndScale"), velocity.X, velocity.Y,
+                                      pos.X, pos.Y, get("StartAngle"), get("EndAngle"),
+                                      at.X, at.Y, alpha, sample("ScaleAtTime"), sample("AngleAtTime") });
                 }
-
-                bool active = spewerActive(spewer).Value;
-                string result = "{\"active\": " + (active ? "true" : "false") + ", \"alive\": " + alive.ToString(inv);
-                if (withSlots) result += ", \"slots\": [" + string.Join(", ", slots) + "]";
-                return result + "}";
+                return System.Text.Json.JsonSerializer.Serialize(new { active = spewerActive(spewer).Value, alive, slots });
             }
 
             internal void SetupCursorParticlesTarget()
@@ -122,15 +141,14 @@ namespace LazerOracle
                 {
                     if (breakSpewer == null || kiaiSpewer == null) return "\"cursor_particles\": null";
                     double t = now();
-                    bool withSlots = t >= 3200;
                     var colour = ((Drawable)breakSpewer).Colour.TopLeft.SRGB;
                     string colourJson = colour.R.ToString("R", CultureInfo.InvariantCulture) + ", " + colour.G.ToString("R", CultureInfo.InvariantCulture)
                                         + ", " + colour.B.ToString("R", CultureInfo.InvariantCulture) + ", " + colour.A.ToString("R", CultureInfo.InvariantCulture);
-                    return "\"cursor_particles\": {\"colour\": [" + colourJson + "], \"break\": " + spewerExtra(breakSpewer, t, withSlots)
-                           + ", \"kiai\": " + spewerExtra(kiaiSpewer, t, withSlots) + "}";
+                    return "\"cursor_particles\": {\"colour\": [" + colourJson + "], \"break\": " + spewerExtra(breakSpewer, t)
+                           + ", \"kiai\": " + spewerExtra(kiaiSpewer, t) + "}";
                 };
 
-                RootDescription = "LegacyCursorParticles (classic skin star2) alone, mouse script every 4 ms, driver schedule: break active 400-2000 (None/Left/Right/Omni by 400 ms phases), kiai active 1200-2800; extra: cursor_particles (colour, per-spewer active/alive, final slots)";
+                RootDescription = "LegacyCursorParticles (classic skin star2) alone, mouse script every 4 ms, driver schedule: break active 400-2000 (None/Left/Right/Omni by 400 ms phases), kiai active 1200-2800; extra: cursor_particles (colour, per-spewer active/alive, slots and motion)";
             }
         }
     }

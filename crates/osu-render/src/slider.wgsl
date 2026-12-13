@@ -196,7 +196,12 @@ fn fs_color(i: VOut) -> ColorOut {
     o.color = vec4<f32>(rgb, a);
     // Slightly nearer than the pre-pass value so the winning fragment passes LessEqual.
     // A cap fragment (bias 2e-3) passes against its own pre-pass value with a margin of 1e-4, a body fragment 1e-3.
-    let margin = select(1e-3, 1e-4, abs(i.arc) > 2e30);
-    o.depth = depth_of(d, i.misc) + cap_bias(i.arc, i.misc) - i.misc.z * margin;
+    let margin = i.misc.z * select(1e-3, 1e-4, abs(i.arc) > 2e30);
+    // lazer: Path.DrawNode.Draw takes the closest segment at a join (max of
+    // the distance-from-edge field). The Classic ramp can change by a whole
+    // colour in one texel. A radius-relative slack of 0.001 lets the first
+    // segment hide the closer one. Allow two depth24 steps for rounding.
+    let tolerance = select(margin, min(margin, 2.0 / 16777215.0), i.ramp.w == 3.0);
+    o.depth = max(0.0, depth_of(d, i.misc) + cap_bias(i.arc, i.misc) - tolerance);
     return o;
 }

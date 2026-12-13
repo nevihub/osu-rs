@@ -41,12 +41,17 @@ fn lighten(c: Color4, amount: f32) -> Color4 {
     Color4::new((c.r * f).clamp(0.0, 1.0), (c.g * f).clamp(0.0, 1.0), (c.b * f).clamp(0.0, 1.0), c.a)
 }
 
+// lazer: SkipOverlay.LoadComplete expires before building button content when there is no skip period.
+pub(crate) fn has_skip_period(start_time: f64, display_time: f64) -> bool {
+    start_time - MINIMUM_SKIP_TIME > display_time
+}
+
 impl SkipOverlay {
     /// `CreateSkipOverlay(startTime)` loaded at the clock time `display_time` (`SkipOverlay.LoadComplete`), in `parent`; `load_time` is the
     /// overlay's own clock at that moment (the host frame it is built in). `None` when there is no empty time to skip (the overlay expires).
     pub fn add(tree: &mut Tree, parent: NodeId, start_time: f64, display_time: f64, load_time: f64, clock: ClockId, circulars: &mut Vec<NodeId>) -> Option<SkipOverlay> {
         // skip is not required if there is no extra "empty" time to skip.
-        if start_time - MINIMUM_SKIP_TIME <= display_time {
+        if !has_skip_period(start_time, display_time) {
             return None;
         }
         let root = composite(tree, parent, "SkipOverlay");

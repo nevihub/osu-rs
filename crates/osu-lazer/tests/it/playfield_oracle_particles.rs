@@ -1,23 +1,8 @@
-//! The legacy cursor particles against the oracle's `cursor-particles` target
-//! (`tools/lazer-oracle/SoundParticlesTarget.cs`): lazer's `LegacyCursorParticles` (the classic skin's
-//! `star2` spewers) hosted alone, driven by a scripted mouse (every 4 ms step,
-//! `tools/lazer-oracle/scripts/cursor-particles.json`) and a driver schedule (break spewer active
-//! 400-2000 ms with Direction None/Left/Right/Omni in 400 ms phases, kiai spewer active 1200-2800 ms).
-//! Golden `reference/golden/cursor-particles/cursor-particles.json` (two fresh runs identical apart
-//! from `wall_ms`/`host_time`).
-//!
-//! Compared: each spewer's `Active` and alive particle count at every snapshot (when particles spawn
-//! and how long they live), the spewers' colour, and at the last snapshot every filled slot's start
-//! time, duration and end scale (the seeded random stream is drawn in the same order, so these are
-//! exact). Not compared: particle positions and velocities (random, and the cursor velocity depends
-//! on how the framework coalesces scripted mouse moves — the oracle's kiai particles carry velocity
-//! (5, 0) where a move per 4 ms step would give (10, 0); counts and lifetimes do not depend on it).
-//!
-//! Frame order here mirrors the oracle's: the mouse move for a step is fed first, then the spewers
-//! update, then the driver applies that step's schedule (in the oracle the driver drawable follows
-//! the spewers in the tree, so a change at time t first spawns at t+4 — the golden's first spawns
-//! are at 404/1204 ms).
+//! Replay the oracle's actual 4 ms scripts into both Classic star spewers.
+//! The movement script and active phases are inputs. The seeded particle slots,
+//! local-space motion, scale, rotation and alpha are independently compared.
 
+use osu_lazer::legacy::skin::STABLE_MAGIC_SCALE_FACTOR;
 use osu_lazer::playfield::particles::{CursorParticles, Spewer};
 use osu_lazer::rng;
 use osu_ui::{v2, Color4, Texture, Tree};
@@ -45,19 +30,32 @@ fn schedule(t: f64) -> (bool, bool, (bool, bool)) {
 
 #[test]
 fn cursor_particles_match_the_oracle_rules() {
-    let Some(gold) = golden_json_silent(&root().join("reference/golden/cursor-particles/cursor-particles.json")) else {
-        skipped!("no golden reference/golden/cursor-particles/cursor-particles.json");
+    check("cursor-particles");
+}
+
+#[test]
+fn cursor_particles_follow_bursts_and_stationary_positions() {
+    check("bursts");
+}
+
+fn check(name: &str) {
+    let Some(gold) = golden_json_silent(&root().join(format!("reference/golden/cursor-particles/{name}.json"))) else {
+        skipped!("capture_port.py --only particles required for {name}");
         return;
     };
+    let mut script = gold["script"].as_array().unwrap().iter().peekable();
     let snaps = gold["snapshots"].as_array().expect("snapshots");
-    assert!(snaps.len() >= 30, "{} snapshots", snaps.len());
+    assert_eq!(snaps.len(), 33);
     let times: Vec<f64> = snaps.iter().map(|s| s["time"].as_f64().expect("time")).collect();
 
     rng::reseed(rng::ORACLE_SEED);
     let mut tree = Tree::new();
     let root_node = tree.root();
-    tree.set_size(root_node, v2(1366.0, 768.0));
-    let tex = Texture::from_rgba("t", "resources", vec![255; 4 * 4], 2, 2, 2.0).expect("texture");
+    let scale = 1080.0 / 768.0;
+    tree.set_size(root_node, v2(1920.0 / scale, 768.0));
+    tree.set_scale(root_node, v2(scale, scale));
+    // Classic star2@2x.png is 66 x 68. Its adjusted sprite size sets the local origin.
+    let tex = Texture::from_rgba("star2", "resources", vec![255; 4 * 66 * 68], 66, 68, 2.0 * STABLE_MAGIC_SCALE_FACTOR).unwrap();
     // lazer: `StarBreakAdditive`, (255, 182, 193) when the skin sets none (the classic skin sets none).
     let colour = Color4::new(1.0, 182.0 / 255.0, 193.0 / 255.0, 1.0);
     let mut particles = CursorParticles::add(&mut tree, root_node, tex, colour);
@@ -65,8 +63,13 @@ fn cursor_particles_match_the_oracle_rules() {
     let end = *times.last().expect("times");
     let mut t = 0.0;
     while t <= end {
-        // The script's move at this step: x = 960 + t/4 window pixels, y = 540.
-        particles.on_mouse_move(v2(960.0 + (t / 4.0) as f32, 540.0));
+        particles.begin_input(t);
+        while script.peek().is_some_and(|m| m["t"].as_f64().unwrap() <= t) {
+            let m = script.next().unwrap();
+            assert_eq!(m["type"], "move");
+            particles.on_mouse_move(v2(m["x"].as_f64().unwrap() as f32, m["y"].as_f64().unwrap() as f32));
+        }
+        particles.finish_input();
         particles.update(&mut tree, t);
         let (break_active, kiai_active, keys) = schedule(t);
         particles.set_break_time(break_active);
@@ -89,25 +92,60 @@ fn cursor_particles_match_the_oracle_rules() {
             assert_eq!(snap["kiai"]["active"].as_bool(), Some(want_kiai_active), "kiai active at {t}");
             assert_eq!(alive(&particles.break_spewer, t), snap["break"]["alive"].as_u64().expect("alive") as usize, "break alive at {t} ms");
             assert_eq!(alive(&particles.kiai_spewer, t), snap["kiai"]["alive"].as_u64().expect("alive") as usize, "kiai alive at {t} ms");
+            for (label, spewer) in [("break", &particles.break_spewer), ("kiai", &particles.kiai_spewer)] {
+                check_slots(name, label, t, &snap[label], spewer);
+            }
         }
         t += 4.0;
     }
+    assert!(script.next().is_none());
+}
 
-    // The final slots: start time, duration and end scale, slot by slot (exact: the seeded stream
-    // is drawn in the same order when the spawn sequence matches).
-    let last = &snaps[snaps.len() - 1]["cursor_particles"];
-    for (label, spewer, want) in [
-        ("break", &particles.break_spewer, last["break"]["slots"].as_array().expect("break slots")),
-        ("kiai", &particles.kiai_spewer, last["kiai"]["slots"].as_array().expect("kiai slots")),
-    ] {
-        let have: Vec<(f32, f32, f32)> = spewer.particles().iter().filter(|p| p.duration != 0.0).map(|p| (p.start_time, p.duration, p.end_scale)).collect();
-        assert_eq!(have.len(), want.len(), "{label}: filled slots (ours {} vs lazer {})", have.len(), want.len());
-        for (i, ((start, duration, end_scale), w)) in have.iter().zip(want).enumerate() {
-            let w: Vec<f64> = w.as_array().expect("slot").iter().map(|x| x.as_f64().expect("slot value")).collect();
-            assert_eq!(*start, w[0] as f32, "{label} slot {i} start time");
-            assert_eq!(*duration, w[1] as f32, "{label} slot {i} duration");
-            assert_eq!(*end_scale, w[2] as f32, "{label} slot {i} end scale");
+fn check_slots(name: &str, label: &str, t: f64, snap: &serde_json::Value, spewer: &Spewer) {
+    let slots = snap["slots"].as_array().expect("run capture_port.py --only particles");
+    let mut have = spewer.particles().iter().filter(|p| p.duration != 0.0);
+    for (i, slot) in slots.iter().enumerate() {
+        let p = have.next().expect("missing particle");
+        let age = t as f32 - p.start_time;
+        let pos = p.position_at_time(age, 240.0, 1000.0);
+        let values = [p.start_time, p.duration, p.end_scale, p.velocity.x, p.velocity.y,
+            p.start_position.x, p.start_position.y, p.start_angle, p.end_angle, pos.x, pos.y,
+            p.alpha_at_time(age), p.scale_at_time(age), p.angle_at_time(age)];
+        assert_eq!(slot.as_array().unwrap().len(), values.len());
+        for (field, got) in values.into_iter().enumerate() {
+            let want = slot[field].as_f64().unwrap() as f32;
+            let epsilon = if matches!(field, 5 | 6 | 9 | 10) { 0.00025 } else { 0.0 };
+            assert!((want - got).abs() <= epsilon, "{name} {label} t={t} slot={i} field={field} got {got} expected {want}");
         }
-        eprintln!("cursor-particles {label}: {} slots match", want.len());
     }
+    assert!(have.next().is_none(), "{name} {label} t={t} extra particle");
+}
+
+#[test]
+fn gameplay_kiai_stars_match_the_player_through_replay_subframes() {
+    use osu_lazer::argon::SkinKind;
+    use osu_lazer::playfield::capture::{assets, Capture, PlaySettings};
+    let Some(gold) = golden_json_silent(&root().join("reference/golden/cursor-particles/kiai-gameplay.json")) else {
+        skipped!("capture_port.py --only particles required for player kiai");
+        return;
+    };
+    if !assets().join("Fonts.Torus.Torus-Regular.bin").is_file() || !root().join(".assets/lazer-classic/hitcircle@2x.png").is_file()
+        || !root().join("reference/maps/linear.osu").is_file() || !root().join("reference/golden/linear.NM.autoplay.json").is_file() {
+        skipped!("linear and classic player assets required");
+        return;
+    }
+    let snaps = gold["snapshots"].as_array().expect("snapshots");
+    assert_eq!(snaps.len(), 21);
+    let cfg = PlaySettings { platform_offset: snaps[0]["platform_offset_ms"].as_f64().unwrap(), ..Default::default() };
+    let mut cap = Capture::with_settings("linear", 1920, 1080, SkinKind::Legacy, "", &cfg);
+    for s in snaps {
+        let t = s["gameplay_time"].as_f64().unwrap();
+        cap.advance_to(t);
+        let (spewer, active) = cap.kiai_spewer().expect("Classic stars");
+        let snap = &s["player_kiai_particles"];
+        assert_eq!(snap["active"].as_bool(), Some(active), "active at {t}");
+        assert_eq!(alive(spewer, t), snap["alive"].as_u64().unwrap() as usize, "alive at {t}");
+        check_slots("linear", "kiai", t, snap, spewer);
+    }
+    assert_eq!(snaps.last().unwrap()["player_kiai_particles"]["slots"].as_array().unwrap().len(), 38);
 }

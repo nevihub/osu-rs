@@ -196,6 +196,9 @@ impl LegacyMainCirclePiece {
             centre(tree, s);
             s
         });
+        // lazer: LegacyMainCirclePiece.load creates the flash proxy after
+        // OverlayLayer. It inherits the circle's tint but draws above the rim.
+        tree.create_proxy(root, circle.flashing);
         LegacyMainCirclePiece { root, circle, overlay_layer, overlay_sprite, number, number_text, version: skin.config.version, hit_animations }
     }
 

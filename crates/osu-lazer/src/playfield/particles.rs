@@ -92,7 +92,7 @@ pub struct Spewer {
     time_between_spawns: f64,
     max_duration: f64,
     /// `Active.Value`
-    active: bool,
+    pub(super) active: bool,
     pub direction: SpewDirection,
     /// `cursorScreenPosition`
     cursor_screen_position: Option<Vec2>,
@@ -239,6 +239,7 @@ pub struct CursorParticles {
     /// `Clock.ElapsedFrameTime` as of the last update
     elapsed: f64,
     last_time: Option<f64>,
+    mouse: Option<Vec2>,
 }
 
 impl CursorParticles {
@@ -259,7 +260,7 @@ impl CursorParticles {
         };
         let break_spewer = make(BREAK_PER_SECOND);
         let kiai_spewer = make(KIAI_PER_SECOND);
-        CursorParticles { texture, break_spewer, kiai_spewer, left: false, right: false, elapsed: 0.0, last_time: None }
+        CursorParticles { texture, break_spewer, kiai_spewer, left: false, right: false, elapsed: 0.0, last_time: None, mouse: None }
     }
 
     /// `Active` of the break spewer follows `Player.IsBreakTime`.
@@ -288,10 +289,32 @@ impl CursorParticles {
         };
     }
 
+    /// lazer: LegacyCursorParticleSpewer.OnMouseMove reads the current
+    /// frame-stable clock elapsed, including any replay sub-frame.
+    pub fn begin_input(&mut self, time: f64) {
+        self.elapsed = self.last_time.map_or(0.0, |l| time - l);
+        self.last_time = Some(time);
+    }
+
     /// `OnMouseMove` of both spewers (`IRequireHighFrequencyMousePosition`): `screen` in screen space.
     pub fn on_mouse_move(&mut self, screen: Vec2) {
-        self.break_spewer.on_mouse_move(screen, self.elapsed);
-        self.kiai_spewer.on_mouse_move(screen, self.elapsed);
+        self.mouse = Some(screen);
+        // lazer: ParticleSpewer.IsPresent excludes idle spewers from InputManager's
+        // positional queue. They must not accumulate velocity before their first activation.
+        for s in [&mut self.break_spewer, &mut self.kiai_spewer] {
+            if s.has_active_particles() {
+                s.on_mouse_move(screen, self.elapsed);
+            }
+        }
+    }
+
+    /// lazer: InputManager.Update sends IRequireHighFrequencyMousePosition
+    /// one last event after all real moves, before LegacyCursorParticles.Update
+    /// activates or stops the kiai spewer for this frame.
+    pub fn finish_input(&mut self) {
+        if let Some(screen) = self.mouse {
+            self.on_mouse_move(screen);
+        }
     }
 
     /// `ParticleSpewer.Update` of both, at the gameplay clock's `time`, before the tree's update.
@@ -300,8 +323,6 @@ impl CursorParticles {
             let node = s.node;
             s.update(time, |p| tree.to_local_space(node, p));
         }
-        self.elapsed = self.last_time.map_or(0.0, |l| time - l);
-        self.last_time = Some(time);
         for s in [&self.break_spewer, &self.kiai_spewer] {
             tree.set_alpha(s.node, if s.has_active_particles() { 1.0 } else { 0.0 });
         }

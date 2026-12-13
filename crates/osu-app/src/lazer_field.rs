@@ -198,7 +198,7 @@ pub struct LazerField {
     extras: ModExtras,
     /// The Flashlight mod's light (`OsuFlashlight`): lives as long as the play, not as long as one built field.
     light: Option<Flashlight>,
-    /// The mouse moves since the last `update`, for the Flashlight (see `push_cursor_move`).
+    /// The mouse moves since the last `update`, for Classic particles and Flashlight.
     cursor_moves: Vec<[f32; 2]>,
     /// The last live position handed to the Flashlight: a sample at the same place is no move.
     last_move: Option<[f32; 2]>,
@@ -308,9 +308,7 @@ impl LazerField {
     pub fn set_mods(&mut self, hidden: bool, extras: ModExtras) {
         self.hidden = hidden;
         self.extras = extras;
-        self.light = None;
-        self.cursor_moves.clear();
-        self.last_move = None;
+        self.restart();
     }
 
     /// The cursor trail fades on the play's time (offscreen pictures, which run faster than real time) instead of a stopwatch.
@@ -321,9 +319,7 @@ impl LazerField {
     /// A new play: the playfield of the last play goes, the next `update` builds this play's.
     pub fn begin_play(&mut self) {
         self.end_play();
-        self.light = None;
-        self.cursor_moves.clear();
-        self.last_move = None;
+        self.restart();
         self.builds = 0;
         self.applied = 0;
         self.fail_active = false;
@@ -334,6 +330,9 @@ impl LazerField {
     pub fn restart(&mut self) {
         self.light = None;
         self.cursor_moves.clear();
+        if self.wants_cursor_moves() {
+            self.cursor_moves.reserve_exact(MAX_CURSOR_MOVES);
+        }
         self.last_move = None;
     }
 
@@ -510,6 +509,7 @@ impl LazerField {
             b.playfield.set_clock(&mut self.tree, v.t);
             b.playfield.set_trail_clock(if self.trail_on_play_time { v.t } else { self.started.elapsed().as_secs_f64() * 1000.0 });
             b.playfield.set_break_time(v.in_break);
+            b.playfield.cursor_moves(&mut self.tree, &self.cursor_moves);
             b.playfield.set_input(&mut self.tree, v.cursor[0], v.cursor[1], v.left, v.right);
             b.playfield.begin_frame(&mut self.tree, j, &raised);
             if let (Some(node), Some(settings)) = (b.flashlight, self.extras.flashlight) {
@@ -529,7 +529,7 @@ impl LazerField {
                 } else if self.cursor_moves.is_empty() {
                     light.update(v.t, window(v.cursor), combo, v.in_break, &self.live);
                 } else {
-                    light.update_with_moves(v.t, self.cursor_moves.drain(..).map(window), combo, v.in_break, &self.live);
+                    light.update_with_moves(v.t, self.cursor_moves.iter().copied().map(window), combo, v.in_break, &self.live);
                 }
                 light.apply(&mut self.emitter.shaders, node, Playfield::pixels_per_osu_pixel(v.window));
             }
@@ -538,6 +538,7 @@ impl LazerField {
                 f.build_quads(&mut self.tree);
             }
         }
+        self.cursor_moves.clear();
         raised.clear();
         self.judgements = raised;
     }
@@ -547,15 +548,14 @@ impl LazerField {
         crate::frame::set_player_transform(&mut self.tree, window, origin, scale, alpha);
     }
 
-    /// Whether the host should hand over every mouse move of a frame ([`LazerField::push_cursor_move`]): only the Flashlight uses them.
+    /// Whether an effect needs unmerged positions, in input order.
     pub fn wants_cursor_moves(&self) -> bool {
-        self.extras.flashlight.is_some()
+        self.extras.flashlight.is_some() || self.legacy_skin().is_some_and(|s| s.cursor.particles.is_some())
     }
 
-    /// One mouse move (playfield coordinates) the frame had, in order. The Flashlight follows each one at the next `update`
-    /// (lazer: `OsuFlashlight.OnMouseMove` per input event). Ignored without a Flashlight; at most `MAX_CURSOR_MOVES` wait.
+    /// One move in playfield coordinates. At most `MAX_CURSOR_MOVES` wait for the next frame.
     pub fn push_cursor_move(&mut self, at: [f32; 2]) {
-        if self.extras.flashlight.is_none() {
+        if !self.wants_cursor_moves() {
             return;
         }
         if self.cursor_moves.len() >= MAX_CURSOR_MOVES {
@@ -564,7 +564,7 @@ impl LazerField {
         self.cursor_moves.push(at);
     }
 
-    /// A live mouse sample for the Flashlight: a sample where the last one was (a key press carries the cursor too) is no move
+    /// A live sample for the cursor effects: a sample where the last one was (a key press carries the cursor too) is no move
     /// (framework: a mouse move event only when the position changes).
     pub fn push_live_move(&mut self, at: [f32; 2]) {
         if self.last_move != Some(at) {

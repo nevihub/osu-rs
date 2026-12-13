@@ -26,12 +26,6 @@ pub const HOST_STEP_MS: f64 = 16.0;
 /// lazer: FramedBeatmapClock sets `DriftRecoveryHalfLife = 80` on its InterpolatingFramedClock.
 const DRIFT_RECOVERY_HALF_LIFE: f64 = 80.0;
 
-/// lazer: FramedBeatmapClock.WINDOWS_BASE_AUDIO_OFFSET. In the oracle's fresh temp config
-/// `AudioUseExperimentalWasapi` defaults to false (osu.Framework FrameworkConfigManager), so the
-/// −25 experimental part does not apply and the platform offset is this, rate-adjusted; the other
-/// offsets (user, online, per-beatmap) are 0 there.
-const WINDOWS_BASE_AUDIO_OFFSET: f64 = 15.0;
-
 /// lazer: InterpolatingFramedClock.AllowableErrorMilliseconds (two 60 fps frames, times the rate).
 const ALLOWABLE_ERROR_MS: f64 = 1000.0 / 60.0 * 2.0;
 
@@ -73,6 +67,7 @@ pub struct ReferenceClock {
     /// The rate-adjusted platform offset currently applied (15 at the seek, `15 * rate` once the track
     /// adjustments are bound; see the struct doc).
     offset: f64,
+    rate_adjusted_offset: f64,
     /// The source (track) final time once the decoupled clock has handed over to the track.
     source: Option<f64>,
     /// Whether the interpolating clock is damping towards the source (it stops for one frame after snapping
@@ -81,6 +76,12 @@ pub struct ReferenceClock {
 }
 
 impl ReferenceClock {
+    /// lazer: FramedBeatmapClock.WINDOWS_BASE_AUDIO_OFFSET. In the oracle's fresh temp config
+    /// `AudioUseExperimentalWasapi` defaults to false (osu.Framework FrameworkConfigManager), so the
+    /// −25 experimental part does not apply and the platform offset is this, rate-adjusted; the other
+    /// offsets (user, online, per-beatmap) are 0 there.
+    pub const WINDOWS_BASE_AUDIO_OFFSET: f64 = 15.0;
+
     /// A clock at the default [`HOST_STEP_MS`].
     pub fn new(first_object_time: f64) -> Self {
         Self::with_step(first_object_time, HOST_STEP_MS)
@@ -99,7 +100,15 @@ impl ReferenceClock {
 
     /// A clock at playback `rate`: its map-time steps are the host `step` times the rate.
     pub fn with_start_rate(gameplay_start: f64, step: f64, rate: f64) -> Self {
-        Self { step, rate, time: gameplay_start.min(0.0), started: false, offset: WINDOWS_BASE_AUDIO_OFFSET, source: None, interpolating: false }
+        Self::with_offset(gameplay_start, step, rate, Self::WINDOWS_BASE_AUDIO_OFFSET)
+    }
+
+    fn with_offset(gameplay_start: f64, step: f64, rate: f64, offset: f64) -> Self {
+        let time = gameplay_start.min(0.0);
+        // lazer: DecouplingFramedClock.Seek. With no platform offset a seek to zero
+        // succeeds immediately. Only a negative seek needs the later hand-over.
+        let source = (time >= offset).then_some(time);
+        Self { step, rate, time, started: false, offset, rate_adjusted_offset: offset * rate, source, interpolating: false }
     }
 
     /// The time of the first update frame, then of each following one.
@@ -137,7 +146,7 @@ impl ReferenceClock {
             // The first advance also carries the platform offset's change from its rate-1 value at the seek
             // (15 ms) to its rate-adjusted value once the track adjustments are bound (15 * rate); see the
             // struct doc. After that the offset no longer changes, so the extra is 0.
-            let rate_adjusted_offset = WINDOWS_BASE_AUDIO_OFFSET * self.rate;
+            let rate_adjusted_offset = self.rate_adjusted_offset;
             let extra = rate_adjusted_offset - self.offset;
             self.offset = rate_adjusted_offset;
             self.time += map_step + extra;
@@ -387,11 +396,17 @@ impl ReplayPasses {
     /// [`ReplayPasses::new`] at playback `rate` (the mods' rate): the reference clock steps by the host
     /// `step` times the rate and hands over by lazer's derived rule ([`ReferenceClock`]).
     pub fn new_with_rate(frames: &[ReplayFrame], first_object_time: f64, first_object_preempt: f64, step: f64, rate: f64) -> Self {
+        Self::new_with_offset(frames, first_object_time, first_object_preempt, step, rate, ReferenceClock::WINDOWS_BASE_AUDIO_OFFSET)
+    }
+
+    /// Replay a capture using its host's base audio offset, before rate adjustment.
+    /// The oracle uses 0 ms on macOS/Linux and the default 15 ms on Windows.
+    pub fn new_with_offset(frames: &[ReplayFrame], first_object_time: f64, first_object_preempt: f64, step: f64, rate: f64, offset: f64) -> Self {
         let dummy = [ReplayFrame { time: first_object_time - first_object_preempt, x: 0.0, y: 0.0, left: false, right: false }];
         let frames: &[ReplayFrame] = if frames.is_empty() { &dummy } else { frames };
         Self {
             cursor: FrameCursor::new(frames),
-            clock: ReferenceClock::with_start_rate(first_object_time - first_object_preempt.max(2000.0), step, rate),
+            clock: ReferenceClock::with_offset(first_object_time - first_object_preempt.max(2000.0), step, rate, offset),
             gameplay_start: first_object_time - first_object_preempt.max(2000.0),
             reference: 0.0,
             manual: 0.0,
@@ -664,6 +679,19 @@ mod tests {
         let dt2_passes: Vec<f64> = (0..65).map(|_| dt2.next_time()).collect();
         let at_crossing = dt2_passes.iter().position(|&t| t == 31.0).expect("a pass at 31 ms");
         assert!((dt2_passes[at_crossing + 1] - 58.857_618_025_475_97).abs() < 1e-9, "DT2 passes around the hand-over: {:?}", &dt2_passes[at_crossing - 1..at_crossing + 3]);
+    }
+
+    #[test]
+    fn a_zero_offset_track_starts_directly_or_recovers_from_a_negative_seek() {
+        // macOS ui-tree player at step 4. linear starts at 0, repeat_sliders at -1968.
+        let mut direct = ReferenceClock::with_offset(0.0, 4.0, 1.0, 0.0);
+        assert_eq!((0..5).map(|_| direct.next_time()).collect::<Vec<_>>(), [0.0, 4.0, 8.0, 12.0, 16.0]);
+        let mut lead_in = ReferenceClock::with_offset(-1968.0, 4.0, 1.0, 0.0);
+        for _ in 0..492 { lead_in.next_time(); }
+        assert_eq!(lead_in.next_time(), 0.0);
+        for expected in [3.863_745_315_699_382_4, 7.732_131_966_147_230_5, 11.605_001_850_443_323] {
+            assert!((lead_in.next_time() - expected).abs() < 1e-9);
+        }
     }
 
     #[test]

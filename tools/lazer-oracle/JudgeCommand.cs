@@ -35,6 +35,22 @@ namespace LazerOracle
         /// <summary>One update frame of the judge run, in ms of game time (62.5 fps; a power of two keeps every sum exact, so the pass times do not depend on rounding). ORACLE_STEP_MS overrides it for experiments.</summary>
         public const double DEFAULT_STEP_MS = 16.0;
 
+        internal static Func<bool> WatchReplayCatchUp(osu.Game.Rulesets.UI.DrawableRuleset ruleset)
+        {
+            const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+
+            object? frameStability = null;
+            for (Type? t = ruleset.GetType(); t != null && frameStability == null; t = t.BaseType)
+                frameStability = t.GetField("frameStabilityContainer", any)?.GetValue(ruleset);
+
+            var frameStabilityState = typeof(osu.Game.Rulesets.UI.FrameStabilityContainer).GetField("state", any);
+
+            if (frameStability == null || frameStabilityState == null)
+                throw new InvalidOperationException("FrameStabilityContainer not found: cannot check for catch-up cut-offs");
+            object waiting = Enum.Parse(frameStabilityState.FieldType, "RequiresCatchUp");
+            return () => waiting.Equals(frameStabilityState.GetValue(frameStability));
+        }
+
         public static void Run(string mapPath, string framesPath, string? modsArgument, string outPath, bool collectPp = false)
         {
             using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(framesPath));
@@ -513,8 +529,7 @@ namespace LazerOracle
             private double wallStart;
             private long lastLog;
 
-            private object? frameStability;
-            private System.Reflection.FieldInfo? frameStabilityState;
+            private Func<bool>? catchUpPending;
             public int CatchUpCutOffs;
             public string RunTag = "";
             public bool CollectPp;
@@ -527,25 +542,14 @@ namespace LazerOracle
             /// </summary>
             public void CheckCatchUp()
             {
-                if (frameStability != null && frameStabilityState!.GetValue(frameStability)!.ToString() == "RequiresCatchUp")
+                if (catchUpPending?.Invoke() == true)
                 {
                     CatchUpCutOffs++;
                     if (Environment.GetEnvironmentVariable("ORACLE_DEBUG") != null) Console.Error.WriteLine($"[cutoff] run {RunTag} gameplay time {player?.GameplayClockContainer.CurrentTime:F1}, passes so far {Passes?.Times.Count}");
                 }
             }
 
-            private void findFrameStability(osu.Game.Rulesets.UI.DrawableRuleset ruleset)
-            {
-                const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
 
-                for (Type? t = ruleset.GetType(); t != null && frameStability == null; t = t.BaseType)
-                    frameStability = t.GetField("frameStabilityContainer", any)?.GetValue(ruleset);
-
-                frameStabilityState = typeof(osu.Game.Rulesets.UI.FrameStabilityContainer).GetField("state", any);
-
-                if (frameStability == null || frameStabilityState == null)
-                    throw new InvalidOperationException("FrameStabilityContainer not found: cannot check for catch-up cut-offs");
-            }
 
             public PassRecorder? Passes;
             public double StepMs;
@@ -730,7 +734,7 @@ namespace LazerOracle
                     if (CollectPp)
                         scoreProcessor.JudgementReverted += r => onPpJudgement("reverted", r);
 
-                    findFrameStability(player.DrawableRuleset);
+                    catchUpPending = WatchReplayCatchUp(player.DrawableRuleset);
                     Passes = new PassRecorder { HealthProbe = () => healthProcessor.Health.Value };
                     var addInternal = typeof(osu.Framework.Graphics.Containers.CompositeDrawable).GetMethod("AddInternal", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
                                       ?? throw new InvalidOperationException("CompositeDrawable.AddInternal not found");

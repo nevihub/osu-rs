@@ -117,8 +117,7 @@ pub struct Playfield {
     seen_tracking: Vec<bool>,
     /// `Player.IsBreakTime`, set by the host each frame (`set_break_time`)
     break_time: bool,
-    /// finished `DrawableSlider`s waiting in the pool (the next slider created reuses one)
-    free_sliders: usize,
+    approach_order: ApproachOrder,
     /// lazer: the pools of the slider's tail, repeat and tick drawables
     nested_pool: nested::NestedPool,
     /// lazer: `DrawablePool<DrawableSpinner>`: finished spinners (detached, back to what a new one is) with the proxy of each; the next
@@ -208,6 +207,29 @@ pub fn slider_mesh_jobs(objects: &[HitObject], mesh_id_base: u64) -> Vec<MeshJob
         .collect()
 }
 
+// lazer: OsuPlayfield.onDrawableHitObjectLoaded creates one proxy at first
+// load. DrawablePool.Get/Return reuses each type in stack order. Keep that
+// original draw order when a recycled object's tree nodes are rebuilt.
+#[derive(Default)]
+struct ApproachOrder {
+    next: f32,
+    circle: Vec<f32>,
+    slider: Vec<f32>,
+}
+
+impl ApproachOrder {
+    fn add(&mut self, tree: &mut Tree, parent: NodeId, original: NodeId, slider: bool) -> NodeId {
+        let pool = if slider { &mut self.slider } else { &mut self.circle };
+        let depth = pool.pop().unwrap_or_else(|| {
+            self.next -= 1.0;
+            self.next
+        });
+        let proxy = tree.add_with_depth(parent, osu_ui::Kind::Container, depth);
+        tree.link_proxy(proxy, original);
+        proxy
+    }
+}
+
 impl Playfield {
     /// `mesh_id_base`: the first of the renderer mesh ids of this playfield's slider bodies (`slider_mesh_id`); give each map its own
     /// range so a map's meshes are never taken for another's.
@@ -240,7 +262,7 @@ impl Playfield {
             }
         };
         let stage_container = stage.hit_object_container;
-        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), order: HitObjectOrder::new(stage_container), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, free_sliders: 0, nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None, beat_source }
+        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), order: HitObjectOrder::new(stage_container), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, approach_order: ApproachOrder::default(), nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None, beat_source }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
@@ -352,9 +374,14 @@ impl Playfield {
         self.cursor.set_input(tree, x, y, left, right);
     }
 
-    /// `set_input` with the number of mouse events a moved cursor had in the frame (see `Cursor::set_input_events`).
-    pub fn set_input_events(&mut self, tree: &mut Tree, x: f32, y: f32, left: bool, right: bool, mouse_events: u32) {
-        self.cursor.set_input_events(tree, x, y, left, right, mouse_events);
+    /// Deliver the ordered mouse positions that arrived before this pass.
+    pub fn cursor_moves(&mut self, tree: &mut Tree, moves: &[[f32; 2]]) {
+        if !self.cursor.has_particles() {
+            return;
+        }
+        for &[x, y] in moves {
+            self.cursor.move_to(tree, x, y);
+        }
     }
 
     /// The time (ms) of the cursor trail's own clock for this frame. lazer's `CursorTrail` fades its parts with a stopwatch (`new
@@ -423,6 +450,7 @@ impl Playfield {
         self.time = time;
         self.pass += 1;
         tree.set_clock_time(self.clock, time);
+        self.cursor.begin_input(time);
     }
 
     pub fn create_due(&mut self, tree: &mut Tree) {
@@ -455,16 +483,15 @@ impl Playfield {
                         HitObjectKind::Circle => {
                             let c = DrawableHitCircle::add(tree, container, o, &self.skin, depth);
                             // lazer: OsuPlayfield.onDrawableHitObjectLoaded: `approachCircles.Add(hitCircle.ProxiedLayer.CreateProxy())`
-                            self.proxies[i] = Some(tree.create_proxy(self.stage.approach_proxies, c.approach_circle));
+                            self.proxies[i] = Some(self.approach_order.add(tree, self.stage.approach_proxies, c.approach_circle, false));
                             Slot::Circle(Box::new(c))
                         }
                         HitObjectKind::Slider(_) => {
                             // DrawablePool<DrawableSlider>.Get: a finished slider's drawable is reused when there is one
-                            let recycled = self.free_sliders > 0;
-                            self.free_sliders = self.free_sliders.saturating_sub(1);
+                            let recycled = !self.approach_order.slider.is_empty();
                             let s = DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, slider_mesh_id(self.mesh_id_base, i), recycled, &mut self.nested_pool);
                             // the slider head's approach circle (`DrawableSliderHead` is a `DrawableHitCircle`)
-                            self.proxies[i] = Some(tree.create_proxy(self.stage.approach_proxies, s.head.approach_circle));
+                            self.proxies[i] = Some(self.approach_order.add(tree, self.stage.approach_proxies, s.head.approach_circle, true));
                             Slot::Slider(Box::new(s))
                         }
                         HitObjectKind::Spinner(_) if self.pool_spinners => {
@@ -743,6 +770,7 @@ impl Playfield {
                 Slot::Circle(c) => {
                     if tree.node(c.root).type_name != Some("DrawableHitCircle") {
                         if let Some(p) = self.proxies[i].take() {
+                            self.approach_order.circle.push(tree.node(p).depth);
                             tree.remove(p);
                         }
                         c.piece.release(&self.skin);
@@ -756,6 +784,7 @@ impl Playfield {
                 Slot::Slider(s) => {
                     if tree.node(s.root).type_name != Some("DrawableSlider") {
                         if let Some(p) = self.proxies[i].take() {
+                            self.approach_order.slider.push(tree.node(p).depth);
                             tree.remove(p);
                         }
                         self.dead_rebuilds += s.path_rebuilds();
@@ -763,7 +792,6 @@ impl Playfield {
                         self.nested_pool.put_slider(&mut s.tail, &mut s.repeats, &mut s.ticks);
                         *slot = Slot::Dead;
                         self.structure_pass = self.pass;
-                        self.free_sliders += 1;
                         continue;
                     }
                     s.update_after_children(tree, time, elapsed);

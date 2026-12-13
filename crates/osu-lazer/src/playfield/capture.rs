@@ -13,9 +13,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The move itself and InputManager's high-frequency position event.
-const CURSOR_EVENTS_PER_PASS: u32 = 2;
-
 /// The oracle's frame step (`--step-ms 4`).
 pub const STEP_MS: f64 = 4.0;
 
@@ -207,11 +204,16 @@ pub struct PlaySettings {
     pub cursor_size: f32,
     /// `OsuSetting.AutoCursorSize` (lazer's default is off)
     pub auto_cursor_size: bool,
+    /// Use the live judgement's particle draw node for pixel comparisons.
+    /// Tree-only captures keep a single drawable to match the oracle hierarchy.
+    pub particle_quads: bool,
+    /// The capture host's base audio offset in ms. Original fixtures used Windows.
+    pub platform_offset: f64,
 }
 
 impl Default for PlaySettings {
     fn default() -> Self {
-        PlaySettings { hit_lighting: true, hit_animations: true, snaking_in: true, snaking_out: true, first_object_vis: true, combo_norm: 0.2, display_judgements: true, cursor_trail: true, cursor_ripples: false, cursor_size: 1.0, auto_cursor_size: false }
+        PlaySettings { hit_lighting: true, hit_animations: true, snaking_in: true, snaking_out: true, first_object_vis: true, combo_norm: 0.2, display_judgements: true, cursor_trail: true, cursor_ripples: false, cursor_size: 1.0, auto_cursor_size: false, particle_quads: false, platform_offset: osu_judge::ReferenceClock::WINDOWS_BASE_AUDIO_OFFSET }
     }
 }
 
@@ -328,7 +330,8 @@ fn stage(map: &str, playable: &Arc<osu_core::PlayableBeatmap>, [width, height]: 
             let label = user_name.map_or_else(|| "skin:osu! \"classic\" (2013)".to_string(), |n| format!("skin:{n} [oracle-skin]"));
             dirs.push(root.join(".assets/lazer-classic"));
             let folder = crate::hud::legacy::FolderSkinStack::new(&dirs);
-            let legacy = crate::legacy::LegacyFieldSkin::load(&mut tree, &folder, &label).expect("the classic skin's pictures");
+            let mut legacy = crate::legacy::LegacyFieldSkin::load(&mut tree, &folder, &label).expect("the classic skin's pictures");
+            legacy.particle_quads = cfg.particle_quads;
             ArgonSkin::legacy(approach, Arc::new(legacy))
         }
     };
@@ -379,7 +382,10 @@ fn stage(map: &str, playable: &Arc<osu_core::PlayableBeatmap>, [width, height]: 
     (tree, playfield, breaks)
 }
 
-fn load_skip_overlay() {
+fn load_skip_overlay(start_time: f64, display_time: f64) {
+    if !crate::hud::skip::has_skip_period(start_time, display_time) {
+        return;
+    }
     // lazer: `TrianglesV2.LoadComplete` of the skip overlay's button: `addTriangles` draws four numbers for its first triangle, right after the
     // cursor's first particle (the break spewer spawns it in the first update; PROVEN: the oracle's draws 10 to 13, then 14 to 17)
     for _ in 0..4 {
@@ -407,10 +413,10 @@ impl ClassicEffects {
     pub fn pass(&mut self, input: &osu_judge::ReplayFrame, judge: &Judge, raised: &[Judgement]) {
         self.field.set_clock(&mut self.tree, input.time);
         self.field.set_break_time(self.breaks.update(input.time, judge.all_judged()));
-        self.field.set_input_events(&mut self.tree, input.x, input.y, input.left, input.right, CURSOR_EVENTS_PER_PASS);
+        self.field.set_input(&mut self.tree, input.x, input.y, input.left, input.right);
         self.field.begin_frame(&mut self.tree, judge, raised);
         if std::mem::take(&mut self.first) {
-            load_skip_overlay();
+            load_skip_overlay(self.breaks.gameplay_start_time(), input.time);
         }
     }
 
@@ -421,6 +427,13 @@ impl ClassicEffects {
 }
 
 impl Capture {
+    /// The real player-driven kiai spewer and its activation state, for
+    /// comparison with the oracle's player_kiai_particles samples.
+    pub fn kiai_spewer(&self) -> Option<(&super::particles::Spewer, bool)> {
+        let spewer = &self.playfield.cursor.particles.as_ref()?.kiai_spewer;
+        Some((spewer, spewer.active))
+    }
+
     /// `map`: the name of `reference/maps/<map>.osu` and `reference/golden/<map>.NM.autoplay.json`.
     pub fn new(map: &str, width: u32, height: u32) -> Capture {
         Self::with_skin(map, width, height, SkinKind::Argon)
@@ -465,9 +478,9 @@ impl Capture {
         let judge = Judge::new(Arc::clone(&playable));
         let first = &playable.objects[0];
         // lazer: the reference clock runs at the mods' rate (`ReferenceClock::with_start_rate` in osu-judge, the
-        // derived hand-over: the track takes over when the time minus the 15 ms platform offset, rate-adjusted,
+        // derived hand-over: the track takes over when the time minus the host platform offset, rate-adjusted,
         // reaches 0). At rate 1 this is the sequence the NM captures were taken with, unchanged.
-        let driver = ReplayPasses::new_with_rate(&frames, first.start_time, first.time_preempt, STEP_MS, playable.mods.rate);
+        let driver = ReplayPasses::new_with_offset(&frames, first.start_time, first.time_preempt, STEP_MS, playable.mods.rate, cfg.platform_offset);
 
         let (mut tree, playfield, breaks) = stage(map, &playable, [width, height], kind, codes, cfg);
         let tree_root = tree.root();
@@ -492,7 +505,7 @@ impl Capture {
         // cursor's break particles follow it, and it changes before the frame's input
         let break_time = self.breaks.update(pass.time, self.judge.all_judged());
         self.playfield.set_break_time(break_time);
-        self.playfield.set_input_events(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right, CURSOR_EVENTS_PER_PASS);
+        self.playfield.set_input(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right);
         self.playfield.begin_frame(&mut self.tree, &self.judge, &self.out[from..]);
         if let Some(f) = self.flashlight.as_mut() {
             self.playfield.live_sliders(&mut self.live);
@@ -514,7 +527,7 @@ impl Capture {
             }
         }
         if self.passes == 0 && self.legacy_draws {
-            load_skip_overlay();
+            load_skip_overlay(self.breaks.gameplay_start_time(), pass.time);
         }
         self.passes += 1;
         self.frame_done = self.passes == 1 || pass.time == pass.reference;

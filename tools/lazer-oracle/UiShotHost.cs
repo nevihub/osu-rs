@@ -36,7 +36,7 @@ namespace LazerOracle
     }
 
     /// <summary>
-    /// A real-GPU host for <c>ui-tree --pixels</c>: osu-framework's SDL3 window (Windows) with the Veldrid renderer pinned to Direct3D11,
+    /// A real-GPU host for <c>ui-tree --pixels</c>: osu-framework's SDL3 window and an explicit renderer,
     /// single-threaded (one update frame, then one draw frame, in turn), no input handlers, no sound device, the same stepped game clock
     /// as the headless host. A capture is requested from inside the update frame that also dumps the tree; the draw frame that follows
     /// reads the swap chain back just before it is presented, so the PNG shows exactly the dumped frame.
@@ -130,22 +130,45 @@ namespace LazerOracle
                 active.Value = true;
         }
 
+        internal static string NativeRenderer => OperatingSystem.IsMacOS() ? "metal" : OperatingSystem.IsLinux() ? "gl" : "d3d11";
+
         protected override IWindow CreateWindow(GraphicsSurfaceType preferredSurface)
         {
-            // SDL3WindowsWindow is internal to osu.Framework; it is what WindowsGameHost builds
-            Type t = typeof(GameHost).Assembly.GetType("osu.Framework.Platform.Windows.SDL3WindowsWindow")
-                     ?? throw new InvalidOperationException("osu-framework has no SDL3WindowsWindow");
-            return (IWindow)Activator.CreateInstance(t, preferredSurface, "lazer-oracle ui-shot")!;
+            // The framework's per-platform hosts use internal SDL3 window classes.
+            string platform = OperatingSystem.IsMacOS() ? "MacOS" : OperatingSystem.IsLinux() ? "Linux" : "Windows";
+            string typeName = $"osu.Framework.Platform.{platform}.SDL3{platform}Window";
+            var type = typeof(GameHost).Assembly.GetType(typeName, throwOnError: true)!;
+            object[] args = OperatingSystem.IsLinux()
+                ? new object[] { preferredSurface, "lazer-oracle ui-shot", false }
+                : new object[] { preferredSurface, "lazer-oracle ui-shot" };
+            var window = (IWindow)Activator.CreateInstance(type, args)!;
+            if (windowMode == "hidden" && !OperatingSystem.IsWindows())
+            {
+                // SDL3Window.OnDraw normally reveals even an initially hidden window on the
+                // first swap. Keep it hidden from creation on these hosts.
+                var baseType = typeof(GameHost).Assembly.GetType("osu.Framework.Platform.SDL3.SDL3Window", true)!;
+                var first = baseType.GetField("firstDraw", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                            ?? throw new MissingFieldException(baseType.Name, "firstDraw");
+                first.SetValue(window, false);
+                hiddenDone = true;
+            }
+            return window;
         }
 
         protected override void ChooseAndSetupRenderer()
         {
-            // pinned: the same renderer on every run. "d3d11" (default), "vulkan", "gl".
             switch (renderer)
             {
                 case "d3d11":
                     SetupRendererAndWindow("veldrid", GraphicsSurfaceType.Direct3D11);
                     RendererDescription = "Veldrid/Direct3D11";
+                    break;
+
+                case "metal":
+                    if (!OperatingSystem.IsMacOS())
+                        throw new PlatformNotSupportedException("ui-tree: Metal requires macOS");
+                    SetupRendererAndWindow("veldrid", GraphicsSurfaceType.Metal);
+                    RendererDescription = "Veldrid/Metal";
                     break;
 
                 case "vulkan":
@@ -159,7 +182,7 @@ namespace LazerOracle
                     break;
 
                 default:
-                    throw new ArgumentException($"ui-tree: unknown renderer {renderer}. Renderers: d3d11, vulkan, gl.");
+                    throw new ArgumentException($"ui-tree: unknown renderer {renderer}. Renderers: d3d11, metal, vulkan, gl.");
             }
         }
 

@@ -57,14 +57,19 @@ pub(crate) struct UiInst {
 
 #[inline]
 #[allow(clippy::manual_clamp)]
-fn u16_norm(x: f32) -> u32 {
+fn u16_norm(x: f32, unit: f32) -> u32 {
     // min/max avoids f32::clamp's NaN branch; cast via i32 avoids saturating u32 float-to-int checks.
-    (x.max(0.0).min(1.0) * 65535.0 + 0.5) as i32 as u32
+    ((x.max(0.0) * unit).min(65535.0) + 0.5) as i32 as u32
 }
+
+// lazer: RendererExtensions.DrawQuad multiplies floating-point tints by
+// the sampled texel before clamping. Keep headroom for bright combo colours
+// while preserving every 8-bit colour exactly (128 steps per code point).
+const RGB_UNIT: f32 = 128.0 * 255.0;
 
 #[inline]
 fn pack_unorm16x4(c: [f32; 4]) -> [u32; 2] {
-    [u16_norm(c[0]) | (u16_norm(c[1]) << 16), u16_norm(c[2]) | (u16_norm(c[3]) << 16)]
+    [u16_norm(c[0], RGB_UNIT) | (u16_norm(c[1], RGB_UNIT) << 16), u16_norm(c[2], RGB_UNIT) | (u16_norm(c[3], 65535.0) << 16)]
 }
 
 #[inline]
@@ -476,7 +481,10 @@ impl FrameBuilder {
             return Err(RenderError::UnknownSlider(id.0));
         };
         e.last_used = self.frame;
-        if alpha <= 0.0 || e.pts.is_empty() || end <= start {
+        // lazer: Path.DrawNode.drawSegment and sh_CircularProgressUtils.dstToLine
+        // still draw the circular end when a snaking path shrinks to one point.
+        let point = end == start && grad.is_some_and(|g| g.lazer_edge && g.legacy);
+        if alpha <= 0.0 || e.pts.is_empty() || (end <= start && !point) {
             return Ok(());
         }
         let len = e.total_len();
@@ -729,15 +737,15 @@ impl FrameBuilder {
         let uniform_col = gc[0] == gc[1] && gc[0] == gc[2] && gc[0] == gc[3];
         if uniform_col {
             // Fast path for cursor trail: RGB is constant across the whole run, only alpha * fade varies.
-            let rg = u16_norm(gc[0][0]) | (u16_norm(gc[0][1]) << 16);
-            let b = u16_norm(gc[0][2]);
+            let rg = u16_norm(gc[0][0], RGB_UNIT) | (u16_norm(gc[0][1], RGB_UNIT) << 16);
+            let b = u16_norm(gc[0][2], RGB_UNIT);
             let base_a = gc[0][3];
             for p in &parts[1..] {
                 let [bl, br, tr, tl] = r.geom.corners(p);
                 let mut inst = template;
                 inst.pa = [bl[0], bl[1], br[0], br[1]];
                 inst.pb = [tr[0], tr[1], tl[0], tl[1]];
-                let c = [rg, b | (u16_norm(base_a * p.fade) << 16)];
+                let c = [rg, b | (u16_norm(base_a * p.fade, 65535.0) << 16)];
                 inst.colours = [c; 4];
                 self.ui.push(inst);
             }

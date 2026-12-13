@@ -328,16 +328,20 @@ fn play_old(tree: &mut Tree, piece: NodeId, result: HitResult, version: Option<f
             return Some(rotation);
         }
     } else {
+        // lazer: LegacyJudgementPieceOld.PlayAnimation. These multipliers
+        // are float before promotion to double. The second jump falls just
+        // after 144 ms, so a frame at exactly 144 ms still has scale 0.9.
+        let fifth = FADE_IN_LENGTH * f64::from(0.2_f32);
         let q = tree.apply_op(piece, scale(0.6, 0.0, Easing::None));
         let q = tree.seq_then(q, 0.0);
-        let q = tree.seq_append_op(q, scale(1.1, FADE_IN_LENGTH * 0.8, Easing::None)); // t = 0.8
+        let q = tree.seq_append_op(q, scale(1.1, FADE_IN_LENGTH * f64::from(0.8_f32), Easing::None)); // t = 0.8
         let q = tree.seq_then(q, 0.0);
-        let q = tree.seq_delay(q, FADE_IN_LENGTH * 0.2); // t = 1.0
-        let q = tree.seq_append_op(q, scale(0.9, FADE_IN_LENGTH * 0.2, Easing::None)); // t = 1.2
+        let q = tree.seq_delay(q, fifth); // t = 1.0
+        let q = tree.seq_append_op(q, scale(0.9, fifth, Easing::None)); // t = 1.2
         let q = tree.seq_then(q, 0.0);
         // stable dictates scale of 0.9->1 over time 1.0 to 1.4, but we are already at 1.2, so the value is forced to 0.95 first
         let q = tree.seq_append_op(q, scale(0.95, 0.0, Easing::None));
-        tree.seq_append_op(q, scale(final_scale, FADE_IN_LENGTH * 0.2, Easing::None)); // t = 1.4
+        tree.seq_append_op(q, scale(final_scale, fifth, Easing::None)); // t = 1.4
     }
     None
 }

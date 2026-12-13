@@ -77,7 +77,7 @@ impl App {
             return;
         }
         let events = &events[start..];
-        // lazer: the Flashlight's `OnMouseMove` runs for every mouse event, not for the merged ones the judge gets (`MOVE_MERGE_MS`)
+        // lazer: OsuFlashlight and LegacyCursorParticleSpewer receive every OnMouseMove before judge input merging.
         // Autopilot moves the cursor itself (lazer: OsuModAutopilot disables the mouse's position input), so the light follows that.
         if !self.mods.assist.autopilot
             && let Some(f) = self.lazer_field.as_mut().filter(|f| f.wants_cursor_moves())
