@@ -15,7 +15,7 @@
 //! `DifficultyRecommender.GetRecommendedBeatmap(...) ?? First()`, and the recommender needs the logged-in user's online pp,
 //! so an offline client always gets `First()`.
 
-use super::criteria::{FilterCriteria, GroupMode};
+use super::criteria::{FilterCriteria, GroupMode, SortMode};
 use super::data::SetInfo;
 use super::filter::{check_criteria_match, compare_beatmaps, compare_difficulty, should_group_beatmaps_together, Bits, SearchIndex};
 use crate::scroll_drag::{DragScroll, DragTracker, ScrollCmd};
@@ -309,10 +309,12 @@ pub struct Carousel {
     ruleset: i32,
     pub criteria: Option<FilterCriteria>,
     // sorting: recomputed when the sort mode or the grouping of beatmaps changes
-    sorted_for: Option<(super::criteria::SortMode, bool)>,
+    sorted_for: Option<(SortMode, bool)>,
     set_order: Vec<u32>,
     /// per set, its difficulty indices in `compareDifficulty` order (stable)
     diff_order: Vec<u16>,
+    /// sets whose slice of `diff_order` is stale after `apply_star_ratings`; only recorded while a grouped-together order is built
+    diff_dirty: std::collections::HashSet<u32>,
     flat_order: Vec<(u32, u16)>,
     /// `BeatmapDifficultyCache` values: the star rating of a difficulty for the selected mods, where one has arrived. The panels and the wedge
     /// show it (`starRatingDisplay.Current`); sorting, grouping and filtering keep using `BeatmapInfo.StarRating` (`DifficultyInfo::star_rating`).
@@ -412,6 +414,7 @@ impl Carousel {
             sorted_for: None,
             set_order: Vec::new(),
             diff_order: Vec::new(),
+            diff_dirty: Default::default(),
             flat_order: Vec::new(),
             items: Vec::new(),
             flat_base,
@@ -456,21 +459,29 @@ impl Carousel {
     }
 
     /// New star ratings from the app's background rater: `(set, difficulty, stars)`. Returns how many changed. The order is stale until the
-    /// next `filter` (the screen applies it at most once a second).
+    /// next `filter` (the screen applies it at most once a second). Only the `Difficulty` sort orders sets by stars, so every other built
+    /// order is kept: grouped together, just the changed sets' within-set order is rebuilt at the next `filter`; the star groups are the
+    /// only groups rebuilt (and only when they are the cached ones).
     pub fn apply_star_ratings(&mut self, updates: &[(u32, u16, f64)]) -> usize {
         let mut n = 0;
+        let track_sets = matches!(self.sorted_for, Some((sort, true)) if sort != SortMode::Difficulty);
         for &(s, d, stars) in updates {
             if let Some(diff) = self.sets.get_mut(s as usize).and_then(|set| set.difficulties.get_mut(d as usize))
                 && diff.star_rating != stars
             {
                 diff.star_rating = stars;
                 n += 1;
+                if track_sets { self.diff_dirty.insert(s); }
             }
         }
         if n > 0 {
-            self.sorted_for = None;
-            // the star groups follow the ratings
-            self.group_keys_for = None;
+            // the star groups follow the ratings; no other group reads them
+            if matches!(self.group_keys_for, Some((GroupMode::Difficulty, _))) {
+                self.group_keys_for = None;
+            }
+            if matches!(self.sorted_for, Some((SortMode::Difficulty, _))) {
+                self.sorted_for = None;
+            }
         }
         n
     }
@@ -560,6 +571,9 @@ impl Carousel {
 
     fn ensure_sorted(&mut self, criteria: &FilterCriteria, together: bool) {
         if self.sorted_for == Some((criteria.sort, together)) {
+            if together && !self.diff_dirty.is_empty() {
+                self.resort_diff_dirty();
+            }
             return;
         }
         let sets = &self.sets;
@@ -587,7 +601,27 @@ impl Carousel {
             self.set_order.clear();
             self.diff_order.clear();
         }
+        self.diff_dirty.clear();
         self.sorted_for = Some((criteria.sort, together));
+    }
+
+    /// Re-sorts only the sets whose difficulties changed star rating since `diff_order` was built. Each slice is reset to difficulty
+    /// order first, so equal-star ties keep their original index order exactly as the stable full rebuild would leave them.
+    fn resort_diff_dirty(&mut self) {
+        for s in self.diff_dirty.drain() {
+            let Some(set) = self.sets.get(s as usize) else { continue };
+            let n = set.difficulties.len();
+            if n < 2 {
+                continue;
+            }
+            let base = self.flat_base[s as usize] as usize;
+            let diffs = &set.difficulties;
+            let slice = &mut self.diff_order[base..base + n];
+            for (i, v) in slice.iter_mut().enumerate() {
+                *v = i as u16;
+            }
+            slice.sort_by(|&a, &b| compare_difficulty(&diffs[a as usize], &diffs[b as usize]));
+        }
     }
 
     /// The matching filter (as bits over all difficulties), then the grouping filter: `entries` and `passes`.
@@ -1625,6 +1659,9 @@ impl Carousel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::criteria::OptionalRange;
+    use super::super::data::DifficultyInfo;
+    use super::super::synthetic::synthetic_library;
     use super::*;
 
     #[test]
@@ -1640,5 +1677,337 @@ mod tests {
             carousel.play_traversal_sound();
             assert_eq!(carousel.take_events().contains(&Event::Sound(Sound::Traversal)), expected);
         }
+    }
+
+    // ---- star rating updates: kept orders must match a full resort exactly ----
+
+    fn diff(name: &str, stars: f64, bpm: f64, length_ms: f64, last_played_ms: Option<i64>) -> DifficultyInfo {
+        DifficultyInfo { name: name.into(), star_rating: stars, bpm, length_ms, last_played_ms, ..DifficultyInfo::default() }
+    }
+
+    fn make_set(id: u64, title: &str, artist: &str, creator: &str, source: &str, date_added_ms: i64, difficulties: Vec<DifficultyInfo>) -> SetInfo {
+        let mut s = SetInfo::new(id, title, artist, creator);
+        s.source = source.into();
+        s.date_added_ms = date_added_ms;
+        s.difficulties = difficulties;
+        s
+    }
+
+    /// Tie-rich library: `alpha`/`Alpha` fold equal (lowercase first), three `beta` sets tie on title (then `DateAdded`, then id),
+    /// equal stars inside set 2, a hidden and a non-osu! difficulty (both stay in `diff_order`, never match).
+    fn star_test_library() -> Vec<SetInfo> {
+        let mut hidden = diff("Hidden", 9.9, 999.0, 999_000.0, Some(9999));
+        hidden.hidden = true;
+        let mut taiko = diff("Taiko", 0.5, 0.0, 0.0, None);
+        taiko.ruleset = 1;
+        vec![
+            make_set(100, "beta", "Zed", "bob", "SrcB", 300, vec![diff("Hard", 4.0, 180.0, 200_000.0, Some(5000)), diff("Easy", 1.5, 120.0, 100_000.0, None), diff("Insane", 5.5, 180.0, 210_000.0, Some(9000))]),
+            make_set(20, "Alpha", "Yan", "amy", "SrcA", 200, vec![diff("Normal", 2.0, 170.0, 150_000.0, Some(8000)), hidden]),
+            make_set(30, "alpha", "Xi", "cat", "SrcA", 400, vec![diff("Solo", 3.0, 170.0, 150_000.0, None), diff("Duo", 3.0, 170.0, 150_000.0, None)]),
+            make_set(40, "Gamma", "Wu", "bob", "", 100, vec![diff("Hard", 4.2, 90.0, 120_000.0, Some(1000)), taiko]),
+            make_set(50, "beta", "Zed", "bob", "SrcB", 500, vec![diff("Only", 1.0, 180.0, 80_000.0, None)]),
+            make_set(200, "beta", "Zed", "amy", "SrcB", 300, vec![diff("Only", 6.0, 60.0, 300_000.0, Some(7000))]),
+        ]
+    }
+
+    /// Five real changes, one no-op and two out of range; the second batch restores set 0 and ties set 2.
+    fn star_batches() -> [Vec<(u32, u16, f64)>; 2] {
+        [
+            vec![(0, 0, 6.5), (0, 2, 0.5), (2, 1, 2.5), (4, 0, 7.25), (5, 0, 0.25), (2, 0, 3.0), (99, 0, 1.0), (0, 99, 1.0)],
+            vec![(0, 0, 4.0), (0, 2, 5.5), (2, 0, 3.25), (2, 1, 3.25), (4, 0, 1.0), (5, 0, 6.0)],
+        ]
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Snapshot {
+        set_order: Vec<u32>,
+        diff_order: Vec<u16>,
+        flat_order: Vec<(u32, u16)>,
+        entries: Vec<(u32, u16)>,
+        passes: Vec<(u32, usize, usize, u32)>,
+        matched: Vec<u64>,
+        matched_beatmaps: usize,
+        items: Vec<(Model, bool, bool, u32)>,
+        group_defs: Vec<(i32, String)>,
+    }
+
+    fn snapshot(c: &Carousel) -> Snapshot {
+        Snapshot {
+            set_order: c.set_order.clone(),
+            diff_order: c.diff_order.clone(),
+            flat_order: c.flat_order.clone(),
+            entries: c.entries.clone(),
+            passes: c.passes.iter().map(|p| (p.key, p.start, p.end, p.nested)).collect(),
+            matched: c.matched.clone(),
+            matched_beatmaps: c.matched_beatmaps,
+            items: c.items.iter().map(|i| (i.model, i.visible, i.expanded, i.nested)).collect(),
+            group_defs: c.group_defs.iter().map(|d| (d.order, d.title.clone())).collect(),
+        }
+    }
+
+    fn test_carousel(sets: Vec<SetInfo>) -> Carousel {
+        let mut c = Carousel::new(sets);
+        c.set_geometry(800.0, 190.0, 60.0);
+        c.now_ms = Some(1_700_000_000_000);
+        c
+    }
+
+    fn criteria(sort: SortMode, group: GroupMode) -> FilterCriteria {
+        let mut cr = FilterCriteria::new();
+        cr.sort = sort;
+        cr.group = group;
+        cr
+    }
+
+    /// The optimized carousel (kept orders, per-set rebuilds) against the old behaviour (every batch invalidates everything):
+    /// orders, entries, groups, matches and items must be identical after each batch, for every sorting mode and the flat modes.
+    #[test]
+    fn star_batches_match_a_full_resort_for_every_sort_and_group() {
+        let library = star_test_library();
+        let batches = star_batches();
+        let mut combos: Vec<(SortMode, GroupMode)> = SortMode::ALL
+            .iter()
+            .flat_map(|&sort| [GroupMode::None, GroupMode::Difficulty, GroupMode::RankAchieved].map(move |group| (sort, group)))
+            .collect();
+        combos.push((SortMode::LastPlayed, GroupMode::LastPlayed));
+        combos.push((SortMode::Title, GroupMode::Bpm));
+        combos.push((SortMode::Bpm, GroupMode::Title));
+        combos.push((SortMode::Title, GroupMode::DateAdded));
+        for (sort, group) in combos {
+            let mut opt = test_carousel(library.clone());
+            let mut refr = test_carousel(library.clone());
+            opt.filter(criteria(sort, group));
+            refr.filter(criteria(sort, group));
+            assert_eq!(snapshot(&opt), snapshot(&refr), "initial {sort:?}/{group:?}");
+            for (batch, updates) in batches.iter().enumerate() {
+                assert_eq!(opt.apply_star_ratings(updates), refr.apply_star_ratings(updates), "changed count {sort:?}/{group:?} batch {batch}");
+                refr.sorted_for = None;
+                refr.group_keys_for = None;
+                opt.filter(criteria(sort, group));
+                refr.filter(criteria(sort, group));
+                assert_eq!(snapshot(&opt), snapshot(&refr), "{sort:?}/{group:?} after batch {batch}");
+            }
+            // a further filter with no new stars must not re-apply the dirty sets
+            opt.filter(criteria(sort, group));
+            refr.filter(criteria(sort, group));
+            assert_eq!(snapshot(&opt), snapshot(&refr), "{sort:?}/{group:?} after a clean refilter");
+        }
+    }
+
+    /// Hand-computed set orders (primary key, then Title, then `DateAdded` descending, then id descending) survive a star batch
+    /// under every star-independent sorting mode, grouped together; the changed sets alone reorder within themselves.
+    #[test]
+    fn star_independent_set_orders_and_their_tie_fallbacks_survive_a_batch() {
+        let expected: [(SortMode, [u32; 6]); 8] = [
+            (SortMode::Title, [2, 1, 4, 5, 0, 3]),
+            (SortMode::Artist, [3, 2, 1, 4, 5, 0]),
+            (SortMode::Author, [1, 5, 4, 0, 3, 2]),
+            (SortMode::Source, [3, 2, 1, 4, 5, 0]),
+            (SortMode::DateAdded, [4, 2, 5, 0, 1, 3]),
+            (SortMode::DateRanked, [2, 1, 4, 5, 0, 3]),
+            (SortMode::Bpm, [5, 3, 2, 1, 4, 0]),
+            (SortMode::LastPlayed, [0, 1, 5, 3, 2, 4]),
+        ];
+        let batches = star_batches();
+        for (sort, order) in expected {
+            let mut c = test_carousel(star_test_library());
+            c.filter(criteria(sort, GroupMode::None));
+            assert!(c.beatmaps_grouped_together(), "{sort:?}");
+            assert_eq!(c.set_order, order, "{sort:?} initial");
+            let items_before: Vec<Model> = c.items.iter().map(|i| i.model).collect();
+            assert_eq!(c.apply_star_ratings(&batches[0]), 5, "{sort:?}");
+            let items_after: Vec<Model> = c.items.iter().map(|i| i.model).collect();
+            assert_eq!(items_after, items_before, "{sort:?} stays stale until the next filter");
+            c.filter(criteria(sort, GroupMode::None));
+            assert_eq!(c.set_order, order, "{sort:?} after the batch");
+        }
+        // within set 0 the new stars alone decide: Insane (0.5), Easy (1.5), Hard (6.5)
+        let mut c = test_carousel(star_test_library());
+        c.filter(criteria(SortMode::Title, GroupMode::None));
+        let base = c.flat_base(0);
+        assert_eq!(&c.diff_order[base..base + 3], &[1u16, 0, 2][..]);
+        c.apply_star_ratings(&batches[0]);
+        c.filter(criteria(SortMode::Title, GroupMode::None));
+        assert_eq!(&c.diff_order[base..base + 3], &[2u16, 1, 0][..]);
+        let base2 = c.flat_base(2);
+        assert_eq!(&c.diff_order[base2..base2 + 2], &[1u16, 0][..], "set 2's tie broken by the new stars");
+    }
+
+    /// Equal stars keep the original difficulty index order, also after the stars moved away and back (a resort of the previous
+    /// order would keep the moved order instead), and also when two batches land without a filter between them.
+    #[test]
+    fn equal_stars_keep_the_original_index_order_after_a_round_trip() {
+        let library = || {
+            vec![
+                make_set(1, "aaa", "A", "m", "", 0, vec![diff("A", 1.0, 0.0, 0.0, None), diff("B", 2.0, 0.0, 0.0, None), diff("C", 3.0, 0.0, 0.0, None)]),
+                make_set(2, "bbb", "B", "m", "", 0, vec![diff("Only", 1.0, 0.0, 0.0, None)]),
+            ]
+        };
+        let mut c = test_carousel(library());
+        c.filter(criteria(SortMode::Title, GroupMode::None));
+        assert_eq!(&c.diff_order[..3], &[0u16, 1, 2][..]);
+        c.apply_star_ratings(&[(0, 0, 3.0)]);
+        c.filter(criteria(SortMode::Title, GroupMode::None));
+        assert_eq!(&c.diff_order[..3], &[1u16, 0, 2][..], "B (2.0), then the tied A and C in index order");
+        c.apply_star_ratings(&[(0, 1, 3.0)]);
+        c.filter(criteria(SortMode::Title, GroupMode::None));
+        assert_eq!(&c.diff_order[..3], &[0u16, 1, 2][..], "all tied: original index order, not the moved order");
+
+        let mut c = test_carousel(library());
+        c.filter(criteria(SortMode::Title, GroupMode::None));
+        c.apply_star_ratings(&[(0, 0, 3.0)]);
+        c.apply_star_ratings(&[(0, 1, 3.0)]);
+        c.filter(criteria(SortMode::Title, GroupMode::None));
+        assert_eq!(&c.diff_order[..3], &[0u16, 1, 2][..], "two batches before one filter");
+    }
+
+    /// The `Difficulty` sort does order sets by stars, so a batch must reorder the flat list globally, tie fallbacks included.
+    #[test]
+    fn difficulty_sort_resorts_globally_on_star_changes() {
+        let sets = vec![
+            make_set(1, "zeta", "A", "m", "", 0, vec![diff("a-low", 2.0, 0.0, 0.0, None), diff("a-high", 5.0, 0.0, 0.0, None)]),
+            make_set(2, "alpha", "B", "m", "", 0, vec![diff("b-low", 2.0, 0.0, 0.0, None), diff("b-mid", 3.0, 0.0, 0.0, None)]),
+            make_set(3, "mid", "C", "m", "", 0, vec![diff("c-mid", 2.0, 0.0, 0.0, None)]),
+        ];
+        let mut c = test_carousel(sets);
+        c.filter(criteria(SortMode::Difficulty, GroupMode::None));
+        assert!(!c.beatmaps_grouped_together());
+        // the three 2.0 difficulties fall back to Title: alpha, mid, zeta
+        assert_eq!(c.entries, [(1, 0), (2, 0), (0, 0), (1, 1), (0, 1)]);
+        assert_eq!(c.apply_star_ratings(&[(0, 0, 4.5)]), 1);
+        c.filter(criteria(SortMode::Difficulty, GroupMode::None));
+        assert_eq!(c.entries, [(1, 0), (2, 0), (1, 1), (0, 0), (0, 1)]);
+        assert_eq!(c.apply_star_ratings(&[(0, 0, 2.0)]), 1);
+        c.filter(criteria(SortMode::Difficulty, GroupMode::None));
+        assert_eq!(c.entries, [(1, 0), (2, 0), (0, 0), (1, 1), (0, 1)], "back to the Title fallback");
+    }
+
+    fn group_headers(c: &Carousel) -> Vec<(String, u32)> {
+        c.items
+            .iter()
+            .filter_map(|i| if let Model::Group(g) = i.model { Some((c.group_def(g).title.clone(), i.nested)) } else { None })
+            .collect()
+    }
+
+    /// `Difficulty` groups follow the stars (sets split across groups, flat); a `Bpm` group does not move, though the within-set
+    /// order behind it does.
+    #[test]
+    fn difficulty_groups_follow_the_stars_but_bpm_groups_do_not() {
+        let library = || {
+            vec![
+                make_set(1, "aaa", "A", "m", "", 0, vec![diff("a1", 1.5, 100.0, 0.0, None), diff("a2", 5.5, 200.0, 0.0, None)]),
+                make_set(2, "bbb", "B", "m", "", 0, vec![diff("b1", 2.5, 100.0, 0.0, None)]),
+            ]
+        };
+        let mut c = test_carousel(library());
+        c.filter(criteria(SortMode::Title, GroupMode::Difficulty));
+        assert_eq!(group_headers(&c), [("1 star".into(), 1), ("2 stars".into(), 1), ("5 stars".into(), 1)]);
+        assert_eq!(c.entries, [(0, 0), (1, 0), (0, 1)]);
+        assert_eq!(c.apply_star_ratings(&[(0, 1, 2.9), (0, 0, 6.1)]), 2);
+        c.filter(criteria(SortMode::Title, GroupMode::Difficulty));
+        assert_eq!(group_headers(&c), [("2 stars".into(), 2), ("6 stars".into(), 1)]);
+        assert_eq!(c.entries, [(0, 1), (1, 0), (0, 0)], "within the 2-star group the Title order is kept");
+
+        let mut c = test_carousel(library());
+        c.filter(criteria(SortMode::Title, GroupMode::Bpm));
+        let headers = group_headers(&c);
+        assert_eq!(headers, [("100 - 110 BPM".into(), 2), ("200 - 210 BPM".into(), 1)]);
+        let entries = c.entries.clone();
+        c.apply_star_ratings(&[(0, 1, 2.9), (0, 0, 6.1)]);
+        c.filter(criteria(SortMode::Title, GroupMode::Bpm));
+        assert_eq!(group_headers(&c), headers);
+        assert_eq!(c.entries, entries);
+    }
+
+    /// Star ranges match the new stars at the next filter even though the sort order was kept, for both star ranges;
+    /// a name search is unaffected either way.
+    #[test]
+    fn star_filters_see_the_new_stars_without_a_resort() {
+        let library = || {
+            vec![
+                make_set(1, "aaa", "A", "m", "", 0, vec![diff("Low", 1.0, 0.0, 0.0, None), diff("High", 5.5, 0.0, 0.0, None)]),
+                make_set(2, "bbb", "B", "m", "", 0, vec![diff("Mid", 3.0, 0.0, 0.0, None)]),
+            ]
+        };
+        let mut by_stars = FilterCriteria::new();
+        by_stars.apply_queries("stars>4");
+        let mut by_user_stars = FilterCriteria::new();
+        by_user_stars.user_star_difficulty = OptionalRange { min: Some(4.0), ..Default::default() };
+        for crit in [by_stars, by_user_stars] {
+            let mut c = test_carousel(library());
+            c.filter(crit.clone());
+            assert_eq!(c.entries, [(0, 1)]);
+            assert_eq!(c.apply_star_ratings(&[(0, 0, 6.0), (0, 1, 2.0)]), 2);
+            c.filter(crit);
+            assert_eq!(c.entries, [(0, 0)]);
+            assert_eq!(c.matched_beatmaps, 1);
+        }
+        let mut c = test_carousel(library());
+        let mut crit = FilterCriteria::new();
+        crit.apply_queries("high");
+        c.filter(crit.clone());
+        assert_eq!(c.entries, [(0, 1)]);
+        c.apply_star_ratings(&[(0, 1, 0.5)]);
+        c.filter(crit);
+        assert_eq!(c.entries, [(0, 1)], "still found by name");
+    }
+
+    #[test]
+    fn unchanged_star_batches_leave_the_order_alone() {
+        let mut c = test_carousel(star_test_library());
+        c.filter(criteria(SortMode::Title, GroupMode::None));
+        let before = snapshot(&c);
+        assert_eq!(c.apply_star_ratings(&[]), 0);
+        assert_eq!(c.apply_star_ratings(&[(0, 0, 4.0), (2, 0, 3.0)]), 0);
+        c.filter(criteria(SortMode::Title, GroupMode::None));
+        assert_eq!(snapshot(&c), before);
+    }
+
+    /// Measurement (ignored, no wall-clock assertion): 82,000 difficulties under the Title sort, batches of 256 changed sets,
+    /// with the old unconditional full resort forced on a second carousel for comparison
+    /// (`cargo test -p osu-lazer --lib measure_apply_star_ratings -- --ignored --nocapture`).
+    /// Each timed pass still includes the per-filter scan and item rebuild; only the global sort is skipped.
+    #[test]
+    #[ignore = "measurement: prints timings, run by hand"]
+    fn measure_apply_star_ratings_title_82k_batches_of_256() {
+        let sets = synthetic_library(20_500, 4);
+        assert_eq!(sets.iter().map(|s| s.difficulties.len()).sum::<usize>(), 82_000);
+        let crit = FilterCriteria::new();
+        let batches = 16usize;
+        let updates = |c: &Carousel, batch: usize| -> Vec<(u32, u16, f64)> {
+            (0..256)
+                .map(|i| {
+                    let s = ((batch * 256 + i * 7919) % 20_500) as u32;
+                    let d = (i % 4) as u16;
+                    let stars = c.sets[s as usize].difficulties[d as usize].star_rating + if i % 2 == 0 { 0.37 } else { -0.91 };
+                    (s, d, stars)
+                })
+                .collect()
+        };
+        let run = |sets: Vec<SetInfo>, force_full_resort: bool| {
+            let mut c = test_carousel(sets);
+            c.filter(crit.clone());
+            assert_eq!(c.matched_beatmaps, 82_000);
+            let start = std::time::Instant::now();
+            for batch in 0..batches {
+                let updates = updates(&c, batch);
+                assert_eq!(c.apply_star_ratings(&updates), 256);
+                if force_full_resort {
+                    c.sorted_for = None;
+                    c.group_keys_for = None;
+                }
+                c.filter(crit.clone());
+                assert_eq!(c.matched_beatmaps, 82_000);
+                std::hint::black_box(c.matched_beatmaps);
+            }
+            start.elapsed()
+        };
+        let kept = run(sets.clone(), false);
+        let full = run(sets, true);
+        eprintln!(
+            "82,000 difficulties, Title sort, {batches} batches of 256: kept orders {kept:?} total ({:?}/batch), forced full resort {full:?} total ({:?}/batch)",
+            kept / batches as u32,
+            full / batches as u32
+        );
     }
 }
