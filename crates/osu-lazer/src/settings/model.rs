@@ -359,8 +359,7 @@ pub const NUMS: &[NumSpec] = &[
     num_spec("hold_delay", 200.0, 0.0, 500.0, 50.0, false, true),
     // DrawableHitObject.CalculateSamplePlaybackBalance
     num_spec("positional", 0.2, 0.0, 1.0, 0.01, true, true),
-    // the play's picture is not blurred
-    num_spec("blur", 0.0, 0.0, 1.0, 0.01, false, false),
+    num_spec("blur", 0.0, 0.0, 1.0, 0.01, false, true),
     num_spec("combo_norm", 0.2, 0.0, 1.0, 0.01, true, true),
     // lazer: MouseHandler.cs MouseHandler.Sensitivity
     num_spec("sensitivity", 1.0, 0.1, 10.0, 0.01, false, true),

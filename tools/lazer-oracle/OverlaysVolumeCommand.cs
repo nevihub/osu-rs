@@ -44,7 +44,7 @@ namespace LazerOracle
 
         public static void Run(string mode, string outPath)
         {
-            if (mode is not ("volume" or "wheel" or "gameplay-wheel" or "gameplay-clicks" or "audio-gains" or "menu-voice" or "tooltip"))
+            if (mode is not ("volume" or "wheel" or "gameplay-wheel" or "gameplay-clicks" or "gameplay-blur" or "audio-gains" or "menu-voice" or "tooltip"))
                 throw new ArgumentException($"overlays: unknown mode {mode}.");
 
             UiTreeCommand.SeedFrameworkRng(20261204);
@@ -217,6 +217,9 @@ namespace LazerOracle
                     case "audio-gains":
                         buildGains();
                         break;
+                    case "gameplay-blur":
+                        buildGameplayBlur();
+                        break;
                     case "gameplay-clicks":
                         buildGameplayClicks();
                         break;
@@ -371,6 +374,12 @@ namespace LazerOracle
                 if (mode == "audio-gains")
                 {
                     captureGains();
+                    return;
+                }
+
+                if (mode == "gameplay-blur")
+                {
+                    captureGameplayBlur();
                     return;
                 }
 

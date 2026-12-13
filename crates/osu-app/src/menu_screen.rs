@@ -513,6 +513,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         let offset = crate::offsets::beatmap_offset(&md5, &lazer_offsets, &self.offset_store);
         let values = osu_lazer::player_loader::LoaderSettings {
             dim: f64::from(settings.dim),
+            blur: f64::from(settings.blur),
             hitsound_volume: f64::from(settings.hitsound),
             disable_clicks: settings.disable_mouse_buttons,
             beatmap_colours: settings.beatmap_colours,
@@ -853,6 +854,9 @@ impl<'r, 's> MenuApp<'r, 's> {
             // lazer: PlayerLoader's `volumeAdjustment` on the track and its `lowPassFilter` / `highPassFilter` on the track mixer
             LoaderAction::TrackVolume { value, duration, easing } => crate::track_fx::loader_volume(value, duration, easing),
             LoaderAction::TrackFilter(request) => crate::track_fx::loader_filter(request),
+            LoaderAction::Blur(v) => {
+                crate::settings::update_live(|s| s.blur = v as f32);
+            }
             LoaderAction::Dim(v) => {
                 crate::settings::update_live(|s| s.dim = v as f32);
                 if let Some(run) = self.flow.loader.as_mut() {

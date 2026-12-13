@@ -213,6 +213,8 @@ pub struct Settings {
     pub cursor_size: f32,
     /// How dark the map's picture is behind the playfield: 1.0 is black (lazer: `DimLevel`).
     pub dim: f32,
+    /// lazer: OsuSetting.BlurLevel, independent of the song select check box.
+    pub blur: f32,
     pub frame_limit: FrameLimit,
     pub key_left: KeyBinding,
     pub key_right: KeyBinding,
@@ -399,6 +401,7 @@ impl Default for Settings {
             skin: None,
             cursor_size: 1.0,
             dim: 1.0,
+            blur: 0.0,
             frame_limit: FrameLimit::Fps(1000), // user decision 2026-12-07 (lazer: 2x refresh)
             key_left: KeyBinding { scan: 0x2C, label: "Z".into() },
             key_right: KeyBinding { scan: 0x2D, label: "X".into() },
@@ -522,6 +525,7 @@ impl Settings {
             "skin": self.skin,
             "cursor_size": self.cursor_size,
             "background_dim": self.dim,
+            "background_blur": self.blur,
             "frame_limit": self.frame_limit.to_json(),
             "key_left": { "scan": self.key_left.scan, "label": self.key_left.label },
             "key_right": { "scan": self.key_right.scan, "label": self.key_right.label },
@@ -616,6 +620,7 @@ impl Settings {
     /// Settings from JSON; a missing or unusable value keeps `base`'s.
     pub fn from_json(v: &Value, base: &Settings) -> Settings {
         let mut s = base.clone();
+        let flag = |k: &str| v.get(k).and_then(Value::as_bool);
         let f = |k: &str| v.get(k).and_then(Value::as_f64);
         if let Some(x) = f("offset_ms") {
             s.offset_ms = clamp(x, -500.0, 500.0);
@@ -645,6 +650,9 @@ impl Settings {
         if let Some(x) = f("background_dim") {
             s.dim = clamp(x, 0.0, 1.0) as f32;
         }
+        if let Some(x) = f("background_blur") {
+            s.blur = clamp(x, 0.0, 1.0) as f32;
+        }
         if let Some(l) = v.get("frame_limit").and_then(FrameLimit::from_json) {
             s.frame_limit = l;
         }
@@ -660,54 +668,34 @@ impl Settings {
         if let Some(k) = key("key_right") {
             s.key_right = k;
         }
-        if let Some(b) = v.get("exclusive_audio").and_then(Value::as_bool) {
-            s.exclusive_audio = b;
-        }
+        s.exclusive_audio = flag("exclusive_audio").unwrap_or(s.exclusive_audio);
         if let Some(d) = v.get("output_device").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             s.output_device = Some(d.to_string());
         }
         if let Some(l) = v.get("language").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             s.language = l.to_string();
         }
-        if let Some(b) = v.get("raw_input").and_then(Value::as_bool) {
-            s.raw_input = b;
-        }
-        if let Some(b) = v.get("gameplay_disable_windows_key").and_then(Value::as_bool) {
-            s.disable_win_key = b;
-        }
+        s.raw_input = flag("raw_input").unwrap_or(s.raw_input);
+        s.disable_win_key = flag("gameplay_disable_windows_key").unwrap_or(s.disable_win_key);
         if let Some(m) = v.get("confine_mouse_mode").and_then(Value::as_str) {
             s.confine_mouse = ["never", "duringgameplay", "always"].iter().position(|n| m.eq_ignore_ascii_case(n)).unwrap_or(usize::from(s.confine_mouse)) as u8;
         }
         if let Some(x) = f("cursor_sensitivity") {
             s.sensitivity = clamp(x, 0.1, 10.0);
         }
-        if let Some(b) = v.get("mouse_disable_buttons").and_then(Value::as_bool) {
-            s.disable_mouse_buttons = b;
-        }
-        if let Some(b) = v.get("auto_cursor_size").and_then(Value::as_bool) {
-            s.auto_cursor_size = b;
-        }
-        if let Some(b) = v.get("hit_lighting").and_then(Value::as_bool) {
-            s.hit_lighting = b;
-        }
-        if let Some(b) = v.get("lighten_during_breaks").and_then(Value::as_bool) {
-            s.lighten_during_breaks = b;
-        }
+        s.disable_mouse_buttons = flag("mouse_disable_buttons").unwrap_or(s.disable_mouse_buttons);
+        s.auto_cursor_size = flag("auto_cursor_size").unwrap_or(s.auto_cursor_size);
+        s.hit_lighting = flag("hit_lighting").unwrap_or(s.hit_lighting);
+        s.lighten_during_breaks = flag("lighten_during_breaks").unwrap_or(s.lighten_during_breaks);
         if let Some(m) = v.get("presentation").and_then(Value::as_str).and_then(Presentation::from_name) {
             s.presentation = m;
         }
         if let Some(m) = v.get("controls").and_then(Value::as_str).and_then(Controls::from_name) {
             s.controls = m;
         }
-        if let Some(b) = v.get("stable_rules").and_then(Value::as_bool) {
-            s.stable_rules = b;
-        }
-        if let Some(b) = v.get("show_player_loader").and_then(Value::as_bool) {
-            s.show_loader = b;
-        }
-        if let Some(b) = v.get("fast_mode").and_then(Value::as_bool) {
-            s.fast_mode = b;
-        }
+        s.stable_rules = flag("stable_rules").unwrap_or(s.stable_rules);
+        s.show_loader = flag("show_player_loader").unwrap_or(s.show_loader);
+        s.fast_mode = flag("fast_mode").unwrap_or(s.fast_mode);
         if let Some(x) = f("menu_cursor_size") {
             s.menu_cursor_size = clamp(x, 0.5, 2.0) as f32;
         }
@@ -732,52 +720,27 @@ impl Settings {
         if let Some(x) = f("scaling_background_dim") {
             s.scaling_dim = clamp(x, 0.5, 1.0) as f32;
         }
-        if let Some(b) = v.get("always_show_hold_for_menu_button").and_then(Value::as_bool) {
-            s.show_hold_button = b;
-        }
-        if let Some(b) = v.get("key_overlay").and_then(Value::as_bool) {
-            s.key_overlay = b;
-        }
-        if let Some(b) = v.get("replay_settings_overlay").and_then(Value::as_bool) {
-            s.replay_overlay = b;
-        }
+        s.show_hold_button = flag("always_show_hold_for_menu_button").unwrap_or(s.show_hold_button);
+        s.key_overlay = flag("key_overlay").unwrap_or(s.key_overlay);
+        s.replay_overlay = flag("replay_settings_overlay").unwrap_or(s.replay_overlay);
         if let Some(x) = f("ui_hold_activation_delay") {
             s.hold_delay = clamp(x, 0.0, 500.0);
         }
-        let flag = |k: &str| v.get(k).and_then(Value::as_bool);
-        if let Some(b) = flag("menu_voice") {
-            s.menu_voice = b;
-        }
-        if let Some(b) = flag("gameplay_leaderboard") {
-            s.gameplay_leaderboard = b;
-        }
-        if let Some(b) = flag("menu_music") {
-            s.menu_music = b;
-        }
-        if let Some(b) = flag("star_fountains") {
-            s.star_fountains = b;
-        }
-        if let Some(b) = flag("show_unicode") {
-            s.show_unicode = b;
-        }
-        if let Some(b) = flag("prefer_24_hour_time") {
-            s.prefer_24_hour = b;
-        }
+        s.menu_voice = flag("menu_voice").unwrap_or(s.menu_voice);
+        s.gameplay_leaderboard = flag("gameplay_leaderboard").unwrap_or(s.gameplay_leaderboard);
+        s.menu_music = flag("menu_music").unwrap_or(s.menu_music);
+        s.star_fountains = flag("star_fountains").unwrap_or(s.star_fountains);
+        s.show_unicode = flag("show_unicode").unwrap_or(s.show_unicode);
+        s.prefer_24_hour = flag("prefer_24_hour_time").unwrap_or(s.prefer_24_hour);
         if let Some(m) = v.get("toolbar_clock_display_mode").and_then(Value::as_str).and_then(osu_lazer::toolbar::ClockDisplayMode::from_name) {
             s.clock_mode = m.name().to_string();
         }
-        if let Some(b) = flag("online_downloads") {
-            s.online_downloads = b;
-        }
+        s.online_downloads = flag("online_downloads").unwrap_or(s.online_downloads);
         if let Some(u) = v.get("mirror_url").and_then(Value::as_str).map(str::trim).filter(|u| !u.is_empty()) {
             s.mirror_url = u.to_string();
         }
-        if let Some(b) = flag("song_select_background_blur") {
-            s.song_select_blur = b;
-        }
-        if let Some(b) = flag("show_converted_beatmaps") {
-            s.show_converted_beatmaps = b;
-        }
+        s.song_select_blur = flag("song_select_background_blur").unwrap_or(s.song_select_blur);
+        s.show_converted_beatmaps = flag("show_converted_beatmaps").unwrap_or(s.show_converted_beatmaps);
         if let Some(c) = v.get("song_select_collection_filter").and_then(Value::as_str) {
             s.song_select_collection_filter = c.to_string();
         }
@@ -793,51 +756,21 @@ impl Settings {
         if let Some(m) = v.get("song_select_group_mode").and_then(Value::as_u64) {
             s.song_select_group_mode = m.min(16) as u8;
         }
-        if let Some(b) = flag("mod_select_hotkeys_classic") {
-            s.mod_hotkeys_classic = b;
-        }
-        if let Some(b) = flag("mod_select_text_search_starts_active") {
-            s.mod_search_active = b;
-        }
-        if let Some(b) = flag("random_select_true_random") {
-            s.true_random = b;
-        }
-        if let Some(b) = flag("beatmap_colours") {
-            s.beatmap_colours = b;
-        }
-        if let Some(b) = flag("beatmap_skins") {
-            s.beatmap_skins = b;
-        }
-        if let Some(b) = flag("always_require_holding_for_pause") {
-            s.require_hold = b;
-        }
-        if let Some(b) = flag("mouse_disable_wheel") {
-            s.mouse_disable_wheel = b;
-        }
-        if let Some(b) = flag("cursor_rotation") {
-            s.cursor_rotation = b;
-        }
-        if let Some(b) = flag("fade_playfield_when_health_low") {
-            s.fade_playfield = b;
-        }
-        if let Some(b) = flag("snaking_in_sliders") {
-            s.snaking_in = b;
-        }
-        if let Some(b) = flag("snaking_out_sliders") {
-            s.snaking_out = b;
-        }
-        if let Some(b) = flag("hit_animations") {
-            s.hit_animations = b;
-        }
-        if let Some(b) = flag("show_cursor_trail") {
-            s.cursor_trail = b;
-        }
-        if let Some(b) = flag("show_cursor_ripples") {
-            s.cursor_ripples = b;
-        }
-        if let Some(b) = flag("increase_first_object_visibility") {
-            s.first_object_vis = b;
-        }
+        s.mod_hotkeys_classic = flag("mod_select_hotkeys_classic").unwrap_or(s.mod_hotkeys_classic);
+        s.mod_search_active = flag("mod_select_text_search_starts_active").unwrap_or(s.mod_search_active);
+        s.true_random = flag("random_select_true_random").unwrap_or(s.true_random);
+        s.beatmap_colours = flag("beatmap_colours").unwrap_or(s.beatmap_colours);
+        s.beatmap_skins = flag("beatmap_skins").unwrap_or(s.beatmap_skins);
+        s.require_hold = flag("always_require_holding_for_pause").unwrap_or(s.require_hold);
+        s.mouse_disable_wheel = flag("mouse_disable_wheel").unwrap_or(s.mouse_disable_wheel);
+        s.cursor_rotation = flag("cursor_rotation").unwrap_or(s.cursor_rotation);
+        s.fade_playfield = flag("fade_playfield_when_health_low").unwrap_or(s.fade_playfield);
+        s.snaking_in = flag("snaking_in_sliders").unwrap_or(s.snaking_in);
+        s.snaking_out = flag("snaking_out_sliders").unwrap_or(s.snaking_out);
+        s.hit_animations = flag("hit_animations").unwrap_or(s.hit_animations);
+        s.cursor_trail = flag("show_cursor_trail").unwrap_or(s.cursor_trail);
+        s.cursor_ripples = flag("show_cursor_ripples").unwrap_or(s.cursor_ripples);
+        s.first_object_vis = flag("increase_first_object_visibility").unwrap_or(s.first_object_vis);
         if let Some(n) = v.get("combo_colour_normalisation").and_then(Value::as_f64) {
             s.combo_norm = (n as f32).clamp(0.0, 1.0);
         }
@@ -862,18 +795,10 @@ impl Settings {
         if let Some(m) = v.get("display_mode").and_then(Value::as_str).and_then(DisplayMode::from_name) {
             s.display = m;
         }
-        if let Some(b) = flag("check_for_updates") {
-            s.check_updates = b;
-        }
-        if let Some(b) = flag("startup_tips") {
-            s.startup_tips = b;
-        }
-        if let Some(b) = flag("fullscreen_tip_seen") {
-            s.fullscreen_tip_seen = b;
-        }
-        if let Some(b) = flag("skin_browser") {
-            s.skin_browser = b;
-        }
+        s.check_updates = flag("check_for_updates").unwrap_or(s.check_updates);
+        s.startup_tips = flag("startup_tips").unwrap_or(s.startup_tips);
+        s.fullscreen_tip_seen = flag("fullscreen_tip_seen").unwrap_or(s.fullscreen_tip_seen);
+        s.skin_browser = flag("skin_browser").unwrap_or(s.skin_browser);
         if let Some(r) = v.get("release_stream").and_then(Value::as_str) {
             s.release_beta = !r.eq_ignore_ascii_case("release");
         }
@@ -881,9 +806,7 @@ impl Settings {
             let r = v.get(key).and_then(Value::as_str)?;
             names.iter().position(|n| n.eq_ignore_ascii_case(r)).map(|i| i as u8)
         };
-        if let Some(b) = flag("screenshot_cursor") {
-            s.screenshot_cursor = b;
-        }
+        s.screenshot_cursor = flag("screenshot_cursor").unwrap_or(s.screenshot_cursor);
         if let Some(i) = pick("screenshot_format", &["Jpg", "Png"]) {
             s.screenshot_png = i == 1;
         }
@@ -902,12 +825,8 @@ impl Settings {
         if let Some(i) = pick("seasonal_background_mode", &["Always", "Sometimes", "Never"]) {
             s.seasonal = i;
         }
-        if let Some(b) = flag("show_fps") {
-            s.show_fps = b;
-        }
-        if let Some(b) = flag("use_hardware_acceleration") {
-            s.hw_video = b;
-        }
+        s.show_fps = flag("show_fps").unwrap_or(s.show_fps);
+        s.hw_video = flag("use_hardware_acceleration").unwrap_or(s.hw_video);
         let size2 = |k: &str| -> Option<[u32; 2]> {
             let a = v.get(k)?.as_array()?;
             if a.len() != 2 {
@@ -1007,6 +926,9 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     }
     if let Some(x) = num(&game, "DimLevel") {
         s.dim = clamp(x, 0.0, 1.0) as f32;
+    }
+    if let Some(x) = num(&game, "BlurLevel").filter(|x| x.is_finite()) {
+        s.blur = clamp(x, 0.0, 1.0) as f32;
     }
     if let Some(v) = ini_value(&game, "HitLighting") {
         s.hit_lighting = v.eq_ignore_ascii_case("true");
@@ -1235,6 +1157,7 @@ static SCAN_RIGHT: AtomicU16 = AtomicU16::new(0x2D);
 static HIT_KEYS_REBOUND: AtomicBool = AtomicBool::new(false);
 /// The background dim as f32 bits (1.0): read every frame by the play's scene, so it is lock-free.
 static DIM: AtomicU32 = AtomicU32::new(0x3F80_0000);
+static BLUR: AtomicU32 = AtomicU32::new(0);
 
 /// `lighten_during_breaks` as an atomic: read every frame.
 static LIGHTEN: AtomicBool = AtomicBool::new(true);
@@ -1306,6 +1229,7 @@ fn publish(s: &Settings) {
         HIT_KEYS_REBOUND.store(true, Ordering::Relaxed);
     }
     DIM.store(s.dim.to_bits(), Ordering::Relaxed);
+    BLUR.store(s.blur.to_bits(), Ordering::Relaxed);
     LIGHTEN.store(s.lighten_during_breaks, Ordering::Relaxed);
     PRESENTATION.store(s.presentation.bits(), Ordering::Relaxed);
     CONTROLS.store(s.controls.bits(), Ordering::Relaxed);
@@ -1458,6 +1382,11 @@ pub fn update_live(f: impl FnOnce(&mut Settings)) -> Settings {
 pub fn dim() -> f32 {
     let _ = cell();
     f32::from_bits(DIM.load(Ordering::Relaxed))
+}
+
+pub fn blur() -> f32 {
+    let _ = cell();
+    f32::from_bits(BLUR.load(Ordering::Relaxed))
 }
 
 /// Whether the background is lightened in breaks (lazer: `LightenDuringBreaks`).

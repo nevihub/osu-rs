@@ -43,6 +43,12 @@ pub const RESULTS_BLUR: f32 = 10.0;
 /// lazer: UserDimContainer `BACKGROUND_FADE_DURATION`, the duration of `BlurTo` in `DimmableBackground.UpdateVisuals`
 pub const BLUR_FADE_MS: f64 = 800.0;
 
+/// lazer: BackgroundScreenBeatmap.cs DimmableBackground.blurTarget.
+/// Add both amounts before downscaling so the picture is filtered just once.
+pub fn blur_target(screen: f32, user_level: f32, ignore_user_settings: bool) -> f32 {
+    if ignore_user_settings { screen } else { screen + user_level * 25.0 }
+}
+
 /// lazer: Background.calculateBlurDownscale: the factor the frame buffer of a picture blurred by `sigma` is scaled down by, to cut
 /// the cost of the blur: a log curve through {1, 1}, {4, 0.75}, {16, 0.5}, {32, 0.25}, in steps of 0.2 (`MathF.Round(.., AwayFromZero)`).
 pub fn calculate_blur_downscale(sigma: f32) -> f32 {

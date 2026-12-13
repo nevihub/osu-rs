@@ -556,6 +556,7 @@ impl App {
             r.seek_to(t);
         }
         self.prewarm = Some(start_prewarm(&pf, &self.args));
+        pf.background = self.pf.background.take();
         self.pf = pf;
         self.mod_list = hud_mod_list(self.args.auto, &mods, &self.args.extras);
         self.mods = mods;

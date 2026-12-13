@@ -306,6 +306,84 @@ struct Picture {
     size: [u32; 2],
 }
 
+impl Picture {
+    /// lazer: Background.cs Background.BlurTo and Sprite.FillMode.Fill. Tint
+    /// the cached result so the dim and fade do not invalidate the blur.
+    fn draw(&self, scene: &mut Scene, [w, h]: [f32; 2], colour: [f32; 4], sigma: f32, buffer_id: u64) {
+        let (scale, fb_sigma) = background::frame_buffer_blur(sigma);
+        let radius = osu_ui::tree::blur_kernel_size(fb_sigma);
+        let rect = Corners { tl: [0.0, 0.0], tr: [w, 0.0], bl: [0.0, h], br: [w, h] };
+        let [pw, ph] = self.size.map(|v| v as f32);
+        // `FillMode.Fill`: the picture covers the window, cut at the sides that overflow
+        let k = (w / pw).max(h / ph);
+        let (vis_w, vis_h) = (w / k, h / k);
+        let buffered = radius > 0;
+        // inside the container the picture is drawn plain; the container's colour (the fade and the dim) is applied when it is drawn
+        let mut q = UiQuad::new(UiTexture::Picture(self.id), rect, Corners::splat(if buffered { [1.0; 4] } else { colour }));
+        q.texture_rect = Some([(pw - vis_w) / 2.0 / pw, (ph - vis_h) / 2.0 / ph, vis_w / pw, vis_h / ph]);
+        q.blend = Blend::Alpha;
+        if buffered {
+            // lazer: Background.BlurTo's `BufferedContainer(cachedFrameBuffer: true)`, `FrameBufferScale = blurScale`,
+            // `BlurSigma = sigma * blurScale`
+            scene.buffered_begin(&BufferedBegin {
+                id: buffer_id,
+                rect: [0.0, 0.0, w, h],
+                background: [0.0; 4],
+                frame_buffer_scale: [scale; 2],
+                blur_sigma: [fb_sigma; 2],
+                blur_radius: [radius; 2],
+                blur_rotation: 0.0,
+                grayscale: 0.0,
+                draw_original: false,
+                effect_in_front: false,
+                colour: Corners::splat(colour),
+                blend: Blend::Alpha,
+                effect_colour: Corners::splat(colour),
+                effect_blend: Blend::Alpha,
+                cached: true,
+            });
+            scene.ui_quad(&q);
+            scene.buffered_end();
+        } else {
+            scene.ui_quad(&q);
+        }
+    }
+}
+
+/// The player uses the same GPU filter as song select. Its picture survives
+/// practice restarts and is returned to the renderer when the play detaches.
+pub(crate) struct PlayBackground {
+    picture: Picture,
+    blur: BlurAnimation,
+    last: std::time::Instant,
+}
+
+impl PlayBackground {
+    pub(crate) fn upload(host: &mut Renderer, bytes: &[u8], size: [u32; 2], initial: f32) -> Option<Self> {
+        let id = host.create_picture(bytes, size[0], size[1])?;
+        let mut blur = BlurAnimation::default();
+        blur.set_target(initial);
+        Some(Self { picture: Picture { id, size }, blur, last: std::time::Instant::now() })
+    }
+
+    pub(crate) fn release(self, host: &mut Renderer) {
+        host.remove_picture(self.picture.id);
+    }
+
+    // lazer: BackgroundScreenBeatmap.DimmableBackground.UpdateVisuals
+    // The background is on the screen clock. Pausing, seeking or changing the
+    // track rate must not stop, restart or accelerate a settings transition.
+    pub(crate) fn draw(&mut self, scene: &mut Scene, window: [f32; 2], bright: f32, user_blur: f32, cinema: bool) {
+        const PLAY_BUFFER_ID: u64 = 0x4247_504c_4159_0000;
+        let now = std::time::Instant::now();
+        self.blur.advance((now - self.last).as_secs_f64() * 1000.0);
+        self.last = now;
+        self.blur.set_target(background::blur_target(0.0, user_blur, cinema));
+        let sigma = if cinema { 0.0 } else { self.blur.value() };
+        self.picture.draw(scene, window, [bright, bright, bright, 1.0], sigma, PLAY_BUFFER_ID);
+    }
+}
+
 /// The picture behind the screen (lazer: `BackgroundScreenBeatmap` and its `Background`): read and decoded on a worker thread, kept in
 /// renderer pictures at the size of the file, and drawn at the window's size with `FillMode.Fill`; blurred, it is drawn
 /// through the `BufferedContainer` lazer puts it in (`Background.BlurTo`): a frame buffer scaled down by `calculateBlurDownscale` and
@@ -462,46 +540,9 @@ impl Background {
         scene.set_window_space(true);
         scene.rect([0.0, 0.0], [w, h], [0.0, 0.0, 0.0, 1.0]);
         let sigma = self.blur.value();
-        let (scale, fb_sigma) = background::frame_buffer_blur(sigma);
-        let radius = osu_ui::tree::blur_kernel_size(fb_sigma);
-        let rect = Corners { tl: [0.0, 0.0], tr: [w, 0.0], bl: [0.0, h], br: [w, h] };
         for (slot, alpha) in self.fade.layers() {
             let Some(pic) = &self.slots[slot] else { continue };
-            let [pw, ph] = pic.size.map(|v| v as f32);
-            // `FillMode.Fill`: the picture covers the window, cut at the sides that overflow
-            let k = (w / pw).max(h / ph);
-            let (vis_w, vis_h) = (w / k, h / k);
-            let colour = [b, b, b, alpha];
-            let buffered = radius > 0;
-            // inside the container the picture is drawn plain; the container's colour (the fade and the dim) is applied when it is drawn
-            let mut q = UiQuad::new(UiTexture::Picture(pic.id), rect, Corners::splat(if buffered { [1.0; 4] } else { colour }));
-            q.texture_rect = Some([(pw - vis_w) / 2.0 / pw, (ph - vis_h) / 2.0 / ph, vis_w / pw, vis_h / ph]);
-            q.blend = Blend::Alpha;
-            if buffered {
-                // lazer: Background.BlurTo's `BufferedContainer(cachedFrameBuffer: true)`, `FrameBufferScale = blurScale`,
-                // `BlurSigma = sigma * blurScale`
-                scene.buffered_begin(&BufferedBegin {
-                    id: self.buffer_id + slot as u64,
-                    rect: [0.0, 0.0, w, h],
-                    background: [0.0; 4],
-                    frame_buffer_scale: [scale; 2],
-                    blur_sigma: [fb_sigma; 2],
-                    blur_radius: [radius; 2],
-                    blur_rotation: 0.0,
-                    grayscale: 0.0,
-                    draw_original: false,
-                    effect_in_front: false,
-                    colour: Corners::splat(colour),
-                    blend: Blend::Alpha,
-                    effect_colour: Corners::splat(colour),
-                    effect_blend: Blend::Alpha,
-                    cached: true,
-                });
-                scene.ui_quad(&q);
-                scene.buffered_end();
-            } else {
-                scene.ui_quad(&q);
-            }
+            pic.draw(scene, [w, h], [b, b, b, alpha], sigma, self.buffer_id + slot as u64);
         }
     }
 }
@@ -1648,6 +1689,30 @@ mod tests {
         // the blur does not make the picture brighter or darker overall (within the border it smears into)
         let mean = |img: &image::RgbaImage| img.pixels().map(|p| u64::from(p.0[0])).sum::<u64>() as f64 / (320.0 * 180.0);
         assert!((mean(&blurred) - mean(&sharp)).abs() < 6.0, "mean {} vs {}", mean(&blurred), mean(&sharp));
+
+        // The player and song select share the same filter. At 80% user blur
+        // the picture must match song select, including cropping and dim.
+        let mut play = PlayBackground::upload(&mut r, &rgba, [pw, ph], 20.0).unwrap();
+        let mut scene = Scene::new();
+        let mut draw = |r: &mut Renderer, brightness, cinema| {
+            scene.clear();
+            scene.set_window_space(true);
+            play.draw(&mut scene, [320.0, 180.0], brightness, 0.8, cinema);
+            let stats = r.render(&scene).unwrap();
+            (r.read_pixels().unwrap(), stats)
+        };
+        let (filtered, stats) = draw(&mut r, 0.9, false);
+        assert_eq!(filtered, blurred);
+        assert_eq!(stats.fb_redraws, 1);
+        let (dimmed, stats) = draw(&mut r, 0.45, false);
+        assert_eq!((stats.fb_redraws, stats.fb_reused), (0, 1));
+        assert!(mean(&dimmed) < mean(&filtered));
+        let (unfiltered, stats) = draw(&mut r, 0.9, true);
+        assert_eq!(unfiltered, sharp);
+        assert_eq!(stats.fb_redraws, 0);
+        let picture = play.picture.id;
+        play.release(&mut r);
+        assert!(r.picture_size(picture).is_none());
     }
 
     /// The picture behind the screens against lazer's own `Background` (oracle `ui-tree background` with `BlurTo(sigma)` on a 1000 x 700

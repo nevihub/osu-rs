@@ -32,8 +32,6 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     ("OracleUiMainMenu", &[0]),
     // show converted beatmaps
     ("OracleUiSongSelect", &[0]),
-    // gameplay background blur
-    ("OracleGameplayBackground", &[1]),
     // storyboard / video
     ("OracleGameplayBeatmap", &[3]),
     // health when you can't fail (the HUD visibility mode, key overlay, leaderboard and replay settings overlay are wired now)

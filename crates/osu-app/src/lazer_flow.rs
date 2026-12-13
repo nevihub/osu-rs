@@ -235,6 +235,8 @@ pub enum LoaderAction {
     OpenGlobalOffset,
     /// `OsuSetting.DimLevel`
     Dim(f64),
+    /// `OsuSetting.BlurLevel`
+    Blur(f64),
     /// `OsuSetting.HitsoundVolume`
     HitsoundVolume(f64),
     /// `OsuSetting.MouseDisableButtons`
@@ -349,9 +351,9 @@ impl LoaderRun {
         self.user_dim = dim;
     }
 
-    /// The blur of the picture behind the screen now (`PlayerLoader.BACKGROUND_BLUR`, none while the visual settings are hovered).
+    /// lazer: PlayerLoader.Update previews the user's blur while hovering VisualSettings or on a quick restart.
     pub fn blur(&self) -> f32 {
-        self.blur
+        osu_lazer::song_select::background::blur_target(self.blur, self.screen.groups.blur.get() as f32, self.ignore_user_settings)
     }
 
     /// The grey level of the picture behind the screen now (`ApplyToBackground`: the brightness, and the user's dim unless the screen
@@ -397,6 +399,7 @@ impl LoaderRun {
                 PlayerLoaderEvent::OffsetChanged(v) => out.push(LoaderAction::Offset(v)),
                 PlayerLoaderEvent::OpenGlobalOffset => out.push(LoaderAction::OpenGlobalOffset),
                 PlayerLoaderEvent::DimChanged(v) => out.push(LoaderAction::Dim(v)),
+                PlayerLoaderEvent::BlurChanged(v) => out.push(LoaderAction::Blur(v)),
                 PlayerLoaderEvent::HitsoundVolumeChanged(v) => out.push(LoaderAction::HitsoundVolume(v)),
                 PlayerLoaderEvent::DisableClicksChanged(v) => out.push(LoaderAction::DisableClicks(v)),
                 PlayerLoaderEvent::BeatmapColoursChanged(v) => out.push(LoaderAction::BeatmapColours(v)),
@@ -415,10 +418,9 @@ impl LoaderRun {
                 // `loader_started`, before the filters come off (lazer's order), and the prepared play's
                 // music — decoded beside the preview — installs at attach. The events of this same frame
                 // (the volume back at 1, the filters removed) still reach `track_fx` below/above in order.
-                // Blur is taken above; storyboard and combo colour normalisation have no live setting in
+                // Storyboard and combo colour normalisation have no live setting in
                 // osu-rs (they stay at what lazer's defaults do); `UserBlocked` needs no host answer. Upgrade with the settings.
                 PlayerLoaderEvent::TrackStop
-                | PlayerLoaderEvent::BlurChanged(_)
                 | PlayerLoaderEvent::ShowStoryboardChanged(_)
                 | PlayerLoaderEvent::ComboColourNormalisationChanged(_)
                 | PlayerLoaderEvent::UserBlocked(_) => {}
@@ -1371,6 +1373,29 @@ mod tests {
         run.key(minus, true);
         let actions = run.frame();
         assert!(actions.contains(&LoaderAction::Offset(0.0)), "- moved the offset back: {actions:?}");
+    }
+
+    #[test]
+    fn loader_previews_user_blur_while_hovered_and_reports_slider_changes() {
+        let mut flow = Flow::new(crate::skin::asset_dir());
+        let settings = LoaderSettings { blur: 0.5, ..Default::default() };
+        flow.begin_loader([1280.0, 720.0], &LoaderBeatmap::default(), &settings, LoaderConfig::default(), None, 0.0).unwrap();
+        let run = flow.loader.as_mut().unwrap();
+        for t in (0..=2000).step_by(50) {
+            run.set_manual_clock(f64::from(t));
+            run.frame();
+        }
+        assert_eq!(run.blur(), 15.0);
+        let q = run.stage.tree.screen_space_draw_quad(run.screen.groups.visual.root);
+        run.mouse_move((q.tl.x + q.br.x) * 0.5, (q.tl.y + q.br.y) * 0.5);
+        run.frame();
+        assert_eq!(run.blur(), 12.5);
+        run.screen.groups.blur.set(0.75);
+        assert!(run.frame().contains(&LoaderAction::Blur(0.75)));
+        assert_eq!(run.blur(), 18.75);
+        run.mouse_move(1.0, 1.0);
+        run.frame();
+        assert_eq!(run.blur(), 15.0);
     }
 
     /// The loader's "Beatmap hitsounds" checkbox (`OsuSetting.BeatmapHitsounds`, lazer: `AudioSettings`):

@@ -34,6 +34,7 @@ namespace LazerOracle
               library-index [--data <lazer data folder>] -o <out.json>
               gameplay-wheel -o <out.json>   (global Alt and gameplay scroll handlers, during play and pause)
               gameplay-clicks -o <out.json>  (osu!standard gameplay actions while disabling clicks)
+              gameplay-blur -o <out.json>    (beatmap blur targets, animation and buffer scaling)
               menu-voice -o <out.json>    (intro sample selection, goodbye and fade with voices on and off)
               audio-gains -o <out.json>   (track, sample and gameplay gain under independent slider changes)
               inactive-volume -o <out.json>   (OsuGame focus transitions and inactive master gain)
@@ -338,6 +339,7 @@ namespace LazerOracle
 
                 case "gameplay-wheel": OverlaysCommand.Run("gameplay-wheel", outPath()); return 0;
                 case "gameplay-clicks": OverlaysCommand.Run("gameplay-clicks", outPath()); return 0;
+                case "gameplay-blur": OverlaysCommand.Run("gameplay-blur", outPath()); return 0;
                 case "menu-voice": OverlaysCommand.Run("menu-voice", outPath()); return 0;
                 case "audio-gains": OverlaysCommand.Run("audio-gains", outPath()); return 0;
                 case "overlays-wheel": OverlaysCommand.Run("wheel", outPath()); return 0;

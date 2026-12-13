@@ -205,13 +205,15 @@ From the repository root, use Python 3.9 or newer to rebuild these private fixtu
 python3 -BI tools/lazer-oracle/capture_port.py --oracle tools/lazer-oracle/bin/lazer-oracle.dll
 ```
 
-Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|flashlight|blinds|audio|clicks|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. A matching pair must agree on the full trace, including every event and node. Only elapsed wall time and the host clock timestamps are ignored for that check. After every requested probe has a match, the script installs the original output files unchanged.
+Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|flashlight|blinds|audio|clicks|blur|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. A matching pair must agree on the full trace, including every event and node. Only elapsed wall time and the host clock timestamps are ignored for that check. After every requested probe has a match, the script installs the original output files unchanged.
 
 `screenshots` calls `ScreenshotManager.TakeScreenshotAsync` with the framework's one-pixel dummy renderer, scratch storage and clipboard copying and notifications disabled. It records the file extension, decoded format, dimensions, pixel and cursor visibility changes for each JPG/PNG and cursor combination. The probe never opens a window. Its source pixel is transparent. A desktop readback in osu-rs is opaque.
 
 `random-selection` exercises `BeatmapCarousel.NextRandom` and `PreviousRandom` on a synthetic library with one or five sets. The real grouping filter supplies the item list, and the carousel resolves the selected item on each layout. It covers grouped sets, individual difficulties, filtering, history across mode changes and a press before the first layout. A fixed seed isolates the sequence of picks. Live sessions use fresh seeds.
 
 The `inactive-volume` command exercises `OsuGame.updateActiveState` with a manual clock through focus loss, regain and interruption. `gameplay-wheel` sends real key and scroll inputs through both the global Alt handler and the player's wheel handler. The script parks the pointer away from the meters. Both probes run silently without accessing the player's settings.
+
+`gameplay-blur` changes `BlurLevel`, the screen's `BlurAmount` and `IgnoreUserSettings` on a real `DimmableBackground`. Each of 36 samples records the current sigma, offscreen scale and scaled sigma before applying that timestamp's next target. It includes an interrupted transition. The host uses an empty picture and a manual screen clock. Run `capture_port.py --only blur` to refresh it.
 
 `gameplay-clicks` drives the real osu!standard input manager with mouse buttons and Z/X. The 25 snapshots record its pressed actions across changes to `MouseDisableButtons`, including disabling while held, enabling while held and overlapping inputs that map to one action. Run `capture_port.py --only clicks` to refresh the trace.
 

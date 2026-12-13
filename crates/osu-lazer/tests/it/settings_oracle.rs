@@ -441,7 +441,8 @@ fn oracle_slider_label(golden: &serde_json::Value, caption: &str) -> Option<Stri
 }
 
 #[test]
-fn volume_and_offset_sliders_reach_the_oracle_ends() {
+fn volume_offset_and_blur_sliders_reach_the_oracle_ends() {
+    let Some(ga) = golden_json(&root().join("reference/golden/settings-a/settings-a.json")) else { return };
     let gb = golden_json(&root().join("reference/golden/settings-b/settings-b.json"));
     let settled = golden_json(&root().join("reference/golden/ui/settings/settings-sections.json"));
     let (Some(gb), Some(settled)) = (gb, settled) else { return };
@@ -454,6 +455,7 @@ fn volume_and_offset_sliders_reach_the_oracle_ends() {
             "effect_volume" => model.effects.clone(),
             "hitsound_volume" => model.hitsound.clone(),
             "audio_offset" => model.offset.clone(),
+            "blur" => model.num("blur"),
             other => panic!("unexpected slider {other}"),
         }
     };
@@ -465,14 +467,15 @@ fn volume_and_offset_sliders_reach_the_oracle_ends() {
             "effect_volume" => SettingChange::EffectVolume(v),
             "hitsound_volume" => SettingChange::HitsoundVolume(v),
             "audio_offset" => SettingChange::AudioOffset(v),
+            "blur" => SettingChange::Num("blur", v),
             other => panic!("unexpected slider {other}"),
         }
     };
     let Some((mut s, mut now)) = slice(model.clone()) else { return };
     assert!(model.take_changes().is_empty(), "building the panel changes nothing");
 
-    for id in ["master_volume", "inactive_volume", "music_volume", "effect_volume", "hitsound_volume", "audio_offset"] {
-        let row = golden_row(&gb, id);
+    for id in ["master_volume", "inactive_volume", "music_volume", "effect_volume", "hitsound_volume", "audio_offset", "blur"] {
+        let row = golden_row(if id == "blur" { &ga } else { &gb }, id);
         let caption = row["caption"].as_str().expect("caption");
         let (min, max) = (row["min"].as_f64().expect("min"), row["max"].as_f64().expect("max"));
         let num = num_of(id);

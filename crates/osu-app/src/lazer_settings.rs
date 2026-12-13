@@ -263,6 +263,7 @@ pub fn apply_change_with_devices(
             other => debug_assert!(false, "no setting behind the flag {other}"),
         },
         SettingChange::Num(key, v) => match *key {
+            "blur" => s.blur = (*v as f32).clamp(0.0, 1.0),
             "menu_cursor_size" => s.menu_cursor_size = (*v as f32).clamp(0.5, 2.0),
             "hold_delay" => s.hold_delay = v.clamp(0.0, 500.0),
             "ui_scale" => s.ui_scale = (*v as f32).clamp(0.8, 1.6),
@@ -370,6 +371,7 @@ pub fn load_model_with_devices(
     m.hitsound.set_silent(s.hitsound as f64);
     m.offset.set_silent(s.offset_ms);
     m.dim.set_silent(s.dim as f64);
+    m.num("blur").set_silent(s.blur as f64);
     m.cursor_size.set_silent(s.cursor_size as f64);
     m.lighten.set_silent(s.lighten_during_breaks);
     m.hit_lighting.set_silent(s.hit_lighting);
@@ -542,6 +544,8 @@ pub struct LazerSettings {
     content: NodeId,
     size: Vec2,
     started: Instant,
+    #[cfg(test)]
+    manual_ms: Option<f64>,
     last_ms: Option<f64>,
     first: bool,
     inputs: Vec<Input>,
@@ -625,6 +629,8 @@ impl LazerSettings {
             content,
             size,
             started: Instant::now(),
+            #[cfg(test)]
+            manual_ms: None,
             last_ms: None,
             first: true,
             inputs: Vec::new(),
@@ -1015,6 +1021,10 @@ impl LazerSettings {
     // ---- frames ----
 
     fn now(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(t) = self.manual_ms {
+            return t;
+        }
         self.started.elapsed().as_secs_f64() * 1000.0
     }
 
@@ -1730,7 +1740,7 @@ mod tests {
 
     fn frames(l: &mut LazerSettings, n: usize) {
         for _ in 0..n {
-            std::thread::sleep(std::time::Duration::from_millis(17));
+            l.manual_ms = Some(l.now() + 17.0);
             l.frame();
         }
     }

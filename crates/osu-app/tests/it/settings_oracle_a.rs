@@ -5,8 +5,8 @@
 //!
 //! Kept differences (each pinned here, not hidden): the frame limiter's options and default (osu-rs: Unlimited / fps
 //! caps / VSync, default 1000 fps — docs/DECISIONS.md; lazer: refresh-rate multiples, default 2x), and the screen-mode
-//! default (osu-rs Fullscreen, lazer Windowed — docs/LAZER-PORT.md). Song-select blur is off like lazer's. Rows osu-rs has no feature for (the gameplay blur slider)
-//! have the spec only; Show FPS, hardware acceleration and resolution are in `settings_oracle_fps`. The Windows-key and
+//! default (osu-rs Fullscreen, lazer Windowed — docs/LAZER-PORT.md). Song-select blur is off like lazer's.
+//! Show FPS, hardware acceleration and resolution are in `settings_oracle_fps`. The Windows-key and
 //! confine-cursor rows are drawn and wired (their app defaults are pinned below; the behaviour is unit-tested in
 //! `osu_app::input_modes`). Cursor sensitivity is compared against the recorded mouse handler trajectories. Skips when the
 //! golden or the fonts are missing.
@@ -284,7 +284,7 @@ fn panel_captions_match_the_oracle() {
     for (y, ids) in [
         (161.71875, &["raw_input", "sensitivity", "confine_mouse", "mouse_disable_wheel", "disable_buttons"][..]),
         (226.40625, &["cursor_rotation", "menu_cursor_size", "background_source", "hotkey_style", "mod_search_active", "song_select_blur"][..]),
-        (291.09375, &["beatmap_skins", "beatmap_colours", "beatmap_hitsounds", "win_key"][..]),
+        (291.09375, &["blur", "beatmap_skins", "beatmap_colours", "beatmap_hitsounds", "win_key"][..]),
         (407.53125, &["frame_limit", "window_mode"][..]),
     ] {
         let texts = section_texts(y);

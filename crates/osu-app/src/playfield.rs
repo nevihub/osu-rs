@@ -136,6 +136,7 @@ pub struct Playfield {
     kiai: f32,
     /// The background's fading brightness (lightening during breaks).
     pub break_dim: crate::break_dim::BreakDim,
+    pub(crate) background: Option<crate::lazer_select::PlayBackground>,
     /// lazer: `Player`'s `BreakTracker` (`IsBreakTime`).
     breaks: osu_lazer::break_tracker::BreakTracker,
     /// The Flashlight mod, when this play has it and lazer's playfield is not the one drawing (see `crate::legacy_flashlight`).
@@ -187,7 +188,7 @@ impl Playfield {
         let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
         let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
         let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false, cinema: false, fail_alpha: 1.0, screen_opened: None }
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), background: None, breaks, flashlight: None, traceable: false, cinema: false, fail_alpha: 1.0, screen_opened: None }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.

@@ -386,11 +386,13 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
         1.0
     };
     let bright = bright * fail_grey;
-    if bright > 0.001
-        && let Some(bg) = crate::hub::background()
-    {
-        let k = (info.window[0] / bg.size[0]).max(info.window[1] / bg.size[1]);
-        scene.image(bg.id, [info.window[0] / 2.0, info.window[1] / 2.0], [bg.size[0] * k, bg.size[1] * k], 0.0, [bright, bright, bright, 1.0], osu_render::Blend::Alpha);
+    if bright > 0.001 {
+        if let Some(bg) = pf.background.as_mut() {
+            bg.draw(scene, info.window, bright, crate::settings::blur(), pf.cinema);
+        } else if let Some(bg) = crate::hub::background() {
+            let k = (info.window[0] / bg.size[0]).max(info.window[1] / bg.size[1]);
+            scene.image(bg.id, [info.window[0] / 2.0, info.window[1] / 2.0], [bg.size[0] * k, bg.size[1] * k], 0.0, [bright, bright, bright, 1.0], osu_render::Blend::Alpha);
+        }
     }
     if let Some(loader) = outgoing_loader {
         loader.draw_outgoing(scene, info.window);

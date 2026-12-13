@@ -1309,6 +1309,13 @@ impl App {
         };
         self.background_rx = None;
         if let Some(px) = px {
+            if crate::lazer_select::wanted() {
+                let initial = self.outgoing_loader.as_ref().map_or_else(
+                    || osu_lazer::song_select::background::blur_target(0.0, crate::settings::blur(), self.pf.cinema),
+                    |(loader, _)| loader.blur(),
+                );
+                self.pf.background = crate::lazer_select::PlayBackground::upload(host, &px, [1280, 720], initial);
+            }
             self.background = self.background_slot.filter(|s| host.update_image(s.id, &px, 1280, 720));
             crate::hub::set_background(self.background);
         }
@@ -1435,10 +1442,13 @@ impl App {
             // its pictures (a 64 MB image page and the skin's art) are not loaded then.
             self.ui = kit.ui.take().or_else(|| (!self.lazer_results()).then(|| crate::play_ui::load_for_play(r, crate::settings::presentation() == crate::settings::Presentation::Stable)));
             if self.background_bytes.is_some() {
-                if kit.play_bg.is_none() {
-                    kit.play_bg = r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });
+                // Only the stable play or results painter needs an atlas sprite.
+                if !self.lazer_results() {
+                    if kit.play_bg.is_none() {
+                        kit.play_bg = r.reserve_image(1280, 720).map(|id| osu_menu::Img { id, size: [1280.0, 720.0] });
+                    }
+                    self.background_slot = kit.play_bg;
                 }
-                self.background_slot = kit.play_bg;
                 // Decoded on a thread: the intro fades the picture out even at 100 % dim (stable's look).
                 if let Some(bytes) = self.background_bytes.take() {
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -1721,6 +1731,9 @@ impl App {
         stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
         self.audio.pause();
         let (w, mut host) = (self.window.take()?, self.renderer.take()?);
+        if let Some(background) = self.pf.background.take() {
+            background.release(&mut host);
+        }
         // The map's slider meshes are not wanted in the menu.
         host.clear_slider_meshes();
         host.set_clear_color(crate::game::MENU_BACKGROUND);
