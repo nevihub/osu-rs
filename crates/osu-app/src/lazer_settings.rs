@@ -163,6 +163,7 @@ pub fn apply_change_with_devices(
 ) -> bool {
     match change {
         SettingChange::MasterVolume(v) => s.master = (*v as f32).clamp(0.0, 1.0),
+        SettingChange::InactiveVolume(v) => s.inactive_volume = v.clamp(0.0, 1.0),
         SettingChange::MusicVolume(v) => s.music = (*v as f32).clamp(0.0, 1.0),
         SettingChange::EffectVolume(v) => s.sample = (*v as f32).clamp(0.0, 1.0),
         SettingChange::HitsoundVolume(v) => s.hitsound = (*v as f32).clamp(0.0, 1.0),
@@ -363,6 +364,7 @@ pub fn load_model_with_devices(
     devices: &[osu_audio::OutputDevice],
 ) {
     m.master.set_silent(s.master as f64);
+    m.inactive_volume.set_silent(s.inactive_volume);
     m.music.set_silent(s.music as f64);
     m.effects.set_silent(s.sample as f64);
     m.hitsound.set_silent(s.hitsound as f64);
@@ -501,6 +503,7 @@ pub fn build_model_with_devices(
     let skin_refs: Vec<&str> = skins.iter().map(String::as_str).collect();
     let model = Rc::new(SettingsModel::new(&frame_refs, &skin_refs, (choice_of(&d.key_left), choice_of(&d.key_right))));
     model.master.set_default_value(d.master as f64);
+    model.inactive_volume.set_default_value(d.inactive_volume);
     model.music.set_default_value(d.music as f64);
     model.effects.set_default_value(d.sample as f64);
     model.hitsound.set_default_value(d.hitsound as f64);

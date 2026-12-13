@@ -366,6 +366,7 @@ pub struct TrackAudio {
     loader_low: FilterCutoff,
     loader_high: FilterCutoff,
     loader_volume: Channel,
+    inactive_fade: Option<Channel>,
     /// `HoldToConfirmOverlay.audioVolume` (`1 - progress`)
     hold_volume: f64,
 }
@@ -377,12 +378,30 @@ impl Default for TrackAudio {
             loader_low: FilterCutoff::low_pass(),
             loader_high: FilterCutoff::high_pass(),
             loader_volume: Channel::new(1.0, false),
+            inactive_fade: None,
             hold_volume: 1.0,
         }
     }
 }
 
 impl TrackAudio {
+    /// lazer: osu.Game/OsuGame.cs OsuGame.updateActiveState. The initial binding starts at zero.
+    /// A focus change during a fade takes over at the current gain.
+    pub fn active_changed(&mut self, now: f64, active: bool, inactive_volume: f64) {
+        let fade = self.inactive_fade.get_or_insert_with(|| Channel::new(0.0, false));
+        fade.update(now);
+        let (target, duration) = if active { (1.0, 400.0) } else { (inactive_volume, 4000.0) };
+        fade.go(now, target, duration, Easing::OutQuint);
+    }
+
+    /// lazer: OsuGame.Audio.AddAdjustment(AdjustableProperty.Volume, inactiveVolumeFade).
+    /// This scales all buses. A headless run has no window binding.
+    pub fn master_factor(&mut self, now: f64) -> f64 {
+        let Some(fade) = &mut self.inactive_fade else { return 1.0 };
+        fade.update(now);
+        fade.value()
+    }
+
     /// `volumeAdjustment` of the player loader: `TransformBindableTo(volumeAdjustment, value, duration, easing)` (a zero duration is the
     /// adjustment being added at `1` or removed).
     pub fn loader_volume(&mut self, now: f64, value: f64, duration: f64, easing: Easing) {

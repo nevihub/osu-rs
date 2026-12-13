@@ -742,7 +742,7 @@ impl App {
         self.tick_focus_pause();
         crate::track_fx::set_hold_progress(Some(f64::from(retry_hold_fade(&self.retry_hold, hold_now))).filter(|p| *p > 0.0));
         crate::track_fx::apply(&self.audio);
-        self.audio.set_volumes(self.settings.master, self.settings.music, crate::track_fx::effects_gain());
+        crate::track_fx::set_volumes(&self.audio, self.settings.master, self.settings.music);
         // Presses that Windows reported since the last look are judged at their own times before the frame's pass.
         self.drain_input();
         // The pen reports this frame's input took (the stats overlay's pen timing).
@@ -1817,8 +1817,8 @@ impl App {
             WindowEvent::MouseWheel { delta, .. } if matches!(self.screen, PlayPhase::Play | PlayPhase::Pause | PlayPhase::Fail) => {
                 let (delta, precise) = crate::scroll_input::from_winit(&delta);
                 let n = delta.y;
-                let paused = self.screen != PlayPhase::Play;
-                if n != 0.0 && (paused || !crate::settings::mouse_disable_wheel()) {
+                let paused = self.paused || self.screen != PlayPhase::Play;
+                if crate::scroll_input::gameplay_volume(n, paused, crate::settings::mouse_disable_wheel()) {
                     let window = self.renderer.as_ref().map_or([1280.0, 720.0], |r| {
                         let (w, h) = r.size();
                         [w as f32, h as f32]
@@ -1892,7 +1892,7 @@ impl App {
         if !self.args.mute {
             self.settings.master = s.master;
             self.settings.music = s.music;
-            self.audio.set_volumes(self.settings.master, self.settings.music, crate::track_fx::effects_gain());
+            crate::track_fx::set_volumes(&self.audio, self.settings.master, self.settings.music);
         }
         self.args.fps_cap = self.args.cap_after_settings(s.fps_cap());
         self.mouse_buttons = !(self.args.no_mouse_buttons || s.disable_mouse_buttons);

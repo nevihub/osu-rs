@@ -32,6 +32,8 @@ namespace LazerOracle
               pp-state      <map.osu> -o <out.json>   (the pp counter: timed difficulty attributes after N objects, OsuPerformanceCalculator on made-up scores of them, classic scores with a legacy total score)
               stars         <map.osu> -o <out.json>   (OsuDifficultyCalculator on a fixed list of mod sets: rate, HR, EZ, HD, FL, TC, difficulty adjust)
               library-index [--data <lazer data folder>] -o <out.json>
+              gameplay-wheel -o <out.json>   (global Alt and gameplay scroll handlers, during play and pause)
+              inactive-volume -o <out.json>   (OsuGame focus transitions and inactive master gain)
               clock-offsets -o <out.json>   (FramedBeatmapClock offsets at three rates, with and without Windows corrections)
               metadata-language -o <out.json>   (BeatmapMetadata title/artist through RomanisableString and the ShowUnicode toggle, as song select displays them)
               skin-index    [--data <lazer data folder>] -o <out.json>
@@ -186,6 +188,13 @@ namespace LazerOracle
                     LanguageStringsCommand.RunPanel(onePositional("culture"), outPath());
                     return 0;
 
+                case "inactive-volume":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("inactive-volume takes no positional argument.");
+
+                    InactiveVolumeCommand.Run(outPath());
+                    return 0;
+
                 case "clock-offsets":
                     if (positional.Count != 0)
                         throw new ArgumentException("clock-offsets takes no positional argument.");
@@ -308,6 +317,7 @@ namespace LazerOracle
 
                 case "overlays-volume": OverlaysCommand.Run("volume", outPath()); return 0;
 
+                case "gameplay-wheel": OverlaysCommand.Run("gameplay-wheel", outPath()); return 0;
                 case "overlays-wheel": OverlaysCommand.Run("wheel", outPath()); return 0;
 
                 case "overlays-tooltip": OverlaysCommand.Run("tooltip", outPath()); return 0;

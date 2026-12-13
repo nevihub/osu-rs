@@ -350,3 +350,19 @@ fn a_settings_file_with_a_removed_key_still_loads() {
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(!text.contains(&key), "the removed key is not written again: {text}");
 }
+
+#[test]
+fn inactive_master_volume_round_trips_independently_of_master_volume() {
+    use osu_lazer::settings::model::SettingChange;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("game.ini"), "VolumeInactive = 0.41\n").unwrap();
+    let mut s = seed_from_lazer(dir.path(), None);
+    assert_eq!((s.master, s.inactive_volume), (0.6, 0.41));
+    let old = Settings::from_json(&json!({"volume_master": 0.2}), &Settings::default());
+    assert_eq!((old.master, old.inactive_volume), (0.2, 0.25));
+    for (value, expected) in [(0.07, 0.07), (-1.0, 0.0), (3.0, 1.0)] {
+        osu_app::lazer_settings::apply_change(&mut s, &SettingChange::InactiveVolume(value), &[], &[]);
+        let back = Settings::from_json(&s.to_json(), &Settings::default());
+        assert_eq!((back.master, back.inactive_volume), (0.6, expected));
+    }
+}

@@ -248,6 +248,13 @@ namespace LazerOracle
                 }),
                 new SettingsItemV2(new FormSliderBar<double>
                 {
+                    Caption = AudioSettingsStrings.MasterVolumeInactive,
+                    Current = config.GetBindable<double>(OsuSetting.VolumeInactive),
+                    KeyboardStep = 0.01f,
+                    DisplayAsPercentage = true,
+                }),
+                new SettingsItemV2(new FormSliderBar<double>
+                {
                     Caption = AudioSettingsStrings.MusicVolume,
                     Current = audio.VolumeTrack,
                     KeyboardStep = 0.01f,

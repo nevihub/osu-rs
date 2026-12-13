@@ -454,6 +454,8 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         }
         let flow = sub(tree, sx, &mut s, "OracleVolumeSettings", "Volume");
         slider_item(tree, input, sx, flow, "Master", m.master.clone(), SliderLabel::percent());
+        // lazer: VolumeSettings.cs VolumeSettings.load
+        slider_item(tree, input, sx, flow, "Master (window inactive)", m.inactive_volume.clone(), SliderLabel::percent());
         slider_item(tree, input, sx, flow, "Music", m.music.clone(), SliderLabel::percent());
         slider_item(tree, input, sx, flow, "Effect", m.effects.clone(), SliderLabel::percent());
         slider_item(tree, input, sx, flow, "Hitsound", m.hitsound.clone(), SliderLabel::percent());

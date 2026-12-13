@@ -58,6 +58,19 @@ pub fn set_muted(muted: bool) {
     STATE.with(|s| s.borrow_mut().muted = muted);
 }
 
+/// lazer: OsuGame.cs OsuGame.updateActiveState, on the same clock as the other audio transforms.
+pub fn active_changed(active: bool, inactive_volume: f64) {
+    with(|a, now| a.active_changed(now, active, inactive_volume));
+}
+
+pub fn master_factor() -> f64 {
+    with(|a, now| a.master_factor(now))
+}
+
+pub fn set_volumes(engine: &AudioEngine, master: f32, music: f32) {
+    engine.set_volumes(master * master_factor() as f32, music, effects_gain());
+}
+
 /// `music.DuckMomentarily(delay, parameters)`.
 pub fn duck_momentarily(delay_ms: f64, parameters: DuckParameters) {
     with(|a, now| a.duck.duck_momentarily(now, delay_ms, parameters));

@@ -24,6 +24,25 @@ pub fn from_winit(delta: &MouseScrollDelta) -> (Vec2, bool) {
     }
 }
 
+/// lazer: MouseScrollRelativeInput.cs MouseScrollRelativeInput.Apply. Shift redirects a
+/// vertical wheel to the horizontal axis before any overlay or gameplay handler sees it.
+pub fn apply_shift(delta: &mut MouseScrollDelta, shift: bool) {
+    if shift && let MouseScrollDelta::LineDelta(0.0, y) = *delta {
+        *delta = MouseScrollDelta::LineDelta(y, 0.0);
+    }
+}
+
+/// lazer: ScrollAdjustsVolume.cs ScrollAdjustsVolume.OnScroll, global handler.
+pub fn alt_volume(mods: winit::keyboard::ModifiersState) -> bool {
+    mods.alt_key() && !mods.control_key() && !mods.shift_key() && !mods.super_key()
+}
+
+/// lazer: GameplayScrollWheelHandling.cs GameplayScrollWheelHandling.OnScroll. The
+/// global overlay has already consumed Alt+scroll before this listener is reached.
+pub fn gameplay_volume(y: f32, paused: bool, disabled: bool) -> bool {
+    y != 0.0 && (paused || !disabled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

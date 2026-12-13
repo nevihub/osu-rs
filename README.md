@@ -63,6 +63,7 @@ It is an unofficial client, made to sit next to osu!. You keep playing ranked in
 
 - **Lazer, one to one.** The screens, HUD, mods, scoring, pp and star rating are ported from lazer's source and checked against lazer's own output. See [how we know](#how-we-know-it-matches-lazer).
 - **Practice tools during a play.** Change speed with `[` `]`, seek with `←` `→`, loop a section with `I` `O` `P`, and change AR and CS with the arrow and page keys, all without leaving the map.
+- **Volume controls.** Alt+wheel adjusts volume even with the gameplay wheel disabled. The first notch opens the meters. Set **Master (window inactive)** to choose how far the sound fades when you switch windows.
 - **Your maps and skins.** osu-rs reads your lazer library and skins in place, finds osu! stable's Songs folder, and imports `.osz` and `.osk` files you drop on the window.
 - **No lazer needed.** Without lazer installed, the first start downloads ppy's public resource packages once from nuget.org (about 120 MB) and checks their SHA-256.
 - **Open.** MIT licensed. The checking tool and every test are in this repo.

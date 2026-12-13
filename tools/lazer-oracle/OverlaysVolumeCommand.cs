@@ -38,13 +38,13 @@ namespace LazerOracle
     /// (the <c>ui-tree</c> line shape) plus a <c>probe</c> of the bound volumes at each sample time.
     /// Initial volumes: master 0.8, music 0.6, effect 0.4, hitsound 0.2.
     /// </summary>
-    public static class OverlaysCommand
+    public static partial class OverlaysCommand
     {
         private const double STEP_MS = 4;
 
         public static void Run(string mode, string outPath)
         {
-            if (mode is not ("volume" or "wheel" or "tooltip"))
+            if (mode is not ("volume" or "wheel" or "gameplay-wheel" or "tooltip"))
                 throw new ArgumentException($"overlays: unknown mode {mode}.");
 
             UiTreeCommand.SeedFrameworkRng(20261204);
@@ -211,6 +211,10 @@ namespace LazerOracle
                         break;
                     }
 
+                    case "gameplay-wheel":
+                        buildGameplayWheel();
+                        break;
+
                     case "wheel":
                     {
                         volume = new VolumeOverlay();
@@ -317,6 +321,8 @@ namespace LazerOracle
 
                 firstFrame = false;
                 manual!.CurrentTime = time;
+                if (mode == "gameplay-wheel")
+                    feedGameplayWheel();
 
                 // Input entries are enqueued now (processed in this frame's subtree update). Adjust entries are fired in
                 // UpdateAfterChildren instead: in the real game Adjust arrives through input propagation, after the
@@ -344,6 +350,15 @@ namespace LazerOracle
 
                 if (time + 1e-6 < Samples[sampleIndex])
                     return;
+
+                if (mode == "gameplay-wheel")
+                {
+                    var input = wheelCases.FirstOrDefault(w => w.time == time);
+                    Results.Add($"{{\"time\":{time:0},\"input\":{JsonSerializer.Serialize(input)},\"probe\":{probe()}}}");
+                    if (++sampleIndex >= Samples.Length)
+                        Host.Exit();
+                    return;
+                }
 
                 rebuildTextureNames();
                 var lines = new List<string>();

@@ -199,6 +199,8 @@ pub struct Settings {
     /// Notes are this many ms later than the music (lazer: `AudioOffset`).
     pub offset_ms: f64,
     pub master: f32,
+    /// lazer: OsuConfigManager.cs OsuSetting.VolumeInactive, multiplied with the master level.
+    pub inactive_volume: f64,
     pub music: f32,
     /// lazer: `OsuSetting.HitsoundVolume` (default 0.6): the volume of the gameplay mixer, the hit sounds of a play (`DrawableRuleset`). The
     /// loader's and the settings' "Hitsound" sliders and the volume overlay's fourth meter.
@@ -390,6 +392,7 @@ impl Default for Settings {
             // lazer: OsuGame.GetFrameworkConfigDefaults overrides the framework's VolumeUniversal, VolumeMusic and
             // VolumeEffect defaults (1.0 in FrameworkConfigManager) with 0.6; OsuConfigManager defaults HitsoundVolume to 0.6.
             master: 0.6,
+            inactive_volume: 0.25,
             music: 0.6,
             hitsound: 0.6,
             sample: 0.6,
@@ -512,6 +515,7 @@ impl Settings {
             "schema": SCHEMA,
             "offset_ms": self.offset_ms,
             "volume_master": self.master,
+            "volume_inactive": self.inactive_volume,
             "volume_music": self.music,
             "volume_hitsound": self.hitsound,
             "volume_sample": self.sample,
@@ -618,6 +622,9 @@ impl Settings {
         }
         if let Some(x) = f("volume_master") {
             s.master = clamp(x, 0.0, 1.0) as f32;
+        }
+        if let Some(x) = f("volume_inactive") {
+            s.inactive_volume = clamp(x, 0.0, 1.0);
         }
         if let Some(x) = f("volume_music") {
             s.music = clamp(x, 0.0, 1.0) as f32;
@@ -978,7 +985,7 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     let mut framework_keys = AudioSettings::FRAMEWORK_KEYS.to_vec();
     framework_keys.extend(["FrameSync", "WindowMode", "WindowedSize", "SizeFullscreen", "HardwareVideoDecoder"]);
     let mut game_keys = AudioSettings::GAME_KEYS.to_vec();
-    game_keys.extend(["AudioOffset", "GameplayCursorSize", "DimLevel", "HitLighting", "LightenDuringBreaks", "ShowFpsDisplay", "GameplayDisableWinKey", "ConfineMouseMode"]);
+    game_keys.extend(["VolumeInactive", "AudioOffset", "GameplayCursorSize", "DimLevel", "HitLighting", "LightenDuringBreaks", "ShowFpsDisplay", "GameplayDisableWinKey", "ConfineMouseMode"]);
     let framework = osu_library::read_ini_allowlisted(&dir.join("framework.ini"), &framework_keys);
     let game = osu_library::read_ini_allowlisted(&dir.join("game.ini"), &game_keys);
     let a = AudioSettings::from_text(&framework, &game);
@@ -989,6 +996,9 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     let music = if ini_value(&framework, "VolumeMusic").is_some() { a.music } else { d.music };
     let mut s = Settings { master, music, hitsound: a.hitsound, skin, ..d };
     let num = |t: &str, k: &str| ini_value(t, k).and_then(|v| v.parse::<f64>().ok());
+    if let Some(x) = num(&game, "VolumeInactive").filter(|x| x.is_finite()) {
+        s.inactive_volume = clamp(x, 0.0, 1.0);
+    }
     if let Some(x) = num(&game, "AudioOffset") {
         s.offset_ms = clamp(x, -500.0, 500.0);
     }

@@ -101,13 +101,21 @@ impl LazerVolume {
         self.inputs.push(Input::CursorLeft);
     }
 
+    /// The hidden overlay receives no cursor events. Resume at the hub's current position
+    /// so a stale hover (including the input manager's initial origin) can't keep it open.
+    fn seed_pointer(&mut self, [x, y]: [f32; 2]) {
+        if !self.overlay.is_visible() {
+            self.inputs.push(if x < 0.0 || y < 0.0 { Input::CursorLeft } else { Input::MouseMove(v2(x, y)) });
+        }
+    }
+
     /// One frame: the settings the panel changed, the pointer, the clock, and what the meters changed.
-    fn frame(&mut self) {
-        let t = self.now();
+    fn frame(&mut self, pointer: [f32; 2], t: f64) {
         self.tree.set_clock_time(ClockId(0), t);
         let g = settings::generation();
         if g != self.seen_generation {
             self.seen_generation = g;
+            self.seed_pointer(pointer);
             self.overlay.set_values(values(&settings::current()), t);
         }
         let inputs = std::mem::take(&mut self.inputs);
@@ -172,7 +180,9 @@ pub fn adjust(action: VolumeAction, amount: f32, precise: bool, window: [f32; 2]
         return false;
     }
     crate::hub::with(|h| {
+        let pointer = h.seen_pointer();
         let Some(v) = h.lazer_volume.as_mut() else { return false };
+        v.seed_pointer(pointer);
         let now = v.now();
         v.overlay.adjust(action, f64::from(amount), precise, now)
     })
@@ -187,9 +197,10 @@ fn window_size() -> [f32; 2] {
 pub fn paint(scene: &mut Scene, window: (u32, u32)) {
     crate::hub::with(|h| {
         h.window_size = [window.0 as f32, window.1 as f32];
+        let pointer = h.seen_pointer();
         let Some(v) = h.lazer_volume.as_mut() else { return };
         v.resize(window.0 as f32, window.1 as f32);
-        v.frame();
+        v.frame(pointer, v.now());
         if v.present() {
             v.draw(scene);
         }
@@ -233,7 +244,7 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
                 return true;
             }
             // `ScrollAdjustsVolume(requireAltPressed: true)`
-            if mods.alt_key() && !mods.control_key() && !mods.shift_key() && !mods.super_key() {
+            if crate::scroll_input::alt_volume(mods) {
                 return adjust(VolumeAction::IncreaseVolume, n, precise, window_size());
             }
             false
@@ -316,4 +327,30 @@ pub fn play_samples(engine: &osu_audio::AudioEngine) {
 #[cfg(test)]
 pub fn test_pending_inputs() -> Vec<Input> {
     crate::hub::with(|h| h.lazer_volume.as_ref().map(|v| v.inputs.clone()).unwrap_or_default())
+}
+
+/// Step the real tree without charging the first font rasterisation to the pop-out clock.
+#[cfg(test)]
+pub(crate) fn test_frames(times: &[u32]) -> bool {
+    crate::hub::with(|h| {
+        let pointer = h.seen_pointer();
+        let v = h.lazer_volume.as_mut().unwrap();
+        let start = v.now();
+        for &time in times {
+            v.frame(pointer, start + f64::from(time));
+        }
+        v.overlay.is_visible()
+    })
+}
+
+#[test]
+fn opening_without_a_fresh_mouse_move_uses_the_drawn_pointer_and_times_out() {
+    let parking = [1700.0, 100.0]; // OverlaysVolumeCommand.step
+    crate::hub::with(|h| {
+        h.pointer = [0.0, 0.0];
+        h.drawn_pointer = Some(parking);
+    });
+    assert!(adjust(VolumeAction::IncreaseVolume, 1.0, false, [1920.0, 1080.0]));
+    assert!(matches!(test_pending_inputs().first(), Some(Input::MouseMove(p)) if *p == v2(parking[0], parking[1])));
+    assert!(!test_frames(&[0, 100, 200, 1100]));
 }

@@ -449,6 +449,7 @@ fn volume_and_offset_sliders_reach_the_oracle_ends() {
     let num_of = |id: &str| -> Rc<osu_lazer::player_loader::widgets::Num> {
         match id {
             "master_volume" => model.master.clone(),
+            "inactive_volume" => model.inactive_volume.clone(),
             "music_volume" => model.music.clone(),
             "effect_volume" => model.effects.clone(),
             "hitsound_volume" => model.hitsound.clone(),
@@ -459,6 +460,7 @@ fn volume_and_offset_sliders_reach_the_oracle_ends() {
     let change_of = |id: &str, v: f64| -> SettingChange {
         match id {
             "master_volume" => SettingChange::MasterVolume(v),
+            "inactive_volume" => SettingChange::InactiveVolume(v),
             "music_volume" => SettingChange::MusicVolume(v),
             "effect_volume" => SettingChange::EffectVolume(v),
             "hitsound_volume" => SettingChange::HitsoundVolume(v),
@@ -469,7 +471,7 @@ fn volume_and_offset_sliders_reach_the_oracle_ends() {
     let Some((mut s, mut now)) = slice(model.clone()) else { return };
     assert!(model.take_changes().is_empty(), "building the panel changes nothing");
 
-    for id in ["master_volume", "music_volume", "effect_volume", "hitsound_volume", "audio_offset"] {
+    for id in ["master_volume", "inactive_volume", "music_volume", "effect_volume", "hitsound_volume", "audio_offset"] {
         let row = golden_row(&gb, id);
         let caption = row["caption"].as_str().expect("caption");
         let (min, max) = (row["min"].as_f64().expect("min"), row["max"].as_f64().expect("max"));
@@ -662,5 +664,26 @@ fn original_language_checkbox_changes_song_select_like_lazer() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn losing_and_regaining_focus_follows_lazers_master_volume_fade() {
+    let Some(g) = golden_json(&root().join("reference/golden/inactive-volume/inactive-volume.json")) else { return };
+    let m = oracle_model();
+    let mut audio = osu_lazer::track_audio::TrackAudio::default();
+    assert_eq!(audio.master_factor(0.0), 1.0, "no focus binding in headless mode");
+    assert_eq!(m.inactive_volume.get(), g["default_value"].as_f64().unwrap());
+    let samples = g["samples"].as_array().unwrap();
+    assert_eq!(samples.len(), 18);
+    for point in samples {
+        let t = point["time_ms"].as_f64().unwrap();
+        if let Some(active) = point["active"].as_bool() {
+            m.inactive_volume.set(point["volume"].as_f64().unwrap());
+            audio.active_changed(t, active, m.inactive_volume.get());
+        }
+        let actual = audio.master_factor(t);
+        let want = point["master_factor"].as_f64().unwrap();
+        assert!((actual - want).abs() < 1e-12, "{t}ms {actual} vs {want}");
     }
 }

@@ -165,6 +165,7 @@ impl KeyChoice {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingChange {
     MasterVolume(f64),
+    InactiveVolume(f64),
     MusicVolume(f64),
     EffectVolume(f64),
     /// lazer: `OsuSetting.HitsoundVolume`.
@@ -406,6 +407,7 @@ pub fn scaling_rows_enabled(mode: usize) -> (bool, bool) {
 pub struct SettingsModel {
     /// `AudioManager.Volume`, `VolumeTrack`, `VolumeSample` bound to the framework config: 0 to 1, precision 0.01, default 0.6
     pub master: Rc<Num>,
+    pub inactive_volume: Rc<Num>,
     pub music: Rc<Num>,
     pub effects: Rc<Num>,
     pub hitsound: Rc<Num>,
@@ -530,6 +532,8 @@ impl SettingsModel {
         let resolution_sizes: Rc<RefCell<Vec<[u32; 2]>>> = Rc::default();
         SettingsModel {
             master: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::MasterVolume),
+            // lazer: OsuConfigManager.cs InitialiseDefaults, OsuSetting.VolumeInactive.
+            inactive_volume: num(0.25, 0.0, 1.0, 0.01, false, SettingChange::InactiveVolume),
             music: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::MusicVolume),
             effects: num(0.6, 0.0, 1.0, 0.01, false, SettingChange::EffectVolume),
             // OsuConfigManager: `HitsoundVolume` (0.6, 0, 1, 0.01)

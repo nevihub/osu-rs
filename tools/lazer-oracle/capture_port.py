@@ -1,0 +1,118 @@
+"""Capture the offline port probes with the pinned headless .NET oracle."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+FLASH_TIMES = ("0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,304,400,500,"
+               "544,548,600,700,704,800,900,996,1000,1004,1100,1200,1300,1804,1900,2000")
+SIDEBAR_Y = (161.71875, 226.40625, 291.09375, 349.3125, 407.53125, 472.21875, 536.90625)
+GROUPS = ("metadata", "clock", "flashlight", "audio", "settings")
+
+
+def probes(scratch):
+    yield "metadata", "metadata-language/metadata-language.json", ["metadata-language"]
+    yield "clock", "clock-offsets/clock-offsets.json", ["clock-offsets"]
+    view = ["--size", "1920x1080", "--step-ms", "4", "--times"]
+    yield "flashlight", "ui/flashlight/flashlight.json", [
+        "ui-tree", "flashlight", *view, FLASH_TIMES, "--script", str(HERE / "scripts/flashlight.json")]
+    yield "audio", "inactive-volume/inactive-volume.json", ["inactive-volume"]
+    yield "audio", "overlays/gameplay-wheel.json", ["gameplay-wheel"]
+    yield "settings", "settings-b/settings-b.json", ["settings-b"]
+    panel = ["ui-tree", "settings", "--only-present", *view, "1500,3000"]
+    yield "settings", "ui/settings/settings-sections.json", panel
+    for i, y in enumerate(SIDEBAR_Y, 2):
+        script = scratch / f"click-{i}.json"
+        script.write_text(json.dumps({"events": [
+            dict(t=100, type="move", x=119.5, y=y), dict(t=200, type="click", button="left"),
+        ]}), encoding="utf-8")
+        yield "settings", f"ui/settings/settings-sections-{i}.json", [*panel, "--script", str(script)]
+
+
+def fingerprint(path, *, compare_saved=False):
+    """Require a repeat of the entire run before comparing it to a previous session."""
+    data = json.loads(path.read_bytes())
+    if data.get("schema") != 1 or not data.get("lazer_version"):
+        raise ValueError(f"Missing oracle metadata in {path}")
+    data.pop("wall_ms", None)
+    for snap in data.get("snapshots", []):
+        snap.pop("host_time", None)
+    if compare_saved and data.get("target") == "settings" and "trace" in data:
+        # The search box can claim focus one tick later, which also shifts the
+        # random hover/click pitches. The first scripted input is at 100 ms.
+        data["trace"] = [e for e in data["trace"] if not (
+            e["t"] < 100 and e.get("event") in ("focus", "focus_lost")
+            and e["drawable"]["type"] in ("OracleSettingsPanel", "SettingsSearchTextBox"))]
+        for e in data["trace"]:
+            if e["kind"] == "sample" and e["name"] in ("UI/button-sidebar-hover", "UI/button-sidebar-select", "UI/cursor-tap"):
+                e.pop("frequency", None)
+    return hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).digest()
+
+
+def repeat(scratch, rel, command, env):
+    # Startup focus can vary in the stepped host. Require two matching *whole* traces.
+    seen = {}
+    for attempt in range(1, 9 if command[2:4] == ["ui-tree", "settings"] else 3):
+        out = scratch / str(attempt) / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([*command, "-o", str(out)], cwd=ROOT, env=env, check=True, timeout=120)
+        key = fingerprint(out)
+        if key in seen:
+            print(f"{rel} matched on runs {seen[key]} and {attempt}", flush=True)
+            return out
+        seen[key] = attempt
+    raise ValueError(f"Different answers for {rel} on all {attempt} runs")
+
+
+def capture(oracle, dotnet, output, groups, verify):
+    if not oracle.is_file():
+        raise ValueError(f"Missing built oracle {oracle}")
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("ORACLE_")}
+    output = output.resolve()
+    if not verify:
+        output.mkdir(parents=True, exist_ok=True)
+    # Capture the entire requested set before replacing any local fixtures. Keeping
+    # scratch on the output volume allows each unmodified file to be renamed atomically.
+    with tempfile.TemporaryDirectory(dir=None if verify else output, prefix="port-oracle-") as tmp:
+        scratch = Path(tmp)
+        files = {}
+        for group, rel, args in probes(scratch):
+            if group in groups:
+                files[rel] = repeat(scratch, rel, [dotnet, str(oracle.resolve()), *args], env)
+        if verify:
+            changed = [rel for rel, src in files.items()
+                       if not (output / rel).is_file()
+                       or fingerprint(src, compare_saved=True) != fingerprint(output / rel, compare_saved=True)]
+            if changed:
+                raise ValueError("Missing or different captures: " + ", ".join(changed))
+        else:
+            for rel, src in files.items():
+                (output / rel).parent.mkdir(parents=True, exist_ok=True)
+                src.replace(output / rel)
+        print(f"{len(files)} files {'verified' if verify else 'written'} in {output}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--oracle", required=True, type=Path, help="built lazer-oracle.dll")
+    parser.add_argument("--dotnet", default="dotnet", help="path to the dotnet executable")
+    parser.add_argument("--output", type=Path, default=ROOT / "reference/golden")
+    parser.add_argument("--only", action="append", choices=GROUPS, help="restrict groups (repeatable)")
+    parser.add_argument("--verify", action="store_true", help="compare with existing files without writing them")
+    args = parser.parse_args()
+    try:
+        capture(args.oracle, args.dotnet, args.output, args.only or GROUPS, args.verify)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

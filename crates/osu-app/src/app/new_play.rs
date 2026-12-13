@@ -102,7 +102,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     );
     // The effects bus stays at 1: the hit sound volume (and lazer's effect volume for the combo break) is in each cue.
     if !defer_music {
-        audio.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
+        crate::track_fx::set_volumes(&audio, settings.master, settings.music);
     }
     crate::say!(
         "volumes: master {:.2}, music {:.2}, hit sounds {:.2}, effects {:.2}, positional {:.2}, map's own hit sounds {}{}",

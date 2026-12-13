@@ -174,7 +174,7 @@ pub(super) struct Preview {
 impl Preview {
     /// The product of every volume factor now (hold-to-exit overlay, the track's fade-in, the goodbye's fade).
     pub(super) fn factor(&self) -> f64 {
-        let mut f = self.hold;
+        let mut f = self.hold * crate::track_fx::master_factor();
         if let Some((at, ms, cubic)) = self.fade_in {
             let t = (at.elapsed().as_secs_f64() * 1000.0 / ms).clamp(0.0, 1.0);
             f *= if cubic { osu_ui::Easing::InCubic.apply(t) } else { t };
@@ -219,7 +219,7 @@ impl Preview {
         let s = AudioSettings::load().with_volumes(args.volume, args.music_volume, args.effects_volume).with_hitsound(args.hitsound_volume);
         let settings = if args.mute { s.muted() } else { s };
         if let Some(e) = &engine {
-            e.set_volumes(settings.master, settings.music, crate::track_fx::effects_gain());
+            crate::track_fx::set_volumes(e, settings.master, settings.music);
         }
         let (jtx, jrx) = channel::<Job>();
         let (dtx, drx) = channel::<Done>();

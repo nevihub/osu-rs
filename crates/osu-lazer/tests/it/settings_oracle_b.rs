@@ -65,11 +65,11 @@ fn settings_b_rows_match_the_oracle() {
         keys,
     ));
     let rows = g["settings"].as_array().expect("settings");
-    assert_eq!(rows.len(), 20, "the golden holds every row of the second half");
+    assert_eq!(rows.len(), 21, "the golden holds every row of the second half");
 
     // The rows the panel builds (their caption is a text of the panel), and the rows it leaves out.
     const BUILT: &[&str] = &[
-        "screenshot_format", "screenshot_cursor", "output_device", "positional", "master_volume", "music_volume", "effect_volume",
+        "screenshot_format", "screenshot_cursor", "output_device", "positional", "master_volume", "inactive_volume", "music_volume", "effect_volume",
         "hitsound_volume", "audio_offset", "menu_voice", "seasonal", "random_algorithm", "show_unicode",
     ];
     const OMITTED: &[&str] = &["legacy_audio", "auto_offset", "menu_tips", "show_converted"];
@@ -93,6 +93,10 @@ fn settings_b_rows_match_the_oracle() {
                     }
                     "master_volume" => {
                         let m = &model.master;
+                        (m.default_value(), m.min(), m.max(), m.precision(), m.is_f32())
+                    }
+                    "inactive_volume" => {
+                        let m = &model.inactive_volume;
                         (m.default_value(), m.min(), m.max(), m.precision(), m.is_f32())
                     }
                     "music_volume" => {

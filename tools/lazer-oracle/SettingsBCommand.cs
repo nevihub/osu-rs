@@ -168,6 +168,8 @@ namespace LazerOracle
                 // Audio > Volume: the three framework volumes (AudioManager's bindables bound to the config, defaults overridden by the game to 0.6)
                 slider("master_volume", AudioSettingsStrings.MasterVolume.ToString(), "FrameworkSetting.VolumeUniversal",
                     framework.GetBindable<double>(FrameworkSetting.VolumeUniversal), "double");
+                slider("inactive_volume", AudioSettingsStrings.MasterVolumeInactive.ToString(), "OsuSetting.VolumeInactive",
+                    osu.GetBindable<double>(OsuSetting.VolumeInactive), "double");
                 slider("music_volume", AudioSettingsStrings.MusicVolume.ToString(), "FrameworkSetting.VolumeMusic",
                     framework.GetBindable<double>(FrameworkSetting.VolumeMusic), "double");
                 slider("effect_volume", AudioSettingsStrings.EffectVolume.ToString(), "FrameworkSetting.VolumeEffect",

@@ -58,7 +58,7 @@ namespace LazerOracle
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
-            File.WriteAllText(outPath, JsonSerializer.Serialize(new { schema = 1, rows }, new JsonSerializerOptions { WriteIndented = true }) + "\n");
+            File.WriteAllText(outPath, JsonSerializer.Serialize(new { schema = 1, lazer_version = LoadedMap.LazerVersion, rows }, new JsonSerializerOptions { WriteIndented = true }) + "\n");
         }
     }
 }

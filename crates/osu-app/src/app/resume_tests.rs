@@ -1228,12 +1228,8 @@ fn an_absolute_pen_tap_after_a_resize_judges_at_its_fresh_os_sample() {
 
 /// Shows lazer's volume overlay on this thread's hub and returns a window point over it.
 fn shown_volume_overlay_point(size: [f32; 2]) -> [f32; 2] {
-    crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, 1.0, false, size);
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    for _ in 0..5 {
-        crate::lazer_volume::paint(&mut Scene::new(), (size[0] as u32, size[1] as u32));
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    assert!(crate::lazer_volume::adjust(osu_lazer::volume::VolumeAction::IncreaseVolume, 1.0, false, size));
+    assert!(crate::lazer_volume::test_frames(&[0, 50, 100, 150, 200]));
     for y in (0..size[1] as u32).step_by(10) {
         for x in (0..size[0] as u32).step_by(10) {
             if crate::lazer_volume::press_over_present([x as f32, y as f32]) {

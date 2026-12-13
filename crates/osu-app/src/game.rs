@@ -587,6 +587,9 @@ impl Game<'_, '_> {
         let Some(w) = self.window.clone() else { return };
         match event {
             WindowEvent::Focused(focused) => {
+                if self.focused != *focused {
+                    crate::track_fx::active_changed(*focused, settings::current().inactive_volume);
+                }
                 self.focused = *focused;
                 if !focused {
                     // Off at once, not at the next settle: the clip and the hook belong to the focused window.
@@ -1510,6 +1513,7 @@ impl ApplicationHandler for Game<'_, '_> {
         let q = crate::qos::report();
         crate::say!("qos: power throttling off {}, high priority class {}, window thread in MMCSS Games {games}", q.power_throttling_off, q.high_priority);
         let mut set = settings::current();
+        crate::track_fx::active_changed(self.focused, set.inactive_volume);
         // Test runs (and --windowed) stay in a window so they never take over the screen.
         let a = &self.args;
         if a.windowed || a.menu_script.is_some() || a.exit_after.is_some() {
@@ -1652,7 +1656,10 @@ impl ApplicationHandler for Game<'_, '_> {
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, mut event: WindowEvent) {
+        if let WindowEvent::MouseWheel { delta, .. } = &mut event {
+            crate::scroll_input::apply_shift(delta, self.mods.shift_key());
+        }
         let _scope = hub::startup_scope(|| format!("window_event {}", format!("{event:?}").chars().take(40).collect::<String>()));
         if let Some(msg) = crate::screenshot::take_message() {
             // lazer's toast (`INotificationOverlay.Post(new SimpleNotification ...)`); the stable presentation keeps its own notice

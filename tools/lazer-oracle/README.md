@@ -199,6 +199,18 @@ Added 2026-12-08: `--setting` also takes an enum member for `ScoreDisplayMode` (
 
 ## Input and metadata captures
 
+From the repository root, use Python 3.9 or newer to rebuild these private fixtures after building the oracle. Substitute the path of your .NET host with `--dotnet` if needed. The following command also regenerates the audio probes, `settings-b` and the eight settings panel views.
+
+```sh
+python3 -BI tools/lazer-oracle/capture_port.py --oracle tools/lazer-oracle/bin/lazer-oracle.dll
+```
+
+Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|clock|flashlight|audio|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. A matching pair must agree on the full trace, including every event and node. Only elapsed wall time and the host clock timestamps are ignored for that check. After every requested probe has a match, the script installs the original output files unchanged.
+
+The `inactive-volume` command exercises `OsuGame.updateActiveState` with a manual clock through focus loss, regain and interruption. `gameplay-wheel` sends real key and scroll inputs through both the global Alt handler and the player's wheel handler. The script parks the pointer away from the meters. Both probes run silently without accessing the player's settings.
+
+When comparing a fresh pair with a saved settings panel, `--verify` allows differences in the initial focus events before the first mouse move and the random pitches of cursor taps and sidebar sounds. It still checks all scripted inputs, subsequent focus changes, sample names and levels, timestamps within the script, and every node of the panel. These allowances apply only to the comparison with a previous session.
+
 Run the following commands from the repository root with the built oracle on your path. The tests read the JSON exactly as written.
 
 ```sh
