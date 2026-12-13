@@ -32,11 +32,13 @@ const MAX_IN_FLIGHT: usize = 4;
 /// `PanelSetBackground` at its maximum size, a very tall window).
 const MINIMUM_DISPLAY_RATIO: f64 = 512.0 / 80.0;
 
-// Requests waiting for a free decode slot, newest first. The queue is not capped by dropping: a panel asks
-// for its picture once (`requested` latches in `PanelBackground`), so a dropped request would never be asked
-// again while that panel stays on screen. The queue holds only keys (a set index and a file name); decodes
-// still start only up to `MAX_IN_FLIGHT`, newest first, so a fast scroll's panels are served before the
-// scrolled-away ones without losing any.
+// Requests waiting for a free decode slot, newest first. The queue is not capped by dropping distinct keys:
+// a live panel asks for its picture once (`requested` latches in `PanelBackground`, and stays latched while
+// it awaits), so dropping its request would never be asked again while that panel stays on screen. Duplicate
+// requests for a key already queued are coalesced instead (see `queue_batch`): one queued entry per key, so
+// a flick that re-asks for the same sets cannot grow the backlog with copies. The queue holds only keys (a
+// set index and a file name); decodes still start only up to `MAX_IN_FLIGHT`, newest first, so a fast
+// scroll's panels are served before the scrolled-away ones without losing any.
 
 struct Job {
     generation: u64,
@@ -107,12 +109,19 @@ pub struct PanelPictures {
     failed: HashSet<BgKey>,
     /// requests waiting for a free decode slot, centre-out as the panels handed them out
     pending: VecDeque<BgKey>,
+    /// mirror of `pending`'s keys, so coalescing a duplicate request is O(1) instead of a scan of the
+    /// whole backlog on every frame of a flick
+    queued: HashSet<BgKey>,
+    /// how many entries at the back of `pending` `take_cached` has not checked against the cache yet:
+    /// entries are checked once, when fresh; an older entry can only become cached through a finished
+    /// decode, and that decode is delivered straight to its panels as it lands (see `pump`)
+    fresh_tail: usize,
 }
 
 impl PanelPictures {
     pub fn new() -> PanelPictures {
         let (tx, rx) = spawn_worker().map(|(tx, rx)| (Some(tx), Some(rx))).unwrap_or((None, None));
-        PanelPictures { tx, rx, restart_tried: false, generation: 0, cache: Default::default(), order: VecDeque::new(), in_flight: HashSet::new(), failed: HashSet::new(), pending: VecDeque::new() }
+        PanelPictures { tx, rx, restart_tried: false, generation: 0, cache: Default::default(), order: VecDeque::new(), in_flight: HashSet::new(), failed: HashSet::new(), pending: VecDeque::new(), queued: HashSet::new(), fresh_tail: 0 }
     }
 
     /// The worker is gone (its result channel disconnected, or a job send was refused): drop the channels and
@@ -123,7 +132,9 @@ impl PanelPictures {
         self.rx = None;
         let released: Vec<BgKey> = self.in_flight.drain().collect();
         for key in released.into_iter().rev() {
-            self.pending.push_front(key);
+            if self.queued.insert(key.clone()) {
+                self.pending.push_front(key);
+            }
         }
     }
 
@@ -156,6 +167,8 @@ impl PanelPictures {
         self.in_flight.clear();
         self.failed.clear();
         self.pending.clear();
+        self.queued.clear();
+        self.fresh_tail = 0;
     }
 
     /// How many pictures are cached (for the tests).
@@ -186,32 +199,90 @@ impl PanelPictures {
         }
     }
 
+    /// A stale completion may fill a spare slot, but never evicts a live panel's picture.
+    /// Pooled panels clear their request latch and can ask again on reuse.
+    fn retain_completed(&mut self, key: BgKey, texture: Texture, taken: bool) {
+        if taken {
+            self.insert(key, texture);
+        } else if self.cache.len() < MAX_CACHED && !self.cache.contains_key(&key) {
+            self.order.push_front(key.clone());
+            self.cache.insert(key, texture);
+        }
+    }
+
     /// Queues one frame's requests: newest at the back (a frame's batch goes in reversed), so the panels on
-    /// screen are served before those that scrolled away. Nothing is dropped (see the queue's comment).
+    /// screen are served before those that scrolled away. No distinct request is dropped (see the queue's
+    /// comment); duplicates are coalesced, which is safe because a finished decode is delivered by key to
+    /// every live panel awaiting it, not to the entry that started it:
+    /// - a key already queued keeps one entry, refreshed to the back (the newest asker is the live one);
+    /// - a key already in flight needs no entry (its decode delivers to this panel too, as it lands);
+    /// - a failed key needs none either (it is not retried this session, as before: the entry would only
+    ///   have been dropped again at dequeue time).
     fn queue_batch(&mut self, batch: Vec<BgKey>) {
-        self.pending.extend(batch.into_iter().rev());
+        for key in batch.into_iter().rev() {
+            if self.failed.contains(&key) || self.in_flight.contains(&key) {
+                continue;
+            }
+            if self.queued.contains(&key) {
+                let tail_start = self.pending.len() - self.fresh_tail.min(self.pending.len());
+                match self.pending.iter().position(|k| k == &key) {
+                    Some(i) => {
+                        self.pending.remove(i);
+                        if i >= tail_start {
+                            self.fresh_tail = self.fresh_tail.saturating_sub(1);
+                        }
+                        self.pending.push_back(key);
+                        self.fresh_tail += 1;
+                        continue;
+                    }
+                    None => {
+                        // the mirror and the queue disagree (only direct field access in tests does
+                        // that): resync by treating the key as new
+                        self.queued.remove(&key);
+                    }
+                }
+            }
+            self.queued.insert(key.clone());
+            self.pending.push_back(key);
+            self.fresh_tail += 1;
+        }
     }
 
     /// Takes the cached pictures out of the queue for delivery: a request whose picture is already decoded is
     /// answered at once, decode slots or no (lazer's texture store resolves it from cache), and requests for
     /// failed or in-flight keys are dropped (the in-flight decode delivers when it lands). The rest stay queued,
     /// newest first as they were.
+    ///
+    /// Only the fresh tail is checked: older entries were already checked against the cache when they were
+    /// fresh and missed, and the only way into the cache meanwhile is a finished decode, which `pump`
+    /// delivers directly to every awaiting panel in the frame it lands — so no older entry is waiting on a
+    /// cache hit here. (A panel that asks again for an older key refreshes that key to the back in
+    /// `queue_batch`, making it fresh again.) Scanning the whole backlog instead cost a full queue rebuild
+    /// every frame of a flick, however far the scroll had run ahead of the worker.
     fn take_cached(&mut self) -> Vec<(BgKey, Texture)> {
         let mut deliveries = Vec::new();
-        let mut remaining = VecDeque::new();
-        while let Some(key) = self.pending.pop_back() {
+        let mut misses = Vec::new();
+        let scan = self.fresh_tail.min(self.pending.len());
+        self.fresh_tail = 0;
+        for _ in 0..scan {
+            let Some(key) = self.pending.pop_back() else { break };
             if self.failed.contains(&key) || self.in_flight.contains(&key) {
+                self.queued.remove(&key);
                 continue;
             }
             match self.cache.get(&key).cloned() {
                 Some(t) => {
+                    self.queued.remove(&key);
                     self.touch(&key);
                     deliveries.push((key, t));
                 }
-                None => remaining.push_front(key),
+                None => misses.push(key),
             }
         }
-        self.pending = remaining;
+        // misses were popped newest-first; put them back on top of the older backlog in their old order
+        for key in misses.into_iter().rev() {
+            self.pending.push_back(key);
+        }
         deliveries
     }
 
@@ -254,8 +325,10 @@ impl PanelPictures {
                     let texture = Texture::from_rgba_large("", "", rgba, w, h, 1.0);
                     match texture {
                         Some(t) => {
-                            self.insert(done.key.clone(), t.clone());
-                            view.set_panel_picture(tree, &done.key, t);
+                            // deliver first: whether a live panel took it decides how long the texture
+                            // is retained for (see `retain_completed`)
+                            let taken = view.set_panel_picture(tree, &done.key, t.clone());
+                            self.retain_completed(done.key.clone(), t, taken);
                         }
                         None => {
                             self.failed.insert(done.key);
@@ -273,11 +346,20 @@ impl PanelPictures {
         }
         while self.in_flight.len() < MAX_IN_FLIGHT {
             let Some(key) = self.pending.pop_back() else { break };
+            self.queued.remove(&key);
             if self.failed.contains(&key) || self.in_flight.contains(&key) {
+                continue;
+            }
+            if let Some(t) = self.cache.get(&key).cloned() {
+                // already decoded (e.g. a key `note_worker_dead` released to the front of the queue
+                // whose completion was drained in the same frame): answer from cache, do not decode again
+                self.touch(&key);
+                view.set_panel_picture(tree, &key, t);
                 continue;
             }
             if !self.ensure_worker() {
                 // no worker (dead, and its one restart spent or refused): the request stays queued for a later frame
+                self.queued.insert(key.clone());
                 self.pending.push_back(key);
                 break;
             }
@@ -399,5 +481,80 @@ mod tests {
         assert_eq!(served.len(), 200, "every queued request is served");
         assert_eq!(served[0], 199, "the newest request is served first");
         assert_eq!(served[199], 0, "the oldest request is served last, not dropped");
+    }
+
+    /// Slow decode + flick, modelled directly: every decode slot is busy with a slow decode while a flick
+    /// runs 200 requests over 20 sets through the pool. The backlog holds one entry per distinct key (not
+    /// one per request), the last-asked set is newest, a re-ask for a set already queued refreshes it to
+    /// the back instead of copying it, and a key whose slow decode is already in flight needs no entry at
+    /// all (its completion is delivered by key to every awaiting panel). A re-asked key whose picture has
+    /// since been cached is then answered from cache at once, as before.
+    #[test]
+    fn a_flick_behind_a_slow_worker_coalesces_to_one_entry_per_key() {
+        let mut pp = PanelPictures::new();
+        let key = |set: u32| BgKey { set, file: "bg.jpg".into() };
+        for s in 0..MAX_IN_FLIGHT as u32 {
+            pp.in_flight.insert(key(900 + s));
+        }
+        for s in 0..200u32 {
+            pp.queue_batch(vec![key(s % 20)]);
+        }
+        assert_eq!(pp.pending.len(), 20, "200 flick requests over 20 sets queue 20 entries, not 200");
+        assert_eq!(pp.queued.len(), 20, "the dedup mirror matches the queue");
+        assert_eq!(pp.pending.back().map(|k| k.set), Some(19), "the last-asked set is served first");
+
+        pp.queue_batch(vec![key(0)]);
+        assert_eq!(pp.pending.len(), 20, "a re-ask adds no copy");
+        assert_eq!(pp.pending.back().map(|k| k.set), Some(0), "a re-ask refreshes its key to the back");
+        assert_eq!(pp.pending.iter().filter(|k| **k == key(0)).count(), 1, "exactly one entry per key");
+
+        pp.queue_batch(vec![key(900)]);
+        assert!(!pp.pending.contains(&key(900)), "an in-flight key queues nothing: its decode delivers by key");
+
+        let tex = Texture::from_rgba_large("bg.jpg", "test", vec![255, 0, 0, 255], 1, 1, 1.0).unwrap();
+        pp.insert(key(0), tex);
+        let deliveries = pp.take_cached();
+        assert_eq!(deliveries.len(), 1, "the re-asked cached picture is delivered");
+        assert_eq!(deliveries[0].0, key(0));
+        assert!(!pp.pending.contains(&key(0)), "the delivered request leaves the queue");
+        assert_eq!(pp.pending.len(), 19, "every other distinct flick request is still queued");
+    }
+
+    /// Slow decode + flick, retention side: completions landing for panels that scrolled away mid-decode
+    /// are delivered to nobody. With the cache full of delivered pictures such a completion is dropped —
+    /// it evicts nothing, retains no bytes, and is not marked failed (a future panel for the set re-asks,
+    /// through the pool latch reset, and decodes then). With spare capacity it is kept, evict-first, for
+    /// that re-ask; a delivered completion still inserts through the normal LRU.
+    #[test]
+    fn an_undelivered_completion_never_evicts_a_delivered_picture() {
+        let tex = || Texture::from_rgba_large("bg.jpg", "test", vec![255, 0, 0, 255], 1, 1, 1.0).unwrap();
+        let key = |set: u32| BgKey { set, file: "bg.jpg".into() };
+
+        let mut pp = PanelPictures::new();
+        for s in 0..MAX_CACHED as u32 {
+            pp.retain_completed(key(s), tex(), true);
+        }
+        assert_eq!(pp.cached(), MAX_CACHED);
+        pp.retain_completed(key(999), tex(), false);
+        assert_eq!(pp.cached(), MAX_CACHED, "a stale completion adds nothing to a full cache");
+        assert!(pp.cache.contains_key(&key(0)), "the oldest delivered picture survives a stale completion");
+        assert!(!pp.cache.contains_key(&key(999)), "the stale texture's bytes are not retained");
+        assert!(!pp.failed.contains(&key(999)), "dropping retention is not a failed decode: a re-ask may retry");
+
+        pp.retain_completed(key(1000), tex(), true);
+        assert!(pp.cache.contains_key(&key(1000)), "a delivered completion is retained");
+        assert!(!pp.cache.contains_key(&key(0)), "...evicting the oldest delivered picture, as before");
+
+        let mut pp2 = PanelPictures::new();
+        pp2.retain_completed(key(0), tex(), true);
+        pp2.retain_completed(key(5), tex(), false);
+        assert!(pp2.cache.contains_key(&key(5)), "with spare capacity an undelivered picture is kept for a re-ask");
+        for s in 100..146u32 {
+            pp2.retain_completed(key(s), tex(), true);
+        }
+        assert_eq!(pp2.cached(), MAX_CACHED);
+        pp2.retain_completed(key(146), tex(), true);
+        assert!(!pp2.cache.contains_key(&key(5)), "the undelivered picture is evicted first");
+        assert!(pp2.cache.contains_key(&key(0)), "the delivered picture outlives it");
     }
 }
