@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using System.Text.Json;
 using osu.Framework.Graphics;
 using osu.Game.Screens.Play;
 using osuTK;
@@ -18,8 +20,26 @@ namespace LazerOracle
 
         private static string num(double v) => v.ToString("R", CultureInfo.InvariantCulture);
 
+        private static osu.Game.Rulesets.Scoring.HealthProcessor healthOf(Player player) =>
+            (osu.Game.Rulesets.Scoring.HealthProcessor)typeof(Player).GetProperty("HealthProcessor", any)!.GetValue(player)!;
+
+        /// Record the inputs to OsuModBlinds.ApplyToHealthProcessor at the drawable's own clock.
+        /// The player can change health between judge passes, and can update several times before a snapshot.
+        public static void ObserveBlinds(Player player, List<double[]> changes)
+        {
+            Drawable? blinds = null;
+            UiTreeDump.Visit(player, d =>
+            {
+                if (d.GetType().Name == "DrawableOsuBlinds")
+                    blinds = d;
+            });
+            if (blinds == null)
+                throw new InvalidOperationException("BL was requested but the player has no DrawableOsuBlinds");
+            healthOf(player).Health.ValueChanged += e => changes.Add(new[] { blinds.Clock.CurrentTime, e.NewValue });
+        }
+
         /// <summary>The `"player": {...}` member of a snapshot, or null while the player is not loaded.</summary>
-        public static string? Extra(Player player)
+        public static string? Extra(Player player, List<double[]>? changes = null)
         {
             if (player.LoadState < LoadState.Loaded)
                 return null;
@@ -27,8 +47,13 @@ namespace LazerOracle
             var tracker = (BreakTracker)typeof(Player).GetField("breakTracker", any)!.GetValue(player)!;
             var period = tracker.CurrentPeriod.Value;
 
-            string text = "\"player\": {\"health\": " + num(((osu.Game.Rulesets.Scoring.HealthProcessor)typeof(Player).GetProperty("HealthProcessor", any)!.GetValue(player)!).Health.Value) + ", \"is_break_time\": " + (player.IsBreakTime.Value ? "true" : "false")
+            string text = "\"player\": {\"health\": " + num(healthOf(player).Health.Value) + ", \"is_break_time\": " + (player.IsBreakTime.Value ? "true" : "false")
                           + ", \"break_period\": " + (period == null ? "null" : "[" + num(period.Value.Start) + ", " + num(period.Value.End) + "]");
+            if (changes != null)
+            {
+                text += ", \"blinds_health\": " + JsonSerializer.Serialize(changes);
+                changes.Clear();
+            }
 
             // the failing layer's own frame time (its `Update` lerps by `Clock.ElapsedFrameTime * 0.01`) and its health display value
             Drawable? failingLayer = null;

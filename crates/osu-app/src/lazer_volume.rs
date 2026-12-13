@@ -12,7 +12,7 @@
 //! intro screen has loaded (`introScreen == null`), here they work from the start.
 
 use crate::settings;
-use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
+use osu_lazer::song_select::host::{ScaledHost, set_scaling, HostSample};
 use osu_lazer::volume::{MeterKind, VolumeAction, VolumeEvent, VolumeGlyphs, VolumeOverlay};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
@@ -25,6 +25,7 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 pub struct LazerVolume {
     tree: Tree,
+    content: NodeId,
     input: InputManager,
     overlay: VolumeOverlay,
     emitter: Emitter,
@@ -43,27 +44,12 @@ fn values(s: &settings::Settings) -> [f64; 4] {
 impl LazerVolume {
     fn new(fonts: FontStore, assets: &Path, size: [f32; 2]) -> LazerVolume {
         let size = v2(size[0], size[1]);
-        let mut tree = Tree::new();
-        tree.set_fonts(fonts);
-        let mut input = InputManager::new();
-        let samples: Rc<RefCell<Vec<HostSample>>> = Rc::default();
-        {
-            let samples = samples.clone();
-            input.set_sink(move |t| {
-                if t.kind == "sample" {
-                    let get = |k: &str| t.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
-                    samples.borrow_mut().push(HostSample { name: t.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) });
-                }
-            });
-        }
-        let root = tree.root();
-        tree.set_size(root, size);
-        let content = scaling_content(&mut tree, root);
-        set_scaling(&mut tree, content, size);
+        let ScaledHost { mut tree, mut input, content, samples } = ScaledHost::new(fonts, size);
         let started = Instant::now();
         let overlay = VolumeOverlay::new(&mut tree, &mut input, content, VolumeGlyphs::load(assets), values(&settings::current()), 0.0);
         LazerVolume {
             tree,
+            content,
             input,
             overlay,
             emitter: Emitter::new(),
@@ -88,12 +74,7 @@ impl LazerVolume {
         self.size = size;
         let root = self.tree.root();
         self.tree.set_size(root, size);
-        // root > SizeableAlwaysInputContainer > ScalingDrawSizePreservingFillContainer > Container (see `scaling_content`)
-        let mut n = root;
-        for _ in 0..3 {
-            n = self.tree.node(n).children[0];
-        }
-        set_scaling(&mut self.tree, n, size);
+        set_scaling(&mut self.tree, self.content, size);
     }
 
     /// The cursor left the window: hover clears (framework: `UserInputManager.HandleHoverEvents` with `CursorInWindow` false).

@@ -1657,11 +1657,6 @@ impl App {
         self.pf.flashlight = None;
         self.pf.traceable = false;
         self.pf.cinema = self.args.extras.cinema;
-        // lazer: OsuModBlinds.ApplyToDrawableRuleset (an overlay of the ruleset: above the playfield, under the HUD)
-        self.pf.blinds = self.args.extras.blinds.then(|| {
-            let first = self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt));
-            osu_lazer::playfield::blinds::Blinds::new(first, self.pf.map.breaks.iter().map(|b| (b.start_time, b.end_time)))
-        });
         if self.lazer_field.is_some() {
             return;
         }

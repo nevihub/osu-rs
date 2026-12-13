@@ -205,7 +205,7 @@ From the repository root, use Python 3.9 or newer to rebuild these private fixtu
 python3 -BI tools/lazer-oracle/capture_port.py --oracle tools/lazer-oracle/bin/lazer-oracle.dll
 ```
 
-Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|clock|flashlight|audio|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. A matching pair must agree on the full trace, including every event and node. Only elapsed wall time and the host clock timestamps are ignored for that check. After every requested probe has a match, the script installs the original output files unchanged.
+Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|clock|flashlight|blinds|audio|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. A matching pair must agree on the full trace, including every event and node. Only elapsed wall time and the host clock timestamps are ignored for that check. After every requested probe has a match, the script installs the original output files unchanged.
 
 The `inactive-volume` command exercises `OsuGame.updateActiveState` with a manual clock through focus loss, regain and interruption. `gameplay-wheel` sends real key and scroll inputs through both the global Alt handler and the player's wheel handler. The script parks the pointer away from the meters. Both probes run silently without accessing the player's settings.
 
@@ -228,3 +228,6 @@ The clock probe reads `FramedBeatmapClock.TotalAppliedOffset` at three speeds an
 The metadata command toggles FrameworkSetting.ShowUnicode on real localised bindables. It records eight combinations of original and romanised titles and artists, including empty and null values.
 
 The flashlight target uses the real OsuFlashlight drawable in the headless host. The script drives single and burst input, stationary frames and clock jumps. Each snapshot reports the position in local UI units, size, dim, smoothness, clock and elapsed frame time. The default follow delay is 120 ms. For separate experiments, set `ORACLE_FL_FOLLOW_DELAY_MS`, `ORACLE_FL_SIZE_MULTIPLIER` or `ORACLE_FL_COMBO_BASED_SIZE=off`.
+
+
+`--only blinds` runs `ui-tree player --mods BL` on `spinner_heavy.osu` at 27 points around its first break. Each snapshot's `player.blinds_health` lists the health changes since the previous snapshot in order, as pairs of drawable clock time in ms and new health. The drawable test uses these as inputs. The app test supplies its own autoplay, judging and health and reads only the times and expected panel geometry.

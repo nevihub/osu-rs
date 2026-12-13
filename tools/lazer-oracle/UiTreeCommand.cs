@@ -927,7 +927,13 @@ namespace LazerOracle
                                 root = player;
                                 RootDescription = "Player screen (autoplay)";
                                 // lazer's own IsBreakTime, the break tracker's period and the flashlight's state at each snapshot
-                                snapshotExtra = () => UiPlayerProbe.Extra(player);
+                                List<double[]>? changes = null;
+                                if (extraMods.Any(m => m is OsuModBlinds))
+                                {
+                                    changes = new List<double[]>();
+                                    onStart += () => UiPlayerProbe.ObserveBlinds(player, changes);
+                                }
+                                snapshotExtra = () => UiPlayerProbe.Extra(player, changes);
                             }
 
                             if (PauseAt != null)

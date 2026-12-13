@@ -326,6 +326,9 @@ pub trait Judging {
         None
     }
 
+    /// Blinds follow each health update between draws.
+    fn blinds(&self) -> Option<&osu_lazer::playfield::blinds::Blinds> { None }
+
     /// Combo and accuracy as they stood at map time `time_ms`.
     fn stats(&self, time_ms: f64) -> HudStats;
 
@@ -416,6 +419,7 @@ pub trait Judging {
 /// Watch mode: the game plays itself and every object counts as hit exactly on time with the best result,
 /// so the HUD shows what an all-perfect play shows. Built from the map; no judging happens.
 pub struct WatchMode {
+    blinds: Option<osu_lazer::playfield::blinds::Blinds>,
     /// Result time of each object (a slider: its head).
     result_times: Vec<f64>,
     /// Times of the hits that add to combo, sorted.
@@ -458,11 +462,13 @@ impl WatchMode {
         }
         events.sort_by(f64::total_cmp);
         errors.sort_by(f64::total_cmp);
-        Self { result_times, events, errors, slider_ends }
+        Self { result_times, events, errors, slider_ends, blinds: osu_lazer::playfield::blinds::Blinds::for_map(map) }
     }
 }
 
 impl Judging for WatchMode {
+    fn blinds(&self) -> Option<&osu_lazer::playfield::blinds::Blinds> { self.blinds.as_ref() }
+
     fn frame(&mut self, _time_ms: f64, _input: &InputFrame) {}
 
     fn result(&self, index: usize) -> Option<ObjectResult> {

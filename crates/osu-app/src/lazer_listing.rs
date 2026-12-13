@@ -13,7 +13,7 @@ use crate::listing_net::{DownloadState, Net, Reply};
 use crate::settings;
 use osu_lazer::beatmap_listing::{BeatmapListingOverlay, CardState, ListingCard, ListingEvent, ListingGlyphs, MAX_COVERS};
 use osu_lazer::hover::LastHoverPlayback;
-use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
+use osu_lazer::song_select::host::{ScaledHost, set_scaling, HostSample};
 use osu_mirror::{Mirror, SearchQuery, SetCard, StatusFilter, UreqHttp};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
@@ -94,23 +94,7 @@ impl LazerListing {
     /// Builds the overlay (fonts and glyphs are read from `assets`). No network is touched.
     pub fn new(fonts: FontStore, assets: &Path, size: [f32; 2]) -> LazerListing {
         let size = v2(size[0], size[1]);
-        let mut tree = Tree::new();
-        tree.set_fonts(fonts);
-        let mut input = InputManager::new();
-        let samples: Rc<RefCell<Vec<HostSample>>> = Rc::default();
-        {
-            let samples = samples.clone();
-            input.set_sink(move |t| {
-                if t.kind == "sample" {
-                    let get = |k: &str| t.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
-                    samples.borrow_mut().push(HostSample { name: t.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) });
-                }
-            });
-        }
-        let root = tree.root();
-        tree.set_size(root, size);
-        let content = scaling_content(&mut tree, root);
-        set_scaling(&mut tree, content, size);
+        let ScaledHost { mut tree, mut input, content, samples } = ScaledHost::new(fonts, size);
         let overlay = BeatmapListingOverlay::new(&mut tree, &mut input, content, glyphs(assets), LastHoverPlayback::default());
         LazerListing {
             tree,

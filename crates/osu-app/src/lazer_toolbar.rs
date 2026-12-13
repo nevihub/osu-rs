@@ -15,7 +15,7 @@
 use crate::settings;
 use osu_lazer::hover::LastHoverPlayback;
 use osu_lazer::screen_fx::{self, ScreenFx, ScreenLayout};
-use osu_lazer::song_select::host::{scaling_content, set_scaling, ui_scale, HostSample};
+use osu_lazer::song_select::host::{ScaledHost, set_scaling, ui_scale, HostSample};
 use osu_lazer::toolbar::{ClockDisplayMode, TimeOfDay, Toolbar, ToolbarEvent, ToolbarGlyphs, ToolbarOptions};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
@@ -45,6 +45,7 @@ pub enum ToolbarAction {
 
 pub struct LazerToolbar {
     tree: Tree,
+    content: NodeId,
     input: InputManager,
     toolbar: Toolbar,
     fx: ScreenFx,
@@ -67,23 +68,7 @@ pub struct LazerToolbar {
 impl LazerToolbar {
     fn new(fonts: FontStore, assets: &Path, size: [f32; 2]) -> LazerToolbar {
         let size = v2(size[0], size[1]);
-        let mut tree = Tree::new();
-        tree.set_fonts(fonts);
-        let mut input = InputManager::new();
-        let samples: Rc<RefCell<Vec<HostSample>>> = Rc::default();
-        {
-            let samples = samples.clone();
-            input.set_sink(move |t| {
-                if t.kind == "sample" {
-                    let get = |k: &str| t.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
-                    samples.borrow_mut().push(HostSample { name: t.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) });
-                }
-            });
-        }
-        let root = tree.root();
-        tree.set_size(root, size);
-        let content = scaling_content(&mut tree, root);
-        set_scaling(&mut tree, content, size);
+        let ScaledHost { mut tree, mut input, content, samples } = ScaledHost::new(fonts, size);
         let s = settings::current();
         let toolbar = Toolbar::new(
             &mut tree,
@@ -100,6 +85,7 @@ impl LazerToolbar {
         );
         LazerToolbar {
             tree,
+            content,
             input,
             toolbar,
             fx: ScreenFx::default(),
@@ -131,18 +117,7 @@ impl LazerToolbar {
         self.size = size;
         let root = self.tree.root();
         self.tree.set_size(root, size);
-        // the scaling content is the root's first descendant chain: find it again by its size property
-        let content = self.content();
-        set_scaling(&mut self.tree, content, size);
-    }
-
-    fn content(&self) -> NodeId {
-        // root > SizeableAlwaysInputContainer > ScalingDrawSizePreservingFillContainer > Container (see `scaling_content`)
-        let mut n = self.tree.root();
-        for _ in 0..3 {
-            n = self.tree.node(n).children[0];
-        }
-        n
+        set_scaling(&mut self.tree, self.content, size);
     }
 
     fn now(&self) -> f64 {
@@ -203,8 +178,7 @@ impl LazerToolbar {
             }
         }
         self.toolbar.update(&mut self.tree, local_time(), t);
-        let content = self.content();
-        osu_lazer::ui_scale::refresh(&mut self.tree, content);
+        osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
         self.tree.update();
         let (shift, grey) = self.fx.update(t, dt, SETTINGS_WIDTH);
         screen_fx::set_layout(ScreenLayout { top_inset: self.toolbar.offset(&self.tree), shift_px: shift * ui_scale(self.size), grey });

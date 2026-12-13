@@ -18,6 +18,7 @@ mod gameplay_wheel;
 mod intro_screen_oracle;
 mod input_stall;
 mod lazer_field;
+mod lazer_blinds;
 mod lazer_flashlight;
 mod lazer_hud;
 mod menu_bg;

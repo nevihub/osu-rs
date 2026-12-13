@@ -268,34 +268,69 @@ fn target_practice_matches_lazer() {
 /// the autoplay is the same), so nothing is inferred. The map has no break.
 #[test]
 fn blinds_panels_match_lazer() {
-    let dump = root().join("reference/golden/ui/mods-bl/linear.json");
-    let judge = root().join("reference/golden/linear.NM.auto.judge.json");
-    let objects = root().join("reference/golden/linear.NM.objects.json");
-    if !dump.exists() || !judge.exists() || !objects.exists() {
-        skipped!("the Blinds dump, the autoplay judge golden or the objects golden is missing");
+    compare_blinds("linear", "mods-bl", 7, false);
+}
+
+/// The break opens early, stays open during the break and closes late with a bounce.
+#[test]
+fn blinds_open_and_reclose_during_a_real_break() {
+    compare_blinds("spinner_heavy", "break-bl", 27, true);
+}
+
+fn compare_blinds(name: &str, folder: &str, count: usize, has_break: bool) {
+    let dump = root().join(format!("reference/golden/ui/{folder}/{name}.json"));
+    let judge = root().join(format!("reference/golden/{name}.NM.auto.judge.json"));
+    let map = root().join(format!("reference/maps/{name}.osu"));
+    if !dump.exists() || (!has_break && !judge.exists()) || !map.exists() {
+        skipped!("the Blinds dump, the autoplay judge golden or the map for {name} is missing");
         return;
     }
     let read = |p: &Path| -> serde_json::Value { serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap() };
-    let (dump, judge, objs) = (read(&dump), read(&judge), read(&objects));
-    let passes: Vec<f64> = judge["passes"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let healths: Vec<f64> = judge["pass_health"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let map = std::fs::read_to_string(root().join("reference/maps/linear.osu")).unwrap();
-    let events = map.split("[Events]").nth(1).unwrap().split("[TimingPoints]").next().unwrap();
-    assert!(!events.lines().any(|l| l.starts_with("2,") || l.starts_with("Break,")), "linear.osu has a break; the test assumes none");
-    let first = &objs["objects"][0];
-    let (start, preempt) = (first["start_time"].as_f64().unwrap(), first["time_preempt"].as_f64().unwrap());
-    let mut b = osu_lazer::playfield::blinds::Blinds::new(Some((start, preempt)), []);
+    let dump = read(&dump);
+    let bytes = std::fs::read(map).unwrap();
+    let hash = osu_core::golden::md5_hex(&bytes);
+    assert_eq!(dump["map_md5"], hash);
+    let map = osu_core::load_playable(&bytes, &osu_core::Mods::none()).unwrap();
+    assert_eq!(!map.breaks.is_empty(), has_break);
+    let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
+    let mut b = osu_lazer::playfield::blinds::Blinds::new(first, map.breaks.iter().map(|b| (b.start_time, b.end_time)));
+    let judge = (!has_break).then(|| read(&judge));
+    let mut calls = judge.as_ref().map(|j| {
+        assert_eq!(j["map_md5"], hash);
+        let passes = j["passes"].as_array().unwrap();
+        let healths = j["pass_health"].as_array().unwrap();
+        assert_eq!(passes.len(), healths.len());
+        passes.iter().zip(healths).map(|(p, h)| (p.as_f64().unwrap(), h.as_f64().unwrap())).peekable()
+    });
+    let snapshots = dump["snapshots"].as_array().unwrap();
+    assert_eq!(snapshots.len(), count);
+    if has_break {
+        let br = map.breaks[0];
+        let times: Vec<_> = snapshots.iter().map(|s| s["gameplay_time"].as_f64().unwrap()).collect();
+        assert!(times[0] < br.start_time - 500.0);
+        assert!(times.iter().any(|&t| t > br.start_time + 500.0 && t < br.end_time));
+        assert!(times[count - 1] > br.end_time + 2750.0);
+    }
     let mut worst = 0.0f32;
-    let mut next = 0usize;
     let mut health = 1.0;
-    for snap in dump["snapshots"].as_array().unwrap() {
+    for snap in snapshots {
         let t = snap["gameplay_time"].as_f64().unwrap();
-        while next < passes.len() && passes[next] <= t {
-            health = healths[next];
-            b.layout(passes[next], health, (384.0, 1536.0), 1920.0);
-            next += 1;
+        if let Some(calls) = &mut calls {
+            while let Some((at, h)) = calls.next_if(|(at, _)| *at <= t) {
+                b.observe_health(at, h);
+            }
+        } else {
+            // The player drains at its own update times, including fractional replay passes between 4 ms ticks.
+            // Replaying a separate judge run here changes the input to the drawable.
+            for pair in snap["player"]["blinds_health"].as_array().unwrap() {
+                let at = pair[0].as_f64().unwrap();
+                health = pair[1].as_f64().unwrap();
+                assert!(at <= t);
+                b.observe_health(at, health);
+            }
+            assert!((snap["player"]["health"].as_f64().unwrap() - health).abs() < 1e-8);
         }
-        let l = b.layout(t, health, (384.0, 1536.0), 1920.0);
+        let l = b.layout(t, (384.0, 1536.0), 1920.0);
         let panels: Vec<&serde_json::Value> = snap["nodes"].as_array().unwrap().iter().filter(|n| n["type"] == "ModBlindsPanel").collect();
         assert_eq!(panels.len(), 4);
         let q = |i: usize, k: usize| panels[i]["quad"][k].as_f64().unwrap() as f32;
@@ -307,5 +342,5 @@ fn blinds_panels_match_lazer() {
             assert!(d < 0.5, "t={t}: {what}: ours {ours}, lazer {theirs}");
         }
     }
-    eprintln!("blinds: worst panel edge difference {worst} px over 7 snapshots");
+    eprintln!("blinds: {name} worst panel edge difference {worst} px over {count} snapshots");
 }

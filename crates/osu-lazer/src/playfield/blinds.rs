@@ -3,10 +3,6 @@
 //!
 //! lazer: osu.Game.Rulesets.Osu/Mods/OsuModBlinds.cs OsuModBlinds.DrawableOsuBlinds (`Update`, `LoadComplete`, `enterBreak`, `leaveBreak`,
 //! `AnimateClosedness`, `applyAdjustmentCurve`).
-//!
-//! // shortcut: lazer animates `easing` from the health processor's `ValueChanged`, at the time of the judgement; here the change is seen
-//! when the frame after it asks for the layout, so the 200 ms ease starts up to one frame later. Upgrade when the host passes the
-//! judgement times.
 
 use osu_ui::Easing;
 
@@ -28,8 +24,8 @@ struct Step {
 
 fn value_at(from: f32, step: &Step, t: f64) -> f32 {
     let progress = if step.duration <= 0.0 { 1.0 } else { ((t - step.start) / step.duration).clamp(0.0, 1.0) };
-    let k = step.easing.apply(progress) as f32;
-    from + (step.to - from) * k
+    // lazer: Interpolation.cs Interpolation.ValueAt(float) promotes the endpoints to double.
+    (f64::from(from) + step.easing.apply(progress) * (f64::from(step.to) - f64::from(from))) as f32
 }
 
 /// The state of the blinds of one play.
@@ -38,11 +34,23 @@ pub struct Blinds {
     steps: Vec<Step>,
     /// `easing` (the health the panels follow): the last `AnimateClosedness` and the value it started from
     easing: Option<(Step, f32)>,
-    easing_value: f32,
     last_health: f64,
 }
 
 impl Blinds {
+    pub fn for_map(map: &osu_core::PlayableBeatmap) -> Option<Self> {
+        map.mods.blinds.then(|| {
+            let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
+            Self::new(first, map.breaks.iter().map(|b| (b.start_time, b.end_time)))
+        })
+    }
+
+    /// A new attempt has full health. Its absolute break schedule stays the same.
+    pub fn reset(&mut self) {
+        self.easing = None;
+        self.last_health = 1.0;
+    }
+
     /// lazer: `LoadComplete`. `first` is the first object's `(StartTime, TimePreempt)`, `breaks` are `(start, end)` of the map's breaks.
     pub fn new(first: Option<(f64, f64)>, breaks: impl IntoIterator<Item = (f64, f64)>) -> Blinds {
         const BREAK_OPEN_EARLY: f64 = 500.0;
@@ -62,7 +70,7 @@ impl Blinds {
         }
         // transforms of one member start in the order of their start times (a stable sort keeps the order of equal ones)
         steps.sort_by(|a, b| a.start.total_cmp(&b.start));
-        Blinds { steps, easing: None, easing_value: 1.0, last_health: 1.0 }
+        Blinds { steps, easing: None, last_health: 1.0 }
     }
 
     /// `targetBreakMultiplier` at `t`: 0 until the first transform starts, each transform starting from what the one before reached.
@@ -84,24 +92,25 @@ impl Blinds {
         }
     }
 
-    /// `AnimateClosedness(health)` when the health changed, then the animated value at `t`.
-    fn closedness(&mut self, t: f64, health: f64) -> f32 {
+    /// lazer: OsuModBlinds.cs OsuModBlinds.ApplyToHealthProcessor, DrawableOsuBlinds.AnimateClosedness.
+    /// Run on every health update, even if several passes occur before the next draw.
+    pub fn observe_health(&mut self, t: f64, health: f64) {
         if health != self.last_health {
             self.last_health = health;
-            let from = self.easing.map_or(1.0, |(step, from)| value_at(from, &step, t));
+            let from = self.closedness(t);
             self.easing = Some((Step { start: t, to: health as f32, duration: 200.0, easing: Easing::OutQuint }, from));
         }
-        if let Some((step, from)) = self.easing {
-            self.easing_value = value_at(from, &step, t);
-        }
-        self.easing_value
+    }
+
+    fn closedness(&self, t: f64) -> f32 {
+        self.easing.map_or(1.0, |(step, from)| value_at(from, &step, t))
     }
 
     /// The geometry at `t`, in window pixels. `playfield` is the `(left, right)` x of the playfield's quad, `width` the window width.
     ///
     /// lazer: `DrawableOsuBlinds.Update` (the playfield is not rotated here, the `Precision.AlmostEquals(restrictTo.Rotation, 0)` branch).
-    pub fn layout(&mut self, t: f64, health: f64, playfield: (f32, f32), width: f32) -> BlindsLayout {
-        let easing = self.closedness(t, health);
+    pub fn layout(&self, t: f64, playfield: (f32, f32), width: f32) -> BlindsLayout {
+        let easing = self.closedness(t);
         let gap = easing.clamp(0.0, TARGET_CLAMP) * self.break_multiplier(t);
         // lagrange polinominal for (0,0) (0.6,0.4) (1,1) should make a good curve
         let curve = 0.6 * gap * gap + 0.4 * gap;
@@ -153,11 +162,11 @@ mod tests {
     #[test]
     fn matches_the_oracle_geometry() {
         let mut b = Blinds::new(Some((6016.0, 750.0)), []);
-        let l = b.layout(2744.0, 1.0, (384.0, 1536.0), 1920.0);
+        let l = b.layout(2744.0, (384.0, 1536.0), 1920.0);
         assert!((l.black_left_width - 326.4).abs() < 0.05 && (l.panel_right_x - 1593.6).abs() < 0.05 && (l.black_right_width - 326.4).abs() < 0.05, "{l:?}");
         assert!((b.break_multiplier(6244.0) - 0.6413).abs() < 0.001);
-        b.layout(6000.0, 0.997, (384.0, 1536.0), 1920.0);
-        let l = b.layout(6244.0, 0.997, (384.0, 1536.0), 1920.0);
+        b.observe_health(6000.0, 0.997);
+        let l = b.layout(6244.0, (384.0, 1536.0), 1920.0);
         assert!((l.black_left_width - 643.5).abs() < 0.5, "{l:?}");
     }
 
@@ -170,13 +179,13 @@ mod tests {
     #[test]
     fn the_panels_meet_at_the_centre_at_full_health_and_closed() {
         let mut b = Blinds::new(Some((0.0, 0.0)), []);
-        let l = b.layout(10_000.0, 1.0, (400.0, 1200.0), 1920.0);
+        let l = b.layout(10_000.0, (400.0, 1200.0), 1920.0);
         // `gap` 1: curve 1, the panels cover half the (widened) playfield each
         assert!((l.panel_left_x - 800.0).abs() < 1e-3 && (l.panel_right_x - 800.0).abs() < 1e-3, "{l:?}");
         assert!(l.bg_left_x < 400.0 && l.bg_right_x > 1200.0);
         // health 0: open
-        b.layout(10_600.0, 0.0, (400.0, 1200.0), 1920.0);
-        let l = b.layout(10_900.0, 0.0, (400.0, 1200.0), 1920.0);
+        b.observe_health(10_600.0, 0.0);
+        let l = b.layout(10_900.0, (400.0, 1200.0), 1920.0);
         assert!((l.panel_left_x - l.bg_left_x).abs() < 1e-3, "{l:?}");
     }
 }

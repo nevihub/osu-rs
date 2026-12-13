@@ -38,6 +38,37 @@ pub struct HostSample {
     pub balance: f64,
 }
 
+/// The shared window-sized tree, scaled content and sound events for song select and the settings,
+/// toolbar, listing and volume overlays. The song select screen adds its own global key bindings.
+pub struct ScaledHost {
+    pub tree: Tree,
+    pub input: InputManager,
+    pub content: NodeId,
+    pub samples: Rc<RefCell<Vec<HostSample>>>,
+}
+
+impl ScaledHost {
+    pub fn new(fonts: FontStore, size: Vec2) -> Self {
+        let mut tree = Tree::new();
+        tree.set_fonts(fonts);
+        let mut input = InputManager::new();
+        let samples: Rc<RefCell<Vec<HostSample>>> = Rc::default();
+        {
+            let samples = samples.clone();
+            input.set_sink(move |t| {
+                if t.kind == "sample" {
+                    let get = |k: &str| t.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
+                    samples.borrow_mut().push(HostSample { name: t.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) });
+                }
+            });
+        }
+        let root = tree.root();
+        tree.set_size(root, size);
+        let content = scaling_content(&mut tree, root);
+        Self { tree, input, content, samples }
+    }
+}
+
 /// What the host reports to the app after a frame.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostEvent {
@@ -232,22 +263,7 @@ impl SongSelectHost {
     /// Builds the tree for a window of `size` pixels with `sets` in the carousel. `assets` is `.assets/lazer`.
     pub fn new(fonts: FontStore, assets: &Path, size: [f32; 2], sets: Vec<SetInfo>) -> SongSelectHost {
         let size = v2(size[0], size[1]);
-        let mut tree = Tree::new();
-        tree.set_fonts(fonts);
-        let mut input = InputManager::new();
-        let samples: Rc<RefCell<Vec<HostSample>>> = Rc::default();
-        {
-            let samples = samples.clone();
-            input.set_sink(move |t| {
-                if t.kind == "sample" {
-                    let get = |k: &str| t.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
-                    samples.borrow_mut().push(HostSample { name: t.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) });
-                }
-            });
-        }
-        let root = tree.root();
-        tree.set_size(root, size);
-        let content = scaling_content(&mut tree, root);
+        let ScaledHost { mut tree, mut input, content, samples } = ScaledHost::new(fonts, size);
         let glyphs = Glyphs::load(assets);
         let circulars = Circulars::default();
         let env = Env { glyphs, circulars: circulars.clone(), hover_playback: Default::default(), provider: OverlayColourProvider::BLUE, mod_icons: super::footer_mods::ModIconEnv::load(assets) };

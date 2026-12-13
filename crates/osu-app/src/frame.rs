@@ -442,8 +442,8 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
             skin::cursor(scene, auto_cursor(pf, t));
         }
     }
-    if let Some(blinds) = pf.blinds.as_mut() {
-        draw_blinds(scene, blinds, t, ctx.judge.stats(t).health, info.window, field_drawn, ctx.assets.blinds_panel);
+    if let Some(blinds) = ctx.judge.blinds() {
+        draw_blinds(scene, blinds, t, info.window, field_drawn, ctx.assets.blinds_panel);
         crate::drawlog::space(crate::drawlog::Space::Playfield);
     }
     let mut errors = std::mem::take(&mut pf.errors);
@@ -469,10 +469,10 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
 
 /// The Blinds mod's two black boxes and four panels (lazer: `DrawableOsuBlinds`: box left, box right, grey panel left, panel left,
 /// grey panel right, panel right), in window space. Without the picture only the black boxes are drawn.
-fn draw_blinds(scene: &mut Scene, blinds: &mut osu_lazer::playfield::blinds::Blinds, t: f64, health: f64, window: [f32; 2], lazer_field: bool, panel: Option<skin::Sprite>) {
+fn draw_blinds(scene: &mut Scene, blinds: &osu_lazer::playfield::blinds::Blinds, t: f64, window: [f32; 2], lazer_field: bool, panel: Option<skin::Sprite>) {
     let [w, h] = window;
     let at = |x: f32| if lazer_field { osu_lazer::playfield::Playfield::to_window(window, x, 0.0)[0] } else { crate::scaling::layout([w, h]).to_screen([x, 0.0])[0] };
-    let l = blinds.layout(t, health, (at(0.0), at(512.0)), w);
+    let l = blinds.layout(t, (at(0.0), at(512.0)), w);
     scene.set_window_space(true);
     crate::drawlog::space(crate::drawlog::Space::Window);
     let black = [0.0, 0.0, 0.0, 1.0];

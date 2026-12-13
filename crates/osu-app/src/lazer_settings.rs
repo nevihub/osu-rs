@@ -18,7 +18,7 @@ use osu_lazer::results::accuracy::Fixups;
 use osu_lazer::settings::form::SettingsGlyphs;
 use osu_lazer::settings::model::{KeyChoice, SettingChange, SettingsModel};
 use osu_lazer::settings::panel::{MaintenanceKind, MaintenanceRestore, PanelEvent, PanelOptions, SettingsPanel};
-use osu_lazer::song_select::host::{scaling_content, set_scaling, HostSample};
+use osu_lazer::song_select::host::{ScaledHost, set_scaling, HostSample};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
 use std::cell::RefCell;
@@ -596,23 +596,7 @@ impl LazerSettings {
         let devices = output_device_items(&[], s.output_device.as_deref());
         let model = build_model_with_devices(&s, &skins, &frames, &devices);
         let startup_output_device = s.output_device.clone();
-        let mut tree = Tree::new();
-        tree.set_fonts(fonts);
-        let mut input = InputManager::new();
-        let samples: Rc<RefCell<Vec<HostSample>>> = Rc::default();
-        {
-            let samples = samples.clone();
-            input.set_sink(move |t| {
-                if t.kind == "sample" {
-                    let get = |k: &str| t.details.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.parse::<f64>().ok());
-                    samples.borrow_mut().push(HostSample { name: t.event.clone(), frequency: get("frequency").unwrap_or(1.0), volume: get("volume").unwrap_or(1.0), balance: get("balance").unwrap_or(0.0) });
-                }
-            });
-        }
-        let root = tree.root();
-        tree.set_size(root, size);
-        let content = scaling_content(&mut tree, root);
-        set_scaling(&mut tree, content, size);
+        let ScaledHost { mut tree, mut input, content, samples } = ScaledHost::new(fonts, size);
         let panel = SettingsPanel::new(
             &mut tree,
             &mut input,

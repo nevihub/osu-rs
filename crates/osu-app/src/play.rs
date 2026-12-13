@@ -50,6 +50,7 @@ impl SpinnerState {
 }
 
 pub struct PlayMode {
+    blinds: Option<osu_lazer::playfield::blinds::Blinds>,
     map: Arc<PlayableBeatmap>,
     judge: Judge,
     /// Scratch for what the judge raises (kept to avoid allocating every frame).
@@ -308,6 +309,7 @@ impl PlayMode {
         let judgements = n + parts.iter().map(Vec::len).sum::<usize>();
         Self {
             judge: new_judge(&map),
+            blinds: osu_lazer::playfield::blinds::Blinds::for_map(&map),
             map,
             raised: Vec::with_capacity(64),
             heads: vec![None; n],
@@ -400,6 +402,7 @@ impl PlayMode {
         self.muted_beat_time = None;
         self.raised.clear();
         self.last_time = f64::NEG_INFINITY;
+        if let Some(b) = &mut self.blinds { b.reset(); }
         self.err_count = 0;
         self.err_sum = 0.0;
         self.err_series.clear();
@@ -444,6 +447,7 @@ impl PlayMode {
         // `input`, which comes here too, so each is judged after the passes up to its time and before later ones.
         let mut catching_up = false;
         self.judge.update_stepped_with(time, cursor, left, right, &mut self.raised, |judge, proposed, raised| {
+            if let Some(b) = &mut self.blinds { b.observe_health(proposed.max(self.last_time), judge.health()); }
             if record_relax {
                 record_input(&mut self.recorded, self.rec_rate, proposed, cursor, judge.pressed_buttons());
             }
@@ -840,6 +844,8 @@ impl Judging for PlayMode {
             self.last_judgement_end_time = None;
         }
     }
+
+    fn blinds(&self) -> Option<&osu_lazer::playfield::blinds::Blinds> { self.blinds.as_ref() }
 
     fn field_judge(&self) -> Option<&Judge> {
         Some(&self.judge)

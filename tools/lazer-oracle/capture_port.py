@@ -12,8 +12,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 FLASH_TIMES = ("0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,304,400,500,"
                "544,548,600,700,704,800,900,996,1000,1004,1100,1200,1300,1804,1900,2000")
+# The first break spans 81632..96968 in map ms. Player clock starts at -256 ms.
+BLINDS_TIMES = ("80256,81384,81388,81392,81488,81640,81888,82136,82384,82388,82488,89756,97220,97224,"
+                "97472,97476,97576,97876,98276,98380,98676,98976,99276,99576,99972,99976,100256")
 SIDEBAR_Y = (161.71875, 226.40625, 291.09375, 349.3125, 407.53125, 472.21875, 536.90625)
-GROUPS = ("metadata", "clock", "flashlight", "audio", "settings")
+GROUPS = ("metadata", "clock", "flashlight", "blinds", "audio", "settings")
 
 
 def probes(scratch):
@@ -22,6 +25,8 @@ def probes(scratch):
     view = ["--size", "1920x1080", "--step-ms", "4", "--times"]
     yield "flashlight", "ui/flashlight/flashlight.json", [
         "ui-tree", "flashlight", *view, FLASH_TIMES, "--script", str(HERE / "scripts/flashlight.json")]
+    yield "blinds", "ui/break-bl/spinner_heavy.json", [
+        "ui-tree", "player", "--map", "reference/maps/spinner_heavy.osu", "--mods", "BL", *view, BLINDS_TIMES]
     yield "audio", "inactive-volume/inactive-volume.json", ["inactive-volume"]
     yield "audio", "overlays/gameplay-wheel.json", ["gameplay-wheel"]
     yield "audio", "overlays/audio-gains.json", ["audio-gains"]

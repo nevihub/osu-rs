@@ -144,8 +144,6 @@ pub struct Playfield {
     pub traceable: bool,
     /// The Cinema mod (CN): `compose` draws only the map's picture.
     pub cinema: bool,
-    /// The Blinds mod (BL), when this play has it.
-    pub blinds: Option<osu_lazer::playfield::blinds::Blinds>,
     /// Stable fail: the objects' alpha multiplier while the music runs down (1 normally; see `App`'s stable fail sweep).
     pub fail_alpha: f32,
     /// When the current pause (or stable fail slow-down) began, for the pause and fail screens' fade-in
@@ -189,7 +187,7 @@ impl Playfield {
         let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
         let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
         let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false, cinema: false, blinds: None, fail_alpha: 1.0, screen_opened: None }
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), breaks, flashlight: None, traceable: false, cinema: false, fail_alpha: 1.0, screen_opened: None }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.
