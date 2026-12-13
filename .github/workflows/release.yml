@@ -1,9 +1,8 @@
 # Builds a release on GitHub's servers from the tagged source, so every published exe comes from the code in this repo.
 #
 # Push a tag such as 2026.1207.0-beta to build it into a draft release, which a maintainer checks and publishes; the updater
-# never sees a draft. The Windows job builds the setup and the portable zip, the Linux job builds osu-rs-linux.zip, and the
-# publish job (once both are done) attaches all three files to the same draft. "Run workflow" by hand builds the same files as
-# workflow artifacts only.
+# never sees a draft. The Windows job builds the setup and the portable zip, and Linux and macOS each build a zip.
+# All four files go into the same draft. A manual run only produces workflow artifacts.
 #
 # Code signing (SignPath Foundation, see docs/CODE-SIGNING.md) switches on once the repository variable
 # SIGNPATH_ORGANIZATION_ID and the secret SIGNPATH_API_TOKEN are set. The exe is signed first, then packed into the zip and
@@ -26,7 +25,7 @@ permissions:
 env:
   VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
   SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
-  # .cargo/config.toml is set up for the maintainer's PC (sccache, a V: build folder, rust-lld); these override it.
+  # Use the runner workspace and keep compiler wrappers out of release builds.
   RUSTC_WRAPPER: ""
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
   CARGO_TERM_COLOR: never
@@ -143,8 +142,42 @@ jobs:
           name: osu-rs-linux-${{ env.VERSION }}
           path: out/rel/osu-rs-linux.zip
 
+  build-macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apple Silicon toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Test the packager and build the ad-hoc signed app
+        run: |
+          python3 -I tools/test_make_pack.py
+          python3 tools/make-pack.py out/pack-macos --target-dir "${{ env.CARGO_TARGET_DIR }}" --version "$VERSION" --zip out/rel/osu-rs-macos.zip
+
+      - name: Verify the extracted app
+        run: |
+          ditto -x -k out/rel/osu-rs-macos.zip out/check
+          app=out/check/osu-rs.app
+          test -x "$app/Contents/MacOS/osu-rs"
+          lipo "$app/Contents/MacOS/osu-rs" -verify_arch arm64
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --deep --strict "$app"
+          shasum -a 256 out/rel/osu-rs-macos.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: osu-rs-macos-${{ env.VERSION }}
+          path: out/rel/osu-rs-macos.zip
+          if-no-files-found: error
+
   publish:
-    needs: [build, build-linux]
+    needs: [build, build-linux, build-macos]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -161,7 +194,13 @@ jobs:
           name: osu-rs-linux-${{ env.VERSION }}
           path: out/rel/linux
 
+      - name: Download the macOS zip
+        uses: actions/download-artifact@v4
+        with:
+          name: osu-rs-macos-${{ env.VERSION }}
+          path: out/rel/macos
+
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ env.VERSION }}" out/rel/win/osu-rs-setup.exe out/rel/win/osu-rs-portable.zip out/rel/linux/osu-rs-linux.zip --repo "${{ github.repository }}" --draft --title "${{ env.VERSION }}" --generate-notes
+        run: gh release create "${{ env.VERSION }}" out/rel/win/osu-rs-setup.exe out/rel/win/osu-rs-portable.zip out/rel/linux/osu-rs-linux.zip out/rel/macos/osu-rs-macos.zip --repo "${{ github.repository }}" --draft --title "${{ env.VERSION }}" --generate-notes
