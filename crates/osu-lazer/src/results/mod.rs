@@ -7,6 +7,7 @@ pub mod accuracy;
 pub mod heatmap;
 pub mod hotkey_retry;
 pub mod buttons;
+mod collections;
 pub mod counter;
 pub mod data;
 pub mod events;

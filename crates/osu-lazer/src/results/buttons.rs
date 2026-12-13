@@ -9,10 +9,7 @@
 //! Without a replay it reads "replay unavailable". `HasOnlineReplay` (the "download replay" state) does not exist offline. Exporting the
 //! replay is a hotkey of lazer's (`GlobalAction.ExportReplay`), not the button's click; it is not ported.
 //!
-//! shortcut: the
-//! collection button's popover and the favourite button's request are online or database features that this client does not have; both
-//! are drawn and play their sounds but do nothing (the favourite button is disabled as it is without a logged in user). Retry works.
-//! Upgrade when the app can watch a replay (`ResultsEvent::WatchReplay`) or manage collections.
+//! The collection button opens the local collection menu. Favourite stays disabled without a logged-in user.
 
 use super::events::ResultsEvent;
 use super::util::*;
@@ -316,9 +313,10 @@ impl RetryButton {
 }
 
 /// `new CollectionButton(beatmapInfo)`
-pub fn collection_button(tree: &mut Tree, env: &mut Env, parent: NodeId) -> AnimatedButton {
-    let (b, _bg, _ic) = gray_button(tree, env, parent, "CollectionButton", env.textures.book.clone(), v2(75.0, 30.0), gray_byte(0x44));
-    b
+pub fn collection_button(tree: &mut Tree, env: &mut Env, parent: NodeId) -> (AnimatedButton, NodeId) {
+    let (b, bg, _ic) = gray_button(tree, env, parent, "CollectionButton", env.textures.book.clone(), v2(75.0, 30.0), gray_byte(0x44));
+    tree.set_tooltip_text(b.root, "collections");
+    (b, bg)
 }
 
 /// `new FavouriteButton(beatmapSet)`

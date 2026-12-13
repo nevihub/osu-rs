@@ -90,6 +90,14 @@ namespace LazerOracle
 
         private static readonly CultureInfo CI = CultureInfo.InvariantCulture;
 
+        /// <summary>Membership of the imported difficulty after the real CollectionButton's menu actions.</summary>
+        public static string CollectionsExtra(RealmAccess realm, string md5)
+        {
+            var entries = realm.Realm.All<osu.Game.Collections.BeatmapCollection>().OrderBy(c => c.Name)
+                               .AsEnumerable().Select(c => new { id = c.ID, name = c.Name, member = c.BeatmapMD5Hashes.Contains(md5) });
+            return JsonSerializer.Serialize(new { md5, entries });
+        }
+
         /// <summary>
         /// The performance chart's numbers at this snapshot (ORACLE_RESULTS_IMPORT=1): its texts in tree order (row name and
         /// percent alternating, then "Achieved PP", its value, "Maximum", its value) and every <c>Bar.Length</c>. Null until

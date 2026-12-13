@@ -431,6 +431,37 @@ fn menu_heights(entries: &[MenuEntry]) -> (f32, f32) {
     ((y + VERTICAL_PADDING * 2.0).min(MAX_HEIGHT), y + VERTICAL_PADDING * 2.0)
 }
 
+/// lazer: OsuMenu.cs OsuMenu.CreateDrawableMenuItem. Stateful entries keep their menu open.
+/// Also used by the standalone menu in CollectionPopover (no context menu or submenu of its own).
+pub(crate) struct ToggleRows {
+    state: Rc<State>,
+    built: BuiltRows,
+}
+
+impl ToggleRows {
+    pub fn new(tree: &mut Tree, input: &mut InputManager, items: NodeId, entries: Vec<MenuEntry>, playback: &crate::hover::LastHoverPlayback) -> Self {
+        let state = Rc::new(State::default());
+        let built = build_rows(tree, input, items, &entries, playback, &state, true, None);
+        *state.sub_entries.borrow_mut() = entries;
+        Self { state, built }
+    }
+
+    pub fn width(&self, tree: &Tree) -> f32 {
+        self.built.foregrounds.iter().map(|&f| tree.draw_size(f).x).fold(0.0, f32::max)
+    }
+
+    pub fn take_chosen(&self) -> Option<usize> {
+        self.state.chosen_sub.take()
+    }
+
+    pub fn set_check(&self, tree: &mut Tree, i: usize, icon: Option<Texture>) {
+        if let Some(node) = self.built.icons[i] {
+            tree.set_alpha(node, if icon.is_some() { 1.0 } else { 0.0 });
+            tree.set_texture(node, icon);
+        }
+    }
+}
+
 struct BuiltRows {
     rows: Vec<NodeId>,
     foregrounds: Vec<NodeId>,

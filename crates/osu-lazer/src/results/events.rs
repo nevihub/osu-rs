@@ -18,6 +18,8 @@ pub enum ResultsEvent {
     /// `ReplayDownloadButton`'s action of a locally available replay (`game.PresentScore(score, ScorePresentType.Gameplay)`): watch the
     /// selected score's replay.
     WatchReplay,
+    /// A membership toggle or a create, rename or delete from Manage Collections.
+    CollectionsChanged(crate::song_select::collections::CollectionChange),
     /// The selected score changed (`ScorePanelList.SelectedScore`).
     ScoreSelected { id: u64 },
     /// A sample of lazer's resources to play.

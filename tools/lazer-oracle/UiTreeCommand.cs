@@ -1802,7 +1802,8 @@ namespace LazerOracle
                         // ScoreInfo sharing the made-up score's Hash, so ScoreDownloadTracker reports the replay locally available.
                         // ORACLE_RESULTS_SECOND=1: the screen's leaderboard fetch returns a second made-up score (ResultsOracle.cs),
                         // so a contracted panel can be clicked to expand it.
-                        bool resultsImport = Environment.GetEnvironmentVariable("ORACLE_RESULTS_IMPORT") == "1";
+                        bool resultsImport = ExtraCollections != null || Environment.GetEnvironmentVariable("ORACLE_RESULTS_IMPORT") == "1";
+                        bool collectionsAdded = false;
                         bool resultsLocal = Environment.GetEnvironmentVariable("ORACLE_RESULTS_LOCAL") == "1";
                         if (resultsLocal) info.Hash = ResultsOracle.LOCAL_HASH;
                         if (resultsImport || resultsLocal)
@@ -1822,6 +1823,11 @@ namespace LazerOracle
                                 var imported = importedSet.Beatmaps.FirstOrDefault(b => b.MD5Hash == map!.Md5) ?? throw new InvalidOperationException("results: no beatmap of the imported set has the md5 of --map");
                                 info.BeatmapInfo = imported;
                                 info.BeatmapHash = imported.Hash;
+                                if (ExtraCollections != null && !collectionsAdded)
+                                {
+                                    addCollections(ExtraCollections);
+                                    collectionsAdded = true;
+                                }
                                 if (resultsLocal && !localAdded)
                                 {
                                     localAdded = true;
@@ -1836,7 +1842,9 @@ namespace LazerOracle
                             : new osu.Game.Screens.Ranking.SoloResultsScreen(info) { AllowRetry = ResultsFlair };
                         root = screen;
                         ready = () => screen.LoadState >= LoadState.Loaded && screen.IsCurrentScreen() && settled(screen);
-                        if (resultsImport || resultsLocal)
+                        if (ExtraCollections != null)
+                            snapshotExtra = () => "\"collections\": " + ResultsOracle.CollectionsExtra(scratchRealm(), info.BeatmapInfo.MD5Hash);
+                        else if (resultsImport || resultsLocal)
                             snapshotExtra = () => "\"pp_chart\": " + ResultsOracle.PpChartExtra(screen);
                         RootDescription = "SoloResultsScreen with a made-up ScoreInfo";
                         deferredPush = () => stack.Push(screen);

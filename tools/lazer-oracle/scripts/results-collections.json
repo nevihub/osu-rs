@@ -1,0 +1,15 @@
+{
+    "schema": 1,
+    "events": [
+        {"t":1500,"type":"move","to":"CollectionButton"},
+        {"t":1500,"type":"click","button":"left"},
+        {"t":2100,"type":"move","x":739,"y":586},
+        {"t":2200,"type":"click","button":"left"},
+        {"t":3100,"type":"move","x":739,"y":610},
+        {"t":3200,"type":"click","button":"left"},
+        {"t":4100,"type":"move","x":1060,"y":684},
+        {"t":4200,"type":"click","button":"left"},
+        {"t":4700,"type":"move","to":"CollectionButton"},
+        {"t":4700,"type":"click","button":"left"}
+    ]
+}

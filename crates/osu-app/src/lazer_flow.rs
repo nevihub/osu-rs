@@ -455,6 +455,7 @@ pub enum ResultsAction {
     Back,
     /// Watch the replay of the score with this id (`ScoreInfo`'s `Date` in ms: see [`results_score`]).
     WatchReplay(u64),
+    CollectionsChanged(osu_lazer::song_select::collections::CollectionChange),
     Sound(HostSample),
 }
 
@@ -478,6 +479,48 @@ pub struct ResultsRun {
 }
 
 impl ResultsRun {
+    pub fn set_collections(&mut self, md5: &str, list: &[osu_lazer::song_select::data::CollectionInfo]) {
+        self.screen.set_collections(&mut self.stage.tree, md5, list);
+    }
+
+    pub(crate) fn ime_rect(&self) -> Option<(Vec2, Vec2)> {
+        self.screen.collection_editor()?.ime_rect(&self.stage.tree)
+    }
+
+    pub(crate) fn ime(&mut self, event: &osu_ui::ImeEvent) {
+        if let Some(editor) = self.screen.collection_editor() {
+            editor.ime(&mut self.stage.tree, event);
+        }
+    }
+
+    pub(crate) fn editor_input(&mut self, event: &winit::event::KeyEvent) -> bool {
+        let Some(manager) = self.screen.collection_manager() else { return false };
+        let down = event.state == winit::event::ElementState::Pressed;
+        if let winit::keyboard::PhysicalKey::Code(code) = event.physical_key {
+            if let Some(key) = ui_key(code) {
+                if !(event.repeat && matches!(key, Key::ESCAPE | Key::ENTER)) {
+                    manager.key(&mut self.stage.tree, &mut self.stage.input, key, down);
+                }
+            } else if down {
+                use osu_lazer::text_edit::EditKey;
+                let edit = match code {
+                    KeyCode::Home => Some(EditKey::Home),
+                    KeyCode::End => Some(EditKey::End),
+                    KeyCode::Delete => Some(EditKey::Delete),
+                    KeyCode::Insert => Some(EditKey::Insert),
+                    _ => None,
+                };
+                if let Some(edit) = edit {
+                    manager.edit_key(&mut self.stage.tree, edit);
+                }
+            }
+        }
+        if down && let Some(text) = &event.text {
+            manager.type_text(&mut self.stage.tree, text);
+        }
+        true
+    }
+
     pub(crate) fn track_primary_total(&mut self, totals: [i64; 2], classic: bool) {
         self.classic = classic;
         self.totals.insert(self.selected, totals);
@@ -543,6 +586,10 @@ impl ResultsRun {
     }
 
     pub fn key(&mut self, key: Key, down: bool) {
+        if let Some(editor) = self.screen.collection_manager() {
+            editor.key(&mut self.stage.tree, &mut self.stage.input, key, down);
+            return;
+        }
         // lazer: ReplayDownloadButton.OnPressed (SaveReplay: F1 triggers the replay button)
         if down && key == Key::parse("F1") {
             self.screen.trigger_replay_button(&mut self.stage.tree);
@@ -592,6 +639,11 @@ impl ResultsRun {
             self.stage.tree.update();
             self.update_screen(t, &mut pending);
         }
+        if let Some(manager) = self.screen.collection_manager()
+            && (!crate::hub::physical_left_down() || !crate::hub::window_focused() || crate::updater::panel_visible())
+        {
+            manager.abort_hold(t);
+        }
         self.stage.feed(t);
         self.circulars.pre_update(&mut self.stage.tree, t);
         self.stage.tree.update();
@@ -603,6 +655,7 @@ impl ResultsRun {
         let mut out = Vec::new();
         for e in self.out.take() {
             match e {
+                ResultsEvent::CollectionsChanged(change) => out.push(ResultsAction::CollectionsChanged(change)),
                 ResultsEvent::Retry => out.push(ResultsAction::Retry),
                 ResultsEvent::Back => out.push(ResultsAction::Back),
                 ResultsEvent::WatchReplay => out.push(ResultsAction::WatchReplay(self.selected)),

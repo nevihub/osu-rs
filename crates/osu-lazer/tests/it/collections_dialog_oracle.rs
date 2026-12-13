@@ -91,6 +91,7 @@ fn manage_collections_dialog_matches_the_oracle() {
         .changes
         .iter()
         .map(|c| match c {
+            CollectionChange::Toggled(coll) => panic!("the editor does not toggle membership: {coll:?}"),
             CollectionChange::Created(coll) => format!("created {} ({})", coll.name, coll.md5s.len()),
             CollectionChange::Renamed(coll) => format!("renamed {} ({})", coll.name, coll.md5s.len()),
             CollectionChange::Deleted(id) => format!("deleted {id}"),

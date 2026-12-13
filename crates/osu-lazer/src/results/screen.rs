@@ -6,7 +6,9 @@
 //! may add other local scores with [`ResultsScreen::add_scores`] (LEAD: lazer's local leaderboard scope would list the beatmap's other
 //! local scores here). The hold of `HotkeyRetryOverlay` (the quick-retry key's progress) and the `OverlayActivationMode` medal gate are the app's.
 
-use super::buttons::{collection_button, favourite_button, replay_download_button, AnimatedButton, RetryButton};
+use super::collections::Collections;
+pub use super::collections::Manager as CollectionManager;
+use super::buttons::{favourite_button, replay_download_button, AnimatedButton, RetryButton};
 use super::data::ResultsScore;
 use super::events::ResultsEvent;
 use super::hotkey_retry::HotkeyRetryOverlay;
@@ -70,6 +72,7 @@ pub struct ResultsScreen {
     applause_sound: Option<NodeId>,
     /// the other buttons of the bottom bar
     bottom_buttons: Vec<AnimatedButton>,
+    collections: Collections,
     /// the first of `bottom_buttons` is the replay button
     replay_button: bool,
     pub score: Rc<ResultsScore>,
@@ -155,7 +158,8 @@ impl ResultsScreen {
         // `allowHotkeyRetry`: (`AllowWatchingReplay` and `player is ReplayPlayer`) or (`player != null && AllowRetry`); added after the popover
         // lazer: osu.Game/Screens/Ranking/ResultsScreen.cs ResultsScreen.load
         let hotkey_retry = ((cfg.allow_watching_replay && cfg.has_player && cfg.replay_player) || (cfg.has_player && cfg.allow_retry)).then(|| HotkeyRetryOverlay::add(tree, root));
-        bottom_buttons.push(collection_button(tree, env, buttons));
+        let popovers = crate::popover::PopoverContainer::adopt(tree, env.input, popover, inner, dismiss);
+        let collections = Collections::new(tree, env, buttons, popovers);
         if score.beatmap.set_online_id > 0 {
             bottom_buttons.push(favourite_button(tree, env, buttons));
         }
@@ -187,7 +191,7 @@ impl ResultsScreen {
                 }),
             );
         }
-        ResultsScreen { root, scroll, vcontent, stats, list, detached, bottom, buttons, retry, hotkey_retry, applause_sound: None, bottom_buttons, replay_button: cfg.allow_watching_replay, score, detached_panel: None, inbox, entered: false }
+        ResultsScreen { root, scroll, vcontent, stats, list, detached, bottom, buttons, retry, hotkey_retry, applause_sound: None, bottom_buttons, collections, replay_button: cfg.allow_watching_replay, score, detached_panel: None, inbox, entered: false }
     }
 
     pub fn node(&self) -> NodeId {
@@ -255,8 +259,25 @@ impl ResultsScreen {
         self.on_statistics_state_changed(tree, env, v, now);
     }
 
+    /// Set the played difficulty and the locally editable collection list.
+    pub fn set_collections(&mut self, tree: &mut Tree, md5: &str, list: &[crate::song_select::data::CollectionInfo]) {
+        self.collections.set(tree, md5, list);
+    }
+
+    /// While this is open, text entry and shortcuts go to the editor above the results.
+    pub fn collection_manager(&mut self) -> Option<&mut CollectionManager> {
+        self.collections.manager.as_mut().filter(|m| m.visible())
+    }
+
+    pub fn collection_editor(&self) -> Option<&crate::song_select::collections::ManageCollectionsDialog> {
+        self.collections.manager.as_ref().and_then(|m| m.editor())
+    }
+
     /// `OnBackButton`: hide the statistics first; otherwise the screen exits.
     pub fn on_back_button(&mut self, tree: &mut Tree, env: &mut Env, now: f64) {
+        if self.collections.close(tree) {
+            return;
+        }
         if self.stats.is_visible() {
             self.stats.set_visible(tree, env, false);
             self.on_statistics_state_changed(tree, env, false, now);
@@ -357,6 +378,7 @@ impl ResultsScreen {
         if let Some(r) = &self.retry {
             r.update(tree, env);
         }
+        self.collections.update(tree, env, self.root, now);
         for b in &self.bottom_buttons {
             b.update(tree);
         }
@@ -405,5 +427,6 @@ impl ResultsScreen {
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) {
         self.list.update_after_children(tree, elapsed);
         self.scroll.update_after_children(tree, elapsed);
+        self.collections.after_children(tree, elapsed);
     }
 }

@@ -666,6 +666,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.played_stars = chart_input.as_ref().and_then(|bytes| results_comparisons::spawn_played_stars(rec.clone(), Arc::clone(bytes), beatmap.stars)); self.played_breakdown = chart_input.and_then(|bytes| results_comparisons::spawn_played_breakdown(rec.clone(), bytes));
         if let Some(run) = self.flow.results.as_mut() {
             run.track_primary_total(crate::lazer_flow::results_totals(rec), classic);
+            run.set_collections(&self.results_md5, &lazer_select::current_collections(&self.lib));
             run.mouse_move(self.cursor[0], self.cursor[1]);
         }
         self.flow_engine = self.preview.engine.clone();
@@ -883,8 +884,24 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
+    // Only osu-rs's own overlay file is writable. A failed save restores the state on disk.
+    fn save_collection(&mut self, change: osu_lazer::song_select::collections::CollectionChange, results: bool) {
+        if let Err(e) = crate::own_collections::apply_change(change) {
+            self.screens.notice = Some(crate::notice::Notice::new(format!("Could not save the collections: {e}")));
+            if let Some(run) = self.flow.results.as_mut() {
+                run.set_collections(&self.results_md5, &lazer_select::current_collections(&self.lib));
+            }
+        } else if !results {
+            return;
+        }
+        if let Some(l) = self.lazer.as_mut() {
+            l.refresh_collections();
+        }
+    }
+
     fn results_action(&mut self, a: ResultsAction) {
         match a {
+            ResultsAction::CollectionsChanged(change) => self.save_collection(change, true),
             ResultsAction::Sound(s) => self.flow_sample(&s),
             ResultsAction::Back => {
                 self.retire_results();
@@ -1522,27 +1539,8 @@ impl<'r, 's> MenuApp<'r, 's> {
             HostEvent::CollectionFilterChanged(id) => {
                 crate::settings::update(|s| s.song_select_collection_filter = id);
             }
-            // the collection dropdown's +/- button changed a membership: save it as osu-rs's own (lazer's realm
-            // write in `addOrRemove` stays offline; its collections are read-only here). If the write fails the
-            // file still holds the old membership, so the dropdown is put back to what is on disk.
-            HostEvent::CollectionToggled(collection) => {
-                if let Err(e) = crate::own_collections::upsert_and_save(&collection) {
-                    self.screens.notice = Some(crate::notice::Notice::new(format!("Could not save the collection: {e}")));
-                    if let Some(l) = self.lazer.as_mut() {
-                        l.refresh_collections();
-                    }
-                }
-            }
-            // the manage dialog changed a collection: saved as osu-rs's own (lazer's realm stays unwritten);
-            // a failed write puts the dialog's list back to what is on disk, as above
-            HostEvent::CollectionsChanged(change) => {
-                if let Err(e) = crate::own_collections::apply_change(change) {
-                    self.screens.notice = Some(crate::notice::Notice::new(format!("Could not save the collections: {e}")));
-                    if let Some(l) = self.lazer.as_mut() {
-                        l.refresh_collections();
-                    }
-                }
-            }
+            HostEvent::CollectionToggled(c) => self.save_collection(osu_lazer::song_select::collections::CollectionChange::Toggled(c), false),
+            HostEvent::CollectionsChanged(change) => self.save_collection(change, false),
             // the star difficulty range slider's bounds changed
             HostEvent::StarBoundsChanged(min, max) => {
                 crate::settings::update(|s| {

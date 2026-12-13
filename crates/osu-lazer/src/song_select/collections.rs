@@ -53,6 +53,8 @@ const EXIT_DURATION: f64 = 200.0;
 pub enum CollectionChange {
     /// A collection was created through the new-collection entry (`NewCollectionEntryItem.OnCommit`).
     Created(CollectionInfo),
+    /// Membership of the played or selected difficulty changed.
+    Toggled(CollectionInfo),
     /// A collection was renamed in place (`ItemContent.onCommit`).
     Renamed(CollectionInfo),
     /// A collection was deleted (`DeleteButton.deleteCollection`, at once or after the confirmation).
@@ -115,7 +117,7 @@ pub struct ManageCollectionsDialog {
     i: Shared,
 }
 
-fn sort_collections(collections: &[CollectionInfo]) -> Vec<CollectionInfo> {
+pub(crate) fn sort_collections(collections: &[CollectionInfo]) -> Vec<CollectionInfo> {
     // lazer: DrawableCollectionList / CollectionDropdown (`All<BeatmapCollection>().OrderBy(c => c.Name)`; the
     // dropdown's ordering, case-insensitive then ordinal, is what `FilterControl::set_collections` uses)
     let mut sorted = collections.to_vec();

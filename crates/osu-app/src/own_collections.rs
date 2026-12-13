@@ -123,14 +123,6 @@ pub fn upsert(own: &mut Vec<CollectionInfo>, collection: CollectionInfo) {
 /// Saves one changed collection among osu-rs's own (the +/- button's whole new membership, or a collection
 /// the manage dialog created or renamed). A failed write is returned, so the caller can tell the player and
 /// put the dropdown's tentative change back (the file is whole, as [`save_all_to_result`] writes atomically).
-pub fn upsert_and_save(collection: &CollectionInfo) -> Result<(), String> {
-    if crate::settings::built_for_tests() {
-        return Ok(());
-    }
-    let Some(path) = own_file() else { return Err("no place to save osu-rs's collections (no app-data folder is set)".to_string()) };
-    upsert_and_save_to(&path, collection)
-}
-
 fn upsert_and_save_to(path: &Path, collection: &CollectionInfo) -> Result<(), String> {
     let mut own = load_own_from(path);
     let mut deleted = load_deleted_from(path);
@@ -166,7 +158,7 @@ pub fn merged(lib: &[CollectionInfo], own: &[CollectionInfo]) -> Vec<CollectionI
     out
 }
 
-/// Saves what lazer's manage dialog changed as osu-rs's own: a created or renamed collection is upserted, a deleted
+/// Saves changes from results or song select. A new, toggled or renamed collection is upserted, a deleted
 /// one is removed and its ID kept so a lazer collection stays deleted here. Lazer's realm is never written. A
 /// failed write is returned, so the caller can reconcile the dialog's tentative change with the file.
 pub fn apply_change(change: osu_lazer::song_select::collections::CollectionChange) -> Result<(), String> {
@@ -177,10 +169,11 @@ pub fn apply_change(change: osu_lazer::song_select::collections::CollectionChang
     apply_change_to(&path, change)
 }
 
-fn apply_change_to(path: &Path, change: osu_lazer::song_select::collections::CollectionChange) -> Result<(), String> {
+/// Save a membership or editor action to an explicit osu-rs collection file.
+pub fn apply_change_to(path: &Path, change: osu_lazer::song_select::collections::CollectionChange) -> Result<(), String> {
     use osu_lazer::song_select::collections::CollectionChange;
     match change {
-        CollectionChange::Created(c) | CollectionChange::Renamed(c) => upsert_and_save_to(path, &c),
+        CollectionChange::Created(c) | CollectionChange::Renamed(c) | CollectionChange::Toggled(c) => upsert_and_save_to(path, &c),
         CollectionChange::Deleted(id) => delete_and_save_to(path, &id),
     }
 }
@@ -199,7 +192,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("sub").join("collections.json");
         let invisible = coll("id-a", "Alpha", &["x", "y"]);
-        save_own_to(&file, std::slice::from_ref(&invisible));
+        apply_change_to(&file, osu_lazer::song_select::collections::CollectionChange::Toggled(invisible.clone())).unwrap();
         assert_eq!(load_own_from(&file), vec![invisible.clone()]);
         assert!(load_own_from(&dir.path().join("missing.json")).is_empty());
         std::fs::write(&file, "not json").unwrap();
@@ -236,7 +229,7 @@ mod tests {
         save_all_to(&file, &[coll("id-a", "Alpha", &["x"])], &["id-b".to_string()]);
         std::fs::create_dir(file.with_extension("json.tmp")).unwrap();
 
-        assert!(upsert_and_save_to(&file, &coll("id-a", "Alpha", &["x", "y"])).is_err());
+        assert!(apply_change_to(&file, CollectionChange::Toggled(coll("id-a", "Alpha", &["x", "y"]))).is_err());
         assert!(apply_change_to(&file, CollectionChange::Deleted("id-a".into())).is_err());
         assert_eq!(load_own_from(&file), vec![coll("id-a", "Alpha", &["x"])], "the failed saves changed nothing on disk");
         assert_eq!(load_deleted_from(&file), vec!["id-b".to_string()], "the tombstone is untouched");

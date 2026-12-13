@@ -256,9 +256,13 @@ impl<'r, 's> MenuApp<'r, 's> {
     }
 
     /// One IME event: to lazer's focused text box (through the song select host), else to the stable search box.
-    /// The loader/results screens have no text box, and the stable main menu none either, so those drop it.
+    /// On results only the collection editor takes text.
     pub(super) fn ime_event(&mut self, ime: &winit::event::Ime) {
         let event = crate::game::ime_event_of(ime);
+        if self.screens.screen() == Shown::Results {
+            if let Some(r) = &mut self.flow.results { r.ime(&event); }
+            return;
+        }
         if self.lazer_on() && !self.list.menu.overlay_open() {
             if let Some(l) = self.lazer.as_mut() {
                 l.host.ime(&event);
@@ -284,6 +288,9 @@ impl<'r, 's> MenuApp<'r, 's> {
     /// The focused text box's IME candidate-window rectangle (view-local pixels), if any: lazer's (through the host),
     /// else the stable search box's.
     pub(crate) fn ime_rect(&self) -> Option<(osu_ui::Vec2, osu_ui::Vec2)> {
+        if self.screens.screen() == Shown::Results {
+            return self.flow.results.as_ref()?.ime_rect();
+        }
         if self.lazer_on() && !self.list.menu.overlay_open() {
             return self.lazer.as_ref().and_then(|l| l.host.ime_rect());
         }
@@ -387,6 +394,9 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     /// A key on the loader or the results screen (repeats are not sent).
     pub(super) fn flow_key(&mut self, event: &winit::event::KeyEvent) {
+        if self.screens.screen() == Shown::Results && self.flow.results.as_mut().is_some_and(|r| r.editor_input(event)) {
+            return;
+        }
         if event.repeat {
             return;
         }

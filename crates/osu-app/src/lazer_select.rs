@@ -107,6 +107,11 @@ pub fn collections_of(lib: &Library) -> Vec<osu_lazer::song_select::data::Collec
     lib.collections().iter().map(|c| osu_lazer::song_select::data::CollectionInfo { id: c.id.clone(), name: c.name.clone(), md5s: c.md5s.clone() }).collect()
 }
 
+pub(crate) fn current_collections(lib: &Library) -> Vec<osu_lazer::song_select::data::CollectionInfo> {
+    use crate::own_collections::{applied, load_own, load_deleted};
+    applied(&collections_of(lib), &load_own(), &load_deleted())
+}
+
 /// The immutable, library-derived data of lazer's song select, made as a whole so a background thread can build it
 /// beside the library open (which already builds the stable menu's model of the same library there) and the window
 /// thread only hands it to the carousel: [`sets_of`] clones every set's and difficulty's strings (~82k difficulties
@@ -130,7 +135,7 @@ impl PreparedSelect {
     /// the library, never on the window thread.
     pub fn prepare(lib: &Arc<Library>) -> PreparedSelect {
         let collections_version = crate::own_collections::own_version();
-        let collections = crate::own_collections::applied(&collections_of(lib), &crate::own_collections::load_own(), &crate::own_collections::load_deleted());
+        let collections = current_collections(lib);
         PreparedSelect { source: Arc::clone(lib), sets: sets_of(lib), collections, collections_version }
     }
 
@@ -727,7 +732,7 @@ impl LazerSelect {
         // an external change since is re-read on the first frame), made here otherwise, as before
         let (collections, collections_version) = match prepared_collections {
             Some((c, v)) => (c, v),
-            None => (crate::own_collections::applied(&collections_of(&lib), &crate::own_collections::load_own(), &crate::own_collections::load_deleted()), crate::own_collections::own_version()),
+            None => (current_collections(&lib), crate::own_collections::own_version()),
         };
         host.set_collections(&collections);
         let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
@@ -954,7 +959,7 @@ impl LazerSelect {
     /// the dropdown and the manage dialog then show what is on disk. Used when a save failed (the host's
     /// tentative change goes back) and when Maintenance's bulk delete changed the file behind this screen.
     pub fn refresh_collections(&mut self) {
-        self.host.set_collections(&crate::own_collections::applied(&collections_of(&self.lib), &crate::own_collections::load_own(), &crate::own_collections::load_deleted()));
+        self.host.set_collections(&current_collections(&self.lib));
         self.collections_seen_version = crate::own_collections::own_version();
     }
 

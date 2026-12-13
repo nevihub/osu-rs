@@ -64,6 +64,7 @@ mod results_oracle_buttons;
 mod results_oracle_panel;
 mod results_oracle_pp;
 mod results_oracle_replay;
+mod results_collections;
 mod results_pixels;
 mod results_slice;
 mod results_graph;
