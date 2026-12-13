@@ -10,7 +10,7 @@
 //!
 //! The personal best bar stays hidden as in lazer's offline game: `LeaderboardManager` hands the Local scope no `UserScore` (STRONG: its only
 //! offline `LeaderboardScores.Success` call passes `null`), and `SetScores` shows the bar only for a user score. The rows fade in as in
-//! `SetScores` (200 ms plus 30 ms per row); the fade-out of the old rows (`clearScores`) is not built (they are removed at once).
+//! `SetScores` (200 ms plus 30 ms per row). On refresh, `clearScores` fades the previous rows out in view order.
 //!
 //! shortcut: the scope dropdown lists the online scopes but only Local works offline.
 
@@ -66,6 +66,7 @@ pub struct DetailsArea {
     dropdowns: Vec<Dropdown>,
     /// the `scores` flow of `BeatmapLeaderboardWedge` (rows go under it) and the "No records yet!" container
     scores: NodeId,
+    scores_scroll: NodeId,
     placeholder: NodeId,
     rows: Vec<NodeId>,
     provider: super::theme::OverlayColourProvider,
@@ -224,7 +225,7 @@ impl DetailsArea {
         tree.set_shear(content, v2(-SHEAR.x, 0.0));
         tree.set_padding(content, MarginPadding { top: HEADER_HEIGHT, ..MarginPadding::default() });
         rel(tree, content, Axes::BOTH);
-        let (scores, placeholder, menu_parts, leaderboard_wedge) = build_leaderboard_wedge(tree, content, env);
+        let (scores, scores_scroll, placeholder, menu_parts, leaderboard_wedge) = build_leaderboard_wedge(tree, content, env);
         let ctx_menu = ContextMenu::new(tree, input, menu_parts);
 
         DetailsArea {
@@ -245,6 +246,7 @@ impl DetailsArea {
             env: env.clone(),
             dropdowns,
             scores,
+            scores_scroll,
             placeholder,
             rows: Vec::new(),
             provider: env.provider,
@@ -289,8 +291,7 @@ impl DetailsArea {
 
     /// lazer: BeatmapLeaderboardWedge.updateScores / the `scores` flow: one `BeatmapLeaderboardScore` per play, best first; the
     /// placeholder shows only when there are none.
-    // shortcut: no flag, the old rows are removed at once instead of `clearScores`' 120 ms fade, and the date's full-date tooltip is not
-    // attached (the tooltip layer is the host's). Upgrade with the tooltip provider.
+    // shortcut: no flag or full-date tooltip. Upgrade with the tooltip provider.
     pub fn set_scores(&mut self, tree: &mut Tree, input: &mut InputManager, scores: &[LeaderboardScore]) {
         self.all_scores = scores.to_vec();
         self.rebuild_rows(tree, input);
@@ -301,8 +302,30 @@ impl DetailsArea {
         if !self.leaderboard_alive {
             return;
         }
-        for r in self.rows.drain(..) {
-            tree.remove(r);
+        // lazer: BeatmapLeaderboardWedge.cs BeatmapLeaderboardWedge.clearScores.
+        // Only current rows are in this list. A second refresh must leave the
+        // lifetime of rows from an earlier batch untouched.
+        let mut delay = 0.0;
+        let view = self.scores_scroll;
+        let size = tree.draw_size(view);
+        for row in self.rows.drain(..) {
+            // Keep the old picture, but never dispatch a click or a menu
+            // request for a score the host has already replaced.
+            input.clear_handler(row);
+            tree.set_input(row, InputProps::DEFAULT);
+            // framework: ConvexPolygonExtensions.Intersects. Both rectangles
+            // share the scroll's shear and have no relative rotation, so
+            // in scroll space their separating axes are just x and y.
+            let q = tree.screen_space_draw_quad(row);
+            let tl = tree.to_local_space(view, q.tl);
+            let br = tree.to_local_space(view, q.br);
+            let seq = tree.delay(row, delay);
+            tree.seq_append_op(seq, Op::MoveToX { x: -10.0, duration: 120.0, easing: Easing::Out });
+            tree.seq_append_op(seq, Op::FadeOut { duration: 120.0, easing: Easing::Out });
+            tree.expire(row, false);
+            if tl.x <= size.x && br.x >= 0.0 && tl.y <= size.y && br.y >= 0.0 {
+                delay += 20.0;
+            }
         }
         let scores = order_by_criteria(&self.all_scores, self.sort);
         tree.set_alpha(self.placeholder, if scores.is_empty() { 1.0 } else { 0.0 });
@@ -459,8 +482,9 @@ impl DetailsArea {
                 m.hide_and_expire(tree);
             }
             // a new BeatmapLeaderboardWedge (its `Show()` fades it in)
-            let (scores, placeholder, menu_parts, wedge) = build_leaderboard_wedge(tree, self.content, &self.env);
+            let (scores, scores_scroll, placeholder, menu_parts, wedge) = build_leaderboard_wedge(tree, self.content, &self.env);
             self.scores = scores;
+            self.scores_scroll = scores_scroll;
             self.placeholder = placeholder;
             self.ctx_menu = ContextMenu::new(tree, input, menu_parts);
             self.leaderboard_wedge = wedge;
@@ -605,7 +629,7 @@ fn build_header(tree: &mut Tree, input: &mut InputManager, header: NodeId, env: 
 }
 
 /// lazer: BeatmapLeaderboardWedge.load with no scores: the empty scroll, the hidden personal best, the "No records yet!" placeholder and the hidden loading layer.
-fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) -> (NodeId, NodeId, super::menu::MenuParts, NodeId) {
+fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) -> (NodeId, NodeId, NodeId, super::menu::MenuParts, NodeId) {
     let p = env.provider;
     let wedge = named(tree, parent, "BeatmapLeaderboardWedge");
     rel(tree, wedge, Axes::BOTH);
@@ -673,7 +697,7 @@ fn build_leaderboard_wedge(tree: &mut Tree, parent: NodeId, env: &Env) -> (NodeI
     tree.set_alpha(loading, 0.0);
 
     let menu = context_menu(tree, ctx, env, true);
-    (scores, ph_container, menu, wedge)
+    (scores, scroll, ph_container, menu, wedge)
 }
 
 /// lazer: MessagePlaceholder (a `Placeholder`: an `OsuTextFlowContainer`) with its exclamation icon and the message.

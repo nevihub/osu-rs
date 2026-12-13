@@ -205,7 +205,9 @@ From the repository root, use Python 3.9 or newer to rebuild these private fixtu
 python3 -BI tools/lazer-oracle/capture_port.py --oracle tools/lazer-oracle/bin/lazer-oracle.dll
 ```
 
-Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|flashlight|blinds|audio|clicks|blur|collections|panels|statistics|scroll|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. By default the full traces must agree, including every event and node. The check ignores elapsed wall time and the host clock timestamps. After every requested probe has a match, the script installs the original output files unchanged.
+Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|flashlight|blinds|audio|clicks|blur|collections|panels|statistics|scroll|scores|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. By default the full traces must agree, including every event and node. The check ignores elapsed wall time and the host clock timestamps. After every requested probe has a match, the script installs the original output files unchanged.
+
+`--only scores` runs `ui-tree song-select --scores 3 --score-refresh`. At 1500 ms the real Ranking tab refreshes its three local plays from scratch storage. The clock waits for all three replacement rows. The `leaderboard` field records each score, rank, username, position, opacity and lifetime state along with the personal-best bar. The root-only tree keeps unrelated song-select animations out of this probe.
 
 `--only scroll` drags the scrollbar thumbs of vertical and horizontal `OsuScrollContainer` instances at 1.5× scale. Each thumb is grabbed twice, including midway along its track, and pulled beyond both ends. The snapshots contain the containers’ `Current` and `Target` values, all drawable nodes and the drag trace.
 

@@ -13,6 +13,8 @@
 //!   Language contents offline (`-`, no loading spinner showing).
 //! * `reference/golden/ui/events/song-select-scores.json` (three local scores): the personal
 //!   best bar stays hidden (alpha 0, height 112) and the rows it is absent from are settled.
+//! * `reference/golden/ui/score-refresh/scores.json` (the same three scores reloaded): both
+//!   the old row exits and the new row entrances, including their stagger and lifetime.
 //!
 //! The tests skip (and say so) when a golden or `.assets/lazer` is missing.
 
@@ -180,4 +182,72 @@ fn personal_best_stays_hidden_offline_like_the_oracle() {
         assert_eq!(alphas(&ours), alphas(&golden), "t={t}: row alphas");
         assert!(alphas(&ours).iter().all(|a| *a == 1.0), "t={t}: rows settled");
     }
+}
+
+/// Refresh the Local scope exactly as the probe does. The clock is held during
+/// the database read, so both batches of rows are present at 1500 ms.
+#[test]
+fn a_local_refetch_slides_old_scores_out_and_new_scores_in() {
+    use osu_lazer::slice_rig::run_steps;
+    use osu_ui::ClockId;
+
+    let path = root().join("reference/golden/ui/score-refresh/scores.json");
+    let assets = root().join(".assets/lazer");
+    if !path.exists() || !assets.exists() {
+        skipped!("{} or .assets/lazer missing", path.display());
+        return;
+    }
+    let golden: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let captures = golden["snapshots"].as_array().unwrap();
+    let times: Vec<_> = captures.iter().map(|s| s["time"].as_f64().unwrap()).collect();
+    let _guard = crate::common::pixel_lock();
+    set_now_override(Some(NOW));
+    let mut slice = SongSelectSlice::new(SliceConfig {
+        width: 1920, height: 1080, snapshot_times: times, assets,
+        sets: library(), select: Some((0, 0)), script: serde_json::json!({"events":[]}),
+    });
+    slice.screen.object_counts = Box::new(|_, _| (111, 133, 1));
+    slice.screen.set_global_beatmap(&mut slice.tree, Some((0, 0)));
+    let scores = scores();
+    run_steps(2100.0, |t| {
+        if t == 0.0 || t == 1500.0 {
+            slice.tree.set_clock_time(ClockId(0), t);
+            slice.screen.details.set_scores(&mut slice.tree, &mut slice.input, &scores);
+        }
+        slice.step(t);
+    });
+    let ours = slice.document("score-refresh");
+    set_now_override(None);
+    let mut fading_in = false;
+    let mut fading_out = false;
+    assert_eq!(captures.len(), 34);
+    for capture in captures {
+        let t = capture["time"].as_f64().unwrap();
+        let board = &capture["leaderboard"];
+        let best = &board["personal_best"];
+        assert_eq!(personal_best(&ours, t), (best["alpha"].as_f64().unwrap(), best["height"].as_f64().unwrap()));
+        let want = board["rows"].as_array().unwrap();
+        let nodes = snapshot(&ours, t);
+        let got: Vec<_> = nodes.iter().filter(|n| n["type"] == "BeatmapLeaderboardScore").collect();
+        assert_eq!(got.len(), want.len(), "score count at {t} ms");
+        for (row, node) in want.iter().zip(got) {
+            let rank = row["rank"].as_u64().unwrap() as usize;
+            assert_eq!(row["score"], scores[rank - 1].score);
+            let path = node["path"].as_str().unwrap();
+            assert!(under(nodes, path).any(|n| n["text"] == row["user"]), "wrong user at t={t}, rank {rank}");
+            assert!(under(nodes, path).any(|n| n["text"] == format!("#{rank}")), "wrong rank at t={t}, rank {rank}");
+            assert_eq!(node["alive"], row["alive"], "rank {rank} at {t} ms");
+            assert_eq!(node["present"], row["present"], "rank {rank} at {t} ms");
+            for (key, ours) in [("x", &node["position"][0]), ("y", &node["position"][1]), ("alpha", &node["alpha"])] {
+                let expected = row[key].as_f64().unwrap();
+                assert!((ours.as_f64().unwrap() - expected).abs() < 0.0001, "t={t} rank={rank} {key}: {ours} vs {expected}");
+            }
+            let alpha = row["alpha"].as_f64().unwrap();
+            if alpha > 0.0 && alpha < 1.0 {
+                fading_out |= t < 1700.0;
+                fading_in |= t > 1700.0;
+            }
+        }
+    }
+    assert!(fading_in && fading_out);
 }

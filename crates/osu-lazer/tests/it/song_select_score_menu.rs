@@ -201,3 +201,32 @@ fn a_left_click_on_a_sorted_row_names_that_score_and_watch_replay_follows_the_re
     h.screen.details.take_score_clicks();
     assert_eq!(watch_enabled(&mut h, &mut t, "high"), None);
 }
+
+#[test]
+fn fading_rows_retire_once_and_cannot_open_a_stale_score_menu() {
+    let Some(mut h) = host() else { return };
+    let list = scores();
+    let mut t = 0.0;
+    run(&mut h, &mut t, 1500.0);
+    h.set_scores(&list);
+    run(&mut h, &mut t, 600.0);
+    let old = row_of(&h, "combo");
+    h.set_scores(&list[..1]);
+    let count = |h: &SongSelectHost| find(&h.tree, h.screen.details.root, "BeatmapLeaderboardScore").len();
+    assert_eq!(count(&h), list.len() + 1);
+    click(&mut h, &mut t, old, MouseButton::Right);
+    assert!(menu_labels(&h).is_empty());
+    for i in 0..8 {
+        h.set_scores(&list[..(i % 3 + 1)]);
+        run(&mut h, &mut t, 40.0);
+    }
+    // One last change while the previous fade-ins are still pending.
+    h.set_scores(&list);
+    run(&mut h, &mut t, 220.0);
+    assert_eq!(count(&h), list.len());
+    run(&mut h, &mut t, 500.0);
+    assert_eq!(row_order(&h), ["high", "combo", "acc", "recent"]);
+    let row = row_of(&h, "combo");
+    click(&mut h, &mut t, row, MouseButton::Right);
+    assert_eq!(menu_labels(&h), ["Watch replay", "Export", "Delete"]);
+}

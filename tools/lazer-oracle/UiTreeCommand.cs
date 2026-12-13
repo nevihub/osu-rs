@@ -217,6 +217,7 @@ namespace LazerOracle
         public static bool ResultsPanels;
         /// <summary>--results-stats: keep game time fixed during a single score's asynchronous statistics loads.</summary>
         public static bool ResultsStats;
+        public static bool ScoreRefresh;
 
         /// <summary>--window-active-at ms (with --window-inactive): the window is active again from that time (ms after the screen is ready).</summary>
         public static double? WindowActiveAt;
@@ -298,6 +299,8 @@ namespace LazerOracle
 
         public static void Run(string target, string? mapPath, Size size, double[] times, double stepMs, int maxDepth, bool onlyPresent, string skin, string outPath, bool pixels = false, string renderer = "d3d11", string windowMode = "hidden", string? scriptPath = null, bool trace = false, string? importMaps = null)
         {
+            if (ScoreRefresh && (target != "song-select" || ExtraScores != "3" || pixels))
+                throw new ArgumentException("--score-refresh requires ui-tree song-select --scores 3 without --pixels.");
             if (ResultsStats && (target != "results" || !SyntheticHitEvents || ResultsPanels || pixels))
                 throw new ArgumentException("--results-stats requires ui-tree results --hit-events without --results-panels or --pixels.");
             if (ResultsPanels && (target != "results" || pixels))
@@ -2184,10 +2187,23 @@ namespace LazerOracle
                 else if (startHostTime != null && TraceOn)
                     FreezeHost!.Frozen = screensLoading();
 
+                // The Ranking tab is added asynchronously after the screen enters.
+                if (ScoreRefresh && startHostTime != null && Clock.CurrentTime - startHostTime.Value >= 1000)
+                {
+                    if (scoreRows == null)
+                    {
+                        scoreRows = new ScoreRowsProbe(root);
+                        dumpRoot = () => scoreRows.Wedge;
+                        snapshotExtra = scoreRows.Snapshot;
+                    }
+                    scoreRows.Update(Clock.CurrentTime - startHostTime.Value);
+                }
+
                 if (FreezePlayerLoad && startHostTime != null && root is PlayerLoader freezeLoader)
                     FreezeHost!.Frozen = freezeLoader.CurrentPlayer?.LoadState == LoadState.Loading;
             }
 
+            private ScoreRowsProbe? scoreRows;
             private long? resultsWaitStarted;
 
             protected override void UpdateAfterChildren()
@@ -2196,6 +2212,13 @@ namespace LazerOracle
 
                 if (Failure != null || startHostTime == null)
                     return;
+
+                if (scoreRows != null)
+                {
+                    FreezeHost!.Frozen = scoreRows.Waiting();
+                    if (FreezeHost.Frozen)
+                        return;
+                }
 
                 // Keep game time fixed during pending image, beatmap and performance loads.
                 // A frozen frame still updates the real drawables, schedulers and load callbacks.

@@ -16,7 +16,7 @@ FLASH_TIMES = ("0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,30
 BLINDS_TIMES = ("80256,81384,81388,81392,81488,81640,81888,82136,82384,82388,82488,89756,97220,97224,"
                 "97472,97476,97576,97876,98276,98380,98676,98976,99276,99576,99972,99976,100256")
 SIDEBAR_Y = (161.71875, 226.40625, 291.09375, 349.3125, 407.53125, 472.21875, 536.90625)
-GROUPS = ("metadata", "random", "screenshots", "clock", "flashlight", "blinds", "audio", "clicks", "blur", "collections", "panels", "statistics", "scroll", "settings")
+GROUPS = ("metadata", "random", "screenshots", "clock", "flashlight", "blinds", "audio", "clicks", "blur", "collections", "panels", "statistics", "scroll", "scores", "settings")
 
 
 def probes(scratch):
@@ -27,6 +27,10 @@ def probes(scratch):
         "--size", "1280x720", "--step-ms", "4", "--results-flair", "--results-panels",
         "--times", "1400,1496,1500,1504,1508,1520,1540,1580,1620,1660,1700,1720,1760,1800,1840,1900,2000,2120,2300,2500,3000",
         "--script", str(HERE / "scripts/results-panels.json")]
+    yield "scores", "ui/score-refresh/scores.json", [
+        "ui-tree", "song-select", "--scores", "3", "--score-refresh", "--size", "1920x1080",
+        "--step-ms", "4", "--map", str(ROOT / "reference/maps/linear.osu"), "--max-depth", "0",
+        "--times", "1496,1500,1504,1516,1520,1524,1536,1540,1552,1596,1616,1620,1624,1640,1644,1660,1664,1696,1700,1704,1728,1732,1756,1760,1764,1812,1852,1900,1948,2000,2032,2060,2064,2100"]
     thumb = HERE / "scripts/scroll-thumb.json"
     times = {0, 100, 300, 400, 2136}
     for event in json.loads(thumb.read_text(encoding="utf-8"))["events"]:
