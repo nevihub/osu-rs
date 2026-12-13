@@ -434,12 +434,13 @@ impl LazerMenu {
         self.intro.is_none() && !self.dialog.is_visible()
     }
 
+    /// Removes the intro only; the logo keeps the alpha `OsuLogo` starts with (0), so the menu's
+    /// `LogoArriving` fades it in over 100 ms as the oracle's `main-menu` target shows it.
     pub fn skip_intro(&mut self) {
         if let Some(intro) = self.intro.take() {
             intro.remove(&mut self.tree);
             self.tree.set_alpha(self.scene_node, 1.0);
             self.tree.set_alpha(self.screen.node(), 1.0);
-            self.tree.apply_op(self.screen.logo().node(), Op::FadeIn { duration: 0.0, easing: Easing::None });
         }
     }
 
@@ -797,6 +798,28 @@ mod tests {
         let fast = LazerMenu::new(fonts, &assets, [1280.0, 720.0]);
         assert!(fast.intro.is_none(), "on: no intro is built");
         assert_eq!(fast.background_level(), 1.0, "on: the menu picture shows at once");
+        crate::settings::update_live(|s| s.fast_mode = false);
+    }
+
+    /// Skipping the intro must not show the logo at once: `OsuLogo` starts at alpha 0 and
+    /// `MainMenu.LogoArriving` fades it in over 100 ms (the oracle's first main-menu frame is
+    /// black). A forced fade-in at skip time left the logo opaque at its starting position
+    /// (0, 0), clipped at the window's top-left corner.
+    #[test]
+    fn skipping_the_intro_leaves_the_logo_to_fade_in_on_entry() {
+        let Some(assets) = crate::skin::asset_dir() else { return };
+        let Ok(fonts) = crate::lazer_select::read_fonts(&assets) else { return };
+        crate::settings::update_live(|s| s.fast_mode = false);
+        let mut menu = LazerMenu::new(fonts, &assets, [1280.0, 720.0]);
+        assert!(menu.intro.is_some(), "off: the intro sequence is built");
+        menu.skip_intro();
+        let logo = menu.screen.logo().node();
+        menu.set_manual_clock(0.0);
+        menu.frame(&BeatSource::default());
+        assert_eq!(menu.tree.node(logo).alpha, 0.0, "at entry the logo has not faded in yet");
+        menu.set_manual_clock(100.0);
+        menu.frame(&BeatSource::default());
+        assert_eq!(menu.tree.node(logo).alpha, 1.0, "LogoArriving's 100 ms fade-in is done");
         crate::settings::update_live(|s| s.fast_mode = false);
     }
 

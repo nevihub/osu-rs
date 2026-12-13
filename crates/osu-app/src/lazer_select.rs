@@ -471,14 +471,13 @@ impl Background {
         }
     }
 
-    /// Shows a picture at once (no cross-fade), whatever the library says.
-    fn show_now(&mut self, host: &mut Renderer, rgba: &[u8], size: [u32; 2]) {
+    // lazer: BackgroundScreenBeatmap.cs switchBackground
+    fn show_fading_in(&mut self, host: &mut Renderer, rgba: &[u8], size: [u32; 2]) {
         let Some(id) = host.create_picture(rgba, size[0], size[1]) else { return };
         let slot = self.fade.show_new();
         if let Some(old) = self.slots[slot].replace(Picture { id, size }) {
             host.remove_picture(old.id);
         }
-        self.fade.advance(background::CROSSFADE_MS);
         self.shown = Some((usize::MAX, String::new()));
     }
 
@@ -1168,7 +1167,7 @@ impl LazerSelect {
     /// Shows `px` (straight RGBA, `size` pixels) as the song select's picture: the default background of the oracle's hosts, which
     /// have no beatmap picture.
     pub fn set_default_picture(&mut self, host: &mut Renderer, rgba: &[u8], size: [u32; 2]) {
-        self.bg.show_now(host, rgba, size);
+        self.bg.show_fading_in(host, rgba, size);
     }
 
     pub fn transition(&mut self, arriving: bool, resuming: bool, focus_selected: bool) {
@@ -1649,10 +1648,11 @@ pub(crate) mod tests {
                 rgba.extend_from_slice(&[g, g, g, 255]);
             }
         }
-        let id = r.create_picture(&rgba, pw, ph).expect("picture");
         let mut bg = Background::new(BG_BUFFER_ID);
-        bg.slots[bg.fade.show_new()] = Some(Picture { id, size: [pw, ph] });
-        bg.fade.advance(1000.0);
+        bg.show_fading_in(&mut r, &rgba, [pw, ph]);
+        assert_eq!(bg.fade.layers().next(), Some((0, 0.0)));
+        bg.fade.advance(background::CROSSFADE_MS);
+        assert_eq!(bg.fade.layers().next(), Some((0, 1.0)));
         let render = |bg: &Background, r: &mut Renderer| {
             let mut scene = Scene::new();
             bg.draw_with(&mut scene, 320.0, 180.0, 0.9);
