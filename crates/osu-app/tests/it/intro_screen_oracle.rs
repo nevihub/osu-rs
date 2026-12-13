@@ -35,10 +35,10 @@ fn intro_screen_samples_and_delays_match_lazer() {
         assert_eq!(row["beatmap_file"].as_str(), Some(kind.beatmap_file()), "{label} themed file");
         assert_eq!(row["seeya_sample"].as_str(), Some(kind.seeya_sample()), "{label} seeya sample");
         let golden: Vec<&str> = row["welcome_samples"].as_array().expect("welcome_samples").iter().map(|s| s.as_str().expect("sample")).collect();
-        assert_eq!(golden.as_slice(), intro_welcome_samples(kind, false), "{label} welcome samples (unthemed: the case the load plays)");
+        assert_eq!(golden.as_slice(), intro_welcome_samples(kind, false, true), "{label} welcome samples (unthemed: the case the load plays)");
     }
     // The themed triangles play no welcome sample (their track starts at once); lazer only loads it.
-    assert!(intro_welcome_samples(IntroKind::Triangles, true).is_empty(), "themed triangles: no welcome sample");
+    assert!(intro_welcome_samples(IntroKind::Triangles, true, true).is_empty(), "themed triangles: no welcome sample");
 
     let value = |name: &str| one(&probes, name)["value"].as_f64().unwrap_or_else(|| panic!("{name} value"));
     assert_eq!(value("track_start_delay"), osu_lazer::main_menu::intro_circles::TRACK_START_DELAY, "track-start delay (Circles)");

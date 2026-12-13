@@ -25,6 +25,7 @@ def probes(scratch):
     yield "audio", "inactive-volume/inactive-volume.json", ["inactive-volume"]
     yield "audio", "overlays/gameplay-wheel.json", ["gameplay-wheel"]
     yield "audio", "overlays/audio-gains.json", ["audio-gains"]
+    yield "audio", "overlays/menu-voice.json", ["menu-voice"]
     yield "settings", "settings-b/settings-b.json", ["settings-b"]
     panel = ["ui-tree", "settings", "--only-present", *view, "1500,3000"]
     yield "settings", "ui/settings/settings-sections.json", panel

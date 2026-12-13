@@ -172,16 +172,7 @@ impl Preview {
             f *= if cubic { osu_ui::Easing::InCubic.apply(t) } else { t };
         }
         if let Some(at) = self.outro {
-            let ms = at.elapsed().as_secs_f64() * 1000.0;
-            // lazer: IntroScreen.cs IntroScreen.OnResuming: `track.VolumeTo(0, 500, Easing.Out)` without the voice
-            f *= if !self.outro_voice {
-                1.0 - osu_ui::Easing::Out.apply((ms / 500.0).clamp(0.0, 1.0))
-            } else if ms < 200.0 {
-                1.0 + (0.03 - 1.0) * ms / 200.0
-            } else {
-                let u = ((ms - 200.0) / 2800.0).clamp(0.0, 1.0);
-                0.03 * (1.0 - u * u)
-            };
+            f *= crate::lazer_menu::outro_volume(self.outro_voice, at.elapsed().as_secs_f64() * 1000.0);
         }
         f
     }

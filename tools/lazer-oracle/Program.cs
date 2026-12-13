@@ -33,6 +33,7 @@ namespace LazerOracle
               stars         <map.osu> -o <out.json>   (OsuDifficultyCalculator on a fixed list of mod sets: rate, HR, EZ, HD, FL, TC, difficulty adjust)
               library-index [--data <lazer data folder>] -o <out.json>
               gameplay-wheel -o <out.json>   (global Alt and gameplay scroll handlers, during play and pause)
+              menu-voice -o <out.json>    (intro sample selection, goodbye and fade with voices on and off)
               audio-gains -o <out.json>   (track, sample and gameplay gain under independent slider changes)
               inactive-volume -o <out.json>   (OsuGame focus transitions and inactive master gain)
               clock-offsets -o <out.json>   (FramedBeatmapClock offsets at three rates, with and without Windows corrections)
@@ -319,6 +320,7 @@ namespace LazerOracle
                 case "overlays-volume": OverlaysCommand.Run("volume", outPath()); return 0;
 
                 case "gameplay-wheel": OverlaysCommand.Run("gameplay-wheel", outPath()); return 0;
+                case "menu-voice": OverlaysCommand.Run("menu-voice", outPath()); return 0;
                 case "audio-gains": OverlaysCommand.Run("audio-gains", outPath()); return 0;
                 case "overlays-wheel": OverlaysCommand.Run("wheel", outPath()); return 0;
 

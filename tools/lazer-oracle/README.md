@@ -211,6 +211,8 @@ The `inactive-volume` command exercises `OsuGame.updateActiveState` with a manua
 
 `audio-gains` measures the track and sample stores in the headless game as master, music, effect and hitsound settings change. It loads the gameplay mixer of an empty osu!standard ruleset and lets the framework combine it with the hit sample store. The app tests send known sample values through the fake output device and compare the resulting channel gains at all nine combinations.
 
+`menu-voice` uses the three intro classes' own sample loaders and the offline `IntroScreen.OnResuming` path. Each intro starts with voices on and off, then exits with each value. The probe records which welcome and piano samples loaded, counts calls to the goodbye sample, and reads the fade time and track volume curve. The background stack and virtual track are local to the probe. It never imports a themed beatmap. Run `capture_port.py --only audio` to reproduce it with the other audio probes.
+
 When comparing a fresh pair with a saved settings panel, `--verify` allows differences in the initial focus events before the first mouse move and the random pitches of cursor taps and sidebar sounds. It still checks all scripted inputs, subsequent focus changes, sample names and levels, timestamps within the script, and every node of the panel. These allowances apply only to the comparison with a previous session.
 
 Run the following commands from the repository root with the built oracle on your path. The tests read the JSON exactly as written.

@@ -123,3 +123,61 @@ fn a_second_exit_request_with_the_dialog_open_confirms_it() {
     r.run_for(1500.0);
     assert!(r.actions.iter().any(|a| a.1 == "exit-started"), "the second request pressed Ok: {:?}", r.actions);
 }
+
+/// The real loaders read MenuVoice at startup. The goodbye reads the same bindable again on exit.
+#[test]
+fn a_live_voice_change_matches_the_intro_samples_and_goodbye_fade() {
+    use osu_app::{lazer_menu::{intro_welcome_samples, outro_volume}, settings};
+    let path = root().join("reference/golden/overlays/menu-voice.json");
+    let Ok(data) = std::fs::read(&path) else {
+        skipped!("no golden {}", path.display());
+        return;
+    };
+    let golden: serde_json::Value = serde_json::from_slice(&data).expect("menu-voice oracle");
+    let rows = golden["snapshots"].as_array().unwrap();
+    assert_eq!(rows.len(), 12);
+    let saved = (settings::intro_sequence(), settings::menu_voice());
+    let mut covered = std::collections::HashSet::new();
+    for row in rows {
+        let (input, probe) = (&row["input"], &row["probe"]);
+        let intro = match input["kind"].as_str().unwrap() {
+            "IntroCircles" => 0,
+            "IntroWelcome" => 1,
+            "IntroTriangles" => 2,
+            other => panic!("unexpected intro {other}"),
+        };
+        let start = input["start"].as_bool().unwrap();
+        let exit = input["exit"].as_bool().unwrap();
+        assert!(covered.insert((intro, start, exit)));
+        settings::update_live(|s| { s.intro_sequence = intro; s.menu_voice = start; });
+        let Some(mut r) = run() else {
+            settings::update_live(|s| (s.intro_sequence, s.menu_voice) = saved);
+            skipped!(".assets/lazer has no fonts");
+            return;
+        };
+        let expected: Vec<_> = ["welcome", "piano"].iter().filter_map(|key| probe[key].as_str()).collect();
+        let kind = r.menu.intro_kind();
+        assert_eq!(intro_welcome_samples(kind, false, settings::menu_voice()), expected, "intro {input}");
+        settings::update_live(|s| s.menu_voice = exit);
+        r.menu.key(osu_ui::Key::ESCAPE, true);
+        r.run_for(4500.0);
+        let played: Vec<_> = r.samples.iter().filter(|(_, name)| name.starts_with("Intro/")).collect();
+        assert_eq!(played.len() as u64, probe["plays"].as_u64().unwrap(), "{input}");
+        for (_, sample) in played {
+            assert_eq!(sample, probe["goodbye"].as_str().unwrap(), "{input}");
+        }
+        let time = |event| r.actions.iter().find(|a| a.1 == event).map(|a| a.0).expect("exit event");
+        let fade = probe["fade_ms"].as_f64().unwrap();
+        assert!((time("exit") - time("exit-started") - fade).abs() <= 16.0, "{input} {:?}", r.actions);
+        let at = time("exit-started");
+        r.menu.set_manual_clock(at + fade * 0.5);
+        assert!((r.menu.exit_black() - 0.495).abs() < 1e-6, "{input}");
+        let volumes = probe["volumes"].as_array().unwrap();
+        assert_eq!(volumes.len(), 13);
+        for point in volumes {
+            let value = outro_volume(settings::menu_voice(), point["ms"].as_f64().unwrap());
+            assert!((value - point["value"].as_f64().unwrap()).abs() < 1e-12, "{input} {point} got {value}");
+        }
+    }
+    settings::update_live(|s| (s.intro_sequence, s.menu_voice) = saved);
+}

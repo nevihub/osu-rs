@@ -1081,13 +1081,10 @@ impl<'r, 's> MenuApp<'r, 's> {
                 // `UsingThemedIntro`: `MenuMusic` on and the intro's own beatmap set found (or imported from the resources)
                 let themed = crate::settings::menu_music() && self.themed_track(kind).is_some();
                 // lazer: IntroCircles / IntroWelcome / IntroTriangles `MenuVoice` samples (the themed triangles have none)
-                let voices: &[&str] = intro_welcome_samples(kind, themed);
+                let voices = intro_welcome_samples(kind, themed, crate::settings::menu_voice());
                 if let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.clone()) {
                     for name in voices {
-                        // `MenuVoice` off: no welcome voice (and no goodbye); the welcome piano is not a voice
-                        if crate::settings::menu_voice() || name.ends_with("piano") {
-                            m.samples.play(&e, &osu_lazer::song_select::host::HostSample { name: (*name).into(), frequency: 1.0, volume: 1.0, balance: 0.0 });
-                        }
+                        m.samples.play(&e, &osu_lazer::song_select::host::HostSample { name: (*name).into(), frequency: 1.0, volume: 1.0, balance: 0.0 });
                     }
                     // lazer: `IntroWelcome.LogoArriving` adds the piano channel's amplitudes to the logo visualiser
                     if kind == IntroKind::Welcome {

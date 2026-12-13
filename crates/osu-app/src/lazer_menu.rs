@@ -187,13 +187,25 @@ pub const INTRO_TRACK_DELAY_MS: u64 = 600;
 
 /// lazer: `IntroCircles.load` / `IntroWelcome.load` / `IntroTriangles.load` and their `LogoArriving`: the welcome samples a kind
 /// plays (the themed triangles play none: their track starts at once and the sample is only loaded, never played).
-pub fn intro_welcome_samples(kind: osu_lazer::main_menu::intro_any::IntroKind, themed: bool) -> &'static [&'static str] {
-    use osu_lazer::main_menu::intro_any::IntroKind;
+pub fn intro_welcome_samples(kind: IntroKind, themed: bool, voice: bool) -> &'static [&'static str] {
     match kind {
-        IntroKind::Circles => &["Intro/welcome"],
-        IntroKind::Welcome => &["Intro/Welcome/welcome", "Intro/Welcome/welcome_piano"],
-        IntroKind::Triangles if !themed => &["Intro/welcome"],
-        IntroKind::Triangles => &[],
+        IntroKind::Welcome if voice => &["Intro/Welcome/welcome", "Intro/Welcome/welcome_piano"],
+        IntroKind::Welcome => &["Intro/Welcome/welcome_piano"],
+        IntroKind::Triangles if themed => &[],
+        _ if voice => &["Intro/welcome"],
+        _ => &[],
+    }
+}
+
+/// lazer: IntroScreen.cs IntroScreen.OnResuming. The 3% target is a float literal promoted to double.
+pub fn outro_volume(voice: bool, ms: f64) -> f64 {
+    let low = f64::from(0.03_f32);
+    if !voice {
+        1.0 - osu_ui::Easing::Out.apply((ms / EXIT_DELAY_NO_VOICE_MS).clamp(0.0, 1.0))
+    } else if ms < 200.0 {
+        1.0 + (low - 1.0) * (ms.max(0.0) / 200.0)
+    } else {
+        low * (1.0 - osu_ui::Easing::In.apply(((ms - 200.0) / (EXIT_DELAY_MS - 200.0)).min(1.0)))
     }
 }
 /// `IntroScreen.ensureEventuallyArrivingAtMenu`: the safety load of the menu after this long if the intro never ends (lazer's intro
@@ -573,10 +585,11 @@ impl LazerMenu {
                     outro_logo(self.screen.logo(), t);
                     self.fade = BackgroundFade { from: self.fade.at(t), to: 0.0, start: t, ms: 100.0, sine: false };
                     self.exit_at = Some(t);
-                    self.exit_ms = if crate::settings::menu_voice() { EXIT_DELAY_MS } else { EXIT_DELAY_NO_VOICE_MS };
+                    let voice = crate::settings::menu_voice();
+                    self.exit_ms = if voice { EXIT_DELAY_MS } else { EXIT_DELAY_NO_VOICE_MS };
                     self.screen.set_exit_delay(self.exit_ms);
                     // `MenuVoice` off: no goodbye voice
-                    if crate::settings::menu_voice() {
+                    if voice {
                         out.push(MenuAction::Sound(HostSample { name: self.intro_kind.seeya_sample().into(), frequency: 1.0, volume: 1.0, balance: 0.0 }));
                     }
                 }
