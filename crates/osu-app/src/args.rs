@@ -142,6 +142,16 @@ impl Args {
         if self.fps_cap_cli { self.fps_cap } else { from_settings }
     }
 
+    /// Re-evaluate refresh-relative presets when the window moves, including mid-play.
+    pub fn active_cap(&self) -> Option<f64> {
+        let limit = crate::settings::frame_limit();
+        self.cap_after_settings(limit.cap_at(crate::fps_view::monitor_hz())).filter(|&cap| cap > 0.0)
+    }
+
+    pub fn present_for(&self, limit: crate::settings::FrameLimit) -> osu_render::PresentPreference {
+        if self.fps_cap_cli { osu_render::PresentPreference::LowestLatency } else { limit.present() }
+    }
+
     /// Whether the play really ends when it fails (`--fail`, Sudden Death, Perfect, Accuracy Challenge; never with No Fail).
     pub fn enforce_fail(&self) -> bool {
         // lazer: Accuracy Challenge is a fail condition too (`ModFailCondition`)

@@ -39,7 +39,9 @@ pub(super) fn prepare_preview(job: &Job, cancel: &dyn Fn() -> bool) -> Result<(D
 impl MenuApp<'_, '_> {
     /// The music preview's volumes. (Frame limit and the rest are the window owner's.)
     pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
-        self.fps_cap = self.args.cap_after_settings(s.fps_cap()).filter(|c| *c > 0.0);
+        if let Some(r) = &mut self.renderer {
+            r.set_present_mode(self.args.present_for(s.frame_limit));
+        }
         if !self.args.mute {
             self.preview.settings.update_volumes(s);
             self.preview.apply_volumes();

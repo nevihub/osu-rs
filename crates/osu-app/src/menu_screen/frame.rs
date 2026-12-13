@@ -306,15 +306,11 @@ impl<'r, 's> MenuApp<'r, 's> {
                 }
             }
             WindowEvent::Resized(s) => {
-                self.refresh_monitor_hz();
                 crate::diag::window_resized(s.width, s.height);
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize(s.width, s.height);
                 }
                 self.dispatch(Event::Resized { width: s.width, height: s.height });
-            }
-            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                self.refresh_monitor_hz();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = [position.x as f32, position.y as f32];

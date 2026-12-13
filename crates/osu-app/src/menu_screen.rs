@@ -131,10 +131,6 @@ pub(crate) struct MenuApp<'r, 's> {
     cursor: [f32; 2],
     images: MenuImages,
     first_frame_noted: bool,
-    /// The frame-rate cap (the frame limit setting) and when the next frame is due.
-    fps_cap: Option<f64>,
-    /// Cached refresh rate (Hz) of the window's current monitor, updated on attach, move, resize and scale-factor change.
-    monitor_hz: f64,
     next_frame: Instant,
     /// The window cannot be seen: no image is acquired, only the update ticks (see `occluded`).
     occluded: bool,
@@ -259,8 +255,6 @@ impl<'r, 's> MenuApp<'r, 's> {
             cursor: [0.0, 0.0],
             images: MenuImages::new(Arc::clone(lib)),
             first_frame_noted: false,
-            fps_cap: args.fps_cap.filter(|c| *c > 0.0),
-            monitor_hz: 120.0,
             next_frame: now,
             occluded: false,
             occluded_tick: now,
@@ -1407,7 +1401,6 @@ impl<'r, 's> MenuApp<'r, 's> {
         let (w, h) = host.size();
         self.renderer = Some(host);
         self.window = window;
-        self.refresh_monitor_hz();
         self.exit = None;
         // The window may have been resized during a play.
         self.dispatch(Event::Resized { width: w, height: h });
@@ -1794,21 +1787,10 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.dispatch(ev);
     }
 
-    fn refresh_monitor_hz(&mut self) {
-        self.monitor_hz = self
-            .window
-            .as_ref()
-            .and_then(|w| w.current_monitor())
-            .and_then(|m| m.refresh_rate_millihertz())
-            .map_or(120.0, |mhz| f64::from(mhz) / 1000.0);
-        crate::fps_view::set_monitor_hz(self.monitor_hz);
-    }
-
     /// The rate the menu is drawn at: the user's frame cap, else (limit Unlimited) twice the monitor's refresh, as an
     /// idle menu gains nothing from 1000 fps and burns a core; input still wakes the loop at once (`WaitUntil`).
-    /// VSync paces itself in the swap chain, so it gets no extra cap.
     fn pace_cap(&self) -> Option<f64> {
-        pace_cap_of(self.fps_cap, self.monitor_hz)
+        pace_cap_of(self.args.active_cap(), crate::fps_view::monitor_hz())
     }
 }
 

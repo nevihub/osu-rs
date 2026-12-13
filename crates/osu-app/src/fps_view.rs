@@ -17,16 +17,24 @@ static MONITOR_MILLIHERTZ: AtomicU32 = AtomicU32::new(60_000);
 
 /// The window moved to a display refreshing at `hz`.
 pub fn set_monitor_hz(hz: f64) {
-    MONITOR_MILLIHERTZ.store((hz * 1000.0).round().clamp(1000.0, 1_000_000.0) as u32, Ordering::Relaxed);
+    let rate = if hz > 0.0 { (hz * 1000.0).round() as u32 } else { 60_000 };
+    MONITOR_MILLIHERTZ.store(rate, Ordering::Relaxed);
+}
+
+pub fn monitor_hz() -> f64 {
+    // lazer: DisplayMode.RefreshRate is a float before GameHost promotes it to double.
+    f64::from((f64::from(MONITOR_MILLIHERTZ.load(Ordering::Relaxed)) / 1000.0) as f32)
+}
+
+pub(crate) fn refresh_monitor(w: &winit::window::Window) {
+    let mhz = w.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000);
+    set_monitor_hz(f64::from(mhz) / 1000.0);
 }
 
 /// The rate lazer's frame limiter aims at (`ThrottledFrameClock.MaximumUpdateHz`; unlimited is the 1000 Hz input thread's).
 pub fn aim_hz(limit: FrameLimit) -> f64 {
-    match limit {
-        FrameLimit::Unlimited => 1000.0,
-        FrameLimit::Fps(n) => f64::from(n),
-        FrameLimit::VSync => f64::from(MONITOR_MILLIHERTZ.load(Ordering::Relaxed)) / 1000.0,
-    }
+    let refresh = monitor_hz();
+    if limit == FrameLimit::VSync { refresh } else { limit.cap_at(refresh).unwrap_or(1000.0) }
 }
 
 /// What the overlay measured over its window, for one frame of the counter.

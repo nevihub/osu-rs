@@ -66,7 +66,7 @@ impl App {
             return;
         }
         let Some(w) = self.window.clone() else { return };
-        if let Some(cap) = self.args.fps_cap.filter(|c| *c > 0.0) {
+        if let Some(cap) = self.args.active_cap() {
             let now = Instant::now();
             let spin = spin_margin(cap);
             if self.next_frame > now + spin {

@@ -16,9 +16,6 @@ pub fn pace_cap_of(fps_cap: Option<f64>, monitor_hz: f64) -> Option<f64> {
     if fps_cap.is_some() {
         return fps_cap;
     }
-    if crate::settings::frame_limit() == crate::settings::FrameLimit::VSync {
-        return None;
-    }
     Some(monitor_hz.clamp(60.0, 240.0))
 }
 

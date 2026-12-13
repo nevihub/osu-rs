@@ -10,9 +10,9 @@ use crate::menu_screen::MenuApp;
 use crate::screen_flow::{Build, Launch, Loading, PlayEnded, ScreenFlow, StableMenu};
 use crate::diag;
 use crate::hub;
-use crate::settings::{self, DisplayMode, FrameLimit, Settings};
+use crate::settings::{self, DisplayMode, Settings};
 use osu_library::Library;
-use osu_render::{PresentPreference, RenderConfig, Renderer};
+use osu_render::{RenderConfig, Renderer};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -587,6 +587,9 @@ impl Game<'_, '_> {
     /// (see [`FocusGuard`]), and a frame is never drawn for a size the window no longer has.
     fn follow_window(&mut self, event: &WindowEvent) {
         let Some(w) = self.window.clone() else { return };
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            crate::fps_view::refresh_monitor(&w);
+        }
         match event {
             WindowEvent::Focused(focused) => {
                 if self.focused != *focused {
@@ -1549,9 +1552,7 @@ impl ApplicationHandler for Game<'_, '_> {
             Err(e) => return self.fail(el, format!("cannot create window: {e}")),
         };
         feed_display_modes(&window);
-        if let Some(mhz) = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
-            crate::fps_view::set_monitor_hz(f64::from(mhz) / 1000.0);
-        }
+        crate::fps_view::refresh_monitor(&window);
         // The renderer waits for the GPU driver (started in `warm_up`); the lazer screens are built meanwhile.
         if self.first_play.is_none() && let Some(menu) = self.menu.as_mut() {
             let s = window.inner_size();
@@ -1559,8 +1560,7 @@ impl ApplicationHandler for Game<'_, '_> {
             crate::say!("startup: lazer screens built at {:.0} ms", crate::hub::since_start_ms());
         }
         let background = if self.first_play.is_some() { BLACK } else { MENU_BACKGROUND };
-        // VSync is a swap chain mode: it is chosen here and a change of it waits for the next start.
-        let present = if set.frame_limit == FrameLimit::VSync { PresentPreference::Vsync } else { PresentPreference::LowestLatency };
+        let present = self.args.present_for(set.frame_limit);
         let cfg = RenderConfig { backend: self.args.backend, present, background, ..Default::default() };
         let mut fell_back_to_borderless = false;
         let mut r = match pollster::block_on(Renderer::new_for_window(window.clone(), cfg.clone())) {

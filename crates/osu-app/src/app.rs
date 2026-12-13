@@ -1945,7 +1945,9 @@ impl App {
             self.settings.update_volumes(s);
             crate::track_fx::set_volumes(&self.audio, &self.settings);
         }
-        self.args.fps_cap = self.args.cap_after_settings(s.fps_cap());
+        if let Some(r) = &mut self.renderer {
+            r.set_present_mode(self.args.present_for(s.frame_limit));
+        }
         self.mouse_buttons = !(self.args.no_mouse_buttons || s.disable_mouse_buttons);
         if let Some(l) = self.legacy.as_mut() {
             l.cursor_size = s.cursor_size;

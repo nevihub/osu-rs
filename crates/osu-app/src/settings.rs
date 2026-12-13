@@ -18,64 +18,99 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, O
 use std::sync::{Mutex, OnceLock};
 
 /// What limits the frame rate.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameLimit {
     Unlimited,
-    /// The frame-rate cap in frames per second.
     Fps(u32),
-    /// The display's refresh (needs the swap chain's FIFO mode; chosen when the window opens).
     VSync,
+    Limit2x,
+    Limit4x,
+    Limit8x,
+    VSyncVRR,
 }
 
 impl FrameLimit {
-    pub const CHOICES: [FrameLimit; 5] = [FrameLimit::Unlimited, FrameLimit::Fps(240), FrameLimit::Fps(480), FrameLimit::Fps(1000), FrameLimit::VSync];
+    pub const CHOICES: [Self; 9] = [Self::Unlimited, Self::Fps(240), Self::Fps(480), Self::Fps(1000), Self::VSync,
+        Self::Limit2x, Self::Limit4x, Self::Limit8x, Self::VSyncVRR];
 
     pub fn label(self) -> String {
         match self {
-            FrameLimit::Unlimited => "Unlimited".into(),
-            FrameLimit::Fps(n) => format!("{n} fps"),
-            FrameLimit::VSync => "VSync".into(),
+            Self::Unlimited => "Unlimited".into(),
+            Self::Fps(n) => format!("{n} fps"),
+            Self::VSync => "VSync".into(),
+            Self::VSyncVRR => "VSync (VRR)".into(),
+            Self::Limit2x => "2x refresh rate".into(),
+            Self::Limit4x => "4x refresh rate".into(),
+            Self::Limit8x => "8x refresh rate".into(),
         }
     }
 
+    // lazer: GameHost.updateFrameSyncMode and setVSyncMode. Single-thread mode
+    // shares the draw limiter. The normal (non-benchmark) ceiling is 1000 Hz.
+    pub fn cap_at(self, hz: f64) -> Option<f64> {
+        let hz = if hz > 0.0 { hz } else { 60.0 };
+        let target = match self {
+            Self::Unlimited => return None,
+            Self::Fps(n) => return Some(f64::from(n)),
+            Self::VSync => 1000.0,
+            Self::VSyncVRR => (hz * 0.985).min((hz - 2.0).max(0.0)),
+            Self::Limit2x => hz * 2.0,
+            Self::Limit4x => hz * 4.0,
+            Self::Limit8x => hz * 8.0,
+        };
+        Some(target.min(1000.0))
+    }
+
+    // lazer: GameHost.setVSyncMode sets the draw thread's Renderer.VerticalSync.
+    pub fn present(self) -> osu_render::PresentPreference {
+        use osu_render::PresentPreference::{LowestLatency, Vsync};
+        if matches!(self, Self::VSync | Self::VSyncVRR) { Vsync } else { LowestLatency }
+    }
+
+    // lazer: FrameSync.cs. "Basically unlimited" uses the framework's 1000 Hz ceiling.
+    // Our existing JSON "unlimited" remains a fully uncapped play.
+    pub fn from_lazer(name: &str) -> Option<Self> {
+        match name {
+            "Unlimited" => Some(Self::Fps(1000)),
+            _ => Self::PRESETS.iter().find(|(_, s)| *s == name).map(|p| p.0),
+        }
+    }
+
+    const PRESETS: [(Self, &'static str); 5] = [
+        (Self::VSync, "VSync"), (Self::VSyncVRR, "VSyncVRR"), (Self::Limit2x, "Limit2x"),
+        (Self::Limit4x, "Limit4x"), (Self::Limit8x, "Limit8x"),
+    ];
+
     fn to_json(self) -> Value {
         match self {
-            FrameLimit::Unlimited => json!("unlimited"),
-            FrameLimit::Fps(n) => json!(n),
-            FrameLimit::VSync => json!("vsync"),
+            Self::Unlimited => json!("unlimited"),
+            Self::Fps(n) => json!(n),
+            Self::VSync => json!("vsync"),
+            _ => json!(Self::PRESETS.iter().find(|(v, _)| *v == self).expect("frame preset").1),
         }
     }
 
     fn from_json(v: &Value) -> Option<Self> {
         match v {
-            Value::String(s) if s.eq_ignore_ascii_case("unlimited") => Some(FrameLimit::Unlimited),
-            Value::String(s) if s.eq_ignore_ascii_case("vsync") => Some(FrameLimit::VSync),
-            Value::Number(n) => n.as_u64().filter(|n| (30..=10_000).contains(n)).map(|n| FrameLimit::Fps(n as u32)),
+            Value::String(s) if s.eq_ignore_ascii_case("unlimited") => Some(Self::Unlimited),
+            Value::String(s) if s.eq_ignore_ascii_case("vsync") => Some(Self::VSync),
+            Value::String(s) => Self::from_lazer(s),
+            Value::Number(n) => n.as_u64().filter(|n| (30..=10_000).contains(n)).map(|n| Self::Fps(n as u32)),
             _ => None,
         }
     }
 
     fn bits(self) -> u64 {
-        match self {
-            FrameLimit::Unlimited => FRAME_LIMIT_UNLIMITED,
-            FrameLimit::VSync => FRAME_LIMIT_VSYNC,
-            FrameLimit::Fps(n) => FRAME_LIMIT_FPS_TAG | u64::from(n),
-        }
+        if let Self::Fps(n) = self { FRAME_LIMIT_FPS_TAG | u64::from(n) }
+        else { Self::CHOICES.iter().position(|&f| f == self).expect("frame preset") as u64 }
     }
 
     fn from_bits(b: u64) -> Self {
-        if b == FRAME_LIMIT_VSYNC {
-            FrameLimit::VSync
-        } else if (b & FRAME_LIMIT_FPS_TAG) != 0 {
-            FrameLimit::Fps(b as u32)
-        } else {
-            FrameLimit::Unlimited
-        }
+        if b & FRAME_LIMIT_FPS_TAG != 0 { Self::Fps(b as u32) } else { Self::CHOICES[b as usize] }
     }
 }
 
 const FRAME_LIMIT_UNLIMITED: u64 = 0;
-const FRAME_LIMIT_VSYNC: u64 = 1;
 const FRAME_LIMIT_FPS_TAG: u64 = 1 << 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -851,10 +886,7 @@ impl Settings {
 
     /// What `fps_cap` of the play's arguments is for this frame limit.
     pub fn fps_cap(&self) -> Option<f64> {
-        match self.frame_limit {
-            FrameLimit::Fps(n) => Some(f64::from(n)),
-            _ => None,
-        }
+        self.frame_limit.cap_at(crate::fps_view::monitor_hz())
     }
 
     /// The command line wins: a setting only fills in what the command line left at its default.
@@ -948,12 +980,8 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
             1
         };
     }
-    match ini_value(&framework, "FrameSync") {
-        // lazer: `VSync`, `Limit2x`, `Limit4x`, `Limit8x` (multiples of the refresh rate), `Unlimited`.
-        Some("VSync") => s.frame_limit = FrameLimit::VSync,
-        Some("Unlimited") => s.frame_limit = FrameLimit::Unlimited,
-        Some(_) => s.frame_limit = FrameLimit::Fps(480),
-        None => {}
+    if let Some(limit) = ini_value(&framework, "FrameSync").and_then(FrameLimit::from_lazer) {
+        s.frame_limit = limit;
     }
     match ini_value(&framework, "WindowMode") {
         Some("Fullscreen") => s.display = DisplayMode::Fullscreen,

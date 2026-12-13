@@ -160,3 +160,62 @@ fn the_panel_rows_are_present() {
     model.flag("show_fps").set(true);
     assert_eq!(model.take_changes(), vec![SettingChange::Flag("show_fps", true)]);
 }
+
+
+/// The game has one event/draw thread. Compare its effective limit, not the independent
+/// update rate lazer uses when it runs the rules and renderer on different threads.
+#[test]
+fn frame_sync_survives_import_panel_selection_and_monitor_changes() {
+    use osu_app::{args, fps_view, settings};
+
+    let Some(g) = golden("reference/golden/frame-sync/limits.json") else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let ini = dir.path().join("framework.ini");
+    let current = settings::frame_limit();
+    let monitor = fps_view::monitor_hz();
+    let args = args::parse(std::iter::once("song".to_owned())).unwrap();
+    let cli = args::parse(["song", "--fps-cap", "144"].into_iter().map(String::from)).unwrap();
+    let frames = &FrameLimit::CHOICES;
+    let mut seen = std::collections::HashSet::new();
+    for row in g["rows"].as_array().unwrap().iter().filter(|r| r["execution"] == "SingleThread") {
+        let name = row["frame_sync"].as_str().unwrap();
+        let refresh = row["refresh_hz"].as_f64().unwrap();
+        assert!(seen.insert((name, refresh.to_bits())));
+        std::fs::write(&ini, format!("FrameSync = {name}\n")).unwrap();
+        let seed = settings::seed_from_lazer(dir.path(), None);
+        let mut s = Settings { frame_limit: FrameLimit::Fps(240), ..Settings::default() };
+        let model = build_model(&s, &[], frames);
+        let index = frames.iter().position(|f| *f == seed.frame_limit).unwrap();
+        model.frame_limit.set(index);
+        assert_eq!(model.take_changes(), [SettingChange::FrameLimit(index)]);
+        assert!(apply_change(&mut s, &SettingChange::FrameLimit(index), &[], frames));
+        let saved = Settings::from_json(&s.to_json(), &Settings::default());
+        assert_eq!(saved.frame_limit, seed.frame_limit);
+        settings::update_live(|a| a.frame_limit = saved.frame_limit);
+        fps_view::set_monitor_hz(refresh);
+        assert_eq!(settings::frame_limit(), saved.frame_limit);
+        let expected = row["draw_hz"].as_f64().unwrap();
+        assert!((expected - row["update_hz"].as_f64().unwrap()).abs() < 1e-9);
+        assert!((args.active_cap().unwrap() - expected).abs() < 1e-8, "{row}");
+        assert_eq!(args.present_for(s.frame_limit) == osu_render::PresentPreference::Vsync, row["vsync"], "{row}");
+        assert_eq!(cli.active_cap(), Some(144.0));
+        assert_eq!(cli.present_for(s.frame_limit), osu_render::PresentPreference::LowestLatency);
+    }
+    assert_eq!(seen.len(), 48);
+    settings::update_live(|s| s.frame_limit = FrameLimit::Limit4x);
+    for (refresh, cap) in [(144.0, 576.0), (280.0, 1000.0), (0.0, 240.0)] {
+        fps_view::set_monitor_hz(refresh);
+        assert_eq!(args.active_cap(), Some(cap));
+        assert_eq!(fps_view::aim_hz(settings::frame_limit()), cap);
+    }
+    for limit in FrameLimit::CHOICES.into_iter().chain([FrameLimit::Fps(144)]) {
+        let s = Settings { frame_limit: limit, ..Settings::default() };
+        assert_eq!(Settings::from_json(&s.to_json(), &Settings::default()).frame_limit, limit);
+    }
+    assert_eq!(FrameLimit::Unlimited.cap_at(144.0), None);
+    assert_eq!(FrameLimit::Fps(144).cap_at(60.0), Some(144.0));
+    let zero = args::parse(["song", "--fps-cap", "0"].into_iter().map(String::from)).unwrap();
+    assert_eq!(zero.active_cap(), None);
+    fps_view::set_monitor_hz(monitor);
+    settings::update_live(|s| s.frame_limit = current);
+}

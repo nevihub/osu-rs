@@ -16,7 +16,7 @@ FLASH_TIMES = ("0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,30
 BLINDS_TIMES = ("80256,81384,81388,81392,81488,81640,81888,82136,82384,82388,82488,89756,97220,97224,"
                 "97472,97476,97576,97876,98276,98380,98676,98976,99276,99576,99972,99976,100256")
 SIDEBAR_Y = (161.71875, 226.40625, 291.09375, 349.3125, 407.53125, 472.21875, 536.90625)
-GROUPS = ("metadata", "random", "screenshots", "clock", "flashlight", "blinds", "audio", "clicks", "blur", "collections", "panels", "statistics", "scroll", "scores", "deletion", "music", "hitsounds", "backgrounds", "particles", "settings")
+GROUPS = ("metadata", "random", "screenshots", "clock", "frame-sync", "flashlight", "blinds", "audio", "clicks", "blur", "collections", "panels", "statistics", "scroll", "scores", "deletion", "music", "hitsounds", "backgrounds", "particles", "settings")
 
 
 def sample_set(folder):
@@ -101,6 +101,7 @@ def probes(scratch):
     yield "backgrounds", "menu-backgrounds/choices.json", ["menu-backgrounds"]
     yield "screenshots", "screenshots/screenshots.json", ["screenshots"]
     yield "clock", "clock-offsets/clock-offsets.json", ["clock-offsets"]
+    yield "frame-sync", "frame-sync/limits.json", ["frame-sync"]
     view = ["--size", "1920x1080", "--step-ms", "4", "--times"]
     yield "flashlight", "ui/flashlight/flashlight.json", [
         "ui-tree", "flashlight", *view, FLASH_TIMES, "--script", str(HERE / "scripts/flashlight.json")]

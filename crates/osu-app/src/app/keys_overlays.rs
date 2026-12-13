@@ -128,7 +128,7 @@ impl App {
             if !repeat {
                 let next = crate::play_keys::next_frame_limit(crate::settings::frame_limit());
                 crate::settings::update(|s| s.frame_limit = next);
-                self.notify(format!("frame limiter: {}{}", next.label(), if next == crate::settings::FrameLimit::VSync { " (after a restart)" } else { "" }));
+                self.notify(format!("frame limiter: {}", next.label()));
             }
             return;
         }
@@ -666,7 +666,7 @@ impl App {
 
     /// The frame-rate cap: when the frame just started was due, the one after it is due a period later.
     pub(super) fn schedule_next_frame(&mut self, now: Instant) {
-        if let Some(cap) = self.args.fps_cap.filter(|c| *c > 0.0) {
+        if let Some(cap) = self.args.active_cap() {
             let period = Duration::from_secs_f64(1.0 / cap);
             self.next_frame = (self.next_frame + period).max(now);
         }
