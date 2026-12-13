@@ -5,10 +5,7 @@
 # Prints one line per picture and a last line "real-setup: N pictures, M problems". Exit 1 when there are problems.
 set -uo pipefail
 ROOT="$(git rev-parse --show-toplevel)"; cd "$ROOT"
-case "$(uname -s 2>/dev/null)" in
-  MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1 ;;
-  *) if [ "${OS:-}" = "Windows_NT" ]; then IS_WINDOWS=1; else IS_WINDOWS=0; fi ;;
-esac
+source "$ROOT/tools/orch/cargo-env.sh" || exit 1
 if [ $# -ge 1 ] && [ -n "$1" ]; then
   OUT="$1"
 elif [ "$IS_WINDOWS" = 1 ]; then
@@ -18,15 +15,8 @@ else
   OUT="$(mktemp -d "${TMPDIR:-/tmp}/osu-rs-real-setup.XXXXXX")" || exit 1
 fi
 mkdir -p "$OUT"
-# $CARGO_TARGET_DIR is respected as given; the defaults keep the historical Windows folder on Windows and
-# use this checkout's own target/ everywhere else (the .cargo/config V: folder is a Windows path).
-if [ -z "${CARGO_TARGET_DIR:-}" ]; then
-  if [ "$IS_WINDOWS" = 1 ]; then
-    export CARGO_TARGET_DIR="V:/cargo-target/osu-rs-orch"
-  else
-    export CARGO_TARGET_DIR="$ROOT/target"
-  fi
-fi
+CARGO_TARGET_DIR="$(osu_rs_build_dir osu-rs-orch)"
+export CARGO_TARGET_DIR
 cargo build -q --profile fasttest -p osu-app || { echo "real-setup: build failed"; exit 1; }
 EXE_SUFFIX=""
 [ "$IS_WINDOWS" = 1 ] && EXE_SUFFIX=".exe"

@@ -151,10 +151,9 @@ An answer counts only when two fresh oracle runs agree, and answer files are nev
 
 ## Building
 
-Use stable Rust. The repository's Cargo defaults assume the Windows development machine has sccache and a V: drive. On macOS or Linux, override them in the shell before building.
+Use stable Rust. Cargo builds into `target/` by default. To use a scratch drive or compiler cache, set `CARGO_TARGET_DIR` or `RUSTC_WRAPPER` in your own environment. The Windows maintainer scripts use the V: drive and sccache when available.
 
 ```sh
-export RUSTC_WRAPPER="" CARGO_TARGET_DIR="$PWD/target"
 cargo build --locked --release -p osu-app
 ```
 

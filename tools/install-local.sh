@@ -8,7 +8,8 @@
 set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
-TARGET="${CARGO_TARGET_DIR:-V:/cargo-target/osu-rs}"
+source "$ROOT/tools/orch/cargo-env.sh"
+TARGET="$(osu_rs_build_dir osu-rs)"
 
 running() { tasklist //FI "IMAGENAME eq $1" //NH 2>/dev/null | grep -qi "^$1"; }
 
@@ -20,7 +21,7 @@ case "${1:-}" in
     echo "rolled back: osu-rs.exe is the previous build again (the replaced one is osu-rs.bad.exe)"; exit 0 ;;
   --try)
     WT="${2:?usage: install-local.sh --try <worktree path>}"
-    TRY_TARGET="${CARGO_TARGET_DIR:-V:/cargo-target/osu-rs-orch}"
+    TRY_TARGET="$(osu_rs_build_dir osu-rs-orch)"
     (cd "$WT" && CARGO_TARGET_DIR="$TRY_TARGET" cargo build -q --release -p osu-app)
     running osu-rs-try.exe && { echo "osu-rs-try.exe is running: close it first"; exit 1; }
     cp "$TRY_TARGET/release/osu-app.exe" osu-rs-try.exe

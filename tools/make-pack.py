@@ -81,6 +81,8 @@ VERSION_RE = re.compile(r"^\d{4}\.\d{4}\.\d+(-[A-Za-z0-9]+)?$")
 
 
 def build(target_dir: Path, cpu: str, version: str | None) -> Path:
+    # Cargo runs in ROOT, while a relative --target-dir is relative to the caller.
+    target_dir = target_dir.resolve()
     env = dict(os.environ)
     if version:
         env["OSU_RS_VERSION"] = version
@@ -88,8 +90,12 @@ def build(target_dir: Path, cpu: str, version: str | None) -> Path:
         env.pop("OSU_RS_VERSION", None)
     # Empty overrides the repo's native flag without stripping the crypto features
     # required by ring on aarch64-apple-darwin, as target-cpu=generic does.
+    # Encoded flags otherwise take precedence and can leak a local target-cpu=native into the package.
+    env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     env["RUSTFLAGS"] = "" if cpu == "default" else f"-C target-cpu={cpu}"
     env["CARGO_TARGET_DIR"] = str(target_dir)
+    if IS_WINDOWS and "RUSTC_WRAPPER" not in env and shutil.which("sccache"):
+        env["RUSTC_WRAPPER"] = "sccache"
     subprocess.run(["cargo", "build", "--locked", "--release", "-p", "osu-app", "--bin", "osu-app"], cwd=ROOT, env=env, check=True)
     exe = target_dir / "release" / ("osu-app.exe" if IS_WINDOWS else "osu-app")
     if not exe.is_file():
@@ -100,6 +106,14 @@ def build(target_dir: Path, cpu: str, version: str | None) -> Path:
 def default_cpu(platform: str | None = None) -> str:
     """Use Rust's default target on macOS and x86-64-v2 on Windows and Linux."""
     return "default" if (platform or sys.platform) == "darwin" else "x86-64-v2"
+
+
+def default_target_dir() -> Path:
+    if os.environ.get("CARGO_TARGET_DIR"):
+        return Path(os.environ["CARGO_TARGET_DIR"])
+    if IS_WINDOWS and Path("V:/").is_dir():
+        return Path("V:/cargo-target/osu-rs-w6")
+    return ROOT / "target"
 
 
 def _ignore_stray(_dir: str, names: list[str]) -> list[str]:
@@ -189,8 +203,7 @@ def main() -> None:
     ap.add_argument("out")
     cpu_default = default_cpu()
     ap.add_argument("--cpu", default=cpu_default, help=f"rustc target-cpu for the package (default {cpu_default})")
-    default_target = "V:/cargo-target/osu-rs-w6" if IS_WINDOWS else (os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
-    ap.add_argument("--target-dir", default=str(default_target), help="cargo build folder for the portable build (on Windows w6 is kept for packaging; workers use w1 to w5)")
+    ap.add_argument("--target-dir", default=str(default_target_dir()), help="Cargo build folder (uses CARGO_TARGET_DIR, Windows V: slot w6 when available, or target/)")
     ap.add_argument("--exe", help="pack this exe instead of building one")
     ap.add_argument("--version", help="the release tag, YYYY.MMDD.N[-beta]: stamped into the exe (OSU_RS_VERSION) and the installer")
     zip_name = "osu-rs-macos.zip" if IS_MACOS else ("osu-rs-portable.zip" if IS_WINDOWS else "osu-rs-linux.zip")

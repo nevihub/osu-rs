@@ -1,15 +1,10 @@
 [build]
-# Build output goes to the V: scratch drive, shared by every crate and agent.
-target-dir = "V:/cargo-target/osu-rs"
-# Build for this PC's processor (Zen 3: AVX2, FMA, BMI2). Rust does not fuse float maths on its own, so results stay
-# identical; the golden tests are re-run with this on. A copy of the exe only runs on processors with these features.
-# Release packages do not use this: tools/make-pack.py sets RUSTFLAGS (which overrides this line) to x86-64-v2.
-# A string, not a list: Cargo joins lists from nested configs, so a worktree in .claude/worktrees would pass the flag
-# twice and miss the sccache entries the main checkout made.
+# Set CARGO_TARGET_DIR and RUSTC_WRAPPER locally if needed. The Windows maintainer
+# scripts use V: and sccache when present. Plain Cargo needs neither.
+# Local builds and golden tests use this processor's features. tools/make-pack.py
+# sets RUSTFLAGS to the release baseline. Keep this a string so a nested worktree
+# inherits the flag only once and can reuse the main checkout's sccache entries.
 rustflags = "-C target-cpu=native"
-# Compiled dependencies are cached across build folders, so a worker's fresh CARGO_TARGET_DIR does not rebuild
-# wgpu, windows, symphonia and the rest from scratch. Install: `scoop install sccache`.
-rustc-wrapper = "sccache"
 
 [target.x86_64-pc-windows-msvc]
 # Rust's bundled LLD links faster than MSVC link.exe.

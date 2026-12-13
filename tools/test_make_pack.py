@@ -41,6 +41,42 @@ class DefaultCpu(unittest.TestCase):
         self.assertEqual(make_pack.default_cpu("win32"), "x86-64-v2")
 
 
+class BuildEnvironment(unittest.TestCase):
+    def test_target_override_wins_even_on_the_windows_development_pc(self):
+        with mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": "my build"}), mock.patch.object(make_pack, "IS_WINDOWS", True):
+            self.assertEqual(make_pack.default_target_dir(), Path("my build"))
+
+    def test_windows_build_slot_only_when_the_drive_exists(self):
+        with mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": ""}), mock.patch.object(make_pack, "IS_WINDOWS", True):
+            with mock.patch.object(Path, "is_dir", return_value=True):
+                self.assertEqual(make_pack.default_target_dir(), Path("V:/cargo-target/osu-rs-w6"))
+            with mock.patch.object(Path, "is_dir", return_value=False):
+                self.assertEqual(make_pack.default_target_dir(), ROOT / "target")
+
+    def test_build_removes_inherited_cpu_flags_and_stale_version(self):
+        flags = {"RUSTFLAGS": "-C target-cpu=native", "CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=native",
+                 "RUSTC_WRAPPER": "", "OSU_RS_VERSION": VERSION}
+        with mock.patch.dict(os.environ, flags), mock.patch.object(make_pack, "IS_WINDOWS", True), \
+             mock.patch.object(shutil, "which", return_value="sccache"), mock.patch.object(Path, "is_file", return_value=True), \
+             mock.patch.object(subprocess, "run") as run:
+            target = Path("relative dir")
+            exe = make_pack.build(target, "x86-64-v2", None)
+            args, kw = run.call_args
+            self.assertEqual(kw["cwd"], ROOT)
+            self.assertIn("--locked", args[0])
+            env = kw["env"]
+            self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", env)
+            self.assertNotIn("OSU_RS_VERSION", env)
+            self.assertEqual(env["RUSTC_WRAPPER"], "")
+            self.assertEqual(env["RUSTFLAGS"], "-C target-cpu=x86-64-v2")
+            self.assertEqual(Path(env["CARGO_TARGET_DIR"]), target.resolve())
+            self.assertEqual(exe, target.resolve() / "release" / "osu-app.exe")
+            make_pack.build(target, "default", VERSION)
+            env = run.call_args.kwargs["env"]
+            self.assertEqual(env["RUSTFLAGS"], "")
+            self.assertEqual(env["OSU_RS_VERSION"], VERSION)
+
+
 class MacosPlist(unittest.TestCase):
     def test_bundle_keys_and_versions(self):
         plist = make_pack.macos_info_plist(VERSION)

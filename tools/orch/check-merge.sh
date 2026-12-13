@@ -10,9 +10,9 @@
 #   bash tools/orch/check-merge.sh --dry-run        # print what would run, run nothing
 #
 # Checks: clippy -D warnings and nextest --cargo-profile fasttest -j 2 for the touched crates, in
-# $CARGO_TARGET_DIR when set, else V:/cargo-target/osu-rs-orch on Windows or <root>/target elsewhere, with
-# CARGO_BUILD_JOBS=2 and OSU_RS_SETTINGS in an isolated temp folder ($TEMP on Windows, a fresh mktemp
-# folder elsewhere); always bloat-budget.sh (with its --base growth check: the range start, or HEAD for
+# $CARGO_TARGET_DIR when set, else V:/cargo-target/osu-rs-orch when available on Windows or <root>/target, with
+# CARGO_BUILD_JOBS=2 and OSU_RS_SETTINGS in a fresh temp folder for every run. Always runs
+# bloat-budget.sh (with its --base growth check from the range start, or HEAD for
 # staged changes); real-setup.sh when a path touches the playfield, HUD, skin, renderer or the play code
 # in osu-app; speed-budget.sh when a path touches the playfield, HUD, renderer, fonts, audio or osu-app.
 # OSU_RS_ALLOW_SKIP is unset for every child check: acceptance must fail on missing oracle evidence, never bless it as a skip.
@@ -26,26 +26,11 @@ fi
 unset OSU_RS_ALLOW_SKIP
 GIT_DIR_PATH="$(git rev-parse --git-dir)"
 
-case "$(uname -s 2>/dev/null)" in
-  MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1 ;;
-  *) if [ "${OS:-}" = "Windows_NT" ]; then IS_WINDOWS=1; else IS_WINDOWS=0; fi ;;
-esac
-# $CARGO_TARGET_DIR is respected as given; the defaults keep the historical Windows folder on Windows and
-# use this checkout's own target/ elsewhere (the .cargo/config V: folder is a Windows path).
-if [ -n "${CARGO_TARGET_DIR:-}" ]; then
-  ORCH_TARGET_DIR="$CARGO_TARGET_DIR"
-elif [ "$IS_WINDOWS" = 1 ]; then
-  ORCH_TARGET_DIR="V:/cargo-target/osu-rs-orch"
-else
-  ORCH_TARGET_DIR="$ROOT/target"
-fi
-CHECK_TMP=""
-if [ "$IS_WINDOWS" = 1 ]; then
-  ORCH_SETTINGS="${TEMP:-/tmp}/orch-settings.json"
-else
-  # Placeholder shown by --dry-run; a real run replaces it with a fresh mktemp folder (see below).
-  ORCH_SETTINGS="${TMPDIR:-/tmp}/osu-rs-check-merge.XXXXXX/orch-settings.json"
-fi
+source "$ROOT/tools/orch/cargo-env.sh" || exit 1
+ORCH_TARGET_DIR="$(osu_rs_build_dir osu-rs-orch)"
+TEMP_ROOT="${TMPDIR:-/tmp}"
+if [ "$IS_WINDOWS" = 1 ]; then TEMP_ROOT="${TEMP:-$TEMP_ROOT}"; fi
+CHECK_TEMPLATE="$TEMP_ROOT/osu-rs-check-merge.XXXXXX"
 
 DRY_RUN=0
 RANGE=""
@@ -93,7 +78,7 @@ fi
 
 CRATES="$(printf '%s\n' "$PATHS" | sed -n 's|^crates/\([^/]*\)/.*|\1|p' | sort -u)"
 WORKSPACE=0
-if printf '%s\n' "$PATHS" | grep -qE '^(Cargo\.toml|Cargo\.lock)$'; then
+if printf '%s\n' "$PATHS" | grep -qE '^(Cargo\.toml|Cargo\.lock|\.cargo/config\.toml)$'; then
   WORKSPACE=1
 fi
 
@@ -114,7 +99,7 @@ fi
 PKG_ARGS=()
 CRATE_LIST=""
 if [ "$WORKSPACE" = 1 ]; then
-  CRATE_LIST="whole workspace (root Cargo.toml/Cargo.lock touched)"
+  CRATE_LIST="whole workspace (shared Cargo files touched)"
 else
   for c in $CRATES; do
     PKG_ARGS+=(-p "$c")
@@ -140,6 +125,7 @@ FAILURES=0
 SUMMARY_LINES=""
 
 add_summary() {
+  if [ "$DRY_RUN" = 1 ]; then return 0; fi
   SUMMARY_LINES="${SUMMARY_LINES}$1
 "
   printf '%s\n' "$1"
@@ -153,7 +139,6 @@ run_logged() { # <log name> <command...>
   LAST_LINE=""
   if [ "$DRY_RUN" = 1 ]; then
     print_cmd "$@"
-    LAST_LINE="(last line of the check's output)"
     return 0
   fi
   printf '+ %s\n' "$*"
@@ -174,18 +159,19 @@ echo "check-merge: crates: $CRATE_LIST"
 echo "check-merge: real-setup: $([ "$REAL_SETUP" = 1 ] && echo triggered || echo not triggered); speed-budget: $([ "$SPEED" = 1 ] && echo triggered || echo not triggered)"
 
 if [ "$DRY_RUN" = 1 ]; then
-  printf '[dry-run] would export CARGO_TARGET_DIR=%s CARGO_BUILD_JOBS=2 OSU_RS_SETTINGS=%s and unset OSU_RS_ALLOW_SKIP\n' "$ORCH_TARGET_DIR" "$ORCH_SETTINGS"
+  printf '[dry-run] would export CARGO_TARGET_DIR=%s CARGO_BUILD_JOBS=2 OSU_RS_SETTINGS=%s and unset OSU_RS_ALLOW_SKIP\n' "$ORCH_TARGET_DIR" "$CHECK_TEMPLATE/orch-settings.json"
 else
-  if [ "$IS_WINDOWS" = 0 ]; then
-    CHECK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/osu-rs-check-merge.XXXXXX")" || exit 1
-    ORCH_SETTINGS="$CHECK_TMP/orch-settings.json"
-    trap 'rm -rf "${CHECK_TMP:-}"' EXIT
+  CHECK_TMP="$(mktemp -d "$CHECK_TEMPLATE")" || exit 1
+  trap 'rm -rf -- "$CHECK_TMP"' EXIT
+  ORCH_SETTINGS="$CHECK_TMP/orch-settings.json"
+  if [ "$IS_WINDOWS" = 1 ] && command -v cygpath >/dev/null; then
+    ORCH_SETTINGS="$(cygpath -m "$ORCH_SETTINGS")" || exit 1
   fi
   export CARGO_TARGET_DIR="$ORCH_TARGET_DIR"
   export CARGO_BUILD_JOBS=2
   export OSU_RS_SETTINGS="$ORCH_SETTINGS"
-  mkdir -p "$(dirname "$OSU_RS_SETTINGS")" "$LOG_DIR"
-  [ -f "$OSU_RS_SETTINGS" ] || printf '{}' >"$OSU_RS_SETTINGS"
+  mkdir -p "$LOG_DIR" || exit 1
+  printf '{}' >"$OSU_RS_SETTINGS" || exit 1
   : >"$SUMMARY_FILE"
 fi
 
@@ -201,8 +187,7 @@ else
     FAILURES=$((FAILURES + 1))
   fi
   if run_logged tests cargo nextest run --cargo-profile fasttest ${PKG_ARGS[@]+"${PKG_ARGS[@]}"} -j 2; then
-    TEST_LINE="$(grep -E 'tests run:|test run:' "$LOG_DIR/tests.log" 2>/dev/null | tail -n 1)"
-    add_summary "tests nextest fasttest -j 2 ($CRATE_LIST): ok${TEST_LINE:+ — $TEST_LINE}"
+    add_summary "tests nextest fasttest -j 2 ($CRATE_LIST): ok${LAST_LINE:+ — $LAST_LINE}"
   else
     add_summary "tests nextest fasttest -j 2 ($CRATE_LIST): FAIL"
     FAILURES=$((FAILURES + 1))
@@ -239,8 +224,7 @@ else
 fi
 
 if [ "$DRY_RUN" = 1 ]; then
-  echo "[dry-run] would write these lines to $SUMMARY_FILE:"
-  printf '%s\n' "$SUMMARY_LINES"
+  echo "[dry-run] would write results to $SUMMARY_FILE"
   echo "[dry-run] nothing was run"
   exit 0
 fi

@@ -31,9 +31,7 @@ _WINDOWS_PATH = re.compile(r"^[A-Za-z]:[\\/]|^\\\\")
 
 
 def sane_metadata_target(path, *, is_windows):
-    """A target_directory from cargo metadata, made safe for this host: on Windows it is kept as cargo
-    resolved it (`.cargo/config.toml` sets a folder on V:); elsewhere a Windows drive path from that same
-    config is not a usable folder, so fall back to this checkout's own `target/`."""
+    """Keep Cargo's resolved folder unless a shared Windows config points to a drive on Unix."""
     if is_windows or not (_WINDOWS_PATH.match(path) or re.search(r"/[A-Za-z]:/", path)):
         p = Path(path)
         return p if p.is_absolute() else ROOT / p

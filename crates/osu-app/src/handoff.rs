@@ -127,6 +127,13 @@ fn os_bytes(path: &Path) -> Vec<u8> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn decode_wide(bytes: &[u8]) -> Option<Vec<u16>> {
+    let (pairs, []) = bytes.as_chunks::<2>() else { return None };
+    let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
+    (!units.contains(&0)).then_some(units)
+}
+
 fn path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
     #[cfg(unix)]
     {
@@ -139,13 +146,7 @@ fn path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStringExt;
-        if !bytes.len().is_multiple_of(2) {
-            return None;
-        }
-        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        if units.contains(&0) {
-            return None;
-        }
+        let units = decode_wide(bytes)?;
         // `from_wide` keeps unpaired surrogates (the std `OsString` on Windows is WTF-8 backed)
         Some(PathBuf::from(std::ffi::OsString::from_wide(&units)))
     }

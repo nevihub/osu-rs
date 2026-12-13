@@ -1,6 +1,14 @@
 use super::*;
 
 #[test]
+fn windows_path_units_keep_unpaired_surrogates_but_reject_odd_lengths_and_nuls() {
+    let bytes = [b'a', 0, 0x34, 0xd8, 0x2e, 0, 0, 1];
+    assert_eq!(decode_wide(&bytes), Some(vec![0x61, 0xd834, 0x2e, 0x100]));
+    assert_eq!(decode_wide(&bytes[..7]), None);
+    assert_eq!(decode_wide(&[b'a', 0, 0, 0, b'b', 0]), None);
+}
+
+#[test]
 fn encode_then_parse_round_trips_existing_files() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a b.osz");
