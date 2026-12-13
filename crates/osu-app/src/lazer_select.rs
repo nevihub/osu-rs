@@ -14,7 +14,7 @@ use osu_lazer::song_select::background::{self, BlurAnimation, Crossfade};
 use osu_lazer::song_select::data::{DifficultyInfo, OnlineStatus, SetInfo};
 use osu_lazer::song_select::host::{HostEvent, HostKey, HostSample, SongSelectHost};
 use osu_lazer::song_select::options_popover::{OptionsBeatmap, OptionsCaps};
-use osu_lazer::song_select::screen::MapNumbers;
+use osu_lazer::song_select::screen::{MapNumbers, ScreenEvent};
 use osu_render::{Align, Blend, BufferedBegin, Corners, FontStore, PictureId, Renderer, Scene, UiQuad, UiTexture};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -70,8 +70,11 @@ pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
         .map(|(i, s)| {
             let mut set = SetInfo::new(i as u64, &s.title, &s.artist, &s.creator);
             set.can_delete = s.imported_dir().and_then(Path::parent).is_some_and(|p| Some(p) == own.as_deref());
-            set.title_unicode = s.title_unicode.clone();
-            set.artist_unicode = s.artist_unicode.clone();
+            // An original identical to the romanisation needs no second copy: `preferred_text` falls back to the
+            // romanised side when the original is empty, and the search fields already carry the romanised text, so
+            // display and `title=`/`artist=` filters read the same (the differing original is kept, as before).
+            set.title_unicode = if s.title_unicode == s.title { String::new() } else { s.title_unicode.clone() };
+            set.artist_unicode = if s.artist_unicode == s.artist { String::new() } else { s.artist_unicode.clone() };
             set.online_id = s.online_id.map_or(-1, |o| o as i32);
             set.date_added_ms = s.date_added_ms.unwrap_or(0);
             // lazer: BeatmapMetadata.Tags, Source and UserTags: what the search and `tag=` / `source=` filters read
@@ -1104,6 +1107,11 @@ impl LazerSelect {
         let events = self.host.frame(now);
         // `PanelSetBackground`'s loads: hand finished panel pictures to the panels (the frame thread never decodes)
         self.panel_pics.pump(&mut self.host.tree, &mut self.host.screen.view, &self.lib);
+        // Starting a play hides this screen: the panels' cached pictures (a capped cache of large textures) are
+        // not drawn again until the player returns, so drop them now and let them reload then.
+        if events.iter().any(|e| matches!(e, HostEvent::Screen(ScreenEvent::Play(..)))) {
+            self.panel_pics.clear();
+        }
         // the converts toggle was clicked: save it (like the star bounds), so `follow_settings` keeps the new value
         if let Some(v) = self.host.take_show_converts_change() {
             crate::settings::update(|s| s.show_converted_beatmaps = v);
@@ -1166,6 +1174,12 @@ impl LazerSelect {
     pub fn transition(&mut self, arriving: bool, resuming: bool, focus_selected: bool) {
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         self.host.transition(now, arriving, resuming, focus_selected);
+        if !arriving {
+            // Leaving song select (into the loader and the play, the results, or the main menu): no panel is
+            // drawn while another screen is on top, so free the panels' cached pictures; they reload lazily
+            // when the player returns. (A play started from the options popover reaches here without `frame`.)
+            self.panel_pics.clear();
+        }
     }
 
     pub fn draw_outgoing(&mut self, scene: &mut Scene, w: f32, h: f32) {
