@@ -26,12 +26,17 @@ This preset measures gameplay only. It does not measure speaker latency or repla
 
 ### Match the presentation path
 
-Repeat the command above with `--scenario borderless` in a separate output directory. Both clients
+The README uses this command with the same desktop and portable client setup described above.
+
+```powershell
+python tools/bench/run_bench.py --scenario borderless --backend dx12 --cap 1000 --clients osu-rs,lazer --rounds 8 --osu-rs V:/cargo-target/osu-rs-orch/release/osu-app.exe --out D:/bench-out-borderless-dx12-1000
+```
+
+Both clients
 then request borderless mode at the same cap. PresentMon must report one identical presentation
 mode for both clients throughout all measured windows. A mismatch marks the scenario incomplete.
 The harness stops after the first mismatched round and retains the measurements for diagnosis.
-To try the flip presentation path on Windows, add `--backend dx12` to the borderless command.
-This sets the graphics backend only for the osu-rs process. PresentMon still has to confirm the
+The `--backend dx12` option sets the graphics backend only for the osu-rs process. PresentMon still has to confirm the
 same presentation mode for both games. Keep each backend in a separate output directory.
 For either preset the harness rejects multiple swap chains or a different process in the capture.
 Use `--scenario borderless-1000` when drawing this second chart. Matching presentation alone does
@@ -55,7 +60,7 @@ changes in presentation mode for either client and inconsistent refresh rates. T
 client's presentation mode separately. Review the map, settings, hardware and README text before publishing.
 
 ```powershell
-python -I tools/readme/bench_chart.py D:/bench-out-1000/bench-results.json --scenario exclusive-1000 --out D:/bench-chart
+python -I tools/readme/bench_chart.py D:/bench-out-borderless-dx12-1000/bench-results.json --scenario borderless-1000 --out D:/bench-chart
 ```
 
 ## How the comparison is kept fair

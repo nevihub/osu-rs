@@ -26,8 +26,8 @@ class PublicPair(unittest.TestCase):
                 svg = (Path(out) / name).read_text(encoding="utf-8")
                 self.assertEqual(svg, (DOCS / name).read_text(encoding="utf-8"))
                 labels = list(ET.fromstring(svg).itertext())
-                for value in ("996.0 FPS", "926.7 FPS", "1.74 ms", "2.25 ms",
-                              "193.2 MiB", "896.2 MiB", "55.0%", "175.4%"):
+                for value in ("980.6 FPS", "962.9 FPS", "2.21 ms", "1.70 ms",
+                              "207.1 MiB", "884.9 MiB", "57.2%", "172.0%"):
                     self.assertIn(value, labels)
                 self.assertNotIn("latency", svg.lower())
                 self.assertNotIn("osu! stable", svg)
@@ -42,16 +42,17 @@ class PublicPair(unittest.TestCase):
                 self.assertFalse(list(Path(out).iterdir()))
 
     def test_borderless_needs_the_same_path(self):
-        data = dict(self.data, scenario="borderless-1000")
+        data = json.loads((DOCS / "windows-exclusive-1000.json").read_bytes())
+        self.assertIn("Fullscreen requested", bench_chart.render(data, "dark", "wide"))
+        data["scenario"] = "borderless-1000"
         with self.assertRaises(ValueError):
             bench_chart.render(data, "dark", "wide")
-        data["modes"] = {c: "Composed: Flip" for c in paired_chart.CLIENTS}
-        self.assertIn("Borderless requested", bench_chart.render(data, "dark", "wide"))
+        self.assertIn("Borderless requested", bench_chart.render(self.data, "dark", "wide"))
 
     def test_export_uses_raw_runs_and_excludes_private_data(self):
         d = self.data
         sc = dict(id=d["scenario"], clients=list(d["modes"]), complete=True, rounds_requested=d["rounds"],
-                  seconds=d["seconds"], map_search=d["map_search"], cap="1000", window_mode="exclusive", runs=[])
+                  seconds=d["seconds"], map_search=d["map_search"], cap="1000", window_mode="borderless", runs=[])
         for rnd, client, fps, gap, mem, cpu in d["runs"]:
             mode = d["modes"][client]
             sc["runs"].append(dict(round=rnd, client=client, foreground_at_end=True, pid=42, measured_pid=42,
