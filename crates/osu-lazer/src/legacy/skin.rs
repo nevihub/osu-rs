@@ -241,6 +241,16 @@ pub struct BallPics {
     pub spec: Option<Texture>,
 }
 
+/// UiTreeCommand identifies a texture by the store that supplied it, including
+/// the built-in classic skin when it fills a gap in an imported skin.
+fn layer_store<'a>(src: &dyn LegacySkinSource, layer: usize, selected: &'a str) -> &'a str {
+    if layer > 0 && src.is_default_layer(layer) {
+        "skin:osu! \"classic\" (2013) (fallback)"
+    } else {
+        selected
+    }
+}
+
 impl LegacyFieldSkin {
     /// Reads everything the playfield pieces need from `src`; the hit circle number glyphs go into `tree` as a font store.
     pub fn load(tree: &mut Tree, src: &dyn LegacySkinSource, label: &str) -> Result<LegacyFieldSkin, FontError> {
@@ -248,7 +258,12 @@ impl LegacyFieldSkin {
         let store = label;
         // `OsuHitObject.OBJECT_DIMENSIONS * 2`
         let max_object = v2(OBJECT_RADIUS * 4.0, OBJECT_RADIUS * 4.0);
-        let tex = |name: &str, max: Option<Vec2>| src.texture(name).and_then(|i| texture_of(match max { Some(m) => with_maximum_size(&i, m), None => i }, store));
+        let picture = |layer, name: &str, max: Option<Vec2>| {
+            let img = src.texture_in(layer, name)?;
+            let img = match max { Some(m) => with_maximum_size(&img, m), None => img };
+            texture_of(img, layer_store(src, layer, store))
+        };
+        let tex = |name: &str, max| (0..src.layers()).find_map(|l| picture(l, name, max));
 
         // lazer: LegacyMainCirclePiece.load: the prefix is used when the provider of `hitcircle` has it
         let provider = src.find_provider("hitcircle");
@@ -281,7 +296,6 @@ impl LegacyFieldSkin {
         // `OsuLegacySkinTransformer.MAX_FOLLOW_CIRCLE_AREA_SIZE` and `OBJECT_DIMENSIONS`
         let max_follow = v2(OBJECT_RADIUS * 6.0, OBJECT_RADIUS * 6.0);
         let object_dims = v2(OBJECT_RADIUS * 2.0, OBJECT_RADIUS * 2.0);
-        let crop = |img: &SkinImage, max: Vec2| texture_of(with_maximum_size(img, max), store);
         // lazer: OsuSkinComponents.SliderFollowCircle: the first source whose `GetAnimation("sliderfollowcircle", ...)` has anything
         let follow_circle = (0..src.layers())
             .find(|&l| src.animated_in(l, "sliderfollowcircle", "-") || src.exists_in(l, "sliderfollowcircle"))
@@ -292,13 +306,13 @@ impl LegacyFieldSkin {
             .and_then(|l| layer_frames(src, l, "followpoint", "-", v2(OBJECT_RADIUS * 2.0, OBJECT_RADIUS), store));
         // lazer: OsuSkinComponents.SliderBall: the first source with `sliderb` or `sliderb0`; the pieces read that source only
         let slider_ball = (0..src.layers()).find(|&l| src.exists_in(l, "sliderb") || src.exists_in(l, "sliderb0")).map(|l| BallPics {
-            nd: src.texture_in(l, "sliderb-nd").and_then(|i| crop(&i, max_follow)),
+            nd: picture(l, "sliderb-nd", Some(max_follow)),
             frames: layer_frames(src, l, "sliderb", "", max_follow, store).map_or_else(Vec::new, |f| f.frames),
-            spec: src.texture_in(l, "sliderb-spec").and_then(|i| crop(&i, max_follow)),
+            spec: picture(l, "sliderb-spec", Some(max_follow)),
         });
         // lazer: LegacyReverseArrow.load
         let reverse_arrow = src.find_provider("reversearrow").and_then(|l| {
-            let t = src.texture_in(l, "reversearrow").and_then(|i| crop(&i, max_object))?;
+            let t = picture(l, "reversearrow", Some(max_object))?;
             Some((t, src.is_default_layer(l)))
         });
         // lazer: OsuLegacySkinTransformer, OsuSkinComponents.SpinnerBody: the first source that answers with a spinner decides the style;
@@ -334,13 +348,13 @@ impl LegacyFieldSkin {
         };
         // lazer: OsuLegacySkinTransformer, OsuSkinComponents.Cursor / CursorTrail: the first source with the picture answers, and the
         // pieces then read that source alone; NonPlayfieldSprite and LegacyCursorTrail.load scale the textures' `ScaleAdjust`
-        let magic = |img: SkinImage| texture_of(img, store).map(|t| with_scale_adjust(&t, STABLE_MAGIC_SCALE_FACTOR));
+        let magic = |t: Texture| with_scale_adjust(&t, STABLE_MAGIC_SCALE_FACTOR);
         let cursor_layer = src.find_provider("cursor");
         let cursor = CursorPics {
-            cursor: cursor_layer.and_then(|l| src.texture_in(l, "cursor")).and_then(magic),
-            middle: cursor_layer.and_then(|l| src.texture_in(l, "cursormiddle")).and_then(magic),
-            trail: src.find_provider("cursortrail").and_then(|l| src.texture_in(l, "cursortrail")).and_then(magic),
-            particles: src.texture("star2").and_then(magic),
+            cursor: cursor_layer.and_then(|l| picture(l, "cursor", None)).map(magic),
+            middle: cursor_layer.and_then(|l| picture(l, "cursormiddle", None)).map(magic),
+            trail: tex("cursortrail", None).map(magic),
+            particles: tex("star2", None).map(magic),
             // lazer: OsuLegacySkinTransformer CursorRipple: `GetTexture("cursor-ripple") != null` gates `GetAnimation(.., false, false)`
             ripple: if src.texture("cursor-ripple").is_some() {
                 animation_frames(src, "cursor-ripple", store).map(|(frames, _)| Frames { frames, frame_length_ms: 1000.0 / 60.0 })
@@ -357,7 +371,7 @@ impl LegacyFieldSkin {
             follow_point,
             slider_ball,
             reverse_arrow,
-            slider_score_point: src.texture("sliderscorepoint").and_then(|i| crop(&i, object_dims)),
+            slider_score_point: tex("sliderscorepoint", Some(object_dims)),
             has_hit_circle: src.exists("hitcircle"),
             approach_circle: tex("approachcircle", Some(max_object)),
             number_font,
@@ -383,6 +397,7 @@ impl LegacyFieldSkin {
 /// its numbered frames `name{sep}0`, ..., else the plain picture; each frame cropped to `max`. The frame length is the source's
 /// `AnimationFramerate` (1000 / 60 without one).
 pub fn layer_frames(src: &dyn LegacySkinSource, layer: usize, name: &str, sep: &str, max: Vec2, store: &str) -> Option<Frames> {
+    let store = layer_store(src, layer, store);
     if let Some(anim) = src.frames_in(layer, name, sep) {
         let frames: Vec<Texture> = anim.frames.iter().filter_map(|i| texture_of(with_maximum_size(i, max), store)).collect();
         if !frames.is_empty() {
@@ -397,6 +412,7 @@ pub fn layer_frames(src: &dyn LegacySkinSource, layer: usize, name: &str, sep: &
 /// plain picture. The frame length is the source's `AnimationFramerate` (1000 / 60 without one).
 pub fn animation_frames(src: &dyn LegacySkinSource, name: &str, store: &str) -> Option<(Vec<Texture>, f64)> {
     let layer = (0..src.layers()).find(|&l| src.exists_in(l, &format!("{name}-0")) || src.exists_in(l, name))?;
+    let store = layer_store(src, layer, store);
     if let Some(anim) = src.animation_in(layer, name) {
         let frame_length_ms = anim.frame_length_ms;
         let frames: Vec<Texture> = anim.frames.into_iter().filter_map(|i| texture_of(i, store)).collect();

@@ -309,7 +309,8 @@ impl Capture {
                 // lazer's DefaultLegacySkin ("classic"): the pictures are the skin's files in `.assets/lazer-classic`
                 // (`set_user_skin_dir`: a user skin of image files in front of it, as the oracle's `--skin-folder`)
                 let mut dirs: Vec<std::path::PathBuf> = USER_SKIN_DIR.with(|d| d.borrow().clone()).into_iter().collect();
-                // the oracle names every texture's store after the selected skin: `skin:<Name> [oracle-skin]` for an imported user skin
+                // The oracle appends [oracle-skin] to the imported skin's name.
+                // LegacyFieldSkin records the classic store for its fallback textures.
                 let user_name = dirs.first().and_then(|d| std::fs::read_to_string(d.join("skin.ini")).ok()).and_then(|ini| {
                     ini.lines().find_map(|l| l.strip_prefix("Name:").map(|n| n.trim().to_string()))
                 });

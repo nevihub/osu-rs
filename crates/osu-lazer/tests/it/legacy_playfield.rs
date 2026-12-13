@@ -99,6 +99,18 @@ fn spinner_matches_lazer() {
     check("spinner_heavy", "spinner", COVERED);
 }
 
+/// The old-style meter blinks by moving its mask and texture in opposite
+/// directions. Compare the mask itself even when a judgement overlaps it.
+#[test]
+fn blinking_spinner_meter_matches_lazer() {
+    check_with_skin("legacy-user-skin-a", "spinner_heavy", "oldspin", None, Some("old-spinner"));
+}
+
+#[test]
+fn missing_slider_pieces_match_lazer() {
+    check_with_skin("legacy-user-skin-a", "linear", "nopieces", None, Some("no-slider-pieces"));
+}
+
 #[test]
 fn slider_ticks_match_lazer() {
     check("catmull", "ticks", COVERED);
