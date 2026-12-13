@@ -164,7 +164,7 @@ def build_macos_app(out: Path, exe: Path, version: str | None) -> Path:
     app = out / MACOS_APP_NAME
     if app.exists() or app.is_symlink():
         sys.exit(f"error: {app} already exists; choose a fresh output directory")
-    if subprocess.run(["/usr/bin/lipo", "-verify_arch", "arm64", str(exe)]).returncode:
+    if subprocess.run(["/usr/bin/lipo", str(exe), "-verify_arch", "arm64"]).returncode:
         sys.exit(f"error: {exe} must contain an arm64 build for Apple Silicon")
     macos_dir = app / "Contents" / "MacOS"
     resources = app / "Contents" / "Resources"
