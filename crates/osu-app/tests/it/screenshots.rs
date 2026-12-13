@@ -125,3 +125,100 @@ fn failed_encoding_does_not_leave_a_partial_image() {
     assert!(Shot::Png.save_in(tmp.path(), &RgbaImage::new(0, 0), STAMP).is_err());
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn paused_and_failed_plays_capture_the_menu_cursor_only_when_requested() {
+    use osu_app::{lazer_play::PlayMenus, menu_cursor};
+    use osu_audio::{AudioConfig, AudioEngine, FakeDeviceConfig};
+    use osu_lazer::overlay::PlayInfo;
+    use osu_render::{FontStore, RenderConfig, Renderer, Scene};
+
+    let Some(g) = golden("reference/golden/screenshots/screenshots.json") else { return };
+    let Some(assets) = osu_app::skin::asset_dir() else {
+        skipped!("lazer menu cursor texture");
+        return;
+    };
+    let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(400, 240, RenderConfig::default())) else {
+        skipped!("offscreen rendering for the pause cursor");
+        return;
+    };
+    let (audio, _device) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+    let mut menus = PlayMenus::new(FontStore::new(100.0), &assets, [400.0, 240.0], None, None);
+    let info = PlayInfo { progress: None, accuracy: None };
+    let tmp = tempfile::tempdir().unwrap();
+    for fail in [false, true] {
+        if fail {
+            menus.show_fail(0, info);
+        } else {
+            menus.show_pause(0, info);
+        }
+        menus.mouse_move(80.0, 60.0);
+        for row in g["rows"].as_array().unwrap() {
+            let mut settings = Settings { presentation: Presentation::Lazer, ..Settings::default() };
+            let png = row["format"] == "Png";
+            let show = row["show_cursor"].as_bool().unwrap();
+            apply_change(&mut settings, &SettingChange::Choice("screenshot_format", usize::from(png)), &[], &[]);
+            apply_change(&mut settings, &SettingChange::Flag("screenshot_cursor", show), &[], &[]);
+            screenshot::request_with_settings(&settings);
+            menus.frame(&audio);
+            assert!(menus.draws_menu_cursor(), "the OS cursor must stay hidden during a capture");
+            // Render the real top layer by itself. The changing fade of the menu
+            // below it must not register as a cursor pixel.
+            menus.draw(&mut Scene::new());
+            let mut top = Scene::new();
+            let visible = row["visibility"].as_array().unwrap().iter().all(|v| v == true);
+            assert_eq!(menu_cursor::paint(&mut top, [0.0, 0.0]), visible);
+            screenshot::before_frame(&mut renderer);
+            renderer.render(&top).unwrap();
+            let copy = renderer.take_capture().expect("one captured frame");
+            let shot = screenshot::take_wanted().unwrap();
+            assert!(screenshot::cursor_visible());
+            let path = shot.save_in(tmp.path(), &copy.finish().unwrap(), STAMP).unwrap();
+            let img = image::open(path).unwrap().to_rgb8();
+            let lit = img.enumerate_pixels().any(|(x, y, pixel)| {
+                (80..110).contains(&x) && (60..92).contains(&y) && pixel.0.iter().any(|c| *c > 96)
+            });
+            assert_eq!(lit, visible, "failed={fail}, png={png}, show={show}");
+        }
+        menus.mouse_leave();
+        menus.frame(&audio);
+        menus.draw(&mut Scene::new());
+        assert!(!menu_cursor::paint(&mut Scene::new(), [0.0, 0.0]));
+        menus.hide_all();
+        assert!(!menus.draws_menu_cursor());
+    }
+}
+
+#[test]
+fn replay_controls_keep_their_own_pointer_through_a_screenshot() {
+    use osu_app::{lazer_replay::ReplayMenus, menu_cursor};
+    use osu_lazer::replay_overlay::ReplayMessage;
+    use osu_render::{FontStore, Scene};
+    let Some(assets) = osu_app::skin::asset_dir() else {
+        skipped!("lazer menu cursor texture");
+        return;
+    };
+    let message = ReplayMessage { username: "autoplay".into(), title: "A - B [C]".into(), date: "7 December 2026 8:05 PM".into() };
+    let mut menus = ReplayMenus::new(FontStore::new(100.0), &assets, [1366.0, 768.0], &message, true);
+    let frame = |menus: &mut ReplayMenus| {
+        menus.frame(Some(60.0));
+        menus.draw(&mut Scene::new(), true);
+        menu_cursor::paint(&mut Scene::new(), [0.0, 0.0])
+    };
+    assert!(menus.draws_menu_cursor());
+    assert!(!frame(&mut menus));
+    menus.mouse_move(88.0, 120.0);
+    assert!(frame(&mut menus));
+    menus.draw(&mut Scene::new(), false);
+    assert!(!menu_cursor::paint(&mut Scene::new(), [0.0, 0.0]), "a paused replay defers to the pause overlay");
+    for show in [false, true] {
+        screenshot::request_with_settings(&Settings {
+            presentation: Presentation::Lazer, screenshot_cursor: show, ..Settings::default()
+        });
+        assert_eq!(frame(&mut menus), show);
+        assert!(screenshot::take_wanted().is_some());
+        assert!(frame(&mut menus), "the cursor returns without requiring motion");
+    }
+    menus.mouse_leave();
+    assert!(!frame(&mut menus));
+}

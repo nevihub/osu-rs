@@ -6,7 +6,71 @@
 //! after the toolbar, the settings, the volume and the update overlays, the options panel and the stats overlay ([`paint`]).
 
 use osu_render::{Scene, UiQuad};
+use osu_ui::{Anchor, Kind, NodeId, Texture, Tree, Vec2};
 use std::cell::{Cell, RefCell};
+
+/// Window coordinates stay valid across screen scaling changes. Recompute the
+/// cursor's local position at draw time even when the mouse has not moved.
+pub(crate) struct Sprite {
+    content: NodeId,
+    node: NodeId,
+    drag: osu_lazer::cursor::DragRotation,
+    pub pointer: Option<Vec2>,
+}
+
+// lazer: osu.Game/Graphics/Cursor/MenuCursorContainer.cs Cursor.load, OnMouseDown, OnMouseUp and IsPresent
+impl Sprite {
+    pub fn new(tree: &mut Tree, content: NodeId, texture: Option<Texture>) -> Self {
+        let node = tree.add(content, Kind::Sprite);
+        tree.set_type_name(node, "MenuCursor");
+        tree.set_origin(node, Anchor::TOP_LEFT);
+        tree.set_texture(node, texture);
+        tree.set_alpha(node, 0.0);
+        osu_lazer::cursor::hide_menu_cursor_sprite(tree, node);
+        Self { content, node, drag: Default::default(), pointer: None }
+    }
+
+    pub fn loaded(&self, tree: &Tree) -> bool {
+        tree.node(self.node).sprite.as_deref().is_some_and(|sprite| sprite.texture.is_some())
+    }
+
+    pub fn moved(&mut self, tree: &mut Tree, pos: Vec2) {
+        self.pointer = Some(pos);
+        let local = osu_lazer::screen_fx::child_position_at(tree, self.content, pos);
+        self.drag.mouse_move(tree, self.node, local);
+    }
+
+    pub fn button(&mut self, tree: &mut Tree, down: bool) {
+        if !down {
+            self.drag.mouse_up(tree, self.node);
+        } else if let Some(pos) = self.pointer {
+            let local = osu_lazer::screen_fx::child_position_at(tree, self.content, pos);
+            self.drag.mouse_down(crate::settings::cursor_rotation(), local);
+        }
+    }
+
+    pub fn release(&mut self, tree: &mut Tree) {
+        self.drag = Default::default();
+        tree.clear_transforms(self.node, None);
+        tree.set_rotation(self.node, 0.0);
+    }
+
+    pub fn place(&mut self, tree: &mut Tree, now: f64, visible: bool) {
+        if let Some(pos) = self.pointer {
+            let local = osu_lazer::screen_fx::child_position_at(tree, self.content, pos);
+            tree.set_position(self.node, local);
+        }
+        self.drag.tick(now);
+        let scale = crate::settings::menu_cursor_size() * 0.15 * self.drag.press_scale();
+        tree.set_scale(self.node, Vec2::splat(scale));
+        let show = visible && self.pointer.is_some() && crate::screenshot::cursor_visible();
+        tree.set_alpha(self.node, if show { 1.0 } else { 0.0 });
+    }
+
+    pub fn quad(&self, tree: &Tree) -> Option<UiQuad> {
+        osu_lazer::cursor::menu_cursor_quad(tree, self.node)
+    }
+}
 
 thread_local! {
     static PENDING: RefCell<Option<UiQuad>> = const { RefCell::new(None) };

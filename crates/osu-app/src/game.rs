@@ -882,7 +882,7 @@ impl Game<'_, '_> {
         if open {
             // lazer's settings over a menu screen: the drawn menu cursor follows the pointer over it (`menu_cursor`), the system one stays hidden
             if let Some(w) = &self.window
-                && !(lazer && self.menu.is_some() && self.play.is_none())
+                && !(lazer && self.play.as_ref().map_or(self.menu.is_some(), |p| p.draws_menu_cursor()))
             {
                 w.set_cursor_visible(true);
             }

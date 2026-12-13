@@ -147,6 +147,26 @@ fn test_app() -> (App, Box<dyn std::any::Any>) {
 }
 
 #[test]
+fn pause_uses_exactly_one_pointer_even_during_a_screenshot() {
+    let (mut app, _dev) = test_app();
+    app.screen = PlayPhase::Pause;
+    assert!(app.want_cursor(), "use the system pointer without a menu sprite");
+    let assets = crate::skin::asset_dir().expect("lazer assets");
+    let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
+    menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
+    app.lazer_play = Some(menus);
+    assert!(app.draws_menu_cursor() && !app.want_cursor());
+    crate::screenshot::request_with_settings(&crate::settings::Settings {
+        presentation: crate::settings::Presentation::Lazer, screenshot_cursor: false, ..Default::default()
+    });
+    assert!(!crate::screenshot::cursor_visible() && !app.want_cursor());
+    assert!(crate::screenshot::take_wanted().is_some());
+    assert!(crate::screenshot::cursor_visible() && !app.want_cursor());
+    app.resume_wait = true;
+    assert!(!app.draws_menu_cursor() && !app.want_cursor(), "the local resume cursor takes over");
+}
+
+#[test]
 fn blocker_2_quick_continue_click_with_raw_input_does_not_leave_phantom_mouse_hold() {
     let (mut app, _dev) = test_app();
     let assets = crate::skin::asset_dir().expect("lazer assets");

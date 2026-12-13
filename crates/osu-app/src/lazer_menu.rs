@@ -248,8 +248,7 @@ pub struct LazerMenu {
     screen: MainMenuScreen,
     emitter: Emitter,
     content: NodeId,
-    cursor: NodeId,
-    drag: osu_lazer::cursor::DragRotation,
+    cursor: crate::menu_cursor::Sprite,
     inputs: Vec<Input>,
     size: Vec2,
     started: Instant,
@@ -257,7 +256,6 @@ pub struct LazerMenu {
     manual: Option<f64>,
     last_ms: Option<f64>,
     entered: bool,
-    mouse: Option<Vec2>,
     pub samples: SampleBank,
     pub cursor_visible: bool,
     fade: BackgroundFade,
@@ -338,17 +336,8 @@ impl LazerMenu {
         let dialog = add_dialog_overlay(&mut tree, &mut input, game);
         dialog.load_complete();
         let icon = osu_ui::icons::IconStore::load(assets).ok().and_then(|mut s| s.solid('\u{f071}'));
-        // the menu cursor: `MenuCursorContainer` draws `Textures/Cursor/menu-cursor` at the pointer
-        let cursor = tree.add(content, Kind::Sprite);
-        tree.set_type_name(cursor, "MenuCursor");
-        // lazer: osu.Game/Graphics/Cursor/MenuCursorContainer.cs Cursor.load: the sprite's top-left (the arrow's tip) sits at the
-        // pointer, and the cursor container is scaled by `MenuCursorSize * base_scale` (base_scale 0.15).
-        tree.set_origin(cursor, Anchor::TOP_LEFT);
-        tree.set_scale(cursor, osu_ui::Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_BASE_SCALE));
-        let mut store = TextureStore::new(assets, "resources", 2.0);
-        tree.set_texture(cursor, store.get("Cursor/menu-cursor"));
-        tree.set_alpha(cursor, 0.0);
-        osu_lazer::cursor::hide_menu_cursor_sprite(&mut tree, cursor);
+        let texture = TextureStore::new(assets, "resources", 2.0).get("Cursor/menu-cursor");
+        let cursor = crate::menu_cursor::Sprite::new(&mut tree, content, texture);
         LazerMenu {
             tree,
             input,
@@ -356,14 +345,12 @@ impl LazerMenu {
             emitter: Emitter::new(),
             content,
             cursor,
-            drag: Default::default(),
             inputs: Vec::new(),
             size,
             started: Instant::now(),
             manual: None,
             last_ms: None,
             entered: false,
-            mouse: None,
             samples: SampleBank::new(Some(assets.to_path_buf())),
             cursor_visible: true,
             fade: BackgroundFade::dim(1.0, 1.0, 0.0),
@@ -445,27 +432,18 @@ impl LazerMenu {
     // ---- input ----
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
-        self.mouse = Some(v2(x, y));
-        let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, v2(x, y));
-        self.drag.mouse_move(&mut self.tree, self.cursor, local);
+        self.cursor.moved(&mut self.tree, v2(x, y));
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
 
     /// The cursor left the window: hover clears and the cursor sprite hides (framework: `CursorInWindow` false).
     pub fn mouse_leave(&mut self) {
-        self.mouse = None;
+        self.cursor.pointer = None;
         self.inputs.push(Input::CursorLeft);
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
-        if let Some(m) = self.mouse {
-            let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);
-            if down {
-                self.drag.mouse_down(crate::settings::cursor_rotation(), local);
-            } else {
-                self.drag.mouse_up(&mut self.tree, self.cursor);
-            }
-        }
+        self.cursor.button(&mut self.tree, down);
         self.inputs.push(Input::MouseButton(b, down));
     }
 
@@ -691,21 +669,13 @@ impl LazerMenu {
 
     /// The menu cursor at the pointer.
     fn place_cursor(&mut self) {
-        if let Some(m) = self.mouse {
-            let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);
-            self.tree.set_position(self.cursor, local);
-        }
-        self.drag.tick(self.now());
-        // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize` (re-read each frame, the setting is live),
-        // times the press shrink (`OnMouseDown` ScaleTo(0.9, 800, OutQuint), springing back on release)
-        self.tree.set_scale(self.cursor, osu_ui::Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_BASE_SCALE * self.drag.press_scale()));
-        // `MenuCursorContainer.IsPresent` follows `ScreenshotManager.CursorVisibility`
-        self.tree.set_alpha(self.cursor, if self.mouse.is_some() && self.cursor_visible && crate::screenshot::cursor_visible() { 1.0 } else { 0.0 });
+        let now = self.now();
+        self.cursor.place(&mut self.tree, now, self.cursor_visible);
     }
 
     /// The quad the menu cursor sprite draws now (the oracle cursor checks read it after a frame).
     pub fn menu_cursor_quad(&self) -> Option<osu_render::UiQuad> {
-        osu_lazer::cursor::menu_cursor_quad(&self.tree, self.cursor)
+        self.cursor.quad(&self.tree)
     }
 
     /// The black of the whole game's fade after the goodbye started (`Game.FadeTo(0.01, 3000)`): the alpha to draw over everything.
@@ -749,12 +719,9 @@ impl LazerMenu {
     pub fn draw(&mut self, scene: &mut Scene) {
         self.draw_content(scene);
         // the cursor is drawn by the window, over every overlay and tooltip
-        crate::menu_cursor::submit(osu_lazer::cursor::menu_cursor_quad(&self.tree, self.cursor));
+        crate::menu_cursor::submit(self.cursor.quad(&self.tree));
     }
 }
-
-/// lazer: MenuCursorContainer.Cursor `base_scale`.
-const MENU_CURSOR_BASE_SCALE: f32 = 0.15;
 
 #[cfg(test)]
 mod tests {

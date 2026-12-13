@@ -1093,7 +1093,7 @@ impl App {
             // lazer: the replay overlay is a child of the gameplay clock container, under the pause overlay
             if let Some(m) = self.replay_menus.as_mut() {
                 m.resize(w as f32, h as f32);
-                m.draw(&mut self.scene);
+                m.draw(&mut self.scene, self.screen == PlayPhase::Play);
             }
         }
         if let Some(m) = self.lazer_play.as_mut() {
@@ -1924,14 +1924,22 @@ impl App {
         self.background
     }
 
-    /// Whether the system cursor is wanted now (the game draws its own during the play itself and while click-to-resume shows its local cursor).
+    pub(crate) fn draws_menu_cursor(&self) -> bool {
+        match self.screen {
+            PlayPhase::Play => self.replay_menus.as_ref().is_some_and(|m| m.draws_menu_cursor()),
+            PlayPhase::Pause | PlayPhase::Fail if !self.resume_wait => self.lazer_play.as_ref().is_some_and(|m| m.draws_menu_cursor()),
+            _ => false,
+        }
+    }
+
+    /// Gameplay, click-to-resume and the lazer pause/fail menus supply their own cursors.
     pub(crate) fn want_cursor(&self) -> bool {
-        !self.hides_cursor() || (self.screen != PlayPhase::Play && !self.resume_wait)
+        !self.draws_menu_cursor() && (!self.hides_cursor() || (self.screen != PlayPhase::Play && !self.resume_wait))
     }
 
     /// Whether the play takes the place of the pointer. lazer: `DrawableRuleset.ProvidingUserCursor` is false once a replay is loaded
     /// (Auto is one too), so the player's own cursor stays usable while watching.
-    /// shortcut: the system cursor shows while watching, not lazer's drawn menu cursor; upgrade with the replay overlay.
+    /// In replay mode the menu cursor follows that pointer independently of the recorded playfield cursor.
     fn hides_cursor(&self) -> bool {
         self.play && self.replay.is_none() && !self.args.auto
     }

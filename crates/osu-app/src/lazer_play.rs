@@ -128,6 +128,7 @@ enum PlayInput {
 
 pub struct PlayMenus {
     tree: Tree,
+    menu_cursor: crate::menu_cursor::Sprite,
     input: InputManager,
     emitter: Emitter,
     content: NodeId,
@@ -205,7 +206,8 @@ impl PlayMenus {
             let events = events.clone();
             Box::new(move |_: &mut Tree, _: &mut dyn osu_lazer::report::Reporter| events.borrow_mut().push(e)) as osu_lazer::button::ButtonAction
         };
-        let trail_texture = TextureStore::new(assets, "resources", 2.0)
+        let mut textures = TextureStore::new(assets, "resources", 2.0);
+        let trail_texture = textures
             .get("Cursor/cursortrail")
             .unwrap_or_else(osu_lazer::resume::resume_no_trail);
         let (triangles, legacy) = cursor_skin.unwrap_or((false, None));
@@ -239,6 +241,7 @@ impl PlayMenus {
             hover,
             play_info(&info),
         );
+        let menu_cursor = crate::menu_cursor::Sprite::new(&mut tree, content, textures.get("Cursor/menu-cursor"));
         let mut p = Pending::default();
         pause.load_complete(&mut tree, &mut p);
         fail.load_complete(&mut tree, &mut p);
@@ -246,6 +249,7 @@ impl PlayMenus {
         tree.update();
         PlayMenus {
             tree,
+            menu_cursor,
             input,
             emitter: Emitter::new(),
             content,
@@ -308,6 +312,12 @@ impl PlayMenus {
 
     pub fn fail_visible(&self) -> bool {
         self.fail.is_visible()
+    }
+
+    /// The click-to-resume target owns its own cursor. During a screenshot the
+    /// OS pointer stays hidden even if the menu cursor is temporarily absent.
+    pub fn draws_menu_cursor(&self) -> bool {
+        (self.pause.is_visible() || self.fail.is_visible()) && self.menu_cursor.loaded(&self.tree)
     }
 
     pub fn delayed_resume_visible(&self) -> bool {
@@ -435,6 +445,7 @@ impl PlayMenus {
 
     /// Releases all held hit keys and mouse buttons in the overlay (e.g. on focus loss).
     pub fn release_held_inputs(&mut self) {
+        self.menu_cursor.release(&mut self.tree);
         self.key_z = false;
         self.key_x = false;
         self.mouse_left = false;
@@ -450,6 +461,7 @@ impl PlayMenus {
 
     /// Everything goes: the play restarted, or ended.
     pub fn hide_all(&mut self) {
+        self.menu_cursor.release(&mut self.tree);
         let t = self.now();
         self.tree.set_clock_time(ClockId(0), t);
         let mut p = Pending::default();
@@ -465,15 +477,18 @@ impl PlayMenus {
     // ---- input ----
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
+        self.menu_cursor.moved(&mut self.tree, v2(x, y));
         self.inputs.push(PlayInput::Ui(Input::MouseMove(v2(x, y))));
     }
 
     /// The cursor left the window: hover clears (framework: `UserInputManager.HandleHoverEvents` with `CursorInWindow` false).
     pub fn mouse_leave(&mut self) {
+        self.menu_cursor.pointer = None;
         self.inputs.push(PlayInput::Ui(Input::CursorLeft));
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        self.menu_cursor.button(&mut self.tree, down);
         self.inputs.push(PlayInput::Ui(Input::MouseButton(b, down)));
     }
 
@@ -560,6 +575,8 @@ impl PlayMenus {
             self.delayed_resume.update(&mut self.tree, t, &mut p);
             self.play_pending(&mut p);
         }
+        let menu = self.draws_menu_cursor();
+        self.menu_cursor.place(&mut self.tree, t, menu);
         self.tree.update();
         self.resume.update_circulars(&mut self.tree);
         self.delayed_resume.update_circulars(&mut self.tree);
@@ -657,5 +674,8 @@ impl PlayMenus {
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
         scene.set_window_space(false);
+        if self.draws_menu_cursor() {
+            crate::menu_cursor::submit(self.menu_cursor.quad(&self.tree));
+        }
     }
 }

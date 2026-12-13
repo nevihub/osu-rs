@@ -16,6 +16,7 @@ use std::time::Instant;
 
 pub struct ReplayMenus {
     tree: Tree,
+    cursor: crate::menu_cursor::Sprite,
     input: InputManager,
     emitter: Emitter,
     content: NodeId,
@@ -36,7 +37,13 @@ impl ReplayMenus {
         let content = scaling_content(&mut tree, root);
         let glyphs = ReplayGlyphs::load(assets);
         let overlay = ReplayOverlay::new(&mut tree, &mut input, content, &glyphs, message, settings_overlay);
-        ReplayMenus { tree, input, emitter: Emitter::new(), content, size, started: Instant::now(), overlay, inputs: Vec::new() }
+        let texture = TextureStore::new(assets, "resources", 2.0).get("Cursor/menu-cursor");
+        let cursor = crate::menu_cursor::Sprite::new(&mut tree, content, texture);
+        ReplayMenus { tree, cursor, input, emitter: Emitter::new(), content, size, started: Instant::now(), overlay, inputs: Vec::new() }
+    }
+
+    pub fn draws_menu_cursor(&self) -> bool {
+        self.cursor.loaded(&self.tree)
     }
 
     fn now(&self) -> f64 {
@@ -55,15 +62,18 @@ impl ReplayMenus {
     }
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
+        self.cursor.moved(&mut self.tree, v2(x, y));
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
 
     /// The cursor left the window: hover clears (framework: `UserInputManager.HandleHoverEvents` with `CursorInWindow` false).
     pub fn mouse_leave(&mut self) {
+        self.cursor.pointer = None;
         self.inputs.push(Input::CursorLeft);
     }
 
     pub fn mouse_button(&mut self, b: MouseButton, down: bool) {
+        self.cursor.button(&mut self.tree, down);
         self.inputs.push(Input::MouseButton(b, down));
     }
 
@@ -88,9 +98,10 @@ impl ReplayMenus {
         let t = self.now();
         osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
         self.tree.set_clock_time(ClockId(0), t);
-        let inputs = std::mem::take(&mut self.inputs);
-        self.input.update(&mut self.tree, t, &inputs);
+        self.input.update(&mut self.tree, t, &self.inputs);
+        self.inputs.clear();
         self.overlay.update(&mut self.tree, &self.input, t, hud_bottom);
+        self.cursor.place(&mut self.tree, t, true);
         self.tree.update();
         self.overlay.update_after_children(&mut self.tree);
         self.tree.update();
@@ -98,10 +109,14 @@ impl ReplayMenus {
     }
 
     /// Appends the overlay's drawing to `scene` in window pixels.
-    pub fn draw(&mut self, scene: &mut Scene) {
+    /// A pause menu above the replay takes over the pointer.
+    pub fn draw(&mut self, scene: &mut Scene, owns_pointer: bool) {
         scene.set_window_space(true);
         self.emitter.emit(&self.tree, scene, EmitOptions::default());
         scene.set_window_space(false);
+        if owns_pointer {
+            crate::menu_cursor::submit(self.cursor.quad(&self.tree));
+        }
     }
 }
 
@@ -139,7 +154,7 @@ mod tests {
         m.sync(0.5, true);
         assert!(m.frame(None).is_empty());
         let mut scene = Scene::new();
-        m.draw(&mut scene);
+        m.draw(&mut scene, true);
     }
 
     #[test]

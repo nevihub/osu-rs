@@ -282,10 +282,11 @@ impl App {
             let (retries, info) = (self.lazer_retries(), self.lazer_play_info());
             if let Some(m) = self.lazer_play.as_mut() {
                 m.show_pause(retries, info);
+                m.mouse_move(self.pointer[0], self.pointer[1]);
             }
         }
         if let Some(w) = &self.window {
-            w.set_cursor_visible(true);
+            w.set_cursor_visible(self.want_cursor());
         }
     }
 
@@ -419,6 +420,10 @@ impl App {
         {
             // FailAnimationContainer.OnComplete -> Player.onFailComplete: failOverlay.Show()
             m.show_fail(self.lazer_retries(), self.lazer_play_info());
+            m.mouse_move(self.pointer[0], self.pointer[1]);
+            if let Some(w) = &self.window {
+                w.set_cursor_visible(!m.draws_menu_cursor());
+            }
         }
         let mut events = std::mem::take(&mut self.play_menu_events);
         events.clear();
@@ -464,7 +469,14 @@ impl App {
                 }
             };
             // lazer: OsuSetting.ReplaySettingsOverlay
-            self.replay_menus = Some(crate::lazer_replay::ReplayMenus::new(fonts, &assets, [w as f32, h as f32], message, crate::settings::replay_overlay()));
+            let mut menus = crate::lazer_replay::ReplayMenus::new(fonts, &assets, [w as f32, h as f32], message, crate::settings::replay_overlay());
+            if self.pointer != [0.0, 0.0] {
+                menus.mouse_move(self.pointer[0], self.pointer[1]);
+            }
+            self.replay_menus = Some(menus);
+            if let Some(w) = &self.window {
+                w.set_cursor_visible(self.want_cursor());
+            }
         }
         let Some(mut m) = self.replay_menus.take() else { return };
         m.sync(self.rate, self.paused);
@@ -571,7 +583,7 @@ impl App {
         }
         self.screen = PlayPhase::Play;
         if let Some(w) = &self.window {
-            w.set_cursor_visible(!self.hides_cursor());
+            w.set_cursor_visible(self.want_cursor());
         }
     }
 

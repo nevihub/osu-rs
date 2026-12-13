@@ -67,9 +67,6 @@ pub fn read_parts(assets: &Path) -> Result<Parts, String> {
     Ok(Parts { loader, results, cursor, fonts })
 }
 
-/// lazer: MenuCursorContainer.Cursor `base_scale` and the `MenuCursorSize` default.
-const MENU_CURSOR_SCALE: f32 = 0.15;
-
 // ---- the tree around a screen ---------------------------------------------------------------------------------------------------
 
 /// A node tree, its input and its drawing: what `lazer_menu::LazerMenu` has around the main menu.
@@ -79,14 +76,12 @@ struct Stage {
     emitter: Emitter,
     content: NodeId,
     stack: NodeId,
-    cursor: NodeId,
-    drag: osu_lazer::cursor::DragRotation,
+    cursor: crate::menu_cursor::Sprite,
     inputs: Vec<Input>,
     size: Vec2,
     started: Instant,
     /// A stepped clock (ms) in place of the wall clock: the offscreen pictures of `offscreen_screens.rs`.
     manual: Option<f64>,
-    mouse: Option<Vec2>,
 }
 
 impl Stage {
@@ -106,14 +101,8 @@ impl Stage {
             content
         };
         let stack = container(&mut tree, parent, "OsuScreenStack");
-        let cur = tree.add(content, Kind::Sprite);
-        tree.set_type_name(cur, "MenuCursor");
-        tree.set_origin(cur, Anchor::TOP_LEFT);
-        tree.set_scale(cur, Vec2::splat(MENU_CURSOR_SCALE));
-        tree.set_texture(cur, cursor);
-        tree.set_alpha(cur, 0.0);
-        osu_lazer::cursor::hide_menu_cursor_sprite(&mut tree, cur);
-        Stage { tree, input, emitter: Emitter::new(), content, stack, cursor: cur, drag: Default::default(), inputs: Vec::new(), size, started: Instant::now(), manual: None, mouse: None }
+        let cursor = crate::menu_cursor::Sprite::new(&mut tree, content, cursor);
+        Stage { tree, input, emitter: Emitter::new(), content, stack, cursor, inputs: Vec::new(), size, started: Instant::now(), manual: None }
     }
 
     fn now(&self) -> f64 {
@@ -132,27 +121,18 @@ impl Stage {
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) {
-        self.mouse = Some(v2(x, y));
-        let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, v2(x, y));
-        self.drag.mouse_move(&mut self.tree, self.cursor, local);
+        self.cursor.moved(&mut self.tree, v2(x, y));
         self.inputs.push(Input::MouseMove(v2(x, y)));
     }
 
     /// The cursor left the window: hover clears and the cursor sprite hides (framework: `CursorInWindow` false).
     fn mouse_leave(&mut self) {
-        self.mouse = None;
+        self.cursor.pointer = None;
         self.inputs.push(Input::CursorLeft);
     }
 
     fn mouse_button(&mut self, b: MouseButton, down: bool) {
-        if let Some(m) = self.mouse {
-            let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);
-            if down {
-                self.drag.mouse_down(crate::settings::cursor_rotation(), local);
-            } else {
-                self.drag.mouse_up(&mut self.tree, self.cursor);
-            }
-        }
+        self.cursor.button(&mut self.tree, down);
         self.inputs.push(Input::MouseButton(b, down));
     }
 
@@ -179,15 +159,8 @@ impl Stage {
 
     /// The cursor sprite follows the pointer.
     fn place_cursor(&mut self) {
-        if let Some(m) = self.mouse {
-            let local = osu_lazer::screen_fx::child_position_at(&self.tree, self.content, m);
-            self.tree.set_position(self.cursor, local);
-        }
-        self.drag.tick(self.now());
-        // lazer: MenuCursorContainer scales the cursor by `MenuCursorSize`, times the press shrink
-        self.tree.set_scale(self.cursor, Vec2::splat(crate::settings::menu_cursor_size() * MENU_CURSOR_SCALE * self.drag.press_scale()));
-        // `MenuCursorContainer.IsPresent` follows `ScreenshotManager.CursorVisibility`
-        self.tree.set_alpha(self.cursor, if self.mouse.is_some() && crate::screenshot::cursor_visible() { 1.0 } else { 0.0 });
+        let now = self.now();
+        self.cursor.place(&mut self.tree, now, true);
     }
 
     fn tick_drawables(&mut self) {
@@ -204,7 +177,7 @@ impl Stage {
     fn draw(&mut self, scene: &mut Scene) {
         self.draw_content(scene);
         // the cursor is drawn by the window, over every overlay and tooltip
-        crate::menu_cursor::submit(osu_lazer::cursor::menu_cursor_quad(&self.tree, self.cursor));
+        crate::menu_cursor::submit(self.cursor.quad(&self.tree));
     }
 }
 
@@ -1444,12 +1417,12 @@ mod tests {
         run.mouse_move(640.0, 360.0);
         run.frame();
         assert!(run.stage.input.state.cursor_in_window, "the cursor is in the window after a move");
-        assert!(run.stage.mouse.is_some());
+        assert!(run.stage.cursor.pointer.is_some());
         run.mouse_leave();
         run.frame();
         assert!(!run.stage.input.state.cursor_in_window, "the cursor left the window");
         assert!(run.stage.input.hovered().is_empty(), "nothing stays hovered after the cursor left");
-        assert!(run.stage.mouse.is_none(), "no pointer position remains for the cursor sprite");
+        assert!(run.stage.cursor.pointer.is_none(), "no pointer position remains for the cursor sprite");
     }
 
     #[test]
