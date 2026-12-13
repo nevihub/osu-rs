@@ -814,7 +814,8 @@ fn vs_nomask(@builtin(vertex_index) vi: u32, i: VIn) -> VOutNomask {
     var o: VOutNomask;
     let tp = (pos - pass_p.origin) * pass_p.scale;
     o.clip = vec4<f32>(tp.x / pass_p.size.x * 2.0 - 1.0, 1.0 - tp.y / pass_p.size.y * 2.0, 0.0, 1.0);
-    o.colour = col;
+    // Same RGB headroom as `vs_main` (RGB_UNIT in builder.rs).
+    o.colour = vec4<f32>(col.rgb * (65535.0 / 32640.0), col.a);
     o.uv = uv;
     o.ids = i.ids;
     o.page_px = page_px((i.ids >> 16u) & 0xFu);
