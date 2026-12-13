@@ -1205,9 +1205,11 @@ impl LazerSelect {
             };
             Some((s as usize, file))
         });
+        let (source, seasonal, skin) = crate::settings::menu_background();
         crate::menu_bg::MenuBgInputs {
-            source: osu_lazer::main_menu::background::BackgroundSource::from_setting(crate::settings::background_source()),
-            skin: crate::settings::current().skin,
+            source: osu_lazer::main_menu::background::BackgroundSource::from_setting(source),
+            seasonal,
+            skin,
             beatmap,
             intro_is_welcome: self.menu_intro_welcome,
         }

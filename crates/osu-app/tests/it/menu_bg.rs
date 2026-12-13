@@ -1,7 +1,7 @@
 //! Tests for `OsuSetting.MenuBackgroundSource` (`BackgroundScreenDefault`) in `osu-app`.
 
-use crate::common::root;
-use osu_app::menu_bg::{MenuBackground, MenuBgInputs, load_target_picture};
+use crate::common::{golden, isolated_home, root};
+use osu_app::menu_bg::{MenuBackground, MenuBgInputs, load_target_picture, read_season};
 use osu_lazer::main_menu::background::{BackgroundSource, MenuBackgroundTarget, NEXT_DELAY_MS};
 use osu_library::Library;
 use osu_render::Renderer;
@@ -185,14 +185,26 @@ fn song_change_under_beatmap_setting_waits_500ms_and_fades_out_old_over_800ms() 
     bg.set_display(6);
 
     let inputs_a = MenuBgInputs {
+        seasonal: 2,
         source: BackgroundSource::Beatmap,
         skin: None,
         beatmap: Some((0, "bg_red.png".into())),
         intro_is_welcome: false,
     };
 
-    // Initial load: appears immediately at t = 0
+    // Loading the initial picture has the same delay as later changes.
     bg.pump(&mut host, &lib, &assets, &inputs_a, 0.0);
+    bg.pump(&mut host, &lib, &assets, &inputs_a, NEXT_DELAY_MS - 1.0);
+    assert!(bg.active_target().is_none() && bg.pending_target().is_some());
+    bg.pump(&mut host, &lib, &assets, &inputs_a, 1.0);
+    assert!(bg.pending_target().is_none());
+    for _ in 0..1000 {
+        if bg.active_target().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        bg.pump(&mut host, &lib, &assets, &inputs_a, 0.0);
+    }
     assert!(matches!(
         bg.active_target(),
         Some(MenuBackgroundTarget::Beatmap { set: 0, .. })
@@ -201,6 +213,7 @@ fn song_change_under_beatmap_setting_waits_500ms_and_fades_out_old_over_800ms() 
 
     // Rapid switch A -> B -> A before 500 ms elapses: cancels B and keeps A
     let inputs_b = MenuBgInputs {
+        seasonal: 2,
         source: BackgroundSource::Beatmap,
         skin: None,
         beatmap: Some((1, "bg_blue.png".into())),
@@ -254,7 +267,139 @@ fn song_change_under_beatmap_setting_waits_500ms_and_fades_out_old_over_800ms() 
     assert_eq!(layers.len(), 2);
     assert!(layers[1].1 > 0.0 && layers[1].1 < 0.1);
 
-    // After 800 ms: old layer has expired, only the new song's background remains
+    // The outgoing layer reaches alpha zero at 800 and expires at 801.
     bg.pump(&mut host, &lib, &assets, &inputs_b, 400.0);
+    assert_eq!(bg.active_layers(), vec![(1, 1.0), (0, 0.0)]);
+    bg.pump(&mut host, &lib, &assets, &inputs_b, 1.0);
     assert_eq!(bg.active_layers(), vec![(1, 1.0)]);
+}
+
+#[test]
+fn selection_and_queued_changes_match_background_screen_default() {
+    use osu_lazer::main_menu::background::{PendingNext, SeasonalBackgrounds};
+    let Some(fixture) = golden("reference/golden/menu-backgrounds/choices.json") else { return };
+    let rows = fixture["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 78);
+    let mut previous: Option<MenuBackgroundTarget> = None;
+    let mut season = SeasonalBackgrounds::default();
+    let mut display = 0;
+    for row in rows {
+        if row["step"] == 0 {
+            previous = None;
+            display = row["index"].as_u64().unwrap() as u32;
+            let files = ["one.png".into(), "two.png".into(), "three.png".into()];
+            season = match row["availability"].as_str().unwrap() {
+                "missing" => SeasonalBackgrounds::default(),
+                "empty" => SeasonalBackgrounds::new(vec![], 1001),
+                "single" => SeasonalBackgrounds::new(vec!["single.png".into()], 1001),
+                "active" => SeasonalBackgrounds::new(files.into(), 1001),
+                "expired" => SeasonalBackgrounds::new(files.into(), 1000),
+                other => panic!("{other}"),
+            };
+        }
+        assert_eq!(row["index"], display);
+        let mode = ["Always", "Sometimes", "Never"].iter().position(|m| row["mode"] == *m).unwrap() as u8;
+        let custom = row["custom"].as_bool().unwrap();
+        let source = ["Skin", "Beatmap", "BeatmapWithStoryboard"].iter().position(|s| row["source"] == *s).unwrap() as u8;
+        let target = season.next_at(mode, 1000).unwrap_or_else(|| MenuBackgroundTarget::resolve(
+            BackgroundSource::from_setting(source), Some("local"), !custom, Some((0, "bg_red.png")),
+            display, row["intro"] == "Welcome",
+        ));
+        let queued = previous.as_ref().is_none_or(|old| !old.is_equivalent(&target));
+        assert_eq!(row["queued"], queued, "{row}");
+        if queued {
+            let mut pending = PendingNext::default();
+            pending.schedule(target, NEXT_DELAY_MS);
+            let delay = row["delay"].as_f64().unwrap();
+            assert!(pending.advance(delay - 1.0).is_none());
+            previous = pending.advance(1.0);
+            display += 1;
+        } else {
+            assert!(row["delay"].is_null());
+        }
+        let shown = previous.as_ref().unwrap();
+        let (name, texture) = match shown {
+            MenuBackgroundTarget::Seasonal { file } => ("SeasonalBackground", file.to_str().unwrap()),
+            MenuBackgroundTarget::Beatmap { .. } => ("BeatmapBackground", shown.fallback_texture()),
+            MenuBackgroundTarget::Skin { .. } => ("SkinBackground", shown.fallback_texture()),
+            MenuBackgroundTarget::Default { .. } => ("Background", shown.fallback_texture()),
+        };
+        assert_eq!(row["type"], name, "{row}");
+        assert_eq!(row["texture"], texture, "{row}");
+    }
+}
+
+#[test]
+fn outgoing_picture_matches_lazer_up_to_and_past_expiry() {
+    use osu_lazer::main_menu::background::DefaultFade;
+    let Some(fixture) = golden("reference/golden/menu-backgrounds/choices.json") else { return };
+    let fades = fixture["fades"].as_array().unwrap();
+    assert_eq!(fades.len(), 12);
+    let mut fade = DefaultFade::default();
+    let old = fade.show_new();
+    let new = fade.show_new();
+    let mut last = 0.0;
+    for row in fades {
+        let time = row["ms"].as_f64().unwrap();
+        fade.advance(time - last);
+        last = time;
+        let mut layers = fade.layers();
+        assert_eq!(layers.next(), Some((new, row["incoming"].as_f64().unwrap() as f32)));
+        let expired = time >= row["expiry"].as_f64().unwrap();
+        assert_eq!(fade.is_idle(old), expired);
+        if !expired {
+            let (id, alpha) = layers.next().unwrap();
+            assert_eq!(id, old);
+            assert!((f64::from(alpha) - row["outgoing"].as_f64().unwrap()).abs() < 1e-6, "{row}");
+        }
+        assert!(layers.next().is_none());
+    }
+}
+
+#[test]
+fn seasonal_pictures_are_local_and_precede_the_menu_source() {
+    isolated_home("menu_bg::seasonal_pictures_are_local_and_precede_the_menu_source", |home| {
+        let dir = home.join("seasonal-backgrounds");
+        std::fs::create_dir(&dir).unwrap();
+        let lib = fake_library_with_bgs(home);
+        let inputs = MenuBgInputs {
+            source: BackgroundSource::Beatmap,
+            beatmap: Some((0, "bg_red.png".into())),
+            seasonal: 1, skin: Some("argon".into()), intro_is_welcome: false,
+        };
+        assert!(read_season(&dir).unwrap().next_at(0, 0).is_none());
+        let path = dir.join("index.json");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join("index.json"), &path).unwrap();
+            assert!(read_season(&dir).is_err());
+            std::fs::remove_file(&path).unwrap();
+        }
+        let manifest = |file: &str| {
+            let data = serde_json::json!({"ends_at": 4_102_444_800u64, "backgrounds": ["missing.png", file]});
+            std::fs::write(&path, data.to_string()).unwrap();
+        };
+        for bad in ["..", ".", "", "sub/a.png", "../x", r"..\x", "/tmp/x", "https://invalid", "D:picture"] {
+            manifest(bad);
+            assert!(read_season(&dir).is_err(), "{bad}");
+        }
+        manifest("two.png");
+        let color = [91, 23, 45, 255];
+        write_solid_png(&dir.join("two.png"), color);
+        write_solid_png(&dir.join("Textures.Backgrounds.bg1.png"), [255, 0, 0, 255]);
+        let mut bg = MenuBackground::new();
+        assert!(bg.next(&inputs));
+        let target = bg.pending_target().unwrap();
+        assert_eq!(*target, MenuBackgroundTarget::Seasonal { file: dir.join("two.png") });
+        let (rgba, size) = load_target_picture(target, &lib, &dir).unwrap();
+        assert_eq!(size, [16, 16]);
+        assert_eq!(rgba[..4], color);
+        assert!(bg.next(&inputs));
+        let target = bg.pending_target().unwrap();
+        assert_eq!(*target, MenuBackgroundTarget::Seasonal { file: dir.join("missing.png") });
+        let (rgba, _) = load_target_picture(target, &lib, &dir).unwrap();
+        assert_eq!(rgba[..4], [255, 0, 0, 255]);
+        assert!(bg.next(&MenuBgInputs { seasonal: 2, ..inputs }));
+        assert!(matches!(bg.pending_target(), Some(MenuBackgroundTarget::Beatmap { set: 0, .. })));
+    });
 }

@@ -5,6 +5,7 @@
 //! `osu.Game/Configuration/BackgroundSource.cs`.
 
 use osu_ui::Easing;
+use std::path::PathBuf;
 
 /// Number of built-in rotating menu backgrounds (`Menu/menu-background-1..=8`).
 ///
@@ -63,11 +64,39 @@ pub fn default_texture_name(current_display: u32, intro_is_welcome: bool) -> Str
     }
 }
 
+/// The offline equivalent of the list in SessionStatics, in the supplied order.
+/// With a preloaded list the loader starts at index zero. Only the online request
+/// completion would choose a random starting index.
+// lazer: SeasonalBackgroundLoader.cs SeasonalBackgroundLoader.LoadNextBackground / shouldShowSeasonal
+#[derive(Default, Debug)]
+pub struct SeasonalBackgrounds {
+    files: Vec<PathBuf>,
+    ends_at: u64,
+    current: usize,
+}
+
+impl SeasonalBackgrounds {
+    pub fn new(files: Vec<PathBuf>, ends_at: u64) -> Self {
+        Self { files, ends_at, current: 0 }
+    }
+
+    /// Modes in the settings dropdown are Always (0), Sometimes (1), Never (2).
+    // lazer: SeasonalBackgroundLoader.cs SeasonalBackgroundLoader.LoadNextBackground / isInSeason
+    pub fn next_at(&mut self, mode: u8, now: u64) -> Option<MenuBackgroundTarget> {
+        if self.files.is_empty() || !(mode == 0 || (mode == 1 && now < self.ends_at)) {
+            return None;
+        }
+        self.current = (self.current + 1) % self.files.len();
+        Some(MenuBackgroundTarget::Seasonal { file: self.files[self.current].clone() })
+    }
+}
+
 /// Resolved background target produced by `BackgroundScreenDefault.createBackground`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuBackgroundTarget {
     /// Built-in rotating background (`Background(getBackgroundTextureName())`).
     Default { texture: String },
+    Seasonal { file: PathBuf },
     /// User skin's `menu-background` with fallback to `Default` (`SkinBackground`).
     Skin { skin_key: String, fallback_texture: String },
     /// Current beatmap's picture with fallback to `Default` (`BeatmapBackground`).
@@ -117,11 +146,13 @@ impl MenuBackgroundTarget {
     ///
     /// - `SkinBackground`: equal when `skin_key` matches.
     /// - `BeatmapBackground`: equal when `(set, file)` matches.
-    /// - `Default` (`Background`): reference equality only, so `Next()` always cycles.
+    /// - `SeasonalBackground`: equal when the picture identifier matches.
+    /// - `Default`: the built-in fallback is created after the equality check, so `Next()` always cycles.
     ///
     /// lazer: `SkinBackground.Equals`, `BeatmapBackground.Equals`, `BackgroundScreenDefault.createBackground`
     pub fn is_equivalent(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Seasonal { file: a }, Self::Seasonal { file: b }) => a == b,
             (Self::Skin { skin_key: a, .. }, Self::Skin { skin_key: b, .. }) => a == b,
             (Self::Beatmap { set: sa, file: fa, .. }, Self::Beatmap { set: sb, file: fb, .. }) => {
                 sa == sb && fa == fb
@@ -134,6 +165,7 @@ impl MenuBackgroundTarget {
     pub fn fallback_texture(&self) -> &str {
         match self {
             Self::Default { texture } => texture,
+            Self::Seasonal { .. } => "Backgrounds/bg1",
             Self::Skin { fallback_texture, .. } | Self::Beatmap { fallback_texture, .. } => fallback_texture,
         }
     }
@@ -181,7 +213,7 @@ impl DefaultFade {
     /// Advances the fade clock by `dt_ms` and removes expired outgoing layers.
     pub fn advance(&mut self, dt_ms: f64) {
         self.now += dt_ms;
-        self.layers.retain(|l| l.leaving_at.is_none_or(|at| self.now - at < FADE_OUT_MS));
+        self.layers.retain(|l| l.leaving_at.is_none_or(|at| self.now - at < FADE_OUT_MS + 1.0));
     }
 
     /// Whether `slot` is no longer used by any live or fading layer.
@@ -409,6 +441,8 @@ mod tests {
         assert!((layers[1].1 - expected_alpha).abs() < 1e-6);
 
         fade.advance(400.0);
+        assert_eq!(fade.layers().collect::<Vec<_>>(), [(1, 1.0), (0, 0.0)]);
+        fade.advance(1.0);
         assert_eq!(fade.layers().collect::<Vec<_>>(), [(1, 1.0)]);
         assert!(fade.is_idle(0));
     }

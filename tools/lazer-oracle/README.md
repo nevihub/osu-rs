@@ -169,6 +169,10 @@ Text box IME (2026-12-11): script events `ime_composition` (`text`, `sel_start`,
 
 Pins that make traces repeat: the host clock is frozen while a pushed screen loads; the beatmap clock's real-time stopwatch is replaced by the step clock; every beatmap's track is stepped; the mouse is "in the window" and the game "active". Limit: async loads after a beatmap change (song-select details wedge) finish in wall time, so keep snapshots 650 ms or more after one.
 
+### Menu backgrounds
+
+`capture_port.py --only backgrounds` runs `menu-backgrounds`. The probe supplies local picture access, a built-in skin, a custom skin, a test beatmap and preloaded seasonal lists to lazer's own `BackgroundScreenDefault` and `SeasonalBackgroundLoader`. It records the actual scheduled delay, type and texture of the queued drawable and passes it to `displayNext` without running the asynchronous texture load. The fade and lifetime come from that drawable. No API provider, account, wall-clock download or storyboard is involved. Offline osu-rs always allows local picture sources.
+
 ### Beatmap hitsounds
 
 `capture_port.py --only hitsounds` imports `scripts/beatmap-hitsounds.osu` and five tiny silent WAVs into a scratch Realm. The real Classic player autoplays the seven circles with map samples on, off, and on with map skins and colours disabled. `UiTrace` identifies a sample from the working beatmap's own store by object identity. Each trace contains every channel the player starts, including layered hits, a missing filename and a numbered bank fallback. The script tries up to four runs and saves the first complete trace reproduced by a second run. The first hit at 2256 ms can report full health as 1 or 0.9999999993982326. When checking a saved pair, `--verify` treats the health and failing-layer readings as full if both agree within one billionth of 1 at that instant. It compares every audio event exactly.
@@ -217,7 +221,7 @@ From the repository root, use Python 3.9 or newer to rebuild these private fixtu
 python3 -BI tools/lazer-oracle/capture_port.py --oracle tools/lazer-oracle/bin/lazer-oracle.dll
 ```
 
-Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|flashlight|blinds|audio|clicks|blur|collections|panels|statistics|scroll|scores|deletion|music|hitsounds|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. By default the full traces must agree, including every event and node. The check ignores elapsed wall time and the host clock timestamps. After every requested probe has a match, the script installs the original output files unchanged.
+Use `--output DIR` for a scratch copy, `--verify` to compare without replacing anything, or repeat `--only metadata|random|screenshots|clock|flashlight|blinds|audio|clicks|blur|collections|panels|statistics|scroll|scores|deletion|music|hitsounds|backgrounds|settings` to limit the groups. The script runs the oracle twice for each file. It retries the settings panel up to eight times because focus during startup can vary. By default the full traces must agree, including every event and node. The check ignores elapsed wall time and the host clock timestamps. After every requested probe has a match, the script installs the original output files unchanged.
 
 `--only scores` runs `ui-tree song-select --scores 3 --score-refresh`. At 1500 ms the real Ranking tab refreshes its three local plays from scratch storage. The clock waits for all three replacement rows. The `leaderboard` field records each score, rank, username, position, opacity and lifetime state along with the personal-best bar. The root-only tree keeps unrelated song-select animations out of this probe.
 

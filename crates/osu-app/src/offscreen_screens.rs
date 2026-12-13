@@ -135,6 +135,7 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
             menu.skip_intro();
             // the oracle's `BackgroundScreenDefault.currentDisplay` (its picture is menu-background-7)
             sel.set_menu_display(6);
+            sel.menu_bg.set_first_load_async(false); // stills start on the settled background
             let src = BeatSource::default();
             menu.set_manual_clock(0.0);
             menu.frame(&src);

@@ -4,7 +4,7 @@
 //! `osu.Game/Graphics/Backgrounds/SkinBackground.cs`, `BeatmapBackground.cs`.
 
 use osu_lazer::main_menu::background::{
-    DefaultFade, MenuBackgroundTarget, NEXT_DELAY_MS, PendingNext, BackgroundSource,
+    BackgroundSource, DefaultFade, MenuBackgroundTarget, NEXT_DELAY_MS, PendingNext, SeasonalBackgrounds,
 };
 use osu_library::{Library, SetId};
 use osu_render::{Blend, Corners, PictureId, Renderer, Scene, UiQuad, UiTexture};
@@ -19,6 +19,7 @@ const MAX_PICTURE_SIDE: u32 = 4096;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuBgInputs {
     pub source: BackgroundSource,
+    pub seasonal: u8,
     pub skin: Option<String>,
     pub beatmap: Option<(usize, String)>,
     pub intro_is_welcome: bool,
@@ -44,20 +45,20 @@ struct MenuBgDone {
 
 /// Host state for `BackgroundScreenDefault`.
 pub struct MenuBackground {
-    tx: Option<Sender<MenuBgJob>>,
+    tx: Sender<MenuBgJob>,
+    season: SeasonalBackgrounds,
     rx: Receiver<MenuBgDone>,
     latest: Arc<AtomicU64>,
     next_id: u64,
-    asked_id: u64,
     slots: Vec<Option<Picture>>,
     fade: DefaultFade,
     pending: PendingNext,
     current_display: Option<u32>,
     active: Option<MenuBackgroundTarget>,
-    in_flight: Option<MenuBackgroundTarget>,
+    in_flight: bool,
     last_inputs: Option<MenuBgInputs>,
     first_load_async: bool,
-    /// When the first picture was asked of the worker (async first load only): past [`FIRST_WAIT_AFTER`] with nothing shown,
+    /// When the first picture was queued. Past [`FIRST_WAIT_AFTER`] with nothing shown,
     /// the window thread waits for it, so the intro never reveals a black menu.
     first_asked: Option<std::time::Instant>,
 }
@@ -84,6 +85,9 @@ impl MenuBackground {
                         continue;
                     }
                     let picture = load_target_picture(&job.target, &job.lib, &job.assets);
+                    if l.load(Ordering::Acquire) != job.id {
+                        continue;
+                    }
                     if done_tx
                         .send(MenuBgDone {
                             id: job.id,
@@ -96,27 +100,33 @@ impl MenuBackground {
                     }
                 }
             })
-            .ok();
+            .expect("start menu background worker");
+        let season = crate::settings::file_path().and_then(|p| p.parent().map(|dir| {
+            read_season(&dir.join("seasonal-backgrounds")).unwrap_or_else(|e| {
+                eprintln!("seasonal backgrounds: {e}");
+                SeasonalBackgrounds::default()
+            })
+        })).unwrap_or_default();
         Self {
-            tx: Some(tx),
+            tx,
+            season,
             rx,
             latest,
             next_id: 0,
-            asked_id: 0,
             slots: vec![None, None],
             fade: DefaultFade::default(),
             pending: PendingNext::default(),
             current_display: None,
             active: None,
-            in_flight: None,
+            in_flight: false,
             last_inputs: None,
-            first_load_async: false,
+            first_load_async: true,
             first_asked: None,
         }
     }
 
     /// The window reads and decodes the first picture on the worker like every later one, so the first frame does not wait for
-    /// it: the intro keeps the picture hidden (`background_level` 0) for its first seconds. Offscreen pictures (the default)
+    /// it: the intro keeps the picture hidden (`background_level` 0) for its first seconds. Offscreen stills
     /// have it on the first frame.
     pub fn set_first_load_async(&mut self, on: bool) {
         self.first_load_async = on;
@@ -138,13 +148,17 @@ impl MenuBackground {
         self.fade.layers().collect()
     }
 
-    pub fn reset(&mut self) {
+    fn cancel_pending(&mut self) {
         self.next_id += 1;
         self.latest.store(self.next_id, Ordering::Release);
-        self.asked_id = self.next_id;
         self.pending.cancel();
+        self.in_flight = false;
+        self.first_asked = None;
+    }
+
+    pub fn reset(&mut self) {
+        self.cancel_pending();
         self.active = None;
-        self.in_flight = None;
         self.last_inputs = None;
     }
 
@@ -155,43 +169,27 @@ impl MenuBackground {
         let display = *self
             .current_display
             .get_or_insert_with(|| osu_lazer::rng::next_int_range(0, 8) as u32);
-        let skin_is_default = is_skin_default(inputs.skin.as_deref());
-        let skin_key = inputs.skin.as_deref().unwrap_or("");
-        let target = MenuBackgroundTarget::resolve(
-            inputs.source,
-            (!skin_is_default).then_some(skin_key),
-            skin_is_default,
-            inputs.beatmap.as_ref().map(|(s, f)| (*s, f.as_str())),
-            display,
-            inputs.intro_is_welcome,
-        );
-
-        // If we are already showing an equivalent background, cancel any pending switch and keep it.
+        self.cancel_pending();
+        self.last_inputs = Some(inputs.clone());
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs();
+        let target = self.season.next_at(inputs.seasonal, now).unwrap_or_else(|| {
+            let skin = inputs.skin.as_deref();
+            MenuBackgroundTarget::resolve(
+                inputs.source,
+                Some(skin.unwrap_or("")),
+                is_skin_default(skin),
+                inputs.beatmap.as_ref().map(|(s, f)| (*s, f.as_str())),
+                display,
+                inputs.intro_is_welcome,
+            )
+        });
         if self.active.as_ref().is_some_and(|a| a.is_equivalent(&target)) {
-            self.pending.cancel();
-            if self.in_flight.is_some() {
-                self.next_id += 1;
-                self.latest.store(self.next_id, Ordering::Release);
-                self.asked_id = self.next_id;
-                self.in_flight = None;
-            }
             return false;
         }
-
-        // Avoid cancelling an identical pending or in-flight load.
-        if self.pending.target().is_some_and(|p| p.is_equivalent(&target))
-            || self.in_flight.as_ref().is_some_and(|f| f.is_equivalent(&target))
-        {
-            return false;
+        if self.active.is_none() && self.first_load_async {
+            self.first_asked = Some(std::time::Instant::now());
         }
-
-        // Cancel any previous pending or in-flight load.
-        self.next_id += 1;
-        self.latest.store(self.next_id, Ordering::Release);
-        self.asked_id = self.next_id;
-        self.in_flight = None;
-        let delay = if self.active.is_none() { 0.0 } else { NEXT_DELAY_MS };
-        self.pending.schedule(target, delay);
+        self.pending.schedule(target, NEXT_DELAY_MS);
         true
     }
 
@@ -204,8 +202,8 @@ impl MenuBackground {
         inputs: &MenuBgInputs,
         dt_ms: f64,
     ) {
-        if self.last_inputs.as_ref() != Some(inputs) {
-            self.last_inputs = Some(inputs.clone());
+        let changed = self.last_inputs.as_ref() != Some(inputs);
+        if changed {
             self.next(inputs);
         }
 
@@ -219,73 +217,48 @@ impl MenuBackground {
             }
         }
 
-        if self.active.is_none()
-            && self.in_flight.is_none()
-            && !self.first_load_async
-            && let Some(target) = self.pending.target().cloned()
-        {
-            self.pending.cancel();
-            let mut t = std::time::Instant::now();
-            let loaded = load_target_picture(&target, lib, assets);
-            crate::hub::startup_lap("menu background: first picture read and decoded on the window thread", &mut t);
-            if let Some((rgba, size)) = loaded {
+        if self.active.is_none() && !self.first_load_async {
+            if let Some(target) = self.pending.advance(f64::INFINITY)
+                && let Some((rgba, size)) = load_target_picture(&target, lib, assets)
+            {
                 self.show_loaded(host, target, &rgba, size);
-                crate::hub::startup_lap("menu background: first picture uploaded", &mut t);
             }
-        } else if let Some(target) = self.pending.advance(if self.first_load_async && self.active.is_none() && self.first_asked.is_none() { f64::INFINITY } else { dt_ms }) {
-            // the first picture goes to the worker at once (no 500 ms queue): it has the whole intro to load
-            self.next_id += 1;
-            self.latest.store(self.next_id, Ordering::Release);
-            self.asked_id = self.next_id;
-            self.in_flight = Some(target.clone());
-            if self.first_load_async && self.active.is_none() && self.first_asked.is_none() {
-                self.first_asked = Some(std::time::Instant::now());
-            }
-            if let Some(tx) = &self.tx {
-                let _ = tx.send(MenuBgJob {
-                    id: self.next_id,
-                    target,
-                    lib: Arc::clone(lib),
-                    assets: assets.to_path_buf(),
-                });
-            }
+            return;
         }
-
-        if self.active.is_none()
-            && self.in_flight.is_some()
-            && let Some(at) = self.first_asked
-            && at.elapsed() > FIRST_WAIT_AFTER
-        {
-            // the intro is about to reveal the menu and its first picture is not in yet (a slow drive): wait for it here
-            let mut t = std::time::Instant::now();
-            let deadline = std::time::Instant::now() + FIRST_WAIT_MAX;
-            while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-                match self.rx.recv_timeout(left) {
-                    Ok(done) if done.id == self.asked_id => {
-                        self.in_flight = None;
-                        if let Some((rgba, size)) = done.picture {
-                            self.show_loaded(host, done.target, &rgba, size);
-                        }
-                        break;
-                    }
-                    Ok(_) => continue,
-                    Err(_) => break,
-                }
-            }
-            self.first_asked = None; // waited once; a later picture streams in as usual
-            crate::hub::startup_lap("menu background: waited for the first picture at the intro's end", &mut t);
+        if let Some(target) = self.pending.advance(if changed { 0.0 } else { dt_ms }) {
+            self.in_flight = true;
+            self.tx.send(MenuBgJob {
+                id: self.next_id,
+                target,
+                lib: Arc::clone(lib),
+                assets: assets.to_path_buf(),
+            }).expect("menu background worker stopped");
         }
-        while let Ok(done) = self.rx.try_recv() {
-            if done.id != self.asked_id {
+        // Even a cancelled decode can have raced the switch and left a picture
+        // in the channel. Drain it before it can pin a large buffer on this menu.
+        let wait = self.in_flight && self.first_asked.is_some_and(|at| at.elapsed() > FIRST_WAIT_AFTER);
+        let mut t = wait.then(std::time::Instant::now);
+        loop {
+            let done = if let Some(start) = t {
+                self.rx.recv_timeout(FIRST_WAIT_MAX.saturating_sub(start.elapsed())).ok()
+            } else {
+                self.rx.try_recv().ok()
+            };
+            let Some(done) = done else { break };
+            if done.id != self.next_id {
                 continue;
             }
-            self.in_flight = None;
+            self.in_flight = false;
+            self.first_asked = None;
             if let Some((rgba, size)) = done.picture {
                 self.show_loaded(host, done.target, &rgba, size);
             }
             break;
         }
-
+        if let Some(start) = t.as_mut() {
+            self.first_asked = None; // bound the wait to one frame, even on a slow drive
+            crate::hub::startup_lap("menu background: waited for the first picture at the intro's end", start);
+        }
     }
 
     fn show_loaded(
@@ -349,13 +322,32 @@ impl Default for MenuBackground {
     }
 }
 
-impl Drop for MenuBackground {
-    fn drop(&mut self) {
-        self.tx.take();
+/// Optional offline session list. Accept only plain file names under the local
+/// folder. No network requests, absolute paths, links or parent traversal.
+pub fn read_season(dir: &Path) -> Result<SeasonalBackgrounds, String> {
+    let path = dir.join("index.json");
+    if dir.is_symlink() || path.is_symlink() {
+        return Err(format!("{} must be a local list", path.display()));
     }
+    let bytes = match std::fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(SeasonalBackgrounds::default()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+        Ok(bytes) => bytes,
+    };
+    let data: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let end = data["ends_at"].as_u64().ok_or("ends_at must be a Unix timestamp in seconds")?;
+    let list = data["backgrounds"].as_array().ok_or("missing backgrounds array")?;
+    let mut files = Vec::with_capacity(list.len());
+    for value in list {
+        let name = value.as_str().ok_or("expected a file name")?;
+        if name.contains(['/', '\\', ':', '\0']) || Path::new(name).file_name().is_none() {
+            return Err(format!("invalid background name {name:?}"));
+        }
+        files.push(dir.join(name));
+    }
+    Ok(SeasonalBackgrounds::new(files, end))
 }
 
-/// Whether `choice` resolves to one of lazer's built-in skins that use the default background rotation.
 pub(crate) fn is_skin_default(choice: Option<&str>) -> bool {
     match crate::legacy::chosen_class(choice) {
         Some(cls) => osu_lazer::main_menu::background::is_default_skin_class(&cls),
@@ -371,6 +363,12 @@ pub fn load_target_picture(
 ) -> Option<(Vec<u8>, [u32; 2])> {
     match target {
         MenuBackgroundTarget::Default { texture } => default_texture_picture(assets, texture),
+        MenuBackgroundTarget::Seasonal { file } => {
+            std::fs::symlink_metadata(file).ok().filter(|m| m.is_file())
+                .and_then(|_| std::fs::read(file).ok())
+                .and_then(|bytes| decode_rgba(&bytes))
+                .or_else(|| default_texture_picture(assets, target.fallback_texture()))
+        }
         MenuBackgroundTarget::Skin {
             skin_key,
             fallback_texture,

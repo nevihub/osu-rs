@@ -129,6 +129,16 @@ The Windows installer registers `.osz` and `.osk` for your user. It becomes the 
 
 On macOS, osu-rs looks for `osu!.app` in your own and the system Applications folders. For a custom installation, set `OSU_RS_LAZER_DIR` to the folder holding `osu.Game.Resources.dll` or the app bundle. If lazer is absent, the first launch downloads the resources from NuGet.
 
+### Optional local seasonal pictures
+
+Create a `seasonal-backgrounds` folder beside `settings.json`. Place your pictures and an `index.json` file in it. For example, this list runs through the end of 2029 UTC.
+
+```json
+{"ends_at": 1893456000, "backgrounds": ["first.jpg", "second.png"]}
+```
+
+Restart osu-rs after editing the list. **Sometimes** rotates those pictures until `ends_at` (Unix seconds). **Always** continues after that time and **Never** sticks with your usual background source. Only local file names are accepted. Without a list, the skin or beatmap picture stays in use.
+
 ## "Can I get banned?"
 
 osu-rs has no login and sends no scores. It does not touch or inject into osu! or lazer, and it only reads your lazer maps and skins.

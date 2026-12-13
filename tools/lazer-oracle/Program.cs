@@ -38,6 +38,7 @@ namespace LazerOracle
               menu-voice -o <out.json>    (intro sample selection, goodbye and fade with voices on and off)
               audio-gains -o <out.json>   (track, sample and gameplay gain under independent slider changes)
               inactive-volume -o <out.json>   (OsuGame focus transitions and inactive master gain)
+              menu-backgrounds -o <out.json>   (offline selection, seasonal choices and background transitions)
               clock-offsets -o <out.json>   (FramedBeatmapClock offsets at three rates, with and without Windows corrections)
               screenshots -o <out.json>   (ScreenshotManager file formats and cursor visibility through the dummy renderer)
               random-selection -o <out.json>   (BeatmapCarousel random picks and rewind in both song select modes)
@@ -209,6 +210,13 @@ namespace LazerOracle
                         throw new ArgumentException("inactive-volume takes no positional argument.");
 
                     InactiveVolumeCommand.Run(outPath());
+                    return 0;
+
+                case "menu-backgrounds":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("menu-backgrounds takes no positional argument.");
+
+                    MenuBackgroundCommand.Run(outPath());
                     return 0;
 
                 case "clock-offsets":

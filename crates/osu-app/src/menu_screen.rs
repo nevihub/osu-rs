@@ -1213,11 +1213,8 @@ impl<'r, 's> MenuApp<'r, 's> {
         match built {
             Ok((mut l, menu)) => {
                 self.scores_seen = (None, None, 0);
-                // the window's first menu picture is read on the worker (the intro hides it for seconds); the first frame does not wait
-                l.menu_bg.set_first_load_async(true);
                 // the ratings that came before this screen existed
                 l.apply_stars(&self.stars_seen);
-                // the game opens on lazer's main menu (no intro sequence yet)
                 l.set_menu_intro_welcome(menu.intro_kind() == osu_lazer::main_menu::intro_any::IntroKind::Welcome);
                 self.lazer_menu = Some(menu);
                 self.leaving = None;
