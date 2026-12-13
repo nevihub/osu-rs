@@ -69,6 +69,28 @@ class Completeness(unittest.TestCase):
         self.assertIn("b: 0 of 2 rounds (skipped)", sc["incomplete_reasons"])
 
 
+class Fullscreen1000(unittest.TestCase):
+    def test_paired_settings(self):
+        rs = core.fullscreen_1000_settings("osu-rs")
+        self.assertEqual(rs["frame_limit"], 1000)
+        self.assertEqual(rs["size_fullscreen"], [1920, 1080])
+        self.assertEqual(rs["display_mode"], "fullscreen")
+        self.assertEqual(core.fullscreen_1000_settings("lazer"), {
+            "SizeFullscreen": "1920x1080", "WindowMode": "Fullscreen",
+            "FrameSync": "Unlimited", "VolumeUniversal": "0"})
+        with self.assertRaises(ValueError):
+            core.fullscreen_1000_settings("stable")
+
+    def test_rejects_focus_loss_wrong_or_missing_size_and_refresh_changes(self):
+        size = (1920, 1080)
+        self.assertIsNone(core.fullscreen_1000_error(size, list(size), True, 144, 144))
+        for args in [(None, size, True, 60, 60), (size, size, False, 60, 60),
+                     ((1280, 720), size, True, 60, 60), (size, (3840, 2160), True, 60, 60),
+                     (size, size, True, 60, 120), (size, size, True, 1, 1)]:
+            with self.subTest(args=args):
+                self.assertTrue(core.fullscreen_1000_error(*args))
+
+
 class WindowMode(unittest.TestCase):
     def test_exclusive_rejects_composed(self):
         self.assertFalse(core.check_window_mode("exclusive", "Composed: Flip", [1920, 1080], [1920, 1080])[0])

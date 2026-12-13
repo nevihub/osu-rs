@@ -5,6 +5,25 @@ separately. Windows only, Python 3 standard library only. The code that does not
 PresentMon CSV analysis, completeness) is in `bench_core.py`; `python -m unittest discover tools/bench` tests it and the
 chart script without starting a game.
 
+## Muted 1080p comparison at a 1,000 FPS cap
+
+Use a quiet Windows desktop already set to 1920×1080, the portable test copy of lazer and the
+PresentMon setup below. Point `--osu-rs` at the release binary you built.
+
+```powershell
+python tools/bench/run_bench.py --scenario exclusive --cap 1000 --clients osu-rs,lazer --rounds 8 --osu-rs V:/cargo-target/osu-rs-orch/release/osu-app.exe
+```
+
+The two-client preset requests 1920×1080 fullscreen in both clients. It passes `--mute` to osu-rs
+and temporarily sets the portable framework's master volume to zero. osu-rs gets a numeric frame
+limit. In the pinned osu-framework source, `GameHost.updateFrameSyncMode` clamps Unlimited to
+`GameThread.DEFAULT_ACTIVE_HZ` (1,000) in normal gameplay. This is a ceiling. Report the actual
+PresentMon rate separately. A run fails if the rate is missing or averages over 1,010 FPS, allowing
+1% for timing variation. Once per second and at the end the harness checks foreground ownership,
+window and desktop sizes, and refresh rate. A size check uses the Win32 window rectangle and
+cannot establish internal render resolution. The usual lazer composed-mode caveat below still applies.
+This preset measures gameplay only. It does not measure speaker latency or replace the three-client chart.
+
 ## How the comparison is kept fair
 
 - **Interleaved rounds.** One invocation is one scenario. A round runs every client once; the order rotates each round

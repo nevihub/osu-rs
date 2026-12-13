@@ -554,9 +554,12 @@ def prepare_client(name, args, sc, run_dir):
         if not os.path.isfile(exe):
             raise Skip(f"osu-rs exe not found: {exe} (build with cargo build --release -p osu-app, or pass --osu-rs)")
         settings = os.path.join(run_dir, "osu-rs-settings.json")
+        config = {"schema": 2, "display_mode": "fullscreen" if mode == "exclusive" else "borderless",
+                  "frame_limit": cap, "volume_master": 0.2, "volume_music": 0.28, "volume_effects": 1.0}
+        if cap == "1000":
+            config.update(core.fullscreen_1000_settings(name))
         with open(settings, "w") as f:
-            json.dump({"schema": 2, "display_mode": "fullscreen" if mode == "exclusive" else "borderless", "frame_limit": cap,
-                       "volume_master": 0.2, "volume_music": 0.28, "volume_effects": 1.0}, f)
+            json.dump(config, f)
         env["OSU_RS_SETTINGS"] = settings
         env["OSU_RS_DIAG_DIR"] = os.path.join(run_dir, "osu-rs-diag")
         cmd = [exe]
@@ -578,7 +581,10 @@ def prepare_client(name, args, sc, run_dir):
         if others:
             raise Skip("another osu process is running (" + ", ".join(f"{n}:{p}" for p, n, _ in others) + "); lazer allows one instance and would hand over to it")
         notes["lazer_framework_ini_before"] = read_ini_keys(ini, {"WindowMode", "FrameSync", "ExecutionMode", "Renderer", "SizeFullscreen"})
-        set_ini(ini, {"WindowMode": LAZER_MODE[mode], "FrameSync": LAZER_SYNC[cap]}, os.path.join(run_dir, "lazer-framework.ini.bak"))
+        changes = (core.fullscreen_1000_settings(name) if cap == "1000" else
+                   {"WindowMode": LAZER_MODE[mode], "FrameSync": LAZER_SYNC[cap]})
+        notes["lazer_framework_ini_requested"] = changes
+        set_ini(ini, changes, os.path.join(run_dir, "lazer-framework.ini.bak"))
         return [exe], args.lazer_dir, env, notes, "lazer"
     if name == "stable":
         if not os.path.isfile(exe):
@@ -624,7 +630,6 @@ def run_one(name, args, sc, run_dir, idx):
     res = {"client": name, "round": idx}
     cmd, cwd, env, notes, keys_plan = prepare_client(name, args, sc, run_dir)
     res["notes"] = notes
-    res["setup"] = setup_record(name, args, sc, notes)
     seconds = args.seconds
     csv_path = os.path.join(run_dir, f"{name}-run{idx}.presentmon.csv")
     client = None
@@ -633,6 +638,7 @@ def run_one(name, args, sc, run_dir, idx):
     sampler = None
     t0 = t1 = None
     try:
+        res["setup"] = setup_record(name, args, sc, notes)
         # created suspended: PresentMon is following it before its first instruction. The capture runs from launch to the
         # end; the window is cut afterwards by time
         client = Client(cmd, cwd, env, subprocess.DEVNULL, subprocess.DEVNULL, registry=args._registry, resume=False)
@@ -659,15 +665,25 @@ def run_one(name, args, sc, run_dir, idx):
             raise Skip(f"{name} has no window when the measured window should start")
         pid = w[3]  # the process that owns the game window now (a re-launch changes it)
         res["measured_pid"] = pid
+        def verify_display():
+            if sc["cap"] == "1000":
+                current = client.biggest_window()
+                error = core.fullscreen_1000_error(current[2] if current else None, desktop_size(),
+                                                   foreground_pid() == pid, refresh_hz(), args._pc["refresh_hz"])
+                if error:
+                    raise Skip(error)
+
         sampler = Sampler(pid)
         t0 = time.perf_counter()
         t_end = t0 + seconds
         while time.perf_counter() < t_end:
             if pid not in client.pids():
                 raise Skip(f"{name} exited during the window")
+            verify_display()
             sampler.poll()
             time.sleep(max(0.0, 1.0 - ((time.perf_counter() - t0) % 1.0)))
         t1 = time.perf_counter()
+        verify_display()
         sampler.poll()
         res["memory_cpu"] = sampler.summary()
         res["window_seconds"] = t1 - t0
@@ -693,6 +709,8 @@ def run_one(name, args, sc, run_dir, idx):
     if not os.path.isfile(csv_path):
         raise Skip("PresentMon wrote no CSV: " + pm_tail(pm_out) + " (PresentMon needs an administrator terminal: see tools/bench/README.md, \"Run the benchmark\")")
     stats = analyse_presents(csv_path, t0, t1, refresh_hz=args._pc.get("refresh_hz"))
+    if sc["cap"] == "1000" and not (0 < (stats.get("avg_fps") or 0) <= 1010):
+        raise Skip(f"missing frame intervals or average exceeds 1000 FPS by over 1%: {stats.get('avg_fps')}")
     res.update(stats)
     res["resolution"] = {"window": (res.get("window_at_end") or {}).get("size"), "desktop": list(desktop_size())}
     ok, note = core.check_window_mode(sc["window_mode"], stats.get("present_mode"), res["resolution"]["window"], res["resolution"]["desktop"], client=name)
@@ -887,13 +905,15 @@ def set_ini(path, values, backup):
         f.write(text)
     lines, done = [], set()
     for line in text.splitlines(keepends=True):
-        k = line.partition("=")[0].strip()
+        k = line.lstrip("\ufeff").partition("=")[0].strip()
         if k in values:
             nl = "\r\n" if line.endswith("\r\n") else "\n"
             lines.append(f"{k} = {values[k]}{nl}")
             done.add(k)
         else:
             lines.append(line)
+    if lines and not lines[-1].endswith(("\r", "\n")):
+        lines.append("\n")
     for k, v in values.items():
         if k not in done:
             lines.append(f"{k} = {v}\n")
@@ -982,7 +1002,7 @@ def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scenario", choices=("exclusive", "borderless", "launch"), default="borderless",
                     help="exclusive / borderless: gameplay in that window mode, run separately; launch: start to usable main menu (borderless)")
-    ap.add_argument("--cap", choices=("unlimited", "vsync"), default="unlimited", help="frame cap, the same for every client of the scenario")
+    ap.add_argument("--cap", choices=("unlimited", "vsync", "1000"), default="unlimited", help="1000 selects the muted 1920x1080 exclusive osu-rs/lazer pair")
     ap.add_argument("--start", choices=("cold", "warm"), default="warm", help="launch scenario: cold needs --cold-cmd; warm primes the file cache first")
     ap.add_argument("--clients", default=",".join(CLIENTS), help="comma list of: osu-rs, lazer, stable (leaving one out makes no comparison)")
     ap.add_argument("--rounds", "--runs", dest="rounds", type=int, default=9,
@@ -1049,6 +1069,11 @@ def validate(args):
         problems.append("a client is listed twice")
     if args.rounds < core.MIN_ROUNDS and not args.allow_few_rounds:
         problems.append(f"{args.rounds} rounds is below the {core.MIN_ROUNDS} that a comparison needs (--allow-few-rounds for a script check)")
+    if args.cap == "1000":
+        if set(clients) != {"osu-rs", "lazer"} or args.scenario != "exclusive":
+            problems.append("--cap 1000 requires --scenario exclusive --clients osu-rs,lazer")
+        if args.osu_rs_sound or args.presentmon_mode == "off" or args.pm_check:
+            problems.append("--cap 1000 needs muted gameplay and PresentMon capture")
     if args.scenario == "launch":
         if args.start == "cold" and not args.cold_cmd:
             problems.append("--start cold needs --cold-cmd (a command that empties the file cache); without it the launch would be warm")
@@ -1264,6 +1289,8 @@ def main():
         sys.exit(pm_check(args, out))
     clients = [c.strip() for c in args.clients.split(",") if c.strip()]
     args._pc = pc_info()
+    if args.cap == "1000" and list(args._pc["desktop"]) != [1920, 1080]:
+        sys.exit("--cap 1000 needs a 1920x1080 desktop before launching either client")
     log(f"output folder: {out}")
     log(f"desktop {args._pc['desktop'][0]}x{args._pc['desktop'][1]} at {args._pc['refresh_hz']} Hz; GPU/driver: {args._pc['gpu_driver']}; map search: {args.map_search!r}")
     sc = run_scenario(args, out, clients)

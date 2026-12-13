@@ -126,6 +126,38 @@ class JobOwnership(unittest.TestCase):
         self.assertEqual([p for p, _ in proctree.foreign_osu_processes(table)], [10, 11, 12])
 
 
+class FullscreenPair(unittest.TestCase):
+    def test_preset_needs_both_clients_exclusive_and_measured(self):
+        import run_bench as rb
+        parser = rb.build_parser()
+        base = "--scenario exclusive --cap 1000 --clients osu-rs,lazer".split()
+        self.assertEqual(rb.validate(parser.parse_args(base)), [])
+        for option in ["--clients stable", "--clients lazer", "--scenario borderless",
+                       "--scenario launch", "--presentmon-mode off", "--osu-rs-sound", "--pm-check"]:
+            with self.subTest(option=option):
+                self.assertTrue(rb.validate(parser.parse_args(base + option.split())))
+
+    def test_temporary_settings_and_portable_restore(self):
+        import run_bench as rb
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            args = rb.build_parser().parse_args(["--lazer-dir", d, "--osu-rs", sys.executable])
+            sc = {"window_mode": "exclusive", "cap": "1000", "kind": "play"}
+            cmd, _, env, _, _ = rb.prepare_client("osu-rs", args, sc, d)
+            self.assertIn("--mute", cmd)
+            self.assertEqual(json.loads(Path(env["OSU_RS_SETTINGS"]).read_text())["frame_limit"], 1000)
+            (Path(d) / "osu!.exe").touch()
+            ini = Path(d) / "framework.ini"
+            original = b"\xef\xbb\xbfVolumeUniversal = 1\r\nFrameSync = VSync"
+            ini.write_bytes(original)
+            with mock.patch.object(rb, "other_osu_processes", return_value=[]):
+                rb.prepare_client("lazer", args, sc, d)
+            expected = rb.core.fullscreen_1000_settings("lazer")
+            self.assertEqual(rb.read_ini_keys(ini, set(expected)), expected)
+            rb.restore_ini(ini, Path(d) / "lazer-framework.ini.bak")
+            self.assertEqual(ini.read_bytes(), original)
+
+
 class StartupRefusal(unittest.TestCase):
     def test_start_is_refused_while_a_foreign_osu_process_runs(self):
         import run_bench as rb

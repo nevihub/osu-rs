@@ -128,6 +128,30 @@ def check_window_mode(requested, present_mode, window_size, desktop, client=None
     return True, f"window mode '{requested}' not checked"
 
 
+def fullscreen_1000_settings(client):
+    """The paired 1080p gameplay preset. Never alter the current desktop resolution."""
+    if client == "osu-rs":
+        return {"frame_limit": 1000, "display_mode": "fullscreen", "size_fullscreen": [1920, 1080],
+                "fullscreen_tip_seen": True}
+    if client == "lazer":
+        # lazer: GameHost.updateFrameSyncMode clamps Unlimited to GameThread.DEFAULT_ACTIVE_HZ (1000)
+        # in normal play. LatencyCertifierScreen opts out and is not a gameplay target.
+        return {"FrameSync": "Unlimited", "WindowMode": "Fullscreen", "SizeFullscreen": "1920x1080",
+                "VolumeUniversal": "0"}
+    raise ValueError("the 1080p preset only supports osu-rs and lazer")
+
+
+def fullscreen_1000_error(window, desktop, foreground, hz, expected_hz):
+    """Check actual window samples, not the resolution requested in either client's settings."""
+    if not foreground:
+        return "game lost foreground focus"
+    if list(window or ()) != [1920, 1080] or list(desktop or ()) != [1920, 1080]:
+        return f"expected 1920x1080 fullscreen, got window {window} and desktop {desktop}"
+    if not hz or hz <= 1 or hz != expected_hz:
+        return f"expected a fixed refresh rate of {expected_hz} Hz, got {hz} Hz"
+    return None
+
+
 def check_cap(requested, present_interval_avg_ms, refresh_hz):
     """(ok, note) for a frame cap: vsync must not present faster than about 1.3 x the refresh rate (osu-rs presents ~3 per
     refresh with vsync, see QUIET-PC-QUEUE.md, so this check only notes it); unlimited has nothing to check."""
