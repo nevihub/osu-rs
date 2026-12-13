@@ -41,8 +41,15 @@ impl App {
         }
         if self.args.fps_cap.is_some_and(|c| c > 0.0) {
             let now = Instant::now();
-            if self.next_frame > now + SPIN {
-                el.set_control_flow(ControlFlow::WaitUntil(self.next_frame - SPIN));
+            // macOS delivers key events through this same loop. At a 1 ms budget
+            // let it handle events during the final 300 us as well.
+            let spin = if cfg!(target_os = "macos") && self.args.fps_cap.is_some_and(|fps| fps >= 1000.0) {
+                Duration::ZERO
+            } else {
+                SPIN
+            };
+            if self.next_frame > now + spin {
+                el.set_control_flow(ControlFlow::WaitUntil(self.next_frame - spin));
                 return;
             }
             while Instant::now() < self.next_frame {

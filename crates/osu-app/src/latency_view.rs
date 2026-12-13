@@ -72,7 +72,9 @@ fn cpal_counters_available(a: &AudioStats) -> bool {
 /// Callback duration, missing reads and the cpal counters live once under `audio` ([`audio_json`]).
 pub fn to_json(h: &HitLatency, b: &HitLatencyBuckets, a: &AudioStats) -> Value {
     json!({
-        "note": "input = raw-input stamp to the game seeing it; game = seen to queued in the mixer; mix = queued to the callback that starts the voice (the voice starts at the block's first frame); device = Windows-reported output delay (audio queued in the buffer + GetStreamLatency) for that frame. All QPC. Speaker/headphone latency and the key switch to Windows time are NOT included. Cumulative since the reset at the start of the play. Percentiles are nearest-rank, top of the 0.1 ms bucket.",
+        "note": if !cfg!(windows) {
+            "No raw key timestamps. For all hits, mix measures queue to callback, device is the audio backend's output delay estimate. Physical key and speaker latency are NOT included."
+        } else { "input = raw-input stamp to the game seeing it; game = seen to queued in the mixer; mix = queued to the callback that starts the voice (the voice starts at the block's first frame); device = Windows-reported output delay (audio queued in the buffer + GetStreamLatency) for that frame. All QPC. Speaker/headphone latency and the key switch to Windows time are NOT included. Cumulative since the reset at the start of the play. Percentiles are nearest-rank, top of the 0.1 ms bucket." },
         "hits": h.hits,
         "key_hits": h.keyed,
         "hit_sound_counts": {
@@ -94,7 +96,7 @@ pub fn to_json(h: &HitLatency, b: &HitLatencyBuckets, a: &AudioStats) -> Value {
         "all_hits": { "mix_ms": part_json(&h.mix_all), "device_ms": part_json(&h.device_all) },
         "device": {
             "path": a.output_path.to_string(),
-            "windows_reported": true,
+            "windows_reported": cfg!(windows),
             "stream_latency_ms": a.windows_stream_latency_ms.map(r3),
             "period_ms": r3(a.period_ms),
             "buffer_ms": r3(f64::from(a.buffer_frames) / f64::from(a.sample_rate.max(1)) * 1000.0),

@@ -17,6 +17,12 @@ use std::time::{Duration, Instant};
 mod rounded;
 mod startup;
 
+// Metal needs one more drawable than the requested queue depth. A third drawable
+// reduces nextDrawable stalls at high FPS. Keep the shorter queue for VSync.
+fn metal_frame_latency(mode: wgpu::PresentMode) -> u32 {
+    if mode == wgpu::PresentMode::Immediate { 2 } else { 1 }
+}
+
 /// `surface.configure` with its validation error caught: wgpu's default handler panics on one (`Surface::configure:
 /// Invalid surface` on DX12 when `ResizeBuffers` or the swap chain creation is refused, for example while the display
 /// switches into exclusive fullscreen), which ends the program with 0xC0000409. An `Err` leaves the surface
@@ -842,6 +848,12 @@ impl Renderer {
         (self.width, self.height)
     }
 
+    /// Requested queue depth on the configured surface, including any fallback at startup.
+    pub fn desired_frame_latency(&self) -> Option<u32> {
+        let Target::Window { config, .. } = &self.target else { return None };
+        Some(config.desired_maximum_frame_latency)
+    }
+
     /// Present mode actually in use (`None` for offscreen renderers).
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
         self.present_mode
@@ -854,6 +866,9 @@ impl Renderer {
         let mode = pick_present_mode(pref, &self.supported_present);
         self.cfg.present = pref;
         if config.present_mode != mode {
+            if cfg!(target_os = "macos") && self.backend == wgpu::Backend::Metal {
+                config.desired_maximum_frame_latency = metal_frame_latency(mode);
+            }
             config.present_mode = mode;
             let ok = configure_checked(&self.device, surface, config);
             *self.surface_ok.get_mut() = ok.is_ok();

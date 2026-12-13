@@ -441,7 +441,11 @@ impl Renderer {
                 config.usage |= wgpu::TextureUsages::COPY_SRC;
             }
             config.present_mode = present_mode;
-            config.desired_maximum_frame_latency = 1;
+            config.desired_maximum_frame_latency = if cfg!(target_os = "macos") && adapter.get_info().backend == wgpu::Backend::Metal {
+                metal_frame_latency(present_mode)
+            } else {
+                1
+            };
             trace.lap("caps");
             trace.lap("device");
             let device_lost = super::watch_device_lost(&device);

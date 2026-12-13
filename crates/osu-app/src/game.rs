@@ -1565,7 +1565,7 @@ impl ApplicationHandler for Game<'_, '_> {
         // the overdraw numbers of the diagnostics: a walk over the frame's instances on every 32nd frame only
         r.set_fill_sampling(32);
         crate::say!("startup: renderer ready at {:.0} ms", crate::hub::since_start_ms());
-        crate::say!("adapter: {} ({:?}), present mode: {:?}, frame latency: 1", r.adapter_name(), r.backend(), r.present_mode());
+        crate::say!("adapter: {} ({:?}), present mode: {:?}, frame latency: {}", r.adapter_name(), r.backend(), r.present_mode(), r.desired_frame_latency().unwrap_or_default());
         crate::startup_tips::adapter_ready(r.adapter_name());
         diag::session_set(
             "gfx",
@@ -1575,7 +1575,7 @@ impl ApplicationHandler for Game<'_, '_> {
                 "driver": r.adapter_driver(),
                 "present_mode": r.present_mode().map(|m| format!("{m:?}")),
                 "surface_format": format!("{:?}", r.surface_format()),
-                "frame_latency": 1,
+                "frame_latency": r.desired_frame_latency(),
                 "gpu_timestamps_supported": r.gpu_timing_supported(),
                 "renderer_ready_ms": hub::since_start_ms(),
             }),
