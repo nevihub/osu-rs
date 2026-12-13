@@ -10,7 +10,8 @@
 //! reads the registry or touches the disk runs at a play's start or end, at pause, or at export.
 
 use serde_json::{json, Map, Value};
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -241,6 +242,9 @@ pub struct PlayDiag {
     pub gpu: Hist,
     /// The swap chain's wait at the start of a frame (`Renderer::acquire`), which is not work.
     pub acquire: Hist,
+    last_return: Option<Instant>,
+    returns: Hist,
+    longest: BinaryHeap<Reverse<PresentSpan>>,
     /// The GPU time of each kind of render pass (`osu_render::PassKind`), when GPU timing is on.
     pub gpu_pass: [Hist; osu_render::PASS_KINDS],
     /// Fill numbers of the frames (`FrameStats::fill_px` and the rest): frames counted, then per measure the sum and the largest.
@@ -281,6 +285,18 @@ pub struct PlayDiag {
 const SLOW_US: u64 = 1000;
 const SLOW_KEEP: usize = 64;
 
+/// Ordered by the entire gap, then its sequence number. The phase measurements
+/// are from the frame that ended this interval, never from unrelated percentiles.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PresentSpan {
+    gap_us: u64,
+    sequence: u64,
+    outside_us: u64,
+    acquire_us: u64,
+    work_us: u64,
+    parts: [u32; 10],
+}
+
 /// One slow frame: when (ms since the play began), its work, then `PlayDiag::cur`.
 #[derive(Clone, Copy)]
 struct SlowFrame {
@@ -312,6 +328,8 @@ impl PlayDiag {
 
     /// The play starts drawing: the baseline of memory and CPU time.
     pub fn begin(&mut self) {
+        self.slow.reserve_exact(SLOW_KEEP);
+        self.longest.reserve_exact(SLOW_KEEP);
         self.began = Some(Instant::now());
         self.gate_base = gate_waits();
         self.cpu_start_ms = process_cpu_ms().unwrap_or(0.0);
@@ -330,6 +348,39 @@ impl PlayDiag {
             if us > t {
                 *c += 1;
             }
+        }
+    }
+
+    /// An occluded or non-drawable window breaks the sequence.
+    pub fn skip_present(&mut self) {
+        self.last_return = None;
+        self.cur = [0; 10];
+    }
+
+    /// Measure the CPU return from render_to immediately after queue.present.
+    /// This cannot tell us when the compositor showed the frame.
+    pub fn render_return(&mut self, entered: Instant, work: Instant, returned: Instant, s: &osu_render::FrameStats) {
+        if !s.presented {
+            return self.skip_present();
+        }
+        let Some(prev) = self.last_return.replace(returned) else { return };
+        let gap_us = (returned - prev).as_micros() as u64;
+        self.returns.record_us(gap_us);
+        let full = self.longest.len() == SLOW_KEEP;
+        if full && self.longest.peek().is_some_and(|Reverse(row)| row.gap_us >= gap_us) {
+            return;
+        }
+        let row = Reverse(PresentSpan {
+            gap_us, sequence: self.returns.count(),
+            outside_us: (entered - prev).as_micros() as u64,
+            acquire_us: s.acquire_time.as_micros() as u64,
+            work_us: (returned - work).as_micros() as u64,
+            parts: self.cur,
+        });
+        if full {
+            *self.longest.peek_mut().unwrap() = row;
+        } else {
+            self.longest.push(row);
         }
     }
 
@@ -407,6 +458,21 @@ impl PlayDiag {
         m.insert("frame_interval".into(), self.interval.to_json());
         m.insert("frame_interval_over".into(), json!({ "8_3_ms": self.over[0], "16_7_ms": self.over[1], "33_ms": self.over[2] }));
         m.insert("frame_work".into(), self.work.to_json());
+        if self.returns.count() > 0 {
+            m.insert("present_return_interval".into(), self.returns.to_json());
+            let rows: Vec<_> = self.longest.clone().into_sorted_vec().into_iter().map(|Reverse(r)| {
+                let p = r.parts;
+                json!({
+                    "sequence": r.sequence, "gap_us": r.gap_us, "outside_frame_us": r.outside_us,
+                    "acquire_us": r.acquire_us, "work_us": r.work_us,
+                    "before_work_us": r.gap_us.saturating_sub(r.outside_us + r.acquire_us + r.work_us),
+                    "field_us": p[0], "hud_us": p[1], "compose_us": p[2], "render_us": p[3],
+                    "build_us": p[4], "upload_us": p[5], "encode_us": p[6], "submit_us": p[7],
+                    "present_us": p[8], "draws": p[9],
+                })
+            }).collect();
+            m.insert("longest_present_intervals".into(), Value::Array(rows));
+        }
         if self.field_update.count() > 0 {
             m.insert("field_update".into(), self.field_update.to_json());
         }

@@ -24,6 +24,8 @@ The summary gives the median, quartiles, range and sample count for each metric.
 
 A process sampler checks resident memory and CPU time twice per second via `/proc`. Its window includes startup. The game's own CPU and memory numbers cover play. CPU is a percentage of one core. Private memory on Linux is an estimate from resident minus shared pages. Muting leaves device callbacks enabled, so underruns and callback gaps still measure scheduling.
 
+The table also includes CPU present return gaps, acquire waits, submit and present calls, GPU timing and input and audio samples when available. Autoplay may have no keyed hits. A missing metric appears as `n/a`. Use the [offline diagnostics reader](../README.md#inspect-saved-diagnostics-on-windows-linux-or-macos) on the run directory to see which work contributed to individual long gaps.
+
 **The in-app p99 cannot be compared to a Windows PresentMon p99.** It includes frame pacing and says nothing about scan-out or dropped frames. For comparisons to lazer, collect present timings with the same external Vulkan tool in both clients and use the same presentation path. Keep those timings separate from the game's own measurements.
 
 Run the parser and driver tests without a display or game with `python3 -B -I -m unittest discover tools/bench/linux`.

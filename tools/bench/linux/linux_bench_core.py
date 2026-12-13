@@ -10,50 +10,11 @@ requested (backend, display mode, map) and fails the run loudly on any mismatch.
 import math
 import re
 import statistics
+import sys
+from pathlib import Path
 
-# ---------------------------------------------------------------------------------------------- statistics
-def percentile(sorted_vals, p):
-    """Linear-interpolated percentile of a sorted list (same definition as tools/bench/bench_core.py)."""
-    if not sorted_vals:
-        return None
-    k = (len(sorted_vals) - 1) * p / 100.0
-    lo = int(k)
-    hi = min(lo + 1, len(sorted_vals) - 1)
-    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (k - lo)
-
-
-def stats(values):
-    """Median and spread over runs. None when there is no numeric value."""
-    v = sorted(x for x in values if isinstance(x, (int, float)) and not isinstance(x, bool))
-    if not v:
-        return None
-    return {"n": len(v), "median": statistics.median(v), "p25": percentile(v, 25), "p75": percentile(v, 75),
-            "min": v[0], "max": v[-1]}
-
-
-# Summary metrics of one finished run, as (key, dotted path).
-SUMMARY_METRICS = [
-    ("frame_ms_avg", ("frame_interval", "avg_ms")),
-    ("frame_ms_p50", ("frame_interval", "p50_ms")),
-    ("frame_ms_p99", ("frame_interval", "p99_ms")),
-    ("frame_ms_p99_9", ("frame_interval", "p99_9_ms")),
-    ("frame_ms_max", ("frame_interval", "max_ms")),
-    ("frame_ms_work_p99", ("frame_work", "p99_ms")),
-    ("cpu_pct_one_core", ("cpu_pct_one_core",)),
-    ("working_set_mb_peak", ("memory_mb", "working_set_peak")),
-    ("private_mb_peak", ("memory_mb", "private_peak")),
-    ("audio_underruns", ("audio", "underruns")),
-    ("audio_max_callback_gap_ms", ("audio", "max_callback_gap_ms")),
-    ("startup_ms", ("startup_ms",)),
-]
-
-
-def dig(obj, path):
-    v = obj
-    for p in path:
-        v = v.get(p) if isinstance(v, dict) else None
-    return v
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from diag_metrics import SUMMARY_METRICS, play_metrics, stats, summarize_runs
 
 # ---------------------------------------------------------------------------------------------- request -> game inputs
 DISPLAY_MODES = ("windowed", "borderless", "fullscreen")
@@ -206,51 +167,6 @@ def newest_diag(paths):
     return sorted(runs)[-1] if runs else None
 
 
-def play_metrics(diag):
-    """One finished play's metrics out of a diagnostics object, or (None, reason). The last play is this run's
-    play (the harness starts the game once per run); a play still in progress means the game never finished
-    the measured play, which is a failed run, not a number."""
-    if not isinstance(diag, dict):
-        return None, "diagnostics file is not a JSON object"
-    plays = diag.get("plays") or []
-    if not plays:
-        if diag.get("in_progress"):
-            return None, "the play never finished (in_progress only): the game was killed or exited early"
-        return None, "no finished play in the diagnostics file"
-    if len(plays) != 1 or diag.get("in_progress"):
-        return None, "expected exactly one finished play"
-    play = plays[0]
-    fi = play.get("frame_interval") or {}
-    if not fi.get("count") or not isinstance(fi.get("p99_ms"), (int, float)):
-        return None, "the finished play has no frame intervals"
-    gfx = ((diag.get("session") or {}).get("gfx") or {})
-    out = {
-        "outcome": play.get("outcome"),
-        "map": play.get("map"),
-        "frame_interval": fi,
-        "frame_work": play.get("frame_work"),
-        "render_phases": play.get("render_phases"),
-        "input_delay": play.get("input_delay"),
-        "audio_latency": play.get("audio_latency"),
-        "rate": play.get("rate"),
-        "mods": play.get("mods"),
-        "frame_interval_over": play.get("frame_interval_over"),
-        "memory_mb": play.get("memory_mb"),
-        "audio": play.get("audio"),
-        "gfx": {"adapter": gfx.get("adapter"), "backend": gfx.get("backend"), "driver": gfx.get("driver"),
-                "present_mode": gfx.get("present_mode")},
-        "window": ((diag.get("session") or {}).get("window") or {}),
-        "settings": ((diag.get("session") or {}).get("settings") or {}),
-        "wall_ms": play.get("wall_ms"),
-        "cpu_ms": play.get("cpu_ms"),
-        "load": play.get("load") or {},
-    }
-    wall = play.get("wall_ms") or 0
-    cpu = play.get("cpu_ms")
-    out["cpu_pct_one_core"] = (100.0 * cpu / wall) if (cpu is not None and wall > 0) else None
-    return out, None
-
-
 def validate_run(metrics, markers, req):
     """Why this run does not count, or None. Checked against what was requested, from the game's own records:
     the diagnostics gfx backend and settings labels, and the map the diag says it played. A mismatch is a
@@ -356,11 +272,6 @@ def summarize_samples(samples):
 
 
 # ---------------------------------------------------------------------------------------------- completeness
-def summarize_runs(runs):
-    """{metric: stats} over the successful runs."""
-    return {key: stats([dig(r.get("metrics") or {}, path) for r in runs]) for key, path in SUMMARY_METRICS}
-
-
 def scenario_status(runs_requested, runs, failures):
     """(complete, reasons). Complete means every requested run finished and validated. Nothing hides a gap:
     a missing, crashed or mismatched run is listed with its reason."""

@@ -697,7 +697,8 @@ impl App {
             self.finish(PlayEnd::ExitAfter);
             return;
         }
-        self.schedule_next_frame();
+        let entered = Instant::now();
+        self.schedule_next_frame(entered);
         // The swap chain's wait (frame latency, vsync) happens here, before input and the
         // clock are read: the frame is then drawn from data as fresh as it can be and presented as soon as it is
         // composed. Occluded no image is taken (a dropped acquired frame stalls the next acquire); the update
@@ -962,7 +963,11 @@ impl App {
         let mod_list = self.mod_list;
         let kind_now = self.menu_kind();
         // Minimised or hidden: nothing is drawn (the play went on above); the fountains' sounds still do.
-        if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) { return self.tick_fountain_sounds_hidden(t) }
+        if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
+            self.stats.d.skip_present();
+            self.stats.pending_stamp = None;
+            return self.tick_fountain_sounds_hidden(t);
+        }
         let Some(host) = self.renderer.as_mut() else { return };
         let (w, h) = host.size();
         let ms = self.stats.ema_frame_ms;
@@ -1117,23 +1122,26 @@ impl App {
             crate::screenshot::before_frame(r);
             let render_started = Instant::now();
             let rendered = r.render_to(image, &self.scene);
-            self.stats.d.render_us(render_started.elapsed().as_micros() as u64);
-            crate::screenshot::after_frame(r);
+            let returned = Instant::now();
             let presented = rawinput::qpc_now();
+            self.stats.d.render_us((returned - render_started).as_micros() as u64);
+            crate::screenshot::after_frame(r);
             if let Ok(s) = &rendered {
                 crate::hub::frame_rendered(s, r);
                 self.stats.d.render_phases(s);
+                self.stats.d.render_return(entered, now, returned, s);
             }
-            if let Err(e) = rendered {
-                crate::diag_warn!("render error: {e}");
-                self.finish(PlayEnd::Closed);
-            }
-            if let Some(stamp) = self.stats.pending_stamp.take() {
+            let stamp = self.stats.pending_stamp.take();
+            if rendered.as_ref().is_ok_and(|s| s.presented) && let Some(stamp) = stamp {
                 let d = self.qpc.ms_between(stamp, presented);
                 self.stats.present_frames += 1;
                 self.stats.present_delay_sum_ms += d;
                 self.stats.present_delay_max_ms = self.stats.present_delay_max_ms.max(d);
                 self.stats.d.present.record_ms(d);
+            }
+            if let Err(e) = rendered {
+                crate::diag_warn!("render error: {e}");
+                self.finish(PlayEnd::Closed);
             }
         }
         if self.practice_entry.ready(player) && !self.over {
@@ -1253,6 +1261,10 @@ impl App {
         m.insert("start_rate".into(), json!(self.start_rate));
         m.insert("scorable".into(), json!(self.scorable));
         m.insert("watch_mode".into(), json!(self.replay.is_some()));
+        m.insert("scenario".into(), json!({
+            "auto": self.args.auto, "mute": self.args.mute, "start_at_ms": self.args.start_at,
+            "exit_after_s": self.args.exit_after, "loop_ms": self.args.loop_points, "loop_lead_in_ms": self.args.loop_lead_in,
+        }));
         m.insert("skin".into(), json!({ "name": self.stats.d.skin_name, "load_ms": self.stats.d.skin_load_ms }));
         m.insert("load".into(), crate::diag::load_stages());
         m.insert("raw_input".into(), json!(self.raw.is_some()));

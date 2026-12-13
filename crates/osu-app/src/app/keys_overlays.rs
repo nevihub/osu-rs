@@ -656,10 +656,10 @@ impl App {
 
 
     /// The frame-rate cap: when the frame just started was due, the one after it is due a period later.
-    pub(super) fn schedule_next_frame(&mut self) {
+    pub(super) fn schedule_next_frame(&mut self, now: Instant) {
         if let Some(cap) = self.args.fps_cap.filter(|c| *c > 0.0) {
             let period = Duration::from_secs_f64(1.0 / cap);
-            self.next_frame = (self.next_frame + period).max(Instant::now());
+            self.next_frame = (self.next_frame + period).max(now);
         }
     }
 }

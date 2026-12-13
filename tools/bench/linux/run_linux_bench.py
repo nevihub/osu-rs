@@ -251,10 +251,17 @@ def table(summary):
     labels = {"frame_ms_avg": "frame interval avg [ms]", "frame_ms_p50": "frame interval p50 [ms]",
               "frame_ms_p99": "frame interval p99 [ms]", "frame_ms_p99_9": "frame interval p99.9 [ms]",
               "frame_ms_max": "frame interval max [ms]", "frame_ms_work_p99": "frame work p99 [ms]",
-              "cpu_pct_one_core": "CPU % of one core (in-app)", "working_set_mb_peak": "working set peak [MB]",
-              "private_mb_peak": "private peak [MB]", "audio_underruns": "audio underruns (muted device)",
+              "present_return_p99_ms": "present return gap p99 [ms]", "present_return_p99_9_ms": "present return gap p99.9 [ms]",
+              "acquire_p99_ms": "acquire wait p99 [ms]", "submit_p99_ms": "submit p99 [ms]",
+              "present_call_p99_ms": "present call p99 [ms]", "gpu_p99_ms": "GPU p99 [ms]",
+              "input_p99_ms": "input delay p99 [ms]", "input_to_present_p99_ms": "input to CPU present return p99 [ms]",
+              "keyed_hit_p99_ms": "key to estimated output p99 [ms]", "mix_all_hits_p99_ms": "all hits mix p99 [ms]",
+              "cpu_pct_one_core": "CPU % of one core (in-app)", "working_set_mb_peak": "working set peak [MiB]",
+              "private_mb_peak": "private peak estimate [MiB]", "audio_underruns": "audio underruns (muted device)",
               "audio_max_callback_gap_ms": "audio max callback gap [ms]", "startup_ms": "startup to first gameplay frame [ms]"}
     for key, _path in core.SUMMARY_METRICS:
+        if key == "phys_footprint_mb_peak":  # macOS only
+            continue
         s = summary.get(key)
         if not s:
             rows.append([labels.get(key, key), "n/a", "n/a", "n/a", "n/a", "n/a", "0"])

@@ -817,3 +817,25 @@ fn pp_feed_never_allocates_in_steady_play() {
 fn manifest_dir() -> std::path::PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }
+
+#[test]
+fn frame_diagnostics_do_not_allocate_while_filling_or_replacing_the_slow_frames() {
+    use std::time::{Duration, Instant};
+    let mut diag = osu_app::diag::PlayDiag::default();
+    diag.begin();
+    let mut t = Instant::now();
+    let frame = osu_render::FrameStats { presented: true, ..Default::default() };
+    let (_, calls) = count(|| {
+        for i in 0..256 {
+            let elapsed = Duration::from_micros(1001 + i);
+            diag.render_phases(&frame);
+            diag.render_return(t, t, t + elapsed, &frame);
+            diag.frame_work(elapsed);
+            t += elapsed;
+        }
+    });
+    assert_eq!(calls, 0);
+    let json = diag.to_json();
+    assert_eq!(json["present_return_interval"]["count"], 255);
+    assert_eq!(json["slow_frames"]["count"], 256);
+}

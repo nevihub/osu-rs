@@ -106,3 +106,67 @@ fn native_memory_is_reported_in_the_right_units() {
     assert!(end > 0.0 && end <= memory[format!("{metric}_peak")].as_f64().unwrap());
     assert!(memory.get(format!("{absent}_start")).is_none());
 }
+
+#[test]
+fn the_largest_present_gaps_keep_the_same_frames_phases_even_late_in_a_play() {
+    let mut diag = PlayDiag::default();
+    let mut previous = std::time::Instant::now();
+    let us = Duration::from_micros;
+    let mut s = osu_render::FrameStats { presented: true, acquire_time: us(200), ..Default::default() };
+    diag.render_return(previous, previous, previous, &s);
+    // More than the bounded tail can hold. Each frame has a distinct acquisition time and draw count.
+    for i in 1..=130 {
+        let entered = previous + us(50);
+        s.draw_calls = i as u32;
+        s.acquire_time = us(200 + i);
+        s.phases.submit = us(8);
+        s.phases.present = us(i);
+        let work = entered + s.acquire_time + us(35);
+        let returned = work + us(400);
+        diag.field_us(25);
+        diag.render_us(300);
+        diag.render_phases(&s);
+        diag.render_return(entered, work, returned, &s);
+        diag.frame_work(us(400));
+        previous = returned;
+    }
+    let m = diag.to_json();
+    let rows = m["longest_present_intervals"].as_array().unwrap();
+    assert_eq!(rows.len(), 64);
+    assert_eq!(m["present_return_interval"]["count"], 130);
+    assert_eq!(m["present_return_interval"]["max_ms"], 0.815);
+    for (n, row) in rows.iter().enumerate() {
+        let i = 130 - n;
+        assert_eq!(row["sequence"], i);
+        assert_eq!(row["gap_us"], 685 + i);
+        assert_eq!(row["acquire_us"], 200 + i);
+        assert_eq!(row["outside_frame_us"], 50);
+        assert_eq!(row["before_work_us"], 35);
+        assert_eq!(row["work_us"], 400);
+        assert_eq!(row["field_us"], 25);
+        assert_eq!(row["render_us"], 300);
+        assert_eq!(row["submit_us"], 8);
+        assert_eq!(row["present_us"], i);
+        assert_eq!(row["draws"], i);
+    }
+}
+
+#[test]
+fn a_hidden_window_or_an_unpresented_surface_breaks_the_gap_sequence() {
+    let mut diag = PlayDiag::default();
+    let start = std::time::Instant::now();
+    let frame = |d: &mut PlayDiag, ms, presented| {
+        let t = start + Duration::from_millis(ms);
+        d.render_return(t, t, t, &osu_render::FrameStats { presented, ..Default::default() });
+    };
+    frame(&mut diag, 1, true);
+    diag.skip_present();
+    frame(&mut diag, 800, true);
+    frame(&mut diag, 1000, false);
+    frame(&mut diag, 2000, true);
+    assert!(!diag.to_json().contains_key("present_return_interval"));
+    frame(&mut diag, 2002, true);
+    let m = diag.to_json();
+    assert_eq!(m["present_return_interval"]["count"], 1);
+    assert_eq!(m["longest_present_intervals"][0]["gap_us"], 2000);
+}

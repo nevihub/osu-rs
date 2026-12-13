@@ -7,6 +7,29 @@ chart script without starting a game.
 
 For Linux, use the [native gameplay runner](linux/README.md) to check Wayland or X11 with muted autoplay.
 
+## Inspect saved diagnostics on Windows, Linux or macOS
+
+Run `python3 -BI tools/bench/diag_summary.py path/to/run.json` or give it a directory of
+`run-YYYYMMDD-HHMMSS.json` files. Multiple paths are allowed. Add `--json` for quartiles and the
+individual measurements of the worst interval. This reads existing logs offline without a game or admin session.
+Exit code 2 means the input was incomplete or invalid. The report still includes valid completed plays.
+
+Each group shares the recorded build, map hash, renderer, display path, resolution, frame cap, rate and
+configuration. The configuration hash includes settings, device information and the launch scenario when present.
+Missing build or map identities keep plays separate. Check the actual start position, duration and background
+load before comparing runs, especially for older logs. Each row is a summary across plays with that measurement.
+An absent measurement has no sample. Memory peaks are in MiB. macOS physical footprint, Windows private bytes
+and Linux's private estimate have different definitions.
+
+Frame intervals measure frame starts inside the application. Present return intervals measure gaps between CPU
+returns from rendering consecutive presented frames. Only an external presentation capture can tell when the
+user saw a frame. The report counts the largest component of each of the 64 longest retained gaps per play
+(all gaps on shorter plays). The four components in microseconds are time outside the frame, swap-chain
+acquisition, other work before the frame clock sample, and work from that sample until render returns.
+The latter includes field, HUD, composition and render time. Build, upload, encode, submit and present are
+parts of rendering. These nested measurements overlap their parent. Read them on the same frame to diagnose
+a hitch. Independent p99s can come from different frames.
+
 ## Muted 1080p comparison at a 1,000 FPS cap
 
 Use a quiet Windows desktop already set to 1920×1080, the portable test copy of lazer and the
