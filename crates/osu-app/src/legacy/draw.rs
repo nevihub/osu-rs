@@ -236,7 +236,10 @@ impl Legacy {
         let img = set.frames.at(e);
         let Some(particle) = &set.particle else {
             // lazer: LegacyJudgementPieceOld.PlayAnimation
-            let look = old_look(e, multi, miss, tick_miss, seed, self.version, 1.0, false);
+            // The fixture runs the real seeded cursor/particle stream. The standalone painter
+            // also needs a stable angle across redraws when there is no retained playfield.
+            let angle = if miss { self.miss_rolls.get(&(seed as usize)).copied().unwrap_or_else(|| hash_range(seed) * 8.6) } else { 0.0 };
+            let look = old_look(e, multi, miss, tick_miss, angle, self.version, 1.0, false);
             crate::drawlog::layer("judgement");
             let c = [pos[0], pos[1] + (look.dy * f64::from(scale)) as f32];
             img.draw_k(scene, c, scale * look.k as f32, look.rot.to_radians() as f32, [1.0, 1.0, 1.0, (fade_in_alpha * look.alpha) as f32], Blend::Alpha);
@@ -275,7 +278,7 @@ impl Legacy {
         // lazer: "new judgement shows old as a temporary effect": the old piece (final scale 1.05, transforms forced),
         // additive, hidden, then FadeTo(0.5, 56, Out) from 16 ms before the result and FadeOut(300).
         let temp = if e < 40.0 { 0.5 * out_quad(progress(e + 16.0, 0.0, 56.0)) } else { 0.5 * (1.0 - progress(e, 40.0, 300.0)) };
-        let look = old_look(e, multi, false, false, seed, self.version, 1.05, true);
+        let look = old_look(e, multi, false, false, 0.0, self.version, 1.05, true);
         crate::drawlog::layer("judgement-old");
         img.draw_k(scene, pos, scale * look.k as f32, 0.0, [1.0, 1.0, 1.0, (alpha * temp) as f32], Blend::Additive);
     }
@@ -354,7 +357,7 @@ struct OldLook {
 /// lazer: LegacyJudgementPieceOld.PlayAnimation. `multi`: the picture is an animation of several frames (it plays no
 /// transforms unless `force`, which the new piece's temporary old piece does). `final_scale` is the hit scale it ends on.
 #[allow(clippy::too_many_arguments)]
-fn old_look(e: f64, multi: bool, miss: bool, tick_miss: bool, seed: u32, version: f64, final_scale: f64, force: bool) -> OldLook {
+fn old_look(e: f64, multi: bool, miss: bool, tick_miss: bool, angle: f32, version: f64, final_scale: f64, force: bool) -> OldLook {
     let fade_in = 120.0;
     let mut l = OldLook { alpha: 1.0 - progress(e, 500.0, 600.0), k: 1.0, rot: 0.0, dy: 0.0 };
     if multi && !force {
@@ -370,7 +373,7 @@ fn old_look(e: f64, multi: bool, miss: bool, tick_miss: bool, seed: u32, version
             // MoveTo(0, -5), then MoveToOffset(0, 80) over 1100 ms (In).
             l.dy = -5.0 + 80.0 * progress(e, 0.0, 1100.0).powi(2);
         }
-        let r = f64::from(hash_range(seed)) * 8.6;
+        let r = f64::from(angle);
         l.rot = if e < fade_in { r * progress(e, 0.0, fade_in) } else { r + r * progress(e, fade_in, 1100.0 - fade_in).powi(2) };
     } else {
         // 0.6 -> 1.1 (96 ms), hold 24, -> 0.9 (24), -> 0.95 -> final scale (24).

@@ -8,7 +8,7 @@
 //! alpha, always-present, blending, lifetime, edge effect, corner radius (`CircularContainer.Update` sets it), a `SpriteText`'s text and a `CircularProgress`'s arc. Everything else
 //! (structure, anchors, fonts, textures, masking, ...) is not touched by either direction: a piece that changes more than this lists
 //! must reset the rest itself. Nodes added to the subtree after the snapshot are ignored by `restore_subtree`; a node freed since
-//! is a panic. The size of a `SpriteText` and of an auto-sized container is not restored (it is computed from the content).
+//! is a panic. A `SpriteText` computes its size from its text. Auto-sized containers keep their size until the next layout.
 
 use crate::colour::{BlendingParameters, ColourInfo};
 use crate::math::*;
@@ -131,13 +131,9 @@ impl Tree {
                 n.last_update_transforms_time = p.last_update_transforms_time;
             }
             self.set_position(id, p.position);
-            // the size of a text and of an auto-sized container is computed from what is in it: it follows the text restored below
-            let computed = {
-                let n = &self.nodes[id.0 as usize];
-                n.text.is_some() || n.auto_size_axes != Axes::NONE
-            };
-            if !computed {
-                self.set_size(id, p.size);
+            // A pooled child may be outside its lifetime for many frames before it next runs layout.
+            if self.nodes[id.0 as usize].text.is_none() {
+                self.write_size(id, p.size);
             }
             self.set_scale(id, p.scale);
             self.set_shear(id, p.shear);

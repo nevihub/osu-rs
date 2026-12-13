@@ -292,7 +292,7 @@ pub fn create(tree: &mut Tree, parent: NodeId, skin: &LegacyFieldSkin, result: H
 }
 
 /// `LegacyJudgementPieceOld.PlayAnimation`, inside the sequence the caller began at the result's time.
-fn play_old(tree: &mut Tree, piece: NodeId, result: HitResult, version: Option<f32>, final_scale: f32, force_transforms: bool, animated: bool) {
+fn play_old(tree: &mut Tree, piece: NodeId, result: HitResult, version: Option<f32>, final_scale: f32, force_transforms: bool, animated: bool) -> Option<f32> {
     const FADE_IN_LENGTH: f64 = 120.0;
     const FADE_OUT_DELAY: f64 = 500.0;
     const FADE_OUT_LENGTH: f64 = 600.0;
@@ -302,7 +302,7 @@ fn play_old(tree: &mut Tree, piece: NodeId, result: HitResult, version: Option<f
 
     // legacy judgements don't play any transforms if they are an animation.... UNLESS they are the temporary displayed judgement from new piece.
     if animated && !force_transforms {
-        return;
+        return None;
     }
     let scale = |s: f32, duration: f64, easing: Easing| Op::ScaleTo { scale: v2(s, s), duration, easing };
     if is_miss(result) {
@@ -325,6 +325,7 @@ fn play_old(tree: &mut Tree, piece: NodeId, result: HitResult, version: Option<f
             let q = tree.apply_op(piece, Op::RotateTo { rotation, duration: FADE_IN_LENGTH, easing: Easing::None });
             let q = tree.seq_then(q, 0.0);
             tree.seq_append_op(q, Op::RotateTo { rotation: rotation * 2.0, duration: FADE_OUT_DELAY + FADE_OUT_LENGTH - FADE_IN_LENGTH, easing: Easing::In });
+            return Some(rotation);
         }
     } else {
         let q = tree.apply_op(piece, scale(0.6, 0.0, Easing::None));
@@ -338,10 +339,12 @@ fn play_old(tree: &mut Tree, piece: NodeId, result: HitResult, version: Option<f
         let q = tree.seq_append_op(q, scale(0.95, 0.0, Easing::None));
         tree.seq_append_op(q, scale(final_scale, FADE_IN_LENGTH * 0.2, Easing::None)); // t = 1.4
     }
+    None
 }
 
 /// `IAnimatableJudgement.PlayAnimation` of the body, inside the absolute sequence the caller began at the result's time.
-pub fn play(tree: &mut Tree, body: &mut LegacyBody, skin: &LegacyFieldSkin, result: HitResult) {
+/// Returns the miss angle drawn from the shared framework RNG for other painters of this frame.
+pub fn play(tree: &mut Tree, body: &mut LegacyBody, skin: &LegacyFieldSkin, result: HitResult) -> Option<f32> {
     let version = skin.config.version;
     // `animation?.GotoFrame(0)` (of the piece, and of the temporary old piece's own): the first frame, position 0 from now (`Seek` of a
     // loaded animation consumes the clock). A judgement that is new counts again from its animation's `LoadComplete`: see
@@ -358,7 +361,7 @@ pub fn play(tree: &mut Tree, body: &mut LegacyBody, skin: &LegacyFieldSkin, resu
             let q = tree.seq_then(q, 0.0);
             tree.seq_append_op(q, Op::FadeOut { duration: 60.0, easing: Easing::None });
         }
-        PieceStyle::Old => play_old(tree, body.piece, result, version, 1.0, false, body.animated),
+        PieceStyle::Old => return play_old(tree, body.piece, result, version, 1.0, false, body.animated),
         PieceStyle::New => {
             const FADE_IN_LENGTH: f64 = 120.0;
             const FADE_OUT_DELAY: f64 = 500.0;
@@ -374,7 +377,7 @@ pub fn play(tree: &mut Tree, body: &mut LegacyBody, skin: &LegacyFieldSkin, resu
             tree.seq_append_op(s, Op::FadeOut { duration: FADE_OUT_LENGTH, easing: Easing::None });
             // new style non-miss judgements show the original style temporarily, with additive colour
             if let Some((old, _)) = body.temporary {
-                play_old(tree, old, result, version, 1.05, true, body.animated);
+                let _ = play_old(tree, old, result, version, 1.05, true, body.animated);
                 // Hide() => this.FadeOut()
                 tree.apply_op(old, Op::FadeOut { duration: 0.0, easing: Easing::None });
                 let s = tree.delay(old, -16.0);
@@ -384,23 +387,31 @@ pub fn play(tree: &mut Tree, body: &mut LegacyBody, skin: &LegacyFieldSkin, resu
             }
             // legacy judgements don't play any transforms if they are an animation
             if body.animated {
-                return;
+                return None;
             }
             tree.apply_op(body.main, Op::ScaleTo { scale: v2(0.9, 0.9), duration: 0.0, easing: Easing::None });
             tree.apply_op(body.main, Op::ScaleTo { scale: v2(1.05, 1.05), duration: FADE_OUT_DELAY + FADE_OUT_LENGTH, easing: Easing::None });
         }
     }
+    None
 }
 
-/// `ParticleExplosion.LoadComplete` (`Restart()`), in the frame the judgement is first added to the tree: after `PrepareForUse` ran
-/// `PlayAnimation`, outside its sequence. The particles start again from the clock's time.
-pub fn load_complete(tree: &mut Tree, body: &mut LegacyBody) {
-    if std::mem::replace(&mut body.loaded, true) {
-        return;
+/// lazer: ParticleExplosion.LoadComplete runs when its parent is first present.
+/// A fractional judgement can already be partway into the fade on the first
+/// update. A judgement at exactly the clock time starts with zero alpha.
+pub fn try_load(tree: &mut Tree, body: &mut LegacyBody) -> bool {
+    if body.loaded {
+        return true;
     }
     if let Some(p) = body.particles.as_mut() {
+        tree.apply_transforms_at(body.piece, tree.time_of(body.piece), false);
+        if !tree.node(body.piece).is_present() {
+            return false;
+        }
         p.restart(tree);
     }
+    body.loaded = true;
+    true
 }
 
 /// `Animation.Update` of the body's animations: the frame for the clock's time. Call it in the pass's judgement layer update (after `load_complete`).

@@ -724,6 +724,7 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex, scope: LoadSco
 
     let palette: Vec<Color> = stack.combo_colours().iter().map(|c| colour(*c)).collect();
     Ok(Legacy {
+        miss_rolls: Default::default(),
         name: String::new(),
         load_ms: 0.0,
         uploaded: 0,

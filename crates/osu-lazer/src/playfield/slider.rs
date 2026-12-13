@@ -328,7 +328,9 @@ impl DrawableSlider {
                 NestedKind::Repeat => (repeat_container, 0.0),
                 NestedKind::Tail => (tail_container, 0.0),
             };
-            let nd = Nested::add(tree, container, i, n, slider, slider.nested_samples(i), obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, skin.snaking_in, assets, triangles, legacy.as_deref(), skin.vis, d, pool);
+            let samples = slider.nested_samples(i);
+            let length = crate::argon::samples::samples_length(skin, samples);
+            let nd = Nested::add(tree, container, i, n, slider, samples, length, obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, skin.snaking_in, assets, triangles, legacy.as_deref(), skin.vis, d, pool);
             // `Position = HitObject.Position - DrawableSlider.HitObject.Position` (ticks)
             if n.kind == NestedKind::Tick {
                 tree.set_position(nd.root, v2(n.position.x - obj.position.x, n.position.y - obj.position.y));
@@ -709,14 +711,15 @@ impl DrawableSlider {
                 a.update(tree, now);
             }
         }
-        self.tail.load_complete(tree);
-        for r in &mut self.repeats {
-            r.load_complete(tree);
+        let returning = tree.time_of(self.root) >= tree.node(self.root).lifetime_end;
+        for n in std::iter::once(&mut self.tail).chain(&mut self.repeats).chain(&mut self.ticks) {
+            if returning {
+                n.prepare_return(tree);
+            } else {
+                n.load_complete(tree);
+            }
         }
-        for t in &mut self.ticks {
-            t.load_complete(tree);
-        }
-        if self.legacy.is_some() {
+        if !returning && self.legacy.is_some() {
             let now = tree.time_of(self.root);
             for r in &mut self.repeats {
                 r.update_legacy_arrow_early(tree, now);

@@ -1,8 +1,8 @@
 # osu-rs port checklist
 
-**Checklist totals** include 267 in-scope rows and 31 out-of-scope rows. Of the in-scope rows, 239 are PROVEN, 28 PORTED, 0 PARTIAL and 0 MISSING.
+**Checklist totals** include 267 in-scope rows and 31 out-of-scope rows. Of the in-scope rows, 240 are PROVEN, 27 PORTED, 0 PARTIAL and 0 MISSING.
 
-**PROVEN share of in-scope rows** is 89.5% (239 of 267). Run `python -I tools/checklist_count.py` to recount.
+**PROVEN share of in-scope rows** is 89.9% (240 of 267). Run `python -I tools/checklist_count.py` to recount.
 
 **How this list was made:** read-only pass on 2026-12-07 over `docs/LAZER-PORT.md` (scope), `docs/LAZER-INDEX.md` (lazer file to port, from `// lazer:` marks), the golden folders in `reference/golden` (paths checked on disk), the test files in `crates/*/tests` (each one's golden path read by grep), `// shortcut:` notes in `crates/osu-lazer/src` and `crates/osu-app/src`, and lazer's source under `reference/upstream/osu`. Rows name what a player sees. A row is PROVEN only when a test file reads a golden in `reference/golden` (an oracle answer file: lazer's own code run by `tools/lazer-oracle` and saved as JSON or a picture) and compares our output with it for the thing the row names; tests that skip when a golden or `.assets/lazer` is missing were not run in this pass, so PROVEN means "the test exists and reads an oracle golden on disk", not "passed today". First made 2026-12-07 by a read-only pass and spot-checked by the orchestrator; keep it current with each merge (move a row to PROVEN when its oracle test lands). Limits: some rows group several lazer classes.
 
@@ -106,7 +106,7 @@ Status meanings: PROVEN = a test compares our output with an oracle golden for t
 | Mod: Traceable | OUT | Fun mod, out of scope for a practice client |
 | Mod: Flashlight | PROVEN | `mods_playfield.rs` compares lazer's player in and out of a break, including combo size, slider dim and position. `flashlight_oracle.rs` compares 37 scripted updates from `ui/flashlight` and grouped autoplay passes against 17 `ui/break-fl` samples. |
 | Mod: Blinds | PROVEN | `osu-app/tests/it/lazer_blinds.rs` runs autoplay and the real judge against the four `ModBlindsPanel` edges at 7 snapshots of `ui/mods-bl` and 27 of `ui/break-bl`. The score multiplier of 1.24, including with Hidden, is checked by `mods-proof/stacks.BL.*` and `stacks.HD+BL.*`. |
-| Mod: Classic | PORTED | `classic_skin_compare.rs` (`ui/mods-cl-classic/linear.json`) Demoted 2026-12-11: the strict compare test is `#[ignore]`d until the listed Miss-judgement RNG difference is fixed; the passing test allows exactly that difference. To prove: an oracle golden compare of the named behaviour with no such exclusion. |
+| Mod: Classic | PROVEN | `legacy_playfield::classic_mod_mixed_play_matches_lazer` checks the full object and layer trees of all 26 `ui/mods-cl-classic/linear.json` snapshots (7,474 nodes). `classic_skin_compare::classic_skin_cl_compare_matches_lazer` also compares the flat painter and played samples against the mixed replay with `gameplay_diff.py --strict`, including the seeded Miss rotation, without exceptions. |
 | Mod: Autoplay | PROVEN | `appfix.rs` (`*.NM.autoplay.json`) |
 | Mod: Relax | PROVEN | `golden_judge.rs` against `*.RX.{auto,aim,sliders,spinners,mixed}` and `HR+RX` (4 maps); pp by `pp-mods` |
 | Mod: Autopilot | PROVEN | `golden_judge.rs` against `*.AP.{auto,timing,notelock,mixed}` and `AP+HR`; pp by `pp-mods` |

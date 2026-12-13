@@ -251,7 +251,7 @@ impl CursorParticles {
             tree.set_type_name(node, "LegacyCursorParticleSpewer");
             tree.set_anchor(node, osu_ui::Anchor::CENTRE);
             tree.set_origin(node, osu_ui::Anchor::CENTRE);
-            tree.set_size(node, v2(texture.display_width(), texture.display_height()));
+            tree.set_texture(node, Some(texture.clone()));
             tree.set_colour(node, ColourInfo::from_color4(colour));
             tree.set_blending(node, osu_ui::BlendingParameters::ADDITIVE);
             tree.set_alpha(node, 0.0);

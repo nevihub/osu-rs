@@ -67,10 +67,7 @@ impl AudioEngine {
             return Err(AudioError::SampleBankFull);
         }
         if !ctrl.has_room(0) {
-            self.shared
-                .stats
-                .dropped_commands
-                .fetch_add(1, Ordering::Relaxed);
+            self.shared.stats.dropped_commands.fetch_add(1, Ordering::Relaxed);
             return Err(AudioError::CommandQueueFull);
         }
         let raw = ctrl.sample_generation.checked_mul(SAMPLE_SLOTS as u32)
@@ -90,6 +87,13 @@ impl AudioEngine {
     pub fn sample_duration_ms(bytes: Vec<u8>) -> Result<f64, AudioError> {
         let d = decode_sample_bytes(bytes, AudioConfig::default().gapless)?;
         Ok(d.samples.len() as f64 / 2.0 * 1000.0 / f64::from(d.sample_rate.max(1)))
+    }
+
+    /// The original file's duration for hit object lifetimes. Control thread only.
+    pub fn loaded_sample_duration_ms(&self, id: SampleId) -> Option<f64> {
+        let ctrl = self.lock();
+        let (current, s) = ctrl.sources.get(id.slot())?;
+        (*current == id).then(|| s.samples.len() as f64 * 500.0 / f64::from(s.rate.max(1)))
     }
 
     /// Triggers a previously loaded hit-sound sample at `volume` (`0.0..=1.0+`), centred.

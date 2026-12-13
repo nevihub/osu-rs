@@ -241,6 +241,185 @@ pub struct Capture {
     pub only: Option<Vec<String>>,
 }
 
+/// The headless fixtures ship PCM WAVs. Use their frame counts in place of the live
+/// audio engine's sample bank for PausableSkinnableSound.Length.
+fn pcm_duration(bytes: &[u8]) -> Option<f64> {
+    if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let mut chunks = bytes.get(12..)?;
+    let mut format = None;
+    while chunks.len() >= 8 {
+        let len = u32::from_le_bytes(chunks[4..8].try_into().ok()?) as usize;
+        let data = chunks.get(8..8 + len)?;
+        match &chunks[..4] {
+            b"fmt " if data.get(..2)? == [1, 0] => {
+                let rate = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?);
+                let align = u16::from_le_bytes(data.get(12..14)?.try_into().ok()?);
+                format = Some((rate, align));
+            }
+            b"data" => {
+                let (rate, align) = format?;
+                let frames = len.checked_div(usize::from(align))?;
+                return (rate != 0).then(|| frames as f64 / f64::from(rate) * 1000.0);
+            }
+            _ => {}
+        }
+        chunks = chunks.get(8 + len + (len & 1)..)?;
+    }
+    None
+}
+
+fn fixture_sample_lengths(skin: &ArgonSkin, dirs: &[PathBuf], map: &osu_core::PlayableBeatmap) -> crate::argon::SampleLengths {
+    let resources = assets();
+    let mut lengths = crate::argon::SampleLengths::new();
+    for o in &map.objects {
+        let osu_core::HitObjectKind::Slider(sl) = &o.kind else { continue };
+        for k in 0..sl.nested.len() {
+            if sl.nested[k].kind == osu_core::NestedKind::Head {
+                continue;
+            }
+            for sample in sl.nested_samples(k) {
+                lengths.entry(sample.clone()).or_insert_with(|| {
+                    if skin.kind != SkinKind::Legacy {
+                        let name = crate::argon::samples::sample_name_for(Some(skin), sample).replace('/', ".");
+                        let wav = resources.join(format!("Samples.{name}.wav"));
+                        return std::fs::read(wav).ok().and_then(|b| pcm_duration(&b)).unwrap_or(0.0);
+                    }
+                    dirs.iter().find_map(|dir| sample.lookup_names().find_map(|lookup| {
+                        let name = lookup.to_string();
+                        let file = format!("{}.wav", name.rsplit('/').next()?);
+                        pcm_duration(&std::fs::read(dir.join(file)).ok()?)
+                    })).unwrap_or(0.0)
+                });
+            }
+        }
+    }
+    lengths
+}
+
+fn stage(map: &str, playable: &Arc<osu_core::PlayableBeatmap>, [width, height]: [u32; 2], kind: SkinKind, codes: &str, cfg: &PlaySettings) -> (Tree, Playfield, BreakTracker) {
+    let first = &playable.objects[0];
+    let root = root();
+    let visibility = crate::argon::visibility::VisibilityMods { hidden: codes.contains("HD"), only_fade_approach_circles: false, traceable: codes.contains("TC"), increase_first_object_visibility: cfg.first_object_vis, target_practice: codes.contains("TP") };
+    let mut tree = Tree::new();
+    tree.set_fonts(fonts());
+    let mut textures = TextureStore::new(assets(), "resources", 2.0);
+    let approach = textures.get("Gameplay/osu/approachcircle").expect("approach circle texture in .assets/lazer");
+    let mut dirs = Vec::new();
+    let skin = match kind {
+        SkinKind::Argon => ArgonSkin::new(approach).with_spinner_glow(textures.get("Gameplay/osu/spinner-glow").expect("spinner-glow texture in .assets/lazer")),
+        SkinKind::Triangles => {
+            let disc = textures.get("Gameplay/osu/disc").expect("disc texture in .assets/lazer");
+            let ring_glow = textures.get("Gameplay/osu/ring-glow").expect("ring-glow texture in .assets/lazer");
+            let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
+            let asterisk = crate::triangles::load_asterisk(&fa).expect("asterisk glyph");
+            ArgonSkin::triangles(approach, TrianglesTextures { disc, ring_glow, asterisk, pools: Default::default() })
+        }
+        SkinKind::Legacy => {
+            // lazer's DefaultLegacySkin ("classic"): the pictures are the skin's files in `.assets/lazer-classic`
+            // (`set_user_skin_dir`: a user skin of image files in front of it, as the oracle's `--skin-folder`)
+            dirs.extend(USER_SKIN_DIR.with(|d| d.borrow().clone()));
+            // The oracle appends [oracle-skin] to the imported skin's name.
+            // LegacyFieldSkin records the classic store for its fallback textures.
+            let user_name = dirs.first().and_then(|d| std::fs::read_to_string(d.join("skin.ini")).ok()).and_then(|ini| {
+                ini.lines().find_map(|l| l.strip_prefix("Name:").map(|n| n.trim().to_string()))
+            });
+            let label = user_name.map_or_else(|| "skin:osu! \"classic\" (2013)".to_string(), |n| format!("skin:{n} [oracle-skin]"));
+            dirs.push(root.join(".assets/lazer-classic"));
+            let folder = crate::hud::legacy::FolderSkinStack::new(&dirs);
+            let legacy = crate::legacy::LegacyFieldSkin::load(&mut tree, &folder, &label).expect("the classic skin's pictures");
+            ArgonSkin::legacy(approach, Arc::new(legacy))
+        }
+    };
+    let mut skin = skin;
+    skin.sample_lengths = Some(Arc::new(fixture_sample_lengths(&skin, &dirs, playable)));
+    skin.hit_lighting = cfg.hit_lighting;
+    skin.hit_animations = cfg.hit_animations;
+    skin.snaking_in = cfg.snaking_in;
+    skin.snaking_out = cfg.snaking_out;
+    skin.combo_colour_normalisation = cfg.combo_norm;
+    let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
+    let pf_assets = PlayfieldAssets::load(&mut textures, &fa).expect("playfield assets");
+
+    // shortcut: lazer's other drawables draw from the framework `RNG` before the first judgement (the player's load, the cursor smoke
+    // and whatever else is not ported); the numbers are fitted per map to the oracle's ring explosions (PROVEN by the explosions'
+    // directions: linear 14, repeat_sliders 10, spinner_heavy 14). Upgrade when those drawables are ported and draw for themselves.
+    crate::rng::reseed(crate::rng::ORACLE_SEED);
+    // (the Triangles skin's pieces draw from seeded generators, and its judgements from none)
+    let predraws = match (kind, map) {
+        (SkinKind::Triangles, _) => 0,
+        // PROVEN (`ORACLE_RNG_LOG` of the old-style spinner run): the file skin's smoke trail takes ten draws when its `SmokeSegment`s are
+        // built at load (`OsuLegacySkinTransformer.GetDrawableComponent`); the skip overlay's triangles take four more after the cursor's first
+        // particle (`pass`)
+        (SkinKind::Legacy, _) => 10,
+        (_, "linear" | "spinner_heavy") => 14,
+        (_, "repeat_sliders") => 10,
+        _ => 10,
+    };
+    for _ in 0..predraws {
+        crate::rng::next_single();
+    }
+    let tree_root = tree.root();
+    tree.set_size(tree_root, v2(width as f32, height as f32));
+    // lazer's gameplay clock starts at `Math.Min(0, GameplayStartTime)` and the player's drawables load there (the legacy cursor's spin
+    // starts at its `LoadComplete`; PROVEN: oracle repeat_sliders, whose rotation is 0 at -1968 ms)
+    tree.set_clock_time(ClockId(0), gameplay_start_time(Some((first.start_time, first.time_preempt))).min(0.0));
+    let mut playfield = Playfield::new(&mut tree, tree_root, ClockId(0), Arc::clone(playable), skin, pf_assets, 0);
+    playfield.set_visibility(visibility);
+    playfield.display_judgements = cfg.display_judgements;
+    playfield.set_show_cursor_trail(&mut tree, cfg.cursor_trail);
+    playfield.set_show_cursor_ripples(cfg.cursor_ripples);
+    // `OsuCursor.CalculateCursorScale` (the app sets it each frame from the settings; lazer applies it at load)
+    let cursor_scale = Playfield::cursor_scale_for(cfg.cursor_size, cfg.auto_cursor_size, playable.difficulty.cs);
+    if cursor_scale != 1.0 {
+        playfield.set_cursor_scale(&mut tree, cursor_scale);
+    }
+    let breaks = BreakTracker::new(gameplay_start_time(Some((first.start_time, first.time_preempt))), playable.breaks.iter().map(|b| (b.start_time, b.end_time)));
+    (tree, playfield, breaks)
+}
+
+fn load_skip_overlay() {
+    // lazer: `TrianglesV2.LoadComplete` of the skip overlay's button: `addTriangles` draws four numbers for its first triangle, right after the
+    // cursor's first particle (the break spewer spawns it in the first update; PROVEN: the oracle's draws 10 to 13, then 14 to 17)
+    for _ in 0..4 {
+        crate::rng::next_single();
+    }
+}
+
+/// The flat fixture painter has no drawable tree to advance the framework RNG.
+/// Run the classic skin's effects on the same input passes and judgements. Only
+/// the raw random angles cross over. The painter evaluates its own transforms.
+pub struct ClassicEffects {
+    tree: Tree,
+    field: Playfield,
+    breaks: BreakTracker,
+    first: bool,
+}
+
+impl ClassicEffects {
+    pub fn new(map: &Arc<osu_core::PlayableBeatmap>, size: [u32; 2]) -> Self {
+        let (tree, mut field, breaks) = stage("", map, size, SkinKind::Legacy, "", &PlaySettings::default());
+        field.judgements.miss_rolls = Some(Vec::new());
+        Self { tree, field, breaks, first: true }
+    }
+
+    pub fn pass(&mut self, input: &osu_judge::ReplayFrame, judge: &Judge, raised: &[Judgement]) {
+        self.field.set_clock(&mut self.tree, input.time);
+        self.field.set_break_time(self.breaks.update(input.time, judge.all_judged()));
+        self.field.set_input_events(&mut self.tree, input.x, input.y, input.left, input.right, CURSOR_EVENTS_PER_PASS);
+        self.field.begin_frame(&mut self.tree, judge, raised);
+        if std::mem::take(&mut self.first) {
+            load_skip_overlay();
+        }
+    }
+
+    pub fn finish_frame(&mut self) -> impl Iterator<Item = (usize, f32)> + '_ {
+        self.field.finish_frame(&mut self.tree);
+        self.field.judgements.miss_rolls.as_mut().expect("recording angles").drain(..)
+    }
+}
+
 impl Capture {
     /// `map`: the name of `reference/maps/<map>.osu` and `reference/golden/<map>.NM.autoplay.json`.
     pub fn new(map: &str, width: u32, height: u32) -> Capture {
@@ -279,11 +458,9 @@ impl Capture {
     /// `from_parts` with gameplay settings.
     #[allow(clippy::too_many_arguments)]
     pub fn from_parts_with(map: &str, map_bytes: &[u8], frames: Vec<osu_judge::ReplayFrame>, width: u32, height: u32, kind: SkinKind, codes: &str, cfg: &PlaySettings) -> Capture {
-        let root = root();
         // (osu-core knows the difficulty and rate mods; the others change what is drawn only)
         let core_codes: Vec<&str> = codes.split('+').filter(|c| matches!(c.split(':').next(), Some("HR" | "EZ" | "DT" | "HT" | "HD")) || c.starts_with("CL") || c.starts_with("TP")).collect();
         let mods = Mods::from_codes(&core_codes.join("+")).expect("mod codes");
-        let visibility = crate::argon::visibility::VisibilityMods { hidden: codes.contains("HD"), only_fade_approach_circles: false, traceable: codes.contains("TC"), increase_first_object_visibility: cfg.first_object_vis, target_practice: codes.contains("TP") };
         let playable = Arc::new(load_playable(map_bytes, &mods).expect("map"));
         let judge = Judge::new(Arc::clone(&playable));
         let first = &playable.objects[0];
@@ -292,77 +469,8 @@ impl Capture {
         // reaches 0). At rate 1 this is the sequence the NM captures were taken with, unchanged.
         let driver = ReplayPasses::new_with_rate(&frames, first.start_time, first.time_preempt, STEP_MS, playable.mods.rate);
 
-        let mut tree = Tree::new();
-        tree.set_fonts(fonts());
-        let mut textures = TextureStore::new(assets(), "resources", 2.0);
-        let approach = textures.get("Gameplay/osu/approachcircle").expect("approach circle texture in .assets/lazer");
-        let skin = match kind {
-            SkinKind::Argon => ArgonSkin::new(approach).with_spinner_glow(textures.get("Gameplay/osu/spinner-glow").expect("spinner-glow texture in .assets/lazer")),
-            SkinKind::Triangles => {
-                let disc = textures.get("Gameplay/osu/disc").expect("disc texture in .assets/lazer");
-                let ring_glow = textures.get("Gameplay/osu/ring-glow").expect("ring-glow texture in .assets/lazer");
-                let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
-                let asterisk = crate::triangles::load_asterisk(&fa).expect("asterisk glyph");
-                ArgonSkin::triangles(approach, TrianglesTextures { disc, ring_glow, asterisk, pools: Default::default() })
-            }
-            SkinKind::Legacy => {
-                // lazer's DefaultLegacySkin ("classic"): the pictures are the skin's files in `.assets/lazer-classic`
-                // (`set_user_skin_dir`: a user skin of image files in front of it, as the oracle's `--skin-folder`)
-                let mut dirs: Vec<std::path::PathBuf> = USER_SKIN_DIR.with(|d| d.borrow().clone()).into_iter().collect();
-                // The oracle appends [oracle-skin] to the imported skin's name.
-                // LegacyFieldSkin records the classic store for its fallback textures.
-                let user_name = dirs.first().and_then(|d| std::fs::read_to_string(d.join("skin.ini")).ok()).and_then(|ini| {
-                    ini.lines().find_map(|l| l.strip_prefix("Name:").map(|n| n.trim().to_string()))
-                });
-                let label = user_name.map_or_else(|| "skin:osu! \"classic\" (2013)".to_string(), |n| format!("skin:{n} [oracle-skin]"));
-                dirs.push(root.join(".assets/lazer-classic"));
-                let folder = crate::hud::legacy::FolderSkinStack::new(&dirs);
-                let legacy = crate::legacy::LegacyFieldSkin::load(&mut tree, &folder, &label).expect("the classic skin's pictures");
-                ArgonSkin::legacy(approach, Arc::new(legacy))
-            }
-        };
-        let mut skin = skin;
-        skin.hit_lighting = cfg.hit_lighting;
-        skin.hit_animations = cfg.hit_animations;
-        skin.snaking_in = cfg.snaking_in;
-        skin.snaking_out = cfg.snaking_out;
-        skin.combo_colour_normalisation = cfg.combo_norm;
-        let fa = root.join("reference/upstream/osu-framework/osu.Framework/Resources/Fonts/FontAwesome5");
-        let pf_assets = PlayfieldAssets::load(&mut textures, &fa).expect("playfield assets");
-
-        // shortcut: lazer's other drawables draw from the framework `RNG` before the first judgement (the player's load, the cursor smoke
-        // and whatever else is not ported); the numbers are fitted per map to the oracle's ring explosions (PROVEN by the explosions'
-        // directions: linear 14, repeat_sliders 10, spinner_heavy 14). Upgrade when those drawables are ported and draw for themselves.
-        crate::rng::reseed(crate::rng::ORACLE_SEED);
-        // (the Triangles skin's pieces draw from seeded generators, and its judgements from none)
-        let predraws = match (kind, map) {
-            (SkinKind::Triangles, _) => 0,
-            // PROVEN (`ORACLE_RNG_LOG` of the old-style spinner run): the file skin's smoke trail takes ten draws when its `SmokeSegment`s are
-            // built at load (`OsuLegacySkinTransformer.GetDrawableComponent`); the skip overlay's triangles take four more after the cursor's first
-            // particle (`pass`)
-            (SkinKind::Legacy, _) => 10,
-            (_, "linear" | "spinner_heavy") => 14,
-            (_, "repeat_sliders") => 10,
-            _ => 10,
-        };
-        for _ in 0..predraws {
-            crate::rng::next_single();
-        }
+        let (mut tree, playfield, breaks) = stage(map, &playable, [width, height], kind, codes, cfg);
         let tree_root = tree.root();
-        tree.set_size(tree_root, v2(width as f32, height as f32));
-        // lazer's gameplay clock starts at `Math.Min(0, GameplayStartTime)` and the player's drawables load there (the legacy cursor's spin
-        // starts at its `LoadComplete`; PROVEN: oracle repeat_sliders, whose rotation is 0 at -1968 ms)
-        tree.set_clock_time(ClockId(0), gameplay_start_time(Some((first.start_time, first.time_preempt))).min(0.0));
-        let mut playfield = Playfield::new(&mut tree, tree_root, ClockId(0), Arc::clone(&playable), skin, pf_assets, 0);
-        playfield.set_visibility(visibility);
-        playfield.display_judgements = cfg.display_judgements;
-        playfield.set_show_cursor_trail(&mut tree, cfg.cursor_trail);
-        playfield.set_show_cursor_ripples(cfg.cursor_ripples);
-        // `OsuCursor.CalculateCursorScale` (the app sets it each frame from the settings; lazer applies it at load)
-        let cursor_scale = Playfield::cursor_scale_for(cfg.cursor_size, cfg.auto_cursor_size, playable.difficulty.cs);
-        if cursor_scale != 1.0 {
-            playfield.set_cursor_scale(&mut tree, cursor_scale);
-        }
         // DrawableRuleset: the flashlight is an overlay above the ruleset; the cursor draws above it (a proxy, as the golden's pixels show)
         let flashlight_node = codes.contains("FL").then(|| {
             let node = crate::playfield::flashlight::add_node(&mut tree, tree_root);
@@ -371,7 +479,6 @@ impl Capture {
             node
         });
         let flashlight = codes.contains("FL").then(|| crate::playfield::flashlight::Flashlight::new(crate::playfield::flashlight::FlashlightSettings::default()));
-        let breaks = BreakTracker::new(gameplay_start_time(Some((first.start_time, first.time_preempt))), playable.breaks.iter().map(|b| (b.start_time, b.end_time)));
         Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, legacy_draws: matches!(kind, SkinKind::Legacy), frame_done: true, flashlight, flashlight_node, shaders: QuadShaders::default(), breaks, window: [width as f32, height as f32], live: Vec::new(), stale: HashMap::new(), only: None }
     }
 
@@ -407,11 +514,7 @@ impl Capture {
             }
         }
         if self.passes == 0 && self.legacy_draws {
-            // lazer: `TrianglesV2.LoadComplete` of the skip overlay's button: `addTriangles` draws four numbers for its first triangle, right after the
-            // cursor's first particle (the break spewer spawns it in the first update; PROVEN: the oracle's draws 10 to 13, then 14 to 17)
-            for _ in 0..4 {
-                crate::rng::next_single();
-            }
+            load_skip_overlay();
         }
         self.passes += 1;
         self.frame_done = self.passes == 1 || pass.time == pass.reference;

@@ -829,6 +829,8 @@ fn clearing_and_reusing_a_sample_slot_cuts_voices_loops_and_queued_hits() {
     engine.clear_samples_from(0).unwrap();
     let replacement = engine.load_sample(const_wav(48_000, 4_800, 0.25)).unwrap();
     assert_eq!(replacement.slot(), old.slot());
+    assert_eq!(engine.loaded_sample_duration_ms(old), None);
+    assert_eq!(engine.loaded_sample_duration_ms(replacement), Some(100.0));
     assert!(render(&mut dev, 480).iter().all(|&v| v == 0.0));
     assert_eq!(engine.stats().active_voices, 0);
     assert_eq!(engine.stats().active_loops, 0);

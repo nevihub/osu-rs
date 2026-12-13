@@ -142,6 +142,8 @@ pub struct CursorSet {
 
 /// The loaded legacy skin.
 pub struct Legacy {
+    /// Per-object rotations from the shared replay effects clock, only in headless fixtures.
+    pub(crate) miss_rolls: std::collections::HashMap<usize, f32>,
     pub name: String,
     /// Time taken to open the skin and upload its images, in ms.
     pub load_ms: f64,

@@ -297,7 +297,9 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
         }
     } else if matches!(n.kind, Kind::Box | Kind::Sprite | Kind::CircularProgress) && n.sprite.as_deref().is_some_and(|sp| sp.icon) {
         // a SpriteIcon is not a Sprite: the oracle writes no texture
-    } else if matches!(n.kind, Kind::Box | Kind::Sprite | Kind::CircularProgress) {
+    } else if matches!(n.kind, Kind::Box | Kind::Sprite | Kind::CircularProgress)
+        || (n.kind == Kind::Quads && n.sprite.is_some())
+    {
         let default_state = SpriteState::default();
         let sp = n.sprite.as_deref().unwrap_or(&default_state);
         match (&sp.texture, n.kind) {

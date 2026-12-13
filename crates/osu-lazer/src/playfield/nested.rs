@@ -133,6 +133,7 @@ impl Nested {
         n: &SliderNested,
         slider: &Slider,
         samples: &[HitSample],
+        sample_length: f64,
         combo_index: i32,
         index_in_combo: i32,
         scale: f32,
@@ -162,6 +163,9 @@ impl Nested {
         // lazer: DrawableHitObject.UpdateSubTreeMasking => false
         tree.set_skip_masking(root, true);
         tree.set_remove_completed_transforms(root, false);
+        // lazer: PoolableDrawableWithLifetime.RemoveWhenNotAlive. A nested drawable stays attached
+        // (with its last frame's properties) until the whole slider returns to the pool.
+        tree.set_remove_when_not_alive(root, false);
         // DrawableHitObject.Update loads the samples the first time it runs (`samplesLoaded`), see `load_complete`
         let sound = add_sound_chain(tree, root);
         let holder = sample_holder(tree, sound);
@@ -201,7 +205,7 @@ impl Nested {
             abs_time: None,
             arrow_rotation: 0.0,
             has_rotation: false,
-            timing: Timing { start_time: n.start_time, time_preempt: n.time_preempt, empty_windows: false, sample_length: 0.0 },
+            timing: Timing { start_time: n.start_time, time_preempt: n.time_preempt, empty_windows: false, sample_length },
             animation_start: n.start_time - n.time_preempt,
             pending_load: false,
             loaded: false,
@@ -412,11 +416,21 @@ impl Nested {
         }
     }
 
-    /// `LegacyReverseArrow.Update`, which runs in the tree's update (before the auto size of the arrow reads the sprite's scale): for a repeat
-    /// that is alive and not judged (a judged one animates after the judgement of its pass, see `apply_result`).
+    /// lazer: LegacyReverseArrow.Update precedes auto size even while a hit arrow expands.
     pub fn update_legacy_arrow_early(&mut self, tree: &mut Tree, now: f64) {
-        if self.legacy_arrow.is_some() && !self.is_hit() && tree.node(self.root).is_alive {
+        let n = tree.node(self.root);
+        if self.legacy_arrow.is_some() && n.is_present() && now >= n.lifetime_start && now < n.lifetime_end {
             self.update_legacy_arrow(tree, now);
+        }
+    }
+
+    /// lazer: DrawableHitObject.clearExistingStateTransforms on reuse rewinds the
+    /// fades and scale transforms. Properties written by Update (arrow scale,
+    /// rotation) survive. Do the rewind before the slider releases its subtree.
+    pub fn prepare_return(&mut self, tree: &mut Tree) {
+        if self.loaded {
+            tree.apply_transforms_at(self.root, f64::MIN, true);
+            self.final_state = Some(tree.snapshot_subtree_skipping(self.root, Some(self.holder)));
         }
     }
 
@@ -425,12 +439,6 @@ impl Nested {
     /// ran when the tail came alive, not when the slider was created). Called before the tree's update of the pass.
     pub fn load_complete(&mut self, tree: &mut Tree) {
         let now = tree.time_of(self.root);
-        let n = tree.node(self.root);
-        // What the pool keeps of this drawable: its values once it is done (its lifetime ended in this pass's update, before the slider's
-        // own end frees the tree), taken here because the tree frees the nodes in that update.
-        if self.final_state.is_none() && n.ever_alive && now >= n.lifetime_end {
-            self.final_state = Some(tree.snapshot_subtree_skipping(self.root, Some(self.holder)));
-        }
         if !self.pending_load && self.samples_loaded {
             return;
         }
@@ -513,7 +521,9 @@ impl Nested {
     pub fn update_snaking_position(&mut self, tree: &mut Tree, start: osu_core::Vec2, end: osu_core::Vec2, curve: &[osu_ui::Vec2], now: f64, elapsed: f64) {
         assert!(self.kind == NestedKind::Repeat);
         if self.is_hit() {
-            self.update_arrow(tree, now);
+            if self.legacy_arrow.is_none() && now < tree.node(self.root).lifetime_end {
+                self.update_arrow(tree, now);
+            }
             return;
         }
         let is_repeat_at_end = self.nested.span_index % 2 == 0;

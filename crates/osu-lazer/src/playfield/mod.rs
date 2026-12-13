@@ -612,7 +612,7 @@ impl Playfield {
             (_, _) => (o.stacked_position(), o.end_time + j.time_offset),
         };
         let accent = self.skin.accent(o.combo_index, o.combo_index_with_offsets);
-        let judged = Judged { result: j.result, time, position, scale: o.scale, accent, triangles: self.skin.is_triangles(), legacy: self.skin.legacy.clone(), hit_lighting: self.skin.hit_lighting };
+        let judged = Judged { index: j.index, result: j.result, time, position, scale: o.scale, accent, triangles: self.skin.is_triangles(), legacy: self.skin.legacy.clone(), hit_lighting: self.skin.hit_lighting };
         self.queued.push(judged);
     }
 

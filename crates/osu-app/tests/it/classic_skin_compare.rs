@@ -14,17 +14,16 @@
 //!
 //! Ours: `osu-app --fixture` at the gameplay times of the golden's snapshots, then `tools/ui-compare/gameplay_diff.py --strict`: every drawn
 //! piece (position, size, angle, alpha, tint), slider body, and sample against lazer's, with the tolerances `STRICT` in that script (float
-//! rounding only). `tools/ui-compare/classic_cl_known.json` lists the differences that are not fixed yet, each with its cause;
-//! [`classic_skin_cl_compare_has_only_the_known_differences`] passes while exactly those remain (a new one, or a listed one that went away, fails),
-//! and [`classic_skin_cl_compare_matches_lazer`] (ignored) fails until the list is empty: `cargo test ... -- --ignored classic_skin_cl_compare_matches`.
+//! rounding only). The legacy painter takes its random angles from the retained playfield's seeded effects,
+//! then evaluates its own judgement transforms. No expected positions or angles are read by the Rust side.
 //!
-//! Needs python with numpy, a GPU adapter, `.assets/lazer-classic` and the golden; a test without them fails (`OSU_RS_ALLOW_SKIP=1` skips).
+//! Needs Python, a GPU adapter, the extracted skins and the golden (`OSU_RS_ALLOW_SKIP=1` permits missing inputs).
 
 use crate::common::{missing, python, root};
 
 
 /// Runs our side and the strict compare; returns the compare's exit code and its output.
-fn compare(fail_on_known: bool) -> Option<(i32, String)> {
+fn compare() -> Option<(i32, String)> {
     let root = root();
     let golden = root.join("reference/golden/ui/mods-cl-classic/linear.json");
     let frames = root.join("reference/golden/linear.CL.mixed.frames.json");
@@ -61,11 +60,7 @@ fn compare(fail_on_known: bool) -> Option<(i32, String)> {
     let mut cmd = py.command();
     cmd.current_dir(&root)
         .arg(root.join("tools/ui-compare/gameplay_diff.py"))
-        .args([golden.to_str().unwrap(), out.path().join("ours.json").to_str().unwrap(), "--no-png", "--strict", "--known"])
-        .arg(root.join("tools/ui-compare/classic_cl_known.json"));
-    if fail_on_known {
-        cmd.arg("--fail-on-known");
-    }
+        .args([golden.to_str().unwrap(), out.path().join("ours.json").to_str().unwrap(), "--no-png", "--strict"]);
     let r = cmd.output().expect("run gameplay_diff.py");
     let text = format!("{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
     Some((r.status.code().unwrap_or(-1), text))
@@ -77,18 +72,9 @@ fn tail(text: &str) -> String {
 }
 
 #[test]
-fn classic_skin_cl_compare_has_only_the_known_differences() {
-    let Some((code, text)) = compare(false) else { return };
+fn classic_skin_cl_compare_matches_lazer() {
+    let Some((code, text)) = compare() else { return };
     let summary = tail(&text);
     eprintln!("{summary}");
-    assert_eq!(code, 0, "the classic-skin Classic play differs from lazer's beyond the known list (exit {code}; 1 new difference, 3 a listed one went away):\n{summary}");
-}
-
-/// Fails (on purpose) while `tools/ui-compare/classic_cl_known.json` lists a difference: the Rust code is what has to change, not the tolerances.
-#[test]
-#[ignore = "fails until every difference in tools/ui-compare/classic_cl_known.json is fixed"]
-fn classic_skin_cl_compare_matches_lazer() {
-    let Some((code, text)) = compare(true) else { return };
-    let summary = tail(&text);
     assert_eq!(code, 0, "the classic-skin Classic play differs from lazer's (exit {code}):\n{summary}");
 }

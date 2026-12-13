@@ -236,7 +236,7 @@ impl LazerField {
     }
 
     /// The skin the next playfield is built with (Argon until set). Triangles needs its pictures: without them it stays Argon.
-    /// The lengths of the spinner sample files this play's skin answers with (see `sounds::spinner_sample_lengths`).
+    /// Decoded lengths for this play's slider parts and spinner ticks.
     pub fn set_sample_lengths(&mut self, lengths: Option<Arc<osu_lazer::argon::SampleLengths>>) {
         self.sample_lengths = lengths;
     }

@@ -1308,11 +1308,12 @@ impl Tree {
 
     pub(crate) fn sprite_mut(&mut self, id: NodeId) -> &mut SpriteState {
         let n = &mut self.nodes[id.0 as usize];
-        assert!(matches!(n.kind, Kind::Sprite | Kind::Box), "not a Sprite");
+        assert!(matches!(n.kind, Kind::Sprite | Kind::Box | Kind::Quads), "not a Sprite");
         n.sprite.get_or_insert_with(Default::default)
     }
 
     /// `Sprite.Texture = ...`: also sets `FillAspectRatio`, and the size when it is still zero.
+    /// A Sprite with a custom draw node (`Kind::Quads`) still owns its source texture.
     pub fn set_texture(&mut self, id: NodeId, texture: Option<Texture>) {
         let sp = self.sprite_mut(id);
         if sp.texture == texture {

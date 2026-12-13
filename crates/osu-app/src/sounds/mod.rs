@@ -64,28 +64,6 @@ pub fn map_fail_sound_files(read: FileReader<'_>) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// The length of a sample file in ms (0 when it does not decode).
-fn sample_length_ms(bytes: Vec<u8>) -> f64 {
-    osu_audio::AudioEngine::sample_duration_ms(bytes).unwrap_or(0.0)
-}
-
-/// The length in ms of the file each spinner's bonus samples resolved to in `plan` (lazer: `DrawableSample.Length`), by
-/// `osu_lazer::argon::sample_key`. A sample with no file (silent or missing) has no entry, so its length is 0.
-pub fn spinner_sample_lengths(map: &PlayableBeatmap, plan: &SoundPlan) -> osu_lazer::argon::SampleLengths {
-    use osu_core::HitObjectKind;
-    let mut by_file: std::collections::HashMap<u32, f64> = std::collections::HashMap::new();
-    let mut out = osu_lazer::argon::SampleLengths::new();
-    for (o, cues) in map.objects.iter().zip(&plan.objects) {
-        let HitObjectKind::Spinner(sp) = &o.kind else { continue };
-        for (sample, span) in [(&sp.bonus_sample, cues.bonus), (&sp.bonus_max_sample, cues.bonus_max)] {
-            let Some(file) = plan.cues[span.range()].iter().find_map(|c| c.file) else { continue };
-            let ms = *by_file.entry(file).or_insert_with(|| sample_length_ms(plan.files[file as usize].bytes.clone()));
-            out.insert(osu_lazer::argon::sample_key(sample), ms);
-        }
-    }
-    out
-}
-
 /// Works out every sound of `map`: the layers of lazer's lookup (the map's own files only when
 /// `settings.beatmap_hitsounds` and `set_files` are given, then the user's skin chosen by `skin`, then the classic
 /// fall-back) and the plan over them.
@@ -126,7 +104,9 @@ pub fn make_plan(map: &PlayableBeatmap, skin: Option<&str>, settings: &AudioSett
 
 #[cfg(test)]
 mod length_tests {
-    use super::sample_length_ms;
+    fn sample_length_ms(bytes: Vec<u8>) -> f64 {
+        osu_audio::AudioEngine::sample_duration_ms(bytes).unwrap_or(0.0)
+    }
 
     /// A mono 16-bit 44.1 kHz WAV of `frames` frames.
     fn wav(frames: u32) -> Vec<u8> {

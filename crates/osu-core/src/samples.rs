@@ -16,7 +16,7 @@ use crate::legacy::{parse_i32, LineError};
 
 /// lazer: `LegacySampleBank` as the decoder turns it into a bank name: 0 ("none") and 1 are `normal`.
 /// Any other number keeps its digits as the name, as `LegacySampleBank.ToString()` does.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Bank {
     Normal,
     Soft,
@@ -49,7 +49,7 @@ impl fmt::Display for Bank {
 }
 
 /// The name of a sample: the first part of the file name lazer looks up.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SampleName {
     HitNormal,
     HitWhistle,
@@ -95,7 +95,7 @@ impl SampleName {
 }
 
 /// Which lazer class a sample is.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SampleClass {
     /// `LegacyHitSampleInfo`: a sample read from a `.osu` file, or made from one.
     Legacy,
@@ -106,7 +106,7 @@ pub enum SampleClass {
 }
 
 /// lazer: HitSampleInfo and its subclasses, with every field lazer keeps.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct HitSample {
     pub name: SampleName,
     pub bank: Bank,

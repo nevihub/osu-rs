@@ -101,12 +101,13 @@ struct Shown {
     /// what `PrepareForUse` still has to do: lazer's pool hands the drawable over in the update of the hit object, after the judgement
     /// layer's update of this frame, so it sits in the tree unloaded (`Ready`, not alive, at the origin) until the layer's next update.
     pending: Option<Pending>,
-    /// the legacy body's `LoadComplete` (particle restart) is due at the next pass's clock
+    /// the legacy body's children are waiting for the first present frame
     load_due: bool,
 }
 
 /// What `DrawableOsuJudgement.PrepareForUse` and `DrawableJudgement.runAnimation` act on.
 struct Pending {
+    index: usize,
     time: f64,
     position: osu_core::Vec2,
     accent: Color4,
@@ -127,12 +128,15 @@ enum Body {
 /// The judgements on screen and their per-`HitResult` pools (lazer: `JudgementPooler<DrawableOsuJudgement>`).
 #[derive(Default)]
 pub struct Judgements {
+    /// Only the headless legacy painter asks for the random inputs to its animations.
+    pub(super) miss_rolls: Option<Vec<(usize, f32)>>,
     shown: Vec<Shown>,
     pools: [Vec<PooledJudgement>; POOL_COUNT],
 }
 
 /// What `OsuPlayfield.onNewResult` hands to `DrawableOsuJudgement.Apply`.
 pub struct Judged {
+    pub index: usize,
     pub result: HitResult,
     /// `Result.TimeAbsolute`
     pub time: f64,
@@ -208,7 +212,7 @@ impl Judgements {
         tree.attach(layer, item.root);
         tree.attach(above, item.proxy);
         tree.change_child_depth(item.proxy, (-j.time) as f32);
-        self.shown.push(Shown { item, result, born_pass: pass, load_due: false, pending: Some(Pending { time: j.time, position: j.position, accent: j.accent, hit_lighting: j.hit_lighting }) });
+        self.shown.push(Shown { item, result, born_pass: pass, load_due: false, pending: Some(Pending { index: j.index, time: j.time, position: j.position, accent: j.accent, hit_lighting: j.hit_lighting }) });
     }
 
     /// `DrawableOsuJudgement.PrepareForUse` and `DrawableJudgement.runAnimation` of the judgements added in an earlier pass: the layer's
@@ -218,7 +222,7 @@ impl Judgements {
             if std::mem::take(&mut s.load_due)
                 && let Some(body) = s.item.lbody.as_mut()
             {
-                crate::legacy::judgement::load_complete(tree, body);
+                s.load_due = !crate::legacy::judgement::try_load(tree, body);
             }
         }
         for s in self.shown.iter_mut() {
@@ -251,7 +255,10 @@ impl Judgements {
                 Body::Empty(e) => e,
                 Body::Legacy => {
                     let body = s.item.lbody.as_mut().expect("a legacy judgement has its body");
-                    crate::legacy::judgement::play(tree, body, legacy_skin.as_ref().expect("a legacy judgement has its skin"), result);
+                    let roll = crate::legacy::judgement::play(tree, body, legacy_skin.as_ref().expect("a legacy judgement has its skin"), result);
+                    if let (Some(roll), Some(log)) = (roll, &mut self.miss_rolls) {
+                        log.push((p.index, roll));
+                    }
                     crate::legacy::judgement::body_node(body)
                 }
                 Body::Default { piece, text } => {
@@ -310,8 +317,7 @@ impl Judgements {
                 tree.set_lifetime(root, p.time, last);
             }
             tree.end_absolute_sequence(seq);
-            // the judgement is loaded when the layer next updates, after `runAnimation`
-            s.load_due = s.item.lbody.is_some();
+            s.load_due = s.item.lbody.as_mut().is_some_and(|body| !crate::legacy::judgement::try_load(tree, body));
         }
     }
 
@@ -641,6 +647,7 @@ mod tests {
         assert_eq!(judgements.pools[pool_index(HitResult::Great)].len(), 20);
 
         let j1 = Judged {
+            index: 0,
             result: HitResult::Great,
             time: 1000.0,
             position: osu_core::Vec2::new(100.0, 200.0),

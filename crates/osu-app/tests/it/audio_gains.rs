@@ -31,6 +31,36 @@ impl Layers for SplitChannels {
     }
 }
 
+#[test]
+fn nested_samples_keep_their_file_lengths_after_resampling_and_slot_reuse() {
+    let map = load_playable(b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nSliderMultiplier:1.4\nSliderTickRate:1\n\
+        [TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n100,192,1000,2,0,L|380:192,2,280,0|8|0\n", &Mods::none()).unwrap();
+    let osu_core::HitObjectKind::Slider(sl) = &map.objects[0].kind else { panic!("expected slider") };
+    let samples = |kind| sl.nested_samples(sl.nested.iter().position(|n| n.kind == kind).unwrap());
+    let repeat = samples(osu_core::NestedKind::Repeat);
+    let tick = samples(osu_core::NestedKind::Tick);
+    assert_eq!((repeat.len(), tick.len()), (2, 1));
+    let mut plan = plan::build(&map, &SplitChannels, PlanSettings {
+        hitsound: 1.0, effect: 1.0, positional: 0.0, always_play_first_combo_break: true,
+    }).unwrap();
+    for file in &mut plan.files {
+        if file.name == repeat[0].name.as_str() {
+            file.bytes = osu_app::wav_bytes(1, 44_100, 16, &vec![0; 36_366 * 2]);
+        }
+    }
+    let (audio, _device) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+    let (player, report) = SoundPlayer::load(&audio, Arc::new(plan)).unwrap();
+    assert!(report.undecodable.is_empty());
+    let lengths = player.sample_lengths(&audio, &map);
+    assert!((lengths[&repeat[0]] - 824.62585034).abs() < 1e-6);
+    for s in [&repeat[1], &tick[0]] {
+        assert!((lengths[s] - 1000.0 / 3.0).abs() < 1e-6);
+    }
+    audio.clear_samples_from(0).unwrap();
+    audio.load_sample(constant(LEVEL, 0.0)).unwrap();
+    assert!(player.sample_lengths(&audio, &map).values().all(|&ms| ms == 0.0));
+}
+
 fn check_live_volumes(loops: bool) {
     let Some(g) = golden("reference/golden/overlays/audio-gains.json") else { return };
     let frames = g["snapshots"].as_array().unwrap();

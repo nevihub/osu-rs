@@ -5,7 +5,7 @@
 //! `PoolableSkinnableSample > AudioContainer > Container > DrawableSample` (the two inner containers fill their parent).
 
 use osu_core::HitSample;
-use super::skin::{sample_key, ArgonSkin, SkinKind};
+use super::skin::{ArgonSkin, SkinKind};
 use osu_ui::{Axes, Kind, NodeId, Tree};
 
 /// Adds `PausableSkinnableSound > AudioContainer > Container > { PoolableSkinnableSample ... }` under `parent`.
@@ -70,13 +70,14 @@ pub fn clear_samples(tree: &mut Tree, sound: NodeId) {
 pub fn samples_length(skin: &ArgonSkin, samples: &[HitSample]) -> f64 {
     samples
         .iter()
-        .map(|s| match skin.kind {
-            SkinKind::Argon => match sample_name_for(Some(skin), s).as_str() {
+        .map(|s| match skin.sample_lengths.as_ref().and_then(|l| l.get(s)) {
+            Some(&length) => length,
+            None if skin.kind == SkinKind::Argon => match sample_name_for(Some(skin), s).as_str() {
                 "Gameplay/Argon/spinnerbonus" => 13251.0 / 44100.0 * 1000.0,
                 "Gameplay/Argon/spinnerbonus-max" => 41345.0 / 44100.0 * 1000.0,
                 _ => 0.0,
             },
-            _ => skin.sample_lengths.as_ref().and_then(|l| l.get(&sample_key(s))).copied().unwrap_or(0.0),
+            None => 0.0,
         })
         .fold(0.0, f64::max)
 }

@@ -18,18 +18,9 @@ pub enum SkinKind {
     Legacy,
 }
 
-/// Sample lengths in ms by [`sample_key`].
-pub type SampleLengths = std::collections::HashMap<String, f64>;
-
-/// The key a sample has in [`SampleLengths`]: its lookup names, which decide the file a skin answers with.
-pub fn sample_key(s: &osu_core::HitSample) -> String {
-    let mut key = String::new();
-    for n in s.lookup_names() {
-        use std::fmt::Write;
-        let _ = write!(key, "{n}|");
-    }
-    key
-}
+/// Lengths in ms keyed by the actual sample, including beatmap overrides and layering.
+/// Borrowing a sample at draw time avoids formatting and allocating its lookup names.
+pub type SampleLengths = std::collections::HashMap<osu_core::HitSample, f64>;
 
 /// lazer: osu.Game/Skinning/ArgonSkin.cs plus the defaults of `OsuConfigManager` (what the oracle's `--skin argon` run has).
 pub struct ArgonSkin {
@@ -61,8 +52,8 @@ pub struct ArgonSkin {
     pub default_pieces: Option<TrianglesTextures>,
     /// The pictures and settings of a file skin (`Some` for `SkinKind::Legacy`).
     pub legacy: Option<std::sync::Arc<crate::legacy::LegacyFieldSkin>>,
-    /// The length in ms of the sample files a play's spinner ticks play, for the skins whose files are read by the host
-    /// (`PausableSkinnableSound.Length`); `None`: every length is 0. Argon's two are known without it (`argon::samples::samples_length`).
+    /// The length in ms of the samples for slider parts and spinner ticks, for the skins whose files are read by the host
+    /// (`PausableSkinnableSound.Length`); `None`: use built-in lengths where available (`argon::samples::samples_length`).
     pub sample_lengths: Option<std::sync::Arc<SampleLengths>>,
     /// Available sample lookup names on this skin (`None`: use the built-in Argon/Triangles resource list).
     pub sample_names: Option<std::sync::Arc<std::collections::HashSet<String>>>,

@@ -154,6 +154,12 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     if let Some(l) = &legacy {
         pf.recolour(l);
     }
+    // Only replay fixtures of the built-in classic skin have the corresponding
+    // retained effects and can produce misses. Autoplay needs no second painter.
+    let mut effects = (args.replay.is_some() && args.skin.as_deref() == Some("classic") && legacy.is_some())
+        .then(|| osu_lazer::playfield::capture::ClassicEffects::new(&map, [w, h]));
+    play.set_field_feed(effects.is_some());
+    let mut raised = Vec::new();
     // the legacy painter's mods (see `App::attach_legacy_mods`)
     pf.traceable = args.extras.traceable;
     pf.flashlight = args.extras.flashlight.map(crate::legacy_flashlight::LegacyFlashlight::new);
@@ -191,8 +197,16 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
             let counting = pf.keys_counting(f.time);
             keys.observe_counting(&input, f.time, counting);
             play.frame(f.time, &input);
+            if let Some(effects) = &mut effects {
+                raised.clear();
+                play.take_field_judgements(&mut raised);
+                effects.pass(f, play.judge(), &raised);
+            }
             trail.push(f.time, input.cursor);
         });
+        if let (Some(effects), Some(skin)) = (&mut effects, &mut legacy) {
+            skin.miss_rolls.extend(effects.finish_frame());
+        }
         sounds.clear();
         play.take_sounds(&mut sounds);
         trace.extend(sounds.iter().filter_map(|e| trace_entry(&plan, t, e)));

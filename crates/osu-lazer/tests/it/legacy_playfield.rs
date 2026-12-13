@@ -24,7 +24,12 @@ fn check_in(folder: &str, map: &str, golden: &str, only: Option<&[&str]>) {
 
 /// `check_in` with, for `Some(name)`, the user skin `.assets/test-skins/<name>` in front of the classic skin (the oracle's `--skin-folder`).
 fn check_with_skin(folder: &str, map: &str, golden: &str, only: Option<&[&str]>, user_skin: Option<&str>) {
+    check_replay(folder, map, golden, only, user_skin, None);
+}
+
+fn check_replay(folder: &str, map: &str, golden: &str, only: Option<&[&str]>, user_skin: Option<&str>, mixed: Option<&str>) {
     let dump = root().join(format!("reference/golden/ui/{folder}/{golden}.json"));
+    let replay = root().join(format!("reference/golden/{map}.{}.json", mixed.map_or("NM.autoplay".into(), |codes| format!("{codes}.mixed.frames"))));
     // Each prerequisite named on its own: the user skin (`anim-judgements`, made by `check/make_test_skins.py`
     // and not in git) is the one a checkout without generated test skins lacks, and it must read as that file.
     let mut needed = vec![
@@ -32,7 +37,7 @@ fn check_with_skin(folder: &str, map: &str, golden: &str, only: Option<&[&str]>,
         assets().join("Fonts.Torus.Torus-Regular.bin"),
         root().join(".assets/lazer-classic/hitcircle@2x.png"),
         root().join(format!("reference/maps/{map}.osu")),
-        root().join(format!("reference/golden/{map}.NM.autoplay.json")),
+        replay.clone(),
     ];
     if let Some(n) = user_skin {
         needed.push(root().join(format!(".assets/test-skins/{n}/skin.ini")));
@@ -52,7 +57,14 @@ fn check_with_skin(folder: &str, map: &str, golden: &str, only: Option<&[&str]>,
 
     let snaps = oracle_snaps(&dump);
     osu_lazer::playfield::capture::set_user_skin_dir(user_skin.map(|n| root().join(format!(".assets/test-skins/{n}"))));
-    let mut cap = Capture::with_skin(map, 1920, 1080, SkinKind::Legacy);
+    let mut cap = if let Some(codes) = mixed {
+        let doc = serde_json::from_slice(&std::fs::read(replay).unwrap()).unwrap();
+        let frames = osu_judge::golden::parse_frames(&doc).unwrap().frames;
+        let bytes = std::fs::read(root().join(format!("reference/maps/{map}.osu"))).unwrap();
+        Capture::from_parts(map, &bytes, frames, 1920, 1080, SkinKind::Legacy, codes)
+    } else {
+        Capture::with_skin(map, 1920, 1080, SkinKind::Legacy)
+    };
     osu_lazer::playfield::capture::set_user_skin_dir(None);
     cap.only = only.map(|o| o.iter().map(|t| t.to_string()).collect());
     let mut json = String::new();
@@ -87,6 +99,11 @@ const COVERED: Option<&[&str]> = Some(&["DrawableHitCircle", "JudgementContainer
 #[test]
 fn linear_matches_lazer() {
     check("linear", "linear", COVERED);
+}
+
+#[test]
+fn classic_mod_mixed_play_matches_lazer() {
+    check_replay("mods-cl-classic", "linear", "linear", None, None, Some("CL"));
 }
 
 #[test]

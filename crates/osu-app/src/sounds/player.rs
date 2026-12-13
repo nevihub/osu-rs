@@ -129,6 +129,37 @@ impl SoundPlayer {
         Ok((Self { plan, ids, loops: Vec::with_capacity(MAX_LOOPS * 2), stats: PlayStats::default() }, report, reused))
     }
 
+    /// lazer: DrawableHitObject.UpdateState and SkinnableSound.Length. Measure each
+    /// distinct nested sample once, from its decoded source (including cache hits).
+    pub fn sample_lengths(&self, audio: &AudioEngine, map: &osu_core::PlayableBeatmap) -> osu_lazer::argon::SampleLengths {
+        use osu_core::{HitObjectKind, NestedKind};
+        let mut lengths = osu_lazer::argon::SampleLengths::new();
+        let mut record = |samples: &[osu_core::HitSample], span: super::plan::Span| {
+            for (sample, cue) in samples.iter().zip(span.range()) {
+                lengths.entry(sample.clone()).or_insert_with(|| {
+                    self.sample(cue as u32).and_then(|id| audio.loaded_sample_duration_ms(id)).unwrap_or(0.0)
+                });
+            }
+        };
+        for (o, cues) in map.objects.iter().zip(&self.plan.objects) {
+            match &o.kind {
+                HitObjectKind::Slider(sl) => {
+                    for (k, span) in cues.parts.iter().enumerate() {
+                        if matches!(sl.nested[k].kind, NestedKind::Repeat | NestedKind::Tick) {
+                            record(sl.nested_samples(k), *span);
+                        }
+                    }
+                }
+                HitObjectKind::Spinner(sp) => {
+                    record(std::slice::from_ref(&sp.bonus_sample), cues.bonus);
+                    record(std::slice::from_ref(&sp.bonus_max_sample), cues.bonus_max);
+                }
+                HitObjectKind::Circle => {}
+            }
+        }
+        lengths
+    }
+
     fn sample(&self, cue: u32) -> Option<SampleId> {
         let file = self.plan.cues[cue as usize].file?;
         self.ids[file as usize]
