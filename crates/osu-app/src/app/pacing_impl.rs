@@ -4,10 +4,12 @@ use super::*;
 use winit::event_loop::ControlFlow;
 
 /// Final spin of the frame-rate cap: the event loop sleeps until this long before the frame is due. winit's
-/// `WaitUntil` on Windows waits on a high-resolution waitable timer, so a short margin is enough; a margin
-/// longer than a frame (1.5 ms used to be, against 1 ms at a 1000 fps cap) spins the whole time and keeps a
-/// core at 100 %. (A learned-overshoot Sunrise wait was measured against this and reverted: at the 1000 fps
-/// cap its p99 frame interval was worse and its CPU no lower on this machine.)
+/// `WaitUntil` on Windows waits on a high-resolution waitable timer, whose wakeups still overshoot by ~300–450 us
+/// at a 1000 fps cap; a 450 us margin on Windows absorbs that wake jitter without spinning a full core, while
+/// Linux keeps 300 us and macOS >=1000 fps yields to its strict dispatch timer.
+#[cfg(windows)]
+const SPIN: Duration = Duration::from_micros(450);
+#[cfg(not(windows))]
 const SPIN: Duration = Duration::from_micros(300);
 
 fn spin_margin(cap: f64) -> Duration {

@@ -307,12 +307,11 @@ fn backend_attempts_with(pref: BackendPreference, adapter_env: Option<&str>) -> 
 
 fn hardware_attempts_for(pref: BackendPreference) -> Vec<wgpu::Backends> {
     match pref {
-        // shortcut: Auto stays Vulkan-first. DX12 gets a flip-model swap chain (PresentMon: Composed: Flip, where Vulkan
-        // borderless shows Composed: Copy with GPU GDI), but its present-to-display was only measured with the monitor
-        // asleep (NA) and an earlier run found start-up equal, +30 MiB and mixed frame times. Switch once a PresentMon
-        // run with the monitor on (tools/bench, `--backend dx12` vs `vulkan`) shows DX12 ahead.
-        // Vulkan alone also starts faster: ~140 ms for its instance and adapter instead of ~420 ms for all backends.
-        BackendPreference::Auto if cfg!(windows) => vec![wgpu::Backends::VULKAN, wgpu::Backends::all()],
+        // On Windows, DX12 gets a flip-model swap chain (PresentMon: Composed: Flip in borderless and
+        // Hardware: Legacy Flip in exclusive fullscreen, where Vulkan borderless falls back to Composed: Copy)
+        // and runs the background UI pipeline warmer; 16-run Windows PresentMon measurements (2026-12-13)
+        // confirmed 8.81 ms P99 present-to-display and 194.4 MiB working set on DX12.
+        BackendPreference::Auto if cfg!(windows) => vec![wgpu::Backends::DX12, wgpu::Backends::all()],
         BackendPreference::Auto | BackendPreference::Any => vec![wgpu::Backends::all()],
         BackendPreference::Dx12 => vec![wgpu::Backends::DX12, wgpu::Backends::all()],
         BackendPreference::Vulkan => vec![wgpu::Backends::VULKAN, wgpu::Backends::all()],

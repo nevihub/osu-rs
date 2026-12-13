@@ -52,7 +52,7 @@ fn hw(b: wgpu::Backends) -> Attempt {
 fn backend_preference_falls_back_through_backends() {
     let sw = Attempt { backends: wgpu::Backends::DX12, software: true };
     if cfg!(windows) {
-        assert_eq!(backend_attempts_for(BackendPreference::Auto), vec![hw(wgpu::Backends::VULKAN), hw(wgpu::Backends::all()), sw]);
+        assert_eq!(backend_attempts_for(BackendPreference::Auto), vec![hw(wgpu::Backends::DX12), hw(wgpu::Backends::all()), sw]);
         assert_eq!(backend_attempts_for(BackendPreference::Dx12), vec![hw(wgpu::Backends::DX12), hw(wgpu::Backends::all()), sw]);
         assert_eq!(backend_attempts_for(BackendPreference::Vulkan), vec![hw(wgpu::Backends::VULKAN), hw(wgpu::Backends::all()), sw]);
         assert_eq!(backend_attempts_for(BackendPreference::Any), vec![hw(wgpu::Backends::all()), sw]);
