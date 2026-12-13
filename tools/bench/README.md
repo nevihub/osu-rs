@@ -29,6 +29,10 @@ This preset measures gameplay only. It does not measure speaker latency or repla
 Repeat the command above with `--scenario borderless` in a separate output directory. Both clients
 then request borderless mode at the same cap. PresentMon must report one identical presentation
 mode for both clients throughout all measured windows. A mismatch marks the scenario incomplete.
+The harness stops after the first mismatched round and retains the measurements for diagnosis.
+To try the flip presentation path on Windows, add `--backend dx12` to the borderless command.
+This sets the graphics backend only for the osu-rs process. PresentMon still has to confirm the
+same presentation mode for both games. Keep each backend in a separate output directory.
 For either preset the harness rejects multiple swap chains or a different process in the capture.
 Use `--scenario borderless-1000` when drawing this second chart. Matching presentation alone does
 not verify identical skins, audio workload or map timestamps.

@@ -138,6 +138,36 @@ class FullscreenPair(unittest.TestCase):
             with self.subTest(option=option):
                 self.assertTrue(rb.validate(parser.parse_args(base + option.split())))
 
+    def test_borderless_backend_is_applied_only_to_the_game(self):
+        import run_bench as rb
+        sc = {"window_mode": "borderless", "cap": "1000", "kind": "play"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, WGPU_BACKEND="vulkan"):
+            for backend in ("dx12", "auto", None):
+                args = rb.build_parser().parse_args(["--osu-rs", sys.executable] +
+                                                    (["--backend", backend] if backend else []))
+                cmd, _, env, notes, _ = rb.prepare_client("osu-rs", args, sc, d)
+                self.assertIn("--mute", cmd)
+                self.assertEqual(notes["backend_requested"], backend or "vulkan")
+                if backend:
+                    self.assertEqual(cmd[cmd.index("--backend") + 1], backend)
+                else:
+                    self.assertNotIn("--backend", cmd)
+                self.assertEqual(env.get("WGPU_BACKEND"), None if backend == "auto" else backend or "vulkan")
+                self.assertEqual(os.environ["WGPU_BACKEND"], "vulkan")
+
+    def test_mismatched_borderless_stops_after_the_first_pair(self):
+        import run_bench as rb
+        args = rb.build_parser().parse_args("--clients osu-rs,lazer --scenario borderless --cap 1000 --rounds 8".split())
+        args._pm = mock.Mock(mode="direct")
+        results = [dict(client=c, round=1, setup={}, window_mode_check=dict(ok=True), present_mode=m)
+                   for c, m in [("osu-rs", "Composed: Copy with GPU GDI"), ("lazer", "Composed: Flip")]]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rb, "run_with_retries", side_effect=results) as run, \
+                mock.patch.object(rb.time, "sleep"), mock.patch.object(rb, "log"):
+            sc = rb.run_scenario(args, d, ["osu-rs", "lazer"])
+        self.assertEqual(run.call_count, 2)
+        self.assertFalse(sc["complete"])
+        self.assertIn("expected one presentation mode", str(sc["incomplete_reasons"]))
+
     def test_temporary_settings_and_portable_restore(self):
         import run_bench as rb
         from pathlib import Path

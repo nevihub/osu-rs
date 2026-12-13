@@ -565,6 +565,14 @@ def prepare_client(name, args, sc, run_dir):
         cmd = [exe]
         if sc["kind"] == "play":
             cmd += args.map_search.split() + ["--pick", str(args.osu_rs_pick), "--auto"]  # no --exit-after: it forces a window
+        if args.backend:
+            cmd += ["--backend", args.backend]
+            # A shell override takes precedence over the CLI. Scope the selection to this child.
+            if args.backend == "auto":
+                env.pop("WGPU_BACKEND", None)
+            else:
+                env["WGPU_BACKEND"] = args.backend
+        notes["backend_requested"] = args.backend or env.get("WGPU_BACKEND", "auto")
         if args.osu_rs_skin:
             cmd += ["--skin", args.osu_rs_skin]
         if not args.osu_rs_sound:
@@ -1163,6 +1171,10 @@ def run_scenario(args, out, clients):
                 gave_up.add(name)
                 log(f"{name}: two failures and no good run, not tried again; the scenario will be marked incomplete")
             time.sleep(args.pause)
+        # A mismatched path cannot become a valid matched pair by adding more rounds.
+        if sc["cap"] == "1000" and sc["window_mode"] == "borderless" and core.paired_mode_problems(runs, "borderless"):
+            log("Stopping after this round: borderless presentation paths differ.")
+            break
     if sc["cap"] == "1000":
         mode_problems.extend(core.paired_mode_problems(runs, sc["window_mode"]))
     mode_problems = sorted(set(mode_problems))
