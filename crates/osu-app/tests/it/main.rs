@@ -5,6 +5,7 @@ mod audio_gains;
 mod break_dim_oracle;
 mod break_time;
 mod classic_skin_compare;
+mod confine_mouse_oracle;
 mod diagnostics;
 mod hitsounds;
 mod beatmap_hitsounds;

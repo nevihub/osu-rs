@@ -258,10 +258,13 @@ lazer-oracle metadata-language -o reference/golden/metadata-language/metadata-la
 lazer-oracle screenshots -o reference/golden/screenshots/screenshots.json
 lazer-oracle random-selection -o reference/golden/song-select-probe/random-selection.json
 lazer-oracle clock-offsets -o reference/golden/clock-offsets/clock-offsets.json
+lazer-oracle confine-mouse -o reference/golden/confine-mouse/confine-mouse.json
 lazer-oracle ui-tree flashlight --size 1920x1080 --step-ms 4 --times 0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,304,400,500,544,548,600,700,704,800,900,996,1000,1004,1100,1200,1300,1804,1900,2000 --script tools/lazer-oracle/scripts/flashlight.json -o reference/golden/ui/flashlight/flashlight.json
 ```
 
 The clock probe reads `FramedBeatmapClock.TotalAppliedOffset` at three speeds and five global settings. The Windows inputs use the game's base and experimental WASAPI constants. On macOS and Linux the probe also runs the actual non-Windows platform selector from a nonzero initial value. This measures clock arithmetic only. It does not measure latency through a physical device.
+
+The confinement probe builds lazer's real `ConfineMouseTracker` over fresh framework and game config bindables in a temporary storage folder. It runs all 54 combinations of window mode, minimise-on-focus-loss, playing state and the confine setting, and records the framework confine mode the tracker sets. It opens no window and moves no cursor.
 
 The metadata command toggles FrameworkSetting.ShowUnicode on real localised bindables. It records eight combinations of original and romanised titles and artists, including empty and null values.
 

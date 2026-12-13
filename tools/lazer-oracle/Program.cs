@@ -41,6 +41,7 @@ namespace LazerOracle
               menu-backgrounds -o <out.json>   (offline selection, seasonal choices and background transitions)
               frame-sync -o <out.json>   (GameHost draw and update limits and vsync at different refresh rates)
               clock-offsets -o <out.json>   (FramedBeatmapClock offsets at three rates, with and without Windows corrections)
+              confine-mouse -o <out.json>   (ConfineMouseTracker's framework confine mode for every window mode, playing state and setting)
               screenshots -o <out.json>   (ScreenshotManager file formats and cursor visibility through the dummy renderer)
               random-selection -o <out.json>   (BeatmapCarousel random picks and rewind in both song select modes)
               metadata-language -o <out.json>   (BeatmapMetadata title/artist through RomanisableString and the ShowUnicode toggle, as song select displays them)
@@ -232,6 +233,13 @@ namespace LazerOracle
                         throw new ArgumentException("clock-offsets takes no positional argument.");
 
                     ClockOffsetsCommand.Run(outPath());
+                    return 0;
+
+                case "confine-mouse":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("confine-mouse takes no positional argument.");
+
+                    ConfineMouseCommand.Run(outPath());
                     return 0;
 
                 case "screenshots":
