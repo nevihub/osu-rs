@@ -29,6 +29,7 @@ fn with_md5(root: &std::path::Path, sets: &mut [SetInfo]) {
         vec!["snd_vol.osu"],
     ];
     for (s, fs) in sets.iter_mut().zip(files) {
+        s.can_delete = true; // The oracle imported these sets into its own temporary Realm.
         for (d, f) in s.difficulties.iter_mut().zip(fs) {
             let bytes = std::fs::read(root.join("reference/maps").join(f)).expect("map file");
             d.md5 = format!("{:x}", md5::compute(bytes));

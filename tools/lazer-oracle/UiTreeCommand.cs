@@ -217,7 +217,7 @@ namespace LazerOracle
         public static bool ResultsPanels;
         /// <summary>--results-stats: keep game time fixed during a single score's asynchronous statistics loads.</summary>
         public static bool ResultsStats;
-        public static bool ScoreRefresh;
+        public static bool ScoreRefresh, SetDeletion;
 
         /// <summary>--window-active-at ms (with --window-inactive): the window is active again from that time (ms after the screen is ready).</summary>
         public static double? WindowActiveAt;
@@ -327,6 +327,8 @@ namespace LazerOracle
             ScriptedInputHandler? scriptInput = traceOn ? new ScriptedInputHandler() : null;
             string[] extraMaps = (importMaps ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(p => string.Join('+', p.Split('+').Select(q => Path.GetFullPath(q)))).ToArray();
 
+            if (SetDeletion && (target != "song-select" || pixels || extraMaps.Length != 2 || ScoreRefresh))
+                throw new ArgumentException("--set-deletion requires a headless song-select with two --import-maps and no --score-refresh.");
             if (extraMaps.Length > 0 && target is not ("song-select" or "song-select-footer" or "song-select-options"))
                 throw new ArgumentException("ui-tree: --import-maps is only for the song-select target.");
 
@@ -1764,6 +1766,12 @@ namespace LazerOracle
 
                         var screen = new osu.Game.Screens.Select.SoloSongSelect();
                         root = screen;
+                        if (SetDeletion)
+                        {
+                            dumpRoot = () => dialogs;
+                            snapshotExtra = () => SetDeletionProbe.Snapshot(screen,
+                                BeatmapManager.GetAllUsableBeatmapSets(), Beatmap.Value.BeatmapInfo.MD5Hash);
+                        }
                         bool pushed = false;
                         ready = () =>
                         {

@@ -65,6 +65,7 @@ It is an unofficial client, made to sit next to osu!. You keep playing ranked in
 - **Practice tools during a play.** Change speed with `[` `]`, seek with `←` `→`, loop a section with `I` `O` `P`, and change AR and CS with the arrow and page keys, all without leaving the map.
 - **Volume controls.** Alt+wheel adjusts volume even with the gameplay wheel disabled. The first notch opens the meters. Set **Master (window inactive)** to choose how far the sound fades when you switch windows.
 - **Your maps and skins.** osu-rs reads your lazer library and skins in place, finds osu! stable's Songs folder, and imports `.osz` and `.osk` files you drop on the window.
+- **Remove an import.** Right-click a set in song select, choose Delete and hold the red button for half a second. This works only in the default osu-rs songs folder. Use Settings → Maintenance → Restore all recently deleted beatmaps to undo it. Your lazer and stable folders stay read-only.
 - **No lazer needed.** Without lazer installed, the first start downloads ppy's public resource packages once from nuget.org (about 120 MB) and checks their SHA-256.
 - **Open.** MIT licensed. The checking tool and every test are in this repo.
 

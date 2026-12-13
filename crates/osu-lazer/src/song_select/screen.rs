@@ -87,6 +87,8 @@ pub struct SongSelectScreen {
     panel_glyphs: Glyphs,
     /// the set whose panel menu is open, and its carousel item (for Expand)
     panel_menu_model: Option<Model>,
+    /// Menu indices belong to one installed library, even while a dialog is open.
+    pub(super) library_token: std::rc::Rc<()>,
     /// `LocalisationParameters.PreferOriginalScript` (`FrameworkSetting.ShowUnicode`): the panels and the title wedge show
     /// each set's original-script title/artist instead of the romanised ones (missing originals fall back, `RomanisableString.GetPreferred`)
     prefer_unicode: bool,
@@ -190,7 +192,7 @@ fn panel_set_menu_entries(set: &SetInfo, expanded: bool, collections: &[super::d
     if set.difficulties.iter().any(|d| d.hidden) {
         items.push(MenuEntry::new("Restore all hidden", Standard, true));
     }
-    items.push(MenuEntry::new("Delete", Destructive, true));
+    items.push(MenuEntry::new("Delete", Destructive, set.can_delete));
     items
 }
 
@@ -367,6 +369,7 @@ impl SongSelectScreen {
             panel_menu,
             panel_glyphs: env.glyphs.clone(),
             panel_menu_model: None,
+            library_token: Default::default(),
             // lazer: LocalisationParameters.DEFAULT prefers the romanised side
             prefer_unicode: false,
         }
@@ -494,6 +497,9 @@ impl SongSelectScreen {
     /// The library was reopened (the stable scan found sets): the carousel takes the new sets, keeping the search and the sort.
     pub fn replace_sets(&mut self, tree: &mut Tree, sets: Vec<SetInfo>) {
         self.view.clear_panels(tree);
+        self.library_token = Default::default();
+        self.panel_menu_model = None;
+        self.out.retain(|event| !matches!(event, ScreenEvent::DeleteSet(_)));
         let ranks = self.model.local_ranks().clone();
         let mut model = Carousel::new(sets);
         model.set_local_ranks(ranks);
@@ -713,8 +719,7 @@ impl SongSelectScreen {
                         self.view.activated(tree, model);
                     }
                 }
-                // lazer: `Delete` (Destructive) -> `songSelect.Delete(beatmapSet)`; the host hands it to the app as the
-                // Options popover's Delete, which this client does not offer yet (shortcut in `host.rs`)
+                // lazer: `Delete` (Destructive) -> `songSelect.Delete(beatmapSet)`
                 Some("Delete") => {
                     if let Some(Model::Set(s, _)) = self.panel_menu_model {
                         self.out.push(ScreenEvent::DeleteSet(s));

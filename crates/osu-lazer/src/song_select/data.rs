@@ -127,6 +127,8 @@ impl Default for DifficultyInfo {
 pub struct SetInfo {
     /// A stable id that orders ties like `BeatmapSetInfo.ID` (a Guid in lazer; its compare is only the last tie-break).
     pub id: u64,
+    /// Only sets owned by this client can be removed. Read-only libraries never opt in.
+    pub can_delete: bool,
     pub online_id: i32,
     pub title: String,
     pub title_unicode: String,
@@ -159,6 +161,7 @@ impl SetInfo {
     pub fn new(id: u64, title: &str, artist: &str, creator: &str) -> SetInfo {
         SetInfo {
             id,
+            can_delete: false,
             online_id: -1,
             title: title.into(),
             title_unicode: String::new(),

@@ -515,6 +515,25 @@ pub(crate) fn read_capped(path: &Path, cap: u64) -> std::io::Result<Option<Vec<u
     Ok((buf.len() as u64 <= cap).then_some(buf))
 }
 
+impl BeatmapSet {
+    /// Only an import managed by this client has a movable backing directory.
+    pub fn imported_dir(&self) -> Option<&Path> {
+        match (&self.files, self.source) {
+            (SetFiles::Dir { dir, .. }, Source::Imported) => Some(dir),
+            _ => None,
+        }
+    }
+
+    /// Re-read the map files without the cache. The folder may have been
+    /// replaced, renamed or edited since the carousel took its snapshot.
+    pub fn import_is_current(&self) -> bool {
+        let Some(dir) = self.imported_dir() else { return false };
+        let Ok(Some(now)) = scan_set_dir(dir) else { return false };
+        now.difficulties.len() == self.difficulties.len() && now.difficulties.iter().zip(&self.difficulties)
+            .all(|(a, b)| a.osu_ref == b.osu_ref && a.md5.is_some() && a.md5 == b.md5)
+    }
+}
+
 /// Reads the headers of the `.osu` files directly in `dir`. `None` if no osu!standard one.
 fn scan_set_dir(dir: &Path) -> Result<Option<BeatmapSet>, LibraryError> {
     let mut names = Vec::new();

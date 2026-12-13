@@ -87,6 +87,8 @@ pub enum HostEvent {
     Details(super::details::DetailsEvent),
     /// the hold on `LocalScoreDeleteDialog`'s button completed: delete this score (`ScoreManager.Delete`)
     DeleteScore(super::details::ScoreId),
+    /// A completed hold for this set, in the same library in which the dialog opened.
+    DeleteSet(u32),
     /// the hold on `BeatmapClearScoresDialog`'s button completed: clear the selected difficulty's local scores (`BeatmapManager.ClearAllScores`)
     ClearScores(Rc<str>),
     /// the song select collection filter changed (`OsuSetting.SongSelectCollectionFilter`: collection GUID, or `""` for "All beatmaps")
@@ -357,6 +359,22 @@ impl SongSelectHost {
         let id = score.id;
         let content = crate::dialog::local_score_delete_content(self.trash.clone(), &score.name, &accuracy, rank, Box::new(move |_, _| events.borrow_mut().push(HostEvent::DeleteScore(id.clone()))));
         self.push_dialog(content);
+    }
+
+    // lazer: SongSelect.Delete and BeatmapDeleteDialog. The panel under the mouse need
+    // not be the selected set. Capture its identity now and invalidate on a library swap.
+    fn ask_delete_set(&mut self, index: u32) {
+        let Some(set) = self.screen.model.sets.get(index as usize).filter(|s| s.can_delete) else { return };
+        let prefer = self.screen.prefer_unicode();
+        let title = format!("{} - {}", set.display_artist(prefer), set.display_title(prefer));
+        let library = Rc::downgrade(&self.screen.library_token);
+        let events = self.dialog_events.clone();
+        let confirm: crate::button::ButtonAction = Box::new(move |_, _| {
+            if library.upgrade().is_some() {
+                events.borrow_mut().push(HostEvent::DeleteSet(index));
+            }
+        });
+        self.push_dialog(crate::dialog::deletion_dialog_content("BeatmapDeleteDialog", self.trash.clone(), &title, confirm, None));
     }
 
     /// lazer: the Options popover's `Clear all local scores`: `dialogOverlay.Push(new BeatmapClearScoresDialog(beatmap, ...))`.
@@ -1107,17 +1125,19 @@ impl SongSelectHost {
                     self.ctrl = false;
                     self.shift = false;
                 }
-                // shortcut: the panel menu's Delete reaches the app as the Options popover's Delete, which the app
-                // does not offer yet (`OPTIONS_CAPS` in osu-app), when set deletion lands
-                ScreenEvent::DeleteSet(_) => out.push(HostEvent::Options(OptionsAction::Delete)),
+                ScreenEvent::DeleteSet(index) => self.ask_delete_set(index),
                 e => out.push(HostEvent::Screen(e)),
             }
         }
         for action in clicked {
-            if action == OptionsAction::ClearScores {
-                self.ask_clear_scores();
-            } else {
-                out.push(HostEvent::Options(action));
+            match action {
+                OptionsAction::ClearScores => self.ask_clear_scores(),
+                OptionsAction::Delete => {
+                    if let Some((index, _)) = self.screen.selected {
+                        self.ask_delete_set(index);
+                    }
+                }
+                _ => out.push(HostEvent::Options(action)),
             }
         }
         out.extend(std::mem::take(&mut *self.dialog_events.borrow_mut()));

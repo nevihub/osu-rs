@@ -251,17 +251,30 @@ fn delete_all_beatmaps_in(songs: &Path, forbidden: &[PathBuf]) -> Result<usize, 
         return Ok(0);
     }
     let trash = ensure_trash(&root)?;
-    let mut moved = 0;
     for set in &sets {
-        let name = set.file_name().ok_or_else(|| format!("{} has no folder name", set.display()))?.to_string_lossy().into_owned();
-        let dest = free_name(&trash, &name);
-        if !is_direct_child(&dest, &trash) {
-            return Err(format!("Refused: {} is not inside the deleted folder, so nothing more was moved.", dest.display()));
-        }
-        std::fs::rename(set, &dest).map_err(|e| format!("cannot delete {}: {e}", set.display()))?;
-        moved += 1;
+        move_set(set, &trash)?;
     }
-    Ok(moved)
+    Ok(sets.len())
+}
+
+fn move_set(from: &Path, to: &Path) -> Result<(), String> {
+    let name = from.file_name().ok_or_else(|| format!("{} has no folder name", from.display()))?;
+    let dest = free_name(to, &name.to_string_lossy());
+    if path_is_link(from) || !is_direct_child(&dest, to) {
+        return Err(format!("Refused to move {} to {}.", from.display(), dest.display()));
+    }
+    std::fs::rename(from, &dest).map_err(|e| format!("cannot move {}: {e}", from.display()))
+}
+
+/// lazer: BeatmapManager.Delete. Only a set still present under our own songs
+/// root can move to the same recoverable trash as a Maintenance delete.
+pub fn delete_import(set: &osu_library::BeatmapSet) -> Result<(), String> {
+    let dir = set.imported_dir().ok_or("This library is read-only.")?;
+    let root = validate_root_in(&maintenance_songs_root()?, "beatmaps", &forbidden_roots())?;
+    if path_is_link(dir) || !is_direct_child(dir, &root) || !is_own_set(dir) || !set.import_is_current() {
+        return Err("The set has moved or changed. Refresh the library and try again.".into());
+    }
+    move_set(dir, &ensure_trash(&root)?)
 }
 
 /// lazer: `BeatmapManager.UndeleteAll`: every soft-deleted set comes back (a set whose folder was taken
@@ -273,25 +286,12 @@ pub fn restore_beatmaps(songs: &Path) -> Result<usize, String> {
 fn restore_beatmaps_in(songs: &Path, forbidden: &[PathBuf]) -> Result<usize, String> {
     let root = validate_root_in(songs, "beatmaps", forbidden)?;
     let Some(trash) = checked_trash(&root)? else { return Ok(0) };
-    let rd = std::fs::read_dir(&trash).map_err(|e| format!("cannot read {}: {e}", trash.display()))?;
-    let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-    entries.sort_by_key(|e| e.file_name());
     let mut restored = 0;
-    for e in &entries {
-        if !e.file_type().is_ok_and(|t| t.is_dir()) || entry_is_link(e) {
-            continue;
+    for from in own_set_dirs(&trash)? {
+        if is_direct_child(&from, &trash) {
+            move_set(&from, &root)?;
+            restored += 1;
         }
-        let from = e.path();
-        if !is_own_set(&from) || !is_direct_child(&from, &trash) {
-            continue;
-        }
-        let name = e.file_name().to_string_lossy().into_owned();
-        let dest = free_name(&root, &name);
-        if !is_direct_child(&dest, &root) {
-            return Err(format!("Refused: {} is not inside the beatmaps folder, so nothing more was restored.", dest.display()));
-        }
-        std::fs::rename(&from, &dest).map_err(|err| format!("cannot restore {}: {err}", from.display()))?;
-        restored += 1;
     }
     let _ = std::fs::remove_dir(&trash);
     Ok(restored)
@@ -480,7 +480,7 @@ fn app_songs_root(app_data: &Path, selected: &Path) -> Result<PathBuf, String> {
     Ok(songs)
 }
 
-fn maintenance_songs_root() -> Result<PathBuf, String> {
+pub(crate) fn maintenance_songs_root() -> Result<PathBuf, String> {
     let app_data = crate::paths::roaming_base().ok_or("Beatmap maintenance requires the default osu-rs app-data folder.")?;
     app_songs_root(&app_data, &crate::loader::songs_dir())
 }

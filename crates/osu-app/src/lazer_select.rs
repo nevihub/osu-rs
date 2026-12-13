@@ -25,7 +25,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 /// Which items of the Options popover do something here. Play, clear scores and manage collections work offline (the dialog edits
-/// osu-rs's own collections). Delete and hide (the lazer library is read-only), edit (no editor), details and copy link (online), mark
+/// osu-rs's own collections). Delete is limited to our own imports. Hide, edit (no editor), details and copy link (online), mark
 /// as played (it writes lazer's database): disabled, as lazer shows an item that is not available.
 const OPTIONS_CAPS: OptionsCaps = OptionsCaps { manage_collections: true, delete: false, play: true, edit: false, details: false, copy_link: false, mark_played: false, clear_scores: true, hide: false };
 
@@ -63,11 +63,13 @@ pub fn read_fonts(assets: &Path) -> Result<FontStore, String> {
 // AR/CS/OD/HP come from the library for every difficulty (lazer's stored `BeatmapDifficulty`, or the `.osu` header for imported and stable sets), so filters on them
 // (`ar>9`) see the real numbers before any difficulty is selected.
 pub fn sets_of(lib: &Library) -> Vec<SetInfo> {
+    let own = crate::maintenance::maintenance_songs_root().ok();
     lib.sets()
         .iter()
         .enumerate()
         .map(|(i, s)| {
             let mut set = SetInfo::new(i as u64, &s.title, &s.artist, &s.creator);
+            set.can_delete = s.imported_dir().and_then(Path::parent).is_some_and(|p| Some(p) == own.as_deref());
             set.title_unicode = s.title_unicode.clone();
             set.artist_unicode = s.artist_unicode.clone();
             set.online_id = s.online_id.map_or(-1, |o| o as i32);
@@ -788,6 +790,8 @@ impl LazerSelect {
                 can_hide: false,
             })
         });
+        let delete = sel.and_then(|(s, _)| self.host.screen.model.sets.get(s as usize)).is_some_and(|s| s.can_delete);
+        self.host.set_options_caps(OptionsCaps { delete, ..OPTIONS_CAPS });
         self.host.set_options_beatmap(beatmap);
     }
 
@@ -1002,6 +1006,7 @@ impl LazerSelect {
             Some(p) => p.sets,
             None => sets_of(&lib),
         };
+        self.update_options_beatmap(None);
         self.host.screen.replace_sets(&mut self.host.tree, sets);
         self.refresh_collections();
         // the panels' pictures are keyed by set index in the old list

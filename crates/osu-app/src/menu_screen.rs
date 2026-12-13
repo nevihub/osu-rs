@@ -1568,6 +1568,17 @@ impl<'r, 's> MenuApp<'r, 's> {
                 }
             }
             // the hold on `LocalScoreDeleteDialog`'s button completed
+            HostEvent::DeleteSet(index) => {
+                let Some(set) = self.lib.sets().get(index as usize) else { return };
+                let text = match crate::maintenance::delete_import(set) {
+                    Ok(()) => {
+                        crate::loader::reopen_in_background(self.args);
+                        "Deleted beatmap set. You can restore it in Maintenance.".into()
+                    }
+                    Err(e) => format!("Could not delete the beatmap set: {e}"),
+                };
+                self.screens.notice = Some(crate::notice::Notice::new(text));
+            }
             HostEvent::DeleteScore(id) => {
                 let text = match crate::scores::delete_score(&id.md5, id.date_ms) {
                     Ok(true) => "Deleted the score".to_string(),

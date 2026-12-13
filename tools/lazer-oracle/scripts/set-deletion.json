@@ -1,0 +1,12 @@
+{"schema": 1, "events": [
+  {"t": 2000, "type": "move", "to": "PanelBeatmapSet", "nth": 1},
+  {"t": 2200, "type": "mouse_down", "button": "right"},
+  {"t": 2240, "type": "mouse_up", "button": "right"},
+  {"t": 2700, "type": "move", "x": 1530, "y": 444},
+  {"t": 2800, "type": "click", "button": "left"},
+  {"t": 3452, "type": "move", "x": 960, "y": 680},
+  {"t": 3600, "type": "mouse_down", "button": "left"},
+  {"t": 3900, "type": "mouse_up", "button": "left"},
+  {"t": 5100, "type": "mouse_down", "button": "left"},
+  {"t": 5752, "type": "mouse_up", "button": "left"}
+]}
