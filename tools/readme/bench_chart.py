@@ -194,7 +194,7 @@ def wrap(lines, width):
 
 def render(results, theme, layout, scenario=None):
     t = THEMES[theme]
-    if results.get("scenario") == "exclusive-1000":
+    if results.get("scenario") in paired_chart.SCENARIOS:
         return paired_chart.render(results, t, layout == "wide")
     play = pick_scenario(results, scenario)
     wide = layout == "wide"
@@ -287,7 +287,7 @@ def main():
     if results.get("sample") and os.path.normcase(out) == docs:
         raise SystemExit("refusing to write SAMPLE results into docs/bench (pass --out somewhere else)")
     play = pick_scenario(results, args.scenario) if "scenarios" in results else None
-    if play and play["id"] == "exclusive-1000":
+    if play and play["id"] in paired_chart.SCENARIOS:
         if results.get("sample"):
             raise SystemExit("refusing to publish a SAMPLE pair")
         results = paired_chart.extract(play, play.get("date") or results["date"], hashlib.sha256(raw).hexdigest())

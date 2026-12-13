@@ -127,12 +127,13 @@ class JobOwnership(unittest.TestCase):
 
 
 class FullscreenPair(unittest.TestCase):
-    def test_preset_needs_both_clients_exclusive_and_measured(self):
+    def test_preset_needs_both_clients_gameplay_and_measured(self):
         import run_bench as rb
         parser = rb.build_parser()
         base = "--scenario exclusive --cap 1000 --clients osu-rs,lazer".split()
         self.assertEqual(rb.validate(parser.parse_args(base)), [])
-        for option in ["--clients stable", "--clients lazer", "--scenario borderless",
+        self.assertEqual(rb.validate(parser.parse_args(base + ["--scenario", "borderless"])), [])
+        for option in ["--clients stable", "--clients lazer",
                        "--scenario launch", "--presentmon-mode off", "--osu-rs-sound", "--pm-check"]:
             with self.subTest(option=option):
                 self.assertTrue(rb.validate(parser.parse_args(base + option.split())))

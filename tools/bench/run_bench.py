@@ -557,7 +557,7 @@ def prepare_client(name, args, sc, run_dir):
         config = {"schema": 2, "display_mode": "fullscreen" if mode == "exclusive" else "borderless",
                   "frame_limit": cap, "volume_master": 0.2, "volume_music": 0.28, "volume_effects": 1.0}
         if cap == "1000":
-            config.update(core.fullscreen_1000_settings(name))
+            config.update(core.fullscreen_1000_settings(name, mode))
         with open(settings, "w") as f:
             json.dump(config, f)
         env["OSU_RS_SETTINGS"] = settings
@@ -581,7 +581,7 @@ def prepare_client(name, args, sc, run_dir):
         if others:
             raise Skip("another osu process is running (" + ", ".join(f"{n}:{p}" for p, n, _ in others) + "); lazer allows one instance and would hand over to it")
         notes["lazer_framework_ini_before"] = read_ini_keys(ini, {"WindowMode", "FrameSync", "ExecutionMode", "Renderer", "SizeFullscreen"})
-        changes = (core.fullscreen_1000_settings(name) if cap == "1000" else
+        changes = (core.fullscreen_1000_settings(name, mode) if cap == "1000" else
                    {"WindowMode": LAZER_MODE[mode], "FrameSync": LAZER_SYNC[cap]})
         notes["lazer_framework_ini_requested"] = changes
         set_ini(ini, changes, os.path.join(run_dir, "lazer-framework.ini.bak"))
@@ -1003,7 +1003,7 @@ def build_parser():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--scenario", choices=("exclusive", "borderless", "launch"), default="borderless",
                     help="exclusive / borderless: gameplay in that window mode, run separately; launch: start to usable main menu (borderless)")
-    ap.add_argument("--cap", choices=("unlimited", "vsync", "1000"), default="unlimited", help="1000 selects the muted 1920x1080 exclusive osu-rs/lazer pair")
+    ap.add_argument("--cap", choices=("unlimited", "vsync", "1000"), default="unlimited", help="1000 selects the muted 1920x1080 osu-rs/lazer pair")
     ap.add_argument("--start", choices=("cold", "warm"), default="warm", help="launch scenario: cold needs --cold-cmd; warm primes the file cache first")
     ap.add_argument("--clients", default=",".join(CLIENTS), help="comma list of: osu-rs, lazer, stable (leaving one out makes no comparison)")
     ap.add_argument("--rounds", "--runs", dest="rounds", type=int, default=9,
@@ -1071,8 +1071,8 @@ def validate(args):
     if args.rounds < core.MIN_ROUNDS and not args.allow_few_rounds:
         problems.append(f"{args.rounds} rounds is below the {core.MIN_ROUNDS} that a comparison needs (--allow-few-rounds for a script check)")
     if args.cap == "1000":
-        if set(clients) != {"osu-rs", "lazer"} or args.scenario != "exclusive":
-            problems.append("--cap 1000 requires --scenario exclusive --clients osu-rs,lazer")
+        if set(clients) != {"osu-rs", "lazer"} or args.scenario not in ("exclusive", "borderless"):
+            problems.append("--cap 1000 requires --clients osu-rs,lazer and exclusive or borderless gameplay")
         if args.osu_rs_sound or args.presentmon_mode == "off" or args.pm_check:
             problems.append("--cap 1000 needs muted gameplay and PresentMon capture")
     if args.scenario == "launch":
@@ -1163,6 +1163,8 @@ def run_scenario(args, out, clients):
                 gave_up.add(name)
                 log(f"{name}: two failures and no good run, not tried again; the scenario will be marked incomplete")
             time.sleep(args.pause)
+    if sc["cap"] == "1000":
+        mode_problems.extend(core.paired_mode_problems(runs, sc["window_mode"]))
     mode_problems = sorted(set(mode_problems))
     fixed = {"window_mode": sc["window_mode"], "cap": sc["cap"], "map_search": args.map_search, "seconds": args.seconds,
              "settle_seconds": args.settle, "presentmon_mode": args._pm.mode, "window_mode_notes": mode_notes}

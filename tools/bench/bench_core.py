@@ -129,17 +129,34 @@ def check_window_mode(requested, present_mode, window_size, desktop, client=None
     return True, f"window mode '{requested}' not checked"
 
 
-def fullscreen_1000_settings(client):
+def fullscreen_1000_settings(client, mode="exclusive"):
     """The paired 1080p gameplay preset. Never alter the current desktop resolution."""
+    if mode not in ("exclusive", "borderless"):
+        raise ValueError("unknown 1080p window mode")
+    window = "Fullscreen" if mode == "exclusive" else "Borderless"
     if client == "osu-rs":
-        return {"frame_limit": 1000, "display_mode": "fullscreen", "size_fullscreen": [1920, 1080],
+        return {"frame_limit": 1000, "display_mode": window.lower(), "size_fullscreen": [1920, 1080],
                 "fullscreen_tip_seen": True}
     if client == "lazer":
         # lazer: GameHost.updateFrameSyncMode clamps Unlimited to GameThread.DEFAULT_ACTIVE_HZ (1000)
         # in normal play. LatencyCertifierScreen opts out and is not a gameplay target.
-        return {"FrameSync": "Unlimited", "WindowMode": "Fullscreen", "SizeFullscreen": "1920x1080",
+        return {"FrameSync": "Unlimited", "WindowMode": window, "SizeFullscreen": "1920x1080",
                 "VolumeUniversal": "0"}
     raise ValueError("the 1080p preset only supports osu-rs and lazer")
+
+
+def paired_mode_problems(runs, window_mode):
+    """Borderless is the matched-path test. A window setting alone cannot prove parity."""
+    groups = {}
+    for run in runs:
+        # The fullscreen test reports each client's actual mode separately.
+        key = "all" if window_mode == "borderless" else run["client"]
+        groups.setdefault(key, set()).add(run.get("present_mode"))
+    problems = []
+    for key, modes in groups.items():
+        if len(modes) > 1 or not all(modes):
+            problems.append((key, f"expected one presentation mode, observed {sorted(map(str, modes))}"))
+    return problems
 
 
 def fullscreen_1000_error(window, desktop, foreground, hz, expected_hz):

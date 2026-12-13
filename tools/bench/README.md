@@ -24,6 +24,15 @@ window and desktop sizes, and refresh rate. A size check uses the Win32 window r
 cannot establish internal render resolution. The usual lazer composed-mode caveat below still applies.
 This preset measures gameplay only. It does not measure speaker latency or replace the three-client chart.
 
+### Match the presentation path
+
+Repeat the command above with `--scenario borderless` in a separate output directory. Both clients
+then request borderless mode at the same cap. PresentMon must report one identical presentation
+mode for both clients throughout all measured windows. A mismatch marks the scenario incomplete.
+For either preset the harness rejects multiple swap chains or a different process in the capture.
+Use `--scenario borderless-1000` when drawing this second chart. Matching presentation alone does
+not verify identical skins, audio workload or map timestamps.
+
 ### Rebuild the README graphics
 
 From the repository root, regenerate all four light, dark, desktop and mobile SVGs with the

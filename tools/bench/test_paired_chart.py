@@ -41,6 +41,13 @@ class PublicPair(unittest.TestCase):
                     bench_chart.write_all({**self.data, **changes}, out)
                 self.assertFalse(list(Path(out).iterdir()))
 
+    def test_borderless_needs_the_same_path(self):
+        data = dict(self.data, scenario="borderless-1000")
+        with self.assertRaises(ValueError):
+            bench_chart.render(data, "dark", "wide")
+        data["modes"] = {c: "Composed: Flip" for c in paired_chart.CLIENTS}
+        self.assertIn("Borderless requested", bench_chart.render(data, "dark", "wide"))
+
     def test_export_uses_raw_runs_and_excludes_private_data(self):
         d = self.data
         sc = dict(id=d["scenario"], clients=list(d["modes"]), complete=True, rounds_requested=d["rounds"],

@@ -4,6 +4,7 @@ from math import isfinite
 from statistics import median
 
 CLIENTS = ("osu-rs", "lazer")
+SCENARIOS = ("exclusive-1000", "borderless-1000")
 COLUMNS = ["round", "client", "avg_fps", "frame_ms_p99", "working_set_mb_avg", "cpu_percent_of_one_core_avg"]
 PANELS = [
     ("Frames per second", "Average submission rate · higher is better", ".1f", " FPS"),
@@ -15,10 +16,10 @@ PANELS = [
 
 def extract(play, date, digest):
     """Validate a run_bench scenario before reducing it to public data."""
-    if (play["window_mode"] != "exclusive" or str(play["cap"]) != "1000"
-            or play["id"] != "exclusive-1000" or not play["complete"] or play.get("failures")
+    if (play["id"] != f'{play["window_mode"]}-1000' or str(play["cap"]) != "1000"
+            or play["id"] not in SCENARIOS or not play["complete"] or play.get("failures")
             or play.get("incomplete_reasons") or set(play["clients"]) != set(CLIENTS)):
-        raise ValueError("need a complete exclusive-1000 pair")
+        raise ValueError("need a complete 1000 FPS pair")
     rows, modes, rates = [], {}, set()
     for r in play["runs"]:
         client = r["client"]
@@ -43,9 +44,11 @@ def extract(play, date, digest):
 
 def medians(data):
     rows, n = data["runs"], data["rounds"]
-    if (data.get("sample") or data["scenario"] != "exclusive-1000" or data["columns"] != COLUMNS
+    if (data.get("sample") or data["scenario"] not in SCENARIOS or data["columns"] != COLUMNS
             or n < 8 or n % 2 or len(rows) != 2 * n or data["refresh_hz"] <= 1 or data["seconds"] <= 0):
         raise ValueError("need at least eight complete, balanced rounds")
+    if data["scenario"] == "borderless-1000" and data["modes"]["osu-rs"] != data["modes"]["lazer"]:
+        raise ValueError("borderless presentation paths differ")
     first = CLIENTS.index(rows[0][1])
     for i, row in enumerate(rows):
         expected = CLIENTS[(first + i // 2 + i) % 2]
@@ -90,7 +93,8 @@ def render(data, theme, wide):
             text(x + 396, baseline, format(v, fmt) + unit, 15, weight=600, anchor="end")
     y = height - 84
     parts.append(f'<path d="M22 {y}H{width-22}" stroke="{muted}" opacity=".28"/>')
-    text(22, y + 24, "Fullscreen requested in both clients", 14, weight=600)
+    mode_label = "Fullscreen" if data["scenario"] == "exclusive-1000" else "Borderless"
+    text(22, y + 24, f"{mode_label} requested in both clients", 14, weight=600)
     descriptions = {"Hardware: Legacy Flip": "Exclusive fullscreen", "Composed: Flip": "Composited by Windows"}
     for j, name in enumerate(["osu-rs", "osu!lazer"]):
         mode = data["modes"][CLIENTS[j]]

@@ -81,6 +81,20 @@ class Fullscreen1000(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.fullscreen_1000_settings("stable")
 
+    def test_borderless_requires_the_same_presentation_path(self):
+        rs = core.fullscreen_1000_settings("osu-rs", "borderless")
+        lazer = core.fullscreen_1000_settings("lazer", "borderless")
+        self.assertEqual((rs["display_mode"], rs["frame_limit"]), ("borderless", 1000))
+        self.assertEqual((lazer["WindowMode"], lazer["VolumeUniversal"]), ("Borderless", "0"))
+        runs = [dict(client=c, setup=dict(map_search="gaster blaster"), present_mode="Composed: Flip")
+                for c in ["osu-rs", "lazer"]]
+        self.assertFalse(core.paired_mode_problems(runs, "borderless"))
+        runs[0]["present_mode"] = "Hardware: Legacy Flip"
+        self.assertTrue(core.paired_mode_problems(runs, "borderless"))
+        self.assertFalse(core.paired_mode_problems(runs, "exclusive"))
+        runs.append(dict(runs[0], present_mode="Composed: Flip"))
+        self.assertTrue(core.paired_mode_problems(runs, "exclusive"))
+
     def test_rejects_focus_loss_wrong_or_missing_size_and_refresh_changes(self):
         size = (1920, 1080)
         self.assertIsNone(core.fullscreen_1000_error(size, list(size), True, 144, 144))
