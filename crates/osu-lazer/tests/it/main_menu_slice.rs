@@ -38,20 +38,18 @@ fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool, ki
         skipped!("no golden {}", golden.display());
         return None;
     }
-    let raw = temp(&format!("{name}.json"));
     let ours = temp(&format!("{name}.ours.json"));
     let gold = temp(&format!("{name}.gold.json"));
-    slice.write_document(&raw).expect("write the dump");
-    std::fs::copy(&raw, &ours).expect("copy our dump");
+    slice.write_document(&ours).expect("write the dump");
     let (ok, text) = python_run(&["crates/osu-lazer/check/mm_subset.py", golden.to_str()?, gold.to_str()?])?;
     if !ok {
         panic!("python could not prune the golden: {text}");
     }
-    // a golden may hold more snapshots than a run compares (see `scripted_keyboard_navigation_matches_the_oracle`): keep ours' times
     let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&gold).expect("pruned golden")).expect("golden json");
-    let ours_times: Vec<f64> = slice.snapshots.iter().map(|s| s.time).collect();
-    if let Some(snaps) = doc["snapshots"].as_array_mut() {
-        snaps.retain(|s| ours_times.iter().any(|t| (s["time"].as_f64().unwrap_or(f64::NAN) - t).abs() < 1e-6));
+    let times = doc["snapshots"].as_array().expect("golden snapshots");
+    assert_eq!(times.len(), slice.snapshots.len(), "{name}: snapshot count");
+    for (expected, actual) in times.iter().zip(&slice.snapshots) {
+        assert_eq!(expected["time"].as_f64(), Some(actual.time), "{name}: snapshot time");
     }
     if trace {
         // the app's cursor plays these two samples, the screen does not
@@ -196,13 +194,14 @@ fn scripted_exit_button_click_matches_the_oracle() {
 /// `events/main-menu-keys.json`.
 #[test]
 fn scripted_keyboard_navigation_matches_the_oracle() {
-    // Only the logo and top-level states are compared as trees. The golden also holds the frames of the play and edit states, where the
-    // right-most buttons (off screen, fading out) stop updating one frame earlier here than in lazer, so their width differs by up to
-    // 8 px; the order of the events, states, samples and actions is compared in full.
     // The trace is compared for what the keys do: states, samples, screen, overlay and the Back / Select actions. The oracle also records
     // the `click` its handlers see when a key triggers a button or the logo (`TriggerClick`) and the order of a key's release against
     // the exit; this slice has no handlers for a programmatic click.
-    scripted_kinds("main-menu-keys", &[0.0, 1500.0, 3200.0, 4800.0, 6400.0, 7400.0], "state,sample,screen,overlay,action");
+    scripted_kinds(
+        "main-menu-keys",
+        &[0.0, 1500.0, 2400.0, 3200.0, 3640.0, 3680.0, 3720.0, 3760.0, 3800.0, 4000.0, 4800.0, 5600.0, 6400.0, 7400.0],
+        "state,sample,screen,overlay,action",
+    );
 }
 
 #[test]

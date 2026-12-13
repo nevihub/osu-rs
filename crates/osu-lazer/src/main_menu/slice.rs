@@ -298,12 +298,7 @@ impl MainMenuSlice {
             // same frame sees the button system no longer taking positional input
             self.input.update(&mut self.tree, t, &[]);
         }
-        self.tree.update();
-        if self.screen.update_after_children(&mut self.tree, t) {
-            // lazer updates the logo's container after the screen stack: the logo's new position is laid out in the same frame
-            self.tree.update();
-        }
-        self.screen.finish_frame(&mut self.tree);
+        self.screen.layout(&mut self.tree, t);
         self.update_loading();
         // the trace of this frame
         let batch = std::mem::take(&mut *self.sink.borrow_mut());

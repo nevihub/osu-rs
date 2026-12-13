@@ -485,10 +485,17 @@ impl MainMenuScreen {
         }
     }
 
-    /// After `Tree::update`: the logo follows its facade (`LogoTrackingContainer.UpdateAfterChildren`). True if the logo moved, so the
-    /// caller runs the tree update once more (lazer updates the logo's container after the screen stack, in the same frame).
-    pub fn update_after_children(&self, tree: &mut Tree, time: f64) -> bool {
-        self.0.buttons.update_after_children(tree, time)
+    /// lazer: GameHost.cs GameHost.UpdateFrame masks once after all children have updated.
+    /// FlowContainerWithOrigin.cs reads the logo facade's final centre as the flow's origin.
+    /// An earlier mask can freeze the rightmost button while it still overlaps the window.
+    pub fn layout(&self, tree: &mut Tree, time: f64) {
+        tree.update_layout();
+        if self.0.buttons.update_after_children(tree, time) {
+            tree.update_layout();
+        }
+        self.finish_frame(tree);
+        tree.refresh();
+        tree.update_masking();
     }
 
     /// Call first in every frame, before the frame's input is handled (delayed tasks the input schedules count from this time).

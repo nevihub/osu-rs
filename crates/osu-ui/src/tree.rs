@@ -1842,6 +1842,13 @@ impl Tree {
     /// (`Drawable.UpdateSubTree` / `CompositeDrawable.UpdateSubTree`), then `refresh` of the geometry and colour caches.
     /// Set the clocks' times first. Only subtrees with something to do are entered (`cache.rs`).
     pub fn update(&mut self) {
+        self.update_layout();
+        self.update_masking();
+    }
+
+    /// Update through layout only. A host that lays out dependent elements in stages
+    /// calls `update_masking` once, after the last stage, as GameHost.UpdateFrame does.
+    pub fn update_layout(&mut self) {
         if !self.unloaded.is_empty() {
             let mut list = std::mem::take(&mut self.unloaded);
             // parents are always added before their children, so this is parents first
@@ -1861,8 +1868,6 @@ impl Tree {
         self.clock_prev.clear();
         self.clock_prev.extend_from_slice(&self.clocks);
         self.refresh();
-        // GameHost: Root.UpdateSubTreeMasking() after Root.UpdateSubTree()
-        self.update_masking();
     }
 
     /// The load of a node added since the last update, if it can be loaded: it is attached to a loaded parent (or is the root).

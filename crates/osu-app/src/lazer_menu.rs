@@ -564,13 +564,9 @@ impl LazerMenu {
         self.screen.update(&mut self.tree, src, &mut p, mouse, t, dt);
         self.dialog.update(&mut self.tree, &mut self.input, &mut p);
         self.place_cursor();
-        self.tree.update();
+        self.tree.update_layout();
         self.fixups.update(&mut self.tree);
-        self.tree.update();
-        if self.screen.update_after_children(&mut self.tree, t) {
-            self.tree.update();
-        }
-        self.screen.finish_frame(&mut self.tree);
+        self.screen.layout(&mut self.tree, t);
         let mut out = lead;
         for e in self.screen.take_events() {
             match e {

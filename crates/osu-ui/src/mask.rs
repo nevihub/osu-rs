@@ -116,16 +116,8 @@ impl Tree {
 
     /// As `inv_mask`, for a node and every alive node below it (a node that comes alive or present, or a changed root).
     pub(crate) fn inv_mask_subtree(&mut self, id: NodeId) {
-        let n = &mut self.nodes[id.0 as usize];
-        n.child_mask_bounds = None;
-        n.mask_valid = false;
         self.mask_roots.push(id);
-        let mut i = 0;
-        while i < self.nodes[id.0 as usize].alive.len() {
-            let c = self.nodes[id.0 as usize].alive[i];
-            i += 1;
-            self.inv_mask_below(c);
-        }
+        self.inv_mask_below(id);
     }
 
     fn inv_mask_below(&mut self, id: NodeId) {
@@ -258,8 +250,10 @@ impl Tree {
         d
     }
 
-    /// framework: `GameHost.UpdateFrame`: `Root.UpdateSubTreeMasking()` (called at the end of `Tree::update`, after `refresh`)
-    pub(crate) fn update_masking(&mut self) {
+    /// framework: `GameHost.UpdateFrame` calls `Root.UpdateSubTreeMasking()` once per frame.
+    /// `Tree::update` includes this step. After staged `update_layout` calls, refresh any
+    /// changes made after the final layout before calling this method.
+    pub fn update_masking(&mut self) {
         if self.mask_roots.is_empty() {
             return;
         }

@@ -363,6 +363,36 @@ fn skipped_masking_subtree_is_never_masked_away() {
     assert!(tree.is_updated(b));
 }
 
+/// The menu flow can cross the edge while the logo facade is still moving.
+#[test]
+fn masking_uses_the_last_layout_of_a_frame() {
+    let mut tree = Tree::new();
+    let root = tree.root();
+    tree.set_size(root, v2(400.0, 200.0));
+    let button = tree.add(root, Kind::Container);
+    tree.set_masking(button, true);
+    tree.set_size(button, v2(100.0, 40.0));
+    let child = tree.add(button, Kind::Box);
+    tree.update();
+    tree.transform_to(child, Member::Alpha, Value::F32(0.5), 100.0, Easing::None);
+    tree.set_clock_time(ClockId(0), 40.0);
+    tree.set_position(button, v2(405.0, 0.0));
+    tree.update_layout();
+    assert!(tree.is_updated(child), "a provisional position cannot suspend the child");
+    tree.set_position(button, v2(381.0, 0.0));
+    tree.update_layout();
+    tree.update_masking();
+    assert!(!tree.is_masked_away(button));
+    tree.set_clock_time(ClockId(0), 50.0);
+    tree.set_position(button, v2(410.0, 0.0));
+    tree.update();
+    assert!((tree.node(child).alpha - 0.75).abs() < 1e-6);
+    assert!(tree.is_masked_away(button));
+    tree.set_clock_time(ClockId(0), 60.0);
+    tree.update();
+    assert!((tree.node(child).alpha - 0.75).abs() < 1e-6, "a fully hidden button freezes next frame");
+}
+
 /// The masking flag of a composite that was not present when the pass reached it is recomputed once it becomes present, and a masking
 /// ancestor that grows reaches children whose own geometry did not change (`UpdateSubTreeMasking` compares every child's `lastMaskingBounds`
 /// each frame); the child's own children update again.
