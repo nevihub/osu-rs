@@ -318,6 +318,10 @@ pub struct PlayableBeatmap {
     pub breaks: Vec<BreakPeriod>,
     /// Combo colours from the map as RGB; empty when the map defines none.
     pub combo_colours: Vec<[u8; 3]>,
+    /// Editor bookmarks in ms, in file order (duplicates and out-of-order values kept, as lazer
+    /// decodes them). Seek targets for practice navigation; unaffected by mods or rate.
+    /// lazer: Beatmap.Bookmarks.
+    pub bookmarks: Vec<i32>,
     pub mods: Mods,
     pub objects: Vec<HitObject>,
 }
@@ -527,6 +531,7 @@ fn build(legacy: LegacyBeatmap, mods: &Mods) -> PlayableBeatmap {
         control_points: legacy.control_points,
         breaks: legacy.breaks,
         combo_colours: legacy.combo_colours,
+        bookmarks: legacy.bookmarks,
         mods: *mods,
         objects,
     }
@@ -1011,5 +1016,71 @@ SliderTickRate:1
         assert!((ticks[0].path_progress - 140.0 / 300.0).abs() < 1e-12);
         // 140 px along a straight 300 px path that starts at x = 200.
         assert!((ticks[0].position.x - 340.0).abs() < 1e-3 && (ticks[0].position.y - 100.0).abs() < 1e-3);
+    }
+
+    fn bookmarks_of(editor: &str) -> Vec<i32> {
+        let map = format!(
+            "osu file format v14\n\n[General]\nAudioFilename: a.mp3\n\n[Editor]\n{editor}\n\n[Metadata]\nTitle:T\nArtist:A\nCreator:C\nVersion:V\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,5,0\n"
+        );
+        load_playable(map.as_bytes(), &Mods::none()).unwrap().bookmarks
+    }
+
+    #[test]
+    fn bookmarks_follow_lazer_handle_editor() {
+        // lazer: LegacyBeatmapDecoder.handleEditor: int.TryParse(NumberStyles.Integer) per comma token,
+        // failures dropped; key matched exactly after trimming.
+        assert_eq!(bookmarks_of("Bookmarks: 105,6420"), [105, 6420]);
+        assert_eq!(bookmarks_of("Bookmarks: 1, 2 ,3"), [1, 2, 3]);
+        assert_eq!(bookmarks_of("  Bookmarks  :  +5,-3"), [5, -3]);
+        assert_eq!(bookmarks_of("Bookmarks: 7 // note"), [7]);
+        // Malformed tokens (empty, decimal, overflow, junk, sign split from digits) are dropped.
+        assert_eq!(bookmarks_of("Bookmarks: 1,abc,2.5,,9999999999999999999,+ 9,4"), [1, 4]);
+        // A later colon stays in the value (SplitKeyVal splits with count 2): token "1:2" fails.
+        assert_eq!(bookmarks_of("Bookmarks: 1:2,3"), [3]);
+        // Case-sensitive key; a line without a colon has an empty value; other editor keys ignored.
+        assert_eq!(bookmarks_of("bookmarks: 5"), Vec::<i32>::new());
+        assert_eq!(bookmarks_of("Bookmarks"), Vec::<i32>::new());
+        assert_eq!(bookmarks_of("Bookmarks:"), Vec::<i32>::new());
+        assert_eq!(bookmarks_of("BeatDivisor: 4"), Vec::<i32>::new());
+        // Order and duplicates are kept as written (lazer neither sorts nor dedups).
+        assert_eq!(bookmarks_of("Bookmarks: 300,100,300,-50"), [300, 100, 300, -50]);
+        // A second Bookmarks line replaces the first (assignment in handleEditor).
+        assert_eq!(bookmarks_of("Bookmarks: 1,2\nBookmarks: 9"), [9]);
+    }
+
+    #[test]
+    fn bookmarks_are_empty_without_an_editor_bookmarks_line() {
+        // MAP has no [Editor] section.
+        assert_eq!(load_playable(MAP.as_bytes(), &Mods::none()).unwrap().bookmarks, Vec::<i32>::new());
+        // A Bookmarks line outside [Editor] is not read as one.
+        let in_general = MAP.replace("AudioFilename: a.mp3", "AudioFilename: a.mp3\nBookmarks: 5");
+        assert_eq!(load_playable(in_general.as_bytes(), &Mods::none()).unwrap().bookmarks, Vec::<i32>::new());
+    }
+
+    #[test]
+    fn bookmarks_get_no_early_format_offset() {
+        // lazer applies getOffsetTime to PreviewTime but not to Bookmarks in handleEditor.
+        let map = MAP
+            .replace("osu file format v14", "osu file format v3")
+            .replace("AudioFilename: a.mp3", "AudioFilename: a.mp3\nPreviewTime: 1000")
+            .replace("[Metadata]", "[Editor]\nBookmarks: 1000,2000\n\n[Metadata]");
+        let b = load_playable(map.as_bytes(), &Mods::none()).unwrap();
+        assert_eq!(b.bookmarks, [1000, 2000]);
+        assert_eq!(b.metadata.preview_time, 1024); // +24 early-version offset, for contrast
+    }
+
+    #[test]
+    fn reference_maps_keep_their_bookmarks() {
+        let dir = crate::manifest_dir().join("../../reference/maps");
+        let linear = std::fs::read(dir.join("linear.osu")).unwrap();
+        assert_eq!(
+            load_playable(&linear, &Mods::none()).unwrap().bookmarks,
+            [105, 6420, 19052, 31683, 44315, 50631, 58526, 71157, 83789, 90094, 97999]
+        );
+        let old = std::fs::read(dir.join("old_v5.osu")).unwrap();
+        assert_eq!(
+            load_playable(&old, &Mods::none()).unwrap().bookmarks,
+            [25154, 36447, 61331, 111269, 150181, 197209]
+        );
     }
 }

@@ -164,7 +164,7 @@ fn names_from_index(index: SkinIndex) -> Vec<String> {
 pub fn offsets_from_database(d: &osu_library::LazerOffsets) -> crate::offsets::LazerOffsets {
     crate::offsets::LazerOffsets {
         global_ms: d.global_audio_offset_ms,
-        platform_ms: d.platform_offset_ms_windows,
+        windows_platform_ms: d.platform_offset_ms_windows,
         beatmaps: d.beatmap_user_offsets_ms.iter().map(|(md5, v)| (md5.to_ascii_lowercase(), *v)).collect(),
         online: d.set_online_offsets_ms.iter().map(|(md5, v)| (md5.to_ascii_lowercase(), *v)).collect(),
     }
@@ -416,14 +416,14 @@ mod tests {
         let want = crate::offsets::LazerOffsets::from_json(&serde_json::from_str(&text).unwrap()).unwrap();
         let got = offsets_from_database(&osu_library::read_lazer_offsets(&dir).expect("the database is read"));
         assert_eq!(want.global_ms.to_bits(), got.global_ms.to_bits());
-        assert_eq!(want.platform_ms.to_bits(), got.platform_ms.to_bits());
+        assert_eq!(want.windows_platform_ms.to_bits(), got.windows_platform_ms.to_bits());
         assert_eq!(want.beatmaps.len(), got.beatmaps.len());
         for (md5, w) in &want.beatmaps {
             // serde_json without `float_roundtrip` may be one bit off in the file's text.
             let g = got.beatmaps.get(md5).unwrap_or_else(|| panic!("no offset for {md5}"));
             assert!((w - g).abs() <= 1e-12 * w.abs().max(1.0), "{md5}: {w} vs {g}");
         }
-        eprintln!("offsets: global {} platform {} {} per-map", got.global_ms, got.platform_ms, got.beatmaps.len());
+        eprintln!("offsets: global {} platform {} {} per-map", got.global_ms, got.windows_platform_ms, got.beatmaps.len());
     }
 
     /// A database that cannot be read is no reason to lose the offsets and skins the files have, and it is said why.

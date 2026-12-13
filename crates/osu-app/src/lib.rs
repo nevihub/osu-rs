@@ -88,6 +88,7 @@ pub mod play_keys;
 pub mod play_ui;
 pub mod playfield;
 pub mod practice;
+pub mod practice_report;
 pub mod prewarm;
 pub mod probe;
 pub mod qos;

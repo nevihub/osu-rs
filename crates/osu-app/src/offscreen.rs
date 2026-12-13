@@ -224,7 +224,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         pf.recolour(l);
     }
     let lead_in = pf.lead_in_ms();
-    let mut section = args.loop_points.map_or_else(SectionLoop::new, |(a, b)| SectionLoop::from_points(a, b));
+    let mut section = SectionLoop::from_args(args);
     judge.set_section(section.range());
     judge.set_enforce_fail(args.enforce_fail());
     judge.set_fail_conditions(args.extras.fail_conditions());
@@ -318,12 +318,17 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     // The section loop played through `--loop-cycles` times: each attempt goes from the lead-in before point A to
     // point B, where the play jumps back, exactly as the window does.
     if let (Some(rp), Some((a, _))) = (replay.as_mut(), section.range()) {
-        let start = SectionLoop::target(a, lead_in);
+        let start = section.target(a, lead_in);
         judge.seek(start);
         rp.seek_to(start);
         for _ in 0..args.loop_cycles {
             let (_, b) = section.range().ok_or("no loop")?;
-            while let Some(f) = rp.take_until(b) {
+            // A note just before B can still be playable at B. Feed the same late passes that live
+            // practice waits for, without including notes whose start is at or beyond the boundary.
+            let target = loop {
+                let Some(f) = rp.take_until(f64::INFINITY) else {
+                    break section.check_settled(b, judge.as_ref(), lead_in, &pf.map).ok_or("replay ended with unresolved notes before B")?;
+                };
                 input = Replay::input_of(&f);
                 let counting = pf.keys_counting(f.time);
                 keys.observe_counting(&input, f.time, counting);
@@ -333,8 +338,10 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                     let break_time = pf.is_break_time(f.time);
                     lf.update(judge.as_mut(), &crate::lazer_field::FieldView { map: &pf.map, mesh_id_base: pf.slider_id_base(), t: f.time, window: crate::scaling::field_area([w as f32, h as f32]).0, origin: crate::scaling::field_area([w as f32, h as f32]).1, cursor, left, right, in_break: break_time });
                 }
-            }
-            let target = section.check(b, judge.as_ref(), lead_in).ok_or("the loop did not end")?;
+                if let Some(target) = section.check_settled(f.time, judge.as_ref(), lead_in, &pf.map) {
+                    break target;
+                }
+            };
             judge.seek(target);
             rp.seek_to(target);
         }

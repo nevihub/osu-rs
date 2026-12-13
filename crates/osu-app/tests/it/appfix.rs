@@ -150,7 +150,7 @@ fn a_note_hit_at_the_right_audio_time_has_offset_zero_at_any_rate() {
     let map = Arc::new(load_playable(&map_bytes("catmull"), &Mods::none()).unwrap());
     let i = first_circle(&map);
     let start = map.objects[i].start_time;
-    // This PC's numbers: platform -10 ms, global 0, a map with a beatmap offset of 12.1 ms.
+    // Windows fixture (platform -10 ms on Windows and 0 elsewhere), global 0, a map with a beatmap offset of 12.1 ms.
     let lazer = LazerOffsets::from_json(&serde_json::json!({
         "global_audio_offset_ms": 0, "platform_offset_ms_windows": -10,
         "beatmap_user_offsets_ms": { "aaaa": 12.1 }

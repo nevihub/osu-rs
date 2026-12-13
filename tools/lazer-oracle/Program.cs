@@ -32,6 +32,7 @@ namespace LazerOracle
               pp-state      <map.osu> -o <out.json>   (the pp counter: timed difficulty attributes after N objects, OsuPerformanceCalculator on made-up scores of them, classic scores with a legacy total score)
               stars         <map.osu> -o <out.json>   (OsuDifficultyCalculator on a fixed list of mod sets: rate, HR, EZ, HD, FL, TC, difficulty adjust)
               library-index [--data <lazer data folder>] -o <out.json>
+              clock-offsets -o <out.json>   (FramedBeatmapClock offsets at three rates, with and without Windows corrections)
               metadata-language -o <out.json>   (BeatmapMetadata title/artist through RomanisableString and the ShowUnicode toggle, as song select displays them)
               skin-index    [--data <lazer data folder>] -o <out.json>
               offsets       [--data <lazer data folder>] -o <out.json>
@@ -183,6 +184,13 @@ namespace LazerOracle
 
                 case "language-panel":
                     LanguageStringsCommand.RunPanel(onePositional("culture"), outPath());
+                    return 0;
+
+                case "clock-offsets":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("clock-offsets takes no positional argument.");
+
+                    ClockOffsetsCommand.Run(outPath());
                     return 0;
 
                 case "metadata-language":

@@ -57,6 +57,13 @@ fn stacked_end(map: &PlayableBeatmap, j: &Judgement) -> Vec2 {
     }
 }
 
+impl Judgement {
+    /// lazer: HitEventExtensions.CalculateUnstableRate uses hit circles and slider heads with real hit windows.
+    pub fn has_hit_windows(&self, map: &PlayableBeatmap) -> bool {
+        matches!((&map.objects[self.index].kind, self.nested), (HitObjectKind::Circle, None) | (HitObjectKind::Slider(_), Some(NestedKind::Head)))
+    }
+}
+
 /// The events of `judgements` (one play, in the order they were raised).
 pub fn hit_events(map: &PlayableBeatmap, judgements: &[Judgement]) -> Vec<HitEvent> {
     let mut out = Vec::with_capacity(judgements.len());
@@ -64,9 +71,8 @@ pub fn hit_events(map: &PlayableBeatmap, judgements: &[Judgement]) -> Vec<HitEve
 
     for j in judgements {
         let end = stacked_end(map, j);
-        let timed = matches!((&map.objects[j.index].kind, j.nested), (HitObjectKind::Circle, None) | (HitObjectKind::Slider(_), Some(NestedKind::Head | NestedKind::Repeat)));
-
-        let windows = timed && j.nested != Some(NestedKind::Repeat);
+        let windows = j.has_hit_windows(map);
+        let timed = windows || j.nested == Some(NestedKind::Repeat);
 
         out.push(HitEvent { time_offset: j.time_offset, gameplay_rate: j.gameplay_rate, result: j.result, timed, windows, position: j.position, object_end: end, last_object_end: last });
         last = Some(end);

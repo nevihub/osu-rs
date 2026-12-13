@@ -28,7 +28,7 @@ fn the_loop_jumps_at_b_resets_the_judge_and_counts_attempts() {
     let mut section = SectionLoop::from_points(a, b);
     let mut play = PlayMode::new(Arc::clone(&map));
     play.set_section(section.range());
-    let target = SectionLoop::target(a, lead_in);
+    let target = section.target(a, lead_in);
     assert_eq!(target, (a - 1500.0).max(lead_in));
     play.seek(target);
     replay.seek_to(target);

@@ -253,6 +253,24 @@ impl App {
         self.seek_to(self.map_time() + delta);
     }
 
+    /// lazer: Screens/Edit/BookmarkController.cs BookmarkController.seekBookmark.
+    /// While playing, allow a second to press Previous again after crossing a marker.
+    pub(super) fn seek_bookmark(&mut self, previous: bool) {
+        let now = self.map_time();
+        let lenience = if self.paused || self.practice_entry.holding { 0.0 } else { 1000.0 * self.rate };
+        let playable = self.lead_in..=self.pf.end_ms();
+        let mut times = self.pf.map.bookmarks.iter().copied().map(f64::from).filter(|t| playable.contains(t));
+        let target = if previous { times.rfind(|&t| t < now - lenience) } else { times.find(|&t| t > now) };
+        let Some(t) = target else {
+            return self.notify(if previous { "no earlier bookmark" } else { "no later bookmark" });
+        };
+        if self.section.range().is_some_and(|(a, b)| !(a..b).contains(&t)) {
+            self.clear_loop();
+        }
+        self.seek_to(t);
+        self.notify(format!("bookmark at {:.2} s", t / 1000.0));
+    }
+
     /// The health at `LIFE_SAMPLES` even steps over the play's span, for the results graph.
     pub(super) fn life_curve(&self, span: (f64, f64)) -> Vec<f32> {
         const LIFE_SAMPLES: usize = 200;

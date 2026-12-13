@@ -67,6 +67,21 @@ It is an unofficial client, made to sit next to osu!. You keep playing ranked in
 - **No lazer needed.** Without lazer installed, the first start downloads ppy's public resource packages once from nuget.org (about 120 MB) and checks their SHA-256.
 - **Open.** MIT licensed. The checking tool and every test are in this repo.
 
+## Practise a section
+
+Press `I` at the start and `O` at the end. Each repeat starts 1.5 seconds of map time before the first point. The HUD shows misses, accuracy, mean hit error and unstable rate for the section. Press `P` to clear it. Use `Alt` + `←` or `→` to jump between the map's existing bookmarks. A jump outside the section clears the loop.
+
+To find a section worth practising, give osu-rs the exact `.osu` file and a local `.osr` replay. Add `--compare` for a second attempt on the same difficulty. These commands use the portable executable name on Linux. On Windows use `osu-rs.exe`, and on macOS use `osu-rs.app/Contents/MacOS/osu-rs`.
+
+```sh
+./osu-rs --mute --osu "map.osu" --practice-report "first.osr" --compare "second.osr"
+./osu-rs "song title" --pick 1 --loop 11000,21000 --loop-lead-in 400 --no-fail-practice
+```
+
+The report runs locally without opening the game window. It verifies the map hash, judges the recorded frames and suggests up to three non-overlapping sections per attempt. Each covers up to 15 seconds with at least 12 basic judgements. Misses and accuracy loss matter most. A positive mean error means late hits. Both attempts are shown for each suggested section. Failed or incomplete recordings exclude the unplayed notes and get no final score. Unsupported mods produce an error.
+
+Use the suggested `--loop` with the same difficulty in your library, as in the second command. Times are map milliseconds. `--loop-lead-in 0` starts at the first point. A note starting exactly at the end belongs to the next section. Press `F1` in play for the rest of the controls.
+
 ## Windows gameplay benchmark
 
 In all eight rounds, **osu-rs used less CPU and memory and averaged slightly more FPS**. **osu!lazer had steadier frame pacing** at the 99th percentile. PresentMon recorded the same Windows presentation mode (`Composed: Flip`) for both clients in all 16 runs.

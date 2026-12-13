@@ -63,6 +63,8 @@ pub(crate) struct RawBeatmap {
     pub difficulty: Difficulty,
     pub events: Events,
     pub colors: Colors,
+    /// lazer: Beatmap.Bookmarks, from the `[Editor]` `Bookmarks` line.
+    pub bookmarks: Vec<i32>,
     pub timing_lines: Vec<String>,
     /// The `[General]` `SampleSet` (as a `LegacySampleBank` number) and `SampleVolume` in force when each
     /// timing line was read; same length as `timing_lines`.
@@ -77,6 +79,7 @@ pub(crate) struct RawState {
     difficulty: DifficultyState,
     events: EventsState,
     colors: ColorsState,
+    bookmarks: Vec<i32>,
     timing_lines: Vec<String>,
     timing_defaults: Vec<(i32, i32)>,
     object_lines: Vec<String>,
@@ -93,6 +96,7 @@ impl DecodeState for RawState {
             difficulty: DifficultyState::create(version),
             events: EventsState::create(version),
             colors: ColorsState::create(version),
+            bookmarks: Vec::new(),
             timing_lines: Vec::new(),
             timing_defaults: Vec::new(),
             object_lines: Vec::new(),
@@ -112,6 +116,7 @@ impl From<RawState> for RawBeatmap {
             difficulty: s.difficulty.into(),
             events: s.events,
             colors: s.colors,
+            bookmarks: s.bookmarks,
             timing_lines: s.timing_lines,
             timing_defaults: s.timing_defaults,
             object_lines: s.object_lines,
@@ -148,7 +153,26 @@ impl DecodeBeatmap for RawBeatmap {
         General::parse_general(&mut state.general, line).map_err(|e| LineError(e.to_string()))
     }
 
-    fn parse_editor(_: &mut RawState, _: &str) -> Result<(), LineError> {
+    fn parse_editor(state: &mut RawState, line: &str) -> Result<(), LineError> {
+        // lazer: LegacyBeatmapDecoder.handleEditor. Only `Bookmarks` is kept; the other editor
+        // keys (VelocityPresets, DistanceSpacing, BeatDivisor, GridSize, TimelineZoom) are editor
+        // settings this client does not use. rosu-map's own editor parse is not used because its
+        // token parse rejects the whitespace `int.TryParse` (NumberStyles.Integer) allows.
+        let stripped = strip_comments(line);
+        let (key, value) = match stripped.split_once(':') {
+            Some((k, v)) => (k.trim(), v.trim()),
+            None => (stripped.trim(), ""),
+        };
+        if key == "Bookmarks" {
+            // int.TryParse(v, NumberStyles.Integer): leading/trailing white and a leading sign are
+            // allowed; anything else (empty, decimals, overflow) is dropped, never an error.
+            // Assignment, not append: a second Bookmarks line replaces the first. No offset is
+            // applied, unlike PreviewTime/breaks/timing points.
+            state.bookmarks = value
+                .split(',')
+                .filter_map(|v| v.trim().parse::<i32>().ok())
+                .collect();
+        }
         Ok(())
     }
 
@@ -303,6 +327,8 @@ pub(crate) struct LegacyBeatmap {
     pub breaks: Vec<BreakPeriod>,
     pub combo_colours: Vec<[u8; 3]>,
     pub preview_time: i32,
+    /// lazer: Beatmap.Bookmarks. File order and duplicates kept, as decoded; no offset applied.
+    pub bookmarks: Vec<i32>,
     pub control_points: ControlPoints,
     pub objects: Vec<LegacyObject>,
 }
@@ -400,6 +426,7 @@ pub(crate) fn decode(raw: RawBeatmap) -> Result<LegacyBeatmap, String> {
         breaks,
         combo_colours,
         preview_time,
+        bookmarks: raw.bookmarks,
         control_points,
         objects,
     })

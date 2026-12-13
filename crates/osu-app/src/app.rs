@@ -896,7 +896,11 @@ impl App {
             self.trail.push(t, self.input.cursor);
         }
         let lazer_results = self.lazer_results();
-        let open_ms = results_open_delay(crate::settings::fast_mode(), lazer_results); let art_ready = crate::play_ui::preload_results_art(&mut self.ui, &mut self.renderer, t, self.pf.end_ms(), self.rate);
+        // A section spanning the final note can outlast the results delay (zero in fast mode).
+        // Finish its attempt before offering results or fading out the field.
+        let looping = self.section.range().is_some();
+        let open_ms = results_open_delay(crate::settings::fast_mode(), lazer_results);
+        let art_ready = !looping && crate::play_ui::preload_results_art(&mut self.ui, &mut self.renderer, t, self.pf.end_ms(), self.rate);
         if results_due_after(self.play, self.result_shown, self.fail_at.is_some(), t, self.pf.end_ms(), self.rate, open_ms) && art_ready
             && let Some(s) = self.judge.summary()
         {
@@ -1094,7 +1098,7 @@ impl App {
             m.draw(&mut self.scene);
         }
         // stable: after the last object the picture fades to black, the results open from black.
-        if self.play && self.fail_at.is_none() && self.pf.end_ms().is_finite() {
+        if self.play && !looping && self.fail_at.is_none() && self.pf.end_ms().is_finite() {
             let black = crate::screens::black_after_end_fast(since_end_ms(t, self.pf.end_ms(), self.rate), crate::settings::fast_mode());
             if black > 0.0 {
                 self.scene.set_window_space(true);

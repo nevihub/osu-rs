@@ -1504,6 +1504,35 @@ fn practice_seek_forward_near_the_end_lands_at_the_end_not_past_it() {
     assert!(results_due_after(true, false, false, end + crate::screens::RESULTS_OPEN_MS, end, app.rate, crate::screens::RESULTS_OPEN_MS), "the normal finish opens after the results delay past the end");
 }
 
+#[test]
+fn practice_bookmarks_skip_unplayable_points_and_allow_one_second_to_go_back_again() {
+    let map = std::str::from_utf8(ONE_CIRCLE_AT_10S).unwrap().replace("[Metadata]",
+        "[Editor]\nBookmarks: -99999, 1000, 5000, 8000, 99999\n\n[Metadata]");
+    let (mut app, _dev) = test_app_with_map(map.as_bytes());
+    app.practice_entry.holding = false;
+    app.key(KeyCode::AltLeft, true, false);
+    app.section = SectionLoop::from_points(1000.0, 4000.0);
+    app.key(KeyCode::ArrowRight, true, false);
+    assert!((app.map_time() - 1000.0).abs() < 20.0);
+    assert!(app.section.range().is_some());
+    assert!(!app.scorable);
+    app.key(KeyCode::ArrowRight, true, false);
+    assert!((app.map_time() - 5000.0).abs() < 20.0);
+    assert!(app.section.range().is_none(), "a jump past B must stay there");
+    app.rate = 1.5;
+    app.seek_to(6250.0);
+    app.key(KeyCode::ArrowLeft, true, false);
+    assert!((app.map_time() - 1000.0).abs() < 20.0, "1250 map ms is less than a second at 1.5x");
+    app.paused = true;
+    app.seek_to(6250.0);
+    app.key(KeyCode::ArrowLeft, true, false);
+    assert!((app.map_time() - 5000.0).abs() < 20.0, "no lenience when paused");
+    app.seek_to(9000.0);
+    app.key(KeyCode::ArrowRight, true, false);
+    assert_eq!(app.notice.as_ref().unwrap().0.as_ref(), "no later bookmark");
+    assert!((app.map_time() - 9000.0).abs() < 20.0);
+}
+
 /// A hit key held through a seek must not hit what the seek lands on: lazer carries only releases over
 /// a restart (`PassThroughInputManager.syncReleasedInputs`), and the press after a release hits again.
 #[test]
@@ -1630,4 +1659,72 @@ fn escape_during_the_countdown_begins_a_hold_when_holding_to_pause_is_on() {
         s.require_hold = false;
         s.hold_delay = 200.0;
     });
+}
+
+#[test]
+fn live_audio_offset_changes_match_the_lazer_clock_at_every_rate() {
+    use osu_lazer::settings::model::SettingChange;
+
+    let path = crate::manifest_dir().join("../../reference/golden/clock-offsets/clock-offsets.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        assert!(std::env::var_os("OSU_RS_ALLOW_SKIP").is_some_and(|v| v == "1"), "{} is missing", path.display());
+        return;
+    };
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let rows = doc["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 45);
+    let (mut app, _device) = test_app();
+    let mut settings = crate::settings::Settings::default();
+    for row in rows {
+        let ms = |key: &str| row[key].as_f64().unwrap();
+        let read = crate::offsets::LazerOffsets::from_json(&serde_json::json!({
+            "global_audio_offset_ms": 0,
+            "platform_offset_ms_windows": if row["platform"] == "windows" { 15 } else { -10 },
+            "set_online_offsets_ms": { "AB": ms("online_ms") }
+        })).unwrap();
+        let platform = ms("platform_ms");
+        if cfg!(windows) == (row["platform"] != "non-windows") {
+            assert_eq!(read.platform_clock_offset(), platform);
+        }
+        app.rate = ms("rate");
+        app.platform_offset_ms = platform + read.online_clock_offset("ab");
+        app.offsets.beatmap_ms = ms("beatmap_ms");
+        crate::lazer_settings::apply_change(&mut settings, &SettingChange::AudioOffset(ms("global_ms")), &[], &[]);
+        app.apply_settings(&settings);
+        assert_eq!(app.offsets.total(app.rate), ms("total_ms"), "{row}");
+        assert_eq!(app.map_time(), app.clock.now_ms() + ms("total_ms"), "{row}");
+    }
+}
+
+#[test]
+fn practice_keys_change_real_rate_difficulty_loop_and_offset_state() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.practice_entry.holding = false;
+    app.seek_to(8000.0);
+    app.key(KeyCode::KeyI, true, false);
+    app.key(KeyCode::BracketRight, true, false);
+    assert_eq!(app.rate, 1.05);
+    app.key(KeyCode::BracketLeft, true, false);
+    assert_eq!(app.rate, 1.0);
+    app.key(KeyCode::ArrowUp, true, false);
+    app.key(KeyCode::ArrowUp, true, true);
+    app.key(KeyCode::PageUp, true, false);
+    assert_eq!(app.pf.map.difficulty.ar, 5.1);
+    assert_eq!(app.pf.map.difficulty.cs, 4.1);
+    assert_eq!(app.pf.map.objects[0].time_preempt, 1185.0);
+    assert!((app.map_time() - 8000.0).abs() < 20.0);
+    app.seek_to(9500.0);
+    app.key(KeyCode::KeyO, true, false);
+    let (a, b) = app.section.range().unwrap();
+    assert!((a - 8000.0).abs() < 20.0 && (b - 9500.0).abs() < 20.0, "A={a}, B={b}");
+    app.key(KeyCode::KeyP, true, false);
+    assert!(app.section.range().is_none());
+    app.key(KeyCode::Period, true, false);
+    app.key(KeyCode::NumpadAdd, true, false);
+    app.key(KeyCode::AltLeft, true, false);
+    app.key(KeyCode::NumpadSubtract, true, false);
+    assert_eq!((app.offsets.extra_ms, app.offsets.beatmap_ms), (1.0, 4.0));
+    app.key(KeyCode::Comma, true, false);
+    assert_eq!(app.offsets.extra_ms, 0.0);
+    assert!(!app.scorable);
 }

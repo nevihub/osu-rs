@@ -158,6 +158,8 @@ pub struct SectionStats {
     pub judged: u32,
     /// lazer: unstable rate over the section's hits (`None` without a hit).
     pub unstable_rate: Option<f64>,
+    /// Signed error in real milliseconds, adjusted by the playback rate at each hit.
+    pub mean_error_ms: Option<f64>,
 }
 
 impl SectionStats {

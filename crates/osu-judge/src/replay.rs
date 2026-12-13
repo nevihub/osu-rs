@@ -172,7 +172,7 @@ pub struct ReplayOutcome {
     /// Every judgement, in the order lazer raises them.
     pub judgements: Vec<Judgement>,
     pub score: ScoreState,
-    /// False when time ran far past the last object and some objects were still unjudged (a bug, never expected).
+    /// True when the last object has been judged. A partial recording can end earlier.
     pub finished: bool,
     /// The time of every update pass, in order (what lazer's playfield saw as `Time.Current`).
     pub passes: Vec<f64>,
@@ -477,94 +477,49 @@ pub fn run_replay_autopilot(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], a
 
 /// [`run_replay_autopilot`] with the fail conditions of Sudden Death or Perfect on (they only set `would_fail`; the play is not stopped).
 pub fn run_replay_conditions(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
-    run_replay_impl(map, frames, autopilot, conditions, None, observer)
+    run_replay_impl(map, frames, autopilot, conditions, None, false, observer)
 }
 
 /// [`run_replay`] with the input source the recording itself carries: `InputSource::Replay` for frames that hold the
 /// keys the judge pressed (a lazer replay, or one marked as such), where Relax presses nothing over them. Callers that
 /// cannot tell (the golden frames, keyless traces) use [`run_replay`], whose Relax synthesis is unchanged.
 pub fn run_replay_with_source(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, source: InputSource) -> ReplayOutcome {
-    run_replay_impl(map, frames, autopilot, FailConditions::default(), Some(source), &mut |_, _| {})
+    run_replay_impl(map, frames, autopilot, FailConditions::default(), Some(source), false, &mut |_, _| {})
 }
 
-fn run_replay_impl(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, source: Option<InputSource>, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
+/// Analyse only the recorded input. Normal replay playback can run beyond a partial recording
+/// and judge the rest of the map as misses. A practice report must stop at the last frame or fail.
+pub fn run_recording(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], conditions: FailConditions, source: Option<InputSource>) -> ReplayOutcome {
+    run_replay_impl(map, frames, None, conditions, source, true, &mut |_, _| {})
+}
+
+fn run_replay_impl(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], autopilot: Option<&[ReplayFrame]>, conditions: FailConditions, source: Option<InputSource>, recorded_only: bool, observer: &mut dyn FnMut(&ReplayFrame, &Judge)) -> ReplayOutcome {
     let mut judge = replay_judge(&map, autopilot, conditions, source);
-
-    let mut out: Vec<Judgement> = Vec::with_capacity(map.objects.len() * 4);
-    let mut passes: Vec<f64> = Vec::new();
-    let mut pass_health: Vec<f64> = Vec::new();
-
-    let last_end = map.objects.iter().map(|o| o.end_time).fold(f64::NEG_INFINITY, f64::max);
-
-    if map.objects.is_empty() {
+    let mut out = Vec::with_capacity(map.objects.len() * 4);
+    let mut passes = Vec::new();
+    let mut pass_health = Vec::new();
+    let Some(first) = map.objects.first() else {
         return outcome(&judge, out, true, passes, pass_health);
-    }
-
-    let dummy;
-    let frames: &[ReplayFrame] = if frames.is_empty() {
-        dummy = [ReplayFrame { time: map.objects[0].start_time - map.objects[0].time_preempt, x: 0.0, y: 0.0, left: false, right: false }];
-        &dummy
-    } else {
-        frames
     };
-
-    let mut cursor = FrameCursor::new(frames);
-    // lazer: DrawableOsuRuleset.GameplayStartTime.
-    let gameplay_start = map.objects[0].start_time - map.objects[0].time_preempt.max(2000.0);
-    // lazer: the reference (gameplay) clock runs on the track, whose rate is the mods' rate, so one host step
-    // advances it by HOST_STEP_MS * rate map ms (FrameStabilityContainer's sixty-frame limit stays in map ms).
-    let mut clock = ReferenceClock::with_start_rate(gameplay_start, HOST_STEP_MS, map.mods.rate);
-
-    let mut pass = |time: f64, cursor: &FrameCursor, judge: &mut Judge, out: &mut Vec<Judgement>, passes: &mut Vec<f64>, pass_health: &mut Vec<f64>| {
-        let (pos, left, right) = cursor.input();
-        judge.update(time, pos, left, right, out);
-        passes.push(time);
+    let last_end = map.objects.iter().map(|o| o.end_time).fold(f64::NEG_INFINITY, f64::max);
+    let input_end = if recorded_only { frames.last().map_or(f64::NEG_INFINITY, |f| f.time) } else { f64::INFINITY };
+    // Share the player's frame stepping, including catch-up passes and playback rate.
+    let playback = ReplayPasses::new_with_rate(frames, first.start_time, first.time_preempt, HOST_STEP_MS, map.mods.rate);
+    let mut finished = false;
+    for pass in playback {
+        if pass.time > input_end {
+            break;
+        }
+        let f = pass.input;
+        judge.update(pass.time, Vec2::new(f.x, f.y), f.left, f.right, &mut out);
+        passes.push(pass.time);
         pass_health.push(judge.health());
-        observer(&ReplayFrame { time, x: pos.x, y: pos.y, left, right }, judge);
-    };
-
-    // lazer: applyFrameStability, first consumption: jump straight to the reference time.
-    let mut reference = clock.next_time();
-    let mut manual = cursor.set_frame_from_time(reference);
-    pass(manual, &cursor, &mut judge, &mut out, &mut passes, &mut pass_health);
-
-    let mut finished = judge.all_judged();
-
-    'host: while !finished {
-        reference = clock.next_time();
-
-        // One host frame: lazer: FrameStabilityContainer.UpdateSubTree, looping while the replay clock is behind.
-        loop {
-            let mut proposed = reference;
-
-            // lazer: applyFrameStability.
-            if manual < gameplay_start {
-                // (lazer also sets the manual clock to this time; it is overwritten below before anything reads it)
-                proposed = gameplay_start.min(proposed);
-            } else if (manual - proposed).abs() > FRAME_STABILITY_THRESHOLD {
-                proposed = if proposed > manual { proposed.min(manual + SIXTY_FRAME_TIME) } else { proposed.max(manual - SIXTY_FRAME_TIME) };
-            }
-
-            let time = cursor.set_frame_from_time(proposed);
-            manual = time;
-            pass(time, &cursor, &mut judge, &mut out, &mut passes, &mut pass_health);
-
-            if judge.all_judged() {
-                finished = true;
-                break 'host;
-            }
-
-            if time > last_end + 60_000.0 {
-                break 'host;
-            }
-
-            // lazer: RequiresCatchUp while the replay clock is behind the reference clock.
-            if time == reference {
-                break;
-            }
+        observer(&f, &judge);
+        finished = judge.all_judged();
+        if finished || pass.time > last_end + 60_000.0 || (recorded_only && !map.mods.no_fail && judge.would_have_failed().is_some()) {
+            break;
         }
     }
-
     outcome(&judge, out, finished, passes, pass_health)
 }
 

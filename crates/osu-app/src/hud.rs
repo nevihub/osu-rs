@@ -345,6 +345,9 @@ fn practice_overlay(scene: &mut Scene, assets: &Assets, h: &HudInfo, d: &HudData
                 Some(s) => {
                     let _ = write!(buf, "{label}  {:.2}%   {} miss   UR ", s.accuracy * 100.0, s.misses);
                     let _ = write_opt(&mut buf, s.unstable_rate, |b, u| write!(b, "{u:.1}"));
+                    if let Some(mean) = s.mean_error_ms {
+                        let _ = write!(buf, "   {mean:+.1} ms");
+                    }
                 }
                 None => {
                     let _ = write!(buf, "{label}  -");
@@ -481,10 +484,11 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
         let _ = write!(buf, "{:.2}x   {:.0} fps   {:.2} ms{}", h.rate, h.fps, h.frame_ms, if h.paused { "   paused" } else { "" });
         scene.text([14.0, 8.0], 13.0, dim, Align::Left, buf.as_str());
         let hits = if h.auto { "watching: the game plays itself" } else if h.practice.mouse_buttons { "your hit keys / mouse buttons hit" } else { "your hit keys hit (mouse buttons off)" };
-        let lines: [&str; 10] = [
+        let lines = [
             hits,
             "Esc pause menu   Space skip intro   hold ~ retry   F7 frame limit   F10 mouse buttons   F1 hide this list",
             "Left / Right  seek 5 s       [ ]  rate -/+ 0.05       T  pitch kept / follows speed",
+            "Alt + Left / Right  previous / next beatmap bookmark",
             "I  loop point A here   O  point B here   P  clear the loop (the play jumps back from B)",
             "Up / Down  AR +/- 0.1        PageUp / PageDown  CS +/- 0.1   (restarts the judge)",
             "U  live unstable rate and mean error on / off",

@@ -16,6 +16,7 @@ pub const LOOP_LEAD_IN_MS: f64 = 1500.0;
 pub struct SectionLoop {
     a: Option<f64>,
     b: Option<f64>,
+    lead_in_ms: Option<f64>,
     /// Jumps back made since the section was set.
     pub attempts: u32,
     pub last: Option<SectionStats>,
@@ -29,6 +30,12 @@ impl SectionLoop {
 
     pub fn from_points(a: f64, b: f64) -> Self {
         Self { a: Some(a), b: Some(b), ..Self::default() }
+    }
+
+    pub fn from_args(args: &crate::args::Args) -> Self {
+        let mut section = args.loop_points.map_or_else(Self::new, |(a, b)| Self::from_points(a, b));
+        section.lead_in_ms = args.loop_lead_in;
+        section
     }
 
     pub fn a(&self) -> Option<f64> {
@@ -65,7 +72,7 @@ impl SectionLoop {
     }
 
     pub fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self { lead_in_ms: self.lead_in_ms, ..Self::default() };
     }
 
     /// `(a, b)` once both points are set.
@@ -73,9 +80,9 @@ impl SectionLoop {
         Some((self.a?, self.b?))
     }
 
-    /// The map time the play goes back to: 1.5 s before A, but not before `earliest` (the start of the map).
-    pub fn target(a: f64, earliest: f64) -> f64 {
-        (a - LOOP_LEAD_IN_MS).max(earliest)
+    /// Start each attempt the requested number of map milliseconds before A, clamped to the map start.
+    pub fn target(&self, a: f64, earliest: f64) -> f64 {
+        (a - self.lead_in_ms.unwrap_or(LOOP_LEAD_IN_MS)).max(earliest)
     }
 
     /// Called every frame with the map time. When the play has reached point B this ends the attempt (its numbers
@@ -112,7 +119,7 @@ impl SectionLoop {
                 self.best = Some(stats);
             }
         }
-        Self::target(a, earliest)
+        self.target(a, earliest)
     }
 }
 
@@ -210,7 +217,7 @@ mod tests {
         assert_eq!(s.range(), Some((10_000.0, 20_000.0)));
         s.set_a(25_000.0);
         assert_eq!(s.range(), None);
-        assert_eq!(SectionLoop::target(10_000.0, 0.0), 8500.0);
-        assert_eq!(SectionLoop::target(1000.0, -500.0), -500.0);
+        assert_eq!(s.target(10_000.0, 0.0), 8500.0);
+        assert_eq!(s.target(1000.0, -500.0), -500.0);
     }
 }

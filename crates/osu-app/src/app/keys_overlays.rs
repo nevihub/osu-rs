@@ -151,6 +151,12 @@ impl App {
             _ if code == keys.decrease_offset => self.nudge_beatmap_offset(-(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS })),
             KeyCode::NumpadAdd => self.nudge_beatmap_offset(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS }),
             KeyCode::NumpadSubtract => self.nudge_beatmap_offset(-(if self.alt { offsets::FINE_STEP_MS } else { offsets::STEP_MS })),
+            // lazer: GlobalActionContainer.cs EditorSeekToPreviousBookmark / EditorSeekToNextBookmark.
+            KeyCode::ArrowLeft | KeyCode::ArrowRight if live && self.alt => {
+                if !repeat {
+                    self.seek_bookmark(code == KeyCode::ArrowLeft);
+                }
+            }
             KeyCode::ArrowLeft if live => self.seek_by(-SEEK_MS),
             KeyCode::ArrowRight if live => self.seek_by(SEEK_MS),
             KeyCode::BracketLeft => self.set_rate(self.rate - RATE_STEP),

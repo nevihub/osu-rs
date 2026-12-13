@@ -44,6 +44,11 @@ fn main() -> ExitCode {
 }
 
 fn run(mut args: args::Args) -> Result<(), String> {
+    if let (Some(map), Some(replay)) = (&args.osu, &args.practice_report) {
+        let report = osu_app::practice_report::report(map, replay, args.compare.as_deref())?;
+        osu_app::say!("{report}");
+        return Ok(());
+    }
     // One windowed game per data folder (lazer: `Program.Main`'s `IsPrimaryInstance` check): this launch
     // takes the instance name, or — when another copy already holds it — hands its importable files
     // (`.osz` / `.olz` / `.osk` / `.osr` words, `--osz`, `--replay`) to that copy and ends; a bare second launch

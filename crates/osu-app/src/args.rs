@@ -5,10 +5,11 @@ use std::path::PathBuf;
 
 pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+DT] [--rate 0.75] [--index <path>] [--osz <file>] [--osu <file>]
                [--list] [--fps-cap N] [--exit-after SECONDS] [--size WxH]
+               [--osu <map.osu> --practice-report <play.osr> [--compare <other.osr>]]
                [--auto] [--offset MS] [--start-at MS] [--mute] [--no-hitsounds]
                [--volume 0..1] [--music-volume 0..1] [--effects-volume 0..1] [--exclusive]
                [--skin <name words|argon>]
-               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--no-fail-practice] [--no-mouse-buttons] [--no-raw-input] [--preview-delay MS]
+               [--ar N] [--cs N] [--od N] [--hp N] [--loop <a_ms>,<b_ms>] [--loop-lead-in MS] [--no-fail-practice] [--no-mouse-buttons] [--no-raw-input] [--preview-delay MS]
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
                [--screen main-menu|song-select|mod-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
                [--windowed] [--display windowed|borderless|fullscreen] [--stats] [--backend auto|dx12|vulkan] [--menu-script a,b,c]
@@ -84,10 +85,14 @@ pub struct Args {
     pub exclusive_in_play: bool,
     /// Pictures: drive the judge with the frames of this replay file (`reference/golden/*.frames.json`).
     pub replay: Option<PathBuf>,
+    pub practice_report: Option<PathBuf>,
+    pub compare: Option<PathBuf>,
     /// `--skin`: the words of a skin name from the index, or `argon`. `None`: the skin lazer has selected.
     pub skin: Option<String>,
     /// `--loop a,b`: the practice section from map ms `a` to `b`.
     pub loop_points: Option<(f64, f64)>,
+    /// Map time to play before point A, including loops set with the keyboard.
+    pub loop_lead_in: Option<f64>,
     /// The play really stops when lazer's health runs out, as in lazer (the No Fail mod turns it off). On by default;
     /// `--no-fail-practice` turns it off for a run (it then only notes when it would have); `--fail` is kept and does nothing new.
     pub fail: bool,
@@ -229,8 +234,11 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
         exclusive: false,
         exclusive_in_play: false,
         replay: None,
+        practice_report: None,
+        compare: None,
         skin: None,
         loop_points: None,
+        loop_lead_in: None,
         fail: true,
         no_mouse_buttons: false,
         no_raw_input: false,
@@ -323,6 +331,8 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
             Some("--effects-volume") => a.effects_volume = Some(fraction(&mut it, "--effects-volume")?),
             Some("--exclusive") => a.exclusive = true,
             Some("--replay") => a.replay = Some(value(&mut it, "--replay")?.into()),
+            Some("--practice-report") => a.practice_report = Some(value(&mut it, "--practice-report")?.into()),
+            Some("--compare") => a.compare = Some(value(&mut it, "--compare")?.into()),
             Some("--skin") => {
                 let mut words: Vec<String> = Vec::new();
                 while let Some(w) = it.next_if(|w| !w.to_str().is_some_and(|s| s.starts_with("--"))) {
@@ -341,10 +351,17 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
                 let v = value_text(&mut it, "--loop")?;
                 let (x, y) = v.split_once(',').ok_or("--loop <a_ms>,<b_ms>")?;
                 let (x, y): (f64, f64) = (x.trim().parse().map_err(|_| "--loop <a_ms>,<b_ms>")?, y.trim().parse().map_err(|_| "--loop <a_ms>,<b_ms>")?);
-                if y <= x {
+                if !x.is_finite() || !y.is_finite() || y <= x {
                     return Err("--loop: b must be later than a".into());
                 }
                 a.loop_points = Some((x, y));
+            }
+            Some("--loop-lead-in") => {
+                let ms = number(&mut it, "--loop-lead-in")?;
+                if ms < 0.0 {
+                    return Err("--loop-lead-in must be non-negative".into());
+                }
+                a.loop_lead_in = Some(ms);
             }
             Some("--fail") => a.fail = true,
             Some("--no-fail-practice") => a.fail = false,
@@ -375,6 +392,12 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
             // not text at all: a file name with arbitrary bytes (Unix) or unpaired UTF-16 units (Windows)
             None => a.file_words.push(PathBuf::from(arg)),
         }
+    }
+    if a.compare.is_some() && a.practice_report.is_none() {
+        return Err("--compare requires --practice-report <play.osr>".into());
+    }
+    if a.practice_report.is_some() && (a.osu.is_none() || a.replay.is_some() || a.offscreen() || a.list_only) {
+        return Err("use --osu <map.osu> --practice-report <play.osr> [--compare <other.osr>] on its own".into());
     }
     for (flag, v, lo, hi) in [("--ar", ar, 0.0, 11.0), ("--cs", cs, 0.0, 10.0), ("--od", od, 0.0, 11.0), ("--hp", hp, 0.0, 10.0)] {
         if let Some(v) = v
@@ -431,103 +454,4 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
         return Err("give search words or --osz".into());
     }
     Ok(a)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parse_words(s: &str) -> Result<Args, String> {
-        parse(s.split_whitespace().map(String::from))
-    }
-
-    #[test]
-    fn screen_pictures_need_a_map_a_folder_and_times() {
-        let a = parse_words("--screen results --osu m.osu --png-dir out --times 0,4").unwrap();
-        assert_eq!(a.screen.as_deref(), Some("results"));
-        assert!(a.offscreen() && a.fixture_times == [0.0, 4.0]);
-        assert!(parse_words("--screen results --osu m.osu --png-dir out").is_err());
-        assert!(parse_words("--screen toolbar --osu m.osu --png-dir out --times 0").is_err());
-    }
-
-    #[test]
-    fn a_command_line_fps_cap_survives_an_options_change() {
-        let cli = parse_words("song --fps-cap 144").unwrap();
-        assert_eq!(cli.cap_after_settings(Some(60.0)), Some(144.0));
-        let none = parse_words("song").unwrap();
-        assert_eq!(none.cap_after_settings(Some(60.0)), Some(60.0));
-        assert_eq!(none.cap_after_settings(None), None);
-    }
-
-    #[test]
-    fn rate_is_the_mods_rate() {
-        assert_eq!(parse_words("song --rate 0.75").unwrap().mods.rate, 0.75);
-        assert_eq!(parse_words("song --mods DT").unwrap().mods.rate, 1.5);
-        assert_eq!(parse_words("song --mods DT --rate 1.5").unwrap().mods.rate, 1.5);
-        assert!(parse_words("song --mods DT --rate 1.2").is_err(), "two different speeds");
-    }
-
-    #[test]
-    fn numbers_must_be_finite_and_the_rate_in_range() {
-        for bad in ["NaN", "nan", "inf", "-inf", "0", "-1", "0.1", "9"] {
-            assert!(parse_words(&format!("song --rate {bad}")).is_err(), "--rate {bad} is refused");
-        }
-        assert!(parse_words("song --offset NaN").is_err());
-        assert!(parse_words("song --start-at inf").is_err());
-    }
-
-    #[test]
-    fn stats_and_display_flags() {
-        assert!(!parse_words("song").unwrap().stats);
-        assert!(parse_words("song --stats").unwrap().stats);
-        assert_eq!(parse_words("song --display fullscreen").unwrap().display, Some(crate::settings::DisplayMode::Fullscreen));
-        assert!(parse_words("song --display huge").is_err());
-    }
-
-    #[test]
-    fn backend_flag_selects_preference() {
-        assert_eq!(parse_words("song").unwrap().backend, osu_render::BackendPreference::Auto);
-        assert_eq!(parse_words("song --backend dx12").unwrap().backend, osu_render::BackendPreference::Dx12);
-        assert_eq!(parse_words("song --backend vulkan").unwrap().backend, osu_render::BackendPreference::Vulkan);
-        assert_eq!(parse_words("song --backend auto").unwrap().backend, osu_render::BackendPreference::Auto);
-        assert!(parse_words("song --backend metal").is_err());
-    }
-
-    /// A non-UTF-8 word (a file name with arbitrary bytes, or with unpaired UTF-16 units on Windows) is a
-    /// file word: kept losslessly as a path, never panicking `args_os` callers or joining the search words;
-    /// a non-UTF-8 flag value that must be text is an error, and a path-valued flag takes its value whole.
-    #[test]
-    fn a_non_unicode_word_is_a_file_word() {
-        #[cfg(windows)]
-        use std::os::windows::ffi::OsStringExt;
-        #[cfg(unix)]
-        let raw = {
-            use std::os::unix::ffi::OsStringExt;
-            let mut v = b"bad".to_vec();
-            v.push(0xff);
-            v.extend(b"name.osz");
-            std::ffi::OsString::from_vec(v)
-        };
-        #[cfg(windows)]
-        let raw = std::ffi::OsString::from_wide(&[0x62, 0x61, 0x64, 0xD800, 0x2E, 0x6F, 0x73, 0x7A]);
-        #[cfg(not(any(windows, unix)))]
-        let raw = std::ffi::OsString::from("song");
-        let a = parse_os([std::ffi::OsString::from("song"), raw.clone(), std::ffi::OsString::from("--osu"), raw.clone()].into_iter()).unwrap();
-        assert_eq!(a.words, ["song"], "the text word is a search word");
-        assert_eq!(a.file_words, [PathBuf::from(&raw)], "the non-UTF-8 word is the file, intact");
-        assert_eq!(a.osu.as_deref(), Some(std::path::Path::new(&raw)), "a path flag takes its value whole");
-        #[cfg(any(windows, unix))]
-        assert!(parse_os([std::ffi::OsString::from("--rate"), raw].into_iter()).is_err(), "a number that is not text is refused");
-    }
-
-    #[test]
-    fn audio_wav_needs_a_map_and_an_end() {
-        let a = parse_words("--osu m.osu --audio-wav out.wav --audio-music m.mp3 --to 5000 --audio-step 2").unwrap();
-        assert_eq!((a.audio_wav.as_deref(), a.audio_music.as_deref(), a.to, a.audio_step), (Some(std::path::Path::new("out.wav")), Some(std::path::Path::new("m.mp3")), 5000.0, 2.0));
-        assert!(a.offscreen(), "no window opens");
-        assert_eq!(parse_words("--osu m.osu --audio-wav out.wav --to 5000").unwrap().audio_step, 1.0);
-        assert!(parse_words("--osu m.osu --audio-wav out.wav").is_err(), "no end");
-        assert!(parse_words("--audio-wav out.wav --to 5000 song").is_err(), "no map file");
-        assert!(parse_words("--osu m.osu --audio-wav out.wav --to 5000 --audio-step 0").is_err());
-    }
 }

@@ -203,8 +203,11 @@ Run the following commands from the repository root with the built oracle on you
 
 ```sh
 lazer-oracle metadata-language -o reference/golden/metadata-language/metadata-language.json
+lazer-oracle clock-offsets -o reference/golden/clock-offsets/clock-offsets.json
 lazer-oracle ui-tree flashlight --size 1920x1080 --step-ms 4 --times 0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,304,400,500,544,548,600,700,704,800,900,996,1000,1004,1100,1200,1300,1804,1900,2000 --script tools/lazer-oracle/scripts/flashlight.json -o reference/golden/ui/flashlight/flashlight.json
 ```
+
+The clock probe reads `FramedBeatmapClock.TotalAppliedOffset` at three speeds and five global settings. The Windows inputs use the game's base and experimental WASAPI constants. On macOS and Linux the probe also runs the actual non-Windows platform selector from a nonzero initial value. This measures clock arithmetic only. It does not measure latency through a physical device.
 
 The metadata command toggles FrameworkSetting.ShowUnicode on real localised bindables. It records eight combinations of original and romanised titles and artists, including empty and null values.
 

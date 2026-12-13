@@ -39,7 +39,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let play = true;
     let map = Arc::new(loaded.map);
     let mut play_mode = PlayMode::new(Arc::clone(&map));
-    let section = args.loop_points.map_or_else(SectionLoop::new, |(a, b)| SectionLoop::from_points(a, b));
+    let section = SectionLoop::from_args(&args);
     let pf = Playfield::new(Arc::clone(&map));
     // The rate played is the mods' rate: the one the score multiplier and the labels read too.
     let rate = args.mods.rate.clamp(MIN_RATE, MAX_RATE);
@@ -57,7 +57,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     };
     let global_ms = args.global_offset.unwrap_or(lazer_offsets.global_ms);
     // lazer: FramedBeatmapClock adds the set's online offset (negated) to the platform and global ones
-    let platform_offset_ms = lazer_offsets.platform_ms + lazer_offsets.online_clock_offset(&md5);
+    let platform_offset_ms = lazer_offsets.platform_clock_offset() + lazer_offsets.online_clock_offset(&md5);
     let offsets = Offsets { fixed_ms: platform_offset_ms + global_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
     crate::say!(
         "offsets: platform and online {:+.1} ms and global {:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
@@ -67,7 +67,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         offsets.extra_ms,
         offsets.total(rate)
     );
-    let first = args.start_at.or_else(|| section.a().map(|a| SectionLoop::target(a, lead_in))).map_or_else(|| crate::play_keys::restart_start_time(pf.map.objects.first().map(|o| (o.start_time, o.time_preempt)), lead_in, args.quick_restart), |t| t.max(lead_in));
+    let first = args.start_at.or_else(|| section.a().map(|a| section.target(a, lead_in))).map_or_else(|| crate::play_keys::restart_start_time(pf.map.objects.first().map(|o| (o.start_time, o.time_preempt)), lead_in, args.quick_restart), |t| t.max(lead_in));
     let audio_first = offsets.audio_time(first, rate);
     // The track is decoded from where the play starts: the first seconds are there when this returns, the rest is
     // decoded behind them on a worker (a seek to a part not decoded yet waits for it, see `App::audio_seek`).
