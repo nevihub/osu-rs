@@ -207,6 +207,14 @@ pub(crate) struct MenuApp<'r, 's> {
     offset_store: crate::offsets::OffsetStore,
     /// The md5 of the difficulty on the loader now (the key its offset is saved under); empty with no loader.
     loader_md5: String,
+    /// The `.osu` bytes `build_loader` read for the loader's md5 and epilepsy line, for the difficulty it was
+    /// built for: the play's load takes them instead of reading the file a second time. Cleared when a loader is
+    /// built (fresh), taken by the load, and dropped when the loader ends (`loader_started` / `loader_cancelled`),
+    /// so bytes from an older pick are never served for a newer one.
+    loader_osu: Option<(DifficultyRef, Vec<u8>)>,
+    /// The song-select data prepared beside the library open (for `self.lib`), taken by the first `build_lazer`;
+    /// a library swap replaces or clears it, so it is never paired with a library it was not made from.
+    prepared_select: Option<crate::lazer_select::PreparedSelect>,
     /// Whether the window has the focus (the loader waits for it before the play starts).
     window_active: bool,
     /// The sound engine the flow screens' samples play on after the preview let go of it.
@@ -289,6 +297,8 @@ impl<'r, 's> MenuApp<'r, 's> {
             pending_offset: None,
             offset_store: crate::offsets::OffsetStore::open(crate::offsets::OffsetStore::default_path()),
             loader_md5: String::new(),
+            loader_osu: None,
+            prepared_select: None,
             window_active: true,
             flow_engine: None,
             track_history: Vec::new(),
@@ -300,6 +310,20 @@ impl<'r, 's> MenuApp<'r, 's> {
             app.fountain_audio.load_for_skin(e, skin.as_deref());
         }
         app
+    }
+
+    /// The song-select data prepared beside `self.lib`'s open (`None` under Presentation=Stable, or after a swap
+    /// that brought none): the first `build_lazer` takes it; any library swap replaces or clears it.
+    pub(crate) fn set_prepared_select(&mut self, prepared: Option<crate::lazer_select::PreparedSelect>) {
+        self.prepared_select = prepared;
+    }
+
+    /// The `.osu` bytes `build_loader` already read for `d`, once (see `loader_osu`).
+    pub(crate) fn take_loader_osu(&mut self, d: DifficultyRef) -> Option<Vec<u8>> {
+        match self.loader_osu.take() {
+            Some((at, bytes)) if at == d => Some(bytes),
+            _ => None,
+        }
     }
 
     /// Whether the window shows lazer's song select now (Presentation=Lazer and the screen is built).
@@ -431,6 +455,8 @@ impl<'r, 's> MenuApp<'r, 's> {
 
     /// The loader's screen for `launch`; `false` when it cannot be built.
     fn build_loader(&mut self, launch: Launch) -> bool {
+        // A loader built for an earlier pick must not hand its bytes to this one.
+        self.loader_osu = None;
         // The stable look's loading screen (the flow's Load/Start run behind it exactly as behind lazer's).
         if self.screens.stable_main() || crate::settings::presentation() == crate::settings::Presentation::Stable {
             let title = self.lib.difficulty(launch.difficulty).map(|(s, d)| format!("{} - {} [{}]", s.artist, s.title, d.name)).unwrap_or_default();
@@ -453,6 +479,8 @@ impl<'r, 's> MenuApp<'r, 's> {
         let Some((set, diff)) = self.lib.difficulty(launch.difficulty) else { return false };
         let md5 = diff.md5.clone().or_else(|| osu.as_deref().map(osu_core::golden::md5_hex)).unwrap_or_default();
         let epilepsy = osu.as_deref().is_some_and(|b| String::from_utf8_lossy(&b[..b.len().min(16_384)]).lines().any(|l| l.trim() == "EpilepsyWarning: 1"));
+        // The play's load reuses these bytes (see `take_loader_osu`) instead of reading the file again.
+        self.loader_osu = osu.map(|b| (launch.difficulty, b));
         // the loader's `ModDisplay` icons, with each mod's extended information and marker (as in the play's HUD)
         let mods = crate::lazer_hud::hud_mods(&launch.mods, &launch.extras, launch.auto);
         let beatmap = osu_lazer::player_loader::LoaderBeatmap {
@@ -540,6 +568,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.stable_loader = None;
         self.loader = None;
         self.loader_md5.clear();
+        self.loader_osu = None;
         crate::settings::save_now();
         self.flow.take_loader()
     }
@@ -551,6 +580,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.select_arrives(true);
         self.loader = None;
         self.loader_md5.clear();
+        self.loader_osu = None;
         crate::settings::save_now();
         // lazer: `PlayerLoader.OnExiting`/`ContentOut` — the track never stopped, only its filters reopen
         // (their events reached `track_fx` with the leaving frame): a preview still installed here simply
@@ -1109,7 +1139,7 @@ impl<'r, 's> MenuApp<'r, 's> {
                 (fonts, LazerMenu::new(menu_fonts, &assets, size))
             }
         };
-        Ok((LazerSelect::new(Arc::clone(&self.lib), fonts, assets, size), menu))
+        Ok((LazerSelect::new_prepared(Arc::clone(&self.lib), fonts, assets, size, self.prepared_select.take()), menu))
     }
 
     /// Builds the lazer screens at the window's size before the renderer exists: the window thread would otherwise wait
@@ -1284,6 +1314,14 @@ impl<'r, 's> MenuApp<'r, 's> {
     /// Swaps in a library reopened after the stable scan: the menu keeps its search, options and selection (by md5);
     /// the preview and the picture workers read from the new one.
     pub(crate) fn swap_library(&mut self, lib: Arc<Library>, model: osu_menu::PreparedModel) {
+        self.swap_library_prepared(lib, model, None);
+    }
+
+    /// `swap_library` with the new library's song-select data prepared beside its reopen (see `prepared_select`):
+    /// the built lazer screen takes it as its sets, or, before it is built, it is kept for its first build. `None`
+    /// clears any preparation made for the old library, so it is never paired with this one.
+    pub(crate) fn swap_library_prepared(&mut self, lib: Arc<Library>, model: osu_menu::PreparedModel, prepared: Option<crate::lazer_select::PreparedSelect>) {
+        self.loader_osu = None;
         self.list.menu.replace_library_with(Arc::clone(&lib), model);
         self.preview.lib = Arc::clone(&lib);
         let reserved = self.images.slots_reserved;
@@ -1293,7 +1331,10 @@ impl<'r, 's> MenuApp<'r, 's> {
         // The new library's indices differ: its ratings come again from the rater started for it.
         self.stars_seen.clear();
         if let Some(l) = self.lazer.as_mut() {
-            l.replace_library(Arc::clone(&lib));
+            l.replace_library_prepared(Arc::clone(&lib), prepared);
+            self.prepared_select = None;
+        } else {
+            self.prepared_select = prepared;
         }
         self.lib = lib;
     }
@@ -1752,3 +1793,60 @@ fn lap(what: &str, t: &mut Instant) {
 
 #[cfg(test)]
 mod tests;
+
+/// The pick's byte hand-over and the prepared-data pairing, on a one-set library.
+#[cfg(test)]
+mod pick_handover_tests {
+    use super::*;
+    use osu_library::SetId;
+
+    fn menu_with_lib() -> (tempfile::TempDir, Arc<Library>, MenuApp<'static, 'static>) {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index.json");
+        let library = serde_json::json!({
+            "schema": 1, "files_root": dir.path(), "sets": [{
+                "title": "T", "artist": "A", "creator": "C", "files": {},
+                "difficulties": [
+                    {"difficulty_name": "N", "md5": "m0", "osu_sha256": "a", "audio_file": "", "background_file": "", "length_ms": 1.0, "bpm": 1.0},
+                    {"difficulty_name": "H", "md5": "m1", "osu_sha256": "b", "audio_file": "", "background_file": "", "length_ms": 1.0, "bpm": 1.0},
+                ]
+            }]
+        });
+        std::fs::write(&index, library.to_string()).unwrap();
+        let lib = Arc::new(Library::open_with_cache(Some(&index), dir.path(), None).unwrap());
+        let args: &'static Args = Box::leak(Box::new(crate::args::parse(std::iter::empty()).unwrap()));
+        let list: &'static mut StableMenu = Box::leak(Box::new(StableMenu::new(Arc::clone(&lib))));
+        let menu = MenuApp::new(&lib, list, args.mods, args, None, None, None);
+        (dir, lib, menu)
+    }
+
+    /// The bytes read at the pick are handed to that difficulty's load once, and never to another difficulty
+    /// (nor twice): a stale hand-over would load the wrong map.
+    #[test]
+    fn loader_bytes_are_taken_once_for_their_own_difficulty() {
+        let (_dir, _lib, mut menu) = menu_with_lib();
+        let n = DifficultyRef { set: SetId(0), index: 0 };
+        let h = DifficultyRef { set: SetId(0), index: 1 };
+        menu.loader_osu = Some((n, vec![1, 2, 3]));
+        assert_eq!(menu.take_loader_osu(h), None, "another difficulty's bytes are not served");
+        assert_eq!(menu.take_loader_osu(n), None, "and they were dropped with that ask, not kept");
+        menu.loader_osu = Some((n, vec![4, 5]));
+        assert_eq!(menu.take_loader_osu(n), Some(vec![4, 5]));
+        assert_eq!(menu.take_loader_osu(n), None, "taken once");
+    }
+
+    /// A library swap without a preparation clears the one stored for the old library (it must never be paired
+    /// with the new one); a swap bringing one stores it for the first build while no lazer screen exists yet.
+    #[test]
+    fn a_swap_replaces_or_clears_the_stored_preparation() {
+        let (_dir, lib, mut menu) = menu_with_lib();
+        let prep = crate::lazer_select::PreparedSelect::prepare(&lib);
+        menu.set_prepared_select(Some(prep));
+        assert!(menu.prepared_select.is_some());
+        menu.swap_library(Arc::clone(&lib), osu_menu::PreparedModel::new(&lib));
+        assert!(menu.prepared_select.is_none(), "the unprepared swap clears the old library's preparation");
+        let prep = crate::lazer_select::PreparedSelect::prepare(&lib);
+        menu.swap_library_prepared(Arc::clone(&lib), osu_menu::PreparedModel::new(&lib), Some(prep));
+        assert!(menu.prepared_select.is_some(), "the prepared swap stores its preparation for the first build");
+    }
+}

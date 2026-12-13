@@ -142,12 +142,15 @@ pub fn open_library(args: &Args) -> Result<Library, String> {
 /// How long a start-up scan or rater waits for the first menu frame before it starts anyway.
 const START_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
+type PreparedLibrary = (Arc<Library>, osu_menu::PreparedModel, Option<crate::lazer_select::PreparedSelect>);
+
 /// The background scan of the stable Songs folder: its progress handle and the library opened once it has found
 /// something new (opened on the scan thread, so the window thread only swaps it in).
 struct StableScan {
     progress: Arc<ScanProgress>,
-    /// The reopened library with the menu's model of it, built on the scan thread (no menu freeze at the swap).
-    fresh: Mutex<Option<(Library, osu_menu::PreparedModel)>>,
+    /// The reopened library with the menu's model of it and its prepared song-select data, built on the scan
+    /// thread (no menu freeze at the swap).
+    fresh: Mutex<Option<PreparedLibrary>>,
 }
 
 static SCAN: OnceLock<StableScan> = OnceLock::new();
@@ -170,11 +173,12 @@ pub fn refresh_stable_in_background(args: &Args) {
             Ok(s) => {
                 crate::say!("stable songs: {} folders, {} read again, {} dropped, in {:.1} s", s.folders, s.rescanned, s.removed, t.elapsed().as_secs_f64());
                 if s.written {
-                    match open_library(&args) {
+                    match open_library(&args).map(Arc::new) {
                         Ok(lib) => {
                             let model = osu_menu::PreparedModel::new(&lib);
+                            let prepared = prepared_select(&lib);
                             if let Some(scan) = SCAN.get() {
-                                *scan.fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model));
+                                *scan.fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model, prepared));
                             }
                         }
                         Err(e) => crate::say!("stable songs: library not reopened: {e}"),
@@ -200,8 +204,20 @@ pub fn set_scan_paused(paused: bool) {
     }
 }
 
-/// The library reopened after a scan that found changes, or after the beatmap listing imported a set, once (then `None`).
-pub fn take_fresh_library() -> Option<(Library, osu_menu::PreparedModel)> {
+/// The song-select data of a freshly opened library when lazer's song select is wanted, made on the opening
+/// thread beside the stable menu's model of it; `None` under Presentation=Stable, where it would be work nobody
+/// reads until the player switches presentation (and that build then makes it on the spot, as it always did).
+pub(crate) fn prepared_select(lib: &Arc<Library>) -> Option<crate::lazer_select::PreparedSelect> {
+    prepared_select_if(lib, crate::lazer_select::wanted())
+}
+
+fn prepared_select_if(lib: &Arc<Library>, wanted: bool) -> Option<crate::lazer_select::PreparedSelect> {
+    wanted.then(|| crate::lazer_select::PreparedSelect::prepare(lib))
+}
+
+/// The library reopened after a scan that found changes, or after the beatmap listing imported a set, once (then `None`),
+/// with the song-select data prepared for it on the reopening thread.
+pub fn take_fresh_library() -> Option<PreparedLibrary> {
     if let Some(scan) = SCAN.get()
         && let Some(f) = scan.fresh.lock().unwrap_or_else(|e| e.into_inner()).take()
     {
@@ -211,7 +227,7 @@ pub fn take_fresh_library() -> Option<(Library, osu_menu::PreparedModel)> {
 }
 
 /// The library reopened after the beatmap listing imported a set (see [`reopen_in_background`]).
-static IMPORTED: Mutex<Option<(Library, osu_menu::PreparedModel)>> = Mutex::new(None);
+static IMPORTED: Mutex<Option<PreparedLibrary>> = Mutex::new(None);
 /// A reopen is running: a second request waits for it (and is then served by the same reopen when it started after the import).
 static REOPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// An import finished while a reopen was running: the running one may have missed it, so another follows.
@@ -229,10 +245,11 @@ pub fn reopen_in_background(args: &Args) {
     let spawned = std::thread::Builder::new().name("library-reopen".into()).spawn(move || {
         loop {
             REOPEN_AGAIN.store(false, Ordering::SeqCst);
-            match open_library(&args) {
+            match open_library(&args).map(Arc::new) {
                 Ok(lib) => {
                     let model = osu_menu::PreparedModel::new(&lib);
-                    *IMPORTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model));
+                    let prepared = prepared_select(&lib);
+                    *IMPORTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model, prepared));
                 }
                 Err(e) => crate::say!("beatmap listing: library not reopened: {e}"),
             }
@@ -376,8 +393,18 @@ pub fn load(args: &Args, with_audio: bool) -> Result<Option<Loaded>, String> {
 
 /// Loads one difficulty of an open library with the mods in `args`.
 pub fn load_difficulty<L: std::ops::Deref<Target = Library> + 'static>(lib: L, r: DifficultyRef, args: &Args, with_audio: bool) -> Result<Loaded, String> {
+    load_difficulty_with_osu(lib, r, args, with_audio, None)
+}
+
+/// `load_difficulty` with the difficulty's `.osu` bytes already read by the caller (the player loader read them
+/// for its md5 and epilepsy line at the pick: reading the file again made the pick pay for the same bytes twice).
+/// `None` reads them here, exactly as `load_difficulty` always did, including its error when they cannot be read.
+pub fn load_difficulty_with_osu<L: std::ops::Deref<Target = Library> + 'static>(lib: L, r: DifficultyRef, args: &Args, with_audio: bool, osu_bytes: Option<Vec<u8>>) -> Result<Loaded, String> {
     let set_id = r.set;
-    let bytes = lib.read_osu(r).map_err(|e| e.to_string())?;
+    let bytes = match osu_bytes {
+        Some(bytes) => bytes,
+        None => lib.read_osu(r).map_err(|e| e.to_string())?,
+    };
     let map = load_playable(&bytes, &args.mods).map_err(|e| format!("cannot load map: {e}"))?;
     let (set, d) = lib.difficulty(r).ok_or("bad library id")?;
     let title = format!("{} - {} [{}]", set.artist, set.title, d.name);
@@ -469,5 +496,32 @@ mod tests {
                 loaded.audio
             );
         }
+    }
+
+    /// The song-select data is prepared beside a library open only when lazer's song select is wanted: under
+    /// Presentation=Stable nobody reads it (the build after a presentation switch makes it on the spot, as
+    /// before), so preparing it there would be background work for nothing.
+    #[test]
+    fn prepared_select_is_made_only_when_lazer_is_wanted() {
+        let (_dir, lib) = library_without_audio();
+        let lib = Arc::new(Rc::try_unwrap(lib).ok().unwrap());
+        assert!(prepared_select_if(&lib, false).is_none(), "not wanted: nothing is prepared");
+        assert!(prepared_select_if(&lib, true).is_some(), "wanted: the data is prepared beside the open");
+    }
+
+    /// The pick path: bytes the player loader already read for this difficulty load the play exactly as reading
+    /// them in the load does (same map, same title, same silent track), and the no-bytes path is unchanged.
+    #[test]
+    fn a_difficulty_loads_from_bytes_read_at_the_pick() {
+        let (_dir, lib) = library_without_audio();
+        let args = crate::args::parse(std::iter::empty()).unwrap();
+        let r = DifficultyRef { set: SetId(0), index: 0 };
+        let bytes = lib.read_osu(r).unwrap();
+        let loaded = load_difficulty_with_osu(Rc::clone(&lib), r, &args, true, Some(bytes)).unwrap();
+        assert_eq!(loaded.title, "Tester - Silent test [Virtual]");
+        assert!(matches!(loaded.audio, Some(LoadedAudio::Virtual(_))));
+        let loaded = load_difficulty_with_osu(Rc::clone(&lib), r, &args, true, None).unwrap();
+        assert_eq!(loaded.title, "Tester - Silent test [Virtual]");
+        assert_eq!(loaded.osu_bytes, lib.read_osu(r).unwrap());
     }
 }

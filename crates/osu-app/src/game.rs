@@ -352,6 +352,10 @@ pub struct RunPrep {
     /// The sound engine being opened on a helper thread; [`run_menu`] takes it before the menu app is built.
     /// Kept here, not on [`Kit`], so it exists only between the two calls on this path.
     audio_pending: Option<std::thread::JoinHandle<Result<osu_audio::AudioEngine, osu_audio::AudioError>>>,
+    /// The first library's song-select data, prepared on the library-open thread beside its stable model
+    /// (`None` when it was not prepared: under Presentation=Stable, or `prepare_run`'s own value); [`run_menu`]
+    /// hands it to the menu app, whose first lazer build takes it instead of cloning the sets on the window thread.
+    prepared_select: Option<crate::lazer_select::PreparedSelect>,
 }
 
 /// Reads lazer's skin index on a thread of its own: the first menu frame asks for it (`menu_bg` resolves the skin class), and
@@ -410,21 +414,26 @@ pub fn prepare_run(args: &Args) -> RunPrep {
         Some((sel, crate::lazer_menu::LazerMenu::new(menu_fonts, &dir, [1280.0, 720.0])))
     });
     crate::say!("startup: main menu built at {:.0} ms", crate::hub::since_start_ms());
-    RunPrep { with, kit, early, audio_pending }
+    RunPrep { with, kit, early, audio_pending, prepared_select: None }
 }
 
 /// Shows the song menu and the plays it starts, until the player quits.
 /// Runs the menu and the plays it starts, in one window, until the player quits.
 pub fn run(args: Args) -> Result<(), String> {
-    // The library (~82k difficulties) and the stable menu's compact model of it open on a helper thread
-    // while this one prepares the sound device and the menu, so the window thread pays neither first.
+    // The library (~82k difficulties), the stable menu's compact model of it and (when lazer's song select is
+    // wanted) that select's sets open on a helper thread while this one prepares the sound device and the menu,
+    // so the window thread pays none of them first.
     let opening = {
         let args = args.clone();
-        std::thread::Builder::new().name("library-open".into()).spawn(move || loader::open_library(&args).map(|lib| (osu_menu::PreparedModel::new(&lib), lib))).map_err(|e| e.to_string())?
+        std::thread::Builder::new().name("library-open".into()).spawn(move || loader::open_library(&args).map(Arc::new).map(|lib| {
+            let model = osu_menu::PreparedModel::new(&lib);
+            let prepared = loader::prepared_select(&lib);
+            (model, prepared, lib)
+        })).map_err(|e| e.to_string())?
     };
-    let prep = prepare_run(&args);
-    let (model, lib) = opening.join().map_err(|_| "the library thread stopped".to_string())??;
-    let lib = Arc::new(lib);
+    let mut prep = prepare_run(&args);
+    let (model, prepared, lib) = opening.join().map_err(|_| "the library thread stopped".to_string())??;
+    prep.prepared_select = prepared;
     crate::say!("startup: library open at {:.0} ms", hub::since_start_ms());
     loader::refresh_stable_in_background(&args);
     if let (Some(songs), Some(ledger)) = (loader::stable_songs_dir(&args), crate::stable_osz::ledger_path()) {
@@ -444,7 +453,7 @@ pub fn run(args: Args) -> Result<(), String> {
 
 /// Shows the song menu and the plays it starts, until the player quits.
 pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: RunPrep) -> Result<(), String> {
-    let RunPrep { with, mut kit, early, audio_pending } = prep;
+    let RunPrep { with, mut kit, early, audio_pending, prepared_select } = prep;
     if let Some(h) = audio_pending {
         match h.join() {
             Ok(engine) => set_audio(&mut kit, with, engine),
@@ -453,7 +462,8 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
     }
     let mut el = crate::event_loop::take()?;
     el.set_control_flow(ControlFlow::Poll);
-    let menu = MenuApp::new(lib, list, args.mods, with, args.menu_script.clone(), kit.audio.clone(), early);
+    let mut menu = MenuApp::new(lib, list, args.mods, with, args.menu_script.clone(), kit.audio.clone(), early);
+    menu.set_prepared_select(prepared_select);
     let mut game = Game {
         menu: Some(menu),
         lib: Some(Arc::clone(lib)),
@@ -538,9 +548,8 @@ impl Game<'_, '_> {
         if crate::lazer_listing::take_imported() {
             loader::reopen_in_background(&self.base_args);
         }
-        if let Some((lib, model)) = loader::take_fresh_library() {
-            let lib = Arc::new(lib);
-            menu.swap_library(Arc::clone(&lib), model);
+        if let Some((lib, model, prepared)) = loader::take_fresh_library() {
+            menu.swap_library_prepared(Arc::clone(&lib), model, prepared);
             // The old worker stops when it is dropped; the new library gets its own.
             self.stars = loader::StarFeed::start(Arc::clone(&lib));
             crate::say!("stable songs: menu now lists {} sets", lib.sets().len());
@@ -1455,7 +1464,11 @@ impl Game<'_, '_> {
         // lazer: PlayerLoader.prepareNewPlayer sets `AutomaticallySkipIntro` on a quick restart's new player.
         a.quick_restart = launch.quick_restart;
         let lib = self.lib.clone().ok_or("no library")?;
-        let loaded = loader::load_difficulty(lib, launch.difficulty, &a, true)?;
+        // The loader already read this difficulty's file for its md5/epilepsy line: reuse those bytes for the
+        // play instead of reading the file again (`None` on the paths with no loader, or after its bytes were
+        // taken or its read failed, where the load reads and errors exactly as it always did).
+        let pre_read_osu = self.menu.as_mut().and_then(|menu| menu.take_loader_osu(launch.difficulty));
+        let loaded = loader::load_difficulty_with_osu(lib, launch.difficulty, &a, true, pre_read_osu)?;
         crate::say!("timing: map loaded {:.1} ms after the pick", picked.elapsed().as_secs_f64() * 1000.0);
         diag::load_stage("map_loaded_ms", picked.elapsed().as_secs_f64() * 1000.0);
         // A changed exclusive setting needs a new engine: the menu lets go of its copy of the old one first

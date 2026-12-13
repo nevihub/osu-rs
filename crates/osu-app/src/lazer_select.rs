@@ -105,6 +105,38 @@ pub fn collections_of(lib: &Library) -> Vec<osu_lazer::song_select::data::Collec
     lib.collections().iter().map(|c| osu_lazer::song_select::data::CollectionInfo { id: c.id.clone(), name: c.name.clone(), md5s: c.md5s.clone() }).collect()
 }
 
+/// The immutable, library-derived data of lazer's song select, made as a whole so a background thread can build it
+/// beside the library open (which already builds the stable menu's model of the same library there) and the window
+/// thread only hands it to the carousel: [`sets_of`] clones every set's and difficulty's strings (~82k difficulties
+/// on the player's library), and making them at `prebuild_lazer` / a library swap put that clone walk back on the
+/// window thread. Made only for the library it was prepared from; `for_library` refuses any other
+/// (including a different library with the same number of sets), and the callers fall back to making it on the spot, exactly as before.
+pub struct PreparedSelect {
+    source: Arc<Library>,
+    sets: Vec<SetInfo>,
+    /// Lazer's collections with osu-rs's own over them and its deletions left out (as `LazerSelect::new` fed them),
+    /// read when this was made.
+    collections: Vec<osu_lazer::song_select::data::CollectionInfo>,
+    /// `own_collections::own_version` captured BEFORE the own/deleted files were read above: an external change
+    /// (Maintenance's bulk delete) landing while they were read then still mismatches the screen's seen version,
+    /// and its per-frame check re-reads the files, instead of the stale list being taken as current.
+    collections_version: u64,
+}
+
+impl PreparedSelect {
+    /// Makes the song-select data of `lib` (the sets and the applied collections). Run on the thread that opens
+    /// the library, never on the window thread.
+    pub fn prepare(lib: &Arc<Library>) -> PreparedSelect {
+        let collections_version = crate::own_collections::own_version();
+        let collections = crate::own_collections::applied(&collections_of(lib), &crate::own_collections::load_own(), &crate::own_collections::load_deleted());
+        PreparedSelect { source: Arc::clone(lib), sets: sets_of(lib), collections, collections_version }
+    }
+
+    fn for_library(self, lib: &Arc<Library>) -> Option<PreparedSelect> {
+        Arc::ptr_eq(&self.source, lib).then_some(self)
+    }
+}
+
 /// One uninherited timing point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Timing {
@@ -625,7 +657,18 @@ pub(crate) fn pp_mods(options: &osu_menu::PlayOptions) -> (osu_pp::Mods, bool) {
 
 impl LazerSelect {
     pub fn new(lib: Arc<Library>, fonts: FontStore, assets: PathBuf, size: [f32; 2]) -> LazerSelect {
-        let mut host = SongSelectHost::new(fonts, &assets, size, sets_of(&lib));
+        Self::new_prepared(lib, fonts, assets, size, None)
+    }
+
+    /// [`LazerSelect::new`] with the library's song-select data prepared beside its open (see [`PreparedSelect`]):
+    /// a preparation made from another library is refused and the data is made
+    /// here, as `new` always did.
+    pub fn new_prepared(lib: Arc<Library>, fonts: FontStore, assets: PathBuf, size: [f32; 2], prepared: Option<PreparedSelect>) -> LazerSelect {
+        let (sets, prepared_collections) = match prepared.and_then(|p| p.for_library(&lib)) {
+            Some(p) => (p.sets, Some((p.collections, p.collections_version))),
+            None => (sets_of(&lib), None),
+        };
+        let mut host = SongSelectHost::new(fonts, &assets, size, sets);
         host.take_cursor_out();
         host.set_collection_filter(&crate::settings::song_select_collection_filter());
         let (min_stars, max_stars) = crate::settings::display_stars_bounds();
@@ -636,8 +679,14 @@ impl LazerSelect {
         host.screen.filter.set_sort(&mut host.tree, sort);
         let group = osu_lazer::song_select::criteria::GroupMode::from_index(crate::settings::song_select_group_mode());
         host.screen.filter.set_group(&mut host.tree, group);
-        // lazer's collections from its (read-only) library, osu-rs's own over them by ID and its deletions left out
-        host.set_collections(&crate::own_collections::applied(&collections_of(&lib), &crate::own_collections::load_own(), &crate::own_collections::load_deleted()));
+        // lazer's collections from its (read-only) library, osu-rs's own over them by ID and its deletions left out:
+        // the ones prepared beside the library open when there are any (their seen version is the preparation's, so
+        // an external change since is re-read on the first frame), made here otherwise, as before
+        let (collections, collections_version) = match prepared_collections {
+            Some((c, v)) => (c, v),
+            None => (crate::own_collections::applied(&collections_of(&lib), &crate::own_collections::load_own(), &crate::own_collections::load_deleted()), crate::own_collections::own_version()),
+        };
+        host.set_collections(&collections);
         let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
         let mut s = LazerSelect {
             host,
@@ -660,7 +709,7 @@ impl LazerSelect {
             stars_seen: None,
             own_presets_while_loading: Some(crate::mod_presets::without_fun_mods(crate::mod_presets::load_own())),
             presets_seen_version: crate::mod_presets::own_version(),
-            collections_seen_version: crate::own_collections::own_version(),
+            collections_seen_version: collections_version,
             ranks_seen: 0,
         };
         s.refresh_local_ranks();
@@ -885,6 +934,13 @@ impl LazerSelect {
 
     /// The library was reopened: the carousel takes the new sets and finds the selection again by md5.
     pub fn replace_library(&mut self, lib: Arc<Library>) {
+        self.replace_library_prepared(lib, None);
+    }
+
+    /// `replace_library` with the new library's sets prepared beside its reopen (see [`PreparedSelect`]): a
+    /// preparation made from another library is refused and the sets are made here, as `replace_library` always
+    /// did. The collections are re-read fresh either way (`refresh_collections` below), as before.
+    pub fn replace_library_prepared(&mut self, lib: Arc<Library>, prepared: Option<PreparedSelect>) {
         let selection = self.host.screen.selected.and_then(|(s, d)| {
             lib.restore_difficulty(&self.lib, DifficultyRef { set: SetId(s as usize), index: d as usize })
         });
@@ -894,7 +950,11 @@ impl LazerSelect {
         self.stars_shown.clear();
         self.stars_seen = None;
         self.install_loader();
-        self.host.screen.replace_sets(&mut self.host.tree, sets_of(&lib));
+        let sets = match prepared.and_then(|p| p.for_library(&lib)) {
+            Some(p) => p.sets,
+            None => sets_of(&lib),
+        };
+        self.host.screen.replace_sets(&mut self.host.tree, sets);
         self.refresh_collections();
         // the panels' pictures are keyed by set index in the old list
         self.panel_pics.clear();
@@ -1666,6 +1726,66 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&index).expect("json")).expect("write index");
         let lib = Library::open_with_cache(Some(&path), &tmp.path().join("songs"), None).expect("library");
         (tmp, Arc::new(lib))
+    }
+
+    /// The data prepared beside a library open is exactly the data making it on the spot used to make (the sets
+    /// and lazers's collections with osu-rs's own applied over them), so handing it to the screen changes nothing
+    /// the player sees: it only moves the clone walk off the window thread.
+    #[test]
+    fn prepared_select_is_the_data_making_it_on_the_spot_makes() {
+        let (_tmp, lib) = two_difficulty_library();
+        let prep = PreparedSelect::prepare(&lib);
+        assert_eq!(prep.sets, sets_of(&lib));
+        let expected = crate::own_collections::applied(&collections_of(&lib), &crate::own_collections::load_own(), &crate::own_collections::load_deleted());
+        assert_eq!(prep.collections, expected);
+    }
+
+    /// A screen built from the prepared data shows that library's sets, with the preparation's collections
+    /// version as seen (an external change after the preparation is then re-read on the first frame, as usual).
+    #[test]
+    fn a_screen_built_from_prepared_data_shows_that_library() {
+        let (_tmp, lib) = two_difficulty_library();
+        let prep = PreparedSelect::prepare(&lib);
+        let version = prep.collections_version;
+        let mut select = LazerSelect::new_prepared(Arc::clone(&lib), FontStore::new(100.0), std::path::PathBuf::new(), [1280.0, 720.0], Some(prep));
+        assert_eq!(select.collections_seen_version, version);
+        assert_eq!(select.host.screen.model.sets, sets_of(&lib));
+        select.select(0, 1);
+        assert_eq!(select.host.screen.selected, Some((0, 1)));
+    }
+
+    #[test]
+    fn a_preparation_from_another_library_is_refused() {
+        let (_tmp, lib) = two_difficulty_library();
+        let (_other, other) = two_difficulty_library();
+        assert!(PreparedSelect::prepare(&other).for_library(&lib).is_none());
+        let mut prep = PreparedSelect::prepare(&other);
+        prep.sets[0].title = "wrong library".into();
+        let select = LazerSelect::new_prepared(Arc::clone(&lib), FontStore::new(100.0), std::path::PathBuf::new(), [1280.0, 720.0], Some(prep));
+        assert_eq!(select.host.screen.model.sets, sets_of(&lib), "the fallback makes this library's sets");
+    }
+
+    /// A reopened library swaps in the sets prepared for it beside the reopen; a preparation made for the old
+    /// library is refused there too and the new sets are made on the spot, as `replace_library` always did.
+    #[test]
+    fn replace_library_prepared_takes_the_new_librarys_prepared_sets() {
+        let (_tmp, lib) = two_difficulty_library();
+        let mut select = LazerSelect::new(Arc::clone(&lib), FontStore::new(100.0), std::path::PathBuf::new(), [1280.0, 720.0]);
+        // A second library: two sets, so a preparation for the first (one set) cannot be mistaken for its own.
+        let tmp2 = tempfile::tempdir().expect("temp dir");
+        let diff = |name: &str| serde_json::json!({"difficulty_name": name, "md5": "m", "osu_sha256": "a".repeat(64), "audio_file": "a.mp3", "background_file": "", "length_ms": 1.0, "bpm": 1.0});
+        let set = |title: &str| serde_json::json!({"title": title, "artist": "A2", "creator": "C2", "files": {}, "difficulties": [diff("N")]});
+        let index = serde_json::json!({"schema": 1, "files_root": tmp2.path(), "collections": [], "sets": [set("Second"), set("Third")]});
+        let path = tmp2.path().join("index.json");
+        std::fs::write(&path, serde_json::to_vec(&index).expect("json")).expect("write index");
+        let lib2 = Arc::new(Library::open_with_cache(Some(&path), &tmp2.path().join("songs"), None).expect("library"));
+
+        select.replace_library_prepared(Arc::clone(&lib2), Some(PreparedSelect::prepare(&lib)));
+        assert_eq!(select.host.screen.model.sets, sets_of(&lib2), "the old library's preparation is refused, this library's sets are made");
+
+        select.replace_library_prepared(Arc::clone(&lib2), Some(PreparedSelect::prepare(&lib2)));
+        assert_eq!(select.host.screen.model.sets, sets_of(&lib2), "the prepared sets are the new library's");
+        assert_eq!(select.host.screen.model.sets[0].title, "Second");
     }
 
     /// Grouping by Rank Achieved reads the local scores (lazer: `BeatmapCarousel.GetBeatmapInfoGuidToTopRankMapping`):
