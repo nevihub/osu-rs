@@ -10,7 +10,9 @@
 //! Header/Components/ExtendedDetails.cs (accuracy, play count), Header/Components/RankGraph.cs + Profile/UserGraph.cs (the line
 //! graph model), osu.Game/Graphics/UserInterface/LineGraph.cs (vertex positions), Profile/ProfileSection.cs,
 //! Sections/ProfileSubsection.cs, Sections/ProfileSubsectionHeader.cs, Sections/CounterPill.cs,
-//! Sections/PaginatedProfileSubsection.cs (5 initially, then 50 a page), Sections/RanksSection.cs,
+//! Sections/PaginatedProfileSubsection.cs (5 initially, then 50 a page),
+//! osu.Game/Graphics/UserInterface/ShowMoreButton.cs (ChevronIcon 7.5px chevrons either side of the text, Foreground1 to
+//! Light1 on hover, 200ms fades; the loading fade of its `LoadingButton` base), Sections/RanksSection.cs,
 //! Sections/Ranks/PaginatedScoreContainer.cs (weight 0.95^i for Best), Sections/Ranks/DrawableProfileScore.cs,
 //! Sections/Ranks/DrawableProfileWeightedScore.cs, Sections/ProfileItemContainer.cs (hover fade 200), Sections/HistoricalSection.cs,
 //! Sections/Historical/ChartProfileSubsection.cs (zero-filled months), Sections/Historical/PlayHistorySubsection.cs,
@@ -93,6 +95,10 @@ const ROW_HEIGHT: f32 = 40.0;
 const PERFORMANCE_WIDTH: f32 = 100.0;
 /// lazer: `ProfileItemContainer`'s hover duration
 const HOVER_MS: f64 = 200.0;
+/// lazer: `ShowMoreButton.ChevronIcon`'s size (`new Vector2(7.5f)`)
+const CHEVRON_SIZE: f32 = 7.5;
+/// lazer: `ShowMoreButton`'s `duration` (200): the chevrons' hover colour fade and the loading text fade, `OutQuint`
+const SHOW_MORE_FADE_MS: f64 = 200.0;
 
 /// One score row as the overlay draws it (lazer's `SoloScoreInfo` as far as `DrawableProfileScore` reads it).
 #[derive(Clone, Debug, PartialEq)]
@@ -418,7 +424,7 @@ impl Graph {
     fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, p: OverlayColourProvider) -> Graph {
         let yellow = OsuColour::new().yellow;
         let area = tree.add(parent, Kind::Container);
-        tree.set_type_name(area, "LineGraph");
+        tree.set_type_name(area, "UserLineGraph");
         tree.set_relative_size_axes(area, Axes::BOTH);
         tree.set_width(area, 1.0);
         tree.set_height(area, 1.0);
@@ -761,6 +767,8 @@ pub struct ProfileOverlay {
     pages: Vec<NodeId>,
     best_flow: NodeId,
     best_more: NodeId,
+    /// `ShowMoreButton.textContainer` (faded out while a page loads, as lazers `LoadingButton` does)
+    best_more_text: NodeId,
     best_counter: NodeId,
     chart_root: NodeId,
     history_graph: Graph,
@@ -772,6 +780,7 @@ pub struct ProfileOverlay {
     column_ticks: Vec<NodeId>,
     recent_flow: NodeId,
     recent_more: NodeId,
+    recent_more_text: NodeId,
     recent_counter: NodeId,
     best_rows: Vec<NodeId>,
     recent_rows: Vec<NodeId>,
@@ -883,7 +892,7 @@ impl ProfileOverlay {
         }
         // ProfileSectionsContainer: the scroll content flow (spacing 10, padding horizontal 10, margin bottom 10)
         let page = tree.add(scroll.content, Kind::FillFlow);
-        tree.set_type_name(page, "ReverseChildIDFillFlowContainer`1");
+        tree.set_type_name(page, "ReverseChildIDFillFlowContainer");
         rel_x(tree, page);
         tree.set_auto_size_axes(page, Axes::Y);
         tree.set_direction(page, FillDirection::Vertical);
@@ -898,10 +907,10 @@ impl ProfileOverlay {
         let fixups = Fixups::default();
 
         // ---- the sections (ProfileSection each): Ranks, Historical, Recent ----
-        let (ranks_root, best_flow, best_more, best_counter) = build_ranks_section(tree, input, &shared, page, p, &fixups);
+        let (ranks_root, best_flow, best_more, best_more_text, best_counter) = build_ranks_section(tree, input, &shared, page, p, &fixups, &textures);
         let (history_root, chart_root, history_graph, tick_hosts) = build_history_section(tree, input, page, p);
         let (tick_row_labels, tick_row_lines, tick_column_labels, tick_column_lines) = tick_hosts;
-        let (recent_root, recent_flow, recent_more, recent_counter) = build_recent_section(tree, input, &shared, page, p, &fixups);
+        let (recent_root, recent_flow, recent_more, recent_more_text, recent_counter) = build_recent_section(tree, input, &shared, page, p, &fixups, &textures);
 
         // ---- the header (ProfileHeader: TopHeaderContainer + DetailHeaderContainer; expandable) ----
         let header = named(tree, content, "ProfileHeader");
@@ -1110,6 +1119,7 @@ impl ProfileOverlay {
             pages: vec![ranks_root, history_root, recent_root],
             best_flow,
             best_more,
+            best_more_text,
             best_counter,
             chart_root,
             history_graph,
@@ -1121,6 +1131,7 @@ impl ProfileOverlay {
             column_ticks: Vec::new(),
             recent_flow,
             recent_more,
+            recent_more_text,
             recent_counter,
             best_rows: Vec::new(),
             recent_rows: Vec::new(),
@@ -1426,8 +1437,10 @@ impl ProfileOverlay {
         }
         *rows = built;
         // the "show more" button shows while another page exists (lazers limit+1 probe)
-        let button = if weighted { self.best_more } else { self.recent_more };
+        let (button, text_container) = if weighted { (self.best_more, self.best_more_text) } else { (self.recent_more, self.recent_more_text) };
         tree.set_alpha(button, if list.len() > visible { 1.0 } else { 0.0 });
+        // `LoadingButton.OnLoadFinished`: the text (and its chevrons) fade back in over 200ms
+        tree.apply_op(text_container, Op::FadeIn { duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
     }
 
     fn section_scroll_target(&self, tree: &Tree, tab: usize) -> f64 {
@@ -1608,7 +1621,7 @@ fn section_shell(tree: &mut Tree, parent: NodeId, title: &str, p: OverlayColourP
     tree.set_height(underscore, 2.0);
     tree.set_margin(underscore, pad(4.0, 0.0, 0.0, 0.0));
     tree.set_colour(underscore, col(p.highlight1()));
-    let content_flow = vflow(tree, flow, "ReverseChildIDFillFlowContainer`1");
+    let content_flow = vflow(tree, flow, "ReverseChildIDFillFlowContainer");
     tree.set_padding(content_flow, pad(0.0, SECTION_PADDING, 20.0, SECTION_PADDING));
     (root, content_flow)
 }
@@ -1622,6 +1635,7 @@ fn subsection_header(tree: &mut Tree, flow: NodeId, title: &str, count: Option<&
     let row = hflow_auto(tree, header);
     // the 3-wide bar at 65% of the header height
     let bar_host = tree.add(row, Kind::Container);
+    tree.set_type_name(bar_host, "CircularContainer");
     tree.set_size(bar_host, v2(3.0, 20.0));
     anchor_origin(tree, bar_host, Anchor::CENTRE_LEFT);
     tree.set_margin(bar_host, pad(0.0, 10.0, 0.0, 0.0));
@@ -1650,8 +1664,20 @@ fn subsection_header(tree: &mut Tree, flow: NodeId, title: &str, count: Option<&
     counter.and_then(|pill| tree.node(pill).children.iter().copied().find(|&c| tree.node(c).text.is_some()))
 }
 
-/// `ShowMoreButton`: the centred pill under a paginated list.
-fn show_more_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, section: ProfileSectionKind, p: OverlayColourProvider, shared: &Rc<Shared>) -> NodeId {
+/// `ShowMoreButton.ChevronIcon`: a 7.5px `FontAwesome.Solid.ChevronDown` sprite (U+F078, loaded into
+/// `Glyphs.chevron_down`), `Foreground1` at rest.
+fn chevron_icon(tree: &mut Tree, parent: NodeId, glyph: Option<Texture>, p: OverlayColourProvider) -> NodeId {
+    let icon = osu_ui::icons::add_sprite_icon(tree, parent, glyph);
+    tree.set_type_name(icon, "ChevronIcon");
+    anchor_origin(tree, icon, Anchor::CENTRE);
+    tree.set_size(icon, v2(CHEVRON_SIZE, CHEVRON_SIZE));
+    tree.set_colour(icon, col(p.foreground1()));
+    icon
+}
+
+/// `ShowMoreButton`: the centred pill under a paginated list, with a chevron on each side of the text.
+/// Returns the button and its `textContainer` (the loading fade targets it).
+fn show_more_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, section: ProfileSectionKind, p: OverlayColourProvider, shared: &Rc<Shared>, textures: &ResultsTextures) -> (NodeId, NodeId) {
     let button = tree.add(parent, Kind::Container);
     tree.set_type_name(button, "ShowMoreButton");
     tree.set_auto_size_axes(button, Axes::BOTH);
@@ -1667,56 +1693,76 @@ fn show_more_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, s
     tree.set_corner_radius(pill, 11.0);
     let bg = fill_box(tree, pill);
     tree.set_colour(bg, col(p.background2()));
-    let text = osu_text(tree, pill, "SHOW MORE", font(12.0, FontWeight::SemiBold, false));
+    // `textContainer`: centred horizontal flow, spacing 10, margins horizontal 20 / vertical 5, always present
+    let text_container = tree.add(pill, Kind::FillFlow);
+    tree.set_type_name(text_container, "FillFlowContainer");
+    tree.set_always_present(text_container, true);
+    anchor_origin(tree, text_container, Anchor::CENTRE);
+    tree.set_auto_size_axes(text_container, Axes::BOTH);
+    tree.set_direction(text_container, FillDirection::Horizontal);
+    tree.set_spacing(text_container, v2(10.0, 10.0));
+    tree.set_margin(text_container, pad(5.0, 20.0, 5.0, 20.0));
+    let left_icon = chevron_icon(tree, text_container, textures.glyphs.chevron_down.clone(), p);
+    let text = osu_text(tree, text_container, "SHOW MORE", font(12.0, FontWeight::SemiBold, false));
     anchor_origin(tree, text, Anchor::CENTRE);
-    tree.set_margin(text, pad(5.0, 20.0, 5.0, 20.0));
+    let right_icon = chevron_icon(tree, text_container, textures.glyphs.chevron_down.clone(), p);
     tree.set_input(button, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     let sh = shared.clone();
     let (bg_node, idle, hover) = (bg, p.background2(), p.background1());
+    let (icons, icon_idle, icon_hover) = ([left_icon, right_icon], p.foreground1(), p.light1());
     input.set_handler(
         button,
         Box::new(move |tree, _ctx, ev| match &ev.kind {
             EventKind::Click { button: MouseButton::Left, .. } => {
+                // `LoadingButton` starts loading: `OnLoadStarted` fades the text container out (200ms, OutQuint)
+                tree.apply_op(text_container, Op::FadeOut { duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
                 sh.show_more.borrow_mut().push(section);
                 true
             }
             EventKind::Hover => {
-                tree.apply_op(bg_node, Op::FadeColour { colour: col(hover), duration: 200.0, easing: Easing::OutQuint });
+                tree.apply_op(bg_node, Op::FadeColour { colour: col(hover), duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
+                // `ShowMoreButton.OnHover`: both chevrons take the hovered state
+                for icon in icons {
+                    tree.apply_op(icon, Op::FadeColour { colour: col(icon_hover), duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
+                }
                 false
             }
             EventKind::HoverLost => {
-                tree.apply_op(bg_node, Op::FadeColour { colour: col(idle), duration: 200.0, easing: Easing::OutQuint });
+                tree.apply_op(bg_node, Op::FadeColour { colour: col(idle), duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
+                for icon in icons {
+                    tree.apply_op(icon, Op::FadeColour { colour: col(icon_idle), duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
+                }
                 false
             }
             _ => false,
         }),
     );
-    button
+    (button, text_container)
 }
 
-fn build_ranks_section(tree: &mut Tree, input: &mut InputManager, shared: &Rc<Shared>, page: NodeId, p: OverlayColourProvider, fixups: &Fixups) -> (NodeId, NodeId, NodeId, NodeId) {
+fn build_ranks_section(tree: &mut Tree, input: &mut InputManager, shared: &Rc<Shared>, page: NodeId, p: OverlayColourProvider, fixups: &Fixups, textures: &ResultsTextures) -> (NodeId, NodeId, NodeId, NodeId, NodeId) {
     let (root, flow) = section_shell(tree, page, ProfileSectionKind::Ranks.title(), p);
-    let sub = vflow(tree, flow, "FillFlowContainer");
+    let sub = vflow(tree, flow, "PaginatedScoreContainer");
     let counter = subsection_header(tree, sub, "Best performance", Some(""), p, fixups).unwrap_or(sub);
-    let rows = vflow(tree, sub, "ReverseChildIDFillFlowContainer`1");
+    let rows = vflow(tree, sub, "ReverseChildIDFillFlowContainer");
     tree.set_spacing(rows, v2(0.0, 2.0));
-    let more = show_more_button(tree, input, sub, ProfileSectionKind::Ranks, p, shared);
-    (root, rows, more, counter)
+    let (more, more_text) = show_more_button(tree, input, sub, ProfileSectionKind::Ranks, p, shared, textures);
+    (root, rows, more, more_text, counter)
 }
 
-fn build_recent_section(tree: &mut Tree, input: &mut InputManager, shared: &Rc<Shared>, page: NodeId, p: OverlayColourProvider, fixups: &Fixups) -> (NodeId, NodeId, NodeId, NodeId) {
+fn build_recent_section(tree: &mut Tree, input: &mut InputManager, shared: &Rc<Shared>, page: NodeId, p: OverlayColourProvider, fixups: &Fixups, textures: &ResultsTextures) -> (NodeId, NodeId, NodeId, NodeId, NodeId) {
     let (root, flow) = section_shell(tree, page, ProfileSectionKind::Recent.title(), p);
     let sub = vflow(tree, flow, "FillFlowContainer");
     let counter = subsection_header(tree, sub, "Recent plays", Some(""), p, fixups).unwrap_or(sub);
-    let rows = vflow(tree, sub, "ReverseChildIDFillFlowContainer`1");
+    let rows = vflow(tree, sub, "ReverseChildIDFillFlowContainer");
     tree.set_spacing(rows, v2(0.0, 2.0));
-    let more = show_more_button(tree, input, sub, ProfileSectionKind::Recent, p, shared);
-    (root, rows, more, counter)
+    let (more, more_text) = show_more_button(tree, input, sub, ProfileSectionKind::Recent, p, shared, textures);
+    (root, rows, more, more_text, counter)
 }
 
 fn build_history_section(tree: &mut Tree, input: &mut InputManager, page: NodeId, p: OverlayColourProvider) -> (NodeId, NodeId, Graph, (NodeId, NodeId, NodeId, NodeId)) {
     let (root, flow) = section_shell(tree, page, ProfileSectionKind::Historical.title(), p);
-    let sub = vflow(tree, flow, "FillFlowContainer");
+    let sub = vflow(tree, flow, "PlayHistorySubsection");
     // no counter (CounterVisibilityState.AlwaysHidden)
     let _ = subsection_header(tree, sub, "Play history", None, p, &Fixups::default());
     let chart_host = tree.add(sub, Kind::Container);
@@ -1734,7 +1780,6 @@ fn build_history_section(tree: &mut Tree, input: &mut InputManager, page: NodeId
     tree.set_height(grid, 1.0);
     tree.set_grid_dimensions(grid, &[Dimension::DISTRIBUTED, Dimension::AUTO_SIZE], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED]);
     let row_ticks = tree.add_grid_cell(grid, 0, 0, Kind::Container);
-    tree.set_type_name(row_ticks, "RowTicks");
     tree.set_relative_size_axes(row_ticks, Axes::Y);
     tree.set_height(row_ticks, 1.0);
     let graph_cell = tree.add_grid_cell(grid, 0, 1, Kind::Container);
@@ -1742,19 +1787,16 @@ fn build_history_section(tree: &mut Tree, input: &mut InputManager, page: NodeId
     tree.set_width(graph_cell, 1.0);
     tree.set_height(graph_cell, 1.0);
     let row_lines = tree.add(graph_cell, Kind::Container);
-    tree.set_type_name(row_lines, "RowLines");
     tree.set_relative_size_axes(row_lines, Axes::BOTH);
     tree.set_width(row_lines, 1.0);
     tree.set_height(row_lines, 1.0);
     let column_lines = tree.add(graph_cell, Kind::Container);
-    tree.set_type_name(column_lines, "ColumnLines");
     tree.set_relative_size_axes(column_lines, Axes::BOTH);
     tree.set_width(column_lines, 1.0);
     tree.set_height(column_lines, 1.0);
     let graph = Graph::new(tree, input, graph_cell, p);
     let _empty = tree.add_grid_cell(grid, 1, 0, Kind::Container);
     let column_ticks = tree.add_grid_cell(grid, 1, 1, Kind::Container);
-    tree.set_type_name(column_ticks, "ColumnTicks");
     rel_x(tree, column_ticks);
     tree.set_auto_size_axes(column_ticks, Axes::Y);
     tree.set_padding(column_ticks, pad(10.0, 0.0, 0.0, 0.0));
@@ -1782,6 +1824,7 @@ fn build_row(
     tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
     // ProfileItemContainer: Background2 idle, Background1 on hover (200ms)
     let bg_host = tree.add(root, Kind::Container);
+    tree.set_type_name(bg_host, "ProfileItemContainer");
     tree.set_relative_size_axes(bg_host, Axes::BOTH);
     tree.set_width(bg_host, 1.0);
     tree.set_height(bg_host, 1.0);

@@ -518,3 +518,64 @@ fn the_pp_graph_line_is_drawn_between_its_vertices() {
     }
     assert_eq!(sampled, 6, "three between-vertex samples per segment, both segments");
 }
+
+/// Descendants of `root` (including `root`) with the given dump type, in tree order.
+fn descendants(tree: &Tree, root: NodeId, type_name: &str) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        let nd = tree.node(n);
+        if nd.type_name == Some(type_name) {
+            out.push(n);
+        }
+        stack.extend(nd.children.iter().rev().copied());
+    }
+    out
+}
+
+/// Lazer's `ShowMoreButton`: a `ChevronIcon` (7.5 px) on each side of the text, spacing 10, margins
+/// horizontal 20 / vertical 5, `Foreground1` at rest and `Light1` on hover (200 ms fades), and the pill's
+/// corner radius stays at half its 22 px height (11).
+#[test]
+fn show_more_button_has_lazers_chevrons_and_the_pill_radius() {
+    use osu_lazer::song_select::theme::OverlayColourProvider;
+    let Some(mut r) = rig(1920.0, 1080.0, Some(sample_data())) else { return };
+    r.show();
+    let p = OverlayColourProvider { hue: 333 };
+    let close = |a: [f32; 4], b: Color4| a.iter().zip(b.to_array()).all(|(x, y)| (x - y).abs() <= 1.0 / 255.0 + 1e-6);
+    let buttons = descendants(&r.tree, r.overlay.root, "ShowMoreButton");
+    assert_eq!(buttons.len(), 2, "best and recent show-more buttons");
+    for &button in &buttons {
+        let chevrons = descendants(&r.tree, button, "ChevronIcon");
+        assert_eq!(chevrons.len(), 2, "a chevron on each side of the text");
+        for &c in &chevrons {
+            assert_eq!(r.tree.node(c).size, v2(7.5, 7.5), "ChevronIcon size");
+            let idle = r.tree.node(c).colour.tl.to_vector();
+            assert!(close(idle, p.foreground1()), "idle chevron colour {idle:?} is Foreground1 {:?}", p.foreground1());
+        }
+        let pill = r.tree.node(button).children[0];
+        assert_eq!(r.tree.node(pill).type_name, Some("CircularContainer"));
+        assert_eq!(r.tree.node(pill).corner_radius, 11.0, "half the pill's 22 px height");
+        let text_container = r.tree.node(pill).children[1];
+        assert_eq!(r.tree.node(text_container).spacing, v2(10.0, 10.0), "textContainer spacing");
+        assert_eq!(r.tree.node(text_container).margin, MarginPadding { top: 5.0, right: 20.0, bottom: 5.0, left: 20.0 }, "textContainer margin");
+        // left chevron, text, right chevron in that order
+        let kinds: Vec<&str> = r.tree.node(text_container).children.iter().map(|&c| r.tree.node(c).type_name.unwrap_or("?")).collect();
+        assert_eq!(kinds, ["ChevronIcon", "OsuSpriteText", "ChevronIcon"], "chevrons flank the text: {kinds:?}");
+    }
+    // hover: both chevrons fade to Light1 over 200 ms; leaving restores Foreground1
+    let first = buttons[0];
+    let chevrons = descendants(&r.tree, first, "ChevronIcon");
+    r.move_to(r.centre(first));
+    r.settle(300.0);
+    for &c in &chevrons {
+        let got = r.tree.node(c).colour.tl.to_vector();
+        assert!(close(got, p.light1()), "hovered chevron colour {got:?} is Light1 {:?}", p.light1());
+    }
+    r.move_to(v2(20.0, 20.0));
+    r.settle(300.0);
+    for &c in &chevrons {
+        let got = r.tree.node(c).colour.tl.to_vector();
+        assert!(close(got, p.foreground1()), "restored chevron colour {got:?} is Foreground1 {:?}", p.foreground1());
+    }
+}
