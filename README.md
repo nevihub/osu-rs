@@ -18,7 +18,9 @@
 
 <p align="center">
   <a href="../../releases/latest"><strong>Download</strong></a> ·
+  <a href="https://nevihub.github.io/osu-rs/">Website</a> ·
   <a href="#what-you-get">Features</a> ·
+  <a href="#osu-rs-osulazer-and-osu-stable-compared">Compared</a> ·
   <a href="#windows-gameplay-benchmark">Benchmark</a> ·
   <a href="#install">Install</a> ·
   <a href="#how-we-know-it-matches-lazer">How it matches lazer</a> ·
@@ -86,6 +88,23 @@ The report runs locally without opening the game window. It verifies the map has
 
 Use the suggested `--loop` with the same difficulty in your library, as in the second command. Times are map milliseconds. `--loop-lead-in 0` starts at the first point. A note starting exactly at the end belongs to the next section. Press `F1` in play for the rest of the controls.
 
+## osu-rs, osu!lazer and osu! stable compared
+
+osu-rs is for practice. Play ranked in osu! and practise the hard parts here.
+
+| | osu-rs | osu!lazer | osu! stable |
+|---|---|---|---|
+| Change speed during a play, pitch kept | Yes, `[` `]` | No. Set it before the map with DT/HT (0.5x to 2x) | No. DT/HT only (0.75x, 1.5x) |
+| Loop one section of a map | Yes, `I` `O` `P` | No | No |
+| Seek forwards and back during a play | Yes, `←` `→` | No | No |
+| Change AR and CS during a play | Yes | No. Set it before the map with Difficulty Adjust | No |
+| Find your weakest sections from a replay | Yes, `--practice-report` | No | No |
+| Gameplay rules, scoring and pp | Lazer's, checked against lazer's own code | Lazer | Stable |
+| CPU in play (Windows benchmark below) | 55.5% of one core | 170.0% of one core | Not measured |
+| Memory in play (Windows benchmark below) | 194 MiB | 883 MiB | Not measured |
+| Ranked play, online scores, multiplayer | No | Yes | Yes |
+| Windows, macOS (Apple Silicon), Linux | All three | All three | Windows (others through Wine) |
+
 ## Windows gameplay benchmark
 
 In all eight rounds, **osu-rs used ~3.1× less CPU and ~4.5× less memory** than osu!lazer, had slightly lower **P99 present-to-display time** (`8.81 ms` vs `8.90 ms`), and matched lazer's worst 0.1% tail frame gaps (`2.42 ms` vs `2.41 ms`, zero late frames in both). **osu!lazer had a slightly tighter P99 submission interval** (`1.52 ms` vs `1.69 ms`). Both clients already ran near the 1,000 FPS cap (`999.5` vs `973.6`), so the chart focuses on responsiveness and resource use rather than raw FPS. PresentMon recorded the same Windows presentation mode (`Composed: Flip`) for both clients in all 16 runs.
@@ -141,7 +160,33 @@ Create a `seasonal-backgrounds` folder beside `settings.json`. Place your pictur
 
 Restart osu-rs after editing the list. **Sometimes** rotates those pictures until `ends_at` (Unix seconds). **Always** continues after that time and **Never** sticks with your usual background source. Only local file names are accepted. Without a list, the skin or beatmap picture stays in use.
 
-## "Can I get banned?"
+## FAQ
+
+### What is osu-rs?
+
+osu-rs is a free, open-source osu!standard practice client written in Rust. It ports osu!lazer's gameplay and screens from lazer's source, and adds practice tools: speed changes that keep pitch, section loops, seeking, AR and CS changes during a play, and instant restart.
+
+### Is osu-rs a replacement for osu!lazer?
+
+No. osu-rs has no ranked play, online leaderboards or multiplayer. Use osu! for ranked and osu-rs to practise.
+
+### Does osu-rs need osu!lazer installed?
+
+No. With lazer installed, osu-rs reads its maps and skins in place. Without lazer, the first start downloads ppy's public resource packages from nuget.org once (about 120 MB). It also finds osu! stable's Songs and Skins folders, and you can drop `.osz` and `.osk` files on the window.
+
+### How do I practise one part of a map?
+
+Press `I` at the start of the part and `O` at the end. osu-rs replays that section on a loop and shows misses, accuracy and unstable rate for it. Press `P` to stop. See [Practise a section](#practise-a-section).
+
+### Can I slow a map down without changing the pitch?
+
+Yes. Press `[` and `]` during a play. The speed changes right away and the pitch stays the same.
+
+### Which systems does it run on?
+
+Windows x64, macOS on Apple Silicon, and Linux x86-64. See [Install](#install).
+
+### Can I get banned?
 
 osu-rs has no login and sends no scores. It does not touch or inject into osu! or lazer, and it only reads your lazer maps and skins.
 
