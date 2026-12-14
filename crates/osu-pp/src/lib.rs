@@ -10,8 +10,9 @@
 //!   `perf` (`reference/golden/<map>.perf.json`, `tests/perf_golden.rs`) and `pp-state` (`reference/golden/<map>.pp-state.json`,
 //!   `tests/pp_state_golden.rs`: the difficulty after N objects as `PerformancePointsCounter` reads it, and the pp of made-up scores of those).
 //! - [`standardised_from_legacy`]: a stable (score v1) total score converted to lazers standardised score
-//!   (`StandardisedScoreMigrationTools.UpdateFromLegacy`, osu! only), as lazer stores it for a freshly imported stable play. STRONG
-//!   (read in source; no oracle golden covers the conversion yet — the command that would prove it is in that function's docs).
+//!   (`StandardisedScoreMigrationTools.UpdateFromLegacy`, osu! only), as lazer stores it for a freshly imported stable play. PROVEN
+//!   against the oracle command `legacy-score-convert` (`reference/golden/stable-import/legacy-score-convert.json`, test
+//!   `tests/legacy_score_golden.rs`): 333 cases, both totals and the accuracy exact.
 //!
 //! PROVEN for every mod: `tests/pp_mods_golden.rs` compares stars and pp of 167 mod sets (every mod alone and in combinations) on ten maps with
 //! the oracle command `pp-mods` (`reference/golden/pp-mods/`), difficulty to 1e-16 and performance to 1e-13 relative.

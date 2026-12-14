@@ -79,6 +79,7 @@ mod stable_options;
 mod stable_song_select;
 mod stable_collections;
 mod stable_screens;
+mod stable_import_oracle;
 mod stable_scores;
 mod stall;
 mod ui_memory;

@@ -48,6 +48,9 @@ namespace LazerOracle
               high-precision-mouse -o <out.json>   (the framework MouseHandler's relative mode: raw deltas scaled by sensitivity with UseRelativeMode on, absolute reports unscaled with it off, live toggles, unconfined exit)
               display-settings -o <out.json>   (framework window-mode handling and LayoutSettings resolution lists on fixed fake displays, headless)
               screenshots -o <out.json>   (ScreenshotManager file formats and cursor visibility through the dummy renderer)
+              stable-collections <inputs folder> -o <out.json>   (LegacyCollectionImporter over the fixed collection.db inputs of reference/oracle-inputs/stable-import, plus the Realm merge on a seeded scratch database)
+              legacy-score-convert <maps folder> -o <out.json>   (LegacyScoreDecoder.PopulateMaximumStatistics + StandardisedScoreMigrationTools.UpdateFromLegacy on fixed cases: reference maps x legacy mod bits x plays)
+              stable-score-import <map.osu> -o <out.json>   (LegacyScoreImporter.GetStableImportPaths + ScoreManager batch import of a fixed stable Data/r folder seeded with encoded .osr files)
               random-selection -o <out.json>   (BeatmapCarousel random picks and rewind in both song select modes)
               metadata-language -o <out.json>   (BeatmapMetadata title/artist through RomanisableString and the ShowUnicode toggle, as song select displays them)
               skin-index    [--data <lazer data folder>] -o <out.json>
@@ -420,6 +423,15 @@ namespace LazerOracle
                     if (positional.Count != 2)
                         throw new ArgumentException("maintenance takes exactly two map files.");
                     MaintenanceCommand.Run(positional[0], positional[1], outPath()); return 0;
+
+                case "stable-collections":
+                    StableCollectionsCommand.Run(onePositional("inputs folder"), outPath()); return 0;
+
+                case "legacy-score-convert":
+                    LegacyScoreConvertCommand.Run(onePositional("maps folder"), outPath()); return 0;
+
+                case "stable-score-import":
+                    StableScoreImportCommand.Run(onePositional("map file"), outPath()); return 0;
 
                 case "ui-tree":
                     UiTreeCommand.ExtraMods = mods();

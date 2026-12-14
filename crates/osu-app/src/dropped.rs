@@ -369,10 +369,14 @@ pub(crate) fn record_of_replay(
     } else {
         0.0
     };
-    // Passed is not in the file either: the health graph's last value decides, as a fail leaves it at 0.
+    // Passed is not in the file either: the health graph's last value decides, as a fail leaves it at 0. With no
+    // health graph at all there is no fail evidence: lazer's decoder discards the file's perfect boolean
+    // (`LegacyScoreDecoder.cs:90`) and `ScoreInfo.Passed` defaults to true (`ScoreInfo.cs:260`), and its imported
+    // rank is `ComputeRank`'s, with no fail override. (The perfect boolean is not a pass flag: a pass with
+    // misses has it false.)
     let passed = match osr.health_graph.rsplit(',').find(|s| !s.is_empty()).and_then(|s| s.rsplit('|').next()).and_then(|v| v.parse::<f64>().ok()) {
         Some(last) => last > 0.0,
-        None => osr.perfect,
+        None => true,
     };
     // A lazer or osu-rs replay names its rank itself (`SoloScoreInfo.rank`): that decides, and only "F" is a fail.
     let named = osr.info.as_ref().and_then(|i| i.rank.clone()).filter(|r| !r.is_empty());

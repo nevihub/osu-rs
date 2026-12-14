@@ -9,8 +9,10 @@
 //!
 //! lazer: `LegacyScoreImporter.GetStableImportPaths` - the files of `Data\r` whose extension matches a handled extension
 //! case-insensitively (`ScoreImporter.HandledExtensions` is `.osr` only); it does not read stable's `scores.db`.
-//! STRONG (read in `reference/upstream/osu/osu.Game/Database/LegacyScoreImporter.cs` lines 15-25 and
-//! `osu.Game/Scoring/ScoreImporter.cs` line 27; no oracle run proves it here).
+//! PROVEN against the oracle command `stable-score-import` (golden `reference/golden/stable-import/score-import.json`,
+//! test `tests/it/stable_import_oracle.rs`): the candidates taken (`.OSR` yes, `.txt` no) and the listed score
+//! (converted total, combo, counts, date, mods incl. Classic, rank, accuracy) match lazers import exactly, apart
+//! from the two kept differences named there (byte-identical copies listed once here; other rulesets refused here).
 //!
 //! Refusals follow `ScoreImporter.CreateModel` + `LegacyScoreDecoder.Parse`:
 //! - a replay whose beatmap hash is not in the library: the decoder throws `BeatmapNotFoundException` when

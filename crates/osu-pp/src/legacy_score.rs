@@ -1,8 +1,10 @@
 //! A stable (score v1) total score converted to lazers standardised score, as lazer stores it for a freshly imported stable replay.
 //!
-//! Proof level: STRONG (read in the source), not PROVEN: no oracle golden covers the conversion yet. The parts it reuses are proven ones —
+//! Proof level: PROVEN against the oracle command `legacy-score-convert` (golden
+//! `reference/golden/stable-import/legacy-score-convert.json`, test `tests/legacy_score_golden.rs`: 333 cases over
+//! 9 maps, both totals and the accuracy compared exactly, no tolerance). The parts it reuses are proven ones too —
 //! the simulator in [`crate::diff::legacy`] (peppy stars, combo score) is the code the pp goldens compare, and the accuracy counts are
-//! the ones stable's `.osr` stores. The oracle command that would prove the conversion is listed at [`standardised_from_legacy`].
+//! the ones stable's `.osr` stores.
 //!
 //! lazer: osu.Game/Database/StandardisedScoreMigrationTools.cs (UpdateFromLegacy, convertFromLegacyTotalScore, case 0 only)
 //! lazer: osu.Game/Scoring/Legacy/LegacyScoreDecoder.cs (Parse: the counts, mods and LegacyTotalScore a fresh import carries)
@@ -45,10 +47,13 @@ pub struct LegacyScoreInput {
 /// What lazer stores for the play after the conversion.
 ///
 /// lazer: `ScoreInfo.TotalScore` and `ScoreInfo.TotalScoreWithoutMods` after `StandardisedScoreMigrationTools.UpdateFromLegacy`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StandardisedScore {
     pub total_score: i64,
     pub total_score_without_mods: i64,
+    /// lazer: `ScoreInfo.Accuracy`, recomputed by `StandardisedScoreMigrationTools.ComputeAccuracy` from the counts
+    /// before the totals are converted (also on the Score V2 path, `UpdateFromLegacy` sets it first).
+    pub accuracy: f64,
 }
 
 /// The standardised score lazer gives a freshly imported stable osu!standard play of the map in `osu_bytes` with the stable score in
@@ -71,13 +76,10 @@ pub struct StandardisedScore {
 /// `PpError::InvalidScore`), a converted total below zero (lazer throws likewise), and the Target Practice bit, whose playable beatmap
 /// lazer builds with a seed drawn at random (`OsuModTargetPractice.ApplyToBeatmap`), so lazer's own result varies per import.
 ///
-/// Proof: STRONG. To prove it on the Windows oracle host, run lazer's call over fixed inputs and print the two stored totals, e.g. an
-/// oracle command that loads a `WorkingBeatmap` for a fixed `.osu`, builds a `ScoreInfo { IsLegacyScore = true, LegacyTotalScore = …,
-/// MaxCombo = …, Mods = OsuRuleset.ConvertFromLegacyMods(bits) + ModClassic }` with `Statistics` from the four counts (300/100/50/miss
-/// as Great/Ok/Meh/Miss), calls `LegacyScoreDecoder.PopulateMaximumStatistics` then
-/// `StandardisedScoreMigrationTools.UpdateFromLegacy(score, workingBeatmap)`, and prints `Accuracy`, `TotalScoreWithoutMods` and
-/// `TotalScore` as JSON — over maps covering circles, slider ticks/repeats, spinners and breaks, for each mod set None / HD / HR / DT /
-/// HDDT / EZ / HT / NF / SO / FL (and Score V2 / Relax for the early branches).
+/// Proof: PROVEN by `tests/legacy_score_golden.rs` against `reference/golden/stable-import/legacy-score-convert.json`
+/// (oracle command `legacy-score-convert`: lazers own `PopulateMaximumStatistics` + `UpdateFromLegacy` over fixed inputs —
+/// 9 maps including circles/slider/spinner synthetics, mod sets None / HD / HR / DT / HD+DT / EZ / HT / NF / SO / FL /
+/// ScoreV2 / Relax, plays fc/mid/bad/zero — with `Accuracy`, `TotalScoreWithoutMods` and `TotalScore` compared exactly).
 pub fn standardised_from_legacy(osu_bytes: &[u8], input: &LegacyScoreInput) -> Result<StandardisedScore, PpError> {
     LegacyScoreConverter::new(osu_bytes).convert(input)
 }
@@ -154,6 +156,18 @@ fn convert_with_attributes(input: &LegacyScoreInput, attributes: &diff::legacy::
     let score_v2 = input.legacy_mods & SCORE_V2 != 0;
     let legacy_mod_multiplier = legacy_score_multiplier(input.legacy_mods, score_v2);
 
+    // lazer: `ComputeAccuracy` (`StandardisedScoreMigrationTools.cs:441-452`), which `UpdateFromLegacy` runs before the conversion on
+    // every path (Score V2 included): integer base scores (300/100/50/0) over the decoder's statistics, whose maximum folds every
+    // judgement into Great (the `LegacyComboIncrease` padding `PopulateMaximumStatistics` adds does not affect accuracy), so the
+    // maximum is 300 a judgement and the result is 1 when there are none. The `.osr` counts are `uint16`, so lazers `int` sums cannot
+    // wrap; in `i64` here the sums stay exact for every `u32` count this API accepts.
+    let accuracy = {
+        let base_score =
+            i64::from(input.n300) * 300 + i64::from(input.n100) * 100 + i64::from(input.n50) * 50;
+        let max_base_score = (i64::from(input.n300) + i64::from(input.n100) + i64::from(input.n50) + i64::from(input.miss)) * 300;
+        if max_base_score == 0 { 1.0 } else { base_score as f64 / max_base_score as f64 }
+    };
+
     // lazer: the `ModScoreV2` early return of the `WorkingBeatmap` overload (a stable score can carry the bit): the stable total is
     // kept, and the without-mods total is it divided by the legacy multiplier. A zero multiplier (Relax/Autopilot) divides by zero in
     // lazer too; the float-to-int casts then saturate (`NaN` to 0), as Rust's `as` casts do.
@@ -161,18 +175,9 @@ fn convert_with_attributes(input: &LegacyScoreInput, attributes: &diff::legacy::
         return Ok(StandardisedScore {
             total_score: input.legacy_total_score,
             total_score_without_mods: (input.legacy_total_score as f64 / legacy_mod_multiplier).round_ties_even() as i64,
+            accuracy,
         });
     }
-
-    // lazer: `ComputeAccuracy` over the decoder's statistics (Great/Ok/Meh/Miss from the four counts; `MaximumStatistics` folds them all
-    // into Great, plus the accuracy-neutral padding), so: base score over 300 a judgement, 1 when there are none. The `.osr` counts are
-    // `uint16`, so lazers `int` sums cannot wrap; computed in `f64` here, which is exact for every count a decoder can produce.
-    let judged = f64::from(input.n300) + f64::from(input.n100) + f64::from(input.n50) + f64::from(input.miss);
-    let accuracy = if judged == 0.0 {
-        1.0
-    } else {
-        (f64::from(input.n300) * 300.0 + f64::from(input.n100) * 100.0 + f64::from(input.n50) * 50.0) / (judged * 300.0)
-    };
 
     // lazer: convertFromLegacyTotalScore(score, ruleset, difficulty, attributes), osu! case. `Math.Round` is round-half-to-even.
     let maximum_legacy_accuracy_score = i64::from(attributes.accuracy_score());
@@ -280,6 +285,7 @@ fn convert_with_attributes(input: &LegacyScoreInput, attributes: &diff::legacy::
     Ok(StandardisedScore {
         total_score: (converted_total_score_without_mods as f64 * mod_multiplier).round_ties_even() as i64,
         total_score_without_mods: converted_total_score_without_mods,
+        accuracy,
     })
 }
 
@@ -464,7 +470,7 @@ mod tests {
     #[test]
     fn mixed_play_on_circles_matches_the_formulas() {
         let got = standardised_from_legacy(&circles_map(20), &input(9000, 0, 14, 2, 1, 3, 9)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 450451, total_score_without_mods: 457311 });
+        assert_eq!(got, StandardisedScore { total_score: 450451, total_score_without_mods: 457311, accuracy: 4450.0 / 6000.0 });
     }
 
     /// A full combo with accuracy 1: the combo proportion is 1, both estimates clamp to the maximum, so without mods is 500000 + 500000
@@ -472,16 +478,16 @@ mod tests {
     #[test]
     fn full_combo_is_a_million_without_mods() {
         let got = standardised_from_legacy(&circles_map(20), &input(14208, 0, 20, 0, 0, 0, 20)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 985000, total_score_without_mods: 1000000 });
+        assert_eq!(got, StandardisedScore { total_score: 985000, total_score_without_mods: 1000000, accuracy: 1.0 });
 
         // Hidden: stable's total is (6000 + 8208) * 1.06 = 15060.48, filed as 15060; the proportion comes out above 1 and clamps back,
         // the standardised multiplier is 1.04 (Hidden) * 0.985 (Classic).
         let got = standardised_from_legacy(&circles_map(20), &input(15060, HIDDEN, 20, 0, 0, 0, 20)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 1024400, total_score_without_mods: 1000000 });
+        assert_eq!(got, StandardisedScore { total_score: 1024400, total_score_without_mods: 1000000, accuracy: 1.0 });
 
         // A negative stable total clamps the combo portion from below at the longest combo's own worth: still a million.
         let got = standardised_from_legacy(&circles_map(20), &input(-1000, 0, 20, 0, 0, 0, 20)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 985000, total_score_without_mods: 1000000 });
+        assert_eq!(got, StandardisedScore { total_score: 985000, total_score_without_mods: 1000000, accuracy: 1.0 });
     }
 
     /// The 4 s spinner by hand: 63 half spins possible, bonus ticks at half spins 17, 19, …, 63 (24 of them), small ticks at the even
@@ -498,11 +504,11 @@ mod tests {
         assert_eq!(prefix.max_combo(), 1);
 
         let got = standardised_from_legacy(&spinner_map(), &input(29800, 0, 1, 0, 0, 0, 1)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 986487, total_score_without_mods: 1001510 });
+        assert_eq!(got, StandardisedScore { total_score: 986487, total_score_without_mods: 1001510, accuracy: 1.0 });
 
         // No bonus earned in the stable total (300 filed): the bonus proportion is 0 and the longest-combo clamp still gives a million.
         let got = standardised_from_legacy(&spinner_map(), &input(300, 0, 1, 0, 0, 0, 1)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 985000, total_score_without_mods: 1000000 });
+        assert_eq!(got, StandardisedScore { total_score: 985000, total_score_without_mods: 1000000, accuracy: 1.0 });
     }
 
     /// One long slider with repeats: the simulator counts every nested object (30 a head/repeat/tail, 10 a tick, 300 the slider), and a
@@ -527,7 +533,7 @@ mod tests {
 
         let legacy_total = i64::from(prefix.accuracy_score()) + prefix.combo_score_long() + i64::from(prefix.bonus_score());
         let got = standardised_from_legacy(&osu, &input(legacy_total, 0, 1, 0, 0, 0, prefix.max_combo() as u32)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 985000, total_score_without_mods: 1000000 });
+        assert_eq!(got, StandardisedScore { total_score: 985000, total_score_without_mods: 1000000, accuracy: 1.0 });
     }
 
     /// The zero branches: no judgements at all has accuracy 1 in lazer (`ComputeAccuracy` on an empty maximum), so it converts to the
@@ -536,29 +542,29 @@ mod tests {
     #[test]
     fn zero_branches() {
         let got = standardised_from_legacy(&circles_map(20), &input(0, 0, 0, 0, 0, 0, 0)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 492500, total_score_without_mods: 500000 });
+        assert_eq!(got, StandardisedScore { total_score: 492500, total_score_without_mods: 500000, accuracy: 1.0 });
 
         let got = standardised_from_legacy(&circles_map(20), &input(0, 0, 0, 0, 0, 20, 0)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 0, total_score_without_mods: 0 });
+        assert_eq!(got, StandardisedScore { total_score: 0, total_score_without_mods: 0, accuracy: 0.0 });
 
         let got = standardised_from_legacy(&circles_map(20), &input(0, 0, 20, 0, 0, 0, 0)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 492500, total_score_without_mods: 500000 });
+        assert_eq!(got, StandardisedScore { total_score: 492500, total_score_without_mods: 500000, accuracy: 1.0 });
 
         let got = standardised_from_legacy(&circles_map(20), &input(14208, RELAX, 20, 0, 0, 0, 20)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 49250, total_score_without_mods: 500000 });
+        assert_eq!(got, StandardisedScore { total_score: 49250, total_score_without_mods: 500000, accuracy: 1.0 });
     }
 
     /// Score V2 keeps the stable total and divides it by the legacy multiplier (with the Score V2 factors: Hard Rock 1.10).
     #[test]
     fn score_v2_keeps_the_stable_total() {
         let got = standardised_from_legacy(&circles_map(20), &input(14208, SCORE_V2, 20, 0, 0, 0, 20)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 14208, total_score_without_mods: 14208 });
+        assert_eq!(got, StandardisedScore { total_score: 14208, total_score_without_mods: 14208, accuracy: 1.0 });
 
         let got = standardised_from_legacy(&circles_map(20), &input(15060, SCORE_V2 | HIDDEN, 20, 0, 0, 0, 20)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 15060, total_score_without_mods: 14208 });
+        assert_eq!(got, StandardisedScore { total_score: 15060, total_score_without_mods: 14208, accuracy: 1.0 });
 
         let got = standardised_from_legacy(&circles_map(20), &input(15629, SCORE_V2 | HARD_ROCK, 20, 0, 0, 0, 20)).unwrap();
-        assert_eq!(got, StandardisedScore { total_score: 15629, total_score_without_mods: 14208 });
+        assert_eq!(got, StandardisedScore { total_score: 15629, total_score_without_mods: 14208, accuracy: 1.0 });
     }
 
     /// Bits `ConvertFromLegacyMods` does not map change nothing (key bits, the sign bit); Nightcore's bit takes Nightcore's place when
