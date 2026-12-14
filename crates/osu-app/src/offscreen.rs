@@ -413,6 +413,11 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
         }
         steps.push(t);
         for &at in &steps {
+            // lazer: the cursor trail runs on its own clock, which moves once per host frame, so every pass of this step sees `at`
+            // (on the passes' own times a disjoint trail dropped its parts at other places along the path than lazer's)
+            if let Some(f) = lazer_field.as_mut() {
+                f.set_trail_step(at);
+            }
             if let Some(rp) = replay.as_mut() {
                 // Every pass up to `at` goes to the judge, as the game would have fed it: a pass for each replay frame met on
                 // the way and a last one at `at`, the cursor interpolated.

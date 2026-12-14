@@ -191,6 +191,8 @@ pub struct LazerField {
     /// Offscreen pictures: the trail's clock is the play's time, not the stopwatch (a picture run goes faster than real time, so the
     /// stopwatch would leave every part of a far jump alive and draw a long line).
     trail_on_play_time: bool,
+    /// Offscreen pictures: the host step the trail clock stands at (lazer's trail clock moves once per host frame).
+    trail_step: Option<f64>,
     /// The fail animation's effects are on the playfield (see [`LazerField::set_fail_progress`]).
     fail_active: bool,
     /// Hidden of the play, and the other visibility and light mods (see [`LazerField::set_mods`]).
@@ -227,7 +229,7 @@ impl LazerField {
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, fountain_star, fountain_sounds: Vec::new() }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, trail_step: None, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, fountain_star, fountain_sounds: Vec::new() }
     }
 
     /// Glyph and sprite UI images that should be uploaded to the atlas before the first frame of play.
@@ -314,6 +316,10 @@ impl LazerField {
     /// The cursor trail fades on the play's time (offscreen pictures, which run faster than real time) instead of a stopwatch.
     pub fn set_trail_on_play_time(&mut self, on: bool) {
         self.trail_on_play_time = on;
+    }
+
+    pub fn set_trail_step(&mut self, at: f64) {
+        self.trail_step = Some(at);
     }
 
     /// A new play: the playfield of the last play goes, the next `update` builds this play's.
@@ -507,7 +513,7 @@ impl LazerField {
                 self.fountain_sounds.extend(f.take_sounds());
             }
             b.playfield.set_clock(&mut self.tree, v.t);
-            b.playfield.set_trail_clock(if self.trail_on_play_time { v.t } else { self.started.elapsed().as_secs_f64() * 1000.0 });
+            b.playfield.set_trail_clock(if self.trail_on_play_time { self.trail_step.unwrap_or(v.t) } else { self.started.elapsed().as_secs_f64() * 1000.0 });
             b.playfield.set_break_time(v.in_break);
             b.playfield.cursor_moves(&mut self.tree, &self.cursor_moves);
             b.playfield.set_input(&mut self.tree, v.cursor[0], v.cursor[1], v.left, v.right);

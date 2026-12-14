@@ -37,8 +37,9 @@ fn a_video_alone_does_not_move_the_start() {
 
 #[test]
 fn a_sprite_at_minus_3000_starts_the_play_there() {
-    // the fixture has CRLF line ends, which lazer's reader splits the same way
-    let text = String::from_utf8(NORMAL.to_vec()).unwrap().replace(
+    // the fixture has CRLF line ends, which lazer's reader splits the same way (a checkout with LF ends, as on macOS, is
+    // turned back to CRLF first, so the inserted lines match the rest of the file)
+    let text = String::from_utf8(NORMAL.to_vec()).unwrap().replace("\r\n", "\n").replace('\n', "\r\n").replace(
         "//Storyboard Layer 0 (Background)\r\n",
         "//Storyboard Layer 0 (Background)\r\nSprite,Background,Centre,\"a.png\",320,240\r\n F,0,-3000,-2000,0,1\r\n",
     );
