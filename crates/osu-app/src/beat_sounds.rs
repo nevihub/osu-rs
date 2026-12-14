@@ -182,7 +182,7 @@ impl BeatSounds {
     }
 }
 
-/// The engine key of a skin sample file (the same key `fountain_audio` gives the same file and name).
+/// The engine key of a skin sample file.
 fn sample_cache_key(name: &str, bytes: &[u8]) -> PathBuf {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {

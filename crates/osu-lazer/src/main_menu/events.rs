@@ -27,8 +27,6 @@ pub enum MainMenuEvent {
     /// `MainMenu.OnExiting` wants `ConfirmExitDialog` (an exit by Esc press that was not a full hold, or with notifications busy). The dialog
     /// is not ported (`PopupDialog`); the app confirms with `MainMenuScreen::exit_confirmed` or cancels with `exit_cancelled`.
     ExitConfirmRequested,
-    /// `StarFountainSounds`: a call on the fountains' shoot or loop sample.
-    Fountain(crate::star_fountain::FountainSound),
     /// `ScrollAdjustsVolume`: the volume overlay's `Adjust(IncreaseVolume, delta, precise)`.
     AdjustVolume { delta: f32, precise: bool },
     /// The menu music's tracks: `MenuMusic` asked to play (`MainMenu` hands control back after a screen) or the hold-to-exit overlay

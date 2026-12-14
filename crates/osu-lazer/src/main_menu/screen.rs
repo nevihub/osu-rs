@@ -8,7 +8,7 @@
 //!
 //! The screen is headless: it changes the tree and tells the app what to do through [`MainMenuEvent`]s.
 
-use super::beat::{BeatSource, BeatSynced};
+use super::beat::BeatSource;
 use super::button::ButtonSystemState;
 use super::button_system::{ButtonSystem, MenuConfig, FADE_OUT_DURATION};
 use super::events::{Assets, MainMenuEvent, Outbox};
@@ -17,7 +17,6 @@ use super::misc::{add_scroll_adjusts_volume, HoldToExit, Parallax, SideFlashes};
 use super::ticker::SongTicker;
 use super::tips::MenuTipDisplay;
 use crate::report::{Pending, Reporter};
-use crate::star_fountain::{FountainKind, KiaiFountains};
 use osu_ui::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -78,13 +77,6 @@ struct Inner {
     last_time: Cell<Option<f64>>,
     /// the side flashes' delayed fade-in on resume
     side_fade_in_at: Cell<Option<f64>>,
-    /// `KiaiMenuFountains` (absent without its texture) and its `BeatSyncedContainer` state
-    fountains: RefCell<Option<KiaiFountains>>,
-    fountain_beat: RefCell<BeatSynced>,
-    /// lazer: `samplePlaybackDisabled` while suspended: the fountains start no sound until the menu resumes.
-    samples_disabled: Cell<bool>,
-    /// lazer: `host.IsActive`: the fountains start no sound while the window is in the background.
-    host_active: Cell<bool>,
 }
 
 /// The main menu screen in the tree. Cloning gives another handle to the same screen.
@@ -119,8 +111,6 @@ impl MainMenuScreen {
         // `songTicker = new SongTicker { Anchor = TopRight, Origin = TopRight, Margin = (Right 15, Top 5) }`: the dummy beatmap's metadata until the app sets the song
         let ticker = SongTicker::new(tree, root, "no beatmap selected!", "please select or load a beatmap!");
         // shortcut: no SupporterDisplay node; upgrade when ported
-        // `SeasonalUIConfig.ENABLED ? Empty() : new KiaiMenuFountains()` (its texture is lazer's `Menu/fountain-star`)
-        let fountains = assets.texture("Menu/fountain-star").map(|t| KiaiFountains::add(tree, root, FountainKind::Menu, t));
         // `bottomElementsFlow`: the tip and the (offline, empty) online banner, centred at the bottom
         let bottom = tree.add(root, Kind::FillFlow);
         tree.set_type_name(bottom, "FillFlowContainer");
@@ -164,10 +154,6 @@ impl MainMenuScreen {
             is_idle: Cell::new(false),
             last_time: Cell::new(None),
             side_fade_in_at: Cell::new(None),
-            fountains: RefCell::new(fountains),
-            fountain_beat: RefCell::new(BeatSynced::new(0.0)),
-            samples_disabled: Cell::new(false),
-            host_active: Cell::new(true),
         });
         let screen = MainMenuScreen(inner);
         screen.wire();
@@ -311,18 +297,11 @@ impl MainMenuScreen {
         // bottomElementsFlow.ScaleTo(0.9f, 1000, OutQuint).FadeOut(500, OutQuint); supporterDisplay: not ported
         tree.apply_op(i.bottom, Op::ScaleTo { scale: v2(0.9, 0.9), duration: crate::fast_mode::duration(1000.0), easing: Easing::OutQuint });
         tree.apply_op(i.bottom, Op::FadeOut { duration: crate::fast_mode::duration(500.0), easing: Easing::OutQuint });
-        // samplePlaybackDisabled.Value = true: the kiai fountain samples stop
-        i.samples_disabled.set(true);
-        if let Some(f) = i.fountains.borrow_mut().as_mut() {
-            f.stop_sounds();
-        }
-        self.flush_fountain_sounds();
     }
 
     /// lazer: MainMenu.LogoArriving (resuming) and OnResuming: the pushed screen exited.
     pub fn resume(&self, tree: &mut Tree, rep: &mut dyn Reporter, time: f64) {
         let i = &self.0;
-        i.samples_disabled.set(false);
         let ln = i.logo.node();
         i.buttons.set_osu_logo(tree, Some(i.logo.clone()), rep);
         tree.apply_op(ln, Op::FadeColour { colour: ColourInfo::from_color4(Color4::WHITE), duration: crate::fast_mode::duration(100.0), easing: Easing::OutQuint });
@@ -340,36 +319,6 @@ impl MainMenuScreen {
         tree.apply_op(i.bottom, Op::ScaleTo { scale: v2(1.0, 1.0), duration: crate::fast_mode::duration(1000.0), easing: Easing::OutQuint });
         tree.apply_op(i.bottom, Op::FadeIn { duration: crate::fast_mode::duration(1000.0), easing: Easing::OutQuint });
         // ApplyToBackground(Next), EnsurePlayingSomething: app side
-    }
-
-    /// lazer: `host.IsActive`: whether the game window is active/focused (kiai fountains skip SFX in the background).
-    pub fn set_window_active(&self, active: bool) {
-        self.0.host_active.set(active);
-    }
-
-    /// `KiaiMenuFountains.Update` (a `BeatSyncedContainer`): the effect point of the music at its clock (lazer skips sounds while `host.IsActive` is false).
-    fn update_fountains(&self, tree: &mut Tree, src: &BeatSource, time: f64, rate: f64) {
-        let i = &self.0;
-        if let Some(f) = i.fountains.borrow_mut().as_mut() {
-            let mut beat = i.fountain_beat.borrow_mut();
-            beat.update(src, time, rate);
-            f.update(tree, time, beat.effect.kiai, beat.effect.time, src.clock_time, true, i.host_active.get());
-        }
-        self.flush_fountain_sounds();
-    }
-
-    /// The fountains' sample calls to the app.
-    fn flush_fountain_sounds(&self) {
-        let i = &self.0;
-        if let Some(f) = i.fountains.borrow_mut().as_mut() {
-            for s in f.take_sounds() {
-                // suspended: a beat during the fade-out starts nothing (a loop started now would outlive the menu)
-                if i.samples_disabled.get() && matches!(s, crate::star_fountain::FountainSound::Shoot | crate::star_fountain::FountainSound::LoopStart) {
-                    continue;
-                }
-                i.out.push(MainMenuEvent::Fountain(s));
-            }
-        }
     }
 
     /// `host.SuspendToBackground` is not used: Back is handled by the hold overlay. Mouse or key activity (any input): resets the idle timer.
@@ -466,7 +415,6 @@ impl MainMenuScreen {
         }
         i.logo.update(tree, src, rep, time, rate);
         i.side.update(tree, src, time, rate);
-        self.update_fountains(tree, src, time, rate);
         // `CircularContainer.Update` of the ticker's shadow
         crate::argon::pieces::update_circulars(tree, &[i.ticker.circular()]);
         if let Some(at) = i.side_fade_in_at.get()
@@ -515,10 +463,6 @@ impl MainMenuScreen {
         self.0.buttons.finish_frame(tree);
         // the visualiser's draw node reads the final layout
         self.0.logo.build_bars(tree);
-        // the fountains' particles (the spewers' draw nodes read the final matrix)
-        if let Some(f) = self.0.fountains.borrow().as_ref() {
-            f.build_quads(tree);
-        }
     }
 }
 
@@ -595,58 +539,5 @@ mod transition_tests {
         assert_eq!(tree.node(tips).alpha, 0.0);
         assert_eq!(tree.node(tips).scale, v2(0.9, 0.9));
         assert_eq!(step(&mut tree, 4400.0), 1.0, "next tip shown");
-    }
-
-    #[test]
-    fn fountain_sounds_skip_when_window_is_inactive() {
-        let mut tree = Tree::new();
-        let mut input = InputManager::new();
-        let root = tree.root();
-        tree.set_size(root, v2(1366.0, 768.0));
-        let mut assets = Assets::load(std::path::Path::new(""));
-        let out = Outbox::default();
-        let logo = OsuLogo::new(&mut tree, &mut input, root, &mut assets, &out);
-        let menu = MainMenuScreen::build(&mut tree, &mut input, root, logo, &mut assets, &out, ScreenConfig {
-            menu: MenuConfig { grey_unavailable: false },
-            has_dialog_overlay: false,
-            hold_activation_delay: 200.0,
-            idle_timeout: None,
-            menu_tips: true,
-        });
-        let tex = Texture::from_rgba("t", "resources", vec![255; 4 * 4], 2, 2, 2.0).expect("texture");
-        *menu.0.fountains.borrow_mut() = Some(KiaiFountains::add(&mut tree, menu.node(), FountainKind::Menu, tex));
-
-        let mut src = BeatSource {
-            clock_running: true,
-            effect_points: Some(vec![crate::main_menu::beat::EffectPoint { time: 1000.0, kiai: true }]),
-            clock_time: 1000.0,
-            ..Default::default()
-        };
-
-        menu.set_window_active(false);
-        menu.update(&mut tree, &src, &mut Pending::default(), None, 1000.0, 16.0);
-        assert!(menu.0.fountains.borrow().as_ref().unwrap().is_shooting(), "fountains still shoot visually in background");
-        assert!(
-            !menu.take_events().iter().any(|e| matches!(e, MainMenuEvent::Fountain(_))),
-            "no fountain SFX while window is inactive"
-        );
-
-        // leave kiai and re-enter with active window: SFX play
-        src.effect_points = Some(vec![
-            crate::main_menu::beat::EffectPoint { time: 1000.0, kiai: true },
-            crate::main_menu::beat::EffectPoint { time: 2000.0, kiai: false },
-            crate::main_menu::beat::EffectPoint { time: 3000.0, kiai: true },
-        ]);
-        src.clock_time = 2000.0;
-        menu.update(&mut tree, &src, &mut Pending::default(), None, 2000.0, 16.0);
-        let _ = menu.take_events();
-
-        menu.set_window_active(true);
-        src.clock_time = 3000.0;
-        menu.update(&mut tree, &src, &mut Pending::default(), None, 3000.0, 16.0);
-        assert!(
-            menu.take_events().iter().any(|e| matches!(e, MainMenuEvent::Fountain(crate::star_fountain::FountainSound::Shoot))),
-            "fountain SFX play when window is active"
-        );
     }
 }

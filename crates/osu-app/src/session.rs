@@ -133,8 +133,8 @@ pub(crate) fn reset_engine(audio: &AudioEngine, settings: &AudioSettings) {
     crate::track_fx::set_volumes(audio, settings);
 }
 
-/// A file's content fingerprint: length + FNV-1a of its bytes (the scheme `beat_sounds::sample_cache_key` and
-/// `fountain_audio` key their engine caches by), so same-length replacement bytes reload instead of replaying.
+/// A file's content fingerprint: length + FNV-1a of its bytes (the scheme `beat_sounds::sample_cache_key`
+/// keys engine caches by), so same-length replacement bytes reload instead of replaying.
 fn content_fingerprint(bytes: &[u8]) -> (usize, u64) {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {

@@ -372,9 +372,6 @@ impl<'r, 's> MenuApp<'r, 's> {
                 if let Some(run) = self.flow.loader.as_mut() {
                     run.set_window_active(active);
                 }
-                if let Some(m) = self.lazer_menu.as_mut() {
-                    m.set_window_active(active);
-                }
             }
             WindowEvent::MouseInput { state, button, .. } if self.flow_active() => {
                 if let Some(b) = crate::input_modes::ui_button(button) {

@@ -4,12 +4,10 @@
 //! Goldens `reference/golden/sound-skin/{user,argon,argon-pro,triangles,classic}.json` (two fresh oracle
 //! runs each, identical apart from `wall_ms`/`host_time`; capture: `crates/osu-app/check/capture_sound_skin.sh`).
 //!
-//! Ours: hit and plain samples go through `SkinLayers` (`sounds/plan.rs`, the plan's lookup), the two
-//! fountain samples through `FountainAudio::candidates` (the order `load_with` tries). The user skin is
+//! Ours: hit and plain samples go through `SkinLayers` (`sounds/plan.rs`, the plan's lookup). The
+//! fountain samples are not queried (the star fountains are removed). The user skin is
 //! rebuilt here in a temp folder with the file list of `crates/osu-app/check/make_sound_test_skin.py`
 //! (never a real skin's files); the classic fall-back is lazer's classic skin folder as the app loads it.
-//! A `Skin` cannot be shared between the layers and the fountain candidates, so the same folder is
-//! opened twice (the file list is the same).
 //!
 //! Compared per query: which layer answers (`current` = the selected skin (a folder skin, the classic
 //! skin, or the built-in skin's resources), `fallback` = the classic skin behind a folder skin,
@@ -19,7 +17,6 @@
 //! only the lookup name. Silent files are not in the test skin (the hand-written tables in
 //! `skin_sounds.rs` cover the silent outcome).
 
-use osu_app::fountain_audio::FountainAudio;
 use osu_app::sounds::plan::{Builtin, Layer, Layers, Resources, SkinLayers};
 use osu_app::sounds::Outcome;
 use osu_core::{Bank, HitSample, SampleClass, SampleName};
@@ -151,7 +148,7 @@ fn ours_label(layer: Layer, lookup: &str, file: &str, builtin: Option<Builtin>, 
     }
 }
 
-fn check(name: &str, layers: &SkinLayers, fountain_user: Option<&Skin>, fountain_fallback: Option<&Skin>, builtin: Option<Builtin>, asset_dir: &Path) {
+fn check(name: &str, layers: &SkinLayers, builtin: Option<Builtin>, _asset_dir: &Path) {
     let Some(gold) = golden(name) else {
         skipped!("no golden reference/golden/sound-skin/{name}.json");
         return;
@@ -163,6 +160,10 @@ fn check(name: &str, layers: &SkinLayers, fountain_user: Option<&Skin>, fountain
 
     let mut checked = 0;
     for q in queries {
+        // the fountain samples are gone with the star fountains
+        if q["name"].as_str().is_some_and(|n| n.contains("fountain")) {
+            continue;
+        }
         let source = q["source"].as_i64().expect("source");
         let want_label = oracle_label(source, if source < 0 { "" } else { sources[source as usize] });
         let want_lookup = q["lookup"].as_str().unwrap_or_default().to_string();
@@ -185,12 +186,6 @@ fn check(name: &str, layers: &SkinLayers, fountain_user: Option<&Skin>, fountain
             match r.outcome {
                 Outcome::Found(layer) | Outcome::Silent(layer) => ours_label(layer, &r.lookup, r.file.as_ref().map_or("", |(file, _)| file.as_str()), builtin, &lookups, layers.resources.as_ref()),
                 Outcome::NotFound => ("none".to_string(), String::new()),
-            }
-        } else if q["name"].as_str().is_some_and(|n| n.contains("fountain")) {
-            let plain = q["name"].as_str().expect("name");
-            match FountainAudio::candidates(fountain_user, fountain_fallback, builtin, Some(asset_dir), plain).into_iter().next() {
-                Some(c) => ours_label(c.layer, &c.lookup, &c.file, builtin, &[plain.to_string()], layers.resources.as_ref()),
-                None => ("none".to_string(), String::new()),
             }
         } else {
             let plain = q["name"].as_str().expect("name");
@@ -235,9 +230,7 @@ fn user_skin_lookup_matches_the_oracle() {
         resources: resources(&asset_dir),
         ..Default::default()
     };
-    let fountain_fallback = osu_app::legacy::classic_skin();
-    let fountain_user = open(dir.path());
-    check("user.json", &layers, Some(&fountain_user), fountain_fallback.as_ref(), None, &asset_dir);
+    check("user.json", &layers, None, &asset_dir);
 }
 
 #[test]
@@ -248,7 +241,7 @@ fn builtin_skins_lookup_match_the_oracle() {
     };
     for (golden_name, builtin) in [("argon.json", Builtin::Argon), ("argon-pro.json", Builtin::ArgonPro), ("triangles.json", Builtin::Triangles)] {
         let layers = SkinLayers { builtin: Some(builtin), resources: resources(&asset_dir), ..Default::default() };
-        check(golden_name, &layers, None, None, Some(builtin), &asset_dir);
+        check(golden_name, &layers, Some(builtin), &asset_dir);
     }
 }
 
@@ -263,8 +256,7 @@ fn classic_skin_lookup_matches_the_oracle() {
         return;
     };
     let layers = SkinLayers { user: Some(classic), builtin: None, resources: resources(&asset_dir), ..Default::default() };
-    let fountain_user = osu_app::legacy::classic_skin();
-    check("classic.json", &layers, fountain_user.as_ref(), None, None, &asset_dir);
+    check("classic.json", &layers, None, &asset_dir);
 }
 
 #[test]

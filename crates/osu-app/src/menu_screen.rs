@@ -172,8 +172,6 @@ pub(crate) struct MenuApp<'r, 's> {
     levels: osu_audio::MusicLevels,
     /// The welcome intro's piano voice (`AudioEngine::sample_levels`)
     sample_levels: osu_audio::MusicLevels,
-    /// The star fountains' samples (`KiaiMenuFountains`)
-    fountain_audio: crate::fountain_audio::FountainAudio,
     /// The difficulty `beat` has the control points of.
     beat_of: Option<DifficultyRef>,
     /// The hold-to-exit overlay's volume factor (`HoldToConfirmOverlay`).
@@ -234,7 +232,7 @@ impl<'r, 's> MenuApp<'r, 's> {
     pub(crate) fn new(lib: &Arc<Library>, list: &'s mut StableMenu, base_mods: osu_core::Mods, args: &'r Args, script: Option<Vec<String>>, engine: Option<Rc<AudioEngine>>, early: Option<(osu_render::FontStore, LazerMenu)>) -> Self {
         let early_none = early.is_none();
         let now = Instant::now();
-        let mut app = MenuApp {
+        MenuApp {
             list,
             screens: ScreenFlow::new(base_mods),
             leaving: None,
@@ -281,7 +279,6 @@ impl<'r, 's> MenuApp<'r, 's> {
             beat: BeatSource::default(),
             levels: osu_audio::MusicLevels::default(),
             sample_levels: osu_audio::MusicLevels::default(),
-            fountain_audio: Default::default(),
             beat_of: None,
             hold_volume: 1.0,
             script_release: None,
@@ -307,12 +304,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             playlist: osu_lazer::music::Playlist::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as i32)),
             #[cfg(test)]
             cues: Vec::new(),
-        };
-        if let Some(e) = &app.preview.engine {
-            let skin = crate::settings::current().skin;
-            app.fountain_audio.load_for_skin(e, skin.as_deref());
         }
-        app
     }
 
     /// The song-select data prepared beside `self.lib`'s open (`None` under Presentation=Stable, or after a swap
@@ -1080,15 +1072,7 @@ impl<'r, 's> MenuApp<'r, 's> {
                     m.samples.play(e, &s);
                 }
             }
-            MenuAction::Fountain(f) => {
-                // lazer: KiaiMenuFountains.Shoot plays the sounds only `if (host.IsActive.Value)` (background windows stay quiet)
-                let starts = matches!(f, osu_lazer::star_fountain::FountainSound::Shoot | osu_lazer::star_fountain::FountainSound::LoopStart);
-                if let Some(e) = self.preview.engine.as_ref()
-                    && (self.window_active || !starts)
-                {
-                    self.fountain_audio.apply(e, &[f]);
-                }
-            }
+
             // lazer: `ScrollAdjustsVolume` -> `VolumeOverlay.Adjust(IncreaseVolume, delta, precise)`
             MenuAction::AdjustVolume { delta, precise } => {
                 let window = self.renderer.as_ref().map_or([1280.0, 720.0], |r| {

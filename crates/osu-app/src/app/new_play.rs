@@ -329,7 +329,6 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         built_hitsounds,
         lazer_hud: None,
         lazer_field: None,
-        fountain_audio: Default::default(),
         window: None,
         renderer: None,
         scene: Scene::new(),

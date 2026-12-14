@@ -240,8 +240,6 @@ pub enum MenuAction {
     /// The goodbye ended: close the game.
     Exit,
     Sound(HostSample),
-    /// `StarFountainSounds`: a call on the fountains' shoot or loop sample.
-    Fountain(osu_lazer::star_fountain::FountainSound),
     AdjustVolume { delta: f32, precise: bool },
     /// The hold-to-exit overlay dims the audio to this factor.
     HoldVolume(f64),
@@ -388,10 +386,6 @@ impl LazerMenu {
     /// The beatmap changed (`SongTicker`: `beatmap.BindValueChanged`): the ticker shows the new title and artist.
     pub fn set_song(&mut self, title: &str, artist: &str) {
         self.screen.set_song(&mut self.tree, title, artist);
-    }
-
-    pub fn set_window_active(&mut self, active: bool) {
-        self.screen.set_window_active(active);
     }
 
     /// `OsuSetting.MenuTips` changed in the settings panel: the tip panel shows the next tip or fades out (lazer: the bindable's
@@ -590,7 +584,6 @@ impl LazerMenu {
                     }
                 }
                 MainMenuEvent::ExitConfirmRequested => self.push_confirm_exit(&mut p),
-                MainMenuEvent::Fountain(f) => out.push(MenuAction::Fountain(f)),
                 MainMenuEvent::AdjustVolume { delta, precise } => out.push(MenuAction::AdjustVolume { delta, precise }),
                 MainMenuEvent::HoldVolume(v) => out.push(MenuAction::HoldVolume(v)),
                 MainMenuEvent::ButtonSystemState(s) => {

@@ -317,8 +317,6 @@ pub struct Settings {
     pub menu_music: bool,
     /// Always show the gameplay leaderboard (lazer: GameplayLeaderboard, default on).
     pub gameplay_leaderboard: bool,
-    /// The star fountains at kiai time in play (lazer: `StarFountains`, default on).
-    pub star_fountains: bool,
     /// Song select blurs the map's picture behind it (lazer: `SongSelectBackgroundBlur`; lazer's default is off, osu-rs always blurred it).
     pub song_select_blur: bool,
     /// lazer: `OsuSetting.ShowConvertedBeatmaps` (default on); song select's `FilterCriteria.AllowConvertedBeatmaps`
@@ -479,7 +477,6 @@ impl Default for Settings {
             menu_tips: true,
             menu_music: true,
             gameplay_leaderboard: true,
-            star_fountains: true,
             song_select_blur: false,
             show_converted_beatmaps: true,
             song_select_collection_filter: String::new(),
@@ -604,7 +601,6 @@ impl Settings {
             "menu_tips": self.menu_tips,
             "menu_music": self.menu_music,
             "gameplay_leaderboard": self.gameplay_leaderboard,
-            "star_fountains": self.star_fountains,
             "song_select_background_blur": self.song_select_blur,
             "show_converted_beatmaps": self.show_converted_beatmaps,
             "song_select_collection_filter": self.song_select_collection_filter,
@@ -774,7 +770,6 @@ impl Settings {
         s.menu_tips = flag("menu_tips").unwrap_or(s.menu_tips);
         s.gameplay_leaderboard = flag("gameplay_leaderboard").unwrap_or(s.gameplay_leaderboard);
         s.menu_music = flag("menu_music").unwrap_or(s.menu_music);
-        s.star_fountains = flag("star_fountains").unwrap_or(s.star_fountains);
         s.show_unicode = flag("show_unicode").unwrap_or(s.show_unicode);
         s.prefer_24_hour = flag("prefer_24_hour_time").unwrap_or(s.prefer_24_hour);
         if let Some(m) = v.get("toolbar_clock_display_mode").and_then(Value::as_str).and_then(osu_lazer::toolbar::ClockDisplayMode::from_name) {
@@ -1221,7 +1216,6 @@ static GAMEPLAY_LEADERBOARD: AtomicBool = AtomicBool::new(true);
 static INTRO_SEQUENCE: AtomicU32 = AtomicU32::new(2);
 static INTRO_FLASH: AtomicU32 = AtomicU32::new(1);
 static STATS_STYLE: AtomicU32 = AtomicU32::new(0);
-static STAR_FOUNTAINS: AtomicBool = AtomicBool::new(true);
 static SONG_BLUR: AtomicBool = AtomicBool::new(true);
 static SHOW_UNICODE: AtomicBool = AtomicBool::new(false);
 static PREFER_24: AtomicBool = AtomicBool::new(true);
@@ -1295,7 +1289,6 @@ fn publish(s: &Settings) {
     INTRO_FLASH.store(u32::from(s.intro_flash), Ordering::Relaxed);
     INTRO_SEQUENCE.store(u32::from(s.intro_sequence), Ordering::Relaxed);
     STATS_STYLE.store(u32::from(s.stats_style), Ordering::Relaxed);
-    STAR_FOUNTAINS.store(s.star_fountains, Ordering::Relaxed);
     SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
     SHOW_UNICODE.store(s.show_unicode, Ordering::Relaxed);
     PREFER_24.store(s.prefer_24_hour, Ordering::Relaxed);
@@ -1605,12 +1598,6 @@ pub fn confine_mouse_mode() -> u8 {
 pub fn cursor_sensitivity() -> f64 {
     let _ = cell();
     f64::from_bits(SENSITIVITY.load(Ordering::Relaxed)).clamp(0.1, 10.0)
-}
-
-/// Whether the star fountains shoot at kiai time in play (lazer: `StarFountains`).
-pub fn star_fountains() -> bool {
-    let _ = cell();
-    STAR_FOUNTAINS.load(Ordering::Relaxed)
 }
 
 pub fn gameplay_leaderboard() -> bool {

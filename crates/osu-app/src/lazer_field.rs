@@ -17,7 +17,6 @@ use osu_core::PlayableBeatmap;
 use osu_judge::Judgement;
 use osu_lazer::argon::{ArgonSkin, SkinKind};
 use osu_lazer::song_select::host::container;
-use osu_lazer::star_fountain::{FountainKind, FountainSound, KiaiFountains};
 use osu_lazer::triangles::TrianglesTextures;
 use crate::mod_extras::ModExtras;
 use osu_lazer::playfield::flashlight::{self, Flashlight, LiveSlider};
@@ -48,8 +47,6 @@ pub struct Parts {
     /// The Triangles skin's pictures (`None` when the files are missing: that skin then cannot be drawn).
     triangles: Option<TrianglesTextures>,
     prewarm_images: Vec<UiImage>,
-    /// `Menu/fountain-star` (`StarFountain`); `None` when the file is missing: the play has no fountains.
-    fountain_star: Option<Texture>,
 }
 
 impl Parts {
@@ -90,11 +87,7 @@ impl Parts {
                 prewarm_images.push(tex.image());
             }
         }
-        let fountain_star = textures.get("Menu/fountain-star");
-        if let Some(t) = &fountain_star {
-            prewarm_images.push(t.image());
-        }
-        Ok(Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, prewarm_images, fountain_star })
+        Ok(Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, prewarm_images })
     }
 }
 
@@ -158,8 +151,6 @@ struct Built {
     left_out: Vec<bool>,
     /// `settings::generation()` the cursor scale was set at.
     cursor_gen: u64,
-    /// `KiaiGameplayFountains`, under the gameplay (`Player.createUnderlayComponents`)
-    fountains: Option<KiaiFountains>,
 }
 
 /// The fonts, textures and node tree of lazer's playfield, and the playfield of the play in progress.
@@ -210,9 +201,6 @@ pub struct LazerField {
     classic_combo_colours: Option<Vec<osu_ui::Color4>>,
     /// Glyph and playfield sprite UI images to upload into the renderer's atlas before the first frame of play.
     prewarm_images: Vec<UiImage>,
-    fountain_star: Option<Texture>,
-    /// The fountains' sample calls since the host took them.
-    fountain_sounds: Vec<FountainSound>,
 }
 
 impl LazerField {
@@ -223,13 +211,13 @@ impl LazerField {
 
     /// The tree around loaded parts: cheap.
     pub fn from_parts(parts: Parts) -> LazerField {
-        let Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, prewarm_images, fountain_star } = parts;
+        let Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, prewarm_images } = parts;
         let mut tree = Tree::new();
         tree.set_fonts(fonts);
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, trail_step: None, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, fountain_star, fountain_sounds: Vec::new() }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, trail_step: None, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images }
     }
 
     /// Glyph and sprite UI images that should be uploaded to the atlas before the first frame of play.
@@ -396,11 +384,6 @@ impl LazerField {
                 self.emitter.shaders.set(node, None);
             }
             b.playfield.dispose_pools(&mut self.tree);
-            if let Some(f) = b.fountains.as_mut() {
-                f.stop_sounds();
-                self.fountain_sounds.extend(f.take_sounds());
-                self.tree.remove(f.node);
-            }
             self.tree.remove(b.host);
             self.tree.remove(b.flash);
         }
@@ -424,30 +407,6 @@ impl LazerField {
     /// The Flashlight mod's light, for tests.
     pub fn flashlight(&self) -> Option<&Flashlight> {
         self.light.as_ref()
-    }
-
-    /// The fountains' sample calls since the last call (see `crate::fountain_audio`).
-    pub fn take_fountain_sounds(&mut self) -> Vec<FountainSound> {
-        std::mem::take(&mut self.fountain_sounds)
-    }
-
-    /// The fountains only, by the gameplay clock: the hidden update's slice of `update_for_player`.
-    /// lazer: `KiaiGameplayFountains.Update` runs in Update, not Draw, so a minimised play's
-    /// shoot/loop/fade/stop still go by audio time (the playfield itself is not advanced here).
-    pub fn tick_fountain_sounds(&mut self, map: &PlayableBeatmap, t: f64) {
-        if let Some(f) = self.built.as_mut().and_then(|b| b.fountains.as_mut()) {
-            let effect = map.control_points.effect_point_at(t);
-            f.update(&mut self.tree, t, effect.kiai, effect.time, t, crate::settings::star_fountains(), true);
-            self.fountain_sounds.extend(f.take_sounds());
-        }
-    }
-
-    /// A pause: the fountains' loop stops (`PausableSkinnableSound`).
-    pub fn stop_fountain_sounds(&mut self) {
-        if let Some(f) = self.built.as_mut().and_then(|b| b.fountains.as_mut()) {
-            f.stop_sounds();
-            self.fountain_sounds.extend(f.take_sounds());
-        }
     }
 
     /// The tree, for tests.
@@ -506,12 +465,6 @@ impl LazerField {
             }
             self.tree.set_corner_radius(b.host, if scaled { osu_lazer::screen_scaling::CORNER_RADIUS } else { 0.0 });
             b.playfield.set_border_style(&mut self.tree, osu_lazer::playfield::border::PlayfieldBorderStyle::from_index(crate::settings::playfield_border() as usize));
-            // lazer: KiaiGameplayFountains.Update (a `BeatSyncedContainer` on the gameplay clock; `StarFountains` turns it on)
-            if let Some(f) = b.fountains.as_mut() {
-                let effect = v.map.control_points.effect_point_at(v.t);
-                f.update(&mut self.tree, v.t, effect.kiai, effect.time, v.t, crate::settings::star_fountains(), true);
-                self.fountain_sounds.extend(f.take_sounds());
-            }
             b.playfield.set_clock(&mut self.tree, v.t);
             b.playfield.set_trail_clock(if self.trail_on_play_time { self.trail_step.unwrap_or(v.t) } else { self.started.elapsed().as_secs_f64() * 1000.0 });
             b.playfield.set_break_time(v.in_break);
@@ -540,9 +493,6 @@ impl LazerField {
                 light.apply(&mut self.emitter.shaders, node, Playfield::pixels_per_osu_pixel(v.window));
             }
             b.playfield.finish_frame(&mut self.tree);
-            if let Some(f) = b.fountains.as_ref() {
-                f.build_quads(&mut self.tree);
-            }
         }
         self.cursor_moves.clear();
         raised.clear();
@@ -611,8 +561,6 @@ impl LazerField {
         let Some(j) = judge.field_judge() else { return };
         let left_out: Vec<bool> = (0..v.map.objects.len()).map(|i| j.is_skipped(i) || j.object_result(i).is_some()).collect();
         let root = self.tree.root();
-        // `Player.createUnderlayComponents`: the fountains are under the gameplay
-        let fountains = self.fountain_star.clone().map(|t| KiaiFountains::add(&mut self.tree, root, FountainKind::Gameplay, t));
         // FailAnimationContainer: Content (anchored in the centre), the black box under the ruleset, the red flash layer above it
         let content = container(&mut self.tree, root, "Container");
         self.tree.set_anchor(content, Anchor::CENTRE);
@@ -671,6 +619,6 @@ impl LazerField {
             node
         });
         self.builds += 1;
-        self.built = Some(Built { host: content, black, flash, playfield, flashlight, epoch, left_out, cursor_gen: u64::MAX, fountains });
+        self.built = Some(Built { host: content, black, flash, playfield, flashlight, epoch, left_out, cursor_gen: u64::MAX });
     }
 }

@@ -356,7 +356,6 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
             keywords(sx, &["scoring"]);
         }
         check_box_item(tree, input, sx, flow, "Hit lighting", m.hit_lighting.clone());
-        flag(tree, input, sx, flow, m, "Star fountains", "star_fountains");
         if c.app_extras {
             check_box_item(tree, input, sx, flow, "Show player loader", m.show_loader.clone());
         }

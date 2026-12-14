@@ -329,8 +329,6 @@ pub(crate) struct App {
     lazer_hud: Option<crate::lazer_hud::LazerHud>,
     /// lazer's playfield, when this play draws it (Presentation=Lazer with the Argon skin); its fonts live in the `Kit`.
     lazer_field: Option<crate::lazer_field::LazerField>,
-    /// The star fountains' samples (`KiaiGameplayFountains`)
-    fountain_audio: crate::fountain_audio::FountainAudio,
     /// lazer's pause, fail and click-to-resume overlays, built when the first one is wanted (see [`crate::lazer_play`]).
     lazer_play: Option<crate::lazer_play::PlayMenus>,
     play_menu_events: Vec<crate::lazer_play::PlayMenuEvent>,
@@ -994,11 +992,11 @@ impl App {
         }
         let mod_list = self.mod_list;
         let kind_now = self.menu_kind();
-        // Minimised or hidden: nothing is drawn (the play went on above); the fountains' sounds still do.
+        // Minimised or hidden: nothing is drawn (the play went on above).
         if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
             self.stats.d.skip_present();
             self.stats.pending_stamp = None;
-            return self.tick_fountain_sounds_hidden(t);
+            return;
         }
         let Some(host) = self.renderer.as_mut() else { return };
         let (w, h) = host.size();
@@ -1045,13 +1043,6 @@ impl App {
             f.update_for_player(self.judge.as_mut(), &crate::lazer_field::FieldView { map: &self.pf.map, mesh_id_base: self.pf.slider_id_base(), t, window: field_area.0, origin: field_area.1, cursor, left, right, in_break: break_time }, info.window, drawable_player, &self.replay_passes);
             f.set_cursor_visible(!self.resume_wait);
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
-            if self.paused {
-                f.stop_fountain_sounds();
-            }
-            let sounds = f.take_fountain_sounds();
-            if !sounds.is_empty() && !self.args.mute {
-                self.fountain_audio.apply(&self.audio, &sounds);
-            }
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         if let Some(h) = self.lazer_hud.as_mut() {
@@ -1408,7 +1399,7 @@ impl App {
         if let Some(p) = self.sounds.as_mut() {
             p.stop_all(&self.audio);
         }
-        stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
+        stop_overlay_loops(&self.audio, self.lazer_play.as_mut());
         // A loader-prepared play that never installed its music never touched the engine's music: what is
         // playing is the menu preview, which Back hands straight back to song select (lazer: `ContentOut`
         // only reopens the loader's filters). An installed play pauses as before.
@@ -1424,7 +1415,7 @@ impl App {
         if let Some(p) = self.sounds.as_mut() {
             p.stop_all(&self.audio);
         }
-        stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
+        stop_overlay_loops(&self.audio, self.lazer_play.as_mut());
         self.sounds = None;
         if let Some(r) = self.raw.take() {
             r.set_window(0);
@@ -1578,7 +1569,6 @@ impl App {
             } else {
                 None
             };
-            self.fountain_audio.load_for_skin(&self.audio, self.args.skin.as_deref());
             self.stats.d.skin_name = Some(self.legacy.as_ref().map_or_else(|| "argon".to_string(), |l| l.name.clone()));
             // The skin is cached across plays: the player's settings, not the skin file's or an earlier play's, rule these.
             self.configure_cursor(&crate::settings::current());
@@ -1754,11 +1744,11 @@ impl App {
             // Tagged with the setting it was loaded for: `attach` drops it if the setting changed meanwhile.
             kit.skin = Some(self.legacy.take());
         }
-        // The music and the loops stop, the pause menu's and the fountains' too; the engine goes on for the menu (nothing is closed).
+        // The music and the loops stop, the pause menu's too; the engine goes on for the menu (nothing is closed).
         if let Some(p) = self.sounds.as_mut() {
             p.stop_all(&self.audio);
         }
-        stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
+        stop_overlay_loops(&self.audio, self.lazer_play.as_mut());
         self.audio.pause();
         let (w, mut host) = (self.window.take()?, self.renderer.take()?);
         if let Some(background) = self.pf.background.take() {
@@ -1999,12 +1989,10 @@ impl App {
 fn stop_overlay_loops(
     audio: &AudioEngine,
     menus: Option<&mut crate::lazer_play::PlayMenus>,
-    fountain: &mut crate::fountain_audio::FountainAudio,
 ) {
     if let Some(menus) = menus {
         menus.stop_pause_loop(audio);
     }
-    fountain.stop_loop(audio);
 }
 
 /// Whether the results screen opens now. lazer: Player.checkScoreCompleted / the fail path: a failed play goes to the

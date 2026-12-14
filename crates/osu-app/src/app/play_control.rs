@@ -158,7 +158,7 @@ impl App {
 
     pub(super) fn restart(&mut self, quick_restart: bool) {
         self.drain_input();
-        stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);
+        stop_overlay_loops(&self.audio, self.lazer_play.as_mut());
         let start = crate::play_keys::restart_start_time(self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt)), self.lead_in, quick_restart); // lazer: Player.Restart(quickRestart) -> PlayerLoader.QuickRestart -> the new player auto-skips its intro
         self.audio_seek(self.offsets.audio_time(start, self.rate));
         // No virtual-cursor reset here: an in-place restart (Quick Retry, restart-on-fail) is the same play

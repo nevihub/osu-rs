@@ -121,7 +121,6 @@ mod song_select_random;
 mod sound_oracle_beat;
 mod song_select_oracle_start;
 mod spinner_pool;
-mod star_fountain;
 mod spinner_glow_pixels;
 mod tooltip;
 mod toolbar_slice;

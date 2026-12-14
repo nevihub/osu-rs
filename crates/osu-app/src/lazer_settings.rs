@@ -251,7 +251,6 @@ pub fn apply_change_with_devices(
             "menu_music" => s.menu_music = *v,
             "leaderboard" => s.gameplay_leaderboard = *v,
             "screenshot_cursor" => s.screenshot_cursor = *v,
-            "star_fountains" => s.star_fountains = *v,
             "mod_search_active" => s.mod_search_active = *v,
             "song_select_blur" => s.song_select_blur = *v,
             "show_converted" => s.show_converted_beatmaps = *v,
@@ -426,7 +425,6 @@ pub fn load_model_with_devices(
     m.flag("menu_tips").set_silent(s.menu_tips);
     m.flag("menu_music").set_silent(s.menu_music);
     m.flag("leaderboard").set_silent(s.gameplay_leaderboard);
-    m.flag("star_fountains").set_silent(s.star_fountains);
     m.flag("mod_search_active").set_silent(s.mod_search_active);
     m.choice("hotkey_style").set_silent(usize::from(s.mod_hotkeys_classic));
     m.flag("auto_cursor_size").set_silent(s.auto_cursor_size);

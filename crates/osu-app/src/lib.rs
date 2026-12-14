@@ -52,7 +52,6 @@ pub mod stable;
 pub mod stable_collections;
 pub mod stable_osz;
 pub mod lazer_hud;
-pub mod fountain_audio;
 pub mod lazer_menu;
 pub mod lazer_mods;
 pub mod mod_extras;

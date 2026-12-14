@@ -4,23 +4,20 @@ use crate::settings::Controls;
 use winit::keyboard::KeyCode;
 
 #[test]
-fn detach_audio_cleanup_stops_pause_and_fountain_loops() {
+fn detach_audio_cleanup_stops_pause_loop() {
     use osu_audio::{AudioConfig, AudioEngine, FakeDeviceConfig};
-    use osu_lazer::{overlay::PlayInfo, star_fountain::FountainSound};
+    use osu_lazer::overlay::PlayInfo;
     use osu_render::FontStore;
 
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let (audio, mut dev) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
     let mut menus = crate::lazer_play::PlayMenus::new(FontStore::new(100.0), &assets, [1366.0, 768.0], None, None);
-    let mut fountain = crate::fountain_audio::FountainAudio::default();
-    fountain.load_for_skin(&audio, Some("Argon"));
     menus.show_pause(0, PlayInfo { progress: None, accuracy: None });
     menus.frame(&audio);
-    fountain.apply(&audio, &[FountainSound::LoopStart]);
     dev.step();
-    assert_eq!(audio.stats().active_loops, 2);
+    assert_eq!(audio.stats().active_loops, 1);
 
-    super::stop_overlay_loops(&audio, Some(&mut menus), &mut fountain);
+    super::stop_overlay_loops(&audio, Some(&mut menus));
     // Let the normal 8 ms loop fade finish before inspecting the mix.
     dev.step();
     assert_eq!(audio.stats().active_loops, 0);

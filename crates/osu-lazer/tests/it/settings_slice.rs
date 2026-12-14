@@ -58,6 +58,13 @@ fn without_what_osu_rs_lacks(nodes: Vec<Node>) -> Vec<Node> {
     for n in nodes.iter().filter(|n| n.1 == "SettingsFilterableGroup") {
         roots.push(format!("{}.1", n.0));
     }
+    // osu-rs leaves the Star fountains row out (user decision 2026-12-14)
+    for n in nodes.iter().filter(|n| n.1 == "SettingsItemV2") {
+        let joined: String = nodes.iter().filter(|m| m.0 == n.0 || m.0.starts_with(&format!("{}.", n.0))).map(|m| m.2.as_str()).collect();
+        if joined == "Star fountains" {
+            roots.push(n.0.clone());
+        }
+    }
     let under = |path: &str, root: &str| path == root || path.starts_with(&format!("{root}."));
     // for each parent path, the positions of its removed children
     let mut gone: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
