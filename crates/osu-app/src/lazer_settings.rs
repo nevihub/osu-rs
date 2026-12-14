@@ -35,16 +35,25 @@ const MODES: [DisplayMode; 3] = [DisplayMode::Windowed, DisplayMode::Borderless,
 /// lazer: `LayoutSettings`' fullscreen list starts with this size, shown as "Default" (`ResolutionDropdown.GenerateItemText`).
 pub const DEFAULT_RESOLUTION: [u32; 2] = [9999, 9999];
 
-/// The current display's modes and usable bounds, fed by the window owner (`game.rs`) from winit's monitor:
-/// `(mode sizes, usable size)`. Empty until a window exists.
-static DISPLAY_MODES: Mutex<(Vec<[u32; 2]>, [u32; 2])> = Mutex::new((Vec::new(), [0, 0]));
+/// The current display's modes, usable bounds and titlebar height, fed by the window owner (`game.rs`)
+/// from winit's monitor: `(mode sizes, usable size, top border pixels)`. Empty until a window exists.
+static DISPLAY_MODES: Mutex<(Vec<[u32; 2]>, [u32; 2], u32)> = Mutex::new((Vec::new(), [0, 0], 0));
 
 /// Gives the resolution row the monitor's mode sizes and usable bounds (winit `VideoModeHandle::size`).
-pub fn set_display_modes(modes: Vec<[u32; 2]>, usable: [u32; 2]) {
-    *DISPLAY_MODES.lock().expect("display modes") = (modes, usable);
+/// lazer: `LayoutSettings`' fullscreen dropdown is rebuilt for the new display and a stored
+/// `SizeFullscreen` it does not offer is reset to its first item ("Default", 9999x9999).
+pub fn set_display_modes(modes: Vec<[u32; 2]>, usable: [u32; 2], top_bar: u32) {
+    let offered = fullscreen_resolutions(&modes);
+    *DISPLAY_MODES.lock().expect("display modes") = (modes, usable, top_bar);
+    if !offered.is_empty() {
+        let stored = settings::current().fullscreen_size;
+        if stored != DEFAULT_RESOLUTION && !offered.contains(&stored) {
+            settings::update(|s| s.fullscreen_size = DEFAULT_RESOLUTION);
+        }
+    }
 }
 
-fn display_modes() -> (Vec<[u32; 2]>, [u32; 2]) {
+fn display_modes() -> (Vec<[u32; 2]>, [u32; 2], u32) {
     DISPLAY_MODES.lock().expect("display modes").clone()
 }
 
@@ -119,7 +128,7 @@ pub fn resolution_items(mode: DisplayMode, modes: &[[u32; 2]], usable: [u32; 2],
 
 /// Gives the model the resolution row for `mode` from the fed display modes (nothing reported).
 fn sync_resolution_items(m: &SettingsModel, mode: DisplayMode, s: &Settings) {
-    let (modes, usable) = display_modes();
+    let (modes, usable, _) = display_modes();
     let (sizes, labels, selected) = resolution_items(mode, &modes, usable, s);
     m.set_resolution_items(sizes, labels, selected);
 }
@@ -184,10 +193,21 @@ pub fn apply_change_with_devices(
             }
         }
         // lazer: `LayoutSettings`' resolution dropdowns write `FrameworkSetting.WindowedSize` / `SizeFullscreen`;
-        // the window owner applies the new size (game.rs `sync_settings`)
+        // the window owner applies the new size (game.rs `sync_settings`). The windowed pick is clamped into
+        // the usable bounds (height minus the titlebar) before it is stored, unless it is the size already
+        // stored (`LayoutSettings`' windowed handler returns early then).
         SettingChange::Resolution(size) => match s.display {
             DisplayMode::Fullscreen => s.fullscreen_size = *size,
-            DisplayMode::Windowed => s.windowed_size = *size,
+            DisplayMode::Windowed => {
+                if *size != s.windowed_size {
+                    let (_, usable, top_bar) = display_modes();
+                    if usable != [0, 0] {
+                        s.windowed_size = [size[0].min(usable[0]), size[1].min(usable[1].saturating_sub(top_bar))];
+                    } else {
+                        s.windowed_size = *size;
+                    }
+                }
+            }
             DisplayMode::Borderless => {}
         },
         SettingChange::FrameLimit(i) => {
@@ -566,7 +586,6 @@ pub struct LazerSettings {
     devices: Vec<osu_audio::OutputDevice>,
     device_refresh: Option<mpsc::Receiver<Vec<osu_audio::OutputDevice>>>,
     pending_devices: Option<Vec<osu_audio::OutputDevice>>,
-    startup_output_device: Option<String>,
     frames: Vec<FrameLimit>,
     /// `settings::generation()` as this overlay left it (a different value: somebody else changed the settings)
     own_generation: u64,
@@ -601,7 +620,6 @@ impl LazerSettings {
         let frames = frame_choices(s.frame_limit);
         let devices = output_device_items(&[], s.output_device.as_deref());
         let model = build_model_with_devices(&s, &skins, &frames, &devices);
-        let startup_output_device = s.output_device.clone();
         let ScaledHost { mut tree, mut input, content, samples } = ScaledHost::new(fonts, size);
         let panel = SettingsPanel::new(
             &mut tree,
@@ -647,7 +665,6 @@ impl LazerSettings {
             devices,
             device_refresh: None,
             pending_devices: None,
-            startup_output_device,
             frames,
             own_generation: settings::generation(),
             sensitivity_active_seen: sensitivity_active(),
@@ -1142,10 +1159,8 @@ impl LazerSettings {
                 refused |= !apply_change_with_devices(s, c, skins, frames, devices);
             }
         });
-        if changes.iter().any(|c| matches!(c, SettingChange::OutputDevice(_))) {
-            let changed = settings::current().output_device != self.startup_output_device;
-            self.panel.model.output_device_restart_note.set_silent(changed);
-        }
+        // An output-device pick needs no restart note: the window owner reopens the device live
+        // (`game.rs` `sync_settings` calls `AudioEngine::set_output_device`, lazers `AudioDevice` change).
         self.own_generation = settings::generation();
         self.changed_since_release = true;
         let cur = settings::current();

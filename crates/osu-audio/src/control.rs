@@ -98,6 +98,10 @@ pub(crate) struct ControlState {
     pub(crate) speed_mode: SpeedMode,
     /// Whether the device is (to be) opened in exclusive mode; `set_exclusive` changes it and reopens.
     pub(crate) exclusive: bool,
+    /// The requested output device endpoint id (`None` = Default); `set_output_device` changes it and reopens.
+    /// Kept as requested (lazer's `AudioDevice` bindable): a failed open plays on Default for that open, but
+    /// the request stands, so picking the same device again does not re-open it.
+    pub(crate) device_id: Option<String>,
     pub(crate) sources: Vec<(SampleId, SampleSource)>,
     pub(crate) ui_sources: HashMap<PathBuf, (SampleId, SampleSource)>,
     pub(crate) reopen_count: u64,

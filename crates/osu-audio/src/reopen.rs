@@ -31,7 +31,7 @@ impl AudioEngine {
         // exclusive mode needs the device back before a new stream can open it.
         drop(std::mem::replace(&mut ctrl.backend, OutputBackend::Fake));
         let previous_error = self.shared.error_slot.take();
-        let cfg = AudioConfig { speed_mode: ctrl.speed_mode, exclusive: ctrl.exclusive, ..self.cfg.clone() };
+        let cfg = AudioConfig { speed_mode: ctrl.speed_mode, exclusive: ctrl.exclusive, device_id: ctrl.device_id.clone(), ..self.cfg.clone() };
         // A chosen device that is gone (unplugged, or held by another program) falls back to Default, as the first open
         // does: the sound comes back on the device that works.
         let opened = match open_stream(&cfg, &self.shared) {
@@ -98,7 +98,7 @@ impl AudioEngine {
         self.anchor_ctrl_for_reopen(&mut ctrl);
         self.shared.error_slot.take();
         let (mut device, info, cmd_tx, garbage_rx) =
-            Self::fake_stream(&AudioConfig { speed_mode: ctrl.speed_mode, exclusive: ctrl.exclusive, ..self.cfg.clone() }, &self.shared, time_ns, &device_cfg);
+            Self::fake_stream(&AudioConfig { speed_mode: ctrl.speed_mode, exclusive: ctrl.exclusive, device_id: ctrl.device_id.clone(), ..self.cfg.clone() }, &self.shared, time_ns, &device_cfg);
         during_open(&mut device);
         self.install(&mut ctrl, OutputBackend::Fake, info, cmd_tx, garbage_rx)?;
         Ok(device)

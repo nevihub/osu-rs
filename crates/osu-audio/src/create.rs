@@ -21,6 +21,7 @@ impl AudioEngine {
         let shared = Shared::new(TimeSource::real(), cfg.buffer_frames.unwrap_or(0), 0);
         let mut cfg = cfg;
         let orig_exclusive = cfg.exclusive;
+        let requested_device = cfg.device_id.clone();
         let mut refused = None;
         let open_default = |cfg: &mut AudioConfig, refused: &mut Option<String>| -> Result<Streams, AudioError> {
             match open(cfg, &shared) {
@@ -52,7 +53,7 @@ impl AudioEngine {
         }
         shared.stats.buffer_frames.store(u64::from(info.buffer_frames), Ordering::Relaxed);
         shared.stats.period_frames.store(u64::from(info.period_frames), Ordering::Relaxed);
-        let mut engine = Self::from_parts(cfg, shared, None, backend, info, cmd_tx, garbage_rx);
+        let mut engine = Self::from_parts(cfg, shared, None, backend, info, cmd_tx, garbage_rx, requested_device);
         engine.exclusive_refused = refused;
         Ok(engine)
     }
@@ -108,7 +109,8 @@ impl AudioEngine {
             }),
         )
         .map_err(|e| AudioError::Device(format!("cannot start the silent audio thread: {e}")))?;
-        let mut engine = Self::from_parts(cfg, shared, None, OutputBackend::Fake, info, cmd_tx, garbage_rx);
+        let requested_device = cfg.device_id.clone();
+        let mut engine = Self::from_parts(cfg, shared, None, OutputBackend::Fake, info, cmd_tx, garbage_rx, requested_device);
         engine.silent_stop = Some(stop);
         Ok(engine)
     }
@@ -125,6 +127,7 @@ impl AudioEngine {
         let shared = Shared::new(time, device_cfg.buffer_frames, device_cfg.buffer_frames);
         let (device, info, cmd_tx, garbage_rx) =
             Self::fake_stream(&cfg, &shared, &time_ns, &device_cfg);
+        let requested_device = cfg.device_id.clone();
         let engine = Self::from_parts(
             cfg,
             shared,
@@ -133,6 +136,7 @@ impl AudioEngine {
             info,
             cmd_tx,
             garbage_rx,
+            requested_device,
         );
         (engine, device)
     }
@@ -172,6 +176,7 @@ impl AudioEngine {
         (device, info, cmd_tx, garbage_rx)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_parts(
         cfg: AudioConfig,
         shared: Shared,
@@ -180,6 +185,7 @@ impl AudioEngine {
         info: OpenedDeviceInfo,
         cmd_tx: Producer<Cmd>,
         garbage_rx: Consumer<Garbage>,
+        device_id: Option<String>,
     ) -> Self {
         let speed_mode = cfg.speed_mode;
         let exclusive = cfg.exclusive;
@@ -206,6 +212,7 @@ impl AudioEngine {
                 music_meta: None,
                 speed_mode,
                 exclusive,
+                device_id,
                 sources: Vec::new(),
                 ui_sources: HashMap::new(),
                 reopen_count: 0,

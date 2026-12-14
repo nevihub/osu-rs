@@ -269,6 +269,7 @@ lazer-oracle screenshots -o reference/golden/screenshots/screenshots.json
 lazer-oracle random-selection -o reference/golden/song-select-probe/random-selection.json
 lazer-oracle clock-offsets -o reference/golden/clock-offsets/clock-offsets.json
 lazer-oracle confine-mouse -o reference/golden/confine-mouse/confine-mouse.json
+lazer-oracle display-settings -o reference/golden/display-settings/display-settings.json
 lazer-oracle ui-tree flashlight --size 1920x1080 --step-ms 4 --times 0,4,8,16,32,64,96,100,104,108,116,196,200,204,208,216,296,300,304,400,500,544,548,600,700,704,800,900,996,1000,1004,1100,1200,1300,1804,1900,2000 --script tools/lazer-oracle/scripts/flashlight.json -o reference/golden/ui/flashlight/flashlight.json
 ```
 
@@ -277,6 +278,7 @@ The clock probe reads `FramedBeatmapClock.TotalAppliedOffset` at three speeds an
 The confinement probe builds lazer's real `ConfineMouseTracker` over fresh framework and game config bindables in a temporary storage folder. It runs all 54 combinations of window mode, minimise-on-focus-loss, playing state and the confine setting, and records the framework confine mode the tracker sets. It opens no window and moves no cursor.
 
 The `auto-offset` command records what lazers automatic beatmap offset adjustment does with eight fixed plays: the median hit error and unstable rate from `HitEventExtensions`, the suggested offset from `BeatmapOffsetControl.computeSuggestedOffset` (by reflection), and the applied offset through a `BindableDouble` with `Current`'s range and precision, gated as in `scoreChanged` (50 timed events, the setting on, an already-applied score ignored). Golden `reference/golden/auto-offset/auto-offset.json`; test `auto_offset_oracle.rs` in osu-lazer.
+The display-settings probe (`display-settings`) drives the framework/lazer display and audio-device setting logic headless on fixed fake inputs and opens no window: `SDL3Window.setupWindowing`'s WindowMode handler on an uninitialised SDL3 desktop window (supported modes, default, unsupported-mode fallback, mode/states sequence), `getBestFullscreenDisplayMode` against the SDL dummy video driver (`SDL_Init` video with `SDL_VIDEO_DRIVER=dummy`, one 1920x1080 mode), lazer's real `LayoutSettings` load+LoadComplete standalone behind an uninitialised SDL3 window carrying two fake displays (resolution lists, stored picks, windowed clamp), and `AudioDevicesSettings.updateItems` behind an uninitialised `AudioManager` with fixed device-name lists. Two runs are identical.
 
 The metadata command toggles FrameworkSetting.ShowUnicode on real localised bindables. It records eight combinations of original and romanised titles and artists, including empty and null values.
 

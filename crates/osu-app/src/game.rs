@@ -192,30 +192,97 @@ fn fullscreen_on(mode: DisplayMode, monitor: Option<winit::monitor::MonitorHandl
     fullscreen_on_size(mode, monitor, [9999, 9999])
 }
 
-/// As [`fullscreen_on`] with the picked fullscreen size: the display mode of that size (the fastest offered),
-/// or the largest, fastest mode for the "Default" sentinel.
-/// lazer: `LayoutSettings`' fullscreen resolution dropdown writes `FrameworkSetting.SizeFullscreen`, and the
-/// framework window switches the display to it; with no exclusive mode to use the window stays borderless.
+/// As [`fullscreen_on`] with the picked fullscreen size: the exclusive mode the framework picks for it,
+/// or borderless when the display offers no mode at all.
+/// lazer: `LayoutSettings`' fullscreen resolution dropdown writes `FrameworkSetting.SizeFullscreen`
+/// (`SDL3Window.getBestFullscreenDisplayMode`), and the framework window switches the display to the
+/// closest mode; with no exclusive mode to use the window stays borderless.
 fn fullscreen_on_size(mode: DisplayMode, monitor: Option<winit::monitor::MonitorHandle>, size: [u32; 2]) -> Option<Fullscreen> {
     match mode {
         DisplayMode::Windowed => None,
         DisplayMode::Borderless => Some(Fullscreen::Borderless(None)),
         DisplayMode::Fullscreen => {
-            let video_modes: Vec<winit::monitor::VideoModeHandle> = monitor.map(|m| m.video_modes().collect()).unwrap_or_default();
+            let video_modes: Vec<winit::monitor::VideoModeHandle> = monitor.clone().map(|m| m.video_modes().collect()).unwrap_or_default();
             let modes: Vec<([u32; 2], u32, u16)> = video_modes.iter().map(|v| ([v.size().width, v.size().height], v.refresh_rate_millihertz(), v.bit_depth())).collect();
-            let picked = pick_exclusive(&modes, size).map(|i| video_modes.into_iter().nth(i).expect("picked mode"));
+            let bounds = monitor.as_ref().map_or([0, 0], |m| [m.size().width, m.size().height]);
+            let current_hz = monitor.and_then(|m| m.refresh_rate_millihertz()).unwrap_or(0);
+            let picked = pick_exclusive(&modes, size, bounds, current_hz, current_hz).map(|i| video_modes.into_iter().nth(i).expect("picked mode"));
             Some(picked.map_or(Fullscreen::Borderless(None), Fullscreen::Exclusive))
         }
     }
 }
 
-/// The index of the exclusive mode to use for `size`: the fastest mode of that size, or largest and fastest
-/// for the `[9999, 9999]` "Default". `modes` are `(size, refresh millihertz, bit depth)`.
-fn pick_exclusive(modes: &[([u32; 2], u32, u16)], size: [u32; 2]) -> Option<usize> {
-    if size == [9999, 9999] {
-        return modes.iter().enumerate().max_by_key(|(_, (s, hz, b))| (s[0] * s[1], *hz, *b)).map(|(i, _)| i);
+/// SDL modes sorted as SDL's `cmpmodes`: width, height, bits per pixel, then refresh rate (all descending;
+/// SDL compares refresh as `(int)(hz * 100)`), pixel layout and density descending where the platform
+/// reports them (winit reports neither, so they tie).
+fn sdl_mode_order(modes: &[([u32; 2], u32, u16)]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..modes.len()).collect();
+    order.sort_by_key(|&i| {
+        let (s, hz, b) = modes[i];
+        std::cmp::Reverse((s[0], s[1], b, hz / 10))
+    });
+    order
+}
+
+/// SDL's `SDL_GetClosestFullscreenDisplayMode` over `order`: scan from the largest width down, skipping
+/// modes narrower than the target stops the scan and shorter modes are skipped; among the rest the mode
+/// whose aspect ratio is closest to the target wins, and at the same size the refresh rate closest to
+/// `refresh_hz` (then the highest bit depth) wins. A `refresh_hz` of 0 means the desktop rate.
+fn sdl_closest(modes: &[([u32; 2], u32, u16)], order: &[usize], target: [u32; 2], refresh_hz: f32, desktop_hz: f32) -> Option<usize> {
+    let refresh = if refresh_hz == 0.0 { desktop_hz } else { refresh_hz };
+    let target_ar = if target[1] > 0 { target[0] as f32 / target[1] as f32 } else { 1.0 };
+    let mut closest: Option<usize> = None;
+    for &i in order {
+        let (size, hz, bpp) = modes[i];
+        if target[0] > size[0] {
+            break;
+        }
+        if target[1] > size[1] {
+            continue;
+        }
+        if let Some(c) = closest {
+            let (csize, chz, cbpp) = modes[c];
+            let ar_mode = size[0] as f32 / size[1] as f32;
+            let ar_closest = csize[0] as f32 / csize[1] as f32;
+            if (target_ar - ar_closest).abs() < (target_ar - ar_mode).abs() {
+                continue;
+            }
+            if size == csize {
+                if (chz as f32 / 1000.0 - refresh).abs() < (hz as f32 / 1000.0 - refresh).abs() {
+                    continue;
+                }
+                if cbpp > bpp {
+                    continue;
+                }
+            }
+        }
+        closest = Some(i);
     }
-    modes.iter().enumerate().filter(|(_, (s, _, _))| *s == size).max_by_key(|(_, (_, hz, b))| (*hz, *b)).map(|(i, _)| i)
+    closest
+}
+
+/// The index of the exclusive mode to use for `size`, following the framework's
+/// `getBestFullscreenDisplayMode`: the `[9999, 9999]` "Default" targets the display's native bounds
+/// size; the closest mode to the target at the current refresh rate wins, then the closest to the
+/// bounds size at the desktop rate, then the desktop mode itself. `modes` are
+/// `(size, refresh millihertz, bit depth)`; rates are millihertz. Pixel layout and density (which SDL
+/// breaks ties on) are not reported by winit and tie here.
+// lazer: SDL3Window.Windowing.cs getBestFullscreenDisplayMode + SDL_video.c SDL_GetClosestFullscreenDisplayMode/cmpmodes
+fn pick_exclusive(modes: &[([u32; 2], u32, u16)], size: [u32; 2], bounds: [u32; 2], requested_millihz: u32, desktop_millihz: u32) -> Option<usize> {
+    if modes.is_empty() {
+        return None;
+    }
+    let order = sdl_mode_order(modes);
+    let desktop_hz = desktop_millihz as f32 / 1000.0;
+    let requested_hz = requested_millihz as f32 / 1000.0;
+    let target = if size == [9999, 9999] { bounds } else { size };
+    if let Some(p) = sdl_closest(modes, &order, target, requested_hz, desktop_hz) {
+        return Some(p);
+    }
+    if let Some(p) = sdl_closest(modes, &order, bounds, 0.0, desktop_hz) {
+        return Some(p);
+    }
+    order.into_iter().find(|&i| modes[i].0 == bounds && modes[i].1 == desktop_millihz)
 }
 
 /// The window-pixel origin a focused box's IME rectangle gains: the view rectangle's corner while the box is
@@ -251,10 +318,13 @@ fn display_changed(old: &Settings, new: &Settings) -> bool {
 /// Enumerated on its own thread: the panel reads the modes at its first open, long after this lands.
 fn feed_display_modes(window: &Window) {
     if let Some(m) = window.current_monitor() {
+        // `LayoutSettings`' windowed clamp subtracts the top border (`BorderSize.Top`, the titlebar);
+        // winit exposes it as the outer/inner position gap.
+        let top_bar = (window.outer_position().map_or(0, |p| p.y) - window.inner_position().map_or(0, |p| p.y)).max(0) as u32;
         let _ = std::thread::Builder::new().name("display-modes".into()).spawn(move || {
             let modes = m.video_modes().map(|v| [v.size().width, v.size().height]).collect();
             let s = m.size();
-            crate::lazer_settings::set_display_modes(modes, [s.width, s.height]);
+            crate::lazer_settings::set_display_modes(modes, [s.width, s.height], top_bar);
         });
     }
 }
@@ -1015,6 +1085,18 @@ impl Game<'_, '_> {
             // `SizeFullscreen`'s change switches the display mode it offers.
             w.set_fullscreen(fullscreen_of(now.display, w, now.fullscreen_size));
             feed_display_modes(w);
+        }
+        if now.output_device != self.applied.output_device {
+            // lazer: the `AudioDevice` bindable re-initialises the device on every change; ours reopens
+            // the one engine for the run, carrying music/clock/samples over (`set_output_device`).
+            if let Some(a) = &self.kit.audio {
+                let picked = now.output_device.clone().unwrap_or_else(|| "Default".into());
+                match a.set_output_device(now.output_device.clone()) {
+                    Ok(true) => crate::say!("audio: output device switched live to {picked}"),
+                    Ok(false) => {}
+                    Err(e) => crate::diag_warn!("audio: cannot switch output device to {picked}: {e}"),
+                }
+            }
         }
         if now.display == DisplayMode::Windowed
             && now.windowed_size != self.applied.windowed_size
@@ -2158,6 +2240,44 @@ mod prepare_play_tests {
 mod display_tests {
     use super::*;
 
+    /// The framework's WindowMode -> WindowState mapping (`SDL3Window.setupWindowing` handler) from
+    /// `reference/golden/display-settings/display-settings.json`, as winit requests: Windowed is no
+    /// fullscreen request (the maximised-restore case is the OS/winit's own window state), Borderless
+    /// is borderless, and Fullscreen with no monitor to take an exclusive mode from falls back to
+    /// borderless (with modes offered, the exclusive pick is the golden-compared `pick_exclusive`).
+    #[test]
+    fn window_mode_mapping_matches_the_framework_golden() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/display-settings/display-settings.json");
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let g: serde_json::Value = serde_json::from_str(&text).expect("display-settings golden");
+        for row in g["window_modes"]["rows"].as_array().unwrap() {
+            if row["step"].as_str().unwrap() != "pick" {
+                continue;
+            }
+            let (mode, want) = match row["picked"].as_str().unwrap() {
+                "Windowed" => (DisplayMode::Windowed, "none"),
+                "Borderless" => (DisplayMode::Borderless, "borderless"),
+                "Fullscreen" => (DisplayMode::Fullscreen, "borderless"),
+                other => panic!("picked {other}"),
+            };
+            let got = match fullscreen_on(mode, None) {
+                None => "none",
+                Some(Fullscreen::Borderless(_)) => "borderless",
+                Some(Fullscreen::Exclusive(_)) => "exclusive",
+            };
+            assert_eq!(got, want, "pick {} (maximised {})", row["picked"], row["maximised_before"]);
+        }
+        // An unsupported configured mode takes the framework default (Windowed on desktop); ours
+        // only ever stores the three valid modes, so there is no invalid state to map.
+        let bad = g["window_modes"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["step"].as_str().unwrap() == "setup_unsupported_99")
+            .unwrap();
+        assert_eq!(bad["window_mode_after_setup"].as_str().unwrap(), g["window_modes"]["default_desktop"].as_str().unwrap());
+    }
+
     #[test]
     fn modes_map_to_winit_requests() {
         assert!(fullscreen_on(DisplayMode::Windowed, None).is_none());
@@ -2185,17 +2305,59 @@ mod display_tests {
     }
 
     #[test]
-    fn the_picked_fullscreen_size_picks_its_fastest_mode() {
-        // (size, refresh millihertz, bit depth)
+    fn the_picked_fullscreen_size_picks_sdl_closest_mode() {
+        // (size, refresh millihertz, bit depth); expectations derived from SDL's
+        // SDL_GetClosestFullscreenDisplayMode / cmpmodes (see pick_exclusive).
         let modes: Vec<([u32; 2], u32, u16)> = vec![
             ([1920, 1080], 60_000, 32),
             ([1920, 1080], 165_000, 32),
             ([2560, 1440], 144_000, 32),
             ([1280, 720], 240_000, 32),
         ];
-        assert_eq!(pick_exclusive(&modes, [1920, 1080]), Some(1), "the fastest 1920x1080");
-        assert_eq!(pick_exclusive(&modes, [9999, 9999]), Some(2), "Default: the largest, then the fastest");
-        assert_eq!(pick_exclusive(&modes, [800, 600]), None, "not offered");
+        let bounds = [2560, 1440];
+        // At the picked size the refresh closest to the current (requested) rate wins, not the fastest.
+        assert_eq!(pick_exclusive(&modes, [1920, 1080], bounds, 60_000, 60_000), Some(0), "1920x1080 at the requested 60 Hz");
+        assert_eq!(pick_exclusive(&modes, [1920, 1080], bounds, 165_000, 60_000), Some(1), "1920x1080 at the requested 165 Hz");
+        // Default targets the native bounds size.
+        assert_eq!(pick_exclusive(&modes, [9999, 9999], bounds, 60_000, 60_000), Some(2), "Default: the native bounds size");
+        // An unoffered size still picks the closest mode (here the equal-aspect smaller mode wins the scan).
+        assert_eq!(pick_exclusive(&modes, [800, 600], bounds, 60_000, 60_000), Some(3), "800x600 unoffered: closest is 1280x720");
+        // Wider than every mode: the bounds fallback supplies the pick.
+        assert_eq!(pick_exclusive(&modes, [3000, 2000], [1920, 1080], 60_000, 60_000), Some(0), "3000x2000 unoffered: bounds fallback");
+        // No modes at all: no exclusive pick (the caller stays borderless).
+        assert_eq!(pick_exclusive(&[], [1920, 1080], bounds, 60_000, 60_000), None);
+    }
+
+    /// The exclusive picks of `reference/golden/display-settings/display-settings.json`: the framework's
+    /// own `getBestFullscreenDisplayMode` on the SDL dummy driver's display (one 1920x1080@60 mode).
+    /// Every target, offered or not, picks that mode; ours must agree mode for mode.
+    #[test]
+    fn exclusive_picks_match_the_framework_on_the_dummy_display() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/display-settings/display-settings.json");
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let g: serde_json::Value = serde_json::from_str(&text).expect("display-settings golden");
+        let ex = &g["exclusive_best_mode"];
+        let display = &ex["sdl_dummy_displays"][0];
+        let wh = |s: &str| -> [u32; 2] {
+            let (w, h) = s.split_once('x').expect("WxH");
+            [w.parse().unwrap(), h.parse().unwrap()]
+        };
+        let bounds_s = display["bounds"].as_str().unwrap();
+        let bounds_xywh: Vec<&str> = bounds_s.split(',').collect();
+        let bounds = wh(bounds_xywh[2]);
+        let modes: Vec<([u32; 2], u32, u16)> = display["modes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (wh(m["size"].as_str().unwrap()), (m["refresh_rate"].as_f64().unwrap() * 1000.0) as u32, m["bits_per_pixel"].as_u64().unwrap() as u16))
+            .collect();
+        let requested = modes[0].1;
+        for row in ex["rows"].as_array().unwrap() {
+            let target = wh(row["target"].as_str().unwrap());
+            let picked = pick_exclusive(&modes, target, bounds, requested, requested).expect("a pick on the dummy display");
+            assert_eq!(modes[picked].0, wh(row["picked"].as_str().unwrap()), "target {}", row["target"]);
+            assert_eq!(modes[picked].1 as f64 / 1000.0, row["refresh_rate"].as_f64().unwrap(), "target {}", row["target"]);
+        }
     }
 }
 

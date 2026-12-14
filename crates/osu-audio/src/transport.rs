@@ -313,6 +313,33 @@ impl AudioEngine {
         self.lock().exclusive
     }
 
+    /// Switches the output device live by reopening it (see [`reopen`](Self::reopen): music, position,
+    /// clock and samples carry over), as lazers `AudioDevice` bindable does (`AudioManager.initCurrentDevice`
+    /// on every change). `id` is the device endpoint id, or `None` for the system Default.
+    /// Returns `Ok(true)` when the device was reopened and `Ok(false)` when the same device was already
+    /// requested. A requested device that cannot be opened falls back to Default for that open (the request
+    /// stands, as in lazer). A fake or silent engine only records the request.
+    // lazer: osu.Framework/Audio/AudioManager.cs AudioManager.initCurrentDevice
+    pub fn set_output_device(&self, id: Option<String>) -> Result<bool, AudioError> {
+        {
+            let mut ctrl = self.lock();
+            if ctrl.device_id == id {
+                return Ok(false);
+            }
+            ctrl.device_id = id;
+            if self.fake_time.is_some() || self.silent_stop.is_some() {
+                return Ok(false);
+            }
+        }
+        self.reopen()?;
+        Ok(true)
+    }
+
+    /// The requested output device endpoint id (`None` = Default).
+    pub fn output_device(&self) -> Option<String> {
+        self.lock().device_id.clone()
+    }
+
     /// Number of hit-sound samples loaded (the next [`load_sample`](Self::load_sample) gets this index).
     pub fn sample_count(&self) -> usize {
         self.sample_count.load(Ordering::Acquire) as usize

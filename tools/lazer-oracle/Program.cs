@@ -46,6 +46,7 @@ namespace LazerOracle
               confine-mouse -o <out.json>   (ConfineMouseTracker's framework confine mode for every window mode, playing state and setting)
               win-key-blocker -o <out.json>   (GameplayWinKeyBlocker's blocked/released decision over a scripted playing-state, focus and setting sequence; the Windows hook is stubbed)
               high-precision-mouse -o <out.json>   (the framework MouseHandler's relative mode: raw deltas scaled by sensitivity with UseRelativeMode on, absolute reports unscaled with it off, live toggles, unconfined exit)
+              display-settings -o <out.json>   (framework window-mode handling and LayoutSettings resolution lists on fixed fake displays, headless)
               screenshots -o <out.json>   (ScreenshotManager file formats and cursor visibility through the dummy renderer)
               random-selection -o <out.json>   (BeatmapCarousel random picks and rewind in both song select modes)
               metadata-language -o <out.json>   (BeatmapMetadata title/artist through RomanisableString and the ShowUnicode toggle, as song select displays them)
@@ -269,6 +270,12 @@ namespace LazerOracle
                         throw new ArgumentException("high-precision-mouse takes no positional argument.");
 
                     HighPrecisionMouseCommand.Run(outPath());
+                    return 0;
+                case "display-settings":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("display-settings takes no positional argument.");
+
+                    DisplaySettingsCommand.Run(outPath());
                     return 0;
 
                 case "screenshots":

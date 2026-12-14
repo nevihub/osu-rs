@@ -122,6 +122,17 @@
     }
 
     #[test]
+    fn set_output_device_records_the_request_on_a_fake_engine() {
+        let (engine, _dev) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+        assert_eq!(engine.output_device(), None, "Default at start");
+        assert!(!engine.set_output_device(Some("dev-b".into())).unwrap(), "a fake engine is not reopened");
+        assert_eq!(engine.output_device().as_deref(), Some("dev-b"));
+        assert!(!engine.set_output_device(Some("dev-b".into())).unwrap(), "the same request again is a no-op");
+        engine.set_output_device(None).unwrap();
+        assert_eq!(engine.output_device(), None, "back to Default");
+    }
+
+    #[test]
     fn set_exclusive_records_the_mode_on_a_fake_engine() {
         let (engine, _dev) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
         assert!(!engine.exclusive());
