@@ -68,7 +68,8 @@ namespace LazerOracle
         public static string? ScalingRect;
 
         /// <summary>--setting Name=Value,Name=Value (player targets): OsuSetting names (HitLighting=off), or OsuRulesetSetting names with the prefix `osu:`
-        /// (osu:SnakingInSliders=off). on/off/true/false are booleans, anything else is a float.</summary>
+        /// (osu:SnakingInSliders=off). on/off/true/false are booleans, anything else is a float, except the int-typed
+        /// `osu:ReplayAnalysisDisplayLength` (a BindableInt), which is cast to int.</summary>
         public static string? Settings;
 
         static readonly List<Action<osu.Game.Rulesets.IRulesetConfigCache>> pendingRulesetSettings = new();
@@ -107,6 +108,7 @@ namespace LazerOracle
                         var rc = (osu.Game.Rulesets.Osu.Configuration.OsuRulesetConfigManager)cache.GetConfigFor(new OsuRuleset())!;
                         if (value2 is bool b2) rc.SetValue(setting, b2);
                         else if (value2 is string e2 && setting == osu.Game.Rulesets.Osu.Configuration.OsuRulesetSetting.PlayfieldBorderStyle) rc.SetValue(setting, Enum.Parse<osu.Game.Rulesets.UI.PlayfieldBorderStyle>(e2, true));
+                        else if (setting == osu.Game.Rulesets.Osu.Configuration.OsuRulesetSetting.ReplayAnalysisDisplayLength) rc.SetValue(setting, (int)(float)value2);
                         else rc.SetValue(setting, (float)value2);
                     });
                 }

@@ -1,7 +1,9 @@
 //! The replay analysis overlay against the oracle golden `replay-analysis/on.json`
 //! (`ui-tree player --only-present --step-ms 4 --skin argon --size 1920x1080 --map reference/maps/linear.osu
 //! --times 6000,10000 --setting ReplaySettingsOverlay=on,osu:ReplayClickMarkersEnabled=on,osu:ReplayFrameMarkersEnabled=on,
-//! osu:ReplayCursorPathEnabled=on`, captured twice, identical but for `wall_ms`; gameplay times 5744 and 9744) and
+//! osu:ReplayCursorPathEnabled=on`, captured twice, identical but for `wall_ms`; gameplay times 5744 and 9744),
+//! `replay-analysis/on-length-400.json` (the same capture with `osu:ReplayAnalysisDisplayLength=400` added, also twice
+//! identical but for `wall_ms`; gameplay times 5744 and 9744), and
 //! `replay-analysis/hide-cursor.json` (the same with `osu:ReplayCursorHideEnabled=on`, also twice identical).
 //! The input frames are the oracle's own autoplay for the map (`linear.NM.autoplay.json`, the generator the capture played).
 //! Compares are exact (f32 bit patterns, type sequences, texts): no tolerance, nothing masked.
@@ -82,6 +84,12 @@ fn autoplay_frames() -> Option<Vec<ReplayFrame>> {
 
 /// Ours at gameplay time `t` in a 512x384 playfield tree (the oracle's playfield coordinates).
 fn build_at(frames: Vec<ReplayFrame>, t: f64) -> (Tree, ReplayAnalysisOverlay) {
+    build_at_with_length(frames, t, DISPLAY_LENGTH_DEFAULT)
+}
+
+/// As [`build_at`], with the display length set before the overlay is built
+/// (`OsuRulesetSetting.ReplayAnalysisDisplayLength` in lazer: entries live `[time, time+length)`).
+fn build_at_with_length(frames: Vec<ReplayFrame>, t: f64, length: f64) -> (Tree, ReplayAnalysisOverlay) {
     let mut tree = Tree::new();
     let root = tree.root();
     tree.set_size(root, v2(512.0, 384.0));
@@ -89,7 +97,7 @@ fn build_at(frames: Vec<ReplayFrame>, t: f64) -> (Tree, ReplayAnalysisOverlay) {
     bind.click_markers.set_silent(true);
     bind.frame_markers.set_silent(true);
     bind.cursor_path.set_silent(true);
-    bind.display_length.set_silent(DISPLAY_LENGTH_DEFAULT);
+    bind.display_length.set_silent(length);
     let mut ov = ReplayAnalysisOverlay::new(&mut tree, root, frames, bind, 1_000_000);
     ov.update(&mut tree, t);
     tree.update();
@@ -243,4 +251,40 @@ fn hide_gameplay_cursor_matches_the_oracle() {
     assert!(crate::common::present_nodes(&tree, cursor_root).is_empty(), "the faded cursor subtree is not present");
     playfield.set_cursor_faded(&mut tree, false);
     assert_eq!(tree.node(cursor_root).alpha, 1.0);
+}
+
+/// Alive click/frame marker counts and rows, and the cursor path vertices, at `length` ms against `file`.
+/// The rows are the sibling tests' exact f32-bit compare (suffix, type, size, colour, position), so the
+/// counts (the marker rows in each vec) are compared as part of them, with the counts asserted first for a
+/// readable failure. No tolerance, nothing masked, as in `click_markers_match_the_oracle` and siblings.
+fn assert_length_matches_the_oracle(file: &str, length: f64) {
+    let (Some(snaps), Some(frames)) = (golden(file), autoplay_frames()) else { return };
+    for (snap, t) in snaps.iter().zip([5744.0, 9744.0]) {
+        let (tree, ov) = build_at_with_length(frames.clone(), t, length);
+        for marker in ["ClickMarker", "FrameMarker"] {
+            let ours = our_rows(&tree, &ov, marker);
+            let theirs = golden_rows(snap, marker);
+            assert_eq!(
+                ours.iter().filter(|r| r.1 == marker).count(),
+                theirs.iter().filter(|r| r.1 == marker).count(),
+                "alive {marker} count at gameplay {t} with display length {length}"
+            );
+            assert_eq!(ours, theirs, "{marker} rows at gameplay {t} with display length {length}");
+        }
+        let nodes = crate::common::present_nodes(&tree, ov.root);
+        let ours = nodes.iter().find(|n| n["type"] == "CursorPathContainer").expect("our path");
+        let theirs = snap["nodes"].as_array().expect("nodes").iter().find(|n| n["type"] == "CursorPathContainer").expect("oracle path");
+        assert_eq!(bits(&ours["path_vertices"]), bits(&theirs["path_vertices"]), "path vertices at gameplay {t} with display length {length}");
+        assert_eq!(bits(&ours["colour"]), bits(&theirs["colour"]), "path colour at gameplay {t} with display length {length}");
+        assert_eq!(ours["path_radius"], theirs["path_radius"], "path radius at gameplay {t} with display length {length}");
+        assert_eq!(ours["type"], theirs["type"]);
+    }
+}
+
+/// Display length 400: markers live `[time, time+400)` (`AnalysisFrameEntry`: `LifetimeEnd = time + displayLength`),
+/// so fewer are alive and the cursor path is shorter than at the default 800. The golden is the `on.json` capture
+/// with `osu:ReplayAnalysisDisplayLength=400` (see the module doc).
+#[test]
+fn display_length_400_matches_the_oracle() {
+    assert_length_matches_the_oracle("on-length-400.json", 400.0);
 }
