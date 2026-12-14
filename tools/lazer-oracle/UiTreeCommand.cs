@@ -1522,6 +1522,7 @@ namespace LazerOracle
                     case "main-menu-logo-top":
                     case "main-menu-vis":
                     {
+                        applySettings(LocalConfig);
                         // lazer's MainMenu screen (ButtonSystem, logo, tips, side flashes) in the game base, with the pieces OsuGame would provide
                         var logo = new osu.Game.Screens.Menu.OsuLogo { Alpha = 0 };
                         var notifications = new osu.Game.Overlays.NotificationOverlay();

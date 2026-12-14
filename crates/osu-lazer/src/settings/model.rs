@@ -285,8 +285,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("skin_browser", true, true),
     // MenuCursorContainer: turns while a button is held
     flag_spec("cursor_rotation", true, true),
-    // MenuTipDisplay is not ported
-    flag_spec("menu_tips", true, false),
+    // MenuTipDisplay (`ShowNextTip` fades the panel out over 100 ms when off)
+    flag_spec("menu_tips", true, true),
     // IntroScreen: the welcome voice sample
     flag_spec("menu_voice", true, true),
     // the intro's music theme (osu! theme tracks) is not in the resources osu-rs reads

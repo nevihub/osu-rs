@@ -326,7 +326,7 @@ impl LazerMenu {
         let mut a = Assets::load(assets);
         let out = Outbox::default();
         let logo = OsuLogo::new(&mut tree, &mut input, logo_container, &mut a, &out);
-        let config = ScreenConfig { menu: MenuConfig { grey_unavailable: true }, has_dialog_overlay: true, hold_activation_delay: 200.0, idle_timeout: Some(osu_lazer::main_menu::screen::IDLE_TIMEOUT) };
+        let config = ScreenConfig { menu: MenuConfig { grey_unavailable: true }, has_dialog_overlay: true, hold_activation_delay: 200.0, idle_timeout: Some(osu_lazer::main_menu::screen::IDLE_TIMEOUT), menu_tips: crate::settings::menu_tips() };
         let screen = MainMenuScreen::build(&mut tree, &mut input, stack, logo, &mut a, &out, config);
         // lazer: `IntroScreen` is the first screen: the menu screen exists but is not shown until the intro's sequence ends
         // lazer: `Loader.getIntroSequence` (`IntroSequence` setting; Random picks one of the three)
@@ -392,6 +392,13 @@ impl LazerMenu {
 
     pub fn set_window_active(&mut self, active: bool) {
         self.screen.set_window_active(active);
+    }
+
+    /// `OsuSetting.MenuTips` changed in the settings panel: the tip panel shows the next tip or fades out (lazer: the bindable's
+    /// `BindValueChanged` in `MenuTipDisplay.LoadComplete`).
+    pub fn set_menu_tips(&mut self, on: bool) {
+        self.tree.set_clock_time(ClockId(0), self.now());
+        self.screen.set_menu_tips(&mut self.tree, on);
     }
 
     pub fn resize(&mut self, w: f32, h: f32) {

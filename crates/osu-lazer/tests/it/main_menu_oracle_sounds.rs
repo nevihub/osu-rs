@@ -56,7 +56,7 @@ fn check(script_name: &str, golden_dir: &str) {
     let script: Value = serde_json::from_str(&script_text).expect("script json");
     let times: Vec<f64> = gold["snapshots"].as_array().expect("snapshots").iter().map(|s| s["time"].as_f64().expect("time")).collect();
     let end = times.iter().cloned().fold(0.0, f64::max);
-    let mut slice = MainMenuSlice::new(SliceConfig { width: 1920, height: 1080, target: Target::Menu, snapshot_times: times, assets, script, grey_unavailable: false });
+    let mut slice = MainMenuSlice::new(SliceConfig { width: 1920, height: 1080, target: Target::Menu, snapshot_times: times, assets, script, grey_unavailable: false, menu_tips: true });
     slice.run(end);
     let ours = plays(&slice.trace);
     assert_eq!(ours.len(), want.len(), "{script_name}: sample count\nours:  {:?}\ntheirs: {:?}", ours.iter().map(|p| (&p.t, &p.name)).collect::<Vec<_>>(), want.iter().map(|p| (&p.t, &p.name)).collect::<Vec<_>>());

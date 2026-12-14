@@ -33,7 +33,7 @@ fn main() {
         Some(f) => serde_json::from_str(&std::fs::read_to_string(f).expect("script file")).expect("script json"),
         None => serde_json::Value::Null,
     };
-    let cfg = SliceConfig { width, height, target, snapshot_times: times, assets: PathBuf::from(".assets/lazer"), script, grey_unavailable: args.iter().any(|a| a == "--grey") };
+    let cfg = SliceConfig { width, height, target, snapshot_times: times, assets: PathBuf::from(".assets/lazer"), script, grey_unavailable: args.iter().any(|a| a == "--grey"), menu_tips: !args.iter().any(|a| a == "--tips-off") };
     let mut slice = MainMenuSlice::new(cfg);
     slice.run(end);
     slice.write_document(&out).expect("write the dump");

@@ -48,7 +48,7 @@ fn slice_nodes(grey: bool) -> Option<Vec<Value>> {
         skipped!(".assets/lazer has no fonts");
         return None;
     }
-    let mut slice = MainMenuSlice::new(SliceConfig { width: 1920, height: 1080, target: Target::MenuPlay, snapshot_times: vec![3000.0], assets, script: Value::Null, grey_unavailable: grey });
+    let mut slice = MainMenuSlice::new(SliceConfig { width: 1920, height: 1080, target: Target::MenuPlay, snapshot_times: vec![3000.0], assets, script: Value::Null, grey_unavailable: grey, menu_tips: true });
     slice.run(3000.0);
     let snap = slice.snapshots.iter().find(|s| s.time == 3000.0).expect("3000 ms snapshot");
     Some(snap.lines.iter().map(|l| serde_json::from_str(l).expect("dump line")).collect())

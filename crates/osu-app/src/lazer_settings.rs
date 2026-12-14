@@ -247,6 +247,7 @@ pub fn apply_change_with_devices(
             // out of scope in osu-rs, so this stored value changes nothing in the game.
             "hw_video" => s.hw_video = *v,
             "menu_voice" => s.menu_voice = *v,
+            "menu_tips" => s.menu_tips = *v,
             "menu_music" => s.menu_music = *v,
             "leaderboard" => s.gameplay_leaderboard = *v,
             "screenshot_cursor" => s.screenshot_cursor = *v,
@@ -422,6 +423,7 @@ pub fn load_model_with_devices(
     m.flag("show_fps").set_silent(s.show_fps);
     m.flag("hw_video").set_silent(s.hw_video);
     m.flag("menu_voice").set_silent(s.menu_voice);
+    m.flag("menu_tips").set_silent(s.menu_tips);
     m.flag("menu_music").set_silent(s.menu_music);
     m.flag("leaderboard").set_silent(s.gameplay_leaderboard);
     m.flag("star_fountains").set_silent(s.star_fountains);
@@ -1627,9 +1629,7 @@ mod tests {
     #[test]
     fn controls_without_a_feature_are_disabled() {
         let (m, ..) = model_for(&Settings::default());
-        let menu_tips = m.flag("menu_tips");
-        assert!(menu_tips.disabled.get());
-        assert!(!menu_tips.set(!menu_tips.get()));
+        assert!(!m.flag("menu_tips").disabled.get(), "Menu tips is wired now (MenuTipDisplay)");
         assert!(!m.num("ui_scale").disabled.get() && m.num("ui_scale").set(1.2));
         assert!(!m.choice("hud_mode").disabled.get(), "the HUD visibility mode is wired now");
         // the gameplay settings that are wired now: they are enabled and apply_change stores them
@@ -1638,11 +1638,11 @@ mod tests {
         }
         assert!(!m.choice("playfield_border").disabled.get());
         let mut s = Settings::default();
-        for (key, v) in [("cursor_rotation", false), ("fade_playfield", false), ("require_hold", true), ("beatmap_colours", false)] {
+        for (key, v) in [("cursor_rotation", false), ("fade_playfield", false), ("require_hold", true), ("beatmap_colours", false), ("menu_tips", false)] {
             assert!(apply_change(&mut s, &SettingChange::Flag(key, v), &[], &[]));
         }
         assert!(apply_change(&mut s, &SettingChange::Choice("playfield_border", 2), &[], &[]));
-        assert_eq!((s.cursor_rotation, s.fade_playfield, s.require_hold, s.beatmap_colours, s.playfield_border), (false, false, true, false, 2));
+        assert_eq!((s.cursor_rotation, s.fade_playfield, s.require_hold, s.beatmap_colours, s.playfield_border, s.menu_tips), (false, false, true, false, 2, false));
         assert_eq!(m.take_changes().len(), 1, "only the UI scale (now wired) reported a change");
         // the ones that are wired are enabled
         assert!(!m.flag("menu_voice").disabled.get() && !m.num("hold_delay").disabled.get() && !m.choice("random_algorithm").disabled.get());

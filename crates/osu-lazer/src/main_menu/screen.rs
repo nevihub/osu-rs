@@ -38,11 +38,13 @@ pub struct ScreenConfig {
     pub hold_activation_delay: f64,
     /// Return to the logo after this long without input (`GameIdleTracker`); `None` for no idle tracker.
     pub idle_timeout: Option<f64>,
+    /// `OsuSetting.MenuTips` (default on): the tip panel at the bottom shows a tip, or fades out and stays hidden.
+    pub menu_tips: bool,
 }
 
 impl Default for ScreenConfig {
     fn default() -> ScreenConfig {
-        ScreenConfig { menu: MenuConfig::default(), has_dialog_overlay: true, hold_activation_delay: 200.0, idle_timeout: Some(IDLE_TIMEOUT) }
+        ScreenConfig { menu: MenuConfig::default(), has_dialog_overlay: true, hold_activation_delay: 200.0, idle_timeout: Some(IDLE_TIMEOUT), menu_tips: true }
     }
 }
 
@@ -127,7 +129,7 @@ impl MainMenuScreen {
         tree.set_anchor(bottom, Anchor::BOTTOM_CENTRE);
         tree.set_origin(bottom, Anchor::BOTTOM_CENTRE);
         tree.set_spacing(bottom, v2(5.0, 5.0));
-        let tips = MenuTipDisplay::new(tree, bottom);
+        let tips = MenuTipDisplay::new(tree, bottom, config.menu_tips);
         // shortcut: `OnlineMenuBanner` is an empty node (offline: it has no image to show), upgrade when the online banner is ported
         let banner = tree.add(bottom, Kind::Container);
         tree.set_type_name(banner, "OnlineMenuBanner");
@@ -190,6 +192,11 @@ impl MainMenuScreen {
 
     pub fn tips(&self) -> &MenuTipDisplay {
         &self.0.tips
+    }
+
+    /// `OsuSetting.MenuTips` changed (`MenuTipDisplay.LoadComplete`'s bindable): show the next tip, or fade the panel out when off.
+    pub fn set_menu_tips(&self, tree: &mut Tree, on: bool) {
+        self.0.tips.set_show_menu_tips(tree, on);
     }
 
     /// The beatmap changed (`SongTicker`'s `beatmap.BindValueChanged`): the ticker shows the new title and artist.
@@ -533,6 +540,7 @@ mod transition_tests {
             has_dialog_overlay: false,
             hold_activation_delay: 200.0,
             idle_timeout: None,
+            menu_tips: true,
         });
         let buttons = menu.0.parallax.root;
         let from = tree.node(buttons).position.x;
@@ -546,6 +554,47 @@ mod transition_tests {
         tree.update();
         assert_eq!(tree.node(menu.node()).alpha, 0.0);
         assert_eq!(tree.node(buttons).position.x, -800.0);
+    }
+
+    /// lazer: `MenuTipDisplay.LoadComplete` binds `OsuSetting.MenuTips` with `BindValueChanged(_ => ShowNextTip(), true)`: off fades the
+    /// panel out over 100 ms (`OutQuint`), on again shows the next tip (fade out at once, in after 600 ms over 800 ms).
+    #[test]
+    fn menu_tips_toggle_fades_the_panel_out_and_back_in() {
+        let mut tree = Tree::new();
+        let mut input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let mut assets = Assets::load(std::path::Path::new(""));
+        let out = Outbox::default();
+        let logo = OsuLogo::new(&mut tree, &mut input, root, &mut assets, &out);
+        let menu = MainMenuScreen::build(&mut tree, &mut input, root, logo, &mut assets, &out, ScreenConfig {
+            menu: MenuConfig { grey_unavailable: false },
+            has_dialog_overlay: false,
+            hold_activation_delay: 200.0,
+            idle_timeout: None,
+            menu_tips: true,
+        });
+        let tips = menu.tips().node();
+        let step = |tree: &mut Tree, t: f64| {
+            tree.set_clock_time(ClockId(0), t);
+            tree.update();
+            tree.node(tips).alpha
+        };
+        // the first tip has faded in by 600 + 800 ms
+        assert_eq!(step(&mut tree, 1400.0), 1.0, "tip shown");
+        // off: `FadeOut(100, OutQuint)`: halfway (50 ms, `OutQuint` = 1 - (1-t)^5) and gone at 100 ms
+        menu.set_menu_tips(&mut tree, false);
+        let mid = step(&mut tree, 1450.0);
+        assert!((mid - (2.0f32).powi(-5)).abs() < 1e-6, "half faded: {mid}");
+        assert_eq!(step(&mut tree, 1500.0), 0.0, "tip hidden");
+        // resuming while off cycles nothing (`ShowNextTip` fades out again; no fade-in is scheduled)
+        menu.tips().show_next_tip(&mut tree);
+        assert_eq!(step(&mut tree, 3000.0), 0.0, "still hidden after ShowNextTip while off");
+        // on again: the next tip is hidden at once (scale 0.9) and faded in by 600 + 800 ms
+        menu.set_menu_tips(&mut tree, true);
+        assert_eq!(tree.node(tips).alpha, 0.0);
+        assert_eq!(tree.node(tips).scale, v2(0.9, 0.9));
+        assert_eq!(step(&mut tree, 4400.0), 1.0, "next tip shown");
     }
 
     #[test]
@@ -562,6 +611,7 @@ mod transition_tests {
             has_dialog_overlay: false,
             hold_activation_delay: 200.0,
             idle_timeout: None,
+            menu_tips: true,
         });
         let tex = Texture::from_rgba("t", "resources", vec![255; 4 * 4], 2, 2, 2.0).expect("texture");
         *menu.0.fountains.borrow_mut() = Some(KiaiFountains::add(&mut tree, menu.node(), FountainKind::Menu, tex));

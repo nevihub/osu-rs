@@ -18,12 +18,16 @@ use std::path::{Path, PathBuf};
 use crate::common::{python_run, root};
 
 fn slice(width: u32, height: u32, target: Target, times: &[f64], script: Value, grey: bool) -> Option<MainMenuSlice> {
+    slice_tips(width, height, target, times, script, grey, true)
+}
+
+fn slice_tips(width: u32, height: u32, target: Target, times: &[f64], script: Value, grey: bool, menu_tips: bool) -> Option<MainMenuSlice> {
     let assets = root().join(".assets/lazer");
     if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
         skipped!(".assets/lazer has no fonts");
         return None;
     }
-    Some(MainMenuSlice::new(SliceConfig { width, height, target, snapshot_times: times.to_vec(), assets, script, grey_unavailable: grey }))
+    Some(MainMenuSlice::new(SliceConfig { width, height, target, snapshot_times: times.to_vec(), assets, script, grey_unavailable: grey, menu_tips }))
 }
 
 fn temp(name: &str) -> PathBuf {
@@ -118,6 +122,19 @@ fn visualiser_amplitudes_match_the_oracle() {
 #[test]
 fn tree_main_menu_1080p() {
     tree_check(Target::Menu, "main-menu", 1920, 1080, "mm-a");
+}
+
+/// `OsuSetting.MenuTips` off (the oracle's `--setting MenuTips=off`, golden `mm-a/main-menu-tips-off.json`): no tip text, the panel
+/// fades out over 100 ms and stays not present, its height the margins alone. Times 0, 1000, 3000 as in `tree_check`.
+#[test]
+fn tree_main_menu_tips_off_1080p() {
+    let times = [0.0, 1000.0, 3000.0];
+    let Some(mut s) = slice_tips(1920, 1080, Target::Menu, &times, Value::Null, false, false) else { return };
+    s.run(3000.0);
+    let golden = root().join("reference/golden/ui/mm-a/main-menu-tips-off.json");
+    if let Some(r) = compare(&mut s, &golden, "main-menu-tips-off-1920", false, "") {
+        r.unwrap_or_else(|e| panic!("main-menu-tips-off at 1920x1080:\n{e}"));
+    }
 }
 
 #[test]

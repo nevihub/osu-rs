@@ -12,6 +12,7 @@ use crate::colour::from_hex;
 use crate::rng;
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
 use osu_ui::*;
+use std::cell::Cell;
 
 /// `available_tips`
 pub const AVAILABLE_TIPS: i32 = 30;
@@ -59,17 +60,21 @@ pub fn tip_text(index: i32) -> String {
 pub struct MenuTipDisplay {
     root: NodeId,
     flow: TextFlow,
+    /// lazer: `showMenuTips` (`OsuSetting.MenuTips`, default on)
+    show: Cell<bool>,
 }
 
 impl MenuTipDisplay {
-    /// `new MenuTipDisplay { Anchor = TopCentre, Origin = TopCentre }` added to `parent`; its `LoadComplete` shows the first tip.
-    pub fn new(tree: &mut Tree, parent: NodeId) -> MenuTipDisplay {
+    /// `new MenuTipDisplay { Anchor = TopCentre, Origin = TopCentre }` added to `parent`; its `LoadComplete` binds `OsuSetting.MenuTips` and
+    /// runs `ShowNextTip` at once (`BindValueChanged(..., true)`): with the setting off the panel only fades out.
+    pub fn new(tree: &mut Tree, parent: NodeId, show_menu_tips: bool) -> MenuTipDisplay {
         let root = tree.add(parent, Kind::Container);
         tree.set_type_name(root, "MenuTipDisplay");
         tree.set_anchor(root, Anchor::TOP_CENTRE);
         tree.set_origin(root, Anchor::TOP_CENTRE);
         tree.set_auto_size_axes(root, Axes::BOTH);
-        tree.set_alpha(root, 0.0);
+        // no initial alpha: lazer's starts at 1 and `ShowNextTip`'s `FadeOut()` (on) or `FadeOut(100)` (off) is what moves it;
+        // `show_tip` sets alpha 0 at once for the on path
 
         let panel = tree.add(root, Kind::Container);
         tree.set_relative_size_axes(panel, Axes::BOTH);
@@ -91,7 +96,7 @@ impl MenuTipDisplay {
         tree.set_text_anchor(flow, Anchor::TOP_CENTRE);
         tree.set_spacing(flow.inner, v2(0.0, 2.0));
         tree.set_margin(flow.outer, MarginPadding::all(10.0));
-        let d = MenuTipDisplay { root, flow };
+        let d = MenuTipDisplay { root, flow, show: Cell::new(show_menu_tips) };
         // lazer: `ShowNextTip` runs in `LoadComplete`, after the panel and the flow are loaded: the tip's text is added to a loaded flow, so its
         // pieces are alive only when the flow next updates, which a tip that is not shown (alpha 0) never does (the oracle's flow stays height 0)
         tree.load_now(root);
@@ -103,8 +108,21 @@ impl MenuTipDisplay {
         self.root
     }
 
-    /// lazer: MenuTipDisplay.ShowNextTip (with `MenuTips` on): a random tip fades in after 600 ms and out after a time that follows its length.
+    /// lazer: `showMenuTips.BindValueChanged(_ => ShowNextTip())`: the setting changed, so show the next tip (or fade out when off).
+    pub fn set_show_menu_tips(&self, tree: &mut Tree, on: bool) {
+        if self.show.get() != on {
+            self.show.set(on);
+            self.show_next_tip(tree);
+        }
+    }
+
+    /// lazer: MenuTipDisplay.ShowNextTip: with `MenuTips` off, `FadeOut(100, OutQuint)` and nothing else; on, a random tip fades in after
+    /// 600 ms and out after a time that follows its length.
     pub fn show_next_tip(&self, tree: &mut Tree) {
+        if !self.show.get() {
+            tree.apply_op(self.root, Op::FadeOut { duration: 100.0, easing: Easing::OutQuint });
+            return;
+        }
         let tip = tip_text(rng::next_int(AVAILABLE_TIPS));
         self.show_tip(tree, &tip);
     }

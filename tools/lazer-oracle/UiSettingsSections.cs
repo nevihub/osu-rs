@@ -179,7 +179,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormCheckBox
                 {
                     Caption = UserInterfaceStrings.ShowMenuTips,
-                    Current = Oracle.Off(config.GetBindable<bool>(OsuSetting.MenuTips))
+                    Current = config.GetBindable<bool>(OsuSetting.MenuTips)
                 }),
                 new SettingsItemV2(new FormCheckBox
                 {

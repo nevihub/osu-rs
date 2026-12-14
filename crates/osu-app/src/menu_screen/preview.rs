@@ -49,6 +49,9 @@ impl MenuApp<'_, '_> {
         if let Some(e) = &self.preview.engine {
             self.fountain_audio.load_for_skin(e, s.skin.as_deref());
         }
+        if let Some(m) = &mut self.lazer_menu {
+            m.set_menu_tips(s.menu_tips);
+        }
     }
 
     /// Whether the menu's preview holds the sound engine (it does not between `release_audio` and the menu's return).

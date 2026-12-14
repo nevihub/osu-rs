@@ -28,8 +28,6 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     ("OracleInstallationSettings", &[1, 2]),
     // parallax
     ("OracleUiGeneral", &[2]),
-    // menu tips
-    ("OracleUiMainMenu", &[0]),
     // show converted beatmaps
     ("OracleUiSongSelect", &[0]),
     // storyboard / video

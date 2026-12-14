@@ -311,6 +311,8 @@ pub struct Settings {
     pub hold_delay: f64,
     /// The "welcome" voice of the intro (lazer: `MenuVoice`, default on).
     pub menu_voice: bool,
+    /// The tip line at the bottom of the main menu (lazer: `OsuSetting.MenuTips`, default on).
+    pub menu_tips: bool,
     /// The themed osu! track plays at the menu (lazer: `MenuMusic`, default on); off: a random library beatmap.
     pub menu_music: bool,
     /// Always show the gameplay leaderboard (lazer: GameplayLeaderboard, default on).
@@ -474,6 +476,7 @@ impl Default for Settings {
             key_overlay: true,
             replay_overlay: true,
             menu_voice: true,
+            menu_tips: true,
             menu_music: true,
             gameplay_leaderboard: true,
             star_fountains: true,
@@ -598,6 +601,7 @@ impl Settings {
             "key_overlay": self.key_overlay,
             "replay_settings_overlay": self.replay_overlay,
             "menu_voice": self.menu_voice,
+            "menu_tips": self.menu_tips,
             "menu_music": self.menu_music,
             "gameplay_leaderboard": self.gameplay_leaderboard,
             "star_fountains": self.star_fountains,
@@ -767,6 +771,7 @@ impl Settings {
             s.hold_delay = clamp(x, 0.0, 500.0);
         }
         s.menu_voice = flag("menu_voice").unwrap_or(s.menu_voice);
+        s.menu_tips = flag("menu_tips").unwrap_or(s.menu_tips);
         s.gameplay_leaderboard = flag("gameplay_leaderboard").unwrap_or(s.gameplay_leaderboard);
         s.menu_music = flag("menu_music").unwrap_or(s.menu_music);
         s.star_fountains = flag("star_fountains").unwrap_or(s.star_fountains);
@@ -944,7 +949,7 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     let mut framework_keys = AudioSettings::FRAMEWORK_KEYS.to_vec();
     framework_keys.extend(["FrameSync", "WindowMode", "WindowedSize", "SizeFullscreen", "HardwareVideoDecoder"]);
     let mut game_keys = AudioSettings::GAME_KEYS.to_vec();
-    game_keys.extend(["VolumeInactive", "AudioOffset", "GameplayCursorSize", "DimLevel", "HitLighting", "LightenDuringBreaks", "ShowFpsDisplay", "GameplayDisableWinKey", "ConfineMouseMode"]);
+    game_keys.extend(["VolumeInactive", "AudioOffset", "GameplayCursorSize", "DimLevel", "HitLighting", "LightenDuringBreaks", "ShowFpsDisplay", "GameplayDisableWinKey", "ConfineMouseMode", "MenuTips"]);
     let framework = osu_library::read_ini_allowlisted(&dir.join("framework.ini"), &framework_keys);
     let game = osu_library::read_ini_allowlisted(&dir.join("game.ini"), &game_keys);
     let a = AudioSettings::from_text(&framework, &game);
@@ -1014,6 +1019,9 @@ pub fn seed_from_lazer(dir: &Path, skin: Option<String>) -> Settings {
     }
     if let Some(v) = ini_value(&game, "ShowFpsDisplay") {
         s.show_fps = v.eq_ignore_ascii_case("true");
+    }
+    if let Some(v) = ini_value(&game, "MenuTips") {
+        s.menu_tips = v.eq_ignore_ascii_case("true");
     }
     s
 }
@@ -1207,6 +1215,7 @@ static FAST_MODE: AtomicBool = AtomicBool::new(false);
 static MENU_CURSOR: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static HOLD_DELAY: AtomicU64 = AtomicU64::new(0x4069_0000_0000_0000);
 static MENU_VOICE: AtomicBool = AtomicBool::new(true);
+static MENU_TIPS: AtomicBool = AtomicBool::new(true);
 static MENU_MUSIC: AtomicBool = AtomicBool::new(true);
 static GAMEPLAY_LEADERBOARD: AtomicBool = AtomicBool::new(true);
 static INTRO_SEQUENCE: AtomicU32 = AtomicU32::new(2);
@@ -1280,6 +1289,7 @@ fn publish(s: &Settings) {
     });
     osu_lazer::mod_select::overlay::set_global_text_search_starts_active(s.mod_search_active);
     MENU_VOICE.store(s.menu_voice, Ordering::Relaxed);
+    MENU_TIPS.store(s.menu_tips, Ordering::Relaxed);
     MENU_MUSIC.store(s.menu_music, Ordering::Relaxed);
     GAMEPLAY_LEADERBOARD.store(s.gameplay_leaderboard, Ordering::Relaxed);
     INTRO_FLASH.store(u32::from(s.intro_flash), Ordering::Relaxed);
@@ -1648,6 +1658,12 @@ pub fn show_fps_display() -> bool {
 pub fn menu_voice() -> bool {
     let _ = cell();
     MENU_VOICE.load(Ordering::Relaxed)
+}
+
+/// Whether the main menu shows its tip line (lazer: `OsuSetting.MenuTips`).
+pub fn menu_tips() -> bool {
+    let _ = cell();
+    MENU_TIPS.load(Ordering::Relaxed)
 }
 
 /// Whether song select blurs the picture behind it (lazer: `SongSelectBackgroundBlur`).

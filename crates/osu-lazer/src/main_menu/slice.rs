@@ -93,6 +93,8 @@ pub struct SliceConfig {
     pub script: Value,
     /// grey out the buttons this client cannot serve (`MenuConfig::grey_unavailable`); the oracle checks run with `false`
     pub grey_unavailable: bool,
+    /// `OsuSetting.MenuTips`: the oracle runs with `--setting MenuTips=off` for the off dump
+    pub menu_tips: bool,
 }
 
 pub struct Snapshot {
@@ -179,7 +181,7 @@ impl MainMenuSlice {
         let mut assets = Assets::load(&cfg.assets);
         let out = super::events::Outbox::default();
         let logo = OsuLogo::new(&mut tree, &mut input, logo_container, &mut assets, &out);
-        let config = ScreenConfig { menu: MenuConfig { grey_unavailable: cfg.grey_unavailable }, has_dialog_overlay: false, hold_activation_delay: 200.0, idle_timeout: None };
+        let config = ScreenConfig { menu: MenuConfig { grey_unavailable: cfg.grey_unavailable }, has_dialog_overlay: false, hold_activation_delay: 200.0, idle_timeout: None, menu_tips: cfg.menu_tips };
         let screen = MainMenuScreen::build(&mut tree, &mut input, stack, logo.clone(), &mut assets, &out, config);
         // the screen's `load` and `OnEntering` run before the first frame (the oracle's clock is frozen at 0)
         screen.enter(&mut tree, 0.0);
