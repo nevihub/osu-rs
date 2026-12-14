@@ -185,6 +185,14 @@ Pins that make traces repeat: the host clock is frozen while a pushed screen loa
 
 `capture_port.py --only deletion` runs `ui-tree song-select --set-deletion` on three sets imported into a scratch Realm. The script right-clicks a different set from the one selected, opens Delete, releases the first hold early, then holds to confirm. The snapshots capture the dialog overlay, selected difficulty hash, usable sets from the beatmap manager and visible set panels. The final snapshot gives the carousel time to process the Realm notification.
 
+### Converted beatmaps, Windows-key blocker, high-precision mouse
+
+`converted-filter <maps folder>`: runs lazer's real `BeatmapCarouselFilterMatching.CheckCriteriaMatch` with only `Ruleset` and `AllowConvertedBeatmaps` set, over every `.osu` in the folder (decoded by lazer's `Decoder`) plus synthetic taiko/catch/mania entries, for every selected ruleset; golden `converted-filter/converted-filter.json`, test `converted_filter_oracle.rs` (osu!standard selected: both settings show the same maps).
+
+`win-key-blocker`: drives lazer's real `GameplayWinKeyBlocker.updateBlocking` through a one-bindable-at-a-time sequence of playing state, window focus and the `GameplayDisableWinKey` setting. The class lives in the `osu.Desktop` exe assembly, which no NuGet package publishes, so the csproj compiles that one file verbatim from the pinned upstream source (`reference/upstream.lock`, the same tag as `ppy.osu.Game`); its `WindowsKey` hook is a recording stub and no hook is installed. Golden `win-key-blocker/win-key-blocker.json`, test `win_key_oracle.rs`.
+
+`high-precision-mouse`: initialises lazer's real framework `MouseHandler` on a fake ISDLWindow (as `settings-a` does) and drives `UseRelativeMode` live: relative deltas scaled at 1.00x/2.00x/0.50x, the unconfined exit with its host-cursor handoff, absolute reports unscaled while off. Golden `high-precision-mouse/high-precision-mouse.json`, test `high_precision_mouse_oracle.rs`. UserInputManager's confinement clamp is not exercised.
+
 ### `filter-query` and the `sleep` event
 
 `filter-query <queries.txt>`: for each line runs lazer's `FilterQueryParser.ApplyQueries` (by reflection) and writes the ranges, text filters, status set and tags it made as JSON (`tools/lazer-oracle/scripts/filter-queries.txt`, golden `filter-query/filter-query.json`). Relative `last_played` dates are written as `min_age_s` / `max_age_s`, so the output does not depend on the clock.

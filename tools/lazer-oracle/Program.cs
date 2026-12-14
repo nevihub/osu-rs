@@ -14,6 +14,7 @@ namespace LazerOracle
               break-fail-audio <map.osu> -o <out.json>   (the fail tape, the pause loop and the hold-to-retry fade: constants and Interpolation series from lazer's own objects)
               string-compare <strings.txt> -o <out.json>   (the sign of Comparer<string>.Default for every pair of the lines: the group title tie-break of song select)
               filter-query  <queries.txt> -o <out.json>   (FilterQueryParser.ApplyQueries on every line: the criteria the song select search box makes)
+              converted-filter <maps folder> -o <out.json>   (BeatmapCarouselFilterMatching.CheckCriteriaMatch with AllowConvertedBeatmaps on/off, for every selected ruleset, over the folder's .osu files plus synthetic other-ruleset entries)
               song-select-probe -o <out.json>   (Panel.PulsatingBox flash intervals, personal best height, selection debounce, leaderboard scopes and song select strings)
               sound-probe     -o <out.json>   (beat sync defaults and control point lookups, intro themed tracks, music constants and duck defaults)
               intro-screen    -o <out.json>   (IntroScreen around the sequences: themed hash/file, seeya and welcome samples, track/menu/safety delays)
@@ -42,6 +43,8 @@ namespace LazerOracle
               frame-sync -o <out.json>   (GameHost draw and update limits and vsync at different refresh rates)
               clock-offsets -o <out.json>   (FramedBeatmapClock offsets at three rates, with and without Windows corrections)
               confine-mouse -o <out.json>   (ConfineMouseTracker's framework confine mode for every window mode, playing state and setting)
+              win-key-blocker -o <out.json>   (GameplayWinKeyBlocker's blocked/released decision over a scripted playing-state, focus and setting sequence; the Windows hook is stubbed)
+              high-precision-mouse -o <out.json>   (the framework MouseHandler's relative mode: raw deltas scaled by sensitivity with UseRelativeMode on, absolute reports unscaled with it off, live toggles, unconfined exit)
               screenshots -o <out.json>   (ScreenshotManager file formats and cursor visibility through the dummy renderer)
               random-selection -o <out.json>   (BeatmapCarousel random picks and rewind in both song select modes)
               metadata-language -o <out.json>   (BeatmapMetadata title/artist through RomanisableString and the ShowUnicode toggle, as song select displays them)
@@ -175,6 +178,10 @@ namespace LazerOracle
                     FilterQueryCommand.Run(onePositional("queries file"), outPath());
                     return 0;
 
+                case "converted-filter":
+                    ConvertedBeatmapsCommand.Run(onePositional("maps folder"), outPath());
+                    return 0;
+
                 case "song-select-probe":
                     SongSelectProbeCommand.Run(outPath());
                     return 0;
@@ -240,6 +247,20 @@ namespace LazerOracle
                         throw new ArgumentException("confine-mouse takes no positional argument.");
 
                     ConfineMouseCommand.Run(outPath());
+                    return 0;
+
+                case "win-key-blocker":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("win-key-blocker takes no positional argument.");
+
+                    WinKeyBlockerCommand.Run(outPath());
+                    return 0;
+
+                case "high-precision-mouse":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("high-precision-mouse takes no positional argument.");
+
+                    HighPrecisionMouseCommand.Run(outPath());
                     return 0;
 
                 case "screenshots":

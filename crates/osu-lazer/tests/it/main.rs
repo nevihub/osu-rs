@@ -5,6 +5,7 @@ mod beatmap_listing;
 mod changelog;
 mod circle_states;
 mod collections_dialog_oracle;
+mod converted_filter_oracle;
 mod dialog_behaviour;
 mod dialog_slice;
 mod delayed_resume_oracle;

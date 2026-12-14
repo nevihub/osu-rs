@@ -21,4 +21,12 @@
     <PackageReference Include="ppy.osu.Game.Rulesets.Osu" Version="[2026.1203.0]" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- GameplayWinKeyBlocker lives in the osu.Desktop exe assembly, which no NuGet package publishes, so the
+         win-key-blocker command compiles that one file verbatim from the pinned upstream source
+         (reference/upstream.lock: tag 2026.1203.0, the same version as ppy.osu.Game above). Its WindowsKey hook
+         is stubbed by WinKeyBlockerCommand.cs; only the blocking decision is exercised. -->
+    <Compile Include="..\..\reference\upstream\osu\osu.Desktop\Windows\GameplayWinKeyBlocker.cs" Link="GameplayWinKeyBlocker.cs" />
+  </ItemGroup>
+
 </Project>
