@@ -422,16 +422,44 @@ pub struct StableMenu {
     pub menu: Menu,
     /// Selection changes since the screen last took them (for the music preview).
     pub changes: Vec<osu_menu::Selection>,
+    /// `own_collections::own_version` as of the collection list this menu shows, captured before that
+    /// list was read: a change landing while it was read (stable's collections arriving, an edit,
+    /// Maintenance's bulk delete) then still mismatches and the next tick re-reads the list, exactly
+    /// as the lazer look's dropdown does (`LazerSelect::frame`).
+    collections_seen_version: u64,
 }
 
 impl StableMenu {
     pub fn new(lib: Arc<Library>) -> Self {
-        StableMenu { menu: Menu::new(lib), changes: Vec::new() }
+        let seen = crate::own_collections::own_version();
+        let menu = Menu::new_with_collections(Arc::clone(&lib), &crate::lazer_select::library_collections(&lib));
+        StableMenu { menu, changes: Vec::new(), collections_seen_version: seen }
     }
 
     /// Like [`StableMenu::new`] with the menu model built ahead of time (see `Menu::new_prepared`).
+    /// The prepared model may carry an older collection list (or only the library's own), so the
+    /// merged list is laid over it here, capturing the version before reading it, as in [`StableMenu::new`].
     pub fn new_prepared(lib: Arc<Library>, prepared: osu_menu::PreparedModel) -> Self {
-        StableMenu { menu: Menu::new_prepared(lib, prepared), changes: Vec::new() }
+        let mut list = StableMenu { menu: Menu::new_prepared(lib, prepared), changes: Vec::new(), collections_seen_version: 0 };
+        list.refresh_collections_now();
+        list
+    }
+
+    /// Re-reads the merged collection list (lazer's with stable's merged in and osu-rs's own over
+    /// them) and lays it over the menu, remembering the version captured before the read.
+    pub(crate) fn refresh_collections_now(&mut self) {
+        let seen = crate::own_collections::own_version();
+        let collections = self.collections();
+        self.menu.refresh_collections(&collections);
+        self.collections_seen_version = seen;
+    }
+
+    /// The merged collection list changed behind this menu (stable's read landed, a collection was
+    /// edited, Maintenance deleted files): re-read it, as the lazer look does.
+    fn refresh_collections_if_changed(&mut self) {
+        if crate::own_collections::own_version() != self.collections_seen_version {
+            self.refresh_collections_now();
+        }
     }
 
     /// Feeds a menu event. Enter on a difficulty asks for the loader; Esc with an empty search says how to quit.
@@ -439,6 +467,7 @@ impl StableMenu {
         if !flow.list_live() {
             return Build::Nothing;
         }
+        self.refresh_collections_if_changed();
         let actions = self.menu.handle(ev);
         self.take(flow, actions)
     }
@@ -448,13 +477,13 @@ impl StableMenu {
         if !flow.list_live() {
             return Build::Nothing;
         }
+        self.refresh_collections_if_changed();
         let actions = self.menu.update(dt);
         self.take(flow, actions)
     }
 
     pub(super) fn collections(&self) -> Vec<osu_library::Collection> {
-        crate::lazer_select::current_collections(self.menu.library()).into_iter()
-            .map(|c| osu_library::Collection { id: c.id, name: c.name, md5s: c.md5s }).collect()
+        crate::lazer_select::library_collections(self.menu.library())
     }
 
     fn map_md5(&self, d: DifficultyRef) -> Option<String> {
@@ -491,7 +520,7 @@ impl StableMenu {
                     use osu_lazer::song_select::{collections::CollectionChange, data::CollectionInfo};
                     let info = CollectionInfo { id: c.id, name: c.name, md5s: c.md5s };
                     match crate::own_collections::apply_change(CollectionChange::Toggled(info)) {
-                        Ok(()) => self.menu.refresh_collections(&self.collections()),
+                        Ok(()) => self.refresh_collections_now(),
                         Err(e) => flow.notice = Some(Notice::new(format!("Could not save the collection: {e}"))),
                     }
                 }

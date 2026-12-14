@@ -184,7 +184,7 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
     if added > 0
         && let Some(lib) = opened.take()
     {
-        let model = osu_menu::PreparedModel::new(&lib);
+        let model = crate::loader::prepared_model(&lib);
         library = Some((lib, model));
     }
     let others = files.iter().filter(|f| kind_of(f) == Kind::Other).count();

@@ -371,7 +371,15 @@ impl PreparedModel {
     /// model owns its copy), so a plain borrow is enough here; callers holding an `Arc<Library>` pass `&lib`
     /// and rely on deref coercion.
     pub fn new(lib: &Library) -> Self {
-        let mut m = Model::new(lib);
+        Self::new_with_collections(lib, lib.collections())
+    }
+
+    /// Like [`PreparedModel::new`] with the collection list the app merged (lazer's collections with
+    /// stable's merged in by name and the app's own creations, renames and deletions applied over them):
+    /// the grouping and its headers then show exactly that list, not only the library's own collections.
+    /// This crate reads no files for it; the app passes the list in.
+    pub fn new_with_collections(lib: &Library, collections: &[osu_library::Collection]) -> Self {
+        let mut m = Model::new_with(lib, collections);
         m.warm_orders();
         PreparedModel(m)
     }
@@ -420,12 +428,19 @@ impl Model {
     }
 
     pub fn new(lib: &Library) -> Self {
+        Self::new_with(lib, lib.collections())
+    }
+
+    /// Like [`Model::new`] with an explicit collection list (built by the app, see
+    /// [`PreparedModel::new_with_collections`]): set memberships and the collection headers come from
+    /// `collections`, so a merged list (for example stable's collections beside lazers) shows as it is.
+    pub fn new_with(lib: &Library, collections: &[osu_library::Collection]) -> Self {
         let mut sets = Vec::with_capacity(lib.sets().len());
         let mut text = String::with_capacity(lib.sets().len() * 64);
         let mut names = String::new();
         let mut diffs = Vec::new();
         let mut by_stars = Vec::new();
-        let md5_coll = Self::memberships(lib.collections());
+        let md5_coll = Self::memberships(collections);
         for s in lib.sets() {
             let mut coll = u32::MAX;
             let mut last_played: Option<i64> = None;
@@ -474,7 +489,7 @@ impl Model {
                 max_bpm,
             });
         }
-        Model { sets, diffs, text, names, by_stars, orders: Default::default(), coll_names: lib.collections().iter().map(|c| c.name.clone()).collect() }
+        Model { sets, diffs, text, names, by_stars, orders: Default::default(), coll_names: collections.iter().map(|c| c.name.clone()).collect() }
     }
 
     /// Puts a star rating that arrived after the model was built into difficulty `di` of `set`: the set's best, the

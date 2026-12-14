@@ -157,6 +157,15 @@ const START_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 type PreparedLibrary = (Arc<Library>, osu_menu::PreparedModel, Option<crate::lazer_select::PreparedSelect>);
 
+/// The stable-look menu's model of `lib`, with the merged collection list the lazer look shows
+/// (lazer's collections with stable's merged in by name, osu-rs's own over them): the stable look's
+/// Collections grouping then matches the lazer look's. Made on the thread that opens the library;
+/// a later external change (stable's read landing, an edit) still reaches the open menu through
+/// [`crate::screen_flow::StableMenu`]'s version watch, which re-reads the same list.
+pub(crate) fn prepared_model(lib: &Library) -> osu_menu::PreparedModel {
+    osu_menu::PreparedModel::new_with_collections(lib, &crate::lazer_select::library_collections(lib))
+}
+
 /// The background scan of the stable Songs folder: its progress handle and the library opened once it has found
 /// something new (opened on the scan thread, so the window thread only swaps it in).
 struct StableScan {
@@ -188,7 +197,7 @@ pub fn refresh_stable_in_background(args: &Args) {
                 if s.written {
                     match open_library(&args).map(Arc::new) {
                         Ok(lib) => {
-                            let model = osu_menu::PreparedModel::new(&lib);
+                            let model = prepared_model(&lib);
                             let prepared = prepared_select(&lib);
                             if let Some(scan) = SCAN.get() {
                                 *scan.fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model, prepared));
@@ -260,7 +269,7 @@ pub fn reopen_in_background(args: &Args) {
             REOPEN_AGAIN.store(false, Ordering::SeqCst);
             match open_library(&args).map(Arc::new) {
                 Ok(lib) => {
-                    let model = osu_menu::PreparedModel::new(&lib);
+                    let model = prepared_model(&lib);
                     let prepared = prepared_select(&lib);
                     *IMPORTED.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model, prepared));
                 }

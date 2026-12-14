@@ -112,6 +112,15 @@ pub fn collections_of(lib: &Library) -> Vec<osu_lazer::song_select::data::Collec
     lib.collections().iter().map(|c| osu_lazer::song_select::data::CollectionInfo { id: c.id.clone(), name: c.name.clone(), md5s: c.md5s.clone() }).collect()
 }
 
+/// [`current_collections`] in the library's own collection type, for the stable-look song select
+/// (`osu-menu` knows nothing of this app: the merged list is passed in, never read there).
+pub(crate) fn library_collections(lib: &Library) -> Vec<osu_library::Collection> {
+    current_collections(lib)
+        .into_iter()
+        .map(|c| osu_library::Collection { id: c.id, name: c.name, md5s: c.md5s })
+        .collect()
+}
+
 pub(crate) fn current_collections(lib: &Library) -> Vec<osu_lazer::song_select::data::CollectionInfo> {
     use crate::own_collections::{applied, load_own, load_deleted};
     // lazers collections with stable's merged in by name (the stable collections read at startup; empty until

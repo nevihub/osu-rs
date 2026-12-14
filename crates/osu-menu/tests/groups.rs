@@ -1,7 +1,7 @@
 //! Group headers, collections and play history on fake libraries.
 
-use osu_library::Library;
-use osu_menu::{Action, Event, GroupMode, Key, ListRow, Menu};
+use osu_library::{Collection, Library};
+use osu_menu::{Action, Event, GroupMode, Key, ListRow, Menu, PreparedModel};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -131,6 +131,35 @@ fn collections_group_and_not_in_collection() {
     let headers: Vec<String> = m.list_rows().into_iter().filter(|r| r.header).map(|r| r.title).collect();
     // The empty collection "Gone" has no header; sets with no collection come last.
     assert_eq!(headers, ["Practice", "Farm", "Not in collection"]);
+    assert_eq!(m.result_counts().0, 4);
+}
+
+/// The app passes its merged collection list in (lazer's with stable's merged in by name, its own
+/// creations, renames and deletions over them): the grouping shows that list, not the library's own
+/// collections - a stable-only collection appears, a lazer one that gained maps holds them, a deleted
+/// one is absent - and a later update of the list is reflected at once.
+#[test]
+fn a_merged_collection_list_passed_in_replaces_the_librarys_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    // The library's own list: "LazerColl" holds only c2, plus a collection the merged list deleted.
+    let index_colls = serde_json::json!([{"name": "LazerColl", "md5s": ["c2"]}, {"name": "DeletedColl", "md5s": ["a1"]}]);
+    let l = lib(tmp.path(), &sets(), index_colls);
+    let coll = |name: &str, md5s: &[&str]| Collection { id: format!("id-{name}"), name: name.to_string(), md5s: md5s.iter().map(|s| s.to_string()).collect() };
+    // The merged list: "LazerColl" gained b1 from stable's same-named collection, "StableOnly" is
+    // stable's alone, and "DeletedColl" is gone (deleted in the app's own file).
+    let merged = vec![coll("LazerColl", &["c2", "b1"]), coll("StableOnly", &["a1"])];
+    let mut m = Menu::new_prepared(Arc::clone(&l), PreparedModel::new_with_collections(&l, &merged));
+    m.set_group(GroupMode::Collections);
+    let headers = |m: &Menu| -> Vec<String> { m.list_rows().into_iter().filter(|r| r.header).map(|r| r.title).collect() };
+    // Charlie (c2) and Bravo (b1, gained from stable) sit in "LazerColl", Alpha (a1) in the
+    // stable-only collection, 9lives in none; the deleted collection has no header.
+    assert_eq!(headers(&m), ["LazerColl", "StableOnly", "Not in collection"]);
+    assert_eq!(m.result_counts().0, 4);
+
+    // A later update (a collection edited behind the open menu): "StableOnly" deleted, "Later"
+    // created holding 9lives. The grouping follows without rebuilding the menu.
+    m.refresh_collections(&[coll("LazerColl", &["c2", "b1"]), coll("Later", &["n1"])]);
+    assert_eq!(headers(&m), ["LazerColl", "Later", "Not in collection"]);
     assert_eq!(m.result_counts().0, 4);
 }
 

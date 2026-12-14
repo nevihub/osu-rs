@@ -444,3 +444,75 @@ fn listing_2000_stable_replays_cost() {
     );
     assert_eq!(loaded.records.len(), 2000);
 }
+
+/// A fake library (one set; the difficulties named by `md5s`, each backed by the reference map's bytes
+/// in the files root) with the index at `index_name` in `dir`.
+fn library_with(dir: &std::path::Path, index_name: &str, md5s: &[&str]) -> osu_library::Library {
+    let bytes = map_bytes();
+    for hash in ["aa", "bb"] {
+        let folder = dir.join("files").join(&hash[..1]).join(hash);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(hash), &bytes).unwrap();
+    }
+    let difficulties: Vec<_> = md5s
+        .iter()
+        .enumerate()
+        .map(|(i, md5)| {
+            serde_json::json!({"difficulty_name": format!("Diff{i}"), "md5": md5, "osu_sha256": if i == 0 { "aa" } else { "bb" },
+                "audio_file": "a.mp3", "background_file": "", "length_ms": 60000.0, "bpm": 120.0})
+        })
+        .collect();
+    let index = serde_json::json!({
+        "schema": 1, "files_root": dir.join("files"), "sets": [{
+            "title": "Title", "artist": "Artist", "creator": "Creator",
+            "files": {}, "difficulties": difficulties
+        }]
+    });
+    let path = dir.join(index_name);
+    std::fs::write(&path, index.to_string()).unwrap();
+    osu_library::Library::open_with_cache(Some(&path), &dir.join("songs"), None).unwrap()
+}
+
+/// The background Songs scan finds map B after the first listing: listing again against the library
+/// that has gained it lists B's play beside A's, and A's is not duplicated (the second listing
+/// replaces the first in the scores' and replays' stable slots).
+#[test]
+fn a_relist_against_a_library_that_gained_a_map_lists_its_stable_plays() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Data").join("r");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (md5_a, md5_b) = (uniq_md5(), uniq_md5());
+    let file_a = dir.join("a.osr");
+    let file_b = dir.join("b.osr");
+    std::fs::write(&file_a, stable_osr(&md5_a, DATE, 12_345)).unwrap();
+    std::fs::write(&file_b, stable_osr(&md5_b, DATE + 1000, 54_321)).unwrap();
+
+    clear_globals();
+    let lib1 = library_with(tmp.path(), "index-a.json", &[&md5_a]);
+    let first = osu_app::stable_scores::load_for_library(&dir, &lib1);
+    assert_eq!(first.records.len(), 1, "only the known map's play lists");
+    assert_eq!(first.unknown_map, 1, "B's play is refused as an unknown map");
+    osu_app::replays::register_stable(first.replays);
+    osu_app::scores::import_stable(first.records);
+    assert_eq!(osu_app::scores::records_for(&md5_a).len(), 1);
+    assert!(osu_app::scores::records_for(&md5_b).is_empty(), "B is not listed yet");
+
+    // The scan has found B: the library reopened with both difficulties, and the relist runs
+    // against it (the background worker calls this same pair on its thread).
+    let lib2 = library_with(tmp.path(), "index-ab.json", &[&md5_a, &md5_b]);
+    let second = osu_app::stable_scores::load_for_library(&dir, &lib2);
+    assert_eq!(second.records.len(), 2, "both plays list now");
+    assert_eq!(second.unknown_map, 0);
+    osu_app::replays::register_stable(second.replays);
+    osu_app::scores::import_stable(second.records);
+    let listed = osu_app::scores::records_for(&md5_a);
+    let count_a = listed.len();
+    let watched_a = listed.first().and_then(osu_app::replays::path_of);
+    let count_b = osu_app::scores::records_for(&md5_b).len();
+    clear_globals();
+
+    assert_eq!(count_a, 1, "A's play is listed once, not duplicated by the relist");
+    assert_eq!(count_b, 1, "B's play appears without a restart");
+    assert_eq!(watched_a, Some(file_a), "A's replay still watches its file in place");
+}

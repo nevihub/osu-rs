@@ -3,7 +3,9 @@
 //! Read once per run on a thread of its own, from `<stable install>\Data\r\*.osr` in place (read only; nothing there is
 //! written, moved or locked): the records are kept in memory only ([`crate::scores::import_stable`], a slot of its own so
 //! neither imported source replaces the other) and their replay paths are registered for "watch replay"
-//! ([`crate::replays::register_stable`]).
+//! ([`crate::replays::register_stable`]). When the background Songs scan swaps in a library that knows maps
+//! this listing refused as unknown, [`relist`] lists the folder again against the new library (the result
+//! replaces this one); the two listings never run at once.
 //!
 //! lazer: `LegacyScoreImporter.GetStableImportPaths` - the files of `Data\r` whose extension matches a handled extension
 //! case-insensitively (`ScoreImporter.HandledExtensions` is `.osr` only); it does not read stable's `scores.db`.
@@ -44,6 +46,7 @@ use osu_library::{DifficultyRef, Library, SetId};
 use osu_replay::{Osr, OsrError, OsrHeader};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// The names of one difficulty for a listed score: "Artist - Title [Difficulty]", the difficulty's name, the set id.
 pub type Names = (String, String, Option<u64>);
@@ -74,49 +77,110 @@ pub fn replay_dir_of(install: &Path) -> PathBuf {
     install.join("Data").join("r")
 }
 
-/// Starts reading stable's scores in the background. Test builds read nothing. `args` is the run's own, so the library
-/// whose difficulties count as known is the library the menu opens (a named `--index` included).
-pub fn start(args: &crate::args::Args) {
-    if crate::settings::built_for_tests() {
+/// Starts reading stable's scores in the background, against `lib` (the library the menu opened, reused
+/// as it is: no second open on this thread). Test builds and runs on a named index (`--index`: tests and
+/// fakes) read nothing. The run calls this once, after its library has opened; later library swaps call
+/// [`relist`] with the new library.
+pub fn start(lib: std::sync::Arc<Library>, named_index: bool) {
+    if crate::settings::built_for_tests() || named_index {
         return;
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let args = args.clone();
-        let _ = std::thread::Builder::new().name("stable-scores".into()).spawn(move || {
-            let Some(install) = crate::stable::install() else { return };
-            let dir = replay_dir_of(install);
-            if !dir.is_dir() {
-                return;
+    ONCE.call_once(|| kick(lib));
+}
+
+/// Lists stable's scores again against a library swapped in after the background Songs scan (or a
+/// dropped `.osz` import) found maps the first listing did not know, so plays on those maps appear
+/// without a restart. Off the window thread, and never two listings at once: while one runs, `lib`
+/// waits as the pending one (a newer swap replaces it) and the running worker lists it next, its
+/// result replacing the first through [`crate::scores::import_stable`] /
+/// [`crate::replays::register_stable`]. Test builds and named-index runs list nothing; tests call
+/// [`load_for_library`] with paths passed in, as they call [`load`].
+pub fn relist(lib: std::sync::Arc<Library>, named_index: bool) {
+    if crate::settings::built_for_tests() || named_index {
+        return;
+    }
+    kick(lib);
+}
+
+/// The one listing worker's state: whether it runs, and the newest library it has yet to list.
+struct Listing {
+    running: bool,
+    pending: Option<std::sync::Arc<Library>>,
+}
+
+static LISTING: Mutex<Listing> = Mutex::new(Listing { running: false, pending: None });
+
+/// Hands `lib` to the listing worker, starting it if none runs (see [`relist`]).
+fn kick(lib: std::sync::Arc<Library>) {
+    let spawn = {
+        let mut g = LISTING.lock().unwrap_or_else(|e| e.into_inner());
+        g.pending = Some(lib);
+        if g.running {
+            false
+        } else {
+            g.running = true;
+            true
+        }
+    };
+    if !spawn {
+        return;
+    }
+    if let Err(e) = std::thread::Builder::new().name("stable-scores".into()).spawn(worker) {
+        LISTING.lock().unwrap_or_else(|e| e.into_inner()).running = false;
+        crate::diag_warn!("osu-app: stable's scores cannot be listed, the listing thread could not start: {e}");
+    }
+}
+
+/// Lists pending libraries one after another until none is left (see [`kick`]).
+fn worker() {
+    loop {
+        let lib = {
+            let mut g = LISTING.lock().unwrap_or_else(|e| e.into_inner());
+            let lib = g.pending.take();
+            if lib.is_none() {
+                g.running = false;
             }
-            let lib = match crate::loader::open_library(&args) {
-                Ok(lib) => lib,
-                Err(e) => {
-                    crate::diag_warn!("osu-app: stable's scores cannot be listed, the library cannot be opened: {e}");
-                    return;
-                }
-            };
-            let names = names_by_md5(&lib);
-            let refs = refs_by_md5(&lib);
-            // The map bytes of a conversion, read only for maps a stable replay actually names, by the same route as
-            // the play loader (`Library::read_osu` of the difficulty with that MD5; the library is read-only here).
-            let osu_bytes_of = move |md5: &str| refs.get(&md5.to_ascii_lowercase()).and_then(|r| lib.read_osu(*r).ok());
-            let t = std::time::Instant::now();
-            let loaded = load(&dir, &names, &osu_bytes_of);
-            crate::say!(
-                "stable scores: {} osu!standard score(s), {} with a replay, {} unreadable, {} whose score could not be converted, {} for maps not in the library, {} of another ruleset, read in {:.0} ms",
-                loaded.records.len(),
-                loaded.replays.len(),
-                loaded.skipped,
-                loaded.conversion_failed,
-                loaded.unknown_map,
-                loaded.other_ruleset,
-                t.elapsed().as_secs_f64() * 1000.0
-            );
-            crate::replays::register_stable(loaded.replays);
-            crate::scores::import_stable(loaded.records);
-        });
-    });
+            lib
+        };
+        let Some(lib) = lib else { return };
+        list_and_publish(&lib);
+    }
+}
+
+/// One listing of stable's `Data\r` against `lib`, published through the scores' and replays' stable
+/// slots (each replacing the listing before it). No stable install or no `Data\r` lists nothing.
+fn list_and_publish(lib: &Library) {
+    let Some(install) = crate::stable::install() else { return };
+    let dir = replay_dir_of(install);
+    if !dir.is_dir() {
+        return;
+    }
+    let t = std::time::Instant::now();
+    let loaded = load_for_library(&dir, lib);
+    crate::say!(
+        "stable scores: {} osu!standard score(s), {} with a replay, {} unreadable, {} whose score could not be converted, {} for maps not in the library, {} of another ruleset, read in {:.0} ms",
+        loaded.records.len(),
+        loaded.replays.len(),
+        loaded.skipped,
+        loaded.conversion_failed,
+        loaded.unknown_map,
+        loaded.other_ruleset,
+        t.elapsed().as_secs_f64() * 1000.0
+    );
+    crate::replays::register_stable(loaded.replays);
+    crate::scores::import_stable(loaded.records);
+}
+
+/// Lists `r_dir` against the difficulties of `lib`: a replay counts as known only when its map is in
+/// this library, so a relist against a library that has since gained maps finds their plays too.
+/// The map bytes of a conversion are read only for maps a stable replay actually names, by the same
+/// route as the play loader (`Library::read_osu` of the difficulty with that MD5; read-only here).
+pub fn load_for_library(r_dir: &Path, lib: &Library) -> Loaded {
+    let names = names_by_md5(lib);
+    let refs = refs_by_md5(lib);
+    let osu_bytes_of = |md5: &str| refs.get(&md5.to_ascii_lowercase()).and_then(|r| lib.read_osu(*r).ok());
+    load(r_dir, &names, &osu_bytes_of)
 }
 
 /// Every difficulty of `lib` by its MD5 (lowercase): the names a listed stable score carries.

@@ -1359,6 +1359,9 @@ impl<'r, 's> MenuApp<'r, 's> {
     pub(crate) fn swap_library_prepared(&mut self, lib: Arc<Library>, model: osu_menu::PreparedModel, prepared: Option<crate::lazer_select::PreparedSelect>) {
         self.loader_osu = None;
         self.list.menu.replace_library_with(Arc::clone(&lib), model);
+        // The prepared model may carry only the library's own collections (or a list read before
+        // stable's landed): lay the merged list over it, as the lazer screen's swap re-reads its own.
+        self.list.refresh_collections_now();
         self.playlist.reset();
         self.preview.replace_library(Arc::clone(&lib));
         let reserved = self.images.slots_reserved;

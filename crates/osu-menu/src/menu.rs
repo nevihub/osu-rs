@@ -228,6 +228,15 @@ impl Menu {
         Self::new_with_model(lib, model)
     }
 
+    /// Like [`Menu::new`] with the collection list the app merged (lazer's collections with stable's
+    /// merged in by name and the app's own creations, renames and deletions applied over them): the
+    /// Collections grouping then shows exactly that list. Later changes arrive through
+    /// [`Menu::refresh_collections`]; this crate reads no files for either.
+    pub fn new_with_collections(lib: Arc<Library>, collections: &[osu_library::Collection]) -> Self {
+        let model = Model::new_with(&lib, collections);
+        Self::new_with_model(lib, model)
+    }
+
     /// Like [`Menu::new`] with the model built ahead of time (on the library thread at start-up, so the
     /// window thread does not pay for it before the first frame).
     pub fn new_prepared(lib: Arc<Library>, prepared: PreparedModel) -> Self {
@@ -1100,6 +1109,11 @@ impl Menu {
         let memberships = Model::memberships(collections);
         for (set, info) in self.lib.sets().iter().zip(&mut self.model.sets) {
             info.coll = set.difficulties.iter().filter_map(|d| memberships.get(d.md5.as_deref()?).copied()).min().unwrap_or(u32::MAX);
+        }
+        // An open manage picker lists the same collections: refresh it too (its typed name stays).
+        if let Some(picker) = &mut self.picker {
+            picker.collections = collections.to_vec();
+            picker.first = picker.first.min(picker.collections.len().saturating_sub(4));
         }
         if self.group == GroupMode::Collections {
             self.refilter(true);
