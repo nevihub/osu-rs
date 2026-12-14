@@ -51,6 +51,25 @@ namespace LazerOracle
             return () => waiting.Equals(frameStabilityState.GetValue(frameStability));
         }
 
+        /// <summary>Runs the cut-off catch-up of `ruleset`'s FrameStabilityContainer to its end: each UpdateSubTree goes on from the step
+        /// its own loop stopped at. True once `pending` is false.</summary>
+        internal static Func<bool> FinishReplayCatchUp(osu.Game.Rulesets.UI.DrawableRuleset ruleset, Func<bool> pending)
+        {
+            const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+
+            osu.Game.Rulesets.UI.FrameStabilityContainer? frameStability = null;
+            for (Type? t = ruleset.GetType(); t != null && frameStability == null; t = t.BaseType)
+                frameStability = t.GetField("frameStabilityContainer", any)?.GetValue(ruleset) as osu.Game.Rulesets.UI.FrameStabilityContainer;
+            if (frameStability == null)
+                throw new InvalidOperationException("FrameStabilityContainer not found: cannot finish a cut-off catch-up");
+            return () =>
+            {
+                for (int i = 0; i < 1000 && pending(); i++)
+                    frameStability.UpdateSubTree();
+                return !pending();
+            };
+        }
+
         public static void Run(string mapPath, string framesPath, string? modsArgument, string outPath, bool collectPp = false)
         {
             using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(framesPath));

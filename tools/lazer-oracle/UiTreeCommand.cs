@@ -642,6 +642,7 @@ namespace LazerOracle
             private Func<bool> ready = () => true;
             private Action? onStart;
             private Func<bool>? catchUpPending;
+            private Func<bool>? finishCatchUp;
             private Func<double?> gameplayTime = () => null;
             private Func<string?>? snapshotExtra;
 
@@ -955,6 +956,7 @@ namespace LazerOracle
                                     {
                                         var ruleset = (osu.Game.Rulesets.UI.DrawableRuleset)typeof(Player).GetProperty("DrawableRuleset", anyInstance)!.GetValue(player)!;
                                         catchUpPending = JudgeCommand.WatchReplayCatchUp(ruleset);
+                                        finishCatchUp = JudgeCommand.FinishReplayCatchUp(ruleset, catchUpPending);
                                     };
                                 snapshotExtra = () => UiPlayerProbe.Extra(player, changes) + playerCursorParticles(player, player.GameplayClockContainer);
                             }
@@ -2234,7 +2236,11 @@ namespace LazerOracle
                 if (Failure != null || startHostTime == null)
                     return;
 
-                if (catchUpPending?.Invoke() == true)
+                // lazer's FrameStabilityContainer stops a catch-up after 10 ms of wall time and finishes it on the next frame (a cold first
+                // judgement on Direct3D 11 takes longer). Calling its UpdateSubTree again goes on from the step it stopped at, as its own
+                // loop would have, so the snapshot shows the uncut frame-stable state with no extra update pass (the old spinner's metre
+                // draws RNG on every pass).
+                if (catchUpPending?.Invoke() == true && finishCatchUp?.Invoke() != true)
                 {
                     Failure = $"frame-stability catch-up cut off by lazer's 10 ms limit at {Clock.CurrentTime - startHostTime.Value} ms";
                     Host.Exit();
