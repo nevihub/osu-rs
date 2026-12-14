@@ -78,6 +78,7 @@ mod replay_timeline;
 mod resume_oracle;
 mod resume_overlay;
 mod results_sounds;
+mod profile_overlay;
 mod screen_scaling;
 mod scroll_drag;
 mod settings_effects;

@@ -49,6 +49,7 @@ pub mod number_format;
 pub mod popover;
 pub mod player_loader;
 pub mod playfield;
+pub mod profile_overlay;
 pub mod results;
 pub mod replay_analysis;
 pub mod replay_overlay;
