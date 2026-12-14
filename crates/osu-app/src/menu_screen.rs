@@ -1585,7 +1585,6 @@ impl<'r, 's> MenuApp<'r, 's> {
                     self.lazer_event(HostEvent::ModsChanged(mods));
                 }
             }
-            // the hold on `LocalScoreDeleteDialog`'s button completed
             HostEvent::DeleteSet(index) => {
                 let Some(set) = self.lib.sets().get(index as usize) else { return };
                 let text = match crate::maintenance::delete_import(set) {
@@ -1594,23 +1593,6 @@ impl<'r, 's> MenuApp<'r, 's> {
                         "Deleted beatmap set. You can restore it in Maintenance.".into()
                     }
                     Err(e) => format!("Could not delete the beatmap set: {e}"),
-                };
-                self.screens.notice = Some(crate::notice::Notice::new(text));
-            }
-            HostEvent::DeleteScore(id) => {
-                let text = match crate::scores::delete_score(&id.md5, id.date_ms) {
-                    Ok(true) => "Deleted the score".to_string(),
-                    Ok(false) => "That score is already gone".to_string(),
-                    Err(e) => format!("Could not delete the score: {e}"),
-                };
-                self.screens.notice = Some(crate::notice::Notice::new(text));
-            }
-            // the hold on `BeatmapClearScoresDialog`'s button completed (`BeatmapManager.ClearAllScores`)
-            HostEvent::ClearScores(md5) => {
-                let text = match crate::scores::clear_map(&md5) {
-                    Ok(0) => "No local scores on this difficulty".to_string(),
-                    Ok(n) => format!("Cleared {n} local score{}", if n == 1 { "" } else { "s" }),
-                    Err(e) => format!("Could not clear the scores: {e}"),
                 };
                 self.screens.notice = Some(crate::notice::Notice::new(text));
             }
@@ -1656,8 +1638,6 @@ impl<'r, 's> MenuApp<'r, 's> {
         match action {
             // lazer: `SelectAndRun(beatmap, OnStart)`: the same start as Enter
             OptionsAction::Play => self.lazer_event(HostEvent::Screen(ScreenEvent::Play(sel.0, sel.1, false))),
-            // `Clear all local scores` is asked by the host's dialog overlay (`HostEvent::ClearScores` when confirmed)
-            OptionsAction::ClearScores => {}
             // not offered by this client: the popover shows them disabled, so no click reaches here
             other => crate::diag_warn!("options popover: {other:?} has no action here"),
         }

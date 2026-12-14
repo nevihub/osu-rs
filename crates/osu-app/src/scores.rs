@@ -381,59 +381,6 @@ impl ScoreStore {
         Ok(())
     }
 
-    /// lazer: `BeatmapManager.ClearAllScores` (`ScoreManager.Delete(beatmap)`): every play of one difficulty goes, passed or not. The file is
-    /// written again without them (a temp file, then a rename), so a failure leaves the old file whole. Returns how many plays went.
-    pub fn clear_map(&mut self, md5: &str) -> Result<usize, String> {
-        let md5 = md5.to_ascii_lowercase();
-        // as `delete` hides an imported play of the player's lazer (read-only, this session only): clearing a
-        // difficulty leaves nothing of it listed, imported plays included. The imported plays are hidden only
-        // after the file write succeeded: a failed write leaves them (and the saved plays) listed as before.
-        let imported_removed = self.imported.iter().filter(|r| r.md5.eq_ignore_ascii_case(&md5)).count() + self.stable_imported.iter().filter(|r| r.md5.eq_ignore_ascii_case(&md5)).count();
-        let kept: Vec<&ScoreRecord> = self.records.iter().filter(|r| r.md5 != md5).collect();
-        let removed = self.records.len() - kept.len();
-        if removed == 0 {
-            self.imported.retain(|r| !r.md5.eq_ignore_ascii_case(&md5));
-            self.stable_imported.retain(|r| !r.md5.eq_ignore_ascii_case(&md5));
-            return Ok(imported_removed);
-        }
-        if let Some(path) = &self.path {
-            let mut text = String::new();
-            for r in &kept {
-                text.push_str(&r.to_line());
-                text.push('\n');
-            }
-            let tmp = path.with_extension("log.tmp");
-            std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-            if let Err(e) = std::fs::rename(&tmp, path) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(format!("cannot replace {}: {e}", path.display()));
-            }
-        }
-        self.imported.retain(|r| !r.md5.eq_ignore_ascii_case(&md5));
-        self.stable_imported.retain(|r| !r.md5.eq_ignore_ascii_case(&md5));
-        self.records.retain(|r| r.md5 != md5);
-        Ok(removed + imported_removed)
-    }
-
-    /// Maintenance's "Delete ALL scores": every play osu-rs saved goes from memory and from the file (written
-    /// again empty, through a temp file, so a failure leaves the old file whole). The imported lazer and stable plays are
-    /// read-only copies held for this session only: they stay listed, exactly as lazer's library data survives
-    /// (unlike `clear_map`, which hides one difficulty's imported plays so its list is empty). Returns how many
-    /// saved plays went.
-    pub fn clear_all(&mut self) -> Result<usize, String> {
-        let removed = self.records.len();
-        if removed == 0 {
-            return Ok(0);
-        }
-        if let Some(path) = &self.path {
-            let tmp = path.with_extension("log.tmp");
-            std::fs::write(&tmp, "").map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-            std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
-        }
-        self.records.clear();
-        Ok(removed)
-    }
-
     /// Each difficulty's top rank, by lazer's rule (`BeatmapCarousel.GetBeatmapInfoGuidToTopRankMapping`): the
     /// highest score's rank wins (ties: the earlier play), fails included, imported lazer plays included.
     /// Keys are the difficulties' MD5s (lowercase).
@@ -445,39 +392,6 @@ impl ScoreStore {
             out.entry(r.md5.to_ascii_lowercase()).or_insert_with(|| r.rank.clone());
         }
         out
-    }
-
-    /// lazer: `ScoreManager.Delete(score)` from the leaderboard's context menu: the play of this difficulty made at `date_ms` goes. A
-    /// play of the player's lazer (`imported`, read-only) is hidden for this session only. The file is written again without the play (a
-    /// temp file, then a rename). Returns whether a play went.
-    pub fn delete(&mut self, md5: &str, date_ms: i64) -> Result<bool, String> {
-        let md5 = md5.to_ascii_lowercase();
-        let hit = |r: &ScoreRecord| r.md5 == md5 && r.date_ms == date_ms;
-        let hid_imported = self.imported.iter().any(&hit) || self.stable_imported.iter().any(&hit);
-        if !self.records.iter().any(hit) {
-            self.imported.retain(|r| !hit(r));
-            self.stable_imported.retain(|r| !hit(r));
-            return Ok(hid_imported);
-        }
-        // the file first: only after the write succeeded is the play hidden in memory (imported one included),
-        // so a failed write leaves everything listed as before
-        if let Some(path) = &self.path {
-            let mut text = String::new();
-            for r in self.records.iter().filter(|r| !hit(r)) {
-                text.push_str(&r.to_line());
-                text.push('\n');
-            }
-            let tmp = path.with_extension("log.tmp");
-            std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-            if let Err(e) = std::fs::rename(&tmp, path) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(format!("cannot replace {}: {e}", path.display()));
-            }
-        }
-        self.imported.retain(|r| !hit(r));
-        self.stable_imported.retain(|r| !hit(r));
-        self.records.retain(|r| !hit(r));
-        Ok(true)
     }
 
     /// The plays of one difficulty, best first. `passed_only` leaves out fails (what stable lists).
@@ -571,35 +485,6 @@ pub fn import_stable(records: Vec<ScoreRecord>) {
         g.stable_imported = records;
         VERSION.fetch_add(1, Ordering::Release);
     }
-}
-
-/// Removes every saved play of a difficulty (the Options popover's "Clear all local scores"). Returns how many went.
-pub fn clear_map(md5: &str) -> Result<usize, String> {
-    let mut g = store().lock().map_err(|_| "score store is poisoned".to_string())?;
-    let r = g.clear_map(md5);
-    if r.is_ok() {
-        VERSION.fetch_add(1, Ordering::Release);
-    }
-    r
-}
-
-/// Maintenance's "Delete ALL scores": removes every play osu-rs saved (the imported lazer plays stay listed).
-/// Returns how many saved plays went.
-pub fn delete_all_saved() -> Result<usize, String> {
-    let mut g = store().lock().map_err(|_| "score store is poisoned".to_string())?;
-    let r = g.clear_all();
-    VERSION.fetch_add(1, Ordering::Release);
-    r
-}
-
-/// Removes one play (the leaderboard menu's "Delete", after its hold-to-confirm dialog). Returns whether a play went.
-pub fn delete_score(md5: &str, date_ms: i64) -> Result<bool, String> {
-    let mut g = store().lock().map_err(|_| "score store is poisoned".to_string())?;
-    let r = g.delete(md5, date_ms);
-    if r.is_ok() {
-        VERSION.fetch_add(1, Ordering::Release);
-    }
-    r
 }
 
 /// The best passed score of a difficulty so far.
@@ -705,38 +590,8 @@ pub(crate) mod tests {
         (dir, p)
     }
 
-    /// The Options popover's "Clear all local scores": every play of one difficulty goes from memory and from the file, the rest stays.
-    #[test]
-    fn clearing_a_difficulty_removes_its_plays_from_the_file() {
-        let (_dir, p) = temp_path("clear.log");
-        let mut store = ScoreStore::open(Some(p.clone()));
-        store.add(sample("aaaa", 100, 1, true)).unwrap();
-        store.add(sample("bbbb", 200, 2, true)).unwrap();
-        store.add(sample("aaaa", 50, 3, false)).unwrap();
-        assert_eq!(store.clear_map("AAAA"), Ok(2));
-        assert_eq!(store.len(), 1);
-        assert_eq!(store.clear_map("aaaa"), Ok(0));
-        let again = ScoreStore::open(Some(p));
-        assert_eq!(again.len(), 1);
-        assert_eq!(again.best("bbbb").map(|r| r.score), Some(200));
-    }
-
-    /// "Clear all local scores" also hides the imported lazer plays of the difficulty (as `delete` hides one), so the
-    /// list is empty afterwards; other difficulties keep theirs.
-    #[test]
-    fn clearing_a_difficulty_hides_its_imported_lazer_plays() {
-        let mut store = ScoreStore::default();
-        store.add(sample("aaaa", 100, 1, true)).unwrap();
-        store.imported = vec![sample("aaaa", 900, 2, true), sample("bbbb", 800, 3, true)];
-        assert_eq!(store.for_map("aaaa", true).len(), 2);
-        assert_eq!(store.clear_map("aaaa"), Ok(2), "the saved play and the imported one went");
-        assert!(store.for_map("aaaa", true).is_empty(), "nothing of the difficulty is listed any more");
-        assert_eq!(store.for_map("bbbb", true).len(), 1, "the other difficulty keeps its imported play");
-        assert_eq!(store.clear_map("aaaa"), Ok(0));
-    }
-
     /// The stable-imported plays list with the saved and lazer-imported ones, a play held by more than one source listed
-    /// once (the saved copy, then the lazer one, wins), and clearing or deleting hides the stable copies too.
+    /// once (the saved copy, then the lazer one, wins),.
     #[test]
     fn stable_imported_plays_are_listed_with_the_others_and_once() {
         let mut stable_dup = sample("aaaa", 900, 2, true);
@@ -754,65 +609,7 @@ pub(crate) mod tests {
         assert_eq!(listed.len(), 1, "the saved copy of the same play is listed once too");
         assert_eq!(listed[0].great, 999, "the saved copy wins");
 
-        assert_eq!(s.clear_map("bbbb"), Ok(1), "clearing hides the stable play of the difficulty");
-        assert!(s.for_map("bbbb", true).is_empty());
-        assert_eq!(s.delete("aaaa", 2), Ok(true));
-        assert!(s.for_map("aaaa", true).is_empty(), "deleting hides every copy of the play");
     }
-
-    /// A failed write (the temp file's path is a folder here) changes nothing in memory: the saved plays stay
-    /// and the imported lazer plays are not hidden early — `delete` and `clear_map` hide them only after the
-    /// file write succeeded. The old file is whole either way.
-    #[test]
-    fn a_failed_delete_and_clear_write_keep_saved_and_imported_plays() {
-        let (_dir, p) = temp_path("failed-write.log");
-        let mut store = ScoreStore::open(Some(p.clone()));
-        store.add(sample("aaaa", 100, 1, true)).unwrap();
-        store.add(sample("bbbb", 200, 2, true)).unwrap();
-        // the imported plays are of other dates than the saved ones, so they list beside them: duplicates are
-        // keyed on (difficulty MD5, date), and a copy of the same date would list once (the saved one).
-        store.imported = vec![sample("aaaa", 900, 11, true), sample("bbbb", 800, 12, true)];
-        std::fs::create_dir_all(p.with_extension("log.tmp")).unwrap();
-
-        assert!(store.delete("aaaa", 1).is_err());
-        assert_eq!(store.len(), 2, "the saved plays stay");
-        assert_eq!(store.for_map("aaaa", true).len(), 2, "the imported play is not hidden either");
-        assert!(store.clear_map("bbbb").is_err());
-        assert_eq!(store.len(), 2);
-        assert_eq!(store.for_map("bbbb", true).len(), 2, "clearing the difficulty hides nothing after a failed write");
-        let again = ScoreStore::open(Some(p.clone()));
-        assert_eq!(again.len(), 2, "the file is whole");
-
-        std::fs::remove_dir(p.with_extension("log.tmp")).unwrap();
-        assert_eq!(store.delete("aaaa", 1), Ok(true));
-        assert_eq!(store.for_map("aaaa", true).len(), 1, "after a successful write the saved play is gone, the imported play of another date stays");
-        assert_eq!(store.for_map("aaaa", true)[0].score, 900);
-        assert_eq!(store.clear_map("bbbb"), Ok(2));
-        assert!(store.for_map("bbbb", true).is_empty());
-    }
-
-    /// Maintenance's "Delete ALL scores": every saved play goes (memory and file), but the imported lazer plays
-    /// stay listed (they are lazer's, read-only here): the opposite of `clear_map`'s imported hiding.
-    #[test]
-    fn deleting_all_scores_removes_only_the_saved_plays() {
-        let (_dir, p) = temp_path("clear-all.log");
-        let mut store = ScoreStore::open(Some(p.clone()));
-        store.add(sample("aaaa", 100, 1, true)).unwrap();
-        store.add(sample("bbbb", 200, 2, true)).unwrap();
-        store.imported = vec![sample("aaaa", 900, 3, true), sample("cccc", 800, 4, true)];
-        assert_eq!(store.clear_all(), Ok(2));
-        assert!(store.records.is_empty(), "the saved plays went");
-        assert_eq!(store.len(), 0);
-        assert_eq!(store.clear_all(), Ok(0), "a second delete finds nothing saved");
-        // the imported lazer plays survive, listed as before
-        assert_eq!(store.for_map("aaaa", true).len(), 1);
-        assert_eq!(store.for_map("aaaa", true)[0].score, 900);
-        assert_eq!(store.for_map("cccc", true).len(), 1);
-        let again = ScoreStore::open(Some(p));
-        assert_eq!(again.len(), 0, "the file holds no saved play any more");
-        assert_eq!(again.skipped, 0);
-    }
-
     /// lazer: `GetBeatmapInfoGuidToTopRankMapping`: by total score (then date), the first play of each difficulty
     /// gives its rank - a lower score's better rank does not win, fails count, imported plays count.
     #[test]
@@ -835,19 +632,6 @@ pub(crate) mod tests {
         assert_eq!(ranks.get("bbbb").map(String::as_str), Some("F"));
         assert_eq!(ranks.get("cccc").map(String::as_str), Some("XH"), "imported plays count");
         assert!(!ranks.contains_key("dddd"));
-    }
-
-    #[test]
-    fn deleting_one_play_leaves_the_others_and_the_file() {
-        let (_d, p) = temp_path("scores-v1.log");
-        let mut s = ScoreStore::open(Some(p.clone()));
-        s.add(sample("aaaa", 900_000, 1_000, true)).unwrap();
-        s.add(sample("aaaa", 800_000, 2_000, true)).unwrap();
-        assert_eq!(s.delete("aaaa", 1_000), Ok(true));
-        assert_eq!(s.delete("aaaa", 1_000), Ok(false));
-        let again = ScoreStore::open(Some(p));
-        assert_eq!(again.len(), 1);
-        assert_eq!(again.for_map("aaaa", false)[0].date_ms, 2_000);
     }
 
     #[test]

@@ -189,7 +189,7 @@ fn a_left_click_on_a_sorted_row_names_that_score_and_watch_replay_follows_the_re
     for score in &mut list {
         score.id.md5 = "revision-b".into();
     }
-    h.set_ranked_scores(Some("revision-b".into()), &list);
+    h.set_scores(&list);
     let events = click(&mut h, &mut t, item, MouseButton::Left);
     assert!(events.iter().any(|event| matches!(event,
         HostEvent::Details(DetailsEvent::ScoreMenu(ScoreMenuAction::WatchReplay, score))

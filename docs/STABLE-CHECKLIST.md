@@ -184,7 +184,7 @@ Not fixed, measured: Star Rating numbers (lazer's 1.69, 5.21; stable 1.77, 5.30)
 |---|---:|---:|
 | 14 Group | 24.65 → 14.56 | 95.13 → 38.11 |
 | 15 Sort | 33.64 → 15.73 | 60.19 → 13.05 |
-| 16 Beatmap Options | 95.74 → 5.42 | 90.52 → 9.35 |
+| 16 Beatmap Options | 95.74 → 8.44 | 90.52 → 18.89 |
 | 17 Search wave | 26.42 → 13.70 | 43.66 → 14.22 |
 | 18 Artist | 38.82 → 11.41 | 84.56 → 7.60 |
 | 19 Difficulty | 37.41 → 12.19 | 80.44 → 9.56 |
@@ -192,7 +192,7 @@ Not fixed, measured: Star Rating numbers (lazer's 1.69, 5.21; stable 1.77, 5.30)
 | 21 Title | 20.79 → 13.53 | 33.21 → 12.83 |
 | 31 Wave Island at rest | 21.41 → 13.89 | 34.44 → 13.33 |
 
-Group omits Favourites, My Maps and Ranked Status. By Mode has only osu!standard. The library excludes all five taiko files in Thaehan’s Yuujou, so the T header reads 4 instead of 9. Difficulty buckets also use lazer ratings. Capture 31 supplies a local D for Wave Island Easy in memory. The six F3 actions are Manage Collections, Reset practice options, Clear search, Clear local scores, Mods and Cancel. Map deletion, marking a map played and the editor are unavailable. The collection picker supports creating a collection and changing difficulty membership. The picker and score confirmation have no reference captures.
+Group omits Favourites, My Maps and Ranked Status. By Mode has only osu!standard. The library excludes all five taiko files in Thaehan’s Yuujou, so the T header reads 4 instead of 9. Difficulty buckets also use lazer ratings. Capture 31 supplies a local D for Wave Island Easy in memory. The six F3 slots are Manage Collections, Reset practice options, Clear search, Clear local scores (greyed out and inert: players cannot clear scores, user decision 2026-12-14), Mods and Cancel. Capture 16 now measures 8.44 full frame and 18.89 feature (was 5.42 and 9.35): the greyed Clear local scores slot keeps stable's six-button layout; the rest is its grey where stable shows purple. Map deletion, marking a map played and the editor are unavailable. The collection picker supports creating a collection and changing difficulty membership. The collection picker has no reference capture.
 
 Closed rows are 108 px apart. The expanded rows use a 130.4 px pitch. The settled selection rests around y435. The older list means for 01, 02-b and 03 changed from 65.4, 15.9 and 11.2 to 55.5, 11.8 and 11.2. The selected panel in hovered 03 spans y456–574 in both images. Capture 01 remains about one row off. Further comparisons need 1280×720 and 1920×1200 captures, a Hard Rock/Hidden play start and the Auto overlay.
 

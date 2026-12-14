@@ -495,15 +495,6 @@ impl StableMenu {
                         Err(e) => flow.notice = Some(Notice::new(format!("Could not save the collection: {e}"))),
                     }
                 }
-                Action::ClearScores(d) => {
-                    let text = match self.map_md5(d).as_deref().map(crate::scores::clear_map) {
-                        None => "Could not read the beatmap".to_owned(),
-                        Some(Ok(0)) => "No local scores on this difficulty".to_owned(),
-                        Some(Ok(n)) => format!("Cleared {n} local score{}", if n == 1 { "" } else { "s" }),
-                        Some(Err(e)) => format!("Could not clear the scores: {e}"),
-                    };
-                    flow.notice = Some(Notice::new(text));
-                }
                 Action::SelectionChanged(sel) => self.changes.push(sel),
             }
         }

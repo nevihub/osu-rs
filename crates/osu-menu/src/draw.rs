@@ -278,7 +278,7 @@ impl Menu {
         draw_bottom(&mut p, &g, &opts, mouse, focus);
         draw_dropdowns(&mut p, &g, dropdown, sort, group, mouse);
         if let Some(items) = items {
-            draw_bm_menu(&mut p, &g, mouse, info.as_ref(), &items, self.confirm_clear.is_some(), self.picker.as_ref());
+            draw_bm_menu(&mut p, &g, mouse, info.as_ref(), &items, self.picker.as_ref());
         }
         if overlay_t > 0.001 {
             let og = g.for_overlay();
@@ -599,11 +599,11 @@ fn draw_dropdowns(p: &mut Painter, g: &Geo, dd: Option<Dropdown>, sort: SortMode
 }
 
 // 16-options-window. Use the player's three-piece button art, including its transparent border.
-fn draw_bm_menu(p: &mut Painter, g: &Geo, mouse: Option<[f32; 2]>, info: Option<&Info<'_>>, items: &[BmItem], confirm: bool, picker: Option<&crate::menu::CollectionPicker>) {
+fn draw_bm_menu(p: &mut Painter, g: &Geo, mouse: Option<[f32; 2]>, info: Option<&Info<'_>>, items: &[BmItem], picker: Option<&crate::menu::CollectionPicker>) {
     let s = g.s;
     p.rect(0.0, 0.0, g.w, g.h, alpha(BLACK, 0.95));
     let title = info.map_or_else(|| "No map selected".to_owned(), |i| format!("{} - {}", i.1, i.0));
-    let prompt = if picker.is_some() { "Click to add or remove this difficulty. Scroll for more, or type a new name and press Enter." } else if confirm { "Clear all local scores for this difficulty? This cannot be undone." } else { "What do you want to do with this beatmap?" };
+    let prompt = if picker.is_some() { "Click to add or remove this difficulty. Scroll for more, or type a new name and press Enter." } else { "What do you want to do with this beatmap?" };
     p.st(12.0 * s, 46.0 * s, 33, WHITE, Align::Left, Weight::Light, &title, g.w - 24.0 * s);
     p.st(12.0 * s, 101.0 * s, 33, WHITE, Align::Left, Weight::Light, prompt, g.w - 24.0 * s);
     for (i, item) in items.iter().enumerate() {
@@ -630,11 +630,10 @@ fn draw_bm_menu(p: &mut Painter, g: &Geo, mouse: Option<[f32; 2]>, info: Option<
             BmItem::OpenMods => ("Mods (F1)", rgb8(235, 49, 0)),
             BmItem::ResetPractice => ("Reset practice options", rgb8(235, 49, 0)),
             BmItem::ClearSearch => ("Clear search", rgb8(188, 105, 197)),
-            BmItem::ClearScores => ("Clear local scores", rgb8(188, 105, 197)),
-            BmItem::ConfirmClear => ("Yes, clear local scores", rgb8(235, 49, 0)),
+            BmItem::ClearScoresDisabled => ("Clear local scores", rgb8(70, 70, 70)),
             BmItem::Cancel => ("Cancel", rgb8(108, 108, 108)),
         };
-        let col = if hot { mix(col, WHITE, 0.2) } else { col };
+        let col = if hot && !matches!(item, BmItem::ClearScoresDisabled) { mix(col, WHITE, 0.2) } else { col };
         let y = r.y - 5.5 * s;
         let h = 90.0 * s;
         let cap = 20.0 * s;

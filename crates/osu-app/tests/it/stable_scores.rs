@@ -249,7 +249,7 @@ fn a_stable_copy_of_a_lazer_or_saved_play_is_listed_once() {
     osu_app::scores::record(saved_rec).unwrap();
     let after_save = osu_app::scores::records_for(&md5);
 
-    osu_app::scores::delete_score(&md5, DATE).unwrap();
+    // players cannot delete scores (user decision 2026-12-14): clearing the imports leaves the saved copy
     clear_globals();
     let after_cleanup = osu_app::scores::records_for(&md5);
 
@@ -257,7 +257,8 @@ fn a_stable_copy_of_a_lazer_or_saved_play_is_listed_once() {
     assert_eq!(after_imports[0].great, 111, "the lazer copy is kept over the stable one");
     assert_eq!(after_save.len(), 1, "the saved copy of the same play lists once too");
     assert_eq!(after_save[0].great, 222, "the saved copy is kept");
-    assert!(after_cleanup.is_empty(), "cleanup left nothing behind");
+    assert_eq!(after_cleanup.len(), 1, "with the imports cleared only the saved copy is listed");
+    assert_eq!(after_cleanup[0].great, 222);
 }
 
 /// Importing one source never replaces the other, in either order.

@@ -85,12 +85,8 @@ pub enum HostEvent {
     PresetsChanged(Vec<crate::mod_select::presets::ModPreset>),
     /// an item of a local score's context menu was chosen
     Details(super::details::DetailsEvent),
-    /// the hold on `LocalScoreDeleteDialog`'s button completed: delete this score (`ScoreManager.Delete`)
-    DeleteScore(super::details::ScoreId),
     /// A completed hold for this set, in the same library in which the dialog opened.
     DeleteSet(u32),
-    /// the hold on `BeatmapClearScoresDialog`'s button completed: clear the selected difficulty's local scores (`BeatmapManager.ClearAllScores`)
-    ClearScores(Rc<str>),
     /// the song select collection filter changed (`OsuSetting.SongSelectCollectionFilter`: collection GUID, or `""` for "All beatmaps")
     CollectionFilterChanged(String),
     /// the song select star difficulty bounds changed (`OsuSetting.DisplayStarsMinimum` / `DisplayStarsMaximum`)
@@ -258,7 +254,6 @@ pub struct SongSelectHost {
     dialog_pending: crate::report::Pending,
     dialog_fixups: crate::results::accuracy::Fixups,
     dialog_events: Rc<RefCell<Vec<HostEvent>>>,
-    ranking: Option<((u32, u16), Rc<str>)>,
     trash: Option<Texture>,
 }
 
@@ -340,25 +335,8 @@ impl SongSelectHost {
             dialog_pending: Default::default(),
             dialog_fixups: Default::default(),
             dialog_events: Rc::default(),
-            ranking: None,
             trash,
         }
-    }
-
-    /// lazer: BeatmapLeaderboardScore context menu `Delete`: `dialogOverlay.Push(new LocalScoreDeleteDialog(score))`.
-    fn ask_delete_score(&mut self, score: super::details::LeaderboardScore) {
-        // lazer: ScoreRank's `Description` attribute (the text `{score.Rank}` shows in the dialog's body)
-        let rank = match score.rank.as_str() {
-            "XH" => "SS+",
-            "X" => "SS",
-            "SH" => "S+",
-            other => other,
-        };
-        let accuracy = format!("{:.2}%", score.accuracy * 100.0);
-        let events = self.dialog_events.clone();
-        let id = score.id;
-        let content = crate::dialog::local_score_delete_content(self.trash.clone(), &score.name, &accuracy, rank, Box::new(move |_, _| events.borrow_mut().push(HostEvent::DeleteScore(id.clone()))));
-        self.push_dialog(content);
     }
 
     // lazer: SongSelect.Delete and BeatmapDeleteDialog. The panel under the mouse need
@@ -375,23 +353,6 @@ impl SongSelectHost {
             }
         });
         self.push_dialog(crate::dialog::deletion_dialog_content("BeatmapDeleteDialog", self.trash.clone(), &title, confirm, None));
-    }
-
-    /// lazer: the Options popover's `Clear all local scores`: `dialogOverlay.Push(new BeatmapClearScoresDialog(beatmap, ...))`.
-    fn ask_clear_scores(&mut self) {
-        let Some(md5) = self.ranking_md5() else { return };
-        let title = self
-            .screen
-            .selected
-            .and_then(|(s, d)| {
-                let set = self.screen.model.sets.get(s as usize)?;
-                let diff = set.difficulties.get(d as usize)?;
-                Some(crate::dialog::beatmap_display_title(&set.artist, &set.title, &set.creator, &diff.name))
-            })
-            .unwrap_or_default();
-        let events = self.dialog_events.clone();
-        let content = crate::dialog::beatmap_clear_scores_content(self.trash.clone(), &title, Box::new(move |_, _| events.borrow_mut().push(HostEvent::ClearScores(md5.clone()))));
-        self.push_dialog(content);
     }
 
     /// lazer: `DrawableCollectionListItem.DeleteButton.Action` with beatmaps in the collection:
@@ -616,18 +577,7 @@ impl SongSelectHost {
 
     /// The saved plays of the selected difficulty for the details area's ranking.
     pub fn set_scores(&mut self, scores: &[super::details::LeaderboardScore]) {
-        self.set_ranked_scores(None, scores);
-    }
-
-    /// Replaces the ranking and records the map revision its rows came from.
-    pub fn set_ranked_scores(&mut self, md5: Option<Rc<str>>, scores: &[super::details::LeaderboardScore]) {
-        self.ranking = self.screen.selected.zip(md5);
         self.screen.details.set_scores(&mut self.tree, &mut self.input, scores);
-    }
-
-    fn ranking_md5(&self) -> Option<Rc<str>> {
-        let (selection, md5) = self.ranking.as_ref()?;
-        (self.screen.selected == Some(*selection)).then(|| md5.clone())
     }
 
     // ---- input ----
@@ -1058,7 +1008,6 @@ impl SongSelectHost {
             match e {
                 // lazer: ISongSelect.AddToSearch -> FilterControl.AddToSearch
                 super::details::DetailsEvent::AddToSearch(q) => self.screen.filter.add_to_search(&mut self.tree, &q),
-                super::details::DetailsEvent::ScoreMenu(super::details::ScoreMenuAction::Delete, score) => self.ask_delete_score(score),
                 e => out.push(HostEvent::Details(e)),
             }
         }
@@ -1131,7 +1080,6 @@ impl SongSelectHost {
         }
         for action in clicked {
             match action {
-                OptionsAction::ClearScores => self.ask_clear_scores(),
                 OptionsAction::Delete => {
                     if let Some((index, _)) = self.screen.selected {
                         self.ask_delete_set(index);
@@ -1302,53 +1250,6 @@ mod transition_tests {
             assert_eq!(errors, 1, "nothing to pick (shift {shift})");
             assert!(host.footer.random_flash_alpha(&host.tree) > 0.5, "the key flashes the button (shift {shift})");
         }
-    }
-
-    #[test]
-    fn clear_scores_confirms_the_ranking_revision_visible_when_the_dialog_opened() {
-        let mut host = SongSelectHost::new(FontStore::new(100.0), Path::new(""), [1366.0, 768.0], Vec::new());
-        host.screen.selected = Some((0, 0));
-        host.set_ranked_scores(Some("revision-a".into()), &[]);
-        host.ask_clear_scores();
-        host.frame(100.0);
-        host.frame(500.0);
-        let dialog = host.dialogs.current_dialog().unwrap();
-        let quad = host.tree.screen_space_draw_quad(dialog.buttons()[0].node());
-
-        // The same selection can reload while the existing confirmation is open.
-        host.set_ranked_scores(Some("revision-b".into()), &[]);
-        host.mouse_move((quad.tl.x + quad.br.x) / 2.0, (quad.tl.y + quad.br.y) / 2.0);
-        host.mouse_button(MouseButton::Left, true);
-        let mut events = host.frame(510.0);
-        events.extend(host.frame(2000.0));
-        assert!(events.iter().any(|event| matches!(event, HostEvent::ClearScores(md5) if &**md5 == "revision-a")));
-    }
-
-    #[test]
-    fn deleting_a_score_uses_the_row_revision_after_the_ranking_reloads() {
-        use super::super::details::{LeaderboardScore, ScoreId};
-        let mut host = SongSelectHost::new(FontStore::new(100.0), Path::new(""), [1366.0, 768.0], Vec::new());
-        host.screen.selected = Some((0, 0));
-        let id = ScoreId { md5: "revision-a".into(), date_ms: 42 };
-        let score = LeaderboardScore {
-            id: id.clone(), rank: "X".into(), name: "Player".into(), score: 1_000_000,
-            combo: 1, accuracy: 1.0, mods: String::new(), misses: 0, has_replay: false,
-        };
-        // The context menu still holds revision A's row when the confirmation opens.
-        let mut edited = score.clone();
-        edited.id.md5 = "revision-b".into();
-        host.set_ranked_scores(Some(edited.id.md5.clone()), &[edited]);
-        host.ask_delete_score(score);
-        host.frame(100.0);
-        host.frame(500.0);
-        let dialog = host.dialogs.current_dialog().unwrap();
-        let quad = host.tree.screen_space_draw_quad(dialog.buttons()[0].node());
-
-        host.mouse_move((quad.tl.x + quad.br.x) / 2.0, (quad.tl.y + quad.br.y) / 2.0);
-        host.mouse_button(MouseButton::Left, true);
-        let mut events = host.frame(510.0);
-        events.extend(host.frame(2000.0));
-        assert!(events.iter().any(|event| matches!(event, HostEvent::DeleteScore(deleted) if deleted == &id)));
     }
 
     #[test]

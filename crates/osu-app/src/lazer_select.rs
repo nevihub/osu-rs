@@ -27,7 +27,7 @@ use std::sync::Arc;
 /// Which items of the Options popover do something here. Play, clear scores and manage collections work offline (the dialog edits
 /// osu-rs's own collections). Delete is limited to our own imports. Hide, edit (no editor), details and copy link (online), mark
 /// as played (it writes lazer's database): disabled, as lazer shows an item that is not available.
-const OPTIONS_CAPS: OptionsCaps = OptionsCaps { manage_collections: true, delete: false, play: true, edit: false, details: false, copy_link: false, mark_played: false, clear_scores: true, hide: false };
+const OPTIONS_CAPS: OptionsCaps = OptionsCaps { manage_collections: true, delete: false, play: true, edit: false, details: false, copy_link: false, mark_played: false, clear_scores: false, hide: false };
 
 /// The number row's key, for the Options popover (`1` to `9` press its items).
 pub fn popover_host_key(code: winit::keyboard::KeyCode) -> Option<HostKey> {
@@ -1048,8 +1048,8 @@ impl LazerSelect {
             })
             .collect();
         self.host.screen.details.classic_score = crate::settings::classic_score();
-        self.host.screen.details.set_menu_caps(osu_lazer::song_select::details::ScoreMenuCaps { watch_replay: true, delete: true, ..Default::default() });
-        self.host.set_ranked_scores(md5, &list);
+        self.host.screen.details.set_menu_caps(osu_lazer::song_select::details::ScoreMenuCaps { watch_replay: true, ..Default::default() });
+        self.host.set_scores(&list);
     }
 
     /// The saved plays whose leaderboard rows were clicked since the last call.
@@ -1913,12 +1913,12 @@ pub(crate) mod tests {
         };
         assert_eq!(titles(&select), ["S", "Unplayed"], "the scored difficulty groups under its rank");
 
-        assert_eq!(crate::scores::clear_map("md5-a"), Ok(1));
+        crate::scores::import_lazer(Vec::new());
         for t in [1200.0, 1600.0] {
             select.set_manual_clock(t);
             select.frame(None, &mut render_host);
         }
-        assert_eq!(titles(&select), ["Unplayed"], "after clearing, no difficulty has a rank");
+        assert_eq!(titles(&select), ["Unplayed"], "after the imported plays go, no difficulty has a rank");
         crate::scores::import_lazer(Vec::new());
     }
 

@@ -82,7 +82,6 @@ pub struct Selection {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Play(PlayRequest),
-    ClearScores(DifficultyRef),
     ManageCollections(DifficultyRef),
     SaveCollection(osu_library::Collection),
     SelectionChanged(Selection),
@@ -111,7 +110,6 @@ pub struct Menu {
     pub(crate) dropdown: Option<Dropdown>,
     /// The modal Beatmap Options screen.
     pub(crate) bm_menu: bool,
-    pub(crate) confirm_clear: Option<DifficultyRef>,
     pub(crate) picker: Option<CollectionPicker>,
     /// How far each hovered row has slid left (0..1), by `row_key`.
     pub(crate) slide: HashMap<u32, [f32; 2]>,
@@ -250,7 +248,6 @@ impl Menu {
             group: GroupMode::None,
             dropdown: None,
             bm_menu: false,
-            confirm_clear: None,
             picker: None,
             slide: HashMap::new(),
             draw_cursor: false,
@@ -356,7 +353,6 @@ impl Menu {
         self.lib = lib;
         self.model = model.0;
         self.bm_menu = false;
-        self.confirm_clear = None;
         self.picker = None;
         let n = self.model.diffs.len();
         self.visible_pos = vec![u32::MAX; n];
@@ -1114,18 +1110,15 @@ impl Menu {
         use BmItem::*;
         if let Some(picker) = &self.picker {
             (picker.first..picker.collections.len()).take(4).map(Collection).chain([Create, Cancel]).collect()
-        } else if self.confirm_clear.is_some() {
-            vec![ConfirmClear, Cancel]
         } else if self.selection().is_none() {
             vec![ResetPractice, ClearSearch, OpenMods, Cancel]
         } else {
-            vec![Manage, ResetPractice, ClearSearch, ClearScores, OpenMods, Cancel]
+            vec![Manage, ResetPractice, ClearSearch, ClearScoresDisabled, OpenMods, Cancel]
         }
     }
 
     fn press_bm(&mut self, item: BmItem, out: &mut Vec<Action>) {
         self.bm_menu = false;
-        let confirming = self.confirm_clear.take();
         let picker = self.picker.take();
         match item {
             BmItem::ResetPractice => self.options = PlayOptions::default(),
@@ -1149,16 +1142,8 @@ impl Menu {
                     }
                 }
             }
-            BmItem::ClearScores if self.selection().is_some() => {
-                self.bm_menu = true;
-                self.confirm_clear = self.selection();
-            }
-            BmItem::ConfirmClear => {
-                if let Some(d) = confirming.filter(|&d| Some(d) == self.selection()) {
-                    out.push(Action::ClearScores(d));
-                }
-            }
-            BmItem::ClearScores | BmItem::Cancel => {}
+            BmItem::ClearScoresDisabled => self.bm_menu = true,
+            BmItem::Cancel => {}
         }
     }
 
@@ -1535,8 +1520,9 @@ pub(crate) enum BmItem {
     Manage,
     Create,
     Collection(usize),
-    ClearScores,
-    ConfirmClear,
+    /// Stable's "Clear local scores", drawn greyed out and inert: players cannot clear scores in osu-rs
+    /// (user decision 2026-12-14); the slot keeps stable's six-button layout.
+    ClearScoresDisabled,
     Cancel,
 }
 

@@ -476,12 +476,11 @@ fn stars_that_arrive_later_reach_filter_and_sort() {
 }
 
 #[test]
-fn beatmap_options_are_modal_and_clearing_scores_requires_confirmation() {
+fn beatmap_options_are_modal_and_have_no_way_to_clear_scores() {
     let tmp = tempfile::tempdir().unwrap();
     let mut m = Menu::new(small(tmp.path()));
     m.handle(Event::Resized { width: 1920, height: 1080 });
     m.handle(Event::Text("alpha".into()));
-    let selected = m.selection().unwrap();
     let [x, y] = m.list_hit_point(0, Some(0)).unwrap();
     assert!(m.handle(Event::RightClick { x, y }).is_empty());
     assert!(m.bm_menu_open());
@@ -493,15 +492,16 @@ fn beatmap_options_are_modal_and_clearing_scores_requires_confirmation() {
     m.handle(Event::Key(Key::Escape));
     assert!(!m.bm_menu_open());
     m.handle(Event::Key(Key::F(3)));
-    assert!(m.handle(Event::Text("4".into())).is_empty());
-    assert_eq!(m.handle(Event::Text("1".into())), [Action::ClearScores(selected)]);
+    assert!(m.handle(Event::Text("4".into())).is_empty(), "the greyed Clear local scores does nothing");
+    assert!(m.bm_menu_open());
+    m.handle(Event::Key(Key::Escape));
     assert_eq!(m.query(), "alpha");
     m.handle(Event::Key(Key::F(3)));
     m.handle(Event::Text("3".into()));
     assert_eq!(m.query(), "");
     m.handle(Event::Key(Key::F(3)));
-    m.handle(Event::Click { x: 960.0, y: 720.0 });
-    assert!(m.overlay_open());
+    m.handle(Event::Text("5".into()));
+    assert!(m.overlay_open(), "the fifth of six buttons is Mods");
 }
 
 #[test]
