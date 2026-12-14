@@ -3,6 +3,7 @@
 //! Content coordinates run down the list from 0. Every set is one row of `set_h`. The selected set is followed by
 //! one row of `diff_h` per difficulty. Everything here is O(1) in the number of sets, so a frame costs by the
 //! rows on screen, not by the library.
+// stable: 14–21 and 31 (dropdowns, options, collapsed headers and list spacing).
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -57,12 +58,8 @@ pub struct Geo {
 pub mod m {
     pub const LIST_TOP: f32 = 115.0;
     pub const LIST_BOTTOM: f32 = 955.0;
-    /// Window y of the line the selected row is scrolled to (its slot centre). Measured against the captures
-    /// 02-b and 03: their selected panels' detected centres are 494.5 and 515, the reveal offset (`menu.rs`)
-    /// puts the slot centres 10 px either side of the focus line, and the panel picture's colour-run centre
-    /// sits about 5.5 px above the slot centre in both pictures, so the focus line is 494.5 + 10 + 5.5 = 510
-    /// and 515 - 10 + 5.5 = 510.5, not the 505 the detected centres alone suggest. At 505 the whole list sat
-    /// 5-6 px above stable in both captures.
+    /// The bend in the list is centred here. Settled slots have their midpoint 11px above
+    /// this line (20, 21, 31), with the picture's centre a further 5px above the slot midpoint.
     pub const FOCUS_Y: f32 = 511.0;
     pub const PITCH: f32 = 130.4;
     pub const PANEL_H: f32 = 120.0;
@@ -79,7 +76,7 @@ impl Geo {
         let x0 = (w - 900.0 * s).max(0.0);
         let list = Rect { x: x0, y: top_bar_h, w: w - x0, h: (bottom_bar_y - top_bar_h).max(1.0) };
         let focus_y = top_bar_h + (m::FOCUS_Y - m::LIST_TOP) * s;
-        Geo { w, h, s, k: h / 768.0, list, set_h: m::PITCH * s, diff_h: m::PITCH * s, panel_h: m::PANEL_H * s, gap: focus_y - top_bar_h, focus_y, top_bar_h, bottom_bar_y }
+        Geo { w, h, s, k: h / 768.0, list, set_h: 108.0 * s, diff_h: m::PITCH * s, panel_h: m::PANEL_H * s, gap: focus_y - top_bar_h, focus_y, top_bar_h, bottom_bar_y }
     }
 
     /// The geometry the mods screen is laid out with: the same, but never wider than the window, because that screen is
@@ -117,13 +114,15 @@ impl Geo {
 
     /// Row `i` of the drop-down list under `bx`.
     pub fn dd_item(&self, bx: Rect, i: usize) -> Rect {
-        Rect { x: bx.x, y: bx.y + bx.h + i as f32 * 30.0 * self.s, w: bx.w, h: 30.0 * self.s }
+        let h = 36.9 * self.s;
+        Rect { x: bx.x, y: bx.y + bx.h + 6.0 * self.s + i as f32 * h, w: bx.w, h }
     }
 
-    /// Row `i` of `n` in the Beatmap Options pop-up, stacked upward from the bottom bar above the button.
+    /// 16-options-window: six 79 px buttons, centred at x962 on a 112.5 px pitch.
     pub fn bm_item(&self, i: usize, n: usize) -> Rect {
-        let b = self.options_btn();
-        Rect { x: b.x, y: self.bottom_bar_y - (n - i) as f32 * 34.0 * self.s, w: 230.0 * self.s, h: 34.0 * self.s }
+        let w = (1018.0 * self.s).min(self.w * 0.95);
+        let y = 518.5 + (i as f32 - (n - 1) as f32 / 2.0) * 112.5;
+        Rect { x: (self.w - w) / 2.0 + 2.0 * self.s, y: y * self.s, w, h: 79.0 * self.s }
     }
 
     /// The buttons of the bottom bar.
@@ -158,7 +157,7 @@ impl Geo {
         let s = self.s;
         let d = (cy - self.focus_y) / s;
         let off = if set {
-            if d >= 0.0 { (120.0 + 0.134 * (d - 130.0)).max(0.0) } else { (132.0 + 0.16 * (-d - 131.0)).max(0.0) }
+            if d >= 0.0 { (120.0 + 0.134 * (d - 130.0)).max(0.0) } else { (134.0 + 0.16 * (-d - 131.0)).max(0.0) }
         } else if d >= 0.0 {
             (0.158 * d - 7.6).max(0.0)
         } else if -d < 131.0 {
@@ -185,11 +184,23 @@ pub struct Lay {
     pub n: usize,
     pub sp: Option<usize>,
     pub sm: usize,
+    /// The closed row sliding out and the extra room on each side of it (03 vs 31).
+    pub hover: Option<(usize, f32)>,
 }
 
 impl Lay {
-    pub fn open_h_pub(&self) -> f32 {
-        self.open_h()
+    // Closed panels overlap by 12px. Leave a full pitch before the expanded row.
+    fn lead(&self) -> f32 {
+        if self.sp.is_some_and(|p| p > 0) { self.geo.diff_h - self.geo.set_h } else { 0.0 }
+    }
+
+    fn hover_gap(&self, i: usize) -> f32 {
+        let Some((row, gap)) = self.hover else { return 0.0 };
+        match i.cmp(&row) {
+            std::cmp::Ordering::Less => -gap,
+            std::cmp::Ordering::Equal => 0.0,
+            std::cmp::Ordering::Greater => gap,
+        }
     }
 
     fn open_h(&self) -> f32 {
@@ -200,12 +211,13 @@ impl Lay {
     pub fn set_y(&self, g: usize) -> f32 {
         let after = self.sp.is_some_and(|p| p < g);
         let before = if after { g - 1 } else { g };
-        before as f32 * self.geo.set_h + if after { self.open_h() } else { 0.0 }
+        let lead = if self.sp.is_some_and(|p| p <= g) { self.lead() } else { 0.0 };
+        before as f32 * self.geo.set_h + self.hover_gap(g) + lead + if after { self.open_h() } else { 0.0 }
     }
 
     pub fn diff_y(&self, k: usize) -> f32 {
         let p = self.sp.unwrap_or(0);
-        p as f32 * self.geo.set_h + k as f32 * self.geo.diff_h
+        self.set_y(p) + k as f32 * self.geo.diff_h
     }
 
     pub fn row_y(&self, r: Row) -> f32 {
@@ -223,8 +235,8 @@ impl Lay {
     }
 
     pub fn content_h(&self) -> f32 {
-        if self.sp.is_some() {
-            (self.n.saturating_sub(1)) as f32 * self.geo.set_h + self.open_h()
+        self.hover_gap(self.n) + if self.sp.is_some() {
+            (self.n.saturating_sub(1)) as f32 * self.geo.set_h + self.open_h() + self.lead()
         } else {
             self.n as f32 * self.geo.set_h
         }
@@ -240,11 +252,23 @@ impl Lay {
         if cy < 0.0 || cy >= self.content_h() || self.n == 0 {
             return None;
         }
+        if let Some((i, gap)) = self.hover {
+            let mut base = *self;
+            base.hover = None;
+            let top = base.set_y(i);
+            return if cy < top {
+                base.row_at((cy + gap).min(top - 0.01))
+            } else if cy < top + self.geo.set_h + gap {
+                Some(Row::Set(i))
+            } else {
+                base.row_at(cy - gap)
+            };
+        }
         let g = &self.geo;
         let Some(p) = self.sp else { return Some(Row::Set(((cy / g.set_h) as usize).min(self.n - 1))) };
-        let open_top = p as f32 * g.set_h;
+        let open_top = self.diff_y(0);
         if cy < open_top {
-            Some(Row::Set((cy / g.set_h) as usize))
+            Some(Row::Set(((cy / g.set_h) as usize).min(p - 1)))
         } else if cy < open_top + self.open_h() {
             Some(Row::Diff(p, (((cy - open_top) / g.diff_h) as usize).min(self.sm - 1)))
         } else {
@@ -297,7 +321,7 @@ mod tests {
     use super::*;
 
     fn lay(n: usize, sp: Option<usize>, sm: usize) -> Lay {
-        Lay { geo: Geo::new(1280, 720), n, sp, sm }
+        Lay { geo: Geo::new(1280, 720), n, sp, sm, hover: None }
     }
 
     #[test]
@@ -315,8 +339,23 @@ mod tests {
         assert_eq!(count, 104);
         assert_eq!(l.row_at(l.content_h()), None);
         assert_eq!(l.row_at(-1.0), None);
-        let total: f32 = 99.0 * l.geo.set_h + 5.0 * l.geo.diff_h;
+        let total: f32 = 98.0 * l.geo.set_h + 6.0 * l.geo.diff_h;
         assert!((l.content_h() - total).abs() < 1e-3);
+    }
+
+    #[test]
+    fn sliding_a_closed_row_out_leaves_a_full_pitch_on_each_side() {
+        let mut l = lay(10, Some(6), 4);
+        let y = l.set_y(3);
+        l.hover = Some((3, l.geo.diff_h - l.geo.set_h));
+        assert_eq!(l.set_y(3), y);
+        for i in [2, 3] {
+            assert!((l.set_y(i + 1) - l.set_y(i) - l.geo.diff_h).abs() < 0.001);
+        }
+        for i in 1..10 {
+            let row = if i == 6 { Row::Diff(i, 0) } else { Row::Set(i) };
+            assert_eq!(l.row_at(l.row_y(row) + 1.0), Some(row));
+        }
     }
 
     #[test]
@@ -397,7 +436,7 @@ mod tests {
         assert_eq!(rows.len(), 7);
         assert_eq!(rows[2], Row::Diff(2, 0));
         assert_eq!(rows[5], Row::Set(3));
-        assert_eq!(l.set_y(3), 2.0 * l.geo.set_h + 3.0 * l.geo.diff_h);
+        assert_eq!(l.set_y(3), l.geo.set_h + 4.0 * l.geo.diff_h);
         // the first row of a list whose first set is open is its first difficulty
         let l = lay(2, Some(0), 2);
         assert_eq!(l.row_at(1.0), Some(Row::Diff(0, 0)));

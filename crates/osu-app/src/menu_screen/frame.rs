@@ -32,6 +32,13 @@ impl<'r, 's> MenuApp<'r, 's> {
     pub(super) fn sync_scores(&mut self) {
         let Some(d) = self.list.menu.selection() else { return };
         let ver = crate::scores::version();
+        if !self.lazer_on() && self.scores_seen.2 != ver {
+            self.list.menu.set_local_ranks(&crate::scores::top_ranks());
+            if self.scores_seen.2 == 0 {
+                let collections = self.list.collections();
+                self.list.menu.refresh_collections(&collections);
+            }
+        }
         let moved = self.scores_seen.0 != Some(d);
         if moved && let Some(l) = self.lazer.as_mut() {
             // a new difficulty: the footer's map numbers and the mod-adjusted stars follow it
@@ -439,6 +446,9 @@ impl<'r, 's> MenuApp<'r, 's> {
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 self.dispatch(Event::Click { x: self.cursor[0], y: self.cursor[1] });
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } if !self.stable_main_on() => {
+                self.dispatch(Event::RightClick { x: self.cursor[0], y: self.cursor[1] });
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (delta, precise) = crate::scroll_input::from_winit(&delta);

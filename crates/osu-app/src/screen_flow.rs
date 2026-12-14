@@ -452,6 +452,17 @@ impl StableMenu {
         self.take(flow, actions)
     }
 
+    pub(super) fn collections(&self) -> Vec<osu_library::Collection> {
+        crate::lazer_select::current_collections(self.menu.library()).into_iter()
+            .map(|c| osu_library::Collection { id: c.id, name: c.name, md5s: c.md5s }).collect()
+    }
+
+    fn map_md5(&self, d: DifficultyRef) -> Option<String> {
+        let lib = self.menu.library();
+        lib.difficulty(d).and_then(|(_, diff)| diff.md5.clone())
+            .or_else(|| lib.read_osu(d).ok().map(|b| osu_core::golden::md5_hex(&b)))
+    }
+
     fn take(&mut self, flow: &mut ScreenFlow, actions: Vec<Action>) -> Build {
         for a in actions {
             match a {
@@ -468,6 +479,30 @@ impl StableMenu {
                         };
                     }
                     flow.notice = Some(Notice::new(back_notice(crate::settings::controls())));
+                }
+                Action::ManageCollections(d) => {
+                    if let Some(md5) = self.map_md5(d) {
+                        self.menu.manage_collections(md5, self.collections());
+                    } else {
+                        flow.notice = Some(Notice::new("Could not read the beatmap".to_owned()));
+                    }
+                }
+                Action::SaveCollection(c) => {
+                    use osu_lazer::song_select::{collections::CollectionChange, data::CollectionInfo};
+                    let info = CollectionInfo { id: c.id, name: c.name, md5s: c.md5s };
+                    match crate::own_collections::apply_change(CollectionChange::Toggled(info)) {
+                        Ok(()) => self.menu.refresh_collections(&self.collections()),
+                        Err(e) => flow.notice = Some(Notice::new(format!("Could not save the collection: {e}"))),
+                    }
+                }
+                Action::ClearScores(d) => {
+                    let text = match self.map_md5(d).as_deref().map(crate::scores::clear_map) {
+                        None => "Could not read the beatmap".to_owned(),
+                        Some(Ok(0)) => "No local scores on this difficulty".to_owned(),
+                        Some(Ok(n)) => format!("Cleared {n} local score{}", if n == 1 { "" } else { "s" }),
+                        Some(Err(e)) => format!("Could not clear the scores: {e}"),
+                    };
+                    flow.notice = Some(Notice::new(text));
                 }
                 Action::SelectionChanged(sel) => self.changes.push(sel),
             }

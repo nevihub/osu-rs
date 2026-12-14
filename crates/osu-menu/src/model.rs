@@ -12,50 +12,44 @@ pub enum SortMode {
     Title,
     Artist,
     Creator,
-    /// Highest star rating in the set, lowest first.
+    /// Individual difficulties, lowest star rating first.
     Stars,
     Length,
     Bpm,
-    /// Online set id, newest (largest id) first. The index has no date; ids grow with upload time (LEAD), so this is
-    /// a stand-in for lazer's "date added" until the library gains a date.
     /// Date added, newest first (lazer's `DateAdded`); sets without a date follow by online id.
     SetId,
     /// Last played, most recent first; sets never played last.
     LastPlayed,
+    Rank,
 }
 
 impl SortMode {
+    // 15-sort-window. LastPlayed is the private order of the Recently Played tab.
     pub const ALL: [SortMode; 8] = [
-        SortMode::Title,
-        SortMode::Artist,
-        SortMode::Creator,
-        SortMode::Stars,
-        SortMode::Length,
-        SortMode::Bpm,
-        SortMode::SetId,
-        SortMode::LastPlayed,
+        Self::Artist, Self::Bpm, Self::Creator, Self::SetId, Self::Stars, Self::Length, Self::Rank, Self::Title,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             SortMode::Title => "Title",
             SortMode::Artist => "Artist",
-            SortMode::Creator => "Mapper",
-            SortMode::Stars => "Stars",
+            SortMode::Creator => "Creator",
+            SortMode::Stars => "Difficulty",
             SortMode::Length => "Length",
             SortMode::Bpm => "BPM",
-            SortMode::SetId => "Newest",
+            SortMode::SetId => "Date Added",
+            SortMode::Rank => "Rank Achieved",
             SortMode::LastPlayed => "Last Played",
         }
     }
 
     pub fn next(self) -> SortMode {
-        let i = SortMode::ALL.iter().position(|m| *m == self).unwrap_or(0);
-        SortMode::ALL[(i + 1) % SortMode::ALL.len()]
+        let i = self.index();
+        Self::ALL.get(i + 1).copied().unwrap_or(Self::ALL[0])
     }
 
     pub(crate) fn index(self) -> usize {
-        SortMode::ALL.iter().position(|m| *m == self).unwrap_or(0)
+        SortMode::ALL.iter().position(|m| *m == self).unwrap_or(Self::ALL.len())
     }
 }
 
@@ -72,19 +66,23 @@ pub enum GroupMode {
     Creator,
     DateAdded,
     Length,
+    Mode,
+    Rank,
     Title,
 }
 
 impl GroupMode {
     /// The drop-down list, in stable's order.
-    pub const ALL: [GroupMode; 10] = [
+    pub const ALL: [GroupMode; 12] = [
         GroupMode::None,
-        GroupMode::Difficulty,
         GroupMode::Artist,
         GroupMode::Bpm,
         GroupMode::Creator,
         GroupMode::DateAdded,
+        GroupMode::Difficulty,
         GroupMode::Length,
+        GroupMode::Mode,
+        GroupMode::Rank,
         GroupMode::Title,
         GroupMode::Collections,
         GroupMode::RecentlyPlayed,
@@ -104,6 +102,8 @@ impl GroupMode {
             GroupMode::Creator => "By Creator",
             GroupMode::DateAdded => "By Date Added",
             GroupMode::Length => "By Length",
+            GroupMode::Mode => "By Mode",
+            GroupMode::Rank => "By Rank Achieved",
             GroupMode::Title => "By Title",
         }
     }
@@ -124,6 +124,8 @@ impl GroupMode {
             GroupMode::Length => Some(SortMode::Length),
             GroupMode::Title => Some(SortMode::Title),
             GroupMode::RecentlyPlayed => Some(SortMode::LastPlayed),
+            GroupMode::Rank => Some(SortMode::Rank),
+            GroupMode::Mode => Some(SortMode::Title),
             GroupMode::Collections | GroupMode::None => None,
         }
     }
@@ -133,10 +135,7 @@ impl GroupMode {
 #[derive(Clone, Debug)]
 pub(crate) struct HeaderDef {
     pub title: String,
-    /// Stars of a By Difficulty header, for its colour.
-    pub stars: Option<f64>,
-    /// Sets under it (after filtering).
-    pub sets: u32,
+    pub maps: u32,
 }
 
 /// For each of `n` rows (ascending `start_of`, rows separated by a newline in `arena`), whether `term` matches the
@@ -208,7 +207,7 @@ fn plural(n: i64, one: &str, many: &str) -> String {
 /// The header order of a set: headers sort by it, and in every mode it determines the header's title
 /// ([`define_group`]), so [`Model::add_headers`] buckets by order alone and builds each title once.
 /// lazer: osu.Game/Screens/Select/BeatmapCarouselFilterGrouping.cs BeatmapCarouselFilterGrouping.getGroups (the group order)
-fn group_order(mode: GroupMode, s: &SetInfo, text: &str, now_ms: i64) -> i64 {
+fn group_order(mode: GroupMode, s: &SetInfo, d: &DiffInfo, text: &str, now_ms: i64) -> i64 {
     let alpha = |name: &str| -> i64 {
         match name.chars().next() {
             Some(c) if c.is_ascii_digit() => i64::MIN,
@@ -238,7 +237,8 @@ fn group_order(mode: GroupMode, s: &SetInfo, text: &str, now_ms: i64) -> i64 {
         }
     };
     match mode {
-        GroupMode::None => 0,
+        GroupMode::None | GroupMode::Mode => 0,
+        GroupMode::Rank => d.rank as i64,
         GroupMode::Artist => alpha(s.text.artist(text)),
         GroupMode::Creator => alpha(s.text.creator(text)),
         GroupMode::Title => alpha(s.text.title(text)),
@@ -251,10 +251,7 @@ fn group_order(mode: GroupMode, s: &SetInfo, text: &str, now_ms: i64) -> i64 {
             let bpm = s.max_bpm.round();
             if bpm < 60.0 { 60 } else if bpm >= 300.0 { 301 } else { (((bpm - 60.0) / 10.0).floor() as i64 + 7) * 10 }
         }
-        GroupMode::Difficulty => {
-            let n = s.max_stars.floor() as i64;
-            if n == 0 { 0 } else if n < 15 { n } else { 15 }
-        }
+        GroupMode::Difficulty => d.stars.unwrap_or_default().floor() as i64,
         GroupMode::Length => {
             let l = s.max_len;
             for i in 1..6 {
@@ -275,14 +272,16 @@ fn group_order(mode: GroupMode, s: &SetInfo, text: &str, now_ms: i64) -> i64 {
 /// shortcut: a set is put under one header only (by its hardest difficulty for stars, its highest BPM, its longest
 /// length, its latest play, its first collection); lazer lists a difficulty under every header it falls in. Upgrade
 /// when a set's difficulties often straddle two headers.
-fn define_group(mode: GroupMode, s: &SetInfo, coll_names: &[String], order: i64) -> (String, Option<f64>) {
-    let text = |t: &str| (t.to_string(), None);
+fn define_group(mode: GroupMode, coll_names: &[String], order: i64) -> String {
+    let text = str::to_owned;
     match mode {
         GroupMode::None => text(""),
+        GroupMode::Mode => text("osu!"),
+        GroupMode::Rank => text(RANKS[order as usize]),
         GroupMode::Artist | GroupMode::Creator | GroupMode::Title => match order {
             i64::MIN => text("0-9"),
             i64::MAX => text("Other"),
-            c => (char::from(b'A' + c as u8).to_string(), None),
+            c => char::from(b'A' + c as u8).to_string(),
         },
         GroupMode::DateAdded | GroupMode::RecentlyPlayed => match order {
             i64::MAX => text("Never"),
@@ -291,27 +290,22 @@ fn define_group(mode: GroupMode, s: &SetInfo, coll_names: &[String], order: i64)
             2 => text("Last week"),
             3 => text("Last month"),
             151 => text("Over 5 months ago"),
-            i => (plural(i / 30 - 1, "month ago", "months ago"), None),
+            i => plural(i / 30 - 1, "month ago", "months ago"),
         },
         GroupMode::Bpm => match order {
             60 => text("Under 60 BPM"),
             301 => text("Over 300 BPM"),
-            i => (format!("{} - {} BPM", i - 10, i), None),
+            i => format!("{} - {} BPM", i - 10, i),
         },
-        // The colour follows the set's own star count, also past 15 (the header takes its first set's).
-        GroupMode::Difficulty => match order {
-            0 => ("Below 1 star".into(), Some(0.5)),
-            15 => ("Over 15 stars".into(), Some(s.max_stars.floor() + 0.5)),
-            n => (plural(n, "star", "stars"), Some(n as f64 + 0.5)),
-        },
+        GroupMode::Difficulty => plural(order, "Star", "Stars"),
         GroupMode::Length => match order {
             10 => text("10 minutes or less"),
             11 => text("Over 10 minutes"),
-            i => (format!("{} or less", plural(i, "minute", "minutes")), None),
+            i => format!("{} or less", plural(i, "minute", "minutes")),
         },
         GroupMode::Collections => match order {
             i64::MAX => text("Not in collection"),
-            c => (coll_names[c as usize].clone(), None),
+            c => coll_names[c as usize].clone(),
         },
     }
 }
@@ -336,12 +330,14 @@ pub(crate) struct SetInfo {
     /// Index of the first difficulty in `Model::diffs`.
     pub first: u32,
     pub count: u16,
-    pub max_stars: f64,
     pub max_len: f64,
     pub max_bpm: f64,
 }
 
+pub(crate) const RANKS: [&str; 10] = ["XH", "X", "SH", "S", "A", "B", "C", "D", "F", "Unplayed"];
+
 pub(crate) struct DiffInfo {
+    pub rank: usize,
     /// Lower case difficulty name: `[start, end)` in `Model::names`.
     pub name: [u32; 2],
     pub stars: Option<f64>,
@@ -390,7 +386,7 @@ pub(crate) struct Model {
     names: String,
     /// For every set, its difficulty indices (within the set) sorted by stars, at `first..first + count`.
     pub by_stars: Vec<u16>,
-    orders: [Option<Vec<u32>>; 8],
+    orders: [Option<Vec<u32>>; SortMode::ALL.len() + 1],
     pub coll_names: Vec<String>,
 }
 
@@ -413,18 +409,23 @@ impl SetText {
 }
 
 impl Model {
+    pub fn memberships(collections: &[osu_library::Collection]) -> HashMap<&str, u32> {
+        let mut memberships = HashMap::new();
+        for (i, c) in collections.iter().enumerate() {
+            for m in &c.md5s {
+                memberships.entry(m.as_str()).or_insert(i as u32);
+            }
+        }
+        memberships
+    }
+
     pub fn new(lib: &Library) -> Self {
         let mut sets = Vec::with_capacity(lib.sets().len());
         let mut text = String::with_capacity(lib.sets().len() * 64);
         let mut names = String::new();
         let mut diffs = Vec::new();
         let mut by_stars = Vec::new();
-        let mut md5_coll: HashMap<&str, u32> = HashMap::new();
-        for (ci, c) in lib.collections().iter().enumerate() {
-            for m in &c.md5s {
-                md5_coll.entry(m.as_str()).or_insert(ci as u32);
-            }
-        }
+        let md5_coll = Self::memberships(lib.collections());
         for s in lib.sets() {
             let mut coll = u32::MAX;
             let mut last_played: Option<i64> = None;
@@ -439,14 +440,12 @@ impl Model {
             push_lower(&mut text, &s.creator);
             let end = text.len() as u32;
             text.push(char::from(10));
-            let mut max_stars = 0.0f64;
             let (mut max_len, mut max_bpm) = (0.0f64, 0.0f64);
             for d in &s.difficulties {
                 if let Some(c) = d.md5.as_deref().and_then(|m| md5_coll.get(m)) {
                     coll = coll.min(*c);
                 }
                 last_played = last_played.max(d.last_played_ms);
-                max_stars = max_stars.max(d.star_rating.unwrap_or(0.0));
                 max_len = max_len.max(d.length_ms);
                 max_bpm = max_bpm.max(d.bpm);
                 let n0 = names.len() as u32;
@@ -455,7 +454,7 @@ impl Model {
                 names.push(char::from(10));
                 let hdr = [d.approach_rate, d.circle_size, d.overall_difficulty, d.drain_rate];
                 let hdr_known = !(hdr[0] == 5.0 && hdr[1] == 5.0 && hdr[2] == 5.0 && hdr[3] == 5.0);
-                diffs.push(DiffInfo { name: [n0, n1], stars: d.star_rating, bpm: d.bpm, len: d.length_ms, hdr, hdr_known });
+                diffs.push(DiffInfo { rank: RANKS.len() - 1, name: [n0, n1], stars: d.star_rating, bpm: d.bpm, len: d.length_ms, hdr, hdr_known });
             }
             let mut idx: Vec<u16> = (0..s.difficulties.len() as u16).collect();
             idx.sort_by(|a, b| {
@@ -471,7 +470,6 @@ impl Model {
                 coll,
                 first,
                 count: s.difficulties.len() as u16,
-                max_stars,
                 max_len,
                 max_bpm,
             });
@@ -488,8 +486,6 @@ impl Model {
         let diffs = &self.diffs;
         self.by_stars[first..first + count]
             .sort_by(|a, b| diffs[first + *a as usize].stars.unwrap_or(0.0).total_cmp(&diffs[first + *b as usize].stars.unwrap_or(0.0)));
-        self.sets[set as usize].max_stars = diffs[first..first + count].iter().fold(0.0f64, |m, d| m.max(d.stars.unwrap_or(0.0)));
-        self.orders[SortMode::Stars.index()] = None;
     }
 
     pub fn diff(&self, set: u32, di: u16) -> &DiffInfo {
@@ -510,7 +506,7 @@ impl Model {
                     SortMode::Title => xt.cmp(yt),
                     SortMode::Artist => x.text.artist(text).cmp(y.text.artist(text)).then_with(|| xt.cmp(yt)),
                     SortMode::Creator => x.text.creator(text).cmp(y.text.creator(text)),
-                    SortMode::Stars => x.max_stars.total_cmp(&y.max_stars),
+                    SortMode::Stars | SortMode::Rank => xt.cmp(yt),
                     SortMode::Length => x.max_len.total_cmp(&y.max_len),
                     SortMode::Bpm => x.max_bpm.total_cmp(&y.max_bpm),
                     SortMode::SetId => y.date_added.cmp(&x.date_added).then_with(|| y.online_id.unwrap_or(0).cmp(&x.online_id.unwrap_or(0))),
@@ -546,7 +542,7 @@ impl Model {
         group: GroupMode,
         now_ms: i64,
         hdrs: &mut Vec<HeaderDef>,
-    ) {
+    ) -> usize {
         hdrs.clear();
         groups.clear();
         pool.clear();
@@ -639,23 +635,45 @@ impl Model {
             }
         }
         self.orders[mode.index()] = Some(order);
-        if group != GroupMode::None {
-            self.add_headers(group, now_ms, groups, hdrs);
+        let set_count = groups.len();
+        // 15 and 20 show pink rows from multiple sets interleaved by individual difficulty.
+        // Each row points into the original pool, so there is still one copy of each matching index.
+        if matches!(mode, SortMode::Stars | SortMode::Rank) || matches!(group, GroupMode::Difficulty | GroupMode::Rank) {
+            let sets = std::mem::take(groups);
+            groups.reserve(pool.len());
+            for g in sets {
+                groups.extend((g.start..g.start + u32::from(g.len)).map(|start| Group { start, len: 1, ..g }));
+            }
+            let diff = |g: &Group| self.diff(g.set, pool[g.start as usize]);
+            groups.sort_by(|a, b| {
+                let (x, y) = (diff(a), diff(b));
+                let order = if mode == SortMode::Rank {
+                    x.rank.cmp(&y.rank)
+                } else {
+                    x.stars.unwrap_or_default().total_cmp(&y.stars.unwrap_or_default())
+                };
+                if reverse { order.reverse() } else { order }
+            });
         }
+        if group != GroupMode::None {
+            self.add_headers(group, now_ms, groups, pool, hdrs);
+        }
+        set_count
     }
 
     /// Puts the sets (already in sort order) under their headers: each header row, then its sets.
-    fn add_headers(&self, mode: GroupMode, now_ms: i64, groups: &mut Vec<Group>, headers: &mut Vec<HeaderDef>) {
+    fn add_headers(&self, mode: GroupMode, now_ms: i64, groups: &mut Vec<Group>, pool: &[u16], headers: &mut Vec<HeaderDef>) {
         // Bucket by header order alone (the order determines the title in every mode, see `group_order`): one
         // integer sort of packed (order, input index) keys, stable within a bucket because the input index is the
         // tie-break, and each bucket's title built once from its first set. The result is the same list the
         // (order, title) stable sort produced, without a string allocation per set.
         let input: Vec<Group> = std::mem::take(groups);
+        let bucket = |g: &Group| group_order(mode, &self.sets[g.set as usize], self.diff(g.set, pool[g.start as usize]), &self.text, now_ms);
         let mut keys: Vec<u64> = input
             .iter()
             .enumerate()
             .map(|(i, g)| {
-                let o = group_order(mode, &self.sets[g.set as usize], &self.text, now_ms);
+                let o = bucket(g);
                 // Map the order onto u32 monotonically (the i64::MIN/MAX sentinels to the ends; every real order
                 // is small), then pack (order, input index) into one sortable u64.
                 let m = if o == i64::MIN {
@@ -676,13 +694,12 @@ impl Model {
             let hi = key >> 32;
             if cur != Some(hi) {
                 cur = Some(hi);
-                let set = &self.sets[g.set as usize];
-                let (title, stars) = define_group(mode, set, &self.coll_names, group_order(mode, set, &self.text, now_ms));
-                headers.push(HeaderDef { title, stars, sets: 0 });
+                let title = define_group(mode, &self.coll_names, bucket(&g));
+                headers.push(HeaderDef { title, maps: 0 });
                 groups.push(Group { set: u32::MAX, hdr: headers.len() as u32 - 1, start: 0, len: 0 });
             }
             let h = headers.len() as u32 - 1;
-            headers[h as usize].sets += 1;
+            headers[h as usize].maps += u32::from(g.len);
             g.hdr = h;
             groups.push(g);
         }

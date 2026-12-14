@@ -51,14 +51,18 @@ fn rows(m: &Menu) -> Vec<String> {
 }
 
 #[test]
-fn artist_groups_are_collapsed_but_the_selected_one() {
+fn artist_groups_start_collapsed_with_the_selected_header_highlighted() {
     let tmp = tempfile::tempdir().unwrap();
     let l = lib(tmp.path(), &sets(), serde_json::json!([]));
     let mut m = Menu::new(Arc::clone(&l));
     m.set_now_ms(NOW);
     m.set_group(GroupMode::Artist);
     // Artists Xu, Yan, Yu, Zed -> X, Y, Z. The selection (Title order: 9lives first) is in X.
+    assert_eq!(rows(&m), ["#X", "#Y", "#Z"]);
+    assert!(m.list_rows()[0].cursor);
+    m.handle(Event::Key(Key::Right));
     assert_eq!(rows(&m), ["#X+", "9lives", "#Y", "#Z"]);
+    m.handle(Event::Key(Key::Down));
     assert_eq!(m.result_counts().0, 4);
 
     // Down from the set lands on the next header; the cursor is there, the selection stays.
@@ -92,21 +96,21 @@ fn clicking_a_header_opens_it() {
     let mut m = Menu::new(Arc::clone(&l));
     m.set_group(GroupMode::Artist);
     m.handle(Event::Resized { width: 1920, height: 1080 });
-    // The third row is the header "Y"; click it where it is drawn.
-    let [x, y] = m.list_hit_point(2, None).unwrap();
+    // The second row is the header "Y"; click it where it is drawn.
+    let [x, y] = m.list_hit_point(1, None).unwrap();
     m.handle(Event::Click { x, y });
     assert_eq!(rows(&m), ["#X", "#Y+", "Alpha", "Bravo", "#Z"]);
 }
 
 #[test]
-fn difficulty_bpm_length_and_title_groups_use_lazer_names() {
+fn difficulty_groups_individual_maps_and_other_headers_keep_their_names() {
     let tmp = tempfile::tempdir().unwrap();
     let l = lib(tmp.path(), &sets(), serde_json::json!([]));
     let mut m = Menu::new(Arc::clone(&l));
     m.set_now_ms(NOW);
     let headers = |m: &Menu| -> Vec<String> { m.list_rows().into_iter().filter(|r| r.header).map(|r| r.title).collect() };
     m.set_group(GroupMode::Difficulty);
-    assert_eq!(headers(&m), ["Below 1 star", "3 stars", "4 stars", "6 stars"]);
+    assert_eq!(headers(&m), ["0 Stars", "1 Star", "2 Stars", "3 Stars", "4 Stars", "6 Stars"]);
     m.set_group(GroupMode::Bpm);
     assert_eq!(headers(&m), ["Under 60 BPM", "120 - 130 BPM", "150 - 160 BPM", "200 - 210 BPM"]);
     m.set_group(GroupMode::Length);
@@ -153,4 +157,33 @@ fn no_grouping_has_no_headers_and_searching_keeps_working() {
     assert_eq!(rows(&m), ["#Y+", "Bravo"]);
     m.set_group(GroupMode::None);
     assert!(m.list_rows().iter().all(|r| !r.header));
+}
+
+#[test]
+fn local_ranks_and_difficulty_rows_keep_each_map_selectable() {
+    use osu_menu::SortMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let l = lib(tmp.path(), &sets(), serde_json::json!([]));
+    let mut m = Menu::new(l);
+    m.set_local_ranks(&[("c2".into(), "A".into()), ("c1".into(), "D".into())].into());
+    m.set_group(GroupMode::Rank);
+    assert_eq!(rows(&m), ["#A", "#D", "#Unplayed"]);
+    m.set_group(GroupMode::None);
+    m.handle(Event::Key(Key::Home));
+    let hard = m.selection().unwrap();
+    assert_eq!(hard.index, 1);
+    m.handle(Event::Key(Key::Down));
+    let easy = m.selection().unwrap();
+    assert_eq!((easy.set, easy.index), (hard.set, 0));
+    m.set_sort(SortMode::Stars, false);
+    assert_eq!(rows(&m), ["9lives", "Charlie", "Alpha", "Bravo", "Charlie", "Alpha"]);
+    assert_eq!(m.result_counts(), (4, 6));
+    assert!(m.select(hard));
+    m.handle(Event::Key(Key::Down));
+    assert_eq!(m.selection().unwrap().index, 1);
+    m.set_group(GroupMode::Difficulty);
+    assert!(m.select(easy));
+    assert!(rows(&m).contains(&"#1 Star+".to_owned()));
+    assert!(m.select(hard));
+    assert!(rows(&m).contains(&"#4 Stars+".to_owned()));
 }

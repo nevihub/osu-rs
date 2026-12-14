@@ -6,7 +6,7 @@
 //!
 //! | what | value | from |
 //! |---|---|---|
-//! | panel pitch / body height | 130.4 / 120 px | tops of six panels in 03 |
+//! | closed / expanded pitch, body height | 108 / 130.4, 120 px | 03, 18–21, 31 |
 //! | selected panel left, slot centre | x 1058, y 511 (see `geo::m::FOCUS_Y`) | 03, 02-b |
 //! | panel picture scale | 0.97 of the base scale | body rows 15..190 of the @2x picture = 120 px |
 //! | text in a panel | Light 22 title, Regular 16 artist, Bold 16 difficulty | width fits with the hdmx advances |
@@ -14,9 +14,8 @@
 // stable: matched to the owner's stable captures (stable has no source to port); counted in stable_lines, tools/check/bloat_budget.py
 
 use crate::geo::{Geo, Lay, Rect, Row};
-use crate::colour::star_colour;
 use crate::look;
-use crate::menu::{row_key, slide_value, BmItem, Dropdown, Menu, BM_ITEMS};
+use crate::menu::{row_key, slide_value, BmItem, Dropdown, Menu};
 use crate::model::{GroupMode, SortMode};
 use crate::options::Override;
 use crate::overlay::{self, ModKind, OvItem, Stepper};
@@ -75,11 +74,12 @@ fn sort_label(m: SortMode) -> &'static str {
     match m {
         SortMode::Title => "By Title",
         SortMode::Artist => "By Artist",
-        SortMode::Creator => "By Mapper",
-        SortMode::Stars => "By Stars",
+        SortMode::Creator => "By Creator",
+        SortMode::Stars => "By Difficulty",
         SortMode::Length => "By Length",
         SortMode::Bpm => "By BPM",
-        SortMode::SetId => "Newest",
+        SortMode::SetId => "By Date Added",
+        SortMode::Rank => "By Rank Achieved",
         SortMode::LastPlayed => "Last Played",
     }
 }
@@ -102,16 +102,15 @@ struct RowDraw<'a> {
     creator: &'a str,
     diff: &'a str,
     stars: Option<f64>,
+    rank: Option<&'static str>,
     header: Option<HeaderDraw>,
 }
 
 /// What a group header row shows.
 struct HeaderDraw {
-    sets: u32,
+    maps: u32,
     open: bool,
     focused: bool,
-    /// Star rating that tints a By Difficulty header.
-    stars: Option<f64>,
 }
 
 impl Menu {
@@ -125,7 +124,7 @@ impl Menu {
         let cy = y - g.list.y - g.gap + self.scroll;
         let row = lay.row_at(cy)?;
         let ry = g.list.y + g.gap + lay.row_y(row) - self.scroll;
-        if cy - lay.row_y(row) > g.panel_h || x < g.panel_x(ry + g.panel_h / 2.0, matches!(row, Row::Set(_))) + self.wipe.offset() * g.s {
+        if cy - lay.row_y(row) > g.panel_h || x < g.panel_x(ry + g.panel_h / 2.0, matches!(row, Row::Set(i) if !self.is_header(i))) + self.wipe.offset() * g.s {
             return None;
         }
         Some(row)
@@ -138,8 +137,8 @@ impl Menu {
         }
         let start_len = scene.len();
         scene.set_window_space(true);
-        let g = self.geo;
         let lay = self.lay();
+        let g = lay.geo;
         // Clone the `Arc` (one refcount bump) so the rows can borrow their text from the library while the
         // menu's own fields are borrowed mutably below.
         let lib = self.lib.clone();
@@ -151,7 +150,7 @@ impl Menu {
             }
         }
         let mouse = self.mouse;
-        let from = self.scroll - g.gap - g.set_h;
+        let from = self.scroll - g.gap - g.panel_h;
         let to = self.scroll - g.gap + g.list.h;
         let rows_iter: Vec<Row> = lay.rows_between(from, to).collect();
         let sel_d = self.selection();
@@ -180,7 +179,8 @@ impl Menu {
                     creator: "",
                     diff: "",
                     stars: None,
-                    header: Some(HeaderDraw { sets: h.sets, open: self.header_open(grp.hdr), focused: self.cursor_hdr == Some(grp.hdr), stars: h.stars }),
+                    rank: None,
+                    header: Some(HeaderDraw { maps: h.maps, open: self.header_open(grp.hdr), focused: self.cursor_hdr == Some(grp.hdr) }),
                 });
                 continue;
             }
@@ -197,15 +197,19 @@ impl Menu {
                 creator: set.creator.as_str(),
                 diff: "",
                 stars: None,
+                rank: None,
                 header: None,
             };
             let first_file = match row {
-                Row::Set(_) => set.difficulties.iter().map(|d| d.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or(""),
-                Row::Diff(_, k) => {
+                Row::Set(_) if grp.len > 1 => set.difficulties.iter().map(|d| d.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or(""),
+                _ => {
+                    let k = match row { Row::Diff(_, k) => k, Row::Set(_) => 0 };
                     let di = self.pool[grp.start as usize + k];
                     let d = &set.difficulties[di as usize];
                     rd.diff = d.name.as_str();
-                    rd.stars = self.model.diff(grp.set, di).stars;
+                    let meta = self.model.diff(grp.set, di);
+                    rd.stars = meta.stars;
+                    rd.rank = crate::model::RANKS.get(meta.rank).copied().filter(|&r| !matches!(r, "Unplayed" | "F"));
                     rd.selected = sel_d.is_some_and(|s| s.set.0 == grp.set as usize && s.index == di as usize);
                     if d.background_file.is_empty() {
                         set.difficulties.iter().map(|d| d.background_file.as_str()).find(|f| !f.is_empty()).unwrap_or("")
@@ -230,7 +234,6 @@ impl Menu {
         let base_vals: Vec<(Override, f32)> = if overlay_t > 0.001 { Override::ALL.iter().map(|o| (*o, self.base_value(*o))).collect() } else { Vec::new() };
         let (sort, reverse, group) = (self.sort, self.reverse, self.group);
         let counts = self.result_counts();
-        let total = self.model.sets.len();
         let scanning = self.scanning();
         let caret_on = (self.caret_t % 1.0) < 0.6;
         let (scroll, max_scroll) = (self.scroll, lay.max_scroll());
@@ -244,6 +247,7 @@ impl Menu {
         let shown_query = format!("{}{}", self.query, self.ime_composition);
         let (query, ignored) = (shown_query.as_str(), self.crit.ignored.as_slice());
         let scan_note = self.scan_note.as_deref();
+        let items = bm_menu.then(|| self.bm_items());
         let mut p = Painter { scene, fonts: &mut self.fonts, pics: &mut self.pic_cache, sf: look::fonts(), k: g.k, tmp: String::new() };
         if backdrop {
             p.rect(0.0, 0.0, g.w, g.h, BLACK);
@@ -267,14 +271,14 @@ impl Menu {
             // Under the search note, small and grey: the background scan of the stable Songs folder.
             p.st(g.w - 24.0 * g.s, 146.0 * g.s + 52.0 * g.s, 14, [1.0, 1.0, 1.0, 0.6], Align::Right, Weight::Regular, note, 600.0 * g.s);
         }
-        let caret_rect = draw_search(&mut p, &g, query, self.query.len(), self.ime_selection, caret_on, counts, total, scanning, ignored);
+        let caret_rect = draw_search(&mut p, &g, query, self.query.len(), self.ime_selection, caret_on, counts.1, scanning, ignored);
         self.search_caret_rect = Some(caret_rect);
         draw_top(&mut p, &g, info.as_ref(), &opts, sort, reverse, group, mouse);
         draw_ranking(&mut p, &g, scores);
         draw_bottom(&mut p, &g, &opts, mouse, focus);
         draw_dropdowns(&mut p, &g, dropdown, sort, group, mouse);
-        if bm_menu {
-            draw_bm_menu(&mut p, &g, mouse);
+        if let Some(items) = items {
+            draw_bm_menu(&mut p, &g, mouse, info.as_ref(), &items, self.confirm_clear.is_some(), self.picker.as_ref());
         }
         if overlay_t > 0.001 {
             let og = g.for_overlay();
@@ -298,25 +302,18 @@ impl Menu {
     }
 }
 
-/// A group header: the panel in the group's colour, its name and size, and a chevron. The look is a guess (there is no
-/// screenshot of stable's groups): a slate panel, brighter when open or under the keyboard cursor, star-coloured for
-/// By Difficulty.
+/// 18-artist-settled and 19-difficulty-settled: a single line on the blue panel.
 fn draw_header(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>, h: &HeaderDraw) {
     let s = g.s;
-    let x = g.panel_x(rd.y + g.panel_h / 2.0, true) - HOVER_SLIDE * s * rd.slide + rd.wipe * s;
-    let base = h.stars.map_or(rgb8(74, 92, 130), |st| mix(star_colour(st), rgb8(40, 40, 60), 0.35));
-    let tint = if h.focused { mix(base, WHITE, 0.30) } else if h.open { mix(base, WHITE, 0.15) } else { base };
+    let x = g.panel_x(rd.y + g.panel_h / 2.0, false) - HOVER_SLIDE * s * rd.slide + rd.wipe * s;
+    let tint = if h.focused || h.open { rgb8(35, 89, 191) } else { rgb8(35, 50, 142) };
     let inset = PANEL_INSET * PANEL_SCALE * g.k;
     if p.pic("menu-button-background", x - inset, rd.y - inset, PANEL_SCALE, tint).is_none() {
         p.rect(x, rd.y, g.w - x + 40.0 * s, g.panel_h, tint);
     }
-    let tx = x + 70.0 * s;
-    let max_w = (g.w - tx - 30.0 * s).max(10.0);
-    p.st(tx, rd.y + 52.0 * s, 26, WHITE, Align::Left, Weight::Light, rd.title, max_w);
-    let n = format!("{} {}", h.sets, if h.sets == 1 { "set" } else { "sets" });
-    p.st(tx, rd.y + 82.0 * s, 16, [1.0, 1.0, 1.0, 0.75], Align::Left, Weight::Regular, &n, max_w);
-    let angle = if h.open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
-    p.scene.chevron([x + 34.0 * s, rd.y + g.panel_h / 2.0 - 2.0 * s], angle, 18.0 * s, 5.0 * s, WHITE, Blend::Alpha);
+    let tx = x + 29.0 * s;
+    let line = format!("{} ({} map{})", rd.title, h.maps, if h.maps == 1 { "" } else { "s" });
+    p.st(tx, rd.y + 72.5 * s, 33, WHITE, Align::Left, Weight::Light, &line, g.w - tx - 30.0 * s);
 }
 
 fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>) {
@@ -345,7 +342,13 @@ fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>) {
         Some(img) => p.cover(img, x, y, thumb_w, h, if set { [1.0, 1.0, 1.0, SET_THUMB_ALPHA] } else { WHITE }),
         None => p.rect(x, y, thumb_w, h, [1.0, 1.0, 1.0, 0.14]),
     }
-    let tx = x + 182.0 * s;
+    let mut tx = x + if set { 179.0 } else { 182.0 } * s;
+    if let Some(rank) = rd.rank {
+        let icon = format!("ranking-{rank}-small");
+        if p.pic_centered(&icon, x + 192.0 * s, y + 60.0 * s, 1.0, WHITE) {
+            tx += 39.0 * s;
+        }
+    }
     let max_w = (g.w - tx - 30.0 * s).max(10.0);
     let (title_col, sub_col) = if set {
         (WHITE, WHITE)
@@ -363,7 +366,7 @@ fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>) {
     let sub_y = if set { 58.0 } else { 62.0 };
     p.st(tx, y + sub_y * s, 16, sub_col, Align::Left, Weight::Regular, &sub, max_w);
     p.tmp = sub;
-    if set {
+    if set && rd.diff.is_empty() {
         return;
     }
     let name_col = if rd.selected { BLACK } else { WHITE };
@@ -380,7 +383,7 @@ fn draw_stars(p: &mut Painter, g: &Geo, x0: f32, cy: f32, stars: f64, col: Color
         let v = (stars - i as f64).clamp(0.0, 1.0) as f32;
         // 24 px for a full star, 11 px for an empty slot (measured).
         let (size, a) = if v >= 1.0 { (24.0, 1.0) } else if v > 0.0 { (11.0 + 13.0 * v, 1.0) } else { (11.0, 0.40) };
-        let c = alpha(col, a);
+        let c = alpha(if v == 0.0 { WHITE } else { col }, a);
         if let Some(pic) = star {
             let w = size * s;
             let h = w * pic.size[1] / pic.size[0];
@@ -403,10 +406,12 @@ fn draw_scroll(p: &mut Painter, g: &Geo, scroll: f32, max: f32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_search(p: &mut Painter, g: &Geo, query: &str, committed_len: usize, ime_selection: (usize, usize), caret_on: bool, counts: (usize, usize), total: usize, scanning: usize, ignored: &[String]) -> ([f32; 2], [f32; 2]) {
+fn draw_search(p: &mut Painter, g: &Geo, query: &str, committed_len: usize, ime_selection: (usize, usize), caret_on: bool, matches: usize, scanning: usize, ignored: &[String]) -> ([f32; 2], [f32; 2]) {
     let s = g.s;
     let x = g.rx(1525.0);
     let base = 146.0 * s;
+    let left = g.rx(1407.0);
+    p.rect(left, 115.0 * s, g.w - left, if query.is_empty() { 50.0 } else { 68.0 } * s, alpha(BLACK, 0.35));
     p.st(g.rx(1430.0), base, 17, GREEN, Align::Left, Weight::Bold, "Search:", 140.0 * s);
     let max_w = g.w - x - 24.0 * s;
     if query.is_empty() {
@@ -447,9 +452,9 @@ fn draw_search(p: &mut Painter, g: &Geo, query: &str, committed_len: usize, ime_
         } else if !ignored.is_empty() {
             format!("no data for: {}", ignored.join(", "))
         } else {
-            format!("{} of {} sets", counts.0, total)
+            format!("{matches} {} found!", if matches == 1 { "match" } else { "matches" })
         };
-        p.st(g.w - 24.0 * s, base + 30.0 * s, 14, [1.0, 1.0, 1.0, 0.85], Align::Right, Weight::Regular, &note, 600.0 * s);
+        p.st(g.rx(1429.0), base + 21.0 * s, 15, WHITE, Align::Left, Weight::Bold, &note, 460.0 * s);
         caret_rect
     }
 }
@@ -573,37 +578,75 @@ fn draw_box(p: &mut Painter, g: &Geo, r: Rect, text: &str, edge: Color) {
 fn draw_dropdowns(p: &mut Painter, g: &Geo, dd: Option<Dropdown>, sort: SortMode, group: GroupMode, mouse: Option<[f32; 2]>) {
     let Some(dd) = dd else { return };
     let s = g.s;
-    let (bx, labels): (Rect, Vec<(String, bool, bool)>) = match dd {
-        Dropdown::Group => (g.group_box(), GroupMode::ALL.iter().map(|m| (m.label().to_string(), m.available(), *m == group)).collect()),
-        Dropdown::Sort => (g.sort_box(), SortMode::ALL.iter().map(|m| (sort_label(*m).to_string(), true, *m == sort && group == GroupMode::None)).collect()),
+    let (bx, n) = match dd {
+        Dropdown::Group => (g.group_box(), GroupMode::ALL.len()),
+        Dropdown::Sort => (g.sort_box(), SortMode::ALL.len()),
     };
-    let n = labels.len();
     let top = g.dd_item(bx, 0);
-    p.rect(top.x - 1.0 * s, top.y, top.w + 2.0 * s, n as f32 * top.h + 1.0 * s, rgb8(170, 190, 220));
-    for (i, (label, ok, cur)) in labels.iter().enumerate() {
+    p.pill(top.x, top.y, top.w, n as f32 * top.h, 6.0 * s, alpha(BLACK, 0.93));
+    for i in 0..n {
+        let (label, current) = match dd {
+            Dropdown::Group => (GroupMode::ALL[i].label(), GroupMode::ALL[i] == group),
+            Dropdown::Sort => (sort_label(SortMode::ALL[i]), SortMode::ALL[i] == sort),
+        };
         let r = g.dd_item(bx, i);
-        let hot = *ok && mouse.is_some_and(|[x, y]| r.contains(x, y));
-        let bg = if hot { rgb8(30, 60, 110) } else if *cur { rgb8(22, 30, 46) } else { BLACK };
-        p.rect(r.x, r.y, r.w, r.h - 1.0 * s, bg);
-        p.st(r.x + 8.0 * s, r.y + 22.0 * s, 20, if *ok { WHITE } else { [1.0, 1.0, 1.0, 0.4] }, Align::Left, Weight::Regular, label, r.w - 16.0 * s);
+        if mouse.is_some_and(|[x, y]| r.contains(x, y)) {
+            p.rect(r.x, r.y, r.w, r.h, rgb8(30, 60, 110));
+        }
+        let weight = if current { Weight::Bold } else { Weight::Regular };
+        p.st(r.x + 21.0 * s, r.y + 24.0 * s, 16, WHITE, Align::Left, weight, label, r.w - 25.0 * s);
     }
 }
 
-fn draw_bm_menu(p: &mut Painter, g: &Geo, mouse: Option<[f32; 2]>) {
+// 16-options-window. Use the player's three-piece button art, including its transparent border.
+fn draw_bm_menu(p: &mut Painter, g: &Geo, mouse: Option<[f32; 2]>, info: Option<&Info<'_>>, items: &[BmItem], confirm: bool, picker: Option<&crate::menu::CollectionPicker>) {
     let s = g.s;
-    let n = BM_ITEMS.len();
-    let first = g.bm_item(0, n);
-    p.rect(first.x - 1.0 * s, first.y - 1.0 * s, first.w + 2.0 * s, n as f32 * first.h + 2.0 * s, rgb8(170, 190, 220));
-    for (i, item) in BM_ITEMS.iter().enumerate() {
-        let r = g.bm_item(i, n);
+    p.rect(0.0, 0.0, g.w, g.h, alpha(BLACK, 0.95));
+    let title = info.map_or_else(|| "No map selected".to_owned(), |i| format!("{} - {}", i.1, i.0));
+    let prompt = if picker.is_some() { "Click to add or remove this difficulty. Scroll for more, or type a new name and press Enter." } else if confirm { "Clear all local scores for this difficulty? This cannot be undone." } else { "What do you want to do with this beatmap?" };
+    p.st(12.0 * s, 46.0 * s, 33, WHITE, Align::Left, Weight::Light, &title, g.w - 24.0 * s);
+    p.st(12.0 * s, 101.0 * s, 33, WHITE, Align::Left, Weight::Light, prompt, g.w - 24.0 * s);
+    for (i, item) in items.iter().enumerate() {
+        let r = g.bm_item(i, items.len());
         let hot = mouse.is_some_and(|[x, y]| r.contains(x, y));
-        p.rect(r.x, r.y, r.w, r.h - 1.0 * s, if hot { rgb8(30, 60, 110) } else { BLACK });
-        let label = match item {
-            BmItem::ResetPractice => "Reset practice options",
-            BmItem::ClearSearch => "Clear search",
-            BmItem::OpenMods => "Mods (F1)",
+        let dynamic;
+        let (label, col) = match item {
+            BmItem::Manage => ("Manage Collections", rgb8(134, 185, 30)),
+            BmItem::Collection(i) => {
+                let picker = picker.expect("collection item requires a picker");
+                let c = &picker.collections[*i];
+                let included = c.md5s.contains(&picker.md5);
+                dynamic = format!("{} {}", if included { "Remove from" } else { "Add to" }, c.name);
+                (dynamic.as_str(), if included { rgb8(188, 105, 197) } else { rgb8(134, 185, 30) })
+            }
+            BmItem::Create => {
+                let picker = picker.expect("new collection requires a picker");
+                let name = picker.name.trim();
+                dynamic = if name.is_empty() { "Type a new collection name".to_owned() }
+                    else if picker.collections.iter().any(|c| c.name.eq_ignore_ascii_case(name)) { "That name is already in use".to_owned() }
+                    else { format!("Create and add to {name}") };
+                (dynamic.as_str(), rgb8(134, 185, 30))
+            }
+            BmItem::OpenMods => ("Mods (F1)", rgb8(235, 49, 0)),
+            BmItem::ResetPractice => ("Reset practice options", rgb8(235, 49, 0)),
+            BmItem::ClearSearch => ("Clear search", rgb8(188, 105, 197)),
+            BmItem::ClearScores => ("Clear local scores", rgb8(188, 105, 197)),
+            BmItem::ConfirmClear => ("Yes, clear local scores", rgb8(235, 49, 0)),
+            BmItem::Cancel => ("Cancel", rgb8(108, 108, 108)),
         };
-        p.st(r.x + 10.0 * s, r.y + 24.0 * s, 17, WHITE, Align::Left, Weight::Regular, label, r.w - 20.0 * s);
+        let col = if hot { mix(col, WHITE, 0.2) } else { col };
+        let y = r.y - 5.5 * s;
+        let h = 90.0 * s;
+        let cap = 20.0 * s;
+        let inset = 13.0 * s;
+        if p.pic_rect("button-middle", r.x + inset, y, r.w - 2.0 * inset, h, col) {
+            p.pic_rect("button-left", r.x + inset - cap, y, cap, h, col);
+            p.pic_rect("button-right", r.x + r.w - inset, y, cap, h, col);
+        } else {
+            p.pill(r.x, r.y, r.w, r.h, 5.0 * s, col);
+        }
+        let line = if picker.is_some() { label.to_owned() } else { format!("{}. {label}", i + 1) };
+        p.st(g.w / 2.0, r.y + 54.0 * s, 41, WHITE, Align::Center, Weight::Regular, &line, r.w - 20.0 * s);
     }
 }
 

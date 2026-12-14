@@ -168,7 +168,7 @@ fn sort_modes_order_sets() {
     assert_eq!(first(&mut m, SortMode::Title, false), "Alpha");
     assert_eq!(first(&mut m, SortMode::Title, true), "Charlie");
     assert_eq!(first(&mut m, SortMode::Artist, false), "Bravo"); // Xu
-    assert_eq!(first(&mut m, SortMode::Stars, false), "Bravo"); // max 3.3
+    assert_eq!(first(&mut m, SortMode::Stars, false), "Charlie"); // Easy, 1.5
     assert_eq!(first(&mut m, SortMode::Stars, true), "Alpha"); // max 6.2
     assert_eq!(first(&mut m, SortMode::Length, false), "Alpha"); // 60 s
     assert_eq!(first(&mut m, SortMode::Bpm, false), "Charlie"); // 120
@@ -473,4 +473,80 @@ fn stars_that_arrive_later_reach_filter_and_sort() {
         m.update(0.25);
     }
     assert_eq!(m.result_counts(), (1, 1));
+}
+
+#[test]
+fn beatmap_options_are_modal_and_clearing_scores_requires_confirmation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = Menu::new(small(tmp.path()));
+    m.handle(Event::Resized { width: 1920, height: 1080 });
+    m.handle(Event::Text("alpha".into()));
+    let selected = m.selection().unwrap();
+    let [x, y] = m.list_hit_point(0, Some(0)).unwrap();
+    assert!(m.handle(Event::RightClick { x, y }).is_empty());
+    assert!(m.bm_menu_open());
+    assert!(m.handle(Event::Key(Key::Enter)).is_empty());
+    m.handle(Event::Click { x: 1800.0, y: 1000.0 });
+    assert!(m.bm_menu_open());
+    assert!(m.handle(Event::Click { x: 960.0, y: 615.0 }).is_empty());
+    assert!(m.bm_menu_open());
+    m.handle(Event::Key(Key::Escape));
+    assert!(!m.bm_menu_open());
+    m.handle(Event::Key(Key::F(3)));
+    assert!(m.handle(Event::Text("4".into())).is_empty());
+    assert_eq!(m.handle(Event::Text("1".into())), [Action::ClearScores(selected)]);
+    assert_eq!(m.query(), "alpha");
+    m.handle(Event::Key(Key::F(3)));
+    m.handle(Event::Text("3".into()));
+    assert_eq!(m.query(), "");
+    m.handle(Event::Key(Key::F(3)));
+    m.handle(Event::Click { x: 960.0, y: 720.0 });
+    assert!(m.overlay_open());
+}
+
+#[test]
+fn beatmap_options_edit_collection_membership_without_changing_search() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = Menu::new(small(tmp.path()));
+    m.handle(Event::Resized { width: 1920, height: 1080 });
+    m.handle(Event::Key(Key::F(3)));
+    assert_eq!(m.handle(Event::Text("1".into())), [Action::ManageCollections(m.selection().unwrap())]);
+    m.manage_collections("abc".into(), vec![]);
+    m.handle(Event::Text("Practice".into()));
+    let actions = m.handle(Event::Key(Key::Enter));
+    let [Action::SaveCollection(created)] = actions.as_slice() else { panic!("{actions:?}") };
+    assert_eq!(created.name, "Practice");
+    assert_eq!(created.md5s, ["abc"]);
+    assert_eq!(m.query(), "");
+    m.manage_collections("abc".into(), vec![created.clone()]);
+    let actions = m.handle(Event::Click { x: 960.0, y: 440.0 });
+    let [Action::SaveCollection(removed)] = actions.as_slice() else { panic!("{actions:?}") };
+    assert_eq!(removed.id, created.id);
+    assert!(removed.md5s.is_empty());
+}
+
+#[test]
+fn dropdown_hit_boxes_follow_the_captured_order() {
+    use osu_menu::GroupMode;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut m = Menu::new(small(tmp.path()));
+    m.handle(Event::Resized { width: 1920, height: 1080 });
+    for (i, expected) in [
+        GroupMode::None, GroupMode::Artist, GroupMode::Bpm, GroupMode::Creator, GroupMode::DateAdded,
+        GroupMode::Difficulty, GroupMode::Length, GroupMode::Mode, GroupMode::Rank, GroupMode::Title,
+        GroupMode::Collections, GroupMode::RecentlyPlayed,
+    ].into_iter().enumerate() {
+        m.handle(Event::Click { x: 1300.0, y: 50.0 });
+        m.handle(Event::Click { x: 1300.0, y: 96.0 + 36.9 * i as f32 });
+        assert_eq!(m.group(), expected);
+    }
+    for (i, expected) in [
+        SortMode::Artist, SortMode::Bpm, SortMode::Creator, SortMode::SetId, SortMode::Stars, SortMode::Length,
+        SortMode::Rank, SortMode::Title,
+    ].into_iter().enumerate() {
+        m.handle(Event::Click { x: 1800.0, y: 50.0 });
+        m.handle(Event::Click { x: 1800.0, y: 96.0 + 36.9 * i as f32 });
+        assert_eq!(m.sort(), expected);
+        assert_eq!(m.group(), GroupMode::None);
+    }
 }

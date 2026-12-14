@@ -47,16 +47,16 @@ Plainly: rows marked "stable capture" in the notes below need the owner's stable
 
 | Item | Status | Evidence |
 |---|---|---|
-| Song list: top bar with title, sort and group dropdowns, options button | PORTED | `crates/osu-menu/src/draw.rs:416` (`draw_top`), `draw.rs:527` (`draw_dropdowns`). Matched to stable at 1080p (commit 9955b9d); captures `proof/stable-1to1/06-group-dropdown`; no test compares them ; measured gap (`stable_song_select.rs`, 3 shots): tabs, boxes and labels within 4 px of stable (not gated; text edges differ by the font rasteriser). Header text lines gated to 2 px (title right edge 8): after the fixes y and x0 are within 1 px, right edges within 3 px; Length and title text now match stable's rule. Star Rating digits differ (ours lazer's, e.g. 5.21 vs stable 5.30) |
-| Song list: beatmap-set panel with its difficulty rows | PORTED | `draw.rs:298` (`draw_row`), `draw.rs:280` (`draw_header`); captures `proof/stable-1to1/02b-song-select`, `03-song-select` ; measured gap (`stable_song_select.rs`): panel heights within 1 px of stable, stagger x within 1 px on blue and white rows; the whole list sat 5-6 px above stable in 02-b and 03, fixed 2026-12-10 by `FOCUS_Y` 505 to 511 in `crates/osu-menu/src/geo.rs` (the old number read the panels' detected centres, 494.5 and 515, without removing the reveal offset of 10 px that puts those slots either side of the focus line or the panel picture's colour-run centre sitting about 5.5 px above the slot centre; both captures then give a focus line of 510-510.5). After: panel tops within 0-1 px in 02-b (were -6/-6/-5) and 0 to -3 px in 03 (were -5 to -9); list pixel mean error 22.5 to 15.9 (02-b) and 22.1 to 11.2 (03); still one pitch off in 01 (stable's rest line is 495, 515 and 625 in three captures: LEAD, animation state unknown); pink rows not gated (map art). Gated for blue and white rows only. Arrival wipe (`crates/osu-menu/src/geo.rs` `wipe_in_offset`, `WIPE_PX` 900 design px, `WIPE_TAU_MS` 300): measured from three arrivals in the recordings — every panel displaced by one common offset (no per-panel stagger, bands agree within 6 design px at every frame), decaying exponentially (tau 328/299/291 ms, start offset 912/932/876 design px), beginning off-screen at the fade-in's first frame; the offset is added in `draw.rs` (`draw_row`/`draw_header` and both hit tests) from `Menu::begin_wipe_in` |
-| Song list: star rating bars on each row | PORTED | `draw.rs:351` (`draw_stars`) |
-| Song list: group headers, group modes (collections, recently played, artist, difficulty, none, BPM, creator, date added) | PORTED | `crates/osu-menu/src/model.rs:65` (`GroupMode`); commit 12c01b9. The group list is the owner's to confirm against stable |
-| Song list: sort modes | PORTED | `crates/osu-menu/src/menu.rs:95` (`sort: SortMode`) |
-| Song list: search box and query words | PORTED | `draw.rs:382` (`draw_search`), `crates/osu-menu/src/filter.rs:234` (`parse`) |
-| Song list: scroll bar | PORTED | `draw.rs:370` (`draw_scroll`) |
-| Song list: local scores panel | PORTED | `draw.rs:568` (`draw_ranking`), `crates/osu-menu/src/scores.rs:7` (`ScoreRow`) |
-| Song list: beatmap right-click menu | PORTED | `draw.rs:546` (`draw_bm_menu`) |
-| Song list: bottom bar with back, mods, random and options buttons | PORTED | `draw.rs:614` (`draw_bottom`) |
+| Song list: top bar with title, sort and group dropdowns, options button | PORTED | `crates/osu-menu/src/draw.rs:466` (`draw_top`), `draw.rs:578` (`draw_dropdowns`). Group and Sort measured against 14 and 15 on 2026-12-14 (mean RGB error 95.13 → 38.11 and 60.19 → 13.05). Older measured gap (`stable_song_select.rs`, 3 shots): tabs, boxes and labels within 4 px of stable (not gated; text edges differ by the font rasteriser). Header text lines gated to 2 px (title right edge 8): after the fixes y and x0 are within 1 px, right edges within 3 px; Length and title text now match stable's rule. Star Rating digits differ (ours lazer's, e.g. 5.21 vs stable 5.30) |
+| Song list: beatmap-set panel with its difficulty rows | PORTED | `draw.rs:319` (`draw_row`), `draw.rs:306` (`draw_header`); captures `.assets/stable-ref/02-song-select-b.png` and `03-song-select-newbeginnings.png`, measured gap (`stable_song_select.rs`): panel heights within 1 px of stable, stagger x within 1 px on blue and white rows; the whole list sat 5-6 px above stable in 02-b and 03, fixed 2026-12-10 by `FOCUS_Y` 505 to 511 in `crates/osu-menu/src/geo.rs` (the old number read the panels' detected centres, 494.5 and 515, without removing the reveal offset of 10 px that puts those slots either side of the focus line or the panel picture's colour-run centre sitting about 5.5 px above the slot centre; both captures then give a focus line of 510-510.5). After: panel tops within 0-1 px in 02-b (were -6/-6/-5) and 0 to -3 px in 03 (were -5 to -9); list pixel mean error 22.5 to 15.9 (02-b) and 22.1 to 11.2 (03); still one pitch off in 01 (stable's rest line is 495, 515 and 625 in three captures: LEAD, animation state unknown); pink rows not gated (map art). Gated for blue and white rows only. Arrival wipe (`crates/osu-menu/src/geo.rs` `wipe_in_offset`, `WIPE_PX` 900 design px, `WIPE_TAU_MS` 300): measured from three arrivals in the recordings — every panel displaced by one common offset (no per-panel stagger, bands agree within 6 design px at every frame), decaying exponentially (tau 328/299/291 ms, start offset 912/932/876 design px), beginning off-screen at the fade-in's first frame; the offset is added in `draw.rs` (`draw_row`/`draw_header` and both hit tests) from `Menu::begin_wipe_in`  2026-12-14 settled list mean errors for 20, 21, 31 were 61.00 → 14.99, 33.21 → 12.83, 34.44 → 13.33. See the follow-up below. |
+| Song list: star rating bars on each row | PORTED | `draw.rs:378` (`draw_stars`) |
+| Song list: group headers, group modes (collections, recently played, artist, difficulty, none, BPM, creator, date added, length, mode, rank achieved, title) | PORTED | `crates/osu-menu/src/model.rs` (`GroupMode`), `draw.rs` (`draw_header`). 12 offline options in capture order. Collapsed blue panels with inline difficulty counts. Artist 18 and Difficulty 19 list means 84.56 → 7.60 and 80.44 → 9.56. |
+| Song list: sort modes | PORTED | `crates/osu-menu/src/model.rs` (`SortMode`, `build_groups`). Eight options, including local Rank Achieved. Difficulty sorts individual maps. Sort 15 mean 60.19 → 13.05. |
+| Song list: search box and query words | PORTED | `draw.rs` (`draw_search`), `filter.rs` (`parse`). Search 17 counts four difficulties for `wave`, mean 43.66 → 14.22. |
+| Song list: scroll bar | PORTED | `draw.rs:397` (`draw_scroll`) |
+| Song list: local scores panel | PORTED | `draw.rs:657` (`draw_ranking`), `crates/osu-menu/src/scores.rs:7` (`ScoreRow`) |
+| Song list: beatmap right-click menu | PORTED | `draw.rs` (`draw_bm_menu`), `menu.rs` (`press_bm`). F3 and right-click open six numbered actions. Button area 16 mean 90.52 → 9.35. |
+| Song list: bottom bar with back, mods, random and options buttons | PORTED | `draw.rs:703` (`draw_bottom`) |
 | Song list: keys (arrows, Enter, Esc, stable's own keys) | PORTED | `crates/osu-app/src/menu_screen.rs:2244` (`stable_key`) |
 | Song list: preview music starts after the selection rests | PARTIAL | `crates/osu-app/src/menu_screen.rs:43` `shortcut:` 150 ms; stable's own rest time was not measured |
 | Song list: stable's Songs folder read in place (read-only), with the progress line | PORTED | `crates/osu-app/src/stable.rs:1` (the lookup and the read-only rule), `crates/osu-app/src/game.rs:389` (the scan and its progress line) |
@@ -159,7 +159,7 @@ Plainly: rows marked "stable capture" in the notes below need the owner's stable
 
 Four rows that show the most for the least work. Each one needs the owner's stable capture or check, and the code already exists:
 
-1. **Song list at 1080p and 720p:** turn the 13 captures in `proof/stable-1to1/` (kept untracked, in the main checkout) into a pixel compare of `draw.rs` (rows "Song list: top bar" and "beatmap-set panel"). No new stable run is needed. The captures are stable's; the compare is ours.
+1. **Song list at 1080p and 720p** has 1080p comparisons against the real captures below. A 720p capture is still needed. The files in `proof/stable-1to1/` are osu-rs renders.
 2. **Results at 1080p:** done against `13-results.png` (see the compare section below); `screens.rs:288` (`draw_results`) and the rank letter placement at `screens.rs:172`.
 3. **Pause and fail at 1080p:** done against `09-pause.png` and `13-fail-screen.png` (see below); `screens.rs:85` (`button_rect`) and the fail text in `screens.rs:142`. The fail look (grey run-down, then the 300 ms dim and button fade-in) is measured from the recordings since 2026-12-11; the resume row remains a LEAD (no pause or resume in the recordings).
 4. **HUD at 1080p:** one stable capture of a play with a fixed skin and map, compared with the HUD placement in `legacy/hud.rs:165-314`.
@@ -176,7 +176,25 @@ Fixed (ours before, after, measured against the captures): header title now `Sou
 
 Not fixed, measured: Star Rating numbers (lazer's 1.69, 5.21; stable 1.77, 5.30); "Local Ranking" and the Practice row stand where stable has "Global Ranking" and "Guest" (on purpose); text is softer than stable's hinted font; mods overlay: icon grid and buttons within 1 px, the Special row's first icon starts 19 px late, the multiplier line is 56 px short; list rest line fixed 2026-12-10 (see the beatmap-set panel row: `FOCUS_Y` 505 to 511, panel tops in 02-b and 03 now within 0-3 px; shot 01's scroll still rests one pitch off, animation state unknown); stable's soft shadow in the panel gaps; taiko sets (Yuujou) are not shown.
 
-Rows stay PORTED: the gated measures cover only part of each row and pink rows and the scroll rest line are open. Captures that would let more rows be proven: a song select with the Group and Sort drop-downs open, Beatmap Options (F3), a search typed, group by Artist and by Difficulty, a collapsed list with no selection movement (wait 3 s after the last key so the rest line is settled), 1280x720 and 1920x1200, a play-start with a Hard Rock/Hidden selection, and the mods overlay with Auto picked (`05-mods-auto` exists but is not wired yet).
+## Song select follow-up against real stable (2026-12-14)
+
+`stable_song_select_against_stable_captures` also renders the nine 1920×1080 states in `.assets/stable-ref/2026-12-14/`. These are mean absolute RGB errors in levels out of 255, before and after. Each comparison includes every pixel of the full frame. The feature column reports the same metric over the dropdown, button stack, search area or list. No mask or tolerance change. The test checks the number of sort labels, button bands and group lines against the captures. Rows stay PORTED because the pixels and text do not meet the proof rule.
+
+| Capture | Full frame | Feature |
+|---|---:|---:|
+| 14 Group | 24.65 → 14.56 | 95.13 → 38.11 |
+| 15 Sort | 33.64 → 15.73 | 60.19 → 13.05 |
+| 16 Beatmap Options | 95.74 → 5.42 | 90.52 → 9.35 |
+| 17 Search wave | 26.42 → 13.70 | 43.66 → 14.22 |
+| 18 Artist | 38.82 → 11.41 | 84.56 → 7.60 |
+| 19 Difficulty | 37.41 → 12.19 | 80.44 → 9.56 |
+| 20 No Grouping | 30.53 → 14.16 | 61.00 → 14.99 |
+| 21 Title | 20.79 → 13.53 | 33.21 → 12.83 |
+| 31 Wave Island at rest | 21.41 → 13.89 | 34.44 → 13.33 |
+
+Group omits Favourites, My Maps and Ranked Status. By Mode has only osu!standard. The library excludes all five taiko files in Thaehan’s Yuujou, so the T header reads 4 instead of 9. Difficulty buckets also use lazer ratings. Capture 31 supplies a local D for Wave Island Easy in memory. The six F3 actions are Manage Collections, Reset practice options, Clear search, Clear local scores, Mods and Cancel. Map deletion, marking a map played and the editor are unavailable. The collection picker supports creating a collection and changing difficulty membership. The picker and score confirmation have no reference captures.
+
+Closed rows are 108 px apart. The expanded rows use a 130.4 px pitch. The settled selection rests around y435. The older list means for 01, 02-b and 03 changed from 65.4, 15.9 and 11.2 to 55.5, 11.8 and 11.2. The selected panel in hovered 03 spans y456–574 in both images. Capture 01 remains about one row off. Further comparisons need 1280×720 and 1920×1200 captures, a Hard Rock/Hidden play start and the Auto overlay.
 
 ## Pause, fail and results compare against real stable (2026-12-10)
 

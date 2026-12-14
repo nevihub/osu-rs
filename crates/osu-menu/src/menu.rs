@@ -37,7 +37,7 @@ pub enum Key {
     /// Next sort mode.
     Tab,
     /// Function keys, for the practice options:
-    /// F1 opens or closes the options overlay, F2/F11 speed up/down, F3 Easy, F4 Hard Rock, F5 Hidden,
+    /// F1 opens or closes the options overlay, F2 random, F3 beatmap options, F12/F11 speed up/down, F4 Hard Rock, F5 Hidden,
     /// F6 pick AR/CS/OD/HP, F7/F8 value down/up, F9 clear the picked value, F10 reverse the sort.
     F(u8),
 }
@@ -60,6 +60,7 @@ pub enum Event {
     MouseMove { x: f32, y: f32 },
     /// Left button pressed at the position.
     Click { x: f32, y: f32 },
+    RightClick { x: f32, y: f32 },
     Resized { width: u32, height: u32 },
 }
 
@@ -81,6 +82,9 @@ pub struct Selection {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Play(PlayRequest),
+    ClearScores(DifficultyRef),
+    ManageCollections(DifficultyRef),
+    SaveCollection(osu_library::Collection),
     SelectionChanged(Selection),
     /// Escape with an empty search.
     Quit,
@@ -105,8 +109,10 @@ pub struct Menu {
     pub(crate) group: GroupMode,
     /// Which drop-down list is open under its box.
     pub(crate) dropdown: Option<Dropdown>,
-    /// The Beatmap Options pop-up above the button.
+    /// The modal Beatmap Options screen.
     pub(crate) bm_menu: bool,
+    pub(crate) confirm_clear: Option<DifficultyRef>,
+    pub(crate) picker: Option<CollectionPicker>,
     /// How far each hovered row has slid left (0..1), by `row_key`.
     pub(crate) slide: HashMap<u32, [f32; 2]>,
     /// Draw the skin's cursor at the mouse (the app hides the system cursor when it turns this on).
@@ -124,9 +130,9 @@ pub struct Menu {
     pub(crate) cursor_hdr: Option<u32>,
     now_ms: i64,
     pub(crate) pool: Vec<u16>,
-    /// Position in `groups` of every set, `u32::MAX` when filtered out or in a closed group.
-    pos_of_set: Vec<u32>,
-    /// Position in `full` of every set, `u32::MAX` when filtered out.
+    /// Position in `groups` of every difficulty, `u32::MAX` when filtered out or in a closed group.
+    visible_pos: Vec<u32>,
+    /// Position in `full` of every difficulty, `u32::MAX` when filtered out.
     full_pos: Vec<u32>,
     pub(crate) sel: Option<(u32, u16)>,
     reported: Option<(u32, u16)>,
@@ -231,7 +237,7 @@ impl Menu {
     }
 
     fn new_with_model(lib: Arc<Library>, model: Model) -> Self {
-        let n = model.sets.len();
+        let n = model.diffs.len();
         let mut m = Menu {
             lib,
             model,
@@ -244,6 +250,8 @@ impl Menu {
             group: GroupMode::None,
             dropdown: None,
             bm_menu: false,
+            confirm_clear: None,
+            picker: None,
             slide: HashMap::new(),
             draw_cursor: false,
             groups: Vec::new(),
@@ -254,7 +262,7 @@ impl Menu {
             cursor_hdr: None,
             now_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64),
             pool: Vec::new(),
-            pos_of_set: vec![u32::MAX; n],
+            visible_pos: vec![u32::MAX; n],
             full_pos: vec![u32::MAX; n],
             sel: None,
             reported: None,
@@ -294,6 +302,10 @@ impl Menu {
     }
 
     // ---- what the app can read and set ----
+
+    pub fn library(&self) -> &Library {
+        &self.lib
+    }
 
     /// The difficulty the cursor is on.
     pub fn selection(&self) -> Option<DifficultyRef> {
@@ -343,8 +355,11 @@ impl Menu {
         let keep = self.selection().and_then(|d| self.lib.difficulty(d)).map(|(set, d)| (set.online_id, d.name.clone()));
         self.lib = lib;
         self.model = model.0;
-        let n = self.model.sets.len();
-        self.pos_of_set = vec![u32::MAX; n];
+        self.bm_menu = false;
+        self.confirm_clear = None;
+        self.picker = None;
+        let n = self.model.diffs.len();
+        self.visible_pos = vec![u32::MAX; n];
         self.full_pos = vec![u32::MAX; n];
         self.full.clear();
         self.counts = (0, 0);
@@ -487,6 +502,7 @@ impl Menu {
     }
 
     pub fn set_sort(&mut self, mode: SortMode, reverse: bool) {
+        self.group = GroupMode::None;
         self.sort = mode;
         self.reverse = reverse;
         self.refilter(true);
@@ -513,11 +529,36 @@ impl Menu {
 
     // ---- list state ----
 
+    // Difficulty and rank sorting can put two difficulties from the same set in different groups.
+    fn position(&self, positions: &[u32], s: u32, di: u16) -> Option<usize> {
+        let p = positions[self.model.sets[s as usize].first as usize + di as usize];
+        (p != u32::MAX).then_some(p as usize)
+    }
+
+    fn index_rows(model: &Model, rows: &[Group], pool: &[u16], positions: &mut [u32]) {
+        positions.fill(u32::MAX);
+        for (i, g) in rows.iter().enumerate().filter(|(_, g)| g.set != u32::MAX) {
+            let first = model.sets[g.set as usize].first as usize;
+            for &di in &pool[g.start as usize..g.start as usize + g.len as usize] {
+                positions[first + di as usize] = i as u32;
+            }
+        }
+    }
+
     fn in_list(&self, s: u32, di: u16) -> bool {
-        let p = self.full_pos[s as usize];
-        p != u32::MAX && {
-            let g = self.full[p as usize];
-            self.pool[g.start as usize..g.start as usize + g.len as usize].contains(&di)
+        self.position(&self.full_pos, s, di).is_some()
+    }
+
+    pub fn set_local_ranks(&mut self, ranks: &HashMap<String, String>) {
+        use crate::model::RANKS;
+        for (info, d) in self.model.diffs.iter_mut().zip(self.lib.sets().iter().flat_map(|s| &s.difficulties)) {
+            info.rank = d.md5.as_ref().and_then(|m| {
+                if m.bytes().any(|b| b.is_ascii_uppercase()) { ranks.get(&m.to_ascii_lowercase()) } else { ranks.get(m) }
+            })
+                .and_then(|rank| RANKS.iter().position(|&r| r == rank)).unwrap_or(RANKS.len() - 1);
+        }
+        if self.sort == SortMode::Rank || self.group == GroupMode::Rank {
+            self.refilter(true);
         }
     }
 
@@ -535,14 +576,27 @@ impl Menu {
     }
 
     pub(crate) fn sel_pos(&self) -> Option<usize> {
-        let (s, _) = self.sel?;
-        let p = self.pos_of_set[s as usize];
-        (p != u32::MAX).then_some(p as usize)
+        let (s, d) = self.sel?;
+        self.position(&self.visible_pos, s, d)
     }
 
     pub(crate) fn lay(&self) -> Lay {
         let sp = self.sel_pos();
-        Lay { geo: self.geo, n: self.groups.len(), sp, sm: sp.map_or(0, |p| self.groups[p].len as usize) }
+        // shortcut: in 03 the hovered pink row and the one below are 130px apart.
+        // Recheck the expansion curve when a recording covers the vertical motion.
+        let hover = self.slide.iter().filter_map(|(&key, &v)| {
+            let i = (key / 64) as usize;
+            (key % 64 == 0 && i < self.groups.len() && !self.is_header(i) && sp != Some(i) && sp != Some(i + 1))
+                .then(|| (i, slide_value(v)))
+        }).max_by(|a, b| a.1.total_cmp(&b.1));
+        let mut geo = self.geo;
+        let hover = hover.map(|(i, amount)| {
+            // In 03 the hovered row starts at 195 vs 197 at rest (31), and its neighbours
+            // are a full pitch away on either side. Move the hit regions with the panels.
+            geo.gap -= 2.0 * geo.s * amount;
+            (i, amount * (geo.diff_h - geo.set_h))
+        });
+        Lay { geo, n: self.groups.len(), sp, hover, sm: sp.map_or(0, |p| self.groups[p].len as usize) }
     }
 
     pub(crate) fn group_diffs(&self, g: usize) -> &[u16] {
@@ -556,16 +610,13 @@ impl Menu {
 
     /// The header title of the selected set, when the list is grouped.
     fn sel_header_title(&self) -> Option<String> {
-        let (s, _) = self.sel?;
-        let p = self.full_pos[s as usize];
-        if p == u32::MAX {
-            return None;
-        }
-        let h = self.full[p as usize].hdr;
+        let (s, d) = self.sel?;
+        let p = self.position(&self.full_pos, s, d)?;
+        let h = self.full[p].hdr;
         self.hdrs.get(h as usize).map(|d| d.title.clone())
     }
 
-    /// Opens the group the selection is in (stable shows the selected map; its group is open).
+    /// Open the containing group for an explicit selection.
     fn open_sel_header(&mut self) {
         if self.group != GroupMode::None
             && let Some(t) = self.sel_header_title()
@@ -588,22 +639,18 @@ impl Menu {
                 }
             }
         }
-        self.pos_of_set.iter_mut().for_each(|p| *p = u32::MAX);
-        for (i, g) in self.groups.iter().enumerate() {
-            if g.set != u32::MAX {
-                self.pos_of_set[g.set as usize] = i as u32;
-            }
-        }
+        Self::index_rows(&self.model, &self.groups, &self.pool, &mut self.visible_pos);
     }
 
     /// Filters and sorts again. With `snap` the scroll jumps to keep the selection in view.
     fn refilter(&mut self, snap: bool) {
+        self.slide.clear();
         self.crit = filter::parse(&self.query);
         let mut full = std::mem::take(&mut self.full);
         let mut pool = std::mem::take(&mut self.pool);
         let mut pending = std::mem::take(&mut self.pending);
         let mut hdrs = std::mem::take(&mut self.hdrs);
-        self.model.build_groups(
+        let sets = self.model.build_groups(
             &self.crit,
             self.sort,
             self.reverse,
@@ -616,19 +663,14 @@ impl Menu {
             self.now_ms,
             &mut hdrs,
         );
-        self.counts = (full.iter().filter(|g| g.set != u32::MAX).count(), pool.len());
+        self.counts = (sets, pool.len());
         self.full = full;
         self.pool = pool;
         self.pending = pending;
         self.hdrs = hdrs;
         self.pending_done = 0;
         self.since_refilter = 0.0;
-        self.full_pos.iter_mut().for_each(|p| *p = u32::MAX);
-        for (i, g) in self.full.iter().enumerate() {
-            if g.set != u32::MAX {
-                self.full_pos[g.set as usize] = i as u32;
-            }
-        }
+        Self::index_rows(&self.model, &self.full, &self.pool, &mut self.full_pos);
         let old = self.sel;
         // Keep the selection when it is still listed; else the nearest star rating in the first set.
         let keep = old.filter(|(s, d)| self.in_list(*s, *d));
@@ -636,10 +678,7 @@ impl Menu {
             (Some(k), _) => Some(k),
             (None, old) => {
                 let want = old.map(|(s, d)| self.stars_of(s, d)).unwrap_or(0.0);
-                let in_same_set = old.and_then(|(s, _)| {
-                    let p = self.full_pos[s as usize];
-                    (p != u32::MAX).then_some(p as usize)
-                });
+                let in_same_set = old.and_then(|(s, _)| self.full.iter().position(|g| g.set == s));
                 let first_set = self.full.iter().position(|g| g.set != u32::MAX);
                 in_same_set.or(first_set).map(|g| self.nearest(self.full[g], want))
             }
@@ -652,7 +691,7 @@ impl Menu {
                 self.cursor_hdr = None;
             }
             let open_exists = self.open_hdr.as_ref().is_some_and(|t| self.hdrs.iter().any(|h| &h.title == t));
-            if keep.is_none() || !open_exists {
+            if keep.is_none() || (!open_exists && self.open_hdr.is_some()) {
                 self.open_hdr = self.sel_header_title().or(if open_exists { self.open_hdr.clone() } else { None });
             }
         }
@@ -703,10 +742,13 @@ impl Menu {
             None => Row::Set(p),
         };
         let centre_y = lay.row_y(row) + lay.row_h(row) / 2.0;
-        // Measured on stable: the selected panel rests 0.0513 of its distance to the open set's middle off the focus
-        // line, towards that middle (10 px lower for the first of four difficulties, 10 px higher for the last).
-        let set_mid = lay.diff_y(0) + lay.open_h_pub() / 2.0;
-        self.target = (centre_y - 0.0513 * (set_mid - centre_y)).clamp(0.0, lay.max_scroll());
+        // 20, 21 and 31 settle at y435 regardless of set size. 17 shows one search result at y390.
+        let offset = if !self.query.is_empty() && self.counts.0 == 1 {
+            56.0
+        } else {
+            11.0
+        };
+        self.target = (centre_y + offset * self.geo.s).clamp(0.0, lay.max_scroll());
     }
 
     /// Changes the selection and keeps the rows on screen where they were: the rows below the old and new open sets
@@ -806,6 +848,24 @@ impl Menu {
     pub fn handle(&mut self, ev: Event) -> Vec<Action> {
         let mut out = Vec::new();
         match ev {
+            Event::Text(t) | Event::ImeCommit(t) if self.picker.is_some() => {
+                if let Some(picker) = &mut self.picker {
+                    picker.name.extend(t.chars().filter(|c| !c.is_control()));
+                }
+            }
+            Event::Wheel(n) if self.picker.is_some() => {
+                if let Some(picker) = &mut self.picker {
+                    picker.scroll(-n.signum() as isize);
+                }
+            }
+            Event::Text(t) if self.bm_menu => {
+                if let Ok(i @ 1..=9) = t.parse::<usize>()
+                    && let Some(&item) = self.bm_items().get(i - 1)
+                {
+                    self.press_bm(item, &mut out);
+                }
+            }
+            Event::ImeCommit(_) | Event::Wheel(_) if self.bm_menu => {}
             Event::Text(t) if self.overlay => {
                 match t.as_str() {
                     "1" => self.press_overlay(OvItem::Reset, 0.0),
@@ -843,6 +903,16 @@ impl Menu {
                 self.target = (self.target - n * self.geo.set_h * 1.5).clamp(0.0, max);
             }
             Event::MouseMove { x, y } => self.mouse = Some([x, y]),
+            Event::RightClick { x, y } => {
+                if !self.overlay && !self.bm_menu && self.dropdown.is_none() {
+                    match self.row_at_point(&self.lay(), x, y) {
+                        Some(Row::Set(i)) if !self.is_header(i) => self.select_group(i, false),
+                        Some(Row::Diff(i, k)) => self.set_selection(Some((self.groups[i].set, self.group_diffs(i)[k])), false),
+                        _ => return out,
+                    }
+                    self.bm_menu = true;
+                }
+            }
             Event::Click { x, y } => {
                 self.mouse = Some([x, y]);
                 self.click(x, y, &mut out);
@@ -861,7 +931,7 @@ impl Menu {
     /// previous one at the end of the query). An empty preedit is held back one step: the window sends one right
     /// before every commit, and only a following non-commit event makes it the cancellation it looks like.
     fn ime_preedit(&mut self, text: String, cursor: Option<(usize, usize)>) {
-        if self.overlay {
+        if self.overlay || self.bm_menu {
             self.ime_pending_empty = false;
             self.ime_composition.clear();
             self.ime_selection = (0, 0);
@@ -897,7 +967,7 @@ impl Menu {
     /// The IME candidate-window rectangle (window pixels) while the search box is the focused text box: on the
     /// song select with no options overlay up. `None` anywhere else (IME then stays disallowed on the window).
     pub fn ime_rect(&self) -> Option<([f32; 2], [f32; 2])> {
-        if self.overlay {
+        if self.overlay || self.bm_menu {
             return None;
         }
         self.search_caret_rect
@@ -909,6 +979,25 @@ impl Menu {
     }
 
     fn key(&mut self, k: Key, out: &mut Vec<Action>) {
+        if self.bm_menu {
+            match k {
+                Key::Escape | Key::F(3) => self.press_bm(BmItem::Cancel, out),
+                Key::F(1) => self.press_bm(BmItem::OpenMods, out),
+                Key::Enter if self.picker.is_some() => self.press_bm(BmItem::Create, out),
+                _ if self.picker.is_some() => {
+                    if let Some(picker) = &mut self.picker {
+                        match k {
+                            Key::Backspace => { picker.name.pop(); }
+                            Key::Up => picker.scroll(-1),
+                            Key::Down => picker.scroll(1),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         match k {
             Key::Up => self.move_sets(-1),
             Key::Down => self.move_sets(1),
@@ -923,7 +1012,7 @@ impl Menu {
                 None => self.play(out),
             },
             Key::Escape if self.overlay => self.overlay = false,
-            Key::Escape if self.bm_menu => self.bm_menu = false,
+            Key::Escape if self.dropdown.is_some() => self.dropdown = None,
             Key::Escape => {
                 if self.query.is_empty() {
                     out.push(Action::Quit);
@@ -944,6 +1033,7 @@ impl Menu {
                 }
             }
             Key::Tab => {
+                self.group = GroupMode::None;
                 self.sort = self.sort.next();
                 self.refilter(true);
             }
@@ -956,7 +1046,7 @@ impl Menu {
             // As osu! (stable and lazer's song select footer): F1 mods, F2 random, F3 beatmap options.
             1 => self.overlay = !self.overlay,
             2 => self.random(),
-            3 => self.bm_menu = !self.bm_menu,
+            3 if !self.overlay => { self.dropdown = None; self.bm_menu = true; }
             // Our practice keys (not in osu!): Easy is in the mods screen (F1); F12 speeds up, F11 slows down.
             12 => self.options.step_speed(1),
             4 => self.options.toggle_hard_rock(),
@@ -1003,6 +1093,75 @@ impl Menu {
         }
     }
 
+    /// The app supplies its merged local collections. Keep the picker tied to this difficulty.
+    pub fn manage_collections(&mut self, md5: String, collections: Vec<osu_library::Collection>) {
+        self.bm_menu = true;
+        self.picker = Some(CollectionPicker { md5, collections, first: 0, name: String::new() });
+    }
+
+    pub fn refresh_collections(&mut self, collections: &[osu_library::Collection]) {
+        self.model.coll_names = collections.iter().map(|c| c.name.clone()).collect();
+        let memberships = Model::memberships(collections);
+        for (set, info) in self.lib.sets().iter().zip(&mut self.model.sets) {
+            info.coll = set.difficulties.iter().filter_map(|d| memberships.get(d.md5.as_deref()?).copied()).min().unwrap_or(u32::MAX);
+        }
+        if self.group == GroupMode::Collections {
+            self.refilter(true);
+        }
+    }
+
+    pub(crate) fn bm_items(&self) -> Vec<BmItem> {
+        use BmItem::*;
+        if let Some(picker) = &self.picker {
+            (picker.first..picker.collections.len()).take(4).map(Collection).chain([Create, Cancel]).collect()
+        } else if self.confirm_clear.is_some() {
+            vec![ConfirmClear, Cancel]
+        } else if self.selection().is_none() {
+            vec![ResetPractice, ClearSearch, OpenMods, Cancel]
+        } else {
+            vec![Manage, ResetPractice, ClearSearch, ClearScores, OpenMods, Cancel]
+        }
+    }
+
+    fn press_bm(&mut self, item: BmItem, out: &mut Vec<Action>) {
+        self.bm_menu = false;
+        let confirming = self.confirm_clear.take();
+        let picker = self.picker.take();
+        match item {
+            BmItem::ResetPractice => self.options = PlayOptions::default(),
+            BmItem::ClearSearch => {
+                self.query.clear();
+                self.query_changed();
+            }
+            BmItem::OpenMods => self.overlay = true,
+            BmItem::Manage => {
+                if let Some(d) = self.selection() {
+                    out.push(Action::ManageCollections(d));
+                }
+            }
+            BmItem::Create | BmItem::Collection(_) => {
+                if let Some(picker) = picker {
+                    if let Some(change) = picker.toggle(item) {
+                        out.push(Action::SaveCollection(change));
+                    } else {
+                        self.picker = Some(picker);
+                        self.bm_menu = true;
+                    }
+                }
+            }
+            BmItem::ClearScores if self.selection().is_some() => {
+                self.bm_menu = true;
+                self.confirm_clear = self.selection();
+            }
+            BmItem::ConfirmClear => {
+                if let Some(d) = confirming.filter(|&d| Some(d) == self.selection()) {
+                    out.push(Action::ClearScores(d));
+                }
+            }
+            BmItem::ClearScores | BmItem::Cancel => {}
+        }
+    }
+
     fn click(&mut self, x: f32, y: f32, out: &mut Vec<Action>) {
         let g = self.geo;
         if self.overlay {
@@ -1025,6 +1184,7 @@ impl Menu {
                                 self.reverse = !self.reverse;
                             } else {
                                 self.sort = SortMode::ALL[i];
+                                self.reverse = false;
                             }
                             self.refilter(true);
                         }
@@ -1037,25 +1197,14 @@ impl Menu {
             }
         }
         if self.bm_menu {
-            self.bm_menu = false;
-            for (i, item) in BM_ITEMS.iter().enumerate() {
-                if g.bm_item(i, BM_ITEMS.len()).contains(x, y) {
-                    match item {
-                        BmItem::ResetPractice => self.options = PlayOptions::default(),
-                        BmItem::ClearSearch => {
-                            if !self.query.is_empty() {
-                                self.query.clear();
-                                self.query_changed();
-                            }
-                        }
-                        BmItem::OpenMods => self.overlay = true,
-                    }
-                    return;
+            let items = self.bm_items();
+            for (i, &item) in items.iter().enumerate() {
+                if g.bm_item(i, items.len()).contains(x, y) {
+                    self.press_bm(item, out);
+                    break;
                 }
             }
-            if g.options_btn().contains(x, y) {
-                return;
-            }
+            return;
         }
         if g.group_box().contains(x, y) {
             self.dropdown = Some(Dropdown::Group);
@@ -1102,7 +1251,7 @@ impl Menu {
         // A panel is only where it is drawn: its left edge bends with the row's height.
         let ry = lay.geo.list.y + lay.geo.gap + lay.row_y(row) - self.scroll;
         let mid = ry + lay.geo.panel_h / 2.0;
-        if x < g.panel_x(mid, matches!(row, Row::Set(_))) + self.wipe.offset() * g.s || cy - lay.row_y(row) > g.panel_h {
+        if x < g.panel_x(mid, matches!(row, Row::Set(i) if !self.is_header(i))) + self.wipe.offset() * g.s || cy - lay.row_y(row) > g.panel_h {
             return;
         }
         match row {
@@ -1159,7 +1308,7 @@ impl Menu {
         self.group
     }
 
-    /// Chooses a group. All headers start closed except the one holding the selection, as in stable.
+    /// Enter a group with its headers collapsed, retaining the current preview (18, 19).
     pub fn set_group(&mut self, g: GroupMode) {
         self.group = g;
         self.open_hdr = None;
@@ -1169,6 +1318,19 @@ impl Menu {
             self.reverse = false;
         }
         self.refilter(true);
+        if g != GroupMode::None {
+            self.cursor_hdr = self.sel_header_title().and_then(|t| self.hdrs.iter().position(|h| h.title == t)).map(|i| i as u32);
+            self.open_hdr = None;
+            self.apply_visible();
+            // The short collapsed list rests centred in the play area, independent of the highlighted header.
+            let lay = self.lay();
+            if lay.content_h() <= self.geo.list.h {
+                self.target = (lay.content_h() / 2.0 + 46.0 * self.geo.s).clamp(0.0, lay.max_scroll());
+            } else {
+                self.reveal(true);
+            }
+            self.scroll = self.target;
+        }
     }
 
     /// A random set of the list (stable's Random button), with the difficulty nearest to the star rating chosen now.
@@ -1187,8 +1349,8 @@ impl Menu {
             self.open_hdr = self.hdrs.get(grp.hdr as usize).map(|h| h.title.clone());
             self.apply_visible();
         }
-        if let Some(g) = Some(self.pos_of_set[grp.set as usize]).filter(|p| *p != u32::MAX) {
-            self.select_group(g as usize, true);
+        if let Some(g) = self.position(&self.visible_pos, grp.set, self.pool[grp.start as usize]) {
+            self.select_group(g, true);
         }
     }
 
@@ -1228,7 +1390,7 @@ impl Menu {
     /// Eases each row's slide towards 1 under the mouse and 0 elsewhere.
     fn update_slides(&mut self, dt: f32) {
         let lay = self.lay();
-        let hover = if self.overlay || self.dropdown.is_some() { None } else { self.mouse.and_then(|[x, y]| self.row_at_point(&lay, x, y)) };
+        let hover = if self.overlay || self.bm_menu || self.dropdown.is_some() { None } else { self.mouse.and_then(|[x, y]| self.row_at_point(&lay, x, y)) };
         if let Some(r) = hover {
             self.slide.entry(row_key(r)).or_insert([0.0; 2]);
         }
@@ -1331,15 +1493,52 @@ impl Menu {
     }
 }
 
+pub(crate) struct CollectionPicker {
+    pub md5: String,
+    pub collections: Vec<osu_library::Collection>,
+    first: usize,
+    pub name: String,
+}
+
+impl CollectionPicker {
+    fn scroll(&mut self, delta: isize) {
+        self.first = self.first.saturating_add_signed(delta).min(self.collections.len().saturating_sub(4));
+    }
+
+    fn toggle(&self, item: BmItem) -> Option<osu_library::Collection> {
+        let mut c = match item {
+            BmItem::Collection(i) => self.collections.get(i)?.clone(),
+            BmItem::Create => {
+                let name = self.name.trim();
+                if name.is_empty() || self.collections.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
+                    return None;
+                }
+                let id = format!("stable-{:016x}", session_seed());
+                osu_library::Collection { id, name: name.to_owned(), md5s: Vec::new() }
+            }
+            _ => return None,
+        };
+        if c.md5s.contains(&self.md5) {
+            c.md5s.retain(|m| m != &self.md5);
+        } else {
+            c.md5s.push(self.md5.clone());
+        }
+        Some(c)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum BmItem {
     ResetPractice,
     ClearSearch,
     OpenMods,
+    Manage,
+    Create,
+    Collection(usize),
+    ClearScores,
+    ConfirmClear,
+    Cancel,
 }
-
-/// What the Beatmap Options pop-up offers: only things this client can do.
-pub(crate) const BM_ITEMS: [BmItem; 3] = [BmItem::OpenMods, BmItem::ResetPractice, BmItem::ClearSearch];
 
 /// Sets the speed to `to`, or back to 1 when it already is `to` (the Half and Double icons of stable).
 fn set_speed(o: &mut PlayOptions, to: f64) {

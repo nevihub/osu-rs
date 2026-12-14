@@ -17,7 +17,7 @@ use image::{Rgba, RgbaImage};
 use osu_app::menu_images::{self, MenuImages};
 use osu_app::ui_assets::UiAssets;
 use osu_library::Library;
-use osu_menu::{Event, Key, Menu};
+use osu_menu::{Event, Key, Menu, SortMode};
 use osu_render::{RenderConfig, Renderer, Scene};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -41,6 +41,20 @@ const SHOTS: &[Shot] = &[
     Shot { file: "02-song-select-b.png", set: "LP", version: "Insane", mouse: [960.0, 540.0], overlay: false, mods: &[] },
     Shot { file: "03-song-select-newbeginnings.png", set: "Wave Island", version: "Easy", mouse: [1300.0, 240.0], overlay: false, mods: &[] },
     Shot { file: "04-mods.png", set: "Wave Island", version: "Easy", mouse: [1300.0, 240.0], overlay: true, mods: &[] },
+];
+
+// December 14, default skin. Each rectangle covers the feature under comparison.
+// Also report the entire frame, including cursor, trails, scores and practice controls.
+const DECEMBER: &[(&str, Rect)] = &[
+    ("14-group-dropdown.png", [1250, 78, 1520, 632]),
+    ("15-sort-window.png", [1630, 78, 1898, 373]),
+    ("16-options-window.png", [452, 237, 1472, 880]),
+    ("17-search-wave.png", [1408, 113, 1920, 184]),
+    ("18-artist-settled.png", [1040, 114, 1920, 953]),
+    ("19-difficulty-settled.png", [1040, 114, 1920, 953]),
+    ("20-no-group-settled.png", [1040, 114, 1920, 953]),
+    ("21-title-settled.png", [1040, 114, 1920, 953]),
+    ("31-wave-rest.png", [1040, 114, 1920, 953]),
 ];
 
 fn captures() -> Option<PathBuf> {
@@ -107,6 +121,42 @@ fn render(lab: &mut Lab, shot: &Shot) -> RgbaImage {
         .unwrap_or_else(|| panic!("{} [{}] is not in the stable Songs folder", shot.set, shot.version));
     assert!(menu.select(d));
     menu.handle(Event::Resized { width: W, height: H });
+    match &shot.file[..2] {
+        "14" => { menu.handle(Event::Click { x: 1400.0, y: 55.0 }); }
+        "15" | "16" => {
+            menu.set_sort(SortMode::Stars, false);
+            if shot.file.starts_with("15") {
+                menu.handle(Event::Click { x: 1750.0, y: 55.0 });
+            } else if shot.file.starts_with("16") {
+                menu.handle(Event::Key(Key::F(3)));
+            }
+        }
+        "17" => {
+            menu.handle(Event::Text("wave".into()));
+            assert_eq!(menu.result_counts(), (1, 4));
+        }
+        "20" | "21" => {
+            menu.handle(Event::Click { x: 1610.0, y: 94.0 }); // By Difficulty
+            menu.handle(Event::Click { x: 1800.0, y: 94.0 }); // No Grouping
+            assert_eq!(menu.sort(), SortMode::Stars);
+            if shot.file.starts_with("21") {
+                menu.handle(Event::Click { x: 1750.0, y: 55.0 });
+                menu.handle(Event::Click { x: 1750.0, y: 352.0 });
+                assert_eq!(menu.sort(), SortMode::Title);
+            }
+        }
+        "31" => {
+            // Wave Island Easy has a local D in the post-play capture. No player data is opened.
+            let md5 = lib.difficulty(d).unwrap().1.md5.clone().unwrap();
+            menu.set_local_ranks(&[(md5, "D".into())].into());
+        }
+        "18" | "19" => {
+            let x = if shot.file.starts_with("18") { 1470.0 } else { 1610.0 };
+            menu.handle(Event::Click { x, y: 94.0 });
+            assert!(menu.list_rows().iter().all(|row| row.header && !row.open));
+        }
+        _ => {}
+    }
     menu.handle(Event::MouseMove { x: shot.mouse[0], y: shot.mouse[1] });
     let mut scene = Scene::new();
     let frame = |menu: &mut Menu, images: &mut MenuImages, r: &mut Renderer, scene: &mut Scene| {
@@ -416,6 +466,45 @@ fn stable_song_select_against_stable_captures() {
         let rep = compare(shot, &ours, &stable);
         println!("{}", rep.lines.join("\n"));
         over.extend(rep.gates.into_iter().filter(|(_, v, l)| v > l).map(|(n, v, l)| format!("{} {n}: {v:.2} > {l:.2}", shot.file)));
+    }
+    for &(file, region) in DECEMBER {
+        let path = dir.join("2026-12-14").join(file);
+        if !path.is_file() {
+            eprintln!("SKIPPED: missing {}", path.display());
+            continue;
+        }
+        let wave = file.starts_with("17") || file.starts_with("31");
+        let shot = Shot {
+            file,
+            set: if wave { "Wave Island" } else { "My life is for you" },
+            version: if wave { "Easy" } else { "how2miss' Easy" },
+            mouse: if file.starts_with("16") { [1870.0, 54.0] } else { [760.0, 540.0] },
+            overlay: false,
+            mods: &[],
+        };
+        let ours = render(&mut lab, &shot);
+        let stable = load(&path);
+        assert_eq!(stable.dimensions(), (W, H));
+        // Require the same number of visible actions, sort labels and header lines.
+        // All pixels still contribute to both error measurements, including offline omissions.
+        let features = |img: &RgbaImage| match &file[..2] {
+            "15" => ink_lines(img, region, &|p| lum(p) > 190, 1),
+            "16" => ink_lines(img, [500, 200, 580, 910], &|p| lum(p) > 55, 60),
+            "18" | "19" => ink_lines(img, [1120, 118, 1400, 835], &|p| p[0].min(p[1]).min(p[2]) > 190, 1),
+            _ => Vec::new(),
+        };
+        let (actual, expected) = (features(&ours), features(&stable));
+        if !expected.is_empty() {
+            assert_eq!(actual.len(), expected.len(), "{file}: {actual:?} against {expected:?}");
+            println!("{file} vertical spans (ours, stable) {:?}", actual.iter().zip(expected).map(|(a,b)| ((a.y0,a.y1),(b.y0,b.y1))).collect::<Vec<_>>());
+        }
+        let (full, bad) = region_diff(&ours, &stable, [0, 0, W, H]);
+        let (local, local_bad) = region_diff(&ours, &stable, region);
+        println!("{file} frame {full:.2} ({bad:.2}% >48), region {local:.2} ({local_bad:.2}% >48)");
+        if let Some(o) = &out {
+            ours.save(o.join(format!("ours-{file}"))).unwrap();
+            diff_picture(&ours, &stable).save(o.join(format!("diff-{file}"))).unwrap();
+        }
     }
     assert!(over.is_empty(), "the stable song select drifted from the captures:\n{}", over.join("\n"));
 }
