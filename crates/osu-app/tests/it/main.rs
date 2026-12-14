@@ -33,6 +33,7 @@ mod menu_bg;
 mod menu_flow;
 mod menu_sounds;
 mod set_deletion;
+mod maintenance_oracle;
 mod main_menu_oracle_background;
 mod main_menu_oracle_cursor;
 mod positional_balance;

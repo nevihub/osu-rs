@@ -380,6 +380,11 @@ namespace LazerOracle
 
                 case "overlays-tooltip": OverlaysCommand.Run("tooltip", outPath()); return 0;
 
+                case "maintenance":
+                    if (positional.Count != 2)
+                        throw new ArgumentException("maintenance takes exactly two map files.");
+                    MaintenanceCommand.Run(positional[0], positional[1], outPath()); return 0;
+
                 case "ui-tree":
                     UiTreeCommand.ExtraMods = mods();
                     UiTreeCommand.ReplayFile = options.GetValueOrDefault("--replay");
