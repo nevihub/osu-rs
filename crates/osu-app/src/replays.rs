@@ -36,9 +36,24 @@ pub fn register_lazer(files: std::collections::HashMap<(String, i64), PathBuf>) 
     }
 }
 
-/// The replay file of a saved score, when one was kept: osu-rs's own, or the one lazer holds for the score.
+/// The replay files of the player's stable scores by (difficulty md5, date ms), kept where they are in `<install>\Data\r`
+/// (see `stable_scores.rs`): a table of its own, so registering either source never replaces the other.
+static STABLE: std::sync::Mutex<Option<std::collections::HashMap<(String, i64), PathBuf>>> = std::sync::Mutex::new(None);
+
+pub fn register_stable(files: std::collections::HashMap<(String, i64), PathBuf>) {
+    if let Ok(mut g) = STABLE.lock() {
+        *g = Some(files);
+    }
+}
+
+/// The replay file of a saved score, when one was kept: osu-rs's own, or the one lazer or stable holds for the score.
 pub fn path_of(rec: &ScoreRecord) -> Option<PathBuf> {
-    path_for(&rec.md5, rec.date_ms).filter(|p| p.is_file()).or_else(|| LAZER.lock().ok()?.as_ref()?.get(&(rec.md5.clone(), rec.date_ms)).cloned())
+    if let Some(p) = path_for(&rec.md5, rec.date_ms).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    let key = (rec.md5.clone(), rec.date_ms);
+    let lazer = LAZER.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&key)).cloned());
+    lazer.or_else(|| STABLE.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(&key)).cloned()))
 }
 
 /// Whether a mod code is a difficulty override (`AR9.5`): a Difficulty Adjust prefix and then a number, signed when extended
@@ -422,6 +437,20 @@ mod tests {
         let s = setup_of(&osr).expect("the replay opens");
         let fl = s.mods.flashlight.expect("Flashlight restored");
         assert!((fl.size_multiplier - 1.5).abs() < 1e-6 && !fl.combo_based_size);
+    }
+
+    #[test]
+    fn a_stables_replay_file_is_found_for_its_record_without_replacing_lazers() {
+        let rec = record();
+        let key = (rec.md5.clone(), rec.date_ms);
+        register_stable(std::collections::HashMap::from([(key.clone(), PathBuf::from("stable-play.osr"))]));
+        assert_eq!(path_of(&rec), Some(PathBuf::from("stable-play.osr")), "the stable file is found in place");
+
+        register_lazer(std::collections::HashMap::from([(key.clone(), PathBuf::from("lazer-play.osr"))]));
+        assert_eq!(path_of(&rec), Some(PathBuf::from("lazer-play.osr")), "registering lazer's files leaves stable's registered too, and lazer's is preferred");
+        register_lazer(std::collections::HashMap::new());
+        assert_eq!(path_of(&rec), Some(PathBuf::from("stable-play.osr")), "stable's file is still there");
+        register_stable(std::collections::HashMap::new());
     }
 
     #[test]

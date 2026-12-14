@@ -466,6 +466,7 @@ pub fn prepare_run(args: &Args) -> RunPrep {
     crate::lazer_db::warm_offsets();
     crate::lazer_scores::start();
     crate::stable_collections::start(args);
+    crate::stable_scores::start(args);
     warm_skin_index();
     // The menu keeps a reference to its arguments for the whole run: one small value, leaked once per run.
     let with: &'static Args = Box::leak(Box::new(with_settings(args)));

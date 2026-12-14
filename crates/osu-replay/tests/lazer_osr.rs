@@ -126,6 +126,46 @@ fn our_decoder_reads_what_lazer_reads_and_our_judge_agrees_with_lazers_player() 
 }
 
 #[test]
+fn the_header_matches_the_full_decode_on_lazer_replays() {
+    let golden = root().join("reference/golden");
+    let mut ran = 0;
+    for base in BASES {
+        let osr_path = golden.join(format!("{base}.osr"));
+        if !osr_path.exists() {
+            eprintln!("skipped {base}: golden missing");
+            continue;
+        }
+        let bytes = std::fs::read(&osr_path).unwrap();
+        let full = Osr::decode(&bytes).unwrap();
+        let h = Osr::decode_header(&bytes).unwrap();
+        assert_eq!(
+            h,
+            osu_replay::OsrHeader {
+                version: full.version,
+                beatmap_md5: full.beatmap_md5.clone(),
+                username: full.username.clone(),
+                n300: full.n300,
+                n100: full.n100,
+                n50: full.n50,
+                geki: full.geki,
+                katu: full.katu,
+                miss: full.miss,
+                total_score: full.total_score,
+                max_combo: full.max_combo,
+                perfect: full.perfect,
+                legacy_mods: full.legacy_mods,
+                health_graph: full.health_graph.clone(),
+                date_ticks: full.date_ticks,
+            },
+            "{base}"
+        );
+        assert_eq!(h.date_ms(), full.date_ms(), "{base}");
+        ran += 1;
+    }
+    assert!(ran > 0, "no replay golden was found: run tools/lazer-oracle/scripts/make-replay-golden.sh");
+}
+
+#[test]
 fn a_file_we_write_reads_back_the_same() {
     let golden = root().join("reference/golden/catmull.NM.mixed.osr");
     let Ok(bytes) = std::fs::read(&golden) else {

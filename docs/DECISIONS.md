@@ -74,3 +74,4 @@ Settled decisions only, by date. Do not ask for these again. Where a line says r
 - Four lazer settings rows are OUT of the port checklist, not PORTED: Use hardware acceleration (video only), Exclusive audio mode (an osu-rs extra), Use legacy audio mode (lazer's BASS engines) and Installation (library move and Quick Actions). The proven share counts the rest.
 
 - Maintenance never deletes skins or scores: Delete ALL skins and Delete ALL scores stay disabled, and every delete dialog says only osu-rs data is touched (user: "i dont want players to delete their skins and scores on my client"). These are kept differences from lazer.
+- Settings > Maintenance > Delete ALL collections leaves stable collections in place, as it leaves lazer's: it clears only osu-rs's own collections file (user, 2026-12-14).

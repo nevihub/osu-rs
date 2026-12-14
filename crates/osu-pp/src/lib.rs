@@ -9,6 +9,9 @@
 //!   scores with a legacy total score, `OsuLegacyScoreMissCalculator`) onto the same difficulty code. PROVEN against the oracle commands
 //!   `perf` (`reference/golden/<map>.perf.json`, `tests/perf_golden.rs`) and `pp-state` (`reference/golden/<map>.pp-state.json`,
 //!   `tests/pp_state_golden.rs`: the difficulty after N objects as `PerformancePointsCounter` reads it, and the pp of made-up scores of those).
+//! - [`standardised_from_legacy`]: a stable (score v1) total score converted to lazers standardised score
+//!   (`StandardisedScoreMigrationTools.UpdateFromLegacy`, osu! only), as lazer stores it for a freshly imported stable play. STRONG
+//!   (read in source; no oracle golden covers the conversion yet — the command that would prove it is in that function's docs).
 //!
 //! PROVEN for every mod: `tests/pp_mods_golden.rs` compares stars and pp of 167 mod sets (every mod alone and in combinations) on ten maps with
 //! the oracle command `pp-mods` (`reference/golden/pp-mods/`), difficulty to 1e-16 and performance to 1e-13 relative.
@@ -32,6 +35,10 @@ pub(crate) fn manifest_dir() -> std::path::PathBuf {
 
 pub mod diff;
 
+mod legacy_score;
+
+pub use legacy_score::{standardised_from_legacy, LegacyScoreConverter, LegacyScoreInput, StandardisedScore};
+
 
 /// Why a calculation was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +49,9 @@ pub enum PpError {
     NotStandard,
     /// The map is too long or has too many objects to calculate (a map built to hang a calculator).
     TooSuspicious,
+    /// A legacy score conversion lazer refuses (lazer's `InvalidOperationException`: a beatmap with no hit objects, or a conversion whose
+    /// result is negative), or a score shape lazer cannot convert deterministically (Target Practice's drawn seed).
+    InvalidScore(String),
 }
 
 impl std::fmt::Display for PpError {
@@ -50,6 +60,7 @@ impl std::fmt::Display for PpError {
             Self::Decode(e) => write!(f, "cannot decode the .osu data: {e}"),
             Self::NotStandard => f.write_str("not an osu!standard map"),
             Self::TooSuspicious => f.write_str("map is too suspicious to calculate"),
+            Self::InvalidScore(e) => write!(f, "cannot convert the legacy score: {e}"),
         }
     }
 }

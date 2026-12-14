@@ -368,8 +368,7 @@ fn delete_all_skins_in(skins: &Path, forbidden: &[PathBuf]) -> Result<usize, Str
 /// collections file goes empty (the tombstones of collections deleted in the manage dialog stay, so those
 /// lazer collections stay deleted here). Lazer's collections are read from its library and stay, and so do
 /// stable's: they are read from stable's folder each run and are never written or deleted there, so this bulk
-/// delete does not tombstone them either (whether it should is an open product question; see the stable
-/// collections report). Returns how
+/// delete does not tombstone them either (user decision 2026-12-14, `docs/DECISIONS.md`). Returns how
 /// many went. A successful delete bumps the collections version, so an open song select dropdown re-reads
 /// the file instead of still listing the deleted own collections.
 pub fn delete_all_collections(file: &Path) -> Result<usize, String> {

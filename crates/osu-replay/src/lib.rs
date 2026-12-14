@@ -8,6 +8,8 @@
 //!
 //! The frames come out as [`osu_judge::ReplayFrame`] (map time, cursor, left and right buttons). A replay is
 //! judged by `osu_judge::run_replay` / `ReplayStepper`, which is what lazer does with the same frames.
+//! [`Osr::decode_header`] reads only the fields before the compressed replay data (no LZMA, no frames), for
+//! listing many files; [`Osr::decode`] shares that read, so the two cannot drift.
 //!
 //! shortcut: the health graph is kept as the file's text and not decoded, `LegacyOnlineID` and the seed frame are read and
 //! dropped, and a `.osr` of another ruleset is refused. Replays of maps older than file version 5 need the decoder's
@@ -143,6 +145,80 @@ pub struct Osr {
     pub info: Option<SoloScoreInfo>,
 }
 
+/// The fields of a replay file before its compressed replay data: everything `LegacyScoreDecoder.Parse` reads
+/// up to the score's date. Listing thousands of files needs no more than this (about 120 bytes plus the health
+/// text), so it need not decompress (or even read) the frames.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OsrHeader {
+    pub version: i32,
+    pub beatmap_md5: String,
+    pub username: String,
+    pub n300: u16,
+    pub n100: u16,
+    pub n50: u16,
+    pub geki: u16,
+    pub katu: u16,
+    pub miss: u16,
+    pub total_score: i32,
+    pub max_combo: u16,
+    pub perfect: bool,
+    /// `LegacyMods`
+    pub legacy_mods: i32,
+    /// The health graph as the file holds it (`time|health,` pairs), kept as text and not decoded here.
+    pub health_graph: String,
+    /// `ScoreInfo.Date` as .NET ticks (100 ns since 0001-01-01 UTC).
+    pub date_ticks: i64,
+}
+
+impl OsrHeader {
+    /// `ScoreInfo.Date` in ms since 1970 UTC; the same date [`Osr::decode`] reports for the file.
+    pub fn date_ms(&self) -> i64 {
+        (self.date_ticks - UNIX_EPOCH_TICKS).div_euclid(10_000)
+    }
+
+    /// The mods as a `+`-joined code string from the legacy bits alone (a file older than `FIRST_LAZER_VERSION`
+    /// also gains the Classic mod, as in [`Osr::mod_codes`]). For a lazer-written file the mods with their
+    /// settings live in the compressed `LegacyReplaySoloScoreInfo`, which a header read does not have.
+    pub fn mod_codes(&self) -> String {
+        with_classic(self.version, legacy_mod_codes(self.legacy_mods).into_iter().map(str::to_string).collect()).join("+")
+    }
+}
+
+impl From<OsrHeader> for Osr {
+    /// The header as a replay with no frames and no score info: what listing a stable replay needs. A caller
+    /// that needs the frames or the score info decodes the whole file instead.
+    fn from(h: OsrHeader) -> Osr {
+        Osr {
+            version: h.version,
+            beatmap_md5: h.beatmap_md5,
+            username: h.username,
+            n300: h.n300,
+            n100: h.n100,
+            n50: h.n50,
+            geki: h.geki,
+            katu: h.katu,
+            miss: h.miss,
+            total_score: h.total_score,
+            max_combo: h.max_combo,
+            perfect: h.perfect,
+            legacy_mods: h.legacy_mods,
+            health_graph: h.health_graph,
+            date_ticks: h.date_ticks,
+            legacy_online_id: -1,
+            frames: Vec::new(),
+            info: None,
+        }
+    }
+}
+
+/// Appends the Classic mod a pre-lazer file gains (lazer's `LegacyScoreDecoder.Parse`), unless already there.
+fn with_classic(version: i32, mut codes: Vec<String>) -> Vec<String> {
+    if version < FIRST_LAZER_VERSION && !codes.iter().any(|c| c == "CL" || c.starts_with("CL:")) {
+        codes.push("CL".to_string());
+    }
+    codes
+}
+
 impl Osr {
     /// A replay with every number zero, for the caller to fill.
     pub fn new(beatmap_md5: &str, username: &str) -> Osr {
@@ -181,14 +257,11 @@ impl Osr {
     /// A file older than `FIRST_LAZER_VERSION` also gains the Classic mod (lazer's `LegacyScoreDecoder.Parse` appends it
     /// to stable replays' mods).
     pub fn mod_codes(&self) -> String {
-        let mut codes: Vec<String> = match &self.info {
+        let codes: Vec<String> = match &self.info {
             Some(i) if !i.mods.is_empty() || self.legacy_mods == 0 => i.mods.iter().map(ApiMod::to_code).collect(),
             _ => legacy_mod_codes(self.legacy_mods).into_iter().map(str::to_string).collect(),
         };
-        if self.version < FIRST_LAZER_VERSION && !codes.iter().any(|c| c == "CL" || c.starts_with("CL:")) {
-            codes.push("CL".to_string());
-        }
-        codes.join("+")
+        with_classic(self.version, codes).join("+")
     }
 
     /// The frames shifted by `beatmap_offset_ms` (lazer: `LegacyBeatmapDecoder.EARLY_VERSION_TIMING_OFFSET` for maps older than version 5).
@@ -449,25 +522,45 @@ fn parse_frames(text: &str) -> R<Vec<ReplayFrame>> {
     Ok(out)
 }
 
+/// lazer: `LegacyScoreDecoder.Parse` up to `ScoreInfo.Date`: the ruleset byte is refused unless it is
+/// osu!standard, the MD5 hash string after the username is skipped (lazer's `MD5Hash`), and the health
+/// graph text is kept as the file holds it (lazer's `readHealthGraph` is the parsing this crate does not do).
+fn parse_header(c: &mut Cursor) -> R<OsrHeader> {
+    let ruleset = c.u8()?;
+    if ruleset != 0 {
+        return Err(OsrError::Ruleset(ruleset));
+    }
+    let version = c.i32()?;
+    let beatmap_md5 = c.string()?;
+    let username = c.string()?;
+    let _hash = c.string()?;
+    let (n300, n100, n50, geki, katu, miss) = (c.u16()?, c.u16()?, c.u16()?, c.u16()?, c.u16()?, c.u16()?);
+    let total_score = c.i32()?;
+    let max_combo = c.u16()?;
+    let perfect = c.u8()? != 0;
+    let legacy_mods = c.i32()?;
+    let health_graph = c.string()?;
+    let date_ticks = c.i64()?;
+    Ok(OsrHeader { version, beatmap_md5, username, n300, n100, n50, geki, katu, miss, total_score, max_combo, perfect, legacy_mods, health_graph, date_ticks })
+}
+
 impl Osr {
+    /// The header only: every field of [`OsrHeader`], read from the start of the file and stopping before the
+    /// compressed replay data (no LZMA, no frames). It refuses exactly what [`Osr::decode`] refuses for header
+    /// reasons - another ruleset ([`OsrError::Ruleset`]) and a truncated header ([`OsrError::Truncated`]) -
+    /// so a file whose compressed data is damaged still lists, and fails only when it is decoded in full.
+    /// The bytes may be a prefix of the file: a prefix that ends inside the header is a truncated header here,
+    /// and the caller falls back to the whole file.
+    pub fn decode_header(bytes: &[u8]) -> R<OsrHeader> {
+        let mut c = Cursor { b: bytes, at: 0 };
+        parse_header(&mut c)
+    }
+
     /// lazer: LegacyScoreDecoder.Parse (without the beatmap lookup: the caller finds the map by `beatmap_md5`).
     pub fn decode(bytes: &[u8]) -> R<Osr> {
         let mut c = Cursor { b: bytes, at: 0 };
-        let ruleset = c.u8()?;
-        if ruleset != 0 {
-            return Err(OsrError::Ruleset(ruleset));
-        }
-        let version = c.i32()?;
-        let beatmap_md5 = c.string()?;
-        let username = c.string()?;
-        let _hash = c.string()?;
-        let (n300, n100, n50, geki, katu, miss) = (c.u16()?, c.u16()?, c.u16()?, c.u16()?, c.u16()?, c.u16()?);
-        let total_score = c.i32()?;
-        let max_combo = c.u16()?;
-        let perfect = c.u8()? != 0;
-        let legacy_mods = c.i32()?;
-        let health_graph = c.string()?;
-        let date_ticks = c.i64()?;
+        let header = parse_header(&mut c)?;
+        let OsrHeader { version, beatmap_md5, username, n300, n100, n50, geki, katu, miss, total_score, max_combo, perfect, legacy_mods, health_graph, date_ticks } = header;
         let compressed_replay = c.byte_array()?;
         let legacy_online_id = if version >= 20140721 {
             c.i64()?
@@ -634,6 +727,95 @@ mod tests {
         assert_eq!(back.date_ms(), 1_765_000_000_123);
         assert_eq!(back.info, o.info);
         assert_eq!(back.mod_codes(), "DT:SpeedChange=1.3");
+    }
+
+    fn header_len(bytes: &[u8]) -> usize {
+        let mut c = Cursor { b: bytes, at: 0 };
+        parse_header(&mut c).unwrap();
+        c.at
+    }
+
+    #[test]
+    fn the_header_matches_the_full_decode() {
+        for version in [20140721, LATEST_VERSION] {
+            let mut o = Osr::new("0123456789abcdef0123456789abcdef", "tester");
+            o.version = version;
+            o.frames = frames();
+            o.n300 = 40;
+            o.n100 = 5;
+            o.n50 = 3;
+            o.geki = 2;
+            o.katu = 1;
+            o.miss = 4;
+            o.total_score = 777_777;
+            o.max_combo = 55;
+            o.perfect = o.miss == 0;
+            o.legacy_mods = legacy_mod_bits(&["HD", "DT"]);
+            o.health_graph = "0|100,100|50,".into();
+            o.set_date_ms(1_765_000_000_123);
+            if version >= FIRST_LAZER_VERSION {
+                o.info = Some(SoloScoreInfo { mods: vec![ApiMod { acronym: "DT".into(), settings: BTreeMap::new() }], ..SoloScoreInfo::default() });
+            }
+            let bytes = o.encode().unwrap();
+            let full = Osr::decode(&bytes).unwrap();
+            let h = Osr::decode_header(&bytes).unwrap();
+            assert_eq!(
+                h,
+                OsrHeader {
+                    version: full.version,
+                    beatmap_md5: full.beatmap_md5.clone(),
+                    username: full.username.clone(),
+                    n300: full.n300,
+                    n100: full.n100,
+                    n50: full.n50,
+                    geki: full.geki,
+                    katu: full.katu,
+                    miss: full.miss,
+                    total_score: full.total_score,
+                    max_combo: full.max_combo,
+                    perfect: full.perfect,
+                    legacy_mods: full.legacy_mods,
+                    health_graph: full.health_graph.clone(),
+                    date_ticks: full.date_ticks,
+                },
+                "version {version}"
+            );
+            assert_eq!(h.date_ms(), full.date_ms());
+            if version < FIRST_LAZER_VERSION {
+                assert_eq!(h.mod_codes(), full.mod_codes(), "a stable file's mods are the legacy bits");
+                assert_eq!(h.mod_codes(), "HD+DT+CL");
+            }
+            // the header as a replay carries no frames and no score info
+            let as_replay = Osr::from(h);
+            assert!(as_replay.frames.is_empty() && as_replay.info.is_none());
+            assert_eq!(as_replay.beatmap_md5, full.beatmap_md5);
+        }
+    }
+
+    #[test]
+    fn every_truncation_inside_the_header_is_refused_without_panicking() {
+        let mut o = Osr::new("0123456789abcdef0123456789abcdef", "tester");
+        o.version = 20140721;
+        o.frames = frames();
+        o.health_graph = "0|100,100|50,".into();
+        let bytes = o.encode().unwrap();
+        let len = header_len(&bytes);
+        for n in 0..len {
+            assert!(matches!(Osr::decode_header(&bytes[..n]), Err(OsrError::Truncated(_))), "prefix of {n} bytes");
+        }
+        for n in len..=bytes.len() {
+            assert!(Osr::decode_header(&bytes[..n]).is_ok(), "prefix of {n} bytes");
+        }
+        // stopping exactly at the header is a listed file whose full decode refuses it
+        assert!(Osr::decode(&bytes[..len]).is_err());
+    }
+
+    #[test]
+    fn the_header_refuses_another_ruleset_as_the_full_decode_does() {
+        let mut bytes = Osr::new("0123456789abcdef0123456789abcdef", "tester").encode().unwrap();
+        bytes[0] = 3;
+        assert!(matches!(Osr::decode_header(&bytes), Err(OsrError::Ruleset(3))));
+        assert!(matches!(Osr::decode(&bytes), Err(OsrError::Ruleset(3))));
     }
 
     #[test]

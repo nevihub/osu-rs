@@ -300,6 +300,25 @@ fn better(a: &ScoreRecord, b: &ScoreRecord) -> std::cmp::Ordering {
     b.score.cmp(&a.score).then(a.date_ms.cmp(&b.date_ms))
 }
 
+/// The plays with a play held by two sources listed once: the first copy in the order given wins (callers pass the saved plays, then the
+/// lazer-imported, then the stable-imported, so the richest copy is the one kept).
+/// shortcut: duplicates are keyed on (difficulty MD5, date) - not the score, because a stable file holds stable's score and lazer's copy of
+/// the same play holds lazer's converted score - and the player is not in the key, an upgrade when `ScoreRecord` carries
+/// the username. lazer keys a score by the SHA-256 of its `.osr` file (`ScoreImporter.HashableFileTypes` is `.osr`,
+/// `RealmArchiveModelImporter.ComputeHash`/`CheckForExisting`): a stable file and lazer's stored copy of the same play - or a replay this
+/// program saved itself - do not hash alike, and no record here keeps a file hash or a username (the lazer/stable importers drop both),
+/// so the file-hash rule cannot be applied across the three sources.
+fn deduped(v: Vec<&ScoreRecord>) -> Vec<&ScoreRecord> {
+    let mut seen = std::collections::HashSet::with_capacity(v.len());
+    let mut out = Vec::with_capacity(v.len());
+    for r in v {
+        if seen.insert((r.md5.clone(), r.date_ms)) {
+            out.push(r);
+        }
+    }
+    out
+}
+
 /// All saved plays, read from the file once and kept in memory.
 #[derive(Debug, Default)]
 pub struct ScoreStore {
@@ -309,6 +328,9 @@ pub struct ScoreStore {
     pub skipped: usize,
     /// The scores of the player's lazer (read-only, never written to the file): listed with the saved plays.
     imported: Vec<ScoreRecord>,
+    /// The scores of the player's osu! stable, read from its `Data\r` replays in place (`stable_scores.rs`):
+    /// kept apart from the lazer ones, so importing either never replaces the other. Listed with the saved plays.
+    stable_imported: Vec<ScoreRecord>,
 }
 
 impl ScoreStore {
@@ -339,7 +361,7 @@ impl ScoreStore {
         if skipped > 0 {
             crate::diag_warn!("scores: {skipped} unreadable line(s) in the score file were skipped");
         }
-        Self { path, records, skipped, imported: Vec::new() }
+        Self { path, records, skipped, imported: Vec::new(), stable_imported: Vec::new() }
     }
 
     pub fn len(&self) -> usize {
@@ -366,11 +388,12 @@ impl ScoreStore {
         // as `delete` hides an imported play of the player's lazer (read-only, this session only): clearing a
         // difficulty leaves nothing of it listed, imported plays included. The imported plays are hidden only
         // after the file write succeeded: a failed write leaves them (and the saved plays) listed as before.
-        let imported_removed = self.imported.iter().filter(|r| r.md5.eq_ignore_ascii_case(&md5)).count();
+        let imported_removed = self.imported.iter().filter(|r| r.md5.eq_ignore_ascii_case(&md5)).count() + self.stable_imported.iter().filter(|r| r.md5.eq_ignore_ascii_case(&md5)).count();
         let kept: Vec<&ScoreRecord> = self.records.iter().filter(|r| r.md5 != md5).collect();
         let removed = self.records.len() - kept.len();
         if removed == 0 {
             self.imported.retain(|r| !r.md5.eq_ignore_ascii_case(&md5));
+            self.stable_imported.retain(|r| !r.md5.eq_ignore_ascii_case(&md5));
             return Ok(imported_removed);
         }
         if let Some(path) = &self.path {
@@ -387,12 +410,13 @@ impl ScoreStore {
             }
         }
         self.imported.retain(|r| !r.md5.eq_ignore_ascii_case(&md5));
+        self.stable_imported.retain(|r| !r.md5.eq_ignore_ascii_case(&md5));
         self.records.retain(|r| r.md5 != md5);
         Ok(removed + imported_removed)
     }
 
     /// Maintenance's "Delete ALL scores": every play osu-rs saved goes from memory and from the file (written
-    /// again empty, through a temp file, so a failure leaves the old file whole). The imported lazer plays are
+    /// again empty, through a temp file, so a failure leaves the old file whole). The imported lazer and stable plays are
     /// read-only copies held for this session only: they stay listed, exactly as lazer's library data survives
     /// (unlike `clear_map`, which hides one difficulty's imported plays so its list is empty). Returns how many
     /// saved plays went.
@@ -414,7 +438,7 @@ impl ScoreStore {
     /// highest score's rank wins (ties: the earlier play), fails included, imported lazer plays included.
     /// Keys are the difficulties' MD5s (lowercase).
     pub fn top_ranks(&self) -> std::collections::HashMap<String, String> {
-        let mut v: Vec<&ScoreRecord> = self.records.iter().chain(&self.imported).collect();
+        let mut v: Vec<&ScoreRecord> = deduped(self.records.iter().chain(&self.imported).chain(&self.stable_imported).collect());
         v.sort_by(|a, b| better(a, b));
         let mut out = std::collections::HashMap::new();
         for r in v {
@@ -429,9 +453,10 @@ impl ScoreStore {
     pub fn delete(&mut self, md5: &str, date_ms: i64) -> Result<bool, String> {
         let md5 = md5.to_ascii_lowercase();
         let hit = |r: &ScoreRecord| r.md5 == md5 && r.date_ms == date_ms;
-        let hid_imported = self.imported.iter().any(&hit);
+        let hid_imported = self.imported.iter().any(&hit) || self.stable_imported.iter().any(&hit);
         if !self.records.iter().any(hit) {
             self.imported.retain(|r| !hit(r));
+            self.stable_imported.retain(|r| !hit(r));
             return Ok(hid_imported);
         }
         // the file first: only after the write succeeded is the play hidden in memory (imported one included),
@@ -450,6 +475,7 @@ impl ScoreStore {
             }
         }
         self.imported.retain(|r| !hit(r));
+        self.stable_imported.retain(|r| !hit(r));
         self.records.retain(|r| !hit(r));
         Ok(true)
     }
@@ -457,7 +483,9 @@ impl ScoreStore {
     /// The plays of one difficulty, best first. `passed_only` leaves out fails (what stable lists).
     pub fn for_map(&self, md5: &str, passed_only: bool) -> Vec<&ScoreRecord> {
         let md5 = md5.to_ascii_lowercase();
-        let mut v: Vec<&ScoreRecord> = self.records.iter().chain(&self.imported).filter(|r| r.md5 == md5 && (!passed_only || r.passed)).collect();
+        let mut v: Vec<&ScoreRecord> = deduped(
+            self.records.iter().chain(&self.imported).chain(&self.stable_imported).filter(|r| r.md5 == md5 && (!passed_only || r.passed)).collect(),
+        );
         v.sort_by(|a, b| better(a, b));
         v
     }
@@ -532,6 +560,15 @@ pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
 pub fn import_lazer(records: Vec<ScoreRecord>) {
     if let Ok(mut g) = store().lock() {
         g.imported = records;
+        VERSION.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Lists the scores of the player's osu! stable with the saved plays (see `stable_scores.rs`); they replace the stable ones imported
+/// before and leave the lazer-imported ones (and the reverse, [`import_lazer`]) untouched.
+pub fn import_stable(records: Vec<ScoreRecord>) {
+    if let Ok(mut g) = store().lock() {
+        g.stable_imported = records;
         VERSION.fetch_add(1, Ordering::Release);
     }
 }
@@ -698,6 +735,31 @@ pub(crate) mod tests {
         assert_eq!(store.clear_map("aaaa"), Ok(0));
     }
 
+    /// The stable-imported plays list with the saved and lazer-imported ones, a play held by more than one source listed
+    /// once (the saved copy, then the lazer one, wins), and clearing or deleting hides the stable copies too.
+    #[test]
+    fn stable_imported_plays_are_listed_with_the_others_and_once() {
+        let mut stable_dup = sample("aaaa", 900, 2, true);
+        stable_dup.great = 1;
+        let mut s = ScoreStore { imported: vec![sample("aaaa", 900, 2, true)], stable_imported: vec![stable_dup, sample("bbbb", 800, 3, true)], ..ScoreStore::default() };
+        let listed = s.for_map("aaaa", true);
+        assert_eq!(listed.len(), 1, "the lazer and stable copies of one play are listed once");
+        assert_eq!(listed[0].great, 300, "the lazer copy is kept over the stable one");
+        assert_eq!(s.for_map("bbbb", true).len(), 1, "a stable-only play is listed");
+
+        let mut saved = sample("aaaa", 900, 2, true);
+        saved.great = 999;
+        s.add(saved).unwrap();
+        let listed = s.for_map("aaaa", true);
+        assert_eq!(listed.len(), 1, "the saved copy of the same play is listed once too");
+        assert_eq!(listed[0].great, 999, "the saved copy wins");
+
+        assert_eq!(s.clear_map("bbbb"), Ok(1), "clearing hides the stable play of the difficulty");
+        assert!(s.for_map("bbbb", true).is_empty());
+        assert_eq!(s.delete("aaaa", 2), Ok(true));
+        assert!(s.for_map("aaaa", true).is_empty(), "deleting hides every copy of the play");
+    }
+
     /// A failed write (the temp file's path is a folder here) changes nothing in memory: the saved plays stay
     /// and the imported lazer plays are not hidden early — `delete` and `clear_map` hide them only after the
     /// file write succeeded. The old file is whole either way.
@@ -707,12 +769,14 @@ pub(crate) mod tests {
         let mut store = ScoreStore::open(Some(p.clone()));
         store.add(sample("aaaa", 100, 1, true)).unwrap();
         store.add(sample("bbbb", 200, 2, true)).unwrap();
-        store.imported = vec![sample("aaaa", 900, 1, true), sample("bbbb", 800, 2, true)];
+        // the imported plays are of other dates than the saved ones, so they list beside them: duplicates are
+        // keyed on (difficulty MD5, date), and a copy of the same date would list once (the saved one).
+        store.imported = vec![sample("aaaa", 900, 11, true), sample("bbbb", 800, 12, true)];
         std::fs::create_dir_all(p.with_extension("log.tmp")).unwrap();
 
         assert!(store.delete("aaaa", 1).is_err());
         assert_eq!(store.len(), 2, "the saved plays stay");
-        assert_eq!(store.for_map("aaaa", true).len(), 2, "the imported play of the same date is not hidden either");
+        assert_eq!(store.for_map("aaaa", true).len(), 2, "the imported play is not hidden either");
         assert!(store.clear_map("bbbb").is_err());
         assert_eq!(store.len(), 2);
         assert_eq!(store.for_map("bbbb", true).len(), 2, "clearing the difficulty hides nothing after a failed write");
@@ -721,7 +785,8 @@ pub(crate) mod tests {
 
         std::fs::remove_dir(p.with_extension("log.tmp")).unwrap();
         assert_eq!(store.delete("aaaa", 1), Ok(true));
-        assert!(store.for_map("aaaa", true).is_empty(), "after a successful write both plays are gone");
+        assert_eq!(store.for_map("aaaa", true).len(), 1, "after a successful write the saved play is gone, the imported play of another date stays");
+        assert_eq!(store.for_map("aaaa", true)[0].score, 900);
         assert_eq!(store.clear_map("bbbb"), Ok(2));
         assert!(store.for_map("bbbb", true).is_empty());
     }

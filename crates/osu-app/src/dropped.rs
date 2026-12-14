@@ -9,7 +9,8 @@
 //! window thread once, with the line to show the player.
 
 use crate::args::Args;
-use osu_library::Library;
+use osu_library::{DifficultyRef, Library, SetId};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -158,10 +159,12 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
             }
         }
     }
+    // One prepared converter per map for the batch: a drop of several stable replays of one map parses it once.
+    let mut converters: HashMap<String, osu_pp::LegacyScoreConverter> = HashMap::new();
     for f in files.iter().filter(|f| kind_of(f) == Kind::Replay) {
         let name = f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned());
         match replays_dir {
-            Some(dir) => match import_osr_with_library(f, dir, opened.as_ref()) {
+            Some(dir) => match import_osr_cached(f, dir, opened.as_ref(), &mut converters) {
                 Ok(rec) => {
                     if crate::scores::records_for(&rec.md5).iter().any(|r| r.date_ms == rec.date_ms) {
                         notes.push(format!("{name}: already imported"));
@@ -208,39 +211,78 @@ fn import_all_in(files: &[PathBuf], open_library: impl FnOnce() -> Result<Librar
 /// is returned for [`crate::scores::record`]. A file that is not a readable replay is refused here, before
 /// anything is copied.
 ///
-/// shortcut: the tick counts are not in an `.osr` (kept 0; upgrade by judging the replay frames against its map)
-/// and its total score is kept as the file holds it. The title, difficulty and set id are not in the file either:
+/// shortcut: the tick counts are not in an `.osr` (kept 0; upgrade by judging the replay frames against its map).
+/// A stable-written replay's total is converted to lazer's standardised score from its map (see
+/// [`record_of_replay`]), and refused when that fails or the map is not in the library; a lazer-written one keeps
+/// the score the file holds. The title, difficulty and set id are not in the file either:
 /// [`import_osr_with_library`] fills them from the open library by MD5 when the map is there, and they stay empty
 /// when it is not. A batch import runs the sets first ([`import_all_in`]), so a set dropped with its replay is found.
 pub fn import_osr(path: &Path, dir: &Path) -> Result<crate::scores::ScoreRecord, String> {
     import_osr_with_library(path, dir, None)
 }
 
-/// The score's title, difficulty and set id for the map with `md5` in `lib`, found the way a normal play's score
-/// fills them (`loader::load_difficulty`: the set's artist and title with the difficulty in brackets, the
-/// difficulty's name, the set's online id). `None` when no difficulty in the library has that MD5.
-fn names_for_md5(lib: &Library, md5: &str) -> Option<(String, String, Option<u64>)> {
-    for set in lib.sets() {
-        if let Some(d) = set.difficulties.iter().find(|d| d.md5.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(md5))) {
-            return Some((format!("{} - {} [{}]", set.artist, set.title, d.name), d.name.clone(), set.online_id));
+/// The difficulty with `md5` in `lib` (the same search [`names_for_md5`] makes): the route `lib.read_osu` takes
+/// to the map's `.osu` bytes, as the play loader takes it (`loader::load_difficulty`).
+fn difficulty_ref_for_md5(lib: &Library, md5: &str) -> Option<DifficultyRef> {
+    for (set, s) in lib.sets().iter().enumerate() {
+        if let Some(index) = s.difficulties.iter().position(|d| d.md5.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(md5))) {
+            return Some(DifficultyRef { set: SetId(set), index });
         }
     }
     None
 }
 
-/// [`import_osr`] with the open library for the title lookup: `None` leaves the names empty.
-fn import_osr_with_library(path: &Path, dir: &Path, library: Option<&Library>) -> Result<crate::scores::ScoreRecord, String> {
-    let osr = crate::replays::read(path)?;
-    // Refuse a replay whose mods this game cannot set up at all (Fun mods are dropped inside, with a line).
-    let setup = crate::replays::setup_of(&osr)?;
-    let md5 = osr.beatmap_md5.to_ascii_lowercase();
-    // The hash becomes part of a file name: anything but 32 hex digits (a path, a drive, `..`) is refused.
-    if md5.len() != 32 || !md5.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("not a replay this game can import: its beatmap hash is not an MD5".to_string());
+/// The prepared converter of `md5`'s map from `cache`, built from the library's bytes on first use: one map parse
+/// (per Easy/Hard Rock variant) however many stable replays of it a batch holds. `None` when the replay is
+/// lazer-written (its stored score stands, no map is read), when there is no library, or when the map is not in it
+/// or its bytes cannot be read - the caller then refuses a stable replay's score rather than showing its raw total.
+fn converter_for<'a>(
+    cache: &'a mut HashMap<String, osu_pp::LegacyScoreConverter>,
+    library: Option<&Library>,
+    md5: &str,
+    version: i32,
+) -> Option<&'a mut osu_pp::LegacyScoreConverter> {
+    if version >= osu_replay::FIRST_LAZER_VERSION {
+        return None;
     }
+    if !cache.contains_key(md5) {
+        let lib = library?;
+        let bytes = lib.read_osu(difficulty_ref_for_md5(lib, md5)?).ok()?;
+        cache.insert(md5.to_string(), osu_pp::LegacyScoreConverter::new(&bytes));
+    }
+    cache.get_mut(md5)
+}
+
+/// The score's title, difficulty and set id for the map with `md5` in `lib`, found the way a normal play's score
+/// fills them (`loader::load_difficulty`: the set's artist and title with the difficulty in brackets, the
+/// difficulty's name, the set's online id). `None` when no difficulty in the library has that MD5.
+fn names_for_md5(lib: &Library, md5: &str) -> Option<(String, String, Option<u64>)> {
+    let (set, d) = lib.difficulty(difficulty_ref_for_md5(lib, md5)?)?;
+    Some((format!("{} - {} [{}]", set.artist, set.title, d.name), d.name.clone(), set.online_id))
+}
+
+/// [`import_osr_cached`] with a converter cache of its own (one replay: no two replays share a parse).
+fn import_osr_with_library(path: &Path, dir: &Path, library: Option<&Library>) -> Result<crate::scores::ScoreRecord, String> {
+    import_osr_cached(path, dir, library, &mut HashMap::new())
+}
+
+/// [`import_osr`] with the open library for the title lookup and the map bytes of a stable replay's conversion:
+/// `None` leaves the names empty (and refuses a stable-written replay, whose score cannot be converted without its map).
+fn import_osr_cached(
+    path: &Path,
+    dir: &Path,
+    library: Option<&Library>,
+    converters: &mut HashMap<String, osu_pp::LegacyScoreConverter>,
+) -> Result<crate::scores::ScoreRecord, String> {
+    let osr = crate::replays::read(path)?;
+    let md5 = osr.beatmap_md5.to_ascii_lowercase();
     // The validated MD5 only keys this in-memory lookup; nothing from the file becomes a path here.
     let (title, difficulty, set_id) = library.and_then(|lib| names_for_md5(lib, &md5)).unwrap_or_default();
-    let date_ms = osr.date_ms();
+    let converter = converter_for(converters, library, &md5, osr.version);
+    // The record is made (and a replay this game cannot set up, or whose stable score cannot be converted, refused)
+    // before anything is copied.
+    let rec = record_of_replay(&osr, title, difficulty, set_id, converter).map_err(|e| e.to_string())?;
+    let date_ms = rec.date_ms;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let dest = dir.join(format!("{md5}-{date_ms}.osr"));
     // The copy under this name is this program's own replays folder spelling; if it is already there (an
@@ -253,6 +295,73 @@ fn import_osr_with_library(path: &Path, dir: &Path, library: Option<&Library>) -
         std::fs::copy(path, &tmp).map_err(|e| format!("{}: {e}", path.display()))?;
         std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     }
+    Ok(rec)
+}
+
+/// Why a replay file made no listed score: an ordinary refusal ([`RecordError::Message`]), or a stable-written
+/// replay whose score could not be converted to lazer's standardised score ([`RecordError::Conversion`], counted
+/// apart in stable's listing summary).
+#[derive(Debug)]
+pub(crate) enum RecordError {
+    Message(String),
+    Conversion(String),
+}
+
+impl std::fmt::Display for RecordError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Message(m) | Self::Conversion(m) => f.write_str(m),
+        }
+    }
+}
+
+/// The listed total of a replay: for a stable-written file (version below lazer's first, the files lazer marks
+/// `IsLegacyScore`) the standardised score of [`osu_pp::standardised_from_legacy`] for its map, counts, combo and
+/// legacy mod bits; for a lazer-written one the total the file holds. `converter` is the prepared converter of the
+/// map (built by the caller on its background thread from the library's bytes): `None` refuses a stable-written
+/// replay instead of showing its raw score v1 total.
+fn converted_score(osr: &osu_replay::Osr, converter: Option<&mut osu_pp::LegacyScoreConverter>) -> Result<u64, String> {
+    if osr.version >= osu_replay::FIRST_LAZER_VERSION {
+        return Ok(u64::try_from(osr.total_score).unwrap_or(0));
+    }
+    let converter = converter.ok_or_else(|| "cannot convert this stable replay's score: its map is not in the library".to_string())?;
+    let input = osu_pp::LegacyScoreInput {
+        legacy_total_score: i64::from(osr.total_score),
+        legacy_mods: osr.legacy_mods as u32,
+        n300: u32::from(osr.n300),
+        n100: u32::from(osr.n100),
+        n50: u32::from(osr.n50),
+        miss: u32::from(osr.miss),
+        max_combo: u32::from(osr.max_combo),
+    };
+    converter
+        .convert(&input)
+        .map(|s| u64::try_from(s.total_score).unwrap_or(0))
+        .map_err(|e| format!("cannot convert this stable replay's score to lazer's: {e}"))
+}
+
+/// The score a replay file holds, with the names `title`/`difficulty`/`set_id` for its map (empty when the caller has none).
+/// A replay whose mods this game cannot set up at all is refused (Fun mods are dropped inside `setup_of`, with a line), and so is
+/// one whose beatmap hash is not an MD5. A stable-written replay's score is converted as [`converted_score`] says;
+/// a conversion that fails (or has no map) refuses it as [`RecordError::Conversion`] - lazers import refuses it too
+/// (`StandardisedScoreMigrationTools.UpdateFromLegacy` throws, `ScoreImporter.CreateModel` catches it).
+/// Shared by the dropped-replay import above and stable's `Data\r` listing
+/// (`crate::stable_scores`), which keeps the file where it is instead of copying it.
+pub(crate) fn record_of_replay(
+    osr: &osu_replay::Osr,
+    title: String,
+    difficulty: String,
+    set_id: Option<u64>,
+    converter: Option<&mut osu_pp::LegacyScoreConverter>,
+) -> Result<crate::scores::ScoreRecord, RecordError> {
+    let setup = crate::replays::setup_of(osr).map_err(RecordError::Message)?;
+    let md5 = osr.beatmap_md5.to_ascii_lowercase();
+    // The hash becomes part of a file name for a dropped replay: anything but 32 hex digits (a path, a drive, `..`) is refused.
+    if md5.len() != 32 || !md5.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(RecordError::Message("not a replay this game can import: its beatmap hash is not an MD5".to_string()));
+    }
+    let score = converted_score(osr, converter).map_err(RecordError::Conversion)?;
+    let date_ms = osr.date_ms();
     let codes: Vec<String> = osr.mod_codes().split('+').filter(|c| !c.is_empty()).map(str::to_string).collect();
     let judged = f64::from(osr.n300) + f64::from(osr.n100) + f64::from(osr.n50) + f64::from(osr.miss);
     let accuracy = if judged > 0.0 {
@@ -275,7 +384,7 @@ fn import_osr_with_library(path: &Path, dir: &Path, library: Option<&Library>) -
         title,
         difficulty,
         date_ms,
-        score: u64::try_from(osr.total_score).unwrap_or(0),
+        score,
         accuracy,
         max_combo: u32::from(osr.max_combo),
         great: u32::from(osr.n300),
@@ -300,6 +409,21 @@ fn import_osr_with_library(path: &Path, dir: &Path, library: Option<&Library>) -
         hit_results: Vec::new(),
         spinner: Default::default(),
     })
+}
+
+/// [`record_of_replay`] for a header-only read: the score a stable replay lists from its header alone, with no
+/// frames and no score info (a stable file's mods are the legacy bits, its rank is made as above, and what a
+/// lazer-written file alone adds is not in a header). A caller with a lazer-written file decodes it in full.
+/// `converter` is the prepared converter of the map (from [`converted_score`]'s caller-side cache); a stable
+/// replay without one is refused as [`RecordError::Conversion`].
+pub(crate) fn record_of_header(
+    header: osu_replay::OsrHeader,
+    title: String,
+    difficulty: String,
+    set_id: Option<u64>,
+    converter: Option<&mut osu_pp::LegacyScoreConverter>,
+) -> Result<crate::scores::ScoreRecord, RecordError> {
+    record_of_replay(&osu_replay::Osr::from(header), title, difficulty, set_id, converter)
 }
 
 #[cfg(test)]

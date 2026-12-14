@@ -94,6 +94,45 @@ fn a_replay_whose_map_is_not_in_the_library_keeps_empty_names() {
     assert_eq!((rec.title.as_str(), rec.difficulty.as_str(), rec.set_id), ("", "", None));
 }
 
+/// A stable-written replay dropped with its map in the library is recorded with lazers converted score, not
+/// stable's raw total; without the library (no map bytes to convert with) it is refused before anything is copied.
+#[test]
+fn a_stable_replay_imports_with_its_converted_score_or_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let songs = tmp.path().join("songs");
+    let osz = tmp.path().join("set.osz");
+    zip_file(&osz, &[("a.osu", osu_text()), ("Song.MP3", b"mp3".to_vec())]);
+    let mut lib = Library::open_with_stable(None, &songs, None, None).unwrap();
+    lib.import_osz(&osz).unwrap();
+    let md5 = lib.sets()[0].difficulties[0].md5.clone().unwrap();
+
+    let stable = |o: &mut osu_replay::Osr| {
+        o.version = 20140721;
+        o.total_score = 12_345;
+        o.max_combo = 42;
+        o.legacy_mods = osu_replay::legacy_mod_bits(&["HD"]);
+        o.health_graph = "0|100,100|50,".into();
+    };
+    let src = osr_file(tmp.path(), &md5, stable);
+    let rec = import_osr_with_library(&src, &tmp.path().join("replays"), Some(&lib)).unwrap();
+    let input = osu_pp::LegacyScoreInput {
+        legacy_total_score: 12_345,
+        legacy_mods: osu_replay::legacy_mod_bits(&["HD"]) as u32,
+        n300: 90,
+        n100: 5,
+        n50: 3,
+        miss: 2,
+        max_combo: 42,
+    };
+    let converted = osu_pp::standardised_from_legacy(&osu_text(), &input).unwrap().total_score as u64;
+    assert_eq!(rec.score, converted, "lazers converted score");
+    assert_ne!(rec.score, 12_345, "not stable's raw total");
+
+    let src = osr_file(tmp.path(), &md5, stable);
+    assert!(import_osr(&src, &tmp.path().join("replays2")).is_err(), "no library, no conversion, no import");
+    assert!(!tmp.path().join("replays2").exists(), "nothing was copied");
+}
+
 #[test]
 fn an_osr_is_copied_under_its_score_name_and_read_back_as_a_score() {
     let tmp = tempfile::tempdir().unwrap();

@@ -17,7 +17,7 @@
 //! Cinema, Classic, the Fun mods ...) change no skill, only (some of them) the performance calculator (see [`perf`]).
 
 mod eval;
-mod legacy;
+pub(crate) mod legacy;
 pub mod perf;
 mod object;
 mod skills;
