@@ -415,6 +415,10 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
         }
         None => {
             pf.build_scene(scene, t, ctx);
+            // osu-rs practice tools over the painter's objects, under the cursor: slider dev and
+            // the replay analysis overlay, hosted by `osu_lazer::stable_tools` (the same drawables
+            // as under the lazer look).
+            pf.stable_tools_frame(scene, t, ctx);
             // the Flashlight mod over the legacy painter's objects, under the cursor
             let in_break = break_time;
             let cursor = if input.mouse_seen { input.cursor } else { auto_cursor(pf, t) };
@@ -434,7 +438,10 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
     // The stable menu and orange-target prompt have their own live pointer. Keep the cursor
     // during the fail sweep, but never leave a second frozen cursor underneath the prompt.
     let menu_cursor = info.paused && (pf.fail_alpha == 1.0 || info.fail_ms.is_some()) && crate::settings::presentation() == crate::settings::Presentation::Stable;
-    if ctx.legacy.is_none() && !field_drawn && !menu_cursor {
+    // lazer: DrawableOsuRuleset's cursor-hide fade is instant (duration 0): the stable cursor
+    // and its trail are there or not, never part-faded (`StableTools::cursor_alpha`).
+    let cursor_alpha = pf.stable_tools.as_ref().map_or(1.0, |t| t.cursor_alpha(crate::settings::replay_hide_cursor()));
+    if ctx.legacy.is_none() && !field_drawn && !menu_cursor && cursor_alpha > 0.0 {
         if input.mouse_seen {
             // lazer: `OsuCursorContainer` fades the trail to 0 with `ShowCursorTrail` off.
             if pf.show_cursor_trail {
@@ -473,6 +480,11 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
         h.is_built()
     });
     hud::draw(scene, info, &data, ctx.assets, ctx.legacy, lazer_drawn);
+    // osu-rs practice tool: the watched replay's timeline marks over the stable progress bar
+    // (the bar `hud::song_progress` drew; with a file skin the pie has no bar to sit on).
+    if ctx.legacy.is_none() && !lazer_drawn {
+        pf.stable_timeline_frame(scene, info.window);
+    }
     pf.errors = errors;
     // With lazer's playfield drawn the cursor is its own (`LegacyCursor`, `LegacyCursorTrail` and particles in its
     // tree, fed the same mouse and keys); the legacy painter's cursor here is for the plays it draws (Presentation=Stable,
@@ -481,6 +493,9 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
         && let Some(l) = ctx.legacy
     {
         let (in_break, kiai) = (break_time, pf.kiai_tracking(t, ctx));
+        // The replay hide setting zeroes the whole stable cursor container (cursor, trail and
+        // particles ride the same tint alpha), instantly.
+        let player = PlayerTransform { scale: player.scale, alpha: player.alpha * cursor_alpha };
         legacy_cursor(scene, l, pf, t, input, trail, info, (in_break, kiai), player);
     }
 }

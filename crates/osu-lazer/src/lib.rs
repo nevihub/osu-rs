@@ -53,6 +53,7 @@ pub mod results;
 pub mod replay_analysis;
 pub mod replay_overlay;
 pub mod replay_timeline;
+pub mod stable_tools;
 pub mod report;
 pub mod resume;
 pub mod rng;

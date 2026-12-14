@@ -1052,12 +1052,14 @@ impl App {
         }
         // osu-rs practice tool: the watched replay's timeline marks, from the holder's one
         // analysis the first frame it is ready (the HUD keeps them; nothing is rebuilt per frame).
-        if self.lazer_hud.as_ref().is_some_and(|h| !h.replay_timeline_set())
+        // Under the stable look the marks go to the painter's host instead (`stable_timeline_frame`).
+        if self.lazer_hud.as_ref().map_or_else(|| !self.pf.stable_timeline_set, |h| !h.replay_timeline_set())
             && let Some(a) = self.replay_stats.analysis()
         {
             let data = crate::lazer_hud::replay_timeline_data(&a, self.replay_stats.graph());
-            if let Some(hud) = self.lazer_hud.as_mut() {
-                hud.set_replay_timeline(data);
+            match self.lazer_hud.as_mut() {
+                Some(hud) => hud.set_replay_timeline(data),
+                None => self.pf.set_stable_timeline(data),
             }
         }
         if let Some(h) = self.lazer_hud.as_mut() {
@@ -1725,6 +1727,10 @@ impl App {
     fn attach_lazer_field(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer, opened: Option<&crate::legacy::OpenedSkin>) {
         self.lazer_field = None;
         if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) {
+            // The stable look: the painter's host takes the replay's analysis frames instead.
+            if let Some(r) = self.replay.as_ref() {
+                self.pf.set_stable_replay(r.analysis_frames().to_vec());
+            }
             return;
         }
         kit.load_lazer_field();

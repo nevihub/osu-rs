@@ -123,6 +123,7 @@ mod song_select_oracle_probe;
 mod song_select_random;
 mod sound_oracle_beat;
 mod song_select_oracle_start;
+mod stable_tools;
 mod spinner_pool;
 mod spinner_glow_pixels;
 mod tooltip;

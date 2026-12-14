@@ -330,7 +330,8 @@ impl Playfield {
     }
 
     /// lazer: DrawableOsuRuleset.cs `cursorHideEnabled.BindValueChanged(enabled => Playfield.Cursor.FadeTo(enabled ? 0 : 1), true)`:
-    /// the whole `OsuCursorContainer` (cursor, trail and ripples) fades.
+    /// the whole `OsuCursorContainer` (cursor, trail and ripples) fades; framework's `FadeTo` there takes no duration, so its
+    /// default 0 applies: the switch is instant, which the alpha set below is.
     pub fn set_cursor_faded(&self, tree: &mut Tree, faded: bool) {
         tree.set_alpha(self.cursor.root, if faded { 0.0 } else { 1.0 });
     }

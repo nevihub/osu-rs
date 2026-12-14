@@ -260,6 +260,15 @@ fn clock_text(buf: &mut impl std::fmt::Write, ms: f64) {
     let _ = write!(buf, "{}{}:{:02}", if ms < 0.0 { "-" } else { "" }, s / 60, s % 60);
 }
 
+/// The rectangle (window pixels `[x, y, width, height]`) of `song_progress`'s bar: the stable
+/// timeline marks sit on it (`Playfield::stable_timeline_frame`).
+pub fn progress_bar_rect(window: [f32; 2]) -> [f32; 4] {
+    let u = ui_scale(window[0], window[1]);
+    let (w, h) = (window[0] / u, window[1] / u);
+    let bar_w = w * 0.9;
+    [(w - bar_w) / 2.0 * u, (h - 20.0) * u, bar_w * u, 10.0 * u]
+}
+
 /// lazer: ArgonSongProgress (+ ArgonSongProgressBar, SongProgressInfo): a 10 px rounded bar, 90 % of the
 /// window wide, 10 px above the bottom: grey track at 0.3 opacity, white-grey fill, the elapsed time at its
 /// left end and the time left at its right end, 10 px above it. Not drawn: the difficulty graph.

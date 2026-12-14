@@ -164,6 +164,14 @@ pub struct Playfield {
     pub show_cursor_trail: bool,
     /// `settings::generation()` the flags above were read at.
     anim_gen: u64,
+    /// The practice tools hosted for the stable look (slider dev, replay analysis, timeline
+    /// marks): created only when a tool needs it, drawn by `frame::compose` when this painter
+    /// draws. See `osu_lazer::stable_tools`.
+    pub stable_tools: Option<osu_lazer::stable_tools::StableTools>,
+    /// Whether the timeline marks were handed over (once, when the replay's analysis lands).
+    pub stable_timeline_set: bool,
+    /// Scratch for the stable tools' live sliders.
+    live_buf: Vec<osu_lazer::playfield::flashlight::LiveSlider>,
 }
 
 impl Playfield {
@@ -203,7 +211,7 @@ impl Playfield {
         let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
         let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
         let s = crate::settings::current();
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), background: None, breaks, flashlight: None, traceable: false, cinema: false, fail_alpha: 1.0, screen_opened: None, snaking_in: s.snaking_in, snaking_out: s.snaking_out, hit_animations: s.hit_animations, show_cursor_trail: s.cursor_trail, anim_gen: crate::settings::generation() }
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), background: None, breaks, flashlight: None, traceable: false, cinema: false, fail_alpha: 1.0, screen_opened: None, snaking_in: s.snaking_in, snaking_out: s.snaking_out, hit_animations: s.hit_animations, show_cursor_trail: s.cursor_trail, anim_gen: crate::settings::generation(), stable_tools: None, stable_timeline_set: false, live_buf: Vec::new() }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.
@@ -348,6 +356,61 @@ impl Playfield {
                     None => t >= o.start_time,
                 };
             out.push(osu_lazer::playfield::flashlight::LiveSlider { index: i, start_time: o.start_time, tracking });
+        }
+    }
+
+    fn stable_tools(&mut self) -> &mut osu_lazer::stable_tools::StableTools {
+        let base = self.slider_id_base + self.map.objects.len() as u64 + 1024;
+        self.stable_tools.get_or_insert_with(|| osu_lazer::stable_tools::StableTools::new(base))
+    }
+
+    /// A watched replay, for the stable look's analysis overlay (`DrawableOsuRuleset.load` with a
+    /// `ReplayPlayer`, as `lazer_field`'s). Set once at the play's start.
+    pub fn set_stable_replay(&mut self, frames: Vec<osu_judge::ReplayFrame>) {
+        self.stable_tools().set_replay_frames(frames);
+    }
+
+    /// The watched replay's timeline marks for the stable look (handed over once, when the
+    /// holder's analysis lands, as the lazer HUD's are).
+    pub fn set_stable_timeline(&mut self, data: Option<osu_lazer::replay_timeline::ReplayTimelineData>) {
+        self.stable_timeline_set = true;
+        self.stable_tools().set_timeline(data);
+    }
+
+    /// One frame of the stable tools' playfield tree (slider dev and the analysis overlay), fed
+    /// with this painter's live sliders and the `Replay*` settings. Nothing is built while every
+    /// tool is off and no replay is hosted.
+    pub fn stable_tools_frame(&mut self, scene: &mut Scene, t: f64, ctx: &DrawCtx) {
+        let dev = crate::settings::slider_dev();
+        if !dev && self.stable_tools.is_none() {
+            return;
+        }
+        let mut visible = Vec::new();
+        if dev {
+            let mut live = std::mem::take(&mut self.live_buf);
+            self.live_sliders(t, ctx, &mut live);
+            visible = live.iter().map(|s| (s.index, s.tracking)).collect();
+            self.live_buf = live;
+        }
+        let markers = osu_lazer::stable_tools::AnalysisMarkers {
+            click_markers: crate::settings::replay_click_markers(),
+            frame_markers: crate::settings::replay_frame_markers(),
+            cursor_path: crate::settings::replay_cursor_path(),
+            display_length: crate::settings::replay_display_length() as f64,
+        };
+        let map = Arc::clone(&self.map);
+        let tools = self.stable_tools();
+        tools.update_playfield(&map, &visible, t, dev, markers);
+        tools.draw_playfield(scene);
+    }
+
+    /// The stable progress bar's timeline marks for this frame: lays them out over the bar of
+    /// `crate::hud::song_progress` and draws them (after the HUD).
+    pub fn stable_timeline_frame(&mut self, scene: &mut Scene, window: [f32; 2]) {
+        let (first, last) = (self.first_hit_ms(), self.end_ms());
+        if let Some(tools) = self.stable_tools.as_mut() {
+            tools.update_timeline(window, crate::hud::progress_bar_rect(window), first, last);
+            tools.draw_timeline(scene);
         }
     }
 

@@ -572,7 +572,7 @@ impl App {
             self.skip_intro();
         }
         // osu-rs practice tool: a click on the replay timeline marks seeks there (snapped to a tick).
-        if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.replay.is_some() && let Some(to) = self.lazer_hud.as_ref().and_then(|h| h.timeline_seek_time(self.pointer)) {
+        if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.replay.is_some() && let Some(to) = self.lazer_hud.as_ref().and_then(|h| h.timeline_seek_time(self.pointer)).or_else(|| self.pf.stable_tools.as_ref().and_then(|t| t.timeline_seek_time(self.pointer))) {
             self.seek_to(to);
         }
         if down && which == Button::MouseLeft && self.screen != PlayPhase::Play && !self.resume_wait && !lazer_up {
