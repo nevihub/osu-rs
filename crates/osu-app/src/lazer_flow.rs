@@ -1018,7 +1018,7 @@ pub fn local_date(date_ms: i64) -> Option<LocalDateTime> {
 // The mods' settings come from the record's `mod_specs` (Hidden's "only fade approach circles", Classic, Magnetised, Deflate, the seeds of
 // Random and Target Practice, Mirror's axes). shortcut: a record with no spec for a mod (a line saved before the specs, an import without
 // settings) gets lazer's defaults, and Mirror, Random and Target Practice without their settings rate the plain map.
-fn pp_inputs(rec: &ScoreRecord) -> (osu_pp::Mods, PerfScore) {
+pub(crate) fn pp_inputs(rec: &ScoreRecord) -> (osu_pp::Mods, PerfScore) {
     let mut mods = osu_pp::Mods::NOMOD;
     for code in &rec.mods {
         // a difficulty override is written `AR9.3`, `CS4`, `OD8`, `HP5`

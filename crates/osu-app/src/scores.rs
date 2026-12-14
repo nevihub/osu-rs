@@ -74,6 +74,36 @@ pub struct ScoreRecord {
     pub spinner: SpinnerCounts,
 }
 
+/// Which home a play came from: this program's own saved plays, the player's lazer scores, or the player's
+/// osu! stable scores (both read-only imports, see [`import_lazer`] / [`import_stable`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PlaySource {
+    /// Saved by this program (`scores-v1.log`).
+    Own,
+    /// Imported from the player's lazer library.
+    Lazer,
+    /// Imported from the player's osu! stable `Data\r` replays.
+    Stable,
+}
+
+impl PlaySource {
+    /// The short name a profile page shows for the source.
+    pub fn label(self) -> &'static str {
+        match self {
+            PlaySource::Own => "osu-rs",
+            PlaySource::Lazer => "lazer",
+            PlaySource::Stable => "stable",
+        }
+    }
+}
+
+/// One play and the home it came from (see [`ScoreStore::all_plays`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourcedPlay<'a> {
+    pub record: &'a ScoreRecord,
+    pub source: PlaySource,
+}
+
 /// The spinner results of a play: spins (`SmallBonus`, a spinner tick) and bonus (`LargeBonus`, a bonus tick), hit and in a perfect play.
 /// All zero: not recorded, or the map has no spinner.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -408,6 +438,28 @@ impl ScoreStore {
     pub fn best(&self, md5: &str) -> Option<&ScoreRecord> {
         self.for_map(md5, true).into_iter().next()
     }
+
+    /// Every play of every home, each once, with its source: this program's saved plays first, then the
+    /// lazer-imported ones, then the stable-imported ones, in the order `deduped` keeps them, so a play
+    /// held by two homes is listed once and its own saved copy wins over the lazer copy, which wins over
+    /// the stable copy (the richest copy is the one kept). Fails are included. The order is the homes'
+    /// own order, not by date; a caller that wants newest first sorts it itself.
+    pub fn all_plays(&self) -> Vec<SourcedPlay<'_>> {
+        let mut seen = std::collections::HashSet::with_capacity(self.records.len() + self.imported.len() + self.stable_imported.len());
+        let mut out = Vec::with_capacity(self.records.len() + self.imported.len() + self.stable_imported.len());
+        let tagged = self
+            .records
+            .iter()
+            .map(|r| (r, PlaySource::Own))
+            .chain(self.imported.iter().map(|r| (r, PlaySource::Lazer)))
+            .chain(self.stable_imported.iter().map(|r| (r, PlaySource::Stable)));
+        for (record, source) in tagged {
+            if seen.insert((record.md5.clone(), record.date_ms)) {
+                out.push(SourcedPlay { record, source });
+            }
+        }
+        out
+    }
 }
 
 /// The file exists, is not empty and does not end in a newline. Reads the last byte only.
@@ -506,6 +558,12 @@ pub fn top_ranks() -> std::collections::HashMap<String, String> {
 /// ranks the play's own standardised score against them, whatever the display mode.
 pub fn board_for(md5: &str) -> Vec<(u64, u32)> {
     store().lock().map(|g| g.for_map(md5, true).into_iter().map(|r| (r.score, r.max_combo)).collect()).unwrap_or_default()
+}
+
+/// Every play on this PC (saved, lazer-imported and stable-imported), each once and cloned, with its
+/// source (see [`ScoreStore::all_plays`] for which copy of a shared play is kept).
+pub fn all_plays() -> Vec<(ScoreRecord, PlaySource)> {
+    store().lock().map(|g| g.all_plays().into_iter().map(|p| (p.record.clone(), p.source)).collect()).unwrap_or_default()
 }
 
 /// The passed plays of a difficulty, best first (the results screen's other panels).

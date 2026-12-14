@@ -524,6 +524,7 @@ pub fn run(args: Args) -> Result<(), String> {
     prep.prepared_select = prepared;
     crate::say!("startup: library open at {:.0} ms", hub::since_start_ms());
     crate::stable_scores::start(Arc::clone(&lib), args.index.is_some());
+    crate::profile::start(Arc::clone(&lib), args.index.is_some());
     loader::refresh_stable_in_background(&args);
     if let (Some(songs), Some(ledger)) = (loader::stable_songs_dir(&args), crate::stable_osz::ledger_path()) {
         // listing the top of a big Songs folder is a disk read the window does not wait for: after the first menu frame, on a thread
@@ -646,6 +647,7 @@ impl Game<'_, '_> {
             // Maps this library knows that the first stable-scores listing refused as unknown now
             // list their plays, without a restart (off the window thread, replacing the first list).
             crate::stable_scores::relist(Arc::clone(&lib), self.base_args.index.is_some());
+            crate::profile::refresh(Arc::clone(&lib), self.base_args.index.is_some());
             // The old worker stops when it is dropped; the new library gets its own.
             self.stars = loader::StarFeed::start(Arc::clone(&lib));
             crate::say!("stable songs: menu now lists {} sets", lib.sets().len());
@@ -658,6 +660,7 @@ impl Game<'_, '_> {
                 let lib = Arc::new(lib);
                 menu.swap_library(Arc::clone(&lib), model);
                 crate::stable_scores::relist(Arc::clone(&lib), self.base_args.index.is_some());
+                crate::profile::refresh(Arc::clone(&lib), self.base_args.index.is_some());
                 self.stars = loader::StarFeed::start(Arc::clone(&lib));
                 self.lib = Some(lib);
             }
