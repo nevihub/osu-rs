@@ -30,6 +30,9 @@ fn calc_angle_wideness(angle: f64) -> f64 {
 pub struct AimShared {
     /// lazer: AgilityEvaluator.EvaluateDifficultyOf.
     pub agility: f64,
+    /// `pow(0.2, adjusted_delta_time / 1000)` of this object: the agility decay and both aim skills' strain decay
+    /// of the same object, made once here instead of three times (the same libm result, bit for bit).
+    pub decay: f64,
     /// `small_circle_bonus` of this object (snap uses it raw, flow its sqrt, agility its 1.5 power).
     pub small_circle_bonus: f64,
     /// `high_bpm_bonus_snap` of this object.
@@ -63,6 +66,7 @@ pub fn aim_shared(o: &Objects, i: usize) -> AimShared {
     let bonus = small_circle_bonus(o, i);
     let curr = &o.d[i];
 
+    let decay = pow(0.2, curr.adjusted_delta_time / 1000.0);
     // lazer: AgilityEvaluator.EvaluateDifficultyOf (with `bonus` in place of recomputing it).
     let agility = if o.base(i).is_spinner() {
         0.0
@@ -75,12 +79,13 @@ pub fn aim_shared(o: &Objects, i: usize) -> AimShared {
         let distance_scaled = mmin(distance, distance_cap) / distance_cap;
         let mut agility_difficulty = distance_scaled * 1000.0 / curr.adjusted_delta_time;
         agility_difficulty *= pow(bonus, 1.5);
-        agility_difficulty *= 1.0 / (1.0 - pow(0.2, curr.adjusted_delta_time / 1000.0));
+        agility_difficulty *= 1.0 / (1.0 - decay);
         agility_difficulty
     };
 
     let mut shared = AimShared {
         agility,
+        decay,
         small_circle_bonus: bonus,
         high_bpm_bonus_snap: high_bpm_bonus_snap(curr.adjusted_delta_time),
         vector_angle_repetition: 1.0,
@@ -404,7 +409,7 @@ pub fn flow_aim(o: &Objects, i: usize, with_slider_travel_distance: bool, shared
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// lazer: SpeedEvaluator.EvaluateDifficultyOf
-pub fn speed(o: &Objects, i: usize) -> f64 {
+pub fn speed(o: &Objects, i: usize, decay: f64) -> f64 {
     if o.base(i).is_spinner() {
         return 0.0;
     }
@@ -432,7 +437,7 @@ pub fn speed(o: &Objects, i: usize) -> f64 {
     // Base difficulty with all bonuses
     let mut speed_difficulty = (1.0 + speed_bonus) * 1000.0 / strain_time;
 
-    speed_difficulty *= 1.0 / (1.0 - pow(0.3, curr.adjusted_delta_time / 1000.0));
+    speed_difficulty *= 1.0 / (1.0 - decay);
 
     // Apply penalty if there's doubletappable doubles
     speed_difficulty * double_tap_feasibility
@@ -704,7 +709,7 @@ const READING_WINDOW_SIZE: f64 = 3000.0; // 3 seconds
 const DISTANCE_INFLUENCE_THRESHOLD: f64 = NORMALISED_DIAMETER as f64 * 1.5; // 1.5 circles distance between centers
 
 /// lazer: ReadingEvaluator.EvaluateDifficultyOf
-pub fn reading(o: &Objects, i: usize, hidden: bool) -> f64 {
+pub fn reading(o: &Objects, i: usize, hidden: bool, decay: f64) -> f64 {
     if o.base(i).is_spinner() || i == 0 {
         return 0.0;
     }
@@ -734,7 +739,7 @@ pub fn reading(o: &Objects, i: usize, hidden: bool) -> f64 {
     let mut reading_difficulty = norm(1.5, &[preempt_difficulty, hidden_difficulty, note_density_difficulty]);
 
     // Having less time to process information is harder
-    reading_difficulty *= 1.0 / (1.0 - pow(0.8, curr.adjusted_delta_time / 1000.0));
+    reading_difficulty *= 1.0 / (1.0 - decay);
 
     reading_difficulty
 }

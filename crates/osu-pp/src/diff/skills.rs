@@ -9,6 +9,8 @@ use super::util::*;
 use super::DiffMods;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
+#[cfg(target_arch = "aarch64")]
+use std::arch::aarch64::*;
 
 /// The mods the skills look at (lazer: `Skill.Mods`).
 #[derive(Clone, Copy)]
@@ -83,30 +85,50 @@ fn add_in_place(list: &mut Vec<StrainPeak>, item: StrainPeak) {
     list.insert(found.unwrap_or(lo as usize), item);
 }
 
-/// Merges two descending-by-value lists (`rest` peaks first on equal values, as lazer's stable merge does) into
-/// `keyed` (resized to their combined length and filled by index).
-fn merge_rest_pieces(rest: &[StrainPeak], pieces: &[StrainPeak], keyed: &mut Vec<StrainPeak>) {
-    keyed.clear();
-    if pieces.is_empty() {
-        keyed.extend_from_slice(rest);
-        return;
-    }
-    if rest.is_empty() {
-        keyed.extend_from_slice(pieces);
-        return;
-    }
-    keyed.resize(rest.len() + pieces.len(), StrainPeak { value: 0.0, section_length: 0.0 });
-    // Branchless merge: an exhausted side reads as -inf (every real value here is > 0, so it always loses), and the
-    // indices clamp into range for the select; exactly one side advances per output.
+/// The decay-weighted sum of two descending-by-value lists merged on the fly (`rest` peaks first on equal values,
+/// as lazer's stable merge does): the merged list is consumed straight into the sum instead of being materialized
+/// in a scratch vector and read back, which is the same sequence of strains in the same arithmetic order.
+fn merged_decay_sum(rest: &[StrainPeak], pieces: &[StrainPeak], decay_weight: f64, max_section_length: f64) -> f64 {
+    // Difficulty is a continuous weighted sum of the sorted strains. Each section starts where the one before ended, so its
+    // `DecayWeight^start` is the last `DecayWeight^end`.
+    //
+    // Section lengths are whole milliseconds (`StrainPeak::new` rounds them), so for the one decay weight and
+    // section length `Aim` is built with, `DecayWeight^(t + ms/400)` is `DecayWeight^t * DecayWeight^(ms/400)` with
+    // the second factor from a table made once: a multiply per piece instead of a `pow` per piece (there are as
+    // many pieces as stored peaks, and this runs on every saved peak). The accumulated rounding of the multiplies
+    // is a few ulps of the decay values, far inside the 1e-12 tolerance; anything off the table keeps `pow`.
+    static DECAY_STEP: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+    let decay_step: Option<&Vec<f64>> =
+        (decay_weight == 0.9 && max_section_length == 400.0).then(|| DECAY_STEP.get_or_init(|| (0..=400).map(|ms| pow(0.9, ms as f64 / 400.0)).collect()));
+    let mut difficulty = 0.0;
+    let mut time = 0.0;
+    let mut decay_at_start = pow(decay_weight, time);
     let (mut r, mut p) = (0usize, 0usize);
-    for slot in keyed.iter_mut() {
-        let rv = if r < rest.len() { rest[r].value } else { f64::NEG_INFINITY };
-        let pv = if p < pieces.len() { pieces[p].value } else { f64::NEG_INFINITY };
-        let take_piece = pv > rv;
-        *slot = if take_piece { pieces[p.min(pieces.len() - 1)] } else { rest[r.min(rest.len() - 1)] };
-        p += usize::from(take_piece);
-        r += usize::from(!take_piece);
+    while r < rest.len() || p < pieces.len() {
+        let strain = if p < pieces.len() && (r >= rest.len() || pieces[p].value > rest[r].value) {
+            let s = pieces[p];
+            p += 1;
+            s
+        } else {
+            let s = rest[r];
+            r += 1;
+            s
+        };
+        let end_time = time + strain.section_length / max_section_length;
+        let step = decay_step.as_ref().and_then(|table| {
+            let ms = strain.section_length;
+            ((0.0..=400.0).contains(&ms) && ms == ms.trunc()).then(|| table[ms as usize])
+        });
+        let decay_at_end = step.map_or_else(|| pow(decay_weight, end_time), |f| decay_at_start * f);
+
+        // See the comment in lazer's Aim.DifficultyValue for why the weight is this integral of `DecayWeight^x`.
+        let weight = decay_at_start - decay_at_end;
+
+        difficulty += strain.value * weight;
+        time = end_time;
+        decay_at_start = decay_at_end;
     }
+    difficulty / (1.0 - decay_weight)
 }
 
 /// One `logistic(s / div, ..)` term with the division folded into the argument: `multiplier * (midpoint - s / div)`
@@ -306,7 +328,7 @@ unsafe fn logistic_moments_avx(
             let mut l = [_mm256_setzero_pd(); 10];
             l[0] = _mm256_mul_pd(maxv, inv_d);
             for k in 1..10 {
-                let mut sum = _mm256_mul_pd(ej[1], l[0]);
+                let mut sum = _mm256_mul_pd(ej[1], l[k - 1]);
                 for j in 2..=k {
                     sum = _mm256_fmadd_pd(ej[j], l[k - j], sum);
                 }
@@ -351,6 +373,228 @@ unsafe fn logistic_moments_avx(
     }
 }
 
+/// Two doubles of `exp(x)` for `|x| <= 40` (the caller clamps): the NEON form of `exp256_avx`, same range
+/// reduction and degree-13 Horner polynomial. A NaN lane stays NaN (its reduced argument is NaN, and NaN times
+/// any scale is NaN).
+///
+/// # Safety
+/// NEON is part of the aarch64 baseline this is called under (`target_feature = "neon"` holds on the target).
+#[cfg(target_arch = "aarch64")]
+#[allow(unused_unsafe)]
+#[target_feature(enable = "neon")]
+unsafe fn exp2_neon(x: float64x2_t) -> float64x2_t {
+    // SAFETY: the caller only calls this on aarch64, where NEON f64x2 is baseline.
+    unsafe {
+        let y = vmulq_f64(x, vdupq_n_f64(std::f64::consts::LOG2_E)); // INV_LN2
+        let z = vaddq_f64(y, vdupq_n_f64(6755399441055744.0)); // EXP_MAGIC
+        let kf = vsubq_f64(z, vdupq_n_f64(6755399441055744.0));
+        let k = vcvtq_s64_f64(kf);
+        let scale_bits = vreinterpretq_u64_s64(vshlq_n_s64::<52>(vaddq_s64(k, vdupq_n_s64(1023))));
+        let scale = vreinterpretq_f64_u64(scale_bits);
+        let r = vfmsq_f64(x, kf, vdupq_n_f64(0.6931467056274414)); // LN2_HI
+        let r = vfmsq_f64(r, kf, vdupq_n_f64(4.7493250390316726e-07)); // LN2_LO
+        let mut p = vdupq_n_f64(1.6059043836821613e-10); // 1/13!
+        p = vfmaq_f64(vdupq_n_f64(2.08767569878681e-09), p, r); // 1/12!
+        p = vfmaq_f64(vdupq_n_f64(2.505210838544172e-08), p, r); // 1/11!
+        p = vfmaq_f64(vdupq_n_f64(2.755731922398589e-07), p, r); // 1/10!
+        p = vfmaq_f64(vdupq_n_f64(2.7557319223985893e-06), p, r); // 1/9!
+        p = vfmaq_f64(vdupq_n_f64(2.48015873015873e-05), p, r); // 1/8!
+        p = vfmaq_f64(vdupq_n_f64(0.0001984126984126984), p, r); // 1/7!
+        p = vfmaq_f64(vdupq_n_f64(0.001388888888888889), p, r); // 1/6!
+        p = vfmaq_f64(vdupq_n_f64(0.008333333333333333), p, r); // 1/5!
+        p = vfmaq_f64(vdupq_n_f64(0.041666666666666664), p, r); // 1/4!
+        p = vfmaq_f64(vdupq_n_f64(0.16666666666666666), p, r); // 1/3!
+        p = vfmaq_f64(vdupq_n_f64(0.5), p, r); // 1/2!
+        p = vfmaq_f64(vdupq_n_f64(1.0), p, r);
+        p = vfmaq_f64(vdupq_n_f64(1.0), p, r);
+        vmulq_f64(p, scale)
+    }
+}
+
+/// Clamps two lanes to `[-40, 40]`, preserving NaN lanes (NEON's FMINNM/FMAXNM would drop a NaN lane to the
+/// bound, where the scalar clamp keeps it NaN and the term NaN).
+///
+/// # Safety
+/// NEON is baseline on aarch64, as for [`exp2_neon`].
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments, unused_unsafe)]
+#[target_feature(enable = "neon")]
+unsafe fn clamp_exp_neon(x: float64x2_t) -> float64x2_t {
+    // SAFETY: see `exp2_neon`.
+    unsafe {
+        let forty = vdupq_n_f64(40.0);
+        let neg_forty = vdupq_n_f64(-40.0);
+        let unordered = veorq_u64(vceqq_f64(x, x), vdupq_n_u64(u64::MAX));
+        let lo = vbslq_f64(vcgtq_f64(x, neg_forty), x, neg_forty);
+        let hi = vbslq_f64(vcltq_f64(lo, forty), lo, forty);
+        vbslq_f64(unordered, x, hi)
+    }
+}
+
+/// The two-wide logistic main loop of [`TermCache::sums`] in NEON, processing four values per iteration as two
+/// two-wide halves so the lanes keep the scalar loop's grouping by index modulo four. Returns the first index
+/// not processed.
+///
+/// # Safety
+/// NEON is baseline on aarch64; `flags` is empty or as long as `values`, and `start` is a multiple of four.
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments, unused_unsafe)]
+#[target_feature(enable = "neon")]
+unsafe fn logistic_chunks_neon(
+    values: &[f64],
+    flags: &[bool],
+    coeff_a: f64,
+    coeff_b: f64,
+    max_value: f64,
+    start: usize,
+    all: &mut [f64; 4],
+    subset: &mut [f64; 4],
+) -> usize {
+    // SAFETY: see the caller contract above; every load is bounded by the `i + 4 <= len` loop condition.
+    unsafe {
+        let mut acc0 = vld1q_f64(all.as_ptr());
+        let mut acc1 = vld1q_f64(all.as_ptr().add(2));
+        let mut sacc0 = vld1q_f64(subset.as_ptr());
+        let mut sacc1 = vld1q_f64(subset.as_ptr().add(2));
+        let ca = vdupq_n_f64(coeff_a);
+        let cb = vdupq_n_f64(-coeff_b);
+        let mx = vdupq_n_f64(max_value);
+        let one = vdupq_n_f64(1.0);
+        let zero = vdupq_n_f64(0.0);
+        let base = values.as_ptr();
+        let flagged = !flags.is_empty();
+        // The flagged mask of the two values at `i` (all-ones lanes where flagged): selecting the term with it
+        // adds it exactly where the scalar loop does, NaN terms included.
+        let flag_mask = |i: usize| -> uint64x2_t {
+            let mut m = vdupq_n_u64(0);
+            m = vsetq_lane_u64::<0>(0u64.wrapping_sub(flags[i] as u64), m);
+            vsetq_lane_u64::<1>(0u64.wrapping_sub(flags[i + 1] as u64), m)
+        };
+        let mut i = start;
+        while i + 4 <= values.len() {
+            let s0 = vld1q_f64(base.add(i));
+            let arg0 = clamp_exp_neon(vfmaq_f64(ca, cb, s0));
+            let t0 = vdivq_f64(mx, vaddq_f64(one, exp2_neon(arg0)));
+            acc0 = vaddq_f64(acc0, t0);
+            let s1 = vld1q_f64(base.add(i + 2));
+            let arg1 = clamp_exp_neon(vfmaq_f64(ca, cb, s1));
+            let t1 = vdivq_f64(mx, vaddq_f64(one, exp2_neon(arg1)));
+            acc1 = vaddq_f64(acc1, t1);
+            if flagged {
+                sacc0 = vaddq_f64(sacc0, vbslq_f64(flag_mask(i), t0, zero));
+                sacc1 = vaddq_f64(sacc1, vbslq_f64(flag_mask(i + 2), t1, zero));
+            }
+            i += 4;
+        }
+        vst1q_f64(all.as_mut_ptr(), acc0);
+        vst1q_f64(all.as_mut_ptr().add(2), acc1);
+        vst1q_f64(subset.as_mut_ptr(), sacc0);
+        vst1q_f64(subset.as_mut_ptr().add(2), sacc1);
+        i
+    }
+}
+
+/// Builds the Taylor moments over all `values` at centre `u0` in NEON: the two-wide form of
+/// `logistic_moments_avx`, with any tail (`values.len() & 1`) added scalar. Returns `false` on a term the
+/// Taylor path must not touch, leaving `all`/`sub` untouched by the caller on failure.
+///
+/// # Safety
+/// NEON is baseline on aarch64; `flags` must be empty or as long as `values`, and `max_value` must be finite.
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments, unused_unsafe)]
+#[target_feature(enable = "neon")]
+unsafe fn logistic_moments_neon(
+    values: &[f64],
+    flags: &[bool],
+    coeff_a: f64,
+    multiplier: f64,
+    max_value: f64,
+    u0: f64,
+    all: &mut [f64; 10],
+    sub: &mut [f64; 10],
+) -> bool {
+    // SAFETY: see the caller contract above; loads are bounded by the chunk loop conditions.
+    unsafe {
+        let flagged = !flags.is_empty();
+        let ca = vdupq_n_f64(coeff_a);
+        let mult = vdupq_n_f64(multiplier);
+        let neg_mult = vdupq_n_f64(-multiplier);
+        let u0v = vdupq_n_f64(u0);
+        let maxv = vdupq_n_f64(max_value);
+        let one = vdupq_n_f64(1.0);
+        let zero = vdupq_n_f64(0.0);
+        let forty = vdupq_n_f64(40.0);
+        let neg_forty = vdupq_n_f64(-40.0);
+        let inf = vdupq_n_f64(f64::INFINITY);
+        let base = values.as_ptr();
+        let mut acc = [vdupq_n_f64(0.0); 10];
+        let mut sacc = [vdupq_n_f64(0.0); 10];
+        let mut i = 0usize;
+        while i + 2 <= values.len() {
+            let s = vld1q_f64(base.add(i));
+            // Reject negative/NaN values and non-finite arguments (the scalar path rejects the same terms).
+            let ge = vcgeq_f64(s, zero);
+            if vgetq_lane_u64::<0>(ge) == 0 || vgetq_lane_u64::<1>(ge) == 0 {
+                return false;
+            }
+            let y = vmulq_f64(mult, s);
+            let arg = vfmsq_f64(ca, y, u0v);
+            let finite = vcltq_f64(vabsq_f64(arg), inf);
+            if vgetq_lane_u64::<0>(finite) == 0 || vgetq_lane_u64::<1>(finite) == 0 {
+                return false;
+            }
+            let arg = vminq_f64(forty, vmaxq_f64(neg_forty, arg));
+            let e = exp2_neon(arg);
+            let inv_d = vdivq_f64(one, vaddq_f64(one, e));
+            let mut ej = [vdupq_n_f64(0.0); 10];
+            for j in 1..10 {
+                ej[j] = vmulq_f64(e, vdupq_n_f64(TAYLOR_INV_FACT[j]));
+            }
+            let mut l = [vdupq_n_f64(0.0); 10];
+            l[0] = vmulq_f64(maxv, inv_d);
+            for k in 1..10 {
+                let mut sum = vmulq_f64(ej[1], l[k - 1]);
+                for j in 2..=k {
+                    sum = vfmaq_f64(sum, ej[j], l[k - j]);
+                }
+                l[k] = vfmsq_f64(zero, sum, inv_d);
+            }
+            let f = if flagged {
+                let mut fv = vdupq_n_f64(0.0);
+                fv = vsetq_lane_f64::<0>(f64::from(flags[i] as u8), fv);
+                vsetq_lane_f64::<1>(f64::from(flags[i + 1] as u8), fv)
+            } else {
+                zero
+            };
+            let neg_y = vmulq_f64(neg_mult, s);
+            let mut factor = one;
+            for k in 0..10 {
+                let deriv = vmulq_f64(l[k], factor);
+                acc[k] = vaddq_f64(acc[k], deriv);
+                sacc[k] = vfmaq_f64(sacc[k], deriv, f);
+                factor = vmulq_f64(factor, neg_y);
+                factor = vmulq_f64(factor, vdupq_n_f64((k + 1) as f64));
+            }
+            i += 2;
+        }
+        let (mut all_m, mut sub_m) = ([0.0; 10], [0.0; 10]);
+        for k in 0..10 {
+            all_m[k] = vgetq_lane_f64::<0>(acc[k]) + vgetq_lane_f64::<1>(acc[k]);
+            sub_m[k] = vgetq_lane_f64::<0>(sacc[k]) + vgetq_lane_f64::<1>(sacc[k]);
+        }
+        while i < values.len() {
+            let take = flagged && flags[i];
+            if !logistic_deriv_add(values[i], u0, coeff_a, multiplier, max_value, &mut all_m, &mut sub_m, take) {
+                return false;
+            }
+            i += 1;
+        }
+        *all = all_m;
+        *sub = sub_m;
+        true
+    }
+}
+
 /// Factorials `k!` for the Taylor moments below.
 const TAYLOR_FACT: [f64; 10] = [1.0, 1.0, 2.0, 6.0, 24.0, 120.0, 720.0, 5040.0, 40320.0, 362880.0];
 /// `1 / k!` for `k` in `0..10`.
@@ -378,6 +622,7 @@ const TAYLOR_INV_FACT: [f64; 10] = [
 /// the `k`-th derivative at the centre is `k! * l_k * (-y)^k`. Working through `e` (clamped like the exact terms)
 /// keeps this finite for saturated terms, whose true derivatives are tiny.
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn logistic_deriv_add(s: f64, u0: f64, coeff_a: f64, multiplier: f64, max_value: f64, all: &mut [f64; 10], sub: &mut [f64; 10], take: bool) -> bool {
     if s < 0.0 || s.is_nan() {
         return false;
@@ -389,29 +634,77 @@ fn logistic_deriv_add(s: f64, u0: f64, coeff_a: f64, multiplier: f64, max_value:
     }
     let e = fast_exp(clamp_exp_arg(arg));
     let d = 1.0 + e;
-    let mut l = [0.0; 10];
-    l[0] = max_value / d;
-    if !l[0].is_finite() {
+    // The recurrence unrolled with `e / j!` hoisted out of the convolution (the products are the same bits as
+    // recomputing them per term, and the sums keep the loop's order): this runs per added value and per build
+    // element, and the array-indexed loops kept the moments on the stack.
+    let l0 = max_value / d;
+    if !l0.is_finite() {
         return false;
     }
-    for k in 1..10 {
-        let mut sum = 0.0;
-        for j in 1..=k {
-            sum += e * TAYLOR_INV_FACT[j] * l[k - j];
-        }
-        l[k] = -sum / d;
+    let e2 = e * TAYLOR_INV_FACT[2];
+    let e3 = e * TAYLOR_INV_FACT[3];
+    let e4 = e * TAYLOR_INV_FACT[4];
+    let e5 = e * TAYLOR_INV_FACT[5];
+    let e6 = e * TAYLOR_INV_FACT[6];
+    let e7 = e * TAYLOR_INV_FACT[7];
+    let e8 = e * TAYLOR_INV_FACT[8];
+    let e9 = e * TAYLOR_INV_FACT[9];
+    let l1 = -(e * l0) / d;
+    let l2 = -(e * l1 + e2 * l0) / d;
+    let l3 = -(e * l2 + e2 * l1 + e3 * l0) / d;
+    let l4 = -(e * l3 + e2 * l2 + e3 * l1 + e4 * l0) / d;
+    let l5 = -(e * l4 + e2 * l3 + e3 * l2 + e4 * l1 + e5 * l0) / d;
+    let l6 = -(e * l5 + e2 * l4 + e3 * l3 + e4 * l2 + e5 * l1 + e6 * l0) / d;
+    let l7 = -(e * l6 + e2 * l5 + e3 * l4 + e4 * l3 + e5 * l2 + e6 * l1 + e7 * l0) / d;
+    let l8 = -(e * l7 + e2 * l6 + e3 * l5 + e4 * l4 + e5 * l3 + e6 * l2 + e7 * l1 + e8 * l0) / d;
+    let l9 = -(e * l8 + e2 * l7 + e3 * l6 + e4 * l5 + e5 * l4 + e6 * l3 + e7 * l2 + e8 * l1 + e9 * l0) / d;
+    let neg_y = -y;
+    let p1 = neg_y;
+    let p2 = p1 * neg_y;
+    let p3 = p2 * neg_y;
+    let p4 = p3 * neg_y;
+    let p5 = p4 * neg_y;
+    let p6 = p5 * neg_y;
+    let p7 = p6 * neg_y;
+    let p8 = p7 * neg_y;
+    let p9 = p8 * neg_y;
+    let d0 = TAYLOR_FACT[0] * l0 * 1.0;
+    let d1 = TAYLOR_FACT[1] * l1 * p1;
+    let d2 = TAYLOR_FACT[2] * l2 * p2;
+    let d3 = TAYLOR_FACT[3] * l3 * p3;
+    let d4 = TAYLOR_FACT[4] * l4 * p4;
+    let d5 = TAYLOR_FACT[5] * l5 * p5;
+    let d6 = TAYLOR_FACT[6] * l6 * p6;
+    let d7 = TAYLOR_FACT[7] * l7 * p7;
+    let d8 = TAYLOR_FACT[8] * l8 * p8;
+    let d9 = TAYLOR_FACT[9] * l9 * p9;
+    // The loop added each derivative as it checked it, so a rejected term left the earlier ones added; the
+    // callers discard the moments on failure (the build locals, or a latched-off valid cache), so checking
+    // all ten first changes nothing they can observe.
+    if !(d0.is_finite() && d1.is_finite() && d2.is_finite() && d3.is_finite() && d4.is_finite() && d5.is_finite() && d6.is_finite() && d7.is_finite() && d8.is_finite() && d9.is_finite()) {
+        return false;
     }
-    let mut pow_neg_y = 1.0;
-    for k in 0..10 {
-        let deriv = TAYLOR_FACT[k] * l[k] * pow_neg_y;
-        if !deriv.is_finite() {
-            return false;
-        }
-        all[k] += deriv;
-        if take {
-            sub[k] += deriv;
-        }
-        pow_neg_y *= -y;
+    all[0] += d0;
+    all[1] += d1;
+    all[2] += d2;
+    all[3] += d3;
+    all[4] += d4;
+    all[5] += d5;
+    all[6] += d6;
+    all[7] += d7;
+    all[8] += d8;
+    all[9] += d9;
+    if take {
+        sub[0] += d0;
+        sub[1] += d1;
+        sub[2] += d2;
+        sub[3] += d3;
+        sub[4] += d4;
+        sub[5] += d5;
+        sub[6] += d6;
+        sub[7] += d7;
+        sub[8] += d8;
+        sub[9] += d9;
     }
     true
 }
@@ -456,16 +749,22 @@ struct TermCache {
     taylor_sub: [f64; 10],
     taylor_since_build: usize,
     taylor_builds: usize,
+    /// When `taylor_broken` was latched for recentring too often, the list length at which to try the Taylor
+    /// path again (0 = stay broken until the list shrinks below `taylor_broken_n`, a rejected term's latch).
+    /// `div` moves fastest right after the list starts, so a latch then must not stop the path for the whole
+    /// list: it slows as the list grows, and the retry costs at most one build per retry interval.
+    taylor_retry_n: usize,
 }
 
 impl TermCache {
     /// The Taylor path for a changed `div`: the sums as a series in `u - taylor_u0` (with `u = 1 / div`) from the
     /// cached derivative moments at the centre, maintained incrementally as values are appended. Served only while
-    /// the order-9 term (times a safety factor of 8) is at most `1e-12` of the sum, so the truncation error stays
+    /// the order-9 term (times a safety factor of 8) is at most `1e-13` of the sum, so the truncation error stays
     /// inside the golden tolerance with margin; past that it recentres (rebuilding the moments at the new centre,
-    /// in AVX2 where available) unless recentres are coming too often to pay for a build against the vectorized
-    /// exact pass (fewer than 6 served queries per AVX build, 24 per scalar build), in which case the Taylor path
-    /// latches off for this list and the exact path serves. Returns `None` whenever the exact path should serve.
+    /// in AVX2 or NEON where available) unless recentres are coming too often to pay for a build against the vectorized
+    /// exact pass (fewer than 6 served queries per AVX build, 2 per scalar build), in which case the Taylor path
+    /// rests until the list has grown a little further (see `taylor_retry_n`) and the exact path serves meanwhile.
+    /// Returns `None` whenever the exact path should serve.
     #[allow(clippy::too_many_arguments)]
     fn taylor_try(&mut self, div: f64, values: &[f64], flags: &[bool], midpoint: f64, multiplier: f64, max_value: f64, param_bits: [u64; 3], flagged: bool) -> Option<(f64, f64)> {
         if self.taylor_param_bits != param_bits || self.taylor_flagged != flagged {
@@ -478,12 +777,18 @@ impl TermCache {
             self.taylor_sub = [0.0; 10];
             self.taylor_since_build = 0;
             self.taylor_builds = 0;
+            self.taylor_retry_n = 0;
         }
         if self.taylor_broken {
-            if values.len() >= self.taylor_broken_n {
+            // A rejected term stays in an append-only list, so that latch holds until the list shrinks below
+            // it; a recentre-too-often latch instead retries once the list has grown past `taylor_retry_n`.
+            let shrunk = values.len() < self.taylor_broken_n;
+            let due = self.taylor_retry_n > 0 && values.len() >= self.taylor_retry_n;
+            if !shrunk && !due {
                 return None;
             }
             self.taylor_broken = false;
+            self.taylor_retry_n = 0;
             self.taylor_valid = false;
             self.taylor_n = 0;
             self.taylor_since_build = 0;
@@ -504,6 +809,10 @@ impl TermCache {
         let use_avx = std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma");
         #[cfg(not(target_arch = "x86_64"))]
         let use_avx = false;
+        #[cfg(target_arch = "aarch64")]
+        let use_neon = cfg!(target_feature = "neon");
+        #[cfg(not(target_arch = "aarch64"))]
+        let use_neon = false;
         if self.taylor_valid {
             for idx in self.taylor_n..values.len() {
                 let take = flagged && flags[idx];
@@ -523,17 +832,20 @@ impl TermCache {
             let (sub, est_sub) = taylor_eval(&self.taylor_sub, delta);
             if delta.abs() <= 0.05 * self.taylor_u0.abs()
                 && sum.is_finite()
-                && est * 8.0 <= 1e-12 * sum.abs().max(1.0)
-                && est_sub * 8.0 <= 1e-12 * sub.abs().max(1.0)
+                && est * 8.0 <= 1e-13 * sum.abs().max(1.0)
+                && est_sub * 8.0 <= 1e-13 * sub.abs().max(1.0)
             {
                 self.taylor_since_build += 1;
                 return Some((sum, if flagged { sub } else { 0.0 }));
             }
-            let min_serves = if use_avx { 6 } else { 24 };
+            let min_serves = if use_avx { 6 } else { 2 };
             if self.taylor_builds >= 1 && self.taylor_since_build < min_serves {
                 self.taylor_valid = false;
                 self.taylor_broken = true;
                 self.taylor_broken_n = values.len();
+                // Retry after the list grows: one wasted build per interval at most, and `div` movement
+                // per added object falls as the list grows, so the path usually serves from then on.
+                self.taylor_retry_n = values.len() + 16;
                 return None;
             }
         }
@@ -546,6 +858,16 @@ impl TermCache {
                 unsafe { logistic_moments_avx(values, flags, coeff_a, multiplier, max_value, u, &mut all_m, &mut sub_m) }
             }
             #[cfg(not(target_arch = "x86_64"))]
+            {
+                false
+            }
+        } else if use_neon {
+            #[cfg(target_arch = "aarch64")]
+            {
+                // SAFETY: NEON is baseline on aarch64 (`use_neon`); `flags` matches `values` and `max_value` is finite (above).
+                unsafe { logistic_moments_neon(values, flags, coeff_a, multiplier, max_value, u, &mut all_m, &mut sub_m) }
+            }
+            #[cfg(not(target_arch = "aarch64"))]
             {
                 false
             }
@@ -601,16 +923,27 @@ impl TermCache {
         }
 
         // The four-wide main loop: packed AVX2 where the machine has it (the scalar polynomial `exp` does not
-        // auto-vectorize reliably, and libm `exp` is slower still), the same four accumulators scalar otherwise.
+        // auto-vectorize reliably, and libm `exp` is slower still), two-wide NEON on aarch64 (which has it
+        // by definition), the same four accumulators scalar otherwise.
         #[cfg(target_arch = "x86_64")]
         let use_avx = std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma");
         #[cfg(not(target_arch = "x86_64"))]
         let use_avx = false;
+        #[cfg(target_arch = "aarch64")]
+        let use_neon = cfg!(target_feature = "neon");
+        #[cfg(not(target_arch = "aarch64"))]
+        let use_neon = false;
         if use_avx {
             #[cfg(target_arch = "x86_64")]
             {
                 // SAFETY: AVX2+FMA were just checked; `start` is aligned to four above and `flags` matches `values`.
                 start = unsafe { logistic_chunks_avx(values, flags, coeff_a, coeff_b, max_value, start, &mut all, &mut subset) };
+            }
+        } else if use_neon {
+            #[cfg(target_arch = "aarch64")]
+            {
+                // SAFETY: NEON is baseline on aarch64 (`use_neon`); `start` is aligned to four above and `flags` matches `values`.
+                start = unsafe { logistic_chunks_neon(values, flags, coeff_a, coeff_b, max_value, start, &mut all, &mut subset) };
             }
         } else {
             let (mut a0, mut a1, mut a2, mut a3) = (all[0], all[1], all[2], all[3]);
@@ -845,7 +1178,6 @@ pub struct Aim {
     /// `difficulty_value` of the peaks as they are; cleared when a peak is saved or the first object starts.
     value_cache: Option<f64>,
     scratch: Vec<StrainPeak>,
-    sort_scratch: Vec<StrainPeak>,
     /// The expanded peaks (the highest ones, until their section lengths reach the reduced time) and their sorted
     /// pieces from the last full reduction, kept so a later reduction whose expanded peaks are unchanged can reuse
     /// the pieces instead of remaking and resorting them (most saved peaks land below the expanded ones). Valid
@@ -884,7 +1216,6 @@ impl Aim {
             sliders: TermCache::default(),
             value_cache: None,
             scratch: Vec::new(),
-            sort_scratch: Vec::new(),
             prev_expanded: Vec::new(),
             prev_pieces: Vec::new(),
             prev_reduced_normal: false,
@@ -916,7 +1247,7 @@ impl Aim {
             return 0.0;
         }
 
-        let decay = Self::strain_decay(o.d[current].adjusted_delta_time);
+        let decay = shared.decay;
 
         self.current_strain *= decay;
         self.current_strain += self.calculate_adjusted_difficulty(o, current, shared) * (1.0 - decay);
@@ -1159,7 +1490,6 @@ impl Aim {
 
     fn compute_difficulty_value(&mut self) -> f64 {
         let mut scratch = std::mem::take(&mut self.scratch);
-        let mut keyed = std::mem::take(&mut self.sort_scratch);
 
         // Fast path: if the expanded peaks (the highest ones until their section lengths reach 4000 ms) are the
         // same list as at the last full reduction, their pieces are the same sorted list, so only the merge with
@@ -1178,62 +1508,33 @@ impl Aim {
                 break;
             }
         }
-        if reaches && self.prev_reduced_normal && self.prev_expanded.len() == expanded_end && self.prev_expanded[..] == self.strain_peaks[..expanded_end] {
-            keyed.clear();
-            merge_rest_pieces(&self.strain_peaks[expanded_end..positive], &self.prev_pieces, &mut keyed);
+        let (decay_weight, max_section_length) = (self.decay_weight, self.max_section_length as f64);
+        let difficulty = if reaches && self.prev_reduced_normal && self.prev_expanded.len() == expanded_end && self.prev_expanded[..] == self.strain_peaks[..expanded_end] {
+            merged_decay_sum(&self.strain_peaks[expanded_end..positive], &self.prev_pieces, decay_weight, max_section_length)
         } else {
-            let (peaks, skip_count) = self.reduced_strain_peaks(&mut scratch, &mut keyed);
+            let (peaks, skip_count) = self.reduced_strain_peaks(&mut scratch);
             if skip_count <= peaks {
                 self.prev_expanded.clear();
                 self.prev_expanded.extend_from_slice(&scratch[..skip_count]);
                 self.prev_pieces.clear();
                 self.prev_pieces.extend_from_slice(&scratch[peaks..]);
                 self.prev_reduced_normal = true;
+                merged_decay_sum(&scratch[skip_count..peaks], &scratch[peaks..], decay_weight, max_section_length)
             } else {
                 self.prev_reduced_normal = false;
+                merged_decay_sum(&scratch[skip_count..], &[], decay_weight, max_section_length)
             }
-        }
-
-        let mut difficulty = 0.0;
-        let (decay_weight, max_section_length) = (self.decay_weight, self.max_section_length as f64);
-
-        // Difficulty is a continuous weighted sum of the sorted strains. Each section starts where the one before ended, so its
-        // `DecayWeight^start` is the last `DecayWeight^end`.
-        //
-        // Section lengths are whole milliseconds (`StrainPeak::new` rounds them), so for the one decay weight and
-        // section length `Aim` is built with, `DecayWeight^(t + ms/400)` is `DecayWeight^t * DecayWeight^(ms/400)` with
-        // the second factor from a table made once: a multiply per piece instead of a `pow` per piece (there are as
-        // many pieces as stored peaks, and this runs on every saved peak). The accumulated rounding of the multiplies
-        // is a few ulps of the decay values, far inside the 1e-12 tolerance; anything off the table keeps `pow`.
-        static DECAY_STEP: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
-        let decay_step: Option<&Vec<f64>> =
-            (decay_weight == 0.9 && max_section_length == 400.0).then(|| DECAY_STEP.get_or_init(|| (0..=400).map(|ms| pow(0.9, ms as f64 / 400.0)).collect()));
-        let mut time = 0.0;
-        let mut decay_at_start = pow(decay_weight, time);
-        for strain in &keyed {
-            let end_time = time + strain.section_length / max_section_length;
-            let step = decay_step.as_ref().and_then(|table| {
-                let ms = strain.section_length;
-                ((0.0..=400.0).contains(&ms) && ms == ms.trunc()).then(|| table[ms as usize])
-            });
-            let decay_at_end = step.map_or_else(|| pow(decay_weight, end_time), |f| decay_at_start * f);
-
-            // See the comment in lazer's Aim.DifficultyValue for why the weight is this integral of `DecayWeight^x`.
-            let weight = decay_at_start - decay_at_end;
-
-            difficulty += strain.value * weight;
-            time = end_time;
-            decay_at_start = decay_at_end;
-        }
+        };
 
         self.scratch = scratch;
-        self.sort_scratch = keyed;
-        difficulty / (1.0 - decay_weight)
+        difficulty
     }
 
-    /// lazer: Aim.getReducedStrainPeaks. A sorted list of strain peaks with the highest values reduced, made in `keyed` (`scratch` holds the
-    /// peaks and the 20 ms pieces on the way).
-    fn reduced_strain_peaks(&self, strains: &mut Vec<StrainPeak>, keyed: &mut Vec<StrainPeak>) -> (usize, usize) {
+    /// lazer: Aim.getReducedStrainPeaks. `scratch` ends holding the positive peaks followed by the sorted 20 ms
+    /// pieces of the highest ones (or, when the peaks run out first, the pieces of pieces sorted in place); the
+    /// caller merges and sums them. Returns `(peaks, skip_count)`: the piece boundary and how many of the peaks
+    /// were expanded into pieces.
+    fn reduced_strain_peaks(&self, strains: &mut Vec<StrainPeak>) -> (usize, usize) {
         const REDUCED_SECTION_TIME: i32 = 4000;
 
 
@@ -1276,16 +1577,12 @@ impl Aim {
         // not matter beyond rounding, since a run of equal values contributes `value * (decay at its start - decay at
         // its end)` however its pieces are ordered inside the run. (Pieces of pieces, when the peaks run out before the
         // reduced time does, take the plain sort.)
-        keyed.clear();
         if skip_count <= peaks {
-            let (rest, pieces) = strains[skip_count..].split_at_mut(peaks - skip_count);
             // Every value here is `> 0` (peaks are filtered to positive strains and factors are in (0, 1]), so descending by
             // bit pattern is descending by value, and sorting by the key extracted per comparison beats comparing floats.
-            pieces.sort_unstable_by_key(|p| std::cmp::Reverse(p.value.to_bits()));
-            merge_rest_pieces(rest, pieces, keyed);
+            strains[peaks..].sort_unstable_by_key(|p| std::cmp::Reverse(p.value.to_bits()));
         } else {
-            keyed.extend_from_slice(&strains[skip_count..]);
-            keyed.sort_unstable_by_key(|p| std::cmp::Reverse(p.value.to_bits()));
+            strains[skip_count..].sort_unstable_by_key(|p| std::cmp::Reverse(p.value.to_bits()));
         }
         (peaks, skip_count)
     }
@@ -1366,7 +1663,7 @@ impl Speed {
 
         let decay = Self::strain_decay(o.d[current].adjusted_delta_time);
 
-        let mut difficulty = eval::speed(o, current);
+        let mut difficulty = eval::speed(o, current, decay);
         if self.mods.autopilot {
             difficulty *= 0.5;
         }
@@ -1466,7 +1763,7 @@ impl Reading {
         let decay = Self::strain_decay(o.d[current].delta_time);
 
         self.current_strain *= decay;
-        self.current_strain += self.calculate_adjusted_difficulty(o, current) * (1.0 - decay) * SKILL_MULTIPLIER;
+        self.current_strain += self.calculate_adjusted_difficulty(o, current, Self::strain_decay(o.d[current].adjusted_delta_time)) * (1.0 - decay) * SKILL_MULTIPLIER;
 
         // `current.StartTime` refers to the start time of the first object in the case that `reducedDuration` is yet to be set.
         let reduced_duration = *self.reduced_duration.get_or_insert(o.d[current].start_time + REDUCED_DIFFICULTY_DURATION);
@@ -1484,8 +1781,8 @@ impl Reading {
         }
     }
 
-    fn calculate_adjusted_difficulty(&self, o: &Objects, current: usize) -> f64 {
-        let mut difficulty = eval::reading(o, current, self.has_hidden_mod);
+    fn calculate_adjusted_difficulty(&self, o: &Objects, current: usize, decay: f64) -> f64 {
+        let mut difficulty = eval::reading(o, current, self.has_hidden_mod, decay);
 
         if self.mods.touch_device {
             difficulty = pow(difficulty, 0.89);
