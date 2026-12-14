@@ -25,12 +25,14 @@ pub struct AudioSettings {
     pub positional: f32,
     pub beatmap_hitsounds: bool,
     pub always_play_first_combo_break: bool,
+    /// `AutomaticallyAdjustBeatmapOffset` (game): the loader adjusts the beatmap offset from the last play.
+    pub automatically_adjust_beatmap_offset: bool,
 }
 
 impl Default for AudioSettings {
     /// lazer's own defaults (`FrameworkConfigManager`, `OsuConfigManager`).
     fn default() -> Self {
-        Self { master: 1.0, music: 1.0, effect: 1.0, hitsound: 0.6, positional: 0.2, beatmap_hitsounds: true, always_play_first_combo_break: true }
+        Self { master: 1.0, music: 1.0, effect: 1.0, hitsound: 0.6, positional: 0.2, beatmap_hitsounds: true, always_play_first_combo_break: true, automatically_adjust_beatmap_offset: false }
     }
 }
 
@@ -83,6 +85,7 @@ impl AudioSettings {
             positional: number(game, "PositionalHitsoundsLevel").unwrap_or(d.positional),
             beatmap_hitsounds: flag(game, "BeatmapHitsounds").unwrap_or(d.beatmap_hitsounds),
             always_play_first_combo_break: flag(game, "AlwaysPlayFirstComboBreak").unwrap_or(d.always_play_first_combo_break),
+            automatically_adjust_beatmap_offset: flag(game, "AutomaticallyAdjustBeatmapOffset").unwrap_or(d.automatically_adjust_beatmap_offset),
         }
     }
 
@@ -90,7 +93,7 @@ impl AudioSettings {
     pub const FRAMEWORK_KEYS: [&'static str; 3] = ["VolumeUniversal", "VolumeMusic", "VolumeEffect"];
     /// The `game.ini` keys this reads (the file holds a login token: nothing else is taken from it); `Version` is for the hitsound
     /// volume's migration check.
-    pub const GAME_KEYS: [&'static str; 5] = ["HitsoundVolume", "PositionalHitsoundsLevel", "BeatmapHitsounds", "AlwaysPlayFirstComboBreak", "Version"];
+    pub const GAME_KEYS: [&'static str; 6] = ["HitsoundVolume", "PositionalHitsoundsLevel", "BeatmapHitsounds", "AlwaysPlayFirstComboBreak", "AutomaticallyAdjustBeatmapOffset", "Version"];
 
     /// Reads `<dir>/framework.ini` and `<dir>/game.ini`, only the keys above. Missing files give lazer's defaults.
     pub fn from_dir(dir: &Path) -> Self {
@@ -177,11 +180,11 @@ mod tests {
     #[test]
     fn reads_the_files_and_applies_the_hitsound_migration() {
         let framework = "VolumeUniversal = 0.2\nVolumeMusic = 0.28\nVolumeEffect = 0.9\nOther = 1\n";
-        let old = "PositionalHitsoundsLevel = 0.3\nBeatmapHitsounds = False\nVersion = 2026.624.0-lazer\n";
+        let old = "PositionalHitsoundsLevel = 0.3\nBeatmapHitsounds = False\nAutomaticallyAdjustBeatmapOffset = True\nVersion = 2026.624.0-lazer\n";
         let s = AudioSettings::from_text(framework, old);
         assert_eq!((s.master, s.music, s.effect), (0.2, 0.28, 0.9));
         assert_eq!(s.hitsound, 0.9, "old config: the effect volume becomes the hitsound volume");
-        assert_eq!((s.positional, s.beatmap_hitsounds, s.always_play_first_combo_break), (0.3, false, true));
+        assert_eq!((s.positional, s.beatmap_hitsounds, s.always_play_first_combo_break, s.automatically_adjust_beatmap_offset), (0.3, false, true, true));
         // A config from a newer version keeps the default.
         let new = AudioSettings::from_text(framework, "Version = 2026.1203.0-lazer\n");
         assert_eq!(new.hitsound, 0.6);

@@ -212,17 +212,25 @@ pub struct ReferenceScore {
     pub timed_hit_events: usize,
     /// `ScoreInfo.HitEvents` (the events of objects with hit windows: what the graph and the average hit error read)
     pub hit_events: Vec<HitEvent>,
+    /// The score's identity for `lastAppliedScore` (lazer's `ScoreInfo` itself): the app supplies the
+    /// play's date (its score id); `0` (from [`ReferenceScore::from_events`]) never dedups.
+    pub id: u64,
 }
 
 impl ReferenceScore {
     /// `scoreChanged`'s reads of `ScoreInfo.HitEvents`: `None` when there is no median or no unstable rate (the score is then ignored).
     /// The caller has checked the score's beatmap and mods (`score.Mods.Any(m => !m.UserPlayable || m is IHasNoTimedInputs)`).
     pub fn from_events(hit_events: &[HitEvent]) -> Option<ReferenceScore> {
+        Self::from_events_with_id(hit_events, 0)
+    }
+
+    /// [`ReferenceScore::from_events`] with the score's identity (see [`ReferenceScore::id`]).
+    pub fn from_events_with_id(hit_events: &[HitEvent], id: u64) -> Option<ReferenceScore> {
         // lazer: BeatmapOffsetControl.scoreChanged
         let timed: Vec<HitEvent> = hit_events.iter().copied().filter(|e| e.timed).collect();
         let median_hit_error = median_hit_error(&timed)?;
         let unstable_rate = unstable_rate(&timed)?;
-        Some(ReferenceScore { median_hit_error, unstable_rate, timed_hit_events: count_affecting_unstable_rate(&timed), hit_events: timed })
+        Some(ReferenceScore { median_hit_error, unstable_rate, timed_hit_events: count_affecting_unstable_rate(&timed), hit_events: timed, id })
     }
 }
 
@@ -289,8 +297,12 @@ pub struct OffsetControl {
     reference_container: NodeId,
     pub current: Rc<Num>,
     allow_adjust: Rc<Cell<bool>>,
-    /// `lastPlayMedian`, `lastPlayUnstableRate`, `lastPlayBeatmapOffset`
-    last_play: Option<(f64, f64, f64)>,
+    /// `lastPlayMedian`, `lastPlayUnstableRate`, `lastPlayBeatmapOffset`, and the score's id
+    /// (`lastValidScore` as far as the applied-score marking needs it)
+    last_play: Option<(f64, f64, f64, u64)>,
+    /// `SessionStatics.LastAppliedOffsetScore` as a set of score ids (see `LoaderSettings`): shared
+    /// with the loaders this session built before, so an applied score is never applied twice.
+    applied_scores: Rc<std::cell::RefCell<std::collections::HashSet<u64>>>,
     calibrate: Option<NodeId>,
     /// the calibrate button's `Enabled` (what its hover sounds read) and the value the fade of its colour last saw
     calibrate_enabled: Option<Rc<Cell<bool>>>,
@@ -319,7 +331,7 @@ pub fn offset_explanatory_text(offset: f64) -> String {
 
 impl OffsetControl {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, current: Rc<Num>, allow_adjust: bool, auto_adjust: bool, out: Outbox) -> OffsetControl {
+    pub fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId, current: Rc<Num>, allow_adjust: bool, auto_adjust: bool, applied_scores: Rc<std::cell::RefCell<std::collections::HashSet<u64>>>, out: Outbox) -> OffsetControl {
         let root = named(tree, parent, "BeatmapOffsetControl");
         tree.set_relative_size_axes(root, Axes::X);
         tree.set_width(root, 1.0);
@@ -341,7 +353,7 @@ impl OffsetControl {
         tree.set_auto_size_axes(reference_container, Axes::Y);
         // `Current.Disabled = !allowOffsetAdjust` (the first `Update`)
         current.disabled.set(!allow_adjust);
-        OffsetControl { root, item, reference_container, current, allow_adjust: Rc::new(Cell::new(allow_adjust)), last_play: None, calibrate: None, calibrate_enabled: None, calibrate_enabled_last: true, calibrate_clicked: Rc::new(Cell::new(false)), auto_adjust, graph: None, has_valid_score: false, seen_current: 0.0, out, global_offset_link_words: Vec::new() }
+        OffsetControl { root, item, reference_container, current, allow_adjust: Rc::new(Cell::new(allow_adjust)), last_play: None, applied_scores, calibrate: None, calibrate_enabled: None, calibrate_enabled_last: true, calibrate_clicked: Rc::new(Cell::new(false)), auto_adjust, graph: None, has_valid_score: false, seen_current: 0.0, out, global_offset_link_words: Vec::new() }
     }
 
     /// `OnPressed(GlobalAction.IncreaseOffset / DecreaseOffset)`: 1 ms a press
@@ -356,6 +368,10 @@ impl OffsetControl {
     /// the calibrate button, and the "adjust the global offset" link.
     pub fn set_reference_score(&mut self, tree: &mut Tree, input: &mut InputManager, env: &Env, score: Option<ReferenceScore>) {
         let Some(score) = score else { return };
+        // lazer: BeatmapOffsetControl.scoreChanged: `if (score.NewValue.Equals(lastAppliedScore.Value)) return;`
+        if score.id != 0 && self.applied_scores.borrow().contains(&score.id) {
+            return;
+        }
         // `lastValidScore != null && !hasEnoughUsableEvents`: keep displaying the old one
         let enough = score.timed_hit_events >= 50;
         if self.has_valid_score && !enough {
@@ -380,7 +396,7 @@ impl OffsetControl {
             return;
         }
         self.has_valid_score = true;
-        self.last_play = Some((score.median_hit_error, score.unstable_rate, self.current.get()));
+        self.last_play = Some((score.median_hit_error, score.unstable_rate, self.current.get(), score.id));
         // `new HitEventTimingDistributionGraph(hitEvents) { RelativeSizeAxes = X, Height = 50 }`
         let circulars = env.circulars.clone();
         self.graph = TimingGraph::new(tree, Rc::new(move |n| circulars.add(n)), self.reference_container, &score.hit_events, 50.0);
@@ -484,7 +500,7 @@ impl OffsetControl {
     /// lazer: BeatmapOffsetControl.currentChanged (the parts that touch the display).
     fn current_changed(&mut self) {
         self.seen_current = self.current.get();
-        if let Some((_, _, at)) = self.last_play
+        if let Some((_, _, at, _)) = self.last_play
             && let Some(g) = self.graph.as_mut()
         {
             // negative is applied here because the play graph is considering a hit offset, not track; `adjustmentSinceLastPlay`
@@ -510,9 +526,13 @@ impl OffsetControl {
     }
 
     fn apply_suggested(&self) -> bool {
-        let Some((median, ur, at)) = self.last_play else { return false };
+        let Some((median, ur, at, id)) = self.last_play else { return false };
         let last = self.current.get();
         self.current.set(compute_suggested_offset(median, ur, at));
+        // lazer: BeatmapOffsetControl.applySuggestedOffset: `lastAppliedScore.Value = lastValidScore`
+        if id != 0 {
+            self.applied_scores.borrow_mut().insert(id);
+        }
         (self.current.get() - last).abs() > (self.current.precision() / 2.0)
     }
 
@@ -520,7 +540,7 @@ impl OffsetControl {
         // Update: `Current.Disabled = !allow`
         self.current.disabled.set(!self.allow_adjust.get());
         // `calibrateFromLastPlayButton.Enabled.Value = allow && !Precision.AlmostEquals(suggestedOffset, Current.Value, Current.Precision / 2)`
-        if let (Some(button), Some(enabled), Some((median, ur, at))) = (self.calibrate, self.calibrate_enabled.clone(), self.last_play) {
+        if let (Some(button), Some(enabled), Some((median, ur, at, _))) = (self.calibrate, self.calibrate_enabled.clone(), self.last_play) {
             let suggested = compute_suggested_offset(median, ur, at);
             let on = self.allow_adjust.get() && (suggested - self.current.get()).abs() > self.current.precision() / 2.0;
             enabled.set(on);
@@ -640,7 +660,7 @@ impl Groups {
         sliders.push(SliderItem::new(tree, input, env, ac, "PlayerSliderBar", "SliderBar", "Hitsound volume", volume.clone(), 0.01));
         // `DisplayAsPercentage = true`
         sliders.last().expect("pushed").slider.set_display_as_percentage(true);
-        let offset = OffsetControl::new(tree, input, env, ac, offset_num, config.allow_offset_adjust, values.auto_adjust_offset, out.clone());
+        let offset = OffsetControl::new(tree, input, env, ac, offset_num, config.allow_offset_adjust, values.auto_adjust_offset, values.applied_offset_scores.clone(), out.clone());
         let inp = SettingsGroup::new(tree, input, env, flow, "InputSettings", "Input settings");
         checks.push(CheckItem::new(tree, input, env, inp.content, "Disable clicks during gameplay", clicks.clone()));
         Groups {

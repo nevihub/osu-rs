@@ -39,6 +39,8 @@ pub struct SliceConfig {
     /// how long the app's load of the play takes (ms of the stepped clock); the oracle's loads while the clock is frozen
     pub player_load_ms: f64,
     pub config: LoaderConfig,
+    /// The settings the groups show (the app's values); the oracle slice runs with defaults.
+    pub settings: LoaderSettings,
 }
 
 pub use crate::slice_rig::Snapshot;
@@ -116,7 +118,7 @@ impl PlayerLoaderSlice {
         let stack = container(&mut tree, content, "OsuScreenStack");
 
         let beatmap = read_beatmap(&cfg.map);
-        let mut screen = PlayerLoaderScreen::build(&mut tree, &mut input, stack, &cfg.assets, &beatmap, &LoaderSettings::default(), cfg.config, None, cfg.width as f32);
+        let mut screen = PlayerLoaderScreen::build(&mut tree, &mut input, stack, &cfg.assets, &beatmap, &cfg.settings, cfg.config, None, cfg.width as f32);
         screen.enter(&mut tree, 0.0);
 
         PlayerLoaderSlice {

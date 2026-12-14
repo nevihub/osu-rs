@@ -329,8 +329,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("first_object_vis", true, true),
     // GameplayScrollWheelHandling: the play's wheel adjusts the volume unless this is on (then only while paused, or with Alt)
     flag_spec("mouse_disable_wheel", false, true),
-    // beatmap offsets are not adjusted from play
-    flag_spec("auto_offset", false, false),
+    // the beatmap offset is adjusted from the last play on the loader (`BeatmapOffsetControl`)
+    flag_spec("auto_offset", false, true),
     // osu-rs plays through its own engine: no BASS legacy mode
     flag_spec("legacy_audio", false, false),
     // lazer: `FrameworkSetting.HardwareVideoDecoder` (default on, `Any`): video is out of scope, so osu-rs stores the

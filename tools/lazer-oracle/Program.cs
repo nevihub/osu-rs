@@ -42,6 +42,7 @@ namespace LazerOracle
               menu-backgrounds -o <out.json>   (offline selection, seasonal choices and background transitions)
               frame-sync -o <out.json>   (GameHost draw and update limits and vsync at different refresh rates)
               clock-offsets -o <out.json>   (FramedBeatmapClock offsets at three rates, with and without Windows corrections)
+              auto-offset     -o <out.json>   (BeatmapOffsetControl: suggested and applied beatmap offset of fixed plays, with the setting on and off)
               confine-mouse -o <out.json>   (ConfineMouseTracker's framework confine mode for every window mode, playing state and setting)
               win-key-blocker -o <out.json>   (GameplayWinKeyBlocker's blocked/released decision over a scripted playing-state, focus and setting sequence; the Windows hook is stubbed)
               high-precision-mouse -o <out.json>   (the framework MouseHandler's relative mode: raw deltas scaled by sensitivity with UseRelativeMode on, absolute reports unscaled with it off, live toggles, unconfined exit)
@@ -240,6 +241,13 @@ namespace LazerOracle
                         throw new ArgumentException("clock-offsets takes no positional argument.");
 
                     ClockOffsetsCommand.Run(outPath());
+                    return 0;
+
+                case "auto-offset":
+                    if (positional.Count != 0)
+                        throw new ArgumentException("auto-offset takes no positional argument.");
+
+                    AutoOffsetCommand.Run(outPath());
                     return 0;
 
                 case "confine-mouse":

@@ -11,7 +11,7 @@
 //! The tree checks skip (and say so) when the goldens, `.assets/lazer` or python are missing.
 
 use osu_lazer::player_loader::slice::{PlayerLoaderSlice, SliceConfig};
-use osu_lazer::player_loader::{LoaderConfig, PlayerLoaderEvent};
+use osu_lazer::player_loader::{LoaderConfig, LoaderSettings, PlayerLoaderEvent};
 use std::path::{Path, PathBuf};
 use crate::common::{python_run, root};
 
@@ -21,7 +21,7 @@ pub(crate) fn slice_with(width: u32, height: u32, times: &[f64], map: &Path, loa
         skipped!(".assets/lazer has no fonts, or the map is missing");
         return None;
     }
-    Some(PlayerLoaderSlice::new(SliceConfig { width, height, snapshot_times: times.to_vec(), assets, map: map.to_path_buf(), player_load_ms: load_ms, config }))
+    Some(PlayerLoaderSlice::new(SliceConfig { width, height, snapshot_times: times.to_vec(), assets, map: map.to_path_buf(), player_load_ms: load_ms, config, settings: LoaderSettings::default() }))
 }
 
 pub(crate) fn linear() -> PathBuf {

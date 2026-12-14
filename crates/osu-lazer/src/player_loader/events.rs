@@ -124,7 +124,7 @@ pub enum BeatmapStatus {
 }
 
 /// The values of the settings the groups show (`OsuConfigManager` defaults of lazer).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LoaderSettings {
     pub dim: f64,
     pub blur: f64,
@@ -139,6 +139,12 @@ pub struct LoaderSettings {
     pub offset: f64,
     /// `OsuSetting.AutomaticallyAdjustBeatmapOffset`
     pub auto_adjust_offset: bool,
+    /// lazer: `SessionStatics.LastAppliedOffsetScore`, as the set of reference-score ids whose
+    /// suggested offset was already applied (by the automatic adjustment or the calibrate button):
+    /// `BeatmapOffsetControl.scoreChanged` ignores such a score, so a later loader of the same play
+    /// cannot apply it twice. Shared (cloned) across the loaders of one session by the app; a fresh
+    /// set per `LoaderSettings::default()`.
+    pub applied_offset_scores: Rc<std::cell::RefCell<std::collections::HashSet<u64>>>,
 }
 
 impl Default for LoaderSettings {
@@ -156,6 +162,7 @@ impl Default for LoaderSettings {
             disable_clicks: false,
             offset: 0.0,
             auto_adjust_offset: false,
+            applied_offset_scores: Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
         }
     }
 }

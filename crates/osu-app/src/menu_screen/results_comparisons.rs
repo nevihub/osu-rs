@@ -8,7 +8,7 @@ use osu_lazer::results::data::{BeatmapDisplay, HitEvent, ResultsScore};
 use crate::lazer_flow::{self, ResultsHandoff};
 use crate::scores::ScoreRecord;
 
-type LastPlay = Option<(String, Vec<HitEvent>)>;
+type LastPlay = Option<(String, i64, Vec<HitEvent>)>;
 
 pub(super) struct MapSnapshot {
     bytes: Option<Arc<[u8]>>,
@@ -108,7 +108,7 @@ pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, m
     };
     // lazer: PlayerLoader's offset control uses the last local play.
     if !handoff.auto && !watching_replay {
-        *last_play = Some((record.md5.clone(), events.clone()));
+        *last_play = Some((record.md5.clone(), record.date_ms, events.clone()));
     }
     // the stored rating for now: the modded one is calculated on a thread (`spawn_played_stars`) and set on the panel when it arrives, so
     // opening the results does not pay a full difficulty calculation on the frame thread
@@ -278,7 +278,7 @@ mod tests {
         assert!(cancelled.load(Ordering::Relaxed));
         assert!(tx.send(ComparisonScore { score: comparison, totals }).is_err());
         assert!(!played.hit_events.is_empty());
-        assert_eq!(last_play, Some((record.md5, played.hit_events)));
+        assert_eq!(last_play, Some((record.md5.clone(), record.date_ms, played.hit_events)));
     }
 
     #[test]
@@ -347,6 +347,7 @@ mod tests {
             records.push((record, file));
         }
         let (record, replay) = records.remove(0);
+        let record_date_ms = record.date_ms;
         let handoff = ResultsHandoff { record, map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od, auto: false };
 
         let started = Instant::now();
@@ -400,7 +401,7 @@ mod tests {
             assert_eq!(a.hit_events, b.hit_events);
             assert_eq!(a.breakdown, b.breakdown);
         }
-        assert_eq!(last_play, Some((md5, played.hit_events)));
+        assert_eq!(last_play, Some((md5.clone(), record_date_ms, played.hit_events)));
     }
 
     /// The played score opens with the stored rating (no difficulty calculation on this thread); the modded rating arrives from

@@ -1,6 +1,7 @@
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
 
 mod argon_playfield;
+mod auto_offset_oracle;
 mod beatmap_listing;
 mod changelog;
 mod circle_states;

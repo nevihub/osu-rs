@@ -70,9 +70,9 @@ fn settings_b_rows_match_the_oracle() {
     // The rows the panel builds (their caption is a text of the panel), and the rows it leaves out.
     const BUILT: &[&str] = &[
         "screenshot_format", "screenshot_cursor", "output_device", "positional", "master_volume", "inactive_volume", "music_volume", "effect_volume",
-        "hitsound_volume", "audio_offset", "menu_voice", "seasonal", "random_algorithm", "show_unicode",
+        "hitsound_volume", "audio_offset", "auto_offset", "menu_voice", "seasonal", "random_algorithm", "show_unicode",
     ];
-    const OMITTED: &[&str] = &["legacy_audio", "auto_offset", "menu_tips", "show_converted"];
+    const OMITTED: &[&str] = &["legacy_audio", "menu_tips", "show_converted"];
 
     for row in rows {
         let id = row["id"].as_str().expect("id");

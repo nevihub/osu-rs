@@ -199,8 +199,12 @@ pub(crate) struct MenuApp<'r, 's> {
     /// the played score's performance chart and modded star rating, being calculated in the background (`results_comparisons::spawn_played_breakdown` / `spawn_played_stars`)
     played_breakdown: Option<std::sync::mpsc::Receiver<Option<osu_lazer::results::data::PerformanceBreakdown>>>, played_stars: Option<std::sync::mpsc::Receiver<f64>>,
     comparison_worker: results_comparisons::Worker,
-    /// lazer's `SessionStatics.LastLocalUserScore` as the offset control reads it: the beatmap's md5 and the hit events of the last play
-    last_play: Option<(String, Vec<osu_lazer::results::data::HitEvent>)>,
+    /// lazer's `SessionStatics.LastLocalUserScore` as the offset control reads it: the beatmap's md5,
+    /// the play's date (its score id, for `LastAppliedOffsetScore`) and the hit events of the last play
+    last_play: Option<(String, i64, Vec<osu_lazer::results::data::HitEvent>)>,
+    /// lazer's `SessionStatics.LastAppliedOffsetScore` as the set of plays whose suggested offset was
+    /// already applied this session (shared with every loader built here)
+    applied_offset_scores: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<u64>>>,
     /// The beatmap offset the loader's slider was left at (ms), applied by the window's owner when the play starts.
     pub(crate) pending_offset: Option<f64>,
     /// Our own per-map offsets, kept for the run: the loader's slider writes here the moment it moves
@@ -292,6 +296,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             played_breakdown: None, played_stars: None,
             comparison_worker: results_comparisons::Worker::default(),
             last_play: None,
+            applied_offset_scores: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
             pending_offset: None,
             offset_store: crate::offsets::OffsetStore::open(crate::offsets::OffsetStore::default_path()),
             loader_md5: String::new(),
@@ -518,6 +523,9 @@ impl<'r, 's> MenuApp<'r, 's> {
             beatmap_skins: settings.beatmap_skins,
             // lazer: PlayerSettings/AudioSettings.cs binds the checkbox to `OsuSetting.BeatmapHitsounds` (ours: the setting, else lazer's game.ini)
             beatmap_hitsounds: settings.beatmap_hitsounds.unwrap_or_else(|| crate::lazer_settings::lazer_audio().beatmap_hitsounds),
+            // lazer: BeatmapOffsetControl binds `OsuSetting.AutomaticallyAdjustBeatmapOffset` (ours: the setting, else lazer's game.ini)
+            auto_adjust_offset: settings.auto_adjust_beatmap_offset.unwrap_or_else(|| crate::lazer_settings::lazer_audio().automatically_adjust_beatmap_offset),
+            applied_offset_scores: self.applied_offset_scores.clone(),
             offset,
             ..Default::default()
         };
@@ -536,8 +544,8 @@ impl<'r, 's> MenuApp<'r, 's> {
             run.set_window_active(self.window_active);
             run.mouse_move(self.cursor[0], self.cursor[1]);
             // `BeatmapOffsetControl.ReferenceScore`: the last play of this beatmap in this session
-            if let Some((_, events)) = self.last_play.as_ref().filter(|(m, _)| *m == md5) {
-                run.set_reference_score(osu_lazer::player_loader::settings::ReferenceScore::from_events(events));
+            if let Some((_, date_ms, events)) = self.last_play.as_ref().filter(|(m, _, _)| *m == md5) {
+                run.set_reference_score(osu_lazer::player_loader::settings::ReferenceScore::from_events_with_id(events, (*date_ms).max(0) as u64));
             }
         }
         if self.flow.results.is_some() {

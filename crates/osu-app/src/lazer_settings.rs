@@ -242,6 +242,7 @@ pub fn apply_change_with_devices(
             "online_downloads" => s.online_downloads = *v,
             "always_first_combo_break" => s.first_combo_break = Some(*v),
             "beatmap_hitsounds" => s.beatmap_hitsounds = Some(*v),
+            "auto_offset" => s.auto_adjust_beatmap_offset = Some(*v),
             "auto_cursor_size" => s.auto_cursor_size = *v,
             "cursor_rotation" => s.cursor_rotation = *v,
             "require_hold" => s.require_hold = *v,
@@ -435,6 +436,7 @@ pub fn load_model_with_devices(
     m.flag("online_downloads").set_silent(s.online_downloads);
     m.flag("always_first_combo_break").set_silent(s.first_combo_break.unwrap_or(base.always_play_first_combo_break));
     m.flag("beatmap_hitsounds").set_silent(s.beatmap_hitsounds.unwrap_or(base.beatmap_hitsounds));
+    m.flag("auto_offset").set_silent(s.auto_adjust_beatmap_offset.unwrap_or(base.automatically_adjust_beatmap_offset));
     m.num("menu_cursor_size").set_silent(s.menu_cursor_size as f64);
     m.num("hold_delay").set_silent(s.hold_delay);
     m.num("ui_scale").set_silent(s.ui_scale as f64);
@@ -1536,11 +1538,12 @@ mod tests {
         m.num("positional").set(0.7);
         m.flag("menu_voice").set(false);
         m.flag("song_select_blur").set(false);
-        // these two start at what the user's lazer `game.ini` holds: flip whatever it is
-        let (combo, hits) = (m.flag("always_first_combo_break"), m.flag("beatmap_hitsounds"));
-        let (combo_was, hits_was) = (combo.get(), hits.get());
+        // these start at what the user's lazer `game.ini` holds: flip whatever it is
+        let (combo, hits, auto) = (m.flag("always_first_combo_break"), m.flag("beatmap_hitsounds"), m.flag("auto_offset"));
+        let (combo_was, hits_was, auto_was) = (combo.get(), hits.get(), auto.get());
         combo.set(!combo_was);
         hits.set(!hits_was);
+        auto.set(!auto_was);
         m.choice("random_algorithm").set(1);
         m.choice("score_display").set(1);
         for c in m.take_changes() {
@@ -1548,12 +1551,12 @@ mod tests {
         }
         assert_eq!((s.menu_cursor_size, s.hold_delay, s.positional), (1.5, 450.0, Some(0.7)));
         assert!(!s.menu_voice && !s.song_select_blur && s.true_random && s.classic_score);
-        assert_eq!((s.first_combo_break, s.beatmap_hitsounds), (Some(!combo_was), Some(!hits_was)));
+        assert_eq!((s.first_combo_break, s.beatmap_hitsounds, s.auto_adjust_beatmap_offset), (Some(!combo_was), Some(!hits_was), Some(!auto_was)));
         // the model shows them again after a reload
         let (m2, ..) = model_for(&s);
         assert_eq!((m2.num("menu_cursor_size").get(), m2.num("hold_delay").get(), m2.num("positional").get()), (1.5, 450.0, 0.7f32 as f64));
         assert!(!m2.flag("menu_voice").get() && !m2.flag("song_select_blur").get());
-        assert_eq!((m2.flag("always_first_combo_break").get(), m2.flag("beatmap_hitsounds").get()), (!combo_was, !hits_was));
+        assert_eq!((m2.flag("always_first_combo_break").get(), m2.flag("beatmap_hitsounds").get(), m2.flag("auto_offset").get()), (!combo_was, !hits_was, !auto_was));
         assert_eq!(m2.choice("random_algorithm").get(), 1);
         assert_eq!(m2.choice("score_display").get(), 1);
         assert!(m2.take_changes().is_empty());

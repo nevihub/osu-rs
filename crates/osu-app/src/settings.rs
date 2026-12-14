@@ -345,6 +345,9 @@ pub struct Settings {
     pub positional: Option<f32>,
     /// The map's own hit sound files take part (lazer: `BeatmapHitsounds`); `None`: lazer's `game.ini`.
     pub beatmap_hitsounds: Option<bool>,
+    /// The beatmap offset is adjusted from the last play on the loader (lazer:
+    /// `OsuSetting.AutomaticallyAdjustBeatmapOffset`, default off); `None`: lazer's `game.ini`.
+    pub auto_adjust_beatmap_offset: Option<bool>,
     /// The menu cursor turns while a button is held (lazer: `OsuSetting.CursorRotation`, default on).
     pub cursor_rotation: bool,
     /// The playfield's edges flash red when health is low, and the fail animation flashes (lazer: `FadePlayfieldWhenHealthLow`, default on).
@@ -502,6 +505,7 @@ impl Default for Settings {
             beatmap_skins: true,
             positional: None,
             beatmap_hitsounds: None,
+            auto_adjust_beatmap_offset: None,
             first_combo_break: None,
             show_unicode: false,
             prefer_24_hour: system_prefers_24_hour(),
@@ -627,6 +631,7 @@ impl Settings {
             "playfield_border_style": PLAYFIELD_BORDER_NAMES[self.playfield_border.min(2) as usize],
             "positional_hitsounds_level": self.positional,
             "beatmap_hitsounds": self.beatmap_hitsounds,
+            "automatically_adjust_beatmap_offset": self.auto_adjust_beatmap_offset,
             "always_play_first_combo_break": self.first_combo_break,
             "show_unicode": self.show_unicode,
             "prefer_24_hour_time": self.prefer_24_hour,
@@ -823,6 +828,9 @@ impl Settings {
         }
         if v.get("beatmap_hitsounds").is_some() {
             s.beatmap_hitsounds = flag("beatmap_hitsounds");
+        }
+        if v.get("automatically_adjust_beatmap_offset").is_some() {
+            s.auto_adjust_beatmap_offset = flag("automatically_adjust_beatmap_offset");
         }
         if v.get("always_play_first_combo_break").is_some() {
             s.first_combo_break = flag("always_play_first_combo_break");

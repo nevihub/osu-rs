@@ -276,6 +276,8 @@ The clock probe reads `FramedBeatmapClock.TotalAppliedOffset` at three speeds an
 
 The confinement probe builds lazer's real `ConfineMouseTracker` over fresh framework and game config bindables in a temporary storage folder. It runs all 54 combinations of window mode, minimise-on-focus-loss, playing state and the confine setting, and records the framework confine mode the tracker sets. It opens no window and moves no cursor.
 
+The `auto-offset` command records what lazers automatic beatmap offset adjustment does with eight fixed plays: the median hit error and unstable rate from `HitEventExtensions`, the suggested offset from `BeatmapOffsetControl.computeSuggestedOffset` (by reflection), and the applied offset through a `BindableDouble` with `Current`'s range and precision, gated as in `scoreChanged` (50 timed events, the setting on, an already-applied score ignored). Golden `reference/golden/auto-offset/auto-offset.json`; test `auto_offset_oracle.rs` in osu-lazer.
+
 The metadata command toggles FrameworkSetting.ShowUnicode on real localised bindables. It records eight combinations of original and romanised titles and artists, including empty and null values.
 
 The flashlight target uses the real OsuFlashlight drawable in the headless host. The script drives single and burst input, stationary frames and clock jumps. Each snapshot reports the position in local UI units, size, dim, smoothness, clock and elapsed frame time. The default follow delay is 120 ms. For separate experiments, set `ORACLE_FL_FOLLOW_DELAY_MS`, `ORACLE_FL_SIZE_MULTIPLIER` or `ORACLE_FL_COMBO_BASED_SIZE=off`.

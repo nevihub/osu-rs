@@ -40,8 +40,6 @@ const LEFT_OUT: &[(&str, &[usize])] = &[
     ("OracleGameplayInput", &[2]),
     // legacy audio mode (output device dropdown is wired now)
     ("OracleAudioDevices", &[1]),
-    // automatic beatmap offset
-    ("OracleOffsetSettings", &[1]),
     // threading mode (Show FPS is wired now: the FPS counter)
     ("OracleRendererSettings", &[1]),
     // "Use hardware acceleration" is wired now (stored; video is out of scope), so the Video subsection stands

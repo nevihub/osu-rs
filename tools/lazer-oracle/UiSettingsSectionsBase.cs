@@ -301,7 +301,7 @@ namespace LazerOracle
                 new SettingsItemV2(new FormCheckBox
                 {
                     Caption = AudioSettingsStrings.AdjustBeatmapOffsetAutomatically,
-                    Current = Oracle.Off(config.GetBindable<bool>(OsuSetting.AutomaticallyAdjustBeatmapOffset)),
+                    Current = config.GetBindable<bool>(OsuSetting.AutomaticallyAdjustBeatmapOffset),
                 })
             };
         }
