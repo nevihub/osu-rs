@@ -1742,8 +1742,10 @@ fn live_audio_offset_changes_match_the_lazer_clock_at_every_rate() {
         app.offsets.beatmap_ms = ms("beatmap_ms");
         crate::lazer_settings::apply_change(&mut settings, &SettingChange::AudioOffset(ms("global_ms")), &[], &[]);
         app.apply_settings(&settings);
-        assert_eq!(app.offsets.total(app.rate), ms("total_ms"), "{row}");
-        assert_eq!(app.map_time(), app.clock.now_ms() + ms("total_ms"), "{row}");
+        // lazer's clock sums the offsets; the tempo stream's playback lead is its audio's, not its clock's, and comes on top
+        let want = ms("total_ms") + crate::offsets::tempo_offset_ms(app.rate, app.pitch_kept) * app.rate;
+        assert!((app.offsets.total(app.rate) - want).abs() < 1e-9, "{row}: {}", app.offsets.total(app.rate));
+        assert!((app.map_time() - (app.clock.now_ms() + want)).abs() < 1e-9, "{row}");
     }
 }
 
@@ -1752,7 +1754,8 @@ fn half_time_music_lead_only_applies_while_stretching() {
     let (mut app, _dev) = test_app();
     let base = app.offsets;
     app.set_rate(0.75);
-    assert_eq!(app.offsets.audio_time(1000.0, app.rate), base.audio_time(1000.0, app.rate) + 14.25);
+    // `tempo_offset_ms(0.75)` is -18.5 wall ms, 13.875 map ms at 0.75x
+    assert_eq!(app.offsets.audio_time(1000.0, app.rate), base.audio_time(1000.0, app.rate) + 13.875);
     app.toggle_pitch();
     assert_eq!(app.offsets, base);
     app.toggle_pitch();

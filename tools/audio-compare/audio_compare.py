@@ -35,6 +35,9 @@ CLIPS = {
                what="snd_sets with Double Time: 15 s of play in 10 s of sound, the music's pitch kept"),
     "ht": dict(map="snd_sets.osu", mods="HT", replay="auto", start=0, dur=7500,
                what="snd_sets with Half Time: 7.5 s of play in 10 s of sound"),
+    # the tempo stream's lag at other rates (lazer's HT and DT take any SpeedChange; the practice speeds play there too)
+    **{f"rate-{r:g}": dict(map="snd_sets.osu", mods=f"{'HT' if r < 1 else 'DT'}:SpeedChange={r:g}", replay="auto", start=0, dur=round(7500 * r / 0.75),
+                           what=f"snd_sets at {r:g}x, the music's pitch kept") for r in (0.5, 0.6, 0.9, 1.25, 2.0)},
     "misses-spinner": dict(map="spinner_heavy.osu", mods="NF", replay="mixed", seed=7, start=40000, dur=10000,
                            what="spinner_heavy with a perturbed replay and No Fail (so lazer does not stop at a fail): misses, combo breaks, a spinner at 43497 ms"),
 }
@@ -72,7 +75,15 @@ def app_exe():
 
 
 def rate_of(mods):
-    return 1.5 if "DT" in mods.split("+") else 0.75 if "HT" in mods.split("+") else 1.0
+    for m in mods.split("+"):
+        name, _, settings = m.partition(":")
+        if name in ("DT", "NC", "HT", "DC"):
+            for kv in filter(None, settings.split(",")):
+                k, _, v = kv.partition("=")
+                if k == "SpeedChange":
+                    return float(v)
+            return 1.5 if name in ("DT", "NC") else 0.75
+    return 1.0
 
 
 # ----------------------------------------------------------------------------------------------------------------- capture

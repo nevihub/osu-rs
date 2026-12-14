@@ -32,11 +32,12 @@ pub struct Offsets {
     pub extra_ms: f64,
 }
 
-/// The lazer BASS_FX tempo stream plays music ahead of its reported position.
-/// Matched HT captures give 18.96 wall ms relative to hit sounds on M4, about 21 ms in the burst probe.
-/// Restrict this estimate to default pitch-preserving HT. Recheck against a live loopback on engine changes.
+/// lazer's BASS_FX tempo stream (`TrackBass`: SoundTouch, quick seek, 30 ms sequence, 4 ms overlap) plays the music ahead
+/// of the position it reports, by `27.6 / rate - 18.3` wall ms; at rate 1 the stream passes the music through untouched.
+/// shortcut: a fit to oracle captures (tools/audio-compare `ht`, `dt`, `rate-*`: music against matched hit sounds, Mac M4)
+/// at 0.5, 0.6, 0.75, 0.9, 1.25, 1.5 and 2x, within 0.8 ms at each; derive it from SoundTouch's own buffers to go further.
 pub(crate) fn tempo_offset_ms(rate: f64, pitch_kept: bool) -> f64 {
-    if rate == 0.75 && pitch_kept { -19.0 } else { 0.0 }
+    if pitch_kept && (rate - 1.0).abs() > 1e-9 { -(27.6 / rate - 18.3) } else { 0.0 }
 }
 
 impl Offsets {

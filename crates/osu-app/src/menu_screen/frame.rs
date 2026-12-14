@@ -170,6 +170,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
         let (w, h) = host.size();
         self.scene.clear();
+        if let Some(l) = self.lazer.as_mut() { l.set_pointer(Some(self.cursor)); }
         let lazer_on = self.lazer.is_some() && lazer_select::wanted();
         if flow_on {
             // the loader or the results screen over the beatmap's picture

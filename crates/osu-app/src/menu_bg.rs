@@ -283,15 +283,12 @@ impl MenuBackground {
     }
 
     /// Draws the main menu background at brightness `b` (`0.0..=1.0`).
-    pub fn draw(&self, scene: &mut Scene, w: f32, h: f32, b: f32) {
+    /// `stack` places it as lazer's background screen stack does (the parallax and `BackgroundScreen`'s own scale).
+    pub fn draw(&self, scene: &mut Scene, w: f32, h: f32, b: f32, stack: &osu_lazer::song_select::background::BackgroundStack) {
         scene.set_window_space(true);
         scene.rect([0.0, 0.0], [w, h], [0.0, 0.0, 0.0, 1.0]);
-        let rect = Corners {
-            tl: [0.0, 0.0],
-            tr: [w, 0.0],
-            bl: [0.0, h],
-            br: [w, h],
-        };
+        let [x, y, rw, rh] = stack.rect([w, h]);
+        let rect = Corners { tl: [x, y], tr: [x + rw, y], bl: [x, y + rh], br: [x + rw, y + rh] };
         for (slot, alpha) in self.fade.layers() {
             let Some(pic) = self.slots.get(slot).and_then(Option::as_ref) else {
                 continue;

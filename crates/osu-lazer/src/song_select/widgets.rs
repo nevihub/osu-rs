@@ -221,7 +221,6 @@ pub struct SpreadDisplay {
     expanded: bool,
     hovered: Rc<Cell<bool>>,
     items: Vec<SpreadItem>,
-    ruleset_glyph: Option<Texture>,
     /// The flow's children are made once and taken out of / put back into the flow (`detach` / `attach`), so a pooled panel that gets
     /// another set allocates nothing: the ruleset icon, the circles made so far, the two overflow counters, and what is in the flow now.
     ruleset_icon: Option<NodeId>,
@@ -286,7 +285,7 @@ impl SpreadDisplay {
             );
         }
         tree.set_input(b.root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-        SpreadDisplay { root: b.root, button: b, flow, icon, glyphs: glyphs.clone(), circulars: circulars.clone(), expanded: false, hovered, items: Vec::new(), ruleset_glyph: None, ruleset_icon: None, circle_pool: Vec::new(), overflow: [None, None], in_flow: Vec::new(), sorted: Vec::new() }
+        SpreadDisplay { root: b.root, button: b, flow, icon, glyphs: glyphs.clone(), circulars: circulars.clone(), expanded: false, hovered, items: Vec::new(), ruleset_icon: None, circle_pool: Vec::new(), overflow: [None, None], in_flow: Vec::new(), sorted: Vec::new() }
     }
 
     /// `Expanded.Value = ...` (`updateEnabled`)
@@ -325,7 +324,7 @@ impl SpreadDisplay {
                 icon
             }
             None => {
-                let icon = sprite_icon(tree, self.flow, self.ruleset_glyph.clone().or_else(|| self.glyphs.question_circle.clone()), 14.0);
+                let icon = sprite_icon(tree, self.flow, self.glyphs.ruleset_osu.clone().or_else(|| self.glyphs.question_circle.clone()), 14.0);
                 tree.set_anchor(icon, Anchor::CENTRE_LEFT);
                 tree.set_origin(icon, Anchor::CENTRE_LEFT);
                 self.ruleset_icon = Some(icon);

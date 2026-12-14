@@ -3,6 +3,7 @@ mod anim;
 mod appfix;
 mod audio_compare;
 mod audio_gains;
+mod background_stack;
 mod break_dim_oracle;
 mod break_time;
 mod classic_skin_compare;

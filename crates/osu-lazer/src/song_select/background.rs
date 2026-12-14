@@ -153,6 +153,98 @@ impl Crossfade {
     }
 }
 
+/// lazer: `ParallaxContainer.DEFAULT_PARALLAX_AMOUNT`
+pub const DEFAULT_PARALLAX_AMOUNT: f32 = 0.02;
+/// lazer: `Player.BackgroundParallaxAmount`
+pub const PLAYER_PARALLAX: f32 = 0.1;
+/// lazer: `BackgroundScreen.x_movement_amount`
+const X_MOVEMENT_AMOUNT: f32 = 50.0;
+/// lazer: `ParallaxContainer.parallax_duration`
+const PARALLAX_DURATION: f64 = 100.0;
+
+/// Where the background screen stack puts a picture that fills its screen: `OsuScreenStack`'s `ParallaxContainer` (its content moves
+/// against the mouse and grows by the parallax amount) around the `BackgroundScreen`, which scales itself so its sideways entry
+/// never shows an edge.
+///
+/// lazer: osu.Game/Screens/OsuScreenStack.cs OsuScreenStack.setParallax, osu.Game/Graphics/Containers/ParallaxContainer.cs
+/// ParallaxContainer.Update, osu.Game/Screens/BackgroundScreen.cs BackgroundScreen.Update
+///
+/// PROVEN: both scales against `reference/golden/ui/main-menu-bg` (`BackgroundScreenDefault` 1.0732421875 on a stack 1365.33 units
+/// wide, the parallax content 1.02); `osu-app` test `the_background_stack_matches_the_oracles_scales`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BackgroundStack {
+    /// the parallax content's position, in UI units
+    position: [f32; 2],
+    /// the parallax content's scale
+    scale: f32,
+    /// the clock (ms) of the last `tick`
+    clock: Option<f64>,
+}
+
+impl Default for BackgroundStack {
+    fn default() -> Self {
+        Self { position: [0.0; 2], scale: 1.0, clock: None }
+    }
+}
+
+impl BackgroundStack {
+    /// The stack long after a screen with parallax `amount` came on top, the pointer in the middle.
+    pub fn settled(amount: f32) -> Self {
+        Self { position: [0.0; 2], scale: 1.0 + amount.abs(), clock: None }
+    }
+
+    /// The parallax content's scale.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// `update` at clock `now` (ms): the elapsed time is the time since the last tick (none on the first).
+    pub fn tick(&mut self, now: f64, amount: f32, mouse: Option<[f32; 2]>, window: [f32; 2]) {
+        let elapsed = self.clock.map_or(0.0, |last| (now - last).max(0.0));
+        self.clock = Some(now);
+        self.update(amount, mouse, window, elapsed);
+    }
+
+    /// lazer: ParallaxContainer.Update. `amount` is `DEFAULT_PARALLAX_AMOUNT` times the top screen's `BackgroundParallaxAmount`
+    /// (`MenuParallaxScale` at its default of 1), `mouse` is in window pixels, `elapsed` the frame's time in ms.
+    pub fn update(&mut self, amount: f32, mouse: Option<[f32; 2]>, window: [f32; 2], elapsed: f64) {
+        if amount == 0.0 && self.position == [0.0; 2] && self.scale == 1.0 {
+            return;
+        }
+        let k = super::host::ui_scale(osu_ui::v2(window[0], window[1]));
+        let mut offset = [0.0f32; 2];
+        if let Some(m) = mouse {
+            for i in 0..2 {
+                let half = window[i] / k / 2.0;
+                let rel = m[i] / k - half;
+                // lazer: `Math.Sign(x) * Interpolation.Damp(0, 1, 0.999f, Math.Abs(x))`
+                let damped = if rel == 0.0 { 0.0 } else { rel.signum() * (1.0 - 0.999f64.powf(rel.abs() as f64)) as f32 };
+                offset[i] = damped * half * amount;
+            }
+        }
+        let scale = 1.0 + amount.abs();
+        let elapsed = elapsed.clamp(0.0, PARALLAX_DURATION);
+        // lazer: `Interpolation.ValueAt(elapsed, from, to, 0, duration, Easing.OutQuint)` unless `Precision.AlmostEquals`
+        let ease = |from: f32, to: f32, duration: f64| from + (to - from) * osu_ui::Easing::OutQuint.apply(elapsed / duration) as f32;
+        let near = |a: f32, b: f32| (a - b).abs() <= 1e-3;
+        if near(self.position[0], offset[0]) && near(self.position[1], offset[1]) {
+            self.position = offset;
+        } else {
+            self.position = [ease(self.position[0], offset[0], PARALLAX_DURATION), ease(self.position[1], offset[1], PARALLAX_DURATION)];
+        }
+        self.scale = if near(self.scale, scale) { scale } else { ease(self.scale, scale, 1000.0) };
+    }
+
+    /// The rectangle `[x, y, w, h]` in window pixels that a picture filling the background screen covers.
+    pub fn rect(&self, window: [f32; 2]) -> [f32; 4] {
+        let k = super::host::ui_scale(osu_ui::v2(window[0], window[1]));
+        // lazer: BackgroundScreen.Update `Scale = new Vector2(1 + x_movement_amount / DrawSize.X * 2)`
+        let s = self.scale * (1.0 + X_MOVEMENT_AMOUNT / (window[0] / k) * 2.0);
+        let (w, h) = (window[0] * s, window[1] * s);
+        [(window[0] - w) / 2.0 + self.position[0] * k, (window[1] - h) / 2.0 + self.position[1] * k, w, h]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

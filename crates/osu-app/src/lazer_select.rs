@@ -304,10 +304,12 @@ struct Picture {
 impl Picture {
     /// lazer: Background.cs Background.BlurTo and Sprite.FillMode.Fill. Tint
     /// the cached result so the dim and fade do not invalidate the blur.
-    fn draw(&self, scene: &mut Scene, [w, h]: [f32; 2], colour: [f32; 4], sigma: f32, buffer_id: u64) {
+    /// `stack`: lazer's background screen stack around it; `None` fills the window (a lone `Background`).
+    fn draw(&self, scene: &mut Scene, [w, h]: [f32; 2], colour: [f32; 4], sigma: f32, buffer_id: u64, stack: Option<&background::BackgroundStack>) {
         let (scale, fb_sigma) = background::frame_buffer_blur(sigma);
         let radius = osu_ui::tree::blur_kernel_size(fb_sigma);
-        let rect = Corners { tl: [0.0, 0.0], tr: [w, 0.0], bl: [0.0, h], br: [w, h] };
+        let [x, y, rw, rh] = stack.map_or([0.0, 0.0, w, h], |s| s.rect([w, h]));
+        let rect = Corners { tl: [x, y], tr: [x + rw, y], bl: [x, y + rh], br: [x + rw, y + rh] };
         let [pw, ph] = self.size.map(|v| v as f32);
         // `FillMode.Fill`: the picture covers the window, cut at the sides that overflow
         let k = (w / pw).max(h / ph);
@@ -322,7 +324,7 @@ impl Picture {
             // `BlurSigma = sigma * blurScale`
             scene.buffered_begin(&BufferedBegin {
                 id: buffer_id,
-                rect: [0.0, 0.0, w, h],
+                rect: [x, y, rw, rh],
                 background: [0.0; 4],
                 frame_buffer_scale: [scale; 2],
                 blur_sigma: [fb_sigma; 2],
@@ -345,12 +347,17 @@ impl Picture {
     }
 }
 
+/// lazer: `OsuScreenStack.setParallax` under `Player`
+const PLAY_PARALLAX: f32 = background::DEFAULT_PARALLAX_AMOUNT * background::PLAYER_PARALLAX;
+
 /// The player uses the same GPU filter as song select. Its picture survives
 /// practice restarts and is returned to the renderer when the play detaches.
 pub(crate) struct PlayBackground {
     picture: Picture,
     blur: BlurAnimation,
     last: std::time::Instant,
+    // shortcut: the player's parallax stays settled and centred (the mouse moves it at most 0.7 units), upgrade if a capture shows it
+    stack: background::BackgroundStack,
 }
 
 impl PlayBackground {
@@ -358,7 +365,7 @@ impl PlayBackground {
         let id = host.create_picture(bytes, size[0], size[1])?;
         let mut blur = BlurAnimation::default();
         blur.set_target(initial);
-        Some(Self { picture: Picture { id, size }, blur, last: std::time::Instant::now() })
+        Some(Self { picture: Picture { id, size }, blur, last: std::time::Instant::now(), stack: background::BackgroundStack::settled(PLAY_PARALLAX) })
     }
 
     pub(crate) fn release(self, host: &mut Renderer) {
@@ -375,7 +382,7 @@ impl PlayBackground {
         self.last = now;
         self.blur.set_target(background::blur_target(0.0, user_blur, cinema));
         let sigma = if cinema { 0.0 } else { self.blur.value() };
-        self.picture.draw(scene, window, [bright, bright, bright, 1.0], sigma, PLAY_BUFFER_ID);
+        self.picture.draw(scene, window, [bright, bright, bright, 1.0], sigma, PLAY_BUFFER_ID, Some(&self.stack));
     }
 }
 
@@ -525,18 +532,18 @@ impl Background {
     }
 
     /// The picture under the screen, dimmed (`UserDimContainer`), covering a window of `w` x `h`.
-    fn draw(&self, scene: &mut Scene, w: f32, h: f32) {
-        self.draw_with(scene, w, h, background::brightness());
+    fn draw(&self, scene: &mut Scene, w: f32, h: f32, stack: Option<&background::BackgroundStack>) {
+        self.draw_with(scene, w, h, background::brightness(), stack);
     }
 
     /// The picture at colour `b` (a grey level) instead of the song select's dim.
-    fn draw_with(&self, scene: &mut Scene, w: f32, h: f32, b: f32) {
+    fn draw_with(&self, scene: &mut Scene, w: f32, h: f32, b: f32, stack: Option<&background::BackgroundStack>) {
         scene.set_window_space(true);
         scene.rect([0.0, 0.0], [w, h], [0.0, 0.0, 0.0, 1.0]);
         let sigma = self.blur.value();
         for (slot, alpha) in self.fade.layers() {
             let Some(pic) = &self.slots[slot] else { continue };
-            pic.draw(scene, [w, h], [b, b, b, alpha], sigma, self.buffer_id + slot as u64);
+            pic.draw(scene, [w, h], [b, b, b, alpha], sigma, self.buffer_id + slot as u64, stack);
         }
     }
 }
@@ -618,6 +625,8 @@ pub struct LazerSelect {
     pub host: SongSelectHost,
     lib: Arc<Library>,
     bg: Background,
+    stack: background::BackgroundStack,
+    pointer: Option<[f32; 2]>,
     /// the panels' background pictures (`PanelSetBackground`'s loads), decoded off the frame thread
     panel_pics: crate::panel_pictures::PanelPictures,
     /// the main menu's picture: lazer's `BackgroundScreenDefault`
@@ -729,6 +738,8 @@ impl LazerSelect {
             host,
             lib,
             bg: Background::new(BG_BUFFER_ID),
+            stack: Default::default(),
+            pointer: None,
             panel_pics: crate::panel_pictures::PanelPictures::new(),
             menu_bg: crate::menu_bg::MenuBackground::new(),
             menu_intro_welcome: false,
@@ -1194,7 +1205,20 @@ impl LazerSelect {
 
     /// The picture alone at the grey level `b`, for the loader and the results screen.
     pub fn draw_picture(&mut self, scene: &mut Scene, w: f32, h: f32, b: f32) {
-        self.bg.draw_with(scene, w, h, b);
+        self.tick_stack(w, h);
+        self.bg.draw_with(scene, w, h, b, Some(&self.stack));
+    }
+
+    /// Where the pointer is (window pixels), for the background's parallax.
+    pub fn set_pointer(&mut self, at: Option<[f32; 2]>) {
+        self.pointer = at;
+    }
+
+    // lazer: OsuScreenStack.cs OsuScreenStack.setParallax (every screen over these pictures has `BackgroundParallaxAmount` 1)
+    // shortcut: a quick restart's loader (amount 0) keeps the default, upgrade when quick restart reaches the loader
+    fn tick_stack(&mut self, w: f32, h: f32) {
+        let now = self.manual.unwrap_or_else(|| self.started.elapsed().as_secs_f64() * 1000.0);
+        self.stack.tick(now, background::DEFAULT_PARALLAX_AMOUNT, self.pointer, [w, h]);
     }
 
     /// The loader's or the results screen's blur (`PlayerLoader` and `ResultsScreen` `BACKGROUND_BLUR`), which the picture moves to over
@@ -1205,7 +1229,8 @@ impl LazerSelect {
 
     /// The main menu's picture at the grey level `b` (lazer's main menu does not blur it).
     pub fn draw_menu_picture(&mut self, scene: &mut Scene, w: f32, h: f32, b: f32) {
-        self.menu_bg.draw(scene, w, h, b);
+        self.tick_stack(w, h);
+        self.menu_bg.draw(scene, w, h, b, &self.stack);
     }
 
     fn menu_bg_inputs(&self) -> crate::menu_bg::MenuBgInputs {
@@ -1271,7 +1296,8 @@ impl LazerSelect {
 
     /// The picture, the screen, and nothing else (the caller adds its notices after).
     pub fn draw(&mut self, scene: &mut Scene, w: f32, h: f32) {
-        self.bg.draw(scene, w, h);
+        self.tick_stack(w, h);
+        self.bg.draw(scene, w, h, Some(&self.stack));
         self.draw_content(scene, w, h);
     }
 }
@@ -1653,12 +1679,13 @@ pub(crate) mod tests {
         assert_eq!(bg.fade.layers().next(), Some((0, 0.0)));
         bg.fade.advance(background::CROSSFADE_MS);
         assert_eq!(bg.fade.layers().next(), Some((0, 1.0)));
-        let render = |bg: &Background, r: &mut Renderer| {
+        let render_in = |bg: &Background, r: &mut Renderer, stack: Option<&background::BackgroundStack>| {
             let mut scene = Scene::new();
-            bg.draw_with(&mut scene, 320.0, 180.0, 0.9);
+            bg.draw_with(&mut scene, 320.0, 180.0, 0.9, stack);
             r.render(&scene).unwrap();
             r.read_pixels().unwrap()
         };
+        let render = |bg: &Background, r: &mut Renderer| render_in(bg, r, None);
         bg.set_blur(0.0);
         let sharp = render(&bg, &mut r);
         // the window shows the picture's middle 360 x 180 of 400 x 200 (cover), scaled by 320/360: a block edge at picture x = 150
@@ -1678,7 +1705,12 @@ pub(crate) mod tests {
         assert!((mean(&blurred) - mean(&sharp)).abs() < 6.0, "mean {} vs {}", mean(&blurred), mean(&sharp));
 
         // The player and song select share the same filter. At 80% user blur
-        // the picture must match song select, including cropping and dim.
+        // the picture must match song select, including cropping and dim (both in the player's place in the screen stack).
+        let stack = background::BackgroundStack::settled(PLAY_PARALLAX);
+        let blurred = render_in(&bg, &mut r, Some(&stack));
+        bg.set_blur(0.0);
+        bg.blur.advance(background::BLUR_FADE_MS);
+        let sharp = render_in(&bg, &mut r, Some(&stack));
         let mut play = PlayBackground::upload(&mut r, &rgba, [pw, ph], 20.0).unwrap();
         let mut scene = Scene::new();
         let mut draw = |r: &mut Renderer, brightness, cinema| {
@@ -1743,7 +1775,7 @@ pub(crate) mod tests {
             bg.fade.advance(1000.0);
             bg.set_blur(sigma);
             let mut scene = Scene::new();
-            bg.draw_with(&mut scene, w as f32, h as f32, 0.9);
+            bg.draw_with(&mut scene, w as f32, h as f32, 0.9, None);
             r.render(&scene).unwrap();
             let ours = r.read_pixels().unwrap();
             let theirs = image::open(dir.join(format!("blur{sigma}.t300.png"))).expect("golden").to_rgba8();
