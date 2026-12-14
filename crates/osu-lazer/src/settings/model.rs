@@ -338,6 +338,11 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("screenshot_cursor", false, true),
     // lazer: `OsuSetting.ShowFpsDisplay`: the FPS counter in the bottom right corner (the stats overlay, Ctrl+F11, is osu-rs's own and stays)
     flag_spec("show_fps", false, true),
+    // lazer: ReplayAnalysisSettings / OsuRulesetSetting.Replay* (all off by default; the replay drawer's analysis group edits them)
+    flag_spec("replay_click_markers", false, true),
+    flag_spec("replay_frame_markers", false, true),
+    flag_spec("replay_cursor_path", false, true),
+    flag_spec("replay_hide_cursor", false, true),
     // OsuRulesetSetting: the playfield's options are fixed at lazer's defaults
     flag_spec("snaking_in", true, true),
     flag_spec("snaking_out", true, true),
@@ -369,6 +374,8 @@ pub const NUMS: &[NumSpec] = &[
     num_spec("scaling_size_x", 0.8, 0.2, 1.0, 0.01, true, true),
     num_spec("scaling_size_y", 0.8, 0.2, 1.0, 0.01, true, true),
     num_spec("scaling_dim", 0.9, 0.5, 1.0, 0.01, true, true),
+    // lazer: ReplayAnalysisSettings.DisplayLength (200..2000, default 800, precision 200, an int)
+    num_spec("replay_display_length", 800.0, 200.0, 2000.0, 200.0, false, true),
 ];
 
 pub const CHOICES: &[ChoiceSpec] = &[

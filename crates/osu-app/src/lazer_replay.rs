@@ -83,6 +83,8 @@ impl ReplayMenus {
         let content = scaling_content(&mut tree, root);
         let glyphs = ReplayGlyphs::load(assets);
         let overlay = ReplayOverlay::new(&mut tree, &mut input, content, &glyphs, message, settings_overlay);
+        // lazer: the analysis bindables bind to OsuRulesetSetting.Replay* (the saved values)
+        overlay.sync_analysis(crate::settings::replay_click_markers(), crate::settings::replay_frame_markers(), crate::settings::replay_cursor_path(), crate::settings::replay_hide_cursor(), crate::settings::replay_display_length() as f64);
         let texture = TextureStore::new(assets, "resources", 2.0).get("Cursor/menu-cursor");
         let cursor = crate::menu_cursor::Sprite::new(&mut tree, content, texture);
         ReplayMenus { tree, cursor, input, emitter: Emitter::new(), content, size, started: Instant::now(), overlay, inputs: Vec::new() }
@@ -131,6 +133,11 @@ impl ReplayMenus {
     /// `OsuSetting.ReplaySettingsOverlay` now; the overlay fades to it (`ReplayOverlay.updateVisibility`).
     pub fn set_settings_visible(&mut self, visible: bool) {
         self.overlay.config_visible.set(visible);
+    }
+
+    /// The analysis bindables' values (`ReplayAnalysisSettings`), for the host to persist.
+    pub fn analysis_values(&self) -> (bool, bool, bool, bool, f64) {
+        self.overlay.analysis_values()
     }
 
     /// The play's rate and pause state, as the playback group shows them.

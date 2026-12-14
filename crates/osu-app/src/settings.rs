@@ -14,7 +14,7 @@ use crate::args::Args;
 use crate::sounds::AudioSettings;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// What limits the frame rate.
@@ -307,6 +307,16 @@ pub struct Settings {
     pub key_overlay: bool,
     /// lazer: `OsuSetting.ReplaySettingsOverlay` (default on): the replay's playback settings drawer shows; Ctrl+H toggles it.
     pub replay_overlay: bool,
+    /// lazer: `OsuRulesetSetting.ReplayClickMarkersEnabled` (default off): the replay analysis overlay's click markers.
+    pub replay_click_markers: bool,
+    /// lazer: `OsuRulesetSetting.ReplayFrameMarkersEnabled` (default off): the replay analysis overlay's frame markers.
+    pub replay_frame_markers: bool,
+    /// lazer: `OsuRulesetSetting.ReplayCursorPathEnabled` (default off): the replay analysis overlay's cursor path.
+    pub replay_cursor_path: bool,
+    /// lazer: `OsuRulesetSetting.ReplayCursorHideEnabled` (default off): the gameplay cursor is hidden while watching a replay.
+    pub replay_hide_cursor: bool,
+    /// lazer: `OsuRulesetSetting.ReplayAnalysisDisplayLength` (default 800 ms, 200..2000 step 200): how long analysis markers stay.
+    pub replay_display_length: i32,
     /// How long a hold-to-confirm button is held, in ms (lazer: `UIHoldActivationDelay`, default 200).
     pub hold_delay: f64,
     /// The "welcome" voice of the intro (lazer: `MenuVoice`, default on).
@@ -473,6 +483,11 @@ impl Default for Settings {
             show_hold_button: false,
             key_overlay: true,
             replay_overlay: true,
+            replay_click_markers: false,
+            replay_frame_markers: false,
+            replay_cursor_path: false,
+            replay_hide_cursor: false,
+            replay_display_length: 800,
             menu_voice: true,
             menu_tips: true,
             menu_music: true,
@@ -597,6 +612,11 @@ impl Settings {
             "always_show_hold_for_menu_button": self.show_hold_button,
             "key_overlay": self.key_overlay,
             "replay_settings_overlay": self.replay_overlay,
+            "replay_click_markers_enabled": self.replay_click_markers,
+            "replay_frame_markers_enabled": self.replay_frame_markers,
+            "replay_cursor_path_enabled": self.replay_cursor_path,
+            "replay_cursor_hide_enabled": self.replay_hide_cursor,
+            "replay_analysis_display_length": self.replay_display_length,
             "menu_voice": self.menu_voice,
             "menu_tips": self.menu_tips,
             "menu_music": self.menu_music,
@@ -763,6 +783,15 @@ impl Settings {
         s.show_hold_button = flag("always_show_hold_for_menu_button").unwrap_or(s.show_hold_button);
         s.key_overlay = flag("key_overlay").unwrap_or(s.key_overlay);
         s.replay_overlay = flag("replay_settings_overlay").unwrap_or(s.replay_overlay);
+        s.replay_click_markers = flag("replay_click_markers_enabled").unwrap_or(s.replay_click_markers);
+        s.replay_frame_markers = flag("replay_frame_markers_enabled").unwrap_or(s.replay_frame_markers);
+        s.replay_cursor_path = flag("replay_cursor_path_enabled").unwrap_or(s.replay_cursor_path);
+        s.replay_hide_cursor = flag("replay_cursor_hide_enabled").unwrap_or(s.replay_hide_cursor);
+        if let Some(x) = f("replay_analysis_display_length") {
+            // lazer: the BindableInt's range and precision (200..2000, step 200, half to even via the model's rounding)
+            let v = (x.clamp(200.0, 2000.0) / 200.0).round_ties_even() * 200.0;
+            s.replay_display_length = v.clamp(200.0, 2000.0) as i32;
+        }
         if let Some(x) = f("ui_hold_activation_delay") {
             s.hold_delay = clamp(x, 0.0, 500.0);
         }
@@ -1235,6 +1264,11 @@ static MOUSE_DISABLE_WHEEL: AtomicBool = AtomicBool::new(false);
 static SHOW_HOLD_BUTTON: AtomicBool = AtomicBool::new(false);
 static KEY_OVERLAY: AtomicBool = AtomicBool::new(true);
 static REPLAY_OVERLAY: AtomicBool = AtomicBool::new(true);
+static REPLAY_CLICK_MARKERS: AtomicBool = AtomicBool::new(false);
+static REPLAY_FRAME_MARKERS: AtomicBool = AtomicBool::new(false);
+static REPLAY_CURSOR_PATH: AtomicBool = AtomicBool::new(false);
+static REPLAY_HIDE_CURSOR: AtomicBool = AtomicBool::new(false);
+static REPLAY_DISPLAY_LENGTH: AtomicI32 = AtomicI32::new(800);
 static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
 /// lazer: `OsuSetting.ShowFpsDisplay`: read by the hub's paint every frame.
 static SHOW_FPS: AtomicBool = AtomicBool::new(false);
@@ -1302,6 +1336,11 @@ fn publish(s: &Settings) {
     SHOW_HOLD_BUTTON.store(s.show_hold_button, Ordering::Relaxed);
     KEY_OVERLAY.store(s.key_overlay, Ordering::Relaxed);
     REPLAY_OVERLAY.store(s.replay_overlay, Ordering::Relaxed);
+    REPLAY_CLICK_MARKERS.store(s.replay_click_markers, Ordering::Relaxed);
+    REPLAY_FRAME_MARKERS.store(s.replay_frame_markers, Ordering::Relaxed);
+    REPLAY_CURSOR_PATH.store(s.replay_cursor_path, Ordering::Relaxed);
+    REPLAY_HIDE_CURSOR.store(s.replay_hide_cursor, Ordering::Relaxed);
+    REPLAY_DISPLAY_LENGTH.store(s.replay_display_length, Ordering::Relaxed);
     BEATMAP_COLOURS.store(s.beatmap_colours, Ordering::Relaxed);
     BEATMAP_SKINS.store(s.beatmap_skins, Ordering::Relaxed);
     FADE_PLAYFIELD.store(s.fade_playfield, Ordering::Relaxed);
@@ -1754,6 +1793,36 @@ pub fn key_overlay() -> bool {
 pub fn replay_overlay() -> bool {
     let _ = cell();
     REPLAY_OVERLAY.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuRulesetSetting.ReplayClickMarkersEnabled` (default off).
+pub fn replay_click_markers() -> bool {
+    let _ = cell();
+    REPLAY_CLICK_MARKERS.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuRulesetSetting.ReplayFrameMarkersEnabled` (default off).
+pub fn replay_frame_markers() -> bool {
+    let _ = cell();
+    REPLAY_FRAME_MARKERS.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuRulesetSetting.ReplayCursorPathEnabled` (default off).
+pub fn replay_cursor_path() -> bool {
+    let _ = cell();
+    REPLAY_CURSOR_PATH.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuRulesetSetting.ReplayCursorHideEnabled` (default off).
+pub fn replay_hide_cursor() -> bool {
+    let _ = cell();
+    REPLAY_HIDE_CURSOR.load(Ordering::Relaxed)
+}
+
+/// lazer: `OsuRulesetSetting.ReplayAnalysisDisplayLength` (default 800 ms).
+pub fn replay_display_length() -> i32 {
+    let _ = cell();
+    REPLAY_DISPLAY_LENGTH.load(Ordering::Relaxed)
 }
 
 /// lazer: `AlwaysShowHoldForMenuButton`

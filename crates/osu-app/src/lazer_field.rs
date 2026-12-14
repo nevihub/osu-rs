@@ -151,6 +151,10 @@ struct Built {
     left_out: Vec<bool>,
     /// `settings::generation()` the cursor scale was set at.
     cursor_gen: u64,
+    /// `ReplayAnalysisOverlay` when the play is a watched replay (`DrawableOsuRuleset.load` with a `ReplayPlayer`).
+    analysis: Option<osu_lazer::replay_analysis::ReplayAnalysisOverlay>,
+    /// `OsuRulesetSetting.ReplayCursorHideEnabled` as last applied to the cursor container.
+    hide_cursor: bool,
 }
 
 /// The fonts, textures and node tree of lazer's playfield, and the playfield of the play in progress.
@@ -201,6 +205,8 @@ pub struct LazerField {
     classic_combo_colours: Option<Vec<osu_ui::Color4>>,
     /// Glyph and playfield sprite UI images to upload into the renderer's atlas before the first frame of play.
     prewarm_images: Vec<UiImage>,
+    /// The watched replay's own frames (`Score.Replay.Frames` in lazer), for the analysis overlay; `None` in a live play.
+    replay_frames: Option<Vec<osu_judge::ReplayFrame>>,
 }
 
 impl LazerField {
@@ -217,7 +223,7 @@ impl LazerField {
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, trail_step: None, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, trail_step: None, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, replay_frames: None }
     }
 
     /// Glyph and sprite UI images that should be uploaded to the atlas before the first frame of play.
@@ -317,6 +323,12 @@ impl LazerField {
         self.builds = 0;
         self.applied = 0;
         self.fail_active = false;
+        self.replay_frames = None;
+    }
+
+    /// The watched replay's frames, for the analysis overlay (`Score.Replay.Frames`): set once the play begins as a replay.
+    pub fn set_replay_frames(&mut self, frames: Vec<osu_judge::ReplayFrame>) {
+        self.replay_frames = Some(frames);
     }
 
     /// An instant restart: lazer makes a new `Player`, so the Flashlight starts again (at 0, 0, full size) while the other drawables are
@@ -456,6 +468,18 @@ impl LazerField {
                 b.cursor_gen = generation;
                 let s = crate::settings::current();
                 b.playfield.set_cursor_scale(&mut self.tree, Playfield::cursor_scale_for(s.cursor_size, s.auto_cursor_size, v.map.difficulty.cs));
+                // lazer: DrawableOsuRuleset binds ReplayCursorHideEnabled (only with a ReplayPlayer) and the analysis bindables to the config
+                let hide = self.replay_frames.is_some() && crate::settings::replay_hide_cursor();
+                if b.hide_cursor != hide {
+                    b.hide_cursor = hide;
+                    b.playfield.set_cursor_faded(&mut self.tree, hide);
+                }
+                if let Some(a) = b.analysis.as_mut() {
+                    a.bind.click_markers.set_silent(crate::settings::replay_click_markers());
+                    a.bind.frame_markers.set_silent(crate::settings::replay_frame_markers());
+                    a.bind.cursor_path.set_silent(crate::settings::replay_cursor_path());
+                    a.bind.display_length.set_silent(crate::settings::replay_display_length() as f64);
+                }
             }
             // lazer: ScalingContainer.updateSize: a container whose rectangle is not the whole screen masks its content, 10 px corners
             // (the fail animation keeps its own masking while it runs)
@@ -468,6 +492,9 @@ impl LazerField {
             b.playfield.set_clock(&mut self.tree, v.t);
             b.playfield.set_trail_clock(if self.trail_on_play_time { self.trail_step.unwrap_or(v.t) } else { self.started.elapsed().as_secs_f64() * 1000.0 });
             b.playfield.set_break_time(v.in_break);
+            if let Some(a) = b.analysis.as_mut() {
+                a.update(&mut self.tree, v.t);
+            }
             b.playfield.cursor_moves(&mut self.tree, &self.cursor_moves);
             b.playfield.set_input(&mut self.tree, v.cursor[0], v.cursor[1], v.left, v.right);
             b.playfield.begin_frame(&mut self.tree, j, &raised);
@@ -611,6 +638,13 @@ impl LazerField {
         // lazer: `OsuCursorContainer` fades the trail to 0 when `ShowCursorTrail` is off (shortcut: no 200 ms fade, the trail has no parts at the play's start)
         playfield.set_show_cursor_trail(&mut self.tree, cfg.cursor_trail);
         playfield.set_show_cursor_ripples(cfg.cursor_ripples);
+        // lazer: DrawableOsuRuleset.load (with a ReplayPlayer): the analysis overlay in the playfield adjustment container
+        let analysis = self.replay_frames.as_ref().map(|frames| {
+            let parent = playfield.playfield_node();
+            let bind = osu_lazer::replay_analysis::AnalysisBindables::new();
+            let mesh_base = v.mesh_id_base + v.map.objects.len() as u64 + 1024;
+            osu_lazer::replay_analysis::ReplayAnalysisOverlay::new(&mut self.tree, parent, frames.clone(), bind, mesh_base)
+        });
         // DrawableRuleset.Overlays: the flashlight over the playfield, the cursor drawn above it (a proxy)
         let flashlight = self.extras.flashlight.map(|_| {
             let node = flashlight::add_node(&mut self.tree, content);
@@ -619,6 +653,6 @@ impl LazerField {
             node
         });
         self.builds += 1;
-        self.built = Some(Built { host: content, black, flash, playfield, flashlight, epoch, left_out, cursor_gen: u64::MAX });
+        self.built = Some(Built { host: content, black, flash, playfield, flashlight, epoch, left_out, cursor_gen: u64::MAX , analysis, hide_cursor: false });
     }
 }

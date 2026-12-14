@@ -316,9 +316,20 @@ impl Playfield {
         self.cursor.root
     }
 
-    /// lazer: OsuResumeOverlay.cs OsuResumeOverlay.PopIn / PopOut
+    /// The `OsuPlayfield` node: the playfield-coordinate parent lazer's `PlayfieldAdjustmentContainer` children sit in (the replay analysis overlay).
+    pub fn playfield_node(&self) -> NodeId {
+        self.stage.playfield
+    }
+
+    /// lazer: OsuResumeOverlay.cs OsuResumeOverlay.PopIn / PopOut: the gameplay cursor node's alpha.
     pub fn set_cursor_visible(&self, tree: &mut Tree, visible: bool) {
         tree.set_alpha(self.cursor.cursor, if visible { 1.0 } else { 0.0 });
+    }
+
+    /// lazer: DrawableOsuRuleset.cs `cursorHideEnabled.BindValueChanged(enabled => Playfield.Cursor.FadeTo(enabled ? 0 : 1), true)`:
+    /// the whole `OsuCursorContainer` (cursor, trail and ripples) fades.
+    pub fn set_cursor_faded(&self, tree: &mut Tree, faded: bool) {
+        tree.set_alpha(self.cursor.root, if faded { 0.0 } else { 1.0 });
     }
 
     /// The gameplay cursor's scale, `OsuCursor.CalculateCursorScale`: see [`Playfield::cursor_scale_for`].

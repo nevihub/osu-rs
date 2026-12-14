@@ -43,6 +43,8 @@ pub struct Replay {
     /// predates the mark, which each player keeps judging the way it always did.
     source: Option<osu_judge::InputSource>,
     inputs: Vec<ReplayFrame>,
+    /// The file's own frames as recorded (`Score.Replay.Frames` in lazer), for the replay analysis overlay.
+    raw_frames: Vec<ReplayFrame>,
     /// The times of the file's own frames (`StepFrame` seeks between them).
     frame_times: Vec<f64>,
     next: usize,
@@ -67,12 +69,17 @@ impl Replay {
         };
         // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
         let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - o.time_preempt.max(2000.0));
-        Replay { recording: None, source, inputs: osu_judge::replay_inputs_at(frames, &passes), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
+        Replay { recording: None, source, inputs: osu_judge::replay_inputs_at(frames, &passes), raw_frames: frames.to_vec(), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
     }
 
     /// The input source a marked recording carries, if it does (see the field).
     pub fn source(&self) -> Option<osu_judge::InputSource> {
         self.source
+    }
+
+    /// The replay's own frames as recorded (for lazers `ReplayAnalysisOverlay`, which reads `Score.Replay.Frames`).
+    pub(crate) fn analysis_frames(&self) -> &[ReplayFrame] {
+        &self.raw_frames
     }
 
     /// One host frame of a live play at reference time `t`: `pass` is called for each update pass lazer's frame

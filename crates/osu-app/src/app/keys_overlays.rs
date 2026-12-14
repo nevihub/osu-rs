@@ -509,6 +509,19 @@ impl App {
                 ReplayOverlayEvent::TogglePause => self.toggle_pause(),
                 // `UserPlaybackRate`: the practice speed path
                 ReplayOverlayEvent::Rate(r) => self.set_rate(r),
+                // `ReplayAnalysisSettings`: persist the five Replay* values (lazer binds them to the ruleset config)
+                ReplayOverlayEvent::AnalysisChanged => {
+                    if let Some(m) = self.replay_menus.as_ref() {
+                        let (click, frame, path, hide, len) = m.analysis_values();
+                        crate::settings::update(|s| {
+                            s.replay_click_markers = click;
+                            s.replay_frame_markers = frame;
+                            s.replay_cursor_path = path;
+                            s.replay_hide_cursor = hide;
+                            s.replay_display_length = len as i32;
+                        });
+                    }
+                }
             }
         }
     }

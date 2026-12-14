@@ -18,7 +18,7 @@
 
 use crate::hover::LastHoverPlayback;
 use crate::player_loader::events::Outbox;
-use crate::player_loader::settings::SettingsGroup;
+use crate::player_loader::settings::{CheckItem, SettingsGroup, SliderItem};
 use crate::player_loader::widgets::{Env, Flag, IconButton, LoaderGlyphs, Num, PURPLE};
 use crate::song_select::ui::*;
 use crate::text::{add_osu_text_flow, osu_text_flow_add_text};
@@ -66,6 +66,8 @@ pub enum ReplayOverlayEvent {
     TogglePause,
     /// `UserPlaybackRate` was set by the slider (the host applies it to the clock).
     Rate(f64),
+    /// One of `ReplayAnalysisSettings`' bindables changed (the host persists them; the analysis overlay reads its own copies).
+    AnalysisChanged,
 }
 
 /// `ReplayPlayer.SeekInDirection`: the clamped target.
@@ -170,6 +172,16 @@ impl ReplayGlyphs {
 }
 
 type Events = Rc<RefCell<Vec<ReplayOverlayEvent>>>;
+
+/// The analysis bindables' values as one comparable key (`ReplayOverlay::update` reports a change once).
+#[derive(Clone, Copy, PartialEq)]
+struct AnalysisKey {
+    click: bool,
+    frame: bool,
+    path: bool,
+    hide: bool,
+    length_bits: u64,
+}
 
 /// What the message says (`ReplayPlayer.load`).
 #[derive(Clone, Debug, PartialEq)]
@@ -315,6 +327,34 @@ impl PlaybackSettings {
     }
 }
 
+/// lazer: osu.Game.Rulesets.Osu/UI/ReplayAnalysisSettings.cs ReplayAnalysisSettings (a `PlayerSettingsGroup`):
+/// the four check boxes and the display-length slider, in declaration order, bound to `OsuRulesetSetting.Replay*`.
+pub struct ReplayAnalysisSettings {
+    pub group: SettingsGroup,
+    /// The `Replay*` bindables (`ShowClickMarkers`, `ShowAimMarkers`, `ShowCursorPath`, `HideSkinCursor`, `DisplayLength`).
+    pub bind: crate::replay_analysis::AnalysisBindables,
+    checks: Vec<CheckItem>,
+    slider: SliderItem,
+}
+
+impl ReplayAnalysisSettings {
+    fn new(tree: &mut Tree, input: &mut InputManager, env: &Env, parent: NodeId) -> ReplayAnalysisSettings {
+        let bind = crate::replay_analysis::AnalysisBindables::new();
+        // PlayerSettingsOverlayStrings.AnalysisSettingsTitle
+        let group = SettingsGroup::new(tree, input, env, parent, "ReplayAnalysisSettings", "Analysis Settings");
+        let checks = vec![
+            // PlayerSettingsOverlayStrings.ShowClickMarkers / ShowFrameMarkers / ShowCursorPath / HideGameplayCursor
+            CheckItem::new(tree, input, env, group.content, "Show click markers", bind.click_markers.clone()),
+            CheckItem::new(tree, input, env, group.content, "Show frame markers", bind.frame_markers.clone()),
+            CheckItem::new(tree, input, env, group.content, "Show cursor path", bind.cursor_path.clone()),
+            CheckItem::new(tree, input, env, group.content, "Hide gameplay cursor", bind.hide_cursor.clone()),
+        ];
+        // PlayerSettingsOverlayStrings.DisplayLength (200..2000, default 800, precision 200: the bindable's own range)
+        let slider = SliderItem::new(tree, input, env, group.content, "PlayerSliderBar", "SliderBar", "Display length", bind.display_length.clone(), 0.0);
+        ReplayAnalysisSettings { group, bind, checks, slider }
+    }
+}
+
 fn fmt_seconds(s: f64) -> String {
     // `{0}` of a double: shortest round-trip form
     format!("{s}")
@@ -325,6 +365,8 @@ pub struct ReplaySettingsOverlay {
     pub root: NodeId,
     button: IconButton,
     pub playback: PlaybackSettings,
+    /// `ReplayAnalysisSettings` (added by `DrawableOsuRuleset.load` when the play is a replay).
+    pub analysis: ReplayAnalysisSettings,
     expanded: bool,
     last_mouse: Option<Vec2>,
     loaded: bool,
@@ -359,12 +401,13 @@ impl ReplaySettingsOverlay {
         tree.set_spacing(content, v2(0.0, 20.0));
         tree.set_margin(content, MarginPadding::all(PADDING));
         let playback = PlaybackSettings::new(tree, input, env, glyphs, content);
+        let analysis = ReplayAnalysisSettings::new(tree, input, env, content);
         // the cog: `Origin = TopRight, Anchor = TopLeft, Margin = 5`
         let button = IconButton::new(tree, input, env, root, glyphs.cog.clone());
         tree.set_anchor(button.root, Anchor::TOP_LEFT);
         tree.set_origin(button.root, Anchor::TOP_RIGHT);
         tree.set_margin(button.root, MarginPadding::all(5.0));
-        ReplaySettingsOverlay { root, button, playback, expanded: false, last_mouse: None, loaded: false }
+        ReplaySettingsOverlay { root, button, playback, analysis, expanded: false, last_mouse: None, loaded: false }
     }
 
     /// The cog button's node.
@@ -429,6 +472,13 @@ impl ReplaySettingsOverlay {
         for s in &pb.sliders {
             s.update(tree, now);
         }
+        let dragged_analysis = input.dragged().is_some_and(|d| tree.is_rooted_at(d, self.analysis.group.root));
+        self.analysis.group.load_complete(tree, now, mouse, dragged_analysis);
+        self.analysis.group.update(tree, now, mouse, dragged_analysis);
+        for c in &self.analysis.checks {
+            c.update(tree, now);
+        }
+        self.analysis.slider.update(tree, now);
     }
 }
 
@@ -444,6 +494,7 @@ pub struct ReplayOverlay {
     events: Events,
     circulars: Circulars,
     last_rate: Cell<f64>,
+    last_analysis: Cell<Option<AnalysisKey>>,
 }
 
 impl ReplayOverlay {
@@ -474,7 +525,30 @@ impl ReplayOverlay {
             events: Rc::default(),
             circulars,
             last_rate: Cell::new(1.0),
+            last_analysis: Cell::new(None),
         }
+    }
+
+    /// The analysis bindables' values (`ReplayAnalysisSettings`), for the host to persist after [`ReplayOverlayEvent::AnalysisChanged`].
+    pub fn analysis_values(&self) -> (bool, bool, bool, bool, f64) {
+        let an = &self.settings.analysis.bind;
+        (an.click_markers.get(), an.frame_markers.get(), an.cursor_path.get(), an.hide_cursor.get(), an.display_length.get())
+    }
+
+    /// Writes the analysis bindables without an event (the host's saved `Replay*` settings, as `config.BindWith` loads them).
+    pub fn sync_analysis(&self, click_markers: bool, frame_markers: bool, cursor_path: bool, hide_cursor: bool, display_length: f64) {
+        let an = &self.settings.analysis.bind;
+        an.click_markers.set_silent(click_markers);
+        an.frame_markers.set_silent(frame_markers);
+        an.cursor_path.set_silent(cursor_path);
+        an.hide_cursor.set_silent(hide_cursor);
+        an.display_length.set_silent(display_length);
+        self.last_analysis.set(Some(self.analysis_values_key()));
+    }
+
+    fn analysis_values_key(&self) -> AnalysisKey {
+        let (a, b, c, d, len) = self.analysis_values();
+        AnalysisKey { click: a, frame: b, path: c, hide: d, length_bits: len.to_bits() }
     }
 
     /// `GlobalAction.ToggleReplaySettings` (Ctrl+H).
@@ -540,6 +614,12 @@ impl ReplayOverlay {
             self.last_rate.set(rate);
             ev.borrow_mut().push(ReplayOverlayEvent::Rate(rate));
         }
+        // an analysis bindable moved: report it once (the host persists the five values)
+        let key = self.analysis_values_key();
+        let prev = self.last_analysis.replace(Some(key));
+        if prev.is_some() && prev != Some(key) {
+            ev.borrow_mut().push(ReplayOverlayEvent::AnalysisChanged);
+        }
     }
 
     /// `UpdateAfterChildren`: the sliders' nubs, the multiplier text (`{0:0.00}x`), the circular containers.
@@ -548,6 +628,7 @@ impl ReplayOverlay {
         for s in &pb.sliders {
             s.update_after_children(tree);
         }
+        self.settings.analysis.slider.update_after_children(tree);
         let v = pb.rate.get();
         if pb.shown_rate.replace(Some(v.to_bits())) != Some(v.to_bits()) {
             tree.set_text(pb.multiplier, &format!("{v:.2}x"));

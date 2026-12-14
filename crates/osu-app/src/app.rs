@@ -1723,6 +1723,10 @@ impl App {
         field.set_sample_lengths(self.sounds.as_ref().map(|s| Arc::new(s.sample_lengths(&self.audio, &self.pf.map))));
         field.set_mods(self.pf.map.mods.hidden, self.args.extras);
         field.begin_play();
+        // lazer: DrawableOsuRuleset.load adds the replay analysis overlay when the play is a ReplayPlayer
+        if let Some(r) = self.replay.as_ref() {
+            field.set_replay_frames(r.analysis_frames().to_vec());
+        }
         r.prewarm_ui_images(field.prewarm_images());
         kit.field_uploaded = field.prewarm_images().len();
         self.lazer_field = Some(field);
