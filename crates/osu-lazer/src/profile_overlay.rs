@@ -20,9 +20,7 @@
 //! The rank pill is the results screen's `DrawableRank` (the class `RankBadge` wraps) and the mod icons are
 //! `results::widgets::mod_icon`, reused not copied. Dates are `song_select::humanize::humanize` (`DrawableDate`).
 //!
-//! shortcut: the waves are not drawn (only the fades, the edge-effect shadow and the content slide of
-//! `WaveOverlayContainer.PopIn/PopOut` / `FullscreenOverlay.PopIn/PopOut` are modelled); the line graphs have no hover ball or
-//! tooltip (`UserGraph.UserLineGraph`); a score row shows "-" for pp whenever pp is missing or the play failed, where lazer
+//! shortcut: a score row shows "-" for pp whenever pp is missing or the play failed, where lazer
 //! distinguishes ranked/loved/processing from `SoloScoreInfo` fields this port's input does not carry; the header's expandable
 //! form is the scrolling header of `SectionsContainer` (header slides off, tabs stick) without its centre-tracking calculator.
 //! Left out entirely (online-only or no local data): avatar, cover, flags, supporter and group badges, previous usernames, the
@@ -32,7 +30,7 @@
 //! The section and subsection titles other than "Best performance" and "Play history" are the English web texts as remembered
 //! (LEAD: `osu.Game.Resources.Localisation.Web` is not in the source tree).
 
-use crate::colour::OsuColour;
+use crate::colour::{from_hex, OsuColour};
 use crate::hud::util::{col, format_accuracy, osu_text, round_half_even, thousands};
 use crate::results::accuracy::{DrawableRank, Fixups};
 use crate::results::data::ScoreRank;
@@ -44,8 +42,11 @@ use crate::song_select::theme::OverlayColourProvider;
 use crate::song_select::ui::{fill_box, named};
 use osu_ui::grid::Dimension;
 use osu_ui::*;
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 
 /// lazer: `UserProfileOverlay` is a `FullscreenOverlay<ProfileHeader>` on `OverlayColourScheme.Pink` (hue 333).
@@ -65,6 +66,15 @@ const SHADOW_OPACITY: f32 = 0.2;
 /// lazer: `LineGraph`'s reveal (`ResizeWidthTo(1, 1500, OutQuint)`) and `UserGraph.FADE_DURATION` 150 for show/hide
 const GRAPH_REVEAL_MS: f64 = 1500.0;
 const GRAPH_FADE_MS: f64 = 150.0;
+/// lazer: `LineGraph`'s `path.PathRadius = 1` (`SmoothPath`)
+const PATH_RADIUS: f32 = 1.0;
+/// lazer: `UserLineGraph.UpdateBallPosition`'s move duration (`const int duration = 200`, `Easing.OutQuint`)
+const BALL_MOVE_MS: f64 = 200.0;
+/// lazer: `UserLineGraph`'s `movingBall` size (`new Vector2(20)`) and border (`BorderThickness = 4`)
+const BALL_SIZE: f32 = 20.0;
+const BALL_BORDER: f32 = 4.0;
+/// lazer: `UserGraphTooltip.PopIn` / `PopOut` fades (200, `Easing.OutQuint`)
+const TOOLTIP_FADE_MS: f64 = 200.0;
 /// lazer: `ProfileLineChart`'s height
 pub const CHART_HEIGHT: f32 = 250.0;
 /// lazer: `MainDetails`' rank graph container height (the pp graph's)
@@ -213,12 +223,61 @@ pub fn line_graph_vertices(values: &[f32], width: f32, height: f32) -> Vec<Vec2>
         .collect()
 }
 
-/// lazer: `UserGraph.calculateIndex`: the hovered point for a mouse x inside the graph.
+/// lazer: `UserGraph.UserLineGraph.calculateIndex`: the hovered point for a mouse x inside the graph.
+/// `Math.Round` defaults to ties-to-even, so `.5` goes to the even neighbour.
 pub fn graph_index_at(mouse_x: f32, width: f32, count: usize) -> usize {
     if width <= 0.0 || count == 0 {
         return 0;
     }
-    ((mouse_x / width * (count as f32 - 1.0)).round()).clamp(0.0, (count - 1) as f32) as usize
+    ((mouse_x / width * (count as f32 - 1.0)).round_ties_even()).clamp(0.0, (count - 1) as f32) as usize
+}
+
+/// lazer: `UserGraph.UserLineGraph.calculateBallPosition(index)`: `(index / (count - 1), GetYPosition(values[index]))`,
+/// both fractions of the graph's size (0 at the left/top). Needs at least two values.
+pub fn calculate_ball_position(index: usize, values: &[f32]) -> Vec2 {
+    debug_assert!(values.len() > 1 && index < values.len());
+    let min = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    v2(index as f32 / (values.len() as f32 - 1.0), line_graph_y(values[index], min, max))
+}
+
+/// lazer: `UserGraph.UserGraphTooltipContent` (`Name`, `Count`, `Time`): what the hover tooltip shows for one point.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UserGraphTooltipContent {
+    pub name: String,
+    pub count: String,
+    pub time: String,
+}
+
+const MONTHS_FULL: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+];
+/// lazer: a date's `ToLocalisableString("MMMM yyyy")` (full month name and year).
+pub fn month_full_label(year: i32, month: u32) -> String {
+    let name = MONTHS_FULL.get(month.wrapping_sub(1) as usize).copied().unwrap_or("?");
+    format!("{name} {year}")
+}
+
+/// The `(year, month)` of a timestamp in UTC (`civil_from_days` over whole days since the epoch).
+fn year_month_of_ms(ms: i64) -> (i32, u32) {
+    let (y, m, _) = crate::song_select::humanize::civil_from_days(ms.div_euclid(86_400_000));
+    (y as i32, m as u32)
+}
+
+/// The pp graph's tooltip for one point: this port's pp-over-time series has no lazer counterpart class, so it takes
+/// `UserHistoryGraph.GetTooltipContent`'s shape with the pp value `MainDetails` formats (`"#,##0"`) and the month of the
+/// point's end time (`"MMMM yyyy"`); the label is the unit, as lazers counter name stands beside its count.
+/// LEAD: the exact label wording (lazer's `UsersStrings` are not in the source tree).
+pub fn pp_tooltip_content(pp: f64, end_ms: i64) -> UserGraphTooltipContent {
+    let (y, m) = year_month_of_ms(end_ms);
+    UserGraphTooltipContent { name: "pp".into(), count: format_pp_number(pp), time: month_full_label(y, m) }
+}
+
+/// lazer: `UserHistoryGraph.GetTooltipContent(date, playCount)`: the counter name beside the count (`"N0"`), the month
+/// below (`"MMMM yyyy"`). LEAD: the counter name (lazer's `ShowExtraHistoricalMonthlyPlaycountsCountLabel` text is not
+/// in the source tree; "plays" is the word the count counts).
+pub fn history_tooltip_content(year: i32, month: u32, play_count: u32) -> UserGraphTooltipContent {
+    UserGraphTooltipContent { name: "plays".into(), count: thousands(play_count as i64), time: month_full_label(year, month) }
 }
 
 /// lazer: `ProfileLineChart.getTickInterval(range, maxTicksCount)`: 1, 2 or 5 times a power of ten, closest to an even split.
@@ -297,119 +356,341 @@ struct Shared {
     active_tab: Cell<usize>,
 }
 
-/// One `UserGraph`-modelled line graph: the masked container the line sits in, its vertices recomputed when the size changes.
-/// shortcut: the line is boxes between the vertices plus a dot at each vertex, where lazers `LineGraph` is a `SmoothPath` of
-/// radius 1 (osu-ui's `Path` goes through the slider-body mesh, which does not draw a 1px polyline here); upgrade when a graph
-/// needs the smooth joins.
+/// The hover state `UserGraph` keeps between its handlers, the tooltip provider and the ball: the point under the mouse
+/// (`hoveredIndex`, -1 for none), the last mouse x in graph space (`lastHoverPosition`), the values and their tooltip
+/// contents, and the content object the provider hands out (the same `Rc` until the hovered point changes, as lazer
+/// compares tooltip contents by reference).
+#[derive(Default)]
+struct GraphHover {
+    hovered: Cell<i32>,
+    last_local_x: Cell<f32>,
+    values: RefCell<Vec<f32>>,
+    points: RefCell<Vec<UserGraphTooltipContent>>,
+    current: RefCell<Option<Rc<UserGraphTooltipContent>>>,
+}
+
+impl GraphHover {
+    /// `graph.OnBallMove += i => hoveredIndex = i` plus `TooltipContent`'s lookup for that point.
+    fn set_hovered(&self, index: usize) {
+        if self.hovered.get() == index as i32 {
+            return;
+        }
+        self.hovered.set(index as i32);
+        let content = self.points.borrow().get(index).cloned();
+        *self.current.borrow_mut() = content.map(Rc::new);
+    }
+
+    /// For tests: the hovered point, if any.
+    fn hovered_index(&self) -> Option<usize> {
+        (self.hovered.get() >= 0).then(|| self.hovered.get() as usize)
+    }
+
+    fn tooltip_content(&self) -> Option<UserGraphTooltipContent> {
+        self.current.borrow().as_deref().cloned()
+    }
+}
+
+/// Mesh ids for the graphs' `Path` nodes: the renderer keeps the first points it was given for an id, so every layout of
+/// every graph needs a fresh one (the pattern `replay_analysis`'s cursor path uses for its changing vertices).
+static PATH_MESH_ID: AtomicU64 = AtomicU64::new(1);
+
+/// One `UserGraph`-modelled line graph: lazers `LineGraph` (a masked `SmoothPath` of radius 1 in yellow, revealing by
+/// width) plus `UserLineGraph`'s bar and ball. The path's vertices are recomputed when the size changes.
 struct Graph {
     /// the graph area (its size drives the vertices); the masking reveal container sits in it
     area: NodeId,
     /// `LineGraph.maskingContainer`: masked, coloured, revealing layer
     mask: NodeId,
+    /// `LineGraph.path`: the `SmoothPath` the line is drawn through
+    path: NodeId,
+    /// `UserLineGraph.bar`
+    bar: NodeId,
+    /// `UserLineGraph.movingBall`
+    ball: NodeId,
     /// lazers placeholder text (faded in while there is no graph)
     placeholder: NodeId,
-    values: Vec<f32>,
+    hover: Rc<GraphHover>,
     last_size: (f32, f32),
     verts: Vec<Vec2>,
-    segments: Vec<NodeId>,
-    dots: Vec<NodeId>,
 }
 
 impl Graph {
-    fn new(tree: &mut Tree, parent: NodeId, p: OverlayColourProvider) -> Graph {
+    fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, p: OverlayColourProvider) -> Graph {
+        let yellow = OsuColour::new().yellow;
         let area = tree.add(parent, Kind::Container);
         tree.set_type_name(area, "LineGraph");
         tree.set_relative_size_axes(area, Axes::BOTH);
         tree.set_width(area, 1.0);
         tree.set_height(area, 1.0);
+        tree.set_input(area, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
+        // `LineGraph.maskingContainer` (Masking, RelativeSizeAxes Both, Colour = LineColour = Yellow) holding the path
         let mask = tree.add(area, Kind::Container);
         tree.set_type_name(mask, "Container");
         tree.set_relative_size_axes(mask, Axes::BOTH);
         tree.set_width(mask, 1.0);
         tree.set_height(mask, 1.0);
         tree.set_masking(mask, true);
+        tree.set_colour(mask, col(yellow));
+        // `path = new SmoothPath { AutoSizeAxes = None, RelativeSizeAxes = Both, PathRadius = 1 }`: in this tree the
+        // node's position and size are the vertices' bounds (see `layout`), as `replay_analysis`'s cursor path does,
+        // because emit places a vertex at `node position + (vertex - vertexBounds.TopLeft)`.
+        let path = tree.add(mask, Kind::Path);
+        tree.set_type_name(path, "SmoothPath");
+        tree.set_path_radius(path, PATH_RADIUS);
+        tree.set_colour(path, col(yellow));
+        // `UserLineGraph.bar`: the vertical bar with the ball, outside the masking container, hidden until hovered
+        let bar = tree.add(area, Kind::Container);
+        tree.set_type_name(bar, "Bar");
+        tree.set_anchor(bar, Anchor::TOP_LEFT);
+        tree.set_origin(bar, Anchor::TOP_CENTRE);
+        tree.set_relative_size_axes(bar, Axes::Y);
+        tree.set_height(bar, 1.0);
+        tree.set_auto_size_axes(bar, Axes::X);
+        tree.set_relative_position_axes(bar, Axes::BOTH);
+        tree.set_alpha(bar, 0.0);
+        let line = tree.add(bar, Kind::Box);
+        tree.set_anchor(line, Anchor::CENTRE);
+        tree.set_origin(line, Anchor::CENTRE);
+        tree.set_relative_size_axes(line, Axes::Y);
+        tree.set_height(line, 1.0);
+        tree.set_width(line, 2.0);
+        tree.set_colour(line, col(yellow));
+        let ball = tree.add(bar, Kind::Container);
+        tree.set_type_name(ball, "CircularContainer");
+        tree.set_anchor(ball, Anchor::TOP_CENTRE);
+        tree.set_origin(ball, Anchor::CENTRE);
+        tree.set_size(ball, v2(BALL_SIZE, BALL_SIZE));
+        tree.set_masking(ball, true);
+        tree.set_corner_radius(ball, BALL_SIZE / 2.0);
+        tree.set_border_thickness(ball, BALL_BORDER);
+        tree.set_border_colour(ball, ColourInfo::from_color4(yellow));
+        tree.set_relative_position_axes(ball, Axes::Y);
+        // `movingBall.BorderColour = line.Colour = colours.Yellow`; `ballBg.Colour = colourProvider.Background5`
+        let ball_bg = fill_box(tree, ball);
+        tree.set_colour(ball_bg, col(p.background5()));
         let placeholder = osu_text(tree, parent, "", font(12.0, FontWeight::Regular, false));
         tree.set_anchor(placeholder, Anchor::CENTRE);
         tree.set_origin(placeholder, Anchor::CENTRE);
         tree.set_colour(placeholder, col(p.content1()));
         tree.set_alpha(placeholder, 1.0);
-        Graph { area, mask, placeholder, values: Vec::new(), last_size: (0.0, 0.0), verts: Vec::new(), segments: Vec::new(), dots: Vec::new() }
+        let hover = Rc::new(GraphHover::default());
+        // `UserGraph.GetCustomTooltip() => new UserGraphTooltip()`
+        {
+            let state = hover.clone();
+            let create: CreateTooltip = Rc::new(|tree, parent| Box::new(UserGraphTooltip::build(tree, parent)) as Box<dyn Tooltip>);
+            tree.set_tooltip(
+                area,
+                Some(TooltipProvider::new(move || {
+                    state.current.borrow().clone().map(|c| TooltipContent::Custom {
+                        kind: "UserGraphTooltip",
+                        data: c as Rc<dyn Any>,
+                        create: create.clone(),
+                    })
+                })),
+            );
+        }
+        // `UserGraph.OnHover` / `OnMouseMove` / `OnHoverLost`
+        {
+            let state = hover.clone();
+            input.set_handler(
+                area,
+                Box::new(move |tree, _ctx, ev| match &ev.kind {
+                    EventKind::Hover => {
+                        let has_graph = state.values.borrow().len() > 1;
+                        if has_graph {
+                            update_ball_position(tree, &state, bar, ball, area, ev.mouse_position);
+                            // `ShowBar`: `bar.FadeIn(FADE_DURATION)`
+                            tree.apply_op(bar, Op::FadeIn { duration: GRAPH_FADE_MS, easing: Easing::Out });
+                        }
+                        has_graph
+                    }
+                    EventKind::MouseMove { .. } => {
+                        if state.values.borrow().len() > 1 {
+                            update_ball_position(tree, &state, bar, ball, area, ev.mouse_position);
+                        }
+                        false
+                    }
+                    EventKind::HoverLost => {
+                        // `HideBar`: `bar.FadeOut(FADE_DURATION)`
+                        tree.apply_op(bar, Op::FadeOut { duration: GRAPH_FADE_MS, easing: Easing::Out });
+                        false
+                    }
+                    _ => false,
+                }),
+            );
+        }
+        Graph { area, mask, path, bar, ball, placeholder, hover, last_size: (0.0, 0.0), verts: Vec::new() }
     }
 
-    /// `UserGraph.redrawGraph`: a graph needs more than one point; the reveal runs when the values change.
-    fn set_values(&mut self, tree: &mut Tree, values: Vec<f32>) {
-        self.values = values;
+    /// `UserGraph.redrawGraph`: the hover resets; a graph needs more than one point; the reveal runs when the values change.
+    fn set_values(&mut self, tree: &mut Tree, values: Vec<f32>, points: Vec<UserGraphTooltipContent>) {
+        let has_graph = values.len() > 1;
+        self.hover.hovered.set(-1);
+        *self.hover.current.borrow_mut() = None;
+        *self.hover.values.borrow_mut() = values;
+        *self.hover.points.borrow_mut() = points;
         self.last_size = (0.0, 0.0);
         self.verts.clear();
-        for n in self.segments.drain(..) {
-            tree.remove(n);
-        }
-        for n in self.dots.drain(..) {
-            tree.remove(n);
-        }
-        if self.values.len() > 1 {
+        if has_graph {
             // FadeIn, not set_alpha: a FadeOut from the empty state may still be running and would overwrite the set
             tree.apply_op(self.mask, Op::FadeIn { duration: GRAPH_FADE_MS, easing: Easing::Out });
             tree.set_width(self.mask, 0.0);
             tree.apply_op(self.mask, Op::ResizeWidthTo { width: 1.0, duration: GRAPH_REVEAL_MS, easing: Easing::OutQuint });
             tree.apply_op(self.placeholder, Op::FadeOut { duration: GRAPH_FADE_MS, easing: Easing::Out });
+            // `if (IsHovered) graph.UpdateBallPosition(lastHoverPosition)`
+            if tree.node(self.area).input.is_hovered {
+                let local_x = self.hover.last_local_x.get();
+                update_ball_at_local_x(tree, &self.hover, self.bar, self.ball, local_x);
+            }
         } else {
             tree.apply_op(self.mask, Op::FadeOut { duration: GRAPH_FADE_MS, easing: Easing::Out });
             tree.apply_op(self.placeholder, Op::FadeIn { duration: GRAPH_FADE_MS, easing: Easing::Out });
         }
     }
 
-    /// `LineGraph.Update` / `applyPath` at the area's current size, drawn as segments between the vertices and a dot at each.
+    /// `LineGraph.Update` / `applyPath` at the area's current size: the `SmoothPath` vertices, drawn by osu-ui's
+    /// slider-mesh path route as `replay_analysis`'s cursor path draws (`set_path_render` with a fresh mesh id, the node
+    /// at the vertices' bounds minimum so emit's `vertex - bounds.TopLeft` lands back on the graph's own coordinates).
+    /// A radius-1 path through this route needs both the `full` polyline (emit draws nothing without it) and its own mesh
+    /// id per layout (a shared id would reuse the first graph's points).
     fn layout(&mut self, tree: &mut Tree) {
         let ds = tree.draw_size(self.area);
         if ds.x <= 2.0 || ds.y <= 2.0 || (ds.x, ds.y) == self.last_size {
             return;
         }
         self.last_size = (ds.x, ds.y);
-        let verts = line_graph_vertices(&self.values, ds.x, ds.y);
+        let verts = line_graph_vertices(&self.hover.values.borrow(), ds.x, ds.y);
         self.verts.clone_from(&verts);
-        for n in self.segments.drain(..) {
-            tree.remove(n);
-        }
-        for n in self.dots.drain(..) {
-            tree.remove(n);
-        }
-        if verts.is_empty() {
-            return;
-        }
-        let yellow = OsuColour::new().yellow;
-        for pair in verts.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            let mid = (a + b) / 2.0;
-            let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
-            let seg = tree.add(self.mask, Kind::Box);
-            tree.set_type_name(seg, "LineSegment");
-            // absolute vertex coordinates: anchor at the mask's top-left, pivot (rotation) at the box's centre
-            tree.set_anchor(seg, Anchor::TOP_LEFT);
-            tree.set_origin(seg, Anchor::CENTRE);
-            tree.set_position(seg, mid);
-            tree.set_size(seg, v2(len + 2.0, 2.0));
-            tree.set_rotation(seg, (b.y - a.y).atan2(b.x - a.x).to_degrees());
-            tree.set_colour(seg, col(yellow));
-            self.segments.push(seg);
-        }
-        for v in &verts {
-            let dot = tree.add(self.mask, Kind::Container);
-            tree.set_type_name(dot, "LineDot");
-            tree.set_size(dot, v2(5.0, 5.0));
-            tree.set_anchor(dot, Anchor::TOP_LEFT);
-            tree.set_origin(dot, Anchor::CENTRE);
-            tree.set_position(dot, *v);
-            tree.set_masking(dot, true);
-            tree.set_corner_radius(dot, 2.5);
-            let bg = fill_box(tree, dot);
-            tree.set_colour(bg, col(yellow));
-            self.dots.push(dot);
+        tree.set_path_vertices(self.path, &verts);
+        let mesh_id = PATH_MESH_ID.fetch_add(1, Ordering::Relaxed);
+        tree.set_path_render(self.path, Arc::from(verts.as_slice()), mesh_id);
+        match tree.path(self.path) {
+            Some(state) => {
+                let b = state.vertex_bounds();
+                tree.set_position(self.path, v2(b.x, b.y));
+                tree.set_size(self.path, v2(b.w, b.h));
+            }
+            None => {
+                tree.set_position(self.path, Vec2::ZERO);
+                tree.set_size(self.path, Vec2::ZERO);
+            }
         }
     }
 
     fn vertices(&self) -> Vec<Vec2> {
         self.verts.clone()
+    }
+}
+
+/// `UserLineGraph.UpdateBallPosition(mouseXPosition)`: snap the bar and ball to the nearest point (200 ms, `OutQuint`).
+fn update_ball_position(tree: &mut Tree, hover: &GraphHover, bar: NodeId, ball: NodeId, area: NodeId, mouse_screen: Vec2) {
+    let local_x = tree.to_local_space(area, mouse_screen).x;
+    let width = tree.draw_size(area).x;
+    update_ball_at_local_x_width(tree, hover, bar, ball, local_x, width);
+}
+
+/// As [`update_ball_position`] for a mouse x already in graph space and a known width.
+fn update_ball_at_local_x_width(tree: &mut Tree, hover: &GraphHover, bar: NodeId, ball: NodeId, local_x: f32, width: f32) {
+    let (index, pos) = {
+        let values = hover.values.borrow();
+        if values.len() < 2 {
+            return;
+        }
+        let index = graph_index_at(local_x, width, values.len());
+        (index, calculate_ball_position(index, &values))
+    };
+    hover.last_local_x.set(local_x);
+    tree.apply_op(bar, Op::MoveToX { x: pos.x, duration: BALL_MOVE_MS, easing: Easing::OutQuint });
+    tree.apply_op(ball, Op::MoveToY { y: pos.y, duration: BALL_MOVE_MS, easing: Easing::OutQuint });
+    hover.set_hovered(index);
+}
+
+fn update_ball_at_local_x(tree: &mut Tree, hover: &GraphHover, bar: NodeId, ball: NodeId, local_x: f32) {
+    // the width route needs the area, which this redraw-path does not pass; recover it from the bar's parent
+    let area = tree.node(bar).parent.expect("the bar sits in the graph area");
+    let width = tree.draw_size(area).x;
+    update_ball_at_local_x_width(tree, hover, bar, ball, local_x, width);
+}
+
+/// lazer: `UserGraph.UserGraphTooltip`: the dark rounded box with the bold label and regular counter on one row and
+/// the time under them, fading in and out over 200 ms (`OutQuint`) and following the pointer (`Move`: instant once,
+/// then a 200 ms `MoveTo`).
+pub struct UserGraphTooltip {
+    root: NodeId,
+    label: NodeId,
+    counter: NodeId,
+    bottom_text: NodeId,
+    visible: bool,
+    instant_move: bool,
+}
+
+impl UserGraphTooltip {
+    fn build(tree: &mut Tree, parent: NodeId) -> UserGraphTooltip {
+        let root = named(tree, parent, "UserGraphTooltip");
+        tree.set_auto_size_axes(root, Axes::BOTH);
+        tree.set_masking(root, true);
+        tree.set_corner_radius(root, 10.0);
+        tree.set_alpha(root, 0.0);
+        let background = fill_box(tree, root);
+        // `background.Colour = colours.Gray1` (lazers `OsuColour.Gray1` is `#111`)
+        tree.set_colour(background, col(from_hex("111")));
+        let flow = tree.add(root, Kind::FillFlow);
+        tree.set_auto_size_axes(flow, Axes::BOTH);
+        tree.set_direction(flow, FillDirection::Vertical);
+        tree.set_padding(flow, pad(10.0, 10.0, 10.0, 10.0));
+        let row = tree.add(flow, Kind::FillFlow);
+        tree.set_auto_size_axes(row, Axes::BOTH);
+        tree.set_direction(row, FillDirection::Horizontal);
+        tree.set_spacing(row, v2(3.0, 0.0));
+        let label = osu_text(tree, row, "", font(12.0, FontWeight::Bold, false));
+        let counter = osu_text(tree, row, "", font(12.0, FontWeight::Regular, false));
+        tree.set_anchor(counter, Anchor::BOTTOM_LEFT);
+        tree.set_origin(counter, Anchor::BOTTOM_LEFT);
+        let bottom_text = osu_text(tree, flow, "", font(12.0, FontWeight::Regular, false));
+        UserGraphTooltip { root, label, counter, bottom_text, visible: false, instant_move: true }
+    }
+}
+
+impl Tooltip for UserGraphTooltip {
+    fn node(&self) -> NodeId {
+        self.root
+    }
+
+    /// lazer: `UserGraphTooltip.SetContent`: a null content changes nothing.
+    fn set_content(&mut self, tree: &mut Tree, content: &Rc<dyn Any>) {
+        let Some(content) = content.downcast_ref::<UserGraphTooltipContent>() else { return };
+        tree.set_text(self.label, &content.name);
+        tree.set_text(self.counter, &content.count);
+        tree.set_text(self.bottom_text, &content.time);
+    }
+
+    /// `PopIn`: `instantMove |= !IsPresent`, then `FadeIn(200, Easing.OutQuint)`
+    fn show(&mut self, tree: &mut Tree) {
+        if self.visible {
+            return;
+        }
+        self.visible = true;
+        self.instant_move |= !tree.node(self.root).is_present();
+        tree.apply_op(self.root, Op::FadeIn { duration: TOOLTIP_FADE_MS, easing: Easing::OutQuint });
+    }
+
+    /// `PopOut`: `FadeOut(200, Easing.OutQuint)`
+    fn hide(&mut self, tree: &mut Tree) {
+        if !self.visible {
+            return;
+        }
+        self.visible = false;
+        tree.apply_op(self.root, Op::FadeOut { duration: TOOLTIP_FADE_MS, easing: Easing::OutQuint });
+    }
+
+    /// `Move(pos)`: instant the first time, then `MoveTo(pos, 200, Easing.OutQuint)`
+    fn move_to(&mut self, tree: &mut Tree, pos: Vec2, _elapsed: f64) {
+        if self.instant_move {
+            tree.set_position(self.root, pos);
+            self.instant_move = false;
+        } else {
+            tree.apply_op(self.root, Op::MoveTo { position: pos, duration: BALL_MOVE_MS, easing: Easing::OutQuint });
+        }
     }
 }
 
@@ -453,6 +734,10 @@ pub struct ProfileOverlay {
     /// the overlay root (`FullscreenOverlay`: 85% wide, centred, masked)
     pub root: NodeId,
     content: NodeId,
+    /// `WaveContainer.wavesContainer`: its height follows the content's slide (`UpdateAfterChildren`)
+    waves_container: NodeId,
+    /// `WaveContainer`'s four waves with their `FinalPosition`s
+    waves: Vec<(NodeId, f32)>,
     scroll: Scroll,
     shared: Rc<Shared>,
     p: OverlayColourProvider,
@@ -514,11 +799,43 @@ impl ProfileOverlay {
         tree.set_edge_effect(root, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 10.0, roundness: 0.0, offset: v2(0.0, 1.0), colour: Color4::new(0.0, 0.0, 0.0, 0.0), hollow: true });
         tree.set_alpha(root, 0.0);
         tree.set_input(root, InputProps { handle_positional_input: true, handle_non_positional_input: true, key_binding_handler: true, propagate_input: false, ..InputProps::DEFAULT });
-        // BackgroundColour => ColourProvider.Background5
-        let bg = fill_box(tree, root);
-        tree.set_colour(bg, col(p.background5()));
+        // `WaveOverlayContainer.Waves`: the `WaveContainer` (Masking, RelativeSizeAxes Both) between the overlay root
+        // and its content; the four waves sit in its masked top-anchored container, behind the content
+        let waves_root = named(tree, root, "WaveContainer");
+        tree.set_relative_size_axes(waves_root, Axes::BOTH);
+        tree.set_width(waves_root, 1.0);
+        tree.set_height(waves_root, 1.0);
+        tree.set_masking(waves_root, true);
+        let waves_container = tree.add(waves_root, Kind::Container);
+        tree.set_type_name(waves_container, "WavesContainer");
+        tree.set_anchor(waves_container, Anchor::TOP_CENTRE);
+        tree.set_origin(waves_container, Anchor::TOP_CENTRE);
+        tree.set_relative_size_axes(waves_container, Axes::X);
+        tree.set_width(waves_container, 1.0);
+        tree.set_masking(waves_container, true);
+        // `WaveContainer`'s waves (rotation, final Y, top-right anchored) with `FullscreenOverlay.UpdateColours`' shades
+        // and each `Wave`'s shadow edge effect (`Color4.Black.Opacity(50)`, radius 20)
+        let wave_specs: [(f32, f32, bool); 4] = [(13.0, -930.0, false), (-7.0, -560.0, true), (4.0, -390.0, false), (-2.0, -220.0, true)];
+        let wave_colours = [p.light4(), p.light3(), p.dark4(), p.dark3()];
+        let mut waves: Vec<(NodeId, f32)> = Vec::with_capacity(4);
+        for (i, &(rotation, final_y, top_right)) in wave_specs.iter().enumerate() {
+            let wave = tree.add(waves_container, Kind::Container);
+            tree.set_type_name(wave, "Wave");
+            tree.set_relative_size_axes(wave, Axes::X);
+            tree.set_width(wave, 1.5);
+            tree.set_masking(wave, true);
+            tree.set_edge_effect(wave, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 20.0, roundness: 0.0, offset: Vec2::ZERO, colour: crate::colour::opacity(Color4::BLACK, 50.0 / 255.0), hollow: false });
+            tree.set_rotation(wave, rotation);
+            if top_right {
+                tree.set_anchor(wave, Anchor::TOP_RIGHT);
+                tree.set_origin(wave, Anchor::TOP_RIGHT);
+            }
+            let wb = fill_box(tree, wave);
+            tree.set_colour(wb, col(wave_colours[i]));
+            waves.push((wave, final_y));
+        }
         // WaveContainer's content container: anchored bottom centre, slides up on PopIn
-        let content = tree.add(root, Kind::Container);
+        let content = tree.add(waves_root, Kind::Container);
         tree.set_relative_size_axes(content, Axes::BOTH);
         tree.set_width(content, 1.0);
         tree.set_height(content, 1.0);
@@ -526,8 +843,12 @@ impl ProfileOverlay {
         tree.set_anchor(content, Anchor::BOTTOM_CENTRE);
         tree.set_origin(content, Anchor::BOTTOM_CENTRE);
         tree.set_y(content, 2.0);
+        // BackgroundColour => ColourProvider.Background5 (the `background` box inside the content container)
+        let bg = fill_box(tree, content);
+        tree.set_colour(bg, col(p.background5()));
         {
             let sh = shared.clone();
+            let hide_waves = waves.clone();
             input.set_handler(
                 root,
                 Box::new(move |tree, _ctx, ev| match &ev.kind {
@@ -536,7 +857,7 @@ impl ProfileOverlay {
                     EventKind::KeyBindingPress { action, .. } if *action == crate::actions::GlobalAction::Back.id() => {
                         if sh.shown.get() {
                             sh.events.borrow_mut().push(ProfileEvent::Close);
-                            apply_hide(tree, root, content, &sh);
+                            apply_hide(tree, root, content, &hide_waves, &sh);
                         }
                         true
                     }
@@ -578,7 +899,7 @@ impl ProfileOverlay {
 
         // ---- the sections (ProfileSection each): Ranks, Historical, Recent ----
         let (ranks_root, best_flow, best_more, best_counter) = build_ranks_section(tree, input, &shared, page, p, &fixups);
-        let (history_root, chart_root, history_graph, tick_hosts) = build_history_section(tree, page, p);
+        let (history_root, chart_root, history_graph, tick_hosts) = build_history_section(tree, input, page, p);
         let (tick_row_labels, tick_row_lines, tick_column_labels, tick_column_lines) = tick_hosts;
         let (recent_root, recent_flow, recent_more, recent_counter) = build_recent_section(tree, input, &shared, page, p, &fixups);
 
@@ -625,7 +946,7 @@ impl ProfileOverlay {
         tree.set_type_name(pp_graph_host, "RankGraph");
         rel_x(tree, pp_graph_host);
         tree.set_height(pp_graph_host, PP_GRAPH_HEIGHT);
-        let pp_graph = Graph::new(tree, pp_graph_host, p);
+        let pp_graph = Graph::new(tree, input, pp_graph_host, p);
         // ProfileValueDisplay (Small): title over content, minimum width 60
         let pp_row = hflow_auto(tree, main_flow);
         let pp_display = vflow_auto(tree, pp_row);
@@ -736,13 +1057,14 @@ impl ProfileOverlay {
         tree.set_input(close_button, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
         {
             let sh = shared.clone();
+            let hide_waves = waves.clone();
             input.set_handler(
                 close_button,
                 Box::new(move |tree, _ctx, ev| match &ev.kind {
                     EventKind::Click { button: MouseButton::Left, .. } => {
                         if sh.shown.get() {
                             sh.events.borrow_mut().push(ProfileEvent::Close);
-                            apply_hide(tree, root, content, &sh);
+                            apply_hide(tree, root, content, &hide_waves, &sh);
                         }
                         true
                     }
@@ -766,6 +1088,8 @@ impl ProfileOverlay {
         let mut overlay = ProfileOverlay {
             root,
             content,
+            waves_container,
+            waves,
             scroll,
             shared,
             p,
@@ -830,11 +1154,16 @@ impl ProfileOverlay {
         tree.apply_op(self.root, Op::FadeIn { duration: crate::fast_mode::duration(POP_IN_MS), easing: Easing::OutQuint });
         tree.apply_op(self.root, Op::FadeEdgeEffectTo { alpha: SHADOW_OPACITY, duration: crate::fast_mode::duration(APPEAR_MS), easing: Easing::Out });
         tree.apply_op(self.content, Op::MoveToY { y: 0.0, duration: crate::fast_mode::duration(APPEAR_MS), easing: Easing::OutQuint });
+        // `WaveContainer.PopIn`: each wave sweeps up to its final position (`APPEAR_DURATION`, `OutSine`)
+        for &(wave, final_y) in &self.waves {
+            tree.apply_op(wave, Op::MoveToY { y: final_y, duration: crate::fast_mode::duration(APPEAR_MS), easing: Easing::OutSine });
+        }
     }
 
     /// `PopOut`: fades and slides away; lazers Back key and the close button come here through the handlers.
     pub fn hide(&mut self, tree: &mut Tree) {
-        apply_hide(tree, self.root, self.content, &self.shared);
+        let waves = self.waves.clone();
+        apply_hide(tree, self.root, self.content, &waves, &self.shared);
     }
 
     // ---- data ----
@@ -863,13 +1192,13 @@ impl ProfileOverlay {
             tree.set_text(self.ext_maps_played, "");
             tree.set_text(self.best_counter, "");
             tree.set_text(self.recent_counter, "");
-            self.pp_graph.set_values(tree, Vec::new());
-            self.history_graph.set_values(tree, Vec::new());
+            self.pp_graph.set_values(tree, Vec::new(), Vec::new());
+            self.history_graph.set_values(tree, Vec::new(), Vec::new());
             tree.set_alpha(self.best_more, 0.0);
             tree.set_alpha(self.recent_more, 0.0);
             tree.apply_op(self.loading, Op::FadeIn { duration: 200.0, easing: Easing::OutQuint });
         } else {
-            let (name, pp_text, acc_text, play_count, maps_played, best_len, recent_len, pp_values, plays) = {
+            let (name, pp_text, acc_text, play_count, maps_played, best_len, recent_len, pp_values, pp_points, plays) = {
                 let d = self.data.as_ref().expect("checked above");
                 (
                     d.name.clone(),
@@ -880,6 +1209,7 @@ impl ProfileOverlay {
                     d.best.len(),
                     d.recent.len(),
                     d.pp_over_time.iter().map(|&(_, v)| v as f32).collect::<Vec<f32>>(),
+                    d.pp_over_time.iter().map(|&(end_ms, v)| pp_tooltip_content(v, end_ms)).collect::<Vec<_>>(),
                     d.plays_per_month.clone(),
                 )
             };
@@ -890,7 +1220,7 @@ impl ProfileOverlay {
             tree.set_text(self.ext_maps_played, &maps_played);
             tree.set_text(self.best_counter, &thousands(best_len as i64));
             tree.set_text(self.recent_counter, &thousands(recent_len as i64));
-            self.pp_graph.set_values(tree, pp_values);
+            self.pp_graph.set_values(tree, pp_values, pp_points);
             self.build_history_ticks(tree, &plays);
             self.best_visible = INITIAL_ITEMS.min(best_len);
             self.recent_visible = INITIAL_ITEMS.min(recent_len);
@@ -932,6 +1262,16 @@ impl ProfileOverlay {
         self.close_button
     }
 
+    /// `WaveContainer.wavesContainer`.
+    pub fn waves_container_node(&self) -> NodeId {
+        self.waves_container
+    }
+
+    /// `WaveContainer`'s four waves with their final Y positions, in lazer's order.
+    pub fn wave_nodes(&self) -> &[(NodeId, f32)] {
+        &self.waves
+    }
+
     /// The pp graph's current path vertices (lazers `LineGraph` positions at the graph's current size).
     pub fn pp_graph_vertices(&self, _tree: &Tree) -> Vec<Vec2> {
         self.pp_graph.vertices()
@@ -940,6 +1280,51 @@ impl ProfileOverlay {
     /// The play-history graph's current path vertices.
     pub fn history_graph_vertices(&self, _tree: &Tree) -> Vec<Vec2> {
         self.history_graph.vertices()
+    }
+
+    /// The pp graph's area node (`LineGraph`: the hover and tooltip target).
+    pub fn pp_graph_area(&self) -> NodeId {
+        self.pp_graph.area
+    }
+
+    /// The play-history graph's area node.
+    pub fn history_graph_area(&self) -> NodeId {
+        self.history_graph.area
+    }
+
+    /// The pp graph's hover bar node.
+    pub fn pp_graph_bar_node(&self) -> NodeId {
+        self.pp_graph.bar
+    }
+
+    /// The play-history graph's hover bar node.
+    pub fn history_graph_bar_node(&self) -> NodeId {
+        self.history_graph.bar
+    }
+
+    /// The pp graph's hover ball node.
+    pub fn pp_graph_ball_node(&self) -> NodeId {
+        self.pp_graph.ball
+    }
+
+    /// The point the mouse hovers on the pp graph, if any (`UserGraph.hoveredIndex`).
+    pub fn pp_graph_hovered_index(&self) -> Option<usize> {
+        self.pp_graph.hover.hovered_index()
+    }
+
+    /// The point the mouse hovers on the play-history graph, if any.
+    pub fn history_graph_hovered_index(&self) -> Option<usize> {
+        self.history_graph.hover.hovered_index()
+    }
+
+    /// The tooltip content for the pp graph's hovered point, if any (`UserGraph.TooltipContent`).
+    pub fn pp_graph_tooltip_content(&self) -> Option<UserGraphTooltipContent> {
+        self.pp_graph.hover.tooltip_content()
+    }
+
+    /// The tooltip content for the play-history graph's hovered point, if any.
+    pub fn history_graph_tooltip_content(&self) -> Option<UserGraphTooltipContent> {
+        self.history_graph.hover.tooltip_content()
     }
 
     pub fn take_events(&mut self) -> Vec<ProfileEvent> {
@@ -985,11 +1370,25 @@ impl ProfileOverlay {
         }
         self.pp_graph.layout(tree);
         self.history_graph.layout(tree);
+        // `Wave.Update`: `Height = Parent.Parent.DrawSize.Y * 1.5` (the height cannot be relative: the waves
+        // container's height itself shrinks as the content moves up)
+        let root_h = tree.draw_size(self.root).y;
+        if root_h > 0.0 {
+            for &(wave, _) in &self.waves {
+                tree.set_height(wave, root_h * 1.5);
+            }
+        }
         self.fixups.update(tree);
     }
 
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) {
         self.scroll.update_after_children(tree, elapsed);
+        // `WaveContainer.UpdateAfterChildren`: the waves container only covers what the sliding content leaves exposed
+        let dh = tree.draw_size(self.root).y;
+        if dh > 0.0 {
+            let exposed = dh - (tree.draw_size(self.content).y - tree.node(self.content).position.y * dh);
+            tree.set_height(self.waves_container, exposed.max(0.0));
+        }
     }
 
     // ---- internals ----
@@ -1061,7 +1460,11 @@ impl ProfileOverlay {
     fn build_history_ticks(&mut self, tree: &mut Tree, plays: &[(i32, u32, u32)]) {
         // ChartProfileSubsection: hide the chart with at most one filled month
         let filled = fill_zero_months(plays);
-        self.history_graph.set_values(tree, filled.iter().map(|&(_, _, c)| c as f32).collect());
+        self.history_graph.set_values(
+            tree,
+            filled.iter().map(|&(_, _, c)| c as f32).collect(),
+            filled.iter().map(|&(y, m, c)| history_tooltip_content(y, m, c)).collect(),
+        );
         let show_chart = filled.len() > 1;
         tree.set_alpha(self.chart_root, if show_chart { 1.0 } else { 0.0 });
         tree.set_height(self.chart_root, if show_chart { CHART_HEIGHT } else { 0.0 });
@@ -1145,7 +1548,7 @@ fn set_propagate(tree: &mut Tree, root: NodeId, value: bool) {
 }
 
 /// `FullscreenOverlay.PopOut` + `WaveOverlayContainer.PopOut` + `WaveContainer.PopOut`.
-fn apply_hide(tree: &mut Tree, root: NodeId, content: NodeId, shared: &Shared) {
+fn apply_hide(tree: &mut Tree, root: NodeId, content: NodeId, waves: &[(NodeId, f32)], shared: &Shared) {
     if !shared.shown.get() {
         return;
     }
@@ -1154,6 +1557,11 @@ fn apply_hide(tree: &mut Tree, root: NodeId, content: NodeId, shared: &Shared) {
     tree.apply_op(root, Op::FadeOut { duration: crate::fast_mode::duration(DISAPPEAR_MS), easing: Easing::InQuint });
     tree.apply_op(root, Op::FadeEdgeEffectTo { alpha: 0.0, duration: crate::fast_mode::duration(DISAPPEAR_MS), easing: Easing::In });
     tree.apply_op(content, Op::MoveToY { y: 2.0, duration: crate::fast_mode::duration(DISAPPEAR_MS), easing: Easing::In });
+    // `Wave.PopOut`: each wave sweeps down to the WaveContainer's height (`DISAPPEAR_DURATION`, `InSine`)
+    let root_h = tree.draw_size(root).y;
+    for &(wave, _) in waves {
+        tree.apply_op(wave, Op::MoveToY { y: root_h, duration: crate::fast_mode::duration(DISAPPEAR_MS), easing: Easing::InSine });
+    }
 }
 
 /// `ProfileSectionTabItem.updateState` (without the hover colour, which the handlers apply).
@@ -1253,8 +1661,10 @@ fn show_more_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, s
     let pill = tree.add(button, Kind::Container);
     tree.set_type_name(pill, "CircularContainer");
     tree.set_auto_size_axes(pill, Axes::BOTH);
+    // lazer: CircularContainer rounds to half its smaller side. The pill is the 12 px text line plus 5 px above
+    // and below, 22 px tall, so the radius is 11; a larger one clips the text here, where lazer clamps it.
     tree.set_masking(pill, true);
-    tree.set_corner_radius(pill, 50.0);
+    tree.set_corner_radius(pill, 11.0);
     let bg = fill_box(tree, pill);
     tree.set_colour(bg, col(p.background2()));
     let text = osu_text(tree, pill, "SHOW MORE", font(12.0, FontWeight::SemiBold, false));
@@ -1304,7 +1714,7 @@ fn build_recent_section(tree: &mut Tree, input: &mut InputManager, shared: &Rc<S
     (root, rows, more, counter)
 }
 
-fn build_history_section(tree: &mut Tree, page: NodeId, p: OverlayColourProvider) -> (NodeId, NodeId, Graph, (NodeId, NodeId, NodeId, NodeId)) {
+fn build_history_section(tree: &mut Tree, input: &mut InputManager, page: NodeId, p: OverlayColourProvider) -> (NodeId, NodeId, Graph, (NodeId, NodeId, NodeId, NodeId)) {
     let (root, flow) = section_shell(tree, page, ProfileSectionKind::Historical.title(), p);
     let sub = vflow(tree, flow, "FillFlowContainer");
     // no counter (CounterVisibilityState.AlwaysHidden)
@@ -1341,7 +1751,7 @@ fn build_history_section(tree: &mut Tree, page: NodeId, p: OverlayColourProvider
     tree.set_relative_size_axes(column_lines, Axes::BOTH);
     tree.set_width(column_lines, 1.0);
     tree.set_height(column_lines, 1.0);
-    let graph = Graph::new(tree, graph_cell, p);
+    let graph = Graph::new(tree, input, graph_cell, p);
     let _empty = tree.add_grid_cell(grid, 1, 0, Kind::Container);
     let column_ticks = tree.add_grid_cell(grid, 1, 1, Kind::Container);
     tree.set_type_name(column_ticks, "ColumnTicks");
@@ -1555,6 +1965,28 @@ mod tests {
         assert_eq!(graph_index_at(49.0, 100.0, 3), 1);
         assert_eq!(graph_index_at(100.0, 100.0, 3), 2);
         assert_eq!(graph_index_at(999.0, 100.0, 3), 2);
+        // `Math.Round` ties to even: 0.5 -> 0, 1.5 -> 2
+        assert_eq!(graph_index_at(25.0, 100.0, 3), 0);
+        assert_eq!(graph_index_at(75.0, 100.0, 3), 2);
+        // `calculateBallPosition`: fractions of the graph size
+        assert_eq!(calculate_ball_position(0, &[10.0, 20.0, 30.0]), v2(0.0, 1.0));
+        assert_eq!(calculate_ball_position(1, &[10.0, 20.0, 30.0]), v2(0.5, 0.5));
+        assert_eq!(calculate_ball_position(2, &[10.0, 20.0, 30.0]), v2(1.0, 0.0));
+    }
+
+    #[test]
+    fn graph_tooltip_contents_match_the_format_strings() {
+        // pp: "pp" beside `#,##0`, the month (`MMMM yyyy`) of the point's end time (2023-11-14T22:13:20Z)
+        assert_eq!(
+            pp_tooltip_content(12345.6, 1_700_000_000_000),
+            UserGraphTooltipContent { name: "pp".into(), count: "12,346".into(), time: "November 2023".into() }
+        );
+        // history: the counter name beside `N0`, the month below
+        assert_eq!(
+            history_tooltip_content(2026, 3, 30),
+            UserGraphTooltipContent { name: "plays".into(), count: "30".into(), time: "March 2026".into() }
+        );
+        assert_eq!(history_tooltip_content(2026, 1, 1234).count, "1,234");
     }
 
     #[test]

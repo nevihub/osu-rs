@@ -58,6 +58,8 @@ struct Rig {
     tree: Tree,
     input: InputManager,
     overlay: ProfileOverlay,
+    /// lazers `OsuTooltipContainer` over the window, so the graphs' custom tooltips show as they would in the game
+    tooltips: osu_lazer::tooltip::OsuTooltipContainer,
     t: f64,
 }
 
@@ -75,7 +77,8 @@ fn rig(width: f32, height: f32, data: Option<ProfileData>) -> Option<Rig> {
     tree.set_size(r, v2(width, height));
     let mut overlay = ProfileOverlay::new(&mut tree, &mut input, r, ResultsTextures::default());
     overlay.set_data(&mut tree, &mut input, data);
-    let mut rig = Rig { tree, input, overlay, t: 0.0 };
+    let tooltips = osu_lazer::tooltip::OsuTooltipContainer::new(&mut tree, r, None);
+    let mut rig = Rig { tree, input, overlay, tooltips, t: 0.0 };
     rig.settle(300.0);
     Some(rig)
 }
@@ -85,6 +88,7 @@ impl Rig {
         self.t += 16.0;
         self.tree.set_clock_time(ClockId(0), self.t);
         self.input.update(&mut self.tree, self.t, inputs);
+        self.tooltips.update(&mut self.tree, &self.input, self.t);
         self.overlay.update(&mut self.tree, &mut self.input, self.t);
         self.tree.update();
         self.overlay.update_after_children(&mut self.tree, 16.0);
@@ -144,6 +148,45 @@ impl Rig {
     fn click_node(&mut self, n: NodeId) {
         let at = self.centre(n);
         self.click(at);
+    }
+
+    /// Moves the pointer to a screen point and lets the frame's hover land.
+    fn move_to(&mut self, at: Vec2) {
+        self.step(&[Input::MouseMove(at)]);
+    }
+
+    /// Every `UserGraphTooltip` node in the whole tree (the tooltip container builds it under its own root, over the overlay).
+    fn graph_tooltips(&self) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![self.tree.root()];
+        while let Some(n) = stack.pop() {
+            let nd = self.tree.node(n);
+            if nd.type_name == Some("UserGraphTooltip") {
+                out.push(n);
+            }
+            stack.extend(nd.children.iter().rev().copied());
+        }
+        out
+    }
+
+    /// The texts inside the (single) custom graph tooltip the tooltip container built, in tree order.
+    fn graph_tooltip_texts(&self) -> Vec<String> {
+        let tips = self.graph_tooltips();
+        assert_eq!(tips.len(), 1, "one UserGraphTooltip built: {tips:?}");
+        let mut out = Vec::new();
+        let mut stack = vec![tips[0]];
+        while let Some(n) = stack.pop() {
+            let nd = self.tree.node(n);
+            if let Some(t) = &nd.text {
+                out.push(t.text.clone());
+            }
+            stack.extend(nd.children.iter().rev().copied());
+        }
+        out
+    }
+
+    fn graph_tooltip_alpha(&self) -> f32 {
+        self.graph_tooltips().first().map_or(0.0, |&n| self.tree.node(n).alpha)
     }
 }
 
@@ -242,6 +285,23 @@ fn the_graphs_vertices_follow_the_hand_made_series() {
     assert_eq!(hist.len(), 4, "January..April with February filled in: {hist:?}");
     assert_eq!(hist[2].y, 0.0, "the fullest month at the top: {hist:?}");
     assert!(hist[1].y > hist[0].y && hist[1].y > hist[3].y && hist[1].y > hist[2].y, "the empty month at the bottom: {hist:?}");
+    // both graphs draw through a `SmoothPath` (lazers `LineGraph.path`) holding exactly those vertices, radius 1,
+    // with no box segments or dots left in the tree
+    assert!(r.nodes_by_type("LineSegment").is_empty() && r.nodes_by_type("LineDot").is_empty(), "no box line remains");
+    let smooths = r.nodes_by_type("SmoothPath");
+    assert_eq!(smooths.len(), 2, "one SmoothPath per graph: {smooths:?}");
+    for n in &smooths {
+        let st = r.tree.path(*n).expect("path state");
+        assert_eq!(st.path_radius, 1.0, "LineGraph PathRadius");
+        assert!(st.vertices.iter().zip(st.full.as_deref().expect("full polyline")).all(|(a, b)| a == b), "full == vertices");
+    }
+    let stored: Vec<Vec<Vec2>> = smooths.iter().map(|&n| r.tree.path(n).expect("path state").vertices.clone()).collect();
+    for want in [r.overlay.pp_graph_vertices(&r.tree), r.overlay.history_graph_vertices(&r.tree)] {
+        assert!(
+            stored.iter().any(|got| got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| (a.x - b.x).abs() < 0.05 && (a.y - b.y).abs() < 0.05)),
+            "a SmoothPath holds {want:?}: {stored:?}"
+        );
+    }
     // the row ticks run 0, then by lazers interval (range 30 over 6 ticks -> exact 6 -> multiplier 5 at base 1 -> every 5,
     // skipping those below the minimum 0): labels 0, 5, 10, 15, 20, 25, 30
     let texts = r.texts();
@@ -307,4 +367,154 @@ fn the_overlay_renders_at_1920x1080_and_is_not_blank() {
     // the overlay covers the middle 85% of the window; its panels, graphs and text are far from blank
     assert!(covered > 500_000, "covered pixels: {covered}");
     assert!(bright > 1_000, "bright (text/graph) pixels: {bright}");
+}
+
+#[test]
+fn hovering_a_graph_snaps_the_ball_to_the_nearest_point_and_shows_its_tooltip() {
+    let Some(mut r) = rig(1920.0, 1080.0, Some(sample_data())) else { return };
+    r.show();
+    r.settle(1600.0); // the reveal (1500 ms) is done
+    // the pp graph: 100, 500, 12,345.6 pp on 2023-11-12/13/14 -> "November 2023" for all three
+    let area = r.overlay.pp_graph_area();
+    let want_counts = ["100", "500", "12,346"];
+    for i in 0..3usize {
+        let q = r.tree.screen_space_draw_quad(area);
+        let w = q.br.x - q.tl.x;
+        let h = q.br.y - q.tl.y;
+        // the last point's exact right edge is outside the area's hit test, so aim 2 px inside it (still rounds to it)
+        let local_x = if i == 2 { w - 2.0 } else { w * i as f32 / 2.0 };
+        r.move_to(v2(q.tl.x + local_x, q.tl.y + h / 2.0));
+        r.settle(600.0);
+        assert_eq!(r.overlay.pp_graph_hovered_index(), Some(i), "hovered point {i}");
+        let want = UserGraphTooltipContent { name: "pp".into(), count: want_counts[i].into(), time: "November 2023".into() };
+        assert_eq!(r.overlay.pp_graph_tooltip_content(), Some(want.clone()), "tooltip content {i}");
+        // the ball (200 ms move, settled) sits on the vertex; lazer's ball y is the fraction of the full height, the
+        // vertex's is of height - 2 (the path radius), at most 2 px apart here
+        let verts = r.overlay.pp_graph_vertices(&r.tree);
+        let ball_at = r.centre(r.overlay.pp_graph_ball_node());
+        let want_at = v2(q.tl.x + verts[i].x, q.tl.y + verts[i].y);
+        assert!((ball_at.x - want_at.x).abs() < 4.0 && (ball_at.y - want_at.y).abs() < 4.0, "ball at {ball_at:?} for vertex {want_at:?} (point {i})");
+        let bar = r.overlay.pp_graph_bar_node();
+        assert!(r.tree.node(bar).alpha > 0.9, "bar shown: {}", r.tree.node(bar).alpha);
+        // the custom tooltip the container built shows that point's label, count and month
+        assert_eq!(r.tooltips.displayed(), Some(area), "tooltip displayed for point {i}");
+        assert!(r.graph_tooltip_alpha() > 0.9, "tooltip faded in: {}", r.graph_tooltip_alpha());
+        assert_eq!(r.graph_tooltip_texts(), vec![want.name.clone(), want.count.clone(), want.time.clone()], "tooltip texts {i}");
+    }
+    // leaving the graph hides the bar and the tooltip
+    r.move_to(v2(20.0, 20.0));
+    r.settle(600.0);
+    let bar = r.overlay.pp_graph_bar_node();
+    assert!(r.tree.node(bar).alpha < 0.1, "bar hidden after leaving: {}", r.tree.node(bar).alpha);
+    assert_eq!(r.tooltips.displayed(), None, "tooltip no longer displayed");
+    assert!(r.graph_tooltip_alpha() < 0.1, "tooltip faded out: {}", r.graph_tooltip_alpha());
+
+    // the play-history graph: scroll the Historical section in, hover its fullest month (March 2026, 30 plays; February filled)
+    let tabs = r.nodes_by_type("ProfileSectionTabItem");
+    r.click_node(tabs[1]);
+    r.settle(2500.0);
+    let harea = r.overlay.history_graph_area();
+    let q = r.tree.screen_space_draw_quad(harea);
+    let (w, h) = (q.br.x - q.tl.x, q.br.y - q.tl.y);
+    assert!(q.tl.y > 0.0 && q.tl.y < 1080.0 && w > 100.0, "history graph on screen at {q:?}");
+    r.move_to(v2(q.tl.x + w * 2.0 / 3.0, q.tl.y + h / 2.0));
+    r.settle(600.0);
+    assert_eq!(r.overlay.history_graph_hovered_index(), Some(2), "March is the third filled month");
+    let want = UserGraphTooltipContent { name: "plays".into(), count: "30".into(), time: "March 2026".into() };
+    assert_eq!(r.overlay.history_graph_tooltip_content(), Some(want.clone()));
+    assert_eq!(r.tooltips.displayed(), Some(harea));
+    assert_eq!(r.graph_tooltip_texts(), vec![want.name, want.count, want.time]);
+    let hbar = r.overlay.history_graph_bar_node();
+    assert!(r.tree.node(hbar).alpha > 0.9, "history bar shown: {}", r.tree.node(hbar).alpha);
+    r.move_to(v2(20.0, 20.0));
+    r.settle(600.0);
+    assert!(r.tree.node(hbar).alpha < 0.1, "history bar hidden after leaving: {}", r.tree.node(hbar).alpha);
+    assert!(r.graph_tooltip_alpha() < 0.1, "history tooltip faded out: {}", r.graph_tooltip_alpha());
+}
+
+#[test]
+fn the_waves_sweep_up_on_show_and_down_on_hide() {
+    let Some(mut r) = rig(1920.0, 1080.0, Some(sample_data())) else { return };
+    let waves = r.overlay.wave_nodes().to_vec();
+    assert_eq!(waves.len(), 4, "four waves");
+    let finals: Vec<f32> = waves.iter().map(|&(_, y)| y).collect();
+    assert_eq!(finals, vec![-930.0, -560.0, -390.0, -220.0], "WaveContainer FinalPositions");
+    let rotations: Vec<f32> = waves.iter().map(|&(n, _)| r.tree.node(n).rotation).collect();
+    assert_eq!(rotations, vec![13.0, -7.0, 4.0, -2.0], "wave rotations");
+    // hidden at build: every wave still at the top (Y 0), height 1.5x the window's (Wave.Update)
+    for &(n, _) in &waves {
+        assert_eq!(r.tree.node(n).position.y, 0.0, "wave starts at the top");
+    }
+    assert!((r.tree.draw_size(waves[0].0).y - 1620.0).abs() < 1.0, "wave height: {}", r.tree.draw_size(waves[0].0).y);
+    // PopIn: the waves sweep up to their finals over 800 ms (show() settles 900), and the waves container then covers
+    // nothing (the content is fully up: UpdateAfterChildren's height is 0)
+    r.show();
+    for &(n, final_y) in &waves {
+        let y = r.tree.node(n).position.y;
+        assert!((y - final_y).abs() < 0.5, "wave swept to {final_y}: at {y}");
+    }
+    let container_h = r.tree.draw_size(r.overlay.waves_container_node()).y;
+    assert!(container_h < 1.0, "waves container masked away at rest: {container_h}");
+    // PopOut: the waves sweep down to the overlay height over 500 ms
+    r.overlay.hide(&mut r.tree);
+    r.settle(1600.0);
+    // (within a frame of the bottom: the root's own 500 ms fade-out makes the subtree not present in this tree, which
+    // stops the waves' transforms on their last frame, 1054.7 — invisible either way, the overlay has faded out)
+    for &(n, _) in &waves {
+        let y = r.tree.node(n).position.y;
+        assert!((y - 1080.0).abs() < 40.0, "wave swept down to the bottom: at {y}");
+    }
+}
+
+#[test]
+fn the_pp_graph_line_is_drawn_between_its_vertices() {
+    use osu_render::{RenderConfig, Renderer, Scene};
+    let Some(mut r) = rig(1920.0, 1080.0, Some(sample_data())) else { return };
+    r.show();
+    r.settle(2000.0); // past the 1500 ms reveal, so the masked line is fully out
+    let _one_at_a_time = crate::pixel_lock();
+    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+    let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
+        skipped!("no usable GPU adapter");
+        return;
+    };
+    let mut scene = Scene::new();
+    let mut emitter = Emitter::new();
+    emitter.emit(&r.tree, &mut scene, EmitOptions::default());
+    renderer.render(&scene).expect("render");
+    let img = renderer.read_pixels().expect("pixels");
+    // keep the picture for looking at (the brief's `$CARGO_TARGET_DIR/pictures/`, a temp folder otherwise)
+    let dir = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("osu-rs-profile-graphs"));
+    std::fs::create_dir_all(dir.join("pictures")).expect("picture dir");
+    img.save(dir.join("pictures/profile-graphs.png")).expect("save picture");
+
+    let area = r.overlay.pp_graph_area();
+    let q = r.tree.screen_space_draw_quad(area);
+    let verts = r.overlay.pp_graph_vertices(&r.tree);
+    assert_eq!(verts.len(), 3, "pp vertices: {verts:?}");
+    // yellow like `OsuColour.Yellow` (ffcc22) blended over the header: red and green well above blue
+    let yellowish = |p: &[u8; 4]| u32::from(p[0]) > 90 && u32::from(p[1]) > 60 && u32::from(p[0]) > u32::from(p[2]) + 40 && u32::from(p[1]) > u32::from(p[2]) + 20;
+    let mut sampled = 0usize;
+    for pair in verts.windows(2) {
+        for t in [0.25f32, 0.5, 0.75] {
+            let local = pair[0] + (pair[1] - pair[0]) * t;
+            let (cx, cy) = ((q.tl.x + local.x).round() as i32, (q.tl.y + local.y).round() as i32);
+            let mut found: Option<[u8; 4]> = None;
+            for dy in -3..=3 {
+                for dx in -3..=3 {
+                    let (x, y) = (cx + dx, cy + dy);
+                    if x < 0 || y < 0 || x >= img.width() as i32 || y >= img.height() as i32 {
+                        continue;
+                    }
+                    let p = img.get_pixel(x as u32, y as u32).0;
+                    if yellowish(&p) {
+                        found = Some(p);
+                    }
+                }
+            }
+            assert!(found.is_some(), "line pixel between vertices at ({cx}, {cy}) (t={t}): neighbourhood best missing");
+            sampled += 1;
+        }
+    }
+    assert_eq!(sampled, 6, "three between-vertex samples per segment, both segments");
 }
