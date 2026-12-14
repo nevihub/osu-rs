@@ -167,6 +167,13 @@ pub struct CursorTrail {
     clock_now: f64,
     /// lazer: `time`: the clock in fade durations
     time: f32,
+    /// Total parts ever added (the ring slot of insertion `k` is `k % MAX_SPRITES`): the live parts are a suffix of the
+    /// insertions, so `build_quads` can visit only their ring slots (in index order, as before) instead of all 2048.
+    added: u64,
+    /// The `time` of the part added last, and whether the parts' times never went backwards in insertion order (the
+    /// suffix argument needs it; a backward-going trail clock turns it off for good and every part is visited).
+    last_part_time: Option<f32>,
+    times_monotonic: bool,
     last_position: Option<Vec2>,
     resampler: InputResampler,
     /// lazer: `NewPartScale` (`OsuCursor.CurrentExpandedScale`, set by `OsuCursorContainer.Update`)
@@ -196,6 +203,9 @@ impl CursorTrail {
             time_offset: None,
             clock_now: 0.0,
             time: 0.0,
+            added: 0,
+            last_part_time: None,
+            times_monotonic: true,
             last_position: None,
             resampler: InputResampler { last_relevant_position: None, last_actual_position: None, is_raw_input: false },
             new_part_scale: Vec2::ONE,
@@ -259,6 +269,11 @@ impl CursorTrail {
         let p = &mut self.parts[self.current_index];
         p.position = local;
         p.time = self.time + 1.0;
+        if !p.time.is_finite() || self.last_part_time.is_some_and(|last| p.time < last) {
+            self.times_monotonic = false;
+        }
+        self.last_part_time = Some(p.time);
+        self.added += 1;
         p.scale = self.new_part_scale;
         p.invalidation_id += 1;
         self.current_index = (self.current_index + 1) % MAX_SPRITES;
@@ -289,6 +304,10 @@ impl CursorTrail {
             if p.invalidation_id != -1 {
                 p.invalidation_id += 1;
             }
+        }
+        // every part shifted by the same amount, so the insertion order of the times stands
+        if let Some(last) = self.last_part_time {
+            self.last_part_time = Some(last - self.time);
         }
         self.time = 0.0;
         self.time_offset = Some(self.clock_now);
@@ -325,19 +344,45 @@ impl CursorTrail {
         if !self.enabled {
             return;
         }
-        for part in self.parts.iter() {
-            if part.invalidation_id == -1 {
-                continue;
+        // The parts that can be drawn are a suffix of the insertions (their times never went backwards, and a part is
+        // skipped when `time - part.time >= 1.0`): visit only their ring slots, in index order as the full scan did.
+        // The per-part checks below are unchanged, so a part the window lets through is judged exactly as before.
+        let mut ranges = [(0usize, MAX_SPRITES), (0usize, 0usize)];
+        if self.times_monotonic && time.is_finite() && self.added > 0 {
+            let first_kept = self.added.saturating_sub(MAX_SPRITES as u64);
+            // first insertion in [first_kept, added) whose part has not run out (the skip test above, negated)
+            let (mut lo, mut hi) = (first_kept, self.added);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if time - self.parts[(mid % MAX_SPRITES as u64) as usize].time < 1.0 {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
             }
-            if time - part.time >= 1.0 {
-                continue;
+            let len = (self.added - lo) as usize;
+            let start = (lo % MAX_SPRITES as u64) as usize;
+            ranges = if start + len <= MAX_SPRITES {
+                [(start, start + len), (0, 0)]
+            } else {
+                [(0, start + len - MAX_SPRITES), (start, MAX_SPRITES)]
+            };
+        }
+        for &(from, to) in &ranges {
+            for part in &self.parts[from..to] {
+                if part.invalidation_id == -1 {
+                    continue;
+                }
+                if time - part.time >= 1.0 {
+                    continue;
+                }
+                // sh_CursorTrail.vs: v_Colour = vec4(m_Colour.rgb, m_Colour.a * pow(clamp(m_Time - g_FadeClock, 0.0, 1.0), g_FadeExponent))
+                let fade = fade_pow((part.time - time).clamp(0.0, 1.0), exponent);
+                if fade <= 0.0 {
+                    continue;
+                }
+                run.parts.push(SpritePart { position: [part.position.x, part.position.y], scale: [part.scale.x, part.scale.y], fade });
             }
-            // sh_CursorTrail.vs: v_Colour = vec4(m_Colour.rgb, m_Colour.a * pow(clamp(m_Time - g_FadeClock, 0.0, 1.0), g_FadeExponent))
-            let fade = fade_pow((part.time - time).clamp(0.0, 1.0), exponent);
-            if fade <= 0.0 {
-                continue;
-            }
-            run.parts.push(SpritePart { position: [part.position.x, part.position.y], scale: [part.scale.x, part.scale.y], fade });
         }
     }
 

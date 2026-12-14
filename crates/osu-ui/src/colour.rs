@@ -40,14 +40,38 @@ fn to_linear(c: f32) -> f32 {
     if c == 1.0 {
         return 1.0;
     }
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(GAMMA) }
+    if c <= 0.04045 { c / 12.92 } else { pow_cached(&TO_LINEAR_CACHE, (c + 0.055) / 1.055, GAMMA) }
 }
 
 fn to_srgb(c: f32) -> f32 {
     if c == 1.0 {
         return 1.0;
     }
-    if c < 0.0031308 { 12.92 * c } else { 1.055 * c.powf(1.0 / GAMMA) - 0.055 }
+    if c < 0.0031308 { 12.92 * c } else { 1.055 * pow_cached(&TO_SRGB_CACHE, c, 1.0 / GAMMA) - 0.055 }
+}
+
+/// A memo of one component's sRGB <-> linear `powf`, keyed by its exact bit pattern, so a hit returns the
+/// very bits the `powf` computes. Skin colours are constants seen at every node of every frame; an
+/// interpolated component misses and overwrites its slot. One atomic word per entry (key in the high half,
+/// value in the low half) publishes a result with no lock; the all-ones word is empty.
+const POW_CACHE_EMPTY: u64 = u64::MAX;
+static TO_LINEAR_CACHE: [std::sync::atomic::AtomicU64; 512] = [const { std::sync::atomic::AtomicU64::new(POW_CACHE_EMPTY) }; 512];
+static TO_SRGB_CACHE: [std::sync::atomic::AtomicU64; 512] = [const { std::sync::atomic::AtomicU64::new(POW_CACHE_EMPTY) }; 512];
+
+fn pow_cached(cache: &[std::sync::atomic::AtomicU64; 512], c: f32, exponent: f32) -> f32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let key = c.to_bits();
+    if key == u32::MAX {
+        return c.powf(exponent);
+    }
+    let slot = &cache[(key.wrapping_mul(0x9E37_79B1) >> 23) as usize];
+    let packed = slot.load(Relaxed);
+    if (packed >> 32) as u32 == key {
+        return f32::from_bits(packed as u32);
+    }
+    let v = c.powf(exponent);
+    slot.store(((key as u64) << 32) | v.to_bits() as u64, Relaxed);
+    v
 }
 
 /// framework: osu.Framework/Graphics/Colour/SRGBColour.cs SRGBColour

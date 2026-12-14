@@ -228,9 +228,14 @@ impl Tracker {
     fn get_last_applied_index(&self, member: Option<Member>) -> usize {
         match member {
             None => {
+                // the minimum over the targeted members only: same result as scanning all
+                // MEMBER_COUNT slots, but a tracker targets one or two members, not twenty
                 let mut min = usize::MAX;
-                for m in 0..MEMBER_COUNT {
-                    if self.target_members & (1 << m) != 0 && self.last_applied[m] < min {
+                let mut bits = self.target_members;
+                while bits != 0 {
+                    let m = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    if self.last_applied[m] < min {
                         min = self.last_applied[m];
                     }
                 }
@@ -277,6 +282,10 @@ impl Tracker {
                     t.applied_to_end = false;
                 }
             }
+        }
+
+        if self.transforms.is_empty() {
+            return;
         }
 
         let mut i: isize = self.get_last_applied_index(None) as isize;
