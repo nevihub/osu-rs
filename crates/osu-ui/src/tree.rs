@@ -16,6 +16,8 @@ use crate::text::{BuilderMode, FontUsage, TextBuilder, TextBuilderOptions, TextS
 use crate::texture::Texture;
 use crate::transform::{Member, Seq, SeqEvent, Value};
 use osu_render::FontStore;
+#[path = "tree_load.rs"]
+mod load;
 
 /// A `HitTest::Custom` function.
 type HitFn = Box<dyn Fn(&Tree, NodeId, Vec2) -> bool>;
@@ -58,6 +60,9 @@ pub struct Tree {
     pub(crate) dirty_roots: Vec<NodeId>,
     /// Nodes whose `IsMaskedAway` went stale (`mask.rs`): where the masking pass starts.
     pub(crate) mask_roots: Vec<NodeId>,
+    /// `CompositeDrawable.ChildMaskingBounds` per node (`mask.rs`), kept out of the big `Node` so the
+    /// invalidation walks touch a dense parallel array instead.
+    pub(crate) mask_bounds: Vec<Option<RectF>>,
     pub(crate) mask_scratch: Vec<(u32, u32)>,
     /// The masking bounds of the root (`Game.ChildMaskingBounds`); `None`: the root's own screen-space bounds (`Parent == null`).
     pub(crate) screen_bounds: Option<RectF>,
@@ -119,6 +124,7 @@ impl Tree {
             recs: vec![crate::emit::Rec::None],
             dirty_roots: vec![NodeId(0)],
             mask_roots: vec![NodeId(0)],
+            mask_bounds: vec![None],
             mask_scratch: Vec::new(),
             screen_bounds: None,
             reference: false,
@@ -270,12 +276,14 @@ impl Tree {
             self.hot[i as usize] = hot;
             self.draw_cache[i as usize] = CachedDraw::INITIAL;
             self.recs[i as usize] = crate::emit::Rec::None;
+            self.mask_bounds[i as usize] = None;
             NodeId(i)
         } else {
             self.nodes.push(node);
             self.hot.push(hot);
             self.draw_cache.push(CachedDraw::INITIAL);
             self.recs.push(crate::emit::Rec::None);
+            self.mask_bounds.push(None);
             NodeId(self.nodes.len() as u32 - 1)
         }
     }
@@ -329,6 +337,8 @@ impl Tree {
         if !c.remove_completed_overridden {
             c.remove_completed_transforms = parent_rct;
         }
+        // the new parent's factor is what a relatively sized `child` (and its relative descendants) reads
+        self.clear_size_relative(child);
     }
 
     /// `CompositeDrawable.RemoveInternal`: removes `child` and everything under it.
@@ -419,6 +429,7 @@ impl Tree {
         self.hot[id.0 as usize] = h;
         self.draw_cache[id.0 as usize] = CachedDraw::INITIAL;
         self.recs[id.0 as usize] = crate::emit::Rec::None;
+        self.mask_bounds[id.0 as usize] = None;
         self.free.push(id.0);
     }
 
@@ -1537,7 +1548,7 @@ impl Tree {
     pub fn draw_size(&self, id: NodeId) -> Vec2 {
         if !self.reference {
             let dc = &self.draw_cache[id.0 as usize];
-            if dc.size_epoch == self.size_epoch {
+            if dc.size_valid {
                 return dc.draw_size;
             }
         }
@@ -1890,95 +1901,6 @@ impl Tree {
         self.load_subtree(id);
     }
 
-    /// framework: `Drawable.Load` of a subtree: the node and every child, whether alive or not (`CompositeDrawable.load` loads all
-    /// children aggressively), become `Ready`; each composite then decides which of its children are alive
-    /// (`LoadAsyncComplete` -> `CheckChildrenLife`), children before their parent. Nothing else about a node is touched: it is
-    /// `Loaded` (`LoadComplete`) only once an update frame reaches it.
-    pub(crate) fn load_subtree(&mut self, id: NodeId) {
-        if self.nodes[id.0 as usize].load_state != LoadState::NotLoaded {
-            return;
-        }
-        self.nodes[id.0 as usize].load_state = LoadState::Ready;
-        self.pending_loaded.push(id);
-        self.load_dirty = true;
-        let mut i = 0;
-        while i < self.nodes[id.0 as usize].children.len() {
-            let c = self.nodes[id.0 as usize].children[i];
-            self.load_subtree(c);
-            i += 1;
-        }
-        if self.nodes[id.0 as usize].kind.is_composite() {
-            let clock = self.clock_of(id);
-            self.update_children_life(id, clock);
-        }
-    }
-
-    /// Reference mode: the load of every node, depth first as before the work lists existed.
-    fn reference_load(&mut self, id: NodeId, inherited: ClockId) {
-        let clock = self.nodes[id.0 as usize].clock.unwrap_or(inherited);
-        self.load_node(id);
-        let mut i = 0;
-        while i < self.nodes[id.0 as usize].children.len() {
-            let c = self.nodes[id.0 as usize].children[i];
-            self.reference_load(c, clock);
-            i += 1;
-        }
-    }
-
-    /// Pause child updates between a host's layout passes. Already loaded children keep
-    /// their layout, and new ones stay Ready until the next pass after resuming.
-    pub fn defer_child_updates(&mut self, id: NodeId, defer: bool) {
-        self.n(id).defer_child_updates = defer;
-        self.load_dirty = true;
-    }
-
-    /// `Drawable.UpdateSubTree` -> `loadComplete`: a `Ready` node becomes `Loaded` when an update frame reaches it, which takes an alive
-    /// node (the root always) whose parent is `Loaded` and present (`CompositeDrawable.UpdateSubTree` goes on to the children only while
-    /// it is present). A node that is not alive, or that has a non-present ancestor, stays `Ready` (STRONG: read in `Drawable.UpdateSubTree`
-    /// and `CompositeDrawable.UpdateSubTree`; PROVEN for the shapes of the `load-state` fixtures).
-    fn settle_loaded(&mut self) {
-        if !self.load_dirty || self.pending_loaded.is_empty() {
-            self.load_dirty = false;
-            return;
-        }
-        self.load_dirty = false;
-        let mut i = 0;
-        while i < self.pending_loaded.len() {
-            let id = self.pending_loaded[i];
-            i += 1;
-            let n = &self.nodes[id.0 as usize];
-            if n.load_state != LoadState::Ready {
-                continue;
-            }
-            let reached = match n.parent {
-                None => id == NodeId(0),
-                Some(p) => n.is_alive && self.nodes[p.0 as usize].loaded() && !self.nodes[p.0 as usize].defer_child_updates && self.nodes[p.0 as usize].is_present(),
-            };
-            if reached {
-                self.make_loaded(id);
-            }
-        }
-        // anything still `Ready` is waiting for its ancestors
-        let nodes = &self.nodes;
-        self.pending_loaded.retain(|id| nodes[id.0 as usize].load_state == LoadState::Ready);
-    }
-
-    /// `loadComplete` of `id`, then of every alive child of it while it is present.
-    fn make_loaded(&mut self, id: NodeId) {
-        self.input_generation += 1;
-        self.nodes[id.0 as usize].load_state = LoadState::Loaded;
-        if self.nodes[id.0 as usize].defer_child_updates || !self.nodes[id.0 as usize].is_present() {
-            return;
-        }
-        let mut i = 0;
-        while i < self.nodes[id.0 as usize].alive.len() {
-            let c = self.nodes[id.0 as usize].alive[i];
-            i += 1;
-            if self.nodes[c.0 as usize].load_state == LoadState::Ready {
-                self.make_loaded(c);
-            }
-        }
-    }
 
     fn update_subtree(&mut self, id: NodeId, inherited: ClockId) {
         let clock = self.nodes[id.0 as usize].clock.unwrap_or(inherited);

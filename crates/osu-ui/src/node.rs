@@ -361,14 +361,13 @@ pub struct Node {
     pub proxied: bool,
     /// `Drawable.IsMaskedAway` as of the last masking pass (`mask.rs`). Only composites are tracked: nothing in the tree reads a leaf's.
     pub masked_away: bool,
-    /// `Drawable.maskingBacking.IsValid`
-    pub mask_valid: bool,
+    // `Drawable.maskingBacking.IsValid` (`mask_valid`) lives in `Tree::hot` and `CompositeDrawable.childMaskingBoundsBacking`
+    // (`child_mask_bounds`) in `Tree::mask_bounds` (see `cache.rs`/`mask.rs`): the invalidation walks touch those dense
+    // arrays instead of this big struct for every descendant.
     /// `Drawable.lastMaskingBounds`
     pub mask_last: Option<RectF>,
     /// The `ChildMaskingBounds` the composite children were last checked against (`mask_visit`).
     pub children_mask_last: Option<RectF>,
-    /// `CompositeDrawable.childMaskingBoundsBacking` (`None` = invalid)
-    pub child_mask_bounds: Option<RectF>,
     /// `!CompositeDrawable.childrenSizeDependencies.IsValid` of a composite without `AutoSizeAxes` (with them `autosize_dirty` says it).
     pub csd_invalid: bool,
     /// `protected override bool RequiresChildrenUpdate => true` (`DrawableHitObject`, `CompositeComponent`, ...).
@@ -585,10 +584,8 @@ impl Node {
             proxy_of: None,
             proxied: false,
             masked_away: false,
-            mask_valid: false,
             mask_last: None,
             children_mask_last: None,
-            child_mask_bounds: None,
             csd_invalid: false,
             always_update_children: false,
             never_masked_away: false,

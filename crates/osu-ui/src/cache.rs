@@ -47,6 +47,9 @@ pub(crate) const HF_PRESENT: u8 = 1;
 pub(crate) const HF_LEAF: u8 = 2;
 pub(crate) const HF_ALIVE: u8 = 4;
 pub(crate) const HF_OWN_BUSY: u8 = 8;
+/// `Drawable.maskingBacking.IsValid` (was `Node::mask_valid`): in the dense array so the invalidation
+/// walks (`inv_children`) do not touch the big `Node` of every descendant just to clear it.
+pub(crate) const HF_MASK_VALID: u8 = 16;
 
 pub(crate) const NO_PARENT: u32 = u32::MAX;
 
@@ -105,6 +108,12 @@ impl Hot {
     pub fn set_own_busy(&mut self, v: bool) {
         if v { self.flags |= HF_OWN_BUSY } else { self.flags &= !HF_OWN_BUSY }
     }
+    pub fn mask_valid(self) -> bool {
+        self.flags & HF_MASK_VALID != 0
+    }
+    pub fn set_mask_valid(&mut self, v: bool) {
+        if v { self.flags |= HF_MASK_VALID } else { self.flags &= !HF_MASK_VALID }
+    }
 }
 
 /// Cached `DrawInfo` and `DrawColourInfo` per node, kept out of `Node` and `Hot`.
@@ -112,10 +121,12 @@ impl Hot {
 pub(crate) struct CachedDraw {
     pub di: DrawInfo,
     pub ci: DrawColourInfo,
-    /// The node's `DrawSize` as computed by the last `compute`/`read_geometry`, valid while
-    /// `size_epoch` equals the tree's (every draw-size change bumps that epoch: `Tree::size_epoch`).
+    /// The node's `DrawSize` as computed by the last `compute`/`read_geometry`, valid while `size_valid`
+    /// (cleared by `inv_size` of the node or of an ancestor it is relatively sized against, by
+    /// `clear_drawn` on detach/death, and on `add_internal`; the global `Tree::size_epoch` is kept for
+    /// `Circulars`-style whole-tree checks, but one node's resize no longer invalidates every cache).
     pub draw_size: Vec2,
-    pub size_epoch: u64,
+    pub size_valid: bool,
     /// Alive and present, with every ancestor alive and present ("drawn"), as of the last
     /// `compute`/`read_geometry`. Cleared eagerly for a subtree when its presence or aliveness
     /// ends (`sync_present`, life checks, `unlink`), so a clean node (`inv == 0`) reads it in O(1).
@@ -123,7 +134,7 @@ pub(crate) struct CachedDraw {
 }
 
 impl CachedDraw {
-    pub const INITIAL: CachedDraw = CachedDraw { di: DrawInfo::IDENTITY, ci: DrawColourInfo::ROOT, draw_size: Vec2::ZERO, size_epoch: u64::MAX, drawn: false };
+    pub const INITIAL: CachedDraw = CachedDraw { di: DrawInfo::IDENTITY, ci: DrawColourInfo::ROOT, draw_size: Vec2::ZERO, size_valid: false, drawn: false };
 }
 
 impl Tree {
@@ -183,10 +194,11 @@ impl Tree {
             if h.inv & bit == 0 {
                 h.inv |= bit;
                 let leaf = h.leaf();
-                if bit == INV_DI {
-                    let n = &mut self.nodes[c.0 as usize];
-                    n.mask_valid = false;
-                    n.child_mask_bounds = None;
+                // A leaf's `mask_valid`/`child_mask_bounds` are never read (the masking pass tracks composites
+                // only, and nothing sets them on a leaf), so clearing them there is a no-op skipped here.
+                if bit == INV_DI && !leaf {
+                    h.set_mask_valid(false);
+                    self.mask_bounds[c.0 as usize] = None;
                 }
                 if !leaf {
                     self.inv_children(c, bit);
@@ -224,6 +236,7 @@ impl Tree {
     /// relatively sized node). Children see their parent's `ChildSize` change.
     pub(crate) fn inv_size(&mut self, id: NodeId) {
         self.size_epoch += 1;
+        self.draw_cache[id.0 as usize].size_valid = false;
         let kind = self.nodes[id.0 as usize].kind;
         if kind == Kind::FillFlow || kind == Kind::Grid {
             self.mark_layout(id);
@@ -253,6 +266,32 @@ impl Tree {
                 // the invalidation comes from the parent: a SpriteText lays its characters out again when it is next read (its
                 // own size write then tells the parent; nothing tells the parent before)
                 self.mark_text_from_parent(c);
+            }
+        }
+        // Relatively sized children that are not alive keep a cached `DrawSize` the walk above does not
+        // reach (their `inv_size` is only called for alive children); clear theirs (and their relative
+        // descendants') here, or a read of a dead node's size (the dump's) would return the stale value.
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].children.len() {
+            let c = self.nodes[id.0 as usize].children[i];
+            i += 1;
+            if self.nodes[c.0 as usize].relative_size_axes != Axes::NONE && !self.hot[c.0 as usize].alive() {
+                self.clear_size_relative(c);
+            }
+        }
+    }
+
+    /// Clears the cached `DrawSize` validity of `id` and of every descendant relatively sized against it
+    /// (through relative links only: a non-relatively sized node's draw size does not depend on its parent,
+    /// so nothing below it can have gone stale from above).
+    pub(crate) fn clear_size_relative(&mut self, id: NodeId) {
+        self.draw_cache[id.0 as usize].size_valid = false;
+        let mut i = 0;
+        while i < self.nodes[id.0 as usize].children.len() {
+            let c = self.nodes[id.0 as usize].children[i];
+            i += 1;
+            if self.nodes[c.0 as usize].relative_size_axes != Axes::NONE {
+                self.clear_size_relative(c);
             }
         }
     }
@@ -319,6 +358,9 @@ impl Tree {
     /// "drawn" while an ancestor is not present/alive any more).
     pub(crate) fn clear_drawn(&mut self, id: NodeId) {
         self.draw_cache[id.0 as usize].drawn = false;
+        // Detaching/dying changes the parent factor a relatively sized node's draw size reads: drop the
+        // cached size for the whole subtree (the next refresh or read recomputes it).
+        self.draw_cache[id.0 as usize].size_valid = false;
         let mut i = 0;
         while i < self.nodes[id.0 as usize].children.len() {
             let c = self.nodes[id.0 as usize].children[i];
@@ -484,7 +526,7 @@ impl Tree {
         {
             let dc = &mut self.draw_cache[id.0 as usize];
             dc.draw_size = draw_size;
-            dc.size_epoch = self.size_epoch;
+            dc.size_valid = true;
             dc.drawn = true;
         }
         // a gradient parent colour is interpolated over the child's quad, so it depends on the DrawInfo too
@@ -615,7 +657,7 @@ impl Tree {
             let ds = self.draw_size(id);
             let dc = &mut self.draw_cache[id.0 as usize];
             dc.draw_size = ds;
-            dc.size_epoch = self.size_epoch;
+            dc.size_valid = true;
             dc.drawn = drawn;
         }
         // the leaf record and the glyph quads (INV_GEO) are not part of what a dump reads, and are left to `refresh`

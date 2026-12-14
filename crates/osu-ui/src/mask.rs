@@ -97,10 +97,9 @@ impl Tree {
 
     /// `maskingBacking` and `childMaskingBoundsBacking` of `id` are stale (`Invalidation.DrawInfo | RequiredParentSizeToFit | Presence`).
     pub(crate) fn inv_mask(&mut self, id: NodeId) {
-        let n = &mut self.nodes[id.0 as usize];
-        n.child_mask_bounds = None;
-        if n.mask_valid {
-            n.mask_valid = false;
+        self.mask_bounds[id.0 as usize] = None;
+        if self.hot[id.0 as usize].mask_valid() {
+            self.hot[id.0 as usize].set_mask_valid(false);
             self.mask_roots.push(id);
         }
     }
@@ -108,9 +107,8 @@ impl Tree {
     /// `Invalidation.Presence`: as `inv_mask`, but queued even when the flag is already invalid. A node the pass skipped while it was not
     /// present stays invalid and was dropped from the queue; nothing else would visit it once it is present again.
     pub(crate) fn inv_mask_presence(&mut self, id: NodeId) {
-        let n = &mut self.nodes[id.0 as usize];
-        n.child_mask_bounds = None;
-        n.mask_valid = false;
+        self.mask_bounds[id.0 as usize] = None;
+        self.hot[id.0 as usize].set_mask_valid(false);
         self.mask_roots.push(id);
     }
 
@@ -121,9 +119,8 @@ impl Tree {
     }
 
     fn inv_mask_below(&mut self, id: NodeId) {
-        let n = &mut self.nodes[id.0 as usize];
-        n.child_mask_bounds = None;
-        n.mask_valid = false;
+        self.mask_bounds[id.0 as usize] = None;
+        self.hot[id.0 as usize].set_mask_valid(false);
         let mut i = 0;
         while i < self.nodes[id.0 as usize].alive.len() {
             let c = self.nodes[id.0 as usize].alive[i];
@@ -150,7 +147,7 @@ impl Tree {
 
     /// framework: CompositeDrawable.ChildMaskingBounds (cached until a `DrawInfo`, `RequiredParentSizeToFit` or `Presence` invalidation)
     fn child_masking_bounds(&mut self, id: NodeId) -> RectF {
-        if let Some(b) = self.nodes[id.0 as usize].child_mask_bounds {
+        if let Some(b) = self.mask_bounds[id.0 as usize] {
             return b;
         }
         let n = &self.nodes[id.0 as usize];
@@ -164,7 +161,7 @@ impl Tree {
         } else {
             self.compute_masking_bounds(id)
         };
-        self.nodes[id.0 as usize].child_mask_bounds = Some(bounds);
+        self.mask_bounds[id.0 as usize] = Some(bounds);
         bounds
     }
 
@@ -187,13 +184,12 @@ impl Tree {
             return;
         }
         let bounds = self.compute_masking_bounds(id);
-        let n = &self.nodes[id.0 as usize];
-        if !n.mask_valid || n.mask_last != Some(bounds) {
+        if !self.hot[id.0 as usize].mask_valid() || self.nodes[id.0 as usize].mask_last != Some(bounds) {
             let masked = self.compute_is_masked_away(id, bounds);
             let n = &mut self.nodes[id.0 as usize];
             n.mask_last = Some(bounds);
             n.masked_away = masked;
-            n.mask_valid = true;
+            self.hot[id.0 as usize].set_mask_valid(true);
         }
         let n = &self.nodes[id.0 as usize];
         if n.masked_away || n.alive.is_empty() || !self.requires_children_update(id) {
@@ -209,13 +205,12 @@ impl Tree {
         while i < self.nodes[id.0 as usize].alive.len() {
             let c = self.nodes[id.0 as usize].alive[i];
             i += 1;
-            let cn = &mut self.nodes[c.0 as usize];
-            if stale_children && cn.kind.is_composite() {
-                cn.mask_valid = false;
+            if stale_children && self.nodes[c.0 as usize].kind.is_composite() {
+                self.hot[c.0 as usize].set_mask_valid(false);
             }
             let cn = &self.nodes[c.0 as usize];
             // a child whose flag is still valid is unchanged: its bounds only change with a `DrawInfo` invalidation
-            if cn.kind.is_composite() && !cn.mask_valid && cn.proxy_of.is_none() {
+            if cn.kind.is_composite() && !self.hot[c.0 as usize].mask_valid() && cn.proxy_of.is_none() {
                 self.mask_visit(c);
             }
         }
@@ -269,8 +264,11 @@ impl Tree {
             self.mask_scratch = keyed;
         }
         for r in roots.drain(..) {
+            if self.hot[r.0 as usize].mask_valid() {
+                continue;
+            }
             let n = &self.nodes[r.0 as usize];
-            if n.mask_valid || !n.kind.is_composite() || n.proxy_of.is_some() || !self.mask_reachable(r) {
+            if !n.kind.is_composite() || n.proxy_of.is_some() || !self.mask_reachable(r) {
                 continue;
             }
             self.mask_visit(r);

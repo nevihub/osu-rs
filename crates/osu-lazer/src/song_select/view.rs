@@ -456,6 +456,9 @@ impl CarouselView {
         // `centre.y + inverse.r[2][1]` exactly, no matrix walk per panel.
         let scroll_inv = tree.draw_info(self.scroll).inverse;
         let scroll_identity = scroll_inv.r[0][0] == 1.0 && scroll_inv.r[0][1] == 0.0 && scroll_inv.r[1][0] == 0.0 && scroll_inv.r[1][1] == 1.0;
+        // `DampContinuously(..., 50, dt)`'s factor is the same for every panel this frame: hoisted out of the loop (the same
+        // `1 - 0.5.powf(dt / 50)` value `damp_continuously` computes per panel, then the same lerp).
+        let damp50 = 1.0 - 0.5f64.powf(dt / 50.0);
 
         for i in 0..self.live.len() {
             let Some(item_index) = self.live[i].item else { continue };
@@ -465,7 +468,8 @@ impl CarouselView {
             tree.change_child_depth(node, depth);
             if self.live[i].draw_y != item.y {
                 // Interpolation.DampContinuously(c.DrawYPosition, c.Item.CarouselYPosition, 50, Time.Elapsed)
-                self.live[i].draw_y = damp_continuously(self.live[i].draw_y, item.y, 50.0, dt);
+                let cur = self.live[i].draw_y;
+                self.live[i].draw_y = cur + (item.y - cur) * damp50;
             }
             // panel.X = GetPanelXOffset(panel). Only the centre's Y (in scroll space) is used:
             // for a plain panel quad that is the TL/BR corner Ys' mean through the cached
