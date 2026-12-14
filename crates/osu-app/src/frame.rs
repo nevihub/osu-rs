@@ -313,8 +313,8 @@ mod transition_tests {
         let hi = info(t);
         let input = InputFrame { cursor: [320.0, 100.0], mouse_seen: true, ..Default::default() };
         let mut trail = Trail::new();
-        trail.push(t - 25.0, [300.0, 100.0]);
-        trail.push(t, input.cursor);
+        trail.push(t - 25.0, [300.0, 100.0], 1.0);
+        trail.push(t, input.cursor, 1.0);
         let mut scene = Scene::new();
         let mut draw = |elapsed| {
             crate::drawlog::begin();
@@ -347,8 +347,8 @@ const LEGACY_ERROR_BAR_MS: f64 = 10_100.0;
 /// `lazer` is lazer's HUD when the play has one (its `update` ran for this frame): it is drawn after the playfield and the cursor
 /// and the legacy HUD's skin pieces are left out; the practice read-outs go on top either way.
 ///
-/// `field` is lazer's playfield when the play has one (its `update` ran for this frame): it draws the hit objects in place of the
-/// legacy painter, which keeps the follow points (under them) and the judgements (over them).
+/// `field` is lazer's playfield when the play has one (its `update` ran for this frame): it draws the hit objects, follow
+/// points, judgements and cursor in place of the legacy painter (which draws them only when there is no field).
 #[allow(clippy::too_many_arguments)]
 pub fn compose(scene: &mut Scene, pf: &mut Playfield, t: f64, input: &InputFrame, trail: &Trail, info: &HudInfo, ctx: &DrawCtx, lazer: Option<&mut LazerHud>, field: Option<&mut LazerField>) {
     compose_with_loader(scene, pf, t, input, trail, info, ctx, lazer, field, None, PlayerTransform::IDENTITY);
@@ -433,7 +433,10 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
     };
     if ctx.legacy.is_none() && !field_drawn {
         if input.mouse_seen {
-            trail.draw(scene, t, input.cursor);
+            // lazer: `OsuCursorContainer` fades the trail to 0 with `ShowCursorTrail` off.
+            if pf.show_cursor_trail {
+                trail.draw(scene, t, input.cursor);
+            }
             skin::cursor(scene, input.cursor);
         } else {
             // shortcut: auto cursor, with a trail sampled from its own past positions.
@@ -441,7 +444,9 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
             for k in 1..=TRAIL_POINTS {
                 let age = (TRAIL_POINTS - k) as f64 * TRAIL_STEP_MS;
                 let p = auto_cursor(pf, t - age);
-                skin::cursor_trail_segment(scene, prev, p, age);
+                if pf.show_cursor_trail {
+                    skin::cursor_trail_segment(scene, prev, p, age);
+                }
                 prev = p;
             }
             skin::cursor(scene, auto_cursor(pf, t));
@@ -466,7 +471,12 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
     });
     hud::draw(scene, info, &data, ctx.assets, ctx.legacy, lazer_drawn);
     pf.errors = errors;
-    if let Some(l) = ctx.legacy {
+    // With lazer's playfield drawn the cursor is its own (`LegacyCursor`, `LegacyCursorTrail` and particles in its
+    // tree, fed the same mouse and keys); the legacy painter's cursor here is for the plays it draws (Presentation=Stable,
+    // or the field unavailable). Drawing both put two cursors and two trails over each other for a file skin.
+    if !field_drawn
+        && let Some(l) = ctx.legacy
+    {
         let (in_break, kiai) = (break_time, pf.kiai_tracking(t, ctx));
         legacy_cursor(scene, l, pf, t, input, trail, info, (in_break, kiai), player);
     }
@@ -517,15 +527,15 @@ fn legacy_cursor(scene: &mut Scene, l: &Legacy, pf: &Playfield, t: f64, input: &
     scene.set_window_space(true);
     crate::drawlog::space(crate::drawlog::Space::Window);
     let pos = if input.mouse_seen {
-        l.cursor_trail(scene, size, tint, trail.points().map(|(pt, p)| (t - pt, draw_at(at(p)))));
+        l.cursor_trail(scene, size, tint, [t, pf.lead_in_ms().min(0.0)], trail.points().map(|(pt, p, sc)| (t - pt, draw_at(at(p)), sc)));
         input.cursor
     } else {
-        // shortcut: auto cursor, with a trail sampled from its own past positions.
+        // shortcut: auto cursor, with a trail sampled from its own past positions (no presses, so every stamp at scale 1).
         let pts = (0..TRAIL_POINTS).map(|k| {
             let age = k as f64 * TRAIL_STEP_MS;
-            (age, draw_at(at(auto_cursor(pf, t - age))))
+            (age, draw_at(at(auto_cursor(pf, t - age))), 1.0)
         });
-        l.cursor_trail(scene, size, tint, pts);
+        l.cursor_trail(scene, size, tint, [t, pf.lead_in_ms().min(0.0)], pts);
         auto_cursor(pf, t)
     };
     // lazer: LegacyCursorParticles: `star2` stars from the cursor in breaks and while a kiai slider or spinner is tracked.

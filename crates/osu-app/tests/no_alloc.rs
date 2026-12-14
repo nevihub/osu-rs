@@ -346,7 +346,7 @@ fn composing_a_play_frame_never_allocates() {
             for (n, (t, input)) in inputs.iter().enumerate() {
                 let t = (*t * end / 60_000.0).min(end + 500.0);
                 // The trail is fed outside the count: it has its own test.
-                trail.push(t, input.cursor);
+                trail.push(t, input.cursor, 1.0);
                 let info = HudInfo {
                     fail_ms: None,
                     time_ms: t,
@@ -586,7 +586,7 @@ fn gameplay_frame_settings_and_compose_never_allocate() {
         let mut heap = 0;
         for (n, (t, input)) in inputs.iter().enumerate() {
             let t = (*t * end / 60_000.0).min(end + 500.0);
-            trail.push(t, input.cursor);
+            trail.push(t, input.cursor, 1.0);
             if n == 10 {
                 retry_hold.press(t, osu_app::settings::hold_delay());
             } else if n == 12 {

@@ -800,6 +800,7 @@ pub struct LazerHud {
     last_pp_input: Option<(f64, osu_pp::Judged)>,
     /// The mods of the play that `Mods` does not hold (Traceable, Flashlight, No Fail, Sudden Death, Perfect): shown in the mod display, passed to pp.
     extras: ModExtras,
+    recording: Option<(String, bool)>,
     /// Reused each frame.
     judgements: Vec<HudJudgement>,
     /// Glyph UI images to upload into the renderer's atlas before the first frame of play.
@@ -826,7 +827,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), judgements: Vec::with_capacity(64), prewarm_images, hud_playing: false, hud_holding: false }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, judgements: Vec::with_capacity(64), prewarm_images, hud_playing: false, hud_holding: false }
     }
 
     /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
@@ -893,9 +894,9 @@ impl LazerHud {
         crate::overlay::set_classic_hud(skin == HudSkin::Legacy);
     }
 
-    /// The mods of the play about to start that `Mods` does not hold (call before the first `update` of the play).
-    pub fn set_extra_mods(&mut self, extras: ModExtras) {
+    pub(crate) fn set_play_source(&mut self, extras: ModExtras, replay: Option<&crate::offscreen::Replay>) {
         self.extras = extras;
+        self.recording = replay.and_then(|r| r.recording.as_ref()).map(|(name, _, auto)| (name.clone(), *auto));
     }
 
     /// Offscreen pictures: after each feed the HUD waits for the pp calculator, so the counter does not depend on thread timing.
@@ -943,6 +944,7 @@ impl LazerHud {
 
     /// The play is over: its HUD's nodes are freed.
     pub fn end_play(&mut self) {
+        self.recording = None;
         self.pp = None;
         self.last_pp_input = None;
         self.end_hud();
@@ -1104,9 +1106,9 @@ impl LazerHud {
     fn build(&mut self, v: &PlayView, epoch: u64) {
         let pf = v.pf;
         let objects: Vec<(f64, f64)> = pf.map.objects.iter().map(|o| (o.start_time, o.end_time)).collect();
-        let hud_mods = hud_mods(v.mods, &self.extras, v.auto);
+        let hud_mods = hud_mods(v.mods, &self.extras, self.recording.as_ref().map_or(v.auto, |r| r.1));
         let setup = HudSetup {
-            replay_loaded: v.auto,
+            replay_loaded: v.auto || self.recording.is_some(),
             key_overlay: crate::settings::key_overlay(),
             first_hit_time: pf.first_hit_ms(),
             last_hit_time: pf.end_ms(),
@@ -1115,7 +1117,7 @@ impl LazerHud {
             hud_mods,
             breaks: pf.map.breaks.iter().map(|b| (b.start_time, b.end_time)).collect(),
             hit_windows: pf.hit_windows().unwrap_or_else(|| osu_core::HitWindows::for_overall_difficulty(f64::from(pf.map.difficulty.od))),
-            username: if v.auto { "Autoplay".to_string() } else { GUEST.to_string() },
+            username: self.recording.as_ref().map_or(if v.auto { "Autoplay" } else { GUEST }, |r| &r.0).to_owned(),
         };
         let host = container(&mut self.tree, self.content, "Container");
         let layer = playfield_layer(pf, v.window);
@@ -1344,5 +1346,31 @@ mod tests {
         // A response for the new generation (1) is accepted.
         resp_tx.push((1, 42.0)).unwrap();
         assert_eq!(feed.sync_and_read(), Some(42.0));
+    }
+
+    #[test]
+    fn a_watched_replay_builds_a_replay_hud_with_its_players_name() {
+        let Some(assets) = crate::skin::asset_dir() else { return };
+        const CIRCLE: &[u8] = b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n[TimingPoints]\n0,500,4,1,0,100,1,0\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
+        let map = Arc::new(osu_core::load_playable(CIRCLE, &Mods::none()).unwrap());
+        let pf = Playfield::new(Arc::clone(&map));
+        let input = InputFrame::default();
+        let keys = crate::legacy::overlay::KeyOverlay::new();
+        let mut hud = LazerHud::from_parts(Parts::read(&assets).unwrap());
+        for (auto, replay_loaded, username, want_at) in [(false, true, "Player", false), (false, true, "Bot", true), (true, true, "Autoplay", true), (false, false, "Guest", false)] {
+
+            hud.begin_play(HudSkin::Argon);
+            if replay_loaded && !auto {
+                let mut replay = crate::offscreen::Replay::from_frames(&map, &[]);
+                replay.recording = Some((username.into(), 0, want_at));
+                hud.set_play_source(Default::default(), Some(&replay));
+            }
+            let mut play = crate::play::PlayMode::new(Arc::clone(&map));
+            hud.update(&mut play, &PlayView { pf: &pf, t: 9900.0, input: &input, keys: &keys, window: [1280.0, 720.0], mods: &Mods::none(), rate: 1.0, auto, hold: Default::default() });
+            let setup = &hud.built.as_ref().expect("the HUD is built").hud.setup;
+            assert_eq!(setup.replay_loaded, replay_loaded, "username {username}");
+            assert_eq!(setup.username, username);
+            assert_eq!(setup.hud_mods.iter().any(|m| m.acronym == "AT"), want_at, "username {username}");
+        }
     }
 }

@@ -195,7 +195,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
                 play.take_field_judgements(&mut raised);
                 effects.pass(f, play.judge(), &raised);
             }
-            trail.push(f.time, input.cursor);
+            trail.push(f.time, input.cursor, keys.cursor.scale(f.time));
         });
         if let (Some(effects), Some(skin)) = (&mut effects, &mut legacy) {
             skin.miss_rolls.extend(effects.finish_frame());

@@ -458,11 +458,11 @@ fn widen_with(r: &mut Renderer, legacy: &mut Option<Legacy>, need: LoadScope, op
         return;
     };
     let old = legacy.take().expect("checked above");
-    let (cursor_size, auto_cursor_size, hit_lighting, map_colours) = (old.cursor_size, old.auto_cursor_size, old.hit_lighting, old.map_colours);
+    let (cursor_size, auto_cursor_size, hit_lighting, show_trail, map_colours) = (old.cursor_size, old.auto_cursor_size, old.hit_lighting, old.show_trail, old.map_colours);
     old.free(r);
     match load(r, opened, scope) {
         Ok(Selection::Legacy(mut l)) => {
-            (l.cursor_size, l.auto_cursor_size, l.hit_lighting, l.map_colours) = (cursor_size, auto_cursor_size, hit_lighting, map_colours);
+            (l.cursor_size, l.auto_cursor_size, l.hit_lighting, l.show_trail, l.map_colours) = (cursor_size, auto_cursor_size, hit_lighting, show_trail, map_colours);
             *legacy = Some(*l);
         }
         Ok(Selection::Argon) => {}
@@ -621,7 +621,7 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex, scope: LoadSco
     let tick_miss = judge_set(up, stack, JudgementKind::LargeTickMiss, "slidertickmiss")?;
     let end_miss = judge_set(up, stack, JudgementKind::SliderEndMiss, "sliderendmiss")?;
     // Options > Graphics > Detail settings > Hit lighting (seeded from lazer's `HitLighting`).
-    let hit_lighting = crate::settings::current().hit_lighting;
+    let (hit_lighting, show_trail) = { let s = crate::settings::current(); (s.hit_lighting, s.cursor_trail) };
     let lighting = match stack.texture("lighting").map_err(err)? {
         Some(t) => Some(up.img(&t.value)?),
         None => None,
@@ -732,6 +732,7 @@ fn build(up: &mut Uploader, stack: &SkinStack, index: &SkinIndex, scope: LoadSco
         images: Vec::new(),
         version,
         hit_lighting,
+        show_trail,
         cursor_size: index.setting_f64("GameplayCursorSize").unwrap_or(1.0) as f32,
         auto_cursor_size: index.setting_bool("AutoCursorSize").unwrap_or(false),
         combo_normalisation: index.setting_f64("ComboColourNormalisationAmount").unwrap_or(0.2) as f32,

@@ -826,7 +826,7 @@ impl App {
                     let counting = self.pf.keys_counting(f.time);
                     self.key_overlay.observe_counting(&self.input, f.time, counting);
                     self.judge.replay_frame(f.time, &self.input, t);
-                    self.trail.push(f.time, self.input.cursor);
+                    self.trail.push(f.time, self.input.cursor, self.key_overlay.cursor.scale(f.time));
                     self.play_sounds();
                 }
                 self.replay_passes = passes;
@@ -923,7 +923,7 @@ impl App {
             self.notify(format!("attempt {n}"));
         }
         if self.play && self.replay.is_none() && self.input.mouse_seen {
-            self.trail.push(t, self.input.cursor);
+            self.trail.push(t, self.input.cursor, self.key_overlay.cursor.scale(t));
         }
         let lazer_results = self.lazer_results();
         // A section spanning the final note can outlast the results delay (zero in fast mode).
@@ -1676,7 +1676,7 @@ impl App {
             hud.clear_file_skin();
         }
         hud.begin_play(skin);
-        hud.set_extra_mods(self.args.extras);
+        hud.set_play_source(self.args.extras, self.replay.as_ref());
         hud.set_map_bytes(Arc::clone(&self.osu_bytes));
         r.prewarm_ui_images(hud.prewarm_images());
         kit.hud_uploaded = hud.prewarm_images().len();

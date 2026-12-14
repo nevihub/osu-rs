@@ -152,6 +152,16 @@ pub struct Playfield {
     /// When the current pause (or stable fail slow-down) began, for the pause and fail screens' fade-in
     /// (stamped and cleared by `frame::compose_with_loader` from the HUD's paused flag).
     pub screen_opened: Option<std::time::Instant>,
+    /// lazer: `OsuRulesetSetting.SnakingInSliders` / `SnakingOutSliders` / `HitAnimations`, as read when the
+    /// playfield is built and refreshed when the settings change (the lazer painter reads them into its skin
+    /// at build, `lazer_field::build`).
+    snaking_in: bool,
+    snaking_out: bool,
+    hit_animations: bool,
+    /// lazer: `OsuRulesetSetting.ShowCursorTrail` (the built-in skin's trail; a file skin's rides on `Legacy`).
+    pub show_cursor_trail: bool,
+    /// `settings::generation()` the flags above were read at.
+    anim_gen: u64,
 }
 
 impl Playfield {
@@ -190,7 +200,8 @@ impl Playfield {
         let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
         let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
         let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), background: None, breaks, flashlight: None, traceable: false, cinema: false, fail_alpha: 1.0, screen_opened: None }
+        let s = crate::settings::current();
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), background: None, breaks, flashlight: None, traceable: false, cinema: false, fail_alpha: 1.0, screen_opened: None, snaking_in: s.snaking_in, snaking_out: s.snaking_out, hit_animations: s.hit_animations, show_cursor_trail: s.cursor_trail, anim_gen: crate::settings::generation() }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.
@@ -363,6 +374,16 @@ impl Playfield {
     /// Adds some of the shapes visible at `t`: with lazer's playfield drawing the hit objects (`lazer_field`), this painter keeps
     /// the follow points (before it) and the judgements (after it).
     pub fn build_pieces(&mut self, scene: &mut Scene, t: f64, ctx: &DrawCtx, pieces: Pieces) {
+        // The snaking and hit-animation settings, refreshed when they change (one settings copy per change).
+        let generation = crate::settings::generation();
+        if generation != self.anim_gen {
+            self.anim_gen = generation;
+            let s = crate::settings::current();
+            self.snaking_in = s.snaking_in;
+            self.snaking_out = s.snaking_out;
+            self.hit_animations = s.hit_animations;
+            self.show_cursor_trail = s.cursor_trail;
+        }
         if pieces == Pieces::FollowPoints {
             self.draw_follow_points(scene, t, ctx);
             crate::drawlog::clear();
@@ -502,7 +523,8 @@ impl Playfield {
             return;
         }
         let Some(look) = self.circle_look(o, t, fate, o.time_fade_in) else { return };
-        let look = anim::CircleLook { alpha: look.alpha * self.hidden_circle(o, t) * self.fail_alpha, ..look };
+        // lazer: DrawableHitCircle.UpdateHitStateTransforms: with hit animations off the whole drawable fades out over 60 ms (Out).
+        let look = anim::CircleLook { alpha: look.alpha * self.hidden_circle(o, t) * self.fail_alpha * anim::hit_root_fade(look.since_hit, self.hit_animations), ..look };
         let center = [it.pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), it.pos[1]];
         crate::drawlog::object("HitCircle", o.start_time);
         if let Some(l) = ctx.legacy {
@@ -515,6 +537,7 @@ impl Playfield {
                 hidden: self.hidden_circle(o, t),
                 fade: 1.0,
                 since_hit: look.since_hit,
+                hit_animations: self.hit_animations,
                 number: Some(it.number),
                 kiai: self.kiai,
             };
@@ -564,7 +587,7 @@ impl Playfield {
         let HitObjectKind::Slider(s) = &o.kind else { return };
         // lazer: DrawableSlider.UpdateHitStateTransforms: `Body.FadeOut(40)` only when the head was hit.
         let head_hit = matches!(self.head_fate(i, t, ctx), Fate::Hit(_));
-        let alpha = anim::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in, head_hit)
+        let alpha = anim::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in, head_hit, self.snaking_out)
             * anim::slider_out_alpha(t, o.end_time)
             * if self.map.mods.hidden { hidden::slider_body_alpha(t, o.start_time, o.end_time, o.time_preempt, o.time_fade_in) } else { 1.0 }
             * self.fail_alpha;
@@ -572,14 +595,7 @@ impl Playfield {
             return;
         }
         let completion = self.body_completion(i, s, t, ctx);
-        let (a, b) = anim::snake_range(
-            t,
-            o.start_time,
-            o.time_preempt,
-            s.span_count(),
-            s.span_at(completion),
-            s.progress_at(completion),
-        );
+        let (a, b) = anim::snake_range(t, o.start_time, o.time_preempt, s.span_count(), s.span_at(completion), s.progress_at(completion), (self.snaking_in, self.snaking_out));
         // lazer: OsuModTraceable.applySliderState: `AccentColour = accent.Opacity(0)` (no body), `BorderColour = accent` (the combo colour).
         let traceable = self.traceable_hides(i);
         let shake = self.shake_dx(i, t, ctx);
@@ -697,14 +713,7 @@ impl Playfield {
         let dx = self.shake_dx(i, t, ctx).unwrap_or(0.0);
         let dim = anim::dim_at(t, o.start_time);
         let completion = self.body_completion(i, s, t, ctx);
-        let (snake_a, snake_b) = anim::snake_range(
-            t,
-            o.start_time,
-            o.time_preempt,
-            s.span_count(),
-            s.span_at(completion),
-            s.progress_at(completion),
-        );
+        let (snake_a, snake_b) = anim::snake_range(t, o.start_time, o.time_preempt, s.span_count(), s.span_at(completion), s.progress_at(completion), (self.snaking_in, self.snaking_out));
 
         // Ticks, then repeats, then the head, as in DrawableSlider's container order. Only nested objects
         // that can be on screen are visited: `nested` is sorted by start time.
@@ -742,7 +751,8 @@ impl Playfield {
                 scale,
                 accent: self.fail_colour(it.colour),
                 dim: look.dim,
-                alpha: look.alpha * out * self.hidden_head(o, s, t),
+                // lazer: DrawableSliderHead : DrawableHitCircle, whose hit state fades the whole drawable over 60 ms (Out) with hit animations off.
+                alpha: look.alpha * out * self.hidden_head(o, s, t) * anim::hit_root_fade(look.since_hit, self.hit_animations),
                 number: it.number,
                 since_hit: look.since_hit,
                 outer_fill: false,
@@ -782,7 +792,7 @@ impl Playfield {
         let stack = o.stack_offset();
         let dim = anim::dim_at(t, o.start_time);
         let completion = self.body_completion(i, s, t, ctx);
-        let snake = anim::snake_range(t, o.start_time, o.time_preempt, s.span_count(), s.span_at(completion), s.progress_at(completion));
+        let snake = anim::snake_range(t, o.start_time, o.time_preempt, s.span_count(), s.span_at(completion), s.progress_at(completion), (self.snaking_in, self.snaking_out));
         let upto = s.nested.partition_point(|n| n.start_time <= t);
         let lo = s.nested.partition_point(|n| n.start_time < t - 300.0);
         let hi = s.nested.partition_point(|n| n.start_time <= t + it.nested_preempt).max(lo);
@@ -824,6 +834,7 @@ impl Playfield {
             hidden: self.hidden_head(o, s, t),
             fade: out,
             since_hit: look.since_hit,
+            hit_animations: self.hit_animations,
             number: Some(it.number),
             kiai: self.kiai,
         });
@@ -892,10 +903,10 @@ impl Playfield {
         if t < appear {
             return;
         }
-        // lazer: ApplyRepeatFadeIn: the first end waits for the snaking body, later ones fade over `min(span, TimeFadeIn)`,
+        // lazer: ApplyRepeatFadeIn: the first end waits for the snaking body (only when snaking in is on), later ones fade over `min(span, TimeFadeIn)`,
         // and SliderEndCircle.ApplyDefaultsToSelf gives those `TimeFadeIn = 0`: they show at once.
         let fade_time = if span_index > 0 { 0.0 } else { o.time_fade_in };
-        let delay = if span_index > 0 { 0.0 } else { o.time_preempt / 3.0 };
+        let delay = if span_index > 0 || !self.snaking_in { 0.0 } else { o.time_preempt / 3.0 };
         let hidden = self.hidden_head(o, s, t);
         let alpha = anim::progress(t, appear + delay, fade_time) as f32 * hidden;
         let (mut since_hit, mut fade) = (None, 1.0f32);
@@ -931,7 +942,8 @@ impl Playfield {
                 fade = 1.0 - anim::progress(t, m, dur) as f32;
             }
         }
-        let p = PieceArgs { center, scale: o.scale, accent: self.fail_colour(self.items[i].colour), dim, alpha, hidden, fade: fade * out, since_hit, number: None, kiai: self.kiai };
+        // lazer: DrawableSliderTail fades its whole drawable over 60 ms (Out) on a hit with hit animations off; a repeat has no such fade (its own hit fade is `fade` above).
+        let p = PieceArgs { center, scale: o.scale, accent: self.fail_colour(self.items[i].colour), dim, alpha, hidden, fade: fade * out, since_hit, hit_animations: self.hit_animations || is_repeat, number: None, kiai: self.kiai };
         crate::drawlog::object(if is_repeat { "SliderRepeat" } else { "SliderTailCircle" }, start_time);
         l.circle(scene, &l.tail, &p);
     }
@@ -979,7 +991,7 @@ impl Playfield {
             return;
         }
         let at_end = repeat_index % 2 == 0;
-        let waiting = anim::arrow_alpha(t, appear, repeat_index, o.time_preempt, s.span_duration);
+        let waiting = anim::arrow_alpha(t, appear, repeat_index, o.time_preempt, s.span_duration, self.snaking_in);
         let (alpha, pulse, whole) = match fate {
             Fate::Pending => (waiting, anim::arrow_pulse(t, appear), 1.0),
             Fate::Hit(h) => match anim::arrow_hit(t, h, s.span_duration) {

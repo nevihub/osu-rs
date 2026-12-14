@@ -32,6 +32,9 @@ pub struct PieceArgs {
     pub fade: f32,
     /// Milliseconds since the hit, once hit.
     pub since_hit: Option<f64>,
+    /// lazer: `OsuRulesetSetting.HitAnimations`. Off: the drawable's own 60 ms (Out) fade multiplies the piece
+    /// (see [`crate::anim::hit_root_fade`]) and a version > 1.0 number skips its own short fade.
+    pub hit_animations: bool,
     /// The combo number, `None` for pieces without one.
     pub number: Option<u32>,
     /// Opacity of the additive kiai flash on the circle picture (`anim::kiai_flash`; 0 outside kiai).
@@ -94,9 +97,11 @@ impl Legacy {
         }
         if let (Some(n), Some(font)) = (p.number, &self.number) {
             // lazer: LegacyMainCirclePiece.updateStateTransforms: skins newer than 1.0 only fade the number out
-            // (in 240 / 4 ms); older ones scale and fade it with the circle.
+            // (in 240 / 4 ms), and with hit animations off that fade is bypassed (the drawable's 60 ms fade still applies);
+            // older ones scale and fade it with the circle.
             let (na, nk) = match p.since_hit {
-                Some(e) if self.version > 1.0 => ((1.0 - progress(e, 0.0, HIT_FADE / 4.0) as f32) * p.hidden, 1.0),
+                Some(e) if self.version > 1.0 && p.hit_animations => ((1.0 - progress(e, 0.0, HIT_FADE / 4.0) as f32) * p.hidden, 1.0),
+                Some(_) if self.version > 1.0 => (p.hidden * crate::anim::hit_root_fade(p.since_hit, false), 1.0),
                 _ => (alpha, k),
             };
             let mut buf = [0u8; 12];
@@ -318,8 +323,9 @@ impl Legacy {
 pub(crate) fn hit_look(p: &PieceArgs) -> (f32, f32) {
     match p.since_hit {
         None => (p.alpha, 1.0),
-        // lazer: the hit animation is on the piece inside the drawable Hidden fades, so the two alphas multiply.
-        Some(e) => ((1.0 - progress(e, 0.0, HIT_FADE) as f32) * p.hidden, 1.0 + 0.4 * out_quad(progress(e, 0.0, HIT_FADE)) as f32),
+        // lazer: the hit animation is on the piece inside the drawable Hidden fades, so the two alphas multiply;
+        // with hit animations off the drawable's own 60 ms (Out) fade multiplies on top of that.
+        Some(e) => ((1.0 - progress(e, 0.0, HIT_FADE) as f32) * p.hidden * crate::anim::hit_root_fade(Some(e), p.hit_animations), 1.0 + 0.4 * out_quad(progress(e, 0.0, HIT_FADE)) as f32),
     }
 }
 
@@ -686,17 +692,25 @@ fn hash01(seed: u32) -> f32 {
 }
 
 impl Legacy {
+    /// The cursor picture's rotation at `clock` (map time and the gameplay clock's start where the spin begins).
+    /// lazer: `OsuCursor.CurrentRotation` (`LegacyCursor`'s `ExpandTarget.Rotation`, spun in `LoadComplete` when
+    /// `CursorRotate` is on; it starts when the gameplay clock stands at its start, not at map time 0).
+    pub(crate) fn cursor_rotation(&self, clock: [f64; 2]) -> f32 {
+        let [t, spin_from] = clock;
+        match &self.cursor {
+            Some(c) if c.rotate => (((t - spin_from) / 10_000.0).rem_euclid(1.0) * std::f64::consts::TAU) as f32,
+            _ => 0.0,
+        }
+    }
+
     /// lazer: LegacyCursor (the `cursor` picture, rotating once per 10 s when `CursorRotate`, 1.3 times larger
     /// while a button is held when `CursorExpand`) and `cursormiddle` (not rotated). Drawn in window space. `clock` is the map time and the
     /// gameplay clock's start, where the rotation begins; `expand` the scale the buttons give it (1 to 1.3).
     pub fn cursor(&self, scene: &mut Scene, pos: [f32; 2], clock: [f64; 2], expand: f32, size: f32, tint: [f32; 4]) {
-        let [t, spin_from] = clock;
         let Some(c) = &self.cursor else { return };
         // lazer: LegacyCursor.Expand / Contract (`overlay::CursorExpand` follows the inputs at their own times).
         let cur = if c.expand { expand } else { 1.0 };
-        // lazer: `Spin(REVOLUTION_DURATION)` starts in `LoadComplete`, when the gameplay clock stands at its start (the
-        // lead-in start `spin_from`), not at map time 0.
-        let angle = if c.rotate { (((t - spin_from) / 10_000.0).rem_euclid(1.0) * std::f64::consts::TAU) as f32 } else { 0.0 };
+        let angle = self.cursor_rotation(clock);
         let k = size * cur;
         let origin = |img: &Img, k: f32| {
             if c.centre {
@@ -734,6 +748,7 @@ impl Legacy {
         self.cursor_size = s.cursor_size;
         self.auto_cursor_size = s.auto_cursor_size;
         self.hit_lighting = s.hit_lighting;
+        self.show_trail = s.cursor_trail;
         self.configure_trail(cs, trail);
     }
 
@@ -752,21 +767,29 @@ impl Legacy {
     }
 
     /// lazer: LegacyCursorTrail. A stamp of the `cursortrail` picture for each trail point of the last 150 ms (separate
-    /// stamps, normal blending) or 500 ms (smooth trail, additive).
-    /// `points` are `(age in ms, position in window space)`.
-    pub fn cursor_trail(&self, scene: &mut Scene, size: f32, tint: [f32; 4], points: impl Iterator<Item = (f64, [f32; 2])>) {
+    /// stamps, normal blending) or 500 ms (smooth trail, additive). With `ShowCursorTrail` off nothing is drawn.
+    /// `points` are `(age in ms, position in window space, the scale the cursor had when the stamp was made)`:
+    /// lazer: `CursorTrail.addPart` stores `NewPartScale` (`OsuCursor.CurrentExpandedScale`) on each part, while the
+    /// rotation is the draw node's current `PartRotation` for every part (`OsuCursorContainer.Update` sets it from
+    /// `ActiveCursor.CurrentRotation`), applied only when `CursorTrailRotate` allows it (`LegacyCursorTrail.load`).
+    /// `clock` is the cursor's clock, as in [`Legacy::cursor`].
+    pub fn cursor_trail(&self, scene: &mut Scene, size: f32, tint: [f32; 4], clock: [f64; 2], points: impl Iterator<Item = (f64, [f32; 2], f32)>) {
+        if !self.show_trail {
+            return;
+        }
         let Some(c) = &self.cursor else { return };
         let Some(tr) = &c.trail else { return };
         let life = if c.trail_disjoint { 150.0 } else { 500.0 };
         let blend = if c.trail_disjoint { Blend::Alpha } else { Blend::Additive };
+        let angle = if c.trail_rotate { self.cursor_rotation(clock) } else { 0.0 };
         crate::drawlog::layer("cursortrail");
-        for (age, p) in points {
+        for (age, p, stamp_scale) in points {
             if !(0.0..life).contains(&age) {
                 continue;
             }
             let alpha = (1.0 - age / life) as f32 * tint[3];
-            let _ = c.trail_rotate;
-            tr.draw_k(scene, p, size, 0.0, [tint[0], tint[1], tint[2], alpha], blend);
+            let k = if c.expand { size * stamp_scale } else { size };
+            tr.draw_k(scene, p, k, angle, [tint[0], tint[1], tint[2], alpha], blend);
         }
     }
 }
@@ -803,7 +826,7 @@ mod hidden_tests {
     use super::*;
 
     fn piece(hidden: f32, since_hit: Option<f64>) -> PieceArgs {
-        PieceArgs { center: [0.0; 2], scale: 1.0, accent: [1.0; 4], dim: 1.0, alpha: hidden, hidden, fade: 1.0, since_hit, number: None, kiai: 0.0 }
+        PieceArgs { center: [0.0; 2], scale: 1.0, accent: [1.0; 4], dim: 1.0, alpha: hidden, hidden, fade: 1.0, since_hit, hit_animations: true, number: None, kiai: 0.0 }
     }
 
     #[test]
@@ -822,6 +845,24 @@ mod hidden_tests {
         assert_eq!(a, 0.0);
         assert!((k - 1.4).abs() < 1e-5);
         assert_eq!(hit_look(&piece(1.0, None)), (1.0, 1.0));
+    }
+
+    #[test]
+    fn hit_animations_off_fades_the_whole_piece_over_60_ms() {
+        // lazer: DrawableHitCircle.UpdateHitStateTransforms `FadeOut(60, Out)` on the whole drawable, over the
+        // piece's own 240 ms fade; the piece's growth is unchanged.
+        let mut p = piece(1.0, Some(30.0));
+        p.hit_animations = false;
+        let (a, k) = hit_look(&p);
+        let own = 1.0 - 30.0 / HIT_FADE;
+        assert!((a - own as f32 * 0.25).abs() < 1e-6, "alpha {a}");
+        assert!((k - (1.0 + 0.4 * crate::anim::out_quad(30.0 / HIT_FADE) as f32)).abs() < 1e-6);
+        // Gone after 60 ms even though the piece's own fade (240 ms) has barely started.
+        p.since_hit = Some(60.0);
+        assert_eq!(hit_look(&p).0, 0.0);
+        // Pending: no fade either way.
+        p.since_hit = None;
+        assert_eq!(hit_look(&p), (1.0, 1.0));
     }
 
     #[test]

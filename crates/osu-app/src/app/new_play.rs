@@ -175,13 +175,9 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let replay_message = {
         let who_when = if args.auto {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-            Some(("autoplay".to_string(), now))
+            Some(("Autoplay".to_string(), now))
         } else {
-            args.replay
-                .as_ref()
-                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osr")))
-                .and_then(|p| crate::replays::read(p).ok())
-                .map(|osr| (osr.username.clone(), osr.date_ms()))
+            replay.as_ref().and_then(|r| r.recording.as_ref()).map(|(name, date, _)| (name.clone(), *date))
         };
         who_when.map(|(username, date_ms)| {
             let date = crate::lazer_flow::local_date(date_ms)

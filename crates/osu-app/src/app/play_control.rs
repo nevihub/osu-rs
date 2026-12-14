@@ -122,7 +122,7 @@ impl App {
                 sound_buf.clear();
             }
             if input.mouse_seen {
-                trail.push(t, input.cursor);
+                trail.push(t, input.cursor, key_overlay.cursor.scale(t));
             }
         });
     }

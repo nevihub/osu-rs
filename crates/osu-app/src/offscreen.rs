@@ -37,6 +37,8 @@ use std::sync::Arc;
 
 /// A recorded replay played through the judge, one pass at a time.
 pub struct Replay {
+    /// Score user, date and Auto mod from the same file as the frames.
+    pub(crate) recording: Option<(String, i64, bool)>,
     /// The input source a marked recording carries (`crate::replay_source::source_of`); `None` for every replay that
     /// predates the mark, which each player keeps judging the way it always did.
     source: Option<osu_judge::InputSource>,
@@ -65,7 +67,7 @@ impl Replay {
         };
         // lazer: DrawableRuleset.GameplayStartTime = first object - 2000 ms.
         let gameplay_start = map.objects.first().map_or(0.0, |o| o.start_time - o.time_preempt.max(2000.0));
-        Replay { source, inputs: osu_judge::replay_inputs_at(frames, &passes), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
+        Replay { recording: None, source, inputs: osu_judge::replay_inputs_at(frames, &passes), frame_times: frames.iter().map(|f| f.time).collect(), next: 0, stepper: osu_judge::ReplayStepper::new(frames, gameplay_start) }
     }
 
     /// The input source a marked recording carries, if it does (see the field).
@@ -126,7 +128,14 @@ pub(crate) fn load_replay_checked(path: &Path, map: &Arc<osu_core::PlayableBeatm
             return Err("The replay belongs to a different beatmap revision.".into());
         }
         let source = crate::replay_source::source_of(&osr);
-        return Ok(Replay::from_frames_with_source(map, &osr.frames(osu_replay::early_version_offset(map.format_version)), source));
+        let mut replay = Replay::from_frames_with_source(map, &osr.frames(osu_replay::early_version_offset(map.format_version)), source);
+        // Legacy Autoplay is dropped by mod_codes for judging. Cinema also sets bit 11.
+        let auto = match &osr.info {
+            Some(i) if !i.mods.is_empty() => i.mods.iter().any(|m| m.acronym == "AT"),
+            _ => osr.legacy_mods & ((1 << 11) | (1 << 22)) == 1 << 11,
+        };
+        replay.recording = Some((osr.username.clone(), osr.date_ms(), auto));
+        return Ok(replay);
     }
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -268,7 +277,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                 h.load_file_skin(opened.as_ref(), &l.name)?;
             }
             h.begin_play(skin);
-            h.set_extra_mods(args.extras);
+            h.set_play_source(args.extras, replay.as_ref());
             h.set_map_bytes(Arc::from(loaded.osu_bytes.as_slice()));
             h.set_pp_sync(true);
             Some(h)
@@ -412,7 +421,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                     keys.observe_counting(&input, f.time, counting);
                     judge.frame(f.time, &input);
                     update_field(lazer_field.as_mut(), judge.as_mut(), &mut pf, f.time, &input);
-                    trail.push(f.time, input.cursor);
+                    trail.push(f.time, input.cursor, keys.cursor.scale(f.time));
                 });
             }
             if at < t

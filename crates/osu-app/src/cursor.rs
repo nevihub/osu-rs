@@ -364,7 +364,9 @@ impl Resampler {
 /// with the map time each was made at. However many mouse events arrive (a 8 kHz mouse sends many per frame), the
 /// parts are spaced by the trail's interval, so their number is bounded by the path length, and by `MAX_PARTS`.
 pub struct Trail {
-    points: std::collections::VecDeque<(f64, [f32; 2])>,
+    /// `(map time, position, scale factor at the moment the part was made)`.
+    /// lazer: `CursorTrail.addPart` stores `NewPartScale` on each part (`OsuCursor.CurrentExpandedScale`).
+    points: std::collections::VecDeque<(f64, [f32; 2], f32)>,
     mode: TrailMode,
     /// How long a part lives, ms. lazer: `FadeDuration`.
     life_ms: f64,
@@ -454,10 +456,10 @@ impl Trail {
         flash_tint(t, self.flash_at)
     }
 
-    /// The cursor is at `pos` at map time `t` (a mouse event or a frame). A time that goes backwards (a seek)
-    /// starts a new trail.
-    pub fn push(&mut self, t: f64, pos: [f32; 2]) {
-        if self.points.back().is_some_and(|&(last_t, _)| t < last_t) || t < self.last_part_t {
+    /// The cursor is at `pos` at map time `t` (a mouse event or a frame), its expanded scale then being `scale`
+    /// (lazer's `NewPartScale`, stored on every part made now). A time that goes backwards (a seek) starts a new trail.
+    pub fn push(&mut self, t: f64, pos: [f32; 2], scale: f32) {
+        if self.points.back().is_some_and(|&(last_t, _, _)| t < last_t) || t < self.last_part_t {
             self.clear();
         }
         match self.mode {
@@ -466,7 +468,7 @@ impl Trail {
                 // lazer: LegacyCursorTrail.Update, `disjoint_trail_time_separation`.
                 if t - self.last_part_t >= 1000.0 / 60.0 {
                     self.last_part_t = t;
-                    self.add_part(t, pos);
+                    self.add_part(t, pos, scale);
                 }
             }
             TrailMode::Spaced { interval, avoid_near_cursor } => {
@@ -486,7 +488,7 @@ impl Trail {
                     let mut d = interval;
                     while d < stop_at {
                         last = [origin[0] + dir[0] * d, origin[1] + dir[1] * d];
-                        self.add_part(t, last);
+                        self.add_part(t, last, scale);
                         d += interval;
                     }
                     self.last_position = Some(last);
@@ -498,11 +500,11 @@ impl Trail {
         }
     }
 
-    fn add_part(&mut self, t: f64, pos: [f32; 2]) {
+    fn add_part(&mut self, t: f64, pos: [f32; 2], scale: f32) {
         if self.points.len() == MAX_PARTS {
             self.points.pop_front();
         }
-        self.points.push_back((t, pos));
+        self.points.push_back((t, pos, scale));
     }
 
     /// How many parts are alive.
@@ -514,15 +516,15 @@ impl Trail {
         self.points.is_empty()
     }
 
-    /// The trail points as `(map time, position)`, oldest first.
-    pub fn points(&self) -> impl Iterator<Item = (f64, [f32; 2])> + '_ {
+    /// The trail points as `(map time, position, scale when made)`, oldest first.
+    pub fn points(&self) -> impl Iterator<Item = (f64, [f32; 2], f32)> + '_ {
         self.points.iter().copied()
     }
 
     /// Draws the trail as it looks at map time `t`, ending at `now_pos`.
     pub fn draw(&self, scene: &mut osu_render::Scene, t: f64, now_pos: [f32; 2]) {
         let mut prev: Option<[f32; 2]> = None;
-        for &(pt, p) in &self.points {
+        for &(pt, p, _) in &self.points {
             if let Some(a) = prev {
                 crate::skin::cursor_trail_segment(scene, a, p, t - pt);
             }
@@ -563,7 +565,7 @@ mod tests {
             // 256 units each way per 500 ms, with fractions (a real mouse in playfield units has them).
             let phase = (t / 500.0) % 2.0;
             let x = 40.0 + 256.0 * if phase < 1.0 { phase } else { 2.0 - phase } as f32 + 0.37;
-            trail.push(t, [x, 120.0 + 0.61 * x]);
+            trail.push(t, [x, 120.0 + 0.61 * x], 1.0);
             events += 1;
             most = most.max(trail.len());
         }
@@ -601,15 +603,29 @@ mod tests {
     fn a_stationary_cursor_makes_no_parts_and_a_seek_starts_over() {
         let mut t = Trail::new();
         for i in 0..1000 {
-            t.push(f64::from(i), [100.5, 100.5]);
+            t.push(f64::from(i), [100.5, 100.5], 1.0);
         }
         assert!(t.is_empty());
         for i in 0..50 {
-            t.push(1000.0 + f64::from(i), [100.5 + 3.0 * i as f32, 100.5]);
+            t.push(1000.0 + f64::from(i), [100.5 + 3.0 * i as f32, 100.5], 1.0);
         }
         assert!(!t.is_empty());
-        t.push(10.0, [0.5, 0.5]);
+        t.push(10.0, [0.5, 0.5], 1.0);
         assert!(t.is_empty(), "a time that goes backwards starts a new trail");
+    }
+
+    #[test]
+    fn a_part_keeps_the_scale_it_was_made_with() {
+        // lazer: CursorTrail.addPart stores NewPartScale on the part; later (contracted) parts do not resize it.
+        let mut t = Trail::new();
+        t.set_mode(TrailMode::Spaced { interval: 4.0, avoid_near_cursor: false }, 1000.0);
+        t.push(0.0, [0.5, 0.5], 1.0);
+        t.push(10.0, [20.5, 0.5], 1.3);
+        t.push(20.0, [40.5, 0.5], 1.0);
+        let scales: Vec<f32> = t.points().map(|p| p.2).collect();
+        assert!(scales.contains(&1.3), "{scales:?}");
+        assert_eq!(scales.first(), Some(&1.3), "the first parts were made while pressed: {scales:?}");
+        assert_eq!(scales.last(), Some(&1.0), "the last parts were made released: {scales:?}");
     }
 
     #[test]
@@ -617,7 +633,7 @@ mod tests {
         let mut t = Trail::new();
         t.set_mode(TrailMode::Spaced { interval: 4.0, avoid_near_cursor: false }, 300.0);
         for i in 0..200 {
-            t.push(f64::from(i), [10.5 + i as f32 * 0.5, 50.5]);
+            t.push(f64::from(i), [10.5 + i as f32 * 0.5, 50.5], 1.0);
         }
         let pts: Vec<_> = t.points().collect();
         assert!(pts.len() > 10);

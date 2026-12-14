@@ -156,6 +156,8 @@ pub struct Legacy {
     /// `LegacySetting.Version` of the skin.
     pub version: f64,
     pub hit_lighting: bool,
+    /// `OsuSetting.ShowCursorTrail`, as read for this play (see `hit_lighting`).
+    pub show_trail: bool,
     /// `GameplayCursorSize` (times the beatmap's circle scale when `AutoCursorSize`).
     pub cursor_size: f32,
     pub auto_cursor_size: bool,
