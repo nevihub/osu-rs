@@ -480,6 +480,7 @@ impl LazerField {
                     a.bind.cursor_path.set_silent(crate::settings::replay_cursor_path());
                     a.bind.display_length.set_silent(crate::settings::replay_display_length() as f64);
                 }
+                b.playfield.set_slider_dev(&mut self.tree, s.slider_dev);
             }
             // lazer: ScalingContainer.updateSize: a container whose rectangle is not the whole screen masks its content, 10 px corners
             // (the fail animation keeps its own masking while it runs)
@@ -645,6 +646,7 @@ impl LazerField {
             let mesh_base = v.mesh_id_base + v.map.objects.len() as u64 + 1024;
             osu_lazer::replay_analysis::ReplayAnalysisOverlay::new(&mut self.tree, parent, frames.clone(), bind, mesh_base)
         });
+        playfield.set_slider_dev(&mut self.tree, cfg.slider_dev || crate::settings::slider_dev());
         // DrawableRuleset.Overlays: the flashlight over the playfield, the cursor drawn above it (a proxy)
         let flashlight = self.extras.flashlight.map(|_| {
             let node = flashlight::add_node(&mut self.tree, content);

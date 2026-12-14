@@ -313,6 +313,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("replay_overlay", true, true),
     // lazer: `OsuSetting.KeyOverlay` (default off in lazer; osu-rs's default is on, the player's choice): the key counter shows in every play
     flag_spec("key_overlay", true, true),
+    // osu-rs practice tool: the slider dev overlay; shown only with `app_extras`
+    flag_spec("slider_dev", false, true),
     flag_spec("leaderboard", true, true),
     // HoldForMenuButton.HoldButton: Esc or the HUD button has to be held for the hold delay
     flag_spec("require_hold", false, true),

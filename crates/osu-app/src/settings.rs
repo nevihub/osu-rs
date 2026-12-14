@@ -317,6 +317,8 @@ pub struct Settings {
     pub replay_hide_cursor: bool,
     /// lazer: `OsuRulesetSetting.ReplayAnalysisDisplayLength` (default 800 ms, 200..2000 step 200): how long analysis markers stay.
     pub replay_display_length: i32,
+    /// osu-rs practice tool: the slider dev overlay (follow ring, ball, judged end, ticks). Default off.
+    pub slider_dev: bool,
     /// How long a hold-to-confirm button is held, in ms (lazer: `UIHoldActivationDelay`, default 200).
     pub hold_delay: f64,
     /// The "welcome" voice of the intro (lazer: `MenuVoice`, default on).
@@ -488,6 +490,7 @@ impl Default for Settings {
             replay_cursor_path: false,
             replay_hide_cursor: false,
             replay_display_length: 800,
+            slider_dev: false,
             menu_voice: true,
             menu_tips: true,
             menu_music: true,
@@ -617,6 +620,7 @@ impl Settings {
             "replay_cursor_path_enabled": self.replay_cursor_path,
             "replay_cursor_hide_enabled": self.replay_hide_cursor,
             "replay_analysis_display_length": self.replay_display_length,
+            "slider_dev": self.slider_dev,
             "menu_voice": self.menu_voice,
             "menu_tips": self.menu_tips,
             "menu_music": self.menu_music,
@@ -792,6 +796,7 @@ impl Settings {
             let v = (x.clamp(200.0, 2000.0) / 200.0).round_ties_even() * 200.0;
             s.replay_display_length = v.clamp(200.0, 2000.0) as i32;
         }
+        s.slider_dev = flag("slider_dev").unwrap_or(s.slider_dev);
         if let Some(x) = f("ui_hold_activation_delay") {
             s.hold_delay = clamp(x, 0.0, 500.0);
         }
@@ -942,6 +947,10 @@ impl Settings {
             a.skin = self.skin.clone();
         }
         a.exclusive_in_play |= self.exclusive_audio;
+        a.slider_dev |= self.slider_dev;
+        if a.slider_dev {
+            SLIDER_DEV.store(true, Ordering::Relaxed);
+        }
         // `raw_input` (high precision mouse) is deliberately not folded in: the raw thread also stamps the
         // keyboard hit buttons, so it runs for every live play (unless `--no-raw-input` was given, a replay
         // is watched, or it failed to start) and the play owns the mouse by the live high-precision setting
@@ -1269,6 +1278,7 @@ static REPLAY_FRAME_MARKERS: AtomicBool = AtomicBool::new(false);
 static REPLAY_CURSOR_PATH: AtomicBool = AtomicBool::new(false);
 static REPLAY_HIDE_CURSOR: AtomicBool = AtomicBool::new(false);
 static REPLAY_DISPLAY_LENGTH: AtomicI32 = AtomicI32::new(800);
+static SLIDER_DEV: AtomicBool = AtomicBool::new(false);
 static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
 /// lazer: `OsuSetting.ShowFpsDisplay`: read by the hub's paint every frame.
 static SHOW_FPS: AtomicBool = AtomicBool::new(false);
@@ -1341,6 +1351,7 @@ fn publish(s: &Settings) {
     REPLAY_CURSOR_PATH.store(s.replay_cursor_path, Ordering::Relaxed);
     REPLAY_HIDE_CURSOR.store(s.replay_hide_cursor, Ordering::Relaxed);
     REPLAY_DISPLAY_LENGTH.store(s.replay_display_length, Ordering::Relaxed);
+    SLIDER_DEV.store(s.slider_dev, Ordering::Relaxed);
     BEATMAP_COLOURS.store(s.beatmap_colours, Ordering::Relaxed);
     BEATMAP_SKINS.store(s.beatmap_skins, Ordering::Relaxed);
     FADE_PLAYFIELD.store(s.fade_playfield, Ordering::Relaxed);
@@ -1787,6 +1798,12 @@ pub fn beatmap_skins() -> bool {
 pub fn key_overlay() -> bool {
     let _ = cell();
     KEY_OVERLAY.load(Ordering::Relaxed)
+}
+
+/// osu-rs practice tool: the slider dev overlay is on.
+pub fn slider_dev() -> bool {
+    let _ = cell();
+    SLIDER_DEV.load(Ordering::Relaxed)
 }
 
 /// lazer: `OsuSetting.ReplaySettingsOverlay` (default on): the replay's settings drawer shows.

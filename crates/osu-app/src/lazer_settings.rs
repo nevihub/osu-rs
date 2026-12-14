@@ -279,6 +279,7 @@ pub fn apply_change_with_devices(
             "replay_frame_markers" => s.replay_frame_markers = *v,
             "replay_cursor_path" => s.replay_cursor_path = *v,
             "replay_hide_cursor" => s.replay_hide_cursor = *v,
+            "slider_dev" => s.slider_dev = *v,
             "snaking_in" => s.snaking_in = *v,
             "snaking_out" => s.snaking_out = *v,
             "hit_animations" => s.hit_animations = *v,
@@ -475,6 +476,7 @@ pub fn load_model_with_devices(
     m.flag("show_hold_button").set_silent(s.show_hold_button);
     m.flag("key_overlay").set_silent(s.key_overlay);
     m.flag("replay_overlay").set_silent(s.replay_overlay);
+    m.flag("slider_dev").set_silent(s.slider_dev);
     m.flag("snaking_in").set_silent(s.snaking_in);
     m.flag("snaking_out").set_silent(s.snaking_out);
     m.flag("hit_animations").set_silent(s.hit_animations);

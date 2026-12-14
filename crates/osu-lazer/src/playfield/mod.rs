@@ -21,6 +21,7 @@ pub mod judgement;
 pub mod nested;
 pub mod particles;
 pub mod slider;
+pub mod slider_dev;
 pub mod spinner;
 
 use crate::hit_object_order::HitObjectOrder;
@@ -155,6 +156,8 @@ pub struct Playfield {
     fail: Option<FailDrop>,
     /// `GameplayClockContainer`'s `IBeatSyncProvider`: the map's control points (the clock fields are set every frame)
     beat_source: crate::main_menu::beat::BeatSource,
+    /// osu-rs practice tool: the slider dev overlay (off by default; nothing is built or drawn while off)
+    slider_dev: bool,
 }
 
 /// What `FailAnimationContainer.applyToPlayfield` keeps: the gameplay time of the fail and, per object, what it was given.
@@ -262,7 +265,7 @@ impl Playfield {
             }
         };
         let stage_container = stage.hit_object_container;
-        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), order: HitObjectOrder::new(stage_container), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, approach_order: ApproachOrder::default(), nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None, beat_source }
+        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), order: HitObjectOrder::new(stage_container), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, approach_order: ApproachOrder::default(), nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None, beat_source, slider_dev: false }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
@@ -449,6 +452,23 @@ impl Playfield {
         self.pool_spinners = on;
     }
 
+    /// osu-rs practice tool: turns the slider dev overlay on the live sliders (and the ones made from now on).
+    pub fn set_slider_dev(&mut self, tree: &mut Tree, on: bool) {
+        if self.slider_dev == on {
+            return;
+        }
+        self.slider_dev = on;
+        for &i in &self.live {
+            if let Slot::Slider(s) = &mut self.slots[i] {
+                s.set_dev(tree, on);
+            }
+        }
+    }
+
+    pub fn slider_dev(&self) -> bool {
+        self.slider_dev
+    }
+
     /// How many spinners came out of the pool, and how many were built new for it.
     pub fn spinner_pool_stats(&self) -> (u64, u64) {
         (self.spinner_reuses, self.spinner_builds)
@@ -500,7 +520,7 @@ impl Playfield {
                         HitObjectKind::Slider(_) => {
                             // DrawablePool<DrawableSlider>.Get: a finished slider's drawable is reused when there is one
                             let recycled = !self.approach_order.slider.is_empty();
-                            let s = DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, slider_mesh_id(self.mesh_id_base, i), recycled, &mut self.nested_pool);
+                            let s = DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, slider_mesh_id(self.mesh_id_base, i), recycled, &mut self.nested_pool, self.slider_dev);
                             // the slider head's approach circle (`DrawableSliderHead` is a `DrawableHitCircle`)
                             self.proxies[i] = Some(self.approach_order.add(tree, self.stage.approach_proxies, s.head.approach_circle, true));
                             Slot::Slider(Box::new(s))

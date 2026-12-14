@@ -135,6 +135,8 @@ pub struct DrawableSlider {
     ball_completion: Option<f64>,
     ball_pos: Vec2,
     ball_rot: Option<f32>,
+    /// the slider dev overlay (osu-rs practice tool; `None` while the setting is off)
+    dev: Option<super::slider_dev::SliderDev>,
 }
 
 impl DrawableSlider {
@@ -146,7 +148,7 @@ impl DrawableSlider {
     /// `FadeInFromZero` at its start. PROVEN: oracle repeat_sliders.osu at 1700 ms has no `ArgonSliderBall` under the not yet started
     /// slider at 2282 (a reused drawable), while the not yet started sliders of the first use have it at alpha 1.
     #[allow(clippy::too_many_arguments)]
-    pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, skin: &ArgonSkin, assets: &PlayfieldAssets, depth: f32, mesh_id: u64, recycled: bool, pool: &mut NestedPool) -> DrawableSlider {
+    pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, skin: &ArgonSkin, assets: &PlayfieldAssets, depth: f32, mesh_id: u64, recycled: bool, pool: &mut NestedPool, slider_dev: bool) -> DrawableSlider {
         let HitObjectKind::Slider(slider) = &obj.kind else { panic!("DrawableSlider is for sliders") };
         let centre = |tree: &mut Tree, n: NodeId| {
             tree.set_anchor(n, Anchor::CENTRE);
@@ -433,6 +435,7 @@ impl DrawableSlider {
             ball_completion: None,
             ball_pos: Vec2::ZERO,
             ball_rot: None,
+            dev: None,
         };
         s.load_body(tree, mesh_id);
         // AccentColour.BindValueChanged(.., true): the nested objects take the slider's colour (they already have it from the combo)
@@ -464,7 +467,33 @@ impl DrawableSlider {
         // shortcut: which lazer call raises that second state update of the tail is not found; when it matters (a tail created in the
         // middle of its own state change) read DrawableSlider.OnApply / DrawableHitObject.Apply for it.
         s.tail.redim(tree);
+        if slider_dev {
+            s.set_dev(tree, true);
+        }
         s
+    }
+
+    /// Turns the slider dev overlay (osu-rs practice tool) on or off for this slider.
+    pub fn set_dev(&mut self, tree: &mut Tree, on: bool) {
+        if on && self.dev.is_none() {
+            let head_pos = self.slider.nested.iter().find(|n| n.kind == NestedKind::Head).expect("a slider has a head").position;
+            let dev = super::slider_dev::SliderDev::add(tree, self.root, &self.slider, head_pos, f64::from(self.scale) * f64::from(crate::argon::pieces::OBJECT_RADIUS));
+            if self.anchors_valid {
+                let ds = self.body.size;
+                let rel = v2(if ds.x == 0.0 { 0.0 } else { self.body.path_offset.x / ds.x }, if ds.y == 0.0 { 0.0 } else { self.body.path_offset.y / ds.y });
+                for &n in dev.anchored() {
+                    tree.set_relative_anchor_position(n, rel);
+                }
+            }
+            self.dev = Some(dev);
+        } else if !on && let Some(dev) = self.dev.take() {
+            dev.remove(tree);
+        }
+    }
+
+    /// The dev overlay's root node, if it is on (tests).
+    pub fn dev_root(&self) -> Option<NodeId> {
+        self.dev.as_ref().map(|d| d.root())
     }
 
     /// lazer: SnakingSliderBody.Refresh (the load part) with PlaySliderBody / ArgonSliderBody.LoadComplete.
@@ -921,6 +950,10 @@ impl DrawableSlider {
             };
         }
         tree.set_position(self.ball.root, self.ball_pos);
+        if let Some(dev) = &self.dev {
+            let radius = super::slider_dev::follow_radius(f64::from(self.scale) * f64::from(crate::argon::pieces::OBJECT_RADIUS), self.ball.tracking) as f32;
+            dev.update(tree, self.ball_pos, radius);
+        }
         if let Some(rot) = self.ball_rot {
             tree.set_rotation(self.ball.ball_skin, rot);
         }
@@ -951,6 +984,11 @@ impl DrawableSlider {
             for t in &self.ticks {
                 tree.set_relative_anchor_position(t.root, rel);
             }
+            if let Some(dev) = &self.dev {
+                for &n in dev.anchored() {
+                    tree.set_relative_anchor_position(n, rel);
+                }
+            }
             tree.set_relative_anchor_position(self.ball.root, rel);
             self.anchors_valid = true;
         }
@@ -971,6 +1009,9 @@ impl DrawableSlider {
         }
         for t in &self.ticks {
             t.update_circulars(tree);
+        }
+        if let Some(dev) = &self.dev {
+            dev.update_circulars(tree);
         }
     }
 
