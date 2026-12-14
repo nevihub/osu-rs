@@ -15,6 +15,8 @@ Stop and ask only for:
 
 A question that does not block the work goes into the next summary under "Blocked on me" while the work continues.
 
+**Found items are the next batch** (user decision 2026-12-14). After a summary's checks pass, every "Found" line and every open gap that needs nothing from the user is work, not a report: fix it, verify it, merge it and take the next one in the same run, with helpers where that is faster. End the run only when every remaining item sits under "Blocked on me". Never end a turn on a list of what is left and wait for "go".
+
 ## Orchestrator: end-of-run summary
 
 End every run that changed something with these three headings, in this order:
