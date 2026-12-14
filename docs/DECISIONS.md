@@ -68,3 +68,7 @@ Settled decisions only, by date. Do not ask for these again. Where a line says r
 
 - A native macOS build of osu-rs is in scope, with osu-rs vs lazer benchmarks on the Mac mini. Windows stays first; Mac-only code goes behind `cfg(target_os = "macos")`.
 - The macOS release is unsigned: no paid Apple Developer ID and no notarization (user: "dont wanna pay"). It is ad-hoc signed (`codesign -s -`) as `osu-rs.app` inside `osu-rs-macos.zip`, built by GitHub's release workflow like the Linux zip. Players right-click the app and pick Open the first time.
+
+## 2026-12-14
+
+- Four lazer settings rows are OUT of the port checklist, not PORTED: Use hardware acceleration (video only), Exclusive audio mode (an osu-rs extra), Use legacy audio mode (lazer's BASS engines) and Installation (library move and Quick Actions). The proven share counts the rest.
