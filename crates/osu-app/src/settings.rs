@@ -435,6 +435,9 @@ pub struct Settings {
     /// lazer: `FrameworkSetting.SizeFullscreen` (default the `9999x9999` sentinel, "Default"): the display mode
     /// in Fullscreen.
     pub fullscreen_size: [u32; 2],
+    /// osu-rs's own (a practice tool): a folder watched for new `.osr` files while
+    /// in the menu, read only (see `replay_watch`). `None`: off, the default.
+    pub watch_replays: Option<String>,
 }
 
 impl Default for Settings {
@@ -546,6 +549,7 @@ impl Default for Settings {
             hw_video: true,
             windowed_size: [1366, 768],
             fullscreen_size: [9999, 9999],
+            watch_replays: None,
         }
     }
 }
@@ -678,6 +682,7 @@ impl Settings {
             "use_hardware_acceleration": self.hw_video,
             "windowed_size": self.windowed_size,
             "size_fullscreen": self.fullscreen_size,
+            "watch_replays_folder": self.watch_replays,
         })
     }
 
@@ -923,6 +928,9 @@ impl Settings {
         if let Some(sz) = size2("size_fullscreen") {
             s.fullscreen_size = sz;
         }
+        if let Some(k) = v.get("watch_replays_folder") {
+            s.watch_replays = k.as_str().filter(|n| !n.is_empty()).map(str::to_string);
+        }
         s
     }
 
@@ -945,6 +953,10 @@ impl Settings {
         }
         if a.skin.is_none() {
             a.skin = self.skin.clone();
+        }
+        // `--watch-replays` wins over the saved folder, as the skin does.
+        if a.watch_replays.is_none() {
+            a.watch_replays = self.watch_replays.as_ref().map(PathBuf::from);
         }
         a.exclusive_in_play |= self.exclusive_audio;
         a.slider_dev |= self.slider_dev;

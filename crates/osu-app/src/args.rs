@@ -13,7 +13,7 @@ pub const USAGE: &str = "usage: osu-app <search words...> [--pick N] [--mods HR+
                [--png <file> --at <ms> [--settle <ms>]] [--png-dir <dir> (--from <ms> --to <ms> --step <ms> | --times <ms,ms,...>)] [--replay <frames.json>] [--loop-cycles N]
                [--screen main-menu|song-select|mod-select|player-loader|results --osu <map> --png-dir <dir> --times <ms,...> [--scores N]]
                [--windowed] [--display windowed|borderless|fullscreen] [--stats] [--backend auto|dx12|vulkan] [--menu-script a,b,c]
-               [--fixture <folder> --times 5644,6044 [--fixture-name N]]
+               [--fixture <folder> --times 5644,6044 [--fixture-name N]] [--watch-replays <folder>]
 without search words the song menu opens
 play mode is the default (mouse + Z/X or mouse buttons); --auto watches the game play itself";
 
@@ -138,6 +138,11 @@ pub struct Args {
     pub stats: bool,
     /// `--backend <auto|dx12|vulkan>`: graphics backend preference (overridden by `WGPU_BACKEND`).
     pub backend: osu_render::BackendPreference,
+    /// `--watch-replays <folder>`: offer a notification for each new `.osr` that
+    /// appears in this folder while in the menu (see `replay_watch`); the folder
+    /// is only read. `None` (the default) watches nothing; the settings'
+    /// `watch_replays_folder` fills it in when the flag is absent.
+    pub watch_replays: Option<PathBuf>,
 }
 
 impl Args {
@@ -273,6 +278,7 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
         scores: 0,
         window_inactive: false,
         hud_warmup: 600.0,
+        watch_replays: None,
     };
     let (mut ar, mut cs, mut od, mut hp) = (None, None, None, None);
     while let Some(arg) = it.next() {
@@ -404,6 +410,7 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
             Some("--hud-warmup") => a.hud_warmup = number(&mut it, "--hud-warmup")?,
             Some("--scores") => a.scores = number(&mut it, "--scores")? as u32,
             Some("--loop-cycles") => a.loop_cycles = number(&mut it, "--loop-cycles")? as u32,
+            Some("--watch-replays") => a.watch_replays = Some(value(&mut it, "--watch-replays")?.into()),
             Some("-h" | "--help") => return Err(String::new()),
             Some(s) if s.starts_with("--") => return Err(format!("unknown option {s}")),
             Some(s) => a.words.push(s.to_string()),

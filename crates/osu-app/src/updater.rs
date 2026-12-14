@@ -441,6 +441,8 @@ struct Ui {
     ready: Option<NotificationId>,
     /// the toasts whose click shows a file (a saved screenshot): `Notification.Activated`
     files: Vec<(NotificationId, std::path::PathBuf)>,
+    /// the toasts whose click watches a newly appeared replay (`replay_watch`)
+    replays: Vec<(NotificationId, std::path::PathBuf)>,
     /// the toasts whose click opens a Windows settings page (a startup tip)
     links: Vec<(NotificationId, &'static str)>,
 }
@@ -451,7 +453,7 @@ fn build_ui(size: [f32; 2]) -> Option<Ui> {
     // lazer: the `NotificationOverlay` is a child of the overlay layer, which starts below the toolbar
     let panel_area = parts.panel_area();
     overlay.attach_panel(&mut parts.tree, &mut parts.input, panel_area);
-    Some(Ui { panel: panel_host::Panel::finish(parts, panel_area, overlay), bank: crate::lazer_select::SampleBank::new(Some(assets)), checking: None, downloading: None, ready: None, files: Vec::new(), links: Vec::new() })
+    Some(Ui { panel: panel_host::Panel::finish(parts, panel_area, overlay), bank: crate::lazer_select::SampleBank::new(Some(assets)), checking: None, downloading: None, ready: None, files: Vec::new(), replays: Vec::new(), links: Vec::new() })
 }
 
 impl Ui {
@@ -532,10 +534,12 @@ struct State {
     activation_disabled: bool,
     /// the window's size at the last frame (for a notification the settings button posts)
     size: [f32; 2],
+    /// replay files whose notification was clicked, for the window owner to open
+    replay_clicks: Vec<std::path::PathBuf>,
 }
 
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State { ui: None, ui_failed: false, updater: None, flow: None, auto_started: false, restart: false, quit_wanted: false, activation_disabled: false, size: [1920.0, 1080.0] }) };
+    static STATE: RefCell<State> = const { RefCell::new(State { ui: None, ui_failed: false, updater: None, flow: None, auto_started: false, restart: false, quit_wanted: false, activation_disabled: false, size: [1920.0, 1080.0], replay_clicks: Vec::new() }) };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -648,6 +652,24 @@ pub fn post_simple(text: &str, file: Option<std::path::PathBuf>, size: [f32; 2])
     })
 }
 
+/// Posts a new-replay `SimpleNotification` (`replay_watch`): a click is handed to
+/// the window owner ([`take_replay_clicks`]) to watch the replay. Returns false
+/// when the notifications could not be set up (no lazer assets).
+pub fn post_replay(text: &str, file: std::path::PathBuf, size: [f32; 2]) -> bool {
+    with(|st| {
+        let Some(ui) = st.ensure_ui(size) else { return false };
+        let icon = ui.panel.overlay.glyphs().info_circle.clone();
+        let id = ui.post(NotificationSpec::simple(text, icon));
+        ui.replays.push((id, file));
+        true
+    })
+}
+
+/// The replay files whose notification was clicked since the last call.
+pub fn take_replay_clicks() -> Vec<std::path::PathBuf> {
+    with(|st| std::mem::take(&mut st.replay_clicks))
+}
+
 /// Posts a startup tip as its own `SimpleNotification`. A click opens `link` (an `ms-settings:` page) and closes the toast
 /// (lazer: `Activated = () => { ...; return true; }`). Returns false when the notifications could not be set up.
 pub fn post_tip(text: &str, link: Option<&'static str>, size: [f32; 2]) -> bool {
@@ -694,6 +716,10 @@ pub fn frame(in_gameplay: bool, size: [f32; 2]) -> bool {
                         let (_, file) = ui.files.remove(at);
                         crate::screenshot::present_file(&file);
                     }
+                    if let Some(at) = ui.replays.iter().position(|(i, _)| *i == id) {
+                        let (_, file) = ui.replays.remove(at);
+                        st.replay_clicks.push(file);
+                    }
                 }
                 // the close button of the download: `FailDownload`, the worker stops
                 NotificationEvent::CancelRequested(id) => {
@@ -715,6 +741,7 @@ pub fn frame(in_gameplay: bool, size: [f32; 2]) -> bool {
                 }
                 NotificationEvent::Closed(id) => {
                     ui.files.retain(|(i, _)| *i != id);
+                    ui.replays.retain(|(i, _)| *i != id);
                     ui.links.retain(|(i, _)| *i != id);
                     if Some(id) == ui.ready {
                         ui.ready = None;

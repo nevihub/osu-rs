@@ -63,6 +63,7 @@ mod replay_analysis;
 mod practice_seek;
 mod practice_timing;
 mod relax_replay;
+mod replay_watch;
 mod results_collections;
 mod results_art_pump;
 mod replay_roundtrip;

@@ -85,6 +85,11 @@ struct Game<'r, 's> {
     /// Whether the window can be seen (not minimised): while it cannot, the screens draw
     /// nothing and only tick their updates (see `crate::pacing::Visibility`).
     visibility: crate::pacing::Visibility,
+    /// The replay folder watcher (`crate::replay_watch`), started on the menu
+    /// when a folder is set; `None` when off.
+    replay_watch: Option<crate::replay_watch::Handle>,
+    /// The library last handed to the watcher, so a swapped library replaces it once.
+    replay_lib: Option<Arc<Library>>,
 }
 
 /// What to do with the window when its focus changes.
@@ -410,6 +415,8 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         cursor_confiner: crate::input_modes::CursorConfiner::new(),
         focused: true,
         visibility: crate::pacing::Visibility::default(),
+        replay_watch: None,
+        replay_lib: None,
     };
     crate::clipboard::install();
     let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
@@ -577,6 +584,8 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
         cursor_confiner: crate::input_modes::CursorConfiner::new(),
         focused: true,
         visibility: crate::pacing::Visibility::default(),
+        replay_watch: None,
+        replay_lib: None,
     };
     crate::clipboard::install();
     let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
@@ -1254,6 +1263,92 @@ impl Game<'_, '_> {
         }
     }
 
+    /// The replay folder watcher (`crate::replay_watch`): started once the menu is
+    /// up when a folder is set (`--watch-replays`, else the settings folder); the
+    /// polling itself runs on its thread and is paused while a play runs. Its
+    /// finished events become notifications here, and a clicked one starts the
+    /// replay on its map. Returns true when that just started a play (the caller
+    /// stops the settle there, as a pick does).
+    fn sync_replay_watch(&mut self, el: &ActiveEventLoop) -> bool {
+        if self.play.is_some() || self.pending.is_some() {
+            if let Some(w) = &self.replay_watch {
+                w.set_paused(true);
+            }
+            return false;
+        }
+        if self.menu.is_none() {
+            return false;
+        }
+        if self.replay_watch.is_none() {
+            let Some(folder) = self.args.watch_replays.clone() else { return false };
+            match crate::replay_watch::Handle::start(folder.clone(), self.lib.clone()) {
+                Some(w) => {
+                    crate::say!("replay-watch: watching {}", folder.display());
+                    self.replay_watch = Some(w);
+                    self.replay_lib = self.lib.clone();
+                }
+                None => {
+                    // Once, loudly: clearing the folder keeps this from retrying every settle.
+                    crate::diag_warn!("replay-watch: no thread could be started to watch {}", folder.display());
+                    self.args.watch_replays = None;
+                    return false;
+                }
+            }
+        }
+        if let Some(lib) = self.lib.clone()
+            && !self.replay_lib.as_ref().is_some_and(|seen| Arc::ptr_eq(seen, &lib))
+        {
+            self.replay_watch.as_ref().expect("just started").set_lib(lib.clone());
+            self.replay_lib = Some(lib);
+        }
+        let events = self.replay_watch.as_ref().expect("just started").take();
+        let size = self.window.as_ref().map(|w| {
+            let s = w.inner_size();
+            [s.width as f32, s.height as f32]
+        });
+        let tell = |text: String, m: &mut MenuApp| {
+            let posted = size.is_some_and(|sz| crate::updater::post_simple(&text, None, sz));
+            if !posted {
+                m.screens.notice = Some(crate::notice::Notice::new(text));
+            }
+        };
+        for event in events {
+            match event {
+                crate::replay_watch::Event::Found(f) => {
+                    let text = f.notification_text();
+                    let posted = f.title.is_some() && size.is_some_and(|sz| crate::updater::post_replay(&text, f.path.clone(), sz));
+                    if posted {
+                        continue;
+                    }
+                    // No map (or no toast): the plain line, nothing to click.
+                    if let Some(m) = self.menu.as_mut() {
+                        tell(text, m);
+                    }
+                }
+                crate::replay_watch::Event::Error(text) => {
+                    if let Some(m) = self.menu.as_mut() {
+                        tell(text, m);
+                    }
+                }
+            }
+        }
+        for path in crate::updater::take_replay_clicks() {
+            let Some(lib) = self.lib.clone() else { continue };
+            match crate::replay_watch::launch_for(&lib, &path) {
+                Ok(launch) => {
+                    self.play_now(el, launch, Instant::now());
+                    return true;
+                }
+                Err(e) => {
+                    if let Some(m) = self.menu.as_mut() {
+                        tell(e, m);
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn reuse_player_drawables(&mut self, outgoing: crate::frame::OutgoingPlayer) {
         if let Some(mut field) = outgoing.field {
             field.end_play();
@@ -1349,6 +1444,9 @@ impl Game<'_, '_> {
         self.sync_input_modes();
         self.sync_toolbar();
         self.sync_updater(el);
+        if self.sync_replay_watch(el) {
+            return;
+        }
         if self.menu.as_mut().is_some_and(|m| std::mem::take(&mut m.want_listing)) || std::mem::take(&mut self.listing_wanted) {
             self.toggle_listing();
         }
@@ -2085,6 +2183,8 @@ mod prepare_play_tests {
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
         visibility: crate::pacing::Visibility::default(),
+            replay_watch: None,
+            replay_lib: None,
         };
         for (index, (name, _)) in maps.iter().enumerate() {
             let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
@@ -2150,6 +2250,8 @@ mod prepare_play_tests {
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
         visibility: crate::pacing::Visibility::default(),
+            replay_watch: None,
+            replay_lib: None,
         };
         let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
         let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");
@@ -2227,6 +2329,8 @@ mod prepare_play_tests {
             scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
             loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
         visibility: crate::pacing::Visibility::default(),
+            replay_watch: None,
+            replay_lib: None,
         };
         let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
         let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");
