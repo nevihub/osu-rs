@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://nevihub.github.io/osu-rs/sitemap.xml

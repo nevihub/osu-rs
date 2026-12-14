@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>osu-rs vs osu!lazer vs osu! stable: practice features and benchmark</title>
+<meta name="description" content="How osu-rs compares with osu!lazer and osu! stable for practice: section loop, speed changes, seeking, CPU and memory use. Windows benchmark: 3.1x less CPU and 4.5x less memory than lazer.">
+<link rel="canonical" href="https://nevihub.github.io/osu-rs/compare.html">
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="style.css">
+<meta property="og:title" content="osu-rs vs osu!lazer vs osu! stable">
+<meta property="og:description" content="Practice features and a Windows benchmark, side by side.">
+<meta property="og:url" content="https://nevihub.github.io/osu-rs/compare.html">
+<meta property="og:image" content="https://nevihub.github.io/osu-rs/og.png">
+<meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+<header>
+  <a class="brand" href="./"><img src="logo.png" width="32" height="32" alt="">osu-rs</a>
+  <nav><a href="./">Home</a><a href="practice.html">Practice tools</a><a href="compare.html" aria-current="page">vs lazer</a><a href="faq.html">FAQ</a><a href="https://github.com/nevihub/osu-rs">GitHub</a></nav>
+</header>
+<main>
+  <h1>osu-rs vs osu!lazer vs osu! stable</h1>
+  <p class="lead">osu-rs is for practice, not for ranked play. It uses lazer's rules, so what you practise carries over to lazer.</p>
+
+  <h2>Features</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th></th><th>osu-rs</th><th>osu!lazer</th><th>osu! stable</th></tr></thead>
+    <tbody>
+      <tr><td>Change speed during a play, pitch kept</td><td>Yes</td><td>No. Set before the map with DT/HT (0.5x to 2x)</td><td>No. DT/HT only (0.75x, 1.5x)</td></tr>
+      <tr><td>Loop one section of a map</td><td>Yes</td><td>No</td><td>No</td></tr>
+      <tr><td>Seek forwards and back during a play</td><td>Yes</td><td>No</td><td>No</td></tr>
+      <tr><td>Change AR and CS during a play</td><td>Yes</td><td>No. Set before the map with Difficulty Adjust</td><td>No</td></tr>
+      <tr><td>Find your weakest sections from a replay</td><td>Yes</td><td>No</td><td>No</td></tr>
+      <tr><td>Gameplay rules, scoring and pp</td><td>Lazer's, tested against lazer's own code</td><td>Lazer</td><td>Stable</td></tr>
+      <tr><td>Ranked play, online scores, multiplayer</td><td>No</td><td>Yes</td><td>Yes</td></tr>
+      <tr><td>Platforms</td><td>Windows, macOS (Apple Silicon), Linux</td><td>Windows, macOS, Linux</td><td>Windows (others through Wine)</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2>Windows benchmark</h2>
+  <p>Median of eight 60-second muted autoplay runs per client, alternating order, at 1920×1080 borderless with a 1,000 FPS cap on a 280 Hz monitor. Ryzen 5 5600X, GeForce RTX 2060, Windows 11, PresentMon 2.6.1. Lower is better.</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>During gameplay</th><th>osu-rs</th><th>osu!lazer</th></tr></thead>
+    <tbody>
+      <tr><td>CPU (% of one logical core)</td><td><strong>55.5%</strong></td><td>170.0%</td></tr>
+      <tr><td>Memory (working set)</td><td><strong>194.4 MiB</strong></td><td>882.5 MiB</td></tr>
+      <tr><td>Present to display (P99)</td><td><strong>8.81 ms</strong></td><td>8.90 ms</td></tr>
+      <tr><td>Frame submission interval (P99)</td><td>1.69 ms</td><td><strong>1.52 ms</strong></td></tr>
+      <tr><td>Tail frame interval (P99.9)</td><td>2.08 ms</td><td><strong>1.98 ms</strong></td></tr>
+      <tr><td>Worst 0.1% frame gap (mean)</td><td>2.42 ms</td><td>2.41 ms</td></tr>
+    </tbody>
+  </table></div>
+  <p>Frame times are about even. The big differences are CPU and memory. This covers one map on one PC, and it did not measure input-to-screen or input-to-sound latency. Full method, limits and raw runs: <a href="https://github.com/nevihub/osu-rs#windows-gameplay-benchmark">benchmark in the README</a>.</p>
+
+  <h2>How osu-rs matches lazer</h2>
+  <p>A C# program loads lazer's own code, runs it on test cases and saves every answer. osu-rs's tests compare against those answers: hit object positions to 0.001 osu! pixels, judgements, combo, accuracy and score with no difference over 290 input runs, star rating and pp to 0.000000000001 stars, and rendered frames against lazer's screenshots.</p>
+
+  <p class="cta"><a class="btn primary" href="https://github.com/nevihub/osu-rs/releases/latest">Download osu-rs</a></p>
+</main>
+<footer>
+  <p>osu-rs is unofficial and is not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd.</p>
+</footer>
+</body>
+</html>

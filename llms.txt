@@ -1,0 +1,24 @@
+# osu-rs
+
+> osu-rs is a free, open-source osu!standard practice client written in Rust. It ports osu!lazer's gameplay, screens, scoring, pp and star rating from lazer's source, tests them against lazer's own output, and adds practice tools lazer does not have. Unofficial, offline, not affiliated with ppy.
+
+Key facts:
+- Practice tools during a play: change speed with pitch kept ([ and ]), loop a section (I, O, P), seek (left and right arrows), change AR and CS, instant restart, audio offsets.
+- Replay practice report: judges a local .osr replay and suggests up to three sections to practise.
+- Windows benchmark against osu!lazer (median of 8 runs, 1080p, 1,000 FPS cap): 3.1x less CPU (55.5% vs 170.0% of one core), 4.5x less memory (194.4 MiB vs 882.5 MiB), frame times about even.
+- Runs on Windows x64, macOS on Apple Silicon and Linux x86-64.
+- Needs no osu! account and sends no scores. Does not need osu!lazer installed.
+- No ranked play, online leaderboards or multiplayer: it is for practice next to osu!.
+- MIT licensed.
+
+## Pages
+
+- [Home](https://nevihub.github.io/osu-rs/): what osu-rs is and what it does
+- [Practice tools](https://nevihub.github.io/osu-rs/practice.html): section loop, speed without pitch change, seek, AR/CS, replay reports
+- [osu-rs vs osu!lazer vs osu! stable](https://nevihub.github.io/osu-rs/compare.html): features and benchmark
+- [FAQ](https://nevihub.github.io/osu-rs/faq.html): safety, requirements, platforms
+
+## Links
+
+- [Source code and README](https://github.com/nevihub/osu-rs)
+- [Download the latest release](https://github.com/nevihub/osu-rs/releases/latest)

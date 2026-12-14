@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>osu-rs: a fast osu! practice client in Rust</title>
+<meta name="description" content="osu-rs is a free, open-source osu!standard practice client written in Rust. Lazer's gameplay with section loops, speed changes that keep pitch, seeking and AR/CS changes during a play. Uses 3.1x less CPU and 4.5x less memory than osu!lazer.">
+<link rel="canonical" href="https://nevihub.github.io/osu-rs/">
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="style.css">
+<meta property="og:type" content="website">
+<meta property="og:title" content="osu-rs: a fast osu! practice client in Rust">
+<meta property="og:description" content="Lazer's gameplay with section loops, speed changes that keep pitch and seeking. Windows, macOS and Linux.">
+<meta property="og:url" content="https://nevihub.github.io/osu-rs/">
+<meta property="og:image" content="https://nevihub.github.io/osu-rs/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"osu-rs","alternateName":["osu-rs practice client","osu! practice client in Rust"],"description":"A free, open-source osu!standard practice client written in Rust. It ports osu!lazer's gameplay and adds section loops, speed changes that keep pitch, seeking and AR/CS changes during a play.","applicationCategory":"GameApplication","operatingSystem":"Windows, macOS, Linux","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://opensource.org/licenses/MIT","url":"https://nevihub.github.io/osu-rs/","downloadUrl":"https://github.com/nevihub/osu-rs/releases/latest","codeRepository":"https://github.com/nevihub/osu-rs","programmingLanguage":"Rust","image":"https://nevihub.github.io/osu-rs/og.png"}
+</script>
+</head>
+<body>
+<header>
+  <a class="brand" href="./"><img src="logo.png" width="32" height="32" alt="">osu-rs</a>
+  <nav><a href="./" aria-current="page">Home</a><a href="practice.html">Practice tools</a><a href="compare.html">vs lazer</a><a href="faq.html">FAQ</a><a href="https://github.com/nevihub/osu-rs">GitHub</a></nav>
+</header>
+<main>
+  <h1>A fast osu! practice client, written in Rust</h1>
+  <p class="lead">osu-rs plays osu!standard maps with osu!lazer's rules and look, and adds the practice tools lazer doesn't have: loop a section, change speed mid-play without changing pitch, seek, and change AR and CS without leaving the map. Free and open source.</p>
+  <div class="cta">
+    <a class="btn primary" href="https://github.com/nevihub/osu-rs/releases/latest">Download for Windows, macOS or Linux</a>
+    <a class="btn" href="https://github.com/nevihub/osu-rs">Source on GitHub</a>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b>3.1x</b><span>less CPU than osu!lazer in play</span></div>
+    <div class="stat"><b>4.5x</b><span>less memory than osu!lazer in play</span></div>
+    <div class="stat"><b>0 late frames</b><span>at a 1,000 FPS cap, 280 Hz monitor</span></div>
+  </div>
+
+  <div class="shots">
+    <figure><img src="https://github.com/nevihub/osu-rs/releases/download/readme-media/04-gameplay-argon-autoplay.png" alt="osu-rs gameplay on lazer's Argon skin with the full HUD" loading="lazy" width="1280" height="720"><figcaption>Gameplay on lazer's Argon skin</figcaption></figure>
+    <figure><img src="https://github.com/nevihub/osu-rs/releases/download/readme-media/05-practice-speed-1.25x.png" alt="Practice at 1.25x speed with Hidden, pitch kept" loading="lazy" width="1280" height="720"><figcaption>1.25x speed, changed mid-play, pitch kept</figcaption></figure>
+    <figure><img src="https://github.com/nevihub/osu-rs/releases/download/readme-media/02-song-select.png" alt="osu-rs song select with lazer's map list and filters" loading="lazy" width="1280" height="720"><figcaption>Song select, as in lazer</figcaption></figure>
+    <figure><img src="https://github.com/nevihub/osu-rs/releases/download/readme-media/03-mod-select.png" alt="osu-rs mod select with Hidden and Double Time" loading="lazy" width="1280" height="720"><figcaption>Mod select</figcaption></figure>
+  </div>
+
+  <h2>What you get</h2>
+  <ul>
+    <li><strong>Lazer, one to one.</strong> Screens, HUD, mods, scoring, pp and star rating are ported from lazer's source and tested against lazer's own output.</li>
+    <li><strong>Practice tools during a play.</strong> Speed with <kbd>[</kbd> <kbd>]</kbd>, seek with <kbd>←</kbd> <kbd>→</kbd>, loop a section with <kbd>I</kbd> <kbd>O</kbd> <kbd>P</kbd>, AR and CS with the arrow and page keys. <a href="practice.html">All practice tools</a>.</li>
+    <li><strong>Your maps and skins.</strong> Reads your lazer library and skins in place, finds osu! stable's Songs folder, and imports dropped <code>.osz</code> and <code>.osk</code> files.</li>
+    <li><strong>No lazer needed.</strong> Without lazer, the first start downloads ppy's public resource packages once (about 120 MB).</li>
+    <li><strong>Safe next to osu!.</strong> No login, no score submission, nothing injected into osu! or lazer.</li>
+  </ul>
+
+  <h2>Who it's for</h2>
+  <p>Players who want to drill the hard part of a map: slow a stream down, loop a jump section, raise AR step by step, and see accuracy and unstable rate for just that part. Play ranked in osu!, practise in osu-rs.</p>
+</main>
+<footer>
+  <p>osu-rs is unofficial and is not affiliated with or endorsed by ppy Pty Ltd. "osu!" is a trademark of ppy Pty Ltd. Source code under the MIT licence.</p>
+</footer>
+</body>
+</html>
