@@ -108,7 +108,8 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     // gameplay time, so the music is heard that much later than the map time says. The real game does the same through `Offsets`.
     // lazer: FramedBeatmapClock.updatePlatformOffset uses zero outside Windows. The archived oracle ran on Windows.
     let fixed_ms = if args.audio_native_offset && !cfg!(windows) { 0.0 } else { LAZER_PLATFORM_OFFSET_MS };
-    let offsets = Offsets { fixed_ms, ..Offsets::default() };
+    let tempo_ms = crate::offsets::tempo_offset_ms(rate, audio.speed_mode() == osu_audio::SpeedMode::PreservePitch);
+    let offsets = Offsets { fixed_ms: fixed_ms + tempo_ms, ..Offsets::default() };
     audio.seek(offsets.audio_time(lead_in, rate));
     audio.play();
     let clock = audio.clock();
@@ -152,6 +153,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         "step_ms": step_ms,
         "rate": rate,
         "platform_offset_ms": fixed_ms,
+        "tempo_offset_ms": tempo_ms,
         "mods": args.mods.codes(),
         "map_md5": osu_core::golden::md5_hex(&loaded.osu_bytes),
         "music": args.audio_music.is_some(),

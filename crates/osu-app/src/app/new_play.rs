@@ -58,9 +58,10 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     let global_ms = args.global_offset.unwrap_or(lazer_offsets.global_ms);
     // lazer: FramedBeatmapClock adds the set's online offset (negated) to the platform and global ones
     let platform_offset_ms = lazer_offsets.platform_clock_offset() + lazer_offsets.online_clock_offset(&md5);
-    let offsets = Offsets { fixed_ms: platform_offset_ms + global_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
+    let tempo_ms = offsets::tempo_offset_ms(rate, args.extras.speed_mode(rate) == SpeedMode::PreservePitch);
+    let mut offsets = Offsets { fixed_ms: platform_offset_ms + global_ms + tempo_ms, beatmap_ms: offsets::beatmap_offset(&md5, &lazer_offsets, &offset_store), extra_ms: args.offset };
     crate::say!(
-        "offsets: platform and online {:+.1} ms and global {:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
+        "offsets: platform and online {:+.1} ms and global {:+.1} ms and tempo {tempo_ms:+.1} ms (times the rate), beatmap {:+.1} ms, --offset {:+.1} ms; gameplay time is audio time {:+.2} ms at {rate:.2}x",
         platform_offset_ms,
         global_ms,
         offsets.beatmap_ms,
@@ -172,20 +173,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     crate::replay_source::apply(&mut play_mode, replay.as_ref().and_then(|r| r.source()), replay.is_some());
     // lazer: ReplayPlayer.load: `ReplayOverlay.SetMessage(new ScrollingMessage(...))`, "Watching <user> play <title> on <date>" (Auto mod: the
     // `ModCreatedUser` "autoplay", played now). The lazer presentation scrolls it (`lazer_replay`); the stable one shows it as a notice.
-    let replay_message = {
-        let who_when = if args.auto {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-            Some(("Autoplay".to_string(), now))
-        } else {
-            replay.as_ref().and_then(|r| r.recording.as_ref()).map(|(name, date, _)| (name.clone(), *date))
-        };
-        who_when.map(|(username, date_ms)| {
-            let date = crate::lazer_flow::local_date(date_ms)
-                .map(|d| osu_lazer::replay_overlay::played_on_text(d.year, d.month, d.day, d.hour, d.minute, crate::settings::prefer_24_hour()))
-                .unwrap_or_default();
-            osu_lazer::replay_overlay::ReplayMessage { username, title: loaded.title.clone(), date }
-        })
-    };
+    let replay_message = crate::lazer_replay::replay_message(args.auto, replay.as_ref(), &map.metadata, crate::scores::now_ms());
     if let Some(m) = replay_message.as_ref().filter(|_| !crate::lazer_select::wanted() && !args.auto) {
         startup_notice = Some(format!("Watching {} play {}{}", m.username, m.title, if m.date.is_empty() { String::new() } else { format!(" on {}", m.date) }));
     }
@@ -218,7 +206,8 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     };
     judge.set_rate(rate);
     if !defer_music {
-        audio.seek(audio_first);
+        offsets.fixed_ms += offsets::tempo_offset_ms(rate, pitch_kept) - tempo_ms;
+        audio.seek(offsets.audio_time(first, rate));
     }
     if first > lead_in {
         judge.seek(first);

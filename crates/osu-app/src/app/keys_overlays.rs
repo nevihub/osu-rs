@@ -455,18 +455,15 @@ impl App {
             return;
         }
         if self.replay_menus.is_none() {
-            let (Some(assets), Some(r), Some(message)) = (crate::skin::asset_dir(), self.renderer.as_ref(), self.replay_message.as_ref()) else { return };
-            let (w, h) = r.size();
-            let fonts = match crate::lazer_select::read_fonts(&assets) {
-                Ok(f) => f,
+            let (Some(r), Some(message)) = (self.renderer.as_ref(), self.replay_message.as_ref()) else { return };
+            let mut menus = match crate::lazer_replay::ReplayMenus::load(r.size(), message) {
+                Ok(m) => m,
                 Err(e) => {
                     crate::diag_warn!("replay overlay: {e}");
                     self.replay_message = None;
                     return;
                 }
             };
-            // lazer: OsuSetting.ReplaySettingsOverlay
-            let mut menus = crate::lazer_replay::ReplayMenus::new(fonts, &assets, [w as f32, h as f32], message, crate::settings::replay_overlay());
             if self.pointer != [0.0, 0.0] {
                 menus.mouse_move(self.pointer[0], self.pointer[1]);
             }

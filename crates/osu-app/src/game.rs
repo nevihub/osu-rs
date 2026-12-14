@@ -29,6 +29,8 @@ use winit::window::{Fullscreen, Window, WindowId};
 use winit::window::CursorGrabMode;
 
 mod skin_panel;
+#[cfg(target_os = "macos")]
+mod fullscreen_start;
 
 /// The menu's clear colour is the renderer's (it is fixed when the renderer is made); the play covers it with black.
 pub(crate) const MENU_BACKGROUND: [f32; 4] = [0.055, 0.055, 0.075, 1.0];
@@ -40,6 +42,8 @@ struct Game<'r, 's> {
     play: Option<Box<App>>,
     /// A play to start as soon as the window exists (the single-map start).
     first_play: Option<(Args, Loaded)>,
+    #[cfg(target_os = "macos")]
+    opening: Option<(Renderer, fullscreen_start::Transition)>,
     kit: Kit,
     args: Args,
     proxy: EventLoopProxy<()>,
@@ -309,6 +313,8 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         menu: None,
         lib: None,
         play: None,
+        #[cfg(target_os = "macos")]
+        opening: None,
         first_play: Some((with_settings(&args), loaded)),
         kit: Kit::default(),
         args: with_settings(&args),
@@ -470,6 +476,8 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
         menu: Some(menu),
         lib: Some(Arc::clone(lib)),
         play: None,
+        #[cfg(target_os = "macos")]
+        opening: None,
         first_play: None,
         kit,
         args: with.clone(),
@@ -1046,6 +1054,18 @@ impl Game<'_, '_> {
         }
     }
 
+    fn attach_first_screen(&mut self, el: &ActiveEventLoop, window: Arc<Window>, host: Renderer) {
+        if let Some((args, loaded)) = self.first_play.take() {
+            match app::new_play(self.proxy.clone(), args, loaded, false, &mut self.kit, false) {
+                Ok(play) => self.start_play(el, play, (window, host)),
+                Err(e) => self.fail(el, e),
+            }
+        } else if let Some(menu) = self.menu.as_mut() {
+            let _scope = hub::startup_scope(|| "resumed: menu.attach (whole)".into());
+            menu.attach(window, host, &mut self.kit);
+        }
+    }
+
     fn fail(&mut self, el: &ActiveEventLoop, msg: String) {
         crate::diag_warn!("osu-app: {msg}");
         self.failed = Some(msg);
@@ -1545,6 +1565,8 @@ impl ApplicationHandler for Game<'_, '_> {
         let enter_exclusive_after = !cfg!(target_os = "macos") && set.display == DisplayMode::Fullscreen;
         let monitor = el.primary_monitor().or_else(|| el.available_monitors().next());
         let create_fullscreen = if enter_exclusive_after { Some(Fullscreen::Borderless(None)) } else { fullscreen_on_size(set.display, monitor, set.fullscreen_size) };
+        #[cfg(target_os = "macos")]
+        let transition = (self.first_play.is_some() && create_fullscreen.is_some()).then(fullscreen_start::Transition::observe);
         let attrs = attrs.with_fullscreen(create_fullscreen);
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -1635,15 +1657,12 @@ impl ApplicationHandler for Game<'_, '_> {
         crate::say!("startup: ui assets {:.0} ms (done at {:.0} ms)", ui_started.elapsed().as_secs_f64() * 1000.0, crate::hub::since_start_ms());
         let host = r;
         self.window = Some(Arc::clone(&window));
-        if let Some((args, loaded)) = self.first_play.take() {
-            match app::new_play(self.proxy.clone(), args, loaded, false, &mut self.kit, false) {
-                Ok(play) => self.start_play(el, play, (window, host)),
-                Err(e) => self.fail(el, e),
-            }
-        } else if let Some(menu) = self.menu.as_mut() {
-            let _scope = hub::startup_scope(|| "resumed: menu.attach (whole)".into());
-            menu.attach(window, host, &mut self.kit);
+        #[cfg(target_os = "macos")]
+        if let Some(transition) = transition {
+            self.opening = Some((host, transition));
+            return;
         }
+        self.attach_first_screen(el, window, host);
     }
 
     /// Hides the window before the renderer and the window are dropped: without it, leaving fullscreen showed the
@@ -1658,6 +1677,10 @@ impl ApplicationHandler for Game<'_, '_> {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, mut event: WindowEvent) {
+        #[cfg(target_os = "macos")]
+        if self.opening.is_some() && matches!(event, WindowEvent::CloseRequested) {
+            return self.quit(el);
+        }
         if let WindowEvent::MouseWheel { delta, .. } = &mut event {
             crate::scroll_input::apply_shift(delta, self.mods.shift_key());
         }
@@ -1781,6 +1804,17 @@ impl ApplicationHandler for Game<'_, '_> {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let _scope = hub::startup_scope(|| "about_to_wait".into());
+        #[cfg(target_os = "macos")]
+        if let Some((mut host, transition)) = self.opening.take() {
+            if transition.waiting(el) {
+                self.opening = Some((host, transition));
+                return;
+            }
+            let window = self.window.clone().expect("opening window");
+            let size = window.inner_size();
+            host.resize(size.width, size.height);
+            self.attach_first_screen(el, window, host);
+        }
         self.tick_scan();
         self.skin_panel_tick();
         // The minimised state can change without an event reaching us (no Resized on every platform
@@ -1951,6 +1985,8 @@ mod prepare_play_tests {
         let mut kit = Kit::default();
         kit.audio = Some(Rc::clone(&audio));
         let mut game = Game {
+            #[cfg(target_os = "macos")]
+            opening: None,
             menu: None, lib: Some(lib), play: None, first_play: None, kit, args: args.clone(),
             proxy: el.create_proxy(), window: None, started: false, failed: None,
             applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
@@ -2014,6 +2050,8 @@ mod prepare_play_tests {
         let mut kit = Kit::default();
         kit.audio = Some(Rc::clone(&audio));
         let mut game = Game {
+            #[cfg(target_os = "macos")]
+            opening: None,
             menu: Some(menu), lib: Some(Arc::clone(&lib)), play: None, first_play: None, kit, args: args.clone(),
             proxy: el.create_proxy(), window: None, started: false, failed: None,
             applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
@@ -2089,6 +2127,8 @@ mod prepare_play_tests {
         let mut kit = Kit::default();
         kit.audio = Some(Rc::clone(&audio));
         let mut game = Game {
+            #[cfg(target_os = "macos")]
+            opening: None,
             menu: Some(menu), lib: Some(Arc::clone(&lib)), play: None, first_play: None, kit, args: args.clone(),
             proxy: el.create_proxy(), window: None, started: false, failed: None,
             applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,

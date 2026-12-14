@@ -124,10 +124,12 @@ lazer's own sound (each capture run twice, written only when both runs are bit-i
   0); osu-rs faded it out over 240 ms, a second tone with a falling pitch after the spinner. Now cut (`director.rs`).
 - Clipping: float mixes pass 1.0 in lazer too (+3.1 dBFS peak on misses-spinner); osu-rs clamps at 1.0. Samples at or above 1.0 on misses-spinner: osu-rs 7230 before,
   259 after, lazer 263.
-- Not fixed, with a rate mod: lazer's BASS_FX tempo stream makes the music sound earlier than the gameplay clock says. With a sound of bursts (1500 Hz, every 800 ms)
-  as the music, the burst arrives at map time (ours / lazer) +11.7 / -4.3 ms at 0.75x, +23.2 / +20.6 at 1.5x, +7.8 / -10.5 at 0.5x, +30.4 / +33.7 at 2x, against
-  the 15 ms times the rate that both should show; osu-rs is on that ideal at every rate (within 1 ms), lazer's offset is about 29.5 * rate - 25 ms (map time) away from
-  1x. Whether a real device behaves the same is not proven: a decision for the player, not a port.
+- Pitch-preserving Half Time (0.75x) now advances the music by 19 wall ms relative to gameplay.
+  On the Mac mini M4, the HT envelope lag relative to 86 matched hits went from +18.96 to +1.00 ms
+  with the same lazer capture. Run `--clips hitsounds,dt,ht` with fresh captures after changing this.
+  This is an offline estimate. Live loopback and other tempo rates remain uncalibrated.
+  Before compensation, 1500 Hz bursts every 800 ms arrived at map time (ours / lazer)
+  +11.7 / -4.3 ms at 0.75x, +23.2 / +20.6 at 1.5x, +7.8 / -10.5 at 0.5x and +30.4 / +33.7 at 2x.
 - The energy detector can flag rises in a spinning loop. Check the replay before treating these as bonus sounds.
   For `misses-spinner`, run `lazer-oracle judge` with `ORACLE_STEP_MS=1`, the same mixed seed 7 frames and `--mods NF`.
   At 43497–45438 ms the judge awarded four SmallBonus ticks and marked all five LargeBonus ticks IgnoreMiss.

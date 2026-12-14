@@ -1748,6 +1748,19 @@ fn live_audio_offset_changes_match_the_lazer_clock_at_every_rate() {
 }
 
 #[test]
+fn half_time_music_lead_only_applies_while_stretching() {
+    let (mut app, _dev) = test_app();
+    let base = app.offsets;
+    app.set_rate(0.75);
+    assert_eq!(app.offsets.audio_time(1000.0, app.rate), base.audio_time(1000.0, app.rate) + 14.25);
+    app.toggle_pitch();
+    assert_eq!(app.offsets, base);
+    app.toggle_pitch();
+    app.set_rate(1.0);
+    assert_eq!(app.offsets, base);
+}
+
+#[test]
 fn practice_keys_change_real_rate_difficulty_loop_and_offset_state() {
     let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.practice_entry.holding = false;

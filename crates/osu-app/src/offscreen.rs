@@ -284,6 +284,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
         }
         None => None,
     };
+    let mut overlay = crate::lazer_replay::ReplayMenus::capture(replay.as_ref(), &map.metadata, (w, h), args.mods.rate)?;
     // Presentation=Lazer with the Argon skin: lazer's playfield, as in the window. It sees every pass of the replay (a picture at
     // `t` is the end of the play so far); without a replay the judge-less watch mode has none and the legacy painter draws.
     // shortcut: a picture far into a long map runs every pass up to it through the field; upgrade with a seek that builds it there.
@@ -468,6 +469,12 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
         update_field(lazer_field.as_mut(), judge.as_mut(), &mut pf, t, &input);
         let ctx = DrawCtx { assets: &assets, judge: judge.as_ref(), legacy: legacy.as_deref() };
         compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, lazer_hud.as_mut(), lazer_field.as_mut());
+        if let Some(menus) = overlay.as_mut() {
+            // Wall time, independent of HUD warmup and rendering cost.
+            let elapsed = ((t - lead_in) / args.mods.rate).max(0.0);
+            menus.capture_at(elapsed, lazer_hud.as_ref().and_then(|h| h.top_right_bottom()));
+            menus.draw(&mut scene, false);
+        }
         // OSU_RS_STATS=1 shows the stats overlay (Ctrl+F11) in the picture, to check where it sits; OSU_RS_STATS=hover also puts
         // the pointer on the FPS counter so its tooltip shows. The overlay runs on the window's clock, not the map's, so its
         // fade-in needs `--settle <ms>` of real time before the picture.

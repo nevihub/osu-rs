@@ -26,7 +26,53 @@ pub struct ReplayMenus {
     inputs: Vec<Input>,
 }
 
+pub(crate) fn replay_message(auto: bool, replay: Option<&crate::offscreen::Replay>, m: &osu_core::Metadata, now: i64) -> Option<ReplayMessage> {
+    let who_when = if auto {
+        Some(("Autoplay".to_string(), now))
+    } else {
+        replay.and_then(|r| r.recording.as_ref()).map(|(name, date, _)| (name.clone(), *date))
+    };
+    who_when.map(|(username, date_ms)| {
+        let date = crate::lazer_flow::local_date(date_ms)
+            .map(|d| osu_lazer::replay_overlay::played_on_text(d.year, d.month, d.day, d.hour, d.minute, crate::settings::prefer_24_hour()))
+            .unwrap_or_default();
+        // lazer: ReplayPlayer.cs ReplayPlayer.load calls BeatmapInfoExtensions.GetDisplayTitleRomanisable.
+        let unicode = crate::settings::show_unicode();
+        let artist = if unicode && !m.artist_unicode.is_empty() { &m.artist_unicode } else { &m.artist };
+        let title = if unicode && !m.title_unicode.is_empty() { &m.title_unicode } else { &m.title };
+        let title = osu_lazer::dialog::beatmap_display_title(artist, title, &m.creator, &m.version);
+        ReplayMessage { username, title, date }
+    })
+}
+
 impl ReplayMenus {
+    pub(crate) fn load((w, h): (u32, u32), message: &ReplayMessage) -> Result<Self, String> {
+        let dir = crate::skin::asset_dir().ok_or("missing replay overlay assets")?;
+        let fonts = crate::lazer_select::read_fonts(&dir)?;
+        Ok(Self::new(fonts, &dir, [w as f32, h as f32], message, crate::settings::replay_overlay()))
+    }
+
+    pub(crate) fn capture(replay: Option<&crate::offscreen::Replay>, map: &osu_core::Metadata, size: (u32, u32), rate: f64) -> Result<Option<Self>, String> {
+        let Some(r) = replay.filter(|_| crate::lazer_select::wanted()) else { return Ok(None) };
+        // UiTreeCommand.FIXED_DATE for the oracle's synthetic score. Recorded scores keep their own date.
+        let msg = replay_message(r.recording.is_none(), Some(r), map, 1_796_385_600_000).expect("recorded or synthetic score");
+        let mut menus = Self::load(size, &msg)?;
+        menus.sync(rate, false);
+        menus.frame_at(0.0, None);
+        Ok(Some(menus))
+    }
+
+    /// Scroll through gaps between snapshots too. Lazer resets an offscreen message on the next update.
+    pub(crate) fn capture_at(&mut self, elapsed: f64, hud_bottom: Option<f32>) {
+        const STEP: f64 = 1000.0 / 60.0;
+        let mut at = self.tree.clock_time(ClockId(0));
+        while at + STEP < elapsed {
+            at += STEP;
+            self.frame_at(at, hud_bottom);
+        }
+        self.frame_at(elapsed, hud_bottom);
+    }
+
     pub fn new(fonts: FontStore, assets: &Path, size: [f32; 2], message: &ReplayMessage, settings_overlay: bool) -> ReplayMenus {
         let size = v2(size[0], size[1]);
         let mut tree = Tree::new();
@@ -95,7 +141,10 @@ impl ReplayMenus {
 
     /// One frame at the wall clock; `hud_bottom` is the screen-space bottom of the HUD's `TopRightElements`.
     pub fn frame(&mut self, hud_bottom: Option<f32>) -> Vec<ReplayOverlayEvent> {
-        let t = self.now();
+        self.frame_at(self.now(), hud_bottom)
+    }
+
+    fn frame_at(&mut self, t: f64, hud_bottom: Option<f32>) -> Vec<ReplayOverlayEvent> {
         osu_lazer::ui_scale::refresh(&mut self.tree, self.content);
         self.tree.set_clock_time(ClockId(0), t);
         self.input.update(&mut self.tree, t, &self.inputs);
@@ -123,6 +172,17 @@ impl ReplayMenus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn synthetic_score_scrolls_the_map_title_on_the_capture_clock() {
+        let map = osu_core::Metadata { artist: "Artist".into(), title: "Title".into(), creator: "Mapper".into(), version: "Hard".into(), ..Default::default() };
+        let msg = replay_message(true, None, &map, 1_796_385_600_000).unwrap();
+        assert_eq!(msg.title, "Artist - Title (Mapper) [Hard]");
+        let mut m = ReplayMenus::new(FontStore::new(100.0), Path::new("no-such-assets"), [1366.0, 768.0], &msg, true);
+        m.frame_at(0.0, None);
+        m.capture_at(5600.0, None);
+        assert_eq!(m.tree.clock_time(ClockId(0)), 5600.0);
+    }
 
     fn message() -> ReplayMessage {
         ReplayMessage { username: "autoplay".into(), title: "Artist - Title [Insane]".into(), date: "7 December 2026 8:05 PM".into() }

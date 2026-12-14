@@ -1758,9 +1758,11 @@ dependencies = [
 name = "osu-app"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
  "dispatch2",
  "image",
  "libc",
+ "objc2-foundation 0.3.2",
  "osu-audio",
  "osu-core",
  "osu-judge",

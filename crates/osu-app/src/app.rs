@@ -1457,7 +1457,9 @@ impl App {
                 self.audio.speed_mode() == SpeedMode::PreservePitch
             }
         };
-        self.audio.seek(pending.audio_first);
+        let delta = offsets::tempo_offset_ms(pending.rate, self.pitch_kept) - offsets::tempo_offset_ms(pending.rate, pending.mode == SpeedMode::PreservePitch);
+        self.offsets.fixed_ms += delta;
+        self.audio.seek(pending.audio_first - delta * pending.rate);
         self.clock = self.audio.clock();
         Ok(())
     }
@@ -1929,7 +1931,7 @@ impl App {
     /// the retained setting as before (hidden greyed while high precision mouse is off).
     pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
         self.sync_raw_mode();
-        self.offsets.fixed_ms = self.platform_offset_ms + s.offset_ms;
+        self.offsets.fixed_ms = self.platform_offset_ms + s.offset_ms + offsets::tempo_offset_ms(self.rate, self.pitch_kept);
         if !self.args.mute {
             self.settings.update_volumes(s);
             crate::track_fx::set_volumes(&self.audio, &self.settings);

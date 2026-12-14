@@ -51,6 +51,7 @@ mod play_replay;
 mod cli;
 mod offscreen_capture;
 mod offsets;
+mod pacing;
 mod practice;
 mod practice_report;
 mod practice_seek;

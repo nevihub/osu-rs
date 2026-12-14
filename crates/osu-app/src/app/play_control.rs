@@ -420,6 +420,7 @@ impl App {
     }
 
     pub(super) fn set_rate(&mut self, rate: f64) {
+        let old_tempo = offsets::tempo_offset_ms(self.rate, self.pitch_kept);
         self.rate = rate.clamp(MIN_RATE, MAX_RATE);
         // Rounds away the drift of repeated 0.05 additions.
         self.rate = (self.rate * 100.0).round() / 100.0;
@@ -431,6 +432,7 @@ impl App {
                 self.pitch_kept = mode == SpeedMode::PreservePitch;
             }
         }
+        self.offsets.fixed_ms += offsets::tempo_offset_ms(self.rate, self.pitch_kept) - old_tempo;
         self.judge.set_rate(self.rate);
         self.stats.expect_jump = true;
         self.notify(format!("rate {:.2}x   pitch {}", self.rate, if self.pitch_kept { "kept" } else { "follows speed" }));
@@ -444,6 +446,7 @@ impl App {
         let mode = if keep { SpeedMode::PreservePitch } else { SpeedMode::Resample };
         match self.audio.set_speed_mode(mode) {
             Ok(()) => {
+                self.offsets.fixed_ms += offsets::tempo_offset_ms(self.rate, keep) - offsets::tempo_offset_ms(self.rate, self.pitch_kept);
                 self.pitch_kept = keep;
                 self.pitch_manual = true;
                 self.stats.pitch_switches += 1;

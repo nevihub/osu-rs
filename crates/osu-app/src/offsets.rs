@@ -24,12 +24,19 @@ pub const FINE_STEP_MS: f64 = 1.0;
 /// The offsets in force in one play.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Offsets {
-    /// Platform + online + global offset, in ms at track rate 1 (they are multiplied by the rate).
+    /// Platform + online + global + tempo offset, in ms at track rate 1 (they are multiplied by the rate).
     pub fixed_ms: f64,
     /// The beatmap's own offset (not multiplied by the rate).
     pub beatmap_ms: f64,
     /// `--offset` and the `,` `.` keys: added to the beatmap offset for this run only.
     pub extra_ms: f64,
+}
+
+/// The lazer BASS_FX tempo stream plays music ahead of its reported position.
+/// Matched HT captures give 18.96 wall ms relative to hit sounds on M4, about 21 ms in the burst probe.
+/// Restrict this estimate to default pitch-preserving HT. Recheck against a live loopback on engine changes.
+pub(crate) fn tempo_offset_ms(rate: f64, pitch_kept: bool) -> f64 {
+    if rate == 0.75 && pitch_kept { -19.0 } else { 0.0 }
 }
 
 impl Offsets {
