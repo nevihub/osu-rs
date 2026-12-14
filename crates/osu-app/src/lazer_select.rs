@@ -114,7 +114,12 @@ pub fn collections_of(lib: &Library) -> Vec<osu_lazer::song_select::data::Collec
 
 pub(crate) fn current_collections(lib: &Library) -> Vec<osu_lazer::song_select::data::CollectionInfo> {
     use crate::own_collections::{applied, load_own, load_deleted};
-    applied(&collections_of(lib), &load_own(), &load_deleted())
+    // lazers collections with stable's merged in by name (the stable collections read at startup; empty until
+    // that read lands, and the version bump then makes an open screen re-read this list), then osu-rs own
+    // creations, renames and deletions over them by ID. This is the one list the collection filter, the manage
+    // dialog, the panel menu and the results screen's collection button all read.
+    let base = crate::stable_collections::base_collections(&collections_of(lib), &crate::stable_collections::cached());
+    applied(&base, &load_own(), &load_deleted())
 }
 
 /// The immutable, library-derived data of lazer's song select, made as a whole so a background thread can build it
@@ -126,8 +131,8 @@ pub(crate) fn current_collections(lib: &Library) -> Vec<osu_lazer::song_select::
 pub struct PreparedSelect {
     source: Arc<Library>,
     sets: Vec<SetInfo>,
-    /// Lazer's collections with osu-rs's own over them and its deletions left out (as `LazerSelect::new` fed them),
-    /// read when this was made.
+    /// Lazer's collections with stable's merged in by name and osu-rs's own over them, its deletions left out
+    /// (as `LazerSelect::new` fed them), read when this was made.
     collections: Vec<osu_lazer::song_select::data::CollectionInfo>,
     /// `own_collections::own_version` captured BEFORE the own/deleted files were read above: an external change
     /// (Maintenance's bulk delete) landing while they were read then still mismatches the screen's seen version,
@@ -1827,7 +1832,7 @@ pub(crate) mod tests {
         let (_tmp, lib) = two_difficulty_library();
         let prep = PreparedSelect::prepare(&lib);
         assert_eq!(prep.sets, sets_of(&lib));
-        let expected = crate::own_collections::applied(&collections_of(&lib), &crate::own_collections::load_own(), &crate::own_collections::load_deleted());
+        let expected = current_collections(&lib);
         assert_eq!(prep.collections, expected);
     }
 

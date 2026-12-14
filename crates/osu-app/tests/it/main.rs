@@ -75,6 +75,7 @@ mod stable_classic;
 mod stable_main_menu;
 mod stable_options;
 mod stable_song_select;
+mod stable_collections;
 mod stable_screens;
 mod stall;
 mod ui_memory;

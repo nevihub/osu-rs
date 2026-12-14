@@ -49,6 +49,7 @@ pub mod own_collections;
 pub mod panel_pictures;
 pub mod own_skins;
 pub mod stable;
+pub mod stable_collections;
 pub mod stable_osz;
 pub mod lazer_hud;
 pub mod fountain_audio;
