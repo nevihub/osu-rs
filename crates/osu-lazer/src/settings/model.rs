@@ -315,6 +315,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("key_overlay", true, true),
     // osu-rs practice tool: the slider dev overlay; shown only with `app_extras`
     flag_spec("slider_dev", false, true),
+    // osu-rs practice tool: the watched replay's timeline marks on the song progress bar; shown only with `app_extras`
+    flag_spec("replay_timeline_marks", true, true),
     flag_spec("leaderboard", true, true),
     // HoldForMenuButton.HoldButton: Esc or the HUD button has to be held for the hold delay
     flag_spec("require_hold", false, true),

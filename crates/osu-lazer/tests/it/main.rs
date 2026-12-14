@@ -74,6 +74,7 @@ mod results_graph;
 mod results_stats;
 mod replay_analysis;
 mod replay_overlay;
+mod replay_timeline;
 mod resume_oracle;
 mod resume_overlay;
 mod results_sounds;

@@ -319,6 +319,9 @@ pub struct Settings {
     pub replay_display_length: i32,
     /// osu-rs practice tool: the slider dev overlay (follow ring, ball, judged end, ticks). Default off.
     pub slider_dev: bool,
+    /// osu-rs practice tool: the watched replay's timeline marks (event ticks and the difficulty
+    /// graph) on the song progress bar. Default on (it is the reason to open a replay).
+    pub replay_timeline_marks: bool,
     /// How long a hold-to-confirm button is held, in ms (lazer: `UIHoldActivationDelay`, default 200).
     pub hold_delay: f64,
     /// The "welcome" voice of the intro (lazer: `MenuVoice`, default on).
@@ -494,6 +497,7 @@ impl Default for Settings {
             replay_hide_cursor: false,
             replay_display_length: 800,
             slider_dev: false,
+            replay_timeline_marks: true,
             menu_voice: true,
             menu_tips: true,
             menu_music: true,
@@ -625,6 +629,7 @@ impl Settings {
             "replay_cursor_hide_enabled": self.replay_hide_cursor,
             "replay_analysis_display_length": self.replay_display_length,
             "slider_dev": self.slider_dev,
+            "replay_timeline_marks": self.replay_timeline_marks,
             "menu_voice": self.menu_voice,
             "menu_tips": self.menu_tips,
             "menu_music": self.menu_music,
@@ -802,6 +807,7 @@ impl Settings {
             s.replay_display_length = v.clamp(200.0, 2000.0) as i32;
         }
         s.slider_dev = flag("slider_dev").unwrap_or(s.slider_dev);
+        s.replay_timeline_marks = flag("replay_timeline_marks").unwrap_or(s.replay_timeline_marks);
         if let Some(x) = f("ui_hold_activation_delay") {
             s.hold_delay = clamp(x, 0.0, 500.0);
         }
@@ -1291,6 +1297,7 @@ static REPLAY_CURSOR_PATH: AtomicBool = AtomicBool::new(false);
 static REPLAY_HIDE_CURSOR: AtomicBool = AtomicBool::new(false);
 static REPLAY_DISPLAY_LENGTH: AtomicI32 = AtomicI32::new(800);
 static SLIDER_DEV: AtomicBool = AtomicBool::new(false);
+static REPLAY_TIMELINE_MARKS: AtomicBool = AtomicBool::new(true);
 static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
 /// lazer: `OsuSetting.ShowFpsDisplay`: read by the hub's paint every frame.
 static SHOW_FPS: AtomicBool = AtomicBool::new(false);
@@ -1364,6 +1371,7 @@ fn publish(s: &Settings) {
     REPLAY_HIDE_CURSOR.store(s.replay_hide_cursor, Ordering::Relaxed);
     REPLAY_DISPLAY_LENGTH.store(s.replay_display_length, Ordering::Relaxed);
     SLIDER_DEV.store(s.slider_dev, Ordering::Relaxed);
+    REPLAY_TIMELINE_MARKS.store(s.replay_timeline_marks, Ordering::Relaxed);
     BEATMAP_COLOURS.store(s.beatmap_colours, Ordering::Relaxed);
     BEATMAP_SKINS.store(s.beatmap_skins, Ordering::Relaxed);
     FADE_PLAYFIELD.store(s.fade_playfield, Ordering::Relaxed);
@@ -1816,6 +1824,12 @@ pub fn key_overlay() -> bool {
 pub fn slider_dev() -> bool {
     let _ = cell();
     SLIDER_DEV.load(Ordering::Relaxed)
+}
+
+/// osu-rs practice tool: the watched replay's timeline marks are on (default on).
+pub fn replay_timeline_marks() -> bool {
+    let _ = cell();
+    REPLAY_TIMELINE_MARKS.load(Ordering::Relaxed)
 }
 
 /// lazer: `OsuSetting.ReplaySettingsOverlay` (default on): the replay's settings drawer shows.

@@ -7,6 +7,7 @@
 
 use super::feed::HudSetup;
 use super::util::*;
+use crate::replay_timeline::{ReplayTimeline, ReplayTimelineData};
 use osu_ui::*;
 
 const BAR_HEIGHT: f32 = 10.0;
@@ -153,6 +154,8 @@ pub struct SongProgress {
     pub graph: NodeId,
     pub graph_values: Vec<i32>,
     info_texts: SongInfo,
+    /// osu-rs practice tool: the watched replay's timeline marks on the bar (none in a live play).
+    timeline: Option<ReplayTimeline>,
     // SongProgress / the bar
     first_hit_time: f64,
     last_hit_time: f64,
@@ -228,6 +231,7 @@ impl SongProgress {
             graph,
             graph_values: Vec::new(),
             info_texts,
+            timeline: None,
             first_hit_time: setup.first_hit_time,
             last_hit_time: setup.last_hit_time,
             clock_start_time: setup.clock_start_time,
@@ -284,9 +288,27 @@ impl SongProgress {
         tree.set_colour(self.audio_bar.fill, col(c));
     }
 
+    /// osu-rs practice tool: puts the watched replay's timeline marks on this bar (the host calls
+    /// it once, with the marks it analysed at the replay's load; nothing in a live play).
+    pub(crate) fn set_timeline(&mut self, tree: &mut Tree, data: &ReplayTimelineData) {
+        if self.timeline.is_none() {
+            // the bar's own `firstHitTime..lastHitTime` is the ticks' mapping (see `update`)
+            self.timeline = ReplayTimeline::add(tree, self.bar, data, self.first_hit_time, self.last_hit_time, 0.0, None);
+        }
+    }
+
+    /// The seek time for a click at window pixel `p` on the timeline marks, if one is drawn.
+    pub(crate) fn seek_time_at(&self, tree: &Tree, p: Vec2) -> Option<f64> {
+        self.timeline.as_ref().and_then(|t| t.seek_time_at(tree, p))
+    }
+
     /// After the layout of the frame: the three `SizePreservingSpriteText.Update`s. Returns whether any size changed.
     pub fn post_update(&mut self, tree: &mut Tree) -> bool {
-        self.info_texts.post_update(tree)
+        let mut changed = self.info_texts.post_update(tree);
+        if let Some(t) = &mut self.timeline {
+            changed |= t.layout(tree);
+        }
+        changed
     }
 }
 

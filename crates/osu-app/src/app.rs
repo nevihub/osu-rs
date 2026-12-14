@@ -1678,6 +1678,8 @@ impl App {
         hud.begin_play(skin);
         hud.set_play_source(self.args.extras, self.replay.as_ref());
         hud.set_map_bytes(Arc::clone(&self.osu_bytes));
+        // osu-rs practice tool: the watched replay's timeline marks, analysed once here (off the frame path)
+        hud.set_replay_timeline(crate::lazer_hud::replay_timeline_data(self.args.replay.as_deref(), &self.osu_bytes));
         r.prewarm_ui_images(hud.prewarm_images());
         kit.hud_uploaded = hud.prewarm_images().len();
         self.lazer_hud = Some(hud);

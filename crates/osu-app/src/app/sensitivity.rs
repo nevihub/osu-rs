@@ -571,6 +571,10 @@ impl App {
         if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.lazer_hud.as_ref().is_some_and(|h| h.skip_button_hit(self.pointer)) {
             self.skip_intro();
         }
+        // osu-rs practice tool: a click on the replay timeline marks seeks there (snapped to a tick).
+        if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.replay.is_some() && let Some(to) = self.lazer_hud.as_ref().and_then(|h| h.timeline_seek_time(self.pointer)) {
+            self.seek_to(to);
+        }
         if down && which == Button::MouseLeft && self.screen != PlayPhase::Play && !self.resume_wait && !lazer_up {
             self.menu_click();
         }

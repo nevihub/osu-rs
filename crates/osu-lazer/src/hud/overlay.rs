@@ -699,6 +699,26 @@ impl Hud {
         }
     }
 
+    /// osu-rs practice tool: puts the watched replay's timeline marks on the song progress bar
+    /// (Argon and default skins; the legacy pie has no bar, so nothing there). The host calls it
+    /// once per HUD, with the marks it analysed when it loaded the replay; a live play gets none.
+    pub fn set_replay_timeline(&mut self, tree: &mut Tree, data: &crate::replay_timeline::ReplayTimelineData) {
+        match &mut self.parts {
+            Parts::Argon(a) => a.song_progress.set_timeline(tree, data),
+            Parts::Triangles(t) => t.song_progress.set_timeline(tree, data),
+            Parts::Legacy(_) => {}
+        }
+    }
+
+    /// The seek time for a click at window pixel `p` on the replay timeline marks, if drawn.
+    pub fn replay_timeline_seek_time(&self, tree: &Tree, p: Vec2) -> Option<f64> {
+        match &self.parts {
+            Parts::Argon(a) => a.song_progress.seek_time_at(tree, p),
+            Parts::Triangles(t) => t.song_progress.seek_time_at(tree, p),
+            Parts::Legacy(_) => None,
+        }
+    }
+
     /// What the Argon score counter shows now: its text and the length of its wireframe (`None` in the other skins). For the settings checks.
     pub fn argon_score_text(&self, tree: &Tree) -> Option<(String, usize)> {
         match &self.parts {

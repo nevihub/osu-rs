@@ -8,6 +8,7 @@
 use super::feed::HudSetup;
 use super::progress::{SongInfo, graph_values, lerp};
 use super::util::*;
+use crate::replay_timeline::{ReplayTimeline, ReplayTimelineData};
 use osu_ui::*;
 
 const BOTTOM_BAR_HEIGHT: f32 = 5.0;
@@ -59,6 +60,8 @@ pub struct DefaultSongProgress {
     graph_values: Vec<i32>,
     /// `SquareGraph.Progress`
     progress: i32,
+    /// osu-rs practice tool: the watched replay's timeline marks (none in a live play).
+    timeline: Option<ReplayTimeline>,
     first_frame: Option<f64>,
     first_hit_time: f64,
     last_hit_time: f64,
@@ -158,6 +161,7 @@ impl DefaultSongProgress {
             columns: Vec::new(),
             graph_values: graph_values(setup),
             progress: 0,
+            timeline: None,
             first_frame: None,
             first_hit_time: setup.first_hit_time,
             last_hit_time: setup.last_hit_time,
@@ -208,9 +212,27 @@ impl DefaultSongProgress {
         tree.set_x(self.handle_base, new_x);
     }
 
+    /// osu-rs practice tool: puts the watched replay's timeline marks on this bar (the host calls
+    /// it once, with the marks it analysed at the replay's load; nothing in a live play). The
+    /// graph fills the strip under the square graph, the ticks sit on the strip itself.
+    pub(crate) fn set_timeline(&mut self, tree: &mut Tree, data: &ReplayTimelineData) {
+        if self.timeline.is_none() {
+            self.timeline = ReplayTimeline::add(tree, self.bar, data, self.first_hit_time, self.last_hit_time, BOTTOM_BAR_HEIGHT, Some(GRAPH_HEIGHT + BOTTOM_BAR_HEIGHT));
+        }
+    }
+
+    /// The seek time for a click at window pixel `p` on the timeline marks, if one is drawn.
+    pub(crate) fn seek_time_at(&self, tree: &Tree, p: Vec2) -> Option<f64> {
+        self.timeline.as_ref().and_then(|t| t.seek_time_at(tree, p))
+    }
+
     /// After the layout of the frame. Returns whether any size changed.
     pub fn post_update(&mut self, tree: &mut Tree) -> bool {
-        self.info.post_update(tree)
+        let mut changed = self.info.post_update(tree);
+        if let Some(t) = &mut self.timeline {
+            changed |= t.layout(tree);
+        }
+        changed
     }
 
     // lazer: SquareGraph.RecreateGraph and the load callback (recalculateValues, redrawFilled, redrawProgress)
