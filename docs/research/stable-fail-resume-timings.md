@@ -166,3 +166,24 @@ and buttons in stable, so 300 ms is the other candidate when a pause is finally 
 | `PAUSE_SCREEN_FADE_MS` | 450 ms (= `FADE_IN_MS`) | LEAD (no pause in any recording) |
 | fail grey saturation | 1 → 0.55 over the run-down | PROVEN to progress ≈0.5 (`s ≈ 1 - 0.45p`, both events); endpoint extrapolated |
 | `BLACK_HOLD_MS` | 140 ms (unchanged) | measured here ≈155 ms ±33 — within one container frame |
+
+## 2026-12-14 follow-up with a recorded pause and resume
+
+These observations supersede the earlier guesses about a countdown, stationary objects and a one-second total fail. Both new videos in `.assets/stable-ref/2026-12-14` start paused on Wave Island [Easy]. They have 1920×1080 H.264 video only, at 25.50 and 27.35 average fps respectively. The older `stable-pause-and-results.mp4` also has no audio stream. Read presentation timestamps with `ffprobe -v error -show_entries frame=pts_time -of csv=p=0 FILE` and decode in that order with `ffmpeg -i FILE -vf scale=480:270 -fps_mode passthrough -f rawvideo -pix_fmt rgb24 -`. Coordinates below refer to 1080p unless indicated. Timestamps are observations on a 1/30 s grid. Repeated frames and gaps make the actual transition times less certain.
+
+| Observation (seconds) | 25-resume-fail | 28-resume-off-target-fail |
+|---|---:|---:|
+| Last Continue / first target | 1.567 / 1.600 | 1.300 / 1.333 |
+| Health bar white restored | 2.033 | 1.700 |
+| Last prompt / first pointer at target | 4.333 / 4.367 | 6.433 / 6.467 |
+| Last nonempty / first visibly empty health bar | 6.933 / 6.967 | 8.200 / 8.233 |
+| Last visible falling objects, approximately | 10.167 | 10.833 |
+| First visible Retry / settled Retry | 10.467 / 10.767 | 11.033 / 11.367 |
+
+**Resume, PROVEN from frames.** The slider stays frozen with the instruction panel for about 2.77 and 5.13 seconds. In 28 the pointer stays over the slider, far from the target, through the attempted off-target resume. Play continues when the pointer reaches the target, with no countdown. The video has no input log to time the individual button presses. The target centres in stills 26 and 29 are (720,650) and (650,530). The bright outer diameter is about 94 px. The instruction is the skin's `unpause` picture at 1080/768 scale, centred at (960,540). Its orange border spans x 693–1226 and y 477–602. In 28 the outer glow sampled immediately left of the ring over 2.05–6.33 s has a dominant frequency near 0.97 Hz. The 47 px click radius, the 1 Hz pulse shape and the 420 ms remaining undim after Continue are approximations. No break resume was recorded.
+
+**Dim, PROVEN from stills for this state.** In the frozen pair 24 and 26 the white health bar at (75,25) changes from 51 to 255 and the white patch of the background at (1440,80) from 10 to 50. Pause applies 80% black. A centred cover of the 1024×768 BG.jpg at 20% brightness matches 29 over x 1450–1829, y 125–949 with mean absolute channel error 0.41. The map has no break periods, neither clip includes an intro, and neither shows the 50% dim setting. This measures the steady play and pause dim only.
+
+**Fail motion, PROVEN from frames.** At quarter resolution the left end of the HP bar at (4,6) drops from red 131 to 56 in 25 and 181 to 72 in 28. Retry at (188,140) rises from red 5 to 90 in 25. In 28 the first change at 10.967 is only 4 to 6, then 58 at 11.033. It settles at 218 and 217. The earlier 300 ms fade still fits. The empty-bar-to-button intervals are 3500 and 2800 ms, including the uncertainty between an empty display and the actual fail. Use 3000 ms for the sweep as a LEAD. The old 1000 ms measured the tail of the motion. Neither the rate curve nor the pitch can be established here.
+
+The fourth slider head and its reverse arrow separate. At x 240 in 480×270 frames, correlate the blue excess over a pre-button background frame with a disc of radius 20 and an outer ring out to 22. In 25 the head centre falls from y 141 at 7.100 to 192 at 7.933, and the arrow from 106 at 8.167 to 142 at 9.100 and 204 at 10.000. In 28 the arrow moves from 111 at 9.300 to 158 at 10.200 and 204 at 10.833. Both bodies tip as they fade. With progress p from the empty bar to first dim, least-squares arrow displacement in 1080p pixels fits 104p + 509p² and 171p + 392p² (RMS residual 11 and 9 px). The implementation uses 140p + 450p², a faster separate head path and a slower rotating body. Body rotation, the common grey ramp, the precise fail stamp and the application of these trajectories to other maps are LEAD.

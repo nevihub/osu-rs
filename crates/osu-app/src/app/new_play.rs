@@ -353,7 +353,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         end: PlayEnd::Closed,
         screen: PlayPhase::Play,
         ui: None,
-        sel: 0,
+        sel: None,
         lazer_play: None,
         play_menu_events: Vec::new(),
         fail_started: None,

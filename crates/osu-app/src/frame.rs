@@ -431,7 +431,10 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
             false
         }
     };
-    if ctx.legacy.is_none() && !field_drawn {
+    // The stable menu and orange-target prompt have their own live pointer. Keep the cursor
+    // during the fail sweep, but never leave a second frozen cursor underneath the prompt.
+    let menu_cursor = info.paused && (pf.fail_alpha == 1.0 || info.fail_ms.is_some()) && crate::settings::presentation() == crate::settings::Presentation::Stable;
+    if ctx.legacy.is_none() && !field_drawn && !menu_cursor {
         if input.mouse_seen {
             // lazer: `OsuCursorContainer` fades the trail to 0 with `ShowCursorTrail` off.
             if pf.show_cursor_trail {
@@ -474,7 +477,7 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
     // With lazer's playfield drawn the cursor is its own (`LegacyCursor`, `LegacyCursorTrail` and particles in its
     // tree, fed the same mouse and keys); the legacy painter's cursor here is for the plays it draws (Presentation=Stable,
     // or the field unavailable). Drawing both put two cursors and two trails over each other for a file skin.
-    if !field_drawn
+    if !field_drawn && !menu_cursor
         && let Some(l) = ctx.legacy
     {
         let (in_break, kiai) = (break_time, pf.kiai_tracking(t, ctx));

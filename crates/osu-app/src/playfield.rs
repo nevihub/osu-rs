@@ -115,6 +115,9 @@ const SHAKE_DURATION: f64 = 30.0;
 /// Ids for the renderer's slider meshes are handed out in ranges, one per `Playfield`, so a rebuilt map (an AR or CS
 /// nudge) never finds the meshes of the map it replaced under the same ids.
 static NEXT_SLIDER_ID: AtomicU64 = AtomicU64::new(1);
+/// Distinct body meshes over the three-second fall. Bound the number across retries
+/// and refresh rates, and keep the prewarmed normal path in slot zero.
+const FAIL_MESH_STEPS: u64 = 180;
 
 pub struct Playfield {
     pub map: Arc<PlayableBeatmap>,
@@ -149,8 +152,7 @@ pub struct Playfield {
     pub cinema: bool,
     /// Stable fail: the objects' alpha multiplier while the music runs down (1 normally; see `App`'s stable fail sweep).
     pub fail_alpha: f32,
-    /// When the current pause (or stable fail slow-down) began, for the pause and fail screens' fade-in
-    /// (stamped and cleared by `frame::compose_with_loader` from the HUD's paused flag).
+    /// Start of the current pause, resume prompt or stable fail sweep. Cleared when play resumes.
     pub screen_opened: Option<std::time::Instant>,
     /// lazer: `OsuRulesetSetting.SnakingInSliders` / `SnakingOutSliders` / `HitAnimations`, as read when the
     /// playfield is built and refreshed when the settings change (the lazer painter reads them into its skin
@@ -194,7 +196,7 @@ impl Playfield {
             })
             .collect();
         let index = VisibleIndex::new(&map.objects);
-        let slider_id_base = NEXT_SLIDER_ID.fetch_add(map.objects.len() as u64 + 1, Ordering::Relaxed);
+        let slider_id_base = NEXT_SLIDER_ID.fetch_add((map.objects.len() as u64 + 1) * (1 + FAIL_MESH_STEPS), Ordering::Relaxed);
         let first_adjustable = map.objects.iter().position(|o| !matches!(o.kind, HitObjectKind::Spinner(_)));
         let end_ms = map.objects.iter().map(|o| o.end_time).fold(0.0, f64::max);
         let hit_windows = map.objects.iter().find_map(|o| o.hit_windows);
@@ -391,6 +393,11 @@ impl Playfield {
         }
         let all = pieces == Pieces::All;
         self.frame += 1;
+        if all && self.fail_alpha <= 0.0 {
+            self.scratch.clear();
+            crate::drawlog::clear();
+            return;
+        }
         self.kiai = if ctx.legacy.is_some() { anim::kiai_flash(t, &self.map.control_points) } else { 0.0 };
         let mut vis = std::mem::take(&mut self.scratch);
         self.index.at(t, &mut vis);
@@ -449,6 +456,15 @@ impl Playfield {
             }
             _ => anim::circle_look_fate(t, o.start_time, fate, o.time_preempt, fade_in),
         }
+    }
+
+    /// In 25 and 28 the head falls faster than the detached reverse arrow. The fitted
+    /// displacements are in 1080p screen pixels, at 2.25 pixels per playfield unit.
+    // shortcut: one trajectory per part, until more maps show how stable varies their velocity.
+    fn fail_drop(&self, head: bool) -> f32 {
+        let p = 1.0 - self.fail_alpha;
+        let (speed, acceleration) = if head { (600.0, 500.0) } else { (140.0, 450.0) };
+        p * (speed + acceleration * p) / 2.25
     }
 
     /// The x offset of object `i`'s shake at `t` while one plays; `None` otherwise. lazer: DrawableHitCircle.CheckForResult (`Shake()` on a
@@ -525,7 +541,7 @@ impl Playfield {
         let Some(look) = self.circle_look(o, t, fate, o.time_fade_in) else { return };
         // lazer: DrawableHitCircle.UpdateHitStateTransforms: with hit animations off the whole drawable fades out over 60 ms (Out).
         let look = anim::CircleLook { alpha: look.alpha * self.hidden_circle(o, t) * self.fail_alpha * anim::hit_root_fade(look.since_hit, self.hit_animations), ..look };
-        let center = [it.pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), it.pos[1]];
+        let center = [it.pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), it.pos[1] + self.fail_drop(true)];
         crate::drawlog::object("HitCircle", o.start_time);
         if let Some(l) = ctx.legacy {
             let p = PieceArgs {
@@ -571,7 +587,7 @@ impl Playfield {
         {
             crate::drawlog::object(if matches!(o.kind, HitObjectKind::Slider(_)) { "SliderHeadCircle" } else { "HitCircle" }, o.start_time);
             // lazer: DrawableHitCircle places both pieces inside ShakeContainer.
-            let center = [it.pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), it.pos[1]];
+            let center = [it.pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), it.pos[1] + self.fail_drop(true)];
             let colour = self.fail_colour(it.colour);
             let approach = Approach { scale: ap.scale, alpha: ap.alpha * self.fail_alpha };
             if let Some(l) = ctx.legacy {
@@ -602,12 +618,32 @@ impl Playfield {
         let fail_col = self.fail_colour(self.items[i].colour);
         let it = &mut self.items[i];
         // A shaking slider sends its path moved by the shake each frame; the frame after, the real path again.
-        let cached = it.last_drawn.wrapping_add(1) == self.frame && shake.is_none() && !it.shaken;
-        it.shaken = shake.is_some();
+        // Scene::slider_body caches the path on first use of an ID, even when new points
+        // are supplied. Give each sampled pose a deterministic ID and path across retries.
+        let slot = ((1.0 - self.fail_alpha) * FAIL_MESH_STEPS as f32).round() as u64;
+        let id = SliderId(self.slider_id_base + i as u64 + slot * (self.map.objects.len() as u64 + 1));
+        let p = slot as f32 / FAIL_MESH_STEPS as f32;
+        let moving = shake.is_some() || slot > 0;
+        let cached = it.last_drawn.wrapping_add(1) == self.frame && !moving && !it.shaken;
+        it.shaken = moving;
         let stacked = it.stacked_path(s);
-        let path: &[[f32; 2]] = if let Some(dx) = shake {
+        let path: &[[f32; 2]] = if moving {
             self.shifted.clear();
-            self.shifted.extend(stacked.points.iter().map(|p| [p[0] + dx, p[1]]));
+            let dx = shake.unwrap_or_default();
+            if p > 0.0 {
+                // 25: the two slider bodies tip in opposite directions and fall more
+                // slowly than their heads. Rotate the mesh around its chord midpoint.
+                // shortcut: estimate the spin and body drop from Wave Island's two sliders.
+                let end = s.path.position_at(1.0);
+                let mid = [it.pos[0] + end.x * 0.5, it.pos[1] + end.y * 0.5];
+                let (sin, cos) = (p * if end.y < 0.0 { -1.4 } else { 1.4 }).sin_cos();
+                self.shifted.extend(stacked.points.iter().map(|q| {
+                    let (x, y) = (q[0] - mid[0], q[1] - mid[1]);
+                    [mid[0] + x * cos - y * sin, mid[1] + x * sin + y * cos + 55.0 * p * p]
+                }));
+            } else {
+                self.shifted.extend(stacked.points.iter().map(|p| [p[0] + dx, p[1]]));
+            }
             &self.shifted
         } else {
             &stacked.points
@@ -623,7 +659,7 @@ impl Playfield {
                     vertices: visible_vertices(&stacked.points, &stacked.cum, a, b),
                 });
             }
-            l.slider_body(scene, SliderId(self.slider_id_base + i as u64), points, o.scale, fail_col, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32), traceable);
+            l.slider_body(scene, id, points, o.scale, fail_col, anim::dim_at(t, o.start_time), alpha, (a as f32, b as f32), traceable);
             it.last_drawn = self.frame;
             return;
         }
@@ -634,7 +670,6 @@ impl Playfield {
             body[3] = 0.0;
         }
         let radius = skin::slider_radius(o.scale);
-        let id = SliderId(self.slider_id_base + i as u64);
         if cached {
             scene.slider_body_cached(id, radius, border, body, SLIDER_BORDER_FRACTION, alpha, a as f32, b as f32);
         } else {
@@ -731,7 +766,7 @@ impl Playfield {
             match n.kind {
                 NestedKind::Tick => {
                     if let Some((alpha, k)) = anim::tick_look_fate(t, appear, n.start_time, fate) {
-                        let p = [n.position.x + stack.x + dx, n.position.y + stack.y];
+                        let p = [n.position.x + stack.x + dx, n.position.y + stack.y + self.fail_drop(false)];
                         let hd = if self.map.mods.hidden { hidden::tick_alpha(t, n.start_time, n.time_preempt) } else { 1.0 };
                         skin::slider_tick(scene, p, scale, k, self.fail_colour(it.colour), alpha * out * hd);
                     }
@@ -747,7 +782,7 @@ impl Playfield {
         let head_fate = self.head_fate(i, t, ctx);
         if let Some(look) = self.circle_look(o, t, head_fate, self.head_fade_in(o, s)).filter(|_| !self.traceable_hides(i)) {
             let piece = CirclePiece {
-                center: [it.pos[0] + dx, it.pos[1]],
+                center: [it.pos[0] + dx, it.pos[1] + self.fail_drop(true)],
                 scale,
                 accent: self.fail_colour(it.colour),
                 dim: look.dim,
@@ -761,7 +796,8 @@ impl Playfield {
         }
 
         // Ball and follow circle.
-        let ball = self.ball_pos(i, s, t);
+        let mut ball = self.ball_pos(i, s, t);
+        ball[1] += self.fail_drop(false);
         let follow = match ctx.judge.follow(i, t) {
             Follow::Ideal => anim::follow_look(t, o.start_time, o.end_time, last_tick),
             Follow::Anim { scale, alpha } => Some((scale, alpha)).filter(|f| f.1 > 0.002),
@@ -797,7 +833,7 @@ impl Playfield {
         let lo = s.nested.partition_point(|n| n.start_time < t - 300.0);
         let hi = s.nested.partition_point(|n| n.start_time <= t + it.nested_preempt).max(lo);
         let dx = self.shake_dx(i, t, ctx).unwrap_or(0.0);
-        let pos_of = |n: &osu_core::SliderNested| [n.position.x + stack.x + dx, n.position.y + stack.y];
+        let pos_of = |n: &osu_core::SliderNested| [n.position.x + stack.x + dx, n.position.y + stack.y + self.fail_drop(false)];
 
         for (off, n) in s.nested[lo..hi].iter().enumerate() {
             if n.kind == NestedKind::Tail {
@@ -826,7 +862,7 @@ impl Playfield {
         let head_fate = self.head_fate(i, t, ctx);
         // lazer: Traceable hides the head's `CirclePiece` (the circle, overlay and number), not the approach circle nor the arrows.
         let head = self.circle_look(o, t, head_fate, self.head_fade_in(o, s)).filter(|_| !self.traceable_hides(i)).map(|look| PieceArgs {
-            center: [it.pos[0] + dx, it.pos[1]],
+            center: [it.pos[0] + dx, it.pos[1] + self.fail_drop(true)],
             scale,
             accent: self.fail_colour(it.colour),
             dim: look.dim,
@@ -856,7 +892,8 @@ impl Playfield {
 
         // Follow circle and ball. lazer: DrawableSliderBall holds both; the ball shows from the slider's start.
         if t >= o.start_time {
-            let ball = self.ball_pos(i, s, t);
+            let mut ball = self.ball_pos(i, s, t);
+            ball[1] += self.fail_drop(false);
             let follow = match ctx.judge.follow_events(i) {
                 Some(ev) => legacy::follow_state(ev.iter().copied(), t, o.end_time),
                 None => {
@@ -1014,7 +1051,7 @@ impl Playfield {
         let p = s.path.position_at(frac);
         let pos = [it.pos[0] + p.x, it.pos[1] + p.y];
         let angle = self.arrow_angle(it, s, at_end, (a, b), pos);
-        let pos = [pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), pos[1]];
+        let pos = [pos[0] + self.shake_dx(i, t, ctx).unwrap_or(0.0), pos[1] + self.fail_drop(false)];
         if let Some(l) = ctx.legacy {
             let hit = if let Fate::Hit(h) = fate { Some(h) } else { None };
             if crate::drawlog::on()
@@ -1230,11 +1267,11 @@ impl Playfield {
                 }
                 let k_in = anim::progress(t, fade_in, FOLLOW_FADE);
                 let k_out = anim::progress(t, fade_out, FOLLOW_FADE);
-                let alpha = (k_in.min(1.0 - k_out)) as f32;
+                let alpha = (k_in.min(1.0 - k_out)) as f32 * self.fail_alpha;
                 let m = anim::out_quad(k_in) as f32;
                 let from = fraction - 0.1;
                 let f = from + (fraction - from) * m;
-                let pos = [sp[0] + f * dx, sp[1] + f * dy];
+                let pos = [sp[0] + f * dx, sp[1] + f * dy + self.fail_drop(true)];
                 let sc = b.scale * (1.5 + (1.0 - 1.5) * m);
                 crate::drawlog::clear();
                 match ctx.legacy {
@@ -1310,6 +1347,21 @@ mod tests {
     fn map(codes: &str) -> PlayableBeatmap {
         let p = crate::manifest_dir().join("../../reference/maps/catmull.osu");
         load_playable(&std::fs::read(p).expect("test map"), &Mods::from_codes(codes).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn stable_fail_arrow_falls_away_from_the_faster_head() {
+        let mut pf = Playfield::new(map("NM"));
+        assert_eq!(pf.fail_drop(false), 0.0);
+        pf.fail_alpha = 0.5;
+        let arrow = pf.fail_drop(false);
+        assert!(pf.fail_drop(true) > arrow);
+        // Halfway between empty health and dim, the arrow has dropped about 180 px at 1080p.
+        assert!((arrow * 2.25 - 180.0).abs() < 10.0);
+        pf.fail_alpha = 0.1;
+        assert!(pf.fail_drop(false) > 2.0 * arrow);
+        pf.fail_alpha = 1.0;
+        assert_eq!(pf.fail_drop(true), 0.0);
     }
 
     #[test]

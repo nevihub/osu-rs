@@ -4,6 +4,7 @@
 //! (drawn at stable's 1080 / 768 scale, centred on the button, as measured on `09-pause.png`); without them the
 //! chamfered coloured bars stable draws for its built-in skin stand in. Rank letters, judgement icons and mod
 //! icons come from the skin.
+// stable: 09-pause, 13-results, 22–24, 26, 29 and 30 in .assets/stable-ref
 
 use crate::input::Summary;
 use crate::skin::Judgement;
@@ -148,13 +149,70 @@ fn button_picture(c: Choice) -> &'static str {
     }
 }
 
+// The bright rim in 26-after-continue and 29-resume-off-target is 94 px across.
+// shortcut: use its visible edge as the click boundary until edge clicks are recorded.
+const TARGET_RADIUS: f32 = 47.0;
+
+pub fn resume_hit(v: &View, target: [f32; 2], pointer: [f32; 2]) -> bool {
+    (target[0] - pointer[0]).hypot(target[1] - pointer[1]) <= TARGET_RADIUS * v.s
+}
+
+/// Stable's centred instruction stays still while the player finds the paused cursor.
+pub fn draw_resume(scene: &mut Scene, ui: &UiAssets, v: &View, target: [f32; 2], pointer: [f32; 2], elapsed_ms: f64) {
+    scene.set_window_space(true);
+    let s = v.s;
+    // The first target frame is already partly lit. The HUD reaches full brightness
+    // another 433 ms later in 25, 367 ms in 28. The target accepts presses throughout.
+    let remaining = 1.0 - (elapsed_ms / 420.0).clamp(0.0, 1.0) as f32;
+    if remaining > 0.0 {
+        scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, 0.39 * remaining]);
+    }
+    if let Some(img) = ui.tex.get("unpause") {
+        pic_c(scene, v, *img, [960.0, 540.0], SKIN_K, WHITE);
+    } else {
+        ui.stable_look(Some(s * SKIN_K));
+        let panel = Rect { x: v.x(693.0), y: v.y(476.0), w: 534.0 * s, h: 128.0 * s };
+        let orange = rgb8(255, 168, 0);
+        chamfered(scene, panel, 23.0 * s, [orange; 3], 0.0);
+        let inner = Rect { x: panel.x + 2.0 * s, y: panel.y + 2.0 * s, w: panel.w - 4.0 * s, h: panel.h - 4.0 * s };
+        chamfered(scene, inner, 22.0 * s, [rgb8(54, 51, 49), rgb8(45, 42, 40), rgb8(22, 20, 18)], 0.0);
+        scene.ring([v.x(773.0), v.y(535.0)], 42.0 * s, 8.0 * s, orange, orange, 0.0, Blend::Alpha);
+        for (y, line) in [(518.0, "Click on the orange"), (560.0, "cursor to continue play!")] {
+            ui.text(scene, v.x(1022.0), v.y(y), 37.0 * s, WHITE, Align::Center, W::Light, line);
+        }
+        ui.stable_look(None);
+    }
+    // shortcut: approximate the pulsing halo and rotating inner marks until a full cycle is sampled.
+    let phase = elapsed_ms as f32 * std::f32::consts::TAU / 1000.0;
+    let r = TARGET_RADIUS * s;
+    let orange = rgb8(255, 168, 0);
+    scene.glow(target, r, (44.0 + 28.0 * phase.sin()) * s, [1.0, 0.42, 0.0, 0.85], Blend::Additive);
+    scene.disc(target, r, [0.0, 0.0, 0.0, 0.94], [0.0, 0.0, 0.0, 0.94], Blend::Alpha);
+    scene.ring(target, r, 9.0 * s, orange, orange, 0.0, Blend::Alpha);
+    for a in [phase, phase + std::f32::consts::PI] {
+        scene.arc(target, 29.0 * s, 10.0 * s, a, 0.78, [1.0, 0.65, 0.0, 0.55], 0.0, Blend::Alpha);
+    }
+    draw_screen_cursor(scene, ui, v, pointer);
+}
+
+pub fn draw_screen_cursor(scene: &mut Scene, ui: &UiAssets, v: &View, pointer: [f32; 2]) {
+    let s = v.s;
+    scene.set_window_space(true);
+    if let Some(img) = ui.tex.get("cursor") {
+        for pic in [Some(img), ui.tex.get("cursormiddle")].into_iter().flatten() {
+            scene.image(pic.id, pointer, pic.size.map(|n| n * SKIN_K * s), 0.0, WHITE, Blend::Alpha);
+        }
+    } else {
+        scene.ring(pointer, 27.0 * s, 5.0 * s, WHITE, WHITE, 0.2, Blend::Alpha);
+    }
+    scene.set_window_space(false);
+}
+
 /// How long the fail screen's dim and buttons take to fade in after the slow-down (real milliseconds).
 /// Measured from both recorded fails: the background sky pixel and the Retry button's colour both run
 /// linearly from undimmed to full over about 300 ms (see `docs/research/stable-fail-resume-timings.md`).
 pub const FAIL_SCREEN_FADE_MS: f64 = 300.0;
-/// How long the pause screen takes to fade in (real milliseconds). LEAD: no pause exists in the owner's
-/// recordings, so this reuses the results screen's measured fade-in ([`FADE_IN_MS`]) for the same overlay
-/// family; correct it when a stable pause is recorded.
+/// LEAD: recordings 25 and 28 start paused. Keep the results fade duration until entry is recorded.
 pub const PAUSE_SCREEN_FADE_MS: f64 = FADE_IN_MS;
 
 /// The pause screen (Continue, Retry, Back to Menu) or the fail screen (Retry, Back to Menu) over the frozen
@@ -164,8 +222,8 @@ pub fn draw_pause(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, h
     draw_pause_faded(scene, ui, v, kind, hover, fail_text, 1.0);
 }
 
-/// [`draw_pause`] at fade-in progress `fade` (0 = the frozen play alone, 1 = the finished screen): the dim,
-/// the buttons and the lines all come up together, linearly, as stable's fail frames show.
+/// [`draw_pause`] at fade-in progress `fade` (0 = the frozen play alone, 1 = the finished screen).
+/// The fail dim, buttons and lines come up together. The pause buttons enter in stages.
 #[allow(clippy::too_many_arguments)]
 // shortcut: drawn the same under Presentation=Lazer and Stable (stable's look); upgrade when osu-lazer's PauseOverlay/FailOverlay is wired.
 pub fn draw_pause_faded(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseKind, hover: Option<usize>, fail_text: Option<&str>, fade: f32) {
@@ -173,7 +231,11 @@ pub fn draw_pause_faded(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseK
     let faded = |c: Color| [c[0], c[1], c[2], c[3] * fade];
     scene.set_window_space(true);
     ui.stable_look(Some(v.s * 1080.0 / 768.0));
-    scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, if kind == PauseKind::Fail { 0.80 } else { 0.72 } * fade]);
+    // 22-pause-continue has the same dim and green as 24, with the other buttons
+    // at 66% brightness. 24/26 share a frozen frame: white 255 becomes 51.
+    // shortcut: infer the stagger from those stills. Neither video covers pause entry.
+    let leading = if kind == PauseKind::Pause { (fade * 1.5).min(1.0) } else { fade };
+    scene.rect([0.0, 0.0], [v.w, v.h], [0.0, 0.0, 0.0, 0.80 * leading]);
     // The skin's full-window pause or fail picture, when it has one, over the dimmed play and under the buttons.
     // shortcut: no capture has either element (the default skin has neither), so it covers the window under the
     // dim; upgrade its place and strength when a skin with one is captured in stable.
@@ -199,23 +261,28 @@ pub fn draw_pause_faded(scene: &mut Scene, ui: &UiAssets, v: &View, kind: PauseK
     for (i, c) in kind.choices().iter().enumerate() {
         let mut r = button_rect(v, kind, i);
         let hot = hover == Some(i);
+        let grow = match (hot, kind) {
+            (false, _) => 1.0,
+            (true, PauseKind::Pause) => 1.0 + 0.1 * fade.sqrt(),
+            (true, PauseKind::Fail) => 1.1,
+        };
+        let fade = if hot { leading } else { fade };
         if hot {
-            // The hovered button grows around its middle.
-            let k = 1.1;
+            let k = grow;
             let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
             r = Rect { x: cx - r.w * k / 2.0, y: cy - r.h * k / 2.0, w: r.w * k, h: r.h * k };
         }
         if let Some(img) = ui.tex.get(button_picture(*c)) {
             // The skin's own button picture (label baked in), at stable's 1080 / 768 scale centred on the
             // button: measured on `09-pause.png`, where the green ink lands x 695-1223, y 254-376.
-            let grow = if hot { 1.1 } else { 1.0 };
             let (w, h) = (img.size[0] * SKIN_K * v.s * grow, img.size[1] * SKIN_K * v.s * grow);
-            scene.image(img.id, [r.x + r.w / 2.0, r.y + r.h / 2.0], [w, h], 0.0, [1.0, 1.0, 1.0, fade], Blend::Alpha);
+            let tint = if leading > 0.0 { fade / leading } else { 0.0 };
+            scene.image(img.id, [r.x + r.w / 2.0, r.y + r.h / 2.0], [w, h], 0.0, [tint, tint, tint, leading], Blend::Alpha);
             continue;
         }
         // No brightening on hover: the fail capture's hovered Back button has the plain button's colours (it only grows).
         button(scene, r, 24.0 * v.s, colours(*c), 0.0, v.s, fade);
-        ui.text(scene, r.x + r.w / 2.0, r.y + r.h / 2.0 - 2.5 * v.s, 62.0 * v.s * if hot { 1.1 } else { 1.0 }, faded(WHITE), Align::Center, W::Light, label(*c));
+        ui.text(scene, r.x + r.w / 2.0, r.y + r.h / 2.0 - 2.5 * v.s, 62.0 * v.s * grow, [1.0, 1.0, 1.0, fade], Align::Center, W::Light, label(*c));
     }
     ui.stable_look(None);
     scene.set_window_space(false);
@@ -283,7 +350,7 @@ pub struct ResultView<'a> {
     pub rank: &'static str,
     /// Names of the mods in force, for their `selection-mod-<name>` icons, left to right (see [`mod_icon_order`]).
     pub mods: Vec<&'static str>,
-    /// The health at even steps over the play (0..1), for the graph's life curve; empty draws no curve.
+    /// Health at even steps over the play (0..1). With no history only an all-miss curve can be inferred.
     pub life: &'a [f32],
     /// stable's geki and katu counts (see [`geki_katu`]).
     pub geki_katu: (u32, u32),
@@ -334,7 +401,7 @@ fn shadowed(scene: &mut Scene, ui: &UiAssets, x: f32, cy: f32, size: f32, color:
 }
 
 /// The results screen: the map's picture dimmed, the score box, the 300/100/50 grid, combo and accuracy, the rank letter,
-/// and our practice numbers where stable has its replay button.
+/// Retry and Watch Replay. The practice numbers live in the performance tooltip.
 // shortcut: drawn and timed (RESULTS_OPEN_MS, black_after_end) the same under Presentation=Lazer and Stable; upgrade when osu-lazer's ResultsScreen is wired.
 pub fn draw_results(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, hover_back: bool) {
     if ui.skin_results {
@@ -407,7 +474,7 @@ fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVi
     judge(scene, "hit100k", "100k", rgb8(170, 225, 70), 540.0, rows[1]);
     count(scene, r.geki_katu.1, 630.0, rows[1]);
     judge(scene, "hit0", "X", rgb8(255, 70, 80), 540.0, rows[2]);
-    count(scene, sm.miss, 630.0, rows[2]);
+    count(scene, sm.miss, 629.0, rows[2]);
     // Combo and accuracy (label and value ink measured on `13-results.png`).
     ui.text(scene, v.x(18.0), v.y(711.0), 67.0 * s, [1.0, 1.0, 1.0, 0.38], Align::Left, W::Light, "Combo");
     shadowed(scene, ui, v.x(33.0), v.y(777.0), 90.0 * s, WHITE, Align::Left, W::Regular, &format!("{}x", sm.max_combo), 2.5 * s);
@@ -415,7 +482,8 @@ fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVi
     // Sizes fitted per string on `13-results.png`: Aller's widths differ from the score glyphs' by string.
     shadowed(scene, ui, v.x(438.0), v.y(776.0), 80.0 * s, WHITE, Align::Left, W::Regular, &format!("{:.2}%", sm.accuracy * 100.0), 2.5 * s);
     // The performance graph's panel (under the "Perfect" picture). Its numbers show only while the pointer is over it.
-    draw_graph_panel(scene, ui, graph_rect(v), s, sm);
+    draw_graph_panel(scene, ui, graph_rect(v), s);
+    draw_performance(scene, v, r);
     // "Full combo" where stable says Perfect.
     if is_full_combo(sm) {
         match ui.tex.get("ranking-perfect") {
@@ -425,10 +493,10 @@ fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVi
         }
     }
     // The rank letter.
-    // The grade's ink is x 1424-1877, y 160-718 on `13-results.png`: picture centred (1650, 451), 1.52 px per picture pixel.
+    // The S in 13-results and the D in 23-results-nofail have different scales.
     let key = format!("ranking-{}", r.rank);
     match ui.tex.get(key.as_str()) {
-        Some(img) => draw_img(scene, *img, [v.x(1650.0), v.y(451.0)], img.size[1] * 1.52 * s, WHITE),
+        Some(img) => draw_img(scene, *img, [v.x(1650.0), v.y(451.0)], img.size[1] * grade_scale(r.rank) * s, WHITE),
         None => ui.text(scene, v.x(1650.0), v.y(451.0), 640.0 * s, rank_colour(r.rank), Align::Center, W::Bold, r.rank.trim_end_matches('H')),
     }
     let n_mods = r.mods.len();
@@ -438,16 +506,7 @@ fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVi
             draw_img(scene, *img, [v.x(1832.0 - 46.5 * (n_mods - 1 - i) as f32), v.y(585.0)], img.size[1] * SKIN_K * s, WHITE);
         }
     }
-    // Retry and Watch replay flush right, as in the skin layout (no Retry on a watched replay).
-    let retry_hot = retry_rect(v).contains(r.pointer[0], r.pointer[1]);
-    if !r.watched && let Some(img) = ui.tex.get("pause-retry") {
-        let a = if retry_hot { BUTTON_ALPHA_HOT } else { BUTTON_ALPHA };
-        pic_tl(scene, v, *img, [1920.0 - img.size[0] * SKIN_K, RETRY_Y - img.size[1] * SKIN_K / 2.0], SKIN_K, [1.0, 1.0, 1.0, a]);
-    }
-    if let Some(img) = ui.tex.get("pause-replay") {
-        let y = if r.watched { RETRY_Y } else { REPLAY_Y };
-        pic_tl(scene, v, *img, [1920.0 - img.size[0] * SKIN_K, y - img.size[1] * SKIN_K / 2.0], SKIN_K, [1.0, 1.0, 1.0, BUTTON_ALPHA]);
-    }
+    draw_result_buttons(scene, ui, v, r);
     let [px, py] = r.pointer;
     if graph_rect(v).contains(px, py) {
         tooltip(scene, ui, v, r, [px, py]);
@@ -472,6 +531,11 @@ const PANEL_AT: [f32; 2] = [0.0, 144.0];
 const GRAPH_AT: [f32; 2] = [361.6, 855.6];
 /// PERFECT picture: centre.
 const PERFECT_AT: [f32; 2] = [582.3, 967.3];
+/// The D in 23-results-nofail uses native scale. The S in 13-results is 8% larger.
+fn grade_scale(rank: &str) -> f32 {
+    if rank == "D" { SKIN_K } else { SKIN_K * 1.08 }
+}
+
 /// The grade picture's centre.
 const GRADE_AT: [f32; 2] = [1651.0, 449.3];
 /// Mod icons: centre of the right-most, the step to the next one on its left, and the row.
@@ -489,7 +553,7 @@ const BUTTON_ALPHA_HOT: f32 = 1.0;
 const SCORE_FONT: (f32, f32) = (1.78, 2.03);
 const COUNT_FONT: (f32, f32) = (1.52, 1.58);
 /// Centre rows of the three hit-count lines, the columns of the icons and of the numbers (left edge of the first glyph).
-const COUNT_ROWS: [f32; 3] = [352.2, 487.7, 622.2];
+const COUNT_ROWS: [f32; 3] = [359.5, 495.0, 630.0];
 const ICON_X: [f32; 2] = [90.0, 540.0];
 const COUNT_X: [f32; 2] = [180.0, 629.5];
 /// The hit icons are drawn at this many pixels per picture pixel (the skin's `hit100.png` is made at twice the size).
@@ -497,13 +561,13 @@ const ICON_SCALE: f32 = 0.7;
 /// The score run's centre: stable centres it (lazer: `LegacyRankingPanel`'s score text, Origin Centre), so a skin with
 /// narrower digits keeps the same centre instead of the same left edge. Ink centre x 492.5 on `13-results.png`.
 const SCORE_AT: [f32; 2] = [492.5, 211.3];
-const COMBO_AT: [f32; 2] = [33.0, 770.2];
-const ACCURACY_AT: [f32; 2] = [436.0, 770.2];
+const COMBO_AT: [f32; 2] = [33.0, 778.0];
+const ACCURACY_AT: [f32; 2] = [436.0, 778.0];
 /// The life curve: left end, width at full reveal, the y of full health, the drop to no health, the line's thickness.
 const LIFE_X: f32 = 370.0;
 const LIFE_W: f32 = 417.0;
 const LIFE_TOP: f32 = 864.0;
-const LIFE_DROP: f32 = 187.0;
+const LIFE_DROP: f32 = 194.0;
 const LIFE_THICK: f32 = 4.0;
 /// The curve draws itself left to right at this many pixels a second, starting a little before the screen opens.
 const LIFE_REVEAL_PER_S: f32 = 104.0;
@@ -606,6 +670,43 @@ pub fn retry_rect(v: &View) -> Rect {
     Rect { x: v.x(x0), y: v.y(y0), w: (x1 - x0) * v.s, h: (y1 - y0) * v.s }
 }
 
+/// The default 411 × 122 picture has a 530 × 123 coloured face at 1080p (23-results-nofail).
+/// Full-width custom skins keep the inset box of the Aristia layout.
+fn result_button_rect(v: &View, img: Img, y: f32) -> Rect {
+    if img.size == [411.0, 122.0] {
+        Rect { x: v.x(1366.0), y: v.y(y - 61.0), w: 530.0 * v.s, h: 123.0 * v.s }
+    } else {
+        let mut rect = retry_rect(v);
+        rect.y += (y - RETRY_Y) * v.s;
+        rect
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultButton {
+    Retry,
+    Replay,
+}
+
+fn result_buttons(ui: &UiAssets, watched: bool) -> impl Iterator<Item = (ResultButton, Img, f32)> {
+    let retry = ui.tex.get("pause-retry").filter(|_| !watched).map(|&img| (ResultButton::Retry, img, RETRY_Y));
+    let replay = ui.tex.get("pause-replay").map(|&img| (ResultButton::Replay, img, if watched { RETRY_Y } else { REPLAY_Y }));
+    retry.into_iter().chain(replay)
+}
+
+pub fn result_button_at(ui: &UiAssets, v: &View, watched: bool, [x, y]: [f32; 2]) -> Option<ResultButton> {
+    result_buttons(ui, watched).find(|&(_, img, row)| result_button_rect(v, img, row).contains(x, y)).map(|(button, _, _)| button)
+}
+
+fn draw_result_buttons(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView) {
+    let hover = result_button_at(ui, v, r.watched, r.pointer);
+    for (button, img, row) in result_buttons(ui, r.watched) {
+        let alpha = if Some(button) == hover { BUTTON_ALPHA_HOT } else { BUTTON_ALPHA };
+        let pos = [1920.0 - img.size[0] * SKIN_K, row - img.size[1] * SKIN_K / 2.0];
+        pic_tl(scene, v, img, pos, SKIN_K, [1.0, 1.0, 1.0, alpha]);
+    }
+}
+
 /// The back button's clickable box: the skin's animated button when there is one, else the drawn pink one.
 pub fn back_hit(ui: &UiAssets, v: &View) -> Rect {
     match ui.back_frames.first() {
@@ -694,16 +795,16 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
     for row in 0..3 {
         for col in 0..2 {
             if let Some(img) = ui.tex.get(icons[row][col]) {
-                pic_c(scene, v, *img, [ICON_X[col], COUNT_ROWS[row] + 4.5], ICON_SCALE, WHITE);
+                pic_c(scene, v, *img, [ICON_X[col], COUNT_ROWS[row] - 3.0], ICON_SCALE, WHITE);
             }
             glyph_text(scene, ui, v, &format!("{}x", counts[row][col]), [COUNT_X[col], COUNT_ROWS[row]], COUNT_FONT);
         }
     }
     if let Some(img) = ui.tex.get("ranking-maxcombo") {
-        pic_tl(scene, v, *img, [28.0, 700.0], SKIN_K, WHITE);
+        pic_tl(scene, v, *img, [12.0, 675.0], SKIN_K, WHITE);
     }
     if let Some(img) = ui.tex.get("ranking-accuracy") {
-        pic_tl(scene, v, *img, [432.0, 700.0], SKIN_K, WHITE);
+        pic_tl(scene, v, *img, [410.0, 675.0], SKIN_K, WHITE);
     }
     glyph_text(scene, ui, v, &format!("{}x", sm.max_combo), COMBO_AT, COUNT_FONT);
     glyph_text(scene, ui, v, &format!("{:.2}%", sm.accuracy * 100.0), ACCURACY_AT, COUNT_FONT);
@@ -711,7 +812,7 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
     if let Some(img) = ui.tex.get("ranking-graph") {
         pic_tl(scene, v, *img, GRAPH_AT, SKIN_K, WHITE);
     }
-    draw_life(scene, v, r.life, r.since_open_ms);
+    draw_performance(scene, v, r);
     if is_full_combo(sm)
         && let Some(img) = ui.tex.get("ranking-perfect")
     {
@@ -720,8 +821,7 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
     // The grade and the mods.
     let key = format!("ranking-{}", r.rank);
     match ui.tex.get(key.as_str()) {
-        // 1.08 times SKIN_K: at SKIN_K the default skin's grade measured 36x38 px small on `13-results.png`.
-        Some(img) => pic_c(scene, v, *img, GRADE_AT, SKIN_K * 1.08, WHITE),
+        Some(img) => pic_c(scene, v, *img, GRADE_AT, grade_scale(r.rank), WHITE),
         None => ui.text(scene, v.x(GRADE_AT[0]), v.y(GRADE_AT[1]), 640.0 * s, rank_colour(r.rank), Align::Center, W::Bold, r.rank.trim_end_matches('H')),
     }
     let n = r.mods.len();
@@ -730,17 +830,8 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
             pic_c(scene, v, *img, [MOD_LAST_X - MOD_STEP * (n - 1 - i) as f32, MOD_Y], SKIN_K, WHITE);
         }
     }
-    // Retry (this app's own action: R) and Watch replay (no replay is kept, so it only shows).
     let [px, py] = r.pointer;
-    let retry_hot = retry_rect(v).contains(px, py);
-    if let Some(img) = ui.tex.get("pause-retry").filter(|_| !r.watched) {
-        let a = if retry_hot { BUTTON_ALPHA_HOT } else { BUTTON_ALPHA };
-        pic_tl(scene, v, *img, [1920.0 - img.size[0] * SKIN_K, RETRY_Y - img.size[1] * SKIN_K / 2.0], SKIN_K, [1.0, 1.0, 1.0, a]);
-    }
-    if let Some(img) = ui.tex.get("pause-replay") {
-        let y = if r.watched { RETRY_Y } else { REPLAY_Y };
-        pic_tl(scene, v, *img, [1920.0 - img.size[0] * SKIN_K, y - img.size[1] * SKIN_K / 2.0], SKIN_K, [1.0, 1.0, 1.0, BUTTON_ALPHA]);
-    }
+    draw_result_buttons(scene, ui, v, r);
     // The animated back button, bottom left.
     if !ui.back_frames.is_empty() {
         let f = ui.back_frames[back_frame(r.since_open_ms, ui.back_frames.len())];
@@ -759,6 +850,46 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
 /// The graph picture's visible part, where the pointer brings up the timing numbers.
 fn graph_hover_rect(v: &View) -> Rect {
     Rect { x: v.x(GRAPH_AT[0] + 6.0 * SKIN_K), y: v.y(GRAPH_AT[1] + 6.0 * SKIN_K), w: 316.0 * SKIN_K * v.s, h: (1080.0 - GRAPH_AT[1] - 6.0 * SKIN_K) * v.s }
+}
+
+/// Both panel styles plot health. A play with no successful hits has no timing errors to plot.
+fn draw_performance(scene: &mut Scene, v: &View, r: &ResultView) {
+    let sm = r.summary;
+    if sm.miss == 0 || sm.great != 0 || sm.ok != 0 || sm.meh != 0 || sm.tick_hit != 0 || sm.tail_hit != 0 {
+        draw_life(scene, v, r.life, r.since_open_ms);
+        return;
+    }
+    // 23-results-nofail: the first red segment joins (371,947) to (384,1060).
+    // shortcut: scale its duration with time to empty health (or four misses without
+    // a history). Check the first sample and slope on other drain rates and maps.
+    let empty = r.life.iter().position(|&hp| hp <= 0.0).filter(|_| r.life.len() > 1);
+    // A short attempt may end before health runs out. Preserve that history.
+    if empty.is_none() && r.life.len() > 1 {
+        draw_life(scene, v, r.life, r.since_open_ms);
+        return;
+    }
+    let run = empty.map_or(4.0 / sm.miss as f32, |i| 0.64 * i as f32 / (r.life.len() - 1) as f32);
+    let width = (LIFE_W * run).clamp(1.0, LIFE_W);
+    let reveal = life_reveal(r.since_open_ms);
+    let dx = reveal.min(width);
+    let dy = 113.0 * dx / width;
+    let red = rgb8(255, 0, 0);
+    let s = v.s;
+    scene.pill(
+        [v.x(371.25 + dx * 0.5), v.y(947.0 + dy * 0.5)],
+        [(dx.hypot(dy) + LIFE_THICK) * s, 4.8 * s],
+        dy.atan2(dx),
+        2.0 * s,
+        red,
+        0.0,
+        red,
+        0.0,
+        0.0,
+        Blend::Alpha,
+    );
+    if reveal > width {
+        crisp(scene, [v.x(371.0 + width), v.y(life_y(0.0))], [(reveal - width) * s, LIFE_THICK * s], red);
+    }
 }
 
 /// The life curve: `life` spread over `LIFE_W` pixels, drawn as far as `life_reveal` allows, green at half health or
@@ -855,42 +986,8 @@ pub fn graph_rect(v: &View) -> Rect {
     Rect { x: v.x(368.0), y: v.y(861.0), w: 431.0 * v.s, h: 200.0 * v.s }
 }
 
-/// The error (ms) at which the curve is at the bottom of the graph.
-// shortcut: stable's own vertical scale of the performance graph was not measured; 100 ms (twice the 50 window of OD 5
-// is about 100) is a guess, upgrade it by comparing a played-by-hand stable screenshot.
-const GRAPH_FULL_SCALE_MS: f64 = 100.0;
-
-/// The curve of the graph: for each column of `cols`, the mean absolute hit error of the hits near it (a short moving
-/// window), as 0 (no error, top) to 1 (`GRAPH_FULL_SCALE_MS` or worse, bottom). Columns before the first hit stay at
-/// the top; columns with no hit near them keep the previous value.
-pub fn graph_curve(sm: &Summary, cols: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; cols];
-    let (t0, t1) = sm.span_ms;
-    if cols == 0 || sm.hit_errors.is_empty() || t1 <= t0 {
-        return out;
-    }
-    let mut sum = vec![0.0f64; cols];
-    let mut n = vec![0u32; cols];
-    for h in sm.hit_errors.iter() {
-        let c = (((h.time_ms - t0) / (t1 - t0)) * cols as f64).floor().clamp(0.0, cols as f64 - 1.0) as usize;
-        sum[c] += h.error_ms.abs();
-        n[c] += 1;
-    }
-    const REACH: usize = 3;
-    let mut last = 0.0f32;
-    for (c, o) in out.iter_mut().enumerate() {
-        let (lo, hi) = (c.saturating_sub(REACH), (c + REACH).min(cols - 1));
-        let (s, k) = (lo..=hi).fold((0.0f64, 0u32), |a, i| (a.0 + sum[i], a.1 + n[i]));
-        if k > 0 {
-            last = ((s / f64::from(k)) / GRAPH_FULL_SCALE_MS).clamp(0.0, 1.0) as f32;
-        }
-        *o = last;
-    }
-    out
-}
-
-/// The graph's blue panel with its two captions and, when there were hits, the curve.
-fn draw_graph_panel(scene: &mut Scene, ui: &UiAssets, g: Rect, s: f32, sm: &Summary) {
+/// The performance panel. Both results paths draw the same health history over it.
+fn draw_graph_panel(scene: &mut Scene, ui: &UiAssets, g: Rect, s: f32) {
     crisp(scene, [g.x, g.y], [g.w, g.h], [0.0, 0.0, 0.0, 1.0]);
     let rows = 40;
     for i in 0..rows {
@@ -898,21 +995,6 @@ fn draw_graph_panel(scene: &mut Scene, ui: &UiAssets, g: Rect, s: f32, sm: &Summ
         let c = lerp(rgb8(22, 90, 174), rgb8(15, 47, 86), t);
         let (ih, iw) = (g.h - 3.0 * s, g.w - 3.0 * s);
         crisp_row(scene, [g.x + 1.5 * s, g.y + 1.5 * s + ih * i as f32 / rows as f32], [iw, ih / rows as f32 + 0.6], c, i == 0, i == rows - 1);
-    }
-    // The curve: a 4 px yellow-green line, 414 px wide from the panel's left edge, as measured on `13-results.png`
-    // (a play with no error runs along the top).
-    let (x0, y0, w, h, thick) = (g.x + 3.0 * s, g.y + 3.0 * s, 414.0 * s, g.h - 6.0 * s, 4.0 * s);
-    let step = 3.0 * s;
-    let cols = (w / step).floor().max(1.0) as usize;
-    let curve = graph_curve(sm, cols);
-    let y_of = |v: f32| y0 + (h - thick) * v;
-    let line = rgb8(154, 205, 50);
-    for (i, &v) in curve.iter().enumerate() {
-        let next = curve.get(i + 1).copied().unwrap_or(v);
-        let (a, b) = (y_of(v), y_of(next));
-        let (top, bottom) = (a.min(b), a.max(b) + thick);
-        let width = if i + 1 == curve.len() { w - step * i as f32 } else { step };
-        crisp(scene, [x0 + step * i as f32, top], [width, bottom - top], line);
     }
     ui.text(scene, g.x + 4.0 * s, g.y + 16.0 * s, 26.0 * s, rgb8(190, 215, 240), Align::Left, W::Light, "performance");
     ui.text(scene, g.x + g.w - 50.0 * s, g.y + g.h - 14.0 * s, 24.0 * s, rgb8(190, 215, 240), Align::Left, W::Light, "time");
@@ -1090,9 +1172,6 @@ mod tests {
         let l = tooltip_lines(&sm, Some((2, Some(0.5))));
         assert_eq!(&l[..3], ["Accuracy:", "Error: -3.00ms - +3.00ms avg", "Unstable Rate: 41.60"]);
         assert_eq!(l[4], "Section attempts: 2, best 50.00%");
-        let c = graph_curve(&sm, 10);
-        assert_eq!(c.len(), 10);
-        assert!(c.iter().all(|v| (0.0..=1.0).contains(v)) && c[0] > 0.0);
     }
 
     #[test]

@@ -439,7 +439,23 @@ impl App {
     /// copies already, but the raw thread's copies arrive at `feed_events`, so the target itself must
     /// refuse while the panel is up.
     pub(super) fn resume_button_confirmed(&mut self, button: Button, down: bool) -> bool {
-        !crate::updater::panel_visible() && self.lazer_play.as_mut().is_some_and(|m| m.resume_button(button, down, self.mouse_buttons))
+        if crate::updater::panel_visible() {
+            return false;
+        }
+        if let Some(m) = self.lazer_play.as_mut() {
+            return m.resume_button(button, down, self.mouse_buttons);
+        }
+        let held = match button {
+            Button::Z => self.input.z,
+            Button::X => self.input.x,
+            Button::MouseLeft => self.input.mouse_left || !self.mouse_buttons,
+            Button::MouseRight => self.input.mouse_right || !self.mouse_buttons,
+        };
+        down && !held && self.renderer.as_ref().is_some_and(|r| {
+            let (w, h) = r.size();
+            let v = crate::screens::View::new(w as f32, h as f32);
+            crate::screens::resume_hit(&v, r.playfield_to_screen(self.input.cursor), self.pointer)
+        })
     }
 
     pub(super) fn pointer_in_client_area(&self) -> bool {

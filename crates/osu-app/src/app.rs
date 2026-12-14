@@ -376,7 +376,7 @@ pub(crate) struct App {
     screen: PlayPhase,
     ui: Option<UiAssets>,
     /// The highlighted button of the pause or fail screen.
-    sel: usize,
+    sel: Option<usize>,
     /// The pointer in window pixels.
     pointer: [f32; 2],
     result: Option<crate::input::Summary>,
@@ -880,7 +880,7 @@ impl App {
                 self.hand_off_relative_cursor();
                 self.sens.cursor.reset();
                 self.screen = PlayPhase::Fail;
-                self.sel = 0;
+                self.sel = None;
             }
             if self.lazer_overlays() {
                 // lazer: FailAnimationContainer.Start (2.5 s of effects and the fail sound), then the FailOverlay
@@ -970,7 +970,7 @@ impl App {
                 self.screen = PlayPhase::Results;
                 crate::diag::set_live(Some(self.diag_record("results")));
                 if let Some(w) = &self.window {
-                    w.set_cursor_visible(true);
+                    w.set_cursor_visible(self.want_cursor());
                 }
             }
         }
@@ -982,9 +982,10 @@ impl App {
         }
         self.poll_prewarm();
         let mut practice = self.practice_view();
-        // lazer's overlays say paused and failed themselves
+        // Both menus present failure themselves. The practice HUD's full-screen FAILED
+        // banner would otherwise put 55% black over the entire stable run-down.
         let lazer_menus = self.lazer_play.is_some() && self.lazer_results();
-        if lazer_menus {
+        if lazer_menus || self.ui.is_some() {
             practice.failed = None;
         }
         if self.board_ver != crate::scores::version() {
@@ -1080,8 +1081,12 @@ impl App {
         {
             let v = crate::screens::View::new(w as f32, h as f32);
             let [px, py] = self.pointer;
-            if let Some(kind) = kind_now {
-                let hover = crate::screens::hit_choice(&v, kind, px, py).or(Some(self.sel));
+            if self.resume_wait {
+                let target = host.playfield_to_screen(self.input.cursor);
+                let elapsed = self.pf.screen_opened.map_or(0.0, |stamp| stamp.elapsed().as_secs_f64() * 1000.0);
+                crate::screens::draw_resume(&mut self.scene, ui, &v, target, self.pointer, elapsed);
+            } else if let Some(kind) = kind_now {
+                let hover = self.sel.or_else(|| crate::screens::hit_choice(&v, kind, px, py));
                 let text = (kind == crate::screens::PauseKind::Fail).then(|| format!("Failed at {:.1} s", self.fail_at.unwrap_or(t) / 1000.0));
                 crate::screens::draw_pause_faded(&mut self.scene, ui, &v, kind, hover, text.as_deref(), stable_fail::screen_fade(&self.pf, kind));
             } else if let Some(sm) = &self.result {
@@ -1109,7 +1114,7 @@ impl App {
                     mods,
                     life: &self.result_life,
                     geki_katu: self.result_gk,
-                    watched: self.args.auto,
+                    watched: self.args.auto || self.replay.is_some(),
                     since_open_ms,
                     attempts: (self.section.attempts > 0).then_some((self.section.attempts, self.section.best.map(|b| b.accuracy))),
                     background: self.background,
@@ -1118,6 +1123,9 @@ impl App {
                 };
                 let back = crate::screens::back_hit(ui, &v).contains(px, py);
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);
+            }
+            if !self.resume_wait && ui.tex.contains_key("cursor") && crate::screenshot::cursor_visible() {
+                crate::screens::draw_screen_cursor(&mut self.scene, ui, &v, self.pointer);
             }
         }
         if self.screen == PlayPhase::Play || self.screen == PlayPhase::Pause {
@@ -1821,6 +1829,7 @@ impl App {
                     m.mouse_move(position.x as f32, position.y as f32);
                 }
                 if self.screen != PlayPhase::Play && !self.resume_wait {
+                    self.sel = None;
                     if self.lazer_overlay_up()
                         && let Some(m) = self.lazer_play.as_mut()
                     {
@@ -1964,6 +1973,9 @@ impl App {
     }
 
     pub(crate) fn draws_menu_cursor(&self) -> bool {
+        if self.screen != PlayPhase::Play && !self.resume_wait && self.ui.as_ref().is_some_and(|ui| ui.tex.contains_key("cursor")) {
+            return true;
+        }
         match self.screen {
             PlayPhase::Play => self.replay_menus.as_ref().is_some_and(|m| m.draws_menu_cursor()),
             PlayPhase::Pause | PlayPhase::Fail if !self.resume_wait => self.lazer_play.as_ref().is_some_and(|m| m.draws_menu_cursor()),

@@ -112,7 +112,7 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         end: PlayEnd::Closed,
         screen: PlayPhase::Play,
         ui: None,
-        sel: 0,
+        sel: None,
         lazer_play: None,
         play_menu_events: Vec::new(),
         fail_started: None,
@@ -1829,4 +1829,60 @@ fn a_loader_prepared_play_starts_at_its_negative_lead_in() {
     app.install_pending_music(pending).unwrap();
     let t = app.map_time();
     assert!((t - lead_in).abs() < 50.0, "the play must start at its lead-in {lead_in} ms, not at {t} ms");
+}
+
+#[test]
+fn stable_continue_waits_for_a_fresh_press_at_the_paused_cursor() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    let Ok(renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, Default::default())) else {
+        eprintln!("SKIPPED: no offscreen GPU");
+        return;
+    };
+    let old = crate::settings::presentation();
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Stable);
+    // The first eight seconds are an opening break, where Continue is immediate.
+    app.seek_to(9500.0);
+    let target = renderer.screen_to_playfield([650.0, 530.0]);
+    let away = renderer.screen_to_playfield([1270.0, 713.0]);
+    app.renderer = Some(renderer);
+    app.input.cursor = target;
+    app.input.mouse_seen = true;
+    app.open_pause();
+    app.pointer = [1120.0, 310.0];
+    app.menu_click();
+    assert!(app.paused && app.resume_wait);
+    let event = |kind| TimedInput { time_ms: 9500.0, kind, stamp_qpc: 0 };
+    let press = |down| event(InputKind::Button { button: Button::MouseLeft, down });
+    app.feed_events(&[event(InputKind::Move { cursor: away }), press(true)]);
+    assert!(app.paused && app.resume_wait);
+    assert_eq!(app.input.cursor, target);
+    app.feed_events(&[event(InputKind::Move { cursor: target }), press(true)]);
+    assert!(app.paused && app.resume_wait, "holding a button while moving in cannot resume");
+    app.feed_events(&[press(false), press(true)]);
+    assert!(!app.paused && !app.resume_wait && app.screen == PlayPhase::Play);
+    crate::settings::update_live(|s| s.presentation = old);
+}
+
+#[test]
+fn stable_watch_result_replays_the_finished_attempt_without_scoring_again() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.practice_entry.holding = false;
+    let mut input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..Default::default() };
+    for ms in (9000..=10500).step_by(10) {
+        input.z = ms == 10000;
+        app.judge.frame(ms as f64, &input);
+    }
+    assert_eq!(app.judge.snapshot().unwrap().great, 1);
+    for _ in 0..2 {
+        app.screen = PlayPhase::Results;
+        app.watch_result();
+        assert!(app.watching_replay() && app.screen == PlayPhase::Play);
+        assert!(!app.scorable && !app.scorable_base);
+        assert!(app.judge.recorded_frames().is_none());
+        let judge = &mut app.judge;
+        app.replay.as_mut().unwrap().advance(10500.0, |f| {
+            judge.replay_frame(f.time, &Replay::input_of(f), 10500.0);
+        });
+        assert_eq!(app.judge.snapshot().unwrap().great, 1);
+    }
 }

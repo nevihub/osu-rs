@@ -127,6 +127,35 @@ impl App {
         });
     }
 
+    /// Watch the recording already in memory. Rewatching an Auto or file replay just
+    /// rewinds its existing stepper. Playback must never save a second score.
+    pub(super) fn watch_result(&mut self) {
+        if self.replay.is_none() {
+            let Some(frames) = self.judge.recorded_frames().filter(|frames| !frames.is_empty()) else {
+                return self.notify("No replay was recorded for this attempt");
+            };
+            let map = &self.pf.map;
+            self.replay = Some(Replay::from_frames_with_source(map, &frames, Some(osu_judge::InputSource::Replay)));
+            let mut play = practice::fresh_play(
+                Arc::clone(map),
+                self.plan.clone(),
+                self.lead_in,
+                self.rate,
+                self.args.enforce_fail(),
+                self.args.extras.fail_conditions(),
+                self.section.range(),
+            );
+            play.set_replaying(true);
+            self.judge = Box::new(play);
+            if let Some(hud) = &mut self.lazer_hud {
+                hud.set_play_source(self.args.extras, self.replay.as_ref());
+            }
+        }
+        self.scorable_base = false;
+        self.restart(false);
+        self.close_menu();
+    }
+
     pub(super) fn restart(&mut self, quick_restart: bool) {
         self.drain_input();
         stop_overlay_loops(&self.audio, self.lazer_play.as_mut(), &mut self.fountain_audio);

@@ -271,7 +271,7 @@ impl App {
             self.toggle_pause();
         }
         self.screen = PlayPhase::Pause;
-        self.sel = 0;
+        self.sel = None;
         self.resume_wait = false;
         self.resume_cursor = None;
         if self.lazer_overlays() {
@@ -386,6 +386,15 @@ impl App {
         }
         if let (Some((w, h)), Some(at), true) = (size, at, self.play && self.replay.is_none() && !self.args.auto && self.input.mouse_seen && !in_break) {
             let inside = at[0] >= 0.0 && at[1] >= 0.0 && at[0] <= w as f32 && at[1] <= h as f32;
+            if inside && self.lazer_play.is_none() && crate::settings::presentation() == crate::settings::Presentation::Stable {
+                self.resume_wait = true;
+                self.resume_cursor = None;
+                self.pf.screen_opened = Some(Instant::now());
+                if let Some(w) = &self.window {
+                    w.set_cursor_visible(false);
+                }
+                return;
+            }
             if inside && self.lazer_play.is_some() {
                 let scale = self.gameplay_cursor_scale();
                 let held = [
@@ -584,7 +593,7 @@ impl App {
     pub(super) fn choose(&mut self, c: crate::screens::Choice) {
         use crate::screens::Choice;
         match c {
-            Choice::Continue => self.close_menu(),
+            Choice::Continue => self.begin_resume(),
             Choice::Retry => {
                 self.restart(false); // lazer: PauseOverlay/FailOverlay OnRetry is `Restart()` (not quick)
                 self.close_menu();
@@ -621,15 +630,21 @@ impl App {
             }
             return;
         };
+        if self.resume_wait {
+            if !repeat && (code == KeyCode::Escape || code == crate::keys::active().pause) {
+                self.open_pause();
+            }
+            return;
+        }
         let n = kind.choices().len();
         match code {
-            KeyCode::ArrowUp => self.sel = (self.sel + n - 1) % n,
-            KeyCode::ArrowDown => self.sel = (self.sel + 1) % n,
-            KeyCode::Enter => self.choose(kind.choices()[self.sel]),
+            KeyCode::ArrowUp => self.sel = Some((self.sel.unwrap_or(0) + n - 1) % n),
+            KeyCode::ArrowDown => self.sel = Some((self.sel.unwrap_or(0) + 1) % n),
+            KeyCode::Enter => self.choose(kind.choices()[self.sel.unwrap_or(0)]),
             KeyCode::KeyR if overlay_retry_key(crate::settings::controls()) => self.choose(crate::screens::Choice::Retry),
             code if !repeat && (code == KeyCode::Escape || code == crate::keys::active().pause) => {
                 if kind == crate::screens::PauseKind::Pause {
-                    self.close_menu();
+                    self.begin_resume();
                 } else {
                     self.choose(crate::screens::Choice::Back);
                 }
@@ -650,11 +665,20 @@ impl App {
                 }
             }
             None => {
-                if self.ui.as_ref().is_some_and(|ui| ui.skin_results) && !self.args.auto && crate::screens::retry_rect(&v).contains(px, py) {
-                    self.restart(false); // lazer: the results Retry button is `Restart()` (not quick)
-                    self.close_menu();
-                } else if self.ui.as_ref().map_or_else(|| crate::screens::back_rect(&v), |ui| crate::screens::back_hit(ui, &v)).contains(px, py) {
-                    self.finish(PlayEnd::Finished);
+                use crate::screens::ResultButton;
+                let watched = self.args.auto || self.replay.is_some();
+                match self.ui.as_ref().and_then(|ui| crate::screens::result_button_at(ui, &v, watched, self.pointer)) {
+                    Some(ResultButton::Retry) => {
+                        self.restart(false);
+                        self.close_menu();
+                    }
+                    Some(ResultButton::Replay) => self.watch_result(),
+                    None => {
+                        let back = self.ui.as_ref().map_or_else(|| crate::screens::back_rect(&v), |ui| crate::screens::back_hit(ui, &v));
+                        if back.contains(px, py) {
+                            self.finish(PlayEnd::Finished);
+                        }
+                    }
                 }
             }
         }

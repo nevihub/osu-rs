@@ -1,4 +1,5 @@
 //! Our stable-look pause, fail and results screens against captures of real osu! stable: where the elements sit, and how many pixels differ.
+//! The 2026-12-14 captures add a NoFail play, hovered buttons and two resume targets.
 //!
 //! The captures are `.assets/stable-ref/09-pause.png`, `13-fail-screen.png` and `13-results.png` (stable at 1920x1080, default skin,
 //! the owner's own install; gitignored, reached through the `.assets` link). The skin pictures come from `.assets/stable-skin` (the same
@@ -15,7 +16,7 @@
 //! hints against our practice lines), so its text is measured by place, not by width. The results capture was an Auto play: Watch
 //! Replay takes Retry's place, and the Auto icon stands right of the rank.
 use image::{Rgba, RgbaImage};
-use osu_app::input::Summary;
+use osu_app::input::{InputFrame, Judging, Summary};
 use osu_app::screens::{self, PauseKind, ResultView, View};
 use osu_app::ui_assets::UiAssets;
 use osu_menu::Img;
@@ -96,12 +97,18 @@ fn capture_summary() -> Summary {
     }
 }
 
-/// The Wave Island set's background picture from the owner's stable Songs folder (read only), as the capture shows it.
+fn stable_songs() -> Option<PathBuf> {
+    std::env::var_os("OSU_RS_STABLE_COMPARE_SONGS").map(PathBuf::from)
+        .or_else(|| {
+            let linked = super::common::root().join(".assets/stable-songs");
+            linked.is_dir().then_some(linked)
+        })
+        .or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("osu!").join("Songs")))
+}
+
+/// The Wave Island set's background picture from the owner's stable Songs folder (read only).
 fn results_background(r: &mut Renderer) -> Option<Img> {
-    let root = match std::env::var_os("OSU_RS_STABLE_COMPARE_SONGS") {
-        Some(d) => PathBuf::from(d),
-        None => PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("osu!").join("Songs"),
-    };
+    let root = stable_songs()?;
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root).ok()?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().contains("Wave"))).collect();
     dirs.sort();
     for d in dirs {
@@ -119,20 +126,23 @@ fn results_background(r: &mut Renderer) -> Option<Img> {
 }
 
 fn render_results(r: &mut Renderer, ui: &UiAssets, background: Option<Img>) -> RgbaImage {
+    render_results_case(r, ui, background, &capture_summary(), &[1.0; 64])
+}
+
+fn render_results_case(r: &mut Renderer, ui: &UiAssets, background: Option<Img>, sm: &Summary, life: &[f32]) -> RgbaImage {
     let v = View::new(W as f32, H as f32);
-    let sm = capture_summary();
-    let life = vec![1.0f32; 64];
-    let mods = vec!["autoplay"];
+    let misses = sm.miss > 0;
+    let mods = if misses { vec!["nofail"] } else { vec!["autoplay"] };
     let view = ResultView {
         title: "Ben Briggs - Wave Island [Easy]",
         creator: "Gero",
-        played: "Played by osu! on 12/4/2026 9:07:20 AM.",
-        summary: &sm,
-        rank: "S",
+        played: if misses { "Played by pp on 12/14/2026 11:42:48 AM." } else { "Played by osu! on 12/4/2026 9:07:20 AM." },
+        summary: sm,
+        rank: if misses { screens::rank_of(sm.accuracy, sm.miss, false) } else { "S" },
         mods,
-        life: &life,
-        geki_katu: (33, 0),
-        watched: true,
+        life,
+        geki_katu: if misses { (0,0) } else { (33, 0) },
+        watched: !misses,
         since_open_ms: screens::LIFE_REVEALED_MS,
         attempts: None,
         background,
@@ -429,14 +439,14 @@ fn compare_results(name: &str, ours: &RgbaImage, stable: &RgbaImage, skin: bool)
     for (label, reg) in [("Combo label", [0u32, 675, 320, 740]), ("Accuracy label", [400, 675, 820, 740])] {
         let (bo, bs) = (bbox(ours, reg, &ink380), bbox(stable, reg, &ink380));
         if skin {
-            rep.note(format!("  {label}: ours {bo:?} stable {bs:?} (skin path draws the skin's label pictures; not gated)"));
+            rep.gate_edges(label, bo, bs, &[0, 1, 2, 3], 4.0);
         } else {
             // Right edges: our text rasteriser sets "Accuracy" wider than stable's by ~17 px; read, loosely gated.
             rep.gate_edges(label, bo, bs, &[0, 1, 3], 8.0);
             rep.gate_edges(label, bo, bs, &[2], 20.0);
         }
     }
-    // In the skin path the label pictures' bright strokes reach into the values' top rows, so only the sides are read there.
+    // Preserve the original side-edge gates for the skin values. The labels are gated separately above.
     if skin {
         rep.gate_edges("combo value", bbox(ours, [0, 772, 320, 845], &bright560), bbox(stable, [0, 772, 320, 845], &bright560), &[0, 2], 12.0);
         rep.gate_edges("accuracy value", bbox(ours, [400, 772, 820, 845], &bright560), bbox(stable, [400, 772, 820, 845], &bright560), &[0, 2], 12.0);
@@ -667,4 +677,177 @@ fn the_screen_compare_catches_planted_faults() {
         }
     }
     assert!(over(&compare_results("results", &gone, &results, true)) > 0, "a missing Perfect went unseen");
+}
+
+/// The later captures have a different pointer and map state. Measure the full pictures as well
+/// as the features of each shot. The missing HUD and frozen objects make full-frame error diagnostic.
+#[test]
+fn december_stable_screens() {
+    let Some(dir) = captures() else {
+        eprintln!("SKIPPED: stable captures missing");
+        return;
+    };
+    let Some(skin) = stable_skin(&dir) else {
+        eprintln!("SKIPPED: stable skin missing");
+        return;
+    };
+    let dir = dir.join("2026-12-14");
+    if !dir.join("29-resume-off-target.png").is_file() {
+        eprintln!("SKIPPED: December 14 captures missing");
+        return;
+    }
+    let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(W, H, RenderConfig::default())) else {
+        eprintln!("SKIPPED: no offscreen GPU");
+        return;
+    };
+    osu_app::ui_assets::set_skin_choice_for_tests(skin.to_string_lossy().into_owned());
+    let mut ui = UiAssets::load(&mut r);
+    let background = results_background(&mut r);
+    let bg = if let Some(img) = background {
+        // The 4:3 Wave Island picture covers the 16:9 play at 20% brightness in 26 and 29.
+        let mut scene = Scene::new();
+        scene.set_window_space(true);
+        scene.image(img.id, [960.0, 540.0], img.size.map(|d| d * W as f32 / img.size[0]), 0.0, [0.2, 0.2, 0.2, 1.0], Blend::Alpha);
+        r.render(&scene).unwrap();
+        r.read_pixels().unwrap().into_raw()
+    } else {
+        backdrop()
+    };
+    let bg = Img { id: r.add_image(&bg, W, H).unwrap(), size: [W as f32, H as f32] };
+    let v = View::new(W as f32, H as f32);
+    use screens::ResultButton::{Replay, Retry};
+    assert_eq!(screens::result_button_at(&ui, &v, false, [1400.0, 810.0]), Some(Retry));
+    assert_eq!(screens::result_button_at(&ui, &v, false, [1400.0, 945.0]), Some(Replay));
+    assert_eq!(screens::result_button_at(&ui, &v, true, [1400.0, 810.0]), Some(Replay));
+    assert_eq!(screens::result_button_at(&ui, &v, true, [1400.0, 945.0]), None);
+    let mut rep = Report::default();
+    let compare = |name: &str, ours: &RgbaImage, path: &str| {
+        let stable = load(&dir.join(format!("{name}.png")));
+        assert_eq!(stable.dimensions(), (W, H));
+        println!("{name} whole frame mean {:.2}", region_diff(ours, &stable, [0, 0, W, H]).0);
+        if let Some(out) = std::env::var_os("OSU_RS_COMPARE_OUT").map(PathBuf::from) {
+            std::fs::create_dir_all(&out).unwrap();
+            ours.save(out.join(format!("ours-{name}{path}.png"))).unwrap();
+        }
+        stable
+    };
+    for (name, kind, hover) in [
+        ("22-pause-continue", PauseKind::Pause, Some(0)),
+        ("24-pause-hover-steady", PauseKind::Pause, Some(0)),
+        ("27-after-play", PauseKind::Fail, None),
+        ("30-fail-retry-hover", PauseKind::Fail, Some(0)),
+    ] {
+        let fade = if name == "22-pause-continue" { 0.66 } else { 1.0 };
+        let ours = render_pause_faded(&mut r, &ui, bg, kind, hover, (kind == PauseKind::Fail).then_some("Failed at 5.0 s"), fade);
+        let stable = compare(name, &ours, "");
+        for (i, choice) in kind.choices().iter().enumerate() {
+            let hit: fn(&Rgba<u8>) -> bool = match choice {
+                screens::Choice::Continue => is_green,
+                screens::Choice::Retry => is_orange,
+                screens::Choice::Back => is_red,
+            };
+            let y = screens::button_rect(&v, kind, i).y as u32;
+            let rect = [600, y - 40, 1320, y + 170];
+            rep.gate_edges(&format!("{name} {choice:?}"), bbox(&ours, rect, &hit), bbox(&stable, rect, &hit), &[0, 1, 2, 3], 4.0);
+            rep.gate(format!("{name} {choice:?} strip"), region_diff(&ours, &stable, [740, y + 24, 795, y + 95]).0, 15.0);
+        }
+    }
+    for (name, at, pointer) in [("26-after-continue", [720.0, 650.0], [1120.0, 310.0]), ("29-resume-off-target", [650.0, 530.0], [1270.0, 713.0])] {
+        let mut scene = Scene::new();
+        scene.set_window_space(true);
+        scene.image(bg.id, [960.0, 540.0], bg.size, 0.0, [1.0; 4], Blend::Alpha);
+        screens::draw_resume(&mut scene, &ui, &v, at, pointer, 1000.0);
+        r.render(&scene).unwrap();
+        let ours = r.read_pixels().unwrap();
+        let stable = compare(name, &ours, "");
+        let orange = |p: &Rgba<u8>| p[0] > 235 && p[1] > 90 && p[2] < 40;
+        let panel = [690, 465, 1240, 605];
+        rep.gate_edges(name, bbox(&ours, panel, &orange), bbox(&stable, panel, &orange), &[0, 1, 2, 3], 4.0);
+        rep.gate(format!("{name} instructions"), region_diff(&ours, &stable, [693, 476, 1227, 604]).0, 15.0);
+        let white = |p: &Rgba<u8>| sum(p) > 620;
+        let text = |img| ink_lines(img, [880, 484, 1215, 593], &white, 3);
+        rep.gate_lines(name, &text(&ours), &text(&stable), 4.0, 5.0, 8.0);
+        let [x, y] = at.map(|n| n as u32);
+        let ring = [x - 55, y - 55, x + 55, y + 55];
+        rep.gate_edges("target", bbox(&ours, ring, &orange), bbox(&stable, ring, &orange), &[0, 1, 2, 3], 4.0);
+        assert!(!screens::resume_hit(&v, at, pointer));
+        assert!(screens::resume_hit(&v, at, at));
+    }
+    let path = stable_songs().map(|root| root.join("934666 Ben Briggs - Wave Island/Ben Briggs - Wave Island (Gero) [Easy].osu"));
+    if let (Some(bytes), Some(_)) = (path.and_then(|p| std::fs::read(p).ok()), background) {
+        let map = std::sync::Arc::new(osu_core::load_playable(&bytes, &osu_core::Mods::none()).unwrap());
+        let mut play = osu_app::play::PlayMode::new(map.clone());
+        for ms in (0..180_000).step_by(10) {
+            play.frame(ms as f64, &InputFrame::default());
+        }
+        let sm = play.snapshot().unwrap();
+        assert_eq!(sm.miss, 120);
+        let (a, b) = sm.span_ms;
+        let life: Vec<_> = (0..200).map(|i| play.stats(a + (b - a) * i as f64 / 199.0).health as f32).collect();
+        for skin in [true, false] {
+            ui.skin_results = skin;
+            let ours = render_results_case(&mut r, &ui, background, &sm, &life);
+            let stable = compare("23-results-nofail", &ours, if skin { "-skin" } else { "-default" });
+            let red = |p: &Rgba<u8>| p[0] > 210 && p[1] < 40 && p[2] < 40;
+            let graph = [350, 850, 720, 1070];
+            rep.gate_edges("NoFail graph", bbox(&ours, graph, &red), bbox(&stable, graph, &red), &[0, 1, 3], 4.0);
+            for x in [375, 380, 400, 600] {
+                let column = [x, 850, x + 1, 1070];
+                rep.gate_edges(&format!("life at {x}"), bbox(&ours, column, &red), bbox(&stable, column, &red), &[1, 3], 4.0);
+            }
+            let letter = |p: &Rgba<u8>| p[0] > 120 && p[1] < 35 && p[2] < 70;
+            let rank = [1350, 120, 1920, 740];
+            rep.gate_edges("D rank", bbox(&ours, rank, &letter), bbox(&stable, rank, &letter), &[0, 1, 2, 3], if skin { 8.0 } else { 12.0 });
+            let bright = |p: &Rgba<u8>| sum(p) > 560;
+            for (label, rect) in [("120 misses", [610, 570, 855, 675]), ("Retry", [1360, 745, 1910, 870]), ("Watch Replay", [1360, 888, 1910, 1000])] {
+                rep.gate_edges(label, bbox(&ours, rect, &bright), bbox(&stable, rect, &bright), &[0, 1, 2, 3], 12.0);
+            }
+        }
+        check_fall(&mut r, &skin, map);
+    } else {
+        eprintln!("SKIPPED: NoFail and falling slider require Wave Island [Easy]");
+    }
+    println!("{}", rep.lines.join("\n"));
+    assert!(rep.gates.iter().all(|(_, v, l)| v <= l), "December screen mismatch");
+}
+
+/// At fixed map time, isolate the fail transform from normal snaking and ball travel.
+/// The fourth slider's reverse arrow passes down through the original head position in 25 and 28.
+fn check_fall(r: &mut Renderer, skin: &Path, map: std::sync::Arc<osu_core::PlayableBeatmap>) {
+    use osu_app::playfield::{DrawCtx, Playfield};
+    let osu_app::legacy::Selection::Legacy(legacy) = osu_app::legacy::load(r, skin.to_str()).unwrap() else { panic!("stable skin required") };
+    let assets = osu_app::skin::Assets::default();
+    let mut field = Playfield::new(map.clone());
+    field.recolour(&legacy);
+    let mut judge = osu_app::play::PlayMode::new(map);
+    for ms in (0..=5350).step_by(10) {
+        judge.frame(ms as f64, &InputFrame::default());
+    }
+    let ctx = DrawCtx { assets: &assets, judge: &judge, legacy: Some(&legacy) };
+    let mut draw = |alpha: f32| {
+        field.fail_alpha = alpha;
+        let mut scene = Scene::new();
+        field.build_scene(&mut scene, 5350.0, &ctx);
+        r.render(&scene).unwrap();
+        let image = r.read_pixels().unwrap();
+        if let Some(out) = std::env::var_os("OSU_RS_COMPARE_OUT").map(PathBuf::from) {
+            image.save(out.join(format!("fall-{alpha}.png"))).unwrap();
+        }
+        image
+    };
+    let before = draw(1.0);
+    let middle = draw(0.5);
+    let end = draw(0.0);
+    let restored = draw(1.0);
+    assert!(before == restored, "retry must restore the slider mesh");
+    let light = |p: &Rgba<u8>| sum(p) > 190;
+    let band = [870, 200, 1050, 1050];
+    let a = bbox(&before, band, &light).unwrap();
+    let b = bbox(&middle, band, &light).unwrap();
+    println!("Wave Island fail: bright ink {a:?} -> {b:?}");
+    assert!(b[3] > a[3], "the head must fall");
+    // The top of the fourth slider body must move too. A stale cached mesh
+    // leaves that edge at the same height even as both circles drop.
+    assert!(b[1] > a[1], "the body must tip and drop");
+    assert!(bbox(&end, [0, 0, W, H], &light).is_none(), "no objects remain at the end");
 }

@@ -500,7 +500,7 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
         for (i, l) in lines.iter().enumerate() {
             scene.text([14.0, 26.0 + 15.0 * i as f32], 11.0, [0.8, 0.85, 1.0, 0.55], Align::Left, l);
         }
-    } else if h.paused {
+    } else if h.paused && crate::settings::presentation() != crate::settings::Presentation::Stable {
         scene.text([w / 2.0, 8.0], 16.0, [1.0, 1.0, 1.0, 0.7], Align::Center, "paused");
     }
     practice_overlay(scene, assets, h, d, legacy.is_none());
