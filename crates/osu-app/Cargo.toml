@@ -23,6 +23,7 @@ osu-pp = { path = "../osu-pp" }
 osu-replay = { path = "../osu-replay" }
 osu-update = { path = "../osu-update" }
 osu-mirror = { path = "../osu-mirror" }
+osu-practice = { path = "../osu-practice" }
 image = { workspace = true, features = ["jpeg"] }
 pollster = { workspace = true }
 serde_json = { workspace = true }

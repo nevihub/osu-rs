@@ -489,6 +489,7 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
             "Esc pause menu   Space skip intro   hold ~ retry   F7 frame limit   F10 mouse buttons   F1 hide this list",
             "Left / Right  seek 5 s       [ ]  rate -/+ 0.05       T  pitch kept / follows speed",
             "Alt + Left / Right  previous / next beatmap bookmark",
+            "F8 / F9  previous / next mistake in a replay (Shift also 50s/100s)   F6  practice that mistake",
             "I  loop point A here   O  point B here   P  clear the loop (the play jumps back from B)",
             "Up / Down  AR +/- 0.1        PageUp / PageDown  CS +/- 0.1   (restarts the judge)",
             "U  live unstable rate and mean error on / off",

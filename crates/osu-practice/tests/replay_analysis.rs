@@ -5,7 +5,7 @@
 //! at 1000, a 280 px slider at 2000 lasting 1000 ms (head 2000, one tick 2500, tail 3000), then
 //! circles at 4000, 4500, 5000, 6000 and 7000. First object 1000, last object end 7000.
 use osu_app::autoplay::perfect_frames;
-use osu_app::replay_analysis::{difficulty_graph, EventKind, HitErrorStats, ReplayAnalysis};
+use osu_practice::replay_analysis::{difficulty_graph, EventKind, HitErrorStats, ReplayAnalysis};
 use osu_core::{load_playable, Mods};
 use osu_judge::{HitResult, Judgement, JudgementScore, NestedKind, ReplayFrame};
 use osu_replay::Osr;

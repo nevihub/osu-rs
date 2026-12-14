@@ -284,9 +284,14 @@ pub(crate) struct App {
     alt: bool,
     /// Control is held (lazer's `ToggleReplaySettings` is Ctrl+H).
     ctrl: bool,
+    /// Shift is held (with a watched replay it also widens the mistake keys to Meh/Ok).
+    shift: bool,
     /// lazer's replay overlay (see [`crate::lazer_replay`]), built when a replay is watched under Presentation=Lazer.
     replay_menus: Option<crate::lazer_replay::ReplayMenus>,
     replay_message: Option<osu_lazer::replay_overlay::ReplayMessage>,
+    /// The watched replay's shared analysis (see [`crate::replay_stats`]); empty when there
+    /// is no replay with an analysis.
+    replay_stats: crate::replay_stats::ReplayStatsHolder,
     /// Length of the music in ms: an estimate until `music_complete`.
     music_ms: f64,
     /// Slider meshes being tessellated on worker threads for this map (see [`crate::prewarm`]).
@@ -1045,6 +1050,16 @@ impl App {
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
+        // osu-rs practice tool: the watched replay's timeline marks, from the holder's one
+        // analysis the first frame it is ready (the HUD keeps them; nothing is rebuilt per frame).
+        if self.lazer_hud.as_ref().is_some_and(|h| !h.replay_timeline_set())
+            && let Some(a) = self.replay_stats.analysis()
+        {
+            let data = crate::lazer_hud::replay_timeline_data(&a, self.replay_stats.graph());
+            if let Some(hud) = self.lazer_hud.as_mut() {
+                hud.set_replay_timeline(data);
+            }
+        }
         if let Some(h) = self.lazer_hud.as_mut() {
             // lazer: Player.updateGameplayState (`LocalUserPlayingState.Playing`) and HoldForHUD (Control)
             // a watched replay is never `Playing` (lazer: ReplayPlayer keeps LocalUserPlayingState.NotPlaying)
@@ -1066,6 +1081,11 @@ impl App {
         let started = Instant::now();
         compose_with_loader(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut(), loader, player);
         self.stats.d.compose_us(started.elapsed().as_micros() as u64);
+        // The replay hit-error readout, beside the playfield (inside `paint` the deciding
+        // checks are the setting and the holder's analysis).
+        if self.replay.is_some() && !self.args.auto && self.screen == PlayPhase::Play {
+            self.replay_stats.paint(&mut self.scene, [w as f32, h as f32], self.pointer, t);
+        }
         if self.screen != PlayPhase::Play
             && !(lazer_menus && kind_now.is_some())
             && let Some(ui) = self.ui.as_ref()
@@ -1678,8 +1698,8 @@ impl App {
         hud.begin_play(skin);
         hud.set_play_source(self.args.extras, self.replay.as_ref());
         hud.set_map_bytes(Arc::clone(&self.osu_bytes));
-        // osu-rs practice tool: the watched replay's timeline marks, analysed once here (off the frame path)
-        hud.set_replay_timeline(crate::lazer_hud::replay_timeline_data(self.args.replay.as_deref(), &self.osu_bytes));
+        // osu-rs practice tool: the watched replay's timeline marks are handed over below, once
+        // the holder's one analysis lands (never analysed here, never per frame).
         r.prewarm_ui_images(hud.prewarm_images());
         kit.hud_uploaded = hud.prewarm_images().len();
         self.lazer_hud = Some(hud);

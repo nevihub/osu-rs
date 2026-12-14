@@ -1771,6 +1771,7 @@ dependencies = [
  "osu-menu",
  "osu-mirror",
  "osu-pp",
+ "osu-practice",
  "osu-render",
  "osu-replay",
  "osu-skin",
@@ -1878,6 +1879,20 @@ version = "0.1.0"
 dependencies = [
  "osu-core",
  "serde_json",
+]
+
+[[package]]
+name = "osu-practice"
+version = "0.1.0"
+dependencies = [
+ "osu-app",
+ "osu-core",
+ "osu-judge",
+ "osu-library",
+ "osu-pp",
+ "osu-replay",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

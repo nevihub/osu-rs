@@ -674,7 +674,7 @@ impl PpFeed {
 // usingClassicSliderAccuracy) from `score.Mods`, and the difficulty calculator HD, TC, FL, RX and AP for the ratings and EZ, HR and difficulty
 // adjust, Mirror, Random and Target Practice through the playable beatmap; Sudden Death, Perfect, Strict Tracking, Alternate, Single Tap,
 // Accuracy Challenge, Autoplay and Cinema change nothing in either, so they are not passed.
-fn pp_mods(m: &Mods, extras: &ModExtras, rate: f64) -> osu_pp::Mods {
+pub(crate) fn pp_mods(m: &Mods, extras: &ModExtras, rate: f64) -> osu_pp::Mods {
     let mut bits = 0;
     if extras.no_fail {
         bits |= 1;
@@ -722,18 +722,15 @@ fn pp_mods(m: &Mods, extras: &ModExtras, rate: f64) -> osu_pp::Mods {
     mods
 }
 
-/// The watched replay at `path` analysed once at its load (events rejudged, difficulty graph at
-/// its mods): `None` off, with no `.osr` replay, or unanalysable (logged once here; a failed graph leaves the ticks).
-pub(crate) fn replay_timeline_data(path: Option<&Path>, osu_bytes: &[u8]) -> Option<osu_lazer::replay_timeline::ReplayTimelineData> {
-    use crate::replay_analysis::EventKind;
+/// The watched replay's timeline marks from the holder's one analysis and difficulty graph
+/// (built together on the holder's worker; this only maps them): `None` with the setting off,
+/// or when the holder has no analysis. Nothing is read or rejudged here.
+pub(crate) fn replay_timeline_data(analysis: &osu_practice::replay_analysis::ReplayAnalysis, graph: &[(f64, f64)]) -> Option<osu_lazer::replay_timeline::ReplayTimelineData> {
+    use osu_practice::replay_analysis::EventKind;
     use osu_lazer::replay_timeline::{ReplayTimelineData, TimelineKind};
     if !crate::settings::replay_timeline_marks() {
         return None;
     }
-    let off = |e: &String| crate::diag_warn!("osu-app: replay timeline marks off: {e}");
-    let path = path.filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osr")))?;
-    let osr = crate::replays::read(path).inspect_err(off).ok()?;
-    let analysis = crate::replay_analysis::ReplayAnalysis::analyze(&osr, osu_bytes).inspect_err(off).ok()?;
     let kind = |k: EventKind| match k {
         EventKind::Miss => TimelineKind::Miss,
         EventKind::SliderBreak => TimelineKind::SliderBreak,
@@ -741,11 +738,7 @@ pub(crate) fn replay_timeline_data(path: Option<&Path>, osu_bytes: &[u8]) -> Opt
         EventKind::Ok => TimelineKind::Ok,
     };
     let events = analysis.events().iter().map(|e| (e.time, kind(e.kind))).collect();
-    let graph = crate::replays::setup_of(&osr)
-        .ok()
-        .and_then(|s| crate::replay_analysis::difficulty_graph(osu_bytes, &pp_mods(&s.mods, &s.extras, s.mods.rate)).inspect_err(|e| crate::diag_warn!("osu-app: replay timeline difficulty graph off: {e}")).ok())
-        .unwrap_or_default();
-    Some(ReplayTimelineData { events, graph })
+    Some(ReplayTimelineData { events, graph: graph.to_vec() })
 }
 
 /// What a play gives the HUD for one frame.
@@ -827,8 +820,11 @@ pub struct LazerHud {
     /// The mods of the play that `Mods` does not hold (Traceable, Flashlight, No Fail, Sudden Death, Perfect): shown in the mod display, passed to pp.
     extras: ModExtras,
     recording: Option<(String, bool)>,
-    /// The watched replay's timeline marks (analysed once at its load, see `replay_timeline_data`).
+    /// The watched replay's timeline marks (from the holder's one analysis, see `replay_timeline_data`).
     timeline: Option<osu_lazer::replay_timeline::ReplayTimelineData>,
+    /// Whether this play's timeline marks were already handed over (once, when the holder's
+    /// analysis landed; never rebuilt per frame).
+    timeline_set: bool,
     /// Reused each frame.
     judgements: Vec<HudJudgement>,
     /// Glyph UI images to upload into the renderer's atlas before the first frame of play.
@@ -855,7 +851,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, timeline: None, judgements: Vec::with_capacity(64), prewarm_images, hud_playing: false, hud_holding: false }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, timeline: None, timeline_set: false, judgements: Vec::with_capacity(64), prewarm_images, hud_playing: false, hud_holding: false }
     }
 
     /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
@@ -927,10 +923,17 @@ impl LazerHud {
         self.recording = replay.and_then(|r| r.recording.as_ref()).map(|(name, _, auto)| (name.clone(), *auto));
     }
 
-    /// The watched replay's timeline marks for this play (analysed once by the host at the
-    /// replay's load; `None` in a live play, with the setting off, or when it cannot be analysed).
+    /// The watched replay's timeline marks for this play (the host hands them over once, when
+    /// the holder's one analysis lands; `None` in a live play, with the setting off, or when it
+    /// cannot be analysed).
     pub fn set_replay_timeline(&mut self, data: Option<osu_lazer::replay_timeline::ReplayTimelineData>) {
         self.timeline = data;
+        self.timeline_set = true;
+    }
+
+    /// Whether this play's timeline marks were already handed over (see `timeline_set`).
+    pub fn replay_timeline_set(&self) -> bool {
+        self.timeline_set
     }
 
     /// The seek time for a click at `p` (window pixels) on the replay timeline marks, if drawn.
@@ -985,6 +988,7 @@ impl LazerHud {
     pub fn end_play(&mut self) {
         self.recording = None;
         self.timeline = None;
+        self.timeline_set = false;
         self.pp = None;
         self.last_pp_input = None;
         self.end_hud();

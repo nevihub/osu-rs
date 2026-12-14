@@ -3,11 +3,16 @@
 //! require 12 basic judgements. Rank accuracy loss plus miss rate (combo cost), with small timing
 //! penalties and less weight on short samples. Offer at most three nonoverlapping sections.
 
-use crate::play::SectionAcc;
+use crate::section_acc::SectionAcc;
 use osu_judge::{Judgement, JudgementScore};
 use std::fmt::Write;
 use std::path::Path;
 use std::sync::Arc;
+
+/// The slowest and fastest play speed the report rejudges (the menu's speed, `--rate`, DT and HT
+/// all stay inside; the app's `args` re-exports these, so there is one pair of bounds).
+pub const MIN_RATE: f64 = 0.25;
+pub const MAX_RATE: f64 = 3.0;
 
 const MIN_BASIC: u32 = 12;
 const MIN_TIMED: u32 = 6;
@@ -111,9 +116,6 @@ fn checked_mods(osr: &osu_replay::Osr) -> Result<String, String> {
     let codes = osr.mod_codes();
     for code in codes.split('+').filter(|c| !c.is_empty()) {
         let (key, params) = code.split_once(':').unwrap_or((code, ""));
-        if osu_lazer::mod_select::model::ModDef::find(key).is_some_and(|m| m.is_unavailable()) {
-            return Err(format!("unsupported replay mod {key}"));
-        }
         match key {
             "RD" if !params.split(';').any(|p| p.starts_with("Seed=")) => return Err("RD replay has no random seed".into()),
             "AL" | "BL" | "CL" | "DA" | "DC" | "DT" | "EZ" | "FL" | "HD" | "HR" | "HT" | "MR" | "NC" |
@@ -125,7 +127,7 @@ fn checked_mods(osr: &osu_replay::Osr) -> Result<String, String> {
 }
 
 fn analyze(replay: &Path, bytes: &[u8], md5: &str) -> Result<Attempt, String> {
-    let osr = crate::replays::read(replay)?;
+    let osr = crate::replay_setup::read(replay)?;
     if !osr.beatmap_md5.eq_ignore_ascii_case(md5) {
         return Err(format!("{} is for a different beatmap ({} vs {md5})", replay.display(), osr.beatmap_md5));
     }
@@ -133,8 +135,8 @@ fn analyze(replay: &Path, bytes: &[u8], md5: &str) -> Result<Attempt, String> {
         return Err(format!("{} has no recorded frames", replay.display()));
     }
     let mods = checked_mods(&osr).map_err(|e| format!("{}: {e}", replay.display()))?;
-    let setup = crate::replays::setup_of(&osr)?;
-    if !(crate::args::MIN_RATE..=crate::args::MAX_RATE).contains(&setup.mods.rate) {
+    let setup = crate::replay_setup::setup_of(&osr)?;
+    if !(MIN_RATE..=MAX_RATE).contains(&setup.mods.rate) {
         return Err(format!("unsupported playback rate {}", setup.mods.rate));
     }
     let map = Arc::new(osu_core::load_playable(bytes, &setup.mods).map_err(|e| format!("cannot load osu!standard beatmap: {e}"))?);

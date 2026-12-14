@@ -10,7 +10,7 @@ use crate::mod_extras::ModExtras;
 use crate::scores::ScoreRecord;
 use osu_core::Mods;
 use osu_judge::ReplayFrame;
-use osu_replay::{early_version_offset, legacy_mod_bits, legacy_mod_codes, ApiMod, Osr, SoloScoreInfo};
+use osu_replay::{early_version_offset, legacy_mod_bits, ApiMod, Osr, SoloScoreInfo};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -68,15 +68,6 @@ fn is_override(code: &str) -> bool {
         Some('-' | '+') => chars.next().is_some_and(|c| c.is_ascii_digit()),
         _ => false,
     }
-}
-
-/// Whether a Difficulty Adjust settings map holds a value outside the plain 0 to 10 ranges: only extended limits let such a
-/// value be played (Approach Rate below 0, any of them above 10), so the flag is implied by the value itself.
-fn da_settings_need_extended(settings: &BTreeMap<String, serde_json::Value>) -> bool {
-    settings.iter().any(|(k, v)| {
-        let Some(v) = v.as_f64() else { return false };
-        matches!(k.as_str(), "circle_size" | "approach_rate" | "overall_difficulty" | "drain_rate") && !(0.0..=10.0).contains(&v)
-    })
 }
 
 /// `AngleSharpness` -> `angle_sharpness`.
@@ -204,8 +195,7 @@ pub fn save(rec: &ScoreRecord, frames: &[ReplayFrame], format_version: i32) -> R
 }
 
 pub fn read(path: &std::path::Path) -> Result<Osr, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    Osr::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    osu_practice::replay_setup::read(path)
 }
 
 /// What a replay's mods set up for the play that shows it.
@@ -216,58 +206,12 @@ pub struct Setup {
 
 /// The mods of a replay file: osu-core's and the extras', with the speed the file's speed mod names (a Double Time or Half Time without
 /// a `speed_change` is lazer's default 1.5 or 0.75; Nightcore and Daycore are the same speeds with the sound of the mod).
+/// The reading is osu-practice's (`replay_setup::setup_of_with`, the app's Fun-mod table passed in); the extras come
+/// back in this game's playfield shape (`ModExtras::from_replay`).
 pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
-    let mut list: Vec<ApiMod> = match &osr.info {
-        Some(i) if !i.mods.is_empty() || osr.legacy_mods == 0 => i.mods.clone(),
-        _ => legacy_mod_codes(osr.legacy_mods).into_iter().map(|c| ApiMod { acronym: c.to_string(), settings: BTreeMap::new() }).collect(),
-    };
-    // lazer: LegacyScoreDecoder.Parse appends ModClassic to a stable replay's mods (as `Osr::mod_codes` does)
-    if osr.version < osu_replay::FIRST_LAZER_VERSION && !list.iter().any(|m| m.acronym == "CL") {
-        list.push(ApiMod { acronym: "CL".to_string(), settings: BTreeMap::new() });
-    }
-    // A Difficulty Adjust value outside the plain ranges could only have been played with extended limits on, so a file
-    // that omits the flag (written before it was persisted) opens with it on rather than being refused by `Mods`.
-    for m in &mut list {
-        if m.acronym == "DA" && da_settings_need_extended(&m.settings) {
-            m.settings.insert("extended_limits".to_string(), serde_json::json!(true));
-        }
-    }
-    let mut codes: Vec<String> = Vec::new();
-    let (mut rate, mut nightcore, mut only_fade) = (None, false, false);
-    for m in &list {
-        match m.acronym.as_str() {
-            // lazer's Touch Device, Autoplay and ScoreV2 mods have no play in this game: drop them (the legacy-bits
-            // path drops them in `legacy_mod_codes` already) so the replay still opens
-            "TD" | "AT" | "SV2" => crate::errsay!("replay: dropping the {} mod, which this game does not play", m.acronym),
-            // Hidden's only-fade setting is the playfield's (`ModExtras`); `apply_score_flags` below puts it in `Mods` too
-            "HD" => {
-                only_fade = m.settings.get("only_fade_approach_circles").and_then(serde_json::Value::as_bool).unwrap_or(false);
-                codes.push("HD".to_string());
-            }
-            "DT" | "NC" | "HT" | "DC" => {
-                let faster = matches!(m.acronym.as_str(), "DT" | "NC");
-                nightcore |= matches!(m.acronym.as_str(), "NC" | "DC");
-                rate = Some(m.settings.get("speed_change").and_then(serde_json::Value::as_f64).unwrap_or(if faster { 1.5 } else { 0.75 }));
-                codes.push(if faster { "DT" } else { "HT" }.to_string());
-            }
-            // osu-rs: a lazer replay that carries a Fun mod still opens (docs/LAZER-PORT.md); the mod itself is not played.
-            // `osr.info` keeps it, so results still show it. Picking one stays refused in `split_codes`.
-            a if osu_lazer::mod_select::model::ModDef::find(a).is_some_and(|d| d.is_unavailable()) => {
-                crate::errsay!("replay: dropping the {a} mod, which this game does not play");
-            }
-            _ => codes.push(m.to_code()),
-        }
-    }
-    let (core, mut extras) = ModExtras::split_codes(&codes.join("+"))?;
-    extras.nightcore = nightcore;
-    extras.only_fade_approach_circles = only_fade;
-    let mut mods = Mods::from_codes(&core).map_err(|e| format!("the replay's mods: {e}"))?;
-    if let Some(r) = rate {
-        mods.rate = r;
-    }
-    // No Fail, Blinds, Flashlight and only-fade Hidden reach the judge's mods (the score multiplier) from the extras
-    extras.apply_score_flags(&mut mods);
-    Ok(Setup { mods, extras })
+    let unavailable = |a: &str| osu_lazer::mod_select::model::ModDef::find(a).is_some_and(|d| d.is_unavailable());
+    let setup = osu_practice::replay_setup::setup_of_with(osr, &unavailable)?;
+    Ok(Setup { mods: setup.mods, extras: ModExtras::from_replay(&setup.extras) })
 }
 
 /// lazer: `ScoreInfo.HitEvents` of a replay: the replay judged by the real judge (a score loaded from the database has no events until its

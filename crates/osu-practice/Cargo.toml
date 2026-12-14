@@ -1,0 +1,19 @@
+[package]
+name = "osu-practice"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+osu-core = { path = "../osu-core" }
+osu-judge = { path = "../osu-judge" }
+osu-library = { path = "../osu-library" }
+osu-pp = { path = "../osu-pp" }
+osu-replay = { path = "../osu-replay" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# The tests build hand-made plays with the app's perfect-play generator (`osu_app::autoplay::perfect_frames`).
+osu-app = { path = "../osu-app" }
+tempfile = { workspace = true }

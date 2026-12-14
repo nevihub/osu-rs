@@ -25,6 +25,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 | `crates/osu-replay` | Reads and writes lazer `.osr` replay files. Headless. | `osu-judge`, `lzma-rust2`, `serde_json` |
 | `crates/osu-update` | Update checks against GitHub releases, download with SHA-256 check, install or portable swap. Also owns the program's one TLS setup (`ring_tls`). Headless. | `ureq`, `rustls`, `zip`, `sha2`, `serde_json` |
 | `crates/osu-mirror` | The beatmap mirror client behind the beatmap listing: search and direct `.osz` download, no osu! login. Headless. | `osu-update`, `ureq`, `serde_json` |
+| `crates/osu-practice` | Practice tools' headless data: replay analysis, replay folder watcher, replay report. Headless. | `osu-core`, `osu-judge`, `osu-replay`, `osu-pp`, `osu-library`, `serde_json` |
 | `crates/osu-app` | The window. Joins rules, sound and drawing. | every crate above |
 | `tools/lazer-oracle` | C# program that runs lazer's own code and prints its answers as JSON. | lazer NuGet packages |
 | `reference/golden` | Oracle answers. Format: `reference/golden/SCHEMA.md`. | |

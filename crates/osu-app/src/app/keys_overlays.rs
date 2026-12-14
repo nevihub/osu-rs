@@ -10,6 +10,9 @@ impl App {
         if matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight) {
             self.ctrl = pressed;
         }
+        if matches!(code, KeyCode::ShiftLeft | KeyCode::ShiftRight) {
+            self.shift = pressed;
+        }
         // lazer: ReplayOverlay.OnPressed(GlobalAction.ToggleReplaySettings): Ctrl+H
         if pressed && !repeat && code == KeyCode::KeyH && self.ctrl && self.screen == PlayPhase::Play && let Some(m) = self.replay_menus.as_mut() {
             m.toggle_settings();
@@ -67,6 +70,24 @@ impl App {
         // lazer: ReplayPlayer.OnPressed (the default bindings of `GlobalAction.TogglePauseReplay`, `StepReplayBackward` / `Forward` and
         // `SeekReplayBackward` / `Forward`); they replace the practice keys of the same name while a replay is watched
         if self.watching_replay() {
+            // osu-rs practice tools over the replay's shared analysis (`replay_stats`): F8/F9 seek
+            // 1000 ms before the previous/next mistake (Shift held also stops at 50s and 100s),
+            // F6 leaves the replay and practises the nearest mistake's section. No analysis
+            // (an Autopilot replay, say): the keys do nothing.
+            if code == crate::replay_stats::PREV_MISTAKE_KEY || code == crate::replay_stats::NEXT_MISTAKE_KEY {
+                if !repeat && live
+                    && let Some(to) = self.replay_stats.mistake_seek(self.map_time(), code == crate::replay_stats::NEXT_MISTAKE_KEY, self.shift || self.before_fast_forward.is_some(), self.lead_in)
+                {
+                    self.seek_to(to);
+                }
+                return;
+            }
+            if code == crate::replay_stats::PRACTICE_THIS_KEY {
+                if !repeat && live {
+                    self.practice_this_mistake();
+                }
+                return;
+            }
             match code {
                 KeyCode::Space if !repeat => {
                     self.toggle_pause();
@@ -226,6 +247,7 @@ impl App {
         self.input.mouse_right = false;
         self.alt = false;
         self.ctrl = false;
+        self.shift = false;
         self.hold_mouse = None;
         if let Some(r) = self.before_fast_forward.take() {
             self.set_rate(r);

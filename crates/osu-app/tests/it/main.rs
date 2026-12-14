@@ -59,7 +59,7 @@ mod offsets;
 mod pacing;
 mod practice;
 mod practice_report;
-mod replay_analysis;
+mod replay_stats;
 mod practice_seek;
 mod practice_timing;
 mod relax_replay;

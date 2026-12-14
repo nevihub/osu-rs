@@ -90,11 +90,19 @@ impl ReplayAnalysis {
     }
 
     /// Rejudge the replay's recorded frames on the map in `osu_bytes` (the same rejudge the
-    /// practice report runs) and analyse the judgements it raises. Judgements after the play would
-    /// have failed are dropped, as the practice report drops them. An Autopilot replay is refused:
-    /// its recorded input cannot reproduce its hit chart.
+    /// practice report runs) and analyse the judgements it raises, dropping no mod as unavailable
+    /// (see [`analyze_with`](Self::analyze_with)). Judgements after the play would have failed are
+    /// dropped, as the practice report drops them. An Autopilot replay is refused: its recorded
+    /// input cannot reproduce its hit chart.
     pub fn analyze(osr: &Osr, osu_bytes: &[u8]) -> Result<Self, String> {
-        let setup = crate::replays::setup_of(osr)?;
+        Self::analyze_with(osr, osu_bytes, &|_| false)
+    }
+
+    /// As [`analyze`](Self::analyze), with `unavailable` naming the replay mod acronyms this game
+    /// does not play (the Fun mods): those are dropped from the rejudge, so a replay carrying one
+    /// still analyses, as the app's own replay setup has always read it.
+    pub fn analyze_with(osr: &Osr, osu_bytes: &[u8], unavailable: &dyn Fn(&str) -> bool) -> Result<Self, String> {
+        let setup = crate::replay_setup::setup_of_with(osr, unavailable)?;
         if setup.mods.assist.autopilot {
             return Err("an Autopilot replay cannot be rejudged from its recorded frames".into());
         }
@@ -111,6 +119,7 @@ impl ReplayAnalysis {
         }
         let frames = osr.frames(osu_replay::early_version_offset(map.format_version));
         let mut run = osu_judge::run_recording(Arc::clone(&map), &frames, setup.extras.fail_conditions(), crate::replay_source::source_of(osr));
+        // (the app reuses this one analysis for its keys, readout and timeline marks)
         if let Some(f) = run.would_fail.filter(|_| !setup.mods.no_fail) {
             run.judgements.truncate(f.judgement + 1);
         }

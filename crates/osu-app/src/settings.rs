@@ -441,6 +441,9 @@ pub struct Settings {
     /// osu-rs's own (a practice tool): a folder watched for new `.osr` files while
     /// in the menu, read only (see `replay_watch`). `None`: off, the default.
     pub watch_replays: Option<String>,
+    /// osu-rs's own (a practice tool): the hit-error readout (UR, last-second UR, mean)
+    /// beside the playfield while a replay is watched. Default on.
+    pub replay_hit_error_readout: bool,
 }
 
 impl Default for Settings {
@@ -554,6 +557,7 @@ impl Default for Settings {
             windowed_size: [1366, 768],
             fullscreen_size: [9999, 9999],
             watch_replays: None,
+            replay_hit_error_readout: true,
         }
     }
 }
@@ -688,6 +692,7 @@ impl Settings {
             "windowed_size": self.windowed_size,
             "size_fullscreen": self.fullscreen_size,
             "watch_replays_folder": self.watch_replays,
+            "replay_hit_error_readout": self.replay_hit_error_readout,
         })
     }
 
@@ -937,6 +942,7 @@ impl Settings {
         if let Some(k) = v.get("watch_replays_folder") {
             s.watch_replays = k.as_str().filter(|n| !n.is_empty()).map(str::to_string);
         }
+        s.replay_hit_error_readout = flag("replay_hit_error_readout").unwrap_or(s.replay_hit_error_readout);
         s
     }
 
@@ -1316,6 +1322,8 @@ static DISABLE_WIN_KEY: AtomicBool = AtomicBool::new(true);
 static DISPLAY_MODE: AtomicU8 = AtomicU8::new(2);
 static CONFINE_MOUSE: AtomicU32 = AtomicU32::new(1);
 static SENSITIVITY: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000);
+/// osu-rs's own: the replay hit-error readout beside the playfield (default on).
+static REPLAY_HIT_ERROR_READOUT: AtomicBool = AtomicBool::new(true);
 
 /// The name at `i` (the last one for an index past the end).
 fn name_at<'a>(names: &[&'a str], i: u8) -> &'a str {
@@ -1382,6 +1390,7 @@ fn publish(s: &Settings) {
     DISPLAY_MODE.store(s.display.bits(), Ordering::Relaxed);
     CONFINE_MOUSE.store(u32::from(s.confine_mouse.min(2)), Ordering::Relaxed);
     SENSITIVITY.store(s.sensitivity.clamp(0.1, 10.0).to_bits(), Ordering::Relaxed);
+    REPLAY_HIT_ERROR_READOUT.store(s.replay_hit_error_readout, Ordering::Relaxed);
     SAMPLE_VOLUME.store(s.sample.to_bits(), Ordering::Relaxed);
     online_switch().store(s.online_downloads, Ordering::Relaxed);
 }
@@ -1937,6 +1946,12 @@ pub fn with_stable_rules(mods: &mut osu_core::Mods, on: bool) {
     }
 }
 
+/// osu-rs's own (a practice tool): the replay hit-error readout beside the playfield is on.
+pub fn replay_hit_error_readout() -> bool {
+    let _ = cell();
+    REPLAY_HIT_ERROR_READOUT.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1984,6 +1999,21 @@ mod tests {
         assert!(osu_lazer::fast_mode::is_on());
         publish(&Settings::default());
         assert!(!osu_lazer::fast_mode::is_on());
+    }
+
+    #[test]
+    fn replay_hit_error_readout_defaults_on_and_round_trips() {
+        assert!(Settings::default().replay_hit_error_readout);
+        let s = Settings { replay_hit_error_readout: false, ..Settings::default() };
+        assert_eq!(s.to_json()["replay_hit_error_readout"], false);
+        assert!(!Settings::from_json(&s.to_json(), &Settings::default()).replay_hit_error_readout);
+        // a file without it (written by an older build) keeps the default, on
+        assert!(Settings::from_json(&json!({"volume_master": 0.5}), &Settings::default()).replay_hit_error_readout);
+        let _ = current(); // start the live cell (its first publish would overwrite the atomic below)
+        publish(&s);
+        assert!(!replay_hit_error_readout());
+        publish(&Settings::default());
+        assert!(replay_hit_error_readout());
     }
 
     /// A cleared hit key is written and read back (its scan is the one no key has), and the lock-free readers see no key for it.

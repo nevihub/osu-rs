@@ -251,6 +251,9 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     // The mouse ownership in force at the load boundary: raw relative mode only with the thread running and
     // the retained high-precision setting on; `sync_raw_mode` keeps it there as the setting toggles.
     let sens = SensState::for_play(raw.is_some(), !args.no_raw_input && replay.is_none());
+    // The one analysis of this replay, started here at prepare (off the frame path); empty
+    // for a live play, autoplay and a non-`.osr` replay.
+    let replay_stats = crate::replay_stats::ReplayStatsHolder::spawn(args.replay.as_deref().filter(|_| replay.is_some() && !args.auto), Arc::from(loaded.osu_bytes.as_slice()));
     let app = App {
         args,
         pf,
@@ -303,8 +306,10 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         offset_store,
         alt: false,
         ctrl: false,
+        shift: false,
         replay_menus: None,
         replay_message,
+        replay_stats,
         music_ms,
         prewarm,
         skin_failed: false,

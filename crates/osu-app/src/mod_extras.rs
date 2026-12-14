@@ -96,100 +96,37 @@ impl ModExtras {
         v
     }
 
-    /// Splits `--mods` codes (`HD+FL+NF`): the codes osu-core knows stay in the returned string, the others fill the extras (with
-    /// their default settings).
+    /// Splits `--mods` codes (`HD+FL+NF+DT`): the codes osu-core knows stay in the returned string, the others fill the extras (with
+    /// their default settings). The split itself is osu-practice's (`replay_setup::split_codes`, the same one a
+    /// replay's setup takes); what is added here is the refusal of the Fun mods, which only the app's mod table knows.
     pub fn split_codes(codes: &str) -> Result<(String, ModExtras), String> {
-        let mut extras = ModExtras::default();
-        let mut core: Vec<&str> = Vec::new();
-        for code in codes.split(|c: char| c == '+' || c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()) {
-            // osu-rs: the Fun mods are not ported (lazer lets them be picked)
-            let acronym = code.split(':').next().unwrap_or(code).to_ascii_uppercase();
-            if let Some(def) = osu_lazer::mod_select::model::ModDef::find(&acronym).filter(|d| d.is_unavailable()) {
-                return Err(format!("{} ({}) is a Fun mod, which this game does not play", def.name, def.acronym));
-            }
-            match code.to_ascii_uppercase().as_str() {
-                "TC" => extras.traceable = true,
-                up if up == "FL" || up.starts_with("FL:") => {
-                    // `--mods FL:SizeMultiplier=1.5;ComboBasedSize=false;FollowDelay=240`: the playfield takes the settings
-                    // here, and the code also goes to osu-core, which carries them for the score multiplier
-                    let mut fl = FlashlightSettings::default();
-                    for a in code.split_once(':').map_or("", |(_, s)| s).split(';').filter(|s| !s.is_empty()) {
-                        match a.split_once('=') {
-                            Some((k, v)) if k.eq_ignore_ascii_case("SizeMultiplier") => {
-                                fl.size_multiplier = v.parse::<f32>().map_err(|_| format!("{up}: SizeMultiplier needs a number, got {v:?}"))?;
-                            }
-                            Some((k, v)) if k.eq_ignore_ascii_case("ComboBasedSize") => {
-                                fl.combo_based_size = v.parse::<bool>().map_err(|_| format!("{up}: ComboBasedSize needs true or false, got {v:?}"))?;
-                            }
-                            Some((k, v)) if k.eq_ignore_ascii_case("FollowDelay") => {
-                                fl.follow_delay = v.parse::<f64>().map_err(|_| format!("{up}: FollowDelay needs a number, got {v:?}"))?;
-                            }
-                            _ => return Err(format!("{up}: unknown setting {a:?}")),
-                        }
-                    }
-                    // lazer: the mod's bindables clamp and round what they are given (`FlashlightMod::normalized`), so the
-                    // light drawn and the score multiplier use the same values as lazer's
-                    let n = osu_core::FlashlightMod { size_multiplier: fl.size_multiplier, combo_based_size: fl.combo_based_size, follow_delay: fl.follow_delay }.normalized();
-                    fl.size_multiplier = n.size_multiplier;
-                    fl.follow_delay = n.follow_delay;
-                    extras.flashlight = Some(fl);
-                    core.push(code);
-                }
-                up if up.starts_with("HD:") => {
-                    // `HD:OnlyFadeApproachCircles=true`: the playfield takes it here, osu-core carries it for the multiplier below
-                    for a in code.split_once(':').map_or("", |(_, s)| s).split(';').filter(|s| !s.is_empty()) {
-                        match a.split_once('=') {
-                            Some((k, v)) if k.eq_ignore_ascii_case("OnlyFadeApproachCircles") => {
-                                extras.only_fade_approach_circles = v.parse::<bool>().map_err(|_| format!("{up}: OnlyFadeApproachCircles needs true or false, got {v:?}"))?;
-                            }
-                            _ => return Err(format!("{up}: unknown setting {a:?}")),
-                        }
-                    }
-                    core.push(code);
-                }
-                "NF" => extras.no_fail = true,
-                up if up == "SD" || up.starts_with("SD:") || up == "PF" || up.starts_with("PF:") => {
-                    // `--mods SD:Restart=true` (lazer's property names; PF restarts by default, SD does not)
-                    let sd = up.starts_with("SD");
-                    if sd {
-                        extras.sudden_death = true;
-                    } else {
-                        extras.perfect = true;
-                    }
-                    let mut restart = !sd;
-                    for a in code.split_once(':').map_or("", |(_, s)| s).split(';').filter(|s| !s.is_empty()) {
-                        match a.split_once('=') {
-                            Some((k, v)) if k.eq_ignore_ascii_case("Restart") => {
-                                restart = v.parse::<bool>().map_err(|_| format!("{up}: Restart needs true or false, got {v:?}"))?
-                            }
-                            // lazer: OsuModSuddenDeath.FailOnSliderTail (proven against the oracle by `reference/golden/mods-proof/*.SDT.*`)
-                            Some((k, v)) if sd && k.eq_ignore_ascii_case("FailOnSliderTail") => {
-                                extras.sudden_death_slider_tail = v.parse::<bool>().map_err(|_| format!("{up}: FailOnSliderTail needs true or false, got {v:?}"))?
-                            }
-                            _ => return Err(format!("{up}: unknown setting {a:?}")),
-                        }
-                    }
-                    extras.restart_on_fail = restart;
-                }
-                up if up == "TP" || up.starts_with("TP:") => {
-                    // `--mods TP:Seed=1;Metronome=false`: osu-core builds the map; the play needs the fail rule and the metronome
-                    extras.target_practice = true;
-                    extras.metronome = !up.contains("METRONOME=FALSE");
-                    core.push(code);
-                }
-                "BL" => extras.blinds = true,
-                "CN" => extras.cinema = true,
-                "TD" => extras.touch_device = true,
-                _ => core.push(code),
-            }
+        // osu-rs: the Fun mods are not ported (lazer lets them be picked)
+        let fun_error = |acronym: &str| osu_lazer::mod_select::model::ModDef::find(acronym).filter(|d| d.is_unavailable()).map(|def| format!("{} ({}) is a Fun mod, which this game does not play", def.name, def.acronym));
+        let (core, extras) = osu_practice::replay_setup::split_codes_with(codes, &fun_error)?;
+        Ok((core, ModExtras::from_replay(&extras)))
+    }
+
+    /// These extras as the playfield's: the headless `replay_setup::Extras` of a replay (or of a
+    /// `--mods` split) with its Flashlight in the playfield's settings shape. `adjust_pitch` stays
+    /// off: neither road sets it (only the menu's options do).
+    pub fn from_replay(e: &osu_practice::replay_setup::Extras) -> ModExtras {
+        ModExtras {
+            only_fade_approach_circles: e.only_fade_approach_circles,
+            traceable: e.traceable,
+            flashlight: e.flashlight.map(|f| FlashlightSettings { size_multiplier: f.size_multiplier, combo_based_size: f.combo_based_size, follow_delay: f.follow_delay }),
+            no_fail: e.no_fail,
+            sudden_death: e.sudden_death,
+            sudden_death_slider_tail: e.sudden_death_slider_tail,
+            perfect: e.perfect,
+            restart_on_fail: e.restart_on_fail,
+            nightcore: e.nightcore,
+            adjust_pitch: false,
+            target_practice: e.target_practice,
+            metronome: e.metronome,
+            blinds: e.blinds,
+            cinema: e.cinema,
+            touch_device: e.touch_device,
         }
-        if extras.traceable && core.iter().any(|c| c.eq_ignore_ascii_case("HD")) {
-            return Err("Hidden and Traceable exclude each other".to_string());
-        }
-        if extras.no_fail && (extras.sudden_death || extras.perfect) || extras.sudden_death && extras.perfect {
-            return Err("No Fail, Sudden Death and Perfect exclude each other".to_string());
-        }
-        Ok((core.join("+"), extras))
     }
 
     /// lazer: `ModWithVisibilityAdjustment` mods for the playfield. `hidden` is the play's Hidden.

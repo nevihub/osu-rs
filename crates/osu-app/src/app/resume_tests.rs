@@ -64,8 +64,10 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         offset_store: OffsetStore::default(),
         alt: false,
         ctrl: false,
+        shift: false,
         replay_menus: None,
         replay_message: None,
+        replay_stats: crate::replay_stats::ReplayStatsHolder::empty(),
         music_ms: 60_000.0,
         prewarm: None,
         skin_failed: false,
@@ -1824,4 +1826,80 @@ fn stable_watch_result_replays_the_finished_attempt_without_scoring_again() {
         });
         assert_eq!(app.judge.snapshot().unwrap().great, 1);
     }
+}
+
+/// The replay mistake keys (F8/F9, Shift for the 50s/100s) and "practice this" (F6), driven
+/// through the real key handler over a hand-encoded analysis: a slider break at 2500, an Ok
+/// at 4000 and a miss at 7000 on the `replay_analysis` map (first object 1000, last end 7000,
+/// lead-in -1000). The next-mistake seek lands 1000 ms before the mistake; practice-this
+/// leaves the replay for a live play looping the nearest mistake's section.
+#[test]
+fn replay_mistake_keys_seek_and_practice_this_starts_the_section_loop() {
+    use osu_judge::{HitResult, Judgement, JudgementScore, NestedKind};
+    const MAP: &[u8] = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,1,0\n100,200,2000,2,0,L|380:200,1,280\n480,100,4000,1,0\n480,100,4500,1,0\n480,100,5000,1,0\n480,100,6000,1,0\n480,100,7000,1,0\n";
+    let judgement = |index: usize, nested: Option<NestedKind>, time: f64, result: HitResult, max_result: HitResult, offset: f64, rate: f64| Judgement {
+        index,
+        nested,
+        nested_index: None,
+        time,
+        end_time: time,
+        time_offset: offset,
+        result,
+        max_result,
+        total_score: 0,
+        combo: 0,
+        health_before: 0.0,
+        health_change: 0.0,
+        health: 0.0,
+        gameplay_rate: rate,
+        position: None,
+        score: JudgementScore::default(),
+    };
+    let (mut app, _dev) = test_app_with_map(MAP);
+    app.practice_entry.holding = false;
+    app.replay = Some(Replay::from_frames(&app.pf.map, &[]));
+    // No analysis yet (an Autopilot replay leaves the holder empty): the keys do nothing.
+    app.seek_to(0.0);
+    app.key(KeyCode::F9, true, false);
+    assert!((app.map_time() - 0.0).abs() < 20.0, "no analysis, no seek: {}", app.map_time());
+    let judgements = vec![
+        judgement(1, Some(NestedKind::Head), 2000.0, HitResult::Great, HitResult::Great, 20.0, 1.0),
+        judgement(1, Some(NestedKind::Tick), 2500.0, HitResult::LargeTickMiss, HitResult::LargeTickHit, 0.0, 1.0),
+        judgement(2, None, 4000.0, HitResult::Ok, HitResult::Great, 60.0, 2.0),
+        judgement(6, None, 7000.0, HitResult::Miss, HitResult::Great, 180.0, 1.0),
+    ];
+    app.replay_stats = crate::replay_stats::ReplayStatsHolder::from_analysis(crate::replay_analysis::ReplayAnalysis::from_judgements(&app.pf.map, judgements));
+    // Next mistake from 0: the 2500 slider break, landed a second early.
+    app.key(KeyCode::F9, true, false);
+    assert!((app.map_time() - 1500.0).abs() < 20.0, "next mistake lands at 1500, at {}", app.map_time());
+    // Previous from there: none before 1500.
+    app.key(KeyCode::F8, true, false);
+    assert!((app.map_time() - 1500.0).abs() < 20.0, "no earlier mistake: stays at {}", app.map_time());
+    // Next at the last mistake (7000): nothing. Previous from 7000: the 2500 break.
+    app.seek_to(7000.0);
+    app.key(KeyCode::F9, true, false);
+    assert!((app.map_time() - 7000.0).abs() < 20.0, "next at the last mistake does nothing, at {}", app.map_time());
+    app.key(KeyCode::F8, true, false);
+    assert!((app.map_time() - 1500.0).abs() < 20.0, "previous from 7000 lands at 1500, at {}", app.map_time());
+    // With Shift held, next from 2500 stops at the 100 (4000), a second early.
+    app.seek_to(2500.0);
+    app.key(KeyCode::ShiftLeft, true, false);
+    app.key(KeyCode::F9, true, false);
+    assert!((app.map_time() - 3000.0).abs() < 50.0, "Shift next from 2500 lands at 3000, at {}", app.map_time());
+    app.key(KeyCode::ShiftLeft, false, false);
+    assert_eq!(app.rate, 1.0, "releasing Shift gives the fast-forward rate back");
+    // Practice this at 6500: the section around the 2500 break is (1000, 3500) — 2500-2000
+    // clamped to the first object 1000, 2500+1000. The play starts a loop lead-in (1500 ms,
+    // the default) before A, clamped to the lead-in (-1000): max(1000-1500, -1000) = -500.
+    app.seek_to(6500.0);
+    app.key(crate::replay_stats::PRACTICE_THIS_KEY, true, false);
+    assert!(app.replay.is_none() && !app.watching_replay(), "the replay is left");
+    assert_eq!(app.section.range(), Some((1000.0, 3500.0)), "the started play loops the break's section");
+    assert!(!app.scorable, "a practice section is not a score");
+    assert!(app.judge.recorded_frames().is_some(), "the new judge records live input (it is not playing the replay back)");
+    assert!((app.map_time() - -500.0).abs() < 50.0, "the play starts at the section target -500, at {}", app.map_time());
+    assert_eq!(app.notice.as_ref().map(|(t, _)| t.as_ref()), Some("practising 1.0 s to 3.5 s"));
+    // The mistake keys now do nothing: this is a live play, not a watched replay.
+    app.key(KeyCode::F9, true, false);
+    assert!((app.map_time() - -500.0).abs() < 50.0, "no replay, no mistake seek");
 }

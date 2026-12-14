@@ -182,9 +182,9 @@ fn value_text<I: Iterator<Item = std::ffi::OsString>>(it: &mut I, flag: &str) ->
     v.to_str().map(str::to_string).ok_or_else(|| format!("{flag} needs text"))
 }
 
-/// The slowest and fastest play speed (the menu's speed, `--rate`, DT and HT all stay inside).
-pub const MIN_RATE: f64 = 0.25;
-pub const MAX_RATE: f64 = 3.0;
+/// The slowest and fastest play speed (the menu's speed, `--rate`, DT and HT all stay inside):
+/// the practice report's bounds, kept in osu-practice so there is one pair.
+pub use osu_practice::practice_report::{MAX_RATE, MIN_RATE};
 
 fn number<I: Iterator<Item = std::ffi::OsString>>(it: &mut I, flag: &str) -> Result<f64, String> {
     let v = value_text(it, flag)?;

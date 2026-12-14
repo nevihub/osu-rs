@@ -554,6 +554,43 @@ impl App {
         self.notify("loop cleared");
     }
 
+    /// "Practice this" (F6) while watching a replay: leave the replay and start a normal
+    /// practice play of the same map and mods at the lead-in before point A, with the
+    /// section loop set to the section around the mistake nearest the current time (the
+    /// last at or before it, else the next one), exactly as `--loop` would set it. No
+    /// analysis or no mistake in it: nothing happens.
+    pub(super) fn practice_this_mistake(&mut self) {
+        let Some((a, b)) = self.replay_stats.practice_section_at(self.map_time()) else { return };
+        self.section = SectionLoop::from_points(a, b);
+        if let Some(r) = self.before_fast_forward.take() {
+            self.set_rate(r);
+        }
+        self.replay = None;
+        self.replay_stats.clear();
+        self.replay_menus = None;
+        self.replay_message = None;
+        self.judge.set_paused(true);
+        self.play_sounds();
+        let target = self.section.target(a, self.lead_in);
+        let play = practice::fresh_play(Arc::clone(&self.pf.map), self.plan.clone(), target, self.rate, self.args.enforce_fail(), self.args.extras.fail_conditions(), Some((a, b)));
+        self.practice_entry.holding = false;
+        self.drain_input();
+        self.judge = Box::new(play);
+        self.feeder.reset();
+        self.feeder.hold_through(&self.input);
+        self.audio_seek(self.offsets.audio_time(target, self.rate));
+        self.judge.set_paused(self.paused);
+        self.scorable = false;
+        self.scorable_base = false;
+        self.trail.clear();
+        self.result_shown = false;
+        self.result = None;
+        if let Some(hud) = &mut self.lazer_hud {
+            hud.set_play_source(self.args.extras, None);
+        }
+        self.notify(format!("practising {:.1} s to {:.1} s", a / 1000.0, b / 1000.0));
+    }
+
     /// Changes AR or CS by one step: the map is built again with the new value, the judge starts over, and the play
     /// goes on at the same time of the song.
     pub(super) fn nudge_difficulty(&mut self, knob: Knob, delta: f32) {
