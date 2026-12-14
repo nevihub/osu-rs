@@ -862,6 +862,9 @@ pub struct Aim {
     current_section_end: f64,
     max_stored_length: f64,
     strain_peaks: Vec<StrainPeak>,
+    /// The same peaks in time order: (section begin in rate-adjusted time, peak value, rounded section length).
+    /// lazer's `strain_peaks` is sorted by value and pruned, so it has lost the times and the low peaks.
+    timed_peaks: Vec<(f64, f64, f64)>,
     total_length: f64,
     queued_strains: Vec<(f64, f64)>,
     final_peak: Option<StrainPeak>,
@@ -893,6 +896,7 @@ impl Aim {
             current_section_end: 0.0,
             max_stored_length: 11.0 / (1.0 - decay_weight),
             strain_peaks: Vec::new(),
+            timed_peaks: Vec::new(),
             total_length: 0.0,
             queued_strains: Vec::new(),
             final_peak: None,
@@ -1065,15 +1069,20 @@ impl Aim {
         }
     }
 
+    /// lazer: VariableLengthStrainSkill.saveCurrentPeak
     fn save_current_peak(&mut self, section_length: f64) {
         self.value_cache = None;
-        if let Some(fp) = self.final_peak.take()
-            && let Some(pos) = self.strain_peaks.iter().position(|p| *p == fp)
-        {
-            self.strain_peaks.remove(pos);
+        if let Some(fp) = self.final_peak.take() {
+            if let Some(pos) = self.strain_peaks.iter().position(|p| *p == fp) {
+                self.strain_peaks.remove(pos);
+            }
+            if let Some(pos) = self.timed_peaks.iter().rposition(|(b, _, _)| *b == self.current_section_begin) {
+                self.timed_peaks.remove(pos);
+            }
         }
 
         let peak = StrainPeak::new(self.current_section_peak, section_length);
+        self.timed_peaks.push((self.current_section_begin, peak.value, peak.section_length));
 
         add_in_place(&mut self.strain_peaks, peak);
         self.total_length += section_length;
@@ -1089,10 +1098,17 @@ impl Aim {
     fn current_strain_peaks(&mut self) -> &[StrainPeak] {
         if self.final_peak.is_none() {
             let fp = StrainPeak::new(self.current_section_peak, self.current_section_end - self.current_section_begin);
+            self.timed_peaks.push((self.current_section_begin, fp.value, fp.section_length));
             self.final_peak = Some(fp);
             add_in_place(&mut self.strain_peaks, fp);
         }
         &self.strain_peaks
+    }
+
+    /// lazer: VariableLengthStrainSkill.GetCurrentStrainPeaks, in time order (the stored list is sorted by value).
+    pub fn timed_peaks(&mut self) -> &[(f64, f64, f64)] {
+        self.current_strain_peaks();
+        &self.timed_peaks
     }
 
     /// lazer: VariableLengthStrainSkill.CountTopWeightedStrains and Aim.CountTopWeightedSliders for one difficulty value, as `(strains, sliders)`.
@@ -1732,6 +1748,16 @@ pub mod reference {
         difficulty / (1.0 - decay_weight)
     }
 
+    /// `ref_difficulty_value` of a fresh aim skill holding exactly `peaks` (value, section length), as the
+    /// calculator's own stored peaks hold them: inserted in order, so the sorted list is the calculator's.
+    pub fn ref_difficulty_value_of_peaks(peaks: &[(f64, f64)]) -> f64 {
+        let mut aim = Aim::new(true, &DiffMods::NONE);
+        for &(value, section_length) in peaks {
+            add_in_place(&mut aim.strain_peaks, StrainPeak::new(value, section_length));
+        }
+        aim.ref_difficulty_value()
+    }
+
     /// lazer: Aim.getReducedStrainPeaks. A sorted list of strain peaks with the highest values reduced.
     fn ref_reduced_strain_peaks(&mut self) -> Vec<StrainPeak> {
         const REDUCED_SECTION_TIME: i32 = 4000;
@@ -1778,6 +1804,11 @@ pub mod reference {
             let (v, w) = harmonic_difficulty_value(&self.object_difficulties, Self::HARMONIC_SCALE, Self::DECAY_EXPONENT);
             self.object_weight_sum = w;
             v
+        }
+
+        /// The harmonic difficulty value (lazer: Speed.DifficultyValue) of the given object strains.
+        pub fn ref_difficulty_value_of_objects(objects: &[f64]) -> f64 {
+            harmonic_difficulty_value(objects, Self::HARMONIC_SCALE, Self::DECAY_EXPONENT).0
         }
 
         pub fn ref_count_top_weighted_object_difficulties(&self, difficulty_value: f64) -> f64 {

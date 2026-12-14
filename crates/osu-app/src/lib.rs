@@ -96,6 +96,7 @@ pub mod qos;
 pub mod rawinput;
 pub mod lazer_scores;
 pub mod stable_scores;
+pub mod replay_analysis;
 pub mod replay_source;
 pub mod replays;
 pub mod scores;

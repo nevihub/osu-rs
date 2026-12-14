@@ -34,6 +34,7 @@ pub(crate) fn manifest_dir() -> std::path::PathBuf {
 
 
 pub mod diff;
+pub use diff::StrainPeaks;
 
 mod legacy_score;
 
@@ -460,6 +461,25 @@ pub fn attributes(osu: &[u8], mods: &Mods) -> Result<Attributes, PpError> {
         speed_difficult_strain_count: a.speed_difficult_strain_count,
         reading_difficult_note_count: a.reading_difficult_note_count,
     })
+}
+
+/// The strain peaks of the map in `osu` with `mods`, in time order (see [`StrainPeaks`] for the time bases):
+/// the aim section peaks and the speed object strains the star calculation itself computes on this map.
+/// A map with no hit objects gives empty peaks; a map the star calculation refuses is refused here too.
+/// lazer: osu.Game/Rulesets/Difficulty/Skills/VariableLengthStrainSkill.cs GetCurrentStrainPeaks, osu.Game.Rulesets.Osu/Difficulty/Skills/Speed.cs ObjectDifficultyOf
+pub fn strain_peaks(osu: &[u8], mods: &Mods) -> Result<StrainPeaks, PpError> {
+    let d = mods.diff_mods();
+    let beatmap = diff::playable(osu, &d).map_err(|e| match e {
+        osu_core::Error::Unsupported(m) if m.starts_with("beatmap is for game mode") => PpError::NotStandard,
+        e => PpError::Decode(e.to_string()),
+    })?;
+    if beatmap.objects.is_empty() {
+        return Ok(StrainPeaks { aim: Vec::new(), speed: Vec::new() });
+    }
+    if too_suspicious(&beatmap.objects) {
+        return Err(PpError::TooSuspicious);
+    }
+    Ok(diff::strain_peaks(&beatmap, &d))
 }
 
 /// What has been judged so far, for [`LivePp::next`]. `max_combo` is the highest combo reached so far (not the

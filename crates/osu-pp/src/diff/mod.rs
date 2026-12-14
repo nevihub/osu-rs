@@ -367,6 +367,38 @@ pub fn calculate(beatmap: &PlayableBeatmap, mods: &DiffMods) -> DiffAttributes {
     skills.attributes(&counts, &legacy)
 }
 
+/// The strain peaks of a difficulty calculation: the aim section peaks and the speed object strains, in time order.
+///
+/// Times are map times (the `.osu` timeline, before clock-rate scaling): an aim time is the section's begin in the
+/// calculator's rate-adjusted time multiplied back by the clock rate, a speed time is the object's own start time.
+/// An aim section length is in rate-adjusted milliseconds, the unit `Aim.DifficultyValue` reads. Aim is lazer's
+/// variable-length strain skill (sections of at most 400 rate-adjusted ms); Speed is a harmonic skill in current
+/// lazer and has no sections, so its per-object strains are handed out instead of section peaks.
+/// lazer: osu.Game/Rulesets/Difficulty/Skills/VariableLengthStrainSkill.cs GetCurrentStrainPeaks, osu.Game.Rulesets.Osu/Difficulty/Skills/Speed.cs ObjectDifficultyOf
+pub struct StrainPeaks {
+    /// (section begin in map time, peak value, section length in rate-adjusted ms), in time order.
+    pub aim: Vec<(f64, f64, f64)>,
+    /// (object start time in map time, object strain), in object order.
+    pub speed: Vec<(f64, f64)>,
+}
+
+/// lazer: VariableLengthStrainSkill.GetCurrentStrainPeaks and HarmonicSkill.ObjectDifficultyOf, as [`StrainPeaks`]:
+/// the skills are the calculator's own, run exactly as [`calculate`] runs them.
+pub fn strain_peaks(beatmap: &PlayableBeatmap, mods: &DiffMods) -> StrainPeaks {
+    let map = &beatmap.objects;
+    if map.len() < 2 {
+        return StrainPeaks { aim: Vec::new(), speed: Vec::new() };
+    }
+    let objects = Objects { map, d: difficulty_objects(map, mods.clock_rate) };
+    let mut skills = Skills::new(map.len(), mods);
+    for i in 0..objects.d.len() {
+        skills.process(&objects, i);
+    }
+    let aim = skills.aim.timed_peaks().iter().map(|&(begin, value, section_length)| (begin * mods.clock_rate, value, section_length)).collect();
+    let speed = skills.speed.object_difficulties.iter().zip(&map[1..]).map(|(&value, object)| (object.start_time, value)).collect();
+    StrainPeaks { aim, speed }
+}
+
 /// lazer: DifficultyCalculator.CalculateTimed, one object at a time: the difficulty after the first N objects of the beatmap, which
 /// `PerformancePointsCounter` reads for the pp of a play so far. The skills take the objects as lazer's loop feeds them, and each
 /// [`Timed::advance`] makes the attributes of the next object, so a play pays for them as it goes.
@@ -585,5 +617,25 @@ mod tests {
             }
         }
         assert!(maps == 0 || checked > 1000, "only {checked} objects checked");
+    }
+
+    /// The exposed peaks are the calculator's own: pushed through the existing difficulty-value steps
+    /// (Aim's reduced-strain-peak sum, Speed's harmonic sum) they give the aim and speed ratings the oracle
+    /// `stars` golden holds for this map with no mods (`reference/golden/snd_old3.stars.json`). The map is
+    /// 10.8 s long, under the 44 s of aim peaks the calculator stores, so no peak is pruned away.
+    #[test]
+    fn exposed_strain_peaks_reproduce_the_oracle_aim_and_speed_ratings() {
+        let Ok(osu) = std::fs::read(crate::manifest_dir().join("../../reference/maps/snd_old3.osu")) else { return };
+        let beatmap = playable(&osu, &DiffMods::NONE).unwrap();
+        let peaks = strain_peaks(&beatmap, &DiffMods::NONE);
+        assert!(!peaks.aim.is_empty() && !peaks.speed.is_empty(), "peaks of a played map");
+        assert!(peaks.aim.windows(2).all(|w| w[0].0 <= w[1].0), "aim peaks in time order");
+        let aim_peaks: Vec<(f64, f64)> = peaks.aim.iter().map(|&(_, value, section_length)| (value, section_length)).collect();
+        let aim = calculate_aim_difficulty_rating(skills::Aim::ref_difficulty_value_of_peaks(&aim_peaks));
+        let speed_objects: Vec<f64> = peaks.speed.iter().map(|&(_, value)| value).collect();
+        let speed = calculate_difficulty_rating(skills::Speed::ref_difficulty_value_of_objects(&speed_objects));
+        let close = |got: f64, want: f64| (got - want).abs() <= 1e-9 * want.abs().max(1.0);
+        assert!(close(aim, 1.7809518096919792), "aim {aim} against the oracle 1.7809518096919792");
+        assert!(close(speed, 1.9585802899327855), "speed {speed} against the oracle 1.9585802899327855");
     }
 }
