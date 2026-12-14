@@ -53,6 +53,8 @@ pub struct Args {
     pub audio_music: Option<PathBuf>,
     /// `--audio-step <ms>`: with `--audio-wav`, the virtual time between two updates of the play (the oracle's `--step-ms`); default 1.
     pub audio_step: f64,
+    /// Match the local lazer oracle instead of the Windows audio goldens.
+    pub audio_native_offset: bool,
     pub from: f64,
     pub to: f64,
     pub step: f64,
@@ -227,6 +229,7 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
         audio_wav: None,
         audio_music: None,
         audio_step: 1.0,
+        audio_native_offset: false,
         from: 0.0,
         to: 0.0,
         step: 100.0,
@@ -306,6 +309,7 @@ pub fn parse_os<I: Iterator<Item = std::ffi::OsString>>(it: I) -> Result<Args, S
             Some("--png-dir") => a.png_dir = Some(value(&mut it, "--png-dir")?.into()),
             Some("--audio-wav") => a.audio_wav = Some(value(&mut it, "--audio-wav")?.into()),
             Some("--audio-step") => a.audio_step = number(&mut it, "--audio-step")?,
+            Some("--audio-native-offset") => a.audio_native_offset = true,
             Some("--audio-music") => a.audio_music = Some(value(&mut it, "--audio-music")?.into()),
             Some("--from") => a.from = number(&mut it, "--from")?,
             Some("--to") => a.to = number(&mut it, "--to")?,

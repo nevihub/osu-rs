@@ -76,6 +76,21 @@ For every clip `report.txt` (and `report.json` with every pair) gives:
 - **music** (mix minus hits): the offset by cross-correlation (`offset_ms`, positive = osu-rs is later), its correlation, the level difference,
   and the offset per 2 s window (a drift shows there, e.g. a time stretch that is not exact).
 
+## Comparing music timing across platforms
+
+The comparison passes `--audio-native-offset` to the offline renderer so both sides use the local
+lazer default (15 ms on Windows and zero on Mac and Linux). Without that flag the renderer preserves
+the Windows offset used for the archived reference tests. Recapture old Mac and Linux files before using
+`--reuse`. The tool checks the recorded rate, platform offset, map identity across recordings and the
+mix and hits clock sequences before subtracting the hits from the mix.
+
+The report estimates how far the music trails the hits in osu-rs compared with lazer. It subtracts the
+median matched hit offset from the music offset and reports both real milliseconds and gameplay
+milliseconds (real milliseconds multiplied by rate). Positive values mean later music in osu-rs.
+It prefers the loudness envelope because time stretching can change the waveform. If neither correlation
+reaches 0.8 or no hits match, the estimate is unavailable. This is a diagnostic heuristic. It cannot
+identify which audio engine caused a difference.
+
 ## Determinism
 
 `--determinism <clip>` captures each side twice (mix and hits) and prints the largest sample difference, the RMS of the difference, whether the

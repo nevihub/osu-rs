@@ -54,10 +54,18 @@ fn render(dir: &Path, name: &str, map: &str, extra: &[&str], to: u32) -> Render 
     assert_eq!(&bytes[0..4], b"RIFF");
     let data: Vec<f32> = bytes[44..].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
     let side = read_json(&wav.with_extension("json"));
+    let native = extra.contains(&"--audio-native-offset");
+    assert_eq!(side["platform_offset_ms"].as_f64(), Some(if native && !cfg!(windows) { 0.0 } else { 15.0 }));
     let nums = |k: &str| side[k].as_array().unwrap().iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect::<Vec<f64>>();
     Render { data, start_frame: nums("start_frame"), gameplay_ms: nums("gameplay_ms") }
 }
 
+
+#[test]
+fn native_comparison_uses_the_hosts_platform_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    render(dir.path(), "native", "snd_sets.osu", &["--audio-native-offset"], 100);
+}
 
 #[test]
 fn the_music_starts_and_sounds_as_lazers_does() {

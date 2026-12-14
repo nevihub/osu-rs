@@ -12,7 +12,7 @@
 //! - The run starts at the lead-in start (the clock moves from there) and goes on until gameplay time `--to`.
 //! - `--audio-music <file>` is the music (decoded whole before the clock starts); without it the play has hit sounds only.
 //! - Hit sound volume and the other volumes are lazer's defaults (a fresh lazer storage, as the oracle runs on), not the user's; so is the platform
-//!   offset (15 ms, no experimental WASAPI), which puts the music behind the map time as lazer's gameplay clock does.
+//!   offset (15 ms for Windows goldens, host default with `--audio-native-offset` for same-machine comparisons).
 //!
 //! Output: the WAV (32-bit float) and `<file>.json`.
 
@@ -106,7 +106,9 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
     }
     // lazer: `FramedBeatmapClock` adds the platform offset (`WINDOWS_BASE_AUDIO_OFFSET`, scaled by the rate) to the track's time to get
     // gameplay time, so the music is heard that much later than the map time says. The real game does the same through `Offsets`.
-    let offsets = Offsets { fixed_ms: LAZER_PLATFORM_OFFSET_MS, ..Offsets::default() };
+    // lazer: FramedBeatmapClock.updatePlatformOffset uses zero outside Windows. The archived oracle ran on Windows.
+    let fixed_ms = if args.audio_native_offset && !cfg!(windows) { 0.0 } else { LAZER_PLATFORM_OFFSET_MS };
+    let offsets = Offsets { fixed_ms, ..Offsets::default() };
     audio.seek(offsets.audio_time(lead_in, rate));
     audio.play();
     let clock = audio.clock();
@@ -149,6 +151,7 @@ pub fn run(args: &Args, loaded: Loaded) -> Result<(), String> {
         "frames": out.len() / 2,
         "step_ms": step_ms,
         "rate": rate,
+        "platform_offset_ms": fixed_ms,
         "mods": args.mods.codes(),
         "map_md5": osu_core::golden::md5_hex(&loaded.osu_bytes),
         "music": args.audio_music.is_some(),

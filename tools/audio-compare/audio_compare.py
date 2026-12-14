@@ -8,6 +8,7 @@ Run from the repository root (any worktree). The WAVs and the report are for fin
 import argparse
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -51,7 +52,7 @@ def run(cmd, env=None, timeout=3600):
 
 def find_dotnet():
     for p in (os.environ.get("DOTNET_ROOT"), os.path.join(ROOT, ".tools", "dotnet"), "C:/Users/nevi/Documents/osu-rs/.tools/dotnet"):
-        if p and os.path.exists(os.path.join(p, "dotnet.exe")):
+        if p and any(os.path.isfile(os.path.join(p, exe)) for exe in ("dotnet", "dotnet.exe")):
             return p
     return os.path.join(ROOT, ".tools", "dotnet")
 
@@ -118,7 +119,7 @@ def capture_ours(c, wav, music, replay, env):
     mp = os.path.abspath(os.path.join(ROOT, "reference", "maps", c["map"]))
     end = c["start"] + c["dur"]
     cmd = [app_exe(), "--mute", "--osu", mp, "--skin", "argon", "--audio-wav", os.path.abspath(wav),
-           "--audio-music", os.path.abspath(os.path.join(ROOT, MUSIC)), "--audio-step", f"{STEP_MS:g}", "--to", f"{end + 500.0:.0f}"]
+           "--audio-music", os.path.abspath(os.path.join(ROOT, MUSIC)), "--audio-native-offset", "--audio-step", f"{STEP_MS:g}", "--to", f"{end + 500.0:.0f}"]
     if c["mods"]:
         cmd += ["--mods", c["mods"]]
     if replay:
@@ -132,13 +133,19 @@ def capture_ours(c, wav, music, replay, env):
 
 # ----------------------------------------------------------------------------------------------------------------- alignment
 
-def load_capture(wav):
+def load_capture(wav, expected_rate=None):
     sr, data = wavfile.read(wav)
     if sr != SR:
         raise ValueError(f"{wav}: {sr} Hz, expected {SR}")
     if data.dtype != np.float32:
         data = data.astype(np.float32) / 32768.0
-    side = json.load(open(os.path.splitext(wav)[0] + ".json"))
+    side = json.loads(Path(wav).with_suffix(".json").read_text(encoding="utf-8"))
+    if expected_rate is not None:
+        if "rate" in side and abs(float(side["rate"]) - expected_rate) > 1e-9:
+            raise ValueError(f"{wav}: wrong capture rate for {expected_rate:g}x, recapture without --reuse")
+        # Older osu-app versions always rendered the Windows offset, even on Mac and Linux.
+        if side.get("kind") == "osu-rs-audio-render" and side.get("platform_offset_ms", 15) != (15 if sys.platform == "win32" else 0):
+            raise ValueError(f"{wav}: wrong platform offset for this host, recapture without --reuse")
     sf = np.array(side["start_frame"], dtype=np.float64)
     g = np.array([np.nan if x is None else x for x in side["gameplay_ms"]], dtype=np.float64)
     ok = np.isfinite(g)
@@ -340,6 +347,18 @@ def sustained_differences(lz, ours, win_ms=100.0, min_db=6.0, min_len_ms=300.0):
     return out
 
 
+def relative_lag(music, hits, rate):
+    """Estimate music timing relative to matched hits. Both offsets are osu-rs minus lazer in wall ms."""
+    shared = hits["median_dt_ms"] if hits["matched"] else None
+    # The time stretchers can change the waveform. Prefer the loudness envelope when well correlated.
+    for source, offset, corr in (("envelope", music["envelope_offset_ms"], music["envelope_corr"]),
+                                 ("waveform", music["offset_ms"], music["corr"])):
+        if shared is not None and offset is not None and corr >= 0.8:
+            delta = offset - shared
+            return dict(source=source, wall_ms=round(delta, 3), gameplay_ms=round(delta * rate, 3))
+    return None
+
+
 def report_text(name, c, r):
     h = r["hits"]
     s = h["summary"]
@@ -350,6 +369,11 @@ def report_text(name, c, r):
     m = r["music"]
     L.append(f"   music: waveform offset {m['offset_ms']:+.3f} ms (osu-rs minus lazer), corr {m['corr']:.4f}; loudness-envelope offset {m['envelope_offset_ms']:+.1f} ms, corr {m['envelope_corr']:.3f}; level {m['level_diff_db']:+.2f} dB; "
              f"per 2 s window {[w['offset_ms'] for w in m['windows']]}")
+    lag = r["relative_lag"]
+    if lag:
+        L.append(f"   music relative to matched hits ({lag['source']}): {lag['wall_ms']:+.3f} ms wall, {lag['gameplay_ms']:+.3f} ms gameplay")
+    else:
+        L.append("   music relative to matched hits unavailable (no matches or weak correlation)")
     for key, label in (("only_lazer", "only in lazer"), ("only_ours", "only in osu-rs")):
         if h[key]:
             L.append(f"   {label}: " + ", ".join(f"{x['t_ms']:.0f} ms ({x['peak_db']:.0f} dB)" for x in h[key][:40]) + (" ..." if len(h[key]) > 40 else ""))
@@ -385,9 +409,21 @@ def analyse(name, c, out, tol_ms):
     dur_wall = c["dur"] / rate
     raw = os.path.join(out, "raw")
     cuts = {}
+    map_md5 = None
     for side in ("lazer", "ours"):
         for tag in ("mix", "hits"):
-            cap = load_capture(os.path.join(raw, f"{side}-{tag}.wav"))
+            wav = os.path.join(raw, f"{side}-{tag}.wav")
+            cap = load_capture(wav, expected_rate=rate)
+            meta = cap["side"]
+            if map_md5 is None:
+                map_md5 = meta["map_md5"]
+            if meta["map_md5"] != map_md5:
+                raise ValueError(f"{wav}: mixed maps, recapture without --reuse")
+            # Subtraction only isolates music when the same reads saw the same gameplay times.
+            if tag == "mix":
+                mix = meta
+            elif any(meta[k] != mix[k] for k in ("start_frame", "gameplay_ms")):
+                raise ValueError(f"{wav}: mix and hits clocks differ, cannot isolate music")
             cuts[(side, tag)], f0 = cut(cap, c["start"], dur_wall)
             cuts[(side, tag, "f0")] = f0
     for side in ("lazer", "ours"):
@@ -406,9 +442,10 @@ def analyse(name, c, out, tol_ms):
              hits=dict(summary=summary, pairs=pairs, only_lazer=only_l, only_ours=only_o,
                        sustained=sustained_differences(cuts[("lazer", "hits")], cuts[("ours", "hits")])),
              music=compare_music(music_l, music_o))
-    json.dump(r, open(os.path.join(out, "report.json"), "w"), indent=1)
+    r["relative_lag"] = relative_lag(r["music"], summary, rate)
+    (Path(out) / "report.json").write_text(json.dumps(r, indent=1), encoding="utf-8")
     txt = report_text(name, c, r)
-    open(os.path.join(out, "report.txt"), "w").write(txt + "\n")
+    (Path(out) / "report.txt").write_text(txt + "\n", encoding="utf-8")
     return r, txt
 
 
