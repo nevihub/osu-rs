@@ -78,3 +78,5 @@ Settled decisions only, by date. Do not ask for these again. Where a line says r
 - Settings > Maintenance > Delete ALL collections leaves stable collections in place, as it leaves lazer's: it clears only osu-rs's own collections file (user, 2026-12-14).
 
 - No way to delete or clear scores or skins exists anywhere in osu-rs, in either look: stable song select's "Clear local scores" button (and its confirmation) is gone, lazer's "Clear all local scores" and a leaderboard score's "Delete" are drawn greyed out and do nothing, and the store's per-difficulty clear, single-score delete and delete-all functions are removed. Owner: "i dont want players to delete their skins and scores on my client".
+
+- Local profile page (user, 2026-12-14): the toolbar's user button opens it, a difference from lazer kept on purpose (lazer opens the login popover there). Total pp uses osu!'s weighting, play i of the pp-sorted list counting `0.95^i`, with no bonus pp. It counts passed plays from all three sources (osu-rs, lazer, stable), each play once, and only the best play per map enters the weighted list.
