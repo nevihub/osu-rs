@@ -18,6 +18,24 @@ fn digit_skin(width: u32) -> std::path::PathBuf {
 }
 
 #[test]
+fn score_glyphs_keep_their_individual_texture_scales() {
+    let dir = digit_skin(12);
+    let save = |name: &str, w, h| image::RgbaImage::from_pixel(w, h, image::Rgba([255; 4])).save(dir.join(name)).unwrap();
+    save("score-0@2x.png", 24, 32);
+    save("score-5@2x.png", 24, 32);
+    save("score-percent.png", 14, 20);
+    let mut tree = Tree::new();
+    tree.set_fonts(FontStore::new(100.0));
+    let root = tree.root();
+    let skin = LegacyHudSkin::load(&mut tree, &FolderSkin::new(&dir), "mixed").unwrap();
+    let text = legacy_sprite_text(&mut tree, root, &skin.score_font, true);
+    tree.set_text(text, "5%");
+    tree.flush_text();
+    assert_eq!(tree.draw_size(text), osu_ui::v2(26.0, 20.0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_hundred_skin_loads_keep_three_glyph_stores_and_draw_the_last_skin() {
     let (a, b) = (digit_skin(20), digit_skin(30));
     let mut tree = Tree::new();

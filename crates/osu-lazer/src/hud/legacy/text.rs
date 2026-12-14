@@ -5,7 +5,7 @@
 //!
 //! The glyphs are textures of the skin, not a BMFont. `osu-render`'s `FontStore` reads BMFont binaries, so the pictures are packed into a
 //! strip and described by a made-up `.bin` (one glyph each: no offsets, an advance of the texture's width, a baseline of 0), as
-//! `hud::fonts` does for the Argon counters. A store has one `ScaleAdjust`, taken from the first picture found.
+//! `hud::fonts` does for the Argon counters. Each picture keeps its own `ScaleAdjust`.
 
 use super::skin::{LegacySkinSource, SkinImage};
 use osu_render::{FontError, FontStore, UiStore};
@@ -58,9 +58,9 @@ impl LegacyFontStore {
                 found.push((c, img));
             }
         }
-        // shortcut: one ScaleAdjust per store (the first glyph's); a skin that mixes @2x and plain glyphs in one font draws the odd ones
-        // at the wrong size, upgrade with a per-glyph scale in osu-render's FontStore
+        // lazer: LegacySpriteText.cs LegacyGlyphStore.Get uses each texture's own scale, including fallback glyphs.
         let scale = found.first().map(|(_, i)| i.scale).unwrap_or(1.0);
+        let scales: Vec<_> = found.iter().filter(|(_, img)| img.scale != scale).map(|(c, img)| (*c, img.scale)).collect();
         let height = found.iter().map(|(_, i)| i.height).max().unwrap_or(1).max(1);
         let width: u32 = found.iter().map(|(_, i)| i.width).sum::<u32>().max(1);
         let mut page = image::RgbaImage::new(width, height);
@@ -115,7 +115,7 @@ impl LegacyFontStore {
         let mut png = std::io::Cursor::new(Vec::new());
         page.write_to(&mut png, image::ImageFormat::Png).map_err(|e| FontError(e.to_string()))?;
         let mut store = FontStore::new(scale);
-        store.add_font(&format!("Fonts/{prefix}"), &bin, &[png.get_ref()])?;
+        store.add_font_with_scales(&format!("Fonts/{prefix}"), &bin, &[png.get_ref()], &scales)?;
         if let Ok(mut g) = NAMES.lock() {
             g[slot] = Some(names);
         }

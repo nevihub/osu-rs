@@ -224,3 +224,18 @@ fn a_text_run_inside_a_mask_with_edge_effect() {
     // The fill itself.
     assert!(px(205, 40)[2] > 90 && px(205, 40)[0] < 40, "fill {:?}", px(205, 40));
 }
+
+/// A font whose files are missing or broken is refused when it is added, as before fonts were read lazily, so the game never
+/// meets it mid-frame (review of the lazy loading, 2026-12-07).
+#[test]
+fn broken_font_files_are_refused_when_added() {
+    let dir = std::env::temp_dir().join(format!("osu-rs-font-refuse-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store = FontStore::new(1.0);
+    assert!(store.add_font_files(&dir, "Fonts.Gone.Gone-Regular").is_err(), "no .bin");
+    std::fs::write(dir.join("Fonts.Empty.Empty-Regular.bin"), []).unwrap();
+    assert!(store.add_font_files(&dir, "Fonts.Empty.Empty-Regular").is_err(), "empty .bin");
+    std::fs::write(dir.join("Fonts.NoPage.NoPage-Regular.bin"), [1u8, 2, 3]).unwrap();
+    assert!(store.add_font_files(&dir, "Fonts.NoPage.NoPage-Regular").is_err(), "no page 0");
+    let _ = std::fs::remove_dir_all(&dir);
+}

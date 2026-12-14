@@ -200,6 +200,15 @@ struct Font {
     source: Arc<FontSource>,
     /// See `FontStore::name_last_font_textures`.
     texture_name: Option<TextureNaming>,
+    /// Texture glyphs whose pixel density differs from the store default.
+    scales: Box<[(char, f32)]>,
+}
+
+impl Font {
+    // lazer: LegacySpriteText.cs LegacyGlyphStore.Get uses 1 / texture.ScaleAdjust for this character.
+    fn glyph_scale(&self, character: char, default: f32) -> f32 {
+        self.scales.iter().find(|(c, _)| *c == character).map_or(default, |(_, adjust)| 1.0 / adjust)
+    }
 }
 
 /// What a font's `.bin` and pages give. `chars` and `kerning` are sorted tables (a binary search over a vector holds a Noto font's
@@ -435,6 +444,11 @@ impl FontStore {
     /// Adds a font: the `.bin` bytes and the PNG bytes of its pages in page order. `asset_name` is the asset path the
     /// framework would be given (`Fonts/Torus/Torus-Regular`); the font's name is its last segment.
     pub fn add_font(&mut self, asset_name: &str, bin: &[u8], page_pngs: &[&[u8]]) -> Result<(), FontError> {
+        self.add_font_with_scales(asset_name, bin, page_pngs, &[])
+    }
+
+    /// As `add_font`, with per-character scale adjustments for mixed-resolution texture fonts.
+    pub fn add_font_with_scales(&mut self, asset_name: &str, bin: &[u8], page_pngs: &[&[u8]], scales: &[(char, f32)]) -> Result<(), FontError> {
         let parsed = parse_bin(bin)?;
         if page_pngs.len() < parsed.page_count as usize {
             return Err(FontError(format!("{asset_name}: {} pages needed, {} given", parsed.page_count, page_pngs.len())));
@@ -450,6 +464,7 @@ impl FontStore {
         let _ = loaded.set(Loaded::new(parsed.line_height, parsed.base, parsed.chars, parsed.kerning, pages));
         self.push_font(Font {
             name: asset_name.rsplit('/').next().unwrap_or(asset_name).to_string(),
+            scales: scales.into(),
             source: Arc::new(FontSource { files: None, loaded, glyph_images: Arc::default(), leased: Default::default(), leases: Default::default() }),
             texture_name: None,
         });
@@ -492,6 +507,7 @@ impl FontStore {
         }
         self.push_font(Font {
             name: prefix.replace('.', "/").rsplit('/').next().unwrap_or(prefix).to_string(),
+            scales: Box::default(),
             source: FontSource::of_files(dir, prefix),
             texture_name: None,
         });
@@ -519,7 +535,6 @@ impl FontStore {
     /// framework: FontStore.Get(fontName, character). The first font whose name ends with `font_name` and has the
     /// character gives it; `None` when no font does. The glyph's bitmap is registered as a UI picture the first time.
     pub fn get(&mut self, font_name: &str, character: char) -> Option<TexturedGlyph> {
-        let scale = self.scale;
         let fonts = self.fonts.as_deref()?;
         for (index, (font, glyphs)) in fonts.iter().zip(&mut self.glyphs).enumerate() {
             if !font.name.ends_with(font_name) {
@@ -531,6 +546,7 @@ impl FontStore {
             }
             let loaded = font.source.get();
             let Some(&raw) = loaded.glyph(character) else { continue };
+            let scale = font.glyph_scale(character, self.scale);
             let glyph = TexturedGlyph {
                 character,
                 font: index as u16,
@@ -574,8 +590,9 @@ impl FontStore {
     /// framework: TexturedCharacterGlyph.GetKerning(lastGlyph): the kerning between `last` and `glyph` from the font `glyph`
     /// came from, scaled.
     pub fn kerning(&self, glyph: &TexturedGlyph, last: char) -> f32 {
-        let amount = self.fonts().get(glyph.font as usize).and_then(|f| f.source.get().kern(last, glyph.character)).unwrap_or(0);
-        amount as f32 * self.scale
+        let Some(font) = self.fonts().get(glyph.font as usize) else { return 0.0 };
+        let Some(amount) = font.source.get().kern(last, glyph.character) else { return 0.0 };
+        amount as f32 * font.glyph_scale(glyph.character, self.scale)
     }
 }
 
@@ -643,21 +660,6 @@ mod tests {
         bin.extend([16, 0, 12, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
         let parsed = parse_bin(&bin).expect("parses");
         assert_eq!((parsed.line_height, parsed.base, parsed.page_count), (16, 12, 1));
-    }
-
-    /// A font whose files are missing or broken is refused when it is added, as before fonts were read lazily, so the game never
-    /// meets it mid-frame (review of the lazy loading, 2026-12-07).
-    #[test]
-    fn broken_font_files_are_refused_when_added() {
-        let dir = std::env::temp_dir().join(format!("osu-rs-font-refuse-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut store = FontStore::new(1.0);
-        assert!(store.add_font_files(&dir, "Fonts.Gone.Gone-Regular").is_err(), "no .bin");
-        std::fs::write(dir.join("Fonts.Empty.Empty-Regular.bin"), []).unwrap();
-        assert!(store.add_font_files(&dir, "Fonts.Empty.Empty-Regular").is_err(), "empty .bin");
-        std::fs::write(dir.join("Fonts.NoPage.NoPage-Regular.bin"), [1u8, 2, 3]).unwrap();
-        assert!(store.add_font_files(&dir, "Fonts.NoPage.NoPage-Regular").is_err(), "no page 0");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn reconstructed(px: &Pixels, n: usize) -> Vec<u8> {
