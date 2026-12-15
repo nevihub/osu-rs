@@ -492,11 +492,10 @@ fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVi
             None => shadowed(scene, ui, v.x(585.0), v.y(964.0), 150.0 * s, rgb8(255, 175, 30), Align::Center, W::Regular, "Perfect", 3.0 * s),
         }
     }
-    // The rank letter.
-    // The S in 13-results and the D in 23-results-nofail have different scales.
+    // The rank letter: every grade at the skin's scale (the SS in 13-results and the D in 23-results-nofail).
     let key = format!("ranking-{}", r.rank);
     match ui.tex.get(key.as_str()) {
-        Some(img) => draw_img(scene, *img, [v.x(1650.0), v.y(451.0)], img.size[1] * grade_scale(r.rank) * s, WHITE),
+        Some(img) => draw_img(scene, *img, [v.x(1650.0), v.y(451.0)], img.size[1] * SKIN_K * s, WHITE),
         None => ui.text(scene, v.x(1650.0), v.y(451.0), 640.0 * s, rank_colour(r.rank), Align::Center, W::Bold, r.rank.trim_end_matches('H')),
     }
     let n_mods = r.mods.len();
@@ -532,10 +531,6 @@ const GRAPH_AT: [f32; 2] = [361.6, 855.6];
 /// PERFECT picture: centre.
 const PERFECT_AT: [f32; 2] = [582.3, 967.3];
 /// The D in 23-results-nofail uses native scale. The S in 13-results is 8% larger.
-fn grade_scale(rank: &str) -> f32 {
-    if rank == "D" { SKIN_K } else { SKIN_K * 1.08 }
-}
-
 /// The grade picture's centre.
 const GRADE_AT: [f32; 2] = [1651.0, 449.3];
 /// Mod icons: centre of the right-most, the step to the next one on its left, and the row.
@@ -821,7 +816,7 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
     // The grade and the mods.
     let key = format!("ranking-{}", r.rank);
     match ui.tex.get(key.as_str()) {
-        Some(img) => pic_c(scene, v, *img, GRADE_AT, grade_scale(r.rank), WHITE),
+        Some(img) => pic_c(scene, v, *img, GRADE_AT, SKIN_K, WHITE),
         None => ui.text(scene, v.x(GRADE_AT[0]), v.y(GRADE_AT[1]), 640.0 * s, rank_colour(r.rank), Align::Center, W::Bold, r.rank.trim_end_matches('H')),
     }
     let n = r.mods.len();
