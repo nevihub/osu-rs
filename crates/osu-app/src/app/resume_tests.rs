@@ -148,6 +148,28 @@ fn test_app() -> (App, Box<dyn std::any::Any>) {
 }
 
 #[test]
+fn refused_transport_keeps_the_attempt_and_speed_in_sync() {
+    let (mut app, _dev) = test_app();
+    app.paused = false;
+    app.audio.play();
+    // No callbacks run on this fake device. Fill the queue, then try each player action.
+    for i in 0..4096 {
+        if app.audio.try_seek(i as f64).is_err() {
+            break;
+        }
+    }
+    assert!(app.audio.try_seek(0.0).is_err());
+    let before = (app.rate, app.scorable, app.stats.d.restarts, app.stats.expect_jump);
+    app.set_rate(1.5);
+    app.toggle_pause();
+    app.seek_to(2000.0);
+    app.restart(true);
+    assert!(app.audio.is_playing() && !app.paused);
+    assert_eq!((app.rate, app.scorable, app.stats.d.restarts, app.stats.expect_jump), before);
+    assert!(app.notice.is_some());
+}
+
+#[test]
 fn disabling_clicks_by_hotkey_preserves_a_held_hit_key_and_mouse_button() {
     let (mut app, _dev) = test_app();
     let saved = crate::settings::current().disable_mouse_buttons;
@@ -2037,4 +2059,17 @@ fn a_click_the_replay_drawer_takes_does_not_seek_the_timeline() {
     app.pointer = clear_p;
     app.handle_winit_mouse_input(MouseButton::Left, true, false);
     assert!((app.map_time() - clear_to).abs() < 50.0, "a click clear of the drawer seeks there (at {}, want {clear_to})", app.map_time());
+}
+
+#[test]
+fn frame_deadlines_correct_jitter_without_bursting_after_stalls() {
+    let (mut app, _dev) = test_app();
+    app.args.fps_cap_cli = true;
+    let start = app.next_frame;
+    // Wake jitter, recovery, a missed slot, then unlimited.
+    for (limit, wake, due) in [(Some(1000.0), 80, 1000), (Some(1000.0), 1720, 2000), (Some(1000.0), 4200, 5200), (None, 8000, 5200)] {
+        app.args.fps_cap = limit;
+        app.schedule_next_frame(start + Duration::from_micros(wake));
+        assert_eq!(app.next_frame, start + Duration::from_micros(due));
+    }
 }

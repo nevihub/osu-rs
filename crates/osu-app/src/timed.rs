@@ -154,6 +154,9 @@ impl Feeder {
 
     /// The judge was reset or moved to another time: earlier times are fine again.
     pub fn reset(&mut self) {
+        // The new judge already knows which buttons are held. A pause mask
+        // from the previous attempt would hide those buttons until release.
+        self.masked = [false; 4];
         self.fed_to = f64::NEG_INFINITY;
         self.held_before_pause = [false; 4];
     }

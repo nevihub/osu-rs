@@ -56,6 +56,7 @@ pub(crate) fn clean_balance(b: f32) -> f32 {
 /// One request to play a sample once.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Trigger {
+    pub seek_epoch: u64,
     pub sample: u32,
     pub volume: f32,
     pub balance: f32,
@@ -96,6 +97,7 @@ impl TriggerQueue {
             .map(|i| Cell {
                 seq: AtomicUsize::new(i),
                 data: UnsafeCell::new(Trigger {
+                    seek_epoch: 0,
                     sample: 0,
                     volume: 0.0,
                     balance: 0.0,
@@ -548,15 +550,15 @@ mod tests {
     fn trigger_queue_is_fifo_and_bounded() {
         let q = TriggerQueue::new(4);
         for i in 0..4 {
-            assert!(q.push(Trigger { sample: i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
+            assert!(q.push(Trigger { seek_epoch: 0, sample: i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
         }
-        assert!(!q.push(Trigger { sample: 9, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
+        assert!(!q.push(Trigger { seek_epoch: 0, sample: 9, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
         for i in 0..4 {
             assert_eq!(q.pop().unwrap().sample, i);
         }
         assert!(q.pop().is_none());
         for round in 0..20u32 {
-            assert!(q.push(Trigger { sample: round, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
+            assert!(q.push(Trigger { seek_epoch: 0, sample: round, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }));
             assert_eq!(q.pop().unwrap().sample, round);
         }
     }
@@ -570,7 +572,7 @@ mod tests {
                 let q = Arc::clone(&q);
                 std::thread::spawn(move || {
                     for i in 0..200u32 {
-                        while !q.push(Trigger { sample: p * 1000 + i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }) {
+                        while !q.push(Trigger { seek_epoch: 0, sample: p * 1000 + i, volume: 1.0, balance: 0.0, ratio: 1.0, stamps: HitStamps::default(), queued_qpc: 0, gameplay: true }) {
                             std::thread::yield_now();
                         }
                     }

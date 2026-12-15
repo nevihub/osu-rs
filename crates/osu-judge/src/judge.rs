@@ -271,6 +271,13 @@ struct State {
     /// `Judge::update`: lazer's `DrawableHitCircle.CheckForResult` calls `Shake()` for them.
     shakes: Vec<(usize, bool)>,
     objs: Vec<Obj>,
+    /// How many objects the scan `Judge::all_judged` replaced would still find wanting: those with
+    /// `skipped == false` and `res.is_none()`. Kept in step at every place either changes (the bulk
+    /// reset in `reset`, a skip in `mark_skipped`, a top-level result in `set_result`), so
+    /// `all_judged` is this counter reaching zero instead of a scan of `objs`. Nested results never
+    /// move it: an object counted from its own result alone, even while a nested object of it is
+    /// still pending (a slider under strict tracking can be judged before its head).
+    unjudged: usize,
     /// Alive objects that are not judged yet, ascending by (start time, index): lazer's
     /// `HitObjectContainer.AliveObjects` without the judged ones that are still fading out (see `Obj::expire` and
     /// `check_hittable` for why those matter).
@@ -393,9 +400,12 @@ impl Judge {
         let gameplay_start = map.objects.first().map_or(f64::NEG_INFINITY, |o| o.start_time - o.time_preempt.max(2000.0));
 
         let block = map.mods.assist.input_block.map(|kind| BlockState::new(kind, &map));
+        // Nothing is judged or skipped yet, so every object counts against `all_judged`.
+        let unjudged = objs.len();
         let st = State {
             shakes: Vec::with_capacity(64),
             objs,
+            unjudged,
             alive,
             next_spawn: 0,
             now: f64::NEG_INFINITY,
@@ -573,9 +583,12 @@ impl Judge {
         self.st.seek(&self.map, time);
     }
 
-    /// Whether every object has been judged or skipped.
+    /// Whether every object has been judged or skipped. An object is judged when its own result is
+    /// in: nested results (a slider's head, ticks and tail, a spinner's ticks) do not count on
+    /// their own. This is the counter `State::unjudged` maintains, where the scan it replaced
+    /// (`skipped || res.is_some()` per object) recomputed the same thing every call.
     pub fn all_judged(&self) -> bool {
-        self.st.objs.iter().all(|o| o.skipped || o.res.is_some())
+        self.st.unjudged == 0
     }
 
     /// Result of the object itself, with `Time.Current` when it was applied.
@@ -732,6 +745,8 @@ impl State {
             }
         }
 
+        // The loop above left every object with no result and not skipped, so every one counts again.
+        self.unjudged = self.objs.len();
         self.alive.clear();
         self.next_spawn = 0;
         self.now = f64::NEG_INFINITY;
@@ -751,11 +766,24 @@ impl State {
         }
     }
 
+    /// Marks object `i` skipped: it counts as done from now on, so it stops counting against
+    /// `all_judged` -- unless it already did not (already judged, or already skipped), in which
+    /// case the old scan's `skipped || res.is_some()` was already true for it and nothing changes.
+    fn mark_skipped(&mut self, i: usize) {
+        let obj = &mut self.objs[i];
+        let was_unjudged = !obj.skipped && obj.res.is_none();
+        obj.phase = Phase::Done;
+        obj.skipped = true;
+
+        if was_unjudged {
+            self.unjudged -= 1;
+        }
+    }
+
     fn seek(&mut self, m: &PlayableBeatmap, time: f64) {
         for (i, o) in m.objects.iter().enumerate() {
             if o.start_time < time {
-                self.objs[i].phase = Phase::Done;
-                self.objs[i].skipped = true;
+                self.mark_skipped(i);
             }
         }
 
@@ -1138,8 +1166,7 @@ impl State {
             if le <= self.now && previous == f64::NEG_INFINITY {
                 // The first frame, and its time is already past this object's whole lifetime: lazer's lifetime manager
                 // never makes it alive, so it is never judged. Nothing was played of it, like an object skipped by a seek.
-                self.objs[i].phase = Phase::Done;
-                self.objs[i].skipped = true;
+                self.mark_skipped(i);
                 continue;
             }
 
@@ -1450,7 +1477,21 @@ impl State {
 
     fn set_result(&mut self, target: Tgt, res: Res) {
         match target {
-            Tgt::Top(i) => self.objs[i].res = Some(res),
+            Tgt::Top(i) => {
+                let obj = &mut self.objs[i];
+                // Only the object's own result stops it counting against `all_judged`; a result on
+                // an object that already counted as done (judged -- `apply_result` asserts a result
+                // is applied once -- or skipped) changes nothing. This runs before any enforced
+                // failure freezes the score, so results after a failure count here too.
+                let was_unjudged = obj.res.is_none() && !obj.skipped;
+                obj.res = Some(res);
+
+                if was_unjudged {
+                    self.unjudged -= 1;
+                }
+            }
+            // Nested results (slider head, ticks, repeats, tail; spinner ticks) never move the
+            // counter: the scan this replaced looked at the object's own result only.
             Tgt::Nest(i, k) => self.objs[i].slider.as_mut().expect("slider").nested[k] = Some(res),
             Tgt::Tick(i, k) => self.objs[i].spinner.as_mut().expect("spinner").ticks[k] = Some(res),
         }

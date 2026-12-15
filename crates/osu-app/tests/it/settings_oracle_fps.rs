@@ -225,6 +225,11 @@ fn frame_sync_survives_import_panel_selection_and_monitor_changes() {
     assert_eq!(FrameLimit::Fps(144).cap_at(60.0), Some(144.0));
     let zero = args::parse(["song", "--fps-cap", "0"].into_iter().map(String::from)).unwrap();
     assert_eq!(zero.active_cap(), None);
+    use osu_render::PresentPreference::{LowestLatency, Uncapped};
+    assert_eq!(zero.present_for(FrameLimit::VSync), Uncapped);
+    assert_eq!(args.present_for(FrameLimit::Unlimited), Uncapped);
+    assert_eq!(args.present_for(FrameLimit::Fps(1000)), LowestLatency);
+    assert_eq!(cli.present_for(FrameLimit::Unlimited), LowestLatency);
     fps_view::set_monitor_hz(monitor);
     settings::update_live(|s| s.frame_limit = current);
 }

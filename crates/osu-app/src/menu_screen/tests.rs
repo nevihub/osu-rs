@@ -44,6 +44,9 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     assert_eq!(menu.list.menu.selection(), Some(edited));
     let id = ScoreId { md5: md5.as_str().into(), date_ms: 1 };
     menu.watch_score(&id);
+    let loaded = menu.opening_score.take().unwrap().recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    menu.finish_saved_score(loaded);
+    assert!(menu.last_play.is_none());
     assert_eq!(menu.results_md5, md5);
     assert_eq!(menu.screens.launch().unwrap().difficulty.index, 0);
     assert_eq!(menu.screens.screen(), Shown::Results);
@@ -67,6 +70,8 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     // Stale library metadata still names revision A, but neither file now contains it.
     std::fs::write(dir.path().join("a/aa/aa"), &edited_map).unwrap();
     menu.watch_score(&id);
+    let loaded = menu.opening_score.take().unwrap().recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    menu.finish_saved_score(loaded);
     assert_eq!(menu.screens.screen(), Shown::SongSelect);
     crate::scores::import_lazer(Vec::new());
 }
@@ -138,6 +143,31 @@ fn track_library(audio: &str, length_ms: f64) -> (tempfile::TempDir, Arc<Library
     std::fs::write(&index, library.to_string()).unwrap();
     let lib = Arc::new(Library::open_with_cache(Some(&index), dir.path(), None).unwrap());
     (dir, lib, md5)
+}
+
+/// A library of sets with the given online ids (the beatmap listing presents a set by its online id):
+/// set `i` is titled "Set i" with difficulties Normal/Insane.
+fn present_library(online_ids: &[Option<u64>]) -> (tempfile::TempDir, Arc<Library>) {
+    let dir = tempfile::tempdir().unwrap();
+    let hash = "a".repeat(64);
+    let diff = |name: &str, md5: &str| {
+        serde_json::json!({
+            "difficulty_name": name, "md5": md5, "osu_sha256": hash, "audio_file": "a.mp3", "background_file": "",
+            "length_ms": 90000.0, "bpm": 180.0, "star_rating": 5.0,
+            "approach_rate": 9.0, "circle_size": 4.0, "overall_difficulty": 8.0, "drain_rate": 5.0,
+        })
+    };
+    let sets: Vec<_> = online_ids.iter().enumerate().map(|(i, id)| {
+        serde_json::json!({
+            "online_id": id, "title": format!("Set {i}"), "artist": "A", "creator": "C", "files": {},
+            "difficulties": [diff("Normal", &format!("md5-{i}-a")), diff("Insane", &format!("md5-{i}-b"))],
+        })
+    }).collect();
+    let index = serde_json::json!({ "schema": 1, "files_root": dir.path(), "collections": [], "sets": sets });
+    let path = dir.path().join("index.json");
+    std::fs::write(&path, index.to_string()).unwrap();
+    let lib = Library::open_with_cache(Some(&path), dir.path(), None).unwrap();
+    (dir, Arc::new(lib))
 }
 
 fn menu_inputs(lib: &Arc<Library>) -> (Args, StableMenu) {
@@ -664,4 +694,47 @@ fn a_swap_replaces_or_clears_the_stored_preparation() {
     let prep = crate::lazer_select::PreparedSelect::prepare(&lib);
     menu.swap_library_prepared(Arc::clone(&lib), osu_menu::PreparedModel::new(&lib), Some(prep));
     assert!(menu.prepared_select.is_some(), "the prepared swap stores its preparation for the first build");
+}
+
+/// The beatmap listing's "go to the beatmap" from the main menu (the listing also opens there): song
+/// select opens with the presented set's first difficulty selected, on both lists.
+#[test]
+fn presenting_a_set_from_the_main_menu_opens_song_select_on_it() {
+    let _fx = fixture();
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
+    let (_dir, lib) = present_library(&[Some(111), Some(4242)]);
+    let (args, mut list) = menu_inputs(&lib);
+    let mut menu = menu_on_song_select(&lib, &mut list, &args);
+    let assets = crate::skin::asset_dir().unwrap();
+    menu.lazer_menu = Some(LazerMenu::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0]));
+    menu.screens.main_menu_ready().unwrap();
+    assert_eq!(menu.screens.screen(), Shown::MainMenu);
+    menu.present_set(4242);
+    let target = DifficultyRef { set: osu_library::SetId(1), index: 0 };
+    assert_eq!(menu.screens.screen(), Shown::SongSelect, "presenting lands on song select");
+    assert_eq!(menu.list.menu.selection(), Some(target));
+    assert_eq!(menu.lazer.as_ref().unwrap().host.screen.selected, Some((1, 0)));
+    assert_eq!(menu.pending_present, None);
+    crate::scores::import_lazer(Vec::new());
+}
+
+/// Presenting a set the library does not have yet (the reopen its import started is still running): the
+/// request waits instead of being lost, and the swap that brings the set applies it.
+#[test]
+fn presenting_a_set_a_pending_library_refresh_brings_selects_it_on_the_swap() {
+    let _fx = fixture();
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
+    let (_dir, lib) = present_library(&[Some(111)]);
+    let (args, mut list) = menu_inputs(&lib);
+    let mut menu = menu_on_song_select(&lib, &mut list, &args);
+    menu.present_set(4242);
+    assert_eq!(menu.pending_present, Some(4242), "the set is not in this library yet");
+    assert_eq!(menu.screens.screen(), Shown::SongSelect);
+    let (_dir2, lib2) = present_library(&[Some(111), Some(4242)]);
+    menu.swap_library_prepared(Arc::clone(&lib2), osu_menu::PreparedModel::new(&lib2), None);
+    let target = DifficultyRef { set: osu_library::SetId(1), index: 0 };
+    assert_eq!(menu.pending_present, None, "the swap applied the present");
+    assert_eq!(menu.list.menu.selection(), Some(target));
+    assert_eq!(menu.lazer.as_ref().unwrap().host.screen.selected, Some((1, 0)));
+    crate::scores::import_lazer(Vec::new());
 }

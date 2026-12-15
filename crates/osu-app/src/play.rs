@@ -678,17 +678,25 @@ impl Judging for PlayMode {
     }
 
     fn reset(&mut self) {
+        self.reset_holding(false, false);
+    }
+
+    fn seek(&mut self, time_ms: f64) {
+        self.seek_holding(time_ms, false, false);
+    }
+
+    fn reset_holding(&mut self, left: bool, right: bool) {
         // The loops stop at the time play had reached.
         let at = if self.last_time.is_finite() { self.last_time } else { 0.0 };
-        self.judge.reset();
+        self.judge.reset_holding(left, right);
         self.clear();
         if let Some(d) = self.director.as_mut() {
             d.reset(at, &mut self.sound_out);
         }
     }
 
-    fn seek(&mut self, time_ms: f64) {
-        self.judge.seek(time_ms);
+    fn seek_holding(&mut self, time_ms: f64, left: bool, right: bool) {
+        self.judge.seek_holding(time_ms, left, right);
         self.clear();
         self.last_time = time_ms;
         if let Some(d) = self.director.as_mut() {

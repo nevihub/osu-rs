@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -38,6 +38,7 @@ struct ReplaySnapshot {
 
 impl ReplaySnapshot {
     fn read(path: PathBuf) -> Self {
+        crate::replays::wait_for(&path);
         let bytes = std::fs::read(&path).map_err(|e| e.to_string());
         Self { path, bytes }
     }
@@ -45,12 +46,12 @@ impl ReplaySnapshot {
 
 pub(super) struct Input {
     record: ScoreRecord,
-    replay: Option<ReplaySnapshot>,
+    replay: Option<PathBuf>,
 }
 
 impl Input {
     pub(super) fn read(record: ScoreRecord, path: Option<PathBuf>) -> Self {
-        Self { record, replay: path.map(ReplaySnapshot::read) }
+        Self { record, replay: path }
     }
 }
 
@@ -97,17 +98,49 @@ pub(super) fn spawn_played_breakdown(record: ScoreRecord, map: Arc<[u8]>) -> Opt
     }
 }
 
-pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, map: &MapSnapshot, classic: bool, replay: Option<&Path>, watching_replay: bool, last_play: &mut LastPlay) -> ResultsScore {
+pub(super) struct SavedScore {
+    pub difficulty: osu_library::DifficultyRef,
+    pub handoff: ResultsHandoff,
+    pub events: Vec<HitEvent>,
+}
+
+// Read and verify the exact revision, then reconstruct its chart away from the
+// window thread. Each click owns its receiver so stale completions cannot win.
+pub(super) fn load_saved(lib: Arc<osu_library::Library>, selected: Option<osu_library::DifficultyRef>, record: ScoreRecord) -> std::io::Result<Receiver<Option<SavedScore>>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new().name("saved-score".into()).spawn(move || {
+        let read_revision = |d| {
+            let bytes = lib.read_osu(d).ok()?;
+            (osu_core::golden::md5_hex(&bytes) == record.md5).then_some((d, bytes))
+        };
+        let revision = selected.and_then(read_revision).or_else(|| {
+            let (set, index) = crate::lazer_select::find_md5(&lib, &record.md5)?;
+            read_revision(osu_library::DifficultyRef { set: osu_library::SetId(set as usize), index: index as usize })
+        });
+        let _ = tx.send(revision.map(|(difficulty, bytes)| {
+            let od = osu_core::load_playable(&bytes, &osu_core::Mods::none()).map_or(5.0, |m| f64::from(m.difficulty.od));
+            let replay = crate::replays::path_of(&record).map(ReplaySnapshot::read);
+            let events = hit_events(&record, od, Some(&bytes), replay.as_ref());
+            let handoff = ResultsHandoff { record, map_bytes: Some(bytes.into()), hits: Vec::new(), events: Vec::new(), od, auto: false };
+            SavedScore { difficulty, handoff, events }
+        }));
+    })?;
+    Ok(rx)
+}
+
+pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, map: &MapSnapshot, classic: bool, saved: Option<Vec<HitEvent>>, watching_replay: bool, last_play: &mut LastPlay) -> ResultsScore {
     let record = &handoff.record;
     let bytes = map.bytes_for(record);
-    let events = if handoff.events.is_empty() {
-        let replay = replay.filter(|_| bytes.is_some()).map(|p| ReplaySnapshot::read(p.to_owned()));
-        hit_events(record, handoff.od, bytes, replay.as_ref())
+    let local = saved.is_none() && !handoff.auto && !watching_replay;
+    let events = if let Some(events) = saved {
+        events
+    } else if handoff.events.is_empty() {
+        hit_events(record, handoff.od, bytes, None)
     } else {
         handoff.events.iter().map(Into::into).collect()
     };
-    // lazer: PlayerLoader's offset control uses the last local play.
-    if !handoff.auto && !watching_replay {
+    // lazer: SubmittingPlayer.cs OnExiting sets LastLocalUserScore only on leaving play.
+    if local {
         *last_play = Some((record.md5.clone(), record.date_ms, events.clone()));
     }
     // the stored rating for now: the modded one is calculated on a thread (`spawn_played_stars`) and set on the panel when it arrives, so
@@ -216,7 +249,8 @@ impl Job {
             }
             let record = &input.record;
             let bytes = self.map.bytes_for(record);
-            let events = hit_events(record, self.od, bytes, input.replay.as_ref());
+            let replay = input.replay.map(ReplaySnapshot::read);
+            let events = hit_events(record, self.od, bytes, replay.as_ref());
             let beatmap = BeatmapDisplay { stars: lazer_flow::stars_with_mods(record, bytes, self.beatmap.stars), ..self.beatmap.clone() };
             let mut score = lazer_flow::results_score_in_mode(record, events, &beatmap, false, false, false);
             // Retain the four comparison charts previously calculated at screen open.
@@ -347,12 +381,12 @@ mod tests {
             records.push((record, file));
         }
         let (record, replay) = records.remove(0);
-        let record_date_ms = record.date_ms;
         let handoff = ResultsHandoff { record, map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od, auto: false };
 
         let started = Instant::now();
         let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
-        let baseline = played_score(&handoff, &beatmap, &snapshot, false, Some(&replay), false, &mut None);
+        let events = hit_events(&handoff.record, od, Some(OSU), Some(&ReplaySnapshot::read(replay.clone())));
+        let baseline = played_score(&handoff, &beatmap, &snapshot, false, Some(events.clone()), false, &mut None);
         let expected: Vec<_> = records.iter().enumerate().map(|(i, (record, file))| {
             let events = crate::replays::read(file).and_then(|osr| crate::replays::hit_events_of(&osr, OSU)).unwrap();
             let mut score = lazer_flow::results_score_in_mode(record, events.iter().map(Into::into).collect(), &beatmap, false, false, false);
@@ -367,12 +401,12 @@ mod tests {
             ..handoff.clone()
         };
         let started = Instant::now();
-        let live = played_score(&live_handoff, &beatmap, &snapshot, false, Some(&replay), false, &mut None);
+        let live = played_score(&live_handoff, &beatmap, &snapshot, false, None, false, &mut None);
         let live_primary = started.elapsed();
         let started = Instant::now();
         let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
         let mut last_play = None;
-        let played = played_score(&handoff, &beatmap, &snapshot, false, Some(&replay), false, &mut last_play);
+        let played = played_score(&handoff, &beatmap, &snapshot, false, Some(events), false, &mut last_play);
         let inputs = records.into_iter().map(|(record, path)| Input::read(record, Some(path))).collect();
         let mut worker = Worker::default();
         let load = worker.start(snapshot, beatmap, od, inputs).unwrap();
@@ -401,7 +435,7 @@ mod tests {
             assert_eq!(a.hit_events, b.hit_events);
             assert_eq!(a.breakdown, b.breakdown);
         }
-        assert_eq!(last_play, Some((md5.clone(), record_date_ms, played.hit_events)));
+        assert!(last_play.is_none(), "opening a saved score must not replace calibration history");
     }
 
     /// The played score opens with the stored rating (no difficulty calculation on this thread); the modded rating arrives from

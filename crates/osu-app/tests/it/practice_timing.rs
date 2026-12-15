@@ -176,7 +176,7 @@ fn ar_cs_nudge_mid_play_keeps_on_screen_slider_at_hand_values() {
     // Reinstalled at the same song position, as `install_map` does: the two circles are behind
     // the seek, the slider is not skipped, judged or hidden - it is still on screen at 2500 ms
     // (its new appearance time is 3000 - 1185 = 1815 ms).
-    let mut play = practice::fresh_play(rebuilt, Some(sound_plan(&map)), 2500.0, 1.0, false, Default::default(), None);
+    let mut play = practice::fresh_play(rebuilt, Some(sound_plan(&map)), 2500.0, 1.0, (false, Default::default()), None, None);
     assert_eq!(play.judge().now(), 2500.0);
     assert!(play.judge().is_skipped(0) && play.judge().is_skipped(1), "objects before 2500 ms are skipped by the reinstall");
     play.frame(2500.0, &InputFrame { cursor: SLIDER_HEAD, mouse_seen: true, ..Default::default() });

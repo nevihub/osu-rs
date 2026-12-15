@@ -728,7 +728,10 @@ impl App {
     pub(super) fn schedule_next_frame(&mut self, now: Instant) {
         if let Some(cap) = self.args.active_cap() {
             let period = Duration::from_secs_f64(1.0 / cap);
-            self.next_frame = (self.next_frame + period).max(now);
+            // Preserve the phase through ordinary timer jitter. If even the next
+            // slot has passed, start a new cadence instead of drawing twice in a burst.
+            let due = self.next_frame + period;
+            self.next_frame = if now >= due { now + period } else { due };
         }
     }
 }

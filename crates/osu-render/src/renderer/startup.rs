@@ -23,7 +23,7 @@ impl Trace {
 pub(super) fn pick_present_mode(pref: PresentPreference, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     use wgpu::PresentMode::*;
     let chain: &[wgpu::PresentMode] = match pref {
-        PresentPreference::LowestLatency | PresentPreference::Immediate => &[Immediate, Mailbox, Fifo],
+        PresentPreference::LowestLatency | PresentPreference::Uncapped | PresentPreference::Immediate => &[Immediate, Mailbox, Fifo],
         PresentPreference::Mailbox => &[Mailbox, Fifo],
         PresentPreference::Vsync => &[Fifo],
     };
@@ -481,11 +481,7 @@ impl Renderer {
                 config.usage |= wgpu::TextureUsages::COPY_SRC;
             }
             config.present_mode = present_mode;
-            config.desired_maximum_frame_latency = if cfg!(target_os = "macos") && adapter.get_info().backend == wgpu::Backend::Metal {
-                metal_frame_latency(present_mode)
-            } else {
-                1
-            };
+            config.desired_maximum_frame_latency = frame_latency(adapter.get_info().backend, present_mode, cfg.present);
             trace.lap("caps");
             trace.lap("device");
             let device_lost = super::watch_device_lost(&device);

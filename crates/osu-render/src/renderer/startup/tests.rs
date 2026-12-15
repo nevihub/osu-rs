@@ -3,12 +3,14 @@ use wgpu::PresentMode::*;
 
 #[test]
 fn present_preference_falls_back_through_supported_modes() {
+    use wgpu::Backend::{Dx12, Vulkan};
+    use PresentPreference as P;
     let all = [Fifo, Mailbox, Immediate];
-    assert_eq!(pick_present_mode(PresentPreference::Vsync, &all), Fifo);
-    assert_eq!(pick_present_mode(PresentPreference::Immediate, &all), Immediate);
-    assert_eq!(pick_present_mode(PresentPreference::Immediate, &[Fifo, Mailbox]), Mailbox);
-    assert_eq!(pick_present_mode(PresentPreference::Mailbox, &[Fifo, Immediate]), Fifo);
-    assert_eq!(pick_present_mode(PresentPreference::LowestLatency, &[]), Fifo);
+    for (p, sup, want) in [(P::Vsync, &all[..], Fifo), (P::Immediate, &all[..], Immediate), (P::Immediate, &[Fifo, Mailbox][..], Mailbox), (P::Mailbox, &[Fifo, Immediate][..], Fifo), (P::LowestLatency, &[][..], Fifo), (P::Uncapped, &all[..], Immediate), (P::Uncapped, &[Mailbox, Fifo][..], Mailbox)] {
+        assert_eq!(pick_present_mode(p, sup), want);
+    }
+    assert_eq!(frame_latency(Vulkan, Immediate, P::Uncapped), if cfg!(windows) { 2 } else { 1 });
+    for (b, m, p) in [(Vulkan, Immediate, P::LowestLatency), (Vulkan, Fifo, P::Uncapped), (Vulkan, Mailbox, P::Uncapped), (Dx12, Immediate, P::Uncapped)] { assert_eq!(frame_latency(b, m, p), 1); }
 }
 
 #[test]

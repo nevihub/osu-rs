@@ -29,6 +29,14 @@ def is_admin():
         return False
 
 
+def capture_loss(text):
+    """PresentMon 2.6.1 can write a plausible CSV even when its ring drops whole groups of frames."""
+    for line in text.splitlines():
+        if re.search(r"\b[1-9][0-9]* (?:overflowed present events detected|ETW (?:buffers|events) were lost)", line, re.I):
+            return line.strip()
+    return None
+
+
 def presentmon_args(session, csv_path, target, seconds):
     """The command line after the exe. target is ("pid", 1234) or ("name", "osu!.exe")."""
     kind, val = target
@@ -40,7 +48,8 @@ def presentmon_args(session, csv_path, target, seconds):
         a = ["--process_name", str(val)]
     else:
         raise ValueError(f"bad target kind {kind!r}")
-    return a + ["--output_file", csv_path, "--qpc_time_ms", "--no_console_stats", "--session_name", session,
+    # The default 2048-event ring overflowed in uncapped fullscreen captures.
+    return a + ["--set_circular_buffer_size", "16384", "--output_file", csv_path, "--qpc_time_ms", "--no_console_stats", "--session_name", session,
                 "--stop_existing_session", "--terminate_on_proc_exit", "--timed", str(max(1, int(seconds))), "--terminate_after_timed"]
 
 

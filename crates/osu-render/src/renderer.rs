@@ -18,10 +18,11 @@ mod rounded;
 mod startup;
 use startup::{Trace, pick_present_mode, ui_pipeline_thread};
 
-// Metal needs one more drawable than the requested queue depth. A third drawable
-// reduces nextDrawable stalls at high FPS. Keep the shorter queue for VSync.
-fn metal_frame_latency(mode: wgpu::PresentMode) -> u32 {
-    if mode == wgpu::PresentMode::Immediate { 2 } else { 1 }
+// Uncapped Windows Vulkan and macOS Metal Immediate use latency 2 (3 images) for CPU/GPU overlap.
+fn frame_latency(backend: wgpu::Backend, mode: wgpu::PresentMode, pref: PresentPreference) -> u32 {
+    let overlap = (cfg!(target_os = "macos") && backend == wgpu::Backend::Metal)
+        || (cfg!(windows) && backend == wgpu::Backend::Vulkan && pref == PresentPreference::Uncapped);
+    if overlap && mode == wgpu::PresentMode::Immediate { 2 } else { 1 }
 }
 
 /// `surface.configure` with its validation error caught: wgpu's default handler panics on one (`Surface::configure:
@@ -823,11 +824,11 @@ impl Renderer {
     pub fn set_present_mode(&mut self, pref: PresentPreference) -> Option<wgpu::PresentMode> {
         let Target::Window { surface, config, .. } = &mut self.target else { return None };
         let mode = pick_present_mode(pref, &self.supported_present);
+        let depth = frame_latency(self.backend, mode, pref);
+        let depth_changed = depth != frame_latency(self.backend, config.present_mode, self.cfg.present);
         self.cfg.present = pref;
-        if config.present_mode != mode {
-            if cfg!(target_os = "macos") && self.backend == wgpu::Backend::Metal {
-                config.desired_maximum_frame_latency = metal_frame_latency(mode);
-            }
+        if config.present_mode != mode || depth_changed {
+            config.desired_maximum_frame_latency = depth;
             config.present_mode = mode;
             let ok = configure_checked(&self.device, surface, config);
             *self.surface_ok.get_mut() = ok.is_ok();

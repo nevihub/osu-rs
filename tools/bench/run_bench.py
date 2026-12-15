@@ -708,6 +708,9 @@ def run_one(name, args, sc, run_dir, idx):
         pm_out = finish_capture(args, pm)
         if name == "lazer":
             restore_ini(os.path.join(args.lazer_dir, "framework.ini"), os.path.join(run_dir, "lazer-framework.ini.bak"))
+    # Check after restore_ini so an invalid trace cannot leave the portable settings changed.
+    if loss := pm_client.capture_loss(pm_out):
+        raise Skip(f"PresentMon lost frame data: {loss}")
     if args._pm.mode == "off":
         res["presentmon"] = "off"
         res["window_mode_check"] = {"ok": True, "note": "not checked: PresentMon was off"}
@@ -891,6 +894,9 @@ def run_launch(name, args, sc, run_dir, idx):
         pm_out = finish_capture(args, pm)
         if name == "lazer":
             restore_ini(os.path.join(args.lazer_dir, "framework.ini"), os.path.join(run_dir, "lazer-framework.ini.bak"))
+    # Check after restore_ini so an invalid trace cannot leave the portable settings changed.
+    if loss := pm_client.capture_loss(pm_out):
+        raise Skip(f"PresentMon lost frame data: {loss}")
     if args._pm.mode == "off":
         res["presentmon"] = "off"
     elif os.path.isfile(csv_path):

@@ -12,10 +12,23 @@ use winit::event_loop::ControlFlow;
 /// CPU 65.3 % vs 55.5 % of one core.)
 const SPIN: Duration = Duration::from_micros(300);
 
+fn spin_override() -> Option<Duration> {
+    static OVERRIDE: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        std::env::var("OSU_RS_SPIN_US")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|us| Duration::from_micros(us.min(1000)))
+    })
+}
+
 fn spin_margin(cap: f64) -> Duration {
-    // macOS delivers key events through the event loop. At a 1 ms budget
-    // let it handle events during the final 300 us as well.
-    if cfg!(target_os = "macos") && cap >= 1000.0 { Duration::ZERO } else { SPIN }
+    if let Some(d) = spin_override() {
+        return d;
+    }
+    // At >= 1000 fps, waiting in the event loop with timeBeginPeriod(1) + HIGH_PRIORITY_CLASS
+    // (Windows) or a strict dispatch timer (macOS) cuts ~9% CPU while improving p99/p99.9.
+    if (cfg!(target_os = "macos") || cfg!(windows)) && cap >= 1000.0 { Duration::ZERO } else { SPIN }
 }
 
 /// On macOS winit uses a CFRunLoopTimer. Its wakeups can land several frames
@@ -62,12 +75,12 @@ impl App {
     /// due, spins up to 0.3 ms (taking in input the whole time) and then asks for the redraw. Occluded,
     /// nothing is drawn: a slow tick keeps the update running (judging by audio time) and the redraw is ready
     /// at once when the window is uncovered again.
-    pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+    /// Returns `true` when the loop is going back to sleep (`WaitUntil` or occluded) without requesting a redraw.
+    pub(crate) fn about_to_wait(&mut self, el: &ActiveEventLoop) -> bool {
         self.drain_input();
-        if crate::pacing::occluded_wait(el, &self.window, &mut self.occluded_tick, self.occluded) {
-            return;
+        if self.window.is_none() || crate::pacing::occluded_wait(el, &self.window, &mut self.occluded_tick, self.occluded) {
+            return true;
         }
-        let Some(w) = self.window.clone() else { return };
         if let Some(cap) = self.args.active_cap() {
             let now = Instant::now();
             let spin = spin_margin(cap);
@@ -77,23 +90,28 @@ impl App {
                     wake_at(self.next_frame);
                 }
                 el.set_control_flow(ControlFlow::WaitUntil(self.next_frame - spin));
-                return;
+                return true;
             }
             while Instant::now() < self.next_frame {
-                self.drain_input();
+                // The event loop cannot change modes here. Check only the producer's
+                // queue until an event arrives, avoiding an atomic swap on every spin.
+                if self.raw.as_ref().is_some_and(|raw| !raw.is_empty()) {
+                    self.drain_input();
+                }
                 std::hint::spin_loop();
             }
         }
         el.set_control_flow(ControlFlow::Poll);
-        w.request_redraw();
+        if let Some(w) = &self.window { w.request_redraw(); }
+        false
     }
 
 }
 
 #[test]
-fn high_cap_waits_in_the_macos_event_loop() {
+fn spin_margin_tracks_platform_and_cap() {
     assert_eq!(spin_margin(480.0), SPIN);
-    let margin = if cfg!(target_os = "macos") { Duration::ZERO } else { SPIN };
+    let margin = if cfg!(target_os = "macos") || cfg!(windows) { Duration::ZERO } else { SPIN };
     assert_eq!(spin_margin(1000.0), margin);
     assert_eq!(spin_margin(2000.0), margin);
 }

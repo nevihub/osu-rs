@@ -49,7 +49,7 @@ pub fn register_stable(files: std::collections::HashMap<(String, i64), PathBuf>)
 
 /// The replay file of a saved score, when one was kept: osu-rs's own, or the one lazer or stable holds for the score.
 pub fn path_of(rec: &ScoreRecord) -> Option<PathBuf> {
-    if let Some(p) = path_for(&rec.md5, rec.date_ms).filter(|p| p.is_file()) {
+    if let Some(p) = path_for(&rec.md5, rec.date_ms).filter(|p| pending(p) || p.is_file()) {
         return Some(p);
     }
     let key = (rec.md5.clone(), rec.date_ms);
@@ -91,6 +91,10 @@ pub fn osr_of(rec: &ScoreRecord, frames: &[ReplayFrame], format_version: i32) ->
 /// Writes the replay of a saved score. A file that exists is left alone (the name holds the play's own date).
 pub fn save(rec: &ScoreRecord, frames: &[ReplayFrame], format_version: i32) -> Result<PathBuf, String> {
     let path = path_for(&rec.md5, rec.date_ms).ok_or("no replay folder in this build")?;
+    write_file(path, rec, frames, format_version)
+}
+
+fn write_file(path: PathBuf, rec: &ScoreRecord, frames: &[ReplayFrame], format_version: i32) -> Result<PathBuf, String> {
     if path.is_file() {
         return Ok(path);
     }
@@ -105,7 +109,82 @@ pub fn save(rec: &ScoreRecord, frames: &[ReplayFrame], format_version: i32) -> R
     Ok(path)
 }
 
+// Publish a pending path immediately so Results can offer Watch Replay. Only an
+// explicit read of that file (or process shutdown) waits for the atomic rename.
+use std::sync::{Condvar, LazyLock, Mutex, mpsc};
+
+struct Save {
+    path: PathBuf,
+    record: ScoreRecord,
+    frames: Vec<ReplayFrame>,
+    version: i32,
+}
+
+static PENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static FINISHED: Condvar = Condvar::new();
+static WRITER: LazyLock<Option<mpsc::SyncSender<Save>>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::sync_channel::<Save>(4);
+    match std::thread::Builder::new().name("replay-writer".into()).spawn(move || {
+        for job in rx {
+            job.finish();
+        }
+    }) {
+        Ok(_) => Some(tx),
+        Err(e) => {
+            crate::diag_warn!("osu-app: cannot start replay writer, saving inline: {e}");
+            None
+        }
+    }
+});
+
+fn pending(path: &std::path::Path) -> bool {
+    PENDING.lock().unwrap().iter().any(|p| p == path)
+}
+
+impl Save {
+    fn submit(self) {
+        let mut paths = PENDING.lock().unwrap();
+        if paths.contains(&self.path) {
+            return;
+        }
+        paths.push(self.path.clone());
+        drop(paths);
+        // Bound queued memory on a stalled disk. Never discard a score's replay.
+        if let Some(tx) = &*WRITER {
+            if let Err(e) = tx.send(self) {
+                e.0.finish();
+            }
+        } else {
+            self.finish();
+        }
+    }
+
+    fn finish(self) {
+        match write_file(self.path.clone(), &self.record, &self.frames, self.version) {
+            Ok(p) => crate::say!("replay saved: {} ({} frames)", p.display(), self.frames.len()),
+            Err(e) => crate::diag_warn!("osu-app: {e}"),
+        }
+        PENDING.lock().unwrap().retain(|p| *p != self.path);
+        FINISHED.notify_all();
+    }
+}
+
+pub(crate) fn save_background(record: &ScoreRecord, frames: Vec<ReplayFrame>, version: i32) {
+    if let Some(path) = path_for(&record.md5, record.date_ms) {
+        Save { path, record: record.clone(), frames, version }.submit();
+    }
+}
+
+pub fn flush_saves() {
+    drop(FINISHED.wait_while(PENDING.lock().unwrap(), |paths| !paths.is_empty()).unwrap());
+}
+
+pub(crate) fn wait_for(path: &std::path::Path) {
+    drop(FINISHED.wait_while(PENDING.lock().unwrap(), |paths| paths.iter().any(|p| p == path)).unwrap());
+}
+
 pub fn read(path: &std::path::Path) -> Result<Osr, String> {
+    wait_for(path);
     osu_practice::replay_setup::read(path)
 }
 
@@ -148,6 +227,22 @@ pub fn hit_events_of(osr: &Osr, osu_bytes: &[u8]) -> Result<Vec<osu_judge::HitEv
 mod tests {
     use super::*;
     use osu_replay::ApiMod;
+
+    #[test]
+    fn pending_save_is_readable_on_immediate_watch_and_drained_on_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("watch.osr");
+        let rec = record();
+        let frames = vec![ReplayFrame { time: 1234.0, x: 100.0, y: 200.0, left: true, right: false }];
+        Save { path: path.clone(), record: rec.clone(), frames: frames.clone(), version: 14 }.submit();
+        assert!(pending(&path) || path.is_file());
+        assert_eq!(read(&path).unwrap().frames, frames);
+        let second = dir.path().join("quit.osr");
+        Save { path: second.clone(), record: rec, frames, version: 14 }.submit();
+        flush_saves();
+        assert!(second.is_file() && !pending(&second));
+        assert!(!second.with_extension("osr.tmp").exists());
+    }
 
     fn record() -> ScoreRecord {
         ScoreRecord {

@@ -1,3 +1,4 @@
+mod all_judged;
 mod golden_judge;
 mod replay_passes;
 mod rules;

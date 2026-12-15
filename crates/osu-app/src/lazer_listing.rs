@@ -6,8 +6,10 @@
 //! it first while it is open (`route`). A downloaded set is unpacked into the songs folder and the library is opened again in the background
 //! (`loader::reopen_in_background`), so the song list shows it without a restart.
 //!
-//! shortcut: "go to the beatmap" (the check button of a downloaded card) closes the listing instead of opening song select on the set;
-//! upgrade when the screens can take a "present this set" request.
+//! The check button of a downloaded card (`ListingEvent::Present`) closes the listing and queues the set's
+//! online id for the window owner ([`take_present`]), which opens song select on the set; while the library
+//! reopen the import started is still running, the menu keeps the request pending and applies it when the
+//! reopened library is swapped in.
 
 use crate::listing_net::{DownloadState, Net, Reply};
 use crate::settings;
@@ -57,6 +59,9 @@ pub struct LazerListing {
     covers_shown: usize,
     /// a set was imported since the last [`take_imported`](Self::take_imported)
     imported: bool,
+    /// the online id of the set the check button of a downloaded card asked to open since the last
+    /// [`take_present`](Self::take_present)
+    present: Option<u64>,
 }
 
 /// `yyyy-MM-dd` of an osu!web timestamp.
@@ -121,6 +126,7 @@ impl LazerListing {
             covers_asked: HashSet::new(),
             covers_shown: 0,
             imported: false,
+            present: None,
         }
     }
 
@@ -159,6 +165,11 @@ impl LazerListing {
     /// A set was imported since the last call: the library has to be opened again.
     pub fn take_imported(&mut self) -> bool {
         std::mem::take(&mut self.imported)
+    }
+
+    /// The online id `ListingEvent::Present` last asked to open in song select since the last call.
+    pub fn take_present(&mut self) -> Option<u64> {
+        self.present.take()
     }
 
     pub fn play_samples(&mut self, engine: &osu_audio::AudioEngine) {
@@ -299,7 +310,10 @@ impl LazerListing {
                     self.ask(false);
                 }
                 ListingEvent::Download(id) => self.start_download(id),
-                ListingEvent::Present(_) => self.close(),
+                ListingEvent::Present(id) => {
+                    self.present = Some(id);
+                    self.close();
+                }
             }
         }
     }
@@ -474,6 +488,11 @@ pub fn take_imported() -> bool {
     crate::hub::with(|h| h.lazer_listing.as_mut().is_some_and(LazerListing::take_imported))
 }
 
+/// The online id the check button of a downloaded card last asked to open in song select, if any.
+pub fn take_present() -> Option<u64> {
+    crate::hub::with(|h| h.lazer_listing.as_mut().and_then(LazerListing::take_present))
+}
+
 /// The library's sets changed: the cards of sets it has now say so.
 pub fn set_known(ids: HashSet<u64>) {
     crate::hub::with(|h| {
@@ -609,6 +628,29 @@ mod tests {
         assert!(fake.calls.load(Ordering::SeqCst) >= 1);
         let c = card_of(&l.sets[&11], false);
         assert_eq!((c.title.as_str(), c.date.as_str(), c.play_count), ("One", "2026-01-02", 5));
+    }
+
+    /// The check button of a card that is in the library: the listing closes and the set's online id is
+    /// queued for the window owner (the menu's "go to the beatmap"), taken once.
+    #[test]
+    fn clicking_the_check_of_a_downloaded_card_queues_its_present() {
+        let Some((mut l, _fake, _dir)) = listing(true) else { return };
+        l.overlay.show(&mut l.tree);
+        pump(&mut l, 800);
+        assert_eq!(l.overlay.card_ids(), vec![11, 12]);
+        l.set_known(HashSet::from([11]));
+        // over the first card's button (its column is the card's right edge), let it fade in, then click
+        let n = l.overlay.card_node(11).expect("card 11");
+        let on_button = l.tree.to_screen_space(n, v2(345.0 - 13.0, 40.0));
+        l.mouse_move([on_button.x, on_button.y]);
+        pump(&mut l, 600);
+        l.mouse_button(osu_ui::MouseButton::Left, true);
+        pump(&mut l, 150);
+        l.mouse_button(osu_ui::MouseButton::Left, false);
+        pump(&mut l, 300);
+        assert_eq!(l.take_present(), Some(11));
+        assert_eq!(l.take_present(), None, "taken once");
+        assert!(!l.is_open(), "the listing closed");
     }
 
     /// Setting off: the overlay can be built, shown and clicked, and not one request leaves the process.

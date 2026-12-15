@@ -2,9 +2,9 @@
 //! (osu-rs tools, no lazer oracle): the seek landing mid-slider, a seek jumping over a pending slider
 //! tail, and a restart pressed mid-slider with the slide loop running. Every case drives the real
 //! `PlayMode` with a sound plan through a real `Feeder`, the same order `App::seek_to`/`App::restart`
-//! use (judge seek/reset, then `feeder.reset()` + `hold_through`, then the sounds are taken), so a
-//! button held through the jump is held, not pressed. No audio device: sounds are the `TimedSound`
-//! queue `PlayMode` hands out.
+//! use (judge seek_holding/reset with the held buttons, then `feeder.reset()` + `hold_through`,
+//! then the sounds are taken), so a button held through the jump is held, not pressed. No audio device:
+//! sounds are the `TimedSound` queue `PlayMode` hands out.
 //!
 //! The map, by hand (beat 500 ms, OD 5, SliderMultiplier 1.4): velocity is 100 * 1.4 / 500 = 0.28 px/ms,
 //! so the 280 px slider starting at 2000 lasts 280 / 0.28 = 1000 ms and ends at 3000. Its tick distance
@@ -134,18 +134,19 @@ impl Harness {
         }
     }
 
-    /// `App::seek_to`'s judge order: seek, feeder reset + hold-through, then take the sounds it stopped.
+    /// `App::seek_to`'s judge order: seek with the held buttons baselined, feeder reset,
+    /// then take the sounds it stopped.
     fn seek(&mut self, t: f64) {
-        self.play.seek(t);
+        self.play.seek_holding(t, self.input.z || self.input.mouse_left, self.input.x || self.input.mouse_right);
         self.feeder.reset();
-        self.feeder.hold_through(&self.input);
         self.next = t + 4.0;
         let mut out = Vec::new();
         self.play.take_sounds(&mut out);
         self.sounds.extend(out);
     }
 
-    /// `App::restart`'s judge order: reset, feeder reset + hold-through, then take the sounds it stopped.
+    /// `App::restart`'s judge order: reset, feeder reset + hold-through,
+    /// then take the sounds it stopped.
     fn restart(&mut self) {
         self.play.reset();
         self.feeder.reset();
@@ -334,4 +335,59 @@ fn restart_mid_slider_stops_the_loop_and_replays_the_attempt() {
     assert_eq!((sm.great, sm.ok, sm.meh, sm.miss), (2, 0, 0, 1));
     assert_eq!((sm.tick_hit, sm.tick_miss, sm.tail_hit, sm.tail_miss), (1, 0, 1, 0));
     assert_eq!(sm.max_combo, 4, "head, tick, tail, next circle");
+}
+
+/// Seek to just before the slider while Z is held (the loop-jump case): the held key must not press the
+/// head (it times out missed), yet it counts as held, so the slider tracks and the follow circle turns
+/// on at the slider's start, exactly as it would have without the seek. The circle before the seek point
+/// stays skipped.
+#[test]
+fn a_key_held_through_a_seek_tracks_the_slider_without_pressing_its_head() {
+    let (map, plan) = fixture();
+    let mut h = Harness::new(map, plan);
+    h.input.z = true;
+    h.seek(1900.0);
+    assert!(h.play.judge().is_skipped(0) && !h.play.judge().is_skipped(1), "the earlier circle stays skipped, the slider is fresh");
+    h.run_to(2200.0, |_| true);
+    assert_eq!(h.play.judge().slider_nested_result(1, 0).unwrap().0, HitResult::Miss, "held through the seek: no press on the head");
+    let follow = h.play.follow_events(1).unwrap();
+    assert!(matches!(follow.first(), Some(FollowEvent::Press(t)) if *t >= 2000.0 && *t <= 2012.0), "the follow circle turns on at the slider start: {follow:?}");
+    assert!(!shots(&h.sounds).contains(&(1, 2000.0)), "no head sound: {:?}", shots(&h.sounds));
+}
+
+/// Seek to before a spinner while Z is held: spinning needs the button held, not a press, so the held
+/// key spins from the spinner's start without ever pressing anything.
+#[test]
+fn a_key_held_through_a_seek_spins_a_spinner() {
+    const SPINNER: &[u8] = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n256,192,2000,8,0,5000\n";
+    let map = Arc::new(load_playable(SPINNER, &Mods::none()).unwrap());
+    let mut play = PlayMode::new(map);
+    let mut feeder = Feeder::new();
+    let mut input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, z: true, ..Default::default() };
+    play.seek_holding(1500.0, true, false);
+    feeder.reset();
+    feeder.frame(&mut play, &input, 2000.0);
+    assert!(play.judge().spinner_view(0).unwrap().spinning, "held through the seek: the spinner spins");
+    feeder.frame(&mut play, &input, 2500.0);
+    assert!(play.judge().spinner_view(0).unwrap().spinning);
+    input.z = false;
+    feeder.frame(&mut play, &input, 2600.0);
+    assert!(!play.judge().spinner_view(0).unwrap().spinning, "released: no longer spinning");
+}
+
+/// The AR/CS rebuild path (`practice::fresh_play` with the held buttons): the same held-through behavior
+/// as a seek - no press on the head, tracking on - and the object before the rebuild point stays skipped.
+#[test]
+fn a_rebuilt_play_keeps_a_held_button_held_not_pressed() {
+    let (map, _) = fixture();
+    let mut play = osu_app::practice::fresh_play(map, None, 1900.0, 1.0, (false, Default::default()), None, Some((true, false)));
+    let mut feeder = Feeder::new();
+    let mut input = InputFrame { cursor: [100.0, 200.0], mouse_seen: true, z: true, ..Default::default() };
+    for t in [1904.0, 2000.0, 2050.0] {
+        input.cursor = cursor_at(t);
+        feeder.frame(&mut play, &input, t);
+    }
+    assert!(play.judge().is_skipped(0), "the object before the rebuild point stays skipped");
+    assert_eq!(play.judge().slider_nested_result(1, 0), None, "no press on the head while held");
+    assert_eq!(play.judge().slider_tracking(1), Some(true), "held: the slider tracks");
 }

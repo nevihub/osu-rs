@@ -239,46 +239,283 @@ struct SelectionDetails {
     max_combo: Option<u32>,
 }
 
+/// One computed selection revision, keyed in [`SelectionCache`] by the path it was read from and the
+/// stamp of that read: a later selection of the same path at the same stamp is served from here only
+/// after its bytes hash to the same md5 again (see `SelectionInner::load`), so an edit that keeps the
+/// file's size and time still misses.
+struct CachedSelection {
+    md5: String,
+    stamp: MapFileStamp,
+    details: SelectionDetails,
+}
+
+/// Completed selection computations, by path. Bounded like the cache it replaces: at the cap the whole
+/// cache is dropped (a miss then recomputes on the worker).
 #[derive(Default)]
-struct SelectionCache(HashMap<(String, MapFileStamp), SelectionDetails>);
+struct SelectionCache {
+    by_path: HashMap<PathBuf, CachedSelection>,
+}
 
 impl SelectionCache {
+    fn get(&self, path: &Path, stamp: MapFileStamp) -> Option<&CachedSelection> {
+        self.by_path.get(path).filter(|c| c.stamp == stamp)
+    }
+
+    fn insert(&mut self, path: &Path, md5: String, stamp: MapFileStamp, details: SelectionDetails) {
+        if self.by_path.len() >= 128 && !self.by_path.contains_key(path) {
+            self.by_path.clear();
+        }
+        self.by_path.insert(path.to_path_buf(), CachedSelection { md5, stamp, details });
+    }
+
+    /// The selection details of `path`, computing them on the spot (the worker's `compute_selection`,
+    /// then cached) or taking the cached revision after re-hashing the file at its stamp. Only the
+    /// no-worker fallback and tests call this: the window thread never parses or simulates a map.
     fn read(&mut self, path: &Path) -> Option<(String, SelectionDetails)> {
         let stamp = MapFileStamp::read(path)?;
-        let bytes = std::fs::read(path).ok()?;
-        if MapFileStamp::read(path) != Some(stamp) {
+        if let Some(c) = self.get(path, stamp)
+            && md5_at_stamp(path, stamp).as_deref() == Some(c.md5.as_str())
+        {
+            return Some((c.md5.clone(), c.details.clone()));
+        }
+        let (md5, stamp, details) = compute_selection(path)?;
+        self.insert(path, md5.clone(), stamp, details.clone());
+        Some((md5, details))
+    }
+}
+
+/// The bytes of `path` and the stamp they were read at, unless the file changed during the read.
+fn read_stable(path: &Path) -> Option<(MapFileStamp, Vec<u8>)> {
+    let stamp = MapFileStamp::read(path)?;
+    let bytes = std::fs::read(path).ok()?;
+    (MapFileStamp::read(path) == Some(stamp)).then_some((stamp, bytes))
+}
+
+/// The md5 of `path`'s bytes, unless the file changed during the read or since `stamp`.
+fn md5_at_stamp(path: &Path, stamp: MapFileStamp) -> Option<String> {
+    let (at, bytes) = read_stable(path)?;
+    (at == stamp).then(|| osu_core::golden::md5_hex(&bytes))
+}
+
+/// The heavy half of a selection: parse the map (`load_playable`, or the header alone when it does not
+/// parse), count its objects, simulate it for the maximum combo and read its timing points. Runs on
+/// the selection worker; the window thread only ever hashes the file to validate a cached revision.
+fn compute_selection(path: &Path) -> Option<(String, MapFileStamp, SelectionDetails)> {
+    let (stamp, bytes) = read_stable(path)?;
+    let md5 = osu_core::golden::md5_hex(&bytes);
+    let (numbers, max_combo) = match osu_core::load_playable(&bytes, &osu_core::Mods::default()) {
+        Ok(map) => {
+            use osu_core::HitObjectKind;
+            let d = map.original_difficulty;
+            let mut numbers = MapNumbers { approach_rate: d.ar, circle_size: d.cs, overall_difficulty: d.od, drain_rate: d.hp, circles: 0, sliders: 0, spinners: 0 };
+            for obj in &map.objects {
+                match obj.kind {
+                    HitObjectKind::Circle => numbers.circles += 1,
+                    HitObjectKind::Slider(_) => numbers.sliders += 1,
+                    HitObjectKind::Spinner(_) => numbers.spinners += 1,
+                }
+            }
+            (numbers, Some(osu_judge::ScoreSetup::simulate(&map).maximum_combo))
+        }
+        Err(_) => {
+            let h = osu_menu::parse_header(&bytes, true);
+            (MapNumbers { approach_rate: h.ar, circle_size: h.cs, overall_difficulty: h.od, drain_rate: h.hp, circles: h.circles, sliders: h.sliders, spinners: h.spinners }, None)
+        }
+    };
+    Some((md5, stamp, SelectionDetails { numbers, timing: parse_timing(&bytes), max_combo }))
+}
+
+/// One selection computation wanted by the window thread.
+struct SelectionJob {
+    generation: u64,
+    path: PathBuf,
+}
+
+struct SelectionDone {
+    generation: u64,
+    path: PathBuf,
+    result: Option<(String, MapFileStamp, SelectionDetails)>,
+}
+
+/// The selection request in flight, if any.
+struct SelectionPending {
+    generation: u64,
+    sel: (u32, u16),
+    path: PathBuf,
+    stamp: MapFileStamp,
+}
+
+/// The window-thread half of the selection loader: the cache, the request in flight and the channel
+/// to the worker that parses and simulates maps (the `Background` pattern: one worker, its queue
+/// drained to the newest job, a shared generation so work superseded while queued or running is
+/// never applied). Shared with the host's `load_map` closure, which resolves the path through the
+/// library held here (swapped with the screen's library in `replace_library_prepared`).
+struct SelectionInner {
+    cache: SelectionCache,
+    pending: Option<SelectionPending>,
+    generation: u64,
+    latest: Arc<AtomicU64>,
+    lib: Arc<Library>,
+    map: Rc<RefCell<MapRead>>,
+    tx: Sender<SelectionJob>,
+    done_rx: Receiver<SelectionDone>,
+    /// an applied revision whose wedge has not been refreshed with it yet (the next `pump_selection`)
+    wedge_refresh: Option<(u32, u16)>,
+    /// false only when the worker thread could not be spawned: `load` then computes on the spot
+    worker_alive: bool,
+}
+
+impl SelectionInner {
+    fn new(lib: Arc<Library>, map: Rc<RefCell<MapRead>>) -> Rc<RefCell<SelectionInner>> {
+        let (tx, jobs) = channel::<SelectionJob>();
+        let (done_tx, done_rx) = channel::<SelectionDone>();
+        let latest = Arc::new(AtomicU64::new(0));
+        let worker = {
+            let latest = Arc::clone(&latest);
+            std::thread::Builder::new()
+                .name("osu-rs song select map".into())
+                .spawn(move || {
+                    while let Ok(mut job) = jobs.recv() {
+                        // rapid selection changes coalesce to the newest request
+                        while let Ok(newer) = jobs.try_recv() {
+                            job = newer;
+                        }
+                        if latest.load(Ordering::Acquire) != job.generation {
+                            continue;
+                        }
+                        let result = compute_selection(&job.path);
+                        if done_tx.send(SelectionDone { generation: job.generation, path: job.path, result }).is_err() {
+                            return;
+                        }
+                    }
+                })
+        };
+        Rc::new(RefCell::new(SelectionInner { cache: SelectionCache::default(), pending: None, generation: 0, latest, lib, map, tx, done_rx, wedge_refresh: None, worker_alive: worker.is_ok() }))
+    }
+
+    /// A new generation: work asked for under the old one is stale whenever it finishes.
+    fn invalidate(&mut self) {
+        self.generation += 1;
+        self.latest.store(self.generation, Ordering::Release);
+        self.pending = None;
+        self.wedge_refresh = None;
+    }
+
+    fn set_library(&mut self, lib: Arc<Library>) {
+        self.lib = lib;
+        self.invalidate();
+    }
+
+    fn schedule(&mut self, sel: (u32, u16), path: &Path, stamp: MapFileStamp) {
+        self.generation += 1;
+        self.latest.store(self.generation, Ordering::Release);
+        self.pending = Some(SelectionPending { generation: self.generation, sel, path: path.to_path_buf(), stamp });
+        let _ = self.tx.send(SelectionJob { generation: self.generation, path: path.to_path_buf() });
+    }
+
+    /// Takes finished computations off the channel: every one is cached under its path and revision
+    /// (a superseded selection may be revisited), but only the request still in flight is applied to
+    /// the map the wedge, beat and scores read, and only if the file still hashes to the revision
+    /// the worker read (an edit in between asks for the new revision). Returns the applied selection.
+    fn drain(&mut self) -> Option<(u32, u16)> {
+        let mut applied = None;
+        while let Ok(done) = self.done_rx.try_recv() {
+            if let Some((md5, stamp, details)) = &done.result {
+                self.cache.insert(&done.path, md5.clone(), *stamp, details.clone());
+            }
+            let Some(pending) = self.pending.as_ref() else { continue };
+            if pending.generation != done.generation || pending.path != done.path {
+                continue;
+            }
+            let (sel, path, stamp) = (pending.sel, pending.path.clone(), pending.stamp);
+            self.pending = None;
+            let Some((md5, at, details)) = done.result else { continue };
+            if self.map.borrow().of != Some(sel) {
+                continue;
+            }
+            let changed = at != stamp || md5_at_stamp(&path, stamp).as_deref() != Some(md5.as_str());
+            if changed && let Some(now) = MapFileStamp::read(&path) {
+                self.schedule(sel, &path, now);
+                continue;
+            }
+            if changed {
+                continue;
+            }
+            {
+                let mut m = self.map.borrow_mut();
+                m.timing = details.timing;
+                m.numbers = Some(details.numbers);
+                m.max_combo = details.max_combo;
+                m.md5 = Some(md5.into());
+            }
+            self.wedge_refresh = Some(sel);
+            applied = Some(sel);
+        }
+        applied
+    }
+
+    /// `screen.load_map`: the file of difficulty `(s, d)` gives the wedge its numbers. A cached
+    /// revision whose bytes still hash to its md5 is applied at once (the selection revisits, the
+    /// stars refresh and a reread of an unchanged file pay only a stat, a read and a hash, never a
+    /// parse); anything else is asked of the worker and `None` is returned, so the wedge shows the
+    /// library's numbers until `drain` applies the answer and `pump_selection` refreshes it.
+    fn load(&mut self, s: u32, d: u16) -> Option<MapNumbers> {
+        let sel = (s, d);
+        // The worker result was revalidated immediately before this wedge refresh.
+        if self.wedge_refresh.take() == Some(sel) && self.map.borrow().of == Some(sel) {
+            return self.map.borrow().numbers;
+        }
+        {
+            let mut m = self.map.borrow_mut();
+            m.of = Some(sel);
+            m.timing.clear();
+            m.numbers = None;
+            m.max_combo = None;
+            m.md5 = None;
+        }
+        self.wedge_refresh = None;
+        let r = DifficultyRef { set: SetId(s as usize), index: d as usize };
+        let Some(path) = self.lib.osu_path(r).ok() else {
+            self.invalidate();
+            return None;
+        };
+        let Some(stamp) = MapFileStamp::read(&path) else {
+            self.invalidate();
+            return None;
+        };
+        let hit = self.cache.get(&path, stamp).and_then(|c| (md5_at_stamp(&path, stamp).as_deref() == Some(c.md5.as_str())).then(|| (c.md5.clone(), c.details.clone())));
+        if let Some((md5, details)) = hit {
+            self.invalidate();
+            let mut m = self.map.borrow_mut();
+            m.timing = details.timing;
+            m.numbers = Some(details.numbers);
+            m.max_combo = details.max_combo;
+            m.md5 = Some(md5.into());
+            return m.numbers;
+        }
+        if self.pending.as_ref().is_some_and(|p| p.sel == sel && p.path == path && p.stamp == stamp) {
             return None;
         }
-        let md5 = osu_core::golden::md5_hex(&bytes);
-        let key = (md5.clone(), stamp);
-        if let Some(details) = self.0.get(&key) {
-            return Some((md5, details.clone()));
-        }
-        let (numbers, max_combo) = match osu_core::load_playable(&bytes, &osu_core::Mods::default()) {
-            Ok(map) => {
-                use osu_core::HitObjectKind;
-                let d = map.original_difficulty;
-                let mut numbers = MapNumbers { approach_rate: d.ar, circle_size: d.cs, overall_difficulty: d.od, drain_rate: d.hp, circles: 0, sliders: 0, spinners: 0 };
-                for obj in &map.objects {
-                    match obj.kind {
-                        HitObjectKind::Circle => numbers.circles += 1,
-                        HitObjectKind::Slider(_) => numbers.sliders += 1,
-                        HitObjectKind::Spinner(_) => numbers.spinners += 1,
-                    }
+        if !self.worker_alive {
+            // no worker could be spawned: the old synchronous read, cache included
+            match self.cache.read(&path) {
+                Some((md5, details)) => {
+                    self.invalidate();
+                    let mut m = self.map.borrow_mut();
+                    m.timing = details.timing;
+                    m.numbers = Some(details.numbers);
+                    m.max_combo = details.max_combo;
+                    m.md5 = Some(md5.into());
+                    return m.numbers;
                 }
-                (numbers, Some(osu_judge::ScoreSetup::simulate(&map).maximum_combo))
+                None => {
+                    self.invalidate();
+                    return None;
+                }
             }
-            Err(_) => {
-                let h = osu_menu::parse_header(&bytes, true);
-                (MapNumbers { approach_rate: h.ar, circle_size: h.cs, overall_difficulty: h.od, drain_rate: h.hp, circles: h.circles, sliders: h.sliders, spinners: h.spinners }, None)
-            }
-        };
-        let details = SelectionDetails { numbers, timing: parse_timing(&bytes), max_combo };
-        if self.0.len() >= 128 {
-            self.0.clear();
         }
-        self.0.insert(key, details.clone());
-        Some((md5, details))
+        self.schedule(sel, &path, stamp);
+        None
     }
 }
 
@@ -648,6 +885,11 @@ pub struct LazerSelect {
     menu_intro_welcome: bool,
     beat: BeatTracker,
     map: Rc<RefCell<MapRead>>,
+    /// the async selection loader behind `map` (its worker, cache and request in flight)
+    selection: Rc<RefCell<SelectionInner>>,
+    /// the last mods handed to the footer's Mods button, re-sent with fresh numbers when an async
+    /// selection revision lands (it was asked for while the numbers were still the fallback's)
+    footer_mods: Option<Vec<osu_lazer::mod_select::model::Mod>>,
     pub samples: SampleBank,
     assets: PathBuf,
     last_frame: Option<std::time::Instant>,
@@ -748,6 +990,8 @@ impl LazerSelect {
         };
         host.set_collections(&collections);
         let mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
+        let map = Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None, numbers: None, max_combo: None, md5: None }));
+        let selection = SelectionInner::new(Arc::clone(&lib), Rc::clone(&map));
         let mut s = LazerSelect {
             host,
             lib,
@@ -758,7 +1002,9 @@ impl LazerSelect {
             menu_bg: crate::menu_bg::MenuBackground::new(),
             menu_intro_welcome: false,
             beat: BeatTracker::default(),
-            map: Rc::new(RefCell::new(MapRead { timing: Vec::new(), of: None, numbers: None, max_combo: None, md5: None })),
+            map,
+            selection,
+            footer_mods: None,
             samples: SampleBank::new(Some(assets.clone())),
             assets,
             last_frame: None,
@@ -807,31 +1053,69 @@ impl LazerSelect {
         self.host.set_options_beatmap(beatmap);
     }
 
-    /// `screen.load_map`: the file of a difficulty gives the wedge its numbers, the beat its timing points.
+    /// `screen.load_map`: the file of a difficulty gives the wedge its numbers, the beat its timing
+    /// points. The closure only resolves and validates (a cache hit answers at once); a miss is
+    /// parsed and simulated on the selection worker, never on this thread (see `SelectionInner`).
+    /// Installed once: the loader resolves through the library the shared state holds, which
+    /// `replace_library_prepared` swaps (with its in-flight work) instead of reinstalling this.
     fn install_loader(&mut self) {
-        let lib = Arc::clone(&self.lib);
-        let map = Rc::clone(&self.map);
-        let mut cache = SelectionCache::default();
-        self.host.screen.load_map = Some(Box::new(move |s, d| {
-            let r = DifficultyRef { set: SetId(s as usize), index: d as usize };
-            let mut m = map.borrow_mut();
-            m.of = Some((s, d));
-            m.timing.clear();
-            m.numbers = None;
-            m.max_combo = None;
-            m.md5 = None;
-            let path = lib.osu_path(r).ok()?;
-            let (md5, details) = cache.read(&path)?;
-            m.timing = details.timing;
-            m.numbers = Some(details.numbers);
-            m.max_combo = details.max_combo;
-            m.md5 = Some(md5.into());
-            m.numbers
-        }));
+        let selection = Rc::clone(&self.selection);
+        self.host.screen.load_map = Some(Box::new(move |s, d| selection.borrow_mut().load(s, d)));
     }
 
-    /// Reads the selected difficulty's file again (through the stamp-keyed cache, so an unchanged file costs a stat and a read):
-    /// after a play, an imported `.osu` edited in place gives the ranking its new revision without a reselect.
+    /// Takes the worker's finished revisions in (see `SelectionInner::drain`): the in-flight
+    /// request's md5, numbers and timing land in the map the beat, the footer and the scores read.
+    fn drain_selection(&self) -> Option<(u32, u16)> {
+        self.selection.borrow_mut().drain()
+    }
+
+    /// `drain_selection`, then refreshes what the applied revision changed: the wedge (through
+    /// `set_global_beatmap`, now a cache hit) and the mods footer's numbers. The scores follow on
+    /// their own: `selection_score_details` reports the new md5, which is their refresh key. Called
+    /// every frame before the host ticks, so an arrival is shown the frame it lands.
+    pub(crate) fn pump_selection(&mut self) {
+        self.drain_selection();
+        let refresh = {
+            let inner = self.selection.borrow();
+            inner.wedge_refresh.filter(|sel| self.host.screen.selected == Some(*sel))
+        };
+        if let Some(sel) = refresh {
+            self.host.screen.set_global_beatmap(&mut self.host.tree, Some(sel));
+            self.selection.borrow_mut().wedge_refresh = None;
+            let map = self.mods_map();
+            self.host.set_mods_map(map);
+            if let Some(mods) = self.footer_mods.clone() {
+                self.host.set_footer_mods(&mods, map);
+            }
+        }
+    }
+
+    /// Waits until the selected difficulty's revision is applied (or its load has failed, or the
+    /// timeout runs out): for the callers that must show it now, the offscreen captures and tests,
+    /// whose stepped clocks do not wait for the worker on their own. The window never calls this.
+    pub(crate) fn wait_for_selection(&mut self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            self.pump_selection();
+            let ready = {
+                let m = self.map.borrow();
+                m.of.is_some() && m.of == self.host.screen.selected && m.numbers.is_some()
+            };
+            if ready {
+                return true;
+            }
+            let pending = self.selection.borrow().pending.is_some();
+            if !pending || std::time::Instant::now() >= deadline {
+                return ready;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Reads the selected difficulty's file again (through the path-and-stamp cache, so an unchanged
+    /// file costs a stat, a read and a hash): after a play, an imported `.osu` edited in place gives
+    /// the ranking its new revision without a reselect. A changed file is re-parsed on the worker and
+    /// lands in `map` (timing, md5 and maximum combo together) by its next drain.
     pub(crate) fn reread_selection(&mut self) {
         if let Some((s, d)) = self.host.screen.selected
             && let Some(load) = self.host.screen.load_map.as_mut()
@@ -840,8 +1124,11 @@ impl LazerSelect {
         }
     }
 
-    /// The revision loaded into the selection, updated together with its map details.
+    /// The revision loaded into the selection, updated together with its map details. Takes in a
+    /// finished worker revision first, so a caller polling for the scores' key sees it the frame it
+    /// lands (an uncached selection reports `(None, None)` until then: no stale map's scores).
     pub(crate) fn selection_score_details(&self, d: DifficultyRef) -> (Option<Rc<str>>, Option<u32>) {
+        self.drain_selection();
         let m = self.map.borrow();
         if m.of == Some((d.set.0 as u32, d.index as u16)) {
             return (m.md5.clone(), m.max_combo);
@@ -856,6 +1143,8 @@ impl LazerSelect {
     /// The numbers the mod select's footer shows for the selected difficulty (its star rating for the selected mods as the carousel shows
     /// it, and BPM from the library, AR, CS, OD and HP from its file).
     pub fn mods_map(&self) -> osu_lazer::mod_select::footer::MapInfo {
+        // a revision that landed since the last pump already counts here (the wedge follows next frame)
+        self.drain_selection();
         let mut info = osu_lazer::mod_select::footer::MapInfo { stars: 0.0, bpm: 0.0, cs: 5.0, ar: 5.0, od: 5.0, hp: 5.0 };
         if let Some((s, d)) = self.host.screen.selected {
             if let Some((_, diff)) = self.lib.difficulty(DifficultyRef { set: SetId(s as usize), index: d as usize }) {
@@ -878,7 +1167,9 @@ impl LazerSelect {
     pub fn mods_changed(&mut self, options: &osu_menu::PlayOptions) {
         // the footer's Mods button shows the selected mods (`FooterButtonMods.Current`)
         let footer_map = self.mods_map();
-        self.host.set_footer_mods(&crate::lazer_mods::mods_from_options(options), footer_map);
+        let footer_mods = crate::lazer_mods::mods_from_options(options);
+        self.host.set_footer_mods(&footer_mods, footer_map);
+        self.footer_mods = Some(footer_mods);
         self.mods_now = pp_mods(options);
         self.stars_seen = None;
         self.tick_stars();
@@ -1010,10 +1301,12 @@ impl LazerSelect {
         });
         self.lib = Arc::clone(&lib);
         self.map.borrow_mut().of = None;
+        // the loader resolves through this library from now on; its in-flight work for the old one is
+        // stale (the cache is not: entries are keyed by path, stamp and md5, revalidated on use)
+        self.selection.borrow_mut().set_library(Arc::clone(&lib));
         self.mod_stars = osu_library::ModStarCache::start(Arc::clone(&lib));
         self.stars_shown.clear();
         self.stars_seen = None;
-        self.install_loader();
         let sets = match prepared.and_then(|p| p.for_library(&lib)) {
             Some(p) => p.sets,
             None => sets_of(&lib),
@@ -1128,6 +1421,9 @@ impl LazerSelect {
         self.host.menu_cursor_size = crate::settings::menu_cursor_size();
         self.host.cursor_rotation = crate::settings::cursor_rotation();
         self.bg.pump_host(host, dt);
+        // a finished selection revision refreshes the wedge and the footer numbers before the host
+        // ticks (its md5 reaches the scores through `selection_score_details` in the same menu frame)
+        self.pump_selection();
         let events = self.host.frame(now);
         // `PanelSetBackground`'s loads: hand finished panel pictures to the panels (the frame thread never decodes)
         self.panel_pics.pump(&mut self.host.tree, &mut self.host.screen.view, &self.lib);
@@ -1276,6 +1572,8 @@ impl LazerSelect {
         self.menu_bg.pump(host, &self.lib, &self.assets, &inputs, dt);
         self.follow_settings();
         self.bg.pump_host(host, dt);
+        // take in a landed revision now (the wedge refresh waits for the next song-select frame)
+        self.drain_selection();
     }
 
     /// Requests the next main menu background (`MainMenu.OnResuming` -> `BackgroundScreenDefault.Next`).
@@ -1298,6 +1596,7 @@ impl LazerSelect {
     pub fn pump_picture(&mut self, host: &mut Renderer) {
         let (_, dt) = self.lap();
         self.bg.pump_host(host, dt);
+        self.drain_selection();
     }
 
     pub fn draw_content(&mut self, scene: &mut Scene, w: f32, h: f32) {
@@ -1434,6 +1733,8 @@ pub(crate) mod tests {
         assert_eq!(lib.difficulty(d).unwrap().1.md5.as_deref(), Some(original_md5.as_str()));
         let mut select = LazerSelect::new(lib, FontStore::new(100.0), songs.path().to_owned(), [1280.0, 720.0]);
         select.select(0, 0);
+        // the first parse runs on the worker; the window thread never waits for it inline
+        assert!(select.wait_for_selection(std::time::Duration::from_secs(10)), "the worker's revision lands");
         let (md5, combo) = select.selection_score_details(d);
         assert_eq!(md5.as_deref(), Some(original_md5.as_str()));
         let combo = combo.unwrap();
@@ -1444,7 +1745,81 @@ pub(crate) mod tests {
         select.host.screen.apply_star_ratings(&[(0, 0, 7.0)]);
         select.host.screen.update(&mut select.host.tree, 1000.0, false);
         assert_eq!(select.host.screen.selected, Some((0, 0)));
+        // that refresh asked the worker for the edited file; its md5, timing and combo land together
+        assert!(select.wait_for_selection(std::time::Duration::from_secs(10)), "the edited revision lands");
         assert_eq!(select.selection_score_details(d), (Some(osu_core::golden::md5_hex(&bytes).into()), Some(combo + 1)));
+    }
+
+    /// Rapid selection changes coalesce on the worker and only the latest revision is ever applied:
+    /// the stale map's md5, combo, numbers and timing never overwrite the selection the player is on.
+    /// Revisiting a difficulty whose revision was computed answers on the spot, from the cache.
+    #[test]
+    fn rapid_selection_changes_apply_only_the_latest_and_a_revisit_is_immediate() {
+        use super::*;
+        let songs = tempfile::tempdir().unwrap();
+        let set = songs.path().join("fixture");
+        std::fs::create_dir(&set).unwrap();
+        let a_bytes = include_bytes!("../../../reference/maps/linear.osu").to_vec();
+        let mut b_bytes = a_bytes.clone();
+        b_bytes.extend_from_slice(b"\n256,192,120000,1,0,0:0:0:0:\n");
+        std::fs::write(set.join("map_a.osu"), &a_bytes).unwrap();
+        std::fs::write(set.join("map_b.osu"), &b_bytes).unwrap();
+        let lib = Arc::new(Library::open_with_cache(None, songs.path(), None).unwrap());
+        let (a_md5, b_md5) = (osu_core::golden::md5_hex(&a_bytes), osu_core::golden::md5_hex(&b_bytes));
+        let (a_sel, b_sel) = (find_md5(&lib, &a_md5).expect("map a"), find_md5(&lib, &b_md5).expect("map b"));
+        let ref_of = |sel: (u32, u16)| DifficultyRef { set: SetId(sel.0 as usize), index: sel.1 as usize };
+        let combo_of = |bytes: &[u8]| osu_judge::ScoreSetup::simulate(&osu_core::load_playable(bytes, &osu_core::Mods::default()).unwrap()).maximum_combo;
+        let mut select = LazerSelect::new(lib.clone(), FontStore::new(100.0), songs.path().to_owned(), [1280.0, 720.0]);
+
+        // two selections back to back, with no frame between: only the second may land
+        select.select(a_sel.0, a_sel.1);
+        select.select(b_sel.0, b_sel.1);
+        assert!(select.wait_for_selection(std::time::Duration::from_secs(10)), "the latest revision lands");
+        assert_eq!(select.selection_score_details(ref_of(b_sel)), (Some(b_md5.clone().into()), Some(combo_of(&b_bytes))), "map b, not its stale neighbour");
+        assert_eq!(select.map.borrow().numbers, compute_selection(&lib.osu_path(ref_of(b_sel)).unwrap()).map(|(_, _, d)| d.numbers), "map b's numbers and counts");
+
+        select.select(a_sel.0, a_sel.1);
+        assert!(select.wait_for_selection(std::time::Duration::from_secs(10)), "map a's revision lands");
+        assert_eq!(select.selection_score_details(ref_of(a_sel)), (Some(a_md5.clone().into()), Some(combo_of(&a_bytes))));
+
+        // map b's revision landed and was cached whole: revisiting it answers during the selection
+        // itself, no wait (map a's first job may have been coalesced away uncomputed, so it waits)
+        select.select(b_sel.0, b_sel.1);
+        assert_eq!(select.selection_score_details(ref_of(b_sel)), (Some(b_md5.into()), Some(combo_of(&b_bytes))), "a cached revisit is immediate");
+        select.select(a_sel.0, a_sel.1);
+        assert!(select.wait_for_selection(std::time::Duration::from_secs(10)));
+        assert_eq!(select.selection_score_details(ref_of(a_sel)), (Some(a_md5.into()), Some(combo_of(&a_bytes))));
+    }
+
+    /// An edit that keeps a file's size and modification time still misses the cache (its md5 is the
+    /// revision), and a reread lands the new revision's md5: the ranking cannot keep the old map's.
+    #[test]
+    fn reread_revalidates_a_same_stamp_edit() {
+        use super::*;
+        let songs = tempfile::tempdir().unwrap();
+        let set = songs.path().join("fixture");
+        std::fs::create_dir(&set).unwrap();
+        let path = set.join("map.osu");
+        let mut bytes = include_bytes!("../../../reference/maps/linear.osu").to_vec();
+        std::fs::write(&path, &bytes).unwrap();
+        let lib = Arc::new(Library::open_with_cache(None, songs.path(), None).unwrap());
+        let d = DifficultyRef { set: SetId(0), index: 0 };
+        let mut select = LazerSelect::new(lib, FontStore::new(100.0), songs.path().to_owned(), [1280.0, 720.0]);
+        select.select(0, 0);
+        assert!(select.wait_for_selection(std::time::Duration::from_secs(10)));
+        let (md5, _) = select.selection_score_details(d);
+        assert_eq!(md5.as_deref(), Some(osu_core::golden::md5_hex(&bytes).as_str()));
+
+        // one digit in the first hit object: same length, then the original time restored
+        let at = bytes.windows(7).position(|w| w == b"256,192".as_slice()).expect("a hit object to edit");
+        bytes[at] = b'9';
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+
+        select.reread_selection();
+        assert!(select.wait_for_selection(std::time::Duration::from_secs(10)), "the edited revision lands");
+        assert_eq!(select.selection_score_details(d).0.as_deref(), Some(osu_core::golden::md5_hex(&bytes).as_str()));
     }
 
     #[test]

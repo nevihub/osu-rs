@@ -79,3 +79,58 @@ impl Visibility {
         changed
     }
 }
+
+/// Raises the Windows system timer resolution to 1 ms for the lifetime of the game loop and restores it on drop.
+///
+/// lazer: osu-framework `Platform/Windows/TimePeriod.cs` + `WindowsGameHost.SetupForRun` (`new TimePeriod(1)`).
+/// Without a 1 ms timer period, `WaitUntil` wakeups at a 1000 fps cap suffer larger scheduler overshoots.
+pub struct WindowsTimerGuard {
+    #[cfg(windows)]
+    active: bool,
+}
+
+// lazer: osu-framework Platform/Windows/TimePeriod.cs
+impl WindowsTimerGuard {
+    pub fn acquire() -> Self {
+        #[cfg(windows)]
+        {
+            // SAFETY: `timeBeginPeriod(1)` pairs with `timeEndPeriod(1)` in `Drop` when it returns TIMERR_NOERROR (0).
+            let active = unsafe { windows::Win32::Media::timeBeginPeriod(1) } == 0;
+            Self { active }
+        }
+        #[cfg(not(windows))]
+        {
+            Self {}
+        }
+    }
+}
+
+// lazer: osu-framework Platform/Windows/TimePeriod.cs
+impl Drop for WindowsTimerGuard {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.active {
+            // SAFETY: paired with the successful `timeBeginPeriod(1)` in `acquire`.
+            unsafe {
+                windows::Win32::Media::timeEndPeriod(1);
+            }
+        }
+    }
+}
+
+/// Raises process scheduling priority while the game window is active and restores normal priority when unfocused.
+///
+/// lazer: osu-framework `Platform/Windows/WindowsGameHost.cs` `WindowsGameHost.setGamePriority`.
+pub fn set_game_priority(active: bool) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{GetCurrentProcess, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass};
+        let class = if active { HIGH_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
+        // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle; failure is non-critical and ignored.
+        let _ = unsafe { SetPriorityClass(GetCurrentProcess(), class) };
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = active;
+    }
+}

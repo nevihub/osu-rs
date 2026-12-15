@@ -408,8 +408,6 @@ pub(crate) struct App {
     events: Vec<TimedInput>,
 }
 
-// The frame cap's learned-overshoot wait lives in [`crate::pacing::Sunrise`].
-
 /// Plays one map in a window of its own, as `main` does for song words.
 pub fn run(args: Args, loaded: Loaded) -> Result<(), String> {
     crate::game::run_play(args, loaded)

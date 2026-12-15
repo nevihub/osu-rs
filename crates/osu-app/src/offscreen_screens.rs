@@ -168,6 +168,9 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
             // lazer: the selected beatmap is the imported one (`select` is not used: it would ask the library for a picture)
             sel.host.screen.model.set_current_beatmap(Some((0, 0)));
             sel.host.screen.set_global_beatmap(&mut sel.host.tree, Some((0, 0)));
+            // the selection's numbers are parsed on a worker now: wait for them, so the captured
+            // frames do not depend on the worker's wall time (as the menu picture does below)
+            sel.wait_for_selection(std::time::Duration::from_secs(30));
             // the window's background rater gives an imported map its star rating; here it is waited for (the oracle's map has lazer's)
             {
                 let worker = osu_library::StarWorker::start(&lib, work);

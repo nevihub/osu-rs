@@ -279,6 +279,16 @@ pub trait Judging {
     /// Practice jump to map time `time_ms`: forget everything; objects before it are not played.
     fn seek(&mut self, _time_ms: f64) {}
 
+    /// [`Judging::reset`] with the given buttons held: they stay held (no press) until released and pressed again.
+    fn reset_holding(&mut self, _left: bool, _right: bool) {
+        self.reset();
+    }
+
+    /// [`Judging::seek`] with the given buttons held, as in [`Judging::reset_holding`].
+    fn seek_holding(&mut self, time_ms: f64, _left: bool, _right: bool) {
+        self.seek(time_ms);
+    }
+
     /// While paused no input is judged.
     fn set_paused(&mut self, _paused: bool) {}
 

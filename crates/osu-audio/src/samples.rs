@@ -151,6 +151,7 @@ impl AudioEngine {
             self.shared.stats.hits.note_attempt();
         }
         let queued = self.shared.triggers.push(Trigger {
+            seek_epoch: self.shared.clock.ctrl_slot.read().seek_epoch,
             sample: id.0,
             volume: clean_volume(volume),
             balance: clean_balance(balance),

@@ -30,6 +30,7 @@ fn main() -> ExitCode {
         }
     };
     let result = run(args);
+    osu_app::replays::flush_saves();
     // No path out of `run` may leave the GPU prewarm thread inside driver initialisation while the
     // process exits: its native destructors then race that thread and crash intermittently.
     osu_render::Renderer::prewarm_wait();

@@ -90,11 +90,15 @@ struct Game<'r, 's> {
     replay_watch: Option<crate::replay_watch::Handle>,
     /// The library last handed to the watcher, so a swapped library replaces it once.
     replay_lib: Option<Arc<Library>>,
+    /// Last time slow gameplay housekeeping (visibility poll, updater tick) ran.
+    play_housekeeping: Option<Instant>,
+    /// Cached window inner size (updated on resize and window creation) to avoid per-frame GetClientRect.
+    window_size: Option<[f32; 2]>,
 }
 
 /// What to do with the window when its focus changes.
 #[derive(Debug, PartialEq, Eq)]
-enum FocusAction {
+pub enum FocusAction {
     None,
     /// Leave exclusive fullscreen and minimise.
     Minimise,
@@ -110,7 +114,7 @@ enum FocusAction {
 /// winit does nothing on a focus change, so the window used to stay "exclusive" while Windows had already taken the
 /// display mode away, and came back as a decorated window of another size.
 #[derive(Default)]
-struct FocusGuard {
+pub struct FocusGuard {
     left_exclusive: bool,
     restored_at: Option<Instant>,
     size: Option<PhysicalSize<u32>>,
@@ -120,7 +124,7 @@ struct FocusGuard {
 
 impl FocusGuard {
     /// A focus change while the window is (`exclusive`) in exclusive fullscreen or not.
-    fn on_focus(&mut self, focused: bool, exclusive: bool, now: Instant) -> FocusAction {
+    pub fn on_focus(&mut self, focused: bool, exclusive: bool, now: Instant) -> FocusAction {
         if !focused {
             // A flicker right after coming back is not another app taking the focus.
             let flicker = self.restored_at.is_some_and(|t| now.duration_since(t).as_millis() < 300);
@@ -139,7 +143,7 @@ impl FocusGuard {
 
     /// The size the window has now (`actual`) when the last `Resized` event does not say so: the event was missed or
     /// came before the window finished changing, and the frame must follow the window, not the event.
-    fn missed_resize(&mut self, event: Option<PhysicalSize<u32>>, actual: PhysicalSize<u32>) -> Option<PhysicalSize<u32>> {
+    pub fn missed_resize(&mut self, event: Option<PhysicalSize<u32>>, actual: PhysicalSize<u32>) -> Option<PhysicalSize<u32>> {
         if let Some(s) = event {
             self.size = Some(s);
             return None;
@@ -153,7 +157,7 @@ impl FocusGuard {
 
 /// Whether the system cursor shows once the options panel has closed: a play decides for itself; the menu draws its
 /// own cursor (hidden); with neither on screen it shows.
-fn cursor_after_options(play_wants: Option<bool>, menu_present: bool) -> bool {
+pub fn cursor_after_options(play_wants: Option<bool>, menu_present: bool) -> bool {
     match play_wants {
         Some(w) => w,
         None => !menu_present,
@@ -175,7 +179,7 @@ fn add_stable_rules(mods: &mut osu_core::Mods) {
 
 /// The size the window is created with, in physical pixels: the saved windowed size in Windowed mode (its
 /// minimum is 640x480), an explicit `--size` over that, and the fixed starts otherwise.
-fn opening_window_size(mode: DisplayMode, windowed: [u32; 2], cli_size: Option<(u32, u32)>, first_play: bool) -> PhysicalSize<u32> {
+pub fn opening_window_size(mode: DisplayMode, windowed: [u32; 2], cli_size: Option<(u32, u32)>, first_play: bool) -> PhysicalSize<u32> {
     if mode == DisplayMode::Windowed {
         let (w, h) = cli_size.unwrap_or((windowed[0], windowed[1]));
         PhysicalSize::new(w.max(640), h.max(480))
@@ -192,8 +196,7 @@ fn fullscreen_of(mode: DisplayMode, window: &Window, fullscreen_size: [u32; 2]) 
 
 /// `mode` as a winit fullscreen request on `monitor` (the window's own, or at creation the primary one),
 /// with no picked resolution (`SizeFullscreen`'s "Default").
-#[cfg(test)]
-fn fullscreen_on(mode: DisplayMode, monitor: Option<winit::monitor::MonitorHandle>) -> Option<Fullscreen> {
+pub fn fullscreen_on(mode: DisplayMode, monitor: Option<winit::monitor::MonitorHandle>) -> Option<Fullscreen> {
     fullscreen_on_size(mode, monitor, [9999, 9999])
 }
 
@@ -273,7 +276,7 @@ fn sdl_closest(modes: &[([u32; 2], u32, u16)], order: &[usize], target: [u32; 2]
 /// `(size, refresh millihertz, bit depth)`; rates are millihertz. Pixel layout and density (which SDL
 /// breaks ties on) are not reported by winit and tie here.
 // lazer: SDL3Window.Windowing.cs getBestFullscreenDisplayMode + SDL_video.c SDL_GetClosestFullscreenDisplayMode/cmpmodes
-fn pick_exclusive(modes: &[([u32; 2], u32, u16)], size: [u32; 2], bounds: [u32; 2], requested_millihz: u32, desktop_millihz: u32) -> Option<usize> {
+pub fn pick_exclusive(modes: &[([u32; 2], u32, u16)], size: [u32; 2], bounds: [u32; 2], requested_millihz: u32, desktop_millihz: u32) -> Option<usize> {
     if modes.is_empty() {
         return None;
     }
@@ -295,7 +298,7 @@ fn pick_exclusive(modes: &[([u32; 2], u32, u16)], size: [u32; 2], bounds: [u32; 
 /// over the whole window under `ExcludeOverlays`), and `(0, 0)` while it is drawn in window pixels or no view
 /// rect is set. `sync_ime`'s rectangles are view-local in the first case and window pixels in the second
 /// (`hub::paint` draws the overlays into the view-sized main scene unless `ExcludeOverlays` splits them out).
-fn ime_view_origin(menu: bool, unscaled: bool, view: Option<[f32; 4]>) -> (f32, f32) {
+pub fn ime_view_origin(menu: bool, unscaled: bool, view: Option<[f32; 4]>) -> (f32, f32) {
     if menu || !unscaled {
         view.map_or((0.0, 0.0), |v| (v[0], v[1]))
     } else {
@@ -315,7 +318,7 @@ pub(crate) fn ime_event_of(ime: &winit::event::Ime) -> osu_ui::ImeEvent {
 }
 
 /// Whether the panel's change from `old` to `new` needs the window to switch mode.
-fn display_changed(old: &Settings, new: &Settings) -> bool {
+pub fn display_changed(old: &Settings, new: &Settings) -> bool {
     old.display != new.display || old.fullscreen_size != new.fullscreen_size
 }
 
@@ -417,9 +420,14 @@ pub fn run_play(args: Args, loaded: Loaded) -> Result<(), String> {
         visibility: crate::pacing::Visibility::default(),
         replay_watch: None,
         replay_lib: None,
+        play_housekeeping: None,
+        window_size: None,
     };
     crate::clipboard::install();
+    let _win_timer = crate::pacing::WindowsTimerGuard::acquire();
+    crate::pacing::set_game_priority(true);
     let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
+    crate::pacing::set_game_priority(false);
     diag::flush();
     ran?;
     game.failed.take().map_or(Ok(()), Err)
@@ -587,9 +595,14 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
         visibility: crate::pacing::Visibility::default(),
         replay_watch: None,
         replay_lib: None,
+        play_housekeeping: None,
+        window_size: None,
     };
     crate::clipboard::install();
+    let _win_timer = crate::pacing::WindowsTimerGuard::acquire();
+    crate::pacing::set_game_priority(true);
     let ran = osu_lazer::hover::with_hover_session(|| el.run_app_on_demand(&mut game)).map_err(|e| e.to_string());
+    crate::pacing::set_game_priority(false);
     crate::say!("timing: event loop returned at {:.0} ms of the run", hub::since_start_ms());
     diag::flush();
     ran?;
@@ -653,6 +666,11 @@ impl Game<'_, '_> {
             crate::say!("stable songs: menu now lists {} sets", lib.sets().len());
             self.lib = Some(lib);
         }
+        // The listing's "go to the beatmap", after a fresh library swap so a set its import just brought is
+        // found at once; while the reopen is still running the menu keeps it pending for that swap.
+        if let Some(online_id) = crate::lazer_listing::take_present() {
+            menu.present_set(online_id);
+        }
         // Dropped `.osz` files are in the songs folder now: the menu lists them without a restart. Dropped `.osk`
         // files are skins; the line says what happened either way.
         if let Some(done) = crate::dropped::take() {
@@ -687,6 +705,7 @@ impl Game<'_, '_> {
         let Some(w) = self.window.clone() else { return };
         if matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }) {
             crate::fps_view::refresh_monitor(&w);
+            self.cursor_confiner.invalidate();
         }
         match event {
             WindowEvent::Focused(focused) => {
@@ -694,6 +713,8 @@ impl Game<'_, '_> {
                     crate::track_fx::active_changed(*focused, settings::current().inactive_volume);
                 }
                 self.focused = *focused;
+                crate::pacing::set_game_priority(*focused);
+                self.cursor_confiner.invalidate();
                 if !focused {
                     // Off at once, not at the next settle: the clip and the hook belong to the focused window.
                     self.release_input_blocking();
@@ -718,10 +739,17 @@ impl Game<'_, '_> {
                 }
             }
             WindowEvent::Resized(s) => {
+                self.window_size = Some([s.width as f32, s.height as f32]);
                 self.focus.missed_resize(Some(*s), *s);
             }
             WindowEvent::RedrawRequested => {
-                let Some(s) = self.focus.missed_resize(None, w.inner_size()) else { return };
+                // During active gameplay, poll missed resizes at ~20 Hz instead of calling GetClientRect every frame.
+                if self.play.is_some() && self.window_size.is_some() && self.play_housekeeping.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
+                    return;
+                }
+                let actual = w.inner_size();
+                self.window_size = Some([actual.width as f32, actual.height as f32]);
+                let Some(s) = self.focus.missed_resize(None, actual) else { return };
                 crate::diag_warn!("the window is {}x{} but no resize said so: the frame follows the window", s.width, s.height);
                 if let Some(p) = self.play.as_mut() {
                     p.window_event(WindowEvent::Resized(s));
@@ -1251,18 +1279,17 @@ impl Game<'_, '_> {
 
     /// Updates: the check starts once the menu is up; the notifications follow the worker (not during a play); a click on "Update ready
     /// to install" quits through the normal path, and `updater::finish` puts the update in place after the window is gone.
-    fn sync_updater(&mut self, el: &ActiveEventLoop) {
-        let Some(w) = &self.window else { return };
+    fn sync_updater(&mut self, el: &ActiveEventLoop, size: [f32; 2]) {
         // a few seconds in: the start-up animations and the library are done, and the worker thread competes with nothing
         if self.menu.is_some() && self.started && hub::since_start_ms() > 3000.0 {
             crate::updater::maybe_start();
         }
-        let s = w.inner_size();
         let in_gameplay = self.play.is_some() || self.pending.is_some();
         // lazer: `Player` turns the overlays off while the play runs (not paused, failed or over)
-        crate::updater::set_activation_disabled(self.play.as_ref().is_some_and(|p| !p.can_export()));
-        crate::changelog::set_activation_disabled(self.play.as_ref().is_some_and(|p| !p.can_export()));
-        if crate::updater::frame(in_gameplay, [s.width as f32, s.height as f32]) {
+        let disabled = self.play.as_ref().is_some_and(|p| !p.can_export());
+        crate::updater::set_activation_disabled(disabled);
+        crate::changelog::set_activation_disabled(disabled);
+        if crate::updater::frame(in_gameplay, size) {
             self.quit(el);
         }
     }
@@ -1378,7 +1405,8 @@ impl Game<'_, '_> {
             .as_mut()
             .map_or(crate::input_modes::LocalUserPlayingState::NotPlaying, |p| p.local_user_playing_state());
         // The hook's foreground check needs the window's handle before it installs.
-        crate::input_modes::note_game_window(self.window.as_ref().and_then(|w| crate::rawinput::window_id(w)));
+        let hwnd = self.window.as_ref().and_then(|w| crate::rawinput::window_id(w));
+        crate::input_modes::note_game_window(hwnd);
         self.win_key.set_blocked(crate::input_modes::win_key_should_block(settings::disable_win_key(), self.focused, state));
         let want_grab = crate::input_modes::confine_grab_wanted(
             crate::input_modes::OsuConfineMouseMode::from_index(settings::confine_mouse_mode()),
@@ -1406,7 +1434,6 @@ impl Game<'_, '_> {
             // pixel at the centre (freezing the absolute position the play reads), and never clears a clip it set
             // once the window lost the focus. `set_confined` re-checks the clip every settle and removes it at once
             // when it is not wanted (a break, the menus, or no focus).
-            let hwnd = self.window.as_ref().and_then(|w| crate::rawinput::window_id(w));
             if !self.cursor_confiner.set_confined(want_grab, hwnd) {
                 crate::diag_warn!("input: clipping the cursor to the window failed");
             }
@@ -1449,8 +1476,13 @@ impl Game<'_, '_> {
 
     fn settle(&mut self, el: &ActiveEventLoop) {
         self.sync_input_modes();
+        let size = self.window_size.or_else(|| self.window.as_ref().map(|w| w.inner_size()).map(|s| [s.width as f32, s.height as f32]));
+        if self.window_size.is_none() {
+            self.window_size = size;
+        }
         self.sync_toolbar();
-        self.sync_updater(el);
+        let housekeeping_due = self.play.is_none() || self.play_housekeeping.is_none_or(|t| t.elapsed() >= Duration::from_millis(50));
+        if housekeeping_due && let Some(size) = size { self.sync_updater(el, size); }
         if self.sync_replay_watch(el) {
             return;
         }
@@ -2010,25 +2042,37 @@ impl ApplicationHandler for Game<'_, '_> {
             host.resize(size.width, size.height);
             self.attach_first_screen(el, window, host);
         }
-        self.tick_scan();
-        self.skin_panel_tick();
-        // The minimised state can change without an event reaching us (no Resized on every platform
-        // path): refresh it here, where every loop turn passes, and hand it to the screen that draws.
-        if let Some(w) = self.window.clone() {
-            let changed = self.visibility.refresh(&w);
-            let occluded = self.visibility.occluded();
-            if let Some(p) = self.play.as_mut() {
-                p.set_occluded(occluded);
+        let in_play = self.play.is_some();
+        let housekeeping_due = !in_play || self.play_housekeeping.is_none_or(|t| t.elapsed() >= Duration::from_millis(50));
+        if housekeeping_due {
+            if in_play {
+                self.play_housekeeping = Some(Instant::now());
+            } else {
+                self.play_housekeeping = None;
             }
-            if let Some(m) = self.menu.as_mut() {
-                m.set_occluded(occluded);
-            }
-            if changed && !occluded {
-                w.request_redraw();
+            self.tick_scan();
+            self.skin_panel_tick();
+            // The minimised state can change without an event reaching us (no Resized on every platform
+            // path): refresh it here, and hand it to the screen that draws. During active gameplay this
+            // polls at 20 Hz while Resized/Occluded events still update visibility immediately.
+            if let Some(w) = self.window.clone() {
+                let changed = self.visibility.refresh(&w);
+                let occluded = self.visibility.occluded();
+                if let Some(p) = self.play.as_mut() {
+                    p.set_occluded(occluded);
+                }
+                if let Some(m) = self.menu.as_mut() {
+                    m.set_occluded(occluded);
+                }
+                if changed && !occluded {
+                    w.request_redraw();
+                }
             }
         }
         if let Some(p) = self.play.as_mut() {
-            p.about_to_wait(el);
+            if p.about_to_wait(el) {
+                return;
+            }
         } else if let Some(m) = self.menu.as_mut() {
             el.set_control_flow(ControlFlow::Poll);
             m.about_to_wait(el);
@@ -2037,464 +2081,11 @@ impl ApplicationHandler for Game<'_, '_> {
     }
 }
 
-#[cfg(test)]
-mod cursor_tests {
-    use super::cursor_after_options;
-
-    #[test]
-    fn closing_options_restores_what_the_screen_wants() {
-        assert!(!cursor_after_options(None, true), "the menu draws its own cursor");
-        assert!(cursor_after_options(Some(true), true));
-        assert!(!cursor_after_options(Some(false), false));
-        assert!(cursor_after_options(None, false));
-    }
-}
-
 /// The screenshot key (`GlobalAction.TakeScreenshot`): `None` when the event is not it (or a key binding row waits for its key, which takes every
 /// key), `Some(true)` for the press that takes a picture, `Some(false)` for the release and the repeats, which are swallowed.
-fn screenshot_key(key: PhysicalKey, screenshot: KeyCode, ctrl: bool, listening: bool, pressed: bool, repeat: bool) -> Option<bool> {
+pub fn screenshot_key(key: PhysicalKey, screenshot: KeyCode, ctrl: bool, listening: bool, pressed: bool, repeat: bool) -> Option<bool> {
     (key == PhysicalKey::Code(screenshot) && !ctrl && !listening).then_some(pressed && !repeat)
 }
 
 #[cfg(test)]
-mod screenshot_key_tests {
-    use super::screenshot_key;
-    use winit::keyboard::{KeyCode, PhysicalKey};
-
-    const F12: PhysicalKey = PhysicalKey::Code(KeyCode::F12);
-
-    #[test]
-    fn the_press_takes_a_picture_wherever_the_game_is() {
-        assert_eq!(screenshot_key(F12, KeyCode::F12, false, false, true, false), Some(true));
-    }
-
-    #[test]
-    fn release_and_repeat_are_swallowed_without_a_picture() {
-        assert_eq!(screenshot_key(F12, KeyCode::F12, false, false, false, false), Some(false));
-        assert_eq!(screenshot_key(F12, KeyCode::F12, false, false, true, true), Some(false));
-    }
-
-    #[test]
-    fn a_waiting_key_binding_row_gets_the_key() {
-        assert_eq!(screenshot_key(F12, KeyCode::F12, false, true, true, false), None);
-    }
-
-    #[test]
-    fn other_keys_and_ctrl_are_not_it() {
-        assert_eq!(screenshot_key(PhysicalKey::Code(KeyCode::F11), KeyCode::F12, false, false, true, false), None);
-        assert_eq!(screenshot_key(F12, KeyCode::F12, true, false, true, false), None);
-        // a rebound screenshot key
-        assert_eq!(screenshot_key(PhysicalKey::Code(KeyCode::F9), KeyCode::F9, false, false, true, false), Some(true));
-    }
-}
-
-#[cfg(test)]
-mod focus_tests {
-    use super::{opening_window_size, DisplayMode, FocusAction, FocusGuard};
-    use std::time::{Duration, Instant};
-    use winit::dpi::PhysicalSize;
-
-    #[test]
-    fn exclusive_fullscreen_is_left_on_focus_loss_and_restored_on_return() {
-        let (mut g, t) = (FocusGuard::default(), Instant::now());
-        assert_eq!(g.on_focus(false, true, t), FocusAction::Minimise);
-        // the minimise itself loses the focus again, now outside exclusive mode
-        assert_eq!(g.on_focus(false, false, t), FocusAction::None);
-        assert_eq!(g.on_focus(true, false, t), FocusAction::Restore);
-        assert_eq!(g.on_focus(true, false, t), FocusAction::None, "restored once");
-        // a flicker right after the restore does not minimise again; a later loss does
-        assert_eq!(g.on_focus(false, true, t + Duration::from_millis(50)), FocusAction::None);
-        assert_eq!(g.on_focus(false, true, t + Duration::from_secs(5)), FocusAction::Minimise);
-    }
-
-    #[test]
-    fn windowed_and_borderless_keep_their_state_on_focus_loss() {
-        let (mut g, t) = (FocusGuard::default(), Instant::now());
-        assert_eq!(g.on_focus(false, false, t), FocusAction::None);
-        assert_eq!(g.on_focus(true, false, t), FocusAction::None);
-    }
-
-    #[test]
-    fn an_explicit_size_wins_over_the_saved_windowed_size() {
-        let saved = [1366, 768];
-        assert_eq!(opening_window_size(DisplayMode::Windowed, saved, Some((800, 600)), false), PhysicalSize::new(800, 600));
-        assert_eq!(opening_window_size(DisplayMode::Windowed, saved, None, false), PhysicalSize::new(1366, 768));
-        assert_eq!(opening_window_size(DisplayMode::Windowed, saved, Some((320, 200)), false), PhysicalSize::new(640, 480), "the windowed minimum still applies");
-        assert_eq!(opening_window_size(DisplayMode::Borderless, saved, Some((800, 600)), true), PhysicalSize::new(1280, 960), "not windowed: the fixed start stands");
-    }
-
-    #[test]
-    fn a_window_size_no_resize_event_reported_reaches_the_frame() {
-        let mut g = FocusGuard::default();
-        let (a, b) = (PhysicalSize::new(1920, 1080), PhysicalSize::new(1280, 720));
-        assert_eq!(g.missed_resize(Some(a), a), None);
-        assert_eq!(g.missed_resize(None, a), None, "nothing changed");
-        assert_eq!(g.missed_resize(None, b), Some(b), "the window is now 1280x720 and no event said so");
-        assert_eq!(g.missed_resize(None, b), None, "once");
-        assert_eq!(g.missed_resize(None, PhysicalSize::new(0, 0)), None, "minimised");
-    }
-}
-
-#[cfg(all(test, windows))]
-mod prepare_play_tests {
-    use super::*;
-    use osu_library::{DifficultyRef, SetId};
-    use std::rc::Rc;
-    use winit::platform::windows::EventLoopBuilderExtWindows;
-
-    #[test]
-    fn prepare_play_blocks_until_the_map_and_audio_are_ready() {
-        let dir = tempfile::tempdir().unwrap();
-        let files = dir.path().join("files");
-        let maps: [(&str, &[u8]); 2] = [
-            ("linear", include_bytes!("../../../reference/maps/linear.osu")),
-            ("long_hard", include_bytes!("../../../reference/maps/long_hard.osu")),
-        ];
-        let mut difficulties = Vec::new();
-        let audio_hash = "a".repeat(64);
-        let write_file = |hash: &str, bytes: &[u8]| {
-            let folder = files.join(&hash[..1]).join(&hash[..2]);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join(hash), bytes).unwrap();
-        };
-        write_file(&audio_hash, include_bytes!("../../../reference/maps/audio-samples/sample.mp3"));
-        for (i, (name, bytes)) in maps.iter().enumerate() {
-            let hash = (i + 1).to_string().repeat(64);
-            write_file(&hash, bytes);
-            difficulties.push(serde_json::json!({
-                "difficulty_name": name, "md5": osu_core::golden::md5_hex(bytes), "osu_sha256": hash,
-                "audio_file": "audio.mp3", "background_file": "", "length_ms": 60000.0, "bpm": 180.0, "star_rating": 3.0
-            }));
-        }
-        let index = serde_json::json!({"schema": 1, "files_root": files, "set_count": 1, "difficulty_count": 2, "sets": [{
-            "online_id": 1, "title": "Fixture", "artist": "Tester", "creator": "Tester",
-            "files": {"audio.mp3": audio_hash}, "difficulties": difficulties
-        }]});
-        let index_path = dir.path().join("index.json");
-        std::fs::write(&index_path, index.to_string()).unwrap();
-        let lib = Arc::new(Library::open(Some(&index_path), &dir.path().join("songs")).unwrap());
-        let el = winit::event_loop::EventLoop::builder().with_any_thread(true).build().unwrap();
-        let args = crate::args::parse(["--mute", "--no-raw-input"].map(str::to_owned).into_iter()).unwrap();
-        let (engine, _device) = osu_audio::AudioEngine::new_fake(osu_audio::AudioConfig::default(), osu_audio::FakeDeviceConfig::default());
-        let audio = Rc::new(engine);
-        let mut kit = Kit::default();
-        kit.audio = Some(Rc::clone(&audio));
-        let mut game = Game {
-            #[cfg(target_os = "macos")]
-            opening: None,
-            menu: None, lib: Some(lib), play: None, first_play: None, kit, args: args.clone(),
-            proxy: el.create_proxy(), window: None, started: false, failed: None,
-            applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
-            mods: ModifiersState::empty(),
-            solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
-            scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
-            loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
-        visibility: crate::pacing::Visibility::default(),
-            replay_watch: None,
-            replay_lib: None,
-        };
-        for (index, (name, _)) in maps.iter().enumerate() {
-            let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
-            let started = Instant::now();
-            let mut play = game.prepare_play(launch, started, false).unwrap();
-            let elapsed = started.elapsed();
-            assert!(audio.music_progress().is_some());
-            println!("prepare_play {name}: {:.3} ms, same synchronous path as baseline", elapsed.as_secs_f64() * 1e3);
-            play.abandon(&mut game.kit);
-        }
-    }
-
-    /// The loader rule (lazer: `PlayerLoader.contentIn` filters the preview track, `OnSuspending` stops it):
-    /// preparing the play for the loader must leave the song-select preview playing on the shared engine,
-    /// with the loader's low-pass on it, and the play's own music installs only when the play starts.
-    #[test]
-    fn a_loader_prepared_play_leaves_the_preview_playing() {
-        let dir = tempfile::tempdir().unwrap();
-        let files = dir.path().join("files");
-        let bytes = include_bytes!("../../../reference/maps/linear.osu").as_slice();
-        let audio_hash = "a".repeat(64);
-        let hash = "1".repeat(64);
-        let write_file = |hash: &str, bytes: &[u8]| {
-            let folder = files.join(&hash[..1]).join(&hash[..2]);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join(hash), bytes).unwrap();
-        };
-        write_file(&audio_hash, include_bytes!("../../../reference/maps/audio-samples/sample.mp3"));
-        write_file(&hash, bytes);
-        let index = serde_json::json!({"schema": 1, "files_root": files, "set_count": 1, "difficulty_count": 1, "sets": [{
-            "online_id": 1, "title": "Fixture", "artist": "Tester", "creator": "Tester",
-            "files": {"audio.mp3": audio_hash}, "difficulties": [{"difficulty_name": "linear", "md5": osu_core::golden::md5_hex(bytes), "osu_sha256": hash,
-                "audio_file": "audio.mp3", "background_file": "", "length_ms": 60000.0, "bpm": 180.0, "star_rating": 3.0}]
-        }]});
-        let index_path = dir.path().join("index.json");
-        std::fs::write(&index_path, index.to_string()).unwrap();
-        let lib = Arc::new(Library::open(Some(&index_path), &dir.path().join("songs")).unwrap());
-        let el = winit::event_loop::EventLoop::builder().with_any_thread(true).build().unwrap();
-        let args = crate::args::parse(["--mute", "--no-raw-input"].map(str::to_owned).into_iter()).unwrap();
-        let (engine, _device) = osu_audio::AudioEngine::new_fake(osu_audio::AudioConfig::default(), osu_audio::FakeDeviceConfig::default());
-        let audio = Rc::new(engine);
-        // The preview is playing on the shared engine, as song select left it.
-        audio.load_music(include_bytes!("../../../reference/maps/audio-samples/sample.mp3").to_vec()).unwrap();
-        audio.play();
-        let preview_ms = audio.music_progress().expect("preview installed").duration_ms;
-        assert!(audio.is_playing(), "the preview is playing");
-        // The loader's low-pass (lazer: PlayerLoader.contentIn `lowPassFilter.CutoffTo(1000, 650, OutQuint)`).
-        crate::track_fx::loader_filter(osu_lazer::track_audio::LoaderFilter::LowPass { cutoff: 1000, duration: 0.0, easing: osu_ui::Easing::None });
-        crate::track_fx::apply(&audio);
-        let mut list = StableMenu::new(Arc::clone(&lib));
-        let menu_args = args.clone();
-        let menu = MenuApp::new(&lib, &mut list, args.mods, &menu_args, None, Some(Rc::clone(&audio)), None);
-        let mut kit = Kit::default();
-        kit.audio = Some(Rc::clone(&audio));
-        let mut game = Game {
-            #[cfg(target_os = "macos")]
-            opening: None,
-            menu: Some(menu), lib: Some(Arc::clone(&lib)), play: None, first_play: None, kit, args: args.clone(),
-            proxy: el.create_proxy(), window: None, started: false, failed: None,
-            applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
-            mods: ModifiersState::empty(),
-            solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
-            scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
-            loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
-        visibility: crate::pacing::Visibility::default(),
-            replay_watch: None,
-            replay_lib: None,
-        };
-        let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
-        let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");
-        assert!(audio.is_playing(), "preparing the play must not stop the preview the loader is filtering");
-        let now_ms = audio.music_progress().expect("music still installed").duration_ms;
-        assert!((now_ms - preview_ms).abs() < 1.0, "the preview is still the installed music ({now_ms} ms, preview {preview_ms} ms)");
-        // Back from the loader: the prepared play is dropped beside the still-playing preview.
-        play.abandon(&mut game.kit);
-        assert!(audio.is_playing(), "dropping the prepared play leaves the preview playing");
-        crate::track_fx::loader_filter(osu_lazer::track_audio::LoaderFilter::Remove);
-        crate::track_fx::apply(&audio);
-    }
-
-    /// Three seconds of 440 Hz as a WAV: the preview stand-in (its length is unmistakably not the map's).
-    fn sine_wav_3s() -> Vec<u8> {
-        let rate = 44_100u32;
-        let frames = 3 * rate as usize;
-        let mut data = Vec::with_capacity(frames * 4);
-        for i in 0..frames {
-            let s = ((2.0 * std::f64::consts::PI * 440.0 * i as f64 / f64::from(rate)).sin() * 8000.0) as i16;
-            data.extend_from_slice(&s.to_le_bytes());
-            data.extend_from_slice(&s.to_le_bytes());
-        }
-        crate::wav_bytes(2, rate, 16, &data)
-    }
-
-    /// The other half of the loader rule: when the prepared play is pushed (`Build::Start`), the preview
-    /// track stops and the play's music — decoded beside it — installs and plays from the play's start.
-    // lazer: PlayerLoader.OnSuspending (Track.Stop before the filters come off; the Player takes over).
-    // `#[allow(deprecated)]`: a test's event loop never runs, so `ActiveEventLoop` is not available for
-    // the one window this needs; `EventLoop::create_window` is only deprecated in its favour.
-    #[allow(deprecated)]
-    #[test]
-    fn a_loader_prepared_play_installs_its_music_at_attach() {
-        let dir = tempfile::tempdir().unwrap();
-        let files = dir.path().join("files");
-        let bytes = include_bytes!("../../../reference/maps/linear.osu").as_slice();
-        let audio_hash = "a".repeat(64);
-        let hash = "1".repeat(64);
-        let write_file = |hash: &str, bytes: &[u8]| {
-            let folder = files.join(&hash[..1]).join(&hash[..2]);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join(hash), bytes).unwrap();
-        };
-        write_file(&audio_hash, include_bytes!("../../../reference/maps/audio-samples/sample.mp3"));
-        write_file(&hash, bytes);
-        let index = serde_json::json!({"schema": 1, "files_root": files, "set_count": 1, "difficulty_count": 1, "sets": [{
-            "online_id": 1, "title": "Fixture", "artist": "Tester", "creator": "Tester",
-            "files": {"audio.mp3": audio_hash}, "difficulties": [{"difficulty_name": "linear", "md5": osu_core::golden::md5_hex(bytes), "osu_sha256": hash,
-                "audio_file": "audio.mp3", "background_file": "", "length_ms": 60000.0, "bpm": 180.0, "star_rating": 3.0}]
-        }]});
-        let index_path = dir.path().join("index.json");
-        std::fs::write(&index_path, index.to_string()).unwrap();
-        let lib = Arc::new(Library::open(Some(&index_path), &dir.path().join("songs")).unwrap());
-        let el = winit::event_loop::EventLoop::builder().with_any_thread(true).build().unwrap();
-        let args = crate::args::parse(["--mute", "--no-raw-input"].map(str::to_owned).into_iter()).unwrap();
-        let (engine, _device) = osu_audio::AudioEngine::new_fake(osu_audio::AudioConfig::default(), osu_audio::FakeDeviceConfig::default());
-        let audio = Rc::new(engine);
-        audio.load_music(sine_wav_3s()).unwrap();
-        audio.play();
-        assert!((audio.music_progress().unwrap().duration_ms - 3_000.0).abs() < 1.0, "the 3 s preview is installed");
-        let mut list = StableMenu::new(Arc::clone(&lib));
-        let menu_args = args.clone();
-        let menu = MenuApp::new(&lib, &mut list, args.mods, &menu_args, None, Some(Rc::clone(&audio)), None);
-        let mut kit = Kit::default();
-        kit.audio = Some(Rc::clone(&audio));
-        let mut game = Game {
-            #[cfg(target_os = "macos")]
-            opening: None,
-            menu: Some(menu), lib: Some(Arc::clone(&lib)), play: None, first_play: None, kit, args: args.clone(),
-            proxy: el.create_proxy(), window: None, started: false, failed: None,
-            applied: settings::current(), watcher: settings::Watcher::new(), base_args: args,
-            mods: ModifiersState::empty(),
-            solo_flow: ScreenFlow::standalone(), listing_wanted: false, skin_panel: Default::default(),
-            scan_seen: None, scan_paused: false, stars: None, stars_taken: 0, pending: None,
-            loader_pick: None, focus: FocusGuard::default(), win_key: crate::input_modes::WinKeyBlocker::new(), cursor_confiner: crate::input_modes::CursorConfiner::new(), focused: true,
-        visibility: crate::pacing::Visibility::default(),
-            replay_watch: None,
-            replay_lib: None,
-        };
-        let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
-        let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");
-        assert!(audio.is_playing(), "the preview is still playing behind the loader");
-        // The loader suspends (`Build::Start`): the menu stops the preview track, the play attaches.
-        let _ = game.menu.as_mut().unwrap().loader_started();
-        assert!(!audio.is_playing(), "the preview stopped as the loader suspended");
-        let window = Arc::new(el.create_window(Window::default_attributes().with_visible(false).with_title("osu-rs test")).expect("a window"));
-        let renderer = pollster::block_on(osu_render::Renderer::new_offscreen(1280, 720, Default::default())).expect("an offscreen renderer");
-        play.attach(window, renderer, &mut game.kit).expect("the play attaches");
-        let progress = audio.music_progress().expect("the play's music is installed");
-        assert!(progress.duration_ms > 60_000.0, "the map's track (not the 3 s preview) is installed: {} ms", progress.duration_ms);
-        assert!(audio.is_playing(), "the play's music is playing from its start");
-        let _ = play.detach(&mut game.kit);
-    }
-}
-
-#[cfg(test)]
-mod display_tests {
-    use super::*;
-
-    /// The framework's WindowMode -> WindowState mapping (`SDL3Window.setupWindowing` handler) from
-    /// `reference/golden/display-settings/display-settings.json`, as winit requests: Windowed is no
-    /// fullscreen request (the maximised-restore case is the OS/winit's own window state), Borderless
-    /// is borderless, and Fullscreen with no monitor to take an exclusive mode from falls back to
-    /// borderless (with modes offered, the exclusive pick is the golden-compared `pick_exclusive`).
-    #[test]
-    fn window_mode_mapping_matches_the_framework_golden() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/display-settings/display-settings.json");
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
-        let g: serde_json::Value = serde_json::from_str(&text).expect("display-settings golden");
-        for row in g["window_modes"]["rows"].as_array().unwrap() {
-            if row["step"].as_str().unwrap() != "pick" {
-                continue;
-            }
-            let (mode, want) = match row["picked"].as_str().unwrap() {
-                "Windowed" => (DisplayMode::Windowed, "none"),
-                "Borderless" => (DisplayMode::Borderless, "borderless"),
-                "Fullscreen" => (DisplayMode::Fullscreen, "borderless"),
-                other => panic!("picked {other}"),
-            };
-            let got = match fullscreen_on(mode, None) {
-                None => "none",
-                Some(Fullscreen::Borderless(_)) => "borderless",
-                Some(Fullscreen::Exclusive(_)) => "exclusive",
-            };
-            assert_eq!(got, want, "pick {} (maximised {})", row["picked"], row["maximised_before"]);
-        }
-        // An unsupported configured mode takes the framework default (Windowed on desktop); ours
-        // only ever stores the three valid modes, so there is no invalid state to map.
-        let bad = g["window_modes"]["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["step"].as_str().unwrap() == "setup_unsupported_99")
-            .unwrap();
-        assert_eq!(bad["window_mode_after_setup"].as_str().unwrap(), g["window_modes"]["default_desktop"].as_str().unwrap());
-    }
-
-    #[test]
-    fn modes_map_to_winit_requests() {
-        assert!(fullscreen_on(DisplayMode::Windowed, None).is_none());
-        assert!(matches!(fullscreen_on(DisplayMode::Borderless, None), Some(Fullscreen::Borderless(None))));
-        // no monitor to take an exclusive mode from: borderless, never a silent window
-        assert!(matches!(fullscreen_on(DisplayMode::Fullscreen, None), Some(Fullscreen::Borderless(None))));
-    }
-
-    #[test]
-    fn only_a_changed_screen_mode_switches_the_window() {
-        let a = Settings::default();
-        let mut b = a.clone();
-        assert!(!display_changed(&a, &b));
-        b.display = DisplayMode::Windowed;
-        assert!(display_changed(&a, &b));
-        b.display = a.display;
-        b.master = 0.3;
-        assert!(!display_changed(&a, &b));
-        // the picked fullscreen resolution switches the display mode too; the windowed size resizes instead
-        b.fullscreen_size = [1920, 1080];
-        assert!(display_changed(&a, &b));
-        b.fullscreen_size = a.fullscreen_size;
-        b.windowed_size = [800, 600];
-        assert!(!display_changed(&a, &b));
-    }
-
-    #[test]
-    fn the_picked_fullscreen_size_picks_sdl_closest_mode() {
-        // (size, refresh millihertz, bit depth); expectations derived from SDL's
-        // SDL_GetClosestFullscreenDisplayMode / cmpmodes (see pick_exclusive).
-        let modes: Vec<([u32; 2], u32, u16)> = vec![
-            ([1920, 1080], 60_000, 32),
-            ([1920, 1080], 165_000, 32),
-            ([2560, 1440], 144_000, 32),
-            ([1280, 720], 240_000, 32),
-        ];
-        let bounds = [2560, 1440];
-        // At the picked size the refresh closest to the current (requested) rate wins, not the fastest.
-        assert_eq!(pick_exclusive(&modes, [1920, 1080], bounds, 60_000, 60_000), Some(0), "1920x1080 at the requested 60 Hz");
-        assert_eq!(pick_exclusive(&modes, [1920, 1080], bounds, 165_000, 60_000), Some(1), "1920x1080 at the requested 165 Hz");
-        // Default targets the native bounds size.
-        assert_eq!(pick_exclusive(&modes, [9999, 9999], bounds, 60_000, 60_000), Some(2), "Default: the native bounds size");
-        // An unoffered size still picks the closest mode (here the equal-aspect smaller mode wins the scan).
-        assert_eq!(pick_exclusive(&modes, [800, 600], bounds, 60_000, 60_000), Some(3), "800x600 unoffered: closest is 1280x720");
-        // Wider than every mode: the bounds fallback supplies the pick.
-        assert_eq!(pick_exclusive(&modes, [3000, 2000], [1920, 1080], 60_000, 60_000), Some(0), "3000x2000 unoffered: bounds fallback");
-        // No modes at all: no exclusive pick (the caller stays borderless).
-        assert_eq!(pick_exclusive(&[], [1920, 1080], bounds, 60_000, 60_000), None);
-    }
-
-    /// The exclusive picks of `reference/golden/display-settings/display-settings.json`: the framework's
-    /// own `getBestFullscreenDisplayMode` on the SDL dummy driver's display (one 1920x1080@60 mode).
-    /// Every target, offered or not, picks that mode; ours must agree mode for mode.
-    #[test]
-    fn exclusive_picks_match_the_framework_on_the_dummy_display() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/golden/display-settings/display-settings.json");
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
-        let g: serde_json::Value = serde_json::from_str(&text).expect("display-settings golden");
-        let ex = &g["exclusive_best_mode"];
-        let display = &ex["sdl_dummy_displays"][0];
-        let wh = |s: &str| -> [u32; 2] {
-            let (w, h) = s.split_once('x').expect("WxH");
-            [w.parse().unwrap(), h.parse().unwrap()]
-        };
-        let bounds_s = display["bounds"].as_str().unwrap();
-        let bounds_xywh: Vec<&str> = bounds_s.split(',').collect();
-        let bounds = wh(bounds_xywh[2]);
-        let modes: Vec<([u32; 2], u32, u16)> = display["modes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| (wh(m["size"].as_str().unwrap()), (m["refresh_rate"].as_f64().unwrap() * 1000.0) as u32, m["bits_per_pixel"].as_u64().unwrap() as u16))
-            .collect();
-        let requested = modes[0].1;
-        for row in ex["rows"].as_array().unwrap() {
-            let target = wh(row["target"].as_str().unwrap());
-            let picked = pick_exclusive(&modes, target, bounds, requested, requested).expect("a pick on the dummy display");
-            assert_eq!(modes[picked].0, wh(row["picked"].as_str().unwrap()), "target {}", row["target"]);
-            assert_eq!(modes[picked].1 as f64 / 1000.0, row["refresh_rate"].as_f64().unwrap(), "target {}", row["target"]);
-        }
-    }
-}
-
-#[cfg(test)]
-mod ime_tests {
-    use super::*;
-
-    /// The candidate window follows the caret: a rect drawn inside the scaled view gains the view's corner in
-    /// window pixels (the menu always; the listing/settings/options while they share the view under Everything
-    /// scaling); a rect drawn over the whole window (`ExcludeOverlays`) gains nothing.
-    #[test]
-    fn ime_rectangles_gain_the_view_origin_exactly_when_drawn_in_the_view() {
-        let view = Some([256.0, 108.0, 768.0, 504.0]);
-        assert_eq!(ime_view_origin(true, true, view), (256.0, 108.0), "the menu screens sit in the view under ExcludeOverlays too");
-        assert_eq!(ime_view_origin(true, false, view), (256.0, 108.0));
-        assert_eq!(ime_view_origin(false, false, view), (256.0, 108.0), "an overlay in the shared view keeps the corner");
-        assert_eq!(ime_view_origin(false, true, view), (0.0, 0.0), "an overlay over the whole window is already in window pixels");
-        assert_eq!(ime_view_origin(true, false, None), (0.0, 0.0), "no view rect, no corner");
-        assert_eq!(ime_view_origin(false, false, None), (0.0, 0.0));
-    }
-}
+mod tests;

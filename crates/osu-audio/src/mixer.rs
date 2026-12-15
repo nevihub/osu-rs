@@ -81,6 +81,7 @@ pub(crate) enum Cmd {
         map_ms: f64,
     },
     Seek {
+        playing: bool,
         epoch: u64,
         seek_epoch: u64,
         at_time_ns: u64,
@@ -598,19 +599,20 @@ impl Mixer {
                     });
                 }
                 Cmd::Seek {
+                    playing,
                     epoch,
                     seek_epoch,
                     at_time_ns,
                     map_ms,
                 } => {
-                    let prev_playing = transport.as_ref().map_or(self.playing, |t| t.playing);
+                    self.voices.retain(|v| !v.gameplay);
                     let prev_rate = transport.as_ref().map_or(self.rate, |t| t.rate);
                     transport = Some(PendingTransport {
                         epoch,
                         seek_epoch,
                         at_time_ns,
                         map_ms,
-                        playing: prev_playing,
+                        playing,
                         rate: prev_rate,
                         reset_processor: true,
                         continuous: false,
@@ -860,7 +862,19 @@ impl Mixer {
                 let err = audio_ms - predicted_ms;
 
                 self.pll_anchor_ns = now_ns;
-                if err > SNAP_FORWARD_THRESHOLD_MS {
+                if self.music.is_some() && dt_ms > SNAP_FORWARD_THRESHOLD_MS && err < -SNAP_FORWARD_THRESHOLD_MS * self.rate {
+                    // Output stopped while the gameplay clock kept running. The old device
+                    // buffer has drained. Resume at the position due when this block becomes
+                    // audible, as on device reopen. Ordinary callback jitter stays on the PLL.
+                    self.segment_start_ms = predicted_ms + latency_ms * self.rate - self.music_offset_ms;
+                    self.segment_frames = 0;
+                    self.speed_processor.restart(self.segment_start_ms);
+                    self.pll_anchor_ms = predicted_ms;
+                    self.pll_effective_rate = self.rate;
+                    self.clear_slopes();
+                    self.clear_history();
+                    self.push_history(now_ns);
+                } else if err > SNAP_FORWARD_THRESHOLD_MS {
                     // Severe forward catch-up (e.g., after OS suspend). Still monotonic.
                     self.pll_anchor_ms = audio_ms;
                     self.pll_effective_rate = self.rate;
@@ -951,6 +965,11 @@ impl Mixer {
         // `reported_delay` is the delay of that frame (see `latency`).
         let mut rendered_qpc = 0i64;
         while let Some(t) = self.triggers.pop() {
+            // A seek may have overtaken hits queued by the previous attempt. Keep UI samples
+            // and hits queued after the seek, even if both queues drain in this same callback.
+            if t.gameplay && t.seek_epoch < self.seek_epoch {
+                continue;
+            }
             if rendered_qpc == 0 {
                 rendered_qpc = crate::latency::qpc_now();
             }
@@ -1164,14 +1183,14 @@ mod tests {
             SpeedMode::default(),
             false,
         );
-        tx.push(Cmd::Seek { epoch: 1, seek_epoch: 1, at_time_ns: 10, map_ms: 5_000.0 }).unwrap();
+        tx.push(Cmd::Seek { playing: false, epoch: 1, seek_epoch: 1, at_time_ns: 10, map_ms: 5_000.0 }).unwrap();
         tx.push(Cmd::Pause { epoch: 2, map_ms: 5_000.0 }).unwrap();
         tx.push(Cmd::Play { epoch: 3, at_time_ns: 20, map_ms: 5_000.0 }).unwrap();
         let tr = m.drain_commands(15).expect("a transport");
         assert!(tr.playing);
         assert!(tr.reset_processor, "seek's processor reset was lost");
 
-        tx.push(Cmd::Seek { epoch: 4, seek_epoch: 2, at_time_ns: 30, map_ms: 1.0 }).unwrap();
+        tx.push(Cmd::Seek { playing: false, epoch: 4, seek_epoch: 2, at_time_ns: 30, map_ms: 1.0 }).unwrap();
         tx.push(Cmd::Pause { epoch: 5, map_ms: 1.0 }).unwrap();
         let tr = m.drain_commands(31).expect("a transport");
         assert!(!tr.playing && tr.reset_processor);
@@ -1205,7 +1224,7 @@ mod tests {
         tx.push(Cmd::RegisterSample { id: SampleId(0), sample: Arc::new(SampleBuffer { samples: Arc::from(vec![0.1; long * 2]), frames: long, concurrency: MAX_VOICES }) }).unwrap();
         let mut out = vec![0.0f32; 128 * 2];
         m.render(&mut out, Duration::from_millis(5));
-        shared.triggers.push(Trigger { sample: 0, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay: true });
+        shared.triggers.push(Trigger { seek_epoch: 0, sample: 0, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay: true });
         for _ in 0..300 {
             m.render(&mut out, Duration::from_millis(5));
         }
@@ -1231,7 +1250,7 @@ mod tests {
         }
         let mut out = vec![0.0f32; 128 * 2];
         m.render(&mut out, Duration::from_millis(5));
-        let play = |sample| shared.triggers.push(Trigger { sample, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay: true });
+        let play = |sample| shared.triggers.push(Trigger { seek_epoch: 0, sample, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay: true });
         play(1);
         for _ in 0..5 {
             play(0);
@@ -1244,6 +1263,18 @@ mod tests {
         let mut seqs: Vec<u64> = m.voices.iter().filter(|v| v.id.0 == 0).map(|v| v.seq).collect();
         seqs.sort_unstable();
         assert_eq!(seqs, vec![4, 5, 6]);
+
+        // Both an active hit and an unconsumed hit belong to the old timeline. A menu
+        // sound and the hit from the new timeline survive the same callback.
+        play(0);
+        tx.push(Cmd::Seek { playing: false, epoch: 1, seek_epoch: 1, at_time_ns: 1, map_ms: 0.0 }).unwrap();
+        for (sample, gameplay, seek_epoch) in [(0, false, 0), (1, true, 1)] {
+            assert!(shared.triggers.push(Trigger { seek_epoch, sample, volume: 0.5, balance: 0.0, ratio: 1.0, stamps: Default::default(), queued_qpc: 0, gameplay }));
+        }
+        m.render(&mut out, Duration::from_millis(5));
+        assert_eq!(of(&m, 0), 1);
+        assert_eq!(of(&m, 1), 1);
+        assert!(m.voices.iter().all(|v| v.gameplay == (v.id.0 == 1)));
     }
 
 }

@@ -68,6 +68,15 @@ fn playable_sets(lib: &Library) -> impl Iterator<Item = usize> + Clone + '_ {
     lib.sets().iter().enumerate().filter_map(|(s, set)| (!set.difficulties.is_empty()).then_some(s))
 }
 
+/// The first difficulty of the set with this online id: the beatmap listing presents a set, not a
+/// difficulty, so its first difficulty is the selection.
+// shortcut: lazer preselects a difficulty by ruleset and mods; upgrade when that choice is ported.
+fn present_difficulty(lib: &Library, online_id: u64) -> Option<DifficultyRef> {
+    lib.sets().iter().enumerate().find_map(|(set, s)| {
+        (s.online_id == Some(online_id) && !s.difficulties.is_empty()).then_some(DifficultyRef { set: osu_library::SetId(set), index: 0 })
+    })
+}
+
 /// `PreviewTime` of a `.osu` file's `[General]` section; `None` when absent or negative.
 ///
 /// lazer: LegacyBeatmapDecoder moves every time of a file older than format version 5 by 24 ms (osu-core does the same
@@ -183,6 +192,10 @@ pub(crate) struct MenuApp<'r, 's> {
     pub(crate) want_options: Option<OptionsTarget>,
     /// The lazer main menu's browse button was pressed: the window's owner opens the beatmap listing.
     pub(crate) want_listing: bool,
+    /// The beatmap listing asked to open this online id in song select (`ListingEvent::Present`), and the
+    /// library does not have it yet (the reopen its import started is still running): applied by the next
+    /// library swap that brings the set (see `present_set`).
+    pending_present: Option<u64>,
     /// "Clear all local scores" was chosen once for this difficulty (md5) at this time; the second choice clears.
     /// Why the lazer screen could not be built (told once).
     lazer_failed: bool,
@@ -202,6 +215,7 @@ pub(crate) struct MenuApp<'r, 's> {
     /// lazer's `SessionStatics.LastAppliedOffsetScore` as the set of plays whose suggested offset was
     /// already applied this session (shared with every loader built here)
     applied_offset_scores: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<u64>>>,
+    opening_score: Option<Receiver<Option<results_comparisons::SavedScore>>>,
     /// The beatmap offset the loader's slider was left at (ms), applied by the window's owner when the play starts.
     pub(crate) pending_offset: Option<f64>,
     /// Our own per-map offsets, kept for the run: the loader's slider writes here the moment it moves
@@ -284,6 +298,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             overlay_seen: false,
             want_options: None,
             want_listing: false,
+            pending_present: None,
             lazer_failed: false,
             lazer_set: None,
             flow: Flow::new(lazer_select::wanted().then(crate::skin::asset_dir).flatten()),
@@ -291,6 +306,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             comparisons: None,
             played_breakdown: None, played_stars: None,
             comparison_worker: results_comparisons::Worker::default(),
+            opening_score: None,
             last_play: None,
             applied_offset_scores: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new())),
             pending_offset: None,
@@ -391,8 +407,65 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
     }
 
+    /// The beatmap listing's "go to the beatmap" (the check button of a downloaded card) for the set with
+    /// this online id: song select opens (from the main menu, or the results screen) with that set's first
+    /// difficulty selected. A set the library does not have yet waits in `pending_present` for the library
+    /// reopen its import started (see `swap_library_prepared`).
+    pub(crate) fn present_set(&mut self, online_id: u64) {
+        self.opening_score = None;
+        self.pending_present = Some(online_id);
+        self.present_pending();
+    }
+
+    /// Applies a pending `present_set` request whose set this library has; a set it has not yet keeps the
+    /// request (and still lands on song select), for the next library swap to apply.
+    fn present_pending(&mut self) {
+        let Some(online_id) = self.pending_present else { return };
+        match present_difficulty(&self.lib, online_id) {
+            Some(d) => {
+                self.pending_present = None;
+                self.go_to_select_for_present();
+                self.select_presented(d);
+            }
+            None => self.go_to_select_for_present(),
+        }
+    }
+
+    /// Song select for a present: from the main menu as Solo's click does, from the results screen as its
+    /// Back does; already there (or on a screen a present cannot leave: the loader, a play) it stays.
+    fn go_to_select_for_present(&mut self) {
+        match self.screens.screen() {
+            Shown::MainMenu => self.enter_select(),
+            Shown::Results => {
+                self.retire_results();
+                Self::moved(self.screens.back());
+                self.select_arrives(true);
+            }
+            _ => {}
+        }
+    }
+
+    /// Makes the presented difficulty the selection on both lists (the stable menu's query gives way to
+    /// it, as for every starting selection) and starts its preview, as a `BeatmapChanged` does.
+    fn select_presented(&mut self, d: DifficultyRef) {
+        let set_changed = self.lazer_set != Some(d.set.0 as u32);
+        self.lazer_set = Some(d.set.0 as u32);
+        self.scores_seen = (None, None, 0);
+        self.list.menu.select(d);
+        if let Some(l) = self.lazer.as_mut() {
+            l.select(d.set.0 as u32, d.index as u16);
+            l.beatmap_changed(Some((d.set.0 as u32, d.index as u16)));
+        }
+        if self.lazer.is_some() {
+            self.preview.selected_lazer(d, set_changed);
+        } else {
+            self.preview.selected(d, set_changed);
+        }
+    }
+
     /// Back from the song select (Esc or the footer's Back): the main menu returns (`MainMenu.OnResuming`).
     fn back_to_main(&mut self) {
+        self.pending_present = None;
         if self.screens.stable_main() && !self.lazer_on() {
             // The stable look's main menu: Esc from song select lands here (stable's Esc path).
             self.start_stable_fade(StableFade::to_main_menu);
@@ -435,6 +508,7 @@ impl<'r, 's> MenuApp<'r, 's> {
     /// lazer's `PlayerLoader` for `launch` replaces song select (the screen after a pick). `false`: it could not be built and the play
     /// starts straight away, as under the stable presentation.
     pub(crate) fn begin_loader(&mut self, loading: Loading) -> Result<(), Loading> {
+        self.pending_present = None;
         if self.screens.screen() != Shown::Loader {
             return Err(loading);
         }
@@ -610,6 +684,10 @@ impl<'r, 's> MenuApp<'r, 's> {
     /// The results screen for a finished play (`new SoloResultsScreen(score)` pushed on the player's exit), with the map's other local
     /// scores as contracted panels.
     pub(crate) fn show_results(&mut self, handoff: ResultsHandoff, launch: Launch) -> bool {
+        self.present_results(handoff, launch, None)
+    }
+
+    fn present_results(&mut self, handoff: ResultsHandoff, launch: Launch, saved: Option<Vec<osu_lazer::results::data::HitEvent>>) -> bool {
         self.comparisons = None;
         self.played_breakdown = None; self.played_stars = None;
         let Some(r) = self.renderer.as_ref() else { return false };
@@ -640,7 +718,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         let map = results_comparisons::MapSnapshot::new(handoff.map_bytes.clone());
         let played_path = crate::replays::path_of(rec);
         let chart_input = map.shared_bytes_for(rec);
-        let played = results_comparisons::played_score(&handoff, &beatmap, &map, classic, played_path.as_deref(), launch.replay.is_some(), &mut self.last_play);
+        let played = results_comparisons::played_score(&handoff, &beatmap, &map, classic, saved, launch.replay.is_some(), &mut self.last_play);
         let records = crate::scores::records_for(&rec.md5);
         let mut replays = std::collections::HashSet::new();
         if played_path.is_some() {
@@ -944,37 +1022,49 @@ impl<'r, 's> MenuApp<'r, 's> {
     /// watches the replay.
     fn open_clicked_scores(&mut self) {
         if self.screens.screen() != Shown::SongSelect {
+            self.opening_score = None;
             return;
         }
         let scores = self.lazer.as_mut().map(|l| l.take_score_clicks()).unwrap_or_default();
-        let Some(id) = scores.last() else { return };
-        self.watch_score(id);
+        if let Some(id) = scores.last() {
+            self.watch_score(id);
+        }
+        let Some(rx) = &self.opening_score else { return };
+        match rx.try_recv() {
+            Ok(score) => self.finish_saved_score(score),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.opening_score = None;
+                self.screens.tell("Could not load the saved score.");
+            }
+        }
     }
 
-    /// Opens the results of the saved play identified by the clicked row.
     fn watch_score(&mut self, id: &ScoreId) {
         if self.screens.screen() != Shown::SongSelect {
             return;
         }
+        self.opening_score = None;
         let Some(rec) = crate::scores::records_for(&id.md5).into_iter().find(|r| r.date_ms == id.date_ms) else { return };
-        let read_revision = |d| {
-            let bytes = self.lib.read_osu(d).ok()?;
-            (osu_core::golden::md5_hex(&bytes) == id.md5.as_ref()).then_some((d, bytes))
-        };
-        let revision = self.list.menu.selection().and_then(read_revision).or_else(|| {
-            let (set, index) = lazer_select::find_md5(&self.lib, &id.md5)?;
-            read_revision(osu_library::DifficultyRef { set: osu_library::SetId(set as usize), index: index as usize })
-        });
-        let Some((d, bytes)) = revision else {
+        match results_comparisons::load_saved(Arc::clone(&self.lib), self.list.menu.selection(), rec) {
+            Ok(rx) => self.opening_score = Some(rx),
+            Err(e) => self.screens.tell(format!("Could not open the saved score: {e}")),
+        }
+    }
+
+    fn finish_saved_score(&mut self, score: Option<results_comparisons::SavedScore>) {
+        self.opening_score = None;
+        let Some(results_comparisons::SavedScore { difficulty, handoff, events }) = score else {
             self.screens.tell("The beatmap revision for this score is unavailable.");
             return;
         };
-        let od = osu_core::load_playable(&bytes, &osu_core::Mods::none()).map_or(5.0, |m| f64::from(m.difficulty.od));
-        let launch = Launch { difficulty: d, mods: osu_core::Mods::none(), extras: crate::mod_extras::ModExtras::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
-        let handoff = ResultsHandoff { record: rec, map_bytes: Some(bytes.into()), hits: Vec::new(), events: Vec::new(), od, auto: false };
+        if self.screens.screen() != Shown::SongSelect || !crate::scores::records_for(&handoff.record.md5).iter().any(|r| r.date_ms == handoff.record.date_ms) {
+            return;
+        }
+        let launch = Launch { difficulty, mods: osu_core::Mods::none(), extras: crate::mod_extras::ModExtras::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
         if let Ok(Build::Results(l)) = self.screens.show_score(launch) {
             // lazer: ISongSelect.PresentScore pushes SoloResultsScreen and suspends song select.
-            if self.show_results(handoff, l) {
+            if self.present_results(handoff, l, Some(events)) {
                 self.select_leaves(true);
             } else if self.screens.screen() == Shown::Results {
                 self.results_unavailable();
@@ -1359,7 +1449,10 @@ impl<'r, 's> MenuApp<'r, 's> {
         } else {
             self.prepared_select = prepared;
         }
+        self.opening_score = None;
         self.lib = lib;
+        // A "go to the beatmap" filed before this swap (its import's reopen brought this library) lands now.
+        self.present_pending();
     }
 
     /// Takes over the window and its renderer. The fonts and pictures of the menu are put on the renderer the first
@@ -1469,6 +1562,9 @@ impl<'r, 's> MenuApp<'r, 's> {
                 self.scores_seen = (None, None, 0);
                 if let Some((s, d)) = sel {
                     let d_ref = DifficultyRef { set: osu_library::SetId(s as usize), index: d as usize };
+                    if self.list.menu.selection() != Some(d_ref) {
+                        self.pending_present = None;
+                    }
                     let set_changed = self.lazer_set != Some(s);
                     self.lazer_set = Some(s);
                     // the stable menu follows, for the overlay's base values and the practice options' map
@@ -1552,23 +1648,18 @@ impl<'r, 's> MenuApp<'r, 's> {
                     s.display_stars_maximum = max;
                 });
             }
-            // a local score's context menu: "Use these mods" sets the play's mods to the score's (`SelectedMods.Value = copyableMods`)
-            // shortcut: the row keeps only the mod codes joined (no settings, no rate), cut into two letters each; the mods come with their
-            // defaults, a code that is not a lazer mod is dropped. Upgrade by keeping the score's `Mod` list on the row.
+            // a local score's context menu: "Use these mods" sets the play's mods to the score's (`SelectedMods.Value = copyableMods`).
+            // The row keeps only the mod codes joined (no settings, no rate), so the score is resolved by its id and rebuilt with its
+            // recorded rate, Difficulty Adjust values and mod settings; a score that no longer resolves changes nothing.
             HostEvent::Details(osu_lazer::song_select::details::DetailsEvent::ScoreMenu(action, score)) => {
                 if action == osu_lazer::song_select::details::ScoreMenuAction::WatchReplay {
                     // the menu's "Watch replay": the same as a click on the row (lazer presents the results, whose replay button watches it)
                     self.watch_score(&score.id);
                 } else if action == osu_lazer::song_select::details::ScoreMenuAction::UseTheseMods {
-                    let mods: Vec<osu_lazer::mod_select::model::Mod> = score
-                        .mods
-                        .as_bytes()
-                        .chunks(2)
-                        .filter_map(|c| std::str::from_utf8(c).ok())
-                        .filter_map(osu_lazer::mod_select::model::ModDef::find)
-                        .map(osu_lazer::mod_select::model::Mod::new)
-                        .collect();
-                    self.lazer_event(HostEvent::ModsChanged(mods));
+                    match crate::lazer_mods::mods_of_score(&score.id) {
+                        Some(mods) => self.lazer_event(HostEvent::ModsChanged(mods)),
+                        None => self.screens.tell("That score is no longer available."),
+                    }
                 }
             }
             HostEvent::DeleteSet(index) => {

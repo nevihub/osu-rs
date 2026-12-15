@@ -16,6 +16,12 @@ pub(super) fn import_notices_ready(state: crate::input_modes::LocalUserPlayingSt
     state != crate::input_modes::LocalUserPlayingState::Playing
 }
 
+/// The judge's left/right buttons for `input` as it stands (Z or the left mouse button, X or the right), the same
+/// derivation `PlayMode` judges with, for baselining a fresh judge with the keys held through a jump.
+fn held_buttons(input: &InputFrame) -> (bool, bool) {
+    (input.z || input.mouse_left, input.x || input.mouse_right)
+}
+
 impl App {
     /// Map time now: the music clock plus the offsets (a positive offset puts gameplay time later than the audio, so
     /// the notes come earlier; see [`crate::offsets`]).
@@ -141,9 +147,9 @@ impl App {
                 self.plan.clone(),
                 self.lead_in,
                 self.rate,
-                self.args.enforce_fail(),
-                self.args.extras.fail_conditions(),
+                (self.args.enforce_fail(), self.args.extras.fail_conditions()),
                 self.section.range(),
+                None,
             );
             play.set_replaying(true);
             self.judge = Box::new(play);
@@ -161,9 +167,11 @@ impl App {
 
     pub(super) fn restart(&mut self, quick_restart: bool) {
         self.drain_input();
-        stop_overlay_loops(&self.audio, self.lazer_play.as_mut());
         let start = crate::play_keys::restart_start_time(self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt)), self.lead_in, quick_restart); // lazer: Player.Restart(quickRestart) -> PlayerLoader.QuickRestart -> the new player auto-skips its intro
-        self.audio_seek(self.offsets.audio_time(start, self.rate));
+        if !self.audio_seek(self.offsets.audio_time(start, self.rate), true) {
+            return;
+        }
+        stop_overlay_loops(&self.audio, self.lazer_play.as_mut());
         // No virtual-cursor reset here: an in-place restart (Quick Retry, restart-on-fail) is the same play
         // segment with the same drawn cursor, and the hidden OS cursor may sit far from it, so the next key
         // tap must still judge at the virtual position. Segments that left relative play (pause, fail,
@@ -176,7 +184,7 @@ impl App {
             beats.restart();
         }
         self.feeder.reset();
-        // A button still down from before is held, not a new press.
+        // A fresh attempt must not inherit tracking or recorded presses from the old attempt.
         self.feeder.hold_through(&self.input);
         self.key_overlay.reset(&self.input);
         if let Some(r) = self.replay.as_mut() {
@@ -222,18 +230,21 @@ impl App {
             self.judge.set_paused(false);
         }
         self.play_sounds();
-        if !self.practice_entry.holding && !self.gate.waiting() {
-            self.audio.play();
-        }
     }
 
     /// Moves the music to audio time `a`. Music that is not decoded there yet would play as silence, so the clock
     /// waits instead (see [`MusicGate`]) until the decode has caught up (see [`App::poll_music`]).
-    pub(super) fn audio_seek(&mut self, a: f64) {
-        let may_play = !self.paused && !self.practice_entry.holding;
-        if self.gate.seek(&*self.audio, a, may_play) {
+    fn audio_seek(&mut self, a: f64, restarting: bool) -> bool {
+        let may_play = (restarting || !self.paused) && !self.practice_entry.holding;
+        let play = self.gate.ready_at(a) && may_play;
+        if self.audio.try_seek_with_playback(a, Some(play)).is_err() {
+            self.notify("Audio busy, try seeking again");
+            return false;
+        }
+        if self.gate.after_seek(&*self.audio, a, may_play) {
             self.notify("loading the music ...");
         }
+        true
     }
 
     /// Once per frame while the streamed music load is not complete: notes the end of it, and lets a clock that waited
@@ -259,13 +270,22 @@ impl App {
     pub(super) fn seek_to(&mut self, t: f64) {
         let t = t.max(self.lead_in).min(self.pf.end_ms()); // within the map, like the replay arrow-key seek: no jumping past the last notes
         self.drain_input();
-        self.audio_seek(self.offsets.audio_time(t, self.rate));
-        self.judge.seek(t);
+        if !self.audio_seek(self.offsets.audio_time(t, self.rate), false) {
+            return;
+        }
+        // A live seek baselines the held buttons (no press, still held for tracking and
+        // spinning; objects starting before `t` stay skipped); a replay seek keeps the plain seek, where
+        // the recorded state at `t`, not the live keys, decides.
+        if self.replay.is_some() {
+            self.judge.seek(t);
+        } else {
+            let (left, right) = held_buttons(&self.input);
+            self.judge.seek_holding(t, left, right);
+        }
         self.replay_passes.clear();
         // Objects before `t` were skipped: what follows is practice, not a score.
         self.scorable = false;
         self.feeder.reset();
-        self.feeder.hold_through(&self.input);
         if let Some(r) = self.replay.as_mut() {
             r.seek_to(t);
         }
@@ -335,11 +355,7 @@ impl App {
         self.new_best = !failed && previous.is_some_and(|p| rec.score > p);
         // lazer keeps the replay of every score it saves: the input of this play goes beside it (`replays.rs`)
         if let Some(frames) = self.judge.recorded_frames() {
-            match crate::replays::save(&rec, &frames, self.pf.map.format_version) {
-                Ok(p) => crate::say!("replay saved: {} ({} frames)", p.display(), frames.len()),
-                Err(e) if e.contains("no replay folder") => {}
-                Err(e) => crate::diag_warn!("osu-app: {e}"),
-            }
+            crate::replays::save_background(&rec, frames, self.pf.map.format_version);
         }
         match crate::scores::record(rec.clone()) {
             Ok(()) => crate::say!("score saved{}", if self.new_best { " (new personal best)" } else { "" }),
@@ -453,11 +469,15 @@ impl App {
 
     pub(super) fn set_rate(&mut self, rate: f64) {
         let old_tempo = offsets::tempo_offset_ms(self.rate, self.pitch_kept);
-        self.rate = rate.clamp(MIN_RATE, MAX_RATE);
+        let rate = rate.clamp(MIN_RATE, MAX_RATE);
         // Rounds away the drift of repeated 0.05 additions.
-        self.rate = (self.rate * 100.0).round() / 100.0;
+        let rate = (rate * 100.0).round() / 100.0;
+        if self.audio.try_set_rate(rate).is_err() {
+            self.notify("Audio busy, speed unchanged");
+            return;
+        }
+        self.rate = rate;
         self.scorable = false;
-        self.audio.set_rate(self.rate);
         if !self.pitch_manual {
             let mode = self.args.extras.speed_mode(self.rate);
             if self.audio.set_speed_mode(mode).is_ok() {
@@ -508,12 +528,16 @@ impl App {
         if self.fail_at.is_some() {
             return;
         }
-        if self.paused {
-            if !self.practice_entry.holding && !self.gate.waiting() {
-                self.audio.play();
-            }
+        let result = if !self.paused {
+            self.audio.try_pause()
+        } else if !self.practice_entry.holding && !self.gate.waiting() {
+            self.audio.try_play()
         } else {
-            self.audio.pause();
+            Ok(())
+        };
+        if result.is_err() {
+            self.notify("Audio busy, try again");
+            return;
         }
         self.paused = !self.paused;
         if self.paused {
@@ -576,13 +600,13 @@ impl App {
         self.judge.set_paused(true);
         self.play_sounds();
         let target = self.section.target(a, self.lead_in);
-        let play = practice::fresh_play(Arc::clone(&self.pf.map), self.plan.clone(), target, self.rate, self.args.enforce_fail(), self.args.extras.fail_conditions(), Some((a, b)));
         self.practice_entry.holding = false;
         self.drain_input();
+        let play = practice::fresh_play(Arc::clone(&self.pf.map), self.plan.clone(), target, self.rate, (self.args.enforce_fail(), self.args.extras.fail_conditions()), Some((a, b)), Some(held_buttons(&self.input)));
         self.judge = Box::new(play);
         self.feeder.reset();
         self.feeder.hold_through(&self.input);
-        self.audio_seek(self.offsets.audio_time(target, self.rate));
+        self.audio_seek(self.offsets.audio_time(target, self.rate), false);
         self.judge.set_paused(self.paused);
         self.scorable = false;
         self.scorable_base = false;
@@ -623,11 +647,13 @@ impl App {
         if let Some(l) = &self.legacy {
             pf.recolour(l);
         }
-        let play = practice::fresh_play(Arc::clone(&map), self.plan.clone(), t, self.rate, self.args.enforce_fail(), self.args.extras.fail_conditions(), self.section.range());
+        // Drain first, so the held buttons the fresh judge is baselined with are the ones physically down
+        // now (the old judge is paused, so draining only tracks them).
         self.drain_input();
+        let holding = self.replay.is_none().then_some(held_buttons(&self.input));
+        let play = practice::fresh_play(Arc::clone(&map), self.plan.clone(), t, self.rate, (self.args.enforce_fail(), self.args.extras.fail_conditions()), self.section.range(), holding);
         self.judge = Box::new(crate::replay_source::reapplied(play, self.replay.as_ref().map(Replay::source), self.replay.is_some()));
         self.feeder.reset();
-        self.feeder.hold_through(&self.input);
         self.judge.set_paused(self.paused);
         if self.args.auto {
             self.replay = Some(crate::autoplay::replay(&map));

@@ -466,8 +466,14 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
         draw_blinds(scene, blinds, t, info.window, field_drawn, ctx.assets.blinds_panel);
         crate::drawlog::space(crate::drawlog::Space::Playfield);
     }
+    let lazer_drawn = lazer.is_some_and(|h| {
+        h.draw(scene);
+        h.is_built()
+    });
     let mut errors = std::mem::take(&mut pf.errors);
-    ctx.judge.hit_errors(t, if ctx.legacy.is_some() { LEGACY_ERROR_BAR_MS } else { ERROR_BAR_MS }, &mut errors);
+    if !lazer_drawn {
+        ctx.judge.hit_errors(t, if ctx.legacy.is_some() { LEGACY_ERROR_BAR_MS } else { ERROR_BAR_MS }, &mut errors);
+    }
     let data = HudData {
         stats: ctx.judge.stats(t),
         errors: &errors,
@@ -475,10 +481,6 @@ pub(crate) fn compose_with_loader(scene: &mut Scene, pf: &mut Playfield, t: f64,
         first_hit_ms: pf.first_hit_ms(),
         last_hit_ms: pf.end_ms(),
     };
-    let lazer_drawn = lazer.is_some_and(|h| {
-        h.draw(scene);
-        h.is_built()
-    });
     hud::draw(scene, info, &data, ctx.assets, ctx.legacy, lazer_drawn);
     // osu-rs practice tool: the watched replay's timeline marks over the stable progress bar
     // (the bar `hud::song_progress` drew; with a file skin the pie has no bar to sit on).

@@ -112,6 +112,11 @@ impl AudioEngine {
     /// Returns [`AudioError::CommandQueueFull`] without modifying playback state if
     /// the audio command queue is full.
     pub fn try_seek(&self, map_ms: f64) -> Result<(), AudioError> {
+        self.try_seek_with_playback(map_ms, None)
+    }
+
+    /// Commit a jump and its play/pause state in one queue slot. None preserves the current state.
+    pub fn try_seek_with_playback(&self, map_ms: f64, playback: Option<bool>) -> Result<(), AudioError> {
         assert!(map_ms.is_finite(), "seek position must be finite");
         // A windowed music buffer decodes the target first (and waits a moment for it), so the seek plays real audio.
         let music = self.lock().music.clone();
@@ -131,10 +136,11 @@ impl AudioEngine {
         let now_ns = self.shared.clock.time.now_ns();
         let epoch = next_epoch(ctrl.epoch);
         let seek_epoch = ctrl.seek_epoch.wrapping_add(1);
-        let playing = ctrl.playing;
+        let playing = playback.unwrap_or(ctrl.playing);
         let rate = ctrl.rate;
 
         ctrl.push_cmd(Cmd::Seek {
+            playing,
             epoch,
             seek_epoch,
             at_time_ns: now_ns,
@@ -142,6 +148,8 @@ impl AudioEngine {
         })?;
 
         ctrl.epoch = epoch;
+        ctrl.playing = playing;
+        self.playing_flag.store(playing, Ordering::Release);
         ctrl.seek_epoch = seek_epoch;
         self.shared.clock.reset_floor_for_seek(seek_epoch);
         self.shared.clock.ctrl_slot.write(ClockSnapshot {

@@ -1531,15 +1531,27 @@ pub fn update(f: impl FnOnce(&mut Settings)) -> Settings {
 
 /// Writes the settings file with the current values.
 pub fn save_now() {
-    let g = cell().lock().expect("settings lock");
     // Tests change the live copy only: no test writes a settings file, whatever `OSU_RS_SETTINGS` says.
     if built_for_tests() {
         return;
     }
-    if let Some(p) = file_path()
-        && let Err(e) = save_to(&p, &g)
-    {
-        crate::diag_warn!("settings: {e}");
+    // Loading (including first-run migration) already handles generation zero. Serialize writers
+    // separately so disk I/O never holds the mutex used by live settings readers.
+    static SAVED: Mutex<u64> = Mutex::new(0);
+    let mut saved = SAVED.lock().expect("settings writer");
+    let (revision, snapshot) = {
+        let live = cell().lock().expect("settings lock");
+        let revision = generation();
+        if revision == *saved {
+            return;
+        }
+        (revision, live.clone())
+    };
+    if let Some(p) = file_path() {
+        match save_to(&p, &snapshot) {
+            Ok(()) => *saved = revision,
+            Err(e) => crate::diag_warn!("settings: {e}"),
+        }
     }
 }
 

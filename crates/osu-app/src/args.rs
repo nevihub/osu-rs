@@ -158,7 +158,16 @@ impl Args {
     }
 
     pub fn present_for(&self, limit: crate::settings::FrameLimit) -> osu_render::PresentPreference {
-        if self.fps_cap_cli { osu_render::PresentPreference::LowestLatency } else { limit.present() }
+        use osu_render::PresentPreference::{LowestLatency, Uncapped};
+        let uncapped = if self.fps_cap_cli { self.fps_cap == Some(0.0) } else { limit == crate::settings::FrameLimit::Unlimited };
+        if uncapped {
+            // One executable can compare both queue depths without changing the frame limit.
+            if std::env::var_os("OSU_RS_SHORT_QUEUE").is_some() { LowestLatency } else { Uncapped }
+        } else if self.fps_cap_cli {
+            LowestLatency
+        } else {
+            limit.present()
+        }
     }
 
     /// Whether the play really ends when it fails (`--fail`, Sudden Death, Perfect, Accuracy Challenge; never with No Fail).
