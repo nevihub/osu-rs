@@ -475,6 +475,7 @@ impl PlayerLoaderScreen {
         self.is_current = false;
         self.scheduled.clear();
         self.push_check_at = None;
+        self.push_next_frame = false;
         let _ = now;
         self.out.push(PlayerLoaderEvent::Back);
     }
@@ -513,6 +514,8 @@ impl PlayerLoaderScreen {
         // prepare for a retry
         self.player = PlayerState::None;
         self.consumed = false;
+        // a pending push belongs to the previous entry
+        self.push_next_frame = false;
         self.cancel_load();
         self.push_check_at.get_or_insert(now);
         self.restart_count += 1;
@@ -556,9 +559,15 @@ impl PlayerLoaderScreen {
         self.scheduled.retain(|(_, t)| *t != Task::PushPlayer);
     }
 
+    /// `WindowShouldBeActiveForGameplayStart`: fast mode bypasses the hover/idle/drag/overlay waits below, never this
+    /// (unless the host opted out with `require_active_window: false`, e.g. a scripted run).
+    fn window_allows_push(&self, host: &LoaderInput) -> bool {
+        !self.config.require_active_window || host.window_active
+    }
+
     /// `ReadyForGameplay`
     fn ready_for_gameplay(&self, input: &InputManager, host: &LoaderInput, now: f64) -> bool {
-        (!self.config.require_active_window || host.window_active)
+        self.window_allows_push(host)
             // not ready if the user is hovering one of the panes (logo is excluded), unless they are idle.
             && (input.hovered().contains(&self.root) || host.logo_hovered || self.is_idle(now))
             // not ready if the user is dragging a slider or otherwise.
@@ -575,7 +584,9 @@ impl PlayerLoaderScreen {
         let ready_for_push = !self.consumed
             // don't push unless the player is completely loaded
             && self.player == PlayerState::Ready
-            // don't push unless the player is ready to start gameplay (fast mode: as soon as it is loaded)
+            // don't push unless the player is ready to start gameplay (fast mode: as soon as it is loaded,
+            // but the active-window requirement still applies there)
+            && self.window_allows_push(host)
             && (self.config.fast || self.ready_for_gameplay(input, host, now));
         if !ready_for_push {
             // as the pushDebounce below has a delay, we need to keep checking and cancel a future debounce if we become unready
@@ -624,15 +635,22 @@ impl PlayerLoaderScreen {
         self.update_pane_active(tree);
         // `pushSequence.Schedule(...)`: a transform of the screen (`this.Delay(0)`) that the frame after the push was scheduled applies
         if self.push_next_frame {
-            self.push_next_frame = false;
-            if self.is_current {
+            if !self.is_current {
+                self.push_next_frame = false;
+            } else if self.window_allows_push(host) {
+                self.push_next_frame = false;
                 self.is_current = false;
                 self.suspend(tree);
                 self.out.push(PlayerLoaderEvent::Ready);
             }
+            // else: the window went inactive after `push_player` consumed the player and ran `content_out`.
+            // That cannot be un-done cleanly, so hold the pending push and emit `Ready` on the first frame
+            // the window is active again.
         }
-        // the optional practice path (not lazer): the play starts the frame it is loaded, nothing waits for the pointer or the window
-        if self.config.skip_waiting && self.is_current && !self.consumed && self.player == PlayerState::Ready {
+        // Hiding the loader skips the pointer wait. Fast mode still needs focus before starting play.
+        if self.config.skip_waiting && self.is_current && !self.consumed && self.player == PlayerState::Ready
+            && (!self.config.fast || self.window_allows_push(host))
+        {
             self.consumed = true;
             self.is_current = false;
             self.content_out(tree);
@@ -652,7 +670,7 @@ impl PlayerLoaderScreen {
         for t in due {
             match t {
                 Task::PrepareNewPlayer => self.prepare_new_player(),
-                Task::PushPlayer => self.push_player(tree),
+                Task::PushPlayer => self.push_player(tree, host),
             }
         }
 
@@ -740,9 +758,15 @@ impl PlayerLoaderScreen {
     }
 
     /// The delayed push fired (`scheduledPushPlayer`'s action): the point of no return.
-    fn push_player(&mut self, tree: &mut Tree) {
+    fn push_player(&mut self, tree: &mut Tree, host: &LoaderInput) {
         self.scheduled_push = None;
         if !self.is_current || self.consumed || self.player != PlayerState::Ready {
+            return;
+        }
+        if !self.window_allows_push(host) {
+            // The window went inactive after the push was scheduled. Stop before consuming the player, so the next
+            // `push_when_loaded` on refocus schedules it again at once (the scheduler runs before that check in a
+            // frame, so it cannot catch this on its own).
             return;
         }
         // consumePlayer()
@@ -813,36 +837,8 @@ mod transition_tests {
     /// Drives a loader entered at 0: returns the time its `Ready` event arrives (the play is pushed), with the
     /// play marked loaded the moment the loader asks for it. `None` if no push happens by `until`.
     fn push_time(config: LoaderConfig, until: f64) -> Option<f64> {
-        let mut tree = Tree::new();
-        let mut input = InputManager::new();
-        let root = tree.root();
-        tree.set_size(root, v2(1366.0, 768.0));
-        let mut loader = PlayerLoaderScreen::build(&mut tree, &mut input, root, Path::new(""), &LoaderBeatmap::default(), &LoaderSettings::default(), config, None, 1366.0);
-        let host = LoaderInput::default();
-        let beat = BeatSource::default();
-        let mut rep = crate::report::Pending::default();
-        loader.enter(&mut tree, 0.0);
-        // the frames at 0, then every 50 ms: the play loads the moment it is asked for
-        let mut t = 0.0;
-        loop {
-            // several updates at the same time: prepare, schedule the push and push run in successive frames
-            for _ in 0..4 {
-                tree.set_clock_time(ClockId(0), t);
-                loader.update(&mut tree, &input, &host, &beat, &mut rep, t);
-                tree.update();
-                let events = loader.take_events();
-                if events.iter().any(|e| matches!(e, PlayerLoaderEvent::PreparePlayer { .. })) {
-                    loader.player_loaded(&mut tree);
-                }
-                if events.iter().any(|e| matches!(e, PlayerLoaderEvent::Ready)) {
-                    return Some(t);
-                }
-            }
-            if t >= until {
-                return None;
-            }
-            t += 50.0;
-        }
+        // Four updates per timestamp let the immediate path prepare, schedule, push and emit Ready.
+        drive_loader(config, (0..=until as usize).step_by(50).flat_map(|t| [(t as f64, true); 4]))
     }
 
     #[test]
@@ -865,5 +861,81 @@ mod transition_tests {
         };
         assert!(build(LoaderConfig::default()).minimum_time() > 0.0);
         assert_eq!(build(LoaderConfig { fast: true, ..LoaderConfig::default() }).minimum_time(), 0.0);
+    }
+
+    /// One frame per 16 ms tick (so a window flip can land between the frames of the push chain: prepare, schedule,
+    /// push, ready), with `active(frame)` for the window on that frame. Returns the time of the `Ready` event.
+    fn ready_time_frames(config: LoaderConfig, active: impl Fn(usize) -> bool, max_frames: usize) -> Option<f64> {
+        drive_loader(config, (0..max_frames).map(|frame| (frame as f64 * 16.0, active(frame))))
+    }
+
+    fn drive_loader(config: LoaderConfig, frames: impl Iterator<Item = (f64, bool)>) -> Option<f64> {
+        let mut tree = Tree::new();
+        let mut input = InputManager::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let mut loader = PlayerLoaderScreen::build(&mut tree, &mut input, root, Path::new(""), &LoaderBeatmap::default(), &LoaderSettings::default(), config, None, 1366.0);
+        let beat = BeatSource::default();
+        let mut rep = crate::report::Pending::default();
+        let mut host = LoaderInput::default();
+        loader.enter(&mut tree, 0.0);
+        for (t, active) in frames {
+            host.window_active = active;
+            tree.set_clock_time(ClockId(0), t);
+            loader.update(&mut tree, &input, &host, &beat, &mut rep, t);
+            tree.update();
+            let events = loader.take_events();
+            if events.iter().any(|e| matches!(e, PlayerLoaderEvent::PreparePlayer { .. })) {
+                loader.player_loaded(&mut tree);
+            }
+            if events.iter().any(|e| matches!(e, PlayerLoaderEvent::Ready)) {
+                return Some(t);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn fast_mode_waits_for_the_window_and_pushes_at_once_on_refocus() {
+        // inactive until frame 20 (320 ms): no push in between, and no 500 ms debounce after the refocus either
+        let ready = ready_time_frames(LoaderConfig { fast: true, ..LoaderConfig::default() }, |f| f >= 20, 200).expect("the fast loader pushes once the window is active");
+        assert!((320.0..=368.0).contains(&ready), "fast loader pushed at {ready} ms, not promptly on refocus at 320 ms");
+    }
+
+    #[test]
+    fn fast_mode_hidden_loader_still_waits_for_focus() {
+        let cfg = LoaderConfig { fast: true, skip_waiting: true, ..LoaderConfig::default() };
+        assert_eq!(ready_time_frames(cfg, |f| f >= 20, 30), Some(320.0));
+    }
+
+    #[test]
+    fn fast_mode_scripted_opt_out_pushes_with_an_inactive_window() {
+        // `require_active_window: false` (a scripted run): the window state does not hold the play
+        let cfg = LoaderConfig { fast: true, require_active_window: false, ..LoaderConfig::default() };
+        let ready = ready_time_frames(cfg, |_| false, 200).expect("the scripted fast loader pushes");
+        assert_eq!(ready, 48.0, "scripted fast loader held the play until {ready} ms");
+    }
+
+    #[test]
+    fn fast_mode_window_loss_after_the_push_is_scheduled_does_not_start_the_play() {
+        // active for the prepare frame (0) and the scheduling frame (1), inactive from the frame the scheduled push
+        // fires (2) until frame 12 (192 ms): the play must not start in between, and must start promptly on refocus
+        let ready = ready_time_frames(LoaderConfig { fast: true, ..LoaderConfig::default() }, |f| !(2..12).contains(&f), 200).expect("the fast loader pushes on refocus");
+        assert!((192.0..=240.0).contains(&ready), "fast loader pushed at {ready} ms");
+    }
+
+    #[test]
+    fn fast_mode_window_loss_before_ready_is_emitted_holds_the_push_until_refocus() {
+        // active through the frame the push fires (2), inactive on the frame `Ready` would be emitted (3) until
+        // frame 13 (208 ms): the pending push is held, then emitted on the refocus
+        let ready = ready_time_frames(LoaderConfig { fast: true, ..LoaderConfig::default() }, |f| !(3..13).contains(&f), 200).expect("the fast loader pushes on refocus");
+        assert!((208.0..=256.0).contains(&ready), "fast loader pushed at {ready} ms");
+    }
+
+    #[test]
+    fn normal_mode_still_waits_for_the_window_and_the_debounce_after_it() {
+        // inactive until frame 200 (3200 ms): the 500 ms push debounce runs from the refocus, as in lazer
+        let ready = ready_time_frames(LoaderConfig::default(), |f| f >= 200, 400).expect("the normal loader pushes eventually");
+        assert!((3700.0..=3800.0).contains(&ready), "normal loader pushed at {ready} ms");
     }
 }

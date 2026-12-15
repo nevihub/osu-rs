@@ -716,7 +716,7 @@ pub fn draw(scene: &mut Scene, ui: &UiAssets, v: &View, bg: Option<Img>, layout:
 pub const LOADER_MIN_MS: f64 = 230.0;
 
 /// The stable look's loading screen before a play: the map is being prepared behind it (the flow's `Load`), and
-/// once it is ready the screen hands over (`Start`) — but never before [`LOADER_MIN_MS`]. (Stable's screen
+/// once it is ready the screen hands over (`Start`) — after [`LOADER_MIN_MS`] unless Fast mode skips the wipe. (Stable's screen
 /// fades, about 200 ms measured menu-to-song-select, belong to the screen flow, not to this screen.)
 /// shortcut: drawn from memory of stable's loading screen (dimmed picture, a turning ring, the map's name);
 /// the walkthrough's play start shows no loader (the map was ready, panels wiped in about 230 ms), so a slow
@@ -725,13 +725,14 @@ pub struct StableLoader {
     started: Instant,
     loaded: bool,
     asked: bool,
+    fast: bool,
     /// "Artist - Title [Version]" of the map loading.
     pub title: String,
 }
 
 impl StableLoader {
-    pub fn new(started: Instant, title: String) -> Self {
-        StableLoader { started, loaded: false, asked: false, title }
+    pub fn new(started: Instant, title: String, fast: bool) -> Self {
+        StableLoader { started, loaded: false, asked: false, fast, title }
     }
 
     pub fn elapsed_ms(&self, now: Instant) -> f64 {
@@ -755,8 +756,8 @@ impl StableLoader {
         self.loaded = true;
     }
 
-    pub fn ready(&self, now: Instant) -> bool {
-        self.loaded && self.elapsed_ms(now) >= LOADER_MIN_MS
+    pub fn ready(&self, now: Instant, active: bool) -> bool {
+        self.loaded && if self.fast { active } else { self.elapsed_ms(now) >= LOADER_MIN_MS }
     }
 }
 
@@ -858,13 +859,15 @@ mod tests {
     #[test]
     fn the_loader_asks_once_and_waits_for_its_minimum() {
         let t0 = Instant::now();
-        let mut l = StableLoader::new(t0, "Title".into());
+        let mut l = StableLoader::new(t0, "Title".into(), false);
         assert!(l.take_prepare());
         assert!(!l.take_prepare(), "the load is asked for once");
-        assert!(!l.ready(t0 + Duration::from_secs(5)), "not ready before the play is loaded");
+        assert!(!l.ready(t0 + Duration::from_secs(5), true), "not ready before the play is loaded");
         l.mark_loaded();
-        assert!(!l.ready(t0), "nor before the minimum showing time");
-        assert!(l.ready(t0 + Duration::from_millis(LOADER_MIN_MS as u64)));
+        assert!(!l.ready(t0, true), "nor before the minimum showing time");
+        assert!(l.ready(t0 + Duration::from_millis(LOADER_MIN_MS as u64), true));
+        l.fast = true;
+        assert!(l.ready(t0, true) && !l.ready(t0, false));
     }
 
     #[test]

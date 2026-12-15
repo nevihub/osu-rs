@@ -402,33 +402,37 @@ fn switching_to_stable_from_song_select_makes_its_main_menu_reachable() {
     crate::scores::import_lazer(Vec::new());
 }
 
-/// The stable look's loader: a pick builds it, its first frame asks for the load, and once the play is loaded
-/// (and the screen has shown long enough) it hands over to the play.
 #[test]
 fn stable_loader_asks_for_the_load_then_hands_over() {
     let fx = fixture();
-    let (args, mut list) = menu_inputs(&fx.lib);
-    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
-    menu.screens.stable_main_ready().unwrap();
-    menu.lazer_menu = None;
-    menu.screens.enter_song_select().unwrap();
-    let difficulty = osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 };
-    let req = osu_menu::PlayRequest { difficulty, options: *menu.list.menu.options() };
-    let Ok(Build::Loader(loading)) = menu.screens.play(&req) else { panic!("a pick asks for the loader") };
-    assert!(menu.begin_loader(loading).is_ok(), "the stable loader builds");
-    assert!(menu.stable_loader.is_some());
-    menu.update_flow();
-    assert!(matches!(menu.exit, Some(Build::Load(_))), "the first loader frame asks for the load, got {:?}", menu.exit);
-    menu.exit = None;
-    menu.update_flow();
-    assert!(menu.exit.is_none(), "the load is asked for once, got {:?}", menu.exit);
-    // The play is loaded; age the loader past its minimum showing time and it hands over.
-    menu.player_loaded();
-    menu.stable_loader = Some(crate::stable_main::StableLoader::new(std::time::Instant::now() - std::time::Duration::from_secs(5), "Title".into()));
-    menu.stable_loader.as_mut().unwrap().mark_loaded();
-    menu.update_flow();
-    assert_eq!(menu.exit, Some(Build::Start), "the loaded loader pushes the play");
-    assert_eq!(menu.screens.screen(), Shown::Player);
+    let previous = crate::settings::fast_mode();
+    for fast in [false, true] {
+        let (args, mut list) = menu_inputs(&fx.lib);
+        crate::settings::update_live(|s| s.fast_mode = fast);
+        let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
+        menu.screens.stable_main_ready().unwrap();
+        if !fast { menu.stable_main.open_now(Instant::now()); }
+        menu.stable_main_enter_key();
+        menu.stable_main_enter_key();
+        assert_eq!(menu.screens.screen(), Shown::SongSelect);
+        let difficulty = osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 };
+        let req = osu_menu::PlayRequest { difficulty, options: *menu.list.menu.options() };
+        let Ok(Build::Loader(loading)) = menu.screens.play(&req) else { panic!("a pick asks for the loader") };
+        assert!(menu.begin_loader(loading).is_ok(), "the stable loader builds");
+        assert!(menu.stable_loader.is_some());
+        menu.update_flow();
+        assert!(matches!(menu.exit.take(), Some(Build::Load(_))), "the first loader frame asks for the load");
+        menu.update_flow();
+        assert!(menu.exit.is_none(), "the load is asked for once, got {:?}", menu.exit);
+        if !fast {
+            menu.stable_loader = Some(crate::stable_main::StableLoader::new(Instant::now() - std::time::Duration::from_secs(5), "Title".into(), false));
+        }
+        menu.player_loaded();
+        menu.update_flow();
+        assert_eq!(menu.exit, Some(Build::Start), "the loaded loader pushes the play");
+        assert_eq!(menu.screens.screen(), Shown::Player);
+    }
+    crate::settings::update_live(|s| s.fast_mode = previous);
     crate::scores::import_lazer(Vec::new());
 }
 

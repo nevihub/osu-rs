@@ -245,6 +245,10 @@ impl<'r, 's> MenuApp<'r, 's> {
     pub(crate) fn new(lib: &Arc<Library>, list: &'s mut StableMenu, base_mods: osu_core::Mods, args: &'r Args, script: Option<Vec<String>>, engine: Option<Rc<AudioEngine>>, early: Option<(osu_render::FontStore, LazerMenu)>) -> Self {
         let early_none = early.is_none();
         let now = Instant::now();
+        let mut stable_main = crate::stable_main::StableMain::new(now);
+        if crate::settings::fast_mode() {
+            stable_main.open_now(now);
+        }
         MenuApp {
             list,
             screens: ScreenFlow::new(base_mods),
@@ -282,7 +286,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             prebuilt: None,
             early,
             lazer_menu: None,
-            stable_main: crate::stable_main::StableMain::new(now),
+            stable_main,
             stable_pulse: 1.0,
             stable_ui: None,
             stable_bg: None,
@@ -528,9 +532,10 @@ impl<'r, 's> MenuApp<'r, 's> {
         // The stable look's loading screen (the flow's Load/Start run behind it exactly as behind lazer's).
         if self.screens.stable_main() || crate::settings::presentation() == crate::settings::Presentation::Stable {
             let title = self.lib.difficulty(launch.difficulty).map(|(s, d)| format!("{} - {} [{}]", s.artist, s.title, d.name)).unwrap_or_default();
-            self.stable_loader = Some(crate::stable_main::StableLoader::new(Instant::now(), title));
+            let fast = crate::settings::fast_mode();
+            self.stable_loader = Some(crate::stable_main::StableLoader::new(Instant::now(), title, fast));
             // Stable shows no loading screen for a ready map: the panels wipe off (the loader shows only if the load outlasts it).
-            if !crate::settings::fast_mode() { self.list.menu.wipe.begin_out(); }
+            if !fast { self.list.menu.wipe.begin_out(); }
             self.flow_engine = self.preview.engine.clone();
             self.pending_offset = None;
             self.loader_md5.clear();
@@ -776,7 +781,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             let now = Instant::now();
             let (ask, ready) = {
                 let l = self.stable_loader.as_ref().expect("checked above");
-                (!l.asked(), l.ready(now))
+                (!l.asked(), l.ready(now, self.window_active || self.args.menu_script.is_some()))
             };
             if ready {
                 self.loader_action(crate::lazer_flow::LoaderAction::Ready);

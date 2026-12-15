@@ -1,8 +1,6 @@
-use super::*;
-
 #[cfg(all(test, windows))]
 mod prepare_play_tests {
-    use super::*;
+    use super::super::*;
     use osu_library::{DifficultyRef, SetId};
     use std::rc::Rc;
     use winit::platform::windows::EventLoopBuilderExtWindows;
