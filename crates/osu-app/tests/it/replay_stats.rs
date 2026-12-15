@@ -154,7 +154,6 @@ fn one_watched_replay_is_analysed_exactly_once() {
         assert!(holder.analysis().is_some());
     }
     assert_eq!(holder.analyses(), 1, "one watched replay, one analysis");
-    assert!(!holder.graph().is_empty(), "the difficulty graph came with the same run");
 }
 
 /// The holder for the `.osr` at `path`, read and rejudged as a watched file is (`analyze_with`).
@@ -163,7 +162,6 @@ pub fn from_osr(path: &std::path::Path, osu_bytes: Arc<[u8]>) -> ReplayStatsHold
     ReplayStatsHolder::start(move || {
         let osr = osu_practice::replay_setup::read(&path)?;
         let analysis = ReplayAnalysis::analyze_with(&osr, &osu_bytes, &|_| false)?;
-        let graph = osu_practice::replay_analysis::difficulty_graph(&osu_bytes, &osu_pp::Mods::default()).unwrap_or_default();
-        Ok((Arc::new(analysis), graph))
+        Ok(Arc::new(analysis))
     })
 }

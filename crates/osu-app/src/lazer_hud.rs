@@ -723,7 +723,7 @@ pub(crate) fn pp_mods(m: &Mods, extras: &ModExtras, rate: f64) -> osu_pp::Mods {
 }
 
 /// Convert the existing analysis once when the player enables the marks or the replay changes.
-pub(crate) fn replay_timeline_data(analysis: &osu_practice::replay_analysis::ReplayAnalysis, graph: &[(f64, f64)]) -> osu_lazer::replay_timeline::ReplayTimelineData {
+pub(crate) fn replay_timeline_data(analysis: &osu_practice::replay_analysis::ReplayAnalysis) -> osu_lazer::replay_timeline::ReplayTimelineData {
     use osu_practice::replay_analysis::EventKind;
     use osu_lazer::replay_timeline::{ReplayTimelineData, TimelineKind};
     let kind = |k: EventKind| match k {
@@ -733,7 +733,7 @@ pub(crate) fn replay_timeline_data(analysis: &osu_practice::replay_analysis::Rep
         EventKind::Ok => TimelineKind::Ok,
     };
     let events = analysis.events().iter().map(|e| (e.time, kind(e.kind))).collect();
-    ReplayTimelineData { events, graph: graph.to_vec() }
+    ReplayTimelineData { events }
 }
 
 /// What a play gives the HUD for one frame.
@@ -816,6 +816,8 @@ pub struct LazerHud {
     recording: Option<(String, bool)>,
     /// The watched replay's timeline marks (from the holder's one analysis, see `replay_timeline_data`).
     timeline: Option<osu_lazer::replay_timeline::ReplayTimelineData>,
+    /// The watched replay's hit-error figures for the UR/MEAN counters (`None`: counters hidden).
+    hit_error_readout: Option<(Option<f64>, Option<f64>)>,
     /// Presence of marks and generation at the last handover.
     timeline_applied_on: Option<(bool, u64)>,
     /// Reused each frame.
@@ -845,7 +847,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, timeline: None, timeline_applied_on: None, judgements: Vec::with_capacity(64), prewarm_images, triangles_prewarmed: false, hud_playing: false, hud_holding: false }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, timeline: None, timeline_applied_on: None, hit_error_readout: None, judgements: Vec::with_capacity(64), prewarm_images, triangles_prewarmed: false, hud_playing: false, hud_holding: false }
     }
 
     /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
@@ -999,11 +1001,19 @@ impl LazerHud {
         }
     }
 
+    /// The replay's `(UR, mean ms)` for the UR/MEAN counters; `None` hides them. A later-built HUD takes them too.
+    pub fn set_hit_error_readout(&mut self, values: Option<(Option<f64>, Option<f64>)>) {
+        if values == self.hit_error_readout { return }
+        self.hit_error_readout = values;
+        if let Some(b) = self.built.as_mut() { b.hud.set_hit_error_readout(&mut self.tree, values) }
+    }
+
     /// The play is over: its HUD's nodes are freed.
     pub fn end_play(&mut self) {
         self.recording = None;
         self.timeline = None;
         self.timeline_applied_on = None;
+        self.hit_error_readout = None;
         self.pp = None;
         self.last_pp_input = None;
         self.end_hud();
@@ -1185,6 +1195,7 @@ impl LazerHud {
         if let Some(data) = self.timeline.as_ref() {
             hud.set_replay_timeline(&mut self.tree, data);
         }
+        if self.hit_error_readout.is_some() { hud.set_hit_error_readout(&mut self.tree, self.hit_error_readout) }
         self.built = Some(Built { host, hud, epoch });
         if self.pp.is_none() {
             let end_times: Arc<[f64]> = pf.map.objects.iter().map(|o| o.end_time).collect();

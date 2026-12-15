@@ -141,6 +141,9 @@ pub struct Hud {
     pub mod_display: ModDisplay,
     pub hold: HoldForMenuButton,
     spectators: SpectatorList,
+    /// osu-rs practice extra: the watched replay's UR/MEAN counters (Argon and Triangles skins only;
+    /// the legacy skin keeps the stable look's plain readout line in the app).
+    hit_error_readout: Option<HitErrorReadout>,
     hit_errors: Vec<BarHitErrorMeter>,
     uprights: Uprights,
     circulars: Vec<NodeId>,
@@ -309,6 +312,16 @@ impl Hud {
             ruleset_list.extend(hit_errors.iter().map(|m| m.root));
         }
 
+        // osu-rs practice extra: UR/MEAN counters above the key counter (bottom right, beside the
+        // playfield), hidden until the host hands values over; positioned in `post_update`.
+        let hit_error_readout = (cfg.skin != HudSkin::Legacy).then(|| {
+            let ro = HitErrorReadout::add(tree, main_content, cfg.counter_stores);
+            tree.set_anchor(ro.root, Anchor::BOTTOM_RIGHT);
+            tree.set_origin(ro.root, Anchor::BOTTOM_RIGHT);
+            tree.set_alpha(ro.root, 0.0);
+            ro
+        });
+
         let (pos, size) = cfg.playfield_skin_layer;
         tree.set_position(playfield_layer, pos);
         tree.set_size(playfield_layer, size);
@@ -341,6 +354,7 @@ impl Hud {
             mod_display,
             hold,
             spectators,
+            hit_error_readout,
             hit_errors,
             uprights,
             circulars,
@@ -481,6 +495,21 @@ impl Hud {
         let mut health_resized = false;
         if let Parts::Argon(a) = &mut self.parts {
             health_resized = a.health.post_update(tree);
+        }
+        // osu-rs practice extra: the UR/MEAN counters sit right-aligned above the key counter
+        // (bottom right, clear of the accuracy/pp top right and of the playfield), following it
+        // wherever the skin's layout puts that counter.
+        if let Some(ro) = &self.hit_error_readout {
+            let key_root = match &self.parts {
+                Parts::Argon(a) => a.key_counter.root,
+                Parts::Triangles(t) => t.key_counter.root,
+                Parts::Legacy(_) => unreachable!("the legacy skin has no readout counters"),
+            };
+            let q = tree.screen_space_draw_quad(key_root).aabb_float();
+            let parent = tree.draw_size(self.main_content);
+            let br = tree.to_local_space(self.main_content, q.bottom_right());
+            let tl = tree.to_local_space(self.main_content, q.top_left());
+            tree.set_position(ro.root, v2(br.x - parent.x, tl.y - parent.y - 10.0));
         }
         self.update_positions(tree);
         if health_resized {
@@ -699,6 +728,24 @@ impl Hud {
         }
     }
 
+    /// osu-rs practice extra: shows (or hides, with `None`) the watched replay's UR/MEAN counters
+    /// above the key counter. `values` is `(global unstable rate, mean hit error ms)` up to now,
+    /// either `None` before the first hit (shown as 0.0). No counters exist on the legacy skin:
+    /// the app draws its stable-look line there instead.
+    pub fn set_hit_error_readout(&mut self, tree: &mut Tree, values: Option<(Option<f64>, Option<f64>)>) {
+        let ro = match self.hit_error_readout.as_mut() {
+            Some(ro) => ro,
+            None => return,
+        };
+        match values {
+            Some((ur, mean)) => {
+                ro.set(tree, ur, mean);
+                tree.set_alpha(ro.root, 1.0);
+            }
+            None => tree.set_alpha(ro.root, 0.0),
+        }
+    }
+
     /// osu-rs practice tool: puts the watched replay's timeline marks on the song progress bar
     /// (Argon and default skins; the legacy pie has no bar, so nothing there). The host calls it
     /// with the marks it analysed when it loaded the replay, and again when the setting
@@ -906,6 +953,37 @@ mod transition_tests {
             }
             assert_eq!(tree.node(hud.bottom_right).alpha, 1.0, "the hold-to-quit button stays");
         }
+    }
+
+    /// osu-rs practice extra: the UR/MEAN counters show the figures handed over (the mean's sign
+    /// on its label, since the segmented glyphs have no sign), and hide with `None`.
+    #[test]
+    fn hit_error_readout_shows_ur_and_signed_mean() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        tree.set_size(root, v2(1366.0, 768.0));
+        let clock = tree.add_clock(0.0);
+        let text = tree.add_font_store(osu_render::FontStore::new(100.0));
+        let wireframes = tree.add_font_store(osu_render::FontStore::new(100.0));
+        let mut hud = Hud::new(&mut tree, root, HudConfig {
+            skin: HudSkin::Argon, setup: HudSetup::default(),
+            counter_stores: CounterStores { text, wireframes }, textures: HudTextures::default(),
+            clock, playfield_skin_layer: (Vec2::ZERO, v2(1366.0, 768.0)), legacy: None,
+        });
+        let txt = |tree: &Tree, n: NodeId| tree.node(n).text.as_ref().map(|t| t.text.clone()).unwrap_or_default();
+        hud.set_hit_error_readout(&mut tree, Some((Some(328.9), Some(-1.1))));
+        tree.update();
+        let ro = hud.hit_error_readout.as_ref().expect("the Argon HUD has the counters");
+        assert_eq!(txt(&tree, ro.ur.text), "328.9");
+        assert_eq!(txt(&tree, ro.mean.text), "1.1", "the digits are the mean's magnitude");
+        assert_eq!(txt(&tree, ro.mean.label), "MEAN -", "early hits carry the sign on the label");
+        assert_eq!(tree.node(ro.root).alpha, 1.0);
+        hud.set_hit_error_readout(&mut tree, Some((Some(85.4), Some(2.1))));
+        let ro = hud.hit_error_readout.as_ref().unwrap();
+        assert_eq!(txt(&tree, ro.mean.label), "MEAN +", "late hits flip the label's sign");
+        hud.set_hit_error_readout(&mut tree, None);
+        let ro = hud.hit_error_readout.as_ref().unwrap();
+        assert_eq!(tree.node(ro.root).alpha, 0.0, "no figures: the counters hide");
     }
 
     /// lazer: `HUDOverlay.cs BottomRightElements` (`LayoutDuration = FADE_DURATION / 2` = 150, `LayoutEasing = FADE_EASING` =

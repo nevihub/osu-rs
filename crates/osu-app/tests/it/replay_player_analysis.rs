@@ -66,7 +66,7 @@ fn a_rewatched_own_play_gets_the_same_events_as_the_osr_path_for_the_same_frames
     // The rewatch path: the replay player over the frames in memory, as `watch_result`
     // builds it from an own play's recording, and its holder from that replay and map.
     let replay = Replay::from_frames_with_source(&map, &frames, Some(InputSource::Replay));
-    let mut rewound = ReplayStatsHolder::for_player(&replay, &map, &Mods::none(), &ModExtras::default(), Arc::from(MAP.as_bytes()));
+    let mut rewound = ReplayStatsHolder::for_player(&replay, &map, &ModExtras::default());
     let rewatch_analysis = waited(&mut rewound);
 
     let expected = [(1000.0, EventKind::Meh), (2500.0, EventKind::SliderBreak), (4000.0, EventKind::Miss), (5000.0, EventKind::Ok)];
@@ -84,11 +84,10 @@ fn autoplay_gets_a_perfect_analysis_and_the_mistake_tools_find_nothing() {
     let map = Arc::new(load_playable(MAP.as_bytes(), &Mods::none()).unwrap());
     // Autoplay as `new_play` builds it: the perfect input as a replay for the judge.
     let replay = osu_app::autoplay::replay(&map);
-    let mut holder = ReplayStatsHolder::for_player(&replay, &map, &Mods::none(), &ModExtras::default(), Arc::from(MAP.as_bytes()));
+    let mut holder = ReplayStatsHolder::for_player(&replay, &map, &ModExtras::default());
     let a = waited(&mut holder);
     assert!(a.events().is_empty(), "a perfect play marks no mistakes: {:?}", a.events());
     assert_eq!(holder.analyses(), 1, "one autoplay, one analysis");
-    assert!(!holder.graph().is_empty(), "the timeline marks get their difficulty graph with the same run");
     // The keys read through the holder: with no mistakes there is nowhere to seek and no
     // section to practise, whatever the time or whether 50s/100s count too — nothing harmful.
     for t in [0.0, 2500.0, 4000.0, 7000.0] {
@@ -111,14 +110,14 @@ fn a_replaced_holders_analysis_reaches_the_timeline_marks_in_both_looks() {
     use osu_lazer::replay_timeline::{ReplayTimelineData, TimelineKind};
     let map = Arc::new(load_playable(MAP.as_bytes(), &Mods::none()).unwrap());
     let replay = osu_app::autoplay::replay(&map);
-    let mut first = ReplayStatsHolder::for_player(&replay, &map, &Mods::none(), &ModExtras::default(), Arc::from(MAP.as_bytes()));
+    let mut first = ReplayStatsHolder::for_player(&replay, &map, &ModExtras::default());
     let _ = waited(&mut first);
-    let mut second = ReplayStatsHolder::for_player(&replay, &map, &Mods::none(), &ModExtras::default(), Arc::from(MAP.as_bytes()));
+    let mut second = ReplayStatsHolder::for_player(&replay, &map, &ModExtras::default());
     let _ = waited(&mut second);
     assert!(first.generation() != 0 && second.generation() != 0, "each analysis run has a generation");
     assert_ne!(first.generation(), second.generation(), "a replaced analysis is a new generation");
 
-    let data = |t: f64| Some(ReplayTimelineData { events: vec![(t, TimelineKind::Miss)], graph: vec![(t, 0.5)] });
+    let data = |t: f64| Some(ReplayTimelineData { events: vec![(t, TimelineKind::Miss)] });
     // The lazer look: the HUD outlives the rebuild, so its handed generation must lag the new holder's.
     let assets = osu_app::skin::asset_dir().expect("lazer's extracted resources: set OSU_RS_ASSETS to the .assets/lazer folder");
     let mut hud = LazerHud::load(&assets).unwrap();

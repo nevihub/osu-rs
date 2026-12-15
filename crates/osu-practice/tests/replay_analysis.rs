@@ -4,7 +4,7 @@
 //! The map, by hand (beat 500 ms, OD 5, SliderMultiplier 1.4, as in `practice_seek.rs`): a circle
 //! at 1000, a 280 px slider at 2000 lasting 1000 ms (head 2000, one tick 2500, tail 3000), then
 //! circles at 4000, 4500, 5000, 6000 and 7000. First object 1000, last object end 7000.
-use osu_practice::replay_analysis::{difficulty_graph, EventKind, HitErrorStats, ReplayAnalysis};
+use osu_practice::replay_analysis::{EventKind, HitErrorStats, ReplayAnalysis};
 use osu_core::{load_playable, Mods};
 use osu_judge::{HitResult, Judgement, JudgementScore, NestedKind, ReplayFrame};
 use osu_replay::Osr;
@@ -155,66 +155,6 @@ fn practice_section_clamps_to_the_first_object_and_the_last_end() {
     assert_eq!(a.practice_section(4000.0), (2000.0, 5000.0), "unclamped");
     assert_eq!(a.practice_section(7000.0), (5000.0, 7000.0), "high end clamped: 8000 -> 7000");
     assert_eq!(a.practice_section(1000.0), (1000.0, 2000.0));
-}
-
-/// A hand-built map: slow jumps at 1000, 2000, 3000, a dense burst every 125 ms from 4000 to 6000
-/// alternating between the two corners, then slow jumps at 7000, 8000, 9000. First difficulty object
-/// (the second hit object) at 2000, last object at 9000.
-fn dense_map() -> String {
-    let mut s = String::from("osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n");
-    let add = |s: &mut String, t: u32, far: bool| {
-        let (x, y) = if far { (412, 284) } else { (100, 100) };
-        s.push_str(&format!("{x},{y},{t},1,0\n"));
-    };
-    add(&mut s, 1000, false);
-    add(&mut s, 2000, true);
-    add(&mut s, 3000, false);
-    for i in 0..17 {
-        add(&mut s, 4000 + i * 125, i % 2 == 1);
-    }
-    add(&mut s, 7000, false);
-    add(&mut s, 8000, true);
-    add(&mut s, 9000, false);
-    s
-}
-
-#[test]
-fn the_difficulty_graph_peaks_in_the_dense_part_and_is_normalised() {
-    let graph = difficulty_graph(dense_map().as_bytes(), &osu_pp::Mods::NOMOD).unwrap();
-    // Sections of 400 map-ms from the first difficulty object at 2000 to the last object at 9000:
-    // (9000 - 2000) / 400 + 1 = 18 points, at 2000, 2400, ..., 8800.
-    assert_eq!(graph.len(), 18);
-    assert_eq!(graph[0].0, 2000.0);
-    for w in graph.windows(2) {
-        assert_eq!(w[1].0 - w[0].0, 400.0, "points in time order, 400 ms apart");
-    }
-    assert!(graph.iter().all(|p| (0.0..=1.0).contains(&p.1)), "values within 0..=1: {graph:?}");
-    assert!(graph.iter().any(|p| p.1 == 1.0), "the tallest point is exactly 1.0");
-    let peak = graph.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-    assert!((4000.0..=6000.0).contains(&peak.0), "the tallest point at {} lies in the dense part (4000..=6000)", peak.0);
-}
-
-#[test]
-fn the_difficulty_graph_with_double_time_has_600_map_ms_sections() {
-    let dt = osu_pp::Mods { bits: 64, clock_rate: Some(1.5), ..osu_pp::Mods::NOMOD };
-    let graph = difficulty_graph(dense_map().as_bytes(), &dt).unwrap();
-    // 400 ms of rate-adjusted time is 600 map-ms at 1.5x: (9000 - 2000) / 600 + 1 = 12 points,
-    // still starting at the first difficulty object in map time, 2000.
-    assert_eq!(graph.len(), 12);
-    assert_eq!(graph[0].0, 2000.0, "map-time origin");
-    for w in graph.windows(2) {
-        assert_eq!(w[1].0 - w[0].0, 600.0, "600 map-ms apart at Double Time");
-    }
-    assert!(graph.iter().all(|p| (0.0..=1.0).contains(&p.1)));
-    assert!(graph.iter().any(|p| p.1 == 1.0));
-    let peak = graph.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-    assert!((4000.0..=6000.0).contains(&peak.0), "the tallest point at {} lies in the dense part", peak.0);
-}
-
-#[test]
-fn the_difficulty_graph_of_an_empty_map_is_empty() {
-    let empty = "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n";
-    assert_eq!(difficulty_graph(empty.as_bytes(), &osu_pp::Mods::NOMOD), Ok(Vec::new()));
 }
 
 /// Hand-built perfect input for `MAP`: press exactly on each object (following a slider's

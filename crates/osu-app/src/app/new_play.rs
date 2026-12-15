@@ -230,7 +230,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     // The one analysis of this replay, started here at prepare (off the frame path) from the
     // frames and map the replay player uses (a `.osr`, any other replay file, or autoplay);
     // empty for a live play.
-    let replay_stats = replay.as_ref().map_or_else(crate::replay_stats::ReplayStatsHolder::empty, |r| crate::replay_stats::ReplayStatsHolder::for_player(r, &map, &args.mods, &args.extras, Arc::from(loaded.osu_bytes.as_slice())));
+    let replay_stats = replay.as_ref().map_or_else(crate::replay_stats::ReplayStatsHolder::empty, |r| crate::replay_stats::ReplayStatsHolder::for_player(r, &map, &args.extras));
     let app = App {
         args,
         pf,

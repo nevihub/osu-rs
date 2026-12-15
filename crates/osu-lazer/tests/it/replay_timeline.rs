@@ -3,7 +3,7 @@
 //! The bar: 1000 ms to 11000 ms (10000 ms long), 500 px wide, 40 px tall. The fraction of a time
 //! is `(t - 1000) / 10000`, so 3500 ms is at 0.25 * 500 = 125 px, the ends at 0 and 500 px.
 
-use osu_lazer::replay_timeline::{fraction, graph_polygon, seek_time_at_x, time_at_x, x_at, ReplayTimeline, ReplayTimelineData, TimelineKind, GRAPH_COLOUR};
+use osu_lazer::replay_timeline::{fraction, seek_time_at_x, time_at_x, x_at, ReplayTimeline, ReplayTimelineData, TimelineKind};
 use osu_ui::{v2, Axes, Color4, Kind, Tree};
 
 const START: f64 = 1000.0;
@@ -21,8 +21,6 @@ fn data() -> ReplayTimelineData {
             (11000.0, TimelineKind::Ok),          // bar end: x 500
             (11500.0, TimelineKind::Ok),          // after the bar: left out
         ],
-        // (1000, 0.25) -> (0, 30); (6000, 1) -> (250, 0); (11000, 0.5) -> (500, 20)
-        graph: vec![(1000.0, 0.25), (6000.0, 1.0), (11000.0, 0.5)],
     }
 }
 
@@ -65,20 +63,6 @@ fn kinds_get_their_colours() {
     assert_eq!(bytes(TimelineKind::Ok), [136.0, 179.0, 0.0, 255.0]);
 }
 
-#[test]
-fn three_graph_points_give_this_polygon() {
-    // by hand (bar above, height 40): y = 40 * (1 - value)
-    //   (1000, 0.25) -> x 0,   y 30
-    //   (6000, 1.00) -> x 250, y 0
-    //   (11000, 0.5) -> x 500, y 20
-    // then the bottom corners (500, 40) and (0, 40) to close the filled polygon.
-    let poly = graph_polygon(&data().graph, START, END, W, H);
-    let got: Vec<(f32, f32)> = poly.iter().map(|p| (p.x, p.y)).collect();
-    assert_eq!(got, vec![(0.0, 30.0), (250.0, 0.0), (500.0, 20.0), (500.0, 40.0), (0.0, 40.0)]);
-    assert!(graph_polygon(&[], START, END, W, H).is_empty());
-    assert!(graph_polygon(&[(500.0, 1.0)], START, END, W, H).is_empty(), "a point before the bar is out");
-}
-
 /// Builds the marks on a 500x40 bar at the origin and lays them out.
 fn built() -> (Tree, ReplayTimeline) {
     let mut tree = Tree::new();
@@ -116,27 +100,6 @@ fn ticks_sit_at_their_times_with_their_colours() {
 }
 
 #[test]
-fn the_graph_is_the_polygon_filled_to_the_bottom() {
-    let (tree, tl) = built();
-    let gn = tl.graph_node().expect("a graph node");
-    let quads = &tree.node(gn).quads;
-    // one trapezoid per pair of top vertices, from the hand polygon in `three_graph_points...`:
-    // (0,30)-(250,0) and (250,0)-(500,20), each filled down to y 40.
-    type QuadCorners = ([f32; 2], [f32; 2], [f32; 2], [f32; 2]);
-    let corners = |q: &osu_render::UiQuad| (q.quad.tl, q.quad.tr, q.quad.bl, q.quad.br);
-    let got: Vec<QuadCorners> = quads.iter().map(corners).collect();
-    assert_eq!(
-        got,
-        vec![
-            ([0.0, 30.0], [250.0, 0.0], [0.0, 40.0], [250.0, 40.0]),
-            ([250.0, 0.0], [500.0, 20.0], [250.0, 40.0], [500.0, 40.0]),
-        ]
-    );
-    assert_eq!(quads[0].colour.tl, GRAPH_COLOUR.to_array());
-    assert_eq!(quads[0].colour.tl[3], 0.35, "the graph behind the ticks is muted (alpha 0.35)");
-}
-
-#[test]
 fn a_click_on_a_tick_seeks_to_its_time() {
     let (tree, tl) = built();
     assert_eq!(tl.seek_time_at(&tree, v2(125.0, 20.0)), Some(3500.0), "on the slider-break tick");
@@ -155,8 +118,8 @@ fn no_data_builds_no_nodes() {
     tree.set_relative_size_axes(bar, Axes::BOTH);
     assert!(ReplayTimeline::add(&mut tree, bar, &ReplayTimelineData::default(), START, END, 0.0, None).is_none());
     assert!(tree.node(bar).children.is_empty(), "no marks, no nodes");
-    // events that all fall outside the bar (and no graph) are likewise no marks
-    let outside = ReplayTimelineData { events: vec![(0.0, TimelineKind::Miss), (99999.0, TimelineKind::Ok)], graph: Vec::new() };
+    // events that all fall outside the bar are likewise no marks
+    let outside = ReplayTimelineData { events: vec![(0.0, TimelineKind::Miss), (99999.0, TimelineKind::Ok)] };
     assert!(ReplayTimeline::add(&mut tree, bar, &outside, START, END, 0.0, None).is_none());
     assert!(tree.node(bar).children.is_empty());
 }

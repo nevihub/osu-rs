@@ -142,7 +142,6 @@ fn replay_analysis_draws_in_the_stable_host_like_in_the_lazer_look() {
 fn timeline_data() -> ReplayTimelineData {
     ReplayTimelineData {
         events: vec![(1000.0, TimelineKind::Miss), (3500.0, TimelineKind::SliderBreak), (6000.0, TimelineKind::Meh), (11000.0, TimelineKind::Ok)],
-        graph: vec![(1000.0, 0.25), (6000.0, 1.0), (11000.0, 0.5)],
     }
 }
 
@@ -156,7 +155,7 @@ fn timeline_draws_in_the_stable_host_like_on_the_lazer_bars() {
     assert_eq!(scene.len(), 0, "no timeline shapes while the tool has no data");
     assert!(find_all(off.hud_tree(), "ReplayTimeline").is_empty());
 
-    // On over a 500x40 bar at (100, 200): the ticks and graph the lazer bars draw, at the same
+    // On over a 500x40 bar at (100, 200): the ticks the lazer bars draw, at the same
     // bar-local places and colours, and a click on a tick seeks to its time.
     let mut tree = Tree::new();
     tree.set_size(tree.root(), v2(700.0, 300.0));
@@ -186,7 +185,7 @@ fn timeline_draws_in_the_stable_host_like_on_the_lazer_bars() {
     };
     assert_eq!(ticks(host.hud_tree()), ticks(&tree));
     assert_eq!(ticks(host.hud_tree()).len(), 4);
-    assert_eq!(find_all(host.hud_tree(), "ReplayTimelineGraph").len(), 1);
+    assert!(find_all(host.hud_tree(), "ReplayTimelineGraph").is_empty(), "no graph of our own under the ticks");
     let mut scene = Scene::new();
     host.draw_timeline(&mut scene);
     assert!(!scene.is_empty(), "the stable Scene carries the timeline shapes");

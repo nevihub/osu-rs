@@ -2107,7 +2107,7 @@ fn autoplay_keeps_its_analysis_and_the_mistake_keys_seek_nowhere() {
     app.args.auto = true;
     let map = Arc::clone(&app.pf.map);
     app.replay = Some(crate::autoplay::replay(&map));
-    app.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(app.replay.as_ref().unwrap(), &app.pf.map, &app.mods, &app.args.extras, Arc::clone(&app.osu_bytes));
+    app.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(app.replay.as_ref().unwrap(), &app.pf.map, &app.args.extras);
     let a = waited_analysis(&mut app);
     assert!(a.events().is_empty(), "the perfect play marks nothing: {:?}", a.events());
     assert_eq!(app.replay_stats.analyses(), 1, "one autoplay, one analysis");
@@ -2138,7 +2138,6 @@ fn a_click_the_replay_drawer_takes_does_not_seek_the_timeline() {
     hud.begin_play(osu_lazer::hud::HudSkin::Argon);
     hud.set_replay_timeline(1, Some(ReplayTimelineData {
         events: vec![(first, TimelineKind::Miss), (mid, TimelineKind::Ok), (last, TimelineKind::Miss)],
-        graph: vec![(first, 0.2), (mid, 0.8), (last, 0.2)],
     }));
     update_test_hud(&mut app, &mut hud);
     update_test_hud(&mut app, &mut hud);

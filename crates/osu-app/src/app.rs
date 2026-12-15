@@ -1063,6 +1063,11 @@ impl App {
             let playing = !self.args.auto && self.replay.is_none() && !self.paused && self.fail_at.is_none() && !self.pf.is_break_time(t);
             h.set_leaderboard_state(t, playing, self.ctrl);
             let view = crate::lazer_hud::PlayView { pf: &self.pf, t, input: &self.input, keys: &self.key_overlay, window: info.window, mods: &self.mods, rate: self.rate, auto: self.args.auto, hold: osu_lazer::hud::hold::HoldFrame { progress: self.pause_hold.progress_with(self.start.elapsed().as_secs_f64() * 1000.0, crate::settings::hold_delay()), pointer: (self.pointer != [0.0, 0.0]).then(|| osu_ui::v2(self.pointer[0], self.pointer[1])), always_show: crate::settings::show_hold_button(), hold_delay: crate::settings::hold_delay(), confirm: self.hold_confirm.take(), blocked: self.paused || self.screen == PlayPhase::Pause } };
+            // The replay hit-error UR/MEAN counters (the legacy skin keeps the line drawn below).
+            if h.skin() != osu_lazer::hud::HudSkin::Legacy {
+                let values = (self.replay.is_some() && self.screen == PlayPhase::Play && crate::settings::replay_hit_error_readout()).then(|| self.replay_stats.hit_error_values(t, crate::replay_stats::READOUT_REFRESH_MS)).flatten();
+                h.set_hit_error_readout(values);
+            }
             let started = Instant::now();
             h.update_for_player(self.judge.as_mut(), &view, drawable_player, (lazer_results && alpha > 0.0).then_some(elapsed));
             self.stats.d.hud_us(started.elapsed().as_micros() as u64);
@@ -1078,9 +1083,9 @@ impl App {
         let started = Instant::now();
         compose_with_loader(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut(), loader, player);
         self.stats.d.compose_us(started.elapsed().as_micros() as u64);
-        // The replay hit-error readout, beside the playfield (inside `paint` the deciding
-        // checks are the setting and the holder's analysis).
-        if self.replay.is_some() && self.screen == PlayPhase::Play {
+        // The replay hit-error line beside the playfield, where the HUD's UR/MEAN counters are not.
+        let lazer_counters = self.lazer_hud.as_ref().is_some_and(|h| h.skin() != osu_lazer::hud::HudSkin::Legacy);
+        if self.replay.is_some() && self.screen == PlayPhase::Play && !lazer_counters {
             self.replay_stats.paint(&mut self.scene, [w as f32, h as f32], self.pointer, t);
         }
         if self.screen != PlayPhase::Play

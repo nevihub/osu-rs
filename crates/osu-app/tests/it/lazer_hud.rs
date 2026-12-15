@@ -795,7 +795,6 @@ fn timeline_marks_apply_and_clear_on_the_built_hud() {
     let mid = (first + last) / 2.0;
     let data = ReplayTimelineData {
         events: vec![(first, TimelineKind::Miss), (mid, TimelineKind::Ok), (last, TimelineKind::Miss)],
-        graph: vec![(first, 0.2), (mid, 0.8), (last, 0.2)],
     };
     for i in 0..3 {
         frame(&mut hud, &mut play, first - 500.0 + i as f64 * 50.0);

@@ -1,4 +1,4 @@
-//! Replay timeline marks (osu-rs practice tool): coloured event ticks and a filled difficulty graph
+//! Replay timeline marks (osu-rs practice tool): coloured event ticks
 //! on the song progress bar of a watched replay.
 //!
 //! The bar this sits on is lazers Argon or default (Triangles) song-progress bar: both map a map
@@ -7,22 +7,20 @@
 //! mapping ([`x_at`]), so the bar's own fill and the ticks agree. A click on the bar seeks with the
 //! inverse mapping ([`seek_time_at_x`]), snapped to a tick within [`SEEK_SNAP_PX`] px, which read
 //! back through [`x_at`] is the tick's own time. lazer has no such marks; the colours are lazer's
-//! `OsuColour.ForHitResult` ones for Miss, Meh and Ok plus an orange for a slider break.
+//! `OsuColour.ForHitResult` ones for Miss, Meh and Ok plus an orange for a slider break. The bars'
+//! own graphs are lazers; osu-rs draws no graph of its own under the ticks (user decision 2026-12-15).
 //!
 //! The data is plain (`ReplayTimelineData`): the host rejudges the replay once when it loads it and
-//! hands the events and the difficulty-graph points in; nothing here knows about replay files. With
-//! no in-range events and no graph, [`ReplayTimeline::add`] builds no nodes at all.
+//! hands the events in; nothing here knows about replay files. With
+//! no in-range events, [`ReplayTimeline::add`] builds no nodes at all.
 
 use crate::colour::from_hex;
 use osu_ui::*;
-use osu_render::{Corners, UiQuad, UiTexture};
 
 /// Tick width in bar pixels.
 pub const TICK_WIDTH: f32 = 2.0;
 /// A click this many local px from a tick's centre snaps to that tick's time.
 pub const SEEK_SNAP_PX: f32 = 6.0;
-/// The difficulty graph's muted fill (behind the ticks, so the ticks stay readable over it).
-pub const GRAPH_COLOUR: Color4 = Color4::new(0.45, 0.52, 0.60, 0.35);
 
 /// What happened at one moment of the replay (plain data; the host maps its own event kinds onto this).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,12 +44,11 @@ impl TimelineKind {
     }
 }
 
-/// The marks of one watched replay: `(map time ms, kind)` events and `(map time ms, value 0..1)`
-/// difficulty-graph points, sorted by time (the order is kept; lookups do not require it).
+/// The marks of one watched replay: `(map time ms, kind)` events, sorted by time (the order is
+/// kept; lookups do not require it).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReplayTimelineData {
     pub events: Vec<(f64, TimelineKind)>,
-    pub graph: Vec<(f64, f64)>,
 }
 
 /// The bar fraction of `time` on a bar running `start..end` (ms), `None` outside the bar (an event
@@ -98,40 +95,19 @@ pub fn seek_time_at_x(x: f32, width: f32, start: f64, end: f64, events: &[(f64, 
     }
 }
 
-/// The filled graph's polygon for a `width` x `height` bar: one top vertex per in-range point
-/// (x from [`x_at`], y = `height * (1 - value)`, the value clamped to 0..1, so the tallest point
-/// reaches the top), then the two bottom corners back to the first point's x. Empty when no point
-/// is in range; a single point gives its top vertex and the bottom corner under it.
-pub fn graph_polygon(graph: &[(f64, f64)], start: f64, end: f64, width: f32, height: f32) -> Vec<Vec2> {
-    let mut out = Vec::new();
-    for &(time, value) in graph {
-        if let Some(x) = x_at(time, start, end, width) {
-            out.push(v2(x, height * (1.0 - value.clamp(0.0, 1.0) as f32)));
-        }
-    }
-    if let (Some(first), Some(last)) = (out.first().copied(), out.last().copied()) {
-        out.push(v2(last.x, height));
-        out.push(v2(first.x, height));
-    }
-    out
-}
-
 fn col(c: Color4) -> ColourInfo {
     ColourInfo::from_color4(c)
 }
 
-/// The ticks and graph drawn on one progress bar, as children of the bar. [`Self::layout`] puts
+/// The ticks drawn on one progress bar, as children of the bar. [`Self::layout`] puts
 /// them at the bar's current size; call it after the frame's layout (the bars' `post_update`).
 pub struct ReplayTimeline {
     root: NodeId,
-    graph_node: Option<NodeId>,
     ticks: Vec<(f64, TimelineKind, NodeId)>,
-    graph: Vec<(f64, f64)>,
     start: f64,
     end: f64,
     tick_height: f32,
     last_size: Vec2,
-    last_matrix: Option<Matrix3>,
 }
 
 impl ReplayTimeline {
@@ -142,8 +118,7 @@ impl ReplayTimeline {
     /// `data` falls on the bar.
     pub fn add(tree: &mut Tree, parent: NodeId, data: &ReplayTimelineData, start: f64, end: f64, tick_height: f32, height: Option<f32>) -> Option<ReplayTimeline> {
         let events: Vec<(f64, TimelineKind)> = data.events.iter().copied().filter(|&(t, _)| fraction(t, start, end).is_some()).collect();
-        let graph: Vec<(f64, f64)> = data.graph.iter().copied().filter(|&(t, v)| fraction(t, start, end).is_some() && v.is_finite()).collect();
-        if events.is_empty() && graph.len() < 2 {
+        if events.is_empty() {
             return None;
         }
         let root = tree.add(parent, Kind::Container);
@@ -157,11 +132,6 @@ impl ReplayTimeline {
             }
             None => tree.set_relative_size_axes(root, Axes::BOTH),
         }
-        let graph_node = (graph.len() >= 2).then(|| {
-            let n = tree.add(root, Kind::Quads);
-            tree.set_type_name(n, "ReplayTimelineGraph");
-            n
-        });
         let mut ticks = Vec::with_capacity(events.len());
         for (time, kind) in events {
             let n = tree.add(root, Kind::Box);
@@ -171,7 +141,7 @@ impl ReplayTimeline {
             tree.set_colour(n, col(kind.colour()));
             ticks.push((time, kind, n));
         }
-        Some(ReplayTimeline { root, graph_node, ticks, graph, start, end, tick_height, last_size: Vec2::ZERO, last_matrix: None })
+        Some(ReplayTimeline { root, ticks, start, end, tick_height, last_size: Vec2::ZERO })
     }
 
     /// The marks' container node.
@@ -184,12 +154,7 @@ impl ReplayTimeline {
         &self.ticks
     }
 
-    /// The graph's quads node, when a graph is drawn.
-    pub fn graph_node(&self) -> Option<NodeId> {
-        self.graph_node
-    }
-
-    /// Puts the ticks and the graph at the root's current size. Returns whether the size changed
+    /// Puts the ticks at the root's current size. Returns whether the size changed
     /// since the last layout (the caller runs the tree again so the new places draw).
     pub fn layout(&mut self, tree: &mut Tree) -> bool {
         let size = tree.draw_size(self.root);
@@ -203,33 +168,6 @@ impl ReplayTimeline {
             if let Some(x) = x_at(time, self.start, self.end, size.x) {
                 tree.set_position(node, v2(x, size.y - th));
                 tree.set_size(node, v2(TICK_WIDTH, th));
-            }
-        }
-        // the quads are in window pixels: refill only when the size or the draw matrix moved
-        let refill = changed || self.graph_node.is_some_and(|gn| self.last_matrix != Some(tree.draw_info(gn).matrix));
-        if let Some(gn) = self.graph_node.filter(|_| refill) {
-            self.last_matrix = Some(tree.draw_info(gn).matrix);
-            let poly = graph_polygon(&self.graph, self.start, self.end, size.x, size.y);
-            let tops = &poly[..poly.len().saturating_sub(2)];
-            let di = tree.draw_info(gn);
-            let ci = col(GRAPH_COLOUR);
-            let corners = Corners { tl: ci.tl.0.to_array(), tr: ci.tr.0.to_array(), bl: ci.bl.0.to_array(), br: ci.br.0.to_array() };
-            let quads = tree.quads_mut(gn);
-            quads.clear();
-            for pair in tops.windows(2) {
-                let (a, b) = (pair[0], pair[1]);
-                if b.x <= a.x {
-                    continue;
-                }
-                let at = |p: Vec2| {
-                    let w = di.matrix.transform(p);
-                    [w.x, w.y]
-                };
-                quads.push(UiQuad::new(
-                    UiTexture::White,
-                    Corners { tl: at(a), tr: at(b), bl: at(v2(a.x, size.y)), br: at(v2(b.x, size.y)) },
-                    corners,
-                ));
             }
         }
         changed

@@ -155,7 +155,7 @@ impl App {
     }
 
     /// Generation zero means there are no marks on screen. An unfinished analysis is polled
-    /// until it lands. The graph and ticks are only built once per enabled generation.
+    /// until it lands. The ticks are only built once per enabled generation.
     pub(super) fn sync_replay_timeline(&mut self, enabled: bool) {
         let generation = if enabled { self.replay_stats.generation() } else { 0 };
         let shown = self.lazer_hud.as_ref().map_or(self.pf.stable_timeline_gen, |h| h.replay_timeline_gen());
@@ -164,7 +164,7 @@ impl App {
             None
         } else {
             let Some(a) = self.replay_stats.analysis() else { return };
-            Some(crate::lazer_hud::replay_timeline_data(&a, self.replay_stats.graph()))
+            Some(crate::lazer_hud::replay_timeline_data(&a))
         };
         match self.lazer_hud.as_mut() {
             Some(hud) => hud.set_replay_timeline(generation, data),
@@ -198,7 +198,7 @@ impl App {
         if let Some(replay) = recording {
             let map = &self.pf.map;
             // This rewatch's one analysis, from the frames and map just put in the player.
-            self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(&replay, map, &self.mods, &self.args.extras, Arc::clone(&self.osu_bytes));
+            self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(&replay, map, &self.args.extras);
             self.replay = Some(replay);
             self.replace_judge(Arc::clone(map), self.lead_in);
             self.bind_replay_source();
@@ -733,7 +733,7 @@ impl App {
         self.mods = mods;
         // A rebuilt map (and, for autoplay, its regenerated replay) gets its own one analysis.
         if let Some(r) = self.replay.as_ref() {
-            self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(r, &self.pf.map, &self.mods, &self.args.extras, Arc::clone(&self.osu_bytes));
+            self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(r, &self.pf.map, &self.args.extras);
             self.bind_replay_source();
         }
         self.configure_cursor(&crate::settings::current());

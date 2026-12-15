@@ -1,9 +1,8 @@
-//! The one shared holder of the current watched replay's [`ReplayAnalysis`] and its difficulty
-//! graph (the pure practice choices over them are osu-practice's `replay_stats`, re-exported
-//! below). The analysis and the graph are built once at prepare, off the frame path, on one
-//! worker thread; the HUD's timeline marks and the mistake keys/readout all read this holder.
-//! An unanalysable replay (Autopilot, a different beatmap) leaves it empty: keys do nothing,
-//! no readout, the reason logged once.
+//! The one shared holder of the current watched replay's [`ReplayAnalysis`] (the pure practice
+//! choices over it are osu-practice's `replay_stats`, re-exported below). The analysis is built
+//! once at prepare, off the frame path, on one worker thread; the HUD's timeline marks and the
+//! mistake keys/readout all read this holder. An unanalysable replay (Autopilot, a different
+//! beatmap) leaves it empty: keys do nothing, no readout, the reason logged once.
 //! (Idea from the "Rewind" replay analyzer, MIT — ideas only.)
 
 use crate::replay_analysis::ReplayAnalysis;
@@ -21,11 +20,10 @@ pub const NEXT_MISTAKE_KEY: KeyCode = KeyCode::F9;
 pub const PRACTICE_THIS_KEY: KeyCode = KeyCode::F6;
 
 /// How often the readout's numbers are rebuilt (the text itself is redrawn every frame).
-const READOUT_REFRESH_MS: u64 = 250;
+pub const READOUT_REFRESH_MS: u64 = 250;
 
-/// The app's holder for the current replay: osu-practice's [`AnalysisHolder`] (the analysis,
-/// its graph and the worker thread; reached through `Deref`) plus the readout line as last
-/// built, and when (rebuilt at most every [`READOUT_REFRESH_MS`], never per frame).
+/// osu-practice's [`AnalysisHolder`] (through `Deref`) plus the readout line as last built,
+/// and when (rebuilt at most every [`READOUT_REFRESH_MS`], never per frame).
 #[derive(Default)]
 pub struct ReplayStatsHolder {
     core: AnalysisHolder,
@@ -53,28 +51,24 @@ impl ReplayStatsHolder {
     pub fn from_analysis(a: ReplayAnalysis) -> Self {
         Self { core: AnalysisHolder::from_analysis(a), ..Self::default() }
     }
-    /// Runs `work` (one analysis and its graph) on the holder's worker thread; failures go
+    /// Runs `work` (one analysis) on the holder's worker thread; failures go
     /// to the app's log once.
     pub fn start(work: impl FnOnce() -> AnalysisResult + Send + 'static) -> Self {
         Self { core: AnalysisHolder::start(work, |m| crate::diag_warn!("{}", m)), ..Self::default() }
     }
     /// Starts the one analysis of the replay the player is playing (`replay` on `map`, at
-    /// `mods`/`extras`): the same frames and map the player uses, for a watched `.osr`, an
+    /// `extras`): the same frames and map the player uses, for a watched `.osr`, an
     /// own play being rewatched from the results, or autoplay — rejudged by the same
     /// [`ReplayAnalysis::analyze_frames`] a `.osr` takes (through `analyze_with`). A replay
     /// without frames leaves the holder empty, with no thread started.
-    pub fn for_player(replay: &crate::offscreen::Replay, map: &Arc<osu_core::PlayableBeatmap>, mods: &osu_core::Mods, extras: &crate::mod_extras::ModExtras, osu_bytes: Arc<[u8]>) -> Self {
+    pub fn for_player(replay: &crate::offscreen::Replay, map: &Arc<osu_core::PlayableBeatmap>, extras: &crate::mod_extras::ModExtras) -> Self {
         if replay.analysis_frames().is_empty() {
             return Self::empty();
         }
         let frames = replay.analysis_frames().to_vec();
         let map = Arc::clone(map);
-        let (conditions, source, graph_mods) = (extras.fail_conditions(), replay.source(), crate::lazer_hud::pp_mods(mods, extras, mods.rate));
-        Self::start(move || {
-            let analysis = ReplayAnalysis::analyze_frames(map, &frames, conditions, source)?;
-            let graph = osu_practice::replay_analysis::difficulty_graph(&osu_bytes, &graph_mods).inspect_err(|e| crate::diag_warn!("osu-app: replay timeline difficulty graph off: {e}")).unwrap_or_default();
-            Ok((Arc::new(analysis), graph))
-        })
+        let (conditions, source) = (extras.fail_conditions(), replay.source());
+        Self::start(move || Ok(Arc::new(ReplayAnalysis::analyze_frames(map, &frames, conditions, source)?)))
     }
 
     /// Forgets the current replay (the play left it, by "practice this" or any other road).

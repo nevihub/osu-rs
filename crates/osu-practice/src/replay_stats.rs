@@ -1,5 +1,5 @@
 //! The pure practice choices over a replay's [`ReplayAnalysis`]: mistake seeks, "practice
-//! this", and the hit-error readout line. The holder that owns the analysis on its thread and
+//! this", and the hit-error readout figures. The holder that owns the analysis on its thread and
 //! paints the readout is the app's (`osu_app::replay_stats`); everything here is plain
 //! functions over the analysis.
 
@@ -46,15 +46,14 @@ pub fn readout_text(global: &HitErrorStats, local: &HitErrorStats) -> String {
     format!("UR {} (last 1 s {}) · mean {mean}", ur(global), ur(local))
 }
 
-/// The worker's one finished analysis and graph (or the reason it failed).
-pub type AnalysisResult = Result<(Arc<ReplayAnalysis>, Vec<(f64, f64)>), String>;
-/// The shared holder for the current replay's analysis and difficulty graph, built once on one
-/// worker thread. They arrive the first time [`analysis`](Self::analysis) is asked after the
+/// The worker's one finished analysis (or the reason it failed).
+pub type AnalysisResult = Result<Arc<ReplayAnalysis>, String>;
+/// The shared holder for the current replay's analysis, built once on one
+/// worker thread. It arrives the first time [`analysis`](Self::analysis) is asked after the
 /// worker finishes; until then (and forever, when it failed) the holder is empty.
 #[derive(Default)]
 pub struct AnalysisHolder {
     analysis: Option<Arc<ReplayAnalysis>>,
-    graph: Vec<(f64, f64)>,
     pending: Option<Receiver<AnalysisResult>>,
     /// Analyses started for this replay (one per `start` that got its thread): the timeline
     /// marks, the keys and the readout all share that one run.
@@ -62,12 +61,15 @@ pub struct AnalysisHolder {
     generation: u64,
     /// Where a failure is reported, once (the app's log).
     warn: Option<fn(&str)>,
+    /// `(global UR, mean hit error ms)` as last built for the HUD counters, and when.
+    values: Option<(Option<f64>, Option<f64>)>,
+    values_at: Option<std::time::Instant>,
 }
 impl AnalysisHolder {
     pub fn from_analysis(a: ReplayAnalysis) -> Self {
         Self { analysis: Some(Arc::new(a)), generation: next_analysis_gen(), ..Self::default() }
     }
-    /// Runs `work` (one analysis and its graph) on its own thread. A thread that cannot start
+    /// Runs `work` (one analysis) on its own thread. A thread that cannot start
     /// leaves the holder empty (reported once, here).
     pub fn start(work: impl FnOnce() -> AnalysisResult + Send + 'static, warn: fn(&str)) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -95,12 +97,6 @@ impl AnalysisHolder {
     /// This holder's generation (`0`: no run); a host handing marks over once per analysis compares it with the handed-over one.
     pub fn generation(&self) -> u64 { self.generation }
 
-    /// The difficulty graph `(map time, 0..1)` the worker computed with the analysis; empty
-    /// until it lands (and when the graph failed).
-    pub fn graph(&self) -> &[(f64, f64)] {
-        &self.graph
-    }
-
     /// The analysis, once its thread has finished it; `None` while it runs or when it failed
     /// (the failure logged once, on the call that learns of it).
     pub fn analysis(&mut self) -> Option<Arc<ReplayAnalysis>> {
@@ -108,9 +104,8 @@ impl AnalysisHolder {
             && let Some(rx) = self.pending.as_ref()
         {
             match rx.try_recv() {
-                Ok(Ok((a, graph))) => {
+                Ok(Ok(a)) => {
                     self.analysis = Some(a);
-                    self.graph = graph;
                     self.pending = None;
                 }
                 Ok(Err(e)) => {
@@ -138,6 +133,20 @@ impl AnalysisHolder {
     pub fn practice_section_at(&mut self, t: f64) -> Option<(f64, f64)> {
         let a = self.analysis()?;
         practice_section_for(&a, t)
+    }
+
+    /// The hit-error figures at map time `t` for the HUD's UR/MEAN counters: `(global unstable
+    /// rate, mean hit error ms)`, each `None` before the first hit; `None` while there is no
+    /// analysis. Rebuilt at most every `refresh_ms` (the frame path asks every frame).
+    pub fn hit_error_values(&mut self, t: f64, refresh_ms: u64) -> Option<(Option<f64>, Option<f64>)> {
+        let a = self.analysis()?;
+        let now = std::time::Instant::now();
+        if self.values_at.is_none_or(|at| now.duration_since(at).as_millis() >= u128::from(refresh_ms)) {
+            let g = a.global_hit_errors_at(t);
+            self.values = Some((g.unstable_rate, g.mean_ms));
+            self.values_at = Some(now);
+        }
+        self.values
     }
 
     /// The readout line at map time `t`, rebuilt now (the frame path uses the throttled
