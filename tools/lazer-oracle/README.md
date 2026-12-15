@@ -22,6 +22,21 @@ export DOTNET_ROOT=<repo>/.tools/dotnet
 - `judge <map.osu> <frames.json> [--mods ...] -o <out.json>`: plays the frames (autoplay or frames file) through lazer's real `ReplayPlayer` in a headless game host and writes every judgement in SCHEMA.md format, plus `step_ms`, `passes`, and what the score and health processors held: per judgement the total score, combo and health after it and the health change it applied; the health after every pass (`pass_health`); the setups of both processors (`score_setup`, `health_setup`: multiplier, maxima, drain rate, breaks, no-drain periods); and the first moment health reached the fail condition (`would_fail`). Failing is switched off (see below). A run that cannot finish ends with an error and leaves no file. `ORACLE_DEBUG=1` prints progress.
 - `make-golden.ps1 -Stage judge` makes the frames and judge files (3 runs at a time, retries).
 
+### Live Relax failure
+
+The replay judge normally keeps playing after health reaches zero. To check whether a live play actually ends, capture the same missed notes in a live `TestPlayer` with and without No Fail. From the repository root after building the oracle, run this in Bash with `ORACLE` pointing to the executable.
+
+```sh
+mkdir -p reference/golden/relax-fail
+for mods in RX RX+NF; do
+  "$ORACLE" ui-tree fail --only-present --max-depth 6 --mods "$mods" --step-ms 4 \
+    --skin argon --size 1920x1080 --map reference/maps/linear.osu --times 7100,13000 \
+    -o "reference/golden/relax-fail/$mods.json"
+done
+```
+
+`hud_score_health.rs` compares the Rust play with the two snapshots. Both plays reach zero health. Only RX alone shows the fail overlay.
+
 ### How judge is made reproducible
 
 lazer's gameplay depends on real time in several places; judge removes each so that a run depends on the replay only:

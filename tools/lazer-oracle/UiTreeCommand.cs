@@ -1003,7 +1003,9 @@ namespace LazerOracle
                         ready = () => player.LoadState >= LoadState.Loaded && player.IsCurrentScreen() && settled(player.HUDOverlay);
                         gameplayTime = () => player.LoadState >= LoadState.Loaded ? player.GameplayClockContainer.CurrentTime : null;
                         root = player;
-                        RootDescription = "Player screen, no input, no mods (health drains to zero: fail overlay)";
+                        RootDescription = string.IsNullOrWhiteSpace(ExtraMods)
+                            ? "Player screen, no input, no mods (health drains to zero: fail overlay)"
+                            : $"Player screen, no input (mods: {ExtraMods})";
                         // health and the failing layer's frame time at each snapshot (the failing layer lerps its alpha towards the health each frame)
                         snapshotExtra = () => UiPlayerProbe.Extra(player);
 

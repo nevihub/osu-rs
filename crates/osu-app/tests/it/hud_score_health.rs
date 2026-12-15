@@ -109,6 +109,39 @@ fn spinner_heavy_mixed_which_fails() {
     check("spinner_heavy", "NM", "mixed");
 }
 
+/// lazer: Player.cs Player.CheckModsAllowFailure and ModNoFail.cs ModNoFail.PerformFail.
+/// Unlike the replay judge, the no-input live player actually stops and shows its fail overlay.
+#[test]
+fn relax_fails_at_zero_health_unless_no_fail_is_active() {
+    let bytes = crate::common::map_bytes("linear");
+    for mods in ["RX", "RX+NF"] {
+        let Some(capture) = crate::common::golden(&format!("reference/golden/relax-fail/{mods}.json")) else { return };
+        assert_eq!(capture["root"], format!("Player screen, no input (mods: {mods})"));
+        let args = osu_app::args::parse(["--mods", mods].into_iter().map(String::from)).unwrap();
+        assert!(args.mods.assist.relax);
+        let mut play = PlayMode::new(Arc::new(load_playable(&bytes, &args.mods).unwrap()));
+        play.set_enforce_fail(args.enforce_fail());
+        let input = InputFrame { cursor: [-100.0, -100.0], ..Default::default() };
+        let snapshots = capture["snapshots"].as_array().unwrap();
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(capture["step_ms"].as_f64(), Some(4.0));
+        assert!(snapshots[0]["player"]["health"].as_f64().unwrap() > 0.0);
+        let mut time = 0.0;
+        for snap in snapshots {
+            let until = snap["gameplay_time"].as_f64().unwrap();
+            while time <= until && !play.is_failed() {
+                play.frame(time, &input);
+                time += 4.0;
+            }
+            let failed = snap["nodes"].as_array().unwrap().iter().any(|n| n["type"] == "FailOverlay" && n["present"] == true);
+            assert_eq!(play.is_failed(), failed, "{mods} at {until} ms");
+        }
+        assert_eq!(snapshots[1]["player"]["health"].as_f64(), Some(0.0));
+        assert_eq!(play.stats(time).health, 0.0);
+        assert_eq!(play.is_failed(), mods == "RX");
+    }
+}
+
 /// `--fail`: the play stops at the pass `would_fail` names, and not earlier; without it nothing stops.
 fn fail_case(map_name: &str, mods: &str, profile: &str) {
     let case = load(map_name, mods, profile);
