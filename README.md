@@ -19,6 +19,19 @@
   <a href="https://nevihub.github.io/osu-rs/">Website</a>
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
+    <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
+    <img alt="Windows gameplay at 1080p and a 1,000 FPS cap. osu-rs used 55.5% of one CPU core and 194 MiB of memory. osu!lazer used 170% and 883 MiB. Frame timing was close." src="docs/bench/bench-light.svg" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="docs/bench/README.md">Test setup, results and raw data</a>
+</p>
+
 ## Install
 
 | System | Download | Start playing |
@@ -67,7 +80,7 @@ cargo build --locked --release -p osu-app
 
 The executable is `target/release/osu-app` (`osu-app.exe` on Windows). For a portable package, run `python3 tools/make-pack.py <new-output-folder>`. Use `python` on Windows.
 
-[Architecture](docs/ARCHITECTURE.md) · [How we test against lazer](docs/LAZER-PORT.md) · [Benchmarks](docs/bench/README.md) · [Contributing](AGENTS.md)
+[Architecture](docs/ARCHITECTURE.md) · [How we test against lazer](docs/LAZER-PORT.md) · [Contributing](AGENTS.md)
 
 </details>
 
