@@ -42,7 +42,8 @@ impl ModKind {
     ];
 
     pub fn works(self) -> bool {
-        matches!(self, ModKind::Easy | ModKind::Half | ModKind::HardRock | ModKind::Double | ModKind::Hidden | ModKind::Auto)
+        // shortcut: Score V2 is not ported in either look (lazer: ModScoreV2), so it stays greyed; port it with the score maths.
+        !matches!(self, ModKind::ScoreV2)
     }
 
     pub fn picture(self) -> &'static str {

@@ -203,12 +203,23 @@ pub fn mod_picture(code: &str) -> Option<&'static str> {
         "HR" => "selection-mod-hardrock",
         "DT" => "selection-mod-doubletime",
         "HD" => "selection-mod-hidden",
+        "SD" => "selection-mod-suddendeath",
+        "PF" => "selection-mod-perfect",
+        "FL" => "selection-mod-flashlight",
+        "RX" => "selection-mod-relax",
+        "AP" => "selection-mod-relax2",
+        "SO" => "selection-mod-spunout",
+        "NC" => "selection-mod-nightcore",
+        "CN" => "selection-mod-cinema",
+        "MR" => "selection-mod-mirror",
+        "RD" => "selection-mod-random",
+        "TP" => "selection-mod-target",
         _ => return None,
     })
 }
 
 /// Every mod code that has a picture.
-pub const MOD_CODES: [&str; 7] = ["AT", "NF", "EZ", "HT", "HR", "DT", "HD"];
+pub const MOD_CODES: [&str; 18] = ["AT", "NF", "EZ", "HT", "HR", "DT", "HD", "SD", "PF", "FL", "RX", "AP", "SO", "NC", "CN", "MR", "RD", "TP"];
 
 /// The mods in play, as codes, at most eight.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

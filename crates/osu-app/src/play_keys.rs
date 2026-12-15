@@ -267,8 +267,8 @@ impl ModKey {
 const SPEED_STEP: f64 = 0.05;
 
 /// Toggles `m` in the menu's options like a click on its icon does (the menu's own rules: Easy and Hard Rock exclude
-/// each other, Half and Double are the speeds 0.75 and 1.5, a second press goes back to 1.0). Returns false for a mod
-/// this client cannot play with (No Fail, Sudden Death, Flashlight, Relax, Autopilot, Spun Out, ScoreV2), changing nothing.
+/// each other, Half and Double are the speeds 0.75 and 1.5, a second press goes back to 1.0, and a mod turns off what
+/// lazer marks incompatible with it). Returns false for ScoreV2, which this client cannot play with, changing nothing.
 pub fn toggle_mod(o: &mut PlayOptions, m: ModKey) -> bool {
     let speed = |o: &mut PlayOptions, to: f64| {
         let target = if (o.speed - to).abs() < 1e-9 { 1.0 } else { to };
@@ -280,8 +280,14 @@ pub fn toggle_mod(o: &mut PlayOptions, m: ModKey) -> bool {
         ModKey::Hidden => o.toggle_hidden(),
         ModKey::Half => speed(o, 0.75),
         ModKey::Double => speed(o, 1.5),
-        ModKey::Auto => o.auto = !o.auto,
-        _ => return false,
+        ModKey::Auto => o.toggle_auto(),
+        ModKey::NoFail => o.toggle_no_fail(),
+        ModKey::SuddenDeath => o.toggle_sudden_death(),
+        ModKey::Flashlight => o.toggle_flashlight(),
+        ModKey::Relax => o.toggle_relax(),
+        ModKey::Autopilot => o.toggle_autopilot(),
+        ModKey::SpunOut => o.toggle_spun_out(),
+        ModKey::ScoreV2 => return false,
     }
     true
 }

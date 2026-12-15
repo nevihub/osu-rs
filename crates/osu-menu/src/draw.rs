@@ -786,7 +786,13 @@ fn draw_overlay(p: &mut Painter, g: &Geo, o: &crate::options::PlayOptions, base:
                     ModKind::Half => (o.speed - 0.75).abs() < 1e-9,
                     ModKind::Double => (o.speed - 1.5).abs() < 1e-9,
                     ModKind::Auto => o.auto,
-                    _ => false,
+                    ModKind::NoFail => o.no_fail,
+                    ModKind::SuddenDeath => o.sudden_death,
+                    ModKind::Flashlight => o.flashlight,
+                    ModKind::Relax => o.assist.relax,
+                    ModKind::Autopilot => o.assist.autopilot,
+                    ModKind::SpunOut => o.assist.spun_out,
+                    ModKind::ScoreV2 => false,
                 };
                 let works = k.works();
                 let hot = hov(r);
@@ -846,9 +852,22 @@ fn draw_overlay(p: &mut Painter, g: &Geo, o: &crate::options::PlayOptions, base:
 }
 
 /// stable's score multiplier of the mods that work here (Easy 0.5, Half Time 0.3, Hard Rock 1.06, Hidden 1.06, Double
-/// Time 1.12).
+/// Time 1.12, No Fail 0.5, Flashlight 1.12, Spun Out 0.9, Relax and Autopilot 0; Sudden Death and Auto 1).
+// shortcut: No Fail, Flashlight, Spun Out, Relax and Autopilot use the osu! wiki's ScoreV1 multipliers, not a stable capture; check against one.
 fn score_multiplier(o: &crate::options::PlayOptions) -> f64 {
     let mut m = 1.0;
+    if o.no_fail {
+        m *= 0.5;
+    }
+    if o.flashlight {
+        m *= 1.12;
+    }
+    if o.assist.spun_out {
+        m *= 0.9;
+    }
+    if o.assist.relax || o.assist.autopilot {
+        m = 0.0;
+    }
     if o.easy {
         m *= 0.5;
     }

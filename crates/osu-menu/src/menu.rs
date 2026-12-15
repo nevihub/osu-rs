@@ -1281,8 +1281,14 @@ impl Menu {
                     ModKind::Hidden => o.toggle_hidden(),
                     ModKind::Half => set_speed(o, 0.75),
                     ModKind::Double => set_speed(o, 1.5),
-                    ModKind::Auto => o.auto = !o.auto,
-                    _ => {}
+                    ModKind::Auto => o.toggle_auto(),
+                    ModKind::NoFail => o.toggle_no_fail(),
+                    ModKind::SuddenDeath => o.toggle_sudden_death(),
+                    ModKind::Flashlight => o.toggle_flashlight(),
+                    ModKind::Relax => o.toggle_relax(),
+                    ModKind::Autopilot => o.toggle_autopilot(),
+                    ModKind::SpunOut => o.toggle_spun_out(),
+                    ModKind::ScoreV2 => {}
                 }
             }
             OvItem::Slider(st) => self.set_slider(st, frac),

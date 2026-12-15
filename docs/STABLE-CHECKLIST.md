@@ -1,8 +1,8 @@
 # osu-rs stable look checklist
 
-**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 0, PORTED 60, PARTIAL 4, MISSING 0 (64 rows); OUT 4 rows, not counted.
+**Counts (in scope, PROVEN + PORTED + PARTIAL + MISSING):** PROVEN 0, PORTED 61, PARTIAL 4, MISSING 0 (65 rows); OUT 4 rows, not counted.
 
-**PROVEN share of in-scope rows:** 0.0 % (0 of 64). Recount: the status column of this file. Real stable captures exist since 2026-12-08 (`.assets/stable-ref`: 18 stills at 1920x1080, 3 recordings, plus `2026-12-14/` with 18 more stills and 2 recordings), and `stable_song_select.rs` and `stable_screens.rs` compare against them; no row is PROVEN yet because no screen meets the proof rule (0.5 px, colour 1/255, text exact) over the full frame.
+**PROVEN share of in-scope rows:** 0.0 % (0 of 65). Recount: the status column of this file. Real stable captures exist since 2026-12-08 (`.assets/stable-ref`: 18 stills at 1920x1080, 3 recordings, plus `2026-12-14/` with 18 more stills and 2 recordings), and `stable_song_select.rs` and `stable_screens.rs` compare against them; no row is PROVEN yet because no screen meets the proof rule (0.5 px, colour 1/255, text exact) over the full frame.
 
 **How this list was made:** read-only pass on 2026-12-08 over `AGENTS.md` (scope), `docs/PORT-CHECKLIST.md` (the format and the rows that mention the stable look), the `Presentation::Stable` code in `crates/osu-app` (`settings.rs`, `legacy/`, `screens.rs`, `options.rs`, `stable.rs`, `screen_flow.rs`, `game.rs`, `menu_screen.rs`, `break_dim.rs`), `crates/osu-menu/src`, the git log for "stable", and the screen list in the osu! wiki's skinning pages. Stable is closed source: no oracle exists, so nothing here is compared with stable's own output yet. Rows that follow the lazer classic-skin compare say so; they are not stable proofs.
 
@@ -69,6 +69,7 @@ Plainly: rows marked "stable capture" in the notes below need the owner's stable
 | Mod select: overlay with the icon grid | PORTED | `crates/osu-menu/src/overlay.rs:120` (`layout`), `crates/osu-app/src/legacy/overlay.rs:235` (`mod_slot`); captures `proof/stable-1to1/04-mods`, `05-mods-auto` |
 | Mod select: mod pictures from the skin | PORTED | `crates/osu-app/src/legacy/overlay.rs:197` (`mod_picture`) |
 | Mod select: hotkeys with the user's own stable bindings, same toggles as the icons | PORTED | `crates/osu-app/src/menu_screen.rs:2251` (`mod_of` on `keys::active()`) |
+| Mod select: every mod but Score V2 can be picked (No Fail, Sudden Death, Flashlight, Relax, Autopilot and Spun Out since 2026-12-15, with lazer's exclusions) | PORTED | `crates/osu-menu/src/options.rs` (`toggle_no_fail` ... `toggle_auto`, each citing lazer's `IncompatibleMods`), clicks in `menu.rs` `press_overlay`, hotkeys in `osu-app/src/play_keys.rs` `toggle_mod`; tests `stable_mod_toggles_follow_lazers_exclusions`, `mod_hotkeys_toggle_like_the_icons`. The icon grid's mean error against `04-mods.png` fell from 12.5 to 5.0 (the six were drawn greyed). The in-play mod icons now include SD, PF, FL, RX, AP, SO, NC, CN, MR, RD, TP. Shortcut: Score V2 stays greyed (not ported in either look); the multipliers of the new six follow the osu! wiki, not a capture |
 
 ## Options (Ctrl+O)
 

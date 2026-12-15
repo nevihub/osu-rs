@@ -260,6 +260,70 @@ impl PlayOptions {
         self.hidden = !self.hidden;
     }
 
+    // The toggles below turn off what the turned-on mod excludes, among the mods these options hold.
+    // lazer: ModNoFail.IncompatibleMods (ModFailCondition, ModCinema)
+    pub fn toggle_no_fail(&mut self) {
+        self.no_fail = !self.no_fail;
+        if self.no_fail {
+            (self.sudden_death, self.perfect, self.cinema) = (false, false, false);
+        }
+    }
+
+    /// lazer: ModFailCondition (ModNoFail, ModCinema) + ModSuddenDeath (ModPerfect) + OsuModSuddenDeath (OsuModTargetPractice)
+    pub fn toggle_sudden_death(&mut self) {
+        self.sudden_death = !self.sudden_death;
+        if self.sudden_death {
+            (self.no_fail, self.perfect, self.cinema) = (false, false, false);
+            self.map_mods.target_practice = None;
+        }
+    }
+
+    /// lazer: OsuModFlashlight.IncompatibleMods (OsuModBloom, OsuModBlinds; Bloom is a Fun mod, not held here)
+    pub fn toggle_flashlight(&mut self) {
+        self.flashlight = !self.flashlight;
+        if self.flashlight {
+            self.blinds = false;
+        }
+    }
+
+    /// lazer: ModRelax (ModAutoplay, so Cinema too) + OsuModRelax (OsuModAutopilot, OsuModAlternate, OsuModSingleTap; Magnetised is a Fun mod)
+    pub fn toggle_relax(&mut self) {
+        self.assist.relax = !self.assist.relax;
+        if self.assist.relax {
+            (self.auto, self.cinema) = (false, false);
+            (self.assist.autopilot, self.assist.alternate, self.assist.single_tap) = (false, false, false);
+        }
+    }
+
+    /// lazer: OsuModAutopilot.IncompatibleMods (OsuModSpunOut, ModRelax, ModAutoplay, ...)
+    pub fn toggle_autopilot(&mut self) {
+        self.assist.autopilot = !self.assist.autopilot;
+        if self.assist.autopilot {
+            (self.auto, self.cinema) = (false, false);
+            (self.assist.spun_out, self.assist.relax) = (false, false);
+        }
+    }
+
+    /// lazer: OsuModSpunOut.IncompatibleMods (ModAutoplay, OsuModAutopilot, OsuModTargetPractice)
+    pub fn toggle_spun_out(&mut self) {
+        self.assist.spun_out = !self.assist.spun_out;
+        if self.assist.spun_out {
+            (self.auto, self.cinema, self.assist.autopilot) = (false, false, false);
+            self.map_mods.target_practice = None;
+        }
+    }
+
+    /// lazer: ModAutoplay (ModCinema, ModRelax, ModTouchDevice) + OsuModAutoplay (OsuModAutopilot, OsuModSpunOut,
+    /// OsuModAlternate, OsuModSingleTap; the rest are Fun mods)
+    pub fn toggle_auto(&mut self) {
+        self.auto = !self.auto;
+        if self.auto {
+            (self.cinema, self.touch_device) = (false, false);
+            let a = &mut self.assist;
+            (a.relax, a.autopilot, a.spun_out, a.alternate, a.single_tap) = (false, false, false, false, false);
+        }
+    }
+
     /// Changes override `o` by `steps` times 0.1; an unset override starts from `base`.
     pub fn step_override(&mut self, o: Override, steps: i32, base: f32) {
         let cur = self.get(o).unwrap_or(base);
@@ -270,6 +334,30 @@ impl PlayOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_mod_toggles_follow_lazers_exclusions() {
+        let mut o = PlayOptions::default();
+        o.toggle_sudden_death();
+        o.toggle_no_fail();
+        assert!(o.no_fail && !o.sudden_death);
+        o.toggle_sudden_death();
+        assert!(o.sudden_death && !o.no_fail);
+        o.toggle_relax();
+        o.toggle_autopilot();
+        assert!(o.assist.autopilot && !o.assist.relax);
+        o.toggle_spun_out();
+        assert!(o.assist.spun_out && !o.assist.autopilot);
+        o.toggle_auto();
+        assert!(o.auto && !o.assist.spun_out && !o.assist.relax);
+        o.toggle_relax();
+        assert!(o.assist.relax && !o.auto);
+        o.blinds = true;
+        o.toggle_flashlight();
+        assert!(o.flashlight && !o.blinds);
+        o.toggle_flashlight();
+        assert!(!o.flashlight);
+    }
 
     #[test]
     fn speed_clamps_and_stays_on_grid() {

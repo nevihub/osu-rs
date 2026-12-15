@@ -186,9 +186,13 @@ fn mod_hotkeys_toggle_like_the_icons() {
     assert!(toggle_mod(&mut o, ModKey::Half));
     assert_eq!(o.speed, 1.0);
     assert!(toggle_mod(&mut o, ModKey::Auto) && o.auto);
+    assert!(toggle_mod(&mut o, ModKey::NoFail) && o.no_fail);
+    assert!(toggle_mod(&mut o, ModKey::SuddenDeath) && o.sudden_death && !o.no_fail);
+    assert!(toggle_mod(&mut o, ModKey::Flashlight) && o.flashlight);
+    assert!(toggle_mod(&mut o, ModKey::Relax) && o.assist.relax && !o.auto, "Relax turns Auto off (lazer: ModRelax)");
+    assert!(toggle_mod(&mut o, ModKey::Autopilot) && o.assist.autopilot && !o.assist.relax);
+    assert!(toggle_mod(&mut o, ModKey::SpunOut) && o.assist.spun_out && !o.assist.autopilot);
     let before = o;
-    for m in [ModKey::NoFail, ModKey::SuddenDeath, ModKey::Flashlight, ModKey::Relax, ModKey::Autopilot, ModKey::SpunOut, ModKey::ScoreV2] {
-        assert!(!toggle_mod(&mut o, m), "{m:?}");
-    }
+    assert!(!toggle_mod(&mut o, ModKey::ScoreV2));
     assert_eq!(o, before);
 }
