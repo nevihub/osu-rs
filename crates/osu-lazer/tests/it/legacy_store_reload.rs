@@ -18,6 +18,31 @@ fn digit_skin(width: u32) -> std::path::PathBuf {
 }
 
 #[test]
+fn judgement_particles_belong_to_the_skin_that_supplied_the_digits() {
+    use osu_lazer::{hud::legacy::FolderSkinStack, legacy::LegacyFieldSkin};
+
+    let user = digit_skin(13);
+    let classic = digit_skin(14);
+    let image = image::RgbaImage::from_pixel(16, 16, image::Rgba([255u8; 4]));
+    for name in ["hit100-0", "hit100", "hit50"] {
+        image.save(user.join(format!("{name}.png"))).unwrap();
+    }
+    for name in ["particle100", "particle50", "hit300", "particle300"] {
+        image.save(classic.join(format!("{name}.png"))).unwrap();
+    }
+    let mut tree = Tree::new();
+    tree.set_fonts(FontStore::new(100.0));
+    let src = FolderSkinStack::new(&[user.clone(), classic.clone()]);
+    let skin = LegacyFieldSkin::load(&mut tree, &src, "user").unwrap();
+    for result in ["Ok", "Meh"] {
+        assert!(skin.judgement(result).unwrap().particle.is_none(), "{result}");
+    }
+    assert!(skin.judgement("Great").unwrap().particle.is_some());
+    std::fs::remove_dir_all(user).unwrap();
+    std::fs::remove_dir_all(classic).unwrap();
+}
+
+#[test]
 fn score_glyphs_keep_their_individual_texture_scales() {
     let dir = digit_skin(12);
     let save = |name: &str, w, h| image::RgbaImage::from_pixel(w, h, image::Rgba([255; 4])).save(dir.join(name)).unwrap();

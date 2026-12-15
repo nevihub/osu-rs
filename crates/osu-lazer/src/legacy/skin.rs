@@ -287,10 +287,12 @@ impl LegacyFieldSkin {
         let mut judgements = Vec::new();
         for (result, name, particle) in [("Miss", "hit0", None), ("LargeTickMiss", "slidertickmiss", None), ("IgnoreMiss", "sliderendmiss", None), ("Meh", "hit50", Some("particle50")), ("Ok", "hit100", Some("particle100")), ("Great", "hit300", Some("particle300"))] {
             // `GetAnimation(name, animatable: true, looping: false)`: the first source that has the frames or the plain picture
-            let frames = animation_frames(src, name, store);
-            if let Some((frames, _)) = frames {
+            if let Some((layer, animation)) = animation_with_layer(src, name, store) {
+                // lazer: LegacySkin.cs LegacySkin.GetDrawableComponent asks the skin supplying the judgement
+                // for its particle. Borrowing classic's particle would add a second, additive judgement.
+                let particle = particle.and_then(|p| picture(layer, p, None));
                 // `applyConfigFrameRate` is false for `getJudgementAnimation`: `SIXTY_FRAME_TIME`, whatever the skin's `AnimationFramerate`
-                judgements.push((result, JudgementPics { frames, frame_length_ms: 1000.0 / 60.0, particle: particle.and_then(|p| tex(p, None)) }));
+                judgements.push((result, JudgementPics { frames: animation.frames, frame_length_ms: 1000.0 / 60.0, particle }));
             }
         }
         // `OsuLegacySkinTransformer.MAX_FOLLOW_CIRCLE_AREA_SIZE` and `OBJECT_DIMENSIONS`
@@ -411,15 +413,19 @@ pub fn layer_frames(src: &dyn LegacySkinSource, layer: usize, name: &str, sep: &
 /// lazer: LegacySkinExtensions.GetTextures(animatable: true): the first source with `name-0` or `name`; its numbered frames, else the
 /// plain picture. The frame length is the source's `AnimationFramerate` (1000 / 60 without one).
 pub fn animation_frames(src: &dyn LegacySkinSource, name: &str, store: &str) -> Option<(Vec<Texture>, f64)> {
+    animation_with_layer(src, name, store).map(|(_, anim)| (anim.frames, anim.frame_length_ms))
+}
+
+fn animation_with_layer(src: &dyn LegacySkinSource, name: &str, store: &str) -> Option<(usize, Frames)> {
     let layer = (0..src.layers()).find(|&l| src.exists_in(l, &format!("{name}-0")) || src.exists_in(l, name))?;
     let store = layer_store(src, layer, store);
     if let Some(anim) = src.animation_in(layer, name) {
         let frame_length_ms = anim.frame_length_ms;
         let frames: Vec<Texture> = anim.frames.into_iter().filter_map(|i| texture_of(i, store)).collect();
         if !frames.is_empty() {
-            return Some((frames, frame_length_ms));
+            return Some((layer, Frames { frames, frame_length_ms }));
         }
     }
     let img = src.texture_in(layer, name)?;
-    Some((vec![texture_of(img, store)?], 1000.0 / 60.0))
+    Some((layer, Frames { frames: vec![texture_of(img, store)?], frame_length_ms: 1000.0 / 60.0 }))
 }
