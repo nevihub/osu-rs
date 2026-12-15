@@ -245,6 +245,7 @@ def analyse_presents(csv_path, t0, t1, refresh_hz=None, *, expected_pid=None):
         avg = statistics.fmean(between)
         res["present_interval_ms"] = {"avg": avg, "p50": percentile(between, 50), "p99": percentile(between, 99),
                                       "p99_9": percentile(between, 99.9), "max": between[-1],
+                                      "worst_1pct_mean": statistics.fmean(between[-math.ceil(len(between) / 100):]),
                                       "worst_0_1pct_mean": statistics.fmean(tail)}
         res["avg_fps"] = 1000.0 / avg if avg > 0 else None
     if disp:

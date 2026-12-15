@@ -258,9 +258,10 @@ def render(results, theme, layout, scenario=None):
 def write_all(results, out, scenario=None):
     os.makedirs(out, exist_ok=True)
     names = []
+    prefix = "bench-1000" if results.get("scenario") in paired_chart.CAPPED else "bench"
     for theme in THEMES:
         for layout in ("wide", "narrow"):
-            name = f"bench-{theme}{'' if layout == 'wide' else '-narrow'}.svg"
+            name = f"{prefix}-{theme}{'' if layout == 'wide' else '-narrow'}.svg"
             svg = render(results, theme, layout, scenario)
             with open(os.path.join(out, name), "w", encoding="utf-8", newline="\n") as f:
                 f.write(svg)
@@ -287,7 +288,7 @@ def main():
     if results.get("sample") and os.path.normcase(out) == docs:
         raise SystemExit("refusing to write SAMPLE results into docs/bench (pass --out somewhere else)")
     play = pick_scenario(results, args.scenario) if "scenarios" in results else None
-    if play and play["id"] in paired_chart.SCENARIOS:
+    if play and play["id"] in paired_chart.CAPPED:
         if results.get("sample"):
             raise SystemExit("refusing to publish a SAMPLE pair")
         results = paired_chart.extract(play, play.get("date") or results["date"], hashlib.sha256(raw).hexdigest())

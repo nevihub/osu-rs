@@ -24,12 +24,13 @@
     <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
     <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-    <img alt="Windows gameplay at 1080p and a 1,000 FPS cap. osu-rs used 55.5% of one CPU core and 194 MiB of memory. osu!lazer used 170% and 883 MiB. Frame timing was close." src="docs/bench/bench-light.svg" width="100%">
+    <img alt="Uncapped 1080p gameplay on Windows. Median frame rates were 2,756 FPS for osu-rs in exclusive fullscreen and 2,140 FPS for osu!lazer with its cap lifted and Windows compositing. Peak memory was 209 and 898 MiB respectively." src="docs/bench/bench-light.svg" width="100%">
   </picture>
 </p>
 
 <p align="center">
-  <a href="docs/bench/README.md">Test setup, results and raw data</a>
+  <a href="docs/bench/README.md#1000-fps">1,000 FPS results</a> ·
+  <a href="docs/bench/README.md">Test setup and all runs</a>
 </p>
 
 ## Install

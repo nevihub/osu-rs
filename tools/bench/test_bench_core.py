@@ -214,6 +214,12 @@ class Csv(unittest.TestCase):
         self.addCleanup(os.unlink, f.name)
         return f.name
 
+    def test_slowest_percent_rounds_up_and_averages_frame_gaps(self):
+        # 101 samples include two frames in the slowest 1%, not just the max.
+        rows = [("g", i * 10, v, 10, 0, "flip") for i, v in enumerate([1.0] * 99 + [3.0, 5.0])]
+        interval = core.analyse_presents(self.write(rows), 0, 2)["present_interval_ms"]
+        self.assertEqual(interval["worst_1pct_mean"], 4.0)
+
     def test_late_and_not_displayed(self):
         # 100 Hz: period 10 ms, late above 15 ms. Frame 3 is never displayed, frame 4 stays 30 ms.
         rows = [("g", 1000 + i * 10, 1.0 + i, d, u, "Composed: Flip")

@@ -51,7 +51,7 @@ This preset measures gameplay only. It does not measure speaker latency or repla
 
 ### Match the presentation path
 
-The README uses this command with the same desktop and portable client setup described above.
+The [matched borderless comparison](../../docs/bench/README.md#matched-borderless-runs) used this command with the desktop and portable client setup described above.
 
 ```powershell
 python tools/bench/run_bench.py --scenario borderless --backend dx12 --cap 1000 --clients osu-rs,lazer --rounds 8 --osu-rs V:/cargo-target/osu-rs-orch/release/osu-app.exe --out D:/bench-out-borderless-dx12-1000
@@ -69,17 +69,27 @@ not verify identical skins, audio workload or map timestamps.
 
 ### Rebuild the README graphics
 
-From the repository root, regenerate all four light, dark, desktop and mobile SVGs with the
-[public per-run data](../../docs/bench/windows-1000.json). The export keeps the SHA-256 of the original
-results file and omits local paths. Each bar is a median of run-level measurements. The frame pacing
-bar uses the median of the per-run 99th percentiles, so each round carries the same weight.
+The [uncapped runs](../../docs/bench/windows-unlimited.json) generate the four `bench-*.svg` images
+on the front page. The [matched 1,000 FPS runs](../../docs/bench/windows-1000.json) generate the
+separate `bench-1000-*.svg` images on the results page. Each bar shows the median of eight
+measurements, one per run. Rebuild both sizes and colour schemes from the repository root.
 
 ```sh
+python -I tools/readme/bench_chart.py docs/bench/windows-unlimited.json
 python -I tools/readme/bench_chart.py docs/bench/windows-1000.json
 python -I -m unittest discover tools/bench -p test_paired_chart.py
 ```
 
-To check a fresh capture, run the following with an output directory outside the checkout.
+The December 14 uncapped test used a separate launcher that enabled the framework's
+`AllowBenchmarkUnlimitedFrames` switch. The regular launcher keeps its ceiling even with
+`FrameSync=Unlimited`. To verify an existing capture from that test, run
+`python -I tools/bench/export_uncapped.py <exclusive-unlimited-directory>` and compare its JSON
+with the public file. This reads the recorded `run.json` and PresentMon CSV in each round folder.
+The source hash covers the SHA-256 digests of those two files in that order, in play order.
+The export omits process IDs, settings and local paths. The two clients used different
+presentation modes, recorded separately in the JSON and on the chart.
+
+To check a fresh **capped** capture, use an output directory outside the checkout.
 The export needs at least eight complete rounds in alternating order. It rejects missing metrics,
 changes in presentation mode for either client and inconsistent refresh rates. The chart shows each
 client's presentation mode separately. Review the map, settings, hardware and README text before publishing.

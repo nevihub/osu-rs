@@ -11,12 +11,46 @@ DOCS = ROOT / "docs" / "bench"
 sys.path[:0] = [str(ROOT / "tools" / name) for name in ("bench", "readme")]
 import bench_chart
 import bench_core
+import export_uncapped
 import paired_chart
 
 
 class PublicPair(unittest.TestCase):
     def setUp(self):
         self.data = json.loads((DOCS / "windows-1000.json").read_bytes())
+        self.uncapped = json.loads((DOCS / "windows-unlimited.json").read_bytes())
+
+    def test_uncapped_charts_match_the_recordings_and_keep_the_capped_charts(self):
+        with tempfile.TemporaryDirectory() as out:
+            names = bench_chart.write_all(self.uncapped, out)
+            capped = bench_chart.write_all(self.data, out)
+            self.assertEqual(len(set(names + capped)), 8)
+            for name in names:
+                svg = (Path(out) / name).read_text(encoding="utf-8")
+                self.assertEqual(svg, (DOCS / name).read_text(encoding="utf-8"))
+                labels = list(ET.fromstring(svg).itertext())
+                for value in ("2,756", "2,140", "1,684", "694", "0.520", "1.294",
+                              "100.4%", "231.3%", "209", "898", "2026-12-14"):
+                    self.assertIn(value, labels)
+                for label in ("Exclusive fullscreen", "Composited by Windows", "cap lifted"):
+                    self.assertIn(label, svg)
+
+    def test_uncapped_data_cannot_be_used_as_a_capped_pair_or_vice_versa(self):
+        for data, scenario in ((self.uncapped, "exclusive-1000"), (self.data, "exclusive-unlimited")):
+            with self.assertRaises(ValueError):
+                paired_chart.medians({**data, "scenario": scenario})
+        self.data["runs"][0][2] = 1011
+        with self.assertRaises(ValueError):
+            paired_chart.medians(self.data)
+
+    def test_bad_uncapped_frame_statistics_are_refused(self):
+        first, *rest = self.uncapped["runs"]
+        for column, value in (("frames_in_window", 120), ("low_1pct_fps", first[2] + 1),
+                              ("frame_ms_max", 0.01), ("frame_ms_p99", float("nan"))):
+            row = first.copy()
+            row[self.uncapped["columns"].index(column)] = value
+            with self.assertRaises(ValueError):
+                paired_chart.medians({**self.uncapped, "runs": [row, *rest]})
 
     def test_all_published_charts_match_the_runs(self):
         with tempfile.TemporaryDirectory() as out:
@@ -72,6 +106,19 @@ class PublicPair(unittest.TestCase):
 
 
 class Capture(unittest.TestCase):
+    def test_uncapped_export_checks_the_host_and_recording(self):
+        run = dict(client="lazer", foreground_at_end=True, pid=5, measured_pid=5, present_buffer_size=16384,
+                   setup=dict(cap_requested="unlimited", window_mode_requested="exclusive"),
+                   resolution=dict(window=[1920, 1080], desktop=[1920, 1080]),
+                   host_rates="unlimited=True draw=2147483647 update=2147483647",
+                   presentmon_console="Started recording.\nStopped recording.")
+        export_uncapped.check_run(run)
+        for change in (dict(host_rates="unlimited=False draw=1000 update=1000"), dict(measured_pid=6),
+                       dict(present_buffer_size=2048), dict(foreground_at_end=False),
+                       dict(presentmon_console="1 ETW buffers were lost\nStopped recording.")):
+            with self.assertRaises(ValueError):
+                export_uncapped.check_run({**run, **change})
+
     def test_only_one_source_and_mode_inside_measured_window(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "test.csv"
