@@ -282,7 +282,13 @@ impl CursorTrail {
     /// lazer: CursorTrail.Update (after `LoadComplete`'s `resetTime`): the clock's time (ms) of this frame.
     pub fn update(&mut self, tree: &Tree, now: f64) {
         self.clock_now = now;
-        let offset = *self.time_offset.get_or_insert(now);
+        // lazer: LegacyCursorTrail.lastTrailTime starts at 0 on the trail's own clock, which starts at its construction; the clock
+        // handed in here starts at the play's first frame (the harness's gameplay clock can start well below 0), so anchor the
+        // disjoint separation there instead of at the absolute 0.
+        let offset = *self.time_offset.get_or_insert_with(|| {
+            self.last_trail_time = now;
+            now
+        });
         self.time = ((now - offset) / self.params.fade_duration) as f32;
         if self.time > FADE_CLOCK_RESET_THRESHOLD {
             self.reset_time();
