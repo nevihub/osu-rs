@@ -231,6 +231,44 @@ fn spinner_view_gives_progress_before_the_clamp() {
     assert_eq!(view.progress, view.progress_unclamped.clamp(0.0, 1.0));
 }
 
+#[test]
+fn the_first_press_after_a_seek_can_hit_point_a_without_a_warmup_frame() {
+    let c = Vec2::new(256.0, 192.0);
+    let mut j = judge_for("128,192,900,1,0\n256,192,1000,1,0\n256,192,2000,2,0,L|396:192,1,140");
+
+    for _ in 0..3 {
+        j.seek(1000.0);
+        assert!(j.is_skipped(0));
+        assert!(!j.is_alive(2), "the slider is still outside its preempt time");
+        let out = step(&mut j, 1000.0, c, true);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].index, out[0].result), (1, HitResult::Great));
+        assert!(step(&mut j, 1001.0, c, true).is_empty());
+
+        j.seek(2000.0);
+        let out = step(&mut j, 2000.0, c, true);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].index, out[0].nested, out[0].result), (2, Some(NestedKind::Head), HitResult::Great));
+        assert_eq!(j.slider_tracking(2), Some(true));
+    }
+}
+
+#[test]
+fn a_seek_to_a_note_preserves_held_keys_but_accepts_a_new_tap() {
+    let c = Vec2::new(256.0, 192.0);
+    let mut j = judge_for("256,192,1000,1,0");
+    j.seek_holding(1000.0, true, false);
+    assert!(step(&mut j, 1000.0, c, true).is_empty());
+    assert!(step(&mut j, 1001.0, c, false).is_empty());
+    assert_eq!(step(&mut j, 1002.0, c, true)[0].result, HitResult::Great);
+
+    j.seek_holding(1000.0, false, true);
+    let mut out = Vec::new();
+    j.update(1000.0, c, true, true, &mut out);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].result, HitResult::Great);
+}
+
 // lazer: PassThroughInputManager.syncReleasedInputs carries only releases over a restart: a key held through the reset is no press.
 #[test]
 fn a_key_held_through_a_reset_is_not_a_new_press() {

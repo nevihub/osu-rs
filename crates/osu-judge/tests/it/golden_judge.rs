@@ -438,6 +438,29 @@ fn cases() -> (PathBuf, Vec<Case>) {
 }
 
 #[test]
+fn a_replay_seek_keeps_the_slider_press_at_a_even_if_the_next_frame_is_after_release() {
+    let root = repo_root();
+    let case = find_cases(&root.join("reference/golden")).into_iter().find(|c| c.name == "repeat_sliders.NM.sliders.judge.json").unwrap();
+    let Loaded { judge, frames, map, .. } = load_case(&root, &case).unwrap();
+    // The recorded press at A lasts only 14.59 ms. At 60 Hz the next host frame can
+    // already be past the release, but the head must get the same result as in full play.
+    let a = 166_157.0;
+    let head = judge.judgements.iter().find(|j| j.time == a && j.nested == Some(osu_judge::NestedKind::Head)).unwrap();
+    assert_eq!(head.time_offset, 0.0);
+    let mut stepper = osu_judge::ReplayStepper::new(&frames, map.objects[0].start_time - 2000.0);
+    let mut player = osu_judge::Judge::new(map);
+    for delay in [16.0, 0.0, 1.0, 80.0] {
+        player.seek(a);
+        stepper.seek(a);
+        let mut out = Vec::new();
+        stepper.step(a + delay, |f| player.update(f.time, osu_core::Vec2::new(f.x, f.y), f.left, f.right, &mut out));
+        let actual = out.first().unwrap_or_else(|| panic!("no slider head after {delay} ms"));
+        assert_eq!((actual.index, actual.nested, actual.result, actual.time), (head.index, head.nested, head.result, head.time));
+        assert_eq!(actual.time_offset, head.time_offset);
+    }
+}
+
+#[test]
 fn every_judge_file_matches_lazer() {
     let (root, cases) = cases();
     let mut failed = Vec::new();

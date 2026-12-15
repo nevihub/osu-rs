@@ -209,9 +209,10 @@ impl FrameCursor {
         Self { frames: Arc::from(frames), index: -1, current_time: f64::NEG_INFINITY }
     }
 
-    /// Puts the handler where a seek to `time` leaves it: on the last frame at or before `time`.
+    /// A practice seek skips only earlier frames. Leave the press at the jump for
+    /// SetFrameFromTime, even when the next display frame arrives after its release.
     fn seek(&mut self, time: f64) {
-        self.index = self.frames.partition_point(|f| f.time <= time) as isize - 1;
+        self.index = self.frames.partition_point(|f| f.time < time) as isize - 1;
         self.current_time = time.max(self.frame_time(self.index));
     }
 
@@ -344,7 +345,7 @@ impl ReplayStepper {
         }
     }
 
-    /// A seek or restart to `time`: the replay clock stands there, the handler on the frame at or before it.
+    /// A seek or restart to `time`: the next step includes frames exactly at `time`.
     pub fn seek(&mut self, time: f64) {
         self.cursor.seek(time);
         self.manual = time;
@@ -695,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn a_seek_puts_the_handler_on_the_frame_at_or_before_it() {
+    fn a_seek_between_frames_interpolates_from_the_previous_frame() {
         let frames = [frame(0.0, 0.0, 0.0, false), frame(100.0, 100.0, 0.0, true), frame(200.0, 100.0, 100.0, false)];
         let mut s = ReplayStepper::new(&frames, f64::NEG_INFINITY);
         collect(&mut s, 50.0);

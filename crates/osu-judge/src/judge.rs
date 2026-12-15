@@ -787,12 +787,11 @@ impl State {
             }
         }
 
-        // Skipped objects are a prefix when objects are sorted by start time.
-        while self.next_spawn < self.objs.len() && self.objs[self.next_spawn].skipped {
-            self.next_spawn += 1;
-        }
-
         self.now = time;
+        // Input runs before spawning on the next pass. Finish the seek with the visible
+        // objects ready so a press exactly at A can hit, even with no loop lead-in.
+        // This also advances past the skipped prefix, without generating input or results.
+        self.lifetime_phase(m, time);
     }
 
     fn update(&mut self, m: &PlayableBeatmap, time: f64, cursor: Vec2, left: bool, right: bool, out: &mut Vec<Judgement>) {
