@@ -229,6 +229,14 @@ pub struct Capture {
     legacy_draws: bool,
     /// Whether the last pass ended its host frame (`ReplayPass::time == reference`): the oracle's snapshot comes after the whole frame.
     frame_done: bool,
+    /// The host frame the passes are in (one per distinct `ReplayPass::reference`), for the trail's step clock.
+    host_frame: u64,
+    /// The reference of the current host frame (the trail clock stands still within it).
+    trail_reference: Option<f64>,
+    /// On a negative gameplay start, the reference past which the step clock lags the frame count by one (see
+    /// `advance_trail_clock`): the rate-adjusted platform offset, or `None` when the gameplay start is not negative.
+    trail_lag_after: Option<f64>,
+    trail_lagged: bool,
     /// The Flashlight mod (`--mods FL`): updated by every pass; the caller draws it with `Flashlight::draw`.
     pub flashlight: Option<crate::playfield::flashlight::Flashlight>,
     /// The flashlight's node and the shaders the emit walk reads (`Emitter::shaders`): the caller copies them to its emitter.
@@ -492,7 +500,33 @@ impl Capture {
             node
         });
         let flashlight = codes.contains("FL").then(|| crate::playfield::flashlight::Flashlight::new(crate::playfield::flashlight::FlashlightSettings::default()));
-        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, legacy_draws: matches!(kind, SkinKind::Legacy), frame_done: true, flashlight, flashlight_node, shaders: QuadShaders::default(), breaks, window: [width as f32, height as f32], live: Vec::new(), stale: HashMap::new(), only: None }
+        let trail_lag_after = (first.start_time - first.time_preempt.max(2000.0) < 0.0).then_some(cfg.platform_offset * playable.mods.rate);
+        Capture { tree, playfield, judge, driver, out: Vec::new(), passes: 0, legacy_draws: matches!(kind, SkinKind::Legacy), frame_done: true, host_frame: 0, trail_reference: None, trail_lag_after, trail_lagged: false, flashlight, flashlight_node, shaders: QuadShaders::default(), breaks, window: [width as f32, height as f32], live: Vec::new(), stale: HashMap::new(), only: None }
+    }
+
+    /// lazer: `CursorTrail`'s own clock (`new FramedClock()`, replaced by the oracle with its host step clock, which moves
+    /// `STEP_MS` once per host frame: `UiHost.UpdateFrame`): the trail fades and a disjoint trail adds its parts on that
+    /// clock, so it stands still within a host frame however many frame-stable sub-passes the frame has (`LegacyCursorTrail.Update`
+    /// runs on each, but `Time.Current` is the host frame's). `reference` is the pass's host frame (`ReplayPass::reference`):
+    /// a new value is a new host frame. The clock is relative to the first pass; the constant host offset before it cancels
+    /// (the trail anchors its offset and `lastTrailTime` at its first update, as lazer's clock starts at its load).
+    ///
+    /// On a negative gameplay start the reference count gains one frame at the decoupled clock's hand-over to the track
+    /// (lazer: `DecouplingFramedClock.ProcessFrame`, `pendingSourceRestartAfterNegativeSeek`): the oracle's dumps put the
+    /// host 64 frames ahead of the reference on linear/spinner throughout, but 63 ahead on repeat_sliders once the
+    /// reference passes the platform offset, so the step clock lags the count by one frame from then (it stands still
+    /// for that frame). Without it a disjoint trail's parts land one frame early along the path after the hand-over.
+    pub fn advance_trail_clock(&mut self, reference: f64) {
+        if self.trail_reference != Some(reference) {
+            if self.trail_reference.is_some() {
+                self.host_frame += 1;
+            }
+            self.trail_reference = Some(reference);
+        }
+        if self.trail_lag_after.is_some_and(|o| reference > o) {
+            self.trail_lagged = true;
+        }
+        self.playfield.set_trail_clock((self.host_frame - u64::from(self.trail_lagged)) as f64 * STEP_MS);
     }
 
     /// One replay pass: judge, clock, playfield update. Returns the pass time; the caller ends it with `finish_frame`.
@@ -506,6 +540,7 @@ impl Capture {
         let break_time = self.breaks.update(pass.time, self.judge.all_judged());
         self.playfield.set_break_time(break_time);
         self.playfield.set_input(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right);
+        self.advance_trail_clock(pass.reference);
         self.playfield.begin_frame(&mut self.tree, &self.judge, &self.out[from..]);
         if let Some(f) = self.flashlight.as_mut() {
             self.playfield.live_sliders(&mut self.live);

@@ -36,7 +36,7 @@ use osu_lazer::argon::ArgonSkin;
 use osu_lazer::break_tracker::{gameplay_start_time, BreakTracker};
 use osu_lazer::hud::legacy::{FolderSkinStack, LegacyHudConfig, LegacySkinSource, SkinAnimation, SkinImage};
 use osu_lazer::legacy::{LegacyFieldConfig, LegacyFieldSkin};
-use osu_lazer::playfield::capture::{assets, fonts, oracle_snaps, root};
+use osu_lazer::playfield::capture::{assets, fonts, oracle_snaps, root, STEP_MS};
 use osu_lazer::playfield::{Playfield, PlayfieldAssets};
 use osu_render::{RenderConfig, Renderer, Scene};
 use osu_ui::{ClockId, Color4, EmitOptions, Emitter, TextureStore, Tree};
@@ -345,6 +345,13 @@ struct Built {
     out: Vec<osu_judge::Judgement>,
     passes: u64,
     frame_done: bool,
+    /// The host frame the passes are in (one per distinct `ReplayPass::reference`), for the trail's step clock.
+    host_frame: u64,
+    trail_reference: Option<f64>,
+    /// On a negative gameplay start the step clock lags the reference count by one host frame once the reference passes
+    /// the platform offset (the decoupled hand-over; see `Capture::advance_trail_clock`).
+    trail_lag_after: Option<f64>,
+    trail_lagged: bool,
     shaders: osu_ui::QuadShaders,
 }
 
@@ -357,7 +364,7 @@ fn build(map: &str, user: Option<&PathBuf>, ini: Option<&Ini>) -> Built {
     let frames = osu_judge::golden::parse_frames(&frames_doc).expect("skin_sweep: autoplay frames").frames;
     let first = &playable.objects[0];
     let platform_offset = if cfg!(windows) { osu_judge::ReferenceClock::WINDOWS_BASE_AUDIO_OFFSET } else { 0.0 };
-    let driver = osu_judge::ReplayPasses::new_with_offset(&frames, first.start_time, first.time_preempt, 4.0, playable.mods.rate, platform_offset);
+    let driver = osu_judge::ReplayPasses::new_with_offset(&frames, first.start_time, first.time_preempt, STEP_MS, playable.mods.rate, platform_offset);
     let judge = osu_judge::Judge::new(Arc::clone(&playable));
 
     let mut tree = Tree::new();
@@ -419,7 +426,8 @@ fn build(map: &str, user: Option<&PathBuf>, ini: Option<&Ini>) -> Built {
     field.set_show_cursor_trail(&mut tree, true);
     field.set_show_cursor_ripples(false);
     let breaks = BreakTracker::new(start, playable.breaks.iter().map(|b| (b.start_time, b.end_time)));
-    Built { tree, field, judge, driver, breaks, out: Vec::new(), passes: 0, frame_done: true, shaders: osu_ui::QuadShaders::default() }
+    let trail_lag_after = (first.start_time - first.time_preempt.max(2000.0) < 0.0).then_some(platform_offset * playable.mods.rate);
+    Built { tree, field, judge, driver, breaks, out: Vec::new(), passes: 0, frame_done: true, host_frame: 0, trail_reference: None, trail_lag_after, trail_lagged: false, shaders: osu_ui::QuadShaders::default() }
 }
 
 impl Built {
@@ -433,6 +441,20 @@ impl Built {
             let break_time = self.breaks.update(pass.time, self.judge.all_judged());
             self.field.set_break_time(break_time);
             self.field.set_input(&mut self.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right);
+            // lazer: the trail's clock is the host step clock (`CursorTrail`'s `FramedClock` over the oracle's step source):
+            // it moves `STEP_MS` once per host frame (`ReplayPass::reference`) and stands still within the frame's
+            // sub-passes, so a disjoint trail adds at most one part per host frame, at the frame's first pass. On a
+            // negative gameplay start it also lags one frame after the hand-over (`Capture::advance_trail_clock`).
+            if self.trail_reference != Some(pass.reference) {
+                if self.trail_reference.is_some() {
+                    self.host_frame += 1;
+                }
+                self.trail_reference = Some(pass.reference);
+            }
+            if self.trail_lag_after.is_some_and(|o| pass.reference > o) {
+                self.trail_lagged = true;
+            }
+            self.field.set_trail_clock((self.host_frame - u64::from(self.trail_lagged)) as f64 * STEP_MS);
             self.field.begin_frame(&mut self.tree, &self.judge, &self.out[from..]);
             if self.passes == 0 && self.breaks.gameplay_start_time() - 1000.0 > pass.time {
                 // capture.rs load_skip_overlay (hud::skip::has_skip_period, MINIMUM_SKIP_TIME 1000)

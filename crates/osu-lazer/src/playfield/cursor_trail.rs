@@ -15,8 +15,10 @@
 //! of the node, with the node's blending (Additive for Argon).
 //!
 //! The trail's clock is its own: lazer gives it `new FramedClock()`, a stopwatch, so the trail fades in real time (the oracle replaces
-//! that clock with its step clock). The host gives the time with [`CursorTrail::update`]; parts are made in the input phase from the
-//! values of the last update, as lazer's `OnMouseMove` does.
+//! that clock with its step clock, which moves once per host frame and stands still across a frame's frame-stable sub-passes:
+//! `LegacyCursorTrail.Update` runs on each sub-pass, but `Time.Current` is the host frame's, so a disjoint trail adds at most one
+//! part per host frame, at its first pass). The host gives the time with [`CursorTrail::update`]; parts are made in the input phase
+//! from the values of the last update, as lazer's `OnMouseMove` does.
 //!
 //! shortcut: a part whose fade factor is 0 (older than one fade duration, which lazer still sends to the shader until two) is not
 //! drawn (nothing changes in the frame: alpha 0 adds and blends nothing); `CursorScale` is 1 (see `cursor.rs`).

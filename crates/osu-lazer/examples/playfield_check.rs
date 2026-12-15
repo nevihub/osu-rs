@@ -195,6 +195,7 @@ fn bench(cap: &mut Capture, renderer: &mut Renderer, gpu_scene: &mut Scene, emit
         let t1 = Instant::now();
         cap.playfield.set_clock(&mut cap.tree, pass.time);
         cap.playfield.set_input(&mut cap.tree, pass.input.x, pass.input.y, pass.input.left, pass.input.right);
+        cap.advance_trail_clock(pass.reference);
         cap.playfield.begin_frame(&mut cap.tree, &cap.judge, &cap.out[from..]);
         cap.passes += 1;
         let t2 = Instant::now();
