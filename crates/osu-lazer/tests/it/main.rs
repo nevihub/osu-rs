@@ -91,6 +91,7 @@ mod settings_oracle_b;
 mod language_de;
 mod settings_slice;
 mod maintenance_settings;
+mod skin_sweep;
 mod slider_dev;
 mod slider_meshes;
 mod song_select_collections;
