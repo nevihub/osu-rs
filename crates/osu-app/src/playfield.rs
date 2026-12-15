@@ -168,8 +168,8 @@ pub struct Playfield {
     /// marks): created only when a tool needs it, drawn by `frame::compose` when this painter
     /// draws. See `osu_lazer::stable_tools`.
     pub stable_tools: Option<osu_lazer::stable_tools::StableTools>,
-    /// Whether the timeline marks were handed over (once, when the replay's analysis lands).
-    pub stable_timeline_set: bool,
+    /// The holder generation the timeline marks were handed over from (once per analysis; `0` before any).
+    pub stable_timeline_gen: u64,
     /// Scratch for the stable tools' live sliders.
     live_buf: Vec<osu_lazer::playfield::flashlight::LiveSlider>,
 }
@@ -211,7 +211,7 @@ impl Playfield {
         let first = map.objects.first().map(|o| (o.start_time, o.time_preempt));
         let breaks = osu_lazer::break_tracker::BreakTracker::new(osu_lazer::break_tracker::gameplay_start_time(first), map.breaks.iter().map(|b| (b.start_time, b.end_time)));
         let s = crate::settings::current();
-        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), background: None, breaks, flashlight: None, traceable: false, cinema: false, fail_alpha: 1.0, screen_opened: None, snaking_in: s.snaking_in, snaking_out: s.snaking_out, hit_animations: s.hit_animations, show_cursor_trail: s.cursor_trail, anim_gen: crate::settings::generation(), stable_tools: None, stable_timeline_set: false, live_buf: Vec::new() }
+        Self { map, end_ms, slider_id_base, hit_windows, first_adjustable, index, items, scratch: Vec::new(), shifted: Vec::new(), frame: 0, errors: Vec::new(), kiai: 0.0, break_dim: Default::default(), background: None, breaks, flashlight: None, traceable: false, cinema: false, fail_alpha: 1.0, screen_opened: None, snaking_in: s.snaking_in, snaking_out: s.snaking_out, hit_animations: s.hit_animations, show_cursor_trail: s.cursor_trail, anim_gen: crate::settings::generation(), stable_tools: None, stable_timeline_gen: 0, live_buf: Vec::new() }
     }
 
     /// The first of this map's slider mesh ids: lazer's playfield (`osu_lazer::playfield::slider_mesh_id`) numbers its sliders from it too.
@@ -370,10 +370,10 @@ impl Playfield {
         self.stable_tools().set_replay_frames(frames);
     }
 
-    /// The watched replay's timeline marks for the stable look (handed over once, when the
-    /// holder's analysis lands, as the lazer HUD's are).
-    pub fn set_stable_timeline(&mut self, data: Option<osu_lazer::replay_timeline::ReplayTimelineData>) {
-        self.stable_timeline_set = true;
+    /// The watched replay's timeline marks for the stable look (handed over once per holder
+    /// generation, when its analysis lands, as the lazer HUD's are).
+    pub fn set_stable_timeline(&mut self, generation: u64, data: Option<osu_lazer::replay_timeline::ReplayTimelineData>) {
+        self.stable_timeline_gen = generation;
         self.stable_tools().set_timeline(data);
     }
 

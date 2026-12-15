@@ -1978,7 +1978,7 @@ fn a_click_the_replay_drawer_takes_does_not_seek_the_timeline() {
     let mid = (first + last) / 2.0;
     let mut hud = crate::lazer_hud::LazerHud::from_parts(crate::lazer_hud::Parts::read(&assets).unwrap());
     hud.begin_play(osu_lazer::hud::HudSkin::Argon);
-    hud.set_replay_timeline(Some(ReplayTimelineData {
+    hud.set_replay_timeline(1, Some(ReplayTimelineData {
         events: vec![(first, TimelineKind::Miss), (mid, TimelineKind::Ok), (last, TimelineKind::Miss)],
         graph: vec![(first, 0.2), (mid, 0.8), (last, 0.2)],
     }));

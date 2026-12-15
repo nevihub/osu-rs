@@ -803,7 +803,7 @@ fn timeline_marks_apply_and_clear_on_the_built_hud() {
     assert!(hud.is_built());
     assert!(marks(&hud).is_empty(), "no marks before the handover");
 
-    hud.set_replay_timeline(Some(data.clone()));
+    hud.set_replay_timeline(7, Some(data.clone()));
     assert_eq!(hud.replay_timeline_applied_on(), Some(true));
     for i in 0..2 {
         frame(&mut hud, &mut play, first - 400.0 + i as f64 * 50.0);
@@ -814,14 +814,14 @@ fn timeline_marks_apply_and_clear_on_the_built_hud() {
     assert!(r.w > 1.0 && r.h > 1.0, "the marks span the bar: {r:?}");
     assert!(hud.timeline_seek_time([r.x + r.w / 2.0, r.y + r.h / 2.0]).is_some(), "a click on the marks seeks");
 
-    hud.set_replay_timeline(None);
+    hud.set_replay_timeline(7, None);
     assert_eq!(hud.replay_timeline_applied_on(), Some(false), "the off handover is the one the app makes when the setting turns off");
     for i in 0..2 {
         frame(&mut hud, &mut play, first - 300.0 + i as f64 * 50.0);
     }
     assert!(marks(&hud).is_empty(), "turning the setting off takes the marks off the built HUD");
 
-    hud.set_replay_timeline(Some(data));
+    hud.set_replay_timeline(7, Some(data));
     for i in 0..2 {
         frame(&mut hud, &mut play, first - 200.0 + i as f64 * 50.0);
     }

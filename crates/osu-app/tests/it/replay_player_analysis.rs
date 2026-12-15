@@ -99,3 +99,40 @@ fn autoplay_gets_a_perfect_analysis_and_the_mistake_tools_find_nothing() {
     // The readout still works: perfect hits at offset 0.
     assert_eq!(holder.readout_text_at(7000.0).as_deref(), Some("UR 0.0 (last 1 s 0.0) · mean +0.0 ms"));
 }
+
+/// A replaced holder (a difficulty change rebuilds the map and its analysis mid-replay,
+/// `install_map`) has a fresh generation, so the host hands the new marks over once per
+/// analysis in both looks: the HUD and the stable playfield record the generation handed.
+#[test]
+fn a_replaced_holders_analysis_reaches_the_timeline_marks_in_both_looks() {
+    use osu_app::lazer_hud::LazerHud;
+    use osu_app::playfield::Playfield;
+    use osu_lazer::hud::HudSkin;
+    use osu_lazer::replay_timeline::{ReplayTimelineData, TimelineKind};
+    let map = Arc::new(load_playable(MAP.as_bytes(), &Mods::none()).unwrap());
+    let replay = osu_app::autoplay::replay(&map);
+    let mut first = ReplayStatsHolder::for_player(&replay, &map, &Mods::none(), &ModExtras::default(), Arc::from(MAP.as_bytes()));
+    let _ = waited(&mut first);
+    let mut second = ReplayStatsHolder::for_player(&replay, &map, &Mods::none(), &ModExtras::default(), Arc::from(MAP.as_bytes()));
+    let _ = waited(&mut second);
+    assert!(first.generation() != 0 && second.generation() != 0, "each analysis run has a generation");
+    assert_ne!(first.generation(), second.generation(), "a replaced analysis is a new generation");
+
+    let data = |t: f64| Some(ReplayTimelineData { events: vec![(t, TimelineKind::Miss)], graph: vec![(t, 0.5)] });
+    // The lazer look: the HUD outlives the rebuild, so its handed generation must lag the new holder's.
+    let assets = osu_app::skin::asset_dir().expect("lazer's extracted resources: set OSU_RS_ASSETS to the .assets/lazer folder");
+    let mut hud = LazerHud::load(&assets).unwrap();
+    hud.begin_play(HudSkin::Argon);
+    hud.set_replay_timeline(first.generation(), data(1000.0));
+    assert_eq!(hud.replay_timeline_gen(), first.generation());
+    assert_ne!(hud.replay_timeline_gen(), second.generation(), "the host hands the replaced analysis over");
+    hud.set_replay_timeline(second.generation(), data(2000.0));
+    assert_eq!(hud.replay_timeline_gen(), second.generation(), "and then it is handed over once");
+    // The stable look: the playfield records the same generations.
+    let mut pf = Playfield::new(Arc::clone(&map));
+    pf.set_stable_timeline(first.generation(), data(1000.0));
+    assert_eq!(pf.stable_timeline_gen, first.generation());
+    assert_ne!(pf.stable_timeline_gen, second.generation(), "the host hands the replaced analysis over");
+    pf.set_stable_timeline(second.generation(), data(2000.0));
+    assert_eq!(pf.stable_timeline_gen, second.generation(), "and then it is handed over once");
+}

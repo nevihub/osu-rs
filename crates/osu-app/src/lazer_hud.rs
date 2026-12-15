@@ -825,10 +825,10 @@ pub struct LazerHud {
     /// Whether this play's timeline marks were already handed over (once, when the holder's
     /// analysis landed; never rebuilt per frame).
     timeline_set: bool,
-    /// The setting the last handover followed (`Some(data)` handed over is the setting on:
+    /// The setting and holder generation the last handover followed (`Some(data)` handed over is the setting on:
     /// `replay_timeline_data` is `None` exactly when it is off), so the host hands over again
-    /// the frame the setting toggles, not at the next HUD build.
-    timeline_applied_on: Option<bool>,
+    /// the frame the setting toggles or the holder is replaced, not at the next HUD build.
+    timeline_applied_on: Option<(bool, u64)>,
     /// Reused each frame.
     judgements: Vec<HudJudgement>,
     /// Glyph UI images to upload into the renderer's atlas before the first frame of play.
@@ -927,11 +927,11 @@ impl LazerHud {
         self.recording = replay.and_then(|r| r.recording.as_ref()).map(|(name, _, auto)| (name.clone(), *auto));
     }
 
-    /// The watched replay's timeline marks for this play (the host hands them over once, when
-    /// the holder's one analysis lands; `None` in a live play, with the setting off, or when it
-    /// cannot be analysed).
-    pub fn set_replay_timeline(&mut self, data: Option<osu_lazer::replay_timeline::ReplayTimelineData>) {
-        self.timeline_applied_on = Some(data.is_some());
+    /// The watched replay's timeline marks for this play (the host hands them over once per
+    /// holder generation, when its analysis lands; `None` in a live play, with the setting
+    /// off, or when it cannot be analysed).
+    pub fn set_replay_timeline(&mut self, generation: u64, data: Option<osu_lazer::replay_timeline::ReplayTimelineData>) {
+        self.timeline_applied_on = Some((data.is_some(), generation));
         self.timeline = data;
         self.timeline_set = true;
         // A HUD already on screen takes the marks (or loses them) now, not at its next build.
@@ -951,8 +951,11 @@ impl LazerHud {
 
     /// The setting the last timeline handover followed (see `timeline_applied_on`).
     pub fn replay_timeline_applied_on(&self) -> Option<bool> {
-        self.timeline_applied_on
+        self.timeline_applied_on.map(|(on, _)| on)
     }
+
+    /// The holder generation the last timeline handover followed (`0` before any).
+    pub fn replay_timeline_gen(&self) -> u64 { self.timeline_applied_on.map_or(0, |(_, g)| g) }
 
     /// The seek time for a click at `p` (window pixels) on the replay timeline marks, if drawn.
     pub fn timeline_seek_time(&self, p: [f32; 2]) -> Option<f64> {

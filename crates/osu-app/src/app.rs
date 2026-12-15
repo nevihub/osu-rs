@@ -1051,17 +1051,18 @@ impl App {
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
         }
         // osu-rs practice tool: the watched replay's timeline marks, from the holder's one
-        // analysis the first frame it is ready, and again the frame the setting toggles (the
-        // HUD takes them or loses them at once; nothing is rebuilt per frame).
+        // analysis the first frame it is ready, and again the frame the setting toggles or the
+        // holder is replaced (a rebuilt map mid-replay) (the HUD takes them or loses them at
+        // once; nothing is rebuilt per frame).
         // Under the stable look the marks go to the painter's host instead (`stable_timeline_frame`).
         let marks_on = crate::settings::replay_timeline_marks();
-        if self.lazer_hud.as_ref().map_or_else(|| !self.pf.stable_timeline_set, |h| !h.replay_timeline_set() || h.replay_timeline_applied_on() != Some(marks_on))
+        if self.lazer_hud.as_ref().map_or_else(|| self.pf.stable_timeline_gen != self.replay_stats.generation(), |h| !h.replay_timeline_set() || h.replay_timeline_applied_on() != Some(marks_on) || h.replay_timeline_gen() != self.replay_stats.generation())
             && let Some(a) = self.replay_stats.analysis()
         {
             let data = crate::lazer_hud::replay_timeline_data(&a, self.replay_stats.graph());
             match self.lazer_hud.as_mut() {
-                Some(hud) => hud.set_replay_timeline(data),
-                None => self.pf.set_stable_timeline(data),
+                Some(hud) => hud.set_replay_timeline(self.replay_stats.generation(), data),
+                None => self.pf.set_stable_timeline(self.replay_stats.generation(), data),
             }
         }
         if let Some(h) = self.lazer_hud.as_mut() {

@@ -4,8 +4,12 @@
 //! functions over the analysis.
 
 use crate::replay_analysis::{EventKind, HitErrorStats, ReplayAnalysis};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
+/// Next analysis generation (`0`: none); every holder that starts an analysis takes a fresh one.
+static NEXT_ANALYSIS_GEN: AtomicU64 = AtomicU64::new(1);
+fn next_analysis_gen() -> u64 { NEXT_ANALYSIS_GEN.fetch_add(1, Ordering::Relaxed) }
 
 /// How far before a mistake the seek lands, so the approach is seen.
 pub const SEEK_LEAD_MS: f64 = 1000.0;
@@ -55,12 +59,13 @@ pub struct AnalysisHolder {
     /// Analyses started for this replay (one per `start` that got its thread): the timeline
     /// marks, the keys and the readout all share that one run.
     analyses: u32,
+    generation: u64,
     /// Where a failure is reported, once (the app's log).
     warn: Option<fn(&str)>,
 }
 impl AnalysisHolder {
     pub fn from_analysis(a: ReplayAnalysis) -> Self {
-        Self { analysis: Some(Arc::new(a)), ..Self::default() }
+        Self { analysis: Some(Arc::new(a)), generation: next_analysis_gen(), ..Self::default() }
     }
     /// Runs `work` (one analysis and its graph) on its own thread. A thread that cannot start
     /// leaves the holder empty (reported once, here).
@@ -70,7 +75,7 @@ impl AnalysisHolder {
             let _ = tx.send(work());
         });
         match started {
-            Ok(_) => Self { pending: Some(rx), analyses: 1, warn: Some(warn), ..Self::default() },
+            Ok(_) => Self { pending: Some(rx), analyses: 1, generation: next_analysis_gen(), warn: Some(warn), ..Self::default() },
             Err(e) => {
                 warn(&format!("replay analysis: cannot start its thread ({e}); mistake keys and the hit-error readout are off for this replay"));
                 Self::default()
@@ -86,6 +91,9 @@ impl AnalysisHolder {
     pub fn analyses(&self) -> u32 {
         self.analyses
     }
+
+    /// This holder's generation (`0`: no run); a host handing marks over once per analysis compares it with the handed-over one.
+    pub fn generation(&self) -> u64 { self.generation }
 
     /// The difficulty graph `(map time, 0..1)` the worker computed with the analysis; empty
     /// until it lands (and when the graph failed).
