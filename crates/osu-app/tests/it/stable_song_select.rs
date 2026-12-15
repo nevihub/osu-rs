@@ -145,6 +145,14 @@ fn render(lab: &mut Lab, shot: &Shot) -> RgbaImage {
                 assert_eq!(menu.sort(), SortMode::Title);
             }
         }
+        "sk" => {
+            // The per-skin captures (`<skin>/1-song-select.png`, `<skin>/2-mods.png`): search "wave", and the owner's
+            // local D on Wave Island Easy (rank icon visible in both). No player data is opened.
+            menu.handle(Event::Text("wave".into()));
+            assert_eq!(menu.result_counts(), (1, 4));
+            let md5 = lib.difficulty(d).unwrap().1.md5.clone().unwrap();
+            menu.set_local_ranks(&[(md5, "D".into())].into());
+        }
         "31" => {
             // Wave Island Easy has a local D in the post-play capture. No player data is opened.
             let md5 = lib.difficulty(d).unwrap().1.md5.clone().unwrap();
@@ -594,7 +602,7 @@ fn stable_song_select_with_each_skin() {
         osu_app::ui_assets::set_skin_choice_for_tests(skin.to_string_lossy().into_owned());
         let name = caps.file_name().unwrap().to_string_lossy().into_owned();
         for (file, overlay, region) in [("1-song-select.png", false, [1040, 114, 1920, 953]), ("2-mods.png", true, [440, 160, 1480, 920])] {
-            let shot = Shot { file: if overlay { "04-mods.png" } else { "17-search-wave.png" }, set: "Wave Island", version: "Easy", mouse: [760.0, 540.0], overlay, mods: &[] };
+            let shot = Shot { file: if overlay { "skin-2-mods" } else { "skin-1-song-select" }, set: "Wave Island", version: "Easy", mouse: [760.0, 540.0], overlay, mods: &[] };
             let ours = render(&mut lab, &shot);
             let stable = load(&caps.join(file));
             assert_eq!(stable.dimensions(), (W, H), "{name}/{file}");
