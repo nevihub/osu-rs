@@ -44,6 +44,8 @@ pub struct PathState {
     pub shadow: Option<(f32, f32)>,
     /// the polyline to draw (the whole path), in the same coordinates as `vertices`
     pub full: Option<Arc<[Vec2]>>,
+    /// Snaked view into `full`: `(start_pt, lo, hi, end_pt)` stands for `[start_pt] ++ full[lo..hi] ++ [end_pt]`.
+    pub slice: Option<(Vec2, usize, usize, Vec2)>,
     /// the visible part of `full` as fractions of its length
     pub range: [f32; 2],
     /// the renderer's mesh id of `full`
@@ -64,6 +66,7 @@ impl Default for PathState {
             border_portion: 0.0,
             shadow: None,
             full: None,
+            slice: None,
             range: [0.0, 1.0],
             id: 0,
             bounds_cache: std::cell::Cell::new(None),
@@ -74,21 +77,15 @@ impl Default for PathState {
 impl PathState {
     /// framework: Path.vertexBounds (the box always includes the origin).
     pub fn vertex_bounds(&self) -> RectF {
-        if let Some(b) = self.bounds_cache.get() {
-            return b;
-        }
-        let b = if self.vertices.is_empty() {
-            RectF::new(0.0, 0.0, 0.0, 0.0)
+        if let Some(b) = self.bounds_cache.get() { return b; }
+        let (r, mut x0, mut y0, mut x1, mut y1) = (self.path_radius, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut add = |v: Vec2| { (x0, y0, x1, y1) = (x0.min(v.x - r), y0.min(v.y - r), x1.max(v.x + r), y1.max(v.y + r)); };
+        if let (Some((s, lo, hi, e)), Some(full)) = (self.slice, self.full.as_deref()) {
+            add(s); for &v in &full[lo..hi] { add(v); } add(e);
         } else {
-            let (mut min_x, mut min_y, mut max_x, mut max_y) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-            for v in &self.vertices {
-                min_x = min_x.min(v.x - self.path_radius);
-                min_y = min_y.min(v.y - self.path_radius);
-                max_x = max_x.max(v.x + self.path_radius);
-                max_y = max_y.max(v.y + self.path_radius);
-            }
-            RectF::new(min_x, min_y, max_x - min_x, max_y - min_y)
-        };
+            for &v in &self.vertices { add(v); }
+        }
+        let b = RectF::new(x0, y0, x1 - x0, y1 - y0);
         self.bounds_cache.set(Some(b));
         b
     }
@@ -110,9 +107,18 @@ impl Tree {
     /// `Path.Vertices = ...`
     pub fn set_path_vertices(&mut self, id: NodeId, vertices: &[Vec2]) {
         let p = self.path_state(id);
+        p.slice = None;
         p.bounds_cache.set(None);
         p.vertices.clear();
         p.vertices.extend_from_slice(vertices);
+        self.inv_geo(id);
+    }
+
+    /// Snaked `Path.Vertices` as `[start] ++ full[range] ++ [end]` with precomputed `bounds` (zero copies).
+    pub fn set_path_slice(&mut self, id: NodeId, start: Vec2, range: std::ops::Range<usize>, end: Vec2, bounds: RectF) {
+        let p = self.path_state(id);
+        p.slice = Some((start, range.start, range.end, end));
+        p.bounds_cache.set(Some(bounds));
         self.inv_geo(id);
     }
 

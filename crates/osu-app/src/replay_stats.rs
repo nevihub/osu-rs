@@ -7,7 +7,7 @@
 //! (Idea from the "Rewind" replay analyzer, MIT — ideas only.)
 
 use crate::replay_analysis::ReplayAnalysis;
-use osu_render::{Align, Scene};
+use osu_render::{Align, Corners, FontStore, Scene, UiQuad, UiTexture};
 use std::sync::Arc;
 use std::time::Instant;
 use winit::keyboard::KeyCode;
@@ -31,6 +31,9 @@ pub struct ReplayStatsHolder {
     core: AnalysisHolder,
     text: String,
     text_at: Option<Instant>,
+    /// Torus-Regular BMFont (shared process-wide with lazer HUD/playfield) so the readout never forces
+    /// the 20+ MB `DejaVuSans-Bold` fallback font or an 8 MiB glyph atlas allocation on frame 1.
+    font: Option<Option<FontStore>>,
 }
 impl std::ops::Deref for ReplayStatsHolder {
     type Target = AnalysisHolder;
@@ -106,9 +109,53 @@ impl ReplayStatsHolder {
             return;
         }
         let k = place.k;
-        scene.set_window_space(true);
-        scene.rect([x, y], [w, h], [0.0, 0.0, 0.0, 0.72]);
-        scene.text([x + 8.0 * k, y + 8.0 * k], 15.0 * k, [1.0, 1.0, 1.0, 0.95], Align::Left, &self.text);
-        scene.set_window_space(false);
+        let font = self.font.get_or_insert_with(|| {
+            let dir = crate::skin::asset_dir()?;
+            let mut f = FontStore::new(100.0);
+            f.add_font_files(&dir, "Fonts.Torus.Torus-Regular").ok()?;
+            Some(f)
+        });
+        if let Some(f) = font.as_mut() {
+            let bg = UiQuad::new(
+                UiTexture::White,
+                Corners { tl: [x, y], tr: [x + w, y], bl: [x, y + h], br: [x + w, y + h] },
+                Corners::splat([0.0, 0.0, 0.0, 0.72]),
+            );
+            scene.ui_quad(&bg);
+            draw_torus_line(scene, f, [x + 8.0 * k, y + 6.0 * k], 17.0 * k, [1.0, 1.0, 1.0, 0.95], &self.text);
+        } else {
+            scene.set_window_space(true);
+            scene.rect([x, y], [w, h], [0.0, 0.0, 0.0, 0.72]);
+            scene.text([x + 8.0 * k, y + 8.0 * k], 15.0 * k, [1.0, 1.0, 1.0, 0.95], Align::Left, &self.text);
+            scene.set_window_space(false);
+        }
+    }
+}
+
+fn draw_torus_line(scene: &mut Scene, fonts: &mut FontStore, pos: [f32; 2], size: f32, color: [f32; 4], text: &str) {
+    let mut pen = pos[0];
+    let mut prev: Option<char> = None;
+    for ch in text.chars() {
+        let Some(g) = fonts.get("Torus-Regular", ch) else {
+            prev = None;
+            continue;
+        };
+        if let Some(p) = prev {
+            pen += fonts.kerning(&g, p) * size;
+        }
+        if let Some(img) = g.texture {
+            let x0 = pen + g.x_offset * size;
+            let y0 = pos[1] + g.y_offset * size;
+            let x1 = x0 + g.width * size;
+            let y1 = y0 + g.height * size;
+            let q = UiQuad::new(
+                UiTexture::Image(img),
+                Corners { tl: [x0, y0], tr: [x1, y0], bl: [x0, y1], br: [x1, y1] },
+                Corners::splat(color),
+            );
+            scene.ui_quad(&q);
+        }
+        pen += g.x_advance * size;
+        prev = Some(ch);
     }
 }

@@ -85,7 +85,12 @@ fn deferred_sets_write_once_when_idle_and_on_drop() {
     assert!(!path.exists(), "nothing is written while the value is still changing");
     store.flush_if_idle(std::time::Duration::from_secs(3600));
     assert!(!path.exists());
-    store.flush_if_idle(std::time::Duration::ZERO);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while store.unsaved() && std::time::Instant::now() < deadline {
+        store.flush_if_idle(std::time::Duration::ZERO);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(!store.unsaved());
     assert_eq!(OffsetStore::open(Some(path.clone())).get("aa"), Some(2.0));
     store.set_deferred("bb", 3.0);
     drop(store);

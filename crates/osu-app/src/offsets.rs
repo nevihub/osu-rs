@@ -145,8 +145,15 @@ impl LazerOffsets {
     }
 }
 
+/// An in-flight background offset save, so `flush_if_idle` never does disk I/O on the gameplay thread.
+struct BgSave {
+    rx: std::sync::mpsc::Receiver<Result<BTreeMap<String, f64>, String>>,
+    batch: BTreeMap<String, f64>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
 /// Our own per-beatmap offsets, saved by MD5.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub struct OffsetStore {
     path: Option<PathBuf>,
     offsets: BTreeMap<String, f64>,
@@ -158,6 +165,39 @@ pub struct OffsetStore {
     /// Failed saves in a row, and when the next try may be (the dirty flag stays set until a save succeeds).
     failed_saves: u32,
     retry_at: Option<std::time::Instant>,
+    saving: Option<BgSave>,
+}
+
+impl std::fmt::Debug for OffsetStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OffsetStore")
+            .field("path", &self.path)
+            .field("offsets", &self.offsets)
+            .field("pending", &self.pending)
+            .field("dirty", &self.dirty_since.is_some())
+            .field("saving", &self.saving.is_some())
+            .finish()
+    }
+}
+
+impl Clone for OffsetStore {
+    fn clone(&self) -> Self {
+        let mut pending = self.pending.clone();
+        if let Some(bg) = &self.saving {
+            for (k, v) in &bg.batch {
+                pending.entry(k.clone()).or_insert(*v);
+            }
+        }
+        Self {
+            path: self.path.clone(),
+            offsets: self.offsets.clone(),
+            pending,
+            dirty_since: self.dirty_since,
+            failed_saves: self.failed_saves,
+            retry_at: self.retry_at,
+            saving: None,
+        }
+    }
 }
 
 /// How long the offsets sit unchanged before the file is written.
@@ -221,7 +261,7 @@ impl OffsetStore {
                 },
             }
         }
-        Self { path, offsets, pending: BTreeMap::new(), dirty_since: None, failed_saves: 0, retry_at: None }
+        Self { path, offsets, pending: BTreeMap::new(), dirty_since: None, failed_saves: 0, retry_at: None, saving: None }
     }
 
     /// Reads the file again (values another store saved since this one opened), keeping this store's unsaved values over it.
@@ -241,6 +281,7 @@ impl OffsetStore {
 
     /// Sets the offset of a map and saves the file (whole, through a temporary file).
     pub fn set(&mut self, md5: &str, ms: f64) -> Result<(), String> {
+        self.finish_saving();
         self.offsets.insert(md5.to_ascii_lowercase(), ms);
         self.pending.insert(md5.to_ascii_lowercase(), ms);
         self.save()
@@ -254,16 +295,96 @@ impl OffsetStore {
         self.dirty_since = Some(std::time::Instant::now());
     }
 
-    /// Writes the file when values changed and `idle` has passed since the last change.
+    fn apply_bg_result(&mut self, batch: BTreeMap<String, f64>, res: Result<BTreeMap<String, f64>, String>) {
+        match res {
+            Ok(mut merged) => {
+                merged.extend(self.pending.iter().map(|(k, v)| (k.clone(), *v)));
+                self.offsets = merged;
+                if self.pending.is_empty() {
+                    self.dirty_since = None;
+                }
+                self.failed_saves = 0;
+                self.retry_at = None;
+            }
+            Err(e) => {
+                for (k, v) in batch {
+                    self.pending.entry(k).or_insert(v);
+                }
+                self.failed_saves = self.failed_saves.saturating_add(1);
+                let wait = SAVE_IDLE.saturating_mul(1u32 << self.failed_saves.min(16)).min(MAX_RETRY_BACKOFF);
+                self.retry_at = Some(std::time::Instant::now() + wait);
+                crate::diag_warn!("offsets: not saved ({e}); trying again in {:.1} s", wait.as_secs_f32());
+            }
+        }
+    }
+
+    fn poll_saving(&mut self) {
+        let done = match &self.saving {
+            Some(bg) => match bg.rx.try_recv() {
+                Ok(res) => Some(res),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("offset writer exited".into())),
+            },
+            None => None,
+        };
+        if let Some(res) = done
+            && let Some(mut bg) = self.saving.take()
+        {
+            if let Some(h) = bg.handle.take() {
+                let _ = h.join();
+            }
+            self.apply_bg_result(bg.batch, res);
+        }
+    }
+
+    fn finish_saving(&mut self) {
+        if let Some(mut bg) = self.saving.take() {
+            let res = bg.rx.recv().unwrap_or_else(|_| Err("offset writer exited".into()));
+            if let Some(h) = bg.handle.take() {
+                let _ = h.join();
+            }
+            self.apply_bg_result(bg.batch, res);
+        }
+    }
+
+    /// Starts a background write when values changed and `idle` has passed since the last change,
+    /// keeping synchronous disk I/O off the gameplay thread.
     pub fn flush_if_idle(&mut self, idle: std::time::Duration) {
+        self.poll_saving();
+        if self.saving.is_some() {
+            return;
+        }
         if self.dirty_since.is_some_and(|t| t.elapsed() >= idle) && self.retry_at.is_none_or(|t| std::time::Instant::now() >= t) {
-            self.flush();
+            let Some(path) = self.path.clone() else {
+                self.dirty_since = None;
+                crate::diag_warn!("offsets: not saved: no place to save offsets (no app-data folder is set)");
+                return;
+            };
+            let batch = std::mem::take(&mut self.pending);
+            let fallback = self.offsets.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let batch_for_thread = batch.clone();
+            match std::thread::Builder::new().name("offset-save".into()).spawn(move || {
+                let _ = tx.send(save_to_disk(&path, &fallback, &batch_for_thread));
+            }) {
+                Ok(handle) => {
+                    self.saving = Some(BgSave { rx, batch, handle: Some(handle) });
+                }
+                Err(_) => {
+                    // Thread spawn failed: restore pending and fall back to synchronous flush.
+                    for (k, v) in batch {
+                        self.pending.entry(k).or_insert(v);
+                    }
+                    self.flush();
+                }
+            }
         }
     }
 
     /// Writes the file now if values changed since the last write. The values count as unsaved until the write succeeds: a failed
     /// write is tried again later (`flush_if_idle` waits longer after each failure, up to [`MAX_RETRY_BACKOFF`]).
     pub fn flush(&mut self) {
+        self.finish_saving();
         if self.dirty_since.is_none() {
             return;
         }
@@ -292,6 +413,7 @@ impl OffsetStore {
     /// empty, through a temp file). Lazer's own offsets are never held here, so they are untouched and take
     /// effect again as the fallback. Returns how many saved offsets went.
     pub fn clear_all(&mut self) -> Result<usize, String> {
+        self.finish_saving();
         let removed = self.offsets.len();
         if removed == 0 && self.pending.is_empty() {
             return Ok(0);
@@ -320,16 +442,7 @@ impl OffsetStore {
     /// replaced by this store's values), then forgets the unsaved values.
     fn save(&mut self) -> Result<(), String> {
         let Some(path) = &self.path else { return Err("no place to save offsets (no app-data folder is set)".into()) };
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        }
-        let mut merged = read_file(path).unwrap_or_else(|_| self.offsets.clone());
-        merged.extend(self.pending.iter().map(|(k, v)| (k.clone(), *v)));
-        let doc = serde_json::json!({ "schema": 1, "offsets_ms": merged });
-        let tmp = path.with_extension("json.tmp");
-        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
+        let merged = save_to_disk(path, &self.offsets, &self.pending)?;
         self.offsets = merged;
         self.pending.clear();
         Ok(())
@@ -344,6 +457,20 @@ impl Drop for OffsetStore {
     fn drop(&mut self) {
         self.flush();
     }
+}
+
+fn save_to_disk(path: &Path, fallback: &BTreeMap<String, f64>, pending: &BTreeMap<String, f64>) -> Result<BTreeMap<String, f64>, String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    let mut merged = read_file(path).unwrap_or_else(|_| fallback.clone());
+    merged.extend(pending.iter().map(|(k, v)| (k.clone(), *v)));
+    let doc = serde_json::json!({ "schema": 1, "offsets_ms": merged });
+    let tmp = path.with_extension("json.tmp");
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
+    Ok(merged)
 }
 
 /// The beatmap offset of a map: our saved value if there is one, else lazer's, else 0.
@@ -375,6 +502,11 @@ mod tests {
         assert!(store.unsaved(), "still backed off");
         store.retry_at = Some(std::time::Instant::now());
         store.flush_if_idle(std::time::Duration::ZERO);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while store.unsaved() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            store.flush_if_idle(std::time::Duration::ZERO);
+        }
         assert!(!store.unsaved());
         assert_eq!(OffsetStore::open(Some(path)).get("aa"), Some(4.0));
     }

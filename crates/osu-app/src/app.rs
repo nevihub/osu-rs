@@ -748,6 +748,7 @@ impl App {
             },
             None => None,
         };
+        let after_acquire = Instant::now();
         self.tick_lazer_overlays();
         self.tick_replay_overlay();
         // Hold to retry: the restart comes once the key has been held for lazer's hold time.
@@ -1175,7 +1176,7 @@ impl App {
             if let Ok(s) = &rendered {
                 crate::hub::frame_rendered(s, r);
                 self.stats.d.render_phases(s);
-                self.stats.d.render_return(entered, now, returned, s);
+                self.stats.d.render_return(entered, after_acquire, returned, s);
             }
             let stamp = self.stats.pending_stamp.take();
             if rendered.as_ref().is_ok_and(|s| s.presented) && let Some(stamp) = stamp {

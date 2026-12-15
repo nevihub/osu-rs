@@ -518,7 +518,7 @@ impl Nested {
 
     /// lazer: DrawableSliderRepeat.UpdateSnakingPosition and ArgonReverseArrow.Update. `curve` is `CurrentCurve`; `elapsed` the
     /// frame time of the clock (`Clock.ElapsedFrameTime`).
-    pub fn update_snaking_position(&mut self, tree: &mut Tree, start: osu_core::Vec2, end: osu_core::Vec2, curve: &[osu_ui::Vec2], now: f64, elapsed: f64) {
+    pub fn update_snaking_position(&mut self, tree: &mut Tree, start: osu_core::Vec2, end: osu_core::Vec2, curve: (osu_ui::Vec2, &[osu_ui::Vec2], osu_ui::Vec2), now: f64, elapsed: f64) {
         assert!(self.kind == NestedKind::Repeat);
         if self.is_hit() {
             if self.legacy_arrow.is_none() && now < tree.node(self.root).lifetime_end {
@@ -530,21 +530,17 @@ impl Nested {
         let pos = if is_repeat_at_end { end } else { start };
         let pos = v2(pos.x, pos.y);
         tree.set_position(self.root, pos);
-        if curve.len() >= 2 {
-            let search_start: isize = if is_repeat_at_end { curve.len() as isize - 1 } else { 0 };
-            let direction: isize = if is_repeat_at_end { -1 } else { 1 };
-            let mut aim = osu_ui::Vec2::ZERO;
-            let mut i = search_start;
-            while i >= 0 && (i as usize) < curve.len() {
-                let c = curve[i as usize];
-                // Precision.AlmostEquals(Vector2, Vector2): both components within 1e-3
-                if (c.x - pos.x).abs() <= 1e-3 && (c.y - pos.y).abs() <= 1e-3 {
-                    i += direction;
-                    continue;
-                }
+        let (c_start, mid, c_end) = curve;
+        let mut aim = osu_ui::Vec2::ZERO;
+        let far = |c: osu_ui::Vec2| (c.x - pos.x).abs() > 1e-3 || (c.y - pos.y).abs() > 1e-3;
+        if is_repeat_at_end {
+            if let Some(c) = std::iter::once(c_end).chain(mid.iter().copied().rev()).chain(std::iter::once(c_start)).find(|&c| far(c)) {
                 aim = c;
-                break;
             }
+        } else if let Some(c) = std::iter::once(c_start).chain(mid.iter().copied()).chain(std::iter::once(c_end)).find(|&c| far(c)) {
+            aim = c;
+        }
+        {
             let mut aim_rotation = (aim.y - pos.y).atan2(aim.x - pos.x).to_degrees();
             // `Arrow.Rotation`: the property itself, which a pooled drawable keeps from its last use (PROVEN: oracle linear.osu, no mods,
             // the repeat at 8976 ms says -277.0 before it is alive, the angle of its first frame wrapped around the old one)

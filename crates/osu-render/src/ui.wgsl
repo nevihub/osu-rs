@@ -91,9 +91,9 @@ struct VOut {
     @location(10) @interpolate(flat) m_scissor: vec4<f32>,
     @location(11) @interpolate(flat) m_p0: vec4<f32>,
     @location(12) @interpolate(flat) m_p1: vec4<f32>,
-    // The page size in texels, asked in the vertex stage: the fragment stage would otherwise switch over
-    // `textureDimensions` per pixel to find it.
-    @location(13) @interpolate(flat) page_px: vec2<f32>,
+    // The page size in texels (.xy) and vertex-computed mip LOD (.z), asked in the vertex stage so
+    // the fragment stage never switches over `textureDimensions` or computes `dpdx`/`dpdy`/`log2` per pixel.
+    @location(13) @interpolate(flat) page_px: vec3<f32>,
 };
 
 // The masking record of the fragment being shaded (see `VOut`), set at the top of each fragment entry point.
@@ -145,7 +145,8 @@ fn vs_main(@builtin(vertex_index) vi: u32, i: VIn) -> VOut {
     o.m_scissor = mk.scissor;
     o.m_p0 = mk.p0;
     o.m_p1 = mk.p1;
-    o.page_px = page_px((i.ids >> 16u) & 0xFu);
+    let px = page_px((i.ids >> 16u) & 0xFu);
+    o.page_px = vec3<f32>(px, quad_lod(i, px));
     return o;
 }
 
@@ -298,6 +299,27 @@ fn page_px(slot: u32) -> vec2<f32> {
         case 7u: { return vec2<f32>(textureDimensions(ui7)); }
         default: { return vec2<f32>(UI_PAGE_SIZE); }
     }
+}
+
+// Every UI quad is a 2D affine parallelogram, so screen-space UV derivatives and mip LOD are constant
+// across the whole quad. Computing them once per vertex removes per-pixel dpdx/dpdy/length/log2.
+fn quad_lod(i: VIn, px: vec2<f32>) -> f32 {
+    if (((i.ids >> 16u) & 0xFu) == 15u) {
+        return 0.0;
+    }
+    let eu = (i.pa.zw - i.pa.xy) * pass_p.scale; // BR - BL -> du = coord.z - coord.x
+    let ev = (i.pa.xy - i.pb.zw) * pass_p.scale; // BL - TL -> dv = coord.w - coord.y
+    let det = eu.x * ev.y - eu.y * ev.x;
+    if (abs(det) < 1e-12) {
+        return 0.0;
+    }
+    let inv_det = 1.0 / det;
+    let du = (i.coord.z - i.coord.x) * px.x;
+    let dv = (i.coord.w - i.coord.y) * px.y;
+    let ddx = vec2<f32>(du * ev.y, -dv * eu.y) * inv_det;
+    let ddy = vec2<f32>(-du * ev.x, dv * eu.x) * inv_det;
+    let rho = max(length(ddx), length(ddy));
+    return clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
 }
 
 // framework: sh_TextureWrapping.h wrap
@@ -573,8 +595,8 @@ fn argon_bar_background_colour(texture_pos: f32, path_radius: f32) -> vec4<f32> 
     return bg;
 }
 
-// The texture (wrapped, at the mip level the screen-space derivatives ask for) times the vertex colour, through the masking.
-fn shade_plain(i: VOut, mask_idx: u32, masking_pos: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> vec4<f32> {
+// The texture (wrapped, at the vertex-computed mip level) times the vertex colour, through the masking.
+fn shade_plain(i: VOut, mask_idx: u32, masking_pos: vec2<f32>) -> vec4<f32> {
     let slot = (i.ids >> 16u) & 0xFu;
     let wrap_s = (i.ids >> 20u) & 3u;
     let wrap_t = (i.ids >> 22u) & 3u;
@@ -586,15 +608,12 @@ fn shade_plain(i: VOut, mask_idx: u32, masking_pos: vec2<f32>, ddx: vec2<f32>, d
     let outside_border = (wrap_s == 2u && (wrapped.x < i.tex_rect.x || wrapped.x > i.tex_rect.z))
         || (wrap_t == 2u && (wrapped.y < i.tex_rect.y || wrapped.y > i.tex_rect.w));
     if (!outside_border) {
-        let rho = max(length(ddx * i.page_px), length(ddy * i.page_px));
-        let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
-        texel = sample_ui(slot, wrapped, lod);
+        texel = select(sample_ui(slot, wrapped, i.page_px.z), vec4<f32>(1.0), slot == 15u);
     }
     return get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, wrapped);
 }
 
-@fragment
-fn fs_main(i: VOut) -> @location(0) vec4<f32> {
+fn eval_main(i: VOut) -> vec4<f32> {
     // the fragment position (pixel centre) in window pixels
     let frag = vec4<f32>((i.clip.xy - pass_p.pad) / pass_p.scale + pass_p.origin, i.clip.zw);
     load_mask(i);
@@ -604,7 +623,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
 
     let mask_idx = i.ids & 0xFFFFu;
     let slot = (i.ids >> 16u) & 0xFu;
-    let flags = i.ids >> 24u;
+    let flags = (i.ids >> 24u) & 0x7Fu;
 
     // The scissor of the masking stack, as the hardware scissor of the framework (whole pixels).
     let px = floor(frag.xy);
@@ -641,7 +660,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         b = masks[u32(i.triangle.x)];
     }
     let resolution = i.tex_rect.zw - i.tex_rect.xy;
-    let pp = i.page_px;
+    let pp = i.page_px.xy;
 
     // The spinner glow and the circular progress share one call of `distance_to_progress`.
     var cp_dst = 0.0;
@@ -769,22 +788,49 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     return col;
 }
 
+@fragment
+fn fs_main(i: VOut) -> @location(0) vec4<f32> {
+    return eval_main(i);
+}
+
 // The quads that have none of the special cases above (no flag bit set): the same as the end of `fs_main`, in a pipeline of its own.
 // A fragment shader has the register count of its most demanding path, so keeping the health bar's path maths and the rest out of
 // this entry point lets more pixels run at once.
-@fragment
-fn fs_plain(i: VOut) -> @location(0) vec4<f32> {
+fn eval_plain(i: VOut) -> vec4<f32> {
     load_mask(i);
     let frag = vec4<f32>((i.clip.xy - pass_p.pad) / pass_p.scale + pass_p.origin, i.clip.zw);
-    let ddx = dpdx(i.uv);
-    let ddy = dpdy(i.uv);
     let mask_idx = i.ids & 0xFFFFu;
     let px = floor(frag.xy);
     if (px.x < cur.scissor.x || px.y < cur.scissor.y || px.x >= cur.scissor.z || px.y >= cur.scissor.w) {
         discard;
     }
     let mp = cur.row0 * frag.x + cur.row1 * frag.y + cur.row2;
-    return shade_plain(i, mask_idx, mp.xy / mp.z, ddx, ddy);
+    return shade_plain(i, mask_idx, mp.xy / mp.z);
+}
+
+@fragment
+fn fs_plain(i: VOut) -> @location(0) vec4<f32> {
+    return eval_plain(i);
+}
+
+// Premultiplied output for the unified Mixture + Additive main-pass pipeline (dst_factor = OneMinusSrcAlpha).
+// Bit 31 of `ids` marks Additive: outputting alpha 0 turns (1 - src.a) into 1, matching BlendFactor::One
+// while leaving an opaque main target's alpha at 1.0. Clamping before premultiplying matches fixed-function
+// unorm8 blending for overbright combo colours (RGB_UNIT headroom).
+fn premul(col: vec4<f32>, ids: u32) -> vec4<f32> {
+    let rgb = clamp(col.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let a = clamp(col.a, 0.0, 1.0);
+    return vec4<f32>(rgb * a, select(a, 0.0, (ids & 0x80000000u) != 0u));
+}
+
+@fragment
+fn fs_plain_pm(i: VOut) -> @location(0) vec4<f32> {
+    return premul(eval_plain(i), i.ids);
+}
+
+@fragment
+fn fs_main_pm(i: VOut) -> @location(0) vec4<f32> {
+    return premul(eval_main(i), i.ids);
 }
 
 // The quads drawn with the root mask, no blend range and no wrapping (resolved CPU-side in `push_ui`): the masking
@@ -796,7 +842,7 @@ struct VOutNomask {
     @location(0) colour: vec4<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) ids: u32,
-    @location(3) @interpolate(flat) page_px: vec2<f32>,
+    @location(3) @interpolate(flat) lod: f32,
 };
 
 @vertex
@@ -818,21 +864,93 @@ fn vs_nomask(@builtin(vertex_index) vi: u32, i: VIn) -> VOutNomask {
     o.colour = vec4<f32>(col.rgb * (65535.0 / 32640.0), col.a);
     o.uv = uv;
     o.ids = i.ids;
-    o.page_px = page_px((i.ids >> 16u) & 0xFu);
+    let slot = (i.ids >> 16u) & 0xFu;
+    o.lod = quad_lod(i, page_px(slot));
     return o;
 }
 
-@fragment
-fn fs_nomask(i: VOutNomask) -> @location(0) vec4<f32> {
+fn eval_nomask(i: VOutNomask) -> vec4<f32> {
     let frag = (i.clip.xy - pass_p.pad) / pass_p.scale + pass_p.origin;
     let px = floor(frag);
     if (px.x < 0.0 || px.y < 0.0 || px.x >= pass_p.size.x || px.y >= pass_p.size.y) {
         discard;
     }
-    let ddx = dpdx(i.uv);
-    let ddy = dpdy(i.uv);
     let slot = (i.ids >> 16u) & 0xFu;
-    let rho = max(length(ddx * i.page_px), length(ddy * i.page_px));
-    let lod = clamp(log2(rho) + LOD_BIAS, 0.0, MAX_MIP);
-    return i.colour * sample_ui(slot, i.uv, lod);
+    if (slot == 15u) {
+        return i.colour;
+    }
+    return i.colour * sample_ui(slot, i.uv, i.lod);
+}
+
+@fragment
+fn fs_nomask(i: VOutNomask) -> @location(0) vec4<f32> {
+    return eval_nomask(i);
+}
+
+@fragment
+fn fs_nomask_pm(i: VOutNomask) -> @location(0) vec4<f32> {
+    return premul(eval_nomask(i), i.ids);
+}
+
+// Compact 24-byte instance for UiSpriteRun (CursorTrail): 5x smaller upload than UiInst (120 bytes).
+// Per-run transform, UV rect, colour and ids live in one Mask block in `masks[i.hdr_idx]`.
+struct SpriteIn {
+    @location(0) pos: vec2<f32>,
+    @location(1) scale: vec2<f32>,
+    @location(2) fade: f32,
+    @location(3) hdr_idx: u32,
+};
+
+@vertex
+fn vs_sprite_run(@builtin(vertex_index) vi: u32, i: SpriteIn) -> VOutNomask {
+    let h = masks[i.hdr_idx];
+    let m0 = h.row0.xy;
+    let m1 = h.row0.zw;
+    let m2 = h.row1.xy;
+    let sc = h.row1.zw; // sin, cos
+    let sz = h.row2.xy * i.scale;
+    let org = h.row2.zw;
+    let left = i.pos.x - sz.x * org.x;
+    let right = i.pos.x + sz.x * (1.0 - org.x);
+    let bottom = i.pos.y + sz.y * (1.0 - org.y);
+    let top = i.pos.y - sz.y * org.y;
+    var order = array<u32, 6>(0u, 1u, 3u, 2u, 3u, 1u);
+    var lp: vec2<f32>;
+    var uv: vec2<f32>;
+    switch order[vi] {
+        case 0u: { lp = vec2<f32>(left, bottom); uv = vec2<f32>(h.rect.x, h.rect.w); }
+        case 1u: { lp = vec2<f32>(right, bottom); uv = vec2<f32>(h.rect.z, h.rect.w); }
+        case 2u: { lp = vec2<f32>(right, top); uv = vec2<f32>(h.rect.z, h.rect.y); }
+        default: { lp = vec2<f32>(left, top); uv = vec2<f32>(h.rect.x, h.rect.y); }
+    }
+    let t = lp - i.pos;
+    let rot = vec2<f32>(t.x * sc.y - t.y * sc.x, t.x * sc.x + t.y * sc.y) + i.pos;
+    let pos = m0 * rot.x + m1 * rot.y + m2;
+    let tp = (pos - pass_p.origin) * pass_p.scale;
+    var o: VOutNomask;
+    o.clip = vec4<f32>(tp.x / pass_p.size.x * 2.0 - 1.0, 1.0 - tp.y / pass_p.size.y * 2.0, 0.0, 1.0);
+    o.colour = vec4<f32>(h.scissor.rgb, h.scissor.a * i.fade);
+    o.uv = uv;
+    let slot = u32(h.p0.x + 0.5) & 0xFu;
+    let is_add = select(0u, 0x80000000u, h.p0.y > 0.5);
+    o.ids = (slot << 16u) | is_add;
+    if (slot == 15u) {
+        o.lod = 0.0;
+    } else {
+        let eu = (m0 * sc.y + m1 * sc.x) * sz.x * pass_p.scale;
+        let ev = (-m0 * sc.x + m1 * sc.y) * sz.y * pass_p.scale;
+        let det = eu.x * ev.y - eu.y * ev.x;
+        if (abs(det) < 1e-12) {
+            o.lod = 0.0;
+        } else {
+            let inv_det = 1.0 / det;
+            let px = page_px(slot);
+            let du = (h.rect.z - h.rect.x) * px.x;
+            let dv = (h.rect.w - h.rect.y) * px.y;
+            let ddx = vec2<f32>(du * ev.y, -dv * eu.y) * inv_det;
+            let ddy = vec2<f32>(-du * ev.x, dv * eu.x) * inv_det;
+            o.lod = clamp(log2(max(length(ddx), length(ddy))) + LOD_BIAS, 0.0, MAX_MIP);
+        }
+    }
+    return o;
 }

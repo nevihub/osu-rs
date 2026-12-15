@@ -331,13 +331,16 @@ fn node_json(tree: &Tree, id: NodeId, path: &str, depth: usize, di: &DrawInfo, c
         s.push_str(",\"path_radius\":");
         fv(s, p.path_radius);
         s.push_str(",\"path_vertices\":[");
-        for (i, v) in p.vertices.iter().enumerate() {
-            if i > 0 {
-                s.push(',');
+        let mut emit_v = |i: usize, v: Vec2| {
+            if i > 0 { s.push(','); }
+            fv(s, v.x); s.push(','); fv(s, v.y);
+        };
+        if let (Some((st, lo, hi, en)), Some(full)) = (p.slice, p.full.as_deref()) {
+            for (i, v) in std::iter::once(st).chain(full[lo..hi].iter().copied()).chain(std::iter::once(en)).enumerate() {
+                emit_v(i, v);
             }
-            fv(s, v.x);
-            s.push(',');
-            fv(s, v.y);
+        } else {
+            for (i, &v) in p.vertices.iter().enumerate() { emit_v(i, v); }
         }
         s.push(']');
     }

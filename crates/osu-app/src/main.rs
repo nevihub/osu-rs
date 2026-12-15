@@ -140,16 +140,19 @@ fn run(mut args: args::Args) -> Result<(), String> {
         let out = osu_app::dropped::import_all(&files, || loader::open_library(&args), osu_app::own_skins::dir().as_deref());
         osu_app::errsay!("import: {}", out.message);
     }
+    let opening_menu = args.words.is_empty() && args.file_words.is_empty() && args.osz.is_none() && args.osu.is_none();
     if !(args.list_only || args.offscreen())
         && osu_app::settings::presentation() == osu_app::settings::Presentation::Lazer
     {
         osu_app::mod_presets::warm_up();
         osu_app::lazer_settings::warm_up();
-        if let Some(dir) = osu_app::skin::asset_dir() {
+        if opening_menu
+            && let Some(dir) = osu_app::skin::asset_dir()
+        {
             osu_lazer::main_menu::events::Assets::warm_intro_logos(&dir);
         }
     }
-    if args.words.is_empty() && args.file_words.is_empty() && args.osz.is_none() && args.osu.is_none() {
+    if opening_menu {
         // The song menu will open a window: start the GPU, the fonts and the skin pictures now, beside the library open.
         osu_app::ui_assets::warm_up_menu(args.backend);
         osu_app::startup_tips::start();

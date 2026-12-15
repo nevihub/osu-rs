@@ -75,7 +75,9 @@ pub(crate) fn make_texture(device: &wgpu::Device, label: &str, width: u32, heigh
 
 /// Parses the bundled font (about 30 ms): can run on any thread.
 pub fn parse_font() -> Option<fontdue::Font> {
-    fontdue::Font::from_bytes(FONT_BYTES, fontdue::FontSettings::default()).ok()
+    // TextAtlas only calls `rasterize(char, px)`, never `rasterize_indexed`, so GSUB substitution glyphs are unused.
+    let settings = fontdue::FontSettings { load_substitutions: false, ..fontdue::FontSettings::default() };
+    fontdue::Font::from_bytes(FONT_BYTES, settings).ok()
 }
 
 impl TextAtlas {

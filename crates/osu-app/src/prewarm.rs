@@ -3,6 +3,7 @@
 //! tessellates nor uploads it (that was a 1.6 - 2.9 ms spike per slider, the first time it is drawn).
 
 use osu_render::{tessellate_slider, Renderer, SliderId, SliderMesh};
+use std::collections::VecDeque;
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,9 @@ const GPU_INDEX_PER_SLIDER: usize = 96;
 /// The most the main thread spends adding meshes in one call. Adding is a copy into the arena (the GPU copy is written
 /// by the frame's own upload), so a call is about this long or less.
 const SLICE: Duration = Duration::from_micros(300);
+/// Cap on GPU vertex+index staging bytes queued per `poll` call (always at least one mesh), so a batch of huge
+/// bezier sliders cannot dump megabytes into one frame's staging upload.
+const MAX_UPLOAD_BYTES: usize = 256 * 1024;
 
 /// One slider to tessellate: the renderer's id for its mesh and its path (playfield pixels).
 pub type Job = (SliderId, Vec<[f32; 2]>);
@@ -33,7 +37,9 @@ pub struct Prewarm {
     /// The ids of the jobs are `osu_lazer::playfield::slider_mesh_id`s: the layout of the window is mixed in when the meshes are added
     /// (the same way lazer's playfield draws them), so no job needs to know the window.
     lazer: bool,
-    rx: Receiver<Vec<(SliderId, SliderMesh)>>,
+    rx: Receiver<Vec<(SliderId, usize, SliderMesh)>>,
+    pending: VecDeque<(SliderId, usize, SliderMesh)>,
+    disconnected: bool,
     total: usize,
     added: usize,
     /// The budget the renderer needs for these meshes, in MiB (set on the first poll).
@@ -85,7 +91,8 @@ impl Prewarm {
             let spawned = std::thread::Builder::new().name(format!("osu-rs slider meshes {k}")).spawn(move || {
                 let mut batch = Vec::with_capacity(BATCH);
                 for (id, pts) in lane {
-                    batch.push((id, tessellate_slider(&pts)));
+                    let bytes = pts.len() * (GPU_VERTEX_PER_POINT + GPU_INDEX_PER_POINT) + GPU_VERTEX_PER_SLIDER + GPU_INDEX_PER_SLIDER;
+                    batch.push((id, bytes, tessellate_slider(&pts)));
                     if batch.len() == BATCH && tx.send(std::mem::replace(&mut batch, Vec::with_capacity(BATCH))).is_err() {
                         // The play is gone: nobody wants the rest.
                         return;
@@ -99,10 +106,10 @@ impl Prewarm {
                 crate::diag_warn!("slider meshes: cannot start a worker ({e}); its sliders are made when they are first drawn");
             }
         }
-        Prewarm { lazer, rx, total, added: 0, budget_mib, budget_set: false, gpu_bytes, started: Instant::now(), add_time: Duration::ZERO, reported: false }
+        Prewarm { lazer, rx, pending: VecDeque::new(), disconnected: false, total, added: 0, budget_mib, budget_set: false, gpu_bytes, started: Instant::now(), add_time: Duration::ZERO, reported: false }
     }
 
-    /// Adds finished meshes to `r` for at most a couple of milliseconds. Returns true when every mesh is in.
+    /// Adds finished meshes to `r` within the per-frame time and byte budgets. Returns true when every mesh is in.
     pub fn poll(&mut self, r: &mut Renderer) -> bool {
         if !self.budget_set {
             // A new map (new slider ids): the meshes of the map before are never drawn again. A restart of the same map
@@ -113,66 +120,41 @@ impl Prewarm {
             self.budget_set = true;
         }
         let began = Instant::now();
+        let layout = self.lazer.then(|| r.layout());
+        let mut uploaded_bytes = 0usize;
         loop {
-            match self.rx.try_recv() {
-                Ok(batch) => {
-                    self.added += if self.lazer {
-                        let layout = r.layout();
-                        r.add_slider_meshes(batch.into_iter().map(|(id, m)| (SliderId(osu_lazer::playfield::renderer_mesh_id(id.0, &layout)), m)))
-                    } else {
-                        r.add_slider_meshes(batch)
-                    };
-                    if began.elapsed() >= SLICE {
+            if self.pending.is_empty() && !self.disconnected {
+                match self.rx.try_recv() {
+                    Ok(batch) => self.pending.extend(batch),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.disconnected = true;
                         break;
                     }
                 }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.add_time += began.elapsed();
-                    self.report();
-                    return true;
-                }
+            }
+            let Some((id, bytes, mesh)) = self.pending.pop_front() else { break };
+            let id = match &layout {
+                Some(l) => SliderId(osu_lazer::playfield::renderer_mesh_id(id.0, l)),
+                None => id,
+            };
+            self.added += r.add_slider_meshes(std::iter::once((id, mesh)));
+            uploaded_bytes += bytes;
+            if uploaded_bytes >= MAX_UPLOAD_BYTES || began.elapsed() >= SLICE {
+                break;
             }
         }
         self.add_time += began.elapsed();
+        if self.disconnected && self.pending.is_empty() {
+            self.report();
+            return true;
+        }
         false
     }
 
-    /// Like [`poll`](Self::poll), for the window's [`Renderer`]: only uploads when a
-    /// finished mesh batch has actually arrived (or on the first call to set the budget).
+    /// Like [`poll`](Self::poll), for the window's [`Renderer`].
     pub fn poll_host(&mut self, host: &mut Renderer) -> bool {
-        if !self.budget_set {
-            host.clear_slider_meshes();
-            host.reserve_slider_meshes(self.gpu_bytes.0, self.gpu_bytes.1);
-            host.set_mesh_budget_mib(self.budget_mib);
-            self.budget_set = true;
-        }
-        let began = Instant::now();
-        loop {
-            match self.rx.try_recv() {
-                Ok(batch) => {
-                    self.added += {
-                        if self.lazer {
-                            let layout = host.layout();
-                            host.add_slider_meshes(batch.into_iter().map(|(id, m)| (SliderId(osu_lazer::playfield::renderer_mesh_id(id.0, &layout)), m)))
-                        } else {
-                            host.add_slider_meshes(batch)
-                        }
-                    };
-                    if began.elapsed() >= SLICE {
-                        break;
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.add_time += began.elapsed();
-                    self.report();
-                    return true;
-                }
-            }
-        }
-        self.add_time += began.elapsed();
-        false
+        self.poll(host)
     }
 
     fn report(&mut self) {

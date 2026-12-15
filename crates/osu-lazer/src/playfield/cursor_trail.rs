@@ -345,16 +345,16 @@ impl CursorTrail {
             return;
         }
         // The parts that can be drawn are a suffix of the insertions (their times never went backwards, and a part is
-        // skipped when `time - part.time >= 1.0`): visit only their ring slots, in index order as the full scan did.
-        // The per-part checks below are unchanged, so a part the window lets through is judged exactly as before.
+        // skipped when `part.time <= time`, where `fade <= 0`): visit only their ring slots, in index order as the full
+        // scan did. The per-part checks below are unchanged, so every live part is judged identically.
         let mut ranges = [(0usize, MAX_SPRITES), (0usize, 0usize)];
         if self.times_monotonic && time.is_finite() && self.added > 0 {
             let first_kept = self.added.saturating_sub(MAX_SPRITES as u64);
-            // first insertion in [first_kept, added) whose part has not run out (the skip test above, negated)
+            // first insertion in [first_kept, added) whose fade is nonzero (`part.time > time`)
             let (mut lo, mut hi) = (first_kept, self.added);
             while lo < hi {
                 let mid = lo + (hi - lo) / 2;
-                if time - self.parts[(mid % MAX_SPRITES as u64) as usize].time < 1.0 {
+                if self.parts[(mid % MAX_SPRITES as u64) as usize].time > time {
                     hi = mid;
                 } else {
                     lo = mid + 1;

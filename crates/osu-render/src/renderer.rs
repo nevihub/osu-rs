@@ -1530,10 +1530,10 @@ impl Renderer {
             put(&self.slider_inst_buf.buf, 0, sliders);
         }
         if let Some(ui) = &mut self.ui_gpu {
-            let quads: &[u8] = bytemuck::cast_slice(&self.builder.ui);
-            if !quads.is_empty() {
-                ui.inst_buf.reserve(&self.device, quads.len() as u64);
-                put(&ui.inst_buf.buf, 0, quads);
+            let (quads, runs): (&[u8], &[u8]) = (bytemuck::cast_slice(&self.builder.ui), bytemuck::cast_slice(&self.builder.sprite_runs));
+            if !quads.is_empty() { ui.inst_buf.reserve(&self.device, quads.len() as u64); put(&ui.inst_buf.buf, 0, quads); }
+            if !runs.is_empty() { ui.sprite_run_buf.reserve(&self.device, runs.len() as u64); put(&ui.sprite_run_buf.buf, 0, runs); }
+            if !quads.is_empty() || !runs.is_empty() {
                 let masks: &[u8] = bytemuck::cast_slice(&self.builder.masks);
                 let mask_replaced = ui.mask_buf.reserve(&self.device, masks.len() as u64);
                 if mask_replaced {
@@ -1841,6 +1841,8 @@ impl Renderer {
             // through the encoder: a frame of several passes (sizes) keeps each pass's values in order
             self.write_globals_in(encoder);
         }
+        let bg = if vrect.is_some() || mode.backdrop_clear { scene.backdrop.or(vs.backdrop).unwrap_or(self.cfg.background) } else { self.cfg.background };
+        self.builder.opaque_main_target = bg[3] >= 1.0;
         self.builder.build(scene, &self.queue)?;
         // Only slider bodies read or write depth (the depth pre-pass and the stencil "shaded once" mark).
         // A pass without a Sliders batch — menus, breaks, spinners, every buffered container frame — pays a
@@ -1883,7 +1885,6 @@ impl Renderer {
             t.begin_frame();
         }
         {
-            let bg = if vrect.is_some() || mode.backdrop_clear { scene.backdrop.or(vs.backdrop).unwrap_or(self.cfg.background) } else { self.cfg.background };
             let n = self.builder.batches.len();
             let mut i = 0usize;
             let mut main_begun = !mode.clear;
@@ -2013,7 +2014,7 @@ impl Renderer {
                         }
                         let ui = self.ui_gpu.as_ref().expect("a UI batch needs the UI pipelines");
                         let want = 3 + blend_mode as u32;
-                        let was_ui = (3..=11).contains(&bound);
+                        let was_ui = (3..=14).contains(&bound);
                         if bound != want {
                             stats.pipeline_switches += 1;
                             pass.set_pipeline(ui.pipes.get(flat, blend_mode as usize));
@@ -2054,6 +2055,32 @@ impl Renderer {
                                 if px >= tw * th * 0.5 && fill::log_level() > 0 {
                                     println!("fill:   quad ids {:#x} rgb {:?} pa {:?} pb {:?} coord {:?}", q.ids, [q.colours[0][0] & 0xffff, q.colours[0][0] >> 16, q.colours[0][1] & 0xffff], q.pa, q.pb, q.coord);
                                 }
+                            }
+                        }
+                    }
+                    Batch::SpriteRun { first, count, set } => {
+                        let ui = self.ui_gpu.as_ref().expect("a SpriteRun batch needs the UI pipelines");
+                        if bound != 15 {
+                            stats.pipeline_switches += 1;
+                            pass.set_pipeline(ui.pipes.get(flat, 12));
+                            pass.set_vertex_buffer(0, ui.sprite_run_buf.buf.slice(..));
+                            if !(3..=14).contains(&bound) {
+                                pass.set_bind_group(2, ui.masks(), &[]);
+                                pass.set_bind_group(3, ui.pass(), &[slot * PASS_STRIDE as u32]);
+                                ui_set = u32::MAX;
+                            }
+                            bound = 15;
+                        }
+                        if ui_set != set { pass.set_bind_group(1, ui.set(set), &[]); ui_set = set; }
+                        pass.draw(0..6, first..first + count);
+                        stats.draw_calls += 1;
+                        stats.instances += count;
+                        if self.fill_stats {
+                            for sp in &self.builder.sprite_runs[first as usize..(first + count) as usize] {
+                                let h = &self.builder.masks[sp.hdr_idx as usize];
+                                let [m00, m01, m10, m11] = h.rows[0];
+                                let area = ((m00 * m11 - m01 * m10).abs() * (h.rows[2][0] * sp.scale[0]).abs() * (h.rows[2][1] * sp.scale[1]).abs()).min(tw * th);
+                                note_fill(&mut stats, area, tw * th, "ui sprite run", set, h.scissor[3] * sp.fade);
                             }
                         }
                     }

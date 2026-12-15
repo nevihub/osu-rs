@@ -344,7 +344,9 @@ fn glyph_by_name(post: &[u8], name: &str) -> Option<u16> {
 /// Keeps a TrueType font. With `oldstyle_digits` the digits `0..9` are drawn with the font's `*.alt` glyphs (Aller's
 /// old-style figures, which is what stable shows).
 pub fn register_font(bytes: &[u8], oldstyle_digits: bool) -> Option<FontId> {
-    let font = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()?;
+    // Only fonts using `*.alt` old-style digits call `rasterize_indexed` on unmapped glyphs.
+    let settings = fontdue::FontSettings { load_substitutions: oldstyle_digits, ..fontdue::FontSettings::default() };
+    let font = fontdue::Font::from_bytes(bytes, settings).ok()?;
     let alt_digits = if oldstyle_digits {
         let post = table(bytes, b"post");
         let names = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];

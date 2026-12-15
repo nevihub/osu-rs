@@ -124,22 +124,23 @@ impl SliderPath {
     /// lazer: GetPathToProgress. [`SliderPath::path_to_progress`] into the caller's buffer (cleared first); allocates only
     /// while the buffer's capacity grows.
     pub fn path_to_progress_into(&self, path: &mut Vec<Vec2>, p0: f64, p1: f64) {
+        let (start, range, end) = self.progress_slice(p0, p1);
+        path.clear();
+        path.push(start);
+        path.extend_from_slice(&self.calculated_path[range]);
+        path.push(end);
+    }
+
+    /// Exact representation of [`SliderPath::path_to_progress`] as `(start, lo..hi, end)` indexing `calculated_path()`.
+    pub fn progress_slice(&self, p0: f64, p1: f64) -> (Vec2, std::ops::Range<usize>, Vec2) {
         let d0 = self.progress_to_distance(p0);
         let d1 = self.progress_to_distance(p1);
-
-        path.clear();
-        // `cumulative_length` is non-decreasing, so the first index at or past `d0` is a binary search
-        // (capped at the calculated path, as the old linear scan was).
-        let mut i = self.cumulative_length.partition_point(|&x| x < d0).min(self.calculated_path.len());
-
-        path.push(self.interpolate_vertices(i as i32, d0));
-
-        while i < self.calculated_path.len() && self.cumulative_length[i] <= d1 {
-            path.push(self.calculated_path[i]);
-            i += 1;
-        }
-
-        path.push(self.interpolate_vertices(i as i32, d1));
+        let len = self.calculated_path.len();
+        let lo = self.cumulative_length.partition_point(|&x| x < d0).min(len);
+        let start = self.interpolate_vertices(lo as i32, d0);
+        let hi = lo + self.cumulative_length[lo..len].partition_point(|&x| x <= d1);
+        let end = self.interpolate_vertices(hi as i32, d1);
+        (start, lo..hi, end)
     }
 
     fn progress_to_distance(&self, progress: f64) -> f64 {

@@ -212,13 +212,15 @@ pub fn warm_up_direct(backend: osu_render::BackendPreference) {
     }
     ONCE.call_once(|| {});
     osu_render::Renderer::prewarm(backend);
-    if aller().is_none() {
-        for name in FONT_NAMES {
-            std::thread::Builder::new().name("torus-decode".into()).spawn(move || {
-                font_data(name);
-            }).ok();
+    std::thread::Builder::new().name("aller-decode".into()).spawn(|| {
+        if aller().is_none() {
+            for name in FONT_NAMES {
+                std::thread::Builder::new().name("torus-decode".into()).spawn(move || {
+                    font_data(name);
+                }).ok();
+            }
         }
-    }
+    }).ok();
 }
 
 /// Like [`warm_up`], prewarming the GPU instance and adapter for the chosen `backend`.

@@ -38,6 +38,15 @@ pub(crate) struct ShapeInst {
 /// carry them (116 bytes: 4x Unorm16x4 colours and a packed `ids` word).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct SpriteRunInst {
+    pub pos: [f32; 2],
+    pub scale: [f32; 2],
+    pub fade: f32,
+    pub hdr_idx: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct UiInst {
     /// Bottom left, bottom right; top right, top left (window pixels).
     pub pa: [f32; 4],
@@ -202,6 +211,8 @@ pub(crate) enum Batch {
     Sliders { first: u32, count: u32 },
     /// UI quads `ui[first..first + count]`, all in UI atlas set `set` and one blend mode.
     Ui { first: u32, count: u32, set: u32, blend_mode: u8 },
+    /// Compact 24-byte sprite run instances `sprite_runs[first..first + count]` (CursorTrail), in UI atlas set `set`.
+    SpriteRun { first: u32, count: u32, set: u32 },
     /// The start (`begin`) or the end of a buffered container's content, `regions[region]`.
     Region { region: u32, begin: bool },
 }
@@ -240,6 +251,7 @@ pub(crate) struct FrameBuilder {
     pub arena: MeshArena,
     pub shapes: Vec<ShapeInst>,
     pub ui: Vec<UiInst>,
+    pub sprite_runs: Vec<SpriteRunInst>,
     /// The mask table of the frame: the root mask (the window), then the scene's masks.
     pub masks: Vec<MaskRecord>,
     /// The buffered containers of the frame, the effect passes of all of them, and the pass parameter slots (0 is the window).
@@ -260,6 +272,8 @@ pub(crate) struct FrameBuilder {
     pub window: [f32; 2],
     /// Where the window pass's viewport starts on the surface (`Scene::view`).
     pub view_origin: [f32; 2],
+    /// Whether the main pass target has opaque alpha (bg[3] >= 1.0), allowing Mixture and Additive to share one premultiplied pipeline.
+    pub opaque_main_target: bool,
     ui_run_start: usize,
     ui_run_set: u32,
     ui_run_add: u8,
@@ -294,6 +308,7 @@ impl FrameBuilder {
             arena: MeshArena::default(),
             shapes: Vec::new(),
             ui: Vec::new(),
+            sprite_runs: Vec::new(),
             masks: Vec::new(),
             regions: Vec::new(),
             effects: Vec::new(),
@@ -306,6 +321,7 @@ impl FrameBuilder {
             ui_rects: Vec::new(),
             window: [1.0, 1.0],
             view_origin: [0.0; 2],
+            opaque_main_target: false,
             ui_run_start: 0,
             ui_run_set: 0,
             ui_run_add: 0,
@@ -383,6 +399,7 @@ impl FrameBuilder {
         self.frame += 1;
         self.shapes.clear();
         self.ui.clear();
+        self.sprite_runs.clear();
         self.ui_run_start = 0;
         self.ui_run_set = 0;
         self.ui_run_add = 0;
@@ -725,20 +742,98 @@ impl FrameBuilder {
     fn push_run(&mut self, scene: &Scene, i: u32) {
         let r = scene.runs[i as usize];
         let parts = &scene.run_parts[r.first as usize..(r.first + r.count) as usize];
+        let gc = r.geom.colours;
+        let uniform_col = gc[0] == gc[1] && gc[0] == gc[2] && gc[0] == gc[3];
+        // Compact 24-byte GPU SpriteRun path (5x smaller upload than UiInst's 120 bytes) for root-mask
+        // uniform-colour runs of >= 16 sprites (CursorTrail) on opaque main targets.
+        if self.opaque_main_target
+            && self.region_stack.is_empty()
+            && r.mask == 0
+            && parts.len() >= 16
+            && uniform_col
+            && matches!(r.geom.blend, crate::scene::Blend::Alpha | crate::scene::Blend::Additive)
+        {
+            let resolved = match r.geom.texture {
+                UiTexture::White => Some(([0.0f32, 0.0, 1.0, 1.0], 0u32, 15u32)),
+                UiTexture::Image(img) => self.ui_rects.get(img.0 as usize).and_then(|o| *o).map(|rect| {
+                    let k = rect.page_px.map(|v| crate::ui_atlas::UI_PAGE as f32 / v as f32);
+                    (
+                        [rect.rect[0] * k[0], rect.rect[1] * k[1], rect.rect[2] * k[0], rect.rect[3] * k[1]],
+                        rect.page / crate::ui_atlas::PAGES_PER_SET,
+                        rect.page % crate::ui_atlas::PAGES_PER_SET,
+                    )
+                }),
+                UiTexture::Picture(_) => None,
+            };
+            if let Some((coord, set, slot)) = resolved {
+                let base_a = gc[0][3];
+                let first = self.sprite_runs.len() as u32;
+                let hdr_idx = self.masks.len() as u32;
+                let is_add = matches!(r.geom.blend, crate::scene::Blend::Additive);
+                let m = r.geom.matrix;
+                self.sprite_runs.reserve(parts.len());
+                for p in parts {
+                    if base_a * p.fade <= 0.0 {
+                        continue;
+                    }
+                    self.sprite_runs.push(SpriteRunInst { pos: p.position, scale: p.scale, fade: p.fade, hdr_idx });
+                }
+                let count = self.sprite_runs.len() as u32 - first;
+                if count > 0 {
+                    self.flush_ui();
+                    self.masks.push(MaskRecord {
+                        rows: [
+                            [m[0][0], m[0][1], m[1][0], m[1][1]],
+                            [m[2][0], m[2][1], r.geom.sin, r.geom.cos],
+                            [r.geom.size[0] * r.geom.cursor_scale[0], r.geom.size[1] * r.geom.cursor_scale[1], r.geom.origin[0], r.geom.origin[1]],
+                        ],
+                        rect: coord,
+                        scissor: gc[0],
+                        // Store slot and additive flag as plain normal floats (no bitcast/subnormal float risk).
+                        p0: [(slot & 0xF) as f32, if is_add { 1.0 } else { 0.0 }, 0.0, 0.0],
+                        p1: [0.0; 4],
+                        p2: [0.0; 4],
+                        border: [[0.0; 4]; 4],
+                    });
+                    self.batches.push(Batch::SpriteRun { first, count, set });
+                }
+                return;
+            }
+        }
         let before = self.ui.len();
         // The first part is pushed even when invisible: it is the template the others copy (an invisible
         // template draws nothing, and each later part is filtered below exactly as its own quad would be).
-        self.push_ui_inner(&crate::ui::ui_cmd(&r.geom.quad(&parts[0]), None, r.mask), false);
+        self.push_ui_inner(&crate::ui::ui_cmd(&r.geom.quad(&parts[0]), None, r.mask), false, false);
         if self.ui.len() == before {
             // the picture is not in the atlas: the whole run draws nothing
             return;
         }
         let template = self.ui[before];
         self.ui.reserve(parts.len() - 1);
-        let gc = r.geom.colours;
-        let uniform_col = gc[0] == gc[1] && gc[0] == gc[2] && gc[0] == gc[3];
         // The conditions of `ui_invisible`, for a run's plain quads (no triangle/shader by construction).
         let can_skip = !matches!(r.geom.blend, crate::scene::Blend::None) && !self.masked_border(r.mask);
+        // Fast path for unrotated axis-aligned runs (Argon/Triangles cursor trails): skips 4x rotation and
+        // zero cross-terms while preserving bit-exact `SpriteGeom::corners` arithmetic.
+        let m = r.geom.matrix;
+        let axis_aligned = r.geom.sin == 0.0 && r.geom.cos == 1.0 && m[0][1] == 0.0 && m[1][0] == 0.0;
+        let (ox, oy) = (r.geom.origin[0], r.geom.origin[1]);
+        let (w, h, cs) = (r.geom.size[0], r.geom.size[1], r.geom.cursor_scale);
+        let corners_fast = |p: &crate::ui::SpritePart| -> ([f32; 4], [f32; 4]) {
+            if axis_aligned {
+                let left = p.position[0] - w * ox * p.scale[0] * cs[0];
+                let right = p.position[0] + w * (1.0 - ox) * p.scale[0] * cs[0];
+                let bottom = p.position[1] + h * (1.0 - oy) * p.scale[1] * cs[1];
+                let top = p.position[1] - h * oy * p.scale[1] * cs[1];
+                let x0 = m[0][0] * left + m[2][0];
+                let x1 = m[0][0] * right + m[2][0];
+                let y0 = m[1][1] * top + m[2][1];
+                let y1 = m[1][1] * bottom + m[2][1];
+                ([x0, y1, x1, y1], [x1, y0, x0, y0])
+            } else {
+                let [bl, br, tr, tl] = r.geom.corners(p);
+                ([bl[0], bl[1], br[0], br[1]], [tr[0], tr[1], tl[0], tl[1]])
+            }
+        };
         if uniform_col {
             // Fast path for cursor trail: RGB is constant across the whole run, only alpha * fade varies.
             let rg = u16_norm(gc[0][0], RGB_UNIT) | (u16_norm(gc[0][1], RGB_UNIT) << 16);
@@ -748,10 +843,10 @@ impl FrameBuilder {
                 if can_skip && base_a * p.fade <= 0.0 {
                     continue;
                 }
-                let [bl, br, tr, tl] = r.geom.corners(p);
+                let (pa, pb) = corners_fast(p);
                 let mut inst = template;
-                inst.pa = [bl[0], bl[1], br[0], br[1]];
-                inst.pb = [tr[0], tr[1], tl[0], tl[1]];
+                inst.pa = pa;
+                inst.pb = pb;
                 let c = [rg, b | (u16_norm(base_a * p.fade, 65535.0) << 16)];
                 inst.colours = [c; 4];
                 self.ui.push(inst);
@@ -761,10 +856,10 @@ impl FrameBuilder {
                 if can_skip && r.geom.colours(p).iter().all(|c| c[3] <= 0.0) {
                     continue;
                 }
-                let [bl, br, tr, tl] = r.geom.corners(p);
+                let (pa, pb) = corners_fast(p);
                 let mut inst = template;
-                inst.pa = [bl[0], bl[1], br[0], br[1]];
-                inst.pb = [tr[0], tr[1], tl[0], tl[1]];
+                inst.pa = pa;
+                inst.pb = pb;
                 inst.colours = pack_colours(r.geom.colours(p));
                 self.ui.push(inst);
             }
@@ -774,7 +869,7 @@ impl FrameBuilder {
     /// One `IRenderer.DrawQuad`: resolves the picture to its place in the atlas and forms the vertex data.
     /// framework: Graphics/Rendering/RendererExtensions.cs RendererExtensions.DrawQuad
     fn push_ui(&mut self, u: &UiCmd) {
-        self.push_ui_inner(u, true);
+        self.push_ui_inner(u, true, true);
     }
 
     /// Whether the mask record `mask` carries a border colour: such a quad can show pixels even at alpha 0.
@@ -782,7 +877,7 @@ impl FrameBuilder {
         self.masks.get(mask as usize).is_some_and(|m| m.border.iter().any(|c| c.iter().any(|v| *v != 0.0)))
     }
 
-    fn push_ui_inner(&mut self, u: &UiCmd, skip_invisible: bool) {
+    fn push_ui_inner(&mut self, u: &UiCmd, skip_invisible: bool, allow_nomask_merge: bool) {
         // A picture that is not in the atlas (not registered, or removed) draws nothing.
         let (rect, size, page, slot) = match (u.texture, u.fb) {
             // a frame buffer: its own texture, the whole of it, in slot 0 of a bind group of its own
@@ -845,14 +940,34 @@ impl FrameBuilder {
         // The fast path's conditions are the ones under which the plain shader's masking is a no-op: the root mask
         // (index 0, whose scissor is the window rectangle), no blend range, no wrapping, and the window pass (a quad
         // inside a buffered container never carries the root mask, but the stack check keeps that obvious).
+        let c = &u.corners;
+        // Per-vertex `quad_lod` assumes an affine (parallelogram) quad; route any non-parallelogram textured quad to `eval_main`.
+        let special = u.triangle.is_some() || u.shader.is_some()
+            || (slot != 15 && ((c[0][0] + c[2][0] - c[1][0] - c[3][0]).abs() > 1e-3 || (c[0][1] + c[2][1] - c[1][1] - c[3][1]).abs() > 1e-3));
         let nomask = u.mask == 0
-            && u.triangle.is_none()
-            && u.shader.is_none()
+            && !special
             && blend_range == [0.0, 0.0]
             && u.wrap[0] == Wrap::None
             && u.wrap[1] == Wrap::None
             && self.region_stack.is_empty();
-        let mode = u.blend_mode + if u.triangle.is_some() || u.shader.is_some() { 3 } else if nomask { 6 } else { 0 };
+        let use_premul = self.opaque_main_target && self.region_stack.is_empty() && u.blend_mode <= 1;
+        let mode = if use_premul {
+            if special {
+                10
+            } else if nomask {
+                // Keep a single nomask quad inside an open plain_pm batch on the same texture set to avoid
+                // ping-ponging pipelines; big runs (`push_run`, e.g. CursorTrail) always take the leaner nomask_pm.
+                if allow_nomask_merge && self.ui_run_add == 9 && set == self.ui_run_set && self.ui.len() > self.ui_run_start {
+                    9
+                } else {
+                    11
+                }
+            } else {
+                9
+            }
+        } else {
+            u.blend_mode + if special { 3 } else if nomask { 6 } else { 0 }
+        };
         if set != self.ui_run_set || mode != self.ui_run_add {
             self.flush_ui();
             self.ui_run_set = set;
@@ -868,7 +983,8 @@ impl FrameBuilder {
                 Some((5, _)) => 1u32 << 29,
                 Some((6, _)) => 1u32 << 30,
                 _ => 0,
-            };
+            }
+            | if use_premul && u.blend_mode == 1 { 1u32 << 31 } else { 0 };
         let ids = (u.mask & 0xFFFF) | ((slot & 0xF) << 16) | (((u.wrap[0] as u32) & 3) << 20) | (((u.wrap[1] as u32) & 3) << 22) | flags;
         let c = &u.corners;
         self.ui.push(UiInst {

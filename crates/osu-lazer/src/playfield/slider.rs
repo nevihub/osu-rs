@@ -51,10 +51,12 @@ struct Body {
     path: NodeId,
     /// `Path.Vertices` before snaking (`CalculatedPath`)
     full: Arc<[Vec2]>,
-    /// `CurrentCurve`
-    current: Vec<Vec2>,
-    /// the buffer `path_to_progress_into` fills (osu-core's vector type), kept between rebuilds
-    scratch: Vec<osu_core::Vec2>,
+    /// Prefix/suffix `[min_x, min_y, max_x, max_y]` bounds of `full` (including `path_radius`) for O(1) snaking bounds.
+    prefix_bounds: Vec<[f32; 4]>,
+    suffix_bounds: Vec<[f32; 4]>,
+    path_radius: f32,
+    /// Snaked curve view `(start_pt, lo, hi, end_pt)` into `full`.
+    slice: (Vec2, usize, usize, Vec2),
     snaked_position: Vec2,
     path_offset: Vec2,
     size: Vec2,
@@ -380,8 +382,10 @@ impl DrawableSlider {
             body: body_node,
             path,
             full: Arc::from(Vec::<Vec2>::new()),
-            current: Vec::new(),
-            scratch: Vec::new(),
+            prefix_bounds: Vec::new(),
+            suffix_bounds: Vec::new(),
+            path_radius: 0.0,
+            slice: (Vec2::ZERO, 0, 0, Vec2::ZERO),
             snaked_position: Vec2::ZERO,
             path_offset: Vec2::ZERO,
             size: Vec2::ZERO,
@@ -523,18 +527,41 @@ impl DrawableSlider {
         tree.set_path_colours(b.path, self.accent, body_colour, border_portion);
         }
 
-        // the whole curve
-        let calc: Vec<Vec2> = self.slider.path.calculated_path().iter().map(|p| v2(p.x, p.y)).collect();
-        let len = calc.len();
-        b.full = Arc::from(calc.as_slice());
-        b.scratch.reserve(len + 4);
-        tree.reserve_path_vertices(b.path, len + 4);
-        tree.set_path_vertices(b.path, &calc);
-        b.current = calc;
-        // a partial path has at most the calculated path's vertices plus the two cut ends: reserve once so a rebuild never grows
-        b.current.reserve(4);
+        // the whole curve (one allocation directly into Arc<[Vec2]>)
+        let full: Arc<[Vec2]> = self.slider.path.calculated_path().iter().map(|p| v2(p.x, p.y)).collect();
+        let len = full.len();
+        let r = tree.path(b.path).expect("path").path_radius;
+        b.path_radius = r;
+        b.prefix_bounds.clear();
+        b.suffix_bounds.clear();
+        let bounds = if len > 0 {
+            let mut acc = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+            if b.snaking_in && len > 16 {
+                b.prefix_bounds.reserve(len);
+                for v in full.iter() {
+                    acc = [acc[0].min(v.x - r), acc[1].min(v.y - r), acc[2].max(v.x + r), acc[3].max(v.y + r)];
+                    b.prefix_bounds.push(acc);
+                }
+            } else {
+                for v in full.iter() {
+                    acc = [acc[0].min(v.x - r), acc[1].min(v.y - r), acc[2].max(v.x + r), acc[3].max(v.y + r)];
+                }
+            }
+            if b.snaking_out && len > 16 {
+                b.suffix_bounds.resize(len, [0.0; 4]);
+                let mut s = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+                for (i, v) in full.iter().enumerate().rev() {
+                    s = [s[0].min(v.x - r), s[1].min(v.y - r), s[2].max(v.x + r), s[3].max(v.y + r)];
+                    b.suffix_bounds[i] = s;
+                }
+            }
+            let (x0, y0, x1, y1) = (acc[0].min(0.0), acc[1].min(0.0), acc[2].max(0.0), acc[3].max(0.0));
+            osu_ui::RectF::new(x0, y0, x1 - x0, y1 - y0)
+        } else {
+            osu_ui::RectF::new(0.0, 0.0, 0.0, 0.0)
+        };
+        b.full = full;
         tree.set_path_render(b.path, b.full.clone(), mesh_id);
-        let bounds = tree.path(b.path).expect("path").vertex_bounds();
         b.size = v2(bounds.w, bounds.h);
         tree.set_size(b.path, b.size);
         tree.set_size(b.body, b.size);
@@ -575,13 +602,31 @@ impl DrawableSlider {
         self.rebuilds += 1;
         b.cached_start_pos = self.slider.path.position_at(p0);
         b.cached_end_pos = self.slider.path.position_at(p1);
-        self.slider.path.path_to_progress_into(&mut b.scratch, p0, p1);
-        b.current.clear();
-        b.current.extend(b.scratch.iter().map(|p| v2(p.x, p.y)));
-        tree.set_path_vertices(b.path, &b.current);
+        let (s, range, e) = self.slider.path.progress_slice(p0, p1);
+        let (start, end) = (v2(s.x, s.y), v2(e.x, e.y));
+        let r = b.path_radius;
+        let (mut x0, mut y0, mut x1, mut y1) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for v in [start, end] {
+            (x0, y0, x1, y1) = (x0.min(v.x - r), y0.min(v.y - r), x1.max(v.x + r), y1.max(v.y + r));
+        }
+        if range.start < range.end {
+            if range.start == 0 && !b.prefix_bounds.is_empty() {
+                let pb = b.prefix_bounds[range.end - 1];
+                (x0, y0, x1, y1) = (x0.min(pb[0]), y0.min(pb[1]), x1.max(pb[2]), y1.max(pb[3]));
+            } else if range.end == b.full.len() && !b.suffix_bounds.is_empty() {
+                let sb = b.suffix_bounds[range.start];
+                (x0, y0, x1, y1) = (x0.min(sb[0]), y0.min(sb[1]), x1.max(sb[2]), y1.max(sb[3]));
+            } else {
+                for v in &b.full[range.clone()] {
+                    (x0, y0, x1, y1) = (x0.min(v.x - r), y0.min(v.y - r), x1.max(v.x + r), y1.max(v.y + r));
+                }
+            }
+        }
+        let tl = osu_ui::RectF::new(x0, y0, x1 - x0, y1 - y0);
+        b.slice = (start, range.start, range.end, end);
+        tree.set_path_slice(b.path, start, range, end, tl);
         tree.set_path_range(b.path, p0 as f32, p1 as f32);
         // Path.Position = snakedPosition - Path.PositionInBoundingBox(Vector2.Zero)
-        let tl = tree.path(b.path).expect("path").vertex_bounds();
         let pos = b.snaked_position - (v2(0.0, 0.0) - v2(tl.x, tl.y));
         tree.set_position(b.path, pos);
     }
@@ -964,11 +1009,11 @@ impl DrawableSlider {
 
         let start_pos = self.body.cached_start_pos;
         let end_pos = self.body.cached_end_pos;
-        let curve = std::mem::take(&mut self.body.current);
+        let (c_start, lo, hi, c_end) = self.body.slice;
+        let curve = (c_start, &self.body.full[lo..hi], c_end);
         for r in self.repeats.iter_mut() {
-            r.update_snaking_position(tree, start_pos, end_pos, &curve, now, elapsed);
+            r.update_snaking_position(tree, start_pos, end_pos, curve, now, elapsed);
         }
-        self.body.current = curve;
 
         // Size = SliderBody?.Size; OriginPosition = SliderBody?.PathOffset
         tree.set_size(self.root, self.body.size);

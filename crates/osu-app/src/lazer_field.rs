@@ -74,18 +74,12 @@ impl Parts {
             (Some(disc), Some(ring_glow), Some(asterisk)) => Some(TrianglesTextures { disc, ring_glow, asterisk, pools: Default::default() }),
             _ => None,
         };
-        // Pre-extract judgement text and hit circle number glyphs plus playfield sprites before gameplay starts.
+        // Pre-extract Argon/common judgement text, hit circle number glyphs and playfield sprites before gameplay starts.
+        // Triangles-only glyphs (`Venera-Bold`) and sprites (`disc`, `ring_glow`, `asterisk`) are prewarmed in `set_skin`.
         let mut prewarm_images = Vec::new();
         fonts.prewarm_chars("Torus-Bold", "GREATOKMHIS0123456789", &mut prewarm_images);
-        fonts.prewarm_chars("Venera-Bold", "GREATOKMHIS0123456789", &mut prewarm_images);
         for tex in [&approach_circle, &spinner_glow, &angle_right, &angle_double_right, &chevron_right, &repeat_edge_piece, &cursor_trail] {
             prewarm_images.push(tex.image());
-        }
-        // the Triangles skin's circles: their first visible frame would upload these otherwise
-        if let Some(t) = &triangles {
-            for tex in [&t.disc, &t.ring_glow, &t.asterisk] {
-                prewarm_images.push(tex.image());
-            }
         }
         Ok(Parts { fonts, approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, prewarm_images })
     }
@@ -205,6 +199,7 @@ pub struct LazerField {
     classic_combo_colours: Option<Vec<osu_ui::Color4>>,
     /// Glyph and playfield sprite UI images to upload into the renderer's atlas before the first frame of play.
     prewarm_images: Vec<UiImage>,
+    triangles_prewarmed: bool,
     /// The watched replay's own frames (`Score.Replay.Frames` in lazer), for the analysis overlay; `None` in a live play.
     replay_frames: Option<Vec<osu_judge::ReplayFrame>>,
 }
@@ -223,7 +218,7 @@ impl LazerField {
         let size = [1920.0, 1080.0];
         let root = tree.root();
         tree.set_size(root, v2(size[0], size[1]));
-        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, trail_step: None, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, replay_frames: None }
+        LazerField { tree, emitter: Emitter::new(), approach_circle, spinner_glow, angle_right, angle_double_right, chevron_right, repeat_edge_piece, cursor_trail, triangles, skin: SkinKind::Argon, legacy: None, size, built: None, judgements: Vec::with_capacity(64), builds: 0, applied: 0, started: Instant::now(), trail_on_play_time: false, trail_step: None, fail_active: false, hidden: false, extras: ModExtras::default(), light: None, cursor_moves: Vec::new(), last_move: None, sample_lengths: None, live: Vec::new(), classic_combo_colours: None, prewarm_images, triangles_prewarmed: false, replay_frames: None }
     }
 
     /// Glyph and sprite UI images that should be uploaded to the atlas before the first frame of play.
@@ -239,6 +234,17 @@ impl LazerField {
 
     pub fn set_skin(&mut self, skin: SkinKind) {
         self.skin = skin;
+        if skin == SkinKind::Triangles && !self.triangles_prewarmed {
+            self.triangles_prewarmed = true;
+            if let Some(fonts) = self.tree.fonts_mut() {
+                fonts.prewarm_chars("Venera-Bold", "GREATOKMHIS0123456789", &mut self.prewarm_images);
+            }
+            if let Some(t) = &self.triangles {
+                for tex in [&t.disc, &t.ring_glow, &t.asterisk] {
+                    self.prewarm_images.push(tex.image());
+                }
+            }
+        }
     }
 
     /// The combo colours lazer's classic skin gives the play of a built-in skin (Argon, Triangles) whose map's skin provides legacy

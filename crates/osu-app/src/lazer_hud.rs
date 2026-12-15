@@ -777,7 +777,6 @@ impl Parts {
         fonts.prewarm_chars("Torus-Bold", HUD_CHARS, &mut prewarm_images);
         fonts.prewarm_chars("Torus-Regular", HUD_CHARS, &mut prewarm_images);
         fonts.prewarm_chars("Torus-SemiBold", HUD_CHARS, &mut prewarm_images);
-        fonts.prewarm_chars("Venera-Bold", "0123456789.,%x", &mut prewarm_images);
         Ok(Parts { fonts, counter, textures, prewarm_images })
     }
 }
@@ -823,6 +822,7 @@ pub struct LazerHud {
     judgements: Vec<HudJudgement>,
     /// Glyph UI images to upload into the renderer's atlas before the first frame of play.
     prewarm_images: Vec<UiImage>,
+    triangles_prewarmed: bool,
     /// The last play state the host reported (`LocalUserPlayingState.Playing` and Control held), for the HUD visibility mode.
     hud_playing: bool,
     hud_holding: bool,
@@ -845,7 +845,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, timeline: None, timeline_applied_on: None, judgements: Vec::with_capacity(64), prewarm_images, hud_playing: false, hud_holding: false }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, timeline: None, timeline_applied_on: None, judgements: Vec::with_capacity(64), prewarm_images, triangles_prewarmed: false, hud_playing: false, hud_holding: false }
     }
 
     /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
@@ -908,6 +908,12 @@ impl LazerHud {
     pub fn begin_play(&mut self, skin: HudSkin) {
         self.end_play();
         self.skin = skin;
+        if skin == HudSkin::Triangles && !self.triangles_prewarmed {
+            self.triangles_prewarmed = true;
+            if let Some(fonts) = self.tree.fonts_mut() {
+                fonts.prewarm_chars("Venera-Bold", "0123456789.,%x", &mut self.prewarm_images);
+            }
+        }
         crate::ui_assets::clear_skin_art_cache();
         crate::overlay::set_classic_hud(skin == HudSkin::Legacy);
     }

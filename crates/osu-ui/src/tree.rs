@@ -1032,6 +1032,10 @@ impl Tree {
         self.fonts.as_ref()
     }
 
+    pub fn fonts_mut(&mut self) -> Option<&mut FontStore> {
+        self.fonts.as_mut()
+    }
+
     /// `SpriteText.charactersCache.Invalidate()` + `InvalidateTextBuilder()`: the next flush lays the text out again.
     pub(crate) fn mark_text(&mut self, id: NodeId) {
         if self.in_text_flush {
