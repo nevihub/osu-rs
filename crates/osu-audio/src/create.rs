@@ -85,6 +85,7 @@ impl AudioEngine {
         let shared = Shared::new(TimeSource::real(), SILENT_BUFFER, SILENT_BUFFER);
         let device_cfg = FakeDeviceConfig { sample_rate: SILENT_RATE, channels: SILENT_CHANNELS, buffer_frames: SILENT_BUFFER, output_delay: Duration::ZERO };
         let (mut device, mut info, cmd_tx, garbage_rx) = Self::fake_stream(&cfg, &shared, &Arc::new(AtomicU64::new(0)), &device_cfg);
+        device.follow_wall_clock();
         info.device_name = "No sound".to_string();
         info.fallback_reason = Some("no audio output device; the sound is switched off".to_string());
         let stop = Arc::new(AtomicBool::new(false));

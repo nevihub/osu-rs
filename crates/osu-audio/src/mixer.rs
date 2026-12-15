@@ -243,6 +243,8 @@ pub(crate) struct Mixer {
     channels: usize,
     music_offset_ms: f64,
     use_steady_latency: bool,
+    /// No output device. A late wake of the silent thread is not a hardware clock measurement.
+    pub(crate) wall_clock: bool,
     steady_latency: SteadyLatency,
     speed_processor: Box<dyn SpeedProcessor>,
     /// Preallocated interleaved stereo music chunk (`MUSIC_CHUNK_FRAMES` frames).
@@ -331,6 +333,7 @@ impl Mixer {
             channels: channels.max(1),
             music_offset_ms,
             use_steady_latency,
+            wall_clock: false,
             steady_latency: SteadyLatency::new(),
             speed_processor: make_speed_processor(speed_mode, device_rate.max(1)),
             music_scratch: vec![0.0; MUSIC_CHUNK_FRAMES * 2],
@@ -772,51 +775,21 @@ impl Mixer {
             self.playing = tr.playing;
             self.rate = tr.rate;
 
-            // A pure speed change while playing keeps the stretcher's stream (no
-            // click, no clock jump); a pure speed change on a processor that
-            // cannot continue restarts exactly where the written stream left off
-            // (also no click, no skip or repeat in the heard music); everything
-            // else starts a new stream.
-            let continuing = was_playing
-                && tr.playing
-                && tr.continuous
-                && !tr.reset_processor
-                && !had_fail
-                && self.music.is_some()
-                && self.speed_processor.keeps_stream_on_rate_change();
-            let continuous_restart = was_playing
-                && tr.playing
-                && tr.continuous
-                && self.music.is_some()
-                && !had_fail
-                && !continuing;
-
-            if continuing {
-                // The music between the command and this callback was played at
-                // the old rate, so extrapolate the anchor at the old rate. The
-                // heard slope also stays at the old rate until the buffered
-                // frames drain (one latency), so queue the slope switch there.
+            if was_playing && tr.playing && tr.continuous && !had_fail && self.music.is_some() {
+                // A speed change keeps the current stream. A processor that cannot
+                // continue picks up exactly where the last written buffer ended.
+                if tr.reset_processor || !self.speed_processor.keeps_stream_on_rate_change() {
+                    self.segment_start_ms = written_before;
+                    self.segment_frames = 0;
+                    self.speed_processor.restart(written_before);
+                }
+                // The old rate still applies until the buffered frames reach the
+                // speakers. Both processors switch the clock at that same instant.
                 let elapsed_ms = (now_ns as i128 - tr.at_time_ns as i128) as f64 / 1_000_000.0;
                 self.process_slopes(now_ns);
-                let heard_slope = self.pll_effective_rate;
                 self.pll_anchor_ms = tr.map_ms + elapsed_ms * old_rate;
                 self.pll_anchor_ns = now_ns;
-                self.pll_effective_rate = heard_slope;
                 self.pll_initialized = true;
-                self.enqueue_slope(now_ns.saturating_add(latency.as_nanos() as u64), self.rate);
-                self.push_history(now_ns);
-            } else if continuous_restart {
-                let elapsed_ms = (now_ns as i128 - tr.at_time_ns as i128) as f64 / 1_000_000.0;
-                let audible_now_ms = tr.map_ms + elapsed_ms * old_rate;
-                self.process_slopes(now_ns);
-                let heard_slope = self.pll_effective_rate;
-                self.segment_start_ms = written_before;
-                self.segment_frames = 0;
-                self.pll_anchor_ms = audible_now_ms;
-                self.pll_anchor_ns = now_ns;
-                self.pll_effective_rate = heard_slope;
-                self.pll_initialized = true;
-                self.speed_processor.restart(self.segment_start_ms);
                 self.enqueue_slope(now_ns.saturating_add(latency.as_nanos() as u64), self.rate);
                 self.push_history(now_ns);
             } else if self.playing {
@@ -862,7 +835,12 @@ impl Mixer {
                 let err = audio_ms - predicted_ms;
 
                 self.pll_anchor_ns = now_ns;
-                if self.music.is_some() && dt_ms > SNAP_FORWARD_THRESHOLD_MS && err < -SNAP_FORWARD_THRESHOLD_MS * self.rate {
+                let resync = if self.wall_clock {
+                    err.abs() > SNAP_FORWARD_THRESHOLD_MS * self.rate
+                } else {
+                    dt_ms > SNAP_FORWARD_THRESHOLD_MS && err < -SNAP_FORWARD_THRESHOLD_MS * self.rate
+                };
+                if self.music.is_some() && resync {
                     // Output stopped while the gameplay clock kept running. The old device
                     // buffer has drained. Resume at the position due when this block becomes
                     // audible, as on device reopen. Ordinary callback jitter stays on the PLL.
@@ -874,26 +852,24 @@ impl Mixer {
                     self.clear_slopes();
                     self.clear_history();
                     self.push_history(now_ns);
+                } else if self.wall_clock {
+                    self.pll_anchor_ms = predicted_ms;
                 } else if err > SNAP_FORWARD_THRESHOLD_MS {
                     // Severe forward catch-up (e.g., after OS suspend). Still monotonic.
                     self.pll_anchor_ms = audio_ms;
                     self.pll_effective_rate = self.rate;
                     self.clear_slopes();
                 } else {
-                    // Anchor exactly at `predicted_ms` for 0-discontinuity handoff,
-                    // and gently steer `effective_rate` to absorb `err`. The base
-                    // is the line's current slope (a queued rate switch may still
-                    // be pending, with the heard slope still at the old rate).
+                    // Keep the handoff continuous. Correct from the nominal rate each
+                    // time: adding to the last correction makes even one late callback
+                    // ring indefinitely. Until a queued rate change reaches the speakers,
+                    // keep the old slope that process_slopes installed.
                     self.pll_anchor_ms = predicted_ms;
-                    let max_frac = if err.abs() > 20.0 {
-                        PLL_LARGE_CORR_FRAC
-                    } else {
-                        PLL_MAX_CORR_FRAC
-                    };
-                    let base = self.pll_effective_rate;
-                    let max_corr = max_frac * base;
-                    let corr = (err / PLL_TAU_MS).clamp(-max_corr, max_corr);
-                    self.pll_effective_rate = (base + corr).max(0.01 * base);
+                    if self.slope_len == 0 {
+                        let max_frac = if err.abs() > 20.0 { PLL_LARGE_CORR_FRAC } else { PLL_MAX_CORR_FRAC };
+                        let max_corr = max_frac * self.rate;
+                        self.pll_effective_rate = self.rate + (err / PLL_TAU_MS).clamp(-max_corr, max_corr);
+                    }
                 }
             }
         }
@@ -941,7 +917,7 @@ impl Mixer {
             if expected_ns > 0 && self.slope_len > 0 {
                 let (switch_ns, switch_rate) = self.slope_q[0];
                 let end_ns = now_ns.saturating_add(expected_ns);
-                if switch_ns > now_ns && switch_ns < end_ns {
+                if switch_ns >= now_ns && switch_ns < end_ns {
                     let f = (switch_ns - now_ns) as f64 / expected_ns as f64;
                     r = f * r + (1.0 - f) * switch_rate;
                 }

@@ -512,6 +512,10 @@ pub struct FakeAudioDevice {
 }
 
 impl FakeAudioDevice {
+    pub(crate) fn follow_wall_clock(&mut self) {
+        self.mixer.wall_clock = true;
+    }
+
     pub(crate) fn new(
         mixer: Mixer,
         time_ns: Arc<AtomicU64>,

@@ -109,11 +109,16 @@
         engine.play();
         let clock = engine.clock();
         std::thread::sleep(Duration::from_millis(100));
+        let instant = Instant::now();
+        let at_input = clock.now_ms_at(instant);
         let a = clock.now_ms();
         std::thread::sleep(Duration::from_millis(400));
         let b = clock.now_ms();
         assert!(a > 0.0, "the clock started: {a}");
         assert!((380.0..=700.0).contains(&(b - a)), "400 ms of wall time moved the clock by {} ms", b - a);
+        // There is no physical sample clock to chase. A later, uneven wake must
+        // still put that same input at the same point on the playback line.
+        assert!((clock.now_ms_at(instant) - at_input).abs() < 0.001, "silent callbacks changed the input timestamp");
         assert!(engine.stats().callback_count > 10, "the mixer is pulled");
         // the device-only calls are harmless
         assert_eq!(engine.set_exclusive(true).ok(), Some(false));
