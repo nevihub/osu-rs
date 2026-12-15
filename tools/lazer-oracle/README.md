@@ -13,6 +13,30 @@ export DOTNET_ROOT=<repo>/.tools/dotnet
 
 `make-golden.ps1` (stage `base`) rebuilds objects for six mod sets and autoplay for NM, per map in `reference/maps`; `-Stage judge` makes frames and judge files (auto on every map that has an autoplay file) and never touches the others; `-Stage samples` makes the `samples` file (NM) of every map and nothing else.
 
+## Checking an older local capture
+
+Rebuild the oracle first. Run these commands in Git Bash at the repo root on the capture PC. Both comparisons keep their original tolerances.
+
+If the Classic HUD test shows scrolling replay text across the mod icon, recapture just Classic. This hides the replay message and replaces the HUD images and atlas only after the capture finishes.
+
+```sh
+bash crates/osu-lazer/check/capture_hud_only.sh "$DOTNET_ROOT" classic
+cargo nextest run --cargo-profile fasttest -p osu-lazer -j 2 classic_hud_regions_match_oracle_when_settled
+```
+
+If the library comparison reports missing `title_unicode` or `artist_unicode`, generate a private index from the same library. The oracle opens a temporary copy of the database. The commands below leave the existing index alone.
+
+```sh
+(
+  set -e
+  scratch=$(mktemp -d)
+  trap 'rm -rf -- "$scratch"' EXIT
+  export OSU_REALM_ORACLE_INDEX="$(cygpath -m "$scratch/index.json")"
+  tools/lazer-oracle/bin/lazer-oracle.exe library-index -o "$OSU_REALM_ORACLE_INDEX"
+  cargo nextest run --cargo-profile fasttest -p osu-library -j 2 matches_the_oracle_index_field_by_field
+)
+```
+
 ## Commands
 
 - `objects <map.osu> [--mods HR+DT] -o <out.json>`: playable beatmap after conversion, mods, defaults, stacking.

@@ -287,6 +287,23 @@ fn classic_hud_regions_match_oracle_when_settled() {
             errors.push(e);
         }
     }
+    if !errors.is_empty() {
+        // In old captures the scrolling "Watching Autoplay" text crosses the mod icon.
+        let path = root().join("reference/golden/ui/hud-only/linear-classic-1080.json");
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok(dump) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && let Some(frames) = dump["snapshots"].as_array()
+            && frames.iter().filter_map(|s| s["nodes"].as_array()).flatten().any(|node| {
+                node["type"] == "ReplayOverlay" && node["alpha"].as_f64().is_some_and(|alpha| alpha > 0.0)
+            })
+        {
+            eprintln!(
+                "{} includes visible replay text over the mod display. Rebuild lazer-oracle and run \
+                 bash crates/osu-lazer/check/capture_hud_only.sh \"$DOTNET_ROOT\" classic.",
+                path.display()
+            );
+        }
+    }
     assert!(errors.is_empty(), "pixel regions differ from lazer:\n{}", errors.join("\n"));
 }
 

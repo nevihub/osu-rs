@@ -903,13 +903,7 @@ mod tests {
     #[test]
     #[cfg_attr(not(windows), ignore = "needs the user's lazer data folder (client.realm), which only exists on the Windows PC; without it the test's skipped! guard fails")]
     fn matches_the_oracle_index_field_by_field() {
-        let index = std::env::var_os("OSU_REALM_ORACLE_INDEX")
-            .map_or_else(|| crate::manifest_dir().join("../../reference/library/index.json"), PathBuf::from);
-        let data = std::env::var_os("OSU_REALM_ORACLE_DATA").map(PathBuf::from).or_else(find_lazer_data_dir);
-        let Some(data) = data.filter(|_| index.is_file()) else {
-            skipped!("no lazer data folder or no {}", index.display());
-            return;
-        };
+        let Some((data, index)) = oracle_inputs("OSU_REALM_ORACLE_INDEX", "reference/library/index.json") else { return };
         let want = load_index(&index).expect("the oracle index loads");
         let t = std::time::Instant::now();
         let got = load(&data).expect("the Rust reader loads client.realm");
@@ -986,6 +980,15 @@ mod tests {
         }
         let diffs: usize = got.sets.iter().map(|s| s.difficulties.len()).sum();
         eprintln!("compared {} sets, {diffs} difficulties, {} collections: {count} mismatches", got.sets.len(), got.collections.len());
+        if count != 0
+            && let Ok(bytes) = std::fs::read(&index)
+            && let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && let Some(sets) = raw["sets"].as_array()
+            && sets.iter().any(|set| set.get("title_unicode").is_none() || set.get("artist_unicode").is_none())
+        {
+            eprintln!("{} is missing title_unicode or artist_unicode.", index.display());
+            eprintln!("Rebuild lazer-oracle, run library-index on the same library and point OSU_REALM_ORACLE_INDEX at the new JSON.");
+        }
         assert_eq!(count, 0, "{count} mismatches, first ones:\n{}", mismatches.join("\n"));
     }
 }
