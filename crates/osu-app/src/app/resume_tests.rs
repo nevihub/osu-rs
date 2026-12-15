@@ -286,6 +286,30 @@ fn opening_settings_over_the_resume_target_brings_the_pause_menu_back() {
     assert!(app.paused, "the play stays paused under the settings panel");
 }
 
+fn update_test_hud(app: &mut App, hud: &mut crate::lazer_hud::LazerHud) {
+    let view = crate::lazer_hud::PlayView {
+        pf: &app.pf,
+        t: 0.0,
+        input: &app.input,
+        keys: &app.key_overlay,
+        window: [1280.0, 720.0],
+        mods: &app.mods,
+        rate: 1.0,
+        auto: false,
+        hold: osu_lazer::hud::hold::HoldFrame::default(),
+    };
+    hud.update(app.judge.as_mut(), &view);
+}
+
+fn attach_skip_hud(app: &mut App, assets: &std::path::Path) -> [f32; 2] {
+    let mut hud = crate::lazer_hud::LazerHud::from_parts(crate::lazer_hud::Parts::read(assets).unwrap());
+    update_test_hud(app, &mut hud);
+    let skip_pos = [640.0, 504.0];
+    assert!(hud.skip_button_hit(skip_pos), "expected {skip_pos:?} to hit SkipOverlay");
+    app.lazer_hud = Some(hud);
+    skip_pos
+}
+
 #[test]
 fn blocker_5_confirming_click_over_skip_does_not_skip_intro() {
     // Minimal map with a skippable 10s intro.
@@ -293,23 +317,7 @@ fn blocker_5_confirming_click_over_skip_does_not_skip_intro() {
     for raw_active in [true, false] {
         let (mut app, _dev) = test_app_with_map(osu_text);
         let assets = crate::skin::asset_dir().expect("lazer assets");
-        let mut hud = crate::lazer_hud::LazerHud::from_parts(crate::lazer_hud::Parts::read(&assets).unwrap());
-        let view = crate::lazer_hud::PlayView {
-            pf: &app.pf,
-            t: 0.0,
-            input: &app.input,
-            keys: &app.key_overlay,
-            window: [1280.0, 720.0],
-            mods: &app.mods,
-            rate: 1.0,
-            auto: false,
-            hold: osu_lazer::hud::hold::HoldFrame::default(),
-        };
-        hud.update(app.judge.as_mut(), &view);
-        // Find a point on the SkipOverlay button.
-        let skip_pos = [640.0_f32, 504.0];
-        assert!(hud.skip_button_hit(skip_pos), "expected {skip_pos:?} to hit SkipOverlay");
-        app.lazer_hud = Some(hud);
+        let skip_pos = attach_skip_hud(&mut app, &assets);
 
         let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
         menus.show_resume(skip_pos, skip_pos, 1.0, [false; 4]);
@@ -424,23 +432,8 @@ fn review_blocker_3_out_of_step_raw_and_winit_clicks_do_not_press_skip() {
     let (mut app, _dev) = test_app_with_map(osu_text);
     app.practice_entry.holding = false;
     let assets = crate::skin::asset_dir().expect("lazer assets");
-    let mut hud = crate::lazer_hud::LazerHud::from_parts(crate::lazer_hud::Parts::read(&assets).unwrap());
-    let view = crate::lazer_hud::PlayView {
-        pf: &app.pf,
-        t: 0.0,
-        input: &app.input,
-        keys: &app.key_overlay,
-        window: [1280.0, 720.0],
-        mods: &app.mods,
-        rate: 1.0,
-        auto: false,
-        hold: osu_lazer::hud::hold::HoldFrame::default(),
-    };
-    hud.update(app.judge.as_mut(), &view);
-    let skip_pos = [640.0_f32, 504.0];
+    let skip_pos = attach_skip_hud(&mut app, &assets);
     let off_pos = [40.0_f32, 40.0];
-    assert!(hud.skip_button_hit(skip_pos), "expected {skip_pos:?} to hit SkipOverlay");
-    app.lazer_hud = Some(hud);
 
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     menus.show_resume(skip_pos, off_pos, 1.0, [false; 4]);
@@ -633,22 +626,7 @@ fn finding_4_title_bar_click_does_not_swallow_next_skip_click() {
     let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
     let (mut app, _dev) = test_app_with_map(osu_text);
     let assets = crate::skin::asset_dir().expect("lazer assets");
-    let mut hud = crate::lazer_hud::LazerHud::from_parts(crate::lazer_hud::Parts::read(&assets).unwrap());
-    let view = crate::lazer_hud::PlayView {
-        pf: &app.pf,
-        t: 0.0,
-        input: &app.input,
-        keys: &app.key_overlay,
-        window: [1280.0, 720.0],
-        mods: &app.mods,
-        rate: 1.0,
-        auto: false,
-        hold: osu_lazer::hud::hold::HoldFrame::default(),
-    };
-    hud.update(app.judge.as_mut(), &view);
-    let skip_pos = [640.0_f32, 504.0];
-    assert!(hud.skip_button_hit(skip_pos), "expected {skip_pos:?} to hit SkipOverlay");
-    app.lazer_hud = Some(hud);
+    let skip_pos = attach_skip_hud(&mut app, &assets);
 
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     let target = [640.0_f32, 360.0];
@@ -1958,6 +1936,36 @@ fn watch_missed_circle() -> (App, Box<dyn std::any::Any>) {
 }
 
 #[test]
+fn replay_speed_returns_after_shift_release_when_audio_is_busy() {
+    let (mut app, dev) = watch_missed_circle();
+    let mut dev = dev.downcast::<osu_audio::FakeAudioDevice>().unwrap();
+    app.key(KeyCode::ShiftLeft, true, false);
+    assert_eq!(app.rate, 2.0);
+    fill_audio_queue(&app);
+    app.key(KeyCode::ShiftLeft, false, false);
+    dev.step();
+    app.frame();
+    assert_eq!(app.rate, 1.0, "release must survive a full audio queue");
+    assert!(app.before_fast_forward.is_none());
+}
+
+#[test]
+fn f6_during_fast_forward_restores_the_exact_recorded_speed() {
+    let (mut app, _dev) = watch_missed_circle();
+    waited_analysis(&mut app);
+    // Valid rates passed through --rate and saved scores need not be multiples of 0.01.
+    app.rate = 1.125;
+    app.judge.set_rate(app.rate);
+    app.audio.try_set_rate(app.rate).unwrap();
+    app.key(KeyCode::ShiftLeft, true, false);
+    assert_eq!(app.rate, 2.25);
+    app.key(KeyCode::F6, true, false);
+    assert_eq!(app.rate, 1.125);
+    assert!(app.replay.is_none() && app.section.range().is_some());
+    assert!(app.before_fast_forward.is_none());
+}
+
+#[test]
 fn f6_starts_live_input_without_the_replays_buttons_or_pause_cooldown() {
     let (mut app, _dev) = watch_missed_circle();
     waited_analysis(&mut app);
@@ -2137,19 +2145,8 @@ fn a_click_the_replay_drawer_takes_does_not_seek_the_timeline() {
         events: vec![(first, TimelineKind::Miss), (mid, TimelineKind::Ok), (last, TimelineKind::Miss)],
         graph: vec![(first, 0.2), (mid, 0.8), (last, 0.2)],
     }));
-    let view = crate::lazer_hud::PlayView {
-        pf: &app.pf,
-        t: 0.0,
-        input: &app.input,
-        keys: &app.key_overlay,
-        window: [1280.0, 720.0],
-        mods: &app.mods,
-        rate: 1.0,
-        auto: false,
-        hold: osu_lazer::hud::hold::HoldFrame::default(),
-    };
-    hud.update(app.judge.as_mut(), &view);
-    hud.update(app.judge.as_mut(), &view);
+    update_test_hud(&mut app, &mut hud);
+    update_test_hud(&mut app, &mut hud);
     app.lazer_hud = Some(hud);
 
     // The drawer, opened the way a player opens it: hover the cog at the right edge, wait

@@ -722,6 +722,7 @@ pub fn retry_hold_fade(retry_hold: &crate::play_keys::RetryHold, hold_now: f64) 
 impl App {
     fn frame(&mut self) {
         self.poll_dropped_imports();
+        if !self.shift && self.before_fast_forward.is_some() { self.end_fast_forward(); }
         if let Some(limit) = self.args.exit_after
             && self.start.elapsed().as_secs_f64() >= limit
         {

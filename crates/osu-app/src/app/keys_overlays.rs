@@ -12,6 +12,7 @@ impl App {
         }
         if matches!(code, KeyCode::ShiftLeft | KeyCode::ShiftRight) {
             self.shift = pressed;
+            if !pressed { self.end_fast_forward(); }
         }
         // lazer: ReplayOverlay.OnPressed(GlobalAction.ToggleReplaySettings): Ctrl+H
         if pressed && !repeat && code == KeyCode::KeyH && self.ctrl && self.screen == PlayPhase::Play && let Some(m) = self.replay_menus.as_mut() {
@@ -36,8 +37,6 @@ impl App {
             if pressed && !repeat && self.before_fast_forward.is_none() {
                 self.before_fast_forward = Some(self.rate);
                 self.set_rate(self.rate * 2.0);
-            } else if !pressed && let Some(r) = self.before_fast_forward.take() {
-                self.set_rate(r);
             }
             return;
         }
@@ -184,8 +183,11 @@ impl App {
             }
             KeyCode::ArrowLeft if live => self.seek_by(-SEEK_MS),
             KeyCode::ArrowRight if live => self.seek_by(SEEK_MS),
-            KeyCode::BracketLeft => self.set_rate(self.rate - RATE_STEP),
-            KeyCode::BracketRight => self.set_rate(self.rate + RATE_STEP),
+            KeyCode::BracketLeft | KeyCode::BracketRight => {
+                // Round away the drift of repeated 0.05 steps only for the speed keys.
+                let delta = if code == KeyCode::BracketLeft { -RATE_STEP } else { RATE_STEP };
+                self.set_rate(((self.rate + delta) * 100.0).round() / 100.0);
+            }
             KeyCode::F1 if !repeat => self.debug = !self.debug,
             KeyCode::Comma => self.nudge_offset(-1.0),
             KeyCode::Period => self.nudge_offset(1.0),
@@ -253,9 +255,7 @@ impl App {
         self.ctrl = false;
         self.shift = false;
         self.hold_mouse = None;
-        if let Some(r) = self.before_fast_forward.take() {
-            self.set_rate(r);
-        }
+        self.end_fast_forward();
         let now = self.clock_ms();
         self.retry_hold.release_with(now, crate::settings::hold_delay());
         self.pause_hold.release_with(now, crate::settings::hold_delay());

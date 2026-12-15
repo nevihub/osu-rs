@@ -524,8 +524,6 @@ impl App {
     pub(super) fn set_rate(&mut self, rate: f64) {
         let old_tempo = offsets::tempo_offset_ms(self.rate, self.pitch_kept);
         let rate = rate.clamp(MIN_RATE, MAX_RATE);
-        // Rounds away the drift of repeated 0.05 additions.
-        let rate = (rate * 100.0).round() / 100.0;
         if self.audio.try_set_rate(rate).is_err() {
             self.notify("Audio busy, speed unchanged");
             return;
@@ -542,6 +540,16 @@ impl App {
         self.judge.set_rate(self.rate);
         self.stats.expect_jump = true;
         self.notify(format!("rate {:.2}x   pitch {}", self.rate, if self.pitch_kept { "kept" } else { "follows speed" }));
+    }
+
+    // lazer: ReplayPlayer.OnReleased restores the exact user playback rate saved on press.
+    // If the audio queue is full the next frame still needs that rate, even after focus loss.
+    pub(super) fn end_fast_forward(&mut self) -> bool {
+        let Some(rate) = self.before_fast_forward else { return true };
+        if self.rate != rate { self.set_rate(rate); }
+        if self.rate != rate { return false }
+        self.before_fast_forward = None;
+        true
     }
 
     /// Switches the music between keeping its pitch and changing it with the speed. The engine changes its speed
@@ -650,11 +658,7 @@ impl App {
         section.set_a(a);
         section.set_b(b);
         let target = section.target(a, self.lead_in);
-        if let Some(rate) = self.before_fast_forward {
-            self.set_rate(rate);
-            if self.rate != rate { return }
-            self.before_fast_forward = None;
-        }
+        if !self.end_fast_forward() { return }
         let holding = std::mem::take(&mut self.practice_entry.holding);
         if !self.audio_seek(self.offsets.audio_time(target, self.rate), false) {
             self.practice_entry.holding = holding;
