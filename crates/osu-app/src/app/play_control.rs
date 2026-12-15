@@ -133,15 +133,60 @@ impl App {
         });
     }
 
+    /// lazer: DrawableOsuRuleset.load adds the analysis overlay for a ReplayPlayer.
+    /// A new recording, a rebuilt map and F6 each replace the source without a window attach.
+    pub(super) fn bind_replay_source(&mut self) {
+        self.replay_passes.clear();
+        self.pf.stable_tools = None;
+        self.pf.stable_timeline_gen = 0;
+        if let Some(hud) = &mut self.lazer_hud {
+            hud.set_play_source(self.args.extras, self.replay.as_ref());
+            if hud.replay_timeline_gen() != 0 {
+                hud.set_replay_timeline(0, None);
+            }
+        }
+        let frames = self.replay.as_ref().map(|r| r.analysis_frames().to_vec());
+        if let Some(field) = &mut self.lazer_field {
+            field.begin_play();
+            if let Some(frames) = frames { field.set_replay_frames(frames); }
+        } else if let Some(frames) = frames {
+            self.pf.set_stable_replay(frames);
+        }
+    }
+
+    /// Generation zero means there are no marks on screen. An unfinished analysis is polled
+    /// until it lands. The graph and ticks are only built once per enabled generation.
+    pub(super) fn sync_replay_timeline(&mut self, enabled: bool) {
+        let generation = if enabled { self.replay_stats.generation() } else { 0 };
+        let shown = self.lazer_hud.as_ref().map_or(self.pf.stable_timeline_gen, |h| h.replay_timeline_gen());
+        if shown == generation { return }
+        let data = if generation == 0 {
+            None
+        } else {
+            let Some(a) = self.replay_stats.analysis() else { return };
+            Some(crate::lazer_hud::replay_timeline_data(&a, self.replay_stats.graph()))
+        };
+        match self.lazer_hud.as_mut() {
+            Some(hud) => hud.set_replay_timeline(generation, data),
+            None => self.pf.set_stable_timeline(generation, data),
+        }
+    }
+
     /// Watch the recording already in memory. Rewatching an Auto or file replay just
     /// rewinds its existing stepper. Playback must never save a second score.
     pub(super) fn watch_result(&mut self) {
-        if self.replay.is_none() {
+        let recording = if self.replay.is_none() {
             let Some(frames) = self.judge.recorded_frames().filter(|frames| !frames.is_empty()) else {
                 return self.notify("No replay was recorded for this attempt");
             };
+            Some(Replay::from_frames_with_source(&self.pf.map, &frames, Some(osu_judge::InputSource::Replay)))
+        } else {
+            None
+        };
+        // Keep the result and its recording intact until the audio engine accepts the rewind.
+        let Some(start) = self.seek_restart(false) else { return };
+        if let Some(replay) = recording {
             let map = &self.pf.map;
-            self.replay = Some(Replay::from_frames_with_source(map, &frames, Some(osu_judge::InputSource::Replay)));
             let mut play = practice::fresh_play(
                 Arc::clone(map),
                 self.plan.clone(),
@@ -153,24 +198,29 @@ impl App {
             );
             play.set_replaying(true);
             self.judge = Box::new(play);
-            if let Some(hud) = &mut self.lazer_hud {
-                hud.set_play_source(self.args.extras, self.replay.as_ref());
-            }
             // This rewatch's one analysis, from the frames and map just put in the player.
-            let replay = self.replay.as_ref().expect("the replay just made");
-            self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(replay, &self.pf.map, &self.mods, &self.args.extras, Arc::clone(&self.osu_bytes));
+            self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(&replay, map, &self.mods, &self.args.extras, Arc::clone(&self.osu_bytes));
+            self.replay = Some(replay);
+            self.bind_replay_source();
         }
         self.scorable_base = false;
-        self.restart(false);
+        self.finish_restart(start);
         self.close_menu();
     }
 
     pub(super) fn restart(&mut self, quick_restart: bool) {
+        if let Some(start) = self.seek_restart(quick_restart) {
+            self.finish_restart(start);
+        }
+    }
+
+    fn seek_restart(&mut self, quick_restart: bool) -> Option<f64> {
         self.drain_input();
         let start = crate::play_keys::restart_start_time(self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt)), self.lead_in, quick_restart); // lazer: Player.Restart(quickRestart) -> PlayerLoader.QuickRestart -> the new player auto-skips its intro
-        if !self.audio_seek(self.offsets.audio_time(start, self.rate), true) {
-            return;
-        }
+        self.audio_seek(self.offsets.audio_time(start, self.rate), true).then_some(start)
+    }
+
+    fn finish_restart(&mut self, start: f64) {
         stop_overlay_loops(&self.audio, self.lazer_play.as_mut());
         // No virtual-cursor reset here: an in-place restart (Quick Retry, restart-on-fail) is the same play
         // segment with the same drawn cursor, and the hidden OS cursor may sit far from it, so the next key
@@ -296,7 +346,7 @@ impl App {
     }
 
     /// A replay (not the auto player) drives this play: lazer's `ReplayPlayer`.
-    pub(super) fn watching_replay(&self) -> bool {
+    pub(crate) fn watching_replay(&self) -> bool {
         self.replay.is_some() && !self.args.auto
     }
 
@@ -588,34 +638,49 @@ impl App {
     /// analysis or no mistake in it: nothing happens.
     pub(super) fn practice_this_mistake(&mut self) {
         let t = self.map_time();
-        let Some((a, b)) = self.replay_stats.practice_section_at(t) else { return };
-        self.section = SectionLoop::from_points(a, b);
-        if let Some(r) = self.before_fast_forward.take() {
-            self.set_rate(r);
+        let Some((a, mut b)) = self.replay_stats.practice_section_at(t) else { return };
+        // The suggested range clamps to the last object. Our loop is [a, b), so include
+        // a circle on that final timestamp and let the judge wait for its hit window.
+        if self.pf.map.objects.last().is_some_and(|o| o.start_time == b) { b += 1.0; }
+        let section = SectionLoop::from_points(a, b);
+        let target = section.target(a, self.lead_in);
+        if let Some(rate) = self.before_fast_forward {
+            self.set_rate(rate);
+            if self.rate != rate { return }
+            self.before_fast_forward = None;
         }
+        let holding = std::mem::take(&mut self.practice_entry.holding);
+        if !self.audio_seek(self.offsets.audio_time(target, self.rate), false) {
+            self.practice_entry.holding = holding;
+            return;
+        }
+        self.judge.set_paused(true);
+        self.play_sounds();
+        self.drain_input();
+        self.section = section;
         self.replay = None;
+        self.args.auto = false;
+        self.args.replay = None;
         self.replay_stats.clear();
         self.replay_menus = None;
         self.replay_message = None;
-        self.judge.set_paused(true);
-        self.play_sounds();
-        let target = self.section.target(a, self.lead_in);
-        self.practice_entry.holding = false;
-        self.drain_input();
+        self.last_pause_at = None;
+        // The replay wrote its own key states and cursor. A held replay key must not mask the first live tap.
+        self.input = InputFrame::default();
+        self.seed_live_cursor();
+        self.key_overlay.reset(&self.input);
         let play = practice::fresh_play(Arc::clone(&self.pf.map), self.plan.clone(), target, self.rate, (self.args.enforce_fail(), self.args.extras.fail_conditions()), Some((a, b)), Some(held_buttons(&self.input)));
         self.judge = Box::new(play);
         self.feeder.reset();
         self.feeder.hold_through(&self.input);
-        self.audio_seek(self.offsets.audio_time(target, self.rate), false);
         self.judge.set_paused(self.paused);
         self.scorable = false;
         self.scorable_base = false;
         self.trail.clear();
         self.result_shown = false;
         self.result = None;
-        if let Some(hud) = &mut self.lazer_hud {
-            hud.set_play_source(self.args.extras, None);
-        }
+        self.bind_replay_source();
+        self.stats.expect_jump = true;
         self.notify(format!("practising {:.1} s to {:.1} s", a / 1000.0, b / 1000.0));
     }
 
@@ -671,6 +736,7 @@ impl App {
         // A rebuilt map (and, for autoplay, its regenerated replay) gets its own one analysis.
         if let Some(r) = self.replay.as_ref() {
             self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(r, &self.pf.map, &self.mods, &self.args.extras, Arc::clone(&self.osu_bytes));
+            self.bind_replay_source();
         }
         self.configure_cursor(&crate::settings::current());
         self.result_shown = false;

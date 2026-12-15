@@ -1938,13 +1938,8 @@ fn waited_analysis(app: &mut App) -> Arc<crate::replay_analysis::ReplayAnalysis>
     }
 }
 
-/// Rewatching the finished attempt gets its one analysis from the recorded frames and the
-/// map in the player: the unpressed circle at 10000 is its only mistake, so F9 lands a
-/// second before it. (The public-API half — the same events as the `.osr` path for the
-/// same frames — is `tests/it/replay_player_analysis.rs`.)
-#[test]
-fn watch_result_replays_the_attempt_with_its_analysis_and_mistake_keys() {
-    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+fn record_missed_circle() -> (App, Box<dyn std::any::Any>) {
+    let (mut app, dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.practice_entry.holding = false;
     let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..Default::default() };
     for ms in (9000..=10500).step_by(10) {
@@ -1952,8 +1947,118 @@ fn watch_result_replays_the_attempt_with_its_analysis_and_mistake_keys() {
     }
     assert_eq!(app.judge.snapshot().unwrap().miss, 1, "nothing was pressed");
     app.screen = PlayPhase::Results;
+    (app, dev)
+}
+
+fn watch_missed_circle() -> (App, Box<dyn std::any::Any>) {
+    let (mut app, dev) = record_missed_circle();
     app.watch_result();
     assert!(app.watching_replay() && app.screen == PlayPhase::Play);
+    (app, dev)
+}
+
+#[test]
+fn f6_starts_live_input_without_the_replays_buttons_or_pause_cooldown() {
+    let (mut app, _dev) = watch_missed_circle();
+    waited_analysis(&mut app);
+    app.input = InputFrame { cursor: [1.0, 1.0], z: true, mouse_seen: true, ..Default::default() };
+    app.key_overlay.count = [12; 4];
+    app.last_pause_at = Some(12_000.0);
+    app.key(KeyCode::F6, true, false);
+    assert!(app.replay.is_none() && !app.input.z);
+    assert_eq!(app.input.cursor, crate::cursor::CENTRE);
+    assert_eq!(app.last_pause_at, None);
+    assert_eq!(app.key_overlay.count, [0; 4]);
+    let (start, end) = app.section.range().unwrap();
+    assert!(start <= 10_000.0 && 10_000.0 < end, "the last miss must be inside the half-open loop");
+    for ms in (8500..10_000).step_by(10) {
+        app.feeder.frame(app.judge.as_mut(), &app.input, f64::from(ms));
+    }
+    app.feed_events(&[TimedInput { time_ms: 10_000.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 }]);
+    assert_eq!(app.judge.snapshot().unwrap().great, 1, "the first tap of the same key must count, got {:?}, input {:?}, paused {}", app.judge.result(0), app.input, app.paused);
+    assert_eq!(app.judge.section_stats().judged, 1);
+}
+
+#[test]
+fn stable_replay_reattaches_after_an_ar_change_and_leaves_no_marks_in_practice() {
+    let (mut app, _dev) = watch_missed_circle();
+    let mut previous = 0;
+    for rebuild in [false, true] {
+        if rebuild { app.key(KeyCode::ArrowUp, true, false); }
+        waited_analysis(&mut app);
+        let generation = app.replay_stats.generation();
+        assert_ne!(generation, previous);
+        previous = generation;
+        assert_eq!(app.pf.stable_tools.as_ref().unwrap().cursor_alpha(true), 0.0);
+        for enabled in [true, false, true] {
+            app.sync_replay_timeline(enabled);
+            assert_eq!(app.pf.stable_timeline_gen, if enabled { generation } else { 0 });
+        }
+    }
+    app.key(KeyCode::F6, true, false);
+    assert!(app.pf.stable_tools.is_none() && app.pf.stable_timeline_gen == 0);
+    assert!(app.replay_stats.analysis().is_none());
+}
+
+#[test]
+fn replay_marks_clear_from_the_lazer_hud_on_f6() {
+    let (mut app, _dev) = watch_missed_circle();
+    let assets = crate::skin::asset_dir().unwrap();
+    let mut hud = crate::lazer_hud::LazerHud::from_parts(crate::lazer_hud::Parts::read(&assets).unwrap());
+    hud.begin_play(osu_lazer::hud::HudSkin::Argon);
+    app.lazer_hud = Some(hud);
+    app.lazer_field = Some(crate::lazer_field::LazerField::from_parts(crate::lazer_field::Parts::read(&assets).unwrap()));
+    app.bind_replay_source();
+    waited_analysis(&mut app);
+    app.sync_replay_timeline(true);
+    assert_eq!(app.lazer_hud.as_ref().unwrap().replay_timeline_applied_on(), Some(true));
+    app.key(KeyCode::F6, true, false);
+    assert!(app.replay.is_none());
+    assert_eq!(app.lazer_hud.as_ref().unwrap().replay_timeline_applied_on(), Some(false));
+    assert_eq!(app.lazer_hud.as_ref().unwrap().replay_timeline_gen(), 0);
+}
+
+fn fill_audio_queue(app: &App) {
+    for ms in 0..4096 {
+        if app.audio.try_seek(f64::from(ms)).is_err() { break }
+    }
+    assert!(app.audio.try_seek(0.0).is_err());
+}
+
+#[test]
+fn watch_result_keeps_the_finished_attempt_on_a_rejected_seek() {
+    let (mut app, _dev) = record_missed_circle();
+    let frames = app.judge.recorded_frames().unwrap().len();
+    fill_audio_queue(&app);
+    app.watch_result();
+    assert!(app.screen == PlayPhase::Results && app.replay.is_none());
+    assert!(app.scorable_base);
+    assert_eq!(app.judge.snapshot().unwrap().miss, 1);
+    assert_eq!(app.judge.recorded_frames().unwrap().len(), frames);
+    assert_eq!(app.replay_stats.generation(), 0);
+}
+
+#[test]
+fn f6_keeps_the_replay_on_a_rejected_seek() {
+    let (mut app, _dev) = watch_missed_circle();
+    waited_analysis(&mut app);
+    let generation = app.replay_stats.generation();
+    app.practice_entry.holding = true;
+    fill_audio_queue(&app);
+    app.key(KeyCode::F6, true, false);
+    assert!(app.watching_replay() && app.practice_entry.holding);
+    assert_eq!(app.section.range(), None);
+    assert_eq!(app.replay_stats.generation(), generation);
+    assert!(app.replay_stats.analysis().is_some());
+}
+
+/// Rewatching the finished attempt gets its one analysis from the recorded frames and the
+/// map in the player: the unpressed circle at 10000 is its only mistake, so F9 lands a
+/// second before it. (The public-API half — the same events as the `.osr` path for the
+/// same frames — is `tests/it/replay_player_analysis.rs`.)
+#[test]
+fn watch_result_replays_the_attempt_with_its_analysis_and_mistake_keys() {
+    let (mut app, _dev) = watch_missed_circle();
     let a = waited_analysis(&mut app);
     assert_eq!(app.replay_stats.analyses(), 1, "one rewatched attempt, one analysis");
     assert_eq!(a.events().iter().map(|e| (e.time, e.kind)).collect::<Vec<_>>(), [(10000.0, crate::replay_analysis::EventKind::Miss)], "the missed circle is the analysis's only event");

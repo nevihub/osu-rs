@@ -217,31 +217,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
     }
     let clock = audio.clock();
     let now = Instant::now();
-    // Raw input: stamps each press when Windows reports it (replays take no input). The thread runs for every
-    // live play unless `--no-raw-input` was given or starting it failed, whatever the high-precision setting
-    // says — it also stamps the keyboard hit buttons (whose route therefore never changes), while the setting
-    // only gates the mouse's ownership (`SensState`), so it can toggle live in both directions. The thread of
-    // an earlier play is used again; it was pointed at no window and its queue holds nothing that matters.
-    let raw = if args.no_raw_input || replay.is_some() {
-        None
-    } else if let Some(mut r) = kit.raw.take() {
-        while r.pop().is_some() {}
-        crate::say!("input: raw input thread (kept from the earlier play)");
-        Some(r)
-    } else {
-        match RawInput::start(move || {
-            let _ = proxy.send_event(());
-        }) {
-            Ok(r) => {
-                crate::say!("input: raw input thread (stamps Z, X, mouse buttons and the cursor when Windows reports them)");
-                Some(r)
-            }
-            Err(e) => {
-                crate::say!("input: raw input unavailable ({e}); events are stamped when the window handles them");
-                None
-            }
-        }
-    };
+    let raw = if replay.is_some() { None } else { live_input(&args, kit, &proxy) };
     let prewarm = Some(start_prewarm(&pf, &args));
     crate::say!("startup: play prepared in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
     crate::diag::load_stage("prepare_ms", started.elapsed().as_secs_f64() * 1000.0);
@@ -385,4 +361,47 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         events: Vec::with_capacity(DRAIN_BATCH),
     };
     Ok(Box::new(app))
+}
+
+/// Raw keyboard timestamps stay active independently of the high-precision mouse setting.
+/// Reuse the previous play's detached thread, discarding any reports left in its queue.
+fn live_input(args: &Args, kit: &mut Kit, proxy: &EventLoopProxy<()>) -> Option<RawInput> {
+    if args.no_raw_input {
+        None
+    } else if let Some(mut r) = kit.raw.take() {
+        while r.pop().is_some() {}
+        crate::say!("input: raw input thread (kept from the earlier play)");
+        Some(r)
+    } else {
+        let proxy = proxy.clone();
+        match RawInput::start(move || {
+            let _ = proxy.send_event(());
+        }) {
+            Ok(r) => {
+                crate::say!("input: raw input thread (stamps Z, X, mouse buttons and the cursor when Windows reports them)");
+                Some(r)
+            }
+            Err(e) => {
+                crate::say!("input: raw input unavailable ({e}); events are stamped when the window handles them");
+                None
+            }
+        }
+    }
+}
+
+impl App {
+    /// F6 can turn a file replay into a live play without running new_play again.
+    pub(crate) fn resume_live_input(&mut self, kit: &mut Kit, proxy: &EventLoopProxy<()>) {
+        if self.raw.is_none() && !self.args.no_raw_input {
+            self.raw = live_input(&self.args, kit, proxy);
+            if let Some(raw) = &self.raw {
+                self.qpc = *raw.base();
+                self.raw_dropped_base = raw.dropped();
+                if let Some(id) = self.window.as_deref().and_then(rawinput::window_id) { raw.set_window(id); }
+            }
+            self.sens.raw_thread_active = self.raw.is_some();
+            self.sens.os.relative_motion = cfg!(not(windows));
+        }
+        self.sync_raw_mode();
+    }
 }

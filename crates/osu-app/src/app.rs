@@ -1001,6 +1001,7 @@ impl App {
             self.stats.pending_stamp = None;
             return;
         }
+        self.sync_replay_timeline(crate::settings::replay_timeline_marks());
         let Some(host) = self.renderer.as_mut() else { return };
         let (w, h) = host.size();
         let ms = self.stats.ema_frame_ms;
@@ -1047,21 +1048,6 @@ impl App {
             f.set_cursor_visible(!self.resume_wait);
             f.set_fail_progress(self.fail_started.filter(|_| self.screen == PlayPhase::Fail).map(|s| s.elapsed().as_secs_f64() * 1000.0), t);
             self.stats.d.field_us(started.elapsed().as_micros() as u64);
-        }
-        // osu-rs practice tool: the watched replay's timeline marks, from the holder's one
-        // analysis the first frame it is ready, and again the frame the setting toggles or the
-        // holder is replaced (a rebuilt map mid-replay) (the HUD takes them or loses them at
-        // once; nothing is rebuilt per frame).
-        // Under the stable look the marks go to the painter's host instead (`stable_timeline_frame`).
-        let marks_on = crate::settings::replay_timeline_marks();
-        if self.lazer_hud.as_ref().map_or_else(|| self.pf.stable_timeline_gen != self.replay_stats.generation(), |h| !h.replay_timeline_set() || h.replay_timeline_applied_on() != Some(marks_on) || h.replay_timeline_gen() != self.replay_stats.generation())
-            && let Some(a) = self.replay_stats.analysis()
-        {
-            let data = crate::lazer_hud::replay_timeline_data(&a, self.replay_stats.graph());
-            match self.lazer_hud.as_mut() {
-                Some(hud) => hud.set_replay_timeline(self.replay_stats.generation(), data),
-                None => self.pf.set_stable_timeline(self.replay_stats.generation(), data),
-            }
         }
         if let Some(h) = self.lazer_hud.as_mut() {
             // lazer: Player.updateGameplayState (`LocalUserPlayingState.Playing`) and HoldForHUD (Control)
@@ -1599,6 +1585,7 @@ impl App {
             r.prewarm_new_ui_images(|r| {
                 self.attach_lazer_hud(kit, r, opened_for_play.as_ref());
                 self.attach_lazer_field(kit, r, opened_for_play.as_ref());
+                self.bind_replay_source();
             });
             crate::legacy::widen(r, &mut self.legacy, crate::legacy::LoadScope { field: self.lazer_field.is_none(), hud: self.lazer_hud.is_none() }, opened_for_play.as_ref());
             // The play's three readers are done: let the decoded pictures go before the rest of the
@@ -1699,7 +1686,6 @@ impl App {
             hud.clear_file_skin();
         }
         hud.begin_play(skin);
-        hud.set_play_source(self.args.extras, self.replay.as_ref());
         hud.set_map_bytes(Arc::clone(&self.osu_bytes));
         // osu-rs practice tool: the watched replay's timeline marks are handed over below, once
         // the holder's one analysis lands (never analysed here, never per frame).
@@ -1728,10 +1714,6 @@ impl App {
     fn attach_lazer_field(&mut self, kit: &mut Kit, r: &mut osu_render::Renderer, opened: Option<&crate::legacy::OpenedSkin>) {
         self.lazer_field = None;
         if !crate::lazer_field::choose(crate::settings::presentation(), self.legacy.is_some(), self.args.skin.as_deref()) {
-            // The stable look: the painter's host takes the replay's analysis frames instead.
-            if let Some(r) = self.replay.as_ref() {
-                self.pf.set_stable_replay(r.analysis_frames().to_vec());
-            }
             return;
         }
         kit.load_lazer_field();
@@ -1751,11 +1733,6 @@ impl App {
         field.set_classic_combo_colours(self.map_skin.as_deref().and_then(|m| m.classic_combo_colours()));
         field.set_sample_lengths(self.sounds.as_ref().map(|s| Arc::new(s.sample_lengths(&self.audio, &self.pf.map))));
         field.set_mods(self.pf.map.mods.hidden, self.args.extras);
-        field.begin_play();
-        // lazer: DrawableOsuRuleset.load adds the replay analysis overlay when the play is a ReplayPlayer
-        if let Some(r) = self.replay.as_ref() {
-            field.set_replay_frames(r.analysis_frames().to_vec());
-        }
         r.prewarm_ui_images(field.prewarm_images());
         kit.field_uploaded = field.prewarm_images().len();
         self.lazer_field = Some(field);

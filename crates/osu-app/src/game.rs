@@ -1992,7 +1992,9 @@ impl ApplicationHandler for Game<'_, '_> {
         let redraw = matches!(event, WindowEvent::RedrawRequested);
         let t0 = Instant::now();
         if let Some(p) = self.play.as_mut() {
+            let watching = p.watching_replay();
             p.window_event(event);
+            if watching && !p.watching_replay() { p.resume_live_input(&mut self.kit, &self.proxy); }
         } else if let Some(m) = self.menu.as_mut() {
             if redraw {
                 m.prewarm_loader_atlas(&mut self.kit);
