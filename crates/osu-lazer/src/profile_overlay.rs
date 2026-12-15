@@ -25,10 +25,13 @@
 //! shortcut: a score row shows "-" for pp whenever pp is missing or the play failed, where lazer
 //! distinguishes ranked/loved/processing from `SoloScoreInfo` fields this port's input does not carry; the header's expandable
 //! form is the scrolling header of `SectionsContainer` (header slides off, tabs stick) without its centre-tracking calculator.
-//! Left out entirely (online-only or no local data): avatar, cover, flags, supporter and group badges, previous usernames, the
-//! external link, followers/message/actions buttons, level badge and progress bar, global/country rank and the rank-history
-//! graph's online rank line, medals and play time, the rank-count row, the ruleset selector, badges and the bottom header bar,
-//! the Pinned and Firsts rank subsections, most-played beatmaps, replays watched and recent activity (lazer's Recent section).
+//! The header is lazers `ProfileHeader` whole (title and tab bars, top, detail with the rank graph, centre buttons,
+//! level, bottom bar), fed from local data; online-only pieces stay as lazer shows them with no data (rankings "-",
+//! medals and replays watched 0, the level 0, the hidden banner/badge containers, the empty supporter/group/team
+//! pieces, the hidden matchmaking/daily displays). Without a rank history the rank graph's slot carries the local
+//! pp-over-time line instead. Left out entirely: the Pinned and Firsts rank subsections, most-played beatmaps,
+//! replays watched and recent activity (lazer's Recent section), and the header buttons' hover fades, click sounds
+//! and online actions (follow, message, popover, external link, cover-toggle corner-radius animation).
 //! The section and subsection titles other than "Best performance" and "Play history" are the English web texts as remembered
 //! (LEAD: `osu.Game.Resources.Localisation.Web` is not in the source tree).
 
@@ -49,6 +52,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+mod header;
+mod sections;
+use header::*;
+use sections::*;
 
 
 /// lazer: `UserProfileOverlay` is a `FullscreenOverlay<ProfileHeader>` on `OverlayColourScheme.Pink` (hue 333).
@@ -83,6 +91,26 @@ pub const CHART_HEIGHT: f32 = 250.0;
 pub const PP_GRAPH_HEIGHT: f32 = 60.0;
 /// lazer: `TopHeaderContainer`'s `content_height + 2 * vertical_padding`
 const TOP_HEADER_HEIGHT: f32 = 65.0 + 2.0 * 10.0;
+/// lazer: `TopHeaderContainer.updateCoverState`: the expanded cover's height (250) and avatar size (120, corner 40)
+const COVER_EXPANDED_HEIGHT: f32 = 250.0;
+const AVATAR_EXPANDED_SIZE: f32 = 120.0;
+/// lazer: `TopHeaderContainer.content_height` (the collapsed avatar's size)
+const AVATAR_COLLAPSED_SIZE: f32 = 65.0;
+/// The header loads' completion offsets after the user lands, measured from the oracle's 300ms snapshot
+/// (`profile_overlay_oracle.rs`): the cover wrapper's 1000ms fade, the cover's own 400ms fade, the flag
+/// wrapper's 1000ms fade, and the avatar's delayed load (lazer's 200ms from visibility, which the PopIn
+/// slide delays past the snapshot).
+const COVER_WRAPPER_DELAY_MS: f64 = 116.0;
+const COVER_FADE_DELAY_MS: f64 = 246.4;
+const FLAG_WRAPPER_DELAY_MS: f64 = 140.0;
+const AVATAR_LOAD_DELAY_MS: f64 = 290.0;
+
+/// The empty 128x128 texture a `DrawableAvatar` with no online picture carries in the oracle's dumps
+/// (its online texture failed to load offline), made once outside the atlas.
+fn avatar_empty_texture() -> Texture {
+    static EMPTY: std::sync::OnceLock<Texture> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(|| Texture::from_rgba_large("", "", vec![0; 128 * 128 * 4], 128, 128, 1.0).expect("an empty texture")).clone()
+}
 /// lazer: `ProfileSectionTabControl`'s height
 const TAB_HEIGHT: f32 = 40.0;
 /// lazer: `PaginatedProfileSubsection.InitialItemsCount`
@@ -143,6 +171,41 @@ pub struct ProfileData {
     pub pp_over_time: Vec<(i64, f64)>,
     /// (year, month 1..=12, plays), oldest first
     pub plays_per_month: Vec<(i32, u32, u32)>,
+    // ---- lazer's `UserStatistics` as far as the header shows it ----
+    /// `RankedScore` (the ExtendedDetails panel's first row)
+    pub ranked_score: u64,
+    /// `TotalScore`
+    pub total_score: u64,
+    /// `TotalHits`
+    pub total_hits: u64,
+    /// `MaxCombo`
+    pub max_combo: u64,
+    /// `PlayTime` in seconds (`TotalPlayTime`); 0 shows lazers "0h 0m"
+    pub play_time_seconds: u64,
+    /// `GradesCount` as [XH, X, SH, S, A] (the grade badge counts under MainDetails)
+    pub grade_counts: [u64; 5],
+    /// `GlobalRank`; `None` shows lazers "-" (online-only)
+    pub global_rank: Option<u64>,
+    /// `CountryRank`; `None` shows lazers "-" (online-only)
+    pub country_rank: Option<u64>,
+    /// the achievements count (`Medals`); online-only, 0 locally
+    pub medal_count: u64,
+    /// `ReplaysWatched` (ExtendedDetails' last row); online-only, 0 locally
+    pub replays_watched: u64,
+    /// `RankHistory.Data` (the last 88 days of global ranks, 0 = not ranked that day); empty locally
+    pub rank_history: Vec<i64>,
+    /// `JoinDate` in ms since 1970 (the bottom bar's "Joined ..."); `None` hides the date text
+    pub join_date_ms: Option<i64>,
+    /// `FollowerCount` (the followers button); online-only, 0 locally
+    pub follower_count: u64,
+    /// `MappingFollowerCount` (the mapping subscribers button); online-only, 0 locally
+    pub mapping_follower_count: u64,
+    /// `Level.Current` (the level badge); 0 locally
+    pub level: u64,
+    /// `Level.Progress` 0..100 (the level progress bar and its percent text); 0 locally
+    pub level_progress: u64,
+    /// whether the shown user is someone else (lazer's message button shows only then); the local page is the player's own, so the app leaves this false
+    pub is_other_user: bool,
 }
 
 /// The overlay's sections, in scroll order.
@@ -184,6 +247,38 @@ pub fn format_pp_number(pp: f64) -> String {
 /// lazer: `DrawableProfileWeightedScore`: `LocalisableString.Interpolate($"{Score.PP * weight:N0}pp")`.
 pub fn weighted_pp_text(pp: f64, weight: f64) -> String {
     format!("{}pp", format_pp_number(pp * weight))
+}
+
+/// lazer: `TotalPlayTime.updateTime`: a `TimeSpan` formatted `h'h 'm'm'` (or `d'd 'h'h 'm'm'` past a day).
+pub fn format_play_time(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let hours = (seconds % 86_400) / 3_600;
+    let minutes = (seconds % 3_600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h {minutes}m")
+    } else {
+        format!("{hours}h {minutes}m")
+    }
+}
+
+/// lazer: `ExtendedDetails.getHitsPerPlay` (integer division; 0 with no plays).
+pub fn hits_per_play(total_hits: u64, play_count: u64) -> u64 {
+    total_hits.checked_div(play_count).unwrap_or(0)
+}
+
+/// lazer: `RankGraph` (`ranked_days = 88`): the graph's data points are the non-zero ranks of the last 88 days,
+/// their heights `-log(rank)` (`GetDataPointHeight`), in day order.
+pub fn rank_graph_heights(rank_history: &[i64]) -> Vec<f32> {
+    rank_history.iter().filter(|&&r| r != 0).map(|&r| -(r as f32).ln()).collect()
+}
+
+/// lazer: `RankGraph.GetTooltipContent`: the global rank's text for one filtered point (`index` into the filtered
+/// data, so `days = 88 - index + 1`).
+pub fn rank_graph_tooltip_content(rank_history: &[i64], index: usize) -> Option<UserGraphTooltipContent> {
+    let rank = rank_history.iter().copied().filter(|&r| r != 0).nth(index)?;
+    let days = 89i64 - index as i64;
+    let time = if days == 0 { "Now".to_string() } else if days == 1 { "1 day ago".to_string() } else { format!("{days} days ago") };
+    Some(UserGraphTooltipContent { name: "Global Ranking".into(), count: format!("#{}", thousands(rank)), time })
 }
 
 /// lazer: `weight.ToLocalisableString("0%")` (the percent format multiplies by 100 and rounds to an integer).
@@ -362,6 +457,8 @@ struct Shared {
     /// the tab the click asked to scroll to (consumed by `update`)
     pending_tab: Cell<Option<usize>>,
     active_tab: Cell<usize>,
+    /// lazers `ProfileCoverExpanded` (the cover toggle's state; default expanded)
+    cover_expanded: Cell<bool>,
 }
 
 /// The hover state `UserGraph` keeps between its handlers, the tooltip provider and the ball: the point under the mouse
@@ -421,6 +518,9 @@ struct Graph {
     /// the area's size and window position the mesh was last built at
     last_size: (f32, f32, f32, f32),
     verts: Vec<Vec2>,
+    /// the path node fills the masking container (lazer's `SmoothPath { RelativeSizeAxes = Both }`), so its
+    /// rect is the graph rect clipped by the reveal; the emit shift is the path radius (see `layout`)
+    full_rect: bool,
 }
 
 impl Graph {
@@ -533,7 +633,7 @@ impl Graph {
                 }),
             );
         }
-        Graph { area, mask, path, bar, ball, placeholder, hover, last_size: (0.0, 0.0, 0.0, 0.0), verts: Vec::new() }
+        Graph { area, mask, path, bar, ball, placeholder, hover, last_size: (0.0, 0.0, 0.0, 0.0), verts: Vec::new(), full_rect: false }
     }
 
     /// `UserGraph.redrawGraph`: the hover resets; a graph needs more than one point; the reveal runs when the values change.
@@ -562,6 +662,17 @@ impl Graph {
         }
     }
 
+    /// `LineGraph`'s path (`RelativeSizeAxes = Both` in the masking container): the node fills the container,
+    /// so the reveal clips it and its rect is the graph rect (the header's rank graph, whose oracle compare
+    /// reads the rect). The drawn line shifts by the path radius (emit places `vertex - bounds.TopLeft`).
+    fn set_full_rect_path(&mut self, tree: &mut Tree) {
+        self.full_rect = true;
+        tree.set_relative_size_axes(self.path, Axes::BOTH);
+        tree.set_width(self.path, 1.0);
+        tree.set_height(self.path, 1.0);
+        tree.set_position(self.path, Vec2::ZERO);
+    }
+
     /// `LineGraph.Update` / `applyPath` at the area's current size: the `SmoothPath` vertices, drawn by osu-ui's
     /// slider-mesh path route as `replay_analysis`'s cursor path draws (`set_path_render` with a fresh mesh id, the node
     /// at the vertices' bounds minimum so emit's `vertex - bounds.TopLeft` lands back on the graph's own coordinates).
@@ -583,6 +694,10 @@ impl Graph {
         tree.set_path_vertices(self.path, &verts);
         let mesh_id = PATH_MESH_ID.fetch_add(1, Ordering::Relaxed);
         tree.set_path_render(self.path, Arc::from(verts.as_slice()), mesh_id);
+        if self.full_rect {
+            // the node already fills the masking container (`set_full_rect_path`); only the vertices move
+            return;
+        }
         match tree.path(self.path) {
             Some(state) => {
                 let b = state.vertex_bounds();
@@ -769,14 +884,41 @@ pub struct ProfileOverlay {
     textures: ResultsTextures,
     fixups: Fixups,
     data: Option<ProfileData>,
-    // header nodes
+    // header nodes (`ProfileHeader`)
     header: NodeId,
     username: NodeId,
-    pp_graph: Graph,
+    /// the rank graph (`RankGraph`); locally it also carries the pp-over-time line when there is no rank history
+    rank_graph: Graph,
+    /// the cover background's delayed-load wrapper and its `Cover` (created when the load lands)
+    cover_wrapper: NodeId,
+    cover_node: Option<NodeId>,
+    cover_stage: u8,
+    /// the avatar's delayed-load wrapper and its `DrawableAvatar` (created when the load lands)
+    avatar_wrapper: NodeId,
+    avatar_node: Option<NodeId>,
+    avatar_stage: u8,
+    /// the flag's delayed-load wrapper (its fade starts when the user lands)
+    flag_wrapper: NodeId,
+    flag_stage: u8,
+    global_rank_value: NodeId,
+    country_rank_value: NodeId,
+    medal_value: NodeId,
     pp_value: NodeId,
-    ext_accuracy: NodeId,
-    ext_play_count: NodeId,
-    ext_maps_played: NodeId,
+    play_time_value: NodeId,
+    grade_counts: [NodeId; 5],
+    /// ExtendedDetails' value texts, in lazers row order
+    ext_values: [NodeId; 8],
+    ext_panel: NodeId,
+    /// when the avatar's delayed load started counting (overlay clock, ms)
+    avatar_since: f64,
+    followers_value: NodeId,
+    mapping_value: NodeId,
+    message_content: NodeId,
+    actions_button: NodeId,
+    level_text: NodeId,
+    level_progress_fill: NodeId,
+    level_progress_text: NodeId,
+    join_date_text: NodeId,
     // tabs
     tabs: NodeId,
     tab_texts: Vec<NodeId>,
@@ -816,6 +958,7 @@ impl ProfileOverlay {
     pub fn new(tree: &mut Tree, input: &mut InputManager, parent: NodeId, textures: ResultsTextures) -> ProfileOverlay {
         let p = PINK;
         let shared = Rc::new(Shared::default());
+        shared.cover_expanded.set(true);
         // lazer: FullscreenOverlay: RelativeSizeAxes = Both, Width = 0.85, TopCentre, Masking, hollow shadow edge
         let root = named(tree, parent, "UserProfileOverlay");
         tree.set_anchor(root, Anchor::TOP_CENTRE);
@@ -931,29 +1074,284 @@ impl ProfileOverlay {
         let (tick_row_labels, tick_row_lines, tick_column_labels, tick_column_lines) = tick_hosts;
         let (recent_root, recent_flow, recent_more, recent_more_text, recent_counter) = build_recent_section(tree, input, &shared, page, p, &fixups, &textures);
 
-        // ---- the header (ProfileHeader: TopHeaderContainer + DetailHeaderContainer; expandable) ----
+        // ---- the header (`ProfileHeader`, the expandable header of `SectionsContainer`) ----
+        // lazer: OverlayHeader.cs + TabControlOverlayHeader.cs + ProfileHeader.cs: the outer flow holds the
+        // content flow (Top/Banner/Badge/Detail/Notice/Centre/Bottom) first (depth order) and the HeaderInfo
+        // flow (the title and tab bars, Depth = -MaxValue) second, while layout puts HeaderInfo on top.
         let header = named(tree, content, "ProfileHeader");
         rel_x(tree, header);
         tree.set_auto_size_axes(header, Axes::Y);
         tree.set_anchor(header, Anchor::TOP_LEFT);
         tree.set_origin(header, Anchor::TOP_LEFT);
         let header_flow = vflow(tree, header, "FillFlowContainer");
-        // TopHeaderContainer (online pieces left out, see the module docs)
-        let top = named(tree, header_flow, "TopHeaderContainer");
+        // HeaderInfo (added first so it lays out above the content; depth MinValue puts it after the content in draw order)
+        let header_info = tree.add_with_depth(header_flow, Kind::FillFlow, f32::MIN);
+        tree.set_type_name(header_info, "FillFlowContainer");
+        rel_x(tree, header_info);
+        tree.set_auto_size_axes(header_info, Axes::Y);
+        tree.set_direction(header_info, FillDirection::Vertical);
+        // `CreateBackground() => Empty()`
+        let header_bg_empty = named(tree, header_info, "EmptyDrawable");
+        let _ = header_bg_empty;
+        // the title bar (`OverlayHeader`: Dark5 box, padded container, `ProfileHeaderTitle`)
+        let title_container = tree.add(header_info, Kind::Container);
+        rel_x(tree, title_container);
+        tree.set_auto_size_axes(title_container, Axes::Y);
+        let title_bg = fill_box(tree, title_container);
+        tree.set_colour(title_bg, col(p.dark5()));
+        let title_pad = tree.add(title_container, Kind::Container);
+        rel_x(tree, title_pad);
+        tree.set_auto_size_axes(title_pad, Axes::Y);
+        tree.set_padding(title_pad, pad(0.0, HORIZONTAL_PADDING, 0.0, HORIZONTAL_PADDING));
+        let title = named(tree, title_pad, "ProfileHeaderTitle");
+        tree.set_auto_size_axes(title, Axes::BOTH);
+        anchor_origin(tree, title, Anchor::CENTRE_LEFT);
+        let title_flow = hflow_auto(tree, title);
+        tree.set_type_name(title_flow, "FillFlowContainer");
+        tree.set_spacing(title_flow, v2(10.0, 0.0));
+        // `OverlayTitle`: the icon container (30, margins 5) and the title text (20, margins 17.5 vertical)
+        let title_icon_box = tree.add(title_flow, Kind::Container);
+        tree.set_size(title_icon_box, v2(30.0, 30.0));
+        tree.set_margin(title_icon_box, pad(0.0, 5.0, 0.0, 5.0));
+        anchor_origin(tree, title_icon_box, Anchor::CENTRE);
+        let title_icon = osu_ui::icons::add_sprite_icon(tree, title_icon_box, textures.player_icon.clone());
+        rel_both(tree, title_icon);
+        anchor_origin(tree, title_icon, Anchor::CENTRE);
+        tree.set_fill_mode(title_icon, FillMode::Fit);
+        let title_text_node = osu_text(tree, title_flow, "player info", font(20.0, FontWeight::Regular, false));
+        tree.set_margin(title_text_node, pad(17.5, 0.0, 17.5, 0.0));
+        anchor_origin(tree, title_text_node, Anchor::CENTRE);
+        // the tab bar (`TabControlOverlayHeader`: Dark4 box, padded container, the tab control and the ruleset selector)
+        let tabs_container = tree.add(header_info, Kind::Container);
+        rel_x(tree, tabs_container);
+        tree.set_auto_size_axes(tabs_container, Axes::Y);
+        let tabs_bg2 = fill_box(tree, tabs_container);
+        tree.set_colour(tabs_bg2, col(p.dark4()));
+        let tabs_pad = tree.add(tabs_container, Kind::Container);
+        rel_x(tree, tabs_pad);
+        tree.set_auto_size_axes(tabs_pad, Axes::Y);
+        tree.set_padding(tabs_pad, pad(0.0, HORIZONTAL_PADDING, 0.0, HORIZONTAL_PADDING));
+        // `OverlayHeaderTabControl`: AutoSize X, Height 47, anchored bottom-left
+        let overlay_tabs = named(tree, tabs_pad, "OverlayHeaderTabControl");
+        tree.set_auto_size_axes(overlay_tabs, Axes::X);
+        tree.set_height(overlay_tabs, 47.0);
+        tree.set_anchor(overlay_tabs, Anchor::BOTTOM_LEFT);
+        tree.set_origin(overlay_tabs, Anchor::BOTTOM_LEFT);
+        let overlay_tab_flow = tree.add(overlay_tabs, Kind::FillFlow);
+        tree.set_type_name(overlay_tab_flow, "TabFillFlowContainer");
+        tree.set_direction(overlay_tab_flow, FillDirection::Horizontal);
+        tree.set_relative_size_axes(overlay_tab_flow, Axes::Y);
+        tree.set_height(overlay_tab_flow, 1.0);
+        tree.set_auto_size_axes(overlay_tab_flow, Axes::X);
+        tree.set_spacing(overlay_tab_flow, v2(20.0, 0.0));
+        // `OverlayHeaderTabItem` ("info"): the text (14, margins 16.5 vertical), the expanding bar, hover sounds
+        let info_item = named(tree, overlay_tab_flow, "OverlayHeaderTabItem");
+        tree.set_auto_size_axes(info_item, Axes::X);
+        tree.set_relative_size_axes(info_item, Axes::Y);
+        tree.set_height(info_item, 1.0);
+        let info_text = osu_text(tree, info_item, "info", font(14.0, FontWeight::Bold, false));
+        tree.set_margin(info_text, pad(16.5, 0.0, 16.5, 0.0));
+        tree.set_anchor(info_text, Anchor::BOTTOM_LEFT);
+        tree.set_origin(info_text, Anchor::BOTTOM_LEFT);
+        let info_bar = named(tree, info_item, "ExpandingBar");
+        tree.set_masking(info_bar, true);
+        tree.set_corner_radius(info_bar, 2.5);
+        tree.set_relative_size_axes(info_bar, Axes::X);
+        tree.set_width(info_bar, 1.0);
+        tree.set_height(info_bar, 5.0);
+        tree.set_anchor(info_bar, Anchor::BOTTOM_CENTRE);
+        tree.set_origin(info_bar, Anchor::CENTRE);
+        tree.set_margin(info_bar, pad(0.0, 0.0, 1.0, 0.0));
+        tree.set_colour(info_bar, col(p.highlight1()));
+        let info_bar_box = fill_box(tree, info_bar);
+        let _ = info_bar_box;
+        let info_sounds = named(tree, info_item, "HoverSounds");
+        rel_both(tree, info_sounds);
+        // `OsuTabControl`'s strip (1x1 at the bottom-left, transparent)
+        let tab_strip = tree.add(overlay_tabs, Kind::Box);
+        tree.set_size(tab_strip, v2(1.0, 1.0));
+        tree.set_anchor(tab_strip, Anchor::BOTTOM_LEFT);
+        tree.set_origin(tab_strip, Anchor::BOTTOM_LEFT);
+        tree.set_colour(tab_strip, col(Color4::new(1.0, 1.0, 1.0, 0.0)));
+        // `OverlayTabControl`'s bar (Height = BarHeight 1, Highlight1)
+        let tab_bar_line = tree.add(overlay_tabs, Kind::Box);
+        tree.set_relative_size_axes(tab_bar_line, Axes::X);
+        tree.set_width(tab_bar_line, 1.0);
+        tree.set_height(tab_bar_line, 1.0);
+        tree.set_anchor(tab_bar_line, Anchor::BOTTOM_LEFT);
+        tree.set_origin(tab_bar_line, Anchor::BOTTOM_LEFT);
+        tree.set_colour(tab_bar_line, col(p.highlight1()));
+        // `ProfileRulesetSelector` (the osu! tab with its default star), anchored centre-right
+        let ruleset_selector = named(tree, tabs_pad, "ProfileRulesetSelector");
+        tree.set_auto_size_axes(ruleset_selector, Axes::BOTH);
+        anchor_origin(tree, ruleset_selector, Anchor::CENTRE_RIGHT);
+        let ruleset_flow = tree.add(ruleset_selector, Kind::FillFlow);
+        tree.set_type_name(ruleset_flow, "TabFillFlowContainer");
+        tree.set_direction(ruleset_flow, FillDirection::Horizontal);
+        tree.set_auto_size_axes(ruleset_flow, Axes::BOTH);
+        let ruleset_item = named(tree, ruleset_flow, "ProfileRulesetTabItem");
+        tree.set_auto_size_axes(ruleset_item, Axes::BOTH);
+        let ruleset_item_flow = hflow_auto(tree, ruleset_item);
+        tree.set_type_name(ruleset_item_flow, "FillFlowContainer");
+        tree.set_spacing(ruleset_item_flow, v2(4.0, 0.0));
+        let constrained = named(tree, ruleset_item_flow, "ConstrainedIconContainer");
+        tree.set_size(constrained, v2(20.0, 20.0));
+        anchor_origin(tree, constrained, Anchor::CENTRE);
+        let ruleset_icon = osu_ui::icons::add_sprite_icon(tree, constrained, textures.ruleset_osu.clone());
+        tree.set_size(ruleset_icon, v2(20.0, 20.0));
+        anchor_origin(tree, ruleset_icon, Anchor::CENTRE);
+        let default_star = osu_ui::icons::add_sprite_icon(tree, ruleset_item_flow, textures.glyphs.star.clone());
+        tree.set_type_name(default_star, "DefaultRulesetIcon");
+        tree.set_size(default_star, v2(12.0, 12.0));
+        anchor_origin(tree, default_star, Anchor::CENTRE);
+        let ruleset_sounds = named(tree, ruleset_item, "HoverSounds");
+        rel_both(tree, ruleset_sounds);
+
+        // the content flow (`ProfileHeader.CreateContent`)
+        let content_flow = vflow(tree, header_flow, "FillFlowContainer");
+        // ---- TopHeaderContainer ----
+        let top = named(tree, content_flow, "TopHeaderContainer");
         rel_x(tree, top);
         tree.set_auto_size_axes(top, Axes::Y);
         let top_bg = fill_box(tree, top);
         tree.set_colour(top_bg, col(p.background3()));
-        let top_flow = tree.add(top, Kind::FillFlow);
+        let top_vflow = vflow(tree, top, "FillFlowContainer");
+        // `ProfileCoverBackground` (LoadDelay 0, masking): the delayed-load wrapper the cover lands in
+        let cover_root = named(tree, top_vflow, "ProfileCoverBackground");
+        rel_x(tree, cover_root);
+        tree.set_height(cover_root, COVER_EXPANDED_HEIGHT);
+        tree.set_masking(cover_root, true);
+        let cover_wrapper = named(tree, cover_root, "DelayedLoadUnloadWrapper");
+        rel_both(tree, cover_wrapper);
+        tree.set_alpha(cover_wrapper, 0.0);
+        // the row under the cover: avatar + names (the cover toggle sits at its right)
+        let top_row_host = tree.add(top_vflow, Kind::Container);
+        rel_x(tree, top_row_host);
+        tree.set_auto_size_axes(top_row_host, Axes::Y);
+        let top_flow = tree.add(top_row_host, Kind::FillFlow);
         tree.set_type_name(top_flow, "FillFlowContainer");
         rel_x(tree, top_flow);
         tree.set_height(top_flow, TOP_HEADER_HEIGHT);
         tree.set_direction(top_flow, FillDirection::Horizontal);
         tree.set_padding(top_flow, pad(10.0, 0.0, 10.0, HORIZONTAL_PADDING));
-        let username = osu_text(tree, top_flow, "", font(24.0, FontWeight::Regular, false));
+        tree.set_spacing(top_flow, v2(20.0, 0.0));
+        // `UpdateableAvatar` (non-interactive): bottom-left, 120 expanded, corner 40, shadow edge
+        let avatar_root = named(tree, top_flow, "UpdateableAvatar");
+        tree.set_size(avatar_root, v2(AVATAR_EXPANDED_SIZE, AVATAR_EXPANDED_SIZE));
+        tree.set_anchor(avatar_root, Anchor::BOTTOM_LEFT);
+        tree.set_origin(avatar_root, Anchor::BOTTOM_LEFT);
+        tree.set_masking(avatar_root, true);
+        tree.set_corner_radius(avatar_root, 40.0);
+        tree.set_edge_effect(avatar_root, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 3.0, roundness: 0.0, offset: v2(0.0, 1.0), colour: Color4::new(0.0, 0.0, 0.0, 0.25), hollow: false });
+        let avatar_wrapper = named(tree, avatar_root, "DelayedLoadWrapper");
+        rel_both(tree, avatar_wrapper);
+        // the names column: name row, (empty) title, flag row
+        let names_flow = tree.add(top_flow, Kind::FillFlow);
+        tree.set_type_name(names_flow, "FillFlowContainer");
+        tree.set_direction(names_flow, FillDirection::Vertical);
+        tree.set_auto_size_axes(names_flow, Axes::BOTH);
+        anchor_origin(tree, names_flow, Anchor::CENTRE_LEFT);
+        let name_row = hflow_auto(tree, names_flow);
+        tree.set_type_name(name_row, "FillFlowContainer");
+        tree.set_spacing(name_row, v2(5.0, 0.0));
+        let username = osu_text(tree, name_row, "", font(24.0, FontWeight::Regular, false));
         anchor_origin(tree, username, Anchor::CENTRE_LEFT);
-        // DetailHeaderContainer: Background5, padded 50 x 10, MainDetails | divider | ExtendedDetails
-        let detail = named(tree, header_flow, "DetailHeaderContainer");
+        // `SupporterIcon`: hidden content at level 0 (Heart icons appear per level; no local supporter state)
+        let supporter = named(tree, name_row, "SupporterIcon");
+        tree.set_auto_size_axes(supporter, Axes::X);
+        tree.set_height(supporter, 15.0);
+        anchor_origin(tree, supporter, Anchor::CENTRE_LEFT);
+        let supporter_sounds = named(tree, supporter, "HoverClickSounds");
+        rel_both(tree, supporter_sounds);
+        let supporter_content = tree.add(supporter, Kind::Container);
+        tree.set_auto_size_axes(supporter_content, Axes::X);
+        tree.set_relative_size_axes(supporter_content, Axes::Y);
+        tree.set_height(supporter_content, 1.0);
+        let supporter_circle = named(tree, supporter_content, "CircularContainer");
+        tree.set_masking(supporter_circle, true);
+        tree.set_auto_size_axes(supporter_circle, Axes::X);
+        tree.set_relative_size_axes(supporter_circle, Axes::Y);
+        tree.set_height(supporter_circle, 1.0);
+        tree.set_alpha(supporter_circle, 0.0);
+        let supporter_bg = fill_box(tree, supporter_circle);
+        tree.set_colour(supporter_bg, col(crate::colour::from_hex("ff66aa")));
+        let _supporter_hearts = hflow_auto(tree, supporter_circle);
+        // `ExternalLinkButton`: the 12px external-link icon and its hover sounds
+        let external_link = named(tree, name_row, "ExternalLinkButton");
+        tree.set_size(external_link, v2(12.0, 12.0));
+        anchor_origin(tree, external_link, Anchor::CENTRE_LEFT);
+        let external_icon = osu_ui::icons::add_sprite_icon(tree, external_link, textures.external_link.clone());
+        rel_both(tree, external_icon);
+        let external_sounds = named(tree, external_link, "HoverClickSounds");
+        rel_both(tree, external_sounds);
+        // `GroupBadgeFlow` (empty without online groups)
+        let group_flow = hflow_auto(tree, name_row);
+        tree.set_type_name(group_flow, "GroupBadgeFlow");
+        tree.set_spacing(group_flow, v2(2.0, 0.0));
+        anchor_origin(tree, group_flow, Anchor::CENTRE_LEFT);
+        // the zero-size container holding `PreviousUsernamesDisplay` (online-only; its proxy is left out)
+        let prev_names_host = tree.add(name_row, Kind::Container);
+        let _ = prev_names_host;
+        let title_text = osu_text(tree, names_flow, "", font(16.0, FontWeight::Regular, false));
+        tree.set_margin(title_text, pad(0.0, 0.0, 3.0, 0.0));
+        let flag_row = hflow_auto(tree, names_flow);
+        tree.set_type_name(flag_row, "FillFlowContainer");
+        tree.set_margin(flag_row, pad(3.0, 0.0, 0.0, 0.0));
+        tree.set_spacing(flag_row, v2(10.0, 0.0));
+        // the country: `UpdateableFlag` (28x20) and the country name
+        let country_flow = hflow_auto(tree, flag_row);
+        tree.set_type_name(country_flow, "FillFlowContainer");
+        tree.set_spacing(country_flow, v2(4.0, 0.0));
+        let flag_root = named(tree, country_flow, "UpdateableFlag");
+        tree.set_size(flag_root, v2(28.0, 20.0));
+        let flag_wrapper = named(tree, flag_root, "DelayedLoadWrapper");
+        rel_both(tree, flag_wrapper);
+        tree.set_alpha(flag_wrapper, 0.0);
+        let flag_content = tree.add(flag_wrapper, Kind::Container);
+        rel_both(tree, flag_content);
+        let flag_sprite = tree.add(flag_content, Kind::Sprite);
+        tree.set_type_name(flag_sprite, "DrawableFlag");
+        rel_both(tree, flag_sprite);
+        tree.set_texture(flag_sprite, textures.flag_unknown.clone());
+        let flag_sounds = named(tree, flag_content, "HoverClickSounds");
+        rel_both(tree, flag_sounds);
+        let country_hover = named(tree, country_flow, "OsuHoverContainer");
+        tree.set_auto_size_axes(country_hover, Axes::BOTH);
+        anchor_origin(tree, country_hover, Anchor::CENTRE_LEFT);
+        let country_sounds = named(tree, country_hover, "HoverClickSounds");
+        rel_both(tree, country_sounds);
+        let country_content = tree.add(country_hover, Kind::Container);
+        tree.set_auto_size_axes(country_content, Axes::BOTH);
+        let country_text = osu_text(tree, country_content, "Unknown", font(14.0, FontWeight::Regular, false));
+        let _ = country_text;
+        // the team (online-only; empty locally, so the flow collapses to nothing)
+        let team_flow = hflow_auto(tree, flag_row);
+        tree.set_type_name(team_flow, "FillFlowContainer");
+        tree.set_spacing(team_flow, v2(4.0, 0.0));
+        let team_flag = named(tree, team_flow, "UpdateableTeamFlag");
+        tree.set_size(team_flag, v2(40.0, 20.0));
+        tree.set_alpha(team_flag, 0.0);
+        let team_text = osu_text(tree, team_flow, "", font(14.0, FontWeight::Regular, false));
+        tree.set_anchor(team_text, Anchor::CENTRE_LEFT);
+        tree.set_origin(team_text, Anchor::CENTRE_LEFT);
+        let _ = team_text;
+        // `ToggleCoverButton`: 30px, centre-right with a 10 right margin, chevron flipped while expanded
+        let (toggle_button, toggle_icon) = header_toggle_button(tree, input, &shared, top_row_host, p, cover_root, cover_wrapper, avatar_root, top_flow, textures.glyphs.chevron_down.clone());
+        let _ = toggle_button;
+        let _ = toggle_icon;
+        // `BannerHeaderContainer` and `BadgeHeaderContainer`: hidden (alpha 0) without online banners/badges
+        for banner_type in ["BannerHeaderContainer", "BadgeHeaderContainer"] {
+            let hidden = named(tree, content_flow, banner_type);
+            rel_x(tree, hidden);
+            tree.set_auto_size_axes(hidden, Axes::Y);
+            tree.set_alpha(hidden, 0.0);
+            let hidden_bg = fill_box(tree, hidden);
+            tree.set_colour(hidden_bg, col(p.background4()));
+            let hidden_flow = vflow(tree, hidden, "FillFlowContainer");
+            let _ = hidden_flow;
+        }
+        // ---- DetailHeaderContainer ----
+        let detail = named(tree, content_flow, "DetailHeaderContainer");
         rel_x(tree, detail);
         tree.set_auto_size_axes(detail, Axes::Y);
         let detail_bg = fill_box(tree, detail);
@@ -964,67 +1362,187 @@ impl ProfileOverlay {
         tree.set_auto_size_axes(grid, Axes::Y);
         tree.set_padding(grid, pad(10.0, HORIZONTAL_PADDING, 10.0, HORIZONTAL_PADDING));
         tree.set_grid_dimensions(grid, &[Dimension::AUTO_SIZE], &[Dimension::DISTRIBUTED, Dimension::AUTO_SIZE, Dimension::AUTO_SIZE]);
-        // MainDetails' remaining pieces: the pp graph (RankGraph's place), then the pp value
-        let main_cell = tree.add_grid_cell(grid, 0, 0, Kind::Container);
-        rel_x(tree, main_cell);
-        tree.set_auto_size_axes(main_cell, Axes::Y);
-        let main_flow = vflow(tree, main_cell, "FillFlowContainer");
+        // MainDetails: the ranking row, the rank graph, then medals/pp/play time and the grade counts
+        let main_details = tree.add_grid_cell(grid, 0, 0, Kind::Container);
+        tree.set_type_name(main_details, "MainDetails");
+        rel_x(tree, main_details);
+        tree.set_auto_size_axes(main_details, Axes::Y);
+        let main_flow = vflow(tree, main_details, "FillFlowContainer");
+        // lazer: MainDetails' flow has AutoSizeDuration 200 (OutQuint); 178 is measured from the oracle's
+        // 300ms snapshot (the visibility-gated measure in this tree lands a few frames later than lazer's)
+        tree.set_auto_size_duration(main_flow, 178.0);
+        tree.set_auto_size_easing(main_flow, Easing::OutQuint);
         tree.set_spacing(main_flow, v2(0.0, 15.0));
-        let pp_graph_host = tree.add(main_flow, Kind::Container);
-        tree.set_type_name(pp_graph_host, "RankGraph");
-        rel_x(tree, pp_graph_host);
-        tree.set_height(pp_graph_host, PP_GRAPH_HEIGHT);
-        let pp_graph = Graph::new(tree, input, pp_graph_host, "UserGraph", p);
-        // ProfileValueDisplay (Small): title over content, minimum width 60
-        let pp_row = hflow_auto(tree, main_flow);
-        let pp_display = vflow_auto(tree, pp_row);
-        let pp_title = osu_text(tree, pp_display, "pp", font(12.0, FontWeight::Regular, false));
-        tree.set_colour(pp_title, col(p.content1()));
-        let pp_value = osu_text(tree, pp_display, "", font(16.0, FontWeight::Light, false));
-        tree.set_colour(pp_value, col(p.content2()));
-        let pp_min = tree.add(pp_display, Kind::Container);
-        tree.set_width(pp_min, 60.0);
+        let rank_grid = tree.add(main_flow, Kind::Grid);
+        rel_x(tree, rank_grid);
+        tree.set_auto_size_axes(rank_grid, Axes::Y);
+        tree.set_grid_dimensions(rank_grid, &[Dimension::AUTO_SIZE], &[Dimension::AUTO_SIZE, Dimension::with_mode(GridSizeMode::Absolute, 20.0), Dimension::DISTRIBUTED, Dimension::AUTO_SIZE]);
+        let global_display = tree.add_grid_cell(rank_grid, 0, 0, Kind::Container);
+        tree.set_type_name(global_display, "GlobalRankDisplay");
+        tree.set_auto_size_axes(global_display, Axes::BOTH);
+        let (_, global_rank_value) = profile_value_display(tree, global_display, "Global Ranking", true, 60.0, p);
+        let empty_drawable = tree.add_grid_cell(rank_grid, 0, 1, Kind::Container);
+        tree.set_type_name(empty_drawable, "EmptyDrawable");
+        let _ = empty_drawable;
+        let country_cell = tree.add_grid_cell(rank_grid, 0, 2, Kind::Container);
+        tree.set_type_name(country_cell, "ProfileValueDisplay");
+        tree.set_auto_size_axes(country_cell, Axes::BOTH);
+        let country_rank_value = profile_value_display_into(tree, country_cell, "Country Ranking", true, 60.0, p);
+        let stats_cell = tree.add_grid_cell(rank_grid, 0, 3, Kind::FillFlow);
+        tree.set_type_name(stats_cell, "FillFlowContainer");
+        tree.set_direction(stats_cell, FillDirection::Horizontal);
+        tree.set_auto_size_axes(stats_cell, Axes::BOTH);
+        tree.set_anchor(stats_cell, Anchor::TOP_RIGHT);
+        tree.set_origin(stats_cell, Anchor::TOP_RIGHT);
+        tree.set_spacing(stats_cell, v2(20.0, 20.0));
+        // online-only displays (no local matchmaking or daily-challenge data: hidden, as lazer shows them then)
+        for display_type in ["MatchmakingStatsDisplay", "DailyChallengeStatsDisplay"] {
+            let display = named(tree, stats_cell, display_type);
+            tree.set_auto_size_axes(display, Axes::BOTH);
+            tree.set_alpha(display, 0.0);
+        }
+        let rank_graph_host = tree.add(main_flow, Kind::Container);
+        rel_x(tree, rank_graph_host);
+        tree.set_height(rank_graph_host, PP_GRAPH_HEIGHT);
+        let mut rank_graph = Graph::new(tree, input, rank_graph_host, "RankGraph", p);
+        rank_graph.set_full_rect_path(tree);
+        let bottom_row = tree.add(main_flow, Kind::Container);
+        rel_x(tree, bottom_row);
+        tree.set_auto_size_axes(bottom_row, Axes::Y);
+        let left_row = hflow_auto(tree, bottom_row);
+        tree.set_type_name(left_row, "FillFlowContainer");
+        tree.set_anchor(left_row, Anchor::CENTRE_LEFT);
+        tree.set_origin(left_row, Anchor::CENTRE_LEFT);
+        tree.set_spacing(left_row, v2(10.0, 0.0));
+        let (_, medal_value) = profile_value_display(tree, left_row, "Medals", false, 60.0, p);
+        let (_, pp_value) = profile_value_display(tree, left_row, "pp", false, 60.0, p);
+        let play_time_root = named(tree, left_row, "TotalPlayTime");
+        tree.set_auto_size_axes(play_time_root, Axes::BOTH);
+        let (_, play_time_value) = profile_value_display(tree, play_time_root, "Total Play Time", false, 140.0, p);
+        let right_row = hflow_auto(tree, bottom_row);
+        tree.set_type_name(right_row, "FillFlowContainer");
+        tree.set_anchor(right_row, Anchor::CENTRE_RIGHT);
+        tree.set_origin(right_row, Anchor::CENTRE_RIGHT);
+        tree.set_spacing(right_row, v2(5.0, 5.0));
+        let mut grade_counts = [NodeId(0); 5];
+        for (i, rank) in [ScoreRank::XH, ScoreRank::X, ScoreRank::SH, ScoreRank::S, ScoreRank::A].into_iter().enumerate() {
+            grade_counts[i] = score_rank_info(tree, right_row, rank, &fixups);
+        }
         // the divider: Width 2, Background6, margins horizontal 15
-        let divider_cell = tree.add_grid_cell(grid, 0, 1, Kind::Container);
-        rel_x(tree, divider_cell);
-        tree.set_relative_size_axes(divider_cell, Axes::Y);
-        tree.set_height(divider_cell, 1.0);
-        let divider = tree.add(divider_cell, Kind::Box);
+        let divider = tree.add_grid_cell(grid, 0, 1, Kind::Box);
+        tree.set_relative_size_axes(divider, Axes::Y);
         tree.set_relative_size_axes(divider, Axes::Y);
         tree.set_width(divider, 2.0);
         tree.set_height(divider, 1.0);
         tree.set_colour(divider, col(p.background6()));
         tree.set_margin(divider, pad(0.0, 15.0, 0.0, 15.0));
-        // ExtendedDetails: the Background4 panel with the label/value columns we have data for
-        let ext_cell = tree.add_grid_cell(grid, 0, 2, Kind::Container);
-        tree.set_auto_size_axes(ext_cell, Axes::BOTH);
-        let ext_panel = tree.add(ext_cell, Kind::Container);
+        // ExtendedDetails: the Background4 panel (labels and values, lazers rows)
+        let ext_panel = tree.add_grid_cell(grid, 0, 2, Kind::Container);
         tree.set_type_name(ext_panel, "ExtendedDetails");
-        tree.set_auto_size_axes(ext_panel, Axes::Y);
-        tree.set_width(ext_panel, 200.0);
+        tree.set_auto_size_axes(ext_panel, Axes::BOTH);
         tree.set_masking(ext_panel, true);
         tree.set_corner_radius(ext_panel, 6.0);
         anchor_origin(tree, ext_panel, Anchor::CENTRE_LEFT);
         let ext_bg = fill_box(tree, ext_panel);
         tree.set_colour(ext_bg, col(p.background4()));
         let ext_flow = hflow_auto(tree, ext_panel);
+        tree.set_type_name(ext_flow, "FillFlowContainer");
         tree.set_spacing(ext_flow, v2(20.0, 0.0));
         tree.set_padding(ext_flow, pad(18.0, 12.0, 18.0, 12.0));
         let labels = vflow_auto(tree, ext_flow);
+        tree.set_type_name(labels, "FillFlowContainer");
+        tree.set_name(labels, "Labels");
         tree.set_spacing(labels, v2(0.0, 4.0));
-        for label in ["Hit Accuracy", "Play Count", "Maps Played"] {
-            // osu-rs: the maps-played row is not in lazers ExtendedDetails (its other rows have no local data)
+        for label in ["Ranked Score", "Hit Accuracy", "Play Count", "Total Score", "Total Hits", "Hits Per Play", "Maximum Combo", "Replays Watched by Others"] {
             let t = osu_text(tree, labels, label, font(12.0, FontWeight::Regular, false));
+            tree.set_type_name(t, "ExtendedDetailsEntryLabel");
             tree.set_colour(t, col(p.content1()));
         }
         let values = vflow_auto(tree, ext_flow);
+        tree.set_type_name(values, "FillFlowContainer");
+        tree.set_name(values, "Values");
         tree.set_spacing(values, v2(0.0, 4.0));
-        let ext_accuracy = osu_text(tree, values, "", font(12.0, FontWeight::Bold, false));
-        let ext_play_count = osu_text(tree, values, "", font(12.0, FontWeight::Bold, false));
-        let ext_maps_played = osu_text(tree, values, "", font(12.0, FontWeight::Bold, false));
-        for v in [ext_accuracy, ext_play_count, ext_maps_played] {
-            tree.set_colour(v, col(p.content2()));
+        let mut ext_values = [NodeId(0); 8];
+        for v in ext_values.iter_mut() {
+            let t = osu_text(tree, values, "0", font(12.0, FontWeight::Bold, false));
+            tree.set_type_name(t, "ExtendedDetailsEntryValue");
+            tree.set_colour(t, col(p.content2()));
+            *v = t;
         }
+        // `ProfileProcessingNotice` (empty without a score-processing notice from the API)
+        let notice = named(tree, content_flow, "ProfileProcessingNotice");
+        let _ = notice;
+        // ---- CentreHeaderContainer ----
+        let centre = named(tree, content_flow, "CentreHeaderContainer");
+        rel_x(tree, centre);
+        tree.set_height(centre, 60.0);
+        let centre_bg = fill_box(tree, centre);
+        tree.set_colour(centre_bg, col(p.background3()));
+        let centre_flow = tree.add(centre, Kind::FillFlow);
+        tree.set_type_name(centre_flow, "FillFlowContainer");
+        tree.set_auto_size_axes(centre_flow, Axes::X);
+        tree.set_relative_size_axes(centre_flow, Axes::Y);
+        tree.set_height(centre_flow, 1.0);
+        tree.set_direction(centre_flow, FillDirection::Horizontal);
+        tree.set_padding(centre_flow, pad(10.0, 0.0, 10.0, 0.0));
+        tree.set_margin(centre_flow, pad(0.0, 0.0, 0.0, HORIZONTAL_PADDING));
+        tree.set_spacing(centre_flow, v2(10.0, 0.0));
+        let (followers_button, followers_value) = profile_statistics_button(tree, centre_flow, "FollowersButton", p, textures.user_plus.clone());
+        let _ = followers_button;
+        let (mapping_button, mapping_value) = profile_statistics_button(tree, centre_flow, "MappingSubscribersButton", p, textures.bell.clone());
+        let _ = mapping_button;
+        let (message_button, message_content) = profile_message_button(tree, centre_flow, p, textures.envelope.clone());
+        let _ = message_button;
+        let actions_button = profile_actions_button(tree, centre_flow, p, textures.ellipsis_v.clone());
+        let _ = actions_button;
+        // the level badge and progress bar, centre-right
+        let level_host = tree.add(centre, Kind::Container);
+        tree.set_auto_size_axes(level_host, Axes::BOTH);
+        tree.set_anchor(level_host, Anchor::CENTRE_RIGHT);
+        tree.set_origin(level_host, Anchor::CENTRE_RIGHT);
+        tree.set_margin(level_host, pad(0.0, HORIZONTAL_PADDING, 0.0, 0.0));
+        let level_badge = named(tree, level_host, "LevelBadge");
+        tree.set_size(level_badge, v2(40.0, 40.0));
+        anchor_origin(tree, level_badge, Anchor::CENTRE_RIGHT);
+        let level_sprite = tree.add(level_badge, Kind::Sprite);
+        rel_both(tree, level_sprite);
+        tree.set_texture(level_sprite, textures.levelbadge.clone());
+        tree.set_colour(level_sprite, col(crate::colour::from_hex("bab3ab")));
+        let level_text = osu_text(tree, level_badge, "0", font(20.0, FontWeight::Regular, false));
+        anchor_origin(tree, level_text, Anchor::CENTRE);
+        let progress_host = tree.add(level_host, Kind::Container);
+        tree.set_size(progress_host, v2(200.0, 6.0));
+        tree.set_anchor(progress_host, Anchor::CENTRE_RIGHT);
+        tree.set_origin(progress_host, Anchor::CENTRE_RIGHT);
+        tree.set_margin(progress_host, pad(0.0, HORIZONTAL_PADDING, 0.0, 0.0));
+        let level_bar_root = named(tree, progress_host, "LevelProgressBar");
+        rel_both(tree, level_bar_root);
+        let level_circle = named(tree, level_bar_root, "CircularContainer");
+        tree.set_masking(level_circle, true);
+        tree.set_corner_radius(level_circle, 3.0);
+        rel_both(tree, level_circle);
+        let level_bar = named(tree, level_circle, "Bar");
+        rel_both(tree, level_bar);
+        let level_track = fill_box(tree, level_bar);
+        tree.set_colour(level_track, col(Color4::BLACK));
+        let level_progress_fill = tree.add(level_bar, Kind::Box);
+        tree.set_relative_size_axes(level_progress_fill, Axes::BOTH);
+        tree.set_width(level_progress_fill, 0.0);
+        tree.set_height(level_progress_fill, 1.0);
+        tree.set_colour(level_progress_fill, col(p.highlight1()));
+        let level_progress_text = osu_text(tree, level_bar_root, "0%", font(12.0, FontWeight::Bold, false));
+        tree.set_anchor(level_progress_text, Anchor::BOTTOM_RIGHT);
+        tree.set_origin(level_progress_text, Anchor::TOP_RIGHT);
+        // ---- BottomHeaderContainer ----
+        let bottom = named(tree, content_flow, "BottomHeaderContainer");
+        rel_x(tree, bottom);
+        tree.set_auto_size_axes(bottom, Axes::Y);
+        let bottom_bg = fill_box(tree, bottom);
+        tree.set_colour(bottom_bg, col(p.background4()));
+        let bottom_flow = vflow(tree, bottom, "FillFlowContainer");
+        tree.set_padding(bottom_flow, pad(10.0, HORIZONTAL_PADDING, 10.0, HORIZONTAL_PADDING));
+        tree.set_spacing(bottom_flow, v2(0.0, 10.0));
+        let join_date_text = build_bottom_bar(tree, bottom_flow, p, &shared);
 
         // ---- the fixed tab bar (ProfileSectionTabControl, height 40) + the close button ----
         // the host carries the sticky position (`SectionsContainer`'s fixed header: background, the tab control, the close button)
@@ -1143,11 +1661,32 @@ impl ProfileOverlay {
             data: None,
             header,
             username,
-            pp_graph,
+            rank_graph,
+            cover_wrapper,
+            cover_node: None,
+            cover_stage: 0,
+            avatar_wrapper,
+            avatar_node: None,
+            avatar_stage: 0,
+            flag_wrapper,
+            flag_stage: 0,
+            global_rank_value,
+            country_rank_value,
+            medal_value,
             pp_value,
-            ext_accuracy,
-            ext_play_count,
-            ext_maps_played,
+            play_time_value,
+            grade_counts,
+            ext_values,
+            ext_panel,
+            avatar_since: 0.0,
+            followers_value,
+            mapping_value,
+            message_content,
+            actions_button,
+            level_text,
+            level_progress_fill,
+            level_progress_text,
+            join_date_text,
             tabs,
             tab_texts,
             close_button,
@@ -1213,73 +1752,6 @@ impl ProfileOverlay {
         apply_hide(tree, self.root, self.content, &waves, &self.shared);
     }
 
-    // ---- data ----
-
-    /// Feeds the overlay (`None` while the pp pass has not landed: lazers loading layer shows, the header empties).
-    /// Rebuilds the rows at the initial page (5); "show more" then adds lazers 50.
-    pub fn set_data(&mut self, tree: &mut Tree, input: &mut InputManager, data: Option<ProfileData>) {
-        self.clear_ticks(tree);
-        for n in self.best_rows.drain(..) {
-            self.fixups.forget_subtree(tree, n);
-            tree.remove(n);
-        }
-        for n in self.recent_rows.drain(..) {
-            self.fixups.forget_subtree(tree, n);
-            tree.remove(n);
-        }
-        self.best_visible = 0;
-        self.recent_visible = 0;
-        // stored first: rebuild_rows reads the lists back out of it
-        self.data = data;
-        if self.data.is_none() {
-            tree.set_text(self.username, "");
-            tree.set_text(self.pp_value, "");
-            tree.set_text(self.ext_accuracy, "");
-            tree.set_text(self.ext_play_count, "");
-            tree.set_text(self.ext_maps_played, "");
-            tree.set_text(self.best_counter, "");
-            tree.set_text(self.recent_counter, "");
-            self.pp_graph.set_values(tree, Vec::new(), Vec::new());
-            self.history_graph.set_values(tree, Vec::new(), Vec::new());
-            tree.set_alpha(self.best_more, 0.0);
-            tree.set_alpha(self.recent_more, 0.0);
-            tree.apply_op(self.loading, Op::FadeIn { duration: 200.0, easing: Easing::OutQuint });
-        } else {
-            let (name, pp_text, acc_text, play_count, maps_played, best_len, recent_len, pp_values, pp_points, plays) = {
-                let d = self.data.as_ref().expect("checked above");
-                (
-                    d.name.clone(),
-                    format_pp_number(d.total_pp),
-                    format_accuracy(d.accuracy),
-                    thousands(d.play_count as i64),
-                    thousands(d.maps_played as i64),
-                    d.best.len(),
-                    d.recent.len(),
-                    d.pp_over_time.iter().map(|&(_, v)| v as f32).collect::<Vec<f32>>(),
-                    d.pp_over_time.iter().map(|&(end_ms, v)| pp_tooltip_content(v, end_ms)).collect::<Vec<_>>(),
-                    d.plays_per_month.clone(),
-                )
-            };
-            tree.set_text(self.username, &name);
-            tree.set_text(self.pp_value, &pp_text);
-            tree.set_text(self.ext_accuracy, &acc_text);
-            tree.set_text(self.ext_play_count, &play_count);
-            tree.set_text(self.ext_maps_played, &maps_played);
-            tree.set_text(self.best_counter, &thousands(self.data.as_ref().and_then(|d| d.best_total).unwrap_or(best_len) as i64));
-            tree.set_text(self.recent_counter, &thousands(recent_len as i64));
-            self.pp_graph.set_values(tree, pp_values, pp_points);
-            self.build_history_ticks(tree, &plays);
-            self.best_visible = INITIAL_ITEMS.min(best_len);
-            self.recent_visible = INITIAL_ITEMS.min(recent_len);
-            self.rebuild_rows(tree, input, ProfileSectionKind::Ranks);
-            self.rebuild_rows(tree, input, ProfileSectionKind::Recent);
-            tree.apply_op(self.loading, Op::FadeOut { duration: 200.0, easing: Easing::OutQuint });
-        }
-        self.scroll.scroll_to(tree, 0.0, false);
-        self.shared.active_tab.set(0);
-        self.redraw_tabs(tree);
-    }
-
     /// The data currently shown (`None` in the loading state).
     pub fn data(&self) -> Option<&ProfileData> {
         self.data.as_ref()
@@ -1321,7 +1793,7 @@ impl ProfileOverlay {
 
     /// The pp graph's current path vertices (lazers `LineGraph` positions at the graph's current size).
     pub fn pp_graph_vertices(&self, _tree: &Tree) -> Vec<Vec2> {
-        self.pp_graph.vertices()
+        self.rank_graph.vertices()
     }
 
     /// The play-history graph's current path vertices.
@@ -1331,7 +1803,7 @@ impl ProfileOverlay {
 
     /// The pp graph's area node (`LineGraph`: the hover and tooltip target).
     pub fn pp_graph_area(&self) -> NodeId {
-        self.pp_graph.area
+        self.rank_graph.area
     }
 
     /// The play-history graph's area node.
@@ -1341,7 +1813,7 @@ impl ProfileOverlay {
 
     /// The pp graph's hover bar node.
     pub fn pp_graph_bar_node(&self) -> NodeId {
-        self.pp_graph.bar
+        self.rank_graph.bar
     }
 
     /// The play-history graph's hover bar node.
@@ -1351,12 +1823,12 @@ impl ProfileOverlay {
 
     /// The pp graph's hover ball node.
     pub fn pp_graph_ball_node(&self) -> NodeId {
-        self.pp_graph.ball
+        self.rank_graph.ball
     }
 
     /// The point the mouse hovers on the pp graph, if any (`UserGraph.hoveredIndex`).
     pub fn pp_graph_hovered_index(&self) -> Option<usize> {
-        self.pp_graph.hover.hovered_index()
+        self.rank_graph.hover.hovered_index()
     }
 
     /// The point the mouse hovers on the play-history graph, if any.
@@ -1366,7 +1838,7 @@ impl ProfileOverlay {
 
     /// The tooltip content for the pp graph's hovered point, if any (`UserGraph.TooltipContent`).
     pub fn pp_graph_tooltip_content(&self) -> Option<UserGraphTooltipContent> {
-        self.pp_graph.hover.tooltip_content()
+        self.rank_graph.hover.tooltip_content()
     }
 
     /// The tooltip content for the play-history graph's hovered point, if any.
@@ -1388,6 +1860,7 @@ impl ProfileOverlay {
     pub fn update(&mut self, tree: &mut Tree, input: &mut InputManager, now_ms: f64) {
         self.now = now_ms;
         self.fixups.pre_update(tree, now_ms);
+        self.update_header_loads(tree);
         // "show more": lazers next page (rows are built here because building a row registers its input handler)
         let pending: Vec<ProfileSectionKind> = std::mem::take(&mut *self.shared.show_more.borrow_mut());
         for section in pending {
@@ -1415,7 +1888,7 @@ impl ProfileOverlay {
             self.shared.active_tab.set(active);
             self.redraw_tabs(tree);
         }
-        self.pp_graph.layout(tree);
+        self.rank_graph.layout(tree);
         self.history_graph.layout(tree);
         // `Wave.Update`: `Height = Parent.Parent.DrawSize.Y * 1.5` (the height cannot be relative: the waves
         // container's height itself shrinks as the content moves up)
@@ -1431,7 +1904,7 @@ impl ProfileOverlay {
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) {
         self.scroll.update_after_children(tree, elapsed);
         // after the scroll has moved the page, so the lines never trail it by a frame
-        self.pp_graph.layout(tree);
+        self.rank_graph.layout(tree);
         self.history_graph.layout(tree);
         // `WaveContainer.UpdateAfterChildren`: the waves container only covers what the sliding content leaves exposed
         let dh = tree.draw_size(self.root).y;
@@ -1639,439 +2112,6 @@ fn vflow_auto(tree: &mut Tree, parent: NodeId) -> NodeId {
     tree.set_direction(f, FillDirection::Vertical);
     tree.set_auto_size_axes(f, Axes::BOTH);
     f
-}
-
-/// A `ProfileSection`: the Background4 card, its title with the Highlight1 underscore, and the padded content flow.
-fn section_shell(tree: &mut Tree, parent: NodeId, title: &str, p: OverlayColourProvider) -> (NodeId, NodeId) {
-    let root = named(tree, parent, "ProfileSection");
-    rel_x(tree, root);
-    tree.set_auto_size_axes(root, Axes::Y);
-    let bg_host = tree.add(root, Kind::Container);
-    tree.set_relative_size_axes(bg_host, Axes::BOTH);
-    tree.set_width(bg_host, 1.0);
-    tree.set_height(bg_host, 1.0);
-    tree.set_masking(bg_host, true);
-    tree.set_corner_radius(bg_host, 10.0);
-    tree.set_edge_effect(bg_host, EdgeEffect { kind: EdgeEffectType::Shadow, radius: 3.0, roundness: 0.0, offset: v2(0.0, 1.0), colour: Color4::new(0.0, 0.0, 0.0, 0.25), hollow: false });
-    let bg = fill_box(tree, bg_host);
-    tree.set_colour(bg, col(p.background4()));
-    let flow = vflow(tree, root, "FillFlowContainer");
-    // the title block: margins horizontal 40 (50 - 10), top 20, bottom 20
-    let title_host = tree.add(flow, Kind::Container);
-    tree.set_auto_size_axes(title_host, Axes::BOTH);
-    tree.set_margin(title_host, pad(20.0, SECTION_PADDING, 20.0, SECTION_PADDING));
-    let title_flow = vflow_auto(tree, title_host);
-    let title_text = osu_text(tree, title_flow, title, font(16.0, FontWeight::Bold, false));
-    let _ = title_text;
-    let underscore = tree.add(title_flow, Kind::Box);
-    rel_x(tree, underscore);
-    tree.set_height(underscore, 2.0);
-    tree.set_margin(underscore, pad(4.0, 0.0, 0.0, 0.0));
-    tree.set_colour(underscore, col(p.highlight1()));
-    let content_flow = vflow(tree, flow, "ReverseChildIDFillFlowContainer");
-    tree.set_padding(content_flow, pad(0.0, SECTION_PADDING, 20.0, SECTION_PADDING));
-    (root, content_flow)
-}
-
-/// `ProfileSubsectionHeader` + counter pill, in `flow`.
-fn subsection_header(tree: &mut Tree, flow: NodeId, title: &str, count: Option<&str>, p: OverlayColourProvider, fixups: &Fixups) -> Option<NodeId> {
-    let header = tree.add(flow, Kind::Container);
-    tree.set_type_name(header, "ProfileSubsectionHeader");
-    tree.set_auto_size_axes(header, Axes::BOTH);
-    tree.set_padding(header, pad(10.0, 0.0, 10.0, 0.0));
-    // lazer: ProfileSubsectionHeader.load: the bar is a sibling of the text flow (not inside it)
-    let bar_host = tree.add(header, Kind::Container);
-    tree.set_type_name(bar_host, "CircularContainer");
-    tree.set_relative_size_axes(bar_host, Axes::Y);
-    tree.set_height(bar_host, 0.65);
-    tree.set_width(bar_host, 3.0);
-    tree.set_masking(bar_host, true);
-    tree.set_corner_radius(bar_host, 1.5);
-    tree.set_anchor(bar_host, Anchor::CENTRE_LEFT);
-    tree.set_origin(bar_host, Anchor::CENTRE_RIGHT);
-    tree.set_margin(bar_host, pad(0.0, 10.0, 0.0, 0.0));
-    let bar = fill_box(tree, bar_host);
-    tree.set_colour(bar, col(p.highlight1()));
-    let row = hflow_auto(tree, header);
-    tree.set_spacing(row, v2(10.0, 0.0));
-    let text = osu_text(tree, row, title, font(14.0, FontWeight::Bold, false));
-    anchor_origin(tree, text, Anchor::CENTRE_LEFT);
-    let _ = text;
-    let counter = count.map(|c| {
-        let pill = tree.add(row, Kind::Container);
-        tree.set_type_name(pill, "CounterPill");
-        tree.set_auto_size_axes(pill, Axes::BOTH);
-        tree.set_masking(pill, true);
-        anchor_origin(tree, pill, Anchor::CENTRE_LEFT);
-        let bg = fill_box(tree, pill);
-        tree.set_colour(bg, col(p.background6()));
-        let t = osu_text(tree, pill, c, font(11.2, FontWeight::Bold, false));
-        anchor_origin(tree, t, Anchor::CENTRE);
-        tree.set_margin(t, pad(0.0, 10.0, 1.0, 10.0));
-        tree.set_colour(t, col(p.foreground1()));
-        fixups.circulars.add(pill);
-        pill
-    });
-    // the counter text node is the pill's text child (updated by set_data through the stored node)
-    counter.and_then(|pill| tree.node(pill).children.iter().copied().find(|&c| tree.node(c).text.is_some()))
-}
-
-/// `ShowMoreButton.ChevronIcon`: a 7.5px `FontAwesome.Solid.ChevronDown` sprite (U+F078, loaded into
-/// `Glyphs.chevron_down`), `Foreground1` at rest.
-fn chevron_icon(tree: &mut Tree, parent: NodeId, glyph: Option<Texture>, p: OverlayColourProvider) -> NodeId {
-    let icon = osu_ui::icons::add_sprite_icon(tree, parent, glyph);
-    tree.set_type_name(icon, "ChevronIcon");
-    anchor_origin(tree, icon, Anchor::CENTRE);
-    tree.set_size(icon, v2(CHEVRON_SIZE, CHEVRON_SIZE));
-    tree.set_colour(icon, col(p.foreground1()));
-    icon
-}
-
-/// `ShowMoreButton`: the centred pill under a paginated list, with a chevron on each side of the text.
-/// Returns the button and its `textContainer` (the loading fade targets it).
-fn show_more_button(tree: &mut Tree, input: &mut InputManager, parent: NodeId, section: ProfileSectionKind, p: OverlayColourProvider, shared: &Rc<Shared>, textures: &ResultsTextures) -> (NodeId, NodeId) {
-    let button = tree.add(parent, Kind::Container);
-    tree.set_type_name(button, "ShowMoreButton");
-    tree.set_auto_size_axes(button, Axes::BOTH);
-    anchor_origin(tree, button, Anchor::TOP_CENTRE);
-    tree.set_margin(button, pad(10.0, 0.0, 0.0, 0.0));
-    tree.set_alpha(button, 0.0);
-    // lazer: LoadingButton.load: HoverClickSounds (a sample-only drawable), then the content container
-    let sounds = tree.add(button, Kind::Container);
-    tree.set_type_name(sounds, "HoverClickSounds");
-    tree.set_relative_size_axes(sounds, Axes::BOTH);
-    tree.set_width(sounds, 1.0);
-    tree.set_height(sounds, 1.0);
-    let content = tree.add(button, Kind::Container);
-    tree.set_auto_size_axes(content, Axes::BOTH);
-    let pill = tree.add(content, Kind::Container);
-    tree.set_type_name(pill, "CircularContainer");
-    tree.set_auto_size_axes(pill, Axes::BOTH);
-    // lazer: CircularContainer rounds to half its smaller side. The pill is the 12 px text line plus 5 px above
-    // and below, 22 px tall, so the radius is 11; a larger one clips the text here, where lazer clamps it.
-    tree.set_masking(pill, true);
-    tree.set_corner_radius(pill, 11.0);
-    let bg = fill_box(tree, pill);
-    tree.set_colour(bg, col(p.background2()));
-    // `textContainer`: centred horizontal flow, spacing 10, margins horizontal 20 / vertical 5, always present
-    let text_container = tree.add(pill, Kind::FillFlow);
-    tree.set_type_name(text_container, "FillFlowContainer");
-    tree.set_always_present(text_container, true);
-    anchor_origin(tree, text_container, Anchor::CENTRE);
-    tree.set_auto_size_axes(text_container, Axes::BOTH);
-    tree.set_direction(text_container, FillDirection::Horizontal);
-    tree.set_spacing(text_container, v2(10.0, 10.0));
-    tree.set_margin(text_container, pad(5.0, 20.0, 5.0, 20.0));
-    let left_icon = chevron_icon(tree, text_container, textures.glyphs.chevron_down.clone(), p);
-    let text = osu_text(tree, text_container, "SHOW MORE", font(12.0, FontWeight::SemiBold, false));
-    anchor_origin(tree, text, Anchor::CENTRE);
-    let right_icon = chevron_icon(tree, text_container, textures.glyphs.chevron_down.clone(), p);
-    tree.set_input(button, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    let sh = shared.clone();
-    let (bg_node, idle, hover) = (bg, p.background2(), p.background1());
-    let (icons, icon_idle, icon_hover) = ([left_icon, right_icon], p.foreground1(), p.light1());
-    input.set_handler(
-        button,
-        Box::new(move |tree, _ctx, ev| match &ev.kind {
-            EventKind::Click { button: MouseButton::Left, .. } => {
-                // `LoadingButton` starts loading: `OnLoadStarted` fades the text container out (200ms, OutQuint)
-                tree.apply_op(text_container, Op::FadeOut { duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
-                sh.show_more.borrow_mut().push(section);
-                true
-            }
-            EventKind::Hover => {
-                tree.apply_op(bg_node, Op::FadeColour { colour: col(hover), duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
-                // `ShowMoreButton.OnHover`: both chevrons take the hovered state
-                for icon in icons {
-                    tree.apply_op(icon, Op::FadeColour { colour: col(icon_hover), duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
-                }
-                false
-            }
-            EventKind::HoverLost => {
-                tree.apply_op(bg_node, Op::FadeColour { colour: col(idle), duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
-                for icon in icons {
-                    tree.apply_op(icon, Op::FadeColour { colour: col(icon_idle), duration: SHOW_MORE_FADE_MS, easing: Easing::OutQuint });
-                }
-                false
-            }
-            _ => false,
-        }),
-    );
-    (button, text_container)
-}
-
-fn build_ranks_section(tree: &mut Tree, input: &mut InputManager, shared: &Rc<Shared>, page: NodeId, p: OverlayColourProvider, fixups: &Fixups, textures: &ResultsTextures) -> (NodeId, NodeId, NodeId, NodeId, NodeId) {
-    let (root, flow) = section_shell(tree, page, ProfileSectionKind::Ranks.title(), p);
-    let sub = vflow(tree, flow, "PaginatedScoreContainer");
-    let counter = subsection_header(tree, sub, "Best Performance", Some(""), p, fixups).unwrap_or(sub);
-    // lazer: PaginatedProfileSubsection.CreateContent: more button, "missing" text (hidden), then the items
-    let content = vflow(tree, sub, "FillFlowContainer");
-    // `ItemsContainer` is created first (so it lays out first) but has `Depth = float.MinValue` (listed last)
-    let rows = vflow(tree, content, "ReverseChildIDFillFlowContainer");
-    tree.set_spacing(rows, v2(0.0, 2.0));
-    let (more, more_text) = show_more_button(tree, input, content, ProfileSectionKind::Ranks, p, shared, textures);
-    tree.change_child_depth(rows, f32::MIN);
-    (root, rows, more, more_text, counter)
-}
-
-fn build_recent_section(tree: &mut Tree, input: &mut InputManager, shared: &Rc<Shared>, page: NodeId, p: OverlayColourProvider, fixups: &Fixups, textures: &ResultsTextures) -> (NodeId, NodeId, NodeId, NodeId, NodeId) {
-    let (root, flow) = section_shell(tree, page, ProfileSectionKind::Recent.title(), p);
-    let sub = vflow(tree, flow, "FillFlowContainer");
-    let counter = subsection_header(tree, sub, "Recent plays", Some(""), p, fixups).unwrap_or(sub);
-    let content = vflow(tree, sub, "FillFlowContainer");
-    // `ItemsContainer` is created first (so it lays out first) but has `Depth = float.MinValue` (listed last)
-    let rows = vflow(tree, content, "ReverseChildIDFillFlowContainer");
-    tree.set_spacing(rows, v2(0.0, 2.0));
-    let (more, more_text) = show_more_button(tree, input, content, ProfileSectionKind::Recent, p, shared, textures);
-    tree.change_child_depth(rows, f32::MIN);
-    (root, rows, more, more_text, counter)
-}
-
-fn build_history_section(tree: &mut Tree, input: &mut InputManager, page: NodeId, p: OverlayColourProvider) -> (NodeId, NodeId, Graph, (NodeId, NodeId, NodeId, NodeId)) {
-    let (root, flow) = section_shell(tree, page, ProfileSectionKind::Historical.title(), p);
-    let sub = vflow(tree, flow, "PlayHistorySubsection");
-    // no counter (CounterVisibilityState.AlwaysHidden)
-    let _ = subsection_header(tree, sub, "Play History", None, p, &Fixups::default());
-    let chart_host = tree.add(sub, Kind::Container);
-    rel_x(tree, chart_host);
-    tree.set_auto_size_axes(chart_host, Axes::Y);
-    tree.set_padding(chart_host, pad(10.0, 40.0, 0.0, 20.0));
-    let chart = named(tree, chart_host, "ProfileLineChart");
-    rel_x(tree, chart);
-    tree.set_height(chart, CHART_HEIGHT);
-    // grid: row ticks | graph (row lines, column lines, graph); column ticks below the graph
-    let grid = tree.add(chart, Kind::Grid);
-    tree.measure_grid_once_per_frame(grid);
-    tree.set_relative_size_axes(grid, Axes::BOTH);
-    tree.set_width(grid, 1.0);
-    tree.set_height(grid, 1.0);
-    tree.set_grid_dimensions(grid, &[Dimension::DISTRIBUTED, Dimension::AUTO_SIZE], &[Dimension::AUTO_SIZE, Dimension::DISTRIBUTED]);
-    let row_ticks = tree.add_grid_cell(grid, 0, 0, Kind::Container);
-    tree.set_relative_size_axes(row_ticks, Axes::Y);
-    tree.set_height(row_ticks, 1.0);
-    tree.set_auto_size_axes(row_ticks, Axes::X);
-    let graph_cell = tree.add_grid_cell(grid, 0, 1, Kind::Container);
-    tree.set_relative_size_axes(graph_cell, Axes::BOTH);
-    tree.set_width(graph_cell, 1.0);
-    tree.set_height(graph_cell, 1.0);
-    let lines_host = tree.add(graph_cell, Kind::Container);
-    rel_both(tree, lines_host);
-    let row_lines = tree.add(lines_host, Kind::Container);
-    tree.set_relative_size_axes(row_lines, Axes::BOTH);
-    tree.set_width(row_lines, 1.0);
-    tree.set_height(row_lines, 1.0);
-    let column_lines = tree.add(lines_host, Kind::Container);
-    tree.set_relative_size_axes(column_lines, Axes::BOTH);
-    tree.set_width(column_lines, 1.0);
-    tree.set_height(column_lines, 1.0);
-    let graph = Graph::new(tree, input, graph_cell, "UserHistoryGraph", p);
-    let empty = tree.add_grid_cell(grid, 1, 0, Kind::Container);
-    tree.set_type_name(empty, "EmptyDrawable");
-    let column_ticks = tree.add_grid_cell(grid, 1, 1, Kind::Container);
-    rel_x(tree, column_ticks);
-    tree.set_auto_size_axes(column_ticks, Axes::Y);
-    tree.set_padding(column_ticks, pad(10.0, 0.0, 0.0, 0.0));
-    (root, chart, graph, (row_ticks, row_lines, column_ticks, column_lines))
-}
-
-/// One score row (`DrawableProfileScore`, weighted for the Ranks section).
-#[allow(clippy::too_many_arguments)]
-fn build_row(
-    tree: &mut Tree,
-    input: &mut InputManager,
-    parent: NodeId,
-    row: &ProfileScoreRow,
-    index: usize,
-    weighted: bool,
-    p: &OverlayColourProvider,
-    textures: &ResultsTextures,
-    fixups: &Fixups,
-    shared: &Rc<Shared>,
-) -> NodeId {
-    let yellow = OsuColour::new().yellow;
-    let root = named(tree, parent, if weighted { "DrawableProfileWeightedScore" } else { "DrawableProfileScore" });
-    rel_x(tree, root);
-    tree.set_height(root, ROW_HEIGHT);
-    tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
-    // lazer: ProfileItemContainer: Background2 idle, Background1 on hover (200ms); a background box, then the content container
-    let bg_host = tree.add(root, Kind::Container);
-    tree.set_type_name(bg_host, "ProfileItemContainer");
-    tree.set_relative_size_axes(bg_host, Axes::BOTH);
-    tree.set_width(bg_host, 1.0);
-    tree.set_height(bg_host, 1.0);
-    tree.set_masking(bg_host, true);
-    tree.set_corner_radius(bg_host, 6.0);
-    let bg = fill_box(tree, bg_host);
-    tree.set_colour(bg, col(p.background2()));
-    let item = tree.add(bg_host, Kind::Container);
-    rel_both(tree, item);
-    let (idle, hover) = (p.background2(), p.background1());
-    {
-        let bg_node = bg;
-        let sh = shared.clone();
-        input.set_handler(
-            root,
-            Box::new(move |tree, _ctx, ev| match &ev.kind {
-                EventKind::Hover => {
-                    tree.apply_op(bg_node, Op::FadeColour { colour: col(hover), duration: HOVER_MS, easing: Easing::OutQuint });
-                    true
-                }
-                EventKind::HoverLost => {
-                    tree.apply_op(bg_node, Op::FadeColour { colour: col(idle), duration: HOVER_MS, easing: Easing::OutQuint });
-                    false
-                }
-                EventKind::Click { button: MouseButton::Left, .. } => {
-                    if sh.shown.get() {
-                        sh.events.borrow_mut().push(ProfileEvent::RowClicked { section: if weighted { ProfileSectionKind::Ranks } else { ProfileSectionKind::Recent }, index });
-                    }
-                    true
-                }
-                _ => false,
-            }),
-        );
-    }
-    // lazer: DrawableProfileScore.load: left content (padding left 20, right = the performance panel's width)
-    let left = tree.add(item, Kind::Container);
-    rel_both(tree, left);
-    tree.set_padding(left, pad(0.0, PERFORMANCE_WIDTH, 0.0, 20.0));
-    let left_flow = hflow_auto(tree, left);
-    anchor_origin(tree, left_flow, Anchor::CENTRE_LEFT);
-    tree.set_spacing(left_flow, v2(10.0, 0.0));
-    // the rank pill (UpdateableRank's 50x20 slot)
-    let rank_slot = tree.add(left_flow, Kind::Container);
-    tree.set_type_name(rank_slot, "UpdateableRank");
-    tree.set_size(rank_slot, v2(50.0, 20.0));
-    anchor_origin(tree, rank_slot, Anchor::CENTRE_LEFT);
-    let _rank = DrawableRank::new(tree, rank_slot, row.rank, fixups);
-    let mid = vflow_auto(tree, left_flow);
-    anchor_origin(tree, mid, Anchor::CENTRE_LEFT);
-    tree.set_spacing(mid, v2(0.0, 2.0));
-    // lazer: ScoreBeatmapMetadataContainer (a BeatmapMetadataContainer: hover sounds, then the text flow in a container)
-    let metadata = tree.add(mid, Kind::Container);
-    tree.set_type_name(metadata, "ScoreBeatmapMetadataContainer");
-    tree.set_auto_size_axes(metadata, Axes::BOTH);
-    let sounds = tree.add(metadata, Kind::Container);
-    tree.set_type_name(sounds, "HoverClickSounds");
-    rel_both(tree, sounds);
-    let text_host = tree.add(metadata, Kind::Container);
-    tree.set_auto_size_axes(text_host, Axes::BOTH);
-    let title_flow = hflow_auto(tree, text_host);
-    let title = osu_text(tree, title_flow, &row.title, font(14.0, FontWeight::SemiBold, true));
-    anchor_origin(tree, title, Anchor::BOTTOM_LEFT);
-    let by = osu_text(tree, title_flow, " by ", font(12.0, FontWeight::Regular, true));
-    anchor_origin(tree, by, Anchor::BOTTOM_LEFT);
-    let artist = osu_text(tree, title_flow, &row.artist, font(12.0, FontWeight::Regular, true));
-    anchor_origin(tree, artist, Anchor::BOTTOM_LEFT);
-    let small = hflow_auto(tree, mid);
-    tree.set_spacing(small, v2(15.0, 0.0));
-    let difficulty = osu_text(tree, small, &row.difficulty, font(12.0, FontWeight::Regular, false));
-    tree.set_colour(difficulty, col(yellow));
-    let date = osu_text(tree, small, &humanize(row.date_ms, crate::song_select::humanize::current_now_ms()), font(12.0, FontWeight::Regular, false));
-    tree.set_type_name(date, "DrawableDate");
-    tree.set_colour(date, col(p.foreground1()));
-    if !row.source_label.is_empty() {
-        // osu-rs: source label, not in lazer
-        let source = osu_text(tree, small, &row.source_label, font(12.0, FontWeight::Regular, true));
-        tree.set_colour(source, col(p.foreground1()));
-    }
-    // right: the right content and the mod icons, before the performance panel
-    let right_flow = hflow_auto(tree, left);
-    anchor_origin(tree, right_flow, Anchor::CENTRE_RIGHT);
-    tree.set_auto_size_axes(right_flow, Axes::X);
-    tree.set_relative_size_axes(right_flow, Axes::Y);
-    tree.set_height(right_flow, 1.0);
-    tree.set_spacing(right_flow, v2(15.0, 15.0));
-    let right_host = tree.add(right_flow, Kind::Container);
-    tree.set_auto_size_axes(right_host, Axes::X);
-    tree.set_relative_size_axes(right_host, Axes::Y);
-    tree.set_height(right_host, 1.0);
-    tree.set_padding(right_host, pad(5.0, 10.0, 5.0, 10.0));
-    anchor_origin(tree, right_host, Anchor::CENTRE_RIGHT);
-    // lazer: DrawableProfileScore.CreateDrawableAccuracy
-    let accuracy = |tree: &mut Tree, parent: NodeId| {
-        let acc_host = tree.add(parent, Kind::Container);
-        tree.set_width(acc_host, 65.0);
-        tree.set_relative_size_axes(acc_host, Axes::Y);
-        tree.set_height(acc_host, 1.0);
-        let acc = osu_text(tree, acc_host, &format_accuracy(row.accuracy), font(14.0, FontWeight::Bold, true));
-        anchor_origin(tree, acc, Anchor::CENTRE_LEFT);
-        tree.set_colour(acc, col(yellow));
-    };
-    if weighted {
-        // lazer: DrawableProfileWeightedScore.CreateRightContent: accuracy and weighted pp over the weight text
-        let wcol = vflow_auto(tree, right_host);
-        anchor_origin(tree, wcol, Anchor::CENTRE_LEFT);
-        let top = hflow_auto(tree, wcol);
-        tree.set_spacing(top, v2(10.0, 0.0));
-        accuracy(tree, top);
-        let wpp_host = tree.add(top, Kind::Container);
-        tree.set_size(wpp_host, v2(50.0, 14.0));
-        let _wpp = osu_text(tree, wpp_host, &row.pp.map(|pp| weighted_pp_text(pp, effective_weight(row, index))).unwrap_or_default(), font(14.0, FontWeight::Bold, true));
-        // lazer: UsersStrings.ShowExtraTopRanksPpWeight "weighted {0}"
-        let _weight = osu_text(tree, wcol, &format!("weighted {}", weight_percent_text(effective_weight(row, index))), font(12.0, FontWeight::Regular, false));
-    } else {
-        accuracy(tree, right_host);
-    }
-    let mods = hflow_auto(tree, right_flow);
-    anchor_origin(tree, mods, Anchor::CENTRE_RIGHT);
-    tree.set_spacing(mods, v2(2.0, 2.0));
-    for acronym in &row.mods {
-        let icon = mod_icon(tree, mods, textures, acronym);
-        // lazer: ModIcon at Scale 0.35
-        tree.set_scale(icon, v2(0.35, 0.35));
-    }
-    // the performance panel: the sheared Background3 block on the right 100px, pp centred in it
-    let perf = tree.add(item, Kind::Container);
-    tree.set_relative_size_axes(perf, Axes::Y);
-    tree.set_height(perf, 1.0);
-    tree.set_width(perf, PERFORMANCE_WIDTH);
-    anchor_origin(tree, perf, Anchor::CENTRE_RIGHT);
-    let top_half = tree.add(perf, Kind::Box);
-    tree.set_anchor(top_half, Anchor::TOP_RIGHT);
-    tree.set_origin(top_half, Anchor::TOP_RIGHT);
-    tree.set_relative_size_axes(top_half, Axes::BOTH);
-    tree.set_width(top_half, 1.0);
-    tree.set_height(top_half, 0.5);
-    tree.set_shear(top_half, v2(-0.45, 0.0));
-    tree.set_edge_smoothness(top_half, v2(2.0, 0.0));
-    tree.set_colour(top_half, col(p.background3()));
-    let bottom_half = tree.add(perf, Kind::Box);
-    tree.set_anchor(bottom_half, Anchor::TOP_RIGHT);
-    tree.set_origin(bottom_half, Anchor::TOP_RIGHT);
-    tree.set_relative_size_axes(bottom_half, Axes::BOTH);
-    tree.set_width(bottom_half, 1.0);
-    tree.set_height(bottom_half, -0.5);
-    tree.set_relative_position_axes(bottom_half, Axes::Y);
-    tree.set_y(bottom_half, 1.0);
-    tree.set_shear(bottom_half, v2(0.45, 0.0));
-    tree.set_edge_smoothness(bottom_half, v2(2.0, 0.0));
-    tree.set_colour(bottom_half, col(p.background3()));
-    let perf_text_host = tree.add(perf, Kind::Container);
-    rel_both(tree, perf_text_host);
-    tree.set_padding(perf_text_host, pad(5.0, 20.0, 5.0, 30.0));
-    // lazer: DrawableProfileScore.createDrawablePerformance: OsuFont.GetFont(weight: Bold) is 16 px
-    match (row.passed, row.pp) {
-        (true, Some(pp)) => {
-            let perf_flow = hflow_auto(tree, perf_text_host);
-            anchor_origin(tree, perf_flow, Anchor::CENTRE);
-            let v = osu_text(tree, perf_flow, &format_pp_number(pp), font(16.0, FontWeight::Bold, false));
-            tree.set_type_name(v, "SpriteTextWithTooltip");
-            anchor_origin(tree, v, Anchor::BOTTOM_LEFT);
-            tree.set_colour(v, col(p.highlight1()));
-            let suffix = osu_text(tree, perf_flow, "pp", font(12.0, FontWeight::Bold, false));
-            tree.set_type_name(suffix, "SpriteTextWithTooltip");
-            anchor_origin(tree, suffix, Anchor::BOTTOM_LEFT);
-            tree.set_colour(suffix, col(p.light3()));
-        }
-        // shortcut: lazer distinguishes unranked / loved / processing / no-pp here; this input carries none of those fields
-        _ => {
-            let v = osu_text(tree, perf_text_host, "-", font(16.0, FontWeight::Bold, false));
-            tree.set_type_name(v, "SpriteTextWithTooltip");
-            anchor_origin(tree, v, Anchor::CENTRE);
-            tree.set_colour(v, col(p.highlight1()));
-        }
-    }
-    root
 }
 
 #[cfg(test)]

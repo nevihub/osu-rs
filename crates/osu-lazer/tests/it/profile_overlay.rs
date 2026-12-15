@@ -52,6 +52,14 @@ fn sample_data() -> ProfileData {
         recent: vec![row(0, "Recent Song"), recent_failed, recent_pending],
         pp_over_time: vec![(BASE - 2 * DAY, 100.0), (BASE - DAY, 500.0), (BASE, 12345.6)],
         plays_per_month: vec![(2026, 1, 10), (2026, 3, 30), (2026, 4, 5)],
+        ranked_score: 7_890_000,
+        total_score: 98_760_000,
+        total_hits: 1_234_560,
+        max_combo: 1_001,
+        play_time_seconds: 3723,
+        grade_counts: [1, 2, 3, 4, 5],
+        join_date_ms: Some(BASE - 365 * DAY),
+        ..Default::default()
     }
 }
 
@@ -196,9 +204,17 @@ fn the_tree_holds_the_header_values_and_the_rows_in_order() {
     let Some(mut r) = rig(1920.0, 1080.0, Some(sample_data())) else { return };
     r.show();
     let texts = r.texts();
-    for want in ["Test Player", "12,346", "98.76%", "123,456", "7,890", "60", "3"] {
+    for want in ["Test Player", "12,346", "98.76%", "123,456", "60", "3"] {
         assert!(texts.iter().any(|t| t == want), "header/section text {want:?} in {texts:?}");
     }
+    // lazers full header (`ProfileHeader`): the title and info tab, the flag's country, the ranking and
+    // medals/pp/play-time row with the grade counts, and ExtendedDetails' eight rows from the local figures
+    for want in [
+        "player info", "info", "Unknown", "Global Ranking", "-", "Country Ranking", "Medals", "Total Play Time", "1h 2m", "Ranked Score", "Hit Accuracy", "Play Count", "Total Score", "Total Hits", "Hits Per Play", "Maximum Combo", "Replays Watched by Others", "7,890,000", "98,760,000", "1,234,560", "10", "1,001", "Joined ", "one year ago", "Contributed ", "forum ", "posts", "Posted ", "comments",
+    ] {
+        assert!(texts.iter().any(|t| t == want), "header text {want:?} in {texts:?}");
+    }
+    assert!(texts.windows(2).any(|w| w[0] == "SS" && w[1] == "1") && texts.windows(2).any(|w| w[0] == "A" && w[1] == "5"), "grade counts under their badges: {texts:?}");
     // the first page is lazers initial count (5), in order, with the weighted pp and weight texts as lazer formats them:
     // row 0: pp 1000 at weight 1 -> "1,000pp" and "weighted 100%"; row 1: 990pp at 0.95.
     assert_eq!(r.overlay.visible_row_count(ProfileSectionKind::Ranks), 5);
@@ -235,6 +251,15 @@ fn show_more_adds_lazers_page_of_fifty() {
     let buttons = r.nodes_by_type("ShowMoreButton");
     assert!(!buttons.is_empty(), "a show-more button exists");
     let first = buttons[0];
+    // the header is lazers full height now, so scroll the button into view first, as a player would
+    for _ in 0..120 {
+        let at = r.centre(first);
+        if at.y > 100.0 && at.y < 1000.0 {
+            break;
+        }
+        r.step(&[Input::MouseMove(v2(960.0, 500.0)), Input::Scroll { delta: v2(0.0, -5.0), precise: false }]);
+    }
+    r.settle(600.0);
     r.click_node(first);
     r.settle(200.0);
     assert_eq!(r.overlay.visible_row_count(ProfileSectionKind::Ranks), 55, "5 + lazers page of 50");
@@ -521,6 +546,62 @@ fn the_pp_graph_line_is_drawn_between_its_vertices() {
     assert_eq!(sampled, 6, "three between-vertex samples per segment, both segments");
 }
 
+/// A 1920x1080 picture of the full header with the pictures loaded (as the app loads them), saved beside the
+/// pp-graph picture (or to `OSU_RS_PROFILE_PNG` when set); also not blank.
+#[test]
+fn the_header_renders_at_1920x1080() {
+    use osu_render::{RenderConfig, Renderer, Scene};
+    let assets = root().join(".assets/lazer");
+    if !assets.join("Fonts.Torus.Torus-Regular.bin").exists() {
+        skipped!(".assets/lazer has no fonts");
+        return;
+    }
+    humanize::set_now_override(Some(NOW));
+    let mut tree = Tree::new();
+    tree.set_fonts(load_fonts(&assets));
+    let r = tree.root();
+    tree.set_size(r, v2(1920.0, 1080.0));
+    let mut input = InputManager::new();
+    let mut overlay = ProfileOverlay::new(&mut tree, &mut input, r, ResultsTextures::load(&assets));
+    overlay.set_data(&mut tree, &mut input, Some(sample_data()));
+    let _tooltips = osu_lazer::tooltip::OsuTooltipContainer::new(&mut tree, r, None);
+    let mut t = 0.0;
+    let step = |tree: &mut Tree, input: &mut InputManager, overlay: &mut ProfileOverlay, t: &mut f64| {
+        *t += 16.0;
+        tree.set_clock_time(ClockId(0), *t);
+        input.update(tree, *t, &[]);
+        overlay.update(tree, input, *t);
+        tree.update();
+        overlay.update_after_children(tree, 16.0);
+        tree.update();
+    };
+    overlay.show(&mut tree);
+    for _ in 0..250 {
+        step(&mut tree, &mut input, &mut overlay, &mut t);
+    }
+    let _one_at_a_time = crate::pixel_lock();
+    let cfg = RenderConfig { background: [0.0, 0.0, 0.0, 1.0], ..Default::default() };
+    let Ok(mut renderer) = pollster::block_on(Renderer::new_offscreen(1920, 1080, cfg)) else {
+        skipped!("no usable GPU adapter");
+        return;
+    };
+    let mut scene = Scene::new();
+    Emitter::new().emit(&tree, &mut scene, EmitOptions::default());
+    renderer.render(&scene).expect("render");
+    let img = renderer.read_pixels().expect("pixels");
+    let path = std::env::var_os("OSU_RS_PROFILE_PNG").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        let dir = std::env::var_os("CARGO_TARGET_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("osu-rs-profile-header"));
+        dir.join("pictures/profile-header.png")
+    });
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("picture dir");
+    }
+    img.save(&path).expect("save picture");
+    // not blank: the header's pink-tinted panels and white text leave many non-background pixels
+    let non_bg = img.pixels().filter(|p| p.0[0] > 12 || p.0[1] > 12 || p.0[2] > 12).count();
+    assert!(non_bg > 100_000, "header picture is not blank ({non_bg} lit pixels)");
+}
+
 /// Descendants of `root` (including `root`) with the given dump type, in tree order.
 fn descendants(tree: &Tree, root: NodeId, type_name: &str) -> Vec<NodeId> {
     let mut out = Vec::new();
@@ -568,6 +649,15 @@ fn show_more_button_has_lazers_chevrons_and_the_pill_radius() {
     // hover: both chevrons fade to Light1 over 200 ms; leaving restores Foreground1
     let first = buttons[0];
     let chevrons = descendants(&r.tree, first, "ChevronIcon");
+    // lazers full header pushes the button below the fold: scroll it into view first
+    for _ in 0..120 {
+        let at = r.centre(first);
+        if at.y > 100.0 && at.y < 1000.0 {
+            break;
+        }
+        r.step(&[Input::MouseMove(v2(960.0, 500.0)), Input::Scroll { delta: v2(0.0, -5.0), precise: false }]);
+    }
+    r.settle(600.0);
     r.move_to(r.centre(first));
     r.settle(300.0);
     for &c in &chevrons {

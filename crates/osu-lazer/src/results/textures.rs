@@ -29,6 +29,23 @@ pub struct ResultsTextures {
     /// `Online/avatar-guest` of the `resources/large` store (what a `DrawableAvatar` shows with no online user)
     pub avatar_guest: Option<Texture>,
     pub glyphs: Glyphs,
+    // the profile header's pictures (lazer's `ProfileHeader` pieces)
+    /// `OsuIcon.Player` (the overlay title's icon)
+    pub player_icon: Option<Texture>,
+    /// `FontAwesome.Solid.UserPlus` (the followers button's empty-state icon)
+    pub user_plus: Option<Texture>,
+    /// `FontAwesome.Solid.Bell` (the mapping subscribers button)
+    pub bell: Option<Texture>,
+    /// `FontAwesome.Solid.Envelope` (the message user button)
+    pub envelope: Option<Texture>,
+    /// `FontAwesome.Solid.EllipsisV` (the user actions button)
+    pub ellipsis_v: Option<Texture>,
+    /// `FontAwesome.Solid.ExternalLinkAlt` (the external link button)
+    pub external_link: Option<Texture>,
+    /// `Flags/__` of the resource store (the `DrawableFlag` of the unknown country)
+    pub flag_unknown: Option<Texture>,
+    /// `Profile/levelbadge` (the level badge's sprite)
+    pub levelbadge: Option<Texture>,
 }
 
 impl ResultsTextures {
@@ -52,7 +69,15 @@ impl ResultsTextures {
             t.heart_regular = icons.font_awesome("FontAwesome-Regular", '\u{f004}');
             t.cog = icons.solid('\u{f013}');
             t.circle = icons.solid('\u{f111}');
+            t.player_icon = icons.osu_icon("player");
+            t.user_plus = icons.solid('\u{f234}');
+            t.bell = icons.solid('\u{f0f3}');
+            t.envelope = icons.solid('\u{f0e0}');
+            t.ellipsis_v = icons.solid('\u{f142}');
+            t.external_link = icons.solid('\u{f35d}');
         }
+        t.flag_unknown = resources.get("Flags/__");
+        t.levelbadge = resources.get("Profile/levelbadge");
         t
     }
 }

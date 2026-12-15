@@ -120,6 +120,15 @@ pub fn profile_data(p: &Profile, name: &str, names: &dyn Fn(&str) -> Option<MapN
         plays_per_month: p.plays_per_month.iter().map(|m| (m.year, m.month, m.plays)).collect(),
         // lazer knows the count before the rows arrive (from the user); ours arrive with the rows
         best_total: None,
+        // the header's other figures from the local plays; online-only values stay at lazers no-data defaults
+        ranked_score: p.ranked_score,
+        total_score: p.total_score,
+        total_hits: p.total_hits,
+        max_combo: p.max_combo,
+        play_time_seconds: p.play_time_seconds,
+        grade_counts: p.grade_counts,
+        join_date_ms: p.first_play_ms,
+        ..Default::default()
     }
 }
 
@@ -576,6 +585,13 @@ pub fn demo_profile(total_pp: f64) -> Profile {
             RecentPlay { record: rec("aaaa", "Camellia - Ghoul [Extreme]", "Extreme", FEB, true), source: PlaySource::Own, pp: Some(412.0) },
             RecentPlay { record: rec("dddd", "Gone Artist - Gone Title [Hard]", "Hard", JAN, false), source: PlaySource::Lazer, pp: None },
         ],
+        ranked_score: 2_700_000,
+        total_score: 3_600_000,
+        total_hits: 844,
+        max_combo: 300,
+        grade_counts: [1, 0, 2, 0, 0],
+        play_time_seconds: 180,
+        first_play_ms: Some(JAN),
     }
 }
 

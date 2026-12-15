@@ -5,16 +5,16 @@
 //! beside the other targets.
 //!
 //! Compared, each as its own subtree through `ui_compare.py tree` at the sibling tolerances (geometry 0.5 px at
-//! 1200 px wide, colour and alpha 1/255, text and paint order exact): the section tab control, the Best Performance
-//! subsection (its rows and show-more button) and the Play history chart. Quads are translated so each subtree's
-//! root sits at the origin on both sides: placement within the page legitimately differs where the port omits
-//! online-only subsections, and what is compared is each subtree's own layout.
+//! 1200 px wide, colour and alpha 1/255, text and paint order exact): the whole profile header (`ProfileHeader`,
+//! unmasked - its rank badges, join date and rank-graph path are compared like everything else), the section tab
+//! control, the Best Performance subsection (its rows and show-more button) and the Play history chart. Quads are
+//! translated so each subtree's root sits at the origin on both sides: placement within the page legitimately
+//! differs where the port omits online-only subsections, and what is compared is each subtree's own layout.
 //!
 //! Cuts (dropped from both sides, paths re-indexed mm_subset-style; every cut is a thing the port leaves out on
 //! purpose - see the module docs of `profile_overlay.rs`):
-//! - everything outside the three subtrees: the whole header (avatar, cover, flag, supporter and group badges,
-//!   previous usernames, external link, followers/message/actions, level and rank graphs, medals), the card
-//!   shells (their heights differ where omitted subsections take space) and the loading layer;
+//! - everything outside the four subtrees: the card shells (their heights differ where omitted subsections take
+//!   space) and the loading layer;
 //! - the Pinned and Firsts subsections and, inside Historical, most-played beatmaps, the recent-plays subsection
 //!   and the replays-watched chart (online-only or no local data; `ProfileOrder` still loads them in lazer);
 //! - the port's extra "Recent" tab and recent-plays section (osu-rs only), and the score rows' source label
@@ -34,6 +34,7 @@
 //! row title fails it.
 //!
 //! lazer: osu.Game/Overlays/UserProfileOverlay.cs (ShowUser, userLoadComplete),
+//! osu.Game/Overlays/Profile/ProfileHeader.cs and Header/*.cs with Header/Components/* (the header subtree),
 //! osu.Game/Overlays/Profile/Sections/PaginatedProfileSubsection.cs, Sections/Ranks/PaginatedScoreContainer.cs,
 //! Sections/Historical/PlayHistorySubsection.cs, osu.Game/Graphics/UserInterface/ShowMoreButton.cs.
 
@@ -55,6 +56,9 @@ const SCALE: f32 = 1200.0 / 1024.0;
 const ROWS_AT_MS: f64 = 2000.0;
 /// The user request is answered at 112 ms (measured from the history graph's reveal in the golden).
 const USER_AT_MS: f64 = 112.0;
+/// The header's data lands at 12 ms (measured from the rank graph's reveal in the golden: its width at
+/// 300 ms is the 1500ms OutQuint reveal started 288 ms earlier; the history chart's data lands at 112 ms).
+const HEADER_AT_MS: f64 = 12.0;
 const STEP_MS: f64 = 4.0;
 /// The oracle's first fake best score ended 2026-01-05T12:00Z, each next three days later.
 const FIRST_END_MS: i64 = 1_767_614_400_000;
@@ -92,6 +96,25 @@ fn oracle_data() -> ProfileData {
         recent: Vec::new(),
         pp_over_time: Vec::new(),
         plays_per_month: vec![(2026, 1, 10), (2026, 3, 30), (2026, 4, 5)],
+        // the header's fake-user figures (`ProfileTarget.cs` FakeProfileUser): Statistics carries only PP,
+        // Accuracy, PlayCount and the 88 rank points, so every other header number is lazers zero default
+        ranked_score: 0,
+        total_score: 0,
+        total_hits: 0,
+        max_combo: 0,
+        play_time_seconds: 0,
+        grade_counts: [0; 5],
+        global_rank: None,
+        country_rank: None,
+        medal_count: 0,
+        replays_watched: 0,
+        rank_history: (0..88).map(|i| 1000 + i * 7).collect(),
+        join_date_ms: Some(1_577_836_800_000),
+        follower_count: 0,
+        mapping_follower_count: 0,
+        level: 0,
+        level_progress: 0,
+        is_other_user: true,
     }
 }
 
@@ -123,24 +146,29 @@ impl Rig {
         Rig { tree, input, overlay, t: 0.0, pending: Vec::new() }
     }
 
-    /// `ShowUser` at t=0 shows the loading overlay; the user (header numbers, history, the Best count) lands at 112 ms of
-    /// game time (PROVEN: the graph's reveal is 188 ms into its OutQuint at the 300 ms snapshot) and the Best rows at 2000 ms.
+    /// `ShowUser` at t=0 shows the loading overlay; the header's user lands at 12 ms (`HEADER_AT_MS`), the history
+    /// and the Best count at 112 ms (PROVEN: the history graph's reveal is 188 ms into its OutQuint at the 300 ms
+    /// snapshot) and the Best rows at 2000 ms.
     fn start(&mut self, data: ProfileData) {
         self.overlay.set_data(&mut self.tree, &mut self.input, None);
         self.overlay.show(&mut self.tree);
+        let mut header_first = data.clone();
+        header_first.best = Vec::new();
+        header_first.best_total = Some(data.best.len());
+        header_first.plays_per_month = Vec::new();
         let mut first = data.clone();
         first.best = Vec::new();
         first.best_total = Some(data.best.len());
-        self.pending = vec![(USER_AT_MS, first), (ROWS_AT_MS, data)];
+        self.pending = vec![(HEADER_AT_MS, header_first), (USER_AT_MS, first), (ROWS_AT_MS, data)];
     }
 
     fn step(&mut self) {
         self.t += STEP_MS;
+        self.tree.set_clock_time(ClockId(0), self.t);
         while self.pending.first().is_some_and(|(at, _)| self.t >= *at) {
             let (_, d) = self.pending.remove(0);
             self.overlay.set_data(&mut self.tree, &mut self.input, Some(d));
         }
-        self.tree.set_clock_time(ClockId(0), self.t);
         self.input.update(&mut self.tree, self.t, &[]);
         self.overlay.update(&mut self.tree, &mut self.input, self.t);
         self.tree.update();
@@ -179,10 +207,15 @@ fn subtree_has_text(nodes: &[Value], root_path: &str, text: &str) -> bool {
     })
 }
 
-/// Applies the header's cuts to one extracted subtree: drops the cut subtrees, collapses containers emptied by
+/// Applies the cuts to one extracted subtree: drops the cut subtrees, collapses containers emptied by
 /// them, re-indexes paths contiguously (mm_subset-style) and translates quads so the subtree root's top-left
-/// is the origin. Both sides go through the same function.
+/// is the origin. Both sides go through the same function. The header subtree (`header`) keeps its rank
+/// badges, its join date and its graph path: the port draws those exactly as lazer does there.
 fn prune(nodes: Vec<Value>) -> Vec<Value> {
+    prune_mode(nodes, false)
+}
+
+fn prune_mode(nodes: Vec<Value>, header: bool) -> Vec<Value> {
     if nodes.is_empty() {
         return nodes;
     }
@@ -195,10 +228,10 @@ fn prune(nodes: Vec<Value>) -> Vec<Value> {
     for (i, n) in nodes.iter().enumerate() {
         let ty = n["type"].as_str().expect("type");
         let text = n["text"].as_str();
-        let cut = ty == "DrawableDate"
+        let cut = (ty == "DrawableDate" && !header)
             || ty == "UpdateableRank"
-            || ty == "DrawableRank"
-            || ty == "SmoothPath"
+            || (ty == "DrawableRank" && !header)
+            || (ty == "SmoothPath" && !header)
             || matches!(text, Some("osu-rs" | "lazer" | "stable"))
             || (ty == "ProfileSectionTabItem" && subtree_has_text(&nodes, &paths[i], "Recent"));
         if cut {
@@ -263,6 +296,7 @@ fn subtrees(nodes: &[Value]) -> HashMap<&'static str, Vec<Value>> {
     };
     let get = |ns: &[Value], ty: &str| subtree(ns, |n| n["type"].as_str() == Some(ty));
     let mut out: HashMap<&'static str, Vec<Value>> = HashMap::new();
+    out.insert("header", prune_mode(get(nodes, "ProfileHeader"), true));
     out.insert("tabs", prune(get(nodes, "ProfileSectionTabControl")));
     let best = match best_root(nodes) {
         Some(head) => subtree(nodes, |n| n["path"].as_str() == Some(&head)),
@@ -310,7 +344,7 @@ fn collect_golden(g: &Value) -> (Vec<f64>, HashMap<&'static str, Vec<Value>>) {
 fn run_compare(py: crate::common::Py, theirs: &HashMap<&'static str, Vec<Value>>, ours: &HashMap<&'static str, Vec<Value>>) -> (bool, String) {
     let mut ok = true;
     let mut report = String::new();
-    for name in ["tabs", "best", "history"] {
+    for name in ["header", "tabs", "best", "history"] {
         let (t, o) = (theirs.get(name).expect("golden subtree"), ours.get(name).expect("our subtree"));
         assert!(!t.is_empty() && !o.is_empty(), "subtree {name} missing on one side");
         if let Ok(dir) = std::env::var("PROFILE_ORACLE_DUMP") {

@@ -275,13 +275,27 @@ fn open_with(lib: Arc<osu_library::Library>, p: osu_app::profile::Profile) {
     frames(120);
 }
 
-/// Brings the row on screen (the recent plays by their tab, whose click scrolls them under the tab bar), then clicks it.
+/// Brings the row on screen (the recent plays by their tab, whose click scrolls them under the tab bar; the
+/// best rows by the wheel, lazers full header having pushed them below the fold), then clicks it.
 fn click_row(section: ProfileSectionKind, index: usize) {
     if section == ProfileSectionKind::Recent {
         click_page(lazer_profile::tab_centre(2).expect("the recent tab"));
         // the tab's scroll animation
         std::thread::sleep(Duration::from_millis(1500));
         frames(120);
+    } else {
+        for _ in 0..40 {
+            let at = lazer_profile::row_centre(section, index).expect("the row");
+            if at[1] > 100.0 && at[1] < 1070.0 {
+                break;
+            }
+            let wheel = WindowEvent::MouseWheel { device_id: id(), delta: winit::event::MouseScrollDelta::LineDelta(0.0, -1.0), phase: winit::event::TouchPhase::Moved };
+            deliver(&moved([960.0, 540.0]));
+            deliver(&wheel);
+            frames(10);
+        }
+        std::thread::sleep(Duration::from_millis(900));
+        frames(60);
     }
     let at = lazer_profile::row_centre(section, index).expect("the row");
     assert!(at[1] > 100.0 && at[1] < 1070.0, "row {index} is on screen at {at:?}");

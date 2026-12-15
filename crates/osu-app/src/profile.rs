@@ -101,6 +101,21 @@ pub struct Profile {
     pub plays_per_month: Vec<MonthPlays>,
     /// Newest [`RECENT_LIMIT`] plays by date, failed included.
     pub recent: Vec<RecentPlay>,
+    /// Sum of the passed plays' scores (lazer's `RankedScore` as far as local plays know it).
+    pub ranked_score: u64,
+    /// Sum of every play's score (lazer's `TotalScore`).
+    pub total_score: u64,
+    /// Hit objects hit over every play (lazer's `TotalHits`): 300s, 100s, 50s, large ticks and slider ends.
+    pub total_hits: u64,
+    /// The largest combo of any play (lazer's `MaxCombo`).
+    pub max_combo: u64,
+    /// Passed plays per grade [XH, X, SH, S, A] (lazer's `GradesCount`).
+    pub grade_counts: [u64; 5],
+    /// Seconds spent playing (lazer's `PlayTime`): each play's map length at its rate, for maps the library
+    /// knows a length for; filled by the pp pass ([`run_pass`]), 0 from [`Profile::build`] alone.
+    pub play_time_seconds: u64,
+    /// The earliest play's date (ms since 1970 UTC), for the header's "Joined" line; `None` with no plays.
+    pub first_play_ms: Option<i64>,
 }
 
 // lazer: osu.Game/Overlays/Profile/Sections/Ranks/PaginatedScoreContainer.cs (Math.Pow(0.95, index))
@@ -164,6 +179,18 @@ impl Profile {
             .collect();
         let accuracy = if weight_sum > 0.0 { weighted_accuracy / weight_sum } else { 0.0 };
 
+        let mut grade_counts = [0u64; 5];
+        for play in plays.iter().filter(|p| p.record.passed) {
+            let slot = match crate::lazer_flow::rank_of(&play.record.rank) {
+                osu_lazer::results::data::ScoreRank::XH => 0,
+                osu_lazer::results::data::ScoreRank::X => 1,
+                osu_lazer::results::data::ScoreRank::SH => 2,
+                osu_lazer::results::data::ScoreRank::S => 3,
+                osu_lazer::results::data::ScoreRank::A => 4,
+                _ => continue,
+            };
+            grade_counts[slot] += 1;
+        }
         Profile {
             total_pp,
             accuracy,
@@ -173,6 +200,13 @@ impl Profile {
             pp_over_time: pp_over_time(plays),
             plays_per_month: plays_per_month(plays),
             recent: recent_plays(plays),
+            ranked_score: plays.iter().filter(|p| p.record.passed).map(|p| p.record.score).sum(),
+            total_score: plays.iter().map(|p| p.record.score).sum(),
+            total_hits: plays.iter().map(|p| u64::from(p.record.great) + u64::from(p.record.ok) + u64::from(p.record.meh) + u64::from(p.record.tick_hit) + u64::from(p.record.tail_hit)).sum(),
+            max_combo: plays.iter().map(|p| u64::from(p.record.max_combo)).max().unwrap_or(0),
+            grade_counts,
+            play_time_seconds: 0,
+            first_play_ms: plays.iter().map(|p| p.record.date_ms).min(),
         }
     }
 }
@@ -643,7 +677,21 @@ fn run_pass(lib: &Library) -> u64 {
     {
         crate::diag_warn!("profile pp: cannot save {}: {e}", path.display());
     }
-    publish(Profile::build(&plays));
+    let mut profile = Profile::build(&plays);
+    // lazers `PlayTime`: the seconds spent playing, each play's map length at its rate (maps whose length
+    // the library does not know contribute nothing)
+    let lengths: HashMap<String, f64> = lib
+        .sets()
+        .iter()
+        .flat_map(|s| s.difficulties.iter())
+        .filter(|d| d.length_ms > 0.0)
+        .filter_map(|d| d.md5.as_ref().map(|m| (m.to_ascii_lowercase(), d.length_ms)))
+        .collect();
+    profile.play_time_seconds = plays
+        .iter()
+        .filter_map(|p| lengths.get(&p.record.md5.to_ascii_lowercase()).map(|&len| len / if p.record.rate > 0.0 { p.record.rate } else { 1.0 } / 1000.0))
+        .sum::<f64>() as u64;
+    publish(profile);
     crate::say!(
         "profile pp: {} computed, {} from cache, {} with a map not in the library, {} uncalculable, {} passed plays in {:.0} ms",
         stats.computed,
