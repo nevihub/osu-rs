@@ -16,7 +16,7 @@ How osu-rs maps onto osu!lazer and osu-framework. Every lazer class that was por
 | Realm library, skins | [`osu-library`](../crates/osu-library/src), [`osu-skin`](../crates/osu-skin/src) (read-only) |
 | `OsuGame`, `Player`, the screen flow | [`osu-app`](../crates/osu-app/src) |
 
-[`tools/lazer-oracle`](../tools/lazer-oracle) is C# that runs lazer's own DLLs and writes answers as JSON. The Rust tests compare against those answers ([how](../README.md#how-we-know-it-matches-lazer)).
+[`tools/lazer-oracle`](../tools/lazer-oracle) is C# that runs lazer's own DLLs and writes answers as JSON. The Rust tests compare against those answers ([test criteria](LAZER-PORT.md#checks-a-fixture-passes-only-when-all-three-agree-with-lazer)).
 
 ## osu-framework ideas in osu-ui
 
@@ -101,3 +101,9 @@ Most Rust types keep lazer's class name. Where a name was shortened, the `// laz
 - `todo!("...")` stops the program at a missing piece instead of guessing.
 - `// shortcut: <limit>` marks a known gap in the port, with when to fix it.
 - Tests for a crate live in its `tests/it` folder. `cargo test -p osu-judge --tests` runs one crate's tests.
+
+## Credits
+
+osu-rs includes MIT-licensed code from [osu!lazer](https://github.com/ppy/osu) and [osu-framework](https://github.com/ppy/osu-framework) by ppy Pty Ltd, [taiko-rs](https://github.com/Lynerrr/taiko-rs) and [rosu-map](https://github.com/MaxOhn/rosu-map). See the [licence notices](../LICENSES).
+
+The [lazer source index](LAZER-INDEX.md) maps individual upstream files to their Rust counterparts. The [port checklist](PORT-CHECKLIST.md) tracks the areas covered by tests against lazer.
