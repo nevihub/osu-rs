@@ -136,3 +136,20 @@ mod triangles_playfield;
 #[path = "../common/mod.rs"]
 mod common;
 pub use common::pixel_lock;
+
+#[test]
+fn comparisons_with_the_same_name_own_separate_output() {
+    let first = common::TestOutput::new("comparison");
+    let second = common::TestOutput::new("comparison");
+    let a = first.join("ours.json");
+    let b = second.join("ours.json");
+    std::fs::write(&a, "one").unwrap();
+    std::fs::write(&b, "two").unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
+    drop(first);
+    let keep = std::env::var_os("OSU_LAZER_KEEP_DUMPS").is_some();
+    assert_eq!(a.parent().unwrap().exists(), keep);
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "two");
+    drop(second);
+    assert_eq!(b.parent().unwrap().exists(), keep);
+}

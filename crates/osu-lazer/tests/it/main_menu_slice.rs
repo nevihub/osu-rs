@@ -14,7 +14,7 @@
 use osu_lazer::main_menu::slice::{MainMenuSlice, SliceConfig, Target};
 use osu_lazer::main_menu::{ButtonSystemState, MainMenuEvent};
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use crate::common::{python_run, root};
 
 fn slice(width: u32, height: u32, target: Target, times: &[f64], script: Value, grey: bool) -> Option<MainMenuSlice> {
@@ -30,20 +30,15 @@ fn slice_tips(width: u32, height: u32, target: Target, times: &[f64], script: Va
     Some(MainMenuSlice::new(SliceConfig { width, height, target, snapshot_times: times.to_vec(), assets, script, grey_unavailable: grey, menu_tips }))
 }
 
-fn temp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("osu-rs-main-menu-tests-{}", std::process::id()));
-    std::fs::create_dir_all(&d).expect("temp dir");
-    d.join(name)
-}
-
 /// Compares the slice's dump with the oracle file: the tree, and the trace when `trace` is set. `Err` carries the compare output.
 fn compare(slice: &mut MainMenuSlice, golden: &Path, name: &str, trace: bool, kinds: &str) -> Option<Result<(), String>> {
     if !golden.exists() {
         skipped!("no golden {}", golden.display());
         return None;
     }
-    let ours = temp(&format!("{name}.ours.json"));
-    let gold = temp(&format!("{name}.gold.json"));
+    let dir = crate::common::TestOutput::new("main-menu");
+    let ours = dir.join(format!("{name}.ours.json"));
+    let gold = dir.join(format!("{name}.gold.json"));
     slice.write_document(&ours).expect("write the dump");
     let (ok, text) = python_run(&["crates/osu-lazer/check/mm_subset.py", golden.to_str()?, gold.to_str()?])?;
     if !ok {

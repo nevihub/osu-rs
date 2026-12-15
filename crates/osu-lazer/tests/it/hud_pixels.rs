@@ -20,9 +20,9 @@
 #[path = "../../examples/hud_check.rs"]
 mod hud_check;
 
-use std::path::{Path, PathBuf};
+use crate::common::{compare_trees, python, root, TestOutput};
+use std::path::Path;
 use std::process::Command;
-use crate::common::{compare_trees, root, python};
 
 const ROOT: &str = "0.0.1.1.0.0.0.2.2.1";
 /// (name, path below the HUDOverlay)
@@ -41,31 +41,25 @@ const REGIONS: [(&str, &str); 10] = [
 /// The oracle's snapshot times of `capture_hud_only.sh`, in the golden file's order.
 const TIMES: [u32; 8] = [1000, 2000, 6300, 6500, 6700, 9000, 15000, 30000];
 
-/// Renders our frames once per process and returns their folder, or `None` (with a message) when something is missing.
-fn our_frames() -> Option<&'static Path> {
-    static FRAMES: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    FRAMES
-        .get_or_init(|| {
-            let golden = root().join("reference/golden/ui/hud-only");
-            if !golden.join("linear-argon-1080.json").exists() || !golden.join("atlas.jsonl").exists() {
-                skipped!("{} has no linear-argon-1080.json and atlas.jsonl (check/capture_hud_only.sh)", golden.display());
-                return None;
-            }
-            if !root().join(".assets/lazer").exists() || !root().join("reference/golden/ui/hud/linear-argon-1080.json").exists() {
-                skipped!(".assets/lazer or reference/golden/ui/hud is missing");
-                return None;
-            }
-            let out = std::env::temp_dir().join(format!("osu-lazer-hud-pixels-{}", std::process::id()));
-            std::fs::create_dir_all(&out).expect("temp dir");
-            // in-process (the example's own code, `examples/hud_check.rs`): it simulates the play and writes the PNGs; the atlas order it feeds
-            // is process-wide state of osu-render, so no other pixel check runs meanwhile
-            let _one_at_a_time = crate::pixel_lock();
-            let atlas = golden.join("atlas.jsonl");
-            let args = [out.to_str().expect("utf8"), "linear-argon", "1080", "--png", "--atlas-log", atlas.to_str().expect("utf8")];
-            hud_check::run(args.map(String::from));
-            Some(out)
-        })
-        .as_deref()
+/// Renders our frames once per test and returns their folder, or `None` (with a message) when something is missing.
+fn our_frames() -> Option<TestOutput> {
+    let golden = root().join("reference/golden/ui/hud-only");
+    if !golden.join("linear-argon-1080.json").exists() || !golden.join("atlas.jsonl").exists() {
+        skipped!("{} has no linear-argon-1080.json and atlas.jsonl (check/capture_hud_only.sh)", golden.display());
+        return None;
+    }
+    if !root().join(".assets/lazer").exists() || !root().join("reference/golden/ui/hud/linear-argon-1080.json").exists() {
+        skipped!(".assets/lazer or reference/golden/ui/hud is missing");
+        return None;
+    }
+    let out = TestOutput::new("hud-pixels");
+    // in-process (the example's own code, `examples/hud_check.rs`): it simulates the play and writes the PNGs; the atlas order it feeds
+    // is process-wide state of osu-render, so no other pixel check runs meanwhile
+    let _one_at_a_time = crate::pixel_lock();
+    let atlas = golden.join("atlas.jsonl");
+    let args = [out.to_str().expect("utf8"), "linear-argon", "1080", "--png", "--atlas-log", atlas.to_str().expect("utf8")];
+    hud_check::run(args.map(String::from));
+    Some(out)
 }
 
 /// Runs `ui_compare.py png` over the named regions of one snapshot and requires: exit status 0 (the script crashing, a bad path or a
@@ -108,9 +102,8 @@ fn run_compare(py: crate::common::Py, golden_png: &Path, ours_png: &Path, dump: 
     if problems.is_empty() { Ok(()) } else { Err(format!("{}\n{text}", problems.join("; "))) }
 }
 
-fn compare(snapshot: usize, regions: &[&str]) -> Result<(), String> {
+fn compare(ours: &Path, snapshot: usize, regions: &[&str]) -> Result<(), String> {
     let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
-    let Some(ours) = our_frames() else { skipped!("our frames are missing"); return Ok(()) };
     let golden = root().join("reference/golden/ui/hud-only");
     let t = TIMES[snapshot];
     let requested: Vec<(String, String)> =
@@ -132,22 +125,23 @@ const SETTLED: [&str; 8] = ["wedge", "score", "health", "accuracy", "keys", "com
 #[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn argon_hud_regions_match_oracle_when_settled() {
+    let Some(ours) = our_frames() else { skipped!("our frames are missing"); return };
     let mut errors = Vec::new();
     // t=6300 to 15000 (`mods` is part of every compared frame; the counters are mid-roll at t=6700 and t=9000)
     for snapshot in [2, 3, 4, 5, 6] {
         let mut regions = SETTLED.to_vec();
         regions.push("mods");
-        if let Err(e) = compare(snapshot, &regions) {
+        if let Err(e) = compare(&ours, snapshot, &regions) {
             errors.push(e);
         }
     }
     // t=30000: every region but the progress bar
-    if let Err(e) = compare(7, &["wedge", "score", "health", "accuracy", "pp", "keys", "combo", "herr_l", "herr_r", "mods"]) {
+    if let Err(e) = compare(&ours, 7, &["wedge", "score", "health", "accuracy", "pp", "keys", "combo", "herr_l", "herr_r", "mods"]) {
         errors.push(e);
     }
     // t=1000 and t=2000: the health bar during its initial increase animation (the tip the header describes)
     for snapshot in [0, 1] {
-        if let Err(e) = compare(snapshot, &["health"]) {
+        if let Err(e) = compare(&ours, snapshot, &["health"]) {
             errors.push(e);
         }
     }
@@ -179,33 +173,27 @@ const BREAK_TIMES: [u32; 4] = [82200, 83000, 90000, 96500];
 /// BreakArrows below the HUDOverlay's root; its children are the glow icons (0.0.0, 0.0.1) and the blurred icons (1.0.0, 1.0.1).
 const BREAK_ARROWS: &str = "0.0.1.1.0.0.0.2.2.2.0.4";
 
-fn break_frames() -> Option<&'static Path> {
-    static FRAMES: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    FRAMES
-        .get_or_init(|| {
-            let golden = root().join("reference/golden/ui/hud-only");
-            if !golden.join("spinner-argon-1080.json").exists() || !golden.join("atlas-break.jsonl").exists() {
-                skipped!("{} has no spinner-argon-1080.json and atlas-break.jsonl (check/capture_hud_break.sh)", golden.display());
-                return None;
-            }
-            if !root().join(".assets/lazer").exists() || !root().join("reference/golden/ui/hud/spinner-argon-1080.json").exists() {
-                skipped!(".assets/lazer or reference/golden/ui/hud is missing");
-                return None;
-            }
-            let out = std::env::temp_dir().join(format!("osu-lazer-hud-break-{}", std::process::id()));
-            std::fs::create_dir_all(&out).expect("temp dir");
-            let status = Command::new(env!("CARGO"))
-                .current_dir(root())
-                .args(["run", "-q", "-p", "osu-lazer", "--example", "hud_check", "--"])
-                .arg(&out)
-                .args(["spinner-argon", "1080", "--png", "--atlas-log"])
-                .arg(golden.join("atlas-break.jsonl"))
-                .status()
-                .expect("start hud_check");
-            assert!(status.success(), "hud_check failed");
-            Some(out)
-        })
-        .as_deref()
+fn break_frames() -> Option<TestOutput> {
+    let golden = root().join("reference/golden/ui/hud-only");
+    if !golden.join("spinner-argon-1080.json").exists() || !golden.join("atlas-break.jsonl").exists() {
+        skipped!("{} has no spinner-argon-1080.json and atlas-break.jsonl (check/capture_hud_break.sh)", golden.display());
+        return None;
+    }
+    if !root().join(".assets/lazer").exists() || !root().join("reference/golden/ui/hud/spinner-argon-1080.json").exists() {
+        skipped!(".assets/lazer or reference/golden/ui/hud is missing");
+        return None;
+    }
+    let out = TestOutput::new("hud-break");
+    let status = Command::new(env!("CARGO"))
+        .current_dir(root())
+        .args(["run", "-q", "-p", "osu-lazer", "--example", "hud_check", "--"])
+        .arg(out.as_os_str())
+        .args(["spinner-argon", "1080", "--png", "--atlas-log"])
+        .arg(golden.join("atlas-break.jsonl"))
+        .status()
+        .expect("start hud_check");
+    assert!(status.success(), "hud_check failed");
+    Some(out)
 }
 
 #[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
@@ -248,33 +236,26 @@ const CLASSIC_REGIONS: [(&str, &str); 8] = [
     ("mods", "7"),
 ];
 
-fn classic_frames() -> Option<&'static Path> {
-    static FRAMES: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    FRAMES
-        .get_or_init(|| {
-            let golden = root().join("reference/golden/ui/hud-only");
-            if !golden.join("linear-classic-1080.json").exists() || !golden.join("atlas-classic.jsonl").exists() {
-                skipped!("{} has no linear-classic-1080.json and atlas-classic.jsonl (check/capture_hud_only.sh)", golden.display());
-                return None;
-            }
-            if !root().join(".assets/lazer-classic").exists() || !root().join("reference/golden/ui/hud/linear-classic-1080.json").exists() {
-                skipped!(".assets/lazer-classic or reference/golden/ui/hud/linear-classic-1080.json is missing");
-                return None;
-            }
-            let out = std::env::temp_dir().join(format!("osu-lazer-hud-classic-{}", std::process::id()));
-            std::fs::create_dir_all(&out).expect("temp dir");
-            let _one_at_a_time = crate::pixel_lock();
-            let atlas = golden.join("atlas-classic.jsonl");
-            let args = [out.to_str().expect("utf8"), "linear-classic", "1080", "--png", "--atlas-log", atlas.to_str().expect("utf8")];
-            hud_check::run(args.map(String::from));
-            Some(out)
-        })
-        .as_deref()
+fn classic_frames() -> Option<TestOutput> {
+    let golden = root().join("reference/golden/ui/hud-only");
+    if !golden.join("linear-classic-1080.json").exists() || !golden.join("atlas-classic.jsonl").exists() {
+        skipped!("{} has no linear-classic-1080.json and atlas-classic.jsonl (check/capture_hud_only.sh)", golden.display());
+        return None;
+    }
+    if !root().join(".assets/lazer-classic").exists() || !root().join("reference/golden/ui/hud/linear-classic-1080.json").exists() {
+        skipped!(".assets/lazer-classic or reference/golden/ui/hud/linear-classic-1080.json is missing");
+        return None;
+    }
+    let out = TestOutput::new("hud-classic");
+    let _one_at_a_time = crate::pixel_lock();
+    let atlas = golden.join("atlas-classic.jsonl");
+    let args = [out.to_str().expect("utf8"), "linear-classic", "1080", "--png", "--atlas-log", atlas.to_str().expect("utf8")];
+    hud_check::run(args.map(String::from));
+    Some(out)
 }
 
-fn compare_classic(snapshot: usize, regions: &[&str]) -> Result<(), String> {
+fn compare_classic(ours: &Path, snapshot: usize, regions: &[&str]) -> Result<(), String> {
     let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
-    let Some(ours) = classic_frames() else { skipped!("our frames are missing"); return Ok(()) };
     let golden = root().join("reference/golden/ui/hud-only");
     let t = TIMES[snapshot];
     let requested: Vec<(String, String)> =
@@ -298,10 +279,11 @@ fn compare_classic(snapshot: usize, regions: &[&str]) -> Result<(), String> {
 #[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn classic_hud_regions_match_oracle_when_settled() {
+    let Some(ours) = classic_frames() else { skipped!("our frames are missing"); return };
     const ALL: [&str; 8] = ["score", "accuracy", "progress", "health", "combo", "keys", "herr", "mods"];
     let mut errors = Vec::new();
     for snapshot in 0..8 {
-        if let Err(e) = compare_classic(snapshot, &ALL) {
+        if let Err(e) = compare_classic(&ours, snapshot, &ALL) {
             errors.push(e);
         }
     }
@@ -316,7 +298,7 @@ fn classic_hud_regions_match_oracle_when_settled() {
 fn classic_hud_tree_matches_oracle() {
     let Some(ours) = classic_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud/linear-classic-1080.json");
-    let bad = tree_unexpected(&golden, &ours.join("linear-classic-1080.json"), ours, &|_, _, _| false);
+    let bad = tree_unexpected(&golden, &ours.join("linear-classic-1080.json"), &ours, &|_, _, _| false);
     assert!(bad.is_empty(), "the legacy HUD tree differs from lazer's:\n{}", bad.join("\n"));
 }
 
@@ -383,7 +365,7 @@ fn on(path: &str, prefix: &str) -> bool {
 fn argon_hud_tree_matches_oracle() {
     let Some(ours) = our_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud/linear-argon-1080.json");
-    let bad = tree_unexpected(&golden, &ours.join("linear-argon-1080.json"), ours, &|_, _, _| false);
+    let bad = tree_unexpected(&golden, &ours.join("linear-argon-1080.json"), &ours, &|_, _, _| false);
     assert!(bad.is_empty(), "the Argon HUD tree differs from lazer's:\n{}", bad.join("\n"));
 }
 
@@ -417,14 +399,13 @@ fn mod_display_docs(dump: &serde_json::Value) -> Vec<serde_json::Value> {
 /// Runs `hud_check` against the two-mod golden (`hud-mods-two/two-mods.json`, the oracle's `ui-tree player --mods HD` on
 /// `linear.osu`: Autoplay and Hidden icons, expanded at host 1000 and 1452 ms, mid-contraction at 1700 ms, contracted at
 /// 6200 ms) with `mods` as the HUD's mods.
-fn two_mod_frames(mods: &str) -> Option<PathBuf> {
+fn two_mod_frames(mods: &str) -> Option<TestOutput> {
     let golden = root().join("reference/golden/hud-mods-two/two-mods.json");
     if !golden.exists() || !root().join(".assets/lazer").exists() || !root().join("reference/golden/linear.NM.autoplay.json").exists() {
         skipped!("{} or the lazer assets are missing", golden.display());
         return None;
     }
-    let out = std::env::temp_dir().join(format!("osu-lazer-hud-two-mods-{mods}-{}", std::process::id()));
-    std::fs::create_dir_all(&out).expect("temp dir");
+    let out = TestOutput::new(&format!("hud-two-mods-{mods}"));
     let _one_at_a_time = crate::pixel_lock();
     let args = [
         out.to_str().expect("utf8").to_string(),
@@ -489,8 +470,7 @@ fn skip_overlay_matches_oracle_while_it_fades() {
         skipped!("{} is missing (check/capture_hud_skip.sh)", golden.display());
         return;
     }
-    let out = std::env::temp_dir().join(format!("osu-lazer-hud-skip-{}", std::process::id()));
-    std::fs::create_dir_all(&out).expect("temp dir");
+    let out = TestOutput::new("hud-skip");
     let args = [out.to_str().expect("utf8"), "linear-argon", "1080", "--golden", golden.to_str().expect("utf8")];
     hud_check::run(args.map(String::from));
     // the skip overlay is `2` in the pruned dumps; the HUD and the break overlay are other tests' business
@@ -504,28 +484,22 @@ fn skip_overlay_matches_oracle_while_it_fades() {
 
 const TRI_ATLAS: &str = "atlas-triangles.jsonl";
 
-fn triangles_frames() -> Option<&'static Path> {
-    static FRAMES: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    FRAMES
-        .get_or_init(|| {
-            let golden = root().join("reference/golden/ui/hud-only");
-            if !golden.join("linear-triangles-1080.json").exists() || !golden.join(TRI_ATLAS).exists() {
-                skipped!("{} has no linear-triangles-1080.json and {TRI_ATLAS} (check/capture_hud_only.sh)", golden.display());
-                return None;
-            }
-            if !root().join(".assets/lazer").exists() || !root().join("reference/golden/ui/hud/linear-triangles-1080.json").exists() {
-                skipped!(".assets/lazer or reference/golden/ui/hud/linear-triangles-1080.json is missing");
-                return None;
-            }
-            let out = std::env::temp_dir().join(format!("osu-lazer-hud-triangles-{}", std::process::id()));
-            std::fs::create_dir_all(&out).expect("temp dir");
-            let _one_at_a_time = crate::pixel_lock();
-            let atlas = golden.join(TRI_ATLAS);
-            let args = [out.to_str().expect("utf8"), "linear-triangles", "1080", "--png", "--atlas-log", atlas.to_str().expect("utf8")];
-            hud_check::run(args.map(String::from));
-            Some(out)
-        })
-        .as_deref()
+fn triangles_frames() -> Option<TestOutput> {
+    let golden = root().join("reference/golden/ui/hud-only");
+    if !golden.join("linear-triangles-1080.json").exists() || !golden.join(TRI_ATLAS).exists() {
+        skipped!("{} has no linear-triangles-1080.json and {TRI_ATLAS} (check/capture_hud_only.sh)", golden.display());
+        return None;
+    }
+    if !root().join(".assets/lazer").exists() || !root().join("reference/golden/ui/hud/linear-triangles-1080.json").exists() {
+        skipped!(".assets/lazer or reference/golden/ui/hud/linear-triangles-1080.json is missing");
+        return None;
+    }
+    let out = TestOutput::new("hud-triangles");
+    let _one_at_a_time = crate::pixel_lock();
+    let atlas = golden.join(TRI_ATLAS);
+    let args = [out.to_str().expect("utf8"), "linear-triangles", "1080", "--png", "--atlas-log", atlas.to_str().expect("utf8")];
+    hud_check::run(args.map(String::from));
+    Some(out)
 }
 
 /// The Triangles HUD tree (health display, song progress graph with its ~1800 nodes, key counters, hit error meters, mod display,
@@ -536,7 +510,7 @@ fn triangles_frames() -> Option<&'static Path> {
 fn triangles_hud_tree_matches_oracle() {
     let Some(ours) = triangles_frames() else { skipped!("our frames are missing"); return };
     let golden = root().join("reference/golden/ui/hud/linear-triangles-1080.json");
-    let bad = tree_unexpected(&golden, &ours.join("linear-triangles-1080.json"), ours, &|time, path, line| {
+    let bad = tree_unexpected(&golden, &ours.join("linear-triangles-1080.json"), &ours, &|time, path, line| {
         line.contains("[text]") && (time == 6500.0 || time == 6700.0) && on(path, "0.4.0.6.0.0.0")
     });
     assert!(bad.is_empty(), "the Triangles HUD tree differs from lazer's:\n{}", bad.join("\n"));
@@ -562,9 +536,8 @@ const TRIANGLES_REGIONS: [(&str, &str); 13] = [
     ("mod_icon", "7.0.0.0.1.2"),
 ];
 
-fn compare_triangles(snapshot: usize, regions: &[&str]) -> Result<(), String> {
+fn compare_triangles(ours: &Path, snapshot: usize, regions: &[&str]) -> Result<(), String> {
     let Some(py) = python() else { panic!("no python (tried python3, python, py -3)") };
-    let Some(ours) = triangles_frames() else { skipped!("our frames are missing"); return Ok(()) };
     let golden = root().join("reference/golden/ui/hud-only");
     let t = TIMES[snapshot];
     let requested: Vec<(String, String)> =
@@ -587,6 +560,7 @@ fn compare_triangles(snapshot: usize, regions: &[&str]) -> Result<(), String> {
 #[cfg_attr(not(windows), ignore = "pixel compare against Direct3D11-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver (ui_compare.py png also needs python numpy/PIL)")]
 #[test]
 fn triangles_hud_regions_match_oracle() {
+    let Some(ours) = triangles_frames() else { skipped!("our frames are missing"); return };
     const ALWAYS: [&str; 11] = ["combo", "accuracy", "health_bg", "health_fill", "progress", "keys", "herr_l", "herr_r", "mod_shape", "mod_icon", "pp"];
     let mut errors = Vec::new();
     for snapshot in 0..8 {
@@ -598,7 +572,7 @@ fn triangles_hud_regions_match_oracle() {
         if snapshot != 3 && snapshot != 4 {
             regions.extend(["score", "health"]);
         }
-        if let Err(e) = compare_triangles(snapshot, &regions) {
+        if let Err(e) = compare_triangles(&ours, snapshot, &regions) {
             errors.push(e);
         }
     }
@@ -618,8 +592,7 @@ fn hud_fade_in_matches_oracle() {
         skipped!("{} is missing (check/capture_hud_skip.sh)", golden.display());
         return;
     }
-    let out = std::env::temp_dir().join(format!("osu-lazer-hud-fade-{}", std::process::id()));
-    std::fs::create_dir_all(&out).expect("temp dir");
+    let out = TestOutput::new("hud-fade");
     let args = [out.to_str().expect("utf8"), "linear-argon", "1080", "--golden", golden.to_str().expect("utf8")];
     hud_check::run(args.map(String::from));
     let bad = tree_unexpected_n(&golden, &out.join("linear-argon-1080.json"), &out, 6, &|_, path, line| !(line.contains("[alpha]") && ["0.4", "0.5", "0.7", "0.9"].contains(&path)));

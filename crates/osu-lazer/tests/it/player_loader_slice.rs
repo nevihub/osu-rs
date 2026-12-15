@@ -51,8 +51,7 @@ fn tree_check(width: u32, height: u32, dir: &str) {
     // a player that is never ready, so nothing leaves the screen while it is compared
     let Some(mut s) = slice_with(width, height, &times, &linear(), 1.0e6, LoaderConfig::default()) else { return };
     s.run(2000.0);
-    let dir_tmp = std::env::temp_dir().join(format!("osu-rs-player-loader-tests-{}", std::process::id()));
-    std::fs::create_dir_all(&dir_tmp).expect("temp dir");
+    let dir_tmp = crate::common::TestOutput::new("player-loader");
     let ours = dir_tmp.join(format!("pl-{width}.json"));
     s.write_document(&ours).expect("write the dump");
     let Some((ok, text)) = python_run(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]) else {
@@ -181,8 +180,7 @@ fn skip_waiting_is_the_practice_path() {
 
 #[test]
 fn a_disclaimer_adds_500_ms() {
-    let dir = std::env::temp_dir().join(format!("osu-rs-player-loader-tests-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = crate::common::TestOutput::new("player-loader");
     let Ok(text) = std::fs::read_to_string(linear()) else { return };
     let map = dir.join("epilepsy.osu");
     std::fs::write(&map, text.replacen("[General]", "[General]\nEpilepsyWarning: 1", 1)).expect("write the map");
@@ -289,8 +287,7 @@ fn reference_slice(hits: usize, step: Option<(f64, f64)>) -> Option<PlayerLoader
 fn compare_to(s: &PlayerLoaderSlice, golden: &str) -> Vec<(f64, String, String, String)> {
     let golden_path = root().join(format!("reference/golden/ui/player-loader/{golden}/player-loader.json"));
     assert!(golden_path.exists(), "no golden {}", golden_path.display());
-    let dir_tmp = std::env::temp_dir().join(format!("osu-rs-player-loader-tests-{}", std::process::id()));
-    std::fs::create_dir_all(&dir_tmp).expect("temp dir");
+    let dir_tmp = crate::common::TestOutput::new("player-loader");
     let ours = dir_tmp.join(format!("pl-ref-{golden}.json"));
     s.write_document(&ours).expect("write the dump");
     let theirs = golden_path.clone();
@@ -383,8 +380,7 @@ fn inactive_check(dir: &str, active_at: Option<f64>, count: u32, last_compared: 
         s.step(t);
         i += 1;
     }
-    let dir_tmp = std::env::temp_dir().join(format!("osu-rs-player-loader-tests-{}", std::process::id()));
-    std::fs::create_dir_all(&dir_tmp).expect("temp dir");
+    let dir_tmp = crate::common::TestOutput::new("player-loader");
     let ours = dir_tmp.join(format!("pl-inactive-{dir}.json"));
     s.write_document(&ours).expect("write the dump");
     let (ok, text) = python_run(&["tools/ui-compare/ui_compare.py", "tree", golden.to_str().expect("path"), ours.to_str().expect("path"), "--show", "600"]).expect("python");

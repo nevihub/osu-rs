@@ -79,14 +79,47 @@ pub fn python_run(args: &[&str]) -> Option<(bool, String)> {
 /// inputs missing (`golden.json` not found) even though this check had just written them.
 fn unique_temp_dir(tag: &str, name: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(if name.is_empty() {
-        format!("osu-lazer-{tag}-{}-{n}", std::process::id())
-    } else {
-        format!("osu-lazer-{tag}-{}-{n}-{name}", std::process::id())
-    });
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    dir
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(if name.is_empty() {
+            format!("osu-lazer-{tag}-{}-{n}", std::process::id())
+        } else {
+            format!("osu-lazer-{tag}-{}-{n}-{name}", std::process::id())
+        });
+        // A recycled PID can leave an old dump at this path. Only clean up directories we created.
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("create {}: {e}", dir.display()),
+        }
+    }
+}
+
+/// Owns the files for a single comparison. This also covers early returns and expected panics.
+/// Set OSU_LAZER_KEEP_DUMPS to inspect the output after the test.
+pub struct TestOutput(PathBuf);
+
+impl TestOutput {
+    pub fn new(tag: &str) -> Self {
+        Self(unique_temp_dir(tag, ""))
+    }
+}
+
+impl std::ops::Deref for TestOutput {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestOutput {
+    fn drop(&mut self) {
+        if std::env::var_os("OSU_LAZER_KEEP_DUMPS").is_some() {
+            eprintln!("test output in {}", self.display());
+        } else if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("could not remove {}: {e}", self.display());
+        }
+    }
 }
 
 /// A per-test temp folder, unique to this call (see `unique_temp_dir`).

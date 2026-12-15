@@ -22,7 +22,7 @@ fn check_in(dir_name: &str, golden: &str, mods: &str, cfg: PlaySettings) {
     let Some(py) = python_and_files(&needed) else {
         return;
     };
-    let dir = out_dir("settings-effects", golden);
+    let dir = crate::common::TestOutput::new(&format!("settings-effects-{golden}"));
     let subset = dir.join("golden-subset.json");
     run(py, &[&root().join("crates/osu-lazer/check/subset_objects.py"), &dump, &subset]).expect("subset of the golden");
 
@@ -39,9 +39,8 @@ fn check_in(dir_name: &str, golden: &str, mods: &str, cfg: PlaySettings) {
     match run(py, &[&root().join("tools/ui-compare/ui_compare.py"), Path::new("tree"), &subset, &ours]) {
         Ok(text) => {
             eprintln!("{golden}: {}", text.lines().last().unwrap_or(""));
-            let _ = std::fs::remove_dir_all(dir);
         }
-        Err(e) => panic!("{golden}: tree check against {} failed (ours kept in {}):\n{e}", dump.display(), dir.display()),
+        Err(e) => panic!("{golden}: tree check against {} failed (OSU_LAZER_KEEP_DUMPS=1 keeps files):\n{e}", dump.display()),
     }
 }
 
