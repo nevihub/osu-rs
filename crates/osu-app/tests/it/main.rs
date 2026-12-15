@@ -81,6 +81,7 @@ mod stable_main_menu;
 mod stable_options;
 mod stable_song_select;
 mod stable_collections;
+mod collections_dialog_stable_import;
 mod stable_screens;
 mod stable_import_oracle;
 mod stable_scores;

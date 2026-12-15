@@ -192,6 +192,11 @@ namespace LazerOracle
         /// collection i holds every third imported difficulty (by MD5 hash, ordinal), starting at i % 3, so each holds some of them.</summary>
         public static string? ExtraCollections;
 
+        /// <summary>--import-collection-db file (collections-dialog only): seed the scratch realm with the StableCollectionsCommand collections
+        /// ("Favourites" with one md5 shared with the file and one not, and "Other", fixed GUIDs), run lazers real
+        /// LegacyCollectionImporter.Import over the file, then show the dialog over the merged realm (see CollectionsDialogTarget.cs).</summary>
+        public static string? ImportCollectionDb;
+
         /// <summary>--replay frames.json (player targets): the play is these frames (a `perturb` or `autoplay` file) instead of the autoplay's own, so objects can be missed.</summary>
         public static string? ReplayFile;
 
@@ -335,6 +340,11 @@ namespace LazerOracle
                 throw new ArgumentException("--set-deletion requires a headless song-select with two --import-maps and no --score-refresh.");
             if (extraMaps.Length > 0 && target is not ("song-select" or "song-select-footer" or "song-select-options"))
                 throw new ArgumentException("ui-tree: --import-maps is only for the song-select target.");
+
+            if (ImportCollectionDb != null && target != "collections-dialog")
+                throw new ArgumentException("ui-tree: --import-collection-db is only for the collections-dialog target.");
+            if (ImportCollectionDb != null && !File.Exists(ImportCollectionDb))
+                throw new ArgumentException($"ui-tree: --import-collection-db file not found: {ImportCollectionDb}");
 
             if (traceOn) UiTrace.Install();
             if (AudioWav != null)
@@ -2285,6 +2295,10 @@ namespace LazerOracle
 
                 // a screen that is still loading (wall time) holds the clock, and the dump waits for it as well
                 if (TraceOn && screensLoading())
+                    return;
+
+                // the collections dialog's import mode holds the clock while its list items are built (CollectionsDialogTarget.cs)
+                if (collectionsHold?.Invoke() == true)
                     return;
 
                 double t = Clock.CurrentTime - startHostTime.Value;
