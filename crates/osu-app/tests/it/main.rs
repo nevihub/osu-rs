@@ -49,6 +49,7 @@ mod stable_install;
 mod stable_osz_ledger;
 mod stable_osz_offer;
 mod dropped_import;
+mod mod_extras;
 mod mod_typing_sounds;
 mod notification_panel;
 mod play_attempts;

@@ -1082,7 +1082,7 @@ impl<'r, 's> MenuApp<'r, 's> {
     /// Reads the control points of the selected map's file when the selection changed (the menu music's beat). Returns the new map's title
     /// and artist for the song ticker.
     fn sync_beat(&mut self) -> Option<(String, String)> {
-        let sel = self.list.menu.selection();
+        let sel = self.preview.requested.or_else(|| self.list.menu.selection());
         if sel == self.beat_of {
             return None;
         }
@@ -1183,8 +1183,8 @@ impl<'r, 's> MenuApp<'r, 's> {
             // lazer: `IntroScreen` plays "Intro/welcome" and starts the track 600 ms later, 2.6 s ahead of its preview point, fading it in
             MenuAction::IntroStarted(kind) => {
                 use osu_lazer::main_menu::intro_any::IntroKind;
-                // `UsingThemedIntro`: `MenuMusic` on and the intro's own beatmap set found (or imported from the resources)
-                let themed = crate::settings::menu_music() && self.themed_track(kind).is_some();
+                // lazer: IntroScreen.StartTrack uses the track actually picked at load, including the empty-library fallback.
+                let themed = self.preview.requested.is_some_and(|d| d.set.0 >= self.lib.sets().len());
                 // lazer: IntroCircles / IntroWelcome / IntroTriangles `MenuVoice` samples (the themed triangles have none)
                 let voices = intro_welcome_samples(kind, themed, crate::settings::menu_voice());
                 if let (Some(m), Some(e)) = (self.lazer_menu.as_mut(), self.preview.engine.clone()) {
@@ -1295,30 +1295,27 @@ impl<'r, 's> MenuApp<'r, 's> {
                 self.scores_seen = (None, None, 0);
                 // the ratings that came before this screen existed
                 l.apply_stars(&self.stars_seen);
-                l.set_menu_intro_welcome(menu.intro_kind() == osu_lazer::main_menu::intro_any::IntroKind::Welcome);
+                let kind = menu.intro_kind();
+                l.set_menu_intro_welcome(kind == osu_lazer::main_menu::intro_any::IntroKind::Welcome);
                 self.lazer_menu = Some(menu);
                 self.leaving = None;
                 Self::moved(self.screens.main_menu_ready());
                 self.preview.looping = false;
-                // lazer: IntroScreen.LoadComplete with MenuMusic on: a random usable set (`RNG.Next`) is the first beatmap, its
-                // picture behind the main menu (background source Beatmap)
+                // lazer: IntroScreen.load. The protected theme is outside the carousel. Keep its
+                // initial highlight separate and use the theme as a fallback for an empty library.
                 self.select_random_start();
-                lap("ensure_lazer: select_random_start", &mut t);
-                if let Some(d) = self.list.menu.selection() {
+                let highlight = self.list.menu.selection();
+                if let Some(d) = highlight {
                     l.select(d.set.0 as u32, d.index as u16);
-                    lap("ensure_lazer: lazer select", &mut t);
-                    self.preview.selected(d, true);
-                    lap("ensure_lazer: preview.selected (random set)", &mut t);
                 }
-                // lazer: `IntroScreen.load` with `MenuMusic` on: the themed beatmap of the intro is the first track (its set is hidden from the lists)
-                if crate::settings::menu_music()
-                    && let Some(kind) = self.lazer_menu.as_ref().map(|m| m.intro_kind())
-                    && let Some(track) = self.themed_track(kind)
-                {
-                    lap("ensure_lazer: themed_track", &mut t);
-                    self.preview.selected(track, true);
-                    lap("ensure_lazer: preview.selected (themed)", &mut t);
+                if (crate::settings::menu_music() || highlight.is_none()) && let Some(track) = self.themed_track(kind) {
+                    self.preview.selected_lazer(track, true);
+                    // Fast mode skips IntroStarted. The theme still starts at the beginning.
+                    self.preview.plan_next(TrackStart::Zero, None, None);
+                } else if let Some(d) = highlight {
+                    self.preview.selected_lazer(d, true);
                 }
+                lap("ensure_lazer: initial track", &mut t);
                 // the practice options of an earlier run are the selected mods the footer shows
                 let options = *self.list.menu.options();
                 l.mods_changed(&options);
@@ -1421,8 +1418,8 @@ impl<'r, 's> MenuApp<'r, 's> {
             l.select(set as u32, 0);
         }
         self.lazer_set = Some(set as u32);
-        self.preview.plan_next(TrackStart::Zero, Some(Instant::now() + Duration::from_millis(NEXT_TRACK_DELAY_MS)), Some((NEXT_TRACK_FADE_MS, false)));
         self.preview.selected_lazer(d, true);
+        self.preview.plan_next(TrackStart::Zero, Some(Instant::now() + Duration::from_millis(NEXT_TRACK_DELAY_MS)), Some((NEXT_TRACK_FADE_MS, false)));
     }
 
     /// Swaps in a library reopened after the stable scan: the menu keeps its search, options and selection (by md5);
@@ -1508,7 +1505,8 @@ impl<'r, 's> MenuApp<'r, 's> {
             self.select_arrives(true);
         }
         lap("attach: select_arrives", &mut t);
-        if let Some(d) = self.list.menu.selection() {
+        // A fresh lazer menu already chose its intro track. Resume the list on return from play.
+        if self.preview.requested.is_none() && let Some(d) = self.list.menu.selection() {
             self.preview.selected(d, true);
         }
         lap("attach: preview.selected", &mut t);

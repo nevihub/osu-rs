@@ -182,6 +182,65 @@ fn fixture() -> Fixture {
 }
 
 #[test]
+fn the_intro_keeps_its_own_track_until_the_first_visible_frame() {
+    use osu_lazer::main_menu::intro_any::IntroKind;
+    let _lock = crate::scores::test_lock();
+    let old = crate::settings::current();
+    let (dir, lib, _) = track_library("virtual", 400_000.0);
+    let osz = dir.path().join("theme.osz");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&osz).unwrap());
+    z.start_file("theme.osu", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut z, include_bytes!("../../../../reference/maps/linear.osu")).unwrap();
+    z.finish().unwrap();
+    let theme = lib.themed_from_osz(IntroKind::Triangles.beatmap_hash(), &osz, &dir.path().join("theme")).unwrap();
+    let (_empty_dir, empty) = present_library(&[]);
+    let fallback = empty.themed_from_osz(IntroKind::Triangles.beatmap_hash(), &osz, &dir.path().join("empty")).unwrap();
+    let normal = DifficultyRef { set: osu_library::SetId(0), index: 0 };
+    for (lib, fast, use_theme, expected) in [(&lib, false, true, theme), (&lib, true, true, theme),
+                                            (&empty, false, false, fallback), (&lib, false, false, normal)] {
+        crate::settings::update_live(|s| {
+            s.presentation = crate::settings::Presentation::Lazer;
+            // Welcome starts non-themed previews immediately, 2.6 seconds before PreviewTime.
+            s.intro_sequence = if expected == normal { 1 } else { 2 };
+            s.menu_voice = false;
+            s.menu_music = use_theme;
+            s.fast_mode = fast;
+        });
+        let (mut args, mut list) = menu_inputs(lib);
+        args.preview_delay = Some(Duration::ZERO);
+        let (audio, mut device) = AudioEngine::new_fake(Default::default(), Default::default());
+        let audio = Rc::new(audio);
+        let mut kit = Kit::default();
+        kit.audio = Some(audio.clone());
+        let mut menu = MenuApp::new(lib, &mut list, args.mods, &args, None, Some(audio.clone()), None);
+        let r = pollster::block_on(Renderer::new_offscreen(640, 360, Default::default())).unwrap();
+        menu.attach_headless(r, &mut kit);
+        assert_ne!(menu.list.menu.selection(), Some(theme));
+        assert_eq!(menu.preview.requested, Some(expected), "wrong intro track (fast={fast})");
+        menu.set_occluded(true);
+        menu.frame();
+        menu.frame();
+        assert!(!menu.first_frame_noted && !audio.is_playing());
+        menu.set_occluded(false);
+        menu.frame();
+        assert!(menu.first_frame_noted);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while menu.preview.playing.is_none() {
+            menu.frame();
+            assert!(Instant::now() < deadline, "intro music never started");
+            std::thread::yield_now();
+        }
+        assert_eq!(menu.preview.playing, Some(menu.preview.key_of(expected)));
+        let start = if expected == normal { 288_695.0 - INTRO_TRACK_LEAD_MS } else { 0.0 };
+        assert!((menu.preview.position_ms() - start).abs() < 0.025, "wrong preview point");
+        assert_eq!(menu.beat_of, Some(expected));
+        device.step();
+        assert!(audio.is_playing());
+    }
+    crate::settings::update_live(|s| *s = old);
+}
+
+#[test]
 fn music_keys_restart_at_song_zero_and_a_pending_pause_survives_install() {
     use winit::keyboard::KeyCode::*;
     let (_dir, lib, _) = track_library("virtual", 400_000.0);

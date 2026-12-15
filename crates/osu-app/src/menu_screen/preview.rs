@@ -358,8 +358,8 @@ impl Preview {
             if let Some(e) = &self.engine { e.seek(0.0) }
         } else if let Some(d) = self.requested {
             let paused = self.paused;
-            self.plan_next(TrackStart::Zero, None, None);
             self.selected_lazer(d, true);
+            self.plan_next(TrackStart::Zero, None, None);
             self.paused = paused;
         }
     }
@@ -381,6 +381,8 @@ impl Preview {
     pub(super) fn selected_with(&mut self, d: DifficultyRef, set_changed: bool, rest: Duration) {
         let key = self.key_of(d);
         if self.engine.is_some() && preview_needs_restart(self.playing.as_ref(), &key, set_changed) {
+            // A new selection also cancels the previous track's start point, delay and fade.
+            self.plan_next(TrackStart::Preview(0.0), None, None);
             self.paused = false;
             self.requested = Some(d);
             self.want = Some((d, Instant::now()));

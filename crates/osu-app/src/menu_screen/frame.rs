@@ -139,6 +139,10 @@ impl<'r, 's> MenuApp<'r, 's> {
             None => None,
         };
         fl!("swap chain acquire");
+        // A hidden launch should not advance the intro or play its voices before the first image.
+        if !self.first_frame_noted && self.main_active() && !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
+            return;
+        }
         // The time step is read after the wait, so the motion it drives matches the moment the frame is shown.
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32();
@@ -158,7 +162,10 @@ impl<'r, 's> MenuApp<'r, 's> {
             self.after(next);
         }
         fl!("update (menu, lazer, flow)");
-        self.preview.tick();
+        // First present the intro (or Fast mode's menu). Stable opens its buttons after the logo hold.
+        if self.first_frame_noted && (!self.stable_main_on() || self.stable_main.layout(now).open > 0.0) {
+            self.preview.tick();
+        }
         fl!("preview.tick");
         // lazer: the track mixer's filters and volume adjustments (a dialog's duck, the loader's fade), moved by this frame's clock
         if let Some(e) = self.flow_engine() {
