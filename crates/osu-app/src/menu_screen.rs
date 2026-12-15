@@ -215,7 +215,7 @@ pub(crate) struct MenuApp<'r, 's> {
     /// lazer's `SessionStatics.LastAppliedOffsetScore` as the set of plays whose suggested offset was
     /// already applied this session (shared with every loader built here)
     applied_offset_scores: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<u64>>>,
-    opening_score: Option<Receiver<Option<results_comparisons::SavedScore>>>,
+    opening_score: Option<results_comparisons::PendingScore>,
     /// The beatmap offset the loader's slider was left at (ms), applied by the window's owner when the play starts.
     pub(crate) pending_offset: Option<f64>,
     /// Our own per-map offsets, kept for the run: the loader's slider writes here the moment it moves
@@ -1034,8 +1034,12 @@ impl<'r, 's> MenuApp<'r, 's> {
         if let Some(id) = scores.last() {
             self.watch_score(id);
         }
-        let Some(rx) = &self.opening_score else { return };
-        match rx.try_recv() {
+        let Some(pending) = &self.opening_score else { return };
+        if self.list.menu.selection() != pending.selected {
+            self.opening_score = None;
+            return;
+        }
+        match pending.result.try_recv() {
             Ok(score) => self.finish_saved_score(score),
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -1052,7 +1056,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         self.opening_score = None;
         let Some(rec) = crate::scores::records_for(&id.md5).into_iter().find(|r| r.date_ms == id.date_ms) else { return };
         match results_comparisons::load_saved(Arc::clone(&self.lib), self.list.menu.selection(), rec) {
-            Ok(rx) => self.opening_score = Some(rx),
+            Ok(pending) => self.opening_score = Some(pending),
             Err(e) => self.screens.tell(format!("Could not open the saved score: {e}")),
         }
     }

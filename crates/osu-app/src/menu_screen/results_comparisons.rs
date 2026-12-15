@@ -104,9 +104,15 @@ pub(super) struct SavedScore {
     pub events: Vec<HitEvent>,
 }
 
+pub(super) struct PendingScore {
+    /// The highlighted difficulty at click time can differ from the score's exact revision.
+    pub selected: Option<osu_library::DifficultyRef>,
+    pub result: Receiver<Option<SavedScore>>,
+}
+
 // Read and verify the exact revision, then reconstruct its chart away from the
 // window thread. Each click owns its receiver so stale completions cannot win.
-pub(super) fn load_saved(lib: Arc<osu_library::Library>, selected: Option<osu_library::DifficultyRef>, record: ScoreRecord) -> std::io::Result<Receiver<Option<SavedScore>>> {
+pub(super) fn load_saved(lib: Arc<osu_library::Library>, selected: Option<osu_library::DifficultyRef>, record: ScoreRecord) -> std::io::Result<PendingScore> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new().name("saved-score".into()).spawn(move || {
         let read_revision = |d| {
@@ -125,7 +131,7 @@ pub(super) fn load_saved(lib: Arc<osu_library::Library>, selected: Option<osu_li
             SavedScore { difficulty, handoff, events }
         }));
     })?;
-    Ok(rx)
+    Ok(PendingScore { selected, result: rx })
 }
 
 pub(super) fn played_score(handoff: &ResultsHandoff, beatmap: &BeatmapDisplay, map: &MapSnapshot, classic: bool, saved: Option<Vec<HitEvent>>, watching_replay: bool, last_play: &mut LastPlay) -> ResultsScore {

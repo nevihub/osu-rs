@@ -44,7 +44,7 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     assert_eq!(menu.list.menu.selection(), Some(edited));
     let id = ScoreId { md5: md5.as_str().into(), date_ms: 1 };
     menu.watch_score(&id);
-    let loaded = menu.opening_score.take().unwrap().recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let loaded = menu.opening_score.take().unwrap().result.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
     menu.finish_saved_score(loaded);
     assert!(menu.last_play.is_none());
     assert_eq!(menu.results_md5, md5);
@@ -67,12 +67,31 @@ fn a_saved_score_suspends_song_select_and_back_fades_it_in() {
     host.tick_suspended(transition_start + 1000.0);
     assert_eq!(host.tree.node(root).alpha, 1.0);
 
+    // The score names Normal while Edited is highlighted. Changing to Normal after
+    // clicking must cancel the pending result, even though its own hash now matches.
+    menu.list.menu.select(edited);
+    menu.watch_score(&id);
+    assert!(menu.opening_score.is_some());
+    menu.lazer_event(HostEvent::Screen(ScreenEvent::BeatmapChanged(Some((0, 0)))));
+    menu.open_clicked_scores();
+    assert!(menu.opening_score.is_none(), "the old request survived a beatmap change");
+    assert_eq!(menu.screens.screen(), Shown::SongSelect);
+    assert!(menu.flow.results.is_none() && menu.screens.notice.is_none());
+
     // Stale library metadata still names revision A, but neither file now contains it.
     std::fs::write(dir.path().join("a/aa/aa"), &edited_map).unwrap();
     menu.watch_score(&id);
-    let loaded = menu.opening_score.take().unwrap().recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let loaded = menu.opening_score.take().unwrap().result.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
     menu.finish_saved_score(loaded);
     assert_eq!(menu.screens.screen(), Shown::SongSelect);
+    assert!(menu.screens.notice.is_some());
+
+    // The stable list moves the shared selection directly. A stale error stays silent too.
+    menu.screens.notice = None;
+    menu.watch_score(&id);
+    menu.list.menu.select(edited);
+    menu.open_clicked_scores();
+    assert!(menu.opening_score.is_none() && menu.screens.notice.is_none());
     crate::scores::import_lazer(Vec::new());
 }
 
