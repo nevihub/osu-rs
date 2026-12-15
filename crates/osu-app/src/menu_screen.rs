@@ -11,7 +11,6 @@ use self::preview::{Preview, TrackStart};
 #[cfg(test)]
 use self::preview::{prepare_preview, preview_needs_restart, preview_rest, Job, PreviewKey};
 
-pub use crate::pacing::pace_cap_of;
 pub use keys::{map_key, script_key};
 
 use crate::app::{stable_transition::StableFade, Kit};
@@ -1760,12 +1759,6 @@ impl<'r, 's> MenuApp<'r, 's> {
             None => Event::Text(word),
         };
         self.dispatch(ev);
-    }
-
-    /// The rate the menu is drawn at: the user's frame cap, else (limit Unlimited) twice the monitor's refresh, as an
-    /// idle menu gains nothing from 1000 fps and burns a core; input still wakes the loop at once (`WaitUntil`).
-    fn pace_cap(&self) -> Option<f64> {
-        pace_cap_of(self.args.active_cap(), crate::fps_view::monitor_hz())
     }
 }
 

@@ -30,7 +30,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         let t0 = Instant::now();
         let gap = (t0 - self.last).as_secs_f64() * 1000.0;
         // The next frame is one period after this one's due time (so the average rate holds), never in the past.
-        if let Some(cap) = self.pace_cap() {
+        if let Some(cap) = self.args.active_cap() {
             self.next_frame = (self.next_frame + Duration::from_secs_f64(1.0 / cap)).max(t0);
         }
         self.frame_inner();
@@ -489,7 +489,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             return;
         }
         // With a frame cap the loop sleeps until the next frame is due instead of drawing as fast as it can.
-        if self.pace_cap().is_some() && Instant::now() < self.next_frame {
+        if self.args.active_cap().is_some() && Instant::now() < self.next_frame {
             el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(self.next_frame));
             return;
         }

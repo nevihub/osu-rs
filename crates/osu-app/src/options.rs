@@ -262,7 +262,11 @@ struct Layout {
 /// The drop-down choices of `f` as text, and the current one.
 fn choices(f: Field, set: &Settings, skins: &[String]) -> (Vec<String>, usize) {
     match f {
-        Field::FrameLimit => (FrameLimit::CHOICES.iter().map(|c| c.label()).collect(), FrameLimit::CHOICES.iter().position(|c| *c == set.frame_limit).unwrap_or(0)),
+        Field::FrameLimit => {
+            let frames = set.frame_limit.choices_with_current();
+            let at = frames.iter().position(|c| *c == set.frame_limit).unwrap();
+            (FrameLimit::labels(&frames, None), at)
+        }
         Field::Display => (DisplayMode::CHOICES.iter().map(|c| c.label().to_string()).collect(), DisplayMode::CHOICES.iter().position(|c| *c == set.display).unwrap_or(0)),
         Field::Presentation => (Presentation::CHOICES.iter().map(|c| c.label().to_string()).collect(), Presentation::CHOICES.iter().position(|c| *c == set.presentation).unwrap_or(0)),
         Field::StatsStyle => (vec!["Details beside the playfield".to_string(), "FPS box, hover for details".to_string()], usize::from(set.stats_style.min(1))),
@@ -439,6 +443,7 @@ pub struct Options {
     capture: Option<Field>,
     /// The drop-down that is open.
     dropdown: Option<Field>,
+    fps_entry: Option<settings::FpsEntry>,
     skins: Vec<String>,
     /// A note under the title (an error, a refused key).
     message: Option<String>,
@@ -479,6 +484,7 @@ impl Default for Options {
             drag: None,
             capture: None,
             dropdown: None,
+            fps_entry: None,
             skins: Vec::new(),
             message: None,
             query: String::new(),
@@ -521,6 +527,7 @@ impl Options {
         self.open = open;
         self.end_drag();
         self.capture = None;
+        self.fps_entry = None;
         self.dropdown = None;
         self.message = None;
         self.ime_composition.clear();
@@ -672,6 +679,7 @@ impl Options {
             return true;
         }
         self.capture = None;
+        self.fps_entry = None;
         self.message = None;
         let k = self.scale;
         let [dx, dy] = self.to_design(p);
@@ -728,7 +736,11 @@ impl Options {
                 }
                 Kind::Entry => {
                     if dx >= X_BOX_R - 360.0 {
-                        choose(it.field, it.entry, &self.skins);
+                        if it.field == Field::FrameLimit && it.entry == set.frame_limit.choices_with_current().len() {
+                            self.fps_entry = Some(settings::FpsEntry::default());
+                        } else {
+                            choose(it.field, it.entry, &self.skins);
+                        }
                     }
                 }
                 Kind::Button => {
@@ -856,6 +868,12 @@ impl Options {
     /// A key went down while the panel is open, with the text it makes (if any). Returns true: the panel takes every
     /// key, so the screens behind never see it. A key row waiting for a key gets the key, not the text.
     pub fn key_event(&mut self, code: KeyCode, text: Option<&str>, ctrl: bool) -> bool {
+        if let Some(entry) = &mut self.fps_entry {
+            if entry.key(code, text.filter(|_| !ctrl)) {
+                self.fps_entry = None;
+            }
+            return true;
+        }
         let capturing = self.capture.is_some();
         self.key(code);
         if !capturing && !ctrl && self.open {
@@ -875,7 +893,7 @@ impl Options {
     /// is held back one step, as in the stable song search (`osu_menu::Menu::ime_preedit`): the window sends one
     /// right before every commit, and only a following non-commit event makes it the cancellation it looks like.
     pub fn ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
-        if !self.open || self.capture.is_some() {
+        if !self.open || self.capture.is_some() || self.fps_entry.is_some() {
             self.ime_pending_empty = false;
             self.ime_composition.clear();
             self.ime_selection = (0, 0);
@@ -919,6 +937,10 @@ impl Options {
     /// the query with its selection underlined (see `search_line`), as in the stable song search.
     pub fn ime_commit(&mut self, text: &str) {
         self.ime_disabled();
+        if let Some(entry) = &mut self.fps_entry {
+            entry.type_digits(text);
+            return;
+        }
         if !self.open || self.capture.is_some() {
             return;
         }
@@ -1143,6 +1165,9 @@ impl Options {
                 let (names, at) = choices(it.field, set, &self.skins);
                 let open = self.dropdown == Some(it.field);
                 let mut shown = names.get(at).cloned().unwrap_or_default();
+                if it.field == Field::FrameLimit && let Some(entry) = &self.fps_entry {
+                    shown = entry.label();
+                }
                 while shown.chars().count() > 3 && self.width(18, W::Regular, &shown) > X_BOX_R - bl - 56.0 {
                     shown.pop();
                 }
@@ -1237,6 +1262,21 @@ mod tests {
         // Stable at scroll 0: the first group's line starts at 405 and the big heading is 64.5 above it.
         assert_eq!(lay.groups[0].y, 405.0);
         assert!((lay.sections[0].head_y - (405.0 - 64.5)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn custom_fps_appears_in_the_stable_dropdown_and_typing_skips_search() {
+        let set = Settings { frame_limit: FrameLimit::Fps(165), ..Settings::default() };
+        let (items, at) = choices(Field::FrameLimit, &set, &[]);
+        assert_eq!(items[at], "165 fps");
+        assert_eq!(items.last().unwrap(), "Custom FPS...");
+        let mut o = Options::default();
+        o.set_open(true);
+        o.fps_entry = Some(settings::FpsEntry::default());
+        o.key_event(KeyCode::Digit1, Some("165"), false);
+        assert!(o.fps_entry.as_ref().unwrap().label().contains("165"));
+        o.key_event(KeyCode::Escape, None, false);
+        assert!(o.fps_entry.is_none() && o.is_open() && o.query().is_empty());
     }
 
     #[test]

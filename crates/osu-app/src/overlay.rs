@@ -352,15 +352,13 @@ impl StatsOverlay {
         let latest = f64::from(self.ring[(self.head + RING - 1) % RING].interval);
         let fps = if n > 0 { 1000.0 / (sum_i / f64::from(n)).max(1e-6) } else { 0.0 };
         let measured = crate::fps_view::Measured { frame_ms: latest, fps };
-        let aim = crate::fps_view::aim_hz(crate::settings::frame_limit());
-        // lazer: FPSCounterTooltip.Update: "{fps:0}{maximum} fps ({elapsed:0.00} ms)", maximum = "/{aim,4}" while
-        // throttling (or "/   ∞" past 10000 Hz). osu-rs has one frame loop, so Draw and Update read the same numbers.
-        let row = |fps: f64, frame: f64| {
-            let maximum = if aim > 0.0 && aim < 10000.0 { format!("/{aim:>4.0}") } else { "/   ∞".to_string() };
-            format!("{fps:.0}{maximum} fps ({frame:.2} ms)")
-        };
+        let limit = crate::settings::frame_limit();
+        let aim = crate::fps_view::aim_hz(limit);
         let rows: Vec<(String, String)> = if v.hovers(pointer) {
-            vec![("Draw".into(), row(fps, latest)), ("Update".into(), row(fps, latest))]
+            // The counter uses a finite colour target even when there is no draw limit.
+            let maximum = if limit == crate::settings::FrameLimit::Unlimited { "/   ∞".into() } else { format!("/{aim:>4.0}") };
+            let row = format!("{fps:.0}{maximum} fps ({latest:.2} ms)");
+            vec![("Draw".into(), row.clone()), ("Update".into(), row)]
         } else {
             Vec::new()
         };

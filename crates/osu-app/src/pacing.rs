@@ -1,23 +1,10 @@
-//! Whether the window can be seen at all, and the menu's pace cap.
-//!
-//! The window owner tracks visibility here (nothing is drawn while the window is minimised);
-//! the menu's pace cap lives here so both screens ask one lock-free question.
+//! Window visibility and the slow update tick shared by the menu and gameplay.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::Window;
-
-/// The menu's per-frame pace cap from an explicit FPS cap and the cached monitor refresh rate (lock-free).
-/// Without an explicit cap the menu paces at the monitor's refresh (clamped to [60, 240]) instead of burning a
-/// core at twice the refresh; gameplay keeps its own cap (1000 fps, see `app`).
-pub fn pace_cap_of(fps_cap: Option<f64>, monitor_hz: f64) -> Option<f64> {
-    if fps_cap.is_some() {
-        return fps_cap;
-    }
-    Some(monitor_hz.clamp(60.0, 240.0))
-}
 
 /// How often an occluded window still ticks its update (judging sounds and clocks by audio time, the menu's
 /// preview and workers): slow enough to sleep through, frequent enough that nothing time-based goes stale.

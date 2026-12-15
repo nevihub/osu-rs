@@ -33,6 +33,20 @@ impl FrameLimit {
     pub const CHOICES: [Self; 9] = [Self::Unlimited, Self::Fps(240), Self::Fps(480), Self::Fps(1000), Self::VSync,
         Self::Limit2x, Self::Limit4x, Self::Limit8x, Self::VSyncVRR];
 
+    pub(crate) fn choices_with_current(self) -> Vec<Self> {
+        let mut choices = Self::CHOICES.to_vec();
+        if !choices.contains(&self) {
+            choices.push(self);
+        }
+        choices
+    }
+
+    pub(crate) fn labels(choices: &[Self], editing: Option<&FpsEntry>) -> Vec<String> {
+        let mut labels: Vec<_> = choices.iter().map(|f| f.label()).collect();
+        labels.push(editing.map_or_else(|| "Custom FPS...".into(), FpsEntry::label));
+        labels
+    }
+
     pub fn label(self) -> String {
         match self {
             Self::Unlimited => "Unlimited".into(),
@@ -95,7 +109,7 @@ impl FrameLimit {
             Value::String(s) if s.eq_ignore_ascii_case("unlimited") => Some(Self::Unlimited),
             Value::String(s) if s.eq_ignore_ascii_case("vsync") => Some(Self::VSync),
             Value::String(s) => Self::from_lazer(s),
-            Value::Number(n) => n.as_u64().filter(|n| (30..=10_000).contains(n)).map(|n| Self::Fps(n as u32)),
+            Value::Number(n) => n.as_u64().filter(|n| CUSTOM_FPS.contains(n)).map(|n| Self::Fps(n as u32)),
             _ => None,
         }
     }
@@ -107,6 +121,54 @@ impl FrameLimit {
 
     fn from_bits(b: u64) -> Self {
         if b & FRAME_LIMIT_FPS_TAG != 0 { Self::Fps(b as u32) } else { Self::CHOICES[b as usize] }
+    }
+}
+
+const CUSTOM_FPS: std::ops::RangeInclusive<u64> = 30..=10_000;
+
+/// Both panels edit the dropdown's last row without changing the live cap until Enter.
+#[derive(Default)]
+pub(crate) struct FpsEntry(String);
+
+impl FpsEntry {
+    fn value(&self) -> Option<FrameLimit> {
+        let n = self.0.parse::<u64>().ok()?;
+        CUSTOM_FPS.contains(&n).then_some(FrameLimit::Fps(n as u32))
+    }
+
+    pub(crate) fn label(&self) -> String {
+        if self.value().is_some() {
+            format!("{} fps (Enter to save)", self.0)
+        } else {
+            format!("{}|  (30-10000 fps)", self.0)
+        }
+    }
+
+    pub(crate) fn type_digits(&mut self, text: &str) {
+        if self.0.len() + text.len() <= 5 && text.bytes().all(|b| b.is_ascii_digit()) {
+            self.0.push_str(text);
+        }
+    }
+
+    /// Returns true when editing has ended.
+    pub(crate) fn key(&mut self, code: winit::keyboard::KeyCode, text: Option<&str>) -> bool {
+        use winit::keyboard::KeyCode;
+        match code {
+            KeyCode::Escape => return true,
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                if let Some(limit) = self.value() {
+                    update(|s| s.frame_limit = limit);
+                    return true;
+                }
+            }
+            KeyCode::Backspace => { self.0.pop(); }
+            _ => {
+                if let Some(t) = text {
+                    self.type_digits(t);
+                }
+            }
+        }
+        false
     }
 }
 
@@ -1955,6 +2017,23 @@ pub fn replay_hit_error_readout() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_fps_requires_a_valid_number_and_confirmation() {
+        use winit::keyboard::KeyCode::*;
+        let mut entry = super::FpsEntry::default();
+        assert!(!entry.key(Digit2, Some("29")));
+        assert!(!entry.key(Enter, None));
+        entry.key(Backspace, None);
+        entry.key(KeyA, Some("a"));
+        entry.key(Digit4, Some("400"));
+        assert_eq!(entry.value(), Some(super::FrameLimit::Fps(2400)));
+        assert!(entry.key(Escape, None));
+        for n in [30, 10000, 10001] {
+            let entry = super::FpsEntry(n.to_string());
+            assert_eq!(entry.value().is_some(), n <= 10000);
+        }
+    }
 
     #[test]
     fn presentation_and_controls_default_to_lazer_and_round_trip() {

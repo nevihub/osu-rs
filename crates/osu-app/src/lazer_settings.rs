@@ -348,15 +348,6 @@ pub(crate) fn lazer_audio() -> AudioSettings {
     *BASE.get_or_init(AudioSettings::load)
 }
 
-/// The frame-limit choices: the settings' list, plus the player's own value when the file holds one that is not in it.
-fn frame_choices(current: FrameLimit) -> Vec<FrameLimit> {
-    let mut v = FrameLimit::CHOICES.to_vec();
-    if !v.contains(&current) {
-        v.push(current);
-    }
-    v
-}
-
 fn index_of<T: PartialEq>(v: &[T], x: &T) -> usize {
     v.iter().position(|y| y == x).unwrap_or(0)
 }
@@ -534,7 +525,7 @@ pub fn build_model_with_devices(
     devices: &[osu_audio::OutputDevice],
 ) -> Rc<SettingsModel> {
     let d = Settings::default();
-    let frame_labels: Vec<String> = frames.iter().map(|f| f.label()).collect();
+    let frame_labels = FrameLimit::labels(frames, None);
     let frame_refs: Vec<&str> = frame_labels.iter().map(String::as_str).collect();
     let skin_refs: Vec<&str> = skins.iter().map(String::as_str).collect();
     let model = Rc::new(SettingsModel::new(&frame_refs, &skin_refs, (choice_of(&d.key_left), choice_of(&d.key_right))));
@@ -599,6 +590,7 @@ pub struct LazerSettings {
     device_refresh: Option<mpsc::Receiver<Vec<osu_audio::OutputDevice>>>,
     pending_devices: Option<Vec<osu_audio::OutputDevice>>,
     frames: Vec<FrameLimit>,
+    fps_entry: Option<settings::FpsEntry>,
     /// `settings::generation()` as this overlay left it (a different value: somebody else changed the settings)
     own_generation: u64,
     /// The active-mode override (`sensitivity_active`) as this overlay last synced the sensitivity row from.
@@ -629,7 +621,7 @@ impl LazerSettings {
     fn build(fonts: FontStore, assets: &Path, size: [f32; 2], skins: Vec<String>, glyphs: SettingsGlyphs) -> LazerSettings {
         let size = v2(size[0], size[1]);
         let s = settings::current();
-        let frames = frame_choices(s.frame_limit);
+        let frames = s.frame_limit.choices_with_current();
         let devices = output_device_items(&[], s.output_device.as_deref());
         let model = build_model_with_devices(&s, &skins, &frames, &devices);
         let ScaledHost { mut tree, mut input, content, samples } = ScaledHost::new(fonts, size);
@@ -678,6 +670,7 @@ impl LazerSettings {
             device_refresh: None,
             pending_devices: None,
             frames,
+            fps_entry: None,
             own_generation: settings::generation(),
             sensitivity_active_seen: sensitivity_active(),
             changed_since_release: false,
@@ -948,10 +941,16 @@ impl LazerSettings {
         }
     }
 
+    fn refresh_frame_labels(&mut self) {
+        let labels = FrameLimit::labels(&self.frames, self.fps_entry.as_ref());
+        self.panel.model.frame_limit.set_items(&mut self.tree, &mut self.input, labels);
+    }
+
     fn reload_values(&mut self) {
+        self.fps_entry = None;
         let s = settings::current();
-        self.frames = frame_choices(s.frame_limit);
-        self.panel.model.frame_limit.set_items(&mut self.tree, &mut self.input, self.frames.iter().map(|f| f.label()).collect());
+        self.frames = s.frame_limit.choices_with_current();
+        self.refresh_frame_labels();
         load_model_with_devices(&self.panel.model, &s, &self.skins, &self.frames, &self.devices);
         self.own_generation = settings::generation();
     }
@@ -969,6 +968,9 @@ impl LazerSettings {
 
     /// A press outside the panel closes it (lazer: the dismiss container); it does not reach the screen below.
     pub fn mouse_button(&mut self, b: MouseButton, down: bool, at: [f32; 2]) {
+        if down && self.fps_entry.is_some() {
+            self.reload_values();
+        }
         // while a maintenance dialog is up it takes the clicks (a press and release outside it dismisses
         // the dialog by the overlay's own rule); the panel does not close underneath it
         if down && b == MouseButton::Left && !self.dialogs.is_visible() && !self.panel.contains(&self.tree, v2(at[0], at[1])) {
@@ -1003,6 +1005,14 @@ impl LazerSettings {
                 let mut p = Pending::default();
                 self.dialogs.key_down(&mut self.tree, &mut p, k);
                 self.drain_dialog_samples(&mut p);
+            }
+            return;
+        }
+        if let Some(entry) = &mut self.fps_entry {
+            if entry.key(code, text.filter(|_| !ctrl)) {
+                self.reload_values();
+            } else {
+                self.refresh_frame_labels();
             }
             return;
         }
@@ -1046,6 +1056,13 @@ impl LazerSettings {
 
     /// One IME event for the search box.
     pub fn ime(&mut self, event: &osu_ui::ImeEvent) {
+        if let Some(entry) = &mut self.fps_entry {
+            if let osu_ui::ImeEvent::Commit(text) = event {
+                entry.type_digits(text);
+                self.refresh_frame_labels();
+            }
+            return;
+        }
         self.panel.ime(&mut self.tree, event);
     }
 
@@ -1129,6 +1146,9 @@ impl LazerSettings {
             // somebody else changed the settings (F10, Alt+Enter, the volume keys): show it
             let s = settings::current();
             load_model_with_devices(&self.panel.model, &s, &self.skins, &self.frames, &self.devices);
+            if self.fps_entry.is_some() {
+                self.panel.model.frame_limit.set_silent(self.frames.len());
+            }
             self.own_generation = settings::generation();
         }
         // The window owner publishes the mode in force (`set_sensitivity_active`) outside the settings
@@ -1151,6 +1171,14 @@ impl LazerSettings {
 
     fn apply_changes(&mut self) {
         let mut changes = self.panel.model.take_changes();
+        changes.retain(|change| {
+            if matches!(change, SettingChange::FrameLimit(i) if *i == self.frames.len()) {
+                self.fps_entry = Some(settings::FpsEntry::default());
+                self.refresh_frame_labels();
+                return false;
+            }
+            true
+        });
         // lazer: LayoutSettings.updateScalingModeVisibility: `slider.TransferValueOnCommit = scalingMode.Value == ScalingMode.Everything` for the
         // position and size rows, so the scaled screen (and this panel in it) does not move under the dragged slider; the value goes on release
         if self.mouse_down && settings::current().scaling_mode == 1 {
@@ -1454,7 +1482,7 @@ mod tests {
 
     fn model_for(s: &Settings) -> (Rc<SettingsModel>, Vec<String>, Vec<FrameLimit>) {
         let skins = vec!["argon".to_string(), "Classic".to_string()];
-        let frames = frame_choices(s.frame_limit);
+        let frames = s.frame_limit.choices_with_current();
         (build_model(s, &skins, &frames), skins, frames)
     }
 
@@ -1550,6 +1578,7 @@ mod tests {
         assert_eq!(m.key_right.borrow().label, "C");
         assert_eq!(frames.last(), Some(&FrameLimit::Fps(144)));
         assert_eq!(m.frame_limit.text(), "144 fps");
+        assert_eq!(m.frame_limit.items().last().unwrap(), "Custom FPS...");
         assert_eq!(m.skin.get(), 1, "the skin is found by name, any case");
         assert!(m.take_changes().is_empty());
     }
@@ -1792,6 +1821,63 @@ mod tests {
         }
     }
 
+    fn has_label(tree: &Tree, id: NodeId, label: &str) -> bool {
+        let node = tree.node(id);
+        node.text.as_ref().is_some_and(|t| t.text == label)
+            || node.children.iter().any(|child| has_label(tree, *child, label))
+    }
+    fn position(l: &LazerSettings, name: &str, label: &str) -> Option<Vec2> {
+        present_with_name(l, name).into_iter().find(|(id, _)| has_label(&l.tree, *id, label)).map(|(_, p)| p)
+    }
+    fn click(l: &mut LazerSettings, p: Vec2) {
+        l.mouse_move([p.x, p.y]);
+        l.frame();
+        l.mouse_button(MouseButton::Left, true, [p.x, p.y]);
+        l.frame();
+        l.mouse_button(MouseButton::Left, false, [p.x, p.y]);
+        l.frame();
+    }
+
+    #[test]
+    fn custom_fps_edits_the_dropdown_and_only_enter_changes_the_cap() {
+        let assets = crate::skin::asset_dir().expect("assets");
+        let fonts = crate::lazer_select::read_fonts(&assets).unwrap();
+        let mut l = LazerSettings::new(fonts, &assets, [1920.0, 1080.0]);
+        let original = settings::frame_limit();
+        l.open();
+        frames(&mut l, 60);
+        l.mouse_move([300.0, 500.0]);
+        frames(&mut l, 2);
+        for _ in 0..24 {
+            if position(&l, "FormDropdownHeader", &original.label()).is_some_and(|p| p.y < 550.0) {
+                break;
+            }
+            l.scroll(-3.0);
+            frames(&mut l, 40);
+        }
+        for code in [KeyCode::Escape, KeyCode::Enter] {
+            frames(&mut l, 30);
+            let header = position(&l, "FormDropdownHeader", &original.label()).expect("frame limiter");
+            click(&mut l, header);
+            frames(&mut l, 30);
+            assert!(l.panel.model.frame_limit.is_menu_open(), "{code:?} at {header:?}");
+            let custom = position(&l, "DropdownMenuItem", "Custom FPS...").expect("custom option");
+            click(&mut l, custom);
+            for (key, digit) in [(KeyCode::Digit1, "1"), (KeyCode::Digit6, "6"), (KeyCode::Digit5, "5"), (KeyCode::Digit0, "0")] {
+                l.key_down(key, Some(digit), false, false);
+            }
+            frames(&mut l, 1);
+            assert!(l.panel.model.frame_limit.text().contains("1650"));
+            assert_eq!(settings::frame_limit(), original);
+            l.key_down(code, None, false, false);
+            frames(&mut l, 1);
+            let expected = if code == KeyCode::Enter { FrameLimit::Fps(1650) } else { original };
+            assert_eq!(settings::frame_limit(), expected);
+            assert_eq!(l.panel.model.frame_limit.text(), expected.label());
+        }
+        settings::update_live(|s| s.frame_limit = original);
+    }
+
     #[test]
     fn late_skin_names_keep_open_rows_and_rebuild_labels_and_clicks_on_reopen() {
         let assets = crate::skin::asset_dir().expect("assets");
@@ -1804,22 +1890,6 @@ mod tests {
         );
         settings::update_live(|s| s.skin = None);
 
-        fn has_label(tree: &Tree, id: NodeId, label: &str) -> bool {
-            let node = tree.node(id);
-            node.text.as_ref().is_some_and(|t| t.text == label)
-                || node.children.iter().any(|child| has_label(tree, *child, label))
-        }
-        fn position(l: &LazerSettings, name: &str, label: &str) -> Option<Vec2> {
-            present_with_name(l, name).into_iter().find(|(id, _)| has_label(&l.tree, *id, label)).map(|(_, p)| p)
-        }
-        fn click(l: &mut LazerSettings, p: Vec2) {
-            l.mouse_move([p.x, p.y]);
-            l.frame();
-            l.mouse_button(MouseButton::Left, true, [p.x, p.y]);
-            l.frame();
-            l.mouse_button(MouseButton::Left, false, [p.x, p.y]);
-            l.frame();
-        }
         let show_dropdown = |l: &mut LazerSettings| {
             l.open();
             frames(l, 32);
@@ -2052,7 +2122,7 @@ mod tests {
 
     #[test]
     fn screen_scaling_and_the_hold_button_are_settings() {
-        let frames = frame_choices(FrameLimit::VSync);
+        let frames = FrameLimit::VSync.choices_with_current();
         let m = build_model(&Settings::default(), &[], &frames);
         for key in ["scaling_pos_x", "scaling_pos_y", "scaling_size_x", "scaling_size_y", "scaling_dim"] {
             assert!(m.num(key).disabled.get(), "{key} waits for a mode other than Off");
@@ -2096,7 +2166,7 @@ mod tests {
         assert_eq!(items[2].name, "Speakers");
         assert_ne!(items[1].id, items[2].id);
 
-        let frames = frame_choices(FrameLimit::VSync);
+        let frames = FrameLimit::VSync.choices_with_current();
         let mut s = Settings::default();
         assert!(apply_change_with_devices(&mut s, &SettingChange::OutputDevice(2), &[], &frames, &items));
         assert_eq!(s.output_device.as_deref(), Some("{0.0.0.00000000}.{2222}"));
@@ -2116,7 +2186,7 @@ mod tests {
         // a saved device that is plugged in is not listed twice
         assert_eq!(output_device_items(&real, Some("{0.0.0.00000000}.{1111}")).len(), 2);
 
-        let frames = frame_choices(FrameLimit::VSync);
+        let frames = FrameLimit::VSync.choices_with_current();
         let s = Settings { output_device: Some(saved.into()), ..Settings::default() };
         let m = build_model_with_devices(&s, &[], &frames, &items);
         assert_eq!(m.output_device.get(), 2, "the unplugged device shows as the pick, not as Default");
@@ -2127,7 +2197,7 @@ mod tests {
 
     #[test]
     fn fast_mode_check_box_defaults_off_and_applies() {
-        let frames = frame_choices(FrameLimit::VSync);
+        let frames = FrameLimit::VSync.choices_with_current();
         let mut s = Settings::default();
         let m = build_model(&s, &[], &frames);
         assert!(!m.fast_mode.get() && m.fast_mode.is_default(), "off by default, as the setting is");

@@ -552,7 +552,7 @@ fn pitched_ui_sounds_and_the_music_meter_never_allocate() {
 }
 
 /// The per-frame settings reads on `App::frame` (`tick_retry_hold`, `retry_hold_fade`, `compose`) and
-/// `MenuApp::pace_cap` (`pace_cap_of`) must stay lock-free and heap-free: cloning `Settings` on any of them
+/// `Args::active_cap` on both screens must stay lock-free and heap-free: cloning `Settings` on any of them
 /// allocates its `String` fields and fails this test.
 #[test]
 fn gameplay_frame_settings_and_compose_never_allocate() {
@@ -561,12 +561,12 @@ fn gameplay_frame_settings_and_compose_never_allocate() {
     use osu_app::frame::compose;
     use osu_app::hud::{HudInfo, PracticeView};
     use osu_app::input::{Judging, WatchMode};
-    use osu_app::menu_screen::pace_cap_of;
     use osu_app::play_keys::RetryHold;
     use osu_app::playfield::{DrawCtx, Playfield};
     use osu_app::skin::Assets;
     use osu_render::Scene;
 
+    let args = osu_app::args::parse(std::iter::empty()).unwrap();
     // Warm up the OnceLock settings cell before arming the allocator counter.
     let _ = (osu_app::settings::hold_delay(), osu_app::settings::frame_limit(), osu_app::settings::dim(), osu_app::settings::lighten_during_breaks(), osu_app::settings::presentation());
 
@@ -613,7 +613,7 @@ fn gameplay_frame_settings_and_compose_never_allocate() {
                 let _ = tick_retry_hold(&mut retry_hold, true, t);
                 compose(&mut scene, &mut pf, t, input, &trail, &info, &ctx, None, None);
                 let _ = retry_hold_fade(&retry_hold, t);
-                let _ = pace_cap_of(None, 240.0);
+                let _ = args.active_cap();
             };
             if count_it {
                 heap += count(step).1;

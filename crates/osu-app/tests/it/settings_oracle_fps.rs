@@ -212,7 +212,16 @@ fn frame_sync_survives_import_panel_selection_and_monitor_changes() {
         let s = Settings { frame_limit: limit, ..Settings::default() };
         assert_eq!(Settings::from_json(&s.to_json(), &Settings::default()).frame_limit, limit);
     }
-    assert_eq!(FrameLimit::Unlimited.cap_at(144.0), None);
+    settings::update_live(|s| s.frame_limit = FrameLimit::Unlimited);
+    let menu = args::parse(std::iter::empty()).unwrap();
+    for refresh in [60.0, 144.0, 280.0] {
+        fps_view::set_monitor_hz(refresh);
+        assert_eq!(menu.active_cap(), None);
+        assert_eq!(args.active_cap(), None);
+        assert_eq!(cli.active_cap(), Some(144.0));
+    }
+    settings::update_live(|s| s.frame_limit = FrameLimit::Fps(1440));
+    assert_eq!(menu.active_cap(), Some(1440.0));
     assert_eq!(FrameLimit::Fps(144).cap_at(60.0), Some(144.0));
     let zero = args::parse(["song", "--fps-cap", "0"].into_iter().map(String::from)).unwrap();
     assert_eq!(zero.active_cap(), None);
