@@ -48,6 +48,7 @@ fn sample_data() -> ProfileData {
         play_count: 123_456,
         maps_played: 7_890,
         best,
+        best_total: None,
         recent: vec![row(0, "Recent Song"), recent_failed, recent_pending],
         pp_over_time: vec![(BASE - 2 * DAY, 100.0), (BASE - DAY, 500.0), (BASE, 12345.6)],
         plays_per_month: vec![(2026, 1, 10), (2026, 3, 30), (2026, 4, 5)],
@@ -199,17 +200,18 @@ fn the_tree_holds_the_header_values_and_the_rows_in_order() {
         assert!(texts.iter().any(|t| t == want), "header/section text {want:?} in {texts:?}");
     }
     // the first page is lazers initial count (5), in order, with the weighted pp and weight texts as lazer formats them:
-    // row 0: pp 1000 at weight 1 -> "1,000pp" and "100% weight"; row 1: 990pp at 0.95.
+    // row 0: pp 1000 at weight 1 -> "1,000pp" and "weighted 100%"; row 1: 990pp at 0.95.
     assert_eq!(r.overlay.visible_row_count(ProfileSectionKind::Ranks), 5);
     let title_pos: Vec<usize> = (0..5)
         .map(|i| texts.iter().position(|t| t == &format!("Best Song {i}")).unwrap_or_else(|| panic!("Best Song {i} in {texts:?}")))
         .collect();
-    assert!(title_pos.windows(2).all(|w| w[0] < w[1]), "best rows in order: {title_pos:?}");
+    // the ReverseChildIDFillFlowContainer lists the later row first (it still lays out top to bottom)
+    assert!(title_pos.windows(2).all(|w| w[0] > w[1]), "best rows in lazers list order (reversed child ids): {title_pos:?}");
     assert!(texts.contains(&"1,000pp".to_string()), "row 0 weighted pp: {texts:?}");
     assert!(texts.contains(&weighted_pp_text(990.0, 0.95)), "row 1 weighted pp: {texts:?}");
-    assert!(texts.contains(&"100% weight".to_string()), "row 0 weight: {texts:?}");
-    assert!(texts.contains(&"95% weight".to_string()), "row 1 weight: {texts:?}");
-    assert!(texts.contains(&"90% weight".to_string()), "row 2 weight (0.95^2 = 90.25%): {texts:?}");
+    assert!(texts.contains(&"weighted 100%".to_string()), "row 0 weight: {texts:?}");
+    assert!(texts.contains(&"weighted 95%".to_string()), "row 1 weight: {texts:?}");
+    assert!(texts.contains(&"weighted 90%".to_string()), "row 2 weight (0.95^2 = 90.25%): {texts:?}");
     // rank letter, accuracy (floored percent), date (humanised against the pinned now), mods and the osu-rs source label
     assert!(texts.contains(&"SS".to_string()), "XH shows SS: {texts:?}");
     assert!(texts.contains(&"99.00%".to_string()), "row 0 accuracy: {texts:?}");
@@ -217,7 +219,7 @@ fn the_tree_holds_the_header_values_and_the_rows_in_order() {
     assert!(texts.contains(&"HD".to_string()) && texts.contains(&"HR".to_string()), "mod acronyms: {texts:?}");
     assert!(texts.contains(&"osu-rs".to_string()) && texts.contains(&"lazer".to_string()) && texts.contains(&"stable".to_string()), "source labels: {texts:?}");
     // the section and subsection titles, and the play-history months (filled February reads as a column tick label too)
-    for want in ["Top ranks", "Best performance", "Historical", "Play history", "Recent", "Recent plays", "Jan 2026", "Apr 2026"] {
+    for want in ["Scores", "Best Performance", "Historical", "Play History", "Recent", "Recent plays", "Jan 2026", "Apr 2026"] {
         assert!(texts.iter().any(|t| t == want), "title {want:?} in {texts:?}");
     }
     // row 0's performance panel: the pp number and its "pp" suffix as separate texts
@@ -553,7 +555,7 @@ fn show_more_button_has_lazers_chevrons_and_the_pill_radius() {
             let idle = r.tree.node(c).colour.tl.to_vector();
             assert!(close(idle, p.foreground1()), "idle chevron colour {idle:?} is Foreground1 {:?}", p.foreground1());
         }
-        let pill = r.tree.node(button).children[0];
+        let pill = r.tree.node(r.tree.node(button).children[1]).children[0];
         assert_eq!(r.tree.node(pill).type_name, Some("CircularContainer"));
         assert_eq!(r.tree.node(pill).corner_radius, 11.0, "half the pill's 22 px height");
         let text_container = r.tree.node(pill).children[1];

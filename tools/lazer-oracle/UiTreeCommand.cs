@@ -40,7 +40,7 @@ namespace LazerOracle
     {
         public static readonly string[] SKINS = { "argon", "argon-pro", "triangles", "classic", "retro" };
 
-        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter", "sound-skin", "sound-beat", "scroll-thumb", "cursor-particles", "collections-dialog", "results-graph", "flashlight" };
+        public static readonly string[] TARGETS = { "argon-accuracy", "argon-score", "argon-combo", "hud", "player", "player-loader", "results", "song-select", "pause", "pause-menu", "resume", "fail", "main-menu", "main-menu-top", "main-menu-play", "main-menu-logo", "main-menu-logo-top", "main-menu-vis", "intro", "intro-circles", "intro-welcome", "intro-welcome-vis", "dialog", "notification", "notification-panel", "mod-select", "settings", "toolbar", "song-select-footer", "song-select-options", "background", "break-dim", "menu-beat", "menu-cursor", "main-menu-bg", "fps-counter", "sound-skin", "sound-beat", "scroll-thumb", "cursor-particles", "collections-dialog", "results-graph", "flashlight", "profile" };
 
         /// <summary>The date of every made-up score or replay: the replay overlay and the results screen print it, and the wall clock must not get into a dump.</summary>
         public static readonly DateTimeOffset FIXED_DATE = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -703,7 +703,7 @@ namespace LazerOracle
                 this.target = target;
 
                 // the menu fetches news banners and tips from the internet through the real API object; the dummy one answers nothing
-                if (target.StartsWith("main-menu", StringComparison.Ordinal) || target == "toolbar")
+                if (target.StartsWith("main-menu", StringComparison.Ordinal) || target == "toolbar" || target == "profile")
                 {
                     var dummy = new osu.Game.Online.API.DummyAPIAccess();
                     // an offline lazer's user is its GuestUser (APIAccess.cs, internal); the dummy's "Local user" would fetch its avatar from the network
@@ -1221,6 +1221,12 @@ namespace LazerOracle
                     case "collections-dialog":
                     {
                         SetupCollectionsDialogTarget();
+                        break;
+                    }
+
+                    case "profile":
+                    {
+                        SetupProfileTarget();
                         break;
                     }
 
@@ -2189,7 +2195,7 @@ namespace LazerOracle
 
                 if (Environment.TickCount64 - wallStart > TIMEOUT_S * 1000)
                 {
-                    Failure = $"timed out after {TIMEOUT_S} s of wall time (target {target}, root load state {root.LoadState})";
+                    Failure = $"timed out after {TIMEOUT_S} s of wall time (target {target}, root load state {root.LoadState}, started {startHostTime != null}{ProfileTimeoutNote()})";
                     Host.Exit();
                     return;
                 }
@@ -2295,6 +2301,11 @@ namespace LazerOracle
 
                 // a screen that is still loading (wall time) holds the clock, and the dump waits for it as well
                 if (TraceOn && screensLoading())
+                    return;
+
+                // the profile target answers its Best scores request at 2000 ms and holds the clock while the rows load
+                // (ProfileTarget.cs)
+                if (profileOverlay != null && ProfileHold(Clock.CurrentTime - startHostTime.Value))
                     return;
 
                 // the collections dialog's import mode holds the clock while its list items are built (CollectionsDialogTarget.cs)

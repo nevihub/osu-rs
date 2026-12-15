@@ -100,6 +100,8 @@ pub fn profile_data(p: &Profile, name: &str, names: &dyn Fn(&str) -> Option<MapN
         recent: p.recent.iter().map(|r| row(&r.record, r.source, r.pp, None, r.record.passed)).collect(),
         pp_over_time: p.pp_over_time.iter().map(|m| (m.end_ms, m.total_pp)).collect(),
         plays_per_month: p.plays_per_month.iter().map(|m| (m.year, m.month, m.plays)).collect(),
+        // lazer knows the count before the rows arrive (from the user); ours arrive with the rows
+        best_total: None,
     }
 }
 
