@@ -158,8 +158,15 @@ impl StreamState {
 
     /// Sleeps until pinged or `ms` have passed.
     fn nap(&self, ms: u64) {
+        self.nap_if(ms, || true);
+    }
+
+    /// Check under the same lock as `ping` so a seek cannot wake us between checking and sleeping.
+    fn nap_if(&self, ms: u64, needed: impl FnOnce() -> bool) {
         let g = self.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = self.wake.wait_timeout(g, Duration::from_millis(ms));
+        if needed() {
+            let _ = self.wake.wait_timeout(g, Duration::from_millis(ms));
+        }
     }
 
     /// Blocks until `ready()` holds. Returns early with the load's error, or Ok when the load finished (a track
@@ -559,6 +566,13 @@ impl MusicBuffer {
             }
         }
         None
+    }
+
+    /// A rewind can ask for the very chunk the last decode started on, long after it
+    /// was played and evicted. Only a repeat within the same seek calls for a delay.
+    fn retrying(&self, chunk: usize, generation: u64) -> bool {
+        self.window.as_ref().is_some_and(|w| w.seek_gen.load(Ordering::Relaxed) == generation)
+            && self.next_missing().is_some_and(|(again, _)| again == chunk)
     }
 
     /// Whether `chunk` failed to decode at the current seek generation (see `next_missing`).
@@ -1010,11 +1024,8 @@ fn window_worker(buf: Arc<MusicBuffer>, bytes: Bytes, first: FirstRun) {
             }
         }
         drop(w);
-        // A run that made nothing of what it was started for (the chunk went out of the window, or cannot be
-        // made) must not spin.
-        if buf.next_missing().is_some_and(|(again, _)| again == m) {
-            buf.state.nap(20);
-        }
+        // A decoder that keeps failing on the same chunk must not spin.
+        buf.state.nap_if(20, || buf.retrying(m, gen_at_start));
     }
 }
 
@@ -1309,6 +1320,32 @@ mod tests {
 
     fn window_plan(gapless: bool, start_ms: Option<f64>, rate: u32) -> Plan {
         Plan { gapless, start_ms, max_ms: None, shift: SHIFT, window: Some(small_window(SHIFT, rate)) }
+    }
+
+    #[test]
+    fn rewinding_to_an_evicted_chunk_is_not_a_failed_decode_retry() {
+        let pc = 60;
+        let buf = MusicBuffer::new_windowed(WINDOW_SHIFT, 128, 44100, WindowCfg::PLAY, 0, pc << WINDOW_SHIFT);
+        let window = buf.window.as_ref().unwrap();
+        let first = pc - window.behind;
+        let generation = window.seek_gen.load(Ordering::Relaxed);
+        let silence = vec![0.0; buf.chunk_frames() * 2].into_boxed_slice();
+        for i in first + 1..=pc + window.urgent_len {
+            buf.publish(i, silence.clone());
+        }
+        assert_eq!(buf.next_missing(), Some((first, false)));
+        assert!(buf.retrying(first, generation), "a stalled decode must still back off");
+
+        // The worker fills the window. Playback moves on and evicts its first chunk.
+        buf.publish(first, silence);
+        window.playhead.store((pc + 1) << WINDOW_SHIFT, Ordering::Relaxed);
+        buf.service(&mut Vec::new());
+        assert!(!buf.has_chunk(first));
+        // Seek into the next chunk. The decoder needs the evicted one again for interpolation.
+        let ms = (first as f64 + 1.5) * buf.chunk_frames() as f64 * 1000.0 / 44100.0;
+        buf.prepare_seek(ms);
+        assert_eq!(buf.next_missing(), Some((first, true)));
+        assert!(!buf.retrying(first, generation), "a new seek must run immediately");
     }
 
     /// What the control and sound threads do for a seek to track frame `frame`: the control thread's `prepare_seek`,
