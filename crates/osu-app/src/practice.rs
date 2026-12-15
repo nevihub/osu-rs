@@ -207,21 +207,3 @@ pub fn difficulty_text(map: &PlayableBeatmap) -> String {
     let d = &map.difficulty;
     format!("AR {:.1}   CS {:.1}   OD {:.1}   HP {:.1}", d.ar, d.cs, d.od, d.hp)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn points_keep_a_before_b() {
-        let mut s = SectionLoop::new();
-        s.set_a(10_000.0);
-        assert!(!s.set_b(9000.0));
-        assert!(s.set_b(20_000.0));
-        assert_eq!(s.range(), Some((10_000.0, 20_000.0)));
-        s.set_a(25_000.0);
-        assert_eq!(s.range(), None);
-        assert_eq!(s.target(10_000.0, 0.0), 8500.0);
-        assert_eq!(s.target(1000.0, -500.0), -500.0);
-    }
-}

@@ -915,13 +915,19 @@ impl App {
         if self.fail_at.is_none()
             && !self.paused
             && !self.practice_entry.holding
-            && let Some(target) = self.section.check_settled(t, self.judge.as_ref(), self.lead_in, &self.pf.map)
+            && self.section.range().is_some_and(|(_, b)| t >= b)
         {
-            self.stats.loop_jumps += 1;
-            self.seek_to(target);
-            t = target;
-            let n = self.section.attempts;
-            self.notify(format!("attempt {n}"));
+            // Stage the attempt only at B. A busy audio queue can delay the jump by
+            // several frames, but those frames still belong to the same attempt.
+            let mut section = self.section.clone();
+            if let Some(target) = section.check_settled(t, self.judge.as_ref(), self.lead_in, &self.pf.map)
+                && self.seek_to(target)
+            {
+                self.stats.loop_jumps += 1;
+                t = target;
+                self.notify(format!("attempt {}", section.attempts));
+                self.section = section;
+            }
         }
         if self.play && self.replay.is_none() && self.input.mouse_seen {
             self.trail.push(t, self.input.cursor, self.key_overlay.cursor.scale(t));

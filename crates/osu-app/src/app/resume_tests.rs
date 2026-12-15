@@ -153,12 +153,7 @@ fn refused_transport_keeps_the_attempt_and_speed_in_sync() {
     app.paused = false;
     app.audio.play();
     // No callbacks run on this fake device. Fill the queue, then try each player action.
-    for i in 0..4096 {
-        if app.audio.try_seek(i as f64).is_err() {
-            break;
-        }
-    }
-    assert!(app.audio.try_seek(0.0).is_err());
+    fill_audio_queue(&app);
     let before = (app.rate, app.scorable, app.stats.d.restarts, app.stats.expect_jump);
     app.set_rate(1.5);
     app.toggle_pause();
@@ -1545,6 +1540,11 @@ fn practice_bookmarks_skip_unplayable_points_and_allow_one_second_to_go_back_aga
     app.key(KeyCode::ArrowRight, true, false);
     assert_eq!(app.notice.as_ref().unwrap().0.as_ref(), "no later bookmark");
     assert!((app.map_time() - 9000.0).abs() < 20.0);
+    app.section = SectionLoop::from_points(8500.0, 9500.0);
+    fill_audio_queue(&app);
+    app.key(KeyCode::ArrowLeft, true, false);
+    assert_eq!(app.section.range(), Some((8500.0, 9500.0)));
+    assert!(app.notice.as_ref().unwrap().0.contains("Audio busy"));
 }
 
 /// A hit key held through a seek must not hit what the seek lands on: lazer carries only releases over
@@ -1964,6 +1964,7 @@ fn f6_starts_live_input_without_the_replays_buttons_or_pause_cooldown() {
     app.input = InputFrame { cursor: [1.0, 1.0], z: true, mouse_seen: true, ..Default::default() };
     app.key_overlay.count = [12; 4];
     app.last_pause_at = Some(12_000.0);
+    app.args.loop_lead_in = Some(400.0);
     app.key(KeyCode::F6, true, false);
     assert!(app.replay.is_none() && !app.input.z);
     assert_eq!(app.input.cursor, crate::cursor::CENTRE);
@@ -1971,7 +1972,8 @@ fn f6_starts_live_input_without_the_replays_buttons_or_pause_cooldown() {
     assert_eq!(app.key_overlay.count, [0; 4]);
     let (start, end) = app.section.range().unwrap();
     assert!(start <= 10_000.0 && 10_000.0 < end, "the last miss must be inside the half-open loop");
-    for ms in (8500..10_000).step_by(10) {
+    assert_eq!(app.map_time(), (start - 400.0).max(app.lead_in));
+    for ms in (app.map_time() as i32..10_000).step_by(10) {
         app.feeder.frame(app.judge.as_mut(), &app.input, f64::from(ms));
     }
     app.feed_events(&[TimedInput { time_ms: 10_000.0, kind: InputKind::Button { button: Button::Z, down: true }, stamp_qpc: 0 }]);
@@ -2019,10 +2021,36 @@ fn replay_marks_clear_from_the_lazer_hud_on_f6() {
 }
 
 fn fill_audio_queue(app: &App) {
-    for ms in 0..4096 {
-        if app.audio.try_seek(f64::from(ms)).is_err() { break }
+    let pos = app.clock.now_ms();
+    for _ in 0..4096 {
+        if app.audio.try_seek(pos).is_err() { return }
     }
-    assert!(app.audio.try_seek(0.0).is_err());
+    panic!("fake audio queue did not fill");
+}
+
+#[test]
+fn a_busy_loop_rewinds_once_and_pause_cooldown_does_not_restart_at_point_a() {
+    let (mut app, dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    let mut dev = dev.downcast::<osu_audio::FakeAudioDevice>().unwrap();
+    app.practice_entry.holding = false;
+    app.judge.set_enforce_fail(false);
+    app.section = SectionLoop::from_points(9700.0, 10001.0);
+    app.judge.set_section(app.section.range());
+    app.seek_to(8200.0);
+    app.last_pause_at = Some(10_000.0);
+    app.audio.seek(10_500.0);
+    fill_audio_queue(&app);
+    for _ in 0..3 { app.frame(); }
+    assert_eq!((app.section.attempts, app.stats.loop_jumps), (0, 0));
+    assert!(app.notice.as_ref().unwrap().0.contains("Audio busy"));
+    dev.step();
+    app.frame();
+    assert_eq!((app.section.attempts, app.stats.loop_jumps), (1, 1));
+    assert_eq!(app.section.last.unwrap().judged, 1);
+    assert!((app.map_time() - 8200.0).abs() < 0.1);
+    assert!(app.pause_cooldown_active(), "just over half a second has elapsed since pausing");
+    for _ in 0..60 { dev.step(); }
+    assert!(!app.pause_cooldown_active(), "a full second of play has now elapsed across the jump");
 }
 
 #[test]

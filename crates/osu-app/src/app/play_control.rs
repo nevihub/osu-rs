@@ -172,6 +172,16 @@ impl App {
         }
     }
 
+    /// A new practice attempt, difficulty rebuild or rewatch must use the active input source.
+    fn replace_judge(&mut self, map: Arc<PlayableBeatmap>, at: f64) {
+        let holding = self.replay.is_none().then_some(held_buttons(&self.input));
+        let failure = (self.args.enforce_fail(), self.args.extras.fail_conditions());
+        let play = practice::fresh_play(map, self.plan.clone(), at, self.rate, failure, self.section.range(), holding);
+        self.judge = Box::new(crate::replay_source::reapplied(play, self.replay.as_ref().map(Replay::source), self.replay.is_some()));
+        self.feeder.reset();
+        self.judge.set_paused(self.paused);
+    }
+
     /// Watch the recording already in memory. Rewatching an Auto or file replay just
     /// rewinds its existing stepper. Playback must never save a second score.
     pub(super) fn watch_result(&mut self) {
@@ -187,20 +197,10 @@ impl App {
         let Some(start) = self.seek_restart(false) else { return };
         if let Some(replay) = recording {
             let map = &self.pf.map;
-            let mut play = practice::fresh_play(
-                Arc::clone(map),
-                self.plan.clone(),
-                self.lead_in,
-                self.rate,
-                (self.args.enforce_fail(), self.args.extras.fail_conditions()),
-                self.section.range(),
-                None,
-            );
-            play.set_replaying(true);
-            self.judge = Box::new(play);
             // This rewatch's one analysis, from the frames and map just put in the player.
             self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(&replay, map, &self.mods, &self.args.extras, Arc::clone(&self.osu_bytes));
             self.replay = Some(replay);
+            self.replace_judge(Arc::clone(map), self.lead_in);
             self.bind_replay_source();
         }
         self.scorable_base = false;
@@ -316,13 +316,16 @@ impl App {
         }
     }
 
-    /// Jumps the play to map time `t`: the music, the judge (objects before `t` are not played), the sounds, the replay.
-    pub(super) fn seek_to(&mut self, t: f64) {
+    /// Seek the music, judge, sounds and replay together. A refused seek leaves the play in place.
+    pub(super) fn seek_to(&mut self, t: f64) -> bool {
         let t = t.max(self.lead_in).min(self.pf.end_ms()); // within the map, like the replay arrow-key seek: no jumping past the last notes
         self.drain_input();
+        // A practice rewind must neither restart nor extend the one-second pause cooldown.
+        let paused_at = self.last_pause_at.map(|last| last + (t - self.map_time()).min(0.0));
         if !self.audio_seek(self.offsets.audio_time(t, self.rate), false) {
-            return;
+            return false;
         }
+        self.last_pause_at = paused_at;
         // A live seek baselines the held buttons (no press, still held for tracking and
         // spinning; objects starting before `t` stay skipped); a replay seek keeps the plain seek, where
         // the recorded state at `t`, not the live keys, decides.
@@ -343,6 +346,7 @@ impl App {
         self.trail.clear();
         self.result_shown = false;
         self.stats.expect_jump = true;
+        true
     }
 
     /// A replay (not the auto player) drives this play: lazer's `ReplayPlayer`.
@@ -365,10 +369,10 @@ impl App {
         let Some(t) = target else {
             return self.notify(if previous { "no earlier bookmark" } else { "no later bookmark" });
         };
+        if !self.seek_to(t) { return }
         if self.section.range().is_some_and(|(a, b)| !(a..b).contains(&t)) {
             self.clear_loop();
         }
-        self.seek_to(t);
         self.notify(format!("bookmark at {:.2} s", t / 1000.0));
     }
 
@@ -642,7 +646,9 @@ impl App {
         // The suggested range clamps to the last object. Our loop is [a, b), so include
         // a circle on that final timestamp and let the judge wait for its hit window.
         if self.pf.map.objects.last().is_some_and(|o| o.start_time == b) { b += 1.0; }
-        let section = SectionLoop::from_points(a, b);
+        let mut section = SectionLoop::from_args(&self.args);
+        section.set_a(a);
+        section.set_b(b);
         let target = section.target(a, self.lead_in);
         if let Some(rate) = self.before_fast_forward {
             self.set_rate(rate);
@@ -669,11 +675,8 @@ impl App {
         self.input = InputFrame::default();
         self.seed_live_cursor();
         self.key_overlay.reset(&self.input);
-        let play = practice::fresh_play(Arc::clone(&self.pf.map), self.plan.clone(), target, self.rate, (self.args.enforce_fail(), self.args.extras.fail_conditions()), Some((a, b)), Some(held_buttons(&self.input)));
-        self.judge = Box::new(play);
-        self.feeder.reset();
+        self.replace_judge(Arc::clone(&self.pf.map), target);
         self.feeder.hold_through(&self.input);
-        self.judge.set_paused(self.paused);
         self.scorable = false;
         self.scorable_base = false;
         self.trail.clear();
@@ -715,11 +718,7 @@ impl App {
         // Drain first, so the held buttons the fresh judge is baselined with are the ones physically down
         // now (the old judge is paused, so draining only tracks them).
         self.drain_input();
-        let holding = self.replay.is_none().then_some(held_buttons(&self.input));
-        let play = practice::fresh_play(Arc::clone(&map), self.plan.clone(), t, self.rate, (self.args.enforce_fail(), self.args.extras.fail_conditions()), self.section.range(), holding);
-        self.judge = Box::new(crate::replay_source::reapplied(play, self.replay.as_ref().map(Replay::source), self.replay.is_some()));
-        self.feeder.reset();
-        self.judge.set_paused(self.paused);
+        self.replace_judge(Arc::clone(&map), t);
         if self.args.auto {
             self.replay = Some(crate::autoplay::replay(&map));
         }

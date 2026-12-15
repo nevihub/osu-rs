@@ -20,6 +20,19 @@ fn input_of(f: &osu_judge::ReplayFrame) -> InputFrame {
 }
 
 #[test]
+fn points_keep_a_before_b() {
+    let mut s = SectionLoop::new();
+    s.set_a(10_000.0);
+    assert!(!s.set_b(9000.0));
+    assert!(s.set_b(20_000.0));
+    assert_eq!(s.range(), Some((10_000.0, 20_000.0)));
+    s.set_a(25_000.0);
+    assert_eq!(s.range(), None);
+    assert_eq!(s.target(10_000.0, 0.0), 8500.0);
+    assert_eq!(s.target(1000.0, -500.0), -500.0);
+}
+
+#[test]
 fn the_loop_jumps_at_b_resets_the_judge_and_counts_attempts() {
     let map = Arc::new(load_playable(&map_bytes("catmull"), &Mods::none()).unwrap());
     let mut replay = autoplay::replay(&map);
