@@ -531,7 +531,9 @@ pub fn cached() -> Option<Arc<Profile>> {
     CACHED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-fn publish(profile: Profile) {
+/// Replaces the cached profile (the pass's last step; integration tests use it to stand in for a pass).
+#[doc(hidden)]
+pub fn publish(profile: Profile) {
     *CACHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(profile));
 }
 

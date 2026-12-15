@@ -60,6 +60,7 @@ mod pacing;
 mod practice;
 mod practice_report;
 mod profile;
+mod profile_page;
 mod replay_stats;
 mod replay_player_analysis;
 mod practice_seek;

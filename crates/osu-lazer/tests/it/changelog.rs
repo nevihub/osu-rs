@@ -200,6 +200,27 @@ impl ToolbarRig {
         panic!("no {class}");
     }
 
+    /// The alpha of the overlay-open background (the additive `ff0542` box) under the button of `class`.
+    fn state_alpha(&self, class: &str) -> f32 {
+        let mut stack = vec![self.tree.root()];
+        while let Some(n) = stack.pop() {
+            let node = self.tree.node(n);
+            if node.type_name == Some(class) {
+                let mut inner = vec![n];
+                while let Some(m) = inner.pop() {
+                    let c = self.tree.node(m);
+                    let k = c.colour.tl.0;
+                    if c.blending == BlendingParameters::ADDITIVE && (k.r - 1.0).abs() < 0.01 && (k.g - 5.0 / 255.0).abs() < 0.01 {
+                        return c.alpha;
+                    }
+                    inner.extend(c.children.iter().copied());
+                }
+            }
+            stack.extend(node.children.iter().copied());
+        }
+        panic!("no {class} state background");
+    }
+
     fn click_button(&mut self, class: &str) {
         let at = self.find_centre(class);
         self.step(&[Input::MouseMove(at)]);
@@ -246,4 +267,42 @@ fn the_oracle_changelog_button_keeps_lazers_text_and_silence() {
     assert!(!texts.iter().any(|t| t == "track recent osu-rs updates"), "{texts:?}");
     r.click_button("ToolbarChangelogButton");
     assert!(!r.toolbar.take_events().contains(&ToolbarEvent::ToggleChangelog), "the oracle path reports nothing");
+}
+
+#[test]
+fn the_grey_offline_user_button_is_live_and_reports_the_profile_toggle() {
+    let Some(assets) = assets() else { return };
+    let mut r = toolbar_rig(&assets, true);
+    r.toolbar.show(&mut r.tree);
+    r.settle(700.0);
+    r.click_button("ToolbarUserButton");
+    assert_eq!(r.toolbar.take_events(), vec![ToolbarEvent::ToggleProfile]);
+    r.click_button("ToolbarUserButton");
+    assert_eq!(r.toolbar.take_events(), vec![ToolbarEvent::ToggleProfile], "every click reports; the host decides open or close");
+}
+
+#[test]
+fn the_oracle_user_button_reports_nothing() {
+    let Some(assets) = assets() else { return };
+    let mut r = toolbar_rig(&assets, false);
+    r.toolbar.show(&mut r.tree);
+    r.settle(700.0);
+    r.click_button("ToolbarUserButton");
+    assert!(!r.toolbar.take_events().contains(&ToolbarEvent::ToggleProfile), "lazer's own login popover is not ours");
+}
+
+#[test]
+fn the_user_button_lights_while_the_profile_page_is_open() {
+    let Some(assets) = assets() else { return };
+    let mut r = toolbar_rig(&assets, true);
+    r.toolbar.show(&mut r.tree);
+    r.settle(700.0);
+    assert!(r.state_alpha("ToolbarUserButton") < 0.01);
+    r.toolbar.set_profile_open(&mut r.tree, true);
+    r.settle(400.0);
+    let a = r.state_alpha("ToolbarUserButton");
+    assert!(a > 0.9, "the overlay-open background fades in: {a}");
+    r.toolbar.set_profile_open(&mut r.tree, false);
+    r.settle(400.0);
+    assert!(r.state_alpha("ToolbarUserButton") < 0.1);
 }

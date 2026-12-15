@@ -172,7 +172,7 @@ mod tests {
             let body = &src[src.find(f).expect("the function")..];
             let body = &body[..body.find("\n}").expect("its end")];
             let cursor = body.find("paint_cursor(").expect("the cursor is painted");
-            for overlay in ["lazer_listing::paint(", "lazer_settings::paint(", "lazer_toolbar::paint(", "lazer_volume::paint(", "updater::paint(", "h.options.paint(", "h.overlay.paint("] {
+            for overlay in ["lazer_listing::paint(", "lazer_profile::paint(", "lazer_settings::paint(", "lazer_toolbar::paint(", "lazer_volume::paint(", "updater::paint(", "h.options.paint(", "h.overlay.paint("] {
                 let at = body.find(overlay).unwrap_or_else(|| panic!("{f} paints {overlay}"));
                 assert!(cursor > at, "{f}: the cursor is drawn after {overlay}");
             }

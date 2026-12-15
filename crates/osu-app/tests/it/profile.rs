@@ -244,7 +244,9 @@ fn pp_pass_matches_the_results_screen_and_skips_missing_maps() {
     for r in [&p1, &p3] {
         let want = osu_app::lazer_flow::performance_breakdown(r, &bytes).expect("the results screen rates it").0.total;
         let got = pp_for_play(r, &bytes).expect("the profile pass rates it");
-        assert_eq!(got, want, "pp {got} vs results-screen {want} for mods {:?}", r.mods);
+        // `LivePp` serves some terms from its Taylor path within a 1e-13 relative bound (osu-pp, commit 58fb2436),
+        // so its last value may sit a few units in the last place off the results screen's full calculation
+        assert!((got - want).abs() <= want.abs() * 1e-12, "pp {got} vs results-screen {want} for mods {:?}", r.mods);
     }
     assert_eq!(pp_for_play(&rec(&md5, JAN_15_2024, false, 0.9), &bytes), None, "a failed play earns no pp");
 

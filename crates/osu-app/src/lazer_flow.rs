@@ -939,7 +939,7 @@ pub struct ResultsHandoff {
     pub auto: bool,
 }
 
-fn rank_of(name: &str) -> ScoreRank {
+pub(crate) fn rank_of(name: &str) -> ScoreRank {
     match name {
         "XH" => ScoreRank::XH,
         "X" | "SS" => ScoreRank::X,
@@ -968,7 +968,7 @@ fn is_override_code(m: &str) -> bool {
 }
 
 /// The mod acronyms a saved play shows: its mod codes without the difficulty overrides (`AR9.0`), and Auto.
-fn acronyms(mods: &[String], auto: bool) -> Vec<String> {
+pub(crate) fn acronyms(mods: &[String], auto: bool) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     if auto {
         v.push("AT".into());

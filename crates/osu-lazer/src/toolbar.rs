@@ -10,13 +10,13 @@
 //! lazer: osu.Game/Graphics/UserInterface/HotkeyDisplay.cs HotkeyDisplay (the tooltip's hotkey), osu.Game/Graphics/Containers/ConstrainedIconContainer.cs
 //!
 //! osu-rs has no online features: with `ToolbarOptions::grey_offline` the buttons that lead to them (news, wiki, rankings, beatmap
-//! listing, chat, social, user, music) are drawn dimmed and do nothing when clicked; the oracle compare runs without it. The
-//! changelog and notification buttons are osu-rs's own in that mode (undimmed, their clicks report events); without it the changelog
+//! listing, chat, social, music) are drawn dimmed and do nothing when clicked; the oracle compare runs without it. The
+//! changelog, user and notification buttons are osu-rs's own in that mode (undimmed, their clicks report events; the user button opens the local profile page); without it the changelog
 //! button keeps lazer's text and does nothing, as the oracle runs it.
 //!
 //! shortcut: `HotkeyDisplay` shows fixed default key names (lazer reads the bindings from its realm), `ToolbarGlobalAction` hotkeys are not
 //! handled here (the app's key routing does Ctrl+O and Alt+Home), the volume bar of the music button follows `set_volume` and the wheel is
-//! not handled, the user button shows lazer's offline "Guest" with the guest avatar and opens nothing.
+//! not handled, the user button shows lazer's offline "Guest" with the guest avatar.
 
 use crate::colour::{from_hex, opacity};
 use crate::hover::{add_hover_sounds, HoverSampleSet, LastHoverPlayback};
@@ -91,6 +91,9 @@ pub enum ToolbarEvent {
     ToggleChangelog,
     /// `ToolbarHomeButton`: `Toolbar.OnHome`
     Home,
+    /// `ToolbarUserButton`: osu-rs opens the local profile page here (grey-offline toolbar only).
+    // osu-rs: opens the local profile, lazer opens the login popover
+    ToggleProfile,
     /// `ToolbarClock.OnClick`: the mode changed (the new one)
     ClockMode(ClockDisplayMode),
 }
@@ -196,6 +199,8 @@ pub struct Toolbar {
     settings_background: Option<NodeId>,
     /// osu-rs: the changelog button's overlay-open background (the grey-offline toolbar only shows it lit)
     changelog_background: Option<NodeId>,
+    /// osu-rs: the user button's overlay-open background (lit while the local profile page shows)
+    profile_background: Option<NodeId>,
     /// osu-rs: the beatmap listing button's enabled flag and its content (greyed while the downloads setting is off)
     listing: Option<(Rc<Cell<bool>>, NodeId)>,
     icons: Vec<(NodeId, NodeId)>,
@@ -271,6 +276,7 @@ impl Toolbar {
             buttons: Vec::new(),
             settings_background: None,
             changelog_background: None,
+            profile_background: None,
             listing: None,
             icons: Vec::new(),
             clock: ClockParts {
@@ -508,6 +514,9 @@ impl Toolbar {
             if spec.type_name == "ToolbarChangelogButton" {
                 self.changelog_background = Some(sb);
             }
+            if spec.type_name == "ToolbarUserButton" {
+                self.profile_background = Some(sb);
+            }
         }
         // the tooltip
         let tip = tree.add(content, Kind::FillFlow);
@@ -531,8 +540,10 @@ impl Toolbar {
         // input
         tree.set_input(root, InputProps { handle_positional_input: true, ..InputProps::DEFAULT });
         let shared = self.shared.clone();
-        let (is_settings, is_home, is_listing, is_notif, is_changelog) =
-            (spec.type_name == "ToolbarSettingsButton", spec.type_name == "ToolbarHomeButton", spec.type_name == "ToolbarBeatmapListingButton", spec.type_name == "ToolbarNotificationButton", spec.type_name == "ToolbarChangelogButton");
+        let (is_settings, is_home, is_listing, is_notif, is_changelog, is_user) =
+            (spec.type_name == "ToolbarSettingsButton", spec.type_name == "ToolbarHomeButton", spec.type_name == "ToolbarBeatmapListingButton", spec.type_name == "ToolbarNotificationButton", spec.type_name == "ToolbarChangelogButton", spec.type_name == "ToolbarUserButton");
+        // like the changelog click, the user click is reported only on the grey-offline toolbar (`offline_works = grey`)
+        let user_live = is_user && offline_works;
         // the changelog click is reported only on the grey-offline toolbar, which passes `offline_works = grey` for it
         let changelog_live = is_changelog && offline_works;
         if is_listing {
@@ -572,6 +583,8 @@ impl Toolbar {
                             shared.events.borrow_mut().push(ToolbarEvent::ToggleNotifications);
                         } else if changelog_live {
                             shared.events.borrow_mut().push(ToolbarEvent::ToggleChangelog);
+                        } else if user_live {
+                            shared.events.borrow_mut().push(ToolbarEvent::ToggleProfile);
                         } else if is_home {
                             shared.events.borrow_mut().push(ToolbarEvent::Home);
                         }
@@ -620,7 +633,7 @@ impl Toolbar {
     /// lazer: ToolbarUserButton.load (offline: lazer's GuestUser with the guest avatar)
     fn add_user_button(&mut self, tree: &mut Tree, input: &mut InputManager, parent: NodeId, g: &ToolbarGlyphs, playback: &LastHoverPlayback, grey: bool) {
         let spec = ButtonSpec { type_name: "ToolbarUserButton", icon: None, title: "", description: "", hotkey: None, tooltip_right: false, width_factor: 1.0, toggle: true, online: true };
-        let content = self.add_button(tree, input, parent, spec, playback, grey, false);
+        let content = self.add_button(tree, input, parent, spec, playback, grey, grey);
         tree.set_auto_size_axes(content, Axes::X);
         let flow = *tree.node(content).children.last().expect("flow");
         // the icon container the button made stays hidden (no overlay icon)
@@ -856,6 +869,13 @@ impl Toolbar {
             } else {
                 tree.apply_op(b, Op::FadeOut { duration: 200.0, easing: Easing::OutQuint });
             }
+        }
+    }
+
+    /// `ToolbarOverlayToggleButton.stateChanged` of the user button (osu-rs's local profile page, shown by the host).
+    pub fn set_profile_open(&self, tree: &mut Tree, open: bool) {
+        if let Some(b) = self.profile_background {
+            tree.apply_op(b, if open { Op::FadeIn { duration: 200.0, easing: Easing::OutQuint } } else { Op::FadeOut { duration: 200.0, easing: Easing::OutQuint } });
         }
     }
 

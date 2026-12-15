@@ -8,8 +8,8 @@
 //!
 //! Hidden: during a play and the player loader (lazer: `OsuScreen.ShowToolbar`/`HideOverlaysOnEnter`), and when the presentation is Stable.
 //! Greyed out and unclickable: the buttons that lead to something online (news, wiki, rankings, beatmap listing, chat, the social
-//! overlay and the user button), because osu-rs has no online side; the changelog and notification buttons are osu-rs's own (the
-//! releases panel and the notification panel), and the music button is shown too, as its overlay does not exist here (shortcut: it
+//! overlay), because osu-rs has no online side; the changelog, user and notification buttons are osu-rs's own (the
+//! releases panel, the local profile page and the notification panel), and the music button is shown too, as its overlay does not exist here (shortcut: it
 //! does nothing).
 
 use crate::settings;
@@ -41,6 +41,8 @@ pub enum ToolbarAction {
     ToggleNotifications,
     /// the changelog button: osu-rs's releases panel
     ToggleChangelog,
+    /// the user button: osu-rs's local profile page (lazer opens its login popover there)
+    ToggleProfile,
 }
 
 pub struct LazerToolbar {
@@ -60,6 +62,7 @@ pub struct LazerToolbar {
     wanted: bool,
     settings_open: bool,
     changelog_open: bool,
+    profile_open: bool,
     actions: Vec<ToolbarAction>,
     /// the `settings::generation()` the clock's setting values were read at
     seen_generation: u64,
@@ -99,6 +102,7 @@ impl LazerToolbar {
             wanted: false,
             settings_open: false,
             changelog_open: false,
+            profile_open: false,
             actions: Vec::new(),
             seen_generation: settings::generation(),
         }
@@ -133,7 +137,7 @@ impl LazerToolbar {
     }
 
     /// One frame: input, the clock, the layout the screens get.
-    fn frame(&mut self, open: bool) {
+    fn frame(&mut self, open: bool, profile_open: bool) {
         let t = self.now();
         let dt = self.last_ms.map_or(0.0, |l| (t - l).max(0.0));
         self.last_ms = Some(t);
@@ -154,6 +158,10 @@ impl LazerToolbar {
             self.changelog_open = changelog_open;
             self.toolbar.set_changelog_open(&mut self.tree, changelog_open);
         }
+        if profile_open != self.profile_open {
+            self.profile_open = profile_open;
+            self.toolbar.set_profile_open(&mut self.tree, profile_open);
+        }
         let g = settings::generation();
         if g != self.seen_generation {
             self.seen_generation = g;
@@ -171,6 +179,8 @@ impl LazerToolbar {
                 ToolbarEvent::Home => self.actions.push(ToolbarAction::Home),
                 ToolbarEvent::ToggleNotifications => self.actions.push(ToolbarAction::ToggleNotifications),
                 ToolbarEvent::ToggleChangelog => self.actions.push(ToolbarAction::ToggleChangelog),
+                // osu-rs: opens the local profile, lazer opens the login popover
+                ToolbarEvent::ToggleProfile => self.actions.push(ToolbarAction::ToggleProfile),
                 ToolbarEvent::ToggleBeatmapListing => self.actions.push(ToolbarAction::ToggleBeatmapListing),
                 ToolbarEvent::ClockMode(m) => {
                     settings::update(|s| s.clock_mode = m.name().to_string());
@@ -249,11 +259,12 @@ pub fn take_actions() -> Vec<ToolbarAction> {
 pub fn paint(scene: &mut Scene, window: (u32, u32)) {
     // read before the hub is borrowed (the settings overlay lives in it too)
     let open = crate::lazer_settings::is_open();
+    let profile_open = crate::lazer_profile::is_open();
     crate::hub::with(|h| {
         let Some(t) = h.lazer_toolbar.as_mut() else { return };
         t.resize(window.0 as f32, window.1 as f32);
         if t.visible() || screen_fx::layout() != ScreenLayout::default() {
-            t.frame(open);
+            t.frame(open, profile_open);
             if t.toolbar.offset(&t.tree) > 0.0 || t.toolbar.is_shown() {
                 t.draw(scene);
             }
@@ -291,6 +302,24 @@ pub fn route(event: &WindowEvent) -> bool {
             }
             _ => false,
         }
+    })
+}
+
+/// The user button's centre in window pixels (integration tests click it).
+#[doc(hidden)]
+pub fn user_button_centre() -> Option<[f32; 2]> {
+    crate::hub::with(|h| {
+        let t = h.lazer_toolbar.as_ref()?;
+        let mut stack = vec![t.tree.root()];
+        while let Some(n) = stack.pop() {
+            let node = t.tree.node(n);
+            if node.type_name == Some("ToolbarUserButton") {
+                let q = t.tree.screen_space_draw_quad(n);
+                return Some([(q.tl.x + q.br.x) / 2.0, (q.tl.y + q.br.y) / 2.0]);
+            }
+            stack.extend(node.children.iter().copied());
+        }
+        None
     })
 }
 

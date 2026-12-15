@@ -154,6 +154,12 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
                 scene.clear();
                 sel.draw_menu_picture(&mut scene, w as f32, h as f32, menu.background_level());
                 menu.draw(&mut scene);
+                // the local profile page over the menu (a picture of it for the review of the page; the toolbar's own clock is the wall clock)
+                if std::env::var_os("OSU_RS_PROFILE_PAGE").is_some() {
+                    crate::lazer_profile::demo_page(&mut scene, (w, h), &mut |s| {
+                        let _ = host.render(s);
+                    });
+                }
                 save(&mut host, &scene, &path_of(t))?;
                 crate::say!("{}: t={t:.0} ms", path_of(t).display());
             }

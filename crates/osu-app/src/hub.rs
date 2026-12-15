@@ -34,6 +34,8 @@ pub struct Hub {
     pub pending_skin_names: Option<Vec<String>>,
     /// Presentation=Lazer: lazer's beatmap listing (built the first time it is opened, with the downloads setting on).
     pub lazer_listing: Option<crate::lazer_listing::LazerListing>,
+    /// Presentation=Lazer: osu-rs's local profile page (built the first time the toolbar's user button opens it).
+    pub lazer_profile: Option<crate::lazer_profile::LazerProfile>,
     /// Presentation=Lazer: lazer's toolbar over the lazer screens (built the first time a screen wants it).
     pub lazer_toolbar: Option<crate::lazer_toolbar::LazerToolbar>,
     /// Presentation=Lazer: lazer's volume overlay above every screen (built the first time a volume key or Alt+scroll asks for it).
@@ -66,7 +68,7 @@ pub fn since_start_ms() -> f64 {
 }
 
 thread_local! {
-    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], drawn_pointer: None, mouse_left_down: false, window_focused: true, overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, pending_skin_names: None, lazer_listing: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
+    static HUB: RefCell<Hub> = RefCell::new(Hub { pointer: [-1.0, -1.0], drawn_pointer: None, mouse_left_down: false, window_focused: true, overlay: StatsOverlay::default(), options: Options::default(), lazer_options: None, pending_skin_names: None, lazer_listing: None, lazer_profile: None, lazer_toolbar: None, lazer_volume: None, window_size: [1280.0, 720.0], background: None, gpu_on: false, tablet: Tablet::default(), tablet_fed: false, ticks_per_ms: crate::rawinput::qpc_ticks_per_ms(), tablet_epoch: std::time::Instant::now() });
 }
 
 /// Runs `f` on the hub (one per thread: the window thread uses it).
@@ -135,6 +137,7 @@ pub fn paint(scene: &mut Scene, r: &mut Renderer) {
     crate::scaling::paint_backdrop(scene, r.surface_size(), |px, w, h| r.create_picture(px, w, h));
     let target: &mut Scene = if split { scene.over_scene() } else { &mut *scene };
     crate::lazer_listing::paint(target, size);
+    crate::lazer_profile::paint(target, size);
     crate::lazer_settings::paint(target, size);
     crate::lazer_toolbar::paint(target, size);
     crate::lazer_volume::paint(target, size);
@@ -256,6 +259,7 @@ pub fn paint_host(scene: &mut Scene, host: &mut Renderer) {
     crate::scaling::paint_backdrop(scene, host.surface_size(), |px, w, h| host.create_picture(px, w, h));
     let target: &mut Scene = if split { scene.over_scene() } else { &mut *scene };
     crate::lazer_listing::paint(target, size);
+    crate::lazer_profile::paint(target, size);
     startup_lap("paint_host: scaling preview, backdrop, listing", &mut t);
     crate::lazer_settings::paint(target, size);
     startup_lap("paint_host: settings paint", &mut t);
@@ -306,6 +310,7 @@ pub fn feed_audio(audio: &AudioEngine, clock_ms: f64, rate: f64, playing: bool) 
     crate::updater::play_samples(audio);
     crate::screenshot::play_samples(audio);
     crate::lazer_listing::play_samples(audio);
+    crate::lazer_profile::play_samples(audio);
     with(|h| {
         // the settings overlay's hover, click and toggle sounds
         if let Some(l) = h.lazer_options.as_mut() {

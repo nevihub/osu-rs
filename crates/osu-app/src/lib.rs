@@ -57,6 +57,7 @@ pub mod lazer_mods;
 pub mod mod_extras;
 pub mod lazer_settings;
 pub mod lazer_listing;
+pub mod lazer_profile;
 pub mod listing_net;
 pub mod lazer_toolbar;
 pub mod menu_bg;

@@ -848,7 +848,8 @@ impl Game<'_, '_> {
                 crate::menu_cursor::overlay_moved(before, [position.x as f32, position.y as f32]);
             }
         };
-        if crate::lazer_listing::route(event, self.mods) {
+        // osu-rs's local profile page: the same, nothing under it hears the pointer or the keys
+        if crate::lazer_profile::route(event, self.mods) || crate::lazer_listing::route(event, self.mods) {
             moved(event);
             self.sync_options_cursor();
             return true;
@@ -1038,27 +1039,25 @@ impl Game<'_, '_> {
         if settings::presentation() != settings::Presentation::Lazer || self.play.is_some() || self.pending.is_some() {
             return;
         }
-        let size = self.window.as_ref().map_or([1920.0, 1080.0], |w| {
-            let s = w.inner_size();
-            [s.width as f32, s.height as f32]
-        });
         if !settings::online_downloads() {
             // Browse is greyed while the downloads setting is off: say why (lazer's toast)
             let why = "Browse is off: turn on \"Online beatmap downloads\" in settings (Ctrl+O) to search and download maps.";
-            let _ = crate::updater::post_simple(why, None, size);
+            let _ = crate::updater::post_simple(why, None, self.window_size());
             return;
         }
         let known = self.lib.as_ref().map(|l| l.sets().iter().filter_map(|s| s.online_id).collect()).unwrap_or_default();
         // the listing opens only over menus: the drawn menu cursor follows the pointer over it, the system one stays hidden
-        let _ = crate::lazer_listing::toggle(size, || known);
+        // lazer's fullscreen overlays close each other (`OsuGame`): the listing takes the profile page's place
+        crate::lazer_profile::close();
+        let _ = crate::lazer_listing::toggle(self.window_size(), || known);
         self.sync_options_cursor();
     }
 
     /// One place for the cursor when the options panel goes from open to closed, however it closed (Ctrl+O, Escape,
     /// the Back button, a click outside): the play's own wish, or hidden under the menu's drawn cursor.
     fn sync_options_cursor(&mut self) {
-        // the one place that asks the three overlays (the old panel, lazer's settings, the beatmap listing) whether one is up
-        let open = hub::with(|h| h.options.is_open()) || crate::lazer_settings::is_open() || crate::lazer_listing::is_open();
+        // the one place that asks the overlays (the old panel, lazer's settings, the beatmap listing, the profile page) whether one is up
+        let open = hub::with(|h| h.options.is_open()) || crate::lazer_settings::is_open() || crate::lazer_listing::is_open() || crate::lazer_profile::is_open();
         let flow = match self.menu.as_mut() {
             Some(m) => &mut m.screens,
             None => &mut self.solo_flow,
@@ -1221,17 +1220,19 @@ impl Game<'_, '_> {
     /// lazer's toolbar: whether the screen on the window wants it, and what the player clicked on it.
     fn sync_toolbar(&mut self) {
         let wanted = settings::presentation() == settings::Presentation::Lazer && self.play.is_none() && self.pending.is_none() && self.menu.as_ref().is_some_and(|m| m.toolbar_wanted());
-        let size = self.window.as_ref().map_or([1920.0, 1080.0], |w| {
-            let s = w.inner_size();
-            [s.width as f32, s.height as f32]
-        });
         if wanted || crate::hub::with(|h| h.lazer_toolbar.is_some()) {
-            crate::lazer_toolbar::set_wanted(wanted, size);
+            crate::lazer_toolbar::set_wanted(wanted, self.window_size());
         }
         for a in crate::lazer_toolbar::take_actions() {
             match a {
                 crate::lazer_toolbar::ToolbarAction::ToggleSettings => self.toggle_options(),
                 crate::lazer_toolbar::ToolbarAction::ToggleBeatmapListing => self.toggle_listing(),
+                // osu-rs's local profile page (lazer opens its login popover there): not over a play
+                crate::lazer_toolbar::ToolbarAction::ToggleProfile if self.play.is_none() && self.pending.is_none() => {
+                    let _ = crate::lazer_profile::toggle(self.window_size(), self.lib.clone());
+                    self.sync_options_cursor();
+                }
+                crate::lazer_toolbar::ToolbarAction::ToggleProfile => {}
                 // lazer: `ToolbarNotificationButton` -> `NotificationOverlay.ToggleVisibility`
                 crate::lazer_toolbar::ToolbarAction::ToggleNotifications => {
                     crate::updater::panel_input(crate::updater::PanelEvent::Toggle);

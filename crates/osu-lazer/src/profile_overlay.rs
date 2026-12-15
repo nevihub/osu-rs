@@ -416,7 +416,8 @@ struct Graph {
     /// lazers placeholder text (faded in while there is no graph)
     placeholder: NodeId,
     hover: Rc<GraphHover>,
-    last_size: (f32, f32),
+    /// the area's size and window position the mesh was last built at
+    last_size: (f32, f32, f32, f32),
     verts: Vec<Vec2>,
 }
 
@@ -525,7 +526,7 @@ impl Graph {
                 }),
             );
         }
-        Graph { area, mask, path, bar, ball, placeholder, hover, last_size: (0.0, 0.0), verts: Vec::new() }
+        Graph { area, mask, path, bar, ball, placeholder, hover, last_size: (0.0, 0.0, 0.0, 0.0), verts: Vec::new() }
     }
 
     /// `UserGraph.redrawGraph`: the hover resets; a graph needs more than one point; the reveal runs when the values change.
@@ -535,7 +536,7 @@ impl Graph {
         *self.hover.current.borrow_mut() = None;
         *self.hover.values.borrow_mut() = values;
         *self.hover.points.borrow_mut() = points;
-        self.last_size = (0.0, 0.0);
+        self.last_size = (0.0, 0.0, 0.0, 0.0);
         self.verts.clear();
         if has_graph {
             // FadeIn, not set_alpha: a FadeOut from the empty state may still be running and would overwrite the set
@@ -561,10 +562,14 @@ impl Graph {
     /// id per layout (a shared id would reuse the first graph's points).
     fn layout(&mut self, tree: &mut Tree) {
         let ds = tree.draw_size(self.area);
-        if ds.x <= 2.0 || ds.y <= 2.0 || (ds.x, ds.y) == self.last_size {
+        // osu-ui's emitter bakes a path's window position into its mesh the first time a mesh id is sent, so a graph
+        // that moved (the page sliding in, a scroll) needs a new mesh id as much as a resized one does
+        let at = tree.screen_space_draw_quad(self.area).tl;
+        let key = (ds.x, ds.y, at.x, at.y);
+        if ds.x <= 2.0 || ds.y <= 2.0 || key == self.last_size {
             return;
         }
-        self.last_size = (ds.x, ds.y);
+        self.last_size = key;
         let verts = line_graph_vertices(&self.hover.values.borrow(), ds.x, ds.y);
         self.verts.clone_from(&verts);
         tree.set_path_vertices(self.path, &verts);
@@ -1394,6 +1399,9 @@ impl ProfileOverlay {
 
     pub fn update_after_children(&mut self, tree: &mut Tree, elapsed: f64) {
         self.scroll.update_after_children(tree, elapsed);
+        // after the scroll has moved the page, so the lines never trail it by a frame
+        self.pp_graph.layout(tree);
+        self.history_graph.layout(tree);
         // `WaveContainer.UpdateAfterChildren`: the waves container only covers what the sliding content leaves exposed
         let dh = tree.draw_size(self.root).y;
         if dh > 0.0 {
