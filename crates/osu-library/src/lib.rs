@@ -309,52 +309,33 @@ impl Library {
         stable_songs: Option<&Path>,
     ) -> Result<Self, LibraryError> {
         let mut trace_t = std::time::Instant::now();
-        let lazer_index = match lazer {
-            LazerSource::Index(p) => Some(p),
-            _ => None,
-        };
-        let mut sets = Vec::new();
-        let mut lazer_root = None;
-        let mut collections = Vec::new();
-        let mut themed = Vec::new();
-        let mut index_source = IndexSource::None;
-        // One road for both lazer sources: the binary cache under its full stamp (size, modified time, header
-        // bytes), a parse on a miss (the realm parse was ~400 ms of the warm start), and a best-effort write.
-        // The index path's stamp is unfiltered; the realm path's is only for a big enough file, as before.
-        let lazer_file = match lazer {
+        // A cache hit and a fresh parse must install the same sets, collections and
+        // protected tracks together. The Realm source only caches large files.
+        let file = match lazer {
             LazerSource::Index(p) => Some(p.to_path_buf()),
             LazerSource::Data(dir) => Some(dir.join("client.realm")),
             LazerSource::None => None,
         };
-        if let Some(file) = lazer_file {
-            let stamp = cache::Stamp::of(&file).filter(|s| lazer_index.is_some() || s.len >= CACHE_MIN_INDEX_BYTES);
-            let cached = match (cache_dir, stamp) {
-                (Some(dir), Some(s)) => cache::read(dir, &file, s),
-                _ => None,
-            };
-            let loaded = match cached {
-                Some(l) => {
-                    index_source = IndexSource::Cache;
-                    l
+        let (lazer_root, mut sets, collections, themed, index_source) = if let Some(file) = file {
+            let cache = cache_dir.zip(cache::Stamp::of(&file))
+                .filter(|(_, s)| matches!(lazer, LazerSource::Index(_)) || s.len >= CACHE_MIN_INDEX_BYTES);
+            let (loaded, source) = if let Some(hit) = cache.and_then(|(dir, stamp)| cache::read(dir, &file, stamp)) {
+                (hit, IndexSource::Cache)
+            } else {
+                let parsed = match lazer {
+                    LazerSource::Index(p) => (lazer::load_index(p)?, IndexSource::Json),
+                    LazerSource::Data(dir) => (lazer_data::load(dir)?, IndexSource::Realm),
+                    LazerSource::None => unreachable!(),
+                };
+                if let Some((dir, stamp)) = cache {
+                    cache::write(dir, &file, stamp, &parsed.0);
                 }
-                None => {
-                    let (l, miss) = match lazer {
-                        LazerSource::Index(p) => (lazer::load_index(p)?, IndexSource::Json),
-                        LazerSource::Data(dir) => (lazer_data::load(dir)?, IndexSource::Realm),
-                        LazerSource::None => unreachable!(),
-                    };
-                    index_source = miss;
-                    if let (Some(dir), Some(s)) = (cache_dir, stamp) {
-                        cache::write(dir, &file, s, &l);
-                    }
-                    l
-                }
+                parsed
             };
-            lazer_root = Some(loaded.root);
-            sets = loaded.sets;
-            collections = loaded.collections;
-            themed = loaded.themed;
-        }
+            (Some(loaded.root), loaded.sets, loaded.collections, loaded.themed, source)
+        } else {
+            (None, Vec::new(), Vec::new(), Vec::new(), IndexSource::None)
+        };
         trace_lap("library: lazer part (cache or realm parse)", &mut trace_t);
         import::sweep_stale_import_dirs(songs_dir);
         sets.extend(import::scan_songs_dir_cached(songs_dir, cache_dir)?);
@@ -438,22 +419,14 @@ impl Library {
     /// goes to a new folder (`name (2)`) and never replaces the existing one.
     pub fn import_osz(&mut self, osz: &Path) -> Result<SetId, LibraryError> {
         let set = import::import_osz(&self.songs_dir, osz)?;
-        let dir = match &set.files {
-            SetFiles::Dir { dir, .. } => dir.clone(),
-            SetFiles::Lazer(_) | SetFiles::Folder(_) => unreachable!("import produces folder sets"),
-        };
-        let existing = self.sets.iter().position(|s| {
-            matches!(&s.files, SetFiles::Dir { dir: d, .. } if *d == dir)
-        });
-        let id = match existing {
-            Some(i) => {
-                self.sets[i] = set;
-                i
-            }
-            None => {
-                self.sets.push(set);
-                self.sets.len() - 1
-            }
+        let SetFiles::Dir { dir, .. } = &set.files else { unreachable!("import produces folder sets") };
+        let existing = self.sets.iter().position(|s| matches!(&s.files, SetFiles::Dir { dir: d, .. } if d == dir));
+        let id = if let Some(i) = existing {
+            self.sets[i] = set;
+            i
+        } else {
+            self.sets.push(set);
+            self.sets.len() - 1
         };
         self.haystacks = OnceLock::new();
         Ok(SetId(id))
@@ -476,6 +449,15 @@ impl Library {
     /// Resolve a selection in a rebuilt library, preferring the same folder when maps share a hash.
     pub fn restore_difficulty(&self, old: &Library, selected: DifficultyRef) -> Option<DifficultyRef> {
         let (old_set, old_diff) = old.difficulty(selected)?;
+        // A background scan can reorder protected songs. Resolve by the intro hash,
+        // carrying over just the unpacked resource if the new index lacks it.
+        if let Some(i) = selected.set.0.checked_sub(THEMED_BASE) {
+            if let Some(theme) = old.themed.get(i) {
+                return self.themed_difficulty(&theme.hash);
+            }
+            let theme = old.themed_extra.get(i - old.themed.len())?.get()?;
+            return self.resolve_theme(&theme.hash, || Ok(theme.set.clone())).ok();
+        }
         let md5 = old_diff.md5.as_deref()?;
         let matches = self.sets.iter().enumerate().filter_map(|(set, entry)| {
             let index = entry.difficulties.iter().position(|d| d.md5.as_deref() == Some(md5))?;
@@ -514,23 +496,26 @@ impl Library {
     /// `Protected` set. The lazer data is read-only here, so the `.osz` is unpacked into `dir` (a folder of this program's own) and
     /// kept apart as a themed set under `hash`. Returns it (again, when it was unpacked before).
     pub fn themed_from_osz(&self, hash: &str, osz: &Path, dir: &Path) -> Result<DifficultyRef, LibraryError> {
-        if let Some(d) = self.themed_difficulty(hash) {
-            return Ok(d);
-        }
-        let n = self.themed.len();
-        for (k, slot) in self.themed_extra.iter().enumerate() {
-            if let Some(t) = slot.get() {
-                if t.hash == hash {
-                    return Ok(DifficultyRef { set: SetId(THEMED_BASE + n + k), index: 0 });
-                }
-                continue;
-            }
+        self.resolve_theme(hash, || {
             let set = import::import_osz(dir, osz)?;
             if set.difficulties.is_empty() {
                 return Err(LibraryError::NoStandardDifficulty(osz.to_path_buf()));
             }
-            let _ = slot.set(ThemedSet { hash: hash.to_string(), set });
-            return Ok(DifficultyRef { set: SetId(THEMED_BASE + n + k), index: 0 });
+            Ok(set)
+        })
+    }
+
+    fn resolve_theme(&self, hash: &str, load: impl Fn() -> Result<BeatmapSet, LibraryError>) -> Result<DifficultyRef, LibraryError> {
+        if let Some(d) = self.themed_difficulty(hash) {
+            return Ok(d);
+        }
+        for (k, slot) in self.themed_extra.iter().enumerate() {
+            if slot.get().is_none() {
+                let _ = slot.set(ThemedSet { hash: hash.to_string(), set: load()? });
+            }
+            if slot.get().is_some_and(|theme| theme.hash == hash) {
+                return Ok(DifficultyRef { set: SetId(THEMED_BASE + self.themed.len() + k), index: 0 });
+            }
         }
         Err(LibraryError::BadId)
     }

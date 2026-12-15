@@ -215,7 +215,7 @@ fn the_intro_keeps_its_own_track_until_the_first_visible_frame() {
     let (_empty_dir, empty) = present_library(&[]);
     let fallback = empty.themed_from_osz(IntroKind::Triangles.beatmap_hash(), &osz, &dir.path().join("empty")).unwrap();
     let normal = DifficultyRef { set: osu_library::SetId(0), index: 0 };
-    for (lib, fast, use_theme, expected) in [(&lib, false, true, theme), (&lib, true, true, theme),
+    for (lib, fast, use_theme, mut expected) in [(&lib, false, true, theme), (&lib, true, true, theme),
                                             (&empty, false, false, fallback), (&lib, false, false, normal)] {
         crate::settings::update_live(|s| {
             s.presentation = crate::settings::Presentation::Lazer;
@@ -240,6 +240,13 @@ fn the_intro_keeps_its_own_track_until_the_first_visible_frame() {
         menu.frame();
         menu.frame();
         assert!(!menu.first_frame_noted && !audio.is_playing());
+        if fast {
+            let (_tmp, refreshed) = present_library(&[]);
+            let other = refreshed.themed_from_osz(IntroKind::Welcome.beatmap_hash(), &osz, &dir.path().join("other")).unwrap();
+            menu.swap_library(Arc::clone(&refreshed), osu_menu::PreparedModel::new(&refreshed));
+            expected = menu.preview.requested.unwrap();
+            assert_ne!(expected, other, "the scan must keep the chosen theme, not its old slot");
+        }
         menu.set_occluded(false);
         menu.frame();
         assert!(menu.first_frame_noted);

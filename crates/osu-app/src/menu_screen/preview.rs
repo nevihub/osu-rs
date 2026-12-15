@@ -298,7 +298,6 @@ impl Preview {
     pub(super) fn replace_library(&mut self, lib: Arc<Library>) {
         let old = std::mem::replace(&mut self.lib, lib);
         let Some(d) = self.requested else { return };
-        if d.set.0 >= old.sets().len() { return } // protected intro music outside the list
         let Some(now) = self.lib.restore_difficulty(&old, d) else {
             self.clear_track();
             return;

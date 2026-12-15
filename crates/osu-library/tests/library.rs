@@ -793,3 +793,27 @@ fn library_open_sweeps_dead_import_folders_and_keeps_real_sets() {
 fn manifest_dir() -> std::path::PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }
+
+#[test]
+fn a_library_refresh_keeps_the_intro_track_when_its_slot_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut intro = Vec::new();
+    for name in ["circles", "triangles"] {
+        let osz = root.join(format!("{name}.osz"));
+        write_osz(&osz, &[("map.osu", osu_text(0, name).into_bytes()), ("Song.MP3", name.as_bytes().to_vec())]);
+        intro.push(osz);
+    }
+    let old = Library::open(None, &root.join("songs")).unwrap();
+    let queued = old.themed_from_osz("circles", &intro[0], &root.join("cache")).unwrap();
+    let fresh = Library::open(None, &root.join("songs")).unwrap();
+    let other = fresh.themed_from_osz("triangles", &intro[1], &root.join("cache")).unwrap();
+    assert_eq!(queued, other, "the old slot now belongs to a different song");
+    std::fs::remove_file(&intro[0]).unwrap();
+    let current = fresh.restore_difficulty(&old, queued).unwrap();
+    assert_ne!(current, other);
+    assert_eq!(fresh.read_file(current.set, "Song.MP3").unwrap(), b"circles");
+    assert_eq!(fresh.read_file(other.set, "Song.MP3").unwrap(), b"triangles");
+    assert_eq!(fresh.restore_difficulty(&old, queued), Some(current));
+    assert!(fresh.sets().is_empty(), "neither intro belongs on the song carousel");
+}
