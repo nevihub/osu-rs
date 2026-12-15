@@ -247,3 +247,107 @@ fn the_graphs_hover_readout_shows_in_the_pages_tooltip_host() {
     assert!(lazer_profile::pp_graph_readout().is_some(), "the graph knows the point under the pointer");
     assert!(lazer_profile::tooltip_target_shown(), "the tooltip host shows the readout");
 }
+
+// ---- a row click jumps to the map ----
+
+use osu_lazer::profile_overlay::ProfileSectionKind;
+
+/// A library with one set whose difficulty has a known md5, and a profile whose best row 0 and recent row 0 are plays of it (the other rows are of maps
+/// the library does not have).
+fn library_and_profile(test: &str) -> (Arc<osu_library::Library>, String, osu_app::profile::Profile) {
+    let songs = std::env::temp_dir().join(format!("osu-rs-profile-jump-{test}-{}", std::process::id())).join("songs");
+    let _ = std::fs::remove_dir_all(&songs);
+    std::fs::create_dir_all(songs.join("a")).unwrap();
+    std::fs::copy(crate::common::root().join("reference/maps/linear.osu"), songs.join("a/map.osu")).unwrap();
+    let lib = Arc::new(osu_library::Library::open(None, &songs).unwrap());
+    let md5 = lib.sets()[0].difficulties[0].md5.clone().expect("md5");
+    let mut p = sample_profile(620.5);
+    p.best_performance[0].record.md5 = md5.to_uppercase();
+    p.recent[0].record.md5 = md5.clone();
+    (lib, md5, p)
+}
+
+fn open_with(lib: Arc<osu_library::Library>, p: osu_app::profile::Profile) {
+    assert!(lazer_profile::toggle(SIZE, Some(lib)));
+    osu_app::profile::publish(p);
+    // the slide in (800 ms) and the rows' reveal
+    std::thread::sleep(Duration::from_millis(900));
+    frames(120);
+}
+
+/// Brings the row on screen (the recent plays by their tab, whose click scrolls them under the tab bar), then clicks it.
+fn click_row(section: ProfileSectionKind, index: usize) {
+    if section == ProfileSectionKind::Recent {
+        click_page(lazer_profile::tab_centre(2).expect("the recent tab"));
+        // the tab's scroll animation
+        std::thread::sleep(Duration::from_millis(1500));
+        frames(120);
+    }
+    let at = lazer_profile::row_centre(section, index).expect("the row");
+    assert!(at[1] > 100.0 && at[1] < 1070.0, "row {index} is on screen at {at:?}");
+    click_page(at);
+}
+
+#[test]
+fn a_click_on_a_best_row_with_the_map_in_the_library_selects_it_and_closes_the_page() {
+    if !assets() {
+        return;
+    }
+    let (lib, _md5, p) = library_and_profile("best-present");
+    let _ = lazer_profile::take_jump();
+    open_with(lib, p);
+    click_row(ProfileSectionKind::Ranks, 0);
+    assert_eq!(lazer_profile::take_jump(), Some(osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 }));
+    assert!(!lazer_profile::is_open(), "the page closed");
+}
+
+#[test]
+fn a_click_on_a_recent_row_with_the_map_in_the_library_selects_it_and_closes_the_page() {
+    if !assets() {
+        return;
+    }
+    let (lib, _md5, p) = library_and_profile("recent-present");
+    let _ = lazer_profile::take_jump();
+    open_with(lib, p);
+    click_row(ProfileSectionKind::Recent, 0);
+    assert_eq!(lazer_profile::take_jump(), Some(osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 }));
+    assert!(!lazer_profile::is_open(), "the page closed");
+}
+
+#[test]
+fn a_click_on_a_best_row_whose_map_is_gone_keeps_the_page_and_posts_the_toast() {
+    if !assets() {
+        return;
+    }
+    let (lib, _md5, p) = library_and_profile("best-missing");
+    let _ = lazer_profile::take_jump();
+    open_with(lib, p);
+    let before = osu_app::updater::unread_count();
+    click_row(ProfileSectionKind::Ranks, 1);
+    assert_eq!(lazer_profile::take_jump(), None, "no jump");
+    assert!(lazer_profile::is_open(), "the page stays");
+    assert_eq!(osu_app::updater::unread_count(), before + 1, "one toast posted");
+}
+
+#[test]
+fn a_click_on_a_recent_row_whose_map_is_gone_keeps_the_page_and_posts_the_toast() {
+    if !assets() {
+        return;
+    }
+    let (lib, _md5, p) = library_and_profile("recent-missing");
+    let _ = lazer_profile::take_jump();
+    open_with(lib, p);
+    let before = osu_app::updater::unread_count();
+    click_row(ProfileSectionKind::Recent, 1);
+    assert_eq!(lazer_profile::take_jump(), None, "no jump");
+    assert!(lazer_profile::is_open(), "the page stays");
+    assert_eq!(osu_app::updater::unread_count(), before + 1, "one toast posted");
+}
+
+#[test]
+fn a_map_is_found_by_md5_in_any_letter_case() {
+    let (lib, md5, _p) = library_and_profile("find");
+    let want = Some(osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 });
+    assert_eq!(lazer_profile::find_by_md5(&lib, &md5.to_uppercase()), want);
+    assert_eq!(lazer_profile::find_by_md5(&lib, "nope"), None);
+}

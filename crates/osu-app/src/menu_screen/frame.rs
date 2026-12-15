@@ -4,6 +4,28 @@
 use super::*;
 
 impl<'r, 's> MenuApp<'r, 's> {
+    /// osu-rs: a click on a row of the local profile page selects that play's map: the main menu enters song select (as Solo does), song select
+    /// changes its selection (the music keys' road: `change_track`).
+    pub(super) fn profile_jump(&mut self) {
+        if !matches!(self.screens.screen(), Shown::MainMenu | Shown::SongSelect) {
+            return;
+        }
+        let Some(d) = crate::lazer_profile::take_jump() else { return };
+        if !self.list.menu.select(d) {
+            return;
+        }
+        let set = d.set.0 as u32;
+        if let Some(l) = self.lazer.as_mut() {
+            l.select(set, d.index as u16);
+        }
+        let set_changed = self.lazer_set != Some(set);
+        self.lazer_set = Some(set);
+        self.preview.selected_lazer(d, set_changed);
+        if self.screens.screen() == Shown::MainMenu {
+            self.enter_select();
+        }
+    }
+
     pub(super) fn frame(&mut self) {
         let t0 = Instant::now();
         let gap = (t0 - self.last).as_secs_f64() * 1000.0;
@@ -98,6 +120,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         }
         self.ensure_lazer();
         fl!("ensure_lazer");
+        self.profile_jump();
         self.script_step();
         if self.exit.is_some() {
             return;

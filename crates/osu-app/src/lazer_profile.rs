@@ -11,16 +11,16 @@
 //! The player's name is "osu-rs", the name every saved play and replay of this program carries (`lazer_flow::results_score_in_mode`).
 //! A play whose map is no longer in the library shows what its score record holds (the "Artist - Title [Difficulty]" line split back into its parts).
 //!
-//! shortcut: a click on a score row does nothing (lazer opens the online beatmap page, which osu-rs does not have), upgrade when a row can
-//! open the map in song select.
+//! A click on a score row jumps to that play's map in song select ([`take_jump`], applied by the menu screen); a map the library no longer
+//! has keeps the page open and posts a toast.
 
 use crate::profile::{self, Profile};
 use crate::scores::PlaySource;
-use osu_lazer::profile_overlay::{ProfileData, ProfileEvent, ProfileOverlay, ProfileScoreRow};
+use osu_lazer::profile_overlay::{ProfileData, ProfileEvent, ProfileOverlay, ProfileScoreRow, ProfileSectionKind};
 use osu_lazer::results::textures::ResultsTextures;
 use osu_lazer::song_select::host::{set_scaling, HostSample, ScaledHost};
 use osu_lazer::tooltip::OsuTooltipContainer;
-use osu_library::Library;
+use osu_library::{DifficultyRef, Library, SetId};
 use osu_render::{FontStore, Scene};
 use osu_ui::*;
 use std::cell::RefCell;
@@ -34,6 +34,24 @@ use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
 /// The name on the page: the one this program's own plays and replays carry.
 pub const PLAYER_NAME: &str = "osu-rs";
+
+thread_local! {
+    /// The map a row click asked for, until the menu screen takes it ([`take_jump`]).
+    static JUMP: std::cell::Cell<Option<DifficultyRef>> = const { std::cell::Cell::new(None) };
+}
+
+/// The map a row click on the page asked song select to show (taken once by the menu screen's frame).
+pub fn take_jump() -> Option<DifficultyRef> {
+    JUMP.with(std::cell::Cell::take)
+}
+
+/// The library difficulty with this md5 (any letter case).
+pub fn find_by_md5(lib: &Library, md5: &str) -> Option<DifficultyRef> {
+    lib.sets().iter().enumerate().find_map(|(si, set)| {
+        let di = set.difficulties.iter().position(|d| d.md5.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(md5)))?;
+        Some(DifficultyRef { set: SetId(si), index: di })
+    })
+}
 
 /// A map's names as a score row shows them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,8 +255,28 @@ impl LazerProfile {
             match e {
                 // the overlay hid itself (the close button or Back)
                 ProfileEvent::Close => {}
-                // lazer opens the online beatmap page here; osu-rs has no online side, so a row click does nothing (see the module note)
-                ProfileEvent::RowClicked { .. } => {}
+                // osu-rs: jumps to the map in song select, lazer opens the online beatmap page
+                ProfileEvent::RowClicked { section, index } => self.jump_to_row(section, index),
+            }
+        }
+    }
+
+    /// A click on a row: the page closes and song select shows the play's map; with the map gone from the library the page stays and a toast says so.
+    fn jump_to_row(&mut self, section: ProfileSectionKind, index: usize) {
+        let Some(p) = self.shown.as_ref() else { return };
+        let md5 = match section {
+            ProfileSectionKind::Ranks => p.best_performance.get(index).map(|b| b.record.md5.as_str()),
+            ProfileSectionKind::Recent => p.recent.get(index).map(|r| r.record.md5.as_str()),
+            ProfileSectionKind::Historical => None,
+        };
+        let Some(md5) = md5 else { return };
+        match self.lib.as_ref().and_then(|l| find_by_md5(l, md5)) {
+            Some(d) => {
+                JUMP.with(|j| j.set(Some(d)));
+                self.close();
+            }
+            None => {
+                crate::updater::post_simple("This beatmap is not in your library", None, [self.size.x, self.size.y]);
             }
         }
     }
@@ -435,6 +473,35 @@ pub fn tooltip_target_shown() -> bool {
 #[doc(hidden)]
 pub fn pp_graph_readout() -> Option<osu_lazer::profile_overlay::UserGraphTooltipContent> {
     crate::hub::with(|h| h.lazer_profile.as_ref().and_then(|l| l.overlay.pp_graph_tooltip_content()))
+}
+
+/// The centre of a play row in window pixels (it may be scrolled out of view).
+#[doc(hidden)]
+pub fn row_centre(section: ProfileSectionKind, index: usize) -> Option<[f32; 2]> {
+    crate::hub::with(|h| {
+        let l = h.lazer_profile.as_ref()?;
+        let q = l.tree.screen_space_draw_quad(l.overlay.row_node(section, index)?);
+        Some([(q.tl.x + q.br.x) / 2.0, (q.tl.y + q.br.y) / 2.0])
+    })
+}
+
+/// The centre of the page's `n`th section tab in window pixels (0 best, 1 historical, 2 recent: a click scrolls that section into view).
+#[doc(hidden)]
+pub fn tab_centre(n: usize) -> Option<[f32; 2]> {
+    crate::hub::with(|h| {
+        let l = h.lazer_profile.as_ref()?;
+        let mut stack = vec![l.tree.root()];
+        let mut tabs = Vec::new();
+        while let Some(id) = stack.pop() {
+            let nd = l.tree.node(id);
+            if nd.type_name == Some("ProfileSectionTabItem") {
+                tabs.push(id);
+            }
+            stack.extend(nd.children.iter().rev().copied());
+        }
+        let q = l.tree.screen_space_draw_quad(*tabs.get(n)?);
+        Some([(q.tl.x + q.br.x) / 2.0, (q.tl.y + q.br.y) / 2.0])
+    })
 }
 
 /// The close button's centre in window pixels.
