@@ -118,6 +118,7 @@ impl AudioEngine {
             anchor_map_ms: pos_ms,
             anchor_time_ns: now_ns,
             effective_rate: if was_playing { ctrl.rate } else { 0.0 },
+            next_rate: None,
             playing: was_playing,
         });
     }
@@ -178,6 +179,7 @@ impl AudioEngine {
             anchor_map_ms: pos_ms,
             anchor_time_ns: now_ns,
             effective_rate: if was_playing { rate } else { 0.0 },
+            next_rate: None,
             playing: was_playing,
         });
         Ok(())

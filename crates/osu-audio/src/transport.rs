@@ -41,6 +41,7 @@ impl AudioEngine {
             anchor_map_ms: pos_ms,
             anchor_time_ns: now_ns,
             effective_rate: rate,
+            next_rate: None,
             playing: true,
         });
         Ok(())
@@ -158,6 +159,7 @@ impl AudioEngine {
             anchor_map_ms: map_ms,
             anchor_time_ns: now_ns,
             effective_rate: if playing { rate } else { 0.0 },
+            next_rate: None,
             playing,
         });
         Ok(())
@@ -192,9 +194,7 @@ impl AudioEngine {
 
         let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
         let epoch = next_epoch(ctrl.epoch);
-        let seek_epoch = ctrl.seek_epoch;
-        let playing = ctrl.playing;
-        let old_rate = ctrl.rate;
+        let audible = self.shared.clock.active_snapshot();
 
         ctrl.push_cmd(Cmd::SetRate {
             epoch,
@@ -205,17 +205,9 @@ impl AudioEngine {
 
         ctrl.epoch = epoch;
         ctrl.rate = rate;
-        // Until the audio callback drains the command the music still plays at
-        // the old rate, so the snapshot readers extrapolate at the old rate;
-        // the callback then re-anchors at the new rate from the same position.
-        self.shared.clock.ctrl_slot.write(ClockSnapshot {
-            epoch,
-            seek_epoch,
-            anchor_map_ms: pos_ms,
-            anchor_time_ns: now_ns,
-            effective_rate: if playing { old_rate } else { 0.0 },
-            playing,
-        });
+        // A previous speed request can still be buffered. Keep the audible
+        // clock until the mixer publishes the timing of this change.
+        self.shared.clock.ctrl_slot.write(ClockSnapshot { epoch, ..audible });
         Ok(())
     }
 
@@ -260,21 +252,12 @@ impl AudioEngine {
         let processor = make_speed_processor(mode, ctrl.info.sample_rate.max(1));
         let (pos_ms, now_ns) = self.shared.clock.now_ms_and_time_ns();
         let epoch = next_epoch(ctrl.epoch);
-        let seek_epoch = ctrl.seek_epoch;
-        let playing = ctrl.playing;
-        let rate = ctrl.rate;
+        let audible = self.shared.clock.active_snapshot();
         ctrl.push_cmd(Cmd::SetSpeedProcessor { epoch, at_time_ns: now_ns, map_ms: pos_ms, processor })?;
         ctrl.in_flight_garbage += 1;
         ctrl.epoch = epoch;
         ctrl.speed_mode = mode;
-        self.shared.clock.ctrl_slot.write(ClockSnapshot {
-            epoch,
-            seek_epoch,
-            anchor_map_ms: pos_ms,
-            anchor_time_ns: now_ns,
-            effective_rate: if playing { rate } else { 0.0 },
-            playing,
-        });
+        self.shared.clock.ctrl_slot.write(ClockSnapshot { epoch, ..audible });
         Ok(())
     }
 

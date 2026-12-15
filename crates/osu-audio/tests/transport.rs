@@ -119,7 +119,7 @@ fn clock_corrections_settle_after_one_late_callback() {
 
 #[test]
 fn clock_stays_with_the_samples_through_a_minute_of_callback_jitter() {
-    for (frames, delay, rate) in [(256, 5, 1.0), (480, 12, 0.75), (144, 6, 1.5)] {
+    for (frames, delay, rate) in [(256, 5, 1.0), (480, 12, 0.75), (144, 6, 1.5), (128, 180, 1.5)] {
         let mut seed = 175372_u64;
         let (peak, _) = clock_error(frames, delay, rate, |i, t| {
             seed = seed.wrapping_mul(0x5851f42d4c957f2d).wrapping_add(1);
@@ -139,21 +139,54 @@ fn clock_tracks_the_devices_actual_sample_rate() {
 
 #[test]
 fn a_speed_change_waits_for_the_buffered_music() {
-    for delay_ms in [0_u64, 30] {
+    // The last case slows down with more frames in flight than the clock's history holds.
+    for (delay_ms, block_ms, from, to) in [
+        (0_u64, 10, 1.0, 2.0), (15, 10, 1.0, 2.0), (30, 10, 1.0, 2.0), (180, 5, 2.0, 0.5),
+    ] {
+        let frames = (block_ms * 48) as u32;
         let (audio, mut dev) = AudioEngine::new_fake(
             AudioConfig::default(),
-            FakeDeviceConfig { sample_rate: 48_000, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(delay_ms) },
+            FakeDeviceConfig { sample_rate: 48_000, channels: 2, buffer_frames: frames, output_delay: Duration::from_millis(delay_ms) },
         );
         audio.install_music(AudioEngine::decode_virtual_music(10_000.0, 0.0, None)).unwrap();
         let clock = audio.clock();
+        let mut buf = vec![0.0; frames as usize * 2];
+        audio.try_set_rate(from).unwrap();
         audio.play();
-        for ms in (0_u64..=300).step_by(5) {
+        for ms in 0_u64..=500 {
             dev.set_time_ns(ms * 1_000_000);
-            if ms == 100 { audio.try_set_rate(2.0).unwrap(); }
-            if ms % 10 == 0 { dev.pull_into(&mut [0.0; 960]); }
-            let expected = (ms + ms.saturating_sub(100 + delay_ms)) as f64;
+            if ms == 100 { audio.try_set_rate(to).unwrap(); }
+            if ms % block_ms == 0 { dev.pull_into(&mut buf); }
+            let expected = ms as f64 * from + ms.saturating_sub(100 + delay_ms) as f64 * (to - from);
             // One output frame at 2x allows for sample rounding at the rate boundary.
             assert!((clock.now_ms() - expected).abs() <= 2.0 / 48.0, "{ms} ms, delay {delay_ms}: {} instead of {expected}", clock.now_ms());
         }
+    }
+}
+
+#[test]
+fn successive_speed_changes_follow_the_music_already_queued() {
+    let (audio, mut dev) = AudioEngine::new_fake(
+        AudioConfig::default(),
+        FakeDeviceConfig { sample_rate: 48_000, channels: 2, buffer_frames: 480, output_delay: Duration::from_millis(120) },
+    );
+    audio.install_music(AudioEngine::decode_virtual_music(10_000.0, 0.0, None)).unwrap();
+    let clock = audio.clock();
+    audio.play();
+    for ms in 0_u64..=450 {
+        dev.set_time_ns(ms * 1_000_000);
+        // Commands between callbacks. The device starts writing the new rates
+        // at 100, 140 and 180 ms, but they reach the listener 120 ms later.
+        match ms {
+            92 => audio.try_set_rate(2.0).unwrap(),
+            132 => audio.try_set_rate(0.5).unwrap(),
+            172 => audio.try_set_rate(1.0).unwrap(),
+            _ => {}
+        }
+        if ms % 10 == 0 { dev.pull_into(&mut [0.0; 960]); }
+        let expected = ms as f64 + ms.saturating_sub(220) as f64
+            - 1.5 * ms.saturating_sub(260) as f64 + 0.5 * ms.saturating_sub(300) as f64;
+        let actual = clock.now_ms();
+        assert!((actual - expected).abs() <= 2.0 / 48.0, "at {ms} ms, saw {actual} instead of {expected}");
     }
 }

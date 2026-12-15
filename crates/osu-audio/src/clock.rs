@@ -68,6 +68,8 @@ pub(crate) struct ClockSnapshot {
     pub anchor_map_ms: f64,
     pub anchor_time_ns: u64,
     pub effective_rate: f64,
+    /// Next buffered speed change, with the time it reaches the speakers.
+    pub next_rate: Option<(u64, f64)>,
     pub playing: bool,
 }
 
@@ -79,17 +81,23 @@ impl ClockSnapshot {
             anchor_map_ms: map_ms,
             anchor_time_ns: at_ns,
             effective_rate: 0.0,
+            next_rate: None,
             playing: false,
         }
     }
 
     #[inline]
-    pub fn eval_at(&self, now_ns: u64) -> f64 {
+    pub fn eval_at(&self, now_ns: i128) -> f64 {
         if !self.playing {
             return self.anchor_map_ms;
         }
-        let dt_ns = now_ns as i128 - self.anchor_time_ns as i128;
-        self.anchor_map_ms + (dt_ns as f64 / 1_000_000.0) * self.effective_rate
+        let dt_ns = now_ns - self.anchor_time_ns as i128;
+        let mut pos = self.anchor_map_ms + (dt_ns as f64 / 1_000_000.0) * self.effective_rate;
+        if let Some((at_ns, rate)) = self.next_rate {
+            let after = (now_ns - at_ns as i128).max(0);
+            pos += (after as f64 / 1_000_000.0) * (rate - self.effective_rate);
+        }
+        pos
     }
 }
 
@@ -104,6 +112,8 @@ pub(crate) struct SeqlockSlot {
     anchor_map_ms_bits: AtomicU64,
     anchor_time_ns: AtomicU64,
     effective_rate_bits: AtomicU64,
+    next_rate_ns: AtomicU64, // u64::MAX when no change is queued
+    next_rate_bits: AtomicU64,
     playing: AtomicU64,
 }
 
@@ -116,6 +126,8 @@ impl SeqlockSlot {
             anchor_map_ms_bits: AtomicU64::new(initial.anchor_map_ms.to_bits()),
             anchor_time_ns: AtomicU64::new(initial.anchor_time_ns),
             effective_rate_bits: AtomicU64::new(initial.effective_rate.to_bits()),
+            next_rate_ns: AtomicU64::new(initial.next_rate.map_or(u64::MAX, |v| v.0)),
+            next_rate_bits: AtomicU64::new(initial.next_rate.map_or(0, |v| v.1.to_bits())),
             playing: AtomicU64::new(u64::from(initial.playing)),
         }
     }
@@ -136,8 +148,10 @@ impl SeqlockSlot {
             .store(snap.anchor_time_ns, Ordering::Relaxed);
         self.effective_rate_bits
             .store(snap.effective_rate.to_bits(), Ordering::Relaxed);
-        self.playing
-            .store(u64::from(snap.playing), Ordering::Relaxed);
+        let (at_ns, rate) = snap.next_rate.unwrap_or((u64::MAX, 0.0));
+        self.next_rate_ns.store(at_ns, Ordering::Relaxed);
+        self.next_rate_bits.store(rate.to_bits(), Ordering::Relaxed);
+        self.playing.store(u64::from(snap.playing), Ordering::Relaxed);
 
         // Publish even sequence number.
         self.seq.store(s.wrapping_add(2), Ordering::Release);
@@ -158,6 +172,8 @@ impl SeqlockSlot {
             let anchor_map_ms = f64::from_bits(self.anchor_map_ms_bits.load(Ordering::Relaxed));
             let anchor_time_ns = self.anchor_time_ns.load(Ordering::Relaxed);
             let effective_rate = f64::from_bits(self.effective_rate_bits.load(Ordering::Relaxed));
+            let at_ns = self.next_rate_ns.load(Ordering::Relaxed);
+            let rate = f64::from_bits(self.next_rate_bits.load(Ordering::Relaxed));
             let playing = self.playing.load(Ordering::Relaxed) != 0;
 
             fence(Ordering::Acquire);
@@ -169,6 +185,7 @@ impl SeqlockSlot {
                     anchor_map_ms,
                     anchor_time_ns,
                     effective_rate,
+                    next_rate: (at_ns != u64::MAX).then_some((at_ns, rate)),
                     playing,
                 };
             }
@@ -251,7 +268,7 @@ impl ClockShared {
     pub fn now_ms_and_time_ns(&self) -> (f64, u64) {
         let snap = self.active_snapshot();
         let now_ns = self.time.now_ns();
-        let raw_ms = snap.eval_at(now_ns);
+        let raw_ms = snap.eval_at(now_ns as i128);
 
         if !snap.playing {
             return (raw_ms, now_ns);
@@ -323,11 +340,7 @@ impl Clock {
     pub fn now_ms_at(&self, at: Instant) -> f64 {
         let snap = self.shared.active_snapshot();
         match self.shared.time.ns_at(at) {
-            Some(ns) if snap.playing => {
-                let dt_ns = ns - snap.anchor_time_ns as i128;
-                snap.anchor_map_ms + (dt_ns as f64 / 1_000_000.0) * snap.effective_rate
-            }
-            Some(_) => snap.anchor_map_ms,
+            Some(ns) => snap.eval_at(ns),
             None => self.now_ms(),
         }
     }
@@ -550,6 +563,7 @@ mod tests {
                 anchor_map_ms: 5_000.0,
                 anchor_time_ns: t,
                 effective_rate: 1.0,
+                next_rate: None,
                 playing: true,
             });
         }
@@ -603,9 +617,12 @@ mod tests {
         let shared = Arc::new(ClockShared::new(TimeSource::real()));
         let clock = Clock::new(Arc::clone(&shared));
         let start = Instant::now();
-        let anchor = shared.time.now_ns();
+        let anchor = shared.time.ns_at(start).unwrap() as u64;
         shared.reset_floor_for_seek(1);
-        shared.ctrl_slot.write(ClockSnapshot { epoch: 1, seek_epoch: 1, anchor_map_ms: 1000.0, anchor_time_ns: anchor, effective_rate: 1.5, playing: true });
+        shared.ctrl_slot.write(ClockSnapshot {
+            epoch: 1, seek_epoch: 1, anchor_map_ms: 1000.0, anchor_time_ns: anchor,
+            effective_rate: 1.5, next_rate: Some((anchor + 105_000_000, 0.5)), playing: true,
+        });
         let at = start + Duration::from_millis(100);
         let a = clock.now_ms_at(at);
         let at_ns = shared.time.ns_at(at).unwrap();
@@ -614,6 +631,9 @@ mod tests {
         // 10 ms earlier reads 15 ms of music earlier (rate 1.5).
         let earlier = clock.now_ms_at(at - Duration::from_millis(10));
         assert!((a - earlier - 15.0).abs() < 1e-6, "{a} {earlier}");
+        // The next 10 ms straddle the switch, 5 ms each at 1.5x and 0.5x.
+        let later = clock.now_ms_at(at + Duration::from_millis(10));
+        assert!((later - a - 10.0).abs() < 1e-6, "{a} {later}");
     }
 
     #[test]
@@ -643,6 +663,7 @@ mod tests {
                 anchor_map_ms: 10_000.0,
                 anchor_time_ns: t,
                 effective_rate: 1.0,
+                next_rate: None,
                 playing: true,
             });
             // Brief spin so reader observes the high epoch before we seek down.
@@ -658,6 +679,7 @@ mod tests {
                 anchor_map_ms: 100.0,
                 anchor_time_ns: t,
                 effective_rate: 1.0,
+                next_rate: None,
                 playing: true,
             });
             let got = clock.now_ms();

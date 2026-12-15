@@ -279,8 +279,7 @@ pub(crate) struct Mixer {
     /// Ring of `(callback time ns, written raw ms)` samples, one per playing
     /// callback, for the history-based heard-position estimate (see
     /// `heard_raw_ms`): the music at the speakers now is the written position
-    /// one output latency ago, at whatever rates were in force then. 16 samples
-    /// cover ~50-160 ms of callbacks, more than any output latency.
+    /// one output latency ago. A long output delay can exceed this history.
     hist: [(u64, f64); 16],
     /// Index of the oldest sample in `hist`.
     hist_start: usize,
@@ -421,34 +420,15 @@ impl Mixer {
         self.hist[(self.hist_start + i) % self.hist.len()]
     }
 
-    /// Raw music position audible now: the written position one output latency
-    /// ago, interpolated from the history ring at the rates actually in force
-    /// then. Unlike `written - latency * rate`, this does not jump by
-    /// `latency * drate` at a rate change (the frames in flight were written at
-    /// the old rate), so the PLL sees no transient to absorb after a speed
-    /// change. Falls back to `written - latency * rate` until two samples exist.
+    /// Raw music position audible now, interpolated between the callbacks
+    /// that wrote the frames now reaching the speakers.
     fn heard_raw_ms(&self, now_ns: u64, latency_ms: f64) -> f64 {
-        let fallback = self.written_raw_ms() - latency_ms * self.rate;
-        if self.hist_len == 0 {
-            return fallback;
-        }
         let target = now_ns as i128 - (latency_ms * 1_000_000.0) as i128;
-        let at = |i: usize| self.hist_at(i);
-        if self.hist_len == 1 {
-            let (t, w) = at(0);
-            return w - (t as i128 - target) as f64 * (self.rate / 1_000_000.0);
-        }
-        // Extrapolate before the oldest sample with the first segment's slope.
-        let (t0, w0) = at(0);
-        if target <= t0 as i128 {
-            let (t1, w1) = at(1);
-            let slope = if t1 > t0 { (w1 - w0) / (t1 - t0) as f64 } else { self.rate / 1_000_000.0 };
-            return w0 + (target - t0 as i128) as f64 * slope;
-        }
-        for i in 0..self.hist_len - 1 {
-            let (ta, wa) = at(i);
-            let (tb, wb) = at(i + 1);
-            if target <= tb as i128 {
+        // The newest sample was just recorded at now_ns.
+        for i in (1..self.hist_len).rev() {
+            let (ta, wa) = self.hist_at(i - 1);
+            if target >= ta as i128 {
+                let (tb, wb) = self.hist_at(i);
                 if tb == ta {
                     return wb;
                 }
@@ -456,13 +436,20 @@ impl Mixer {
                 return wa + (wb - wa) * f;
             }
         }
-        // Past the newest sample (only when the latency is zero): extrapolate
-        // with the last segment's slope.
-        let n = self.hist_len;
-        let (ta, wa) = at(n - 2);
-        let (tb, wb) = at(n - 1);
-        let slope = if tb > ta { (wb - wa) / (tb - ta) as f64 } else { self.rate / 1_000_000.0 };
-        wb + (target - tb as i128) as f64 * slope
+
+        // Before the oldest sample, extrapolating one jittery callback interval
+        // magnifies its timing error over the entire output delay. Subtract the
+        // buffered music instead, accounting for any speed switches still in flight.
+        let mut heard = self.written_raw_ms();
+        let mut start = 0.0;
+        let mut rate = self.pll_effective_rate;
+        for &(at_ns, next_rate) in &self.slope_q[..self.slope_len] {
+            let end = (at_ns.saturating_sub(now_ns) as f64 / 1_000_000.0).min(latency_ms);
+            heard -= (end - start) * rate;
+            start = end;
+            rate = next_rate;
+        }
+        heard - (latency_ms - start) * self.rate
     }
 
     /// Queues a clock-slope switch to `rate` at `at_ns` (a rate change heard one
@@ -769,7 +756,6 @@ impl Mixer {
         }
         if let Some(tr) = transport {
             let was_playing = self.playing;
-            let old_rate = self.rate;
             self.applied_epoch = tr.epoch;
             self.seek_epoch = tr.seek_epoch;
             self.playing = tr.playing;
@@ -783,11 +769,11 @@ impl Mixer {
                     self.segment_frames = 0;
                     self.speed_processor.restart(written_before);
                 }
-                // The old rate still applies until the buffered frames reach the
-                // speakers. Both processors switch the clock at that same instant.
-                let elapsed_ms = (now_ns as i128 - tr.at_time_ns as i128) as f64 / 1_000_000.0;
+                // Follow the audible rates up to this callback. The last rate
+                // written can still be waiting behind an earlier change.
                 self.process_slopes(now_ns);
-                self.pll_anchor_ms = tr.map_ms + elapsed_ms * old_rate;
+                let elapsed_ms = now_ns.saturating_sub(self.pll_anchor_ns) as f64 / 1_000_000.0;
+                self.pll_anchor_ms += elapsed_ms * self.pll_effective_rate;
                 self.pll_anchor_ns = now_ns;
                 self.pll_initialized = true;
                 self.enqueue_slope(now_ns.saturating_add(latency.as_nanos() as u64), self.rate);
@@ -877,6 +863,7 @@ impl Mixer {
         match self.fail_cmd.take() {
             // lazer: FailAnimationContainer.Start, with the music at the position the next frame would have played
             Some(true) if self.playing && self.music.is_some() && self.fail.is_none() => {
+                self.clear_slopes();
                 self.fail = Some(FailTape::new(self.written_raw_ms()));
             }
             // lazer: FailAnimationContainer.Stop: the filters and the frequency adjustment go, the stream carries on from where it is
@@ -909,29 +896,15 @@ impl Mixer {
         }
 
         // 2. Publish lock-free clock snapshot for all `Clock::now_ms()` readers.
-        // A queued slope switch inside the next callback interval cannot be
-        // represented by one line; publish the interval's average slope instead
-        // (exact at both ends, at most half the slope jump off in the middle).
-        let publish_rate = if self.playing {
-            let mut r = self.pll_effective_rate;
-            if expected_ns > 0 && self.slope_len > 0 {
-                let (switch_ns, switch_rate) = self.slope_q[0];
-                let end_ns = now_ns.saturating_add(expected_ns);
-                if switch_ns >= now_ns && switch_ns < end_ns {
-                    let f = (switch_ns - now_ns) as f64 / expected_ns as f64;
-                    r = f * r + (1.0 - f) * switch_rate;
-                }
-            }
-            r
-        } else {
-            0.0
-        };
+        // Publish the switch time too. Averaging two speeds over a buffer
+        // timestamps inputs too early or too late inside that buffer.
         self.clock.audio_slot.write(ClockSnapshot {
             epoch: self.applied_epoch,
             seek_epoch: self.seek_epoch,
             anchor_map_ms: self.pll_anchor_ms,
             anchor_time_ns: self.pll_anchor_ns,
-            effective_rate: publish_rate,
+            effective_rate: self.pll_effective_rate,
+            next_rate: self.slope_q[..self.slope_len].first().copied(),
             playing: self.playing,
         });
 
