@@ -200,8 +200,8 @@ impl ComboCounter {
 /// osu-rs practice extra: a watched replay's global unstable rate and mean hit error (ms) as two
 /// Argon-style counters side by side (`UR`, `MEAN`), in the look of [`PerformancePointsCounter`]
 /// (`ArgonCounterTextComponent` label over segmented digits). Lazer's `argon-counter` glyph store
-/// has digits and a dot but no sign glyphs, so the mean's sign rides on its label (`MEAN +` when
-/// late, `MEAN -` when early) and the digits are its magnitude; `None` (no hit yet) shows `0.0`.
+/// has digits and a dot but no sign glyphs, so the mean's sign rides on its label (`LATE` when
+/// late, `EARLY` when early) and the digits are its magnitude; `None` (no hit yet) shows `0.0`.
 pub struct HitErrorReadout {
     pub root: NodeId,
     pub ur: CounterText,
@@ -220,7 +220,7 @@ impl HitErrorReadout {
         let mut ur = CounterText::add(tree, flow, Anchor::TOP_LEFT, Some("UR"), stores, 0.25, true);
         ur.set_text(tree, "0.0");
         ur.set_wireframe_len(tree, 3);
-        let mut mean = CounterText::add(tree, flow, Anchor::TOP_LEFT, Some("MEAN +"), stores, 0.25, true);
+        let mut mean = CounterText::add(tree, flow, Anchor::TOP_LEFT, Some("LATE"), stores, 0.25, true);
         mean.set_text(tree, "0.0");
         mean.set_wireframe_len(tree, 3);
         HitErrorReadout { root, ur, mean, shown: None }
@@ -240,7 +240,7 @@ impl HitErrorReadout {
         self.ur.set_wireframe_len(tree, ur_s.chars().count());
         self.mean.set_text(tree, &mean_s);
         self.mean.set_wireframe_len(tree, mean_s.chars().count());
-        tree.set_text(self.mean.label, if late { "MEAN +" } else { "MEAN -" });
+        tree.set_text(self.mean.label, if late { "LATE" } else { "EARLY" });
     }
 }
 

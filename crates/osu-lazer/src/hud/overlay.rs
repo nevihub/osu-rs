@@ -976,11 +976,11 @@ mod transition_tests {
         let ro = hud.hit_error_readout.as_ref().expect("the Argon HUD has the counters");
         assert_eq!(txt(&tree, ro.ur.text), "328.9");
         assert_eq!(txt(&tree, ro.mean.text), "1.1", "the digits are the mean's magnitude");
-        assert_eq!(txt(&tree, ro.mean.label), "MEAN -", "early hits carry the sign on the label");
+        assert_eq!(txt(&tree, ro.mean.label), "EARLY", "early hits carry the sign on the label");
         assert_eq!(tree.node(ro.root).alpha, 1.0);
         hud.set_hit_error_readout(&mut tree, Some((Some(85.4), Some(2.1))));
         let ro = hud.hit_error_readout.as_ref().unwrap();
-        assert_eq!(txt(&tree, ro.mean.label), "MEAN +", "late hits flip the label's sign");
+        assert_eq!(txt(&tree, ro.mean.label), "LATE", "late hits flip the label's sign");
         hud.set_hit_error_readout(&mut tree, None);
         let ro = hud.hit_error_readout.as_ref().unwrap();
         assert_eq!(tree.node(ro.root).alpha, 0.0, "no figures: the counters hide");
