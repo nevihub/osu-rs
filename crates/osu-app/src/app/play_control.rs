@@ -174,9 +174,9 @@ impl App {
 
     /// A new practice attempt, difficulty rebuild or rewatch must use the active input source.
     fn replace_judge(&mut self, map: Arc<PlayableBeatmap>, at: f64) {
-        let holding = self.replay.is_none().then_some(held_buttons(&self.input));
+        let holding = self.replay.as_ref().map_or_else(|| held_buttons(&self.input), |r| r.held_before(at));
         let failure = (self.args.enforce_fail(), self.args.extras.fail_conditions());
-        let play = practice::fresh_play(map, self.plan.clone(), at, self.rate, failure, self.section.range(), holding);
+        let play = practice::fresh_play(map, self.plan.clone(), at, self.rate, failure, self.section.range(), Some(holding));
         self.judge = Box::new(crate::replay_source::reapplied(play, self.replay.as_ref().map(Replay::source), self.replay.is_some()));
         self.feeder.reset();
         self.judge.set_paused(self.paused);
@@ -326,11 +326,9 @@ impl App {
             return false;
         }
         self.last_pause_at = paused_at;
-        // A live seek baselines the held buttons (no press, still held for tracking and
-        // spinning; objects starting before `t` stay skipped); a replay seek keeps the plain seek, where
-        // the recorded state at `t`, not the live keys, decides.
-        if self.replay.is_some() {
-            self.judge.seek(t);
+        // Carry held keys across the jump from the same source that will play the next frame.
+        if let Some(r) = self.replay.as_mut() {
+            r.seek_play(t, self.judge.as_mut());
         } else {
             let (left, right) = held_buttons(&self.input);
             self.judge.seek_holding(t, left, right);
@@ -339,9 +337,6 @@ impl App {
         // Objects before `t` were skipped: what follows is practice, not a score.
         self.scorable = false;
         self.feeder.reset();
-        if let Some(r) = self.replay.as_mut() {
-            r.seek_to(t);
-        }
         self.play_sounds();
         self.trail.clear();
         self.result_shown = false;
@@ -722,10 +717,10 @@ impl App {
         // Drain first, so the held buttons the fresh judge is baselined with are the ones physically down
         // now (the old judge is paused, so draining only tracks them).
         self.drain_input();
-        self.replace_judge(Arc::clone(&map), t);
         if self.args.auto {
             self.replay = Some(crate::autoplay::replay(&map));
         }
+        self.replace_judge(Arc::clone(&map), t);
         if let Some(r) = self.replay.as_mut() {
             r.seek_to(t);
         }

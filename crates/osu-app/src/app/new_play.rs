@@ -209,11 +209,11 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         offsets.fixed_ms += offsets::tempo_offset_ms(rate, pitch_kept) - tempo_ms;
         audio.seek(offsets.audio_time(first, rate));
     }
-    if first > lead_in {
-        judge.seek(first);
-    }
-    if let Some(r) = replay.as_mut() {
-        r.seek_to(first);
+    match (replay.as_mut(), first > lead_in) {
+        (Some(r), true) => r.seek_play(first, judge.as_mut()),
+        (None, true) => judge.seek(first),
+        (Some(r), false) => r.seek_to(first),
+        (None, false) => {}
     }
     let clock = audio.clock();
     let now = Instant::now();

@@ -142,6 +142,9 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
     (app, Box::new(dev))
 }
 
+/// One circle at 10 s for the resume, seek and held-key tests.
+const ONE_CIRCLE_AT_10S: &[u8] = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
+
 fn test_app() -> (App, Box<dyn std::any::Any>) {
     let p = crate::manifest_dir().join("../../reference/maps/catmull.osu");
     test_app_with_map(&std::fs::read(p).unwrap())
@@ -313,9 +316,8 @@ fn attach_skip_hud(app: &mut App, assets: &std::path::Path) -> [f32; 2] {
 #[test]
 fn blocker_5_confirming_click_over_skip_does_not_skip_intro() {
     // Minimal map with a skippable 10s intro.
-    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
     for raw_active in [true, false] {
-        let (mut app, _dev) = test_app_with_map(osu_text);
+        let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
         let assets = crate::skin::asset_dir().expect("lazer assets");
         let skip_pos = attach_skip_hud(&mut app, &assets);
 
@@ -376,34 +378,9 @@ fn review_blocker_1_confirm_with_x_moves_gameplay_cursor_to_b_without_extra_move
     assert_eq!(snap.max_combo, 1, "circle at B must be hit without moving after resume");
 }
 
-#[test]
-fn review_blocker_2_alt_tab_while_holding_retry_cancels_click() {
-    let (mut app, _dev) = test_app();
+fn open_pause_and_find_retry(app: &mut App) -> [f32; 2] {
     let assets = crate::skin::asset_dir().expect("lazer assets");
-    let mut probe = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
-    probe.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    let _ = probe.frame(&app.audio);
-
-    // Find the Retry button's screen Y coordinate.
-    let mut retry_pos = None;
-    for y in (200..=560).step_by(10) {
-        let mut m = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
-        m.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        let _ = m.frame(&app.audio);
-        let p = [640.0_f32, y as f32];
-        m.mouse_move(p[0], p[1]);
-        m.mouse_button(osu_ui::MouseButton::Left, true);
-        let _ = m.frame(&app.audio);
-        m.mouse_button(osu_ui::MouseButton::Left, false);
-        let events = m.frame(&app.audio);
-        if events.contains(&crate::lazer_play::PlayMenuEvent::Retry) {
-            retry_pos = Some(p);
-            break;
-        }
-    }
-    let retry_pos = retry_pos.expect("expected to locate Retry button on PauseOverlay");
+    let retry_pos = find_retry_pos(&app.audio, &assets);
 
     let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
     menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
@@ -412,6 +389,13 @@ fn review_blocker_2_alt_tab_while_holding_retry_cancels_click() {
     app.lazer_play = Some(menus);
     app.paused = true;
     app.screen = PlayPhase::Pause;
+    retry_pos
+}
+
+#[test]
+fn review_blocker_2_alt_tab_while_holding_retry_cancels_click() {
+    let (mut app, _dev) = test_app();
+    let retry_pos = open_pause_and_find_retry(&mut app);
 
     // Hold left mouse on Retry without releasing, then alt-tab (Focused(false)).
     app.lazer_play.as_mut().unwrap().mouse_move(retry_pos[0], retry_pos[1]);
@@ -428,8 +412,7 @@ fn review_blocker_2_alt_tab_while_holding_retry_cancels_click() {
 
 #[test]
 fn review_blocker_3_out_of_step_raw_and_winit_clicks_do_not_press_skip() {
-    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
-    let (mut app, _dev) = test_app_with_map(osu_text);
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.practice_entry.holding = false;
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let skip_pos = attach_skip_hud(&mut app, &assets);
@@ -550,16 +533,7 @@ fn finding_1_hud_key_counter_syncs_released_key_on_resume() {
 #[test]
 fn finding_2_alt_tab_drops_queued_mouse_down_over_retry() {
     let (mut app, _dev) = test_app();
-    let assets = crate::skin::asset_dir().expect("lazer assets");
-    let retry_pos = find_retry_pos(&app.audio, &assets);
-
-    let mut menus = crate::lazer_play::PlayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], None, None);
-    menus.show_pause(0, osu_lazer::overlay::PlayInfo { progress: None, accuracy: None });
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    let _ = menus.frame(&app.audio);
-    app.lazer_play = Some(menus);
-    app.paused = true;
-    app.screen = PlayPhase::Pause;
+    let retry_pos = open_pause_and_find_retry(&mut app);
 
     // Press Retry and alt-tab BEFORE the next redraw drains the menu's input queue.
     let m = app.lazer_play.as_mut().unwrap();
@@ -623,8 +597,7 @@ fn finding_3_confirming_click_then_immediate_escape_swallows_delayed_winit_down(
 
 #[test]
 fn finding_4_title_bar_click_does_not_swallow_next_skip_click() {
-    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
-    let (mut app, _dev) = test_app_with_map(osu_text);
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     let assets = crate::skin::asset_dir().expect("lazer assets");
     let skip_pos = attach_skip_hud(&mut app, &assets);
 
@@ -748,8 +721,7 @@ fn focus_loss_releases_holds_ctrl_and_the_replay_fast_forward() {
 #[test]
 fn focus_loss_during_a_break_does_not_pause() {
     // One object at 10 s: at map time 0 the play is before its gameplay start, i.e. in a break.
-    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
-    let (mut app, _dev) = test_app_with_map(osu_text);
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     assert!(app.pf.is_break_time(app.map_time()), "the test moment must be a break (map_time={})", app.map_time());
     app.window_event(WindowEvent::Focused(false));
     assert!(!app.paused, "focus loss during a break must not pause");
@@ -822,8 +794,7 @@ fn held_escape_repeats_do_not_close_the_stable_pause_menu() {
 // onBreakTimeChanged re-runs it when the break ends)
 #[test]
 fn a_focus_loss_pause_during_a_break_is_deferred_until_the_break_ends() {
-    let osu_text = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
-    let (mut app, _dev) = test_app_with_map(osu_text);
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.window_event(WindowEvent::Focused(false));
     assert!(!app.paused && app.focus_pause_pending, "the pause waits out the break");
     app.tick_focus_pause();
@@ -834,7 +805,7 @@ fn a_focus_loss_pause_during_a_break_is_deferred_until_the_break_ends() {
     assert!(app.paused, "the deferred focus-loss pause happens once the break is over");
     assert!(!app.focus_pause_pending);
 
-    let (mut app, _dev) = test_app_with_map(osu_text);
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
     app.window_event(WindowEvent::Focused(false));
     assert!(app.focus_pause_pending);
     app.window_event(WindowEvent::Focused(true));
@@ -1443,9 +1414,6 @@ fn a_new_play_seeds_its_cursor_at_the_carried_over_pointer_not_the_centre() {
     assert!(app.input.mouse_seen);
 }
 
-/// One circle at 10 s, for the seek and held-key tests below.
-const ONE_CIRCLE_AT_10S: &[u8] = b"osu file format v14\n\n[General]\nAudioFilename: a.mp3\nMode: 0\n\n[Metadata]\nTitle:Test\nArtist:Test\nCreator:Test\nVersion:Normal\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[HitObjects]\n256,192,10000,1,0,0:0:0:0:\n";
-
 /// Retrying while the stable fail run-down is sweeping must give the new attempt its rate and pitch
 /// mode back, not the swept-down ones (the sweep switches both every frame while it runs).
 #[test]
@@ -1933,6 +1901,33 @@ fn watch_missed_circle() -> (App, Box<dyn std::any::Any>) {
     app.watch_result();
     assert!(app.watching_replay() && app.screen == PlayPhase::Play);
     (app, dev)
+}
+
+#[test]
+fn seeking_a_replay_preserves_the_held_key_and_only_counts_the_recorded_tap() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    let frame = |time, left, right| osu_judge::ReplayFrame { time, x: 256.0, y: 192.0, left, right };
+    app.replay = Some(Replay::from_frames(&app.pf.map, &[
+        frame(9900.0, false, true),
+        frame(10000.0, false, true),
+        frame(10022.0, false, false),
+        frame(10066.0, true, false),
+        frame(10070.0, false, false),
+    ]));
+    // The player may have a different key down while watching.
+    app.input.z = true;
+    for (start, rebuild) in [(10000.0, false), (9999.0, false), (10000.0, true)] {
+        assert!(app.seek_to(start));
+        if rebuild {
+            app.nudge_difficulty(crate::practice::Knob::Ar, 0.1);
+            assert!(app.pf.map.difficulty.ar > 5.0);
+        }
+        let replay = app.replay.as_mut().unwrap();
+        replay.advance(10020.0, |f| app.judge.replay_frame(f.time, &Replay::input_of(f), 10020.0));
+        assert!(app.judge.result(0).is_none(), "holding X across the jump produced a hit");
+        replay.advance(10075.0, |f| app.judge.replay_frame(f.time, &Replay::input_of(f), 10075.0));
+        assert_eq!(app.judge.result(0).unwrap().time_ms, 10066.0);
+    }
 }
 
 #[test]

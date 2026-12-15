@@ -33,6 +33,34 @@ fn points_keep_a_before_b() {
 }
 
 #[test]
+fn replay_holds_at_the_loop_start_preserve_the_later_slider_hit() {
+    let golden = root().join("reference/golden");
+    let frames = parse_frames(&read_json(&golden.join("catmull.NM.timing.frames.json"))).unwrap().frames;
+    let oracle = osu_judge::golden::parse_judge(&read_json(&golden.join("catmull.NM.timing.judge.json"))).unwrap();
+    // At 9596 X is already held. Only Z at 9662 should score the slider head.
+    let head = oracle.judgements.iter().find(|j| j.time == 9596.0 && j.nested == Some(osu_judge::NestedKind::Head)).unwrap();
+    let map = Arc::new(load_playable(&map_bytes("catmull"), &Mods::none()).unwrap());
+    let mut replay = osu_app::offscreen::Replay::from_frames(&map, &frames);
+    let mut play = PlayMode::new(map);
+    play.set_field_feed(true);
+    for live in [false, true, false] {
+        replay.seek_play(head.time, &mut play);
+        let until = head.time + head.time_offset + 1.0;
+        if live {
+            replay.advance(until, |f| play.replay_frame(f.time, &input_of(f), until));
+        } else {
+            while let Some(f) = replay.take_until(until) {
+                play.frame(f.time, &input_of(&f));
+            }
+        }
+        let mut results = Vec::new();
+        play.take_field_judgements(&mut results);
+        let hit = results.iter().find(|j| j.index == head.index && j.nested == head.nested).unwrap();
+        assert_eq!((hit.result, hit.time_offset), (head.result, head.time_offset));
+    }
+}
+
+#[test]
 fn the_loop_jumps_at_b_resets_the_judge_and_counts_attempts() {
     let map = Arc::new(load_playable(&map_bytes("catmull"), &Mods::none()).unwrap());
     let mut replay = autoplay::replay(&map);
@@ -43,8 +71,7 @@ fn the_loop_jumps_at_b_resets_the_judge_and_counts_attempts() {
     play.set_section(section.range());
     let target = section.target(a, lead_in);
     assert_eq!(target, (a - 1500.0).max(lead_in));
-    play.seek(target);
-    replay.seek_to(target);
+    replay.seek_play(target, &mut play);
 
     let mut jumps = Vec::new();
     let mut t = target;
@@ -61,8 +88,7 @@ fn the_loop_jumps_at_b_resets_the_judge_and_counts_attempts() {
             assert!(t >= b && t < b + 8.0, "the jump comes when the play reaches B, not {t} (b {b})");
             assert_eq!(to, target);
             assert!(before_combo > 0, "there was a play to throw away");
-            play.seek(to);
-            replay.seek_to(to);
+            replay.seek_play(to, &mut play);
             t = to;
             // The judge starts over.
             let st = play.stats(t);

@@ -102,6 +102,19 @@ impl Replay {
         self.stepper.seek(t);
     }
 
+    /// A press at the jump still has to play. Only earlier frames can carry a held key across it.
+    pub(crate) fn held_before(&self, t: f64) -> (bool, bool) {
+        let first = self.frame_times.partition_point(|&time| time < t);
+        self.raw_frames[..first].last().map_or((false, false), |f| (f.left, f.right))
+    }
+
+    /// Jump the replay and the judge together without turning a held key into a new tap.
+    pub fn seek_play(&mut self, t: f64, judge: &mut dyn Judging) {
+        let (left, right) = self.held_before(t);
+        judge.seek_holding(t, left, right);
+        self.seek_to(t);
+    }
+
     /// lazer: `ReplayPlayer.StepFrame`: the time of the last frame before `t` (`direction < 0`, the first frame when none) or of the first frame
     /// after it (the last frame when none). `None` for a replay without frames.
     pub fn step_frame_time(&self, t: f64, direction: i32) -> Option<f64> {
@@ -377,8 +390,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
     // point B, where the play jumps back, exactly as the window does.
     if let (Some(rp), Some((a, _))) = (replay.as_mut(), section.range()) {
         let start = section.target(a, lead_in);
-        judge.seek(start);
-        rp.seek_to(start);
+        rp.seek_play(start, judge.as_mut());
         for _ in 0..args.loop_cycles {
             let (_, b) = section.range().ok_or("no loop")?;
             // A note just before B can still be playable at B. Feed the same late passes that live
@@ -396,8 +408,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                     break target;
                 }
             };
-            judge.seek(target);
-            rp.seek_to(target);
+            rp.seek_play(target, judge.as_mut());
         }
         crate::say!("loop: {} attempts, last {:?}, best {:?}", section.attempts, section.last, section.best);
     }
