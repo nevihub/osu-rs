@@ -1339,8 +1339,11 @@ impl Game<'_, '_> {
             let Some(lib) = self.lib.clone() else { continue };
             match crate::replay_watch::launch_for(&lib, &path) {
                 Ok(launch) => {
-                    self.play_now(el, launch, Instant::now());
-                    return true;
+                    // The results screen's road (`menu_screen::watch_replay`): a loader ticket
+                    // in, and `pick` builds the loader (or plays at once when it cannot be built).
+                    let built = self.menu.as_mut().and_then(|m| m.screens.watch_replay(launch).ok());
+                    if let Some(Build::Loader(loading)) = built { self.pick(el, loading); return true; }
+                    crate::diag_warn!("replay-watch: the screen flow refused the found replay {}", path.display());
                 }
                 Err(e) => {
                     if let Some(m) = self.menu.as_mut() {

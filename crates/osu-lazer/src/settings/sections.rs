@@ -398,6 +398,10 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         if c.app_extras && flag(tree, input, sx, flow, m, "Replay timeline marks (osu-rs extra)", "replay_timeline_marks") {
             keywords(sx, &["replay", "miss", "slider break", "difficulty", "graph", "practice"]);
         }
+        // osu-rs practice tool; only with app_extras, so the oracle compares never see it
+        if c.app_extras && flag(tree, input, sx, flow, m, "Replay hit error readout (osu-rs extra)", "replay_hit_error_readout") {
+            keywords(sx, &["replay", "hit error", "ur", "unstable rate", "mean", "practice"]);
+        }
         flag(tree, input, sx, flow, m, "Always show gameplay leaderboard", "leaderboard");
         flag(tree, input, sx, flow, m, "Require holding key to pause gameplay", "require_hold");
         flag(tree, input, sx, flow, m, "Always show hold for menu button", "show_hold_button");

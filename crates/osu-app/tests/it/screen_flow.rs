@@ -83,6 +83,34 @@ fn retry_from_results_goes_through_the_loader() {
     assert_eq!(flow.screen(), Screen::SongSelect);
 }
 
+/// A replay the folder watcher found while a menu is up is watched through the loader, the
+/// same ticket as the results screen's watch: the loader prepares the `.osr` play.
+#[test]
+fn a_replay_found_in_the_menu_goes_through_the_loader() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut flow, req) = on_song_select(tmp.path());
+    let launch = osu_app::screen_flow::Launch {
+        difficulty: req.difficulty,
+        mods: Mods::none(),
+        extras: osu_app::mod_extras::ModExtras::default(),
+        rate: 1.0,
+        auto: false,
+        replay: Some(std::path::PathBuf::from("/replays/found.osr")),
+        quick_restart: false,
+    };
+    let ticket = loader(flow.watch_replay(launch));
+    assert_eq!(flow.screen(), Screen::Loader, "song select asks for the loader, not a straight play");
+    let Ok(Build::Load(load)) = flow.loader_prepare(&ticket) else { panic!("the loader asks for the play to be loaded") };
+    assert_eq!(load.replay.as_deref(), Some(std::path::Path::new("/replays/found.osr")), "the found file is the play's input");
+    assert_eq!(load.difficulty, req.difficulty);
+
+    // From the main menu (the watcher posts there too) the same ticket is asked for.
+    let mut flow = ScreenFlow::new(Mods::none());
+    flow.main_menu_ready().unwrap();
+    assert!(matches!(flow.watch_replay(load), Ok(Build::Loader(_))), "the main menu asks for the loader too");
+    assert_eq!(flow.screen(), Screen::Loader);
+}
+
 /// Retry on the pause or fail overlay ends the play and goes through the loader, not to the menu.
 // lazer: Player.Restart: `PrepareLoaderForRestart` makes the PlayerLoader prepare a new Player, then the old one exits (Screens/Play/Player.cs)
 #[test]
@@ -169,7 +197,7 @@ fn wrong_screen_calls_are_refused() {
     assert_eq!(flow.loader_ready(t), Ok(Build::Start));
     assert!(flow.play(&req).is_err(), "a play cannot start over a play");
     let launch = flow.launch().unwrap().clone();
-    assert!(flow.watch_replay(launch).is_err(), "a replay starts from the results screen");
+    assert!(flow.watch_replay(launch).is_err(), "a replay does not start over a play");
     assert_eq!(flow.screen(), Screen::Player);
 }
 

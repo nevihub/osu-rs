@@ -125,6 +125,12 @@ impl ReplayMenus {
         self.inputs.push(Input::MouseButton(b, down));
     }
 
+    /// Whether `p` (window pixels) is over the settings drawer or its cog button: a click
+    /// there belongs to the drawer, not to anything under it (the overlay's own test).
+    pub fn contains(&self, p: [f32; 2]) -> bool {
+        self.overlay.contains(&self.tree, v2(p[0], p[1]))
+    }
+
     /// `GlobalAction.ToggleReplaySettings`: flips `OsuSetting.ReplaySettingsOverlay` itself, as lazer's `ReplayOverlay.OnPressed` does.
     pub fn toggle_settings(&mut self) {
         crate::settings::update(|s| s.replay_overlay = !s.replay_overlay);

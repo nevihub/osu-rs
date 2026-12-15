@@ -266,3 +266,24 @@ fn exclusive_audio_mode_is_an_osu_rs_extra_not_a_lazer_setting() {
     let Some(with) = panel_texts_with(true) else { return };
     assert!(has(&with, "Exclusive audio mode"), "the app panel shows osu-rs's own row");
 }
+
+/// The replay hit-error readout (`Replay hit error readout (osu-rs extra)`, default on): lazer
+/// has no such row (no row of the `settings-b` golden mentions it), and the oracle-model panel
+/// (no app extras) shows none either. Ours is an app-extras extra beside the timeline-marks
+/// row; the wiring to the app's setting and to the readout beside the playfield is tested in
+/// osu-app (`lazer_settings` and the `settings.rs` round trips).
+#[test]
+fn replay_hit_error_readout_is_an_osu_rs_extra_not_a_lazer_setting() {
+    let Some(g) = golden_json(&root().join("reference/golden/settings-b/settings-b.json")) else { return };
+    let rows = g["settings"].as_array().expect("settings");
+    for row in rows {
+        assert!(!row.to_string().to_lowercase().contains("hit error readout"), "lazer has no hit-error readout row: {row}");
+    }
+    let model = oracle_model();
+    assert!(model.flag("replay_hit_error_readout").get(), "ours is on by default");
+
+    let Some(without) = panel_texts_with(false) else { return };
+    assert!(!has(&without, "Replay hit error readout (osu-rs extra)"), "the oracle-model panel has no readout row");
+    let Some(with) = panel_texts_with(true) else { return };
+    assert!(has(&with, "Replay hit error readout (osu-rs extra)"), "the app panel shows osu-rs's own row");
+}

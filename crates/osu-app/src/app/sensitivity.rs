@@ -497,6 +497,13 @@ impl App {
         (self.sens.relative && in_relative_play).then(|| self.overlay_point(self.pointer))
     }
 
+    /// Whether the replay settings drawer (or its cog button) takes a click at `p` (window
+    /// pixels): the drawer's own overlap test, so a click on the drawer never also seeks the
+    /// timeline under it.
+    pub(super) fn drawer_takes_click(&self, p: [f32; 2]) -> bool {
+        self.replay_menus.as_ref().is_some_and(|m| m.contains(p))
+    }
+
     pub(super) fn handle_winit_mouse_input(&mut self, button: MouseButton, down: bool, raw_mouse_active: bool) {
         let which = match button {
             MouseButton::Left => Button::MouseLeft,
@@ -571,8 +578,10 @@ impl App {
         if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.lazer_hud.as_ref().is_some_and(|h| h.skip_button_hit(self.pointer)) {
             self.skip_intro();
         }
-        // osu-rs practice tool: a click on the replay timeline marks seeks there (snapped to a tick).
-        if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.replay.is_some() && let Some(to) = self.lazer_hud.as_ref().and_then(|h| h.timeline_seek_time(self.pointer)).or_else(|| self.pf.stable_tools.as_ref().and_then(|t| t.timeline_seek_time(self.pointer))) {
+        // osu-rs practice tool: a click on the replay timeline marks seeks there (snapped to a
+        // tick), unless the replay settings drawer (or its cog) takes the click: where the
+        // drawer opens over the bar's right end, the drawer wins.
+        if down && which == Button::MouseLeft && self.screen == PlayPhase::Play && self.replay.is_some() && !self.drawer_takes_click(self.pointer) && let Some(to) = self.lazer_hud.as_ref().and_then(|h| h.timeline_seek_time(self.pointer)).or_else(|| self.pf.stable_tools.as_ref().and_then(|t| t.timeline_seek_time(self.pointer))) {
             self.seek_to(to);
         }
         if down && which == Button::MouseLeft && self.screen != PlayPhase::Play && !self.resume_wait && !lazer_up {

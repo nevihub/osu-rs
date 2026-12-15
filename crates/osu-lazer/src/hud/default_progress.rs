@@ -213,11 +213,18 @@ impl DefaultSongProgress {
     }
 
     /// osu-rs practice tool: puts the watched replay's timeline marks on this bar (the host calls
-    /// it once, with the marks it analysed at the replay's load; nothing in a live play). The
-    /// graph fills the strip under the square graph, the ticks sit on the strip itself.
+    /// it with the marks it analysed at the replay's load, and again when the setting toggles;
+    /// nothing in a live play). The graph fills the strip under the square graph, the ticks sit
+    /// on the strip itself. A second call replaces the marks already there.
     pub(crate) fn set_timeline(&mut self, tree: &mut Tree, data: &ReplayTimelineData) {
-        if self.timeline.is_none() {
-            self.timeline = ReplayTimeline::add(tree, self.bar, data, self.first_hit_time, self.last_hit_time, BOTTOM_BAR_HEIGHT, Some(GRAPH_HEIGHT + BOTTOM_BAR_HEIGHT));
+        self.clear_timeline(tree);
+        self.timeline = ReplayTimeline::add(tree, self.bar, data, self.first_hit_time, self.last_hit_time, BOTTOM_BAR_HEIGHT, Some(GRAPH_HEIGHT + BOTTOM_BAR_HEIGHT));
+    }
+
+    /// osu-rs practice tool: takes the timeline marks off this bar (the setting turned off).
+    pub(crate) fn clear_timeline(&mut self, tree: &mut Tree) {
+        if let Some(t) = self.timeline.take() {
+            tree.remove(t.root());
         }
     }
 

@@ -701,11 +701,22 @@ impl Hud {
 
     /// osu-rs practice tool: puts the watched replay's timeline marks on the song progress bar
     /// (Argon and default skins; the legacy pie has no bar, so nothing there). The host calls it
-    /// once per HUD, with the marks it analysed when it loaded the replay; a live play gets none.
+    /// with the marks it analysed when it loaded the replay, and again when the setting
+    /// toggles; a live play gets none.
     pub fn set_replay_timeline(&mut self, tree: &mut Tree, data: &crate::replay_timeline::ReplayTimelineData) {
         match &mut self.parts {
             Parts::Argon(a) => a.song_progress.set_timeline(tree, data),
             Parts::Triangles(t) => t.song_progress.set_timeline(tree, data),
+            Parts::Legacy(_) => {}
+        }
+    }
+
+    /// osu-rs practice tool: takes the timeline marks off the song progress bar (the setting
+    /// turned off while this HUD is on screen).
+    pub fn clear_replay_timeline(&mut self, tree: &mut Tree) {
+        match &mut self.parts {
+            Parts::Argon(a) => a.song_progress.clear_timeline(tree),
+            Parts::Triangles(t) => t.song_progress.clear_timeline(tree),
             Parts::Legacy(_) => {}
         }
     }

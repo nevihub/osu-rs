@@ -1961,3 +1961,80 @@ fn autoplay_keeps_its_analysis_and_the_mistake_keys_seek_nowhere() {
     assert!((app.map_time() - at).abs() < 20.0, "no mistake, no seek: still at {at}, now {}", app.map_time());
     assert!(app.args.auto && app.replay.is_some() && app.screen == PlayPhase::Play, "still the autoplay, unharmed");
 }
+
+/// A click the replay settings drawer takes must not also seek the timeline: over the bar's
+/// right end, where the opened drawer covers it, the click opens/uses the drawer only; the
+/// same click clear of the drawer seeks as before.
+#[test]
+fn a_click_the_replay_drawer_takes_does_not_seek_the_timeline() {
+    use osu_lazer::replay_overlay::ReplayMessage;
+    use osu_lazer::replay_timeline::{ReplayTimelineData, TimelineKind};
+    const MAP: &[u8] = b"osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n100,100,1000,1,0\n100,200,2000,2,0,L|380:200,1,280\n480,100,4000,1,0\n480,100,4500,1,0\n480,100,5000,1,0\n480,100,6000,1,0\n480,100,7000,1,0\n";
+    let (mut app, _dev) = test_app_with_map(MAP);
+    app.replay = Some(Replay::from_frames(&app.pf.map, &[]));
+    app.screen = PlayPhase::Play;
+    let assets = crate::skin::asset_dir().expect("lazer assets");
+    let (first, last) = (app.pf.first_hit_ms(), app.pf.end_ms());
+    let mid = (first + last) / 2.0;
+    let mut hud = crate::lazer_hud::LazerHud::from_parts(crate::lazer_hud::Parts::read(&assets).unwrap());
+    hud.begin_play(osu_lazer::hud::HudSkin::Argon);
+    hud.set_replay_timeline(Some(ReplayTimelineData {
+        events: vec![(first, TimelineKind::Miss), (mid, TimelineKind::Ok), (last, TimelineKind::Miss)],
+        graph: vec![(first, 0.2), (mid, 0.8), (last, 0.2)],
+    }));
+    let view = crate::lazer_hud::PlayView {
+        pf: &app.pf,
+        t: 0.0,
+        input: &app.input,
+        keys: &app.key_overlay,
+        window: [1280.0, 720.0],
+        mods: &app.mods,
+        rate: 1.0,
+        auto: false,
+        hold: osu_lazer::hud::hold::HoldFrame::default(),
+    };
+    hud.update(app.judge.as_mut(), &view);
+    hud.update(app.judge.as_mut(), &view);
+    app.lazer_hud = Some(hud);
+
+    // The drawer, opened the way a player opens it: hover the cog at the right edge, wait
+    // out the 500 ms slide (as in `lazer_replay`'s own click test).
+    let msg = ReplayMessage { username: "tester".into(), title: "Fixture".into(), date: "now".into() };
+    let mut menus = crate::lazer_replay::ReplayMenus::new(osu_render::FontStore::new(100.0), &assets, [1280.0, 720.0], &msg, true);
+    menus.frame(Some(60.0));
+    menus.mouse_move(1270.0, 80.0);
+    menus.frame(Some(60.0));
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    menus.frame(Some(60.0));
+    app.replay_menus = Some(menus);
+
+    // Every point where the bar seeks, split by whether the drawer takes it.
+    let seek_at = |app: &App, p: [f32; 2]| app.lazer_hud.as_ref().and_then(|h| h.timeline_seek_time(p));
+    let (mut contested, mut clear) = (None::<([f32; 2], f64)>, None::<([f32; 2], f64)>);
+    for y in (0..720).step_by(3) {
+        for x in (0..1280).step_by(3) {
+            let p = [x as f32, y as f32];
+            let Some(to) = seek_at(&app, p) else { continue };
+            if app.drawer_takes_click(p) {
+                if contested.is_none_or(|(_, t)| to > t) {
+                    contested = Some((p, to));
+                }
+            } else if clear.is_none_or(|(_, t)| (to - mid).abs() < (t - mid).abs()) {
+                clear = Some((p, to));
+            }
+        }
+    }
+    let (contested_p, contested_to) = contested.expect("the opened drawer covers part of the timeline bar");
+    let (clear_p, clear_to) = clear.expect("the bar seeks clear of the drawer too");
+    assert!(contested_to > last - 1500.0, "the contested point is the bar's right end (seek {contested_to})");
+
+    app.seek_to(0.0);
+    let before = app.map_time();
+    app.pointer = contested_p;
+    app.handle_winit_mouse_input(MouseButton::Left, true, false);
+    assert!((app.map_time() - before).abs() < 50.0, "the drawer's click does not seek (at {}, seek would be {contested_to})", app.map_time());
+
+    app.pointer = clear_p;
+    app.handle_winit_mouse_input(MouseButton::Left, true, false);
+    assert!((app.map_time() - clear_to).abs() < 50.0, "a click clear of the drawer seeks there (at {}, want {clear_to})", app.map_time());
+}

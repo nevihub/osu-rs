@@ -271,10 +271,12 @@ impl ScreenFlow {
         Ok(Build::Loader(self.ticket(launch)))
     }
 
-    /// The saved replay of a score on the results screen is watched, through the loader.
+    /// A replay is watched, through the loader: the saved replay of a score on the results
+    /// screen, or a `.osr` file the folder watcher found while a menu is up (the same ticket,
+    /// so the loader shows either way).
     // lazer: OsuGame.PresentScore (ScorePresentType.Gameplay) -> ReplayPlayerLoader
     pub fn watch_replay(&mut self, launch: Launch) -> Result<Build, Refused> {
-        if !matches!(self.state, State::Results(_)) {
+        if !self.list_live() {
             return Err(self.refuse("watch_replay"));
         }
         Ok(Build::Loader(self.ticket(launch)))

@@ -317,6 +317,8 @@ pub const FLAGS: &[FlagSpec] = &[
     flag_spec("slider_dev", false, true),
     // osu-rs practice tool: the watched replay's timeline marks on the song progress bar; shown only with `app_extras`
     flag_spec("replay_timeline_marks", true, true),
+    // osu-rs practice tool: the watched replay's hit-error readout beside the playfield; shown only with `app_extras`
+    flag_spec("replay_hit_error_readout", true, true),
     flag_spec("leaderboard", true, true),
     // HoldForMenuButton.HoldButton: Esc or the HUD button has to be held for the hold delay
     flag_spec("require_hold", false, true),

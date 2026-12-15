@@ -756,3 +756,76 @@ fn live_pp_seek_clears_stale_value_and_reuses_cache() {
     assert_eq!(hud.pp_worker_spawns(), 1, "seek must reuse the existing pp worker");
     assert_eq!(hud.performance_points(), None, "seek must clear stale pp when judge has no post-seek judgements");
 }
+
+/// The timeline marks setting applies to the HUD on screen at once: handing the marks over
+/// after the HUD is built puts them on its bar, handing `None` (the setting off) takes them
+/// off again, and handing them back restores them — no HUD rebuild in between.
+#[test]
+fn timeline_marks_apply_and_clear_on_the_built_hud() {
+    use osu_lazer::replay_timeline::{ReplayTimelineData, TimelineKind};
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let window = [1280.0, 720.0];
+    let pf = Playfield::new((*map).clone());
+    let mut play = PlayMode::new(Arc::clone(&map));
+    let keys = KeyOverlay::new();
+    let mods = Mods::none();
+    let mut hud = LazerHud::load(&assets()).expect("lazer's HUD fonts and textures");
+    hud.begin_play(HudSkin::Argon);
+    let frame = |hud: &mut LazerHud, play: &mut PlayMode, t: f64| {
+        let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..InputFrame::default() };
+        play.frame(t, &input);
+        hud.update(play, &PlayView { pf: &pf, t, input: &input, keys: &keys, window, mods: &mods, rate: 1.0, auto: false, hold: Default::default() });
+    };
+    fn timeline_nodes(tree: &osu_ui::Tree, id: osu_ui::NodeId, out: &mut Vec<osu_ui::NodeId>) {
+        let node = tree.node(id);
+        if node.type_name == Some("ReplayTimeline") {
+            out.push(id);
+        }
+        for c in node.children.clone() {
+            timeline_nodes(tree, c, out);
+        }
+    }
+    let marks = |hud: &LazerHud| {
+        let mut out = Vec::new();
+        timeline_nodes(hud.tree(), hud.tree().root(), &mut out);
+        out
+    };
+    let (first, last) = (pf.first_hit_ms(), pf.end_ms());
+    let mid = (first + last) / 2.0;
+    let data = ReplayTimelineData {
+        events: vec![(first, TimelineKind::Miss), (mid, TimelineKind::Ok), (last, TimelineKind::Miss)],
+        graph: vec![(first, 0.2), (mid, 0.8), (last, 0.2)],
+    };
+    for i in 0..3 {
+        frame(&mut hud, &mut play, first - 500.0 + i as f64 * 50.0);
+    }
+    assert!(hud.is_built());
+    assert!(marks(&hud).is_empty(), "no marks before the handover");
+
+    hud.set_replay_timeline(Some(data.clone()));
+    assert_eq!(hud.replay_timeline_applied_on(), Some(true));
+    for i in 0..2 {
+        frame(&mut hud, &mut play, first - 400.0 + i as f64 * 50.0);
+    }
+    let on = marks(&hud);
+    assert_eq!(on.len(), 1, "the marks land on the built HUD's bar at once");
+    let r = hud.tree().screen_space_draw_quad(on[0]).aabb_float();
+    assert!(r.w > 1.0 && r.h > 1.0, "the marks span the bar: {r:?}");
+    assert!(hud.timeline_seek_time([r.x + r.w / 2.0, r.y + r.h / 2.0]).is_some(), "a click on the marks seeks");
+
+    hud.set_replay_timeline(None);
+    assert_eq!(hud.replay_timeline_applied_on(), Some(false), "the off handover is the one the app makes when the setting turns off");
+    for i in 0..2 {
+        frame(&mut hud, &mut play, first - 300.0 + i as f64 * 50.0);
+    }
+    assert!(marks(&hud).is_empty(), "turning the setting off takes the marks off the built HUD");
+
+    hud.set_replay_timeline(Some(data));
+    for i in 0..2 {
+        frame(&mut hud, &mut play, first - 200.0 + i as f64 * 50.0);
+    }
+    assert_eq!(marks(&hud).len(), 1, "turning it back on puts them back without a rebuild");
+    hud.end_play();
+    assert_eq!(hud.replay_timeline_applied_on(), None, "the next play starts unhanded");
+}

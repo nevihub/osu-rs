@@ -825,6 +825,10 @@ pub struct LazerHud {
     /// Whether this play's timeline marks were already handed over (once, when the holder's
     /// analysis landed; never rebuilt per frame).
     timeline_set: bool,
+    /// The setting the last handover followed (`Some(data)` handed over is the setting on:
+    /// `replay_timeline_data` is `None` exactly when it is off), so the host hands over again
+    /// the frame the setting toggles, not at the next HUD build.
+    timeline_applied_on: Option<bool>,
     /// Reused each frame.
     judgements: Vec<HudJudgement>,
     /// Glyph UI images to upload into the renderer's atlas before the first frame of play.
@@ -851,7 +855,7 @@ impl LazerHud {
         let size = [1920.0, 1080.0];
         tree.set_size(root, v2(size[0], size[1]));
         let content = scaling_content(&mut tree, root);
-        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, timeline: None, timeline_set: false, judgements: Vec::with_capacity(64), prewarm_images, hud_playing: false, hud_holding: false }
+        LazerHud { tree, clock, stores, textures, emitter: Emitter::new(), content, size, skin: HudSkin::Argon, legacy: None, built: None, map_bytes: None, pp: None, pp_sync: false, pp_spawns: 0, last_pp_input: None, extras: ModExtras::default(), recording: None, timeline: None, timeline_set: false, timeline_applied_on: None, judgements: Vec::with_capacity(64), prewarm_images, hud_playing: false, hud_holding: false }
     }
 
     /// Glyph UI images that should be uploaded to the atlas before the first frame of play.
@@ -927,13 +931,27 @@ impl LazerHud {
     /// the holder's one analysis lands; `None` in a live play, with the setting off, or when it
     /// cannot be analysed).
     pub fn set_replay_timeline(&mut self, data: Option<osu_lazer::replay_timeline::ReplayTimelineData>) {
+        self.timeline_applied_on = Some(data.is_some());
         self.timeline = data;
         self.timeline_set = true;
+        // A HUD already on screen takes the marks (or loses them) now, not at its next build.
+        let data = self.timeline.clone();
+        if let Some(b) = self.built.as_mut() {
+            match &data {
+                Some(d) => b.hud.set_replay_timeline(&mut self.tree, d),
+                None => b.hud.clear_replay_timeline(&mut self.tree),
+            }
+        }
     }
 
     /// Whether this play's timeline marks were already handed over (see `timeline_set`).
     pub fn replay_timeline_set(&self) -> bool {
         self.timeline_set
+    }
+
+    /// The setting the last timeline handover followed (see `timeline_applied_on`).
+    pub fn replay_timeline_applied_on(&self) -> Option<bool> {
+        self.timeline_applied_on
     }
 
     /// The seek time for a click at `p` (window pixels) on the replay timeline marks, if drawn.
@@ -989,6 +1007,7 @@ impl LazerHud {
         self.recording = None;
         self.timeline = None;
         self.timeline_set = false;
+        self.timeline_applied_on = None;
         self.pp = None;
         self.last_pp_input = None;
         self.end_hud();

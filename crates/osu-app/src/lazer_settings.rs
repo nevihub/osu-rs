@@ -281,6 +281,7 @@ pub fn apply_change_with_devices(
             "replay_hide_cursor" => s.replay_hide_cursor = *v,
             "slider_dev" => s.slider_dev = *v,
             "replay_timeline_marks" => s.replay_timeline_marks = *v,
+            "replay_hit_error_readout" => s.replay_hit_error_readout = *v,
             "snaking_in" => s.snaking_in = *v,
             "snaking_out" => s.snaking_out = *v,
             "hit_animations" => s.hit_animations = *v,
@@ -479,6 +480,7 @@ pub fn load_model_with_devices(
     m.flag("replay_overlay").set_silent(s.replay_overlay);
     m.flag("slider_dev").set_silent(s.slider_dev);
     m.flag("replay_timeline_marks").set_silent(s.replay_timeline_marks);
+    m.flag("replay_hit_error_readout").set_silent(s.replay_hit_error_readout);
     m.flag("snaking_in").set_silent(s.snaking_in);
     m.flag("snaking_out").set_silent(s.snaking_out);
     m.flag("hit_animations").set_silent(s.hit_animations);
@@ -1511,6 +1513,25 @@ mod tests {
         let back = Settings::from_json(&s.to_json(), &Settings::default());
         assert_eq!((back.snaking_in, back.snaking_out, back.hit_animations, back.cursor_trail, back.first_object_vis), (false, false, false, false, false));
         assert!((back.combo_norm - 0.65).abs() < 1e-6);
+    }
+
+    /// The replay hit-error readout row (osu-rs extra): on by default, enabled, writes its
+    /// setting, survives the settings file, and a saved off shows in a fresh model.
+    #[test]
+    fn replay_hit_error_readout_row_writes_its_setting() {
+        let mut s = Settings::default();
+        assert!(s.replay_hit_error_readout, "on by default");
+        let (m, skins, frames) = model_for(&s);
+        let row = m.flag("replay_hit_error_readout");
+        assert!(!row.disabled.get(), "osu-rs has the readout");
+        assert!(row.get() && row.is_default(), "the model opens on");
+        row.set(false);
+        assert_eq!(m.take_changes(), vec![SettingChange::Flag("replay_hit_error_readout", false)]);
+        assert!(apply_change(&mut s, &SettingChange::Flag("replay_hit_error_readout", false), &skins, &frames));
+        assert!(!s.replay_hit_error_readout);
+        assert!(!Settings::from_json(&s.to_json(), &Settings::default()).replay_hit_error_readout, "saved off");
+        let (m2, ..) = model_for(&s);
+        assert!(!m2.flag("replay_hit_error_readout").get(), "a saved off shows off");
     }
 
     /// The overlay opens on the settings in force.
