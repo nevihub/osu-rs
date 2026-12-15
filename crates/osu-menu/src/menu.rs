@@ -139,6 +139,8 @@ pub struct Menu {
     pub(crate) geo: Geo,
     pub(crate) mouse: Option<[f32; 2]>,
     pub(crate) caret_t: f32,
+    /// Seconds of [`Menu::update`] since the menu opened, for the skin's animated `menu-back` button.
+    pub(crate) back_t: f32,
     /// The IME composition being composed into the search box (shown after `query`, with its selection underlined).
     pub(crate) ime_composition: String,
     /// The IME selection inside `ime_composition`, in characters.
@@ -277,6 +279,7 @@ impl Menu {
             geo: Geo::new(1280, 720),
             mouse: None,
             caret_t: 0.0,
+            back_t: 0.0,
             ime_composition: String::new(),
             ime_selection: (0, 0),
             ime_pending_empty: false,
@@ -1366,6 +1369,7 @@ impl Menu {
     pub fn update(&mut self, dt: f32) -> Vec<Action> {
         let dt = dt.clamp(0.0, 0.25);
         self.caret_t += dt;
+        self.back_t += dt;
         self.wipe.advance(dt);
         self.images.begin_frame(dt);
         let to = if self.overlay { 1.0 } else { 0.0 };

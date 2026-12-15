@@ -7,7 +7,7 @@
 
 use osu_menu::Img;
 use osu_render::{Align, BmFont, BmFontData, Color, Renderer, Scene};
-use osu_skin::{SkinStack, Texture};
+use osu_skin::{Colour, SkinStack, Texture};
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -67,10 +67,17 @@ const BACK_FRAMES_MAX: usize = 120;
 struct SkinArt {
     pics: HashMap<&'static str, Arc<Texture>>,
     user: std::collections::HashSet<&'static str>,
+    /// Menu pictures the skin hides with a 1x1 picture (stable hides the element then; the menu must not fall
+    /// back to its default art for these).
+    hidden: std::collections::HashSet<&'static str>,
     glyphs: HashMap<char, Arc<Texture>>,
     /// The score font's `ScoreOverlap` from `skin.ini` (lazer: `LegacySpriteText.Spacing` is minus this).
     score_overlap: f32,
     back: Vec<Arc<Texture>>,
+    /// `SongSelectActiveText` / `SongSelectInactiveText` from `skin.ini` `[Colours]` (stable only; lazer never
+    /// reads them), for the song-select panel text.
+    song_active: Option<Colour>,
+    song_inactive: Option<Colour>,
 }
 
 /// Skin pictures only the song menu draws (it takes them through `osu_menu::set_skin_picture`).
@@ -92,6 +99,33 @@ const MENU_PICTURES: &[&str] = &[
     "selection-mod-spunout",
     "selection-mod-autoplay",
     "selection-mod-scorev2",
+    // stable: the song-select pieces the menu already drew from its default skin (`draw.rs`), now in the user's
+    // skin when it has them: the list panels, the bottom-bar buttons (and their `-over` forms), the back button,
+    // the bottom bar itself, the group tabs and the mode icon. Matched to `.assets/stable-ref/2026-12-15/<skin>`.
+    "menu-button-background",
+    "selection-mode",
+    "selection-mode-over",
+    "selection-mods",
+    "selection-mods-over",
+    "selection-random",
+    "selection-random-over",
+    "selection-options",
+    "selection-options-over",
+    "menu-back",
+    "button-left",
+    "button-middle",
+    "button-right",
+    "songselect-bottom",
+    "selection-tab",
+    "mode-osu-small",
+    "ranking-XH-small",
+    "ranking-X-small",
+    "ranking-SH-small",
+    "ranking-S-small",
+    "ranking-A-small",
+    "ranking-B-small",
+    "ranking-C-small",
+    "ranking-D-small",
 ];
 
 /// At most this many results pictures one [`UiAssets::pump_results`] call uploads, so no frame carries the whole
@@ -142,7 +176,7 @@ fn skin_art_cached() -> Option<SkinArt> {
 
 /// Decodes the skin art from the files (the work [`skin_art`] caches; a play's results decode runs it on a thread).
 fn decode_skin_art() -> SkinArt {
-    let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), glyphs: HashMap::new(), score_overlap: 0.0, back: Vec::new() };
+    let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), hidden: Default::default(), glyphs: HashMap::new(), score_overlap: 0.0, back: Vec::new(), song_active: None, song_inactive: None };
     // `OSU_RS_UI_SKIN` (test hook, or `set_skin_choice_for_tests`): a skin folder or name for these pictures
     // instead of lazer's selected skin.
     let choice = SKIN_CHOICE_FOR_TESTS.lock().expect("skin choice lock").clone().or_else(|| std::env::var("OSU_RS_UI_SKIN").ok());
@@ -152,13 +186,17 @@ fn decode_skin_art() -> SkinArt {
         if art.pics.contains_key(name) {
             continue;
         }
-        if let Ok(Some(t)) = stack.texture(name)
-            && (!t.value.is_placeholder() || *name == "cursormiddle")
-        {
-            if t.layer == 0 {
-                art.user.insert(*name);
+        if let Ok(Some(t)) = stack.texture(name) {
+            if t.value.is_placeholder() && *name != "cursormiddle" {
+                if MENU_PICTURES.contains(name) {
+                    art.hidden.insert(*name);
+                }
+            } else {
+                if t.layer == 0 {
+                    art.user.insert(*name);
+                }
+                art.pics.insert(*name, t.value);
             }
-            art.pics.insert(*name, t.value);
         }
     }
     // lazer: LegacyGlyphStore: the score font's glyph is `<ScorePrefix>-<char>`.
@@ -170,6 +208,10 @@ fn decode_skin_art() -> SkinArt {
             art.glyphs.insert(c, g.value);
         }
     }
+    // stable: `SongSelectActiveText` / `SongSelectInactiveText` (`[Colours]`), through the chain like the score
+    // font above; the menu falls back to its default text colours when neither skin sets them.
+    art.song_active = stack.custom_colour("SongSelectActiveText").map(|l| l.value);
+    art.song_inactive = stack.custom_colour("SongSelectInactiveText").map(|l| l.value);
     // `menu-back-0`, `menu-back-1`, ... until one is missing.
     for i in 0..BACK_FRAMES_MAX {
         match stack.texture(&format!("menu-back-{i}")) {
@@ -264,8 +306,9 @@ pub(crate) fn font_data(name: &'static str) -> Option<&'static BmFontData> {
         .as_ref()
 }
 
-/// Gives the song menu the user's skin pictures (`star`, `star2`, `cursor`, `cursormiddle`, the mod icons); what the
-/// skin lacks stays the stable art. Once per skin choice; the pictures are registered with the renderer lazily.
+/// Gives the song menu the user's skin pictures (`star`, `star2`, `cursor`, `cursormiddle`, the mod icons, the
+/// stable song-select pieces and the `SongSelect*Text` colours); what the skin lacks stays the stable art. Once
+/// per skin choice; the pictures are registered with the renderer lazily.
 pub fn install_menu_pictures() {
     use std::sync::atomic::Ordering;
     static INSTALLED: Mutex<Option<u64>> = Mutex::new(None);
@@ -277,12 +320,22 @@ pub fn install_menu_pictures() {
     if installed.is_some() {
         osu_menu::clear_skin_pictures();
     }
-    let pics = skin_pictures();
+    let art = skin_art();
     for name in MENU_PICTURES {
-        if let Some(t) = pics.get(name) {
+        if let Some(t) = art.pics.get(name) {
             osu_menu::set_skin_picture(name, t.rgba.to_vec(), t.width, t.height, t.scale);
         }
     }
+    // Pictures the skin hides with a 1x1: give the menu a transparent 1x1 instead of its default art.
+    for name in &art.hidden {
+        osu_menu::set_skin_picture(name, vec![0, 0, 0, 0], 1, 1, 1.0);
+    }
+    // The animated back button's frames, as `menu-back-0`, `menu-back-1`, ... (the menu loops them; a skin with
+    // only the plain `menu-back` above draws that instead).
+    for (i, t) in art.back.iter().enumerate() {
+        osu_menu::set_skin_picture(&format!("menu-back-{i}"), t.rgba.to_vec(), t.width, t.height, t.scale);
+    }
+    osu_menu::set_song_select_colours(art.song_active.map(|c| c.to_f32()), art.song_inactive.map(|c| c.to_f32()));
     *installed = Some(current);
 }
 

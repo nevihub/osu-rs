@@ -9,7 +9,7 @@
 //! from both, then this crate's own repository root. Fonts are in `fonts/`, pictures in `stable-skin/`. Nothing here is
 //! in git. When a file is missing the menu draws with the bundled font and plain shapes, and says so once on stderr.
 
-use osu_render::{FontId, LazyImage};
+use osu_render::{Color, FontId, LazyImage};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -169,12 +169,36 @@ impl PicCache {
     }
 }
 
+/// The skin's `SongSelectActiveText` / `SongSelectInactiveText` colours (`skin.ini` `[Colours]`, set by the app
+/// through [`set_song_select_colours`]); `None` on either side means the skin does not set it.
+fn song_colours() -> &'static Mutex<(Option<Color>, Option<Color>)> {
+    static C: OnceLock<Mutex<(Option<Color>, Option<Color>)>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new((None, None)))
+}
+
+/// Gives the menu the skin's song-select text colours (`None` keeps that side's default).
+pub fn set_song_select_colours(active: Option<Color>, inactive: Option<Color>) {
+    if let Ok(mut c) = song_colours().lock() {
+        *c = (active, inactive);
+    }
+}
+
+/// The resolved song-select text colours: the skin's, or the defaults stable's default skin shows (measured on
+/// `.assets/stable-ref/2026-12-15/default/1-song-select.png`: black text on the selected panel, white elsewhere).
+pub fn song_select_colours() -> (Color, Color) {
+    let (active, inactive) = song_colours().lock().map(|c| *c).unwrap_or((None, None));
+    (active.unwrap_or([0.0, 0.0, 0.0, 1.0]), inactive.unwrap_or([1.0, 1.0, 1.0, 1.0]))
+}
+
 /// Drops every skin picture given with [`set_override`] (and the default art looked up so far, which reloads on next
 /// use), so another skin's pictures can be given without the last skin's left behind where the new one has none.
 pub fn clear_overrides() {
     if let Ok(mut g) = pics().lock() {
         g.map.clear();
         GENERATION.fetch_add(1, Ordering::Release);
+    }
+    if let Ok(mut c) = song_colours().lock() {
+        *c = (None, None);
     }
 }
 

@@ -241,6 +241,7 @@ impl Menu {
         let backdrop = self.draw_backdrop;
         let empty = self.groups.is_empty();
         let (dropdown, bm_menu, draw_cursor) = (self.dropdown, self.bm_menu, self.draw_cursor);
+        let back_t = self.back_t;
 
         // The rows of the local ranking count only for the difficulty they were made for.
         let scores: &[crate::scores::ScoreRow] = self.scores.as_ref().filter(|(d, _)| Some(*d) == sel_d).map_or(&[], |(_, r)| r.as_slice());
@@ -275,7 +276,7 @@ impl Menu {
         self.search_caret_rect = Some(caret_rect);
         draw_top(&mut p, &g, info.as_ref(), &opts, sort, reverse, group, mouse);
         draw_ranking(&mut p, &g, scores);
-        draw_bottom(&mut p, &g, &opts, mouse, focus);
+        draw_bottom(&mut p, &g, &opts, mouse, focus, back_t);
         draw_dropdowns(&mut p, &g, dropdown, sort, group, mouse);
         if let Some(items) = items {
             draw_bm_menu(&mut p, &g, mouse, info.as_ref(), &items, self.picker.as_ref());
@@ -313,7 +314,9 @@ fn draw_header(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>, h: &HeaderDraw) {
     }
     let tx = x + 29.0 * s;
     let line = format!("{} ({} map{})", rd.title, h.maps, if h.maps == 1 { "" } else { "s" });
-    p.st(tx, rd.y + 72.5 * s, 33, WHITE, Align::Left, Weight::Light, &line, g.w - tx - 30.0 * s);
+    // stable: a group header is not the selected row, so its text takes `SongSelectInactiveText` (white when unset).
+    let (_, inactive_text) = look::song_select_colours();
+    p.st(tx, rd.y + 72.5 * s, 33, inactive_text, Align::Left, Weight::Light, &line, g.w - tx - 30.0 * s);
 }
 
 fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>) {
@@ -350,12 +353,16 @@ fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>) {
         }
     }
     let max_w = (g.w - tx - 30.0 * s).max(10.0);
+    // stable: the selected row's text is `SongSelectActiveText`, a closed set's is `SongSelectInactiveText` at
+    // full strength, and an unselected difficulty's title and artist are the inactive colour at 30% (measured on
+    // `.assets/stable-ref/2026-12-15/<skin>/1-song-select.png`: core pixels are exactly the `skin.ini` colours).
+    let (active_text, inactive_text) = look::song_select_colours();
     let (title_col, sub_col) = if set {
-        (WHITE, WHITE)
+        (inactive_text, inactive_text)
     } else if rd.selected {
-        (BLACK, BLACK)
+        (active_text, active_text)
     } else {
-        ([1.0, 1.0, 1.0, 0.30], [1.0, 1.0, 1.0, 0.30])
+        (alpha(inactive_text, 0.30), alpha(inactive_text, 0.30))
     };
     p.st(tx, y + 33.0 * s, 22, title_col, Align::Left, Weight::Light, rd.title, max_w);
     let mut sub = std::mem::take(&mut p.tmp);
@@ -369,9 +376,9 @@ fn draw_row(p: &mut Painter, g: &Geo, rd: &RowDraw<'_>) {
     if set && rd.diff.is_empty() {
         return;
     }
-    let name_col = if rd.selected { BLACK } else { WHITE };
+    let name_col = if rd.selected { active_text } else { inactive_text };
     p.st(tx, y + 87.0 * s, 16, name_col, Align::Left, Weight::Bold, rd.diff, max_w);
-    draw_stars(p, g, tx + 12.0 * s, y + 99.0 * s, rd.stars.unwrap_or(0.0), if rd.selected { BLACK } else { WHITE });
+    draw_stars(p, g, tx + 12.0 * s, y + 99.0 * s, rd.stars.unwrap_or(0.0), if rd.selected { active_text } else { inactive_text });
 }
 
 /// Ten star slots: whole stars full size, the next one by its fraction, the rest small and faint.
@@ -699,7 +706,36 @@ fn draw_ranking(p: &mut Painter, g: &Geo, scores: &[crate::scores::ScoreRow]) {
     // shortcut: a click on a row does nothing yet (stable opens the replay; replays are not built); wire it when they are.
 }
 
-fn draw_bottom(p: &mut Painter, g: &Geo, opts: &crate::options::PlayOptions, mouse: Option<[f32; 2]>, focus: Override) {
+/// The skin's back button at the window's bottom left, at the picture's own size (`t` seconds of menu time).
+/// Frames (`menu-back-0`, ...) loop at 59 fps (the rate the results screen's same button uses) and draw at 90%
+/// unless hovered; a single picture draws at full strength. `false` when the skin has neither (the default skin).
+// stable: matched to `.assets/stable-ref/2026-12-15/<skin>/1-song-select.png` bottom-left corners.
+fn draw_menu_back(p: &mut Painter, g: &Geo, mouse: Option<[f32; 2]>, t: f32) -> bool {
+    let mut frames: Vec<look::Pic> = Vec::new();
+    let mut i = 0;
+    while let Some(pic) = p.lookup(&format!("menu-back-{i}")) {
+        frames.push(pic);
+        i += 1;
+    }
+    let (pic, animated) = if frames.is_empty() {
+        match p.lookup("menu-back") {
+            Some(pic) => (pic, false),
+            None => return false,
+        }
+    } else {
+        let n = frames.len();
+        let at = ((t * 59.0).floor() as i64).rem_euclid(n as i64) as usize;
+        (frames[at], n > 1)
+    };
+    let size = [pic.size[0] * g.k, pic.size[1] * g.k];
+    let y = g.h - size[1];
+    let hot = mouse.is_some_and(|[mx, my]| mx >= 0.0 && mx < size[0] && my >= y && my < g.h);
+    let a = if hot || !animated { 1.0 } else { 0.9 };
+    p.scene.lazy_image(pic.img, [size[0] / 2.0, y + size[1] / 2.0], size, [1.0, 1.0, 1.0, a]);
+    true
+}
+
+fn draw_bottom(p: &mut Painter, g: &Geo, opts: &crate::options::PlayOptions, mouse: Option<[f32; 2]>, focus: Override, back_t: f32) {
     let s = g.s;
     // The black bar with its blue line: one picture stretched over the width.
     let bar_h = 101.0 * g.k;
@@ -723,16 +759,19 @@ fn draw_bottom(p: &mut Painter, g: &Geo, opts: &crate::options::PlayOptions, mou
     // The mode icon: osu!standard only.
     let m = g.mode_btn();
     p.pic_centered("mode-osu-small", m.x + m.w / 2.0 + 2.0 * s, m.y + 48.0 * s, 1.0, WHITE);
-    // Back: stable's pink slanted button.
+    // Back: the skin's `menu-back` picture (animated `menu-back-0..N` when it has frames) flush bottom-left, as
+    // stable draws it on the 2026-12-15 captures; without one, stable's pink slanted button below.
     let b = g.back_btn();
-    let col = if hov(b) { rgb8(255, 96, 178) } else { rgb8(238, 51, 153) };
-    // The picture's opaque part is 313 x 88 of 320 x 116: scale so that part fills the button.
-    if !p.pic_rect("back-button-layer", b.x, b.y, b.w * 320.0 / 313.0, b.h * 116.0 / 88.0, col) {
-        p.rect(b.x, b.y, b.w - 12.0 * s, b.h, col);
+    if !draw_menu_back(p, g, mouse, back_t) {
+        let col = if hov(b) { rgb8(255, 96, 178) } else { rgb8(238, 51, 153) };
+        // The picture's opaque part is 313 x 88 of 320 x 116: scale so that part fills the button.
+        if !p.pic_rect("back-button-layer", b.x, b.y, b.w * 320.0 / 313.0, b.h * 116.0 / 88.0, col) {
+            p.rect(b.x, b.y, b.w - 12.0 * s, b.h, col);
+        }
+        p.scene.disc([b.x + 20.0 * s, b.y + b.h / 2.0], 15.0 * s, WHITE, WHITE, Blend::Alpha);
+        p.scene.chevron([b.x + 19.0 * s, b.y + b.h / 2.0], std::f32::consts::PI, 13.0 * s, 3.0 * s, col, Blend::Alpha);
+        p.st(b.x + 53.0 * s, b.y + 44.0 * s, 21, WHITE, Align::Left, Weight::Light, "back", 70.0 * s);
     }
-    p.scene.disc([b.x + 20.0 * s, b.y + b.h / 2.0], 15.0 * s, WHITE, WHITE, Blend::Alpha);
-    p.scene.chevron([b.x + 19.0 * s, b.y + b.h / 2.0], std::f32::consts::PI, 13.0 * s, 3.0 * s, col, Blend::Alpha);
-    p.st(b.x + 53.0 * s, b.y + 44.0 * s, 21, WHITE, Align::Left, Weight::Light, "back", 70.0 * s);
     // Where stable shows the player ("Guest / Click to sign in!") this client shows the practice options in force.
     let mut parts = vec![format!("{:.2}x", opts.speed)];
     for (on, label) in [(opts.easy, "EZ"), (opts.hard_rock, "HR"), (opts.hidden, "HD"), (opts.auto, "Auto")] {
@@ -886,9 +925,21 @@ fn score_multiplier(o: &crate::options::PlayOptions) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn bar(p: &mut Painter, _g: &Geo, r: &Rect, label: &str, col: Color, hover: bool, t: f32, baseline: f32) {
+fn bar(p: &mut Painter, g: &Geo, r: &Rect, label: &str, col: Color, hover: bool, t: f32, baseline: f32) {
     let c = if hover { mix(col, WHITE, 0.15) } else { col };
-    p.rect(r.x, r.y, r.w, r.h, alpha(c, t));
+    let c = alpha(c, t);
+    // stable: the skin's three-piece `button-left` / `button-middle` / `button-right`, tinted with the bar's
+    // colour, drawn 90 units tall over the 78-unit bar (the same pieces and numbers as the Options window in
+    // `draw_bm_menu`; measured on `.assets/stable-ref/2026-12-15/<skin>/2-mods.png`, e.g. Aristia's tinted
+    // outline at y716 and y805 around the y722 bar). A skin without the pieces keeps the plain bar.
+    let s = g.s;
+    let (y, h, cap, inset) = (r.y - 5.5 * s, 90.0 * s, 20.0 * s, 13.0 * s);
+    if p.pic_rect("button-middle", r.x + inset, y, r.w - 2.0 * inset, h, c) {
+        p.pic_rect("button-left", r.x + inset - cap, y, cap, h, c);
+        p.pic_rect("button-right", r.x + r.w - inset, y, cap, h, c);
+    } else {
+        p.rect(r.x, r.y, r.w, r.h, c);
+    }
     p.st(r.x + r.w / 2.0, baseline, 43, alpha(WHITE, t), Align::Center, Weight::Light, label, r.w);
 }
 
