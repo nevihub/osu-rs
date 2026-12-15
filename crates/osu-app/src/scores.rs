@@ -167,11 +167,7 @@ pub fn mod_specs_of(mods: &osu_core::Mods, only_fade_approach_circles: bool) -> 
     v
 }
 
-/// The settings `specs` hold for the mod `acronym`, as (name, value) pairs; `None` when no entry names that mod.
-pub fn spec_settings<'a>(specs: &'a [String], acronym: &str) -> Option<Vec<(&'a str, &'a str)>> {
-    let spec = specs.iter().find(|s| s.split(':').next() == Some(acronym))?;
-    Some(spec.split_once(':').map_or("", |(_, rest)| rest).split(';').filter_map(|a| a.split_once('=')).collect())
-}
+pub use osu_practice::api_mods::spec_settings;
 
 /// CRC-32 (the zip one) of `data`.
 fn crc32(data: &[u8]) -> u32 {

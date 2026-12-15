@@ -1885,7 +1885,6 @@ dependencies = [
 name = "osu-practice"
 version = "0.1.0"
 dependencies = [
- "osu-app",
  "osu-core",
  "osu-judge",
  "osu-library",

@@ -1085,7 +1085,7 @@ impl App {
         self.stats.d.compose_us(started.elapsed().as_micros() as u64);
         // The replay hit-error readout, beside the playfield (inside `paint` the deciding
         // checks are the setting and the holder's analysis).
-        if self.replay.is_some() && !self.args.auto && self.screen == PlayPhase::Play {
+        if self.replay.is_some() && self.screen == PlayPhase::Play {
             self.replay_stats.paint(&mut self.scene, [w as f32, h as f32], self.pointer, t);
         }
         if self.screen != PlayPhase::Play

@@ -1903,3 +1903,61 @@ fn replay_mistake_keys_seek_and_practice_this_starts_the_section_loop() {
     app.key(KeyCode::F9, true, false);
     assert!((app.map_time() - -500.0).abs() < 50.0, "no replay, no mistake seek");
 }
+
+/// Waits for `app`'s replay analysis thread (the one holder run) and returns its analysis.
+fn waited_analysis(app: &mut App) -> Arc<crate::replay_analysis::ReplayAnalysis> {
+    let deadline = Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        if let Some(a) = app.replay_stats.analysis() {
+            return a;
+        }
+        assert!(Instant::now() < deadline, "the analysis thread never delivered");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Rewatching the finished attempt gets its one analysis from the recorded frames and the
+/// map in the player: the unpressed circle at 10000 is its only mistake, so F9 lands a
+/// second before it. (The public-API half — the same events as the `.osr` path for the
+/// same frames — is `tests/it/replay_player_analysis.rs`.)
+#[test]
+fn watch_result_replays_the_attempt_with_its_analysis_and_mistake_keys() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.practice_entry.holding = false;
+    let input = InputFrame { cursor: [256.0, 192.0], mouse_seen: true, ..Default::default() };
+    for ms in (9000..=10500).step_by(10) {
+        app.judge.frame(ms as f64, &input);
+    }
+    assert_eq!(app.judge.snapshot().unwrap().miss, 1, "nothing was pressed");
+    app.screen = PlayPhase::Results;
+    app.watch_result();
+    assert!(app.watching_replay() && app.screen == PlayPhase::Play);
+    let a = waited_analysis(&mut app);
+    assert_eq!(app.replay_stats.analyses(), 1, "one rewatched attempt, one analysis");
+    assert_eq!(a.events().iter().map(|e| (e.time, e.kind)).collect::<Vec<_>>(), [(10000.0, crate::replay_analysis::EventKind::Miss)], "the missed circle is the analysis's only event");
+    app.seek_to(0.0);
+    app.key(KeyCode::F9, true, false);
+    assert!((app.map_time() - 9000.0).abs() < 50.0, "next mistake lands a second before 10000, at {}", app.map_time());
+}
+
+/// Autoplay keeps its perfect analysis: F9/F8/F6 reach the mistake tools, find no mistake
+/// in them, and seek nowhere (the play stays autoplay, no section starts).
+#[test]
+fn autoplay_keeps_its_analysis_and_the_mistake_keys_seek_nowhere() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.practice_entry.holding = false;
+    app.args.auto = true;
+    let map = Arc::clone(&app.pf.map);
+    app.replay = Some(crate::autoplay::replay(&map));
+    app.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(app.replay.as_ref().unwrap(), &app.pf.map, &app.mods, &app.args.extras, Arc::clone(&app.osu_bytes));
+    let a = waited_analysis(&mut app);
+    assert!(a.events().is_empty(), "the perfect play marks nothing: {:?}", a.events());
+    assert_eq!(app.replay_stats.analyses(), 1, "one autoplay, one analysis");
+    app.seek_to(8000.0);
+    let at = app.map_time();
+    app.key(KeyCode::F9, true, false);
+    app.key(KeyCode::F8, true, false);
+    app.key(crate::replay_stats::PRACTICE_THIS_KEY, true, false);
+    assert!((app.map_time() - at).abs() < 20.0, "no mistake, no seek: still at {at}, now {}", app.map_time());
+    assert!(app.args.auto && app.replay.is_some() && app.screen == PlayPhase::Play, "still the autoplay, unharmed");
+}

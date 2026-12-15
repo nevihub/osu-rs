@@ -8,13 +8,11 @@
 
 use crate::replay_analysis::ReplayAnalysis;
 use osu_render::{Align, Scene};
-use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Instant;
 use winit::keyboard::KeyCode;
 
-pub use osu_practice::replay_stats::{is_mistake, mistake_seek_target, practice_section_for, readout_text, SEEK_LEAD_MS};
+pub use osu_practice::replay_stats::{AnalysisHolder, AnalysisResult, is_mistake, mistake_seek_target, practice_section_for, readout_text, SEEK_LEAD_MS};
 
 /// Previous/next mistake and "practice this" keys. Free in a play (the replay keys are
 /// Space, Comma/Period, arrows, Shift; the practice keys I/O/P, T, U, M, brackets, F1, F7).
@@ -25,129 +23,60 @@ pub const PRACTICE_THIS_KEY: KeyCode = KeyCode::F6;
 /// How often the readout's numbers are rebuilt (the text itself is redrawn every frame).
 const READOUT_REFRESH_MS: u64 = 250;
 
-/// The worker's one finished analysis and graph (or the reason it failed).
-type AnalysisResult = Result<(Arc<ReplayAnalysis>, Vec<(f64, f64)>), String>;
-
-/// The shared holder for the current replay's analysis and difficulty graph (see the module
-/// doc). They arrive from the worker thread the first time [`analysis`](Self::analysis) is
-/// asked after it finishes; until then (and forever, when it failed) the holder is empty.
+/// The app's holder for the current replay: osu-practice's [`AnalysisHolder`] (the analysis,
+/// its graph and the worker thread; reached through `Deref`) plus the readout line as last
+/// built, and when (rebuilt at most every [`READOUT_REFRESH_MS`], never per frame).
 #[derive(Default)]
 pub struct ReplayStatsHolder {
-    analysis: Option<Arc<ReplayAnalysis>>,
-    graph: Vec<(f64, f64)>,
-    pending: Option<Receiver<AnalysisResult>>,
-    /// Analyses started for this replay (one per `spawn` that got its thread): the timeline
-    /// marks, the keys and the readout all share that one run.
-    analyses: u32,
-    /// The readout line as last built, and when (rebuilt at most every
-    /// [`READOUT_REFRESH_MS`], never per frame).
+    core: AnalysisHolder,
     text: String,
     text_at: Option<Instant>,
 }
-
+impl std::ops::Deref for ReplayStatsHolder {
+    type Target = AnalysisHolder;
+    fn deref(&self) -> &AnalysisHolder {
+        &self.core
+    }
+}
+impl std::ops::DerefMut for ReplayStatsHolder {
+    fn deref_mut(&mut self) -> &mut AnalysisHolder {
+        &mut self.core
+    }
+}
 impl ReplayStatsHolder {
     pub fn empty() -> Self {
         Self::default()
     }
-
     pub fn from_analysis(a: ReplayAnalysis) -> Self {
-        Self { analysis: Some(Arc::new(a)), ..Self::default() }
+        Self { core: AnalysisHolder::from_analysis(a), ..Self::default() }
     }
-
-    /// Starts the one analysis of the `.osr` at `path` on `osu_bytes` on its own thread (the
-    /// caller is preparing the play, off the frame path): the rejudge and the difficulty graph
-    /// at the replay's mods, together. Any other path, or a thread that cannot start, leaves
-    /// the holder empty (the failure is logged once, here).
-    pub fn spawn(path: Option<&std::path::Path>, osu_bytes: Arc<[u8]>) -> Self {
-        let Some(path) = path.filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osr"))) else {
+    /// Runs `work` (one analysis and its graph) on the holder's worker thread; failures go
+    /// to the app's log once.
+    pub fn start(work: impl FnOnce() -> AnalysisResult + Send + 'static) -> Self {
+        Self { core: AnalysisHolder::start(work, |m| crate::diag_warn!("{}", m)), ..Self::default() }
+    }
+    /// Starts the one analysis of the replay the player is playing (`replay` on `map`, at
+    /// `mods`/`extras`): the same frames and map the player uses, for a watched `.osr`, an
+    /// own play being rewatched from the results, or autoplay — rejudged by the same
+    /// [`ReplayAnalysis::analyze_frames`] a `.osr` takes (through `analyze_with`). A replay
+    /// without frames leaves the holder empty, with no thread started.
+    pub fn for_player(replay: &crate::offscreen::Replay, map: &Arc<osu_core::PlayableBeatmap>, mods: &osu_core::Mods, extras: &crate::mod_extras::ModExtras, osu_bytes: Arc<[u8]>) -> Self {
+        if replay.analysis_frames().is_empty() {
             return Self::empty();
-        };
-        let path: PathBuf = path.to_path_buf();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let started = std::thread::Builder::new().name("replay-analysis".into()).spawn(move || {
-            let result = (|| {
-                let osr = osu_practice::replay_setup::read(&path)?;
-                // a Fun mod in the file is dropped from the rejudge, as the app's replay setup reads it
-                let unavailable = |a: &str| osu_lazer::mod_select::model::ModDef::find(a).is_some_and(|d| d.is_unavailable());
-                let analysis = ReplayAnalysis::analyze_with(&osr, &osu_bytes, &unavailable)?;
-                // The difficulty graph at the replay's own mods (a failed graph leaves the ticks, as before).
-                let graph = crate::replays::setup_of(&osr)
-                    .ok()
-                    .and_then(|s| osu_practice::replay_analysis::difficulty_graph(&osu_bytes, &crate::lazer_hud::pp_mods(&s.mods, &s.extras, s.mods.rate)).inspect_err(|e| crate::diag_warn!("osu-app: replay timeline difficulty graph off: {e}")).ok())
-                    .unwrap_or_default();
-                Ok((Arc::new(analysis), graph))
-            })();
-            let _ = tx.send(result);
-        });
-        match started {
-            Ok(_) => Self { pending: Some(rx), analyses: 1, ..Self::default() },
-            Err(e) => {
-                crate::diag_warn!("replay analysis: cannot start its thread ({e}); mistake keys and the hit-error readout are off for this replay");
-                Self::empty()
-            }
         }
+        let frames = replay.analysis_frames().to_vec();
+        let map = Arc::clone(map);
+        let (conditions, source, graph_mods) = (extras.fail_conditions(), replay.source(), crate::lazer_hud::pp_mods(mods, extras, mods.rate));
+        Self::start(move || {
+            let analysis = ReplayAnalysis::analyze_frames(map, &frames, conditions, source)?;
+            let graph = osu_practice::replay_analysis::difficulty_graph(&osu_bytes, &graph_mods).inspect_err(|e| crate::diag_warn!("osu-app: replay timeline difficulty graph off: {e}")).unwrap_or_default();
+            Ok((Arc::new(analysis), graph))
+        })
     }
 
     /// Forgets the current replay (the play left it, by "practice this" or any other road).
     pub fn clear(&mut self) {
         *self = Self::default();
-    }
-
-    /// How many analyses were started for this replay (one per watched replay taken up).
-    pub fn analyses(&self) -> u32 {
-        self.analyses
-    }
-
-    /// The difficulty graph `(map time, 0..1)` the worker computed with the analysis; empty
-    /// until it lands (and when the graph failed).
-    pub fn graph(&self) -> &[(f64, f64)] {
-        &self.graph
-    }
-
-    /// The analysis, once its thread has finished it; `None` while it runs or when it failed
-    /// (the failure logged once, on the call that learns of it).
-    pub fn analysis(&mut self) -> Option<Arc<ReplayAnalysis>> {
-        if self.analysis.is_none()
-            && let Some(rx) = self.pending.as_ref()
-        {
-            match rx.try_recv() {
-                Ok(Ok((a, graph))) => {
-                    self.analysis = Some(a);
-                    self.graph = graph;
-                    self.pending = None;
-                }
-                Ok(Err(e)) => {
-                    crate::diag_warn!("replay analysis: {e}; mistake keys and the hit-error readout are off for this replay");
-                    self.pending = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    crate::diag_warn!("replay analysis: its thread stopped; mistake keys and the hit-error readout are off for this replay");
-                    self.pending = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
-        }
-        self.analysis.clone()
-    }
-
-    /// The next/previous-mistake seek target over the held analysis (see
-    /// [`mistake_seek_target`]).
-    pub fn mistake_seek(&mut self, t: f64, forward: bool, include_small: bool, earliest: f64) -> Option<f64> {
-        let a = self.analysis()?;
-        mistake_seek_target(&a, t, forward, include_small, earliest)
-    }
-
-    /// The practice section for "practice this" at `t` (see [`practice_section_for`]).
-    pub fn practice_section_at(&mut self, t: f64) -> Option<(f64, f64)> {
-        let a = self.analysis()?;
-        practice_section_for(&a, t)
-    }
-
-    /// The readout line at map time `t`, rebuilt now (the frame path uses the throttled
-    /// cache in [`paint`](Self::paint) instead).
-    pub fn readout_text_at(&mut self, t: f64) -> Option<String> {
-        let a = self.analysis()?;
-        Some(readout_text(&a.global_hit_errors_at(t), &a.local_hit_errors_at(t)))
     }
 
     /// Draws the hit-error readout beside the playfield (where the stats overlay's box

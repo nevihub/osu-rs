@@ -4,7 +4,6 @@
 //! The map, by hand (beat 500 ms, OD 5, SliderMultiplier 1.4, as in `practice_seek.rs`): a circle
 //! at 1000, a 280 px slider at 2000 lasting 1000 ms (head 2000, one tick 2500, tail 3000), then
 //! circles at 4000, 4500, 5000, 6000 and 7000. First object 1000, last object end 7000.
-use osu_app::autoplay::perfect_frames;
 use osu_practice::replay_analysis::{difficulty_graph, EventKind, HitErrorStats, ReplayAnalysis};
 use osu_core::{load_playable, Mods};
 use osu_judge::{HitResult, Judgement, JudgementScore, NestedKind, ReplayFrame};
@@ -216,6 +215,30 @@ fn the_difficulty_graph_with_double_time_has_600_map_ms_sections() {
 fn the_difficulty_graph_of_an_empty_map_is_empty() {
     let empty = "osu file format v14\n\n[General]\nMode:0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:5\nApproachRate:5\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,1,0,100,1,0\n\n[HitObjects]\n";
     assert_eq!(difficulty_graph(empty.as_bytes(), &osu_pp::Mods::NOMOD), Ok(Vec::new()));
+}
+
+/// Hand-built perfect input for `MAP`: press exactly on each object (following a slider's
+/// ball while held, in 16 ms steps), let go 50 ms after it ends.
+fn perfect_frames(map: &osu_core::PlayableBeatmap) -> Vec<ReplayFrame> {
+    let mut frames = Vec::new();
+    for (i, o) in map.objects.iter().enumerate() {
+        let (left, right) = (i % 2 == 0, i % 2 == 1);
+        let p = o.stacked_position();
+        frames.push(ReplayFrame { time: o.start_time, x: p.x, y: p.y, left, right });
+        if let osu_core::HitObjectKind::Slider(s) = &o.kind {
+            let mut j = 16.0;
+            while o.start_time + j < o.end_time {
+                let q = s.position_at_time(o.start_time + j);
+                frames.push(ReplayFrame { time: o.start_time + j, x: p.x + q.x, y: p.y + q.y, left, right });
+                j += 16.0;
+            }
+            let e = o.stacked_end_position();
+            frames.push(ReplayFrame { time: o.end_time, x: e.x, y: e.y, left, right });
+        }
+        frames.push(ReplayFrame { time: o.end_time + 50.0, x: p.x, y: p.y, left: false, right: false });
+    }
+    frames.sort_by(|a, b| a.time.total_cmp(&b.time));
+    frames
 }
 
 #[test]

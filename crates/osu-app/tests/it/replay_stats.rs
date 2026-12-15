@@ -105,7 +105,7 @@ fn the_holder_analyses_a_written_replay_once_on_its_thread() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("play.osr");
     std::fs::write(&path, osr.encode().unwrap()).unwrap();
-    let mut holder = ReplayStatsHolder::spawn(Some(&path), Arc::from(MAP.as_bytes()));
+    let mut holder = crate::replay_stats::from_osr(&path, Arc::from(MAP.as_bytes()));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while holder.analysis().is_none() {
         assert!(std::time::Instant::now() < deadline, "the analysis thread never delivered");
@@ -125,7 +125,7 @@ fn an_autopilot_replay_leaves_the_holder_empty() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auto.osr");
     std::fs::write(&path, osr.encode().unwrap()).unwrap();
-    let mut holder = ReplayStatsHolder::spawn(Some(&path), Arc::from(MAP.as_bytes()));
+    let mut holder = crate::replay_stats::from_osr(&path, Arc::from(MAP.as_bytes()));
     // The thread refuses it at once; give it a moment, then the holder is (still) empty.
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(holder.analysis().is_none());
@@ -144,7 +144,7 @@ fn one_watched_replay_is_analysed_exactly_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("play.osr");
     std::fs::write(&path, osr.encode().unwrap()).unwrap();
-    let mut holder = ReplayStatsHolder::spawn(Some(&path), Arc::from(MAP.as_bytes()));
+    let mut holder = crate::replay_stats::from_osr(&path, Arc::from(MAP.as_bytes()));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while holder.analysis().is_none() {
         assert!(std::time::Instant::now() < deadline, "the analysis thread never delivered");
@@ -155,4 +155,15 @@ fn one_watched_replay_is_analysed_exactly_once() {
     }
     assert_eq!(holder.analyses(), 1, "one watched replay, one analysis");
     assert!(!holder.graph().is_empty(), "the difficulty graph came with the same run");
+}
+
+/// The holder for the `.osr` at `path`, read and rejudged as a watched file is (`analyze_with`).
+pub fn from_osr(path: &std::path::Path, osu_bytes: Arc<[u8]>) -> ReplayStatsHolder {
+    let path = path.to_path_buf();
+    ReplayStatsHolder::start(move || {
+        let osr = osu_practice::replay_setup::read(&path)?;
+        let analysis = ReplayAnalysis::analyze_with(&osr, &osu_bytes, &|_| false)?;
+        let graph = osu_practice::replay_analysis::difficulty_graph(&osu_bytes, &osu_pp::Mods::default()).unwrap_or_default();
+        Ok((Arc::new(analysis), graph))
+    })
 }

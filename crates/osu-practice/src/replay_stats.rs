@@ -4,6 +4,8 @@
 //! functions over the analysis.
 
 use crate::replay_analysis::{EventKind, HitErrorStats, ReplayAnalysis};
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 
 /// How far before a mistake the seek lands, so the approach is seen.
 pub const SEEK_LEAD_MS: f64 = 1000.0;
@@ -38,4 +40,103 @@ pub fn readout_text(global: &HitErrorStats, local: &HitErrorStats) -> String {
     let ur = |s: &HitErrorStats| s.unstable_rate.map_or_else(|| "-".to_string(), |u| format!("{u:.1}"));
     let mean = global.mean_ms.map_or_else(|| "-".to_string(), |m| format!("{m:+.1} ms"));
     format!("UR {} (last 1 s {}) · mean {mean}", ur(global), ur(local))
+}
+
+/// The worker's one finished analysis and graph (or the reason it failed).
+pub type AnalysisResult = Result<(Arc<ReplayAnalysis>, Vec<(f64, f64)>), String>;
+/// The shared holder for the current replay's analysis and difficulty graph, built once on one
+/// worker thread. They arrive the first time [`analysis`](Self::analysis) is asked after the
+/// worker finishes; until then (and forever, when it failed) the holder is empty.
+#[derive(Default)]
+pub struct AnalysisHolder {
+    analysis: Option<Arc<ReplayAnalysis>>,
+    graph: Vec<(f64, f64)>,
+    pending: Option<Receiver<AnalysisResult>>,
+    /// Analyses started for this replay (one per `start` that got its thread): the timeline
+    /// marks, the keys and the readout all share that one run.
+    analyses: u32,
+    /// Where a failure is reported, once (the app's log).
+    warn: Option<fn(&str)>,
+}
+impl AnalysisHolder {
+    pub fn from_analysis(a: ReplayAnalysis) -> Self {
+        Self { analysis: Some(Arc::new(a)), ..Self::default() }
+    }
+    /// Runs `work` (one analysis and its graph) on its own thread. A thread that cannot start
+    /// leaves the holder empty (reported once, here).
+    pub fn start(work: impl FnOnce() -> AnalysisResult + Send + 'static, warn: fn(&str)) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new().name("replay-analysis".into()).spawn(move || {
+            let _ = tx.send(work());
+        });
+        match started {
+            Ok(_) => Self { pending: Some(rx), analyses: 1, warn: Some(warn), ..Self::default() },
+            Err(e) => {
+                warn(&format!("replay analysis: cannot start its thread ({e}); mistake keys and the hit-error readout are off for this replay"));
+                Self::default()
+            }
+        }
+    }
+    fn warn(&self, message: String) {
+        if let Some(warn) = self.warn {
+            warn(&message);
+        }
+    }
+    /// How many analyses were started for this replay (one per watched replay taken up).
+    pub fn analyses(&self) -> u32 {
+        self.analyses
+    }
+
+    /// The difficulty graph `(map time, 0..1)` the worker computed with the analysis; empty
+    /// until it lands (and when the graph failed).
+    pub fn graph(&self) -> &[(f64, f64)] {
+        &self.graph
+    }
+
+    /// The analysis, once its thread has finished it; `None` while it runs or when it failed
+    /// (the failure logged once, on the call that learns of it).
+    pub fn analysis(&mut self) -> Option<Arc<ReplayAnalysis>> {
+        if self.analysis.is_none()
+            && let Some(rx) = self.pending.as_ref()
+        {
+            match rx.try_recv() {
+                Ok(Ok((a, graph))) => {
+                    self.analysis = Some(a);
+                    self.graph = graph;
+                    self.pending = None;
+                }
+                Ok(Err(e)) => {
+                    self.warn(format!("replay analysis: {e}; mistake keys and the hit-error readout are off for this replay"));
+                    self.pending = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.warn("replay analysis: its thread stopped; mistake keys and the hit-error readout are off for this replay".into());
+                    self.pending = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        self.analysis.clone()
+    }
+
+    /// The next/previous-mistake seek target over the held analysis (see
+    /// [`mistake_seek_target`]).
+    pub fn mistake_seek(&mut self, t: f64, forward: bool, include_small: bool, earliest: f64) -> Option<f64> {
+        let a = self.analysis()?;
+        mistake_seek_target(&a, t, forward, include_small, earliest)
+    }
+
+    /// The practice section for "practice this" at `t` (see [`practice_section_for`]).
+    pub fn practice_section_at(&mut self, t: f64) -> Option<(f64, f64)> {
+        let a = self.analysis()?;
+        practice_section_for(&a, t)
+    }
+
+    /// The readout line at map time `t`, rebuilt now (the frame path uses the throttled
+    /// cache in [`paint`](Self::paint) instead).
+    pub fn readout_text_at(&mut self, t: f64) -> Option<String> {
+        let a = self.analysis()?;
+        Some(readout_text(&a.global_hit_errors_at(t), &a.local_hit_errors_at(t)))
+    }
+
 }

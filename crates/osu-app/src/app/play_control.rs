@@ -150,6 +150,9 @@ impl App {
             if let Some(hud) = &mut self.lazer_hud {
                 hud.set_play_source(self.args.extras, self.replay.as_ref());
             }
+            // This rewatch's one analysis, from the frames and map just put in the player.
+            let replay = self.replay.as_ref().expect("the replay just made");
+            self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(replay, &self.pf.map, &self.mods, &self.args.extras, Arc::clone(&self.osu_bytes));
         }
         self.scorable_base = false;
         self.restart(false);
@@ -560,7 +563,8 @@ impl App {
     /// last at or before it, else the next one), exactly as `--loop` would set it. No
     /// analysis or no mistake in it: nothing happens.
     pub(super) fn practice_this_mistake(&mut self) {
-        let Some((a, b)) = self.replay_stats.practice_section_at(self.map_time()) else { return };
+        let t = self.map_time();
+        let Some((a, b)) = self.replay_stats.practice_section_at(t) else { return };
         self.section = SectionLoop::from_points(a, b);
         if let Some(r) = self.before_fast_forward.take() {
             self.set_rate(r);
@@ -638,6 +642,10 @@ impl App {
         self.lead_in = self.pf.lead_in_ms();
         self.mod_list = hud_mod_list(self.args.auto, &mods, &self.args.extras);
         self.mods = mods;
+        // A rebuilt map (and, for autoplay, its regenerated replay) gets its own one analysis.
+        if let Some(r) = self.replay.as_ref() {
+            self.replay_stats = crate::replay_stats::ReplayStatsHolder::for_player(r, &self.pf.map, &self.mods, &self.args.extras, Arc::clone(&self.osu_bytes));
+        }
         self.configure_cursor(&crate::settings::current());
         self.result_shown = false;
         self.restore_sweep_audio();

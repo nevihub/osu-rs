@@ -16,9 +16,16 @@ fn test_map(mode: u32) -> Vec<u8> {
     s.into_bytes()
 }
 
+/// Hand-built perfect input for this file's circle maps: press exactly on each object, let go 50 ms after it ends.
 fn perfect_frames(map_bytes: &[u8]) -> Vec<ReplayFrame> {
     let map = load_playable(map_bytes, &Mods::none()).unwrap();
-    osu_app::autoplay::perfect_frames(&map)
+    let mut frames = Vec::new();
+    for (i, o) in map.objects.iter().enumerate() {
+        let p = o.stacked_position();
+        frames.push(ReplayFrame { time: o.start_time, x: p.x, y: p.y, left: i % 2 == 0, right: i % 2 == 1 });
+        frames.push(ReplayFrame { time: o.end_time + 50.0, x: p.x, y: p.y, left: false, right: false });
+    }
+    frames
 }
 
 fn write_osr(dir: &Path, name: &str, md5: &str, frames: Vec<ReplayFrame>, mods: Vec<ApiMod>) -> PathBuf {

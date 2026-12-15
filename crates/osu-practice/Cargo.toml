@@ -14,6 +14,4 @@ osu-replay = { path = "../osu-replay" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-# The tests build hand-made plays with the app's perfect-play generator (`osu_app::autoplay::perfect_frames`).
-osu-app = { path = "../osu-app" }
 tempfile = { workspace = true }

@@ -12,7 +12,7 @@
 //! milliseconds at any rate.
 
 use osu_core::PlayableBeatmap;
-use osu_judge::{HitResult, Judgement, NestedKind};
+use osu_judge::{FailConditions, HitResult, InputSource, Judgement, NestedKind, ReplayFrame};
 use osu_replay::Osr;
 use std::sync::Arc;
 
@@ -110,17 +110,28 @@ impl ReplayAnalysis {
         if !osr.beatmap_md5.eq_ignore_ascii_case(&md5) {
             return Err(format!("the replay is for a different beatmap ({} vs {md5})", osr.beatmap_md5));
         }
-        if osr.frames.is_empty() {
+        let map = Arc::new(osu_core::load_playable(osu_bytes, &setup.mods).map_err(|e| format!("cannot load osu!standard beatmap: {e}"))?);
+        let frames = osr.frames(osu_replay::early_version_offset(map.format_version));
+        Self::analyze_frames(map, &frames, setup.extras.fail_conditions(), crate::replay_source::source_of(osr))
+    }
+
+    /// Rejudge `frames` on `map` and analyse the judgements: the one core every source takes
+    /// (a `.osr`'s decoded frames via [`analyze_with`](Self::analyze_with), an own play's
+    /// recording being rewatched, autoplay's generated input). Judgements after the play would
+    /// have failed are dropped (unless No Fail), as the practice report drops them. An
+    /// Autopilot map is refused: its recorded input cannot reproduce its hit chart.
+    pub fn analyze_frames(map: Arc<PlayableBeatmap>, frames: &[ReplayFrame], conditions: FailConditions, source: Option<InputSource>) -> Result<Self, String> {
+        if map.mods.assist.autopilot {
+            return Err("an Autopilot replay cannot be rejudged from its recorded frames".into());
+        }
+        if frames.is_empty() {
             return Err("the replay has no recorded frames".into());
         }
-        let map = Arc::new(osu_core::load_playable(osu_bytes, &setup.mods).map_err(|e| format!("cannot load osu!standard beatmap: {e}"))?);
         if map.objects.is_empty() {
             return Err("beatmap has no hit objects".into());
         }
-        let frames = osr.frames(osu_replay::early_version_offset(map.format_version));
-        let mut run = osu_judge::run_recording(Arc::clone(&map), &frames, setup.extras.fail_conditions(), crate::replay_source::source_of(osr));
-        // (the app reuses this one analysis for its keys, readout and timeline marks)
-        if let Some(f) = run.would_fail.filter(|_| !setup.mods.no_fail) {
+        let mut run = osu_judge::run_recording(Arc::clone(&map), frames, conditions, source);
+        if let Some(f) = run.would_fail.filter(|_| !map.mods.no_fail) {
             run.judgements.truncate(f.judgement + 1);
         }
         Ok(Self::from_judgements(&map, run.judgements))

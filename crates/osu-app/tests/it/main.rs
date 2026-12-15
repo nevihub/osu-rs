@@ -61,6 +61,7 @@ mod practice;
 mod practice_report;
 mod profile;
 mod replay_stats;
+mod replay_player_analysis;
 mod practice_seek;
 mod practice_timing;
 mod relax_replay;
