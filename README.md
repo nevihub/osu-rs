@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases"><img src="https://img.shields.io/badge/release-2026.1214.1--beta-e8649f" alt="Release 2026.1214.1-beta" /></a>
+  <a href="../../releases"><img src="https://img.shields.io/badge/release-2026.1215.1--beta-e8649f" alt="Release 2026.1215.1-beta" /></a>
 </p>
 
 <p align="center">
