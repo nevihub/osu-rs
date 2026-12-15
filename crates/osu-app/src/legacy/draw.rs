@@ -744,7 +744,7 @@ impl Legacy {
     }
 
     /// A smooth trail's spacing depends on the configured cursor size.
-    pub(crate) fn apply_play_settings(&mut self, s: &crate::settings::Settings, cs: f32, trail: &mut crate::cursor::Trail) {
+    pub fn apply_play_settings(&mut self, s: &crate::settings::Settings, cs: f32, trail: &mut crate::cursor::Trail) {
         self.cursor_size = s.cursor_size;
         self.auto_cursor_size = s.auto_cursor_size;
         self.hit_lighting = s.hit_lighting;

@@ -731,13 +731,35 @@ fn glyph_text(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, at: [f32; 
     glyph_run(scene, ui, v, text, at[0], at[1], font, ui.score_overlap);
 }
 
-/// `text` in the skin's score font, centred on design x `cx` (the score digits). Stable lays this row out without
-/// the skin's `ScoreOverlap`: with it, azer8dawn's digits (overlap 8) sat 13 px a digit tighter than
-/// `2026-12-15/azer8dawn/6-results.png`, without it 3 px wider (PLASMA VISION, overlap 5: 3 px wider either way).
-// shortcut: the score row keeps its fitted 2.03 cell; a skin with wide `ScoreOverlap` runs a few px wide. Upgrade with the rule stable uses there.
+/// `text` in the skin's score font, centred on design x `cx` (the score digits).
+/// lazer: `LegacyRankingPanel`'s score text is `LegacySpriteText` with `FixedWidth` (every digit takes the
+/// `5` glyph's advance; `LegacySpriteText.FixedWidthReferenceCharacter`) at scale 1.3 for a skin above
+/// version 1.0 (1.05 otherwise), with its spacing then overridden to +2 (minus `ScoreOverlap` otherwise,
+/// the `LegacySpriteText` load value). At the 1920x1080 design size one UI unit is 1080/768 px, so the
+/// advance is `(width of `5` + spacing) * scale * 1080/768` design pixels; checked against the five
+/// 2026-12-15 skins' `6-results.png`, whose digit centres are uniformly spaced by that advance within
+/// about a pixel (the old own-width cells drifted by up to 22 px on the default skin's `1`, and applying
+/// `ScoreOverlap` on top of the new-layout +2 spacing is what put azer8dawn's row 54 px out).
 fn glyph_text_centred(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, cx: f32, cy: f32, font: (f32, f32)) {
-    let total = glyph_run_cells(ui, text, font, 0.0).last().copied().unwrap_or(0.0);
-    glyph_run(scene, ui, v, text, cx - total / 2.0, cy, font, 0.0);
+    let Some(five) = ui.glyphs.get(&'5') else {
+        let total = glyph_run_cells(ui, text, font, 0.0).last().copied().unwrap_or(0.0);
+        glyph_run(scene, ui, v, text, cx - total / 2.0, cy, font, 0.0);
+        return;
+    };
+    let (spacing, k) = if ui.score_new_layout { (2.0, 1.3 * 1080.0 / 768.0) } else { (-ui.score_overlap, 1.05 * 1080.0 / 768.0) };
+    let w5 = five.size[0] * k;
+    let advance = (five.size[0] + spacing) * k;
+    let n = text.chars().count();
+    if n == 0 {
+        return;
+    }
+    let mut x = cx - (advance * (n as f32 - 1.0) + w5) / 2.0 + w5 / 2.0;
+    for c in text.chars() {
+        if let Some(g) = ui.glyphs.get(&c) {
+            pic_c(scene, v, *g, [x, cy], font.0, WHITE);
+        }
+        x += advance;
+    }
 }
 
 /// The cell edges of `text` in design pixels (one more than the characters): each glyph's own width times the cell

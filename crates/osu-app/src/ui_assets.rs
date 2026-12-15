@@ -73,6 +73,9 @@ struct SkinArt {
     glyphs: HashMap<char, Arc<Texture>>,
     /// The score font's `ScoreOverlap` from `skin.ini` (lazer: `LegacySpriteText.Spacing` is minus this).
     score_overlap: f32,
+    /// The skin's version is above 1.0: lazer's ranking panel then lays the score out at scale 1.3 with
+    /// spacing +2 instead of 1.05 with spacing `-ScoreOverlap` (`LegacyRankingPanel`).
+    score_new_layout: bool,
     back: Vec<Arc<Texture>>,
     /// `SongSelectActiveText` / `SongSelectInactiveText` from `skin.ini` `[Colours]` (stable only; lazer never
     /// reads them), for the song-select panel text.
@@ -176,7 +179,7 @@ fn skin_art_cached() -> Option<SkinArt> {
 
 /// Decodes the skin art from the files (the work [`skin_art`] caches; a play's results decode runs it on a thread).
 fn decode_skin_art() -> SkinArt {
-    let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), hidden: Default::default(), glyphs: HashMap::new(), score_overlap: 0.0, back: Vec::new(), song_active: None, song_inactive: None };
+    let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), hidden: Default::default(), glyphs: HashMap::new(), score_overlap: 0.0, score_new_layout: false, back: Vec::new(), song_active: None, song_inactive: None };
     // `OSU_RS_UI_SKIN` (test hook, or `set_skin_choice_for_tests`): a skin folder or name for these pictures
     // instead of lazer's selected skin.
     let choice = SKIN_CHOICE_FOR_TESTS.lock().expect("skin choice lock").clone().or_else(|| std::env::var("OSU_RS_UI_SKIN").ok());
@@ -202,6 +205,7 @@ fn decode_skin_art() -> SkinArt {
     // lazer: LegacyGlyphStore: the score font's glyph is `<ScorePrefix>-<char>`.
     let score_font = stack.font(osu_skin::Font::Score);
     art.score_overlap = score_font.overlap;
+    art.score_new_layout = stack.version() > 1.0;
     let prefix = score_font.prefix;
     for c in SCORE_GLYPHS.chars() {
         if let Ok(Some(g)) = stack.glyph(&prefix, c, None) {
@@ -455,6 +459,8 @@ pub struct UiAssets {
     pub glyphs: HashMap<char, Img>,
     /// The score font's `ScoreOverlap` (`skin.ini` `[Fonts]`), in the glyphs' display pixels.
     pub score_overlap: f32,
+    /// The skin's version is above 1.0 (lazer: `LegacyRankingPanel`'s new layout: score scale 1.3, spacing +2).
+    pub score_new_layout: bool,
     /// Frames of the skin's animated `menu-back` button (empty without the skin's results art).
     pub back_frames: Vec<Img>,
     /// Whether the results art is uploaded (a `load_play` carries only the pause/fail fonts until the end).
@@ -557,7 +563,7 @@ impl UiAssets {
                 }
             }
         }
-        UiAssets { fonts, star, tex, skin_results, glyphs, score_overlap: art.score_overlap, back_frames, unit: Cell::new(0.0), results_loaded: true, results_queue: VecDeque::new(), results_rx: None, results_queue_built: true, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
+        UiAssets { fonts, star, tex, skin_results, glyphs, score_overlap: art.score_overlap, score_new_layout: art.score_new_layout, back_frames, unit: Cell::new(0.0), results_loaded: true, results_queue: VecDeque::new(), results_rx: None, results_queue_built: true, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
     }
 
     /// A direct play under Presentation=Lazer: only its stable pause/fail text. The Torus fonts upload only
@@ -567,7 +573,7 @@ impl UiAssets {
         if fonts.is_none() && aller().is_none() {
             crate::diag_warn!("ui: the Torus fonts are not in .assets/lazer; text uses the bundled font");
         }
-        UiAssets { fonts, star: None, tex: HashMap::new(), skin_results: false, glyphs: HashMap::new(), score_overlap: 0.0, back_frames: Vec::new(), unit: Cell::new(0.0), results_loaded: false, results_queue: VecDeque::new(), results_rx: None, results_queue_built: false, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
+        UiAssets { fonts, star: None, tex: HashMap::new(), skin_results: false, glyphs: HashMap::new(), score_overlap: 0.0, score_new_layout: false, back_frames: Vec::new(), unit: Cell::new(0.0), results_loaded: false, results_queue: VecDeque::new(), results_rx: None, results_queue_built: false, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
     }
 
     /// Uploads the results art [`UiAssets::load_play`] left out, paced: at most [`RESULTS_PER_PUMP_MAX`]
@@ -634,6 +640,7 @@ impl UiAssets {
         pics.sort_by_key(|(_, t)| std::cmp::Reverse(u64::from(t.width) * u64::from(t.height)));
         self.results_user_panel = art.user.contains("ranking-panel") && art.pics.contains_key("ranking-panel");
         self.score_overlap = art.score_overlap;
+        self.score_new_layout = art.score_new_layout;
         for (name, t) in &pics {
             self.results_area += u64::from(t.width) * u64::from(t.height);
             self.results_queue.push_back(ResultsItem::Pic(name, Arc::clone(t)));

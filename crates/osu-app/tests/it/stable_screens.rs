@@ -1003,6 +1003,9 @@ fn stable_play_with_each_skin() {
         s.stable_rules = true;
         s.dim = 0.8;
         s.blur = 0.0;
+        // lazer's default (OsuConfigManager HitLighting, true), as in the captures: without it the hit
+        // lighting at the previous slider's tail is missing and reads as a faint cursor trail.
+        s.hit_lighting = true;
     });
     let bg = results_background(&mut r);
     if let Some(img) = bg {
@@ -1024,7 +1027,7 @@ fn stable_play_with_each_skin() {
         let osu_app::legacy::Selection::Legacy(boxed) = osu_app::legacy::load(&mut r, Some(skin.to_str().unwrap())).unwrap_or_else(|e| panic!("{name}: {e}")) else {
             panic!("{name}: not a legacy skin");
         };
-        let legacy = *boxed;
+        let mut legacy = *boxed;
         let assets = osu_app::skin::Assets::default();
         let mut pf = Playfield::new(std::sync::Arc::clone(&map));
         pf.recolour(&legacy);
@@ -1035,6 +1038,8 @@ fn stable_play_with_each_skin() {
         let mut play = PlayMode::new(std::sync::Arc::clone(&map));
         let mut replay = osu_app::autoplay::replay(&map);
         let mut trail = Trail::new();
+        // As the app does on a play (`App::configure_cursor`): the skin decides how the trail lays parts down.
+        legacy.apply_play_settings(&osu_app::settings::current(), map.difficulty.cs, &mut trail);
         let mut keys = KeyOverlay::new();
         let mut mods_list = ModList::default();
         mods_list.push("AT");

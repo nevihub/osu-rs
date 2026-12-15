@@ -790,7 +790,9 @@ fn number_font(up: &mut Uploader, stack: &SkinStack, font: Font, fixed: bool) ->
 }
 
 fn load_hud(up: &mut Uploader, stack: &SkinStack) -> Result<HudSet, String> {
-    let combo = number_font(up, stack, Font::Combo, true)?;
+    // lazer: LegacyDefaultComboCounter's LegacySpriteText is not FixedWidth (only the score counter's is):
+    // a `1` takes its own narrow advance instead of the `5` cell it was centred in.
+    let combo = number_font(up, stack, Font::Combo, false)?;
     let score = number_font(up, stack, Font::Score, true)?;
     let health = match stack.health_bar().map_err(err)? {
         Some(h) => {

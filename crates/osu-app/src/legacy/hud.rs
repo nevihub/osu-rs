@@ -230,7 +230,10 @@ impl Legacy {
         let text = text.as_str();
         let m = font.measure(text);
         // stable: the PADORU recording has the number 5.5 units further left and 2 units lower than lazer's margin of 10.
-        let (k0, left, bottom) = (1.28f32, 4.5f32, h - 8.0);
+        // Against the 2026-12-15 captures the ink sits a further 1.4 units left, and lower by (font height - 34) / 2
+        // units (0 on the 35-unit fonts, about 9 on the 49-unit one; measured per skin, within 2 px on all five).
+        // shortcut: the (font height - 34) / 2 drop is fitted to five skins' captures; replace it with stable's anchor rule once found.
+        let (k0, left, bottom) = (1.28f32, 3.1f32, h - 8.0 + ((m[1] - 34.0) / 2.0).max(0.0));
         // The small bounce of the number (In then Out, 50 ms each) after the change.
         let bounce = if incremented && (160.0..260.0).contains(&e) {
             let x = (e - 160.0) / 100.0;
