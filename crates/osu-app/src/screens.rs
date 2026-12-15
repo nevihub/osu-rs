@@ -510,7 +510,9 @@ fn draw_results_default(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVi
     if graph_rect(v).contains(px, py) {
         tooltip(scene, ui, v, r, [px, py]);
     }
-    draw_back(scene, ui, back_rect(v), v, hover_back);
+    if !draw_skin_back(scene, ui, v, r, hover_back) {
+        draw_back(scene, ui, back_rect(v), v, hover_back);
+    }
     ui.stable_look(None);
     scene.set_window_space(false);
 }
@@ -702,10 +704,10 @@ fn draw_result_buttons(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVie
     }
 }
 
-/// The back button's clickable box: the skin's animated button when there is one, else the drawn pink one.
+/// The back button's clickable box: the skin's `menu-back` button when there is one, else the drawn pink one.
 pub fn back_hit(ui: &UiAssets, v: &View) -> Rect {
     match ui.back_frames.first() {
-        Some(f) if ui.skin_results => {
+        Some(f) => {
             let (w, h) = (f.size[0] * SKIN_K, f.size[1] * SKIN_K);
             Rect { x: 0.0, y: v.y(1080.0 - h * 0.45), w: w * 0.7 * v.s, h: h * 0.45 * v.s }
         }
@@ -781,6 +783,22 @@ fn glyph_run(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, x0: f32, cy
             pic_c(scene, v, *g, [cx, cy], font.0, WHITE);
         }
     }
+}
+
+/// The skin's back button at the bottom left, flush with the corner at the picture's own size: the same rule as
+/// song select's `draw_menu_back` (osu-menu), with this screen's frame phase ([`back_frame`]). Animated frames
+/// draw at 90% unless hovered; a skin's one plain `menu-back` picture draws at full strength. `false` when the
+/// skin has neither (the default skin), so the drawn pink button stands.
+// stable: matched to `.assets/stable-ref/2026-12-15/<skin>/6-results.png` bottom-left corners (azer8dawn's ink
+// x 37-85, y 984-1060 is its 88 x 90 picture at SKIN_K; Cinia's white shape likewise).
+fn draw_skin_back(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, hover_back: bool) -> bool {
+    if ui.back_frames.is_empty() {
+        return false;
+    }
+    let f = ui.back_frames[back_frame(r.since_open_ms, ui.back_frames.len())];
+    let a = if hover_back || ui.back_frames.len() == 1 { 1.0 } else { 0.9 };
+    pic_tl(scene, v, f, [0.0, 1080.0 - f.size[1] * SKIN_K], SKIN_K, [1.0, 1.0, 1.0, a]);
+    true
 }
 
 /// The results screen laid out like stable's with the user's skin.
@@ -860,12 +878,8 @@ fn draw_results_skin(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView,
     }
     let [px, py] = r.pointer;
     draw_result_buttons(scene, ui, v, r);
-    // The animated back button, bottom left.
-    if !ui.back_frames.is_empty() {
-        let f = ui.back_frames[back_frame(r.since_open_ms, ui.back_frames.len())];
-        let a = if hover_back { 1.0 } else { 0.9 };
-        pic_tl(scene, v, f, [0.0, 1080.0 - f.size[1] * SKIN_K], SKIN_K, [1.0, 1.0, 1.0, a]);
-    } else {
+    // The skin's back button, bottom left.
+    if !draw_skin_back(scene, ui, v, r, hover_back) {
         draw_back(scene, ui, back_rect(v), v, hover_back);
     }
     if graph_hover_rect(v).contains(px, py) {

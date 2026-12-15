@@ -312,15 +312,17 @@ impl Legacy {
     /// lazer: LegacyBarHitErrorMeter at the bottom centre: a black 0.6 background, the hit windows as coloured bars
     /// (widest at the back), a centre line, a line per hit at its error (additive, 0.4 fading to nothing over 10 s) and
     /// an arrow at the smoothed average error.
-    /// // stable: the recording shows the bar 2 times lazer's height, twice its length (a zone is drawn at its full width, not half), in stable's
-    /// own bar colours, with a solid down-pointing arrow (24 x 13 px at 1080p) above the bar. Measured, see `bar_geometry`.
+    /// // stable: the 2026-12-15 captures (all five skins agree) measure exactly lazer's sizes at 1080p - the
+    /// 170/116/62 ms windows span 383/261/139 px, the meter is 27 px tall with a 7 px coloured bar and a 12 x 6 px
+    /// arrow inside its top edge - in stable's own bar colours. See `bar_geometry`.
     fn hit_error_meter(&self, scene: &mut Units, w: f32, h: f32, d: &HudData, t: f64) {
         let Some(win) = d.windows else { return };
         let max = win.meh.max(1.0);
         let g = bar_geometry(w, h, max);
         scene.rect([g.cx - g.full / 2.0, g.cy - g.height / 2.0], [g.full, g.height], [0.0, 0.0, 0.0, 0.6]);
         for (len, col) in [(win.meh, BAR_MEH), (win.ok, BAR_OK), (win.great, BAR_GREAT)] {
-            let bw = 2.0 * len as f32 * g.per_ms;
+            // lazer: each zone is a box (window, bar_height) * MAGIC wide, centred on the meter.
+            let bw = len as f32 * g.per_ms;
             scene.rect([g.cx - bw / 2.0, g.cy - g.bar / 2.0], [bw, g.bar], col);
         }
         let mut floating = 0.0f32;
@@ -339,7 +341,8 @@ impl Legacy {
         // The centre line over the hit lines (lazer adds the lines additively, which leaves a white line white).
         scene.rect([g.cx - STEM_WIDTH / 2.0, g.cy - g.height / 2.0], [STEM_WIDTH, g.height], WHITE);
         let ax = g.cx + floating * g.full;
-        let (top, aw, ah) = (g.cy - ARROW_TOP, ARROW_SIZE[0], ARROW_SIZE[1]);
+        // lazer: the arrow is anchored at the meter's top centre and flipped (Scale 1,-1) to point down inside it.
+        let (top, aw, ah) = (g.cy - g.height / 2.0, ARROW_SIZE[0], ARROW_SIZE[1]);
         for (x, y, rw, rh) in arrow_rows(ax, top, aw, ah, ARROW_ROWS) {
             scene.rect([x, y], [rw, rh], WHITE);
         }
@@ -360,11 +363,10 @@ fn bar_colour(kind: Judgement) -> Color {
     }
 }
 
-/// The centre line's width and the arrow, in units (4 px, and 24 x 13 px at 1080p, 1.406 px per unit).
+/// The centre line's width in units (4 px at 1080p, 1.406 px per unit), and lazer's arrow size
+/// (`Vector2(17, 8) * 0.6` units: 14 x 7 px at 1080p; the captures' arrow ink is 12 x 6 px).
 const STEM_WIDTH: f32 = 3.0;
-const ARROW_SIZE: [f32; 2] = [19.0, 9.5];
-/// The arrow's top, above the bar's centre (21 px at 1080p).
-const ARROW_TOP: f32 = 15.0;
+const ARROW_SIZE: [f32; 2] = [17.0 * 0.6, 8.0 * 0.6];
 const ARROW_ROWS: usize = 12;
 
 /// Where the bar sits, in units.
@@ -373,8 +375,7 @@ struct BarGeometry {
     /// Centre of the bar.
     cx: f32,
     cy: f32,
-    /// Full length (both sides of the widest window), units per ms of one side, height of the coloured bar and
-    /// of the whole meter.
+    /// Full length (the widest window's box), units per ms, height of the coloured bar and of the whole meter.
     full: f32,
     per_ms: f32,
     bar: f32,
@@ -383,11 +384,13 @@ struct BarGeometry {
 
 /// `w` and `h` are the screen in units, `max` the widest window (ms).
 fn bar_geometry(w: f32, h: f32, max: f64) -> BarGeometry {
-    let bar = 3.0 * MAGIC * 2.0;
+    // lazer: LegacyBarHitErrorMeter: bar_height 3, the meter (bar_height * 4) * MAGIC tall, the coloured bar
+    // bar_height * MAGIC tall, and each zone's box (window, bar_height) * MAGIC - so the meter's full length is
+    // the widest window * MAGIC, centred. At 1080p that is 2.25 px per ms (169.5 ms -> 381 px; stable ink 383).
+    let bar = 3.0 * MAGIC;
     let height = bar * 4.0;
-    // lazer: 1.6 units per ms of one side (the recording's meh zone is 509 px at 1080p for a 113 ms window: 2.25 px/ms).
     let per_ms = MAGIC;
-    BarGeometry { cx: w / 2.0, cy: h - height / 2.0, full: 2.0 * max as f32 * per_ms, per_ms, bar, height }
+    BarGeometry { cx: w / 2.0, cy: h - height / 2.0, full: max as f32 * per_ms, per_ms, bar, height }
 }
 
 /// A solid triangle pointing down, as `rows` stacked rectangles `(x, y, width, height)`; `top` is its top edge and
@@ -408,14 +411,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_bar_matches_the_recording_at_1080p() {
-        // 1920 x 1080: 1.40625 px per unit. the map's meh window is about 113 ms.
+    fn the_bar_matches_the_captures_at_1080p() {
+        // 1920 x 1080: 1.40625 px per unit. Wave Island [Easy] (OD3) windows are 61.5/115.5/169.5 ms; the
+        // 2026-12-15 captures show those zones spanning 139/261/383 px, the meter at y 1053..1079 (centre
+        // 1066) with a 7 px coloured bar - lazer's LegacyBarHitErrorMeter sizes at this window.
         let u = hud_scale(1920.0, 1080.0);
-        let g = bar_geometry(1920.0 / u, 1080.0 / u, 113.0);
+        let g = bar_geometry(1920.0 / u, 1080.0 / u, 169.5);
         let px = |v: f32| v * u;
-        assert!((px(g.full) - 509.0).abs() < 3.0, "{}", px(g.full));
-        assert!((px(g.cy) - 1053.0).abs() < 1.5, "{}", px(g.cy));
-        assert!((px(g.bar) - 13.5).abs() < 1.0);
+        assert!((px(g.full) - 383.0).abs() < 3.0, "{}", px(g.full));
+        assert!((px(61.5 * g.per_ms) - 139.0).abs() < 3.0, "{}", px(61.5 * g.per_ms));
+        assert!((px(g.cy) - 1066.0).abs() < 1.5, "{}", px(g.cy));
+        assert!((px(g.bar) - 7.0).abs() < 1.0);
         assert!((px(g.cx) - 960.0).abs() < 0.1);
     }
 

@@ -223,6 +223,14 @@ fn decode_skin_art() -> SkinArt {
             _ => break,
         }
     }
+    // A skin with only the plain `menu-back` (no frames: Cinia, azer8dawn in the 2026-12-15 captures) draws that
+    // one picture on the results screen, as song select's `draw_menu_back` does; the default skin has neither,
+    // so its pink button stands. (`pics` holds no placeholder-hidden picture.)
+    if art.back.is_empty()
+        && let Some(t) = art.pics.get("menu-back")
+    {
+        art.back.push(std::sync::Arc::clone(t));
+    }
     art
 }
 
@@ -461,7 +469,8 @@ pub struct UiAssets {
     pub score_overlap: f32,
     /// The skin's version is above 1.0 (lazer: `LegacyRankingPanel`'s new layout: score scale 1.3, spacing +2).
     pub score_new_layout: bool,
-    /// Frames of the skin's animated `menu-back` button (empty without the skin's results art).
+    /// Frames of the skin's `menu-back` button: the animated `menu-back-0..N` loop, or the skin's one plain
+    /// `menu-back` picture as a single frame; empty when the skin has neither (the default skin).
     pub back_frames: Vec<Img>,
     /// Whether the results art is uploaded (a `load_play` carries only the pause/fail fonts until the end).
     pub(crate) results_loaded: bool,
@@ -557,10 +566,12 @@ impl UiAssets {
                     glyphs.insert(*c, Img { id, size: [t.display_width(), t.display_height()] });
                 }
             }
-            for t in &art.back {
-                if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
-                    back_frames.push(Img { id, size: [t.display_width(), t.display_height()] });
-                }
+        }
+        // The back button is drawn on either results layout, so its frames upload with or without a skin panel
+        // (the glyphs above are the skin panel's alone).
+        for t in &art.back {
+            if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
+                back_frames.push(Img { id, size: [t.display_width(), t.display_height()] });
             }
         }
         UiAssets { fonts, star, tex, skin_results, glyphs, score_overlap: art.score_overlap, score_new_layout: art.score_new_layout, back_frames, unit: Cell::new(0.0), results_loaded: true, results_queue: VecDeque::new(), results_rx: None, results_queue_built: true, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
@@ -609,7 +620,7 @@ impl UiAssets {
             if name == Some("ranking-panel") {
                 self.results_panel_ok = img.is_some();
                 if img.is_none() {
-                    // Without the panel the glyphs and back frames are not drawn (as in `load`).
+                    // Without the panel the glyphs are not drawn, and the queued back frames drop with them here.
                     self.results_queue.retain(|i| matches!(i, ResultsItem::Pic(..)));
                 }
             }
@@ -634,7 +645,7 @@ impl UiAssets {
     }
 
     /// Queues the decoded art for [`UiAssets::pump_results`]: pictures biggest first (page growth lands early),
-    /// then, with a skin results panel, the score glyphs and `menu-back` frames.
+    /// then, with a skin results panel, the score glyphs; the `menu-back` frames queue either way.
     fn build_results_queue(&mut self, art: &SkinArt) {
         let mut pics: Vec<(&'static str, Arc<Texture>)> = art.pics.iter().filter(|(n, _)| SKIN_PICTURES.contains(n)).map(|(n, t)| (*n, Arc::clone(t))).collect();
         pics.sort_by_key(|(_, t)| std::cmp::Reverse(u64::from(t.width) * u64::from(t.height)));
@@ -652,10 +663,11 @@ impl UiAssets {
                 self.results_area += u64::from(t.width) * u64::from(t.height);
                 self.results_queue.push_back(ResultsItem::Glyph(c, t));
             }
-            for t in &art.back {
-                self.results_area += u64::from(t.width) * u64::from(t.height);
-                self.results_queue.push_back(ResultsItem::Back(Arc::clone(t)));
-            }
+        }
+        // The back button is drawn on either results layout (see `load`), so its frames queue either way.
+        for t in &art.back {
+            self.results_area += u64::from(t.width) * u64::from(t.height);
+            self.results_queue.push_back(ResultsItem::Back(Arc::clone(t)));
         }
         self.results_queue_built = true;
     }
