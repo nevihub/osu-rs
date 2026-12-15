@@ -551,3 +551,62 @@ fn the_compare_catches_planted_faults() {
     }
     assert!(over(&compare(shot, &bright, &stable)) > 0, "an undimmed picture went unseen");
 }
+
+/// The skins of the 2026-12-15 captures: `(capture folder, skin folder)`. `default` is stable's default skin
+/// (`.assets/stable-skin`); the rest are the owner's skins copied to `.assets/stable-skins/<name>`.
+pub(super) fn skin_captures() -> Vec<(PathBuf, PathBuf)> {
+    let root = super::common::root().join(".assets");
+    let caps = root.join("stable-ref/2026-12-15");
+    let Ok(rd) = std::fs::read_dir(&caps) else { return Vec::new() };
+    let mut v: Vec<(PathBuf, PathBuf)> = rd
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name();
+            let skin = if name == "default" { root.join("stable-skin") } else { root.join("stable-skins").join(&name) };
+            skin.is_dir().then(|| (e.path(), skin))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Song select and mod select with each of the owner's skins, against real stable with the same skin (2026-12-15:
+/// `<skin>/1-song-select.png`, search "wave", Wave Island [Easy]; `<skin>/2-mods.png`, F1 with no mods). Prints the
+/// whole-frame and feature means; `OSU_RS_COMPARE_OUT` gets ours and a difference picture per skin.
+#[test]
+fn stable_song_select_with_each_skin() {
+    let skins = skin_captures();
+    if skins.is_empty() {
+        eprintln!("SKIPPED: no per-skin captures (.assets/stable-ref/2026-12-15/<skin>) with their skin folders");
+        return;
+    }
+    let Some(songs) = stable_songs() else {
+        eprintln!("SKIPPED: no stable Songs folder (OSU_RS_STABLE_COMPARE_SONGS)");
+        return;
+    };
+    let Some(mut lab) = lab(&songs) else {
+        eprintln!("SKIPPED: no GPU adapter for an offscreen render");
+        return;
+    };
+    let out = std::env::var_os("OSU_RS_COMPARE_OUT").map(PathBuf::from);
+    for (caps, skin) in &skins {
+        osu_app::ui_assets::set_skin_choice_for_tests(skin.to_string_lossy().into_owned());
+        let name = caps.file_name().unwrap().to_string_lossy().into_owned();
+        for (file, overlay, region) in [("1-song-select.png", false, [1040, 114, 1920, 953]), ("2-mods.png", true, [440, 160, 1480, 920])] {
+            let shot = Shot { file: if overlay { "04-mods.png" } else { "17-search-wave.png" }, set: "Wave Island", version: "Easy", mouse: [760.0, 540.0], overlay, mods: &[] };
+            let ours = render(&mut lab, &shot);
+            let stable = load(&caps.join(file));
+            assert_eq!(stable.dimensions(), (W, H), "{name}/{file}");
+            let (full, bad) = region_diff(&ours, &stable, [0, 0, W, H]);
+            let (local, local_bad) = region_diff(&ours, &stable, region);
+            println!("SKIN {name} {file}: frame {full:.2} ({bad:.2}% >48), feature {local:.2} ({local_bad:.2}% >48)");
+            if let Some(o) = &out {
+                let o = o.join(&name);
+                std::fs::create_dir_all(&o).unwrap();
+                ours.save(o.join(format!("ours-{file}"))).unwrap();
+                diff_picture(&ours, &stable).save(o.join(format!("diff-{file}"))).unwrap();
+            }
+        }
+    }
+}

@@ -213,3 +213,19 @@ Not fixed, measured: (fixed 2026-12-11: the pause buttons now draw the skin's `p
 - Resume. The stable path previously skipped the prompt. It now uses the skin's `unpause` picture or the same two-line wording on a drawn panel. 26 and 29 agree to 1 px on the right border and the text ink matches. The exact click radius and pulse still need a boundary recording.
 - NoFail results. 23 shows a D and 120 misses. The D edges were off by up to 22 px, now within 2 px. Combo and Accuracy labels were 25 px low in the skin path and now agree within 1 px. Retry and Watch Replay are both present. The drawn graph previously showed full green health because there were no hit errors. The skin graph's red line started 9 px late and ended 7 px high. The shared health graph now draws the red descent from (371,947) to about (384,1060), reaching rows 1058–1061 on both paths. At x 375 and 380 the red column edges agree within 1 px. The first segment is fitted to one all-miss play. Other drain rates still need captures.
 - SS results (2026-12-15). The 13-results compare drew our play as an S while the capture shows stable's SS (100 % accuracy; `rank_of` gives X), and an 8 % scale on every grade but D made the wrong letter fit. With the right letter that scale put our SS 19–23 px past stable's edges; every grade is now drawn at the skin's scale, and the SS letter is within 1 px (skin path) and 2 px (drawn path) of the capture.
+
+## Other skins against real stable (2026-12-15)
+
+Captures: `.assets/stable-ref/2026-12-15/<skin>/` (1-song-select, 2-mods, 3-play, 4-pause, 5-fail, 6-results; default skin also `multiplier-*.png`), taken on the owner's PC by an agent driving stable, with stable's default skin and four of the owner's skins (`.assets/stable-skins/`: Aristia(Edit)+trail with its own ranking panel, PLASMA VISION high resolution, Cinia low resolution, azer8dawn animated). Tests: `stable_song_select_with_each_skin` and `stable_screens_with_each_skin` render ours with each skin in the same state and print whole-frame and feature means (no gates yet).
+
+| Skin | Pause (feature) | Fail (feature) | Results (frame) | Mods (feature) | Song list (feature) |
+|---|---:|---:|---:|---:|---:|
+| default | 5.06 | 0.93 | 13.93 | 11.39 | 13.59 |
+| Aristia(Edit)+trail | 0.21 | 0.01 | 15.49 | 31.72 | 43.41 |
+| PLASMA VISION | 3.64 | 1.07 | 16.42 | 26.02 | 41.57 |
+| Cinia | 2.02 | 0.80 | 5.21 | 12.73 | 59.38 |
+| azer8dawn | 1.54 | 0.40 | 15.70 | 33.70 | 66.31 |
+
+Fixed: the tests' skin switch kept the first skin's art for the whole process (`set_skin_choice_for_tests` now drops the cached art, `install_menu_pictures` re-installs per skin choice); the results hit counts, combo and accuracy now overlap by the skin's `ScoreOverlap` (azer8dawn 13 px a digit too wide, PLASMA VISION 8; every digit start now within 3 px on all five skins); stable's mod select shows 1.00x with Auto (we showed 0.00x; `05-mods-auto.png`). The seven multiplier captures match `score_multiplier` (test `score_multiplier_text_matches_stable_captures`).
+
+Open: the stable song select ignores the skin's `menu-button-background`, `selection-mode/mods/random/options` (and `-over`), `menu-back`, `button-left/middle/right` (mod select buttons) and `SongSelectActiveText`/`SongSelectInactiveText`; the play frame (3-play) has no per-skin compare yet.

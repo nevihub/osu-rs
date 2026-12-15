@@ -766,7 +766,7 @@ fn draw_overlay(p: &mut Painter, g: &Geo, o: &crate::options::PlayOptions, base:
     let white = alpha(WHITE, t);
     p.st(lay.desc_x, lay.desc_baseline[0], 33, white, Align::Left, Weight::Light, "Mods provide different ways to enjoy gameplay. Some have an effect on the score you can", g.w);
     p.st(lay.desc_x, lay.desc_baseline[1], 33, white, Align::Left, Weight::Light, "achieve during ranked play. Others are just for fun.", g.w);
-    let multi = if o.auto { 0.0 } else { score_multiplier(o) };
+    let multi = score_multiplier(o);
     p.st(g.w / 2.0, lay.multiplier_baseline, 41, white, Align::Center, Weight::Light, &format!("Score Multiplier: {multi:.2}x"), g.w);
     let green = alpha(rgb8(60, 205, 30), t);
     let orange = alpha(rgb8(255, 90, 20), t);
@@ -852,8 +852,8 @@ fn draw_overlay(p: &mut Painter, g: &Geo, o: &crate::options::PlayOptions, base:
 }
 
 /// stable's score multiplier of the mods that work here (Easy 0.5, Half Time 0.3, Hard Rock 1.06, Hidden 1.06, Double
-/// Time 1.12, No Fail 0.5, Flashlight 1.12, Spun Out 0.9, Relax and Autopilot 0; Sudden Death and Auto 1).
-// shortcut: No Fail, Flashlight, Spun Out, Relax and Autopilot use the osu! wiki's ScoreV1 multipliers, not a stable capture; check against one.
+/// Time 1.12, No Fail 0.5, Flashlight 1.12, Spun Out 0.9, Relax and Autopilot 0; Sudden Death and Auto 1), as stable's
+/// mod select shows them in `.assets/stable-ref/2026-12-15/default/multiplier-*.png` and `05-mods-auto.png`.
 fn score_multiplier(o: &crate::options::PlayOptions) -> f64 {
     let mut m = 1.0;
     if o.no_fail {
@@ -890,4 +890,28 @@ fn bar(p: &mut Painter, _g: &Geo, r: &Rect, label: &str, col: Color, hover: bool
     let c = if hover { mix(col, WHITE, 0.15) } else { col };
     p.rect(r.x, r.y, r.w, r.h, alpha(c, t));
     p.st(r.x + r.w / 2.0, baseline, 43, alpha(WHITE, t), Align::Center, Weight::Light, label, r.w);
+}
+
+#[cfg(test)]
+mod multiplier_tests {
+    use super::score_multiplier;
+    use crate::options::PlayOptions;
+
+    /// The "Score Multiplier" text of real stable's mod select (captures named in `score_multiplier`'s doc).
+    #[test]
+    fn score_multiplier_text_matches_stable_captures() {
+        let shown = |f: &dyn Fn(&mut PlayOptions)| {
+            let mut o = PlayOptions::default();
+            f(&mut o);
+            format!("{:.2}", score_multiplier(&o))
+        };
+        assert_eq!(shown(&|o| o.no_fail = true), "0.50");
+        assert_eq!(shown(&|o| o.sudden_death = true), "1.00");
+        assert_eq!(shown(&|o| o.flashlight = true), "1.12");
+        assert_eq!(shown(&|o| o.assist.relax = true), "0.00");
+        assert_eq!(shown(&|o| o.assist.autopilot = true), "0.00");
+        assert_eq!(shown(&|o| o.assist.spun_out = true), "0.90");
+        assert_eq!(shown(&|o| o.auto = true), "1.00");
+        assert_eq!(shown(&|o| { o.hidden = true; o.hard_rock = true; o.speed = 1.5; }), "1.26");
+    }
 }

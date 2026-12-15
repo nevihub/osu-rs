@@ -6,7 +6,7 @@
     "deps_duplicated_native": 9,
     "deps_total": 389,
     "exe_mb": 20.5,
-    "own_lines.osu-app": 51420,
+    "own_lines.osu-app": 51447,
     "own_lines.osu-audio": 15070,
     "own_lines.osu-core": 501,
     "own_lines.osu-judge": 391,
@@ -24,7 +24,7 @@
     "own_lines.osu-update": 247,
     "shortcuts": 261,
     "stable_lines.osu-app": 2800,
-    "stable_lines.osu-menu": 1460,
+    "stable_lines.osu-menu": 1484,
     "unused_deps": 0
   }
 }

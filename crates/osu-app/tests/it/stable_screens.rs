@@ -851,3 +851,56 @@ fn check_fall(r: &mut Renderer, skin: &Path, map: std::sync::Arc<osu_core::Playa
     assert!(b[1] > a[1], "the body must tip and drop");
     assert!(bbox(&end, [0, 0, W, H], &light).is_none(), "no objects remain at the end");
 }
+
+/// Pause, fail and results with each of the owner's skins, against real stable with the same skin (2026-12-15:
+/// `<skin>/4-pause.png` Esc 3 s into Wave Island [Easy]; `5-fail.png` an idle play's fail menu; `6-results.png` a
+/// full Auto play). The play behind the menus is a 20 % Wave Island picture here (no objects or HUD), so the
+/// whole-frame mean is diagnostic; the button and panel regions carry the skin. `OSU_RS_COMPARE_OUT` gets ours.
+#[test]
+fn stable_screens_with_each_skin() {
+    let skins = super::stable_song_select::skin_captures();
+    if skins.is_empty() {
+        eprintln!("SKIPPED: no per-skin captures (.assets/stable-ref/2026-12-15/<skin>) with their skin folders");
+        return;
+    }
+    let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(W, H, RenderConfig::default())) else {
+        eprintln!("SKIPPED: no offscreen GPU");
+        return;
+    };
+    let background = results_background(&mut r);
+    let bg = if let Some(img) = background {
+        let mut scene = Scene::new();
+        scene.set_window_space(true);
+        scene.image(img.id, [960.0, 540.0], img.size.map(|d| d * W as f32 / img.size[0]), 0.0, [0.2, 0.2, 0.2, 1.0], Blend::Alpha);
+        r.render(&scene).unwrap();
+        r.read_pixels().unwrap().into_raw()
+    } else {
+        backdrop()
+    };
+    let bg = Img { id: r.add_image(&bg, W, H).unwrap(), size: [W as f32, H as f32] };
+    let out = std::env::var_os("OSU_RS_COMPARE_OUT").map(PathBuf::from);
+    for (caps, skin) in &skins {
+        osu_app::ui_assets::set_skin_choice_for_tests(skin.to_string_lossy().into_owned());
+        let mut ui = UiAssets::load(&mut r);
+        ui.load_results(&mut r);
+        let name = caps.file_name().unwrap().to_string_lossy().into_owned();
+        let shots = [
+            ("4-pause.png", render_pause_faded(&mut r, &ui, bg, PauseKind::Pause, None, None, 1.0), [560, 180, 1360, 900]),
+            ("5-fail.png", render_pause_faded(&mut r, &ui, bg, PauseKind::Fail, None, Some("Failed at 5.0 s"), 1.0), [560, 180, 1360, 900]),
+            ("6-results.png", render_results(&mut r, &ui, background), [0, 0, W, H]),
+        ];
+        for (file, ours, region) in shots {
+            let stable = load(&caps.join(file));
+            assert_eq!(stable.dimensions(), (W, H), "{name}/{file}");
+            let (full, bad) = region_diff(&ours, &stable, [0, 0, W, H]);
+            let (local, local_bad) = region_diff(&ours, &stable, region);
+            println!("SKIN {name} {file}: frame {full:.2} ({bad:.2}% >48), feature {local:.2} ({local_bad:.2}% >48), skin results panel {}", ui.skin_results);
+            if let Some(o) = &out {
+                let o = o.join(&name);
+                std::fs::create_dir_all(&o).unwrap();
+                ours.save(o.join(format!("ours-{file}"))).unwrap();
+                diff_picture(&ours, &stable).save(o.join(format!("diff-{file}"))).unwrap();
+            }
+        }
+    }
+}

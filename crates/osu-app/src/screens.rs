@@ -628,12 +628,12 @@ pub fn geki_katu_of(objects: &[osu_core::HitObject], result: impl Fn(usize) -> O
 
 /// Left edges of the glyphs of a run: each glyph sits in a cell of `width * cell` and is centred in it.
 /// Returns the cell edges (one more than glyphs; the last is the run's width).
-pub fn glyph_cells(widths: &[f32], cell: f32) -> Vec<f32> {
+pub fn glyph_cells(widths: &[f32], overlap: f32, cell: f32) -> Vec<f32> {
     let mut out = Vec::with_capacity(widths.len() + 1);
     let mut x = 0.0;
     out.push(x);
     for w in widths {
-        x += w * cell;
+        x += (w - overlap) * cell;
         out.push(x);
     }
     out
@@ -725,26 +725,37 @@ fn pic_c(scene: &mut Scene, v: &View, img: Img, at: [f32; 2], k: f32, color: Col
     scene.image(img.id, [v.x(at[0]), v.y(at[1])], [w, h], 0.0, color, Blend::Alpha);
 }
 
-/// `text` in the skin's score font, its first cell at design x `x` and the glyphs' middle at design y `cy`.
+/// `text` in the skin's score font, its first cell at design x `x` and the glyphs' middle at design y `cy`
+/// (the hit counts, combo and accuracy: these overlap by the skin's `ScoreOverlap`).
 fn glyph_text(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, at: [f32; 2], font: (f32, f32)) {
-    glyph_run(scene, ui, v, text, at[0], at[1], font);
+    glyph_run(scene, ui, v, text, at[0], at[1], font, ui.score_overlap);
 }
 
-/// `text` in the skin's score font, centred on design x `cx` (the score digits).
+/// `text` in the skin's score font, centred on design x `cx` (the score digits). Stable lays this row out without
+/// the skin's `ScoreOverlap`: with it, azer8dawn's digits (overlap 8) sat 13 px a digit tighter than
+/// `2026-12-15/azer8dawn/6-results.png`, without it 3 px wider (PLASMA VISION, overlap 5: 3 px wider either way).
+// shortcut: the score row keeps its fitted 2.03 cell; a skin with wide `ScoreOverlap` runs a few px wide. Upgrade with the rule stable uses there.
 fn glyph_text_centred(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, cx: f32, cy: f32, font: (f32, f32)) {
-    let glyphs: Vec<Option<Img>> = text.chars().map(|c| ui.glyphs.get(&c).copied()).collect();
-    let widths: Vec<f32> = glyphs.iter().map(|g| g.map_or(25.0, |g| g.size[0])).collect();
-    let total: f32 = widths.iter().sum::<f32>() * font.1;
-    glyph_run(scene, ui, v, text, cx - total / 2.0, cy, font);
+    let total = glyph_run_cells(ui, text, font, 0.0).last().copied().unwrap_or(0.0);
+    glyph_run(scene, ui, v, text, cx - total / 2.0, cy, font, 0.0);
 }
 
-fn glyph_run(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, x0: f32, cy: f32, font: (f32, f32)) {
-    let glyphs: Vec<Option<Img>> = text.chars().map(|c| ui.glyphs.get(&c).copied()).collect();
-    let widths: Vec<f32> = glyphs.iter().map(|g| g.map_or(25.0, |g| g.size[0])).collect();
-    let cells = glyph_cells(&widths, font.1);
-    for (i, g) in glyphs.iter().enumerate() {
-        if let Some(g) = g {
-            let cx = x0 + (cells[i] + cells[i + 1]) / 2.0;
+/// The cell edges of `text` in design pixels (one more than the characters): each glyph's own width times the cell
+/// factor, neighbours overlapping by `overlap` glyph pixels (lazer: `LegacySpriteText.Spacing` is minus the font's
+/// overlap). Measured on the five 2026-12-15 skins: the counts, combo and accuracy start within 3 px of stable's
+/// digits with the overlap and own widths (lazer's fixed-width digits put the default skin's `1` up to 23 px off).
+fn glyph_run_cells(ui: &UiAssets, text: &str, font: (f32, f32), overlap: f32) -> Vec<f32> {
+    let widths: Vec<f32> = text.chars().map(|c| ui.glyphs.get(&c).map_or(25.0, |g| g.size[0])).collect();
+    glyph_cells(&widths, overlap, font.1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn glyph_run(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, x0: f32, cy: f32, font: (f32, f32), overlap: f32) {
+    let cells = glyph_run_cells(ui, text, font, overlap);
+    for (i, c) in text.chars().enumerate() {
+        if let Some(g) = ui.glyphs.get(&c) {
+            // The overlap is taken off after each cell, so the glyph is centred on the cell without it.
+            let cx = x0 + (cells[i] + cells[i + 1] + overlap * font.1) / 2.0;
             pic_c(scene, v, *g, [cx, cy], font.0, WHITE);
         }
     }
@@ -1212,7 +1223,8 @@ mod tests {
 
     #[test]
     fn glyph_cells_and_life_maths() {
-        assert_eq!(glyph_cells(&[25.0, 15.0], 2.0), vec![0.0, 50.0, 80.0]);
+        assert_eq!(glyph_cells(&[25.0, 15.0], 0.0, 2.0), vec![0.0, 50.0, 80.0]);
+        assert_eq!(glyph_cells(&[25.0, 15.0], 5.0, 2.0), vec![0.0, 40.0, 60.0]);
         assert_eq!(life_y(1.0), LIFE_TOP);
         assert_eq!(life_y(0.0), LIFE_TOP + LIFE_DROP);
         assert_eq!(life_y(2.0), LIFE_TOP);

@@ -169,6 +169,15 @@ impl PicCache {
     }
 }
 
+/// Drops every skin picture given with [`set_override`] (and the default art looked up so far, which reloads on next
+/// use), so another skin's pictures can be given without the last skin's left behind where the new one has none.
+pub fn clear_overrides() {
+    if let Ok(mut g) = pics().lock() {
+        g.map.clear();
+        GENERATION.fetch_add(1, Ordering::Release);
+    }
+}
+
 /// Replaces (or adds) the picture `name` with RGBA pixels from the user's skin. `scale` is 2 for an `@2x` file, else 1:
 /// the size in base pixels is the pixel size over it.
 pub fn set_override(name: &str, rgba: Vec<u8>, w: u32, h: u32, scale: f32) {

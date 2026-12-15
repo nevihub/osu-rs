@@ -68,6 +68,8 @@ struct SkinArt {
     pics: HashMap<&'static str, Arc<Texture>>,
     user: std::collections::HashSet<&'static str>,
     glyphs: HashMap<char, Arc<Texture>>,
+    /// The score font's `ScoreOverlap` from `skin.ini` (lazer: `LegacySpriteText.Spacing` is minus this).
+    score_overlap: f32,
     back: Vec<Arc<Texture>>,
 }
 
@@ -115,10 +117,12 @@ pub(crate) fn clear_skin_art_cache() {
 /// mutate the process environment). Read once, when the cached skin art is first decoded.
 static SKIN_CHOICE_FOR_TESTS: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Sets the skin folder or name [`decode_skin_art`] uses in place of lazer's selected skin. Call before the skin
-/// art is first decoded in this process (the decode is cached once, as with the environment variable).
+/// Sets the skin folder or name [`decode_skin_art`] uses in place of lazer's selected skin, and drops the cached
+/// art so the next [`UiAssets::load`] decodes the new skin (a test may compare several skins in one process).
 pub fn set_skin_choice_for_tests(choice: impl Into<String>) {
     *SKIN_CHOICE_FOR_TESTS.lock().expect("skin choice lock") = Some(choice.into());
+    clear_skin_art_cache();
+    SKIN_CHOICE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
 /// The cached skin art, decoding it first when the cache is empty (after a play cleared it). The decode runs
@@ -138,7 +142,7 @@ fn skin_art_cached() -> Option<SkinArt> {
 
 /// Decodes the skin art from the files (the work [`skin_art`] caches; a play's results decode runs it on a thread).
 fn decode_skin_art() -> SkinArt {
-    let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), glyphs: HashMap::new(), back: Vec::new() };
+    let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), glyphs: HashMap::new(), score_overlap: 0.0, back: Vec::new() };
     // `OSU_RS_UI_SKIN` (test hook, or `set_skin_choice_for_tests`): a skin folder or name for these pictures
     // instead of lazer's selected skin.
     let choice = SKIN_CHOICE_FOR_TESTS.lock().expect("skin choice lock").clone().or_else(|| std::env::var("OSU_RS_UI_SKIN").ok());
@@ -158,7 +162,9 @@ fn decode_skin_art() -> SkinArt {
         }
     }
     // lazer: LegacyGlyphStore: the score font's glyph is `<ScorePrefix>-<char>`.
-    let prefix = stack.font(osu_skin::Font::Score).prefix;
+    let score_font = stack.font(osu_skin::Font::Score);
+    art.score_overlap = score_font.overlap;
+    let prefix = score_font.prefix;
     for c in SCORE_GLYPHS.chars() {
         if let Ok(Some(g)) = stack.glyph(&prefix, c, None) {
             art.glyphs.insert(c, g.value);
@@ -259,18 +265,30 @@ pub(crate) fn font_data(name: &'static str) -> Option<&'static BmFontData> {
 }
 
 /// Gives the song menu the user's skin pictures (`star`, `star2`, `cursor`, `cursormiddle`, the mod icons); what the
-/// skin lacks stays the stable art. Once per process; the pictures are registered with the renderer lazily.
+/// skin lacks stays the stable art. Once per skin choice; the pictures are registered with the renderer lazily.
 pub fn install_menu_pictures() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let pics = skin_pictures();
-        for name in MENU_PICTURES {
-            if let Some(t) = pics.get(name) {
-                osu_menu::set_skin_picture(name, t.rgba.to_vec(), t.width, t.height, t.scale);
-            }
+    use std::sync::atomic::Ordering;
+    static INSTALLED: Mutex<Option<u64>> = Mutex::new(None);
+    let mut installed = INSTALLED.lock().unwrap_or_else(|e| e.into_inner());
+    let current = SKIN_CHOICE_GENERATION.load(Ordering::Acquire);
+    if *installed == Some(current) {
+        return;
+    }
+    if installed.is_some() {
+        osu_menu::clear_skin_pictures();
+    }
+    let pics = skin_pictures();
+    for name in MENU_PICTURES {
+        if let Some(t) = pics.get(name) {
+            osu_menu::set_skin_picture(name, t.rgba.to_vec(), t.width, t.height, t.scale);
         }
-    });
+    }
+    *installed = Some(current);
 }
+
+/// Bumped when the skin choice changes ([`set_skin_choice_for_tests`]), so [`install_menu_pictures`] gives the menu the
+/// new skin's pictures instead of keeping the first ones for the whole process.
+static SKIN_CHOICE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The Aller weights osu! stable draws its pause and results text with, from the user's own stable install
 /// (`.assets/fonts`, found the way osu-menu's `look.rs` finds it). `None` without the files: the Torus fonts then draw.
@@ -382,6 +400,8 @@ pub struct UiAssets {
     pub skin_results: bool,
     /// The score font's glyphs, for the skin's results screen.
     pub glyphs: HashMap<char, Img>,
+    /// The score font's `ScoreOverlap` (`skin.ini` `[Fonts]`), in the glyphs' display pixels.
+    pub score_overlap: f32,
     /// Frames of the skin's animated `menu-back` button (empty without the skin's results art).
     pub back_frames: Vec<Img>,
     /// Whether the results art is uploaded (a `load_play` carries only the pause/fail fonts until the end).
@@ -484,7 +504,7 @@ impl UiAssets {
                 }
             }
         }
-        UiAssets { fonts, star, tex, skin_results, glyphs, back_frames, unit: Cell::new(0.0), results_loaded: true, results_queue: VecDeque::new(), results_rx: None, results_queue_built: true, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
+        UiAssets { fonts, star, tex, skin_results, glyphs, score_overlap: art.score_overlap, back_frames, unit: Cell::new(0.0), results_loaded: true, results_queue: VecDeque::new(), results_rx: None, results_queue_built: true, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
     }
 
     /// A direct play under Presentation=Lazer: only its stable pause/fail text. The Torus fonts upload only
@@ -494,7 +514,7 @@ impl UiAssets {
         if fonts.is_none() && aller().is_none() {
             crate::diag_warn!("ui: the Torus fonts are not in .assets/lazer; text uses the bundled font");
         }
-        UiAssets { fonts, star: None, tex: HashMap::new(), skin_results: false, glyphs: HashMap::new(), back_frames: Vec::new(), unit: Cell::new(0.0), results_loaded: false, results_queue: VecDeque::new(), results_rx: None, results_queue_built: false, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
+        UiAssets { fonts, star: None, tex: HashMap::new(), skin_results: false, glyphs: HashMap::new(), score_overlap: 0.0, back_frames: Vec::new(), unit: Cell::new(0.0), results_loaded: false, results_queue: VecDeque::new(), results_rx: None, results_queue_built: false, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
     }
 
     /// Uploads the results art [`UiAssets::load_play`] left out, paced: at most [`RESULTS_PER_PUMP_MAX`]
@@ -560,6 +580,7 @@ impl UiAssets {
         let mut pics: Vec<(&'static str, Arc<Texture>)> = art.pics.iter().filter(|(n, _)| SKIN_PICTURES.contains(n)).map(|(n, t)| (*n, Arc::clone(t))).collect();
         pics.sort_by_key(|(_, t)| std::cmp::Reverse(u64::from(t.width) * u64::from(t.height)));
         self.results_user_panel = art.user.contains("ranking-panel") && art.pics.contains_key("ranking-panel");
+        self.score_overlap = art.score_overlap;
         for (name, t) in &pics {
             self.results_area += u64::from(t.width) * u64::from(t.height);
             self.results_queue.push_back(ResultsItem::Pic(name, Arc::clone(t)));
