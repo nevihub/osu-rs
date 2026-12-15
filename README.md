@@ -24,7 +24,7 @@
     <source media="(max-width: 700px) and (prefers-color-scheme: dark)" srcset="docs/bench/bench-dark-narrow.svg">
     <source media="(max-width: 700px)" srcset="docs/bench/bench-light-narrow.svg">
     <source media="(prefers-color-scheme: dark)" srcset="docs/bench/bench-dark.svg">
-    <img alt="Uncapped 1080p gameplay on Windows. Median frame rates were 2,756 FPS for osu-rs in exclusive fullscreen and 2,140 FPS for osu!lazer with its cap lifted and Windows compositing. Peak memory was 209 and 898 MiB respectively." src="docs/bench/bench-light.svg" width="100%">
+    <img alt="Uncapped 1080p gameplay on Windows (8 paired 60 s runs on Gaster Blaster). Median worst stutter spike: 2.16 ms for osu-rs in exclusive fullscreen vs 15.03 ms for osu!lazer (cap lifted, composited). 1% low FPS: 1,684 vs 694; P99.9 frame time: 0.70 vs 1.58 ms; P99 frame time: 0.52 vs 1.29 ms; peak memory: 209 vs 898 MiB." src="docs/bench/bench-light.svg" width="100%">
   </picture>
 </p>
 

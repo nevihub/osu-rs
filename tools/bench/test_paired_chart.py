@@ -29,8 +29,8 @@ class PublicPair(unittest.TestCase):
                 svg = (Path(out) / name).read_text(encoding="utf-8")
                 self.assertEqual(svg, (DOCS / name).read_text(encoding="utf-8"))
                 labels = list(ET.fromstring(svg).itertext())
-                for value in ("2,756", "2,140", "1,684", "694", "0.520", "1.294",
-                              "100.4%", "231.3%", "209", "898", "2026-12-14"):
+                for value in ("2.16", "15.03", "1,684", "694", "0.70", "1.58",
+                              "0.52", "1.29", "209", "898", "2026-12-14"):
                     self.assertIn(value, labels)
                 for label in ("Exclusive fullscreen", "Composited by Windows", "cap lifted"):
                     self.assertIn(label, svg)

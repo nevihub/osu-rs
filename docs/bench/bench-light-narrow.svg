@@ -9,12 +9,12 @@
 <rect x="108" y="102" width="11" height="11" rx="3" fill="#94a3b8"/>
 <text x="126" y="112" font-size="13" fill="#111827" font-weight="500" text-anchor="start">osu!lazer (cap lifted for this test)</text>
 <text x="420" y="34" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">2026-12-14</text>
-<text x="20" y="171" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Average FPS</text>
-<text x="420" y="171" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">Higher is better</text>
-<rect x="20" y="183" width="330.00" height="15" rx="4" fill="#d9468f"/>
-<text x="360.0" y="195" font-size="14" fill="#b92167" font-weight="600" text-anchor="start">2,756</text>
-<rect x="20" y="206" width="256.28" height="15" rx="4" fill="#94a3b8"/>
-<text x="286.27739814644553" y="218" font-size="14" fill="#6b7280" font-weight="400" text-anchor="start">2,140</text>
+<text x="20" y="171" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Worst stutter spike</text>
+<text x="420" y="171" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">ms in 60 s · lower is better</text>
+<rect x="20" y="183" width="47.45" height="15" rx="4" fill="#d9468f"/>
+<text x="77.44937277476458" y="195" font-size="14" fill="#b92167" font-weight="600" text-anchor="start">2.16</text>
+<rect x="20" y="206" width="330.00" height="15" rx="4" fill="#94a3b8"/>
+<text x="360.0" y="218" font-size="14" fill="#6b7280" font-weight="400" text-anchor="start">15.03</text>
 <path d="M20 238H420" stroke="#000000" opacity=".10"/>
 <text x="20" y="261" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">1% low FPS</text>
 <text x="420" y="261" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">Higher is better</text>
@@ -23,19 +23,19 @@
 <rect x="20" y="296" width="135.99" height="15" rx="4" fill="#94a3b8"/>
 <text x="165.98805682521814" y="308" font-size="14" fill="#6b7280" font-weight="400" text-anchor="start">694</text>
 <path d="M20 328H420" stroke="#000000" opacity=".10"/>
-<text x="20" y="351" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Frame gap (P99)</text>
-<text x="420" y="351" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">ms · lower is better</text>
-<rect x="20" y="363" width="132.59" height="15" rx="4" fill="#d9468f"/>
-<text x="162.59089272719103" y="375" font-size="14" fill="#b92167" font-weight="600" text-anchor="start">0.520</text>
+<text x="20" y="351" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Frame time (P99.9)</text>
+<text x="420" y="351" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">ms · rare hiccups · lower is better</text>
+<rect x="20" y="363" width="146.87" height="15" rx="4" fill="#d9468f"/>
+<text x="176.87093608453773" y="375" font-size="14" fill="#b92167" font-weight="600" text-anchor="start">0.70</text>
 <rect x="20" y="386" width="330.00" height="15" rx="4" fill="#94a3b8"/>
-<text x="360.0" y="398" font-size="14" fill="#6b7280" font-weight="400" text-anchor="start">1.294</text>
+<text x="360.0" y="398" font-size="14" fill="#6b7280" font-weight="400" text-anchor="start">1.58</text>
 <path d="M20 418H420" stroke="#000000" opacity=".10"/>
-<text x="20" y="441" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">CPU use</text>
-<text x="420" y="441" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">One core = 100%</text>
-<rect x="20" y="453" width="143.22" height="15" rx="4" fill="#d9468f"/>
-<text x="173.21780015743585" y="465" font-size="14" fill="#b92167" font-weight="600" text-anchor="start">100.4%</text>
+<text x="20" y="441" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Frame time (P99)</text>
+<text x="420" y="441" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">ms · lower is better</text>
+<rect x="20" y="453" width="132.59" height="15" rx="4" fill="#d9468f"/>
+<text x="162.59089272719103" y="465" font-size="14" fill="#b92167" font-weight="600" text-anchor="start">0.52</text>
 <rect x="20" y="476" width="330.00" height="15" rx="4" fill="#94a3b8"/>
-<text x="360.0" y="488" font-size="14" fill="#6b7280" font-weight="400" text-anchor="start">231.3%</text>
+<text x="360.0" y="488" font-size="14" fill="#6b7280" font-weight="400" text-anchor="start">1.29</text>
 <path d="M20 508H420" stroke="#000000" opacity=".10"/>
 <text x="20" y="531" font-size="14.5" fill="#111827" font-weight="600" text-anchor="start">Peak memory</text>
 <text x="420" y="531" font-size="12" fill="#6b7280" font-weight="400" text-anchor="end">MiB · lower is better</text>

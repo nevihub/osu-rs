@@ -12,10 +12,10 @@ UNLIMITED_COLUMNS = [
     "frame_ms_max", "cpu_percent_of_one_core_avg", "working_set_mb_peak", "frames_in_window",
 ]
 UNLIMITED_ROWS = [
-    ("avg_fps", "Average FPS", "Higher is better", ",.0f"),
+    ("frame_ms_max", "Worst stutter spike", "ms in 60 s · lower is better", ".2f"),
     ("low_1pct_fps", "1% low FPS", "Higher is better", ",.0f"),
-    ("frame_ms_p99", "Frame gap (P99)", "ms · lower is better", ".3f"),
-    ("cpu_percent_of_one_core_avg", "CPU use", "One core = 100%", ".1f"),
+    ("frame_ms_p99_9", "Frame time (P99.9)", "ms · rare hiccups · lower is better", ".2f"),
+    ("frame_ms_p99", "Frame time (P99)", "ms · lower is better", ".2f"),
     ("working_set_mb_peak", "Peak memory", "MiB · lower is better", ".0f"),
 ]
 COLUMNS = [
