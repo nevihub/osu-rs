@@ -904,3 +904,195 @@ fn stable_screens_with_each_skin() {
         }
     }
 }
+
+/// A Stable-presentation Auto play against real stable with the same skin (2026-12-15: `<skin>/3-play.png`, mid
+/// Auto replay of Wave Island [Easy] at 1920x1080), rendered through the full play path (`frame::compose` with a
+/// legacy skin, the map's picture at the captures' measured 20 % brightness = dim 0.8).
+///
+/// Pinning the moment by measuring, not by eye: in the Cinia capture (the anchor skin) the HUD reads score
+/// 00001875, combo 15, accuracy 100.00 %, the cursor sits on the head of the fourth object (a slider at
+/// 256,192 starting 5933 ms, its number 4) and the AU icon shows. The replay leaderboard in every capture
+/// reads 1,878 at 15x (default and Aristia(+trail) read 1,908 at 16x: they were taken a few hundred ms
+/// later, just after that head hit scored +30), so the combo-16 transition is that head hit. The score
+/// digits themselves are not expected to match stable's: stable writes its V1 score (1878 here) while
+/// lazer's classic display is its ballpark conversion of the standardised score (the goldens' classic
+/// scores), which the HUD shows under Stable presentation; both numbers are printed. The blue approach ring around the head in the Cinia capture measures
+/// ~235 px across against the head circle's ~207 px (CS3 diameter 92.1 osu px at the 2.25 playfield scale):
+/// under lazer's approach scale (4 at appearance, 1 at the hit, over the 1440 ms AR3 preempt) a ratio of
+/// 235/207 leaves ~65 ms, under a start scale of 3 it leaves ~97 ms; the test takes the midpoint and
+/// derives it from the judge instead: it scans our perfect Auto play for the first sample at combo 16
+/// and renders 80 ms before it. It asserts that moment reads combo 15 at 100 % accuracy (printed with the
+/// standardised score). The other skins' captures sit within about +-0.5 s of this moment
+/// (their approach rings and the default skin's 300 judgement show it), so the playfield region is
+/// diagnostic for them; the HUD regions do not depend on the exact frame.
+///
+/// Stable's own replay chrome is not ours and is masked out of every feature region (it still counts in
+/// the whole-frame mean): the `REPLAY MODE`/`UNRANKED` text at the top, the Collections / Playback /
+/// End Replay buttons at the right, and the leaderboard (`osu!` / `pp`) at the left. The playfield
+/// feature region also starts below the replay text. `OSU_RS_COMPARE_OUT` gets ours and a diff per skin.
+#[test]
+fn stable_play_with_each_skin() {
+    use osu_app::cursor::Trail;
+    use osu_app::frame::compose;
+    use osu_app::hud::{HudInfo, PracticeView};
+    use osu_app::legacy::overlay::{KeyOverlay, ModList};
+    use osu_app::offscreen::Replay;
+    use osu_app::play::PlayMode;
+    use osu_app::playfield::{DrawCtx, Playfield};
+    use osu_core::Mods;
+
+    let skins = super::stable_song_select::skin_captures();
+    if skins.is_empty() {
+        eprintln!("SKIPPED: no per-skin captures (.assets/stable-ref/2026-12-15/<skin>) with their skin folders");
+        return;
+    }
+    let Some(songs) = stable_songs() else {
+        eprintln!("SKIPPED: no stable Songs folder (OSU_RS_STABLE_COMPARE_SONGS=$PWD/.assets/stable-songs)");
+        return;
+    };
+    let map_path = songs.join("934666 Ben Briggs - Wave Island/Ben Briggs - Wave Island (Gero) [Easy].osu");
+    let Ok(bytes) = std::fs::read(&map_path) else {
+        eprintln!("SKIPPED: {} is not there", map_path.display());
+        return;
+    };
+    let mut mods = Mods::none();
+    osu_app::settings::with_stable_rules(&mut mods, true);
+    let map = std::sync::Arc::new(osu_core::load_playable(&bytes, &mods).expect("Wave Island [Easy]"));
+    assert_eq!(map.objects[3].start_time, 5933.0, "the slider the captures show is object 3 of this map");
+
+    // Pin the moment from the judge (see the doc comment): scan the perfect Auto play for combo 16.
+    let t_pin = {
+        let mut probe = PlayMode::new(std::sync::Arc::clone(&map));
+        let mut replay = osu_app::autoplay::replay(&map);
+        let mut last15 = None;
+        let mut first16 = None;
+        let mut near = Vec::new();
+        for step in (0..=8000u32).step_by(10) {
+            let t = f64::from(step);
+            replay.advance(t, |f| probe.frame(f.time, &Replay::input_of(f)));
+            let st = probe.stats(t);
+            if st.combo == 15 {
+                last15 = Some((t, st.score, st.accuracy));
+            }
+            if first16.is_none() && t > 5500.0 {
+                near.push((t, st.combo, st.score, st.accuracy));
+            }
+            if st.combo >= 16 {
+                first16 = Some(t);
+                break;
+            }
+        }
+        let (last15, first16) = (last15.expect("combo 15 in the Auto play"), first16.expect("combo 16 in the Auto play"));
+        println!("PIN Wave Island [Easy] Auto: last combo-15 sample {last15:?}, first combo-16 sample {first16:.0} ms");
+        let t = first16 - 80.0;
+        let at = near.iter().find(|(nt, ..)| *nt == t).expect("the pinned sample was scanned");
+        assert_eq!(at.1, 15, "at the pinned moment the combo is 15 (t={t})");
+        assert!((at.3 - 1.0).abs() < 1e-9, "accuracy at the pinned moment is 100 %: {}", at.3);
+        println!("PIN at t={t:.0} ms: combo {} standardised score {} accuracy {:.4}", at.1, at.2, at.3);
+        t
+    };
+
+    let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(W, H, RenderConfig::default())) else {
+        eprintln!("SKIPPED: no offscreen GPU");
+        return;
+    };
+    osu_render::set_view_state(osu_render::ViewState::default());
+    let saved = osu_app::settings::current();
+    osu_app::settings::update_live(|s| {
+        s.presentation = osu_app::settings::Presentation::Stable;
+        s.stable_rules = true;
+        s.dim = 0.8;
+        s.blur = 0.0;
+    });
+    let bg = results_background(&mut r);
+    if let Some(img) = bg {
+        osu_app::hub::set_background(Some(img));
+    }
+    let out = std::env::var_os("OSU_RS_COMPARE_OUT").map(PathBuf::from);
+    // (label, region): the playfield rectangle at this window (scale 2.25, offset 384,126), below the replay text.
+    let regions: [(&str, Rect); 7] = [
+        ("frame", [0, 0, W, H]),
+        ("playfield", [384, 170, 1536, 990]),
+        ("score+acc", [1550, 0, 1920, 125]),
+        ("combo", [0, 940, 320, 1080]),
+        ("health", [0, 0, 1000, 75]),
+        ("modicon", [1780, 130, 1920, 290]),
+        ("keys", [1750, 450, 1920, 740]),
+    ];
+    for (caps, skin) in &skins {
+        let name = caps.file_name().unwrap().to_string_lossy().into_owned();
+        let osu_app::legacy::Selection::Legacy(boxed) = osu_app::legacy::load(&mut r, Some(skin.to_str().unwrap())).unwrap_or_else(|e| panic!("{name}: {e}")) else {
+            panic!("{name}: not a legacy skin");
+        };
+        let legacy = *boxed;
+        let assets = osu_app::skin::Assets::default();
+        let mut pf = Playfield::new(std::sync::Arc::clone(&map));
+        pf.recolour(&legacy);
+        // The warm-up frames below are built but not rendered, so the painter's cached slider ids
+        // would be unknown to the renderer at the pinned frame: upload the meshes first.
+        let jobs = pf.slider_jobs();
+        r.prewarm_sliders(jobs.iter().map(|(id, pts)| (*id, pts.as_slice())));
+        let mut play = PlayMode::new(std::sync::Arc::clone(&map));
+        let mut replay = osu_app::autoplay::replay(&map);
+        let mut trail = Trail::new();
+        let mut keys = KeyOverlay::new();
+        let mut mods_list = ModList::default();
+        mods_list.push("AT");
+        let mut scene = Scene::new();
+        let mut input = InputFrame::default();
+        let mut t = 0.0f64;
+        let mouse = replay.drives_mouse();
+        assert!(mouse, "a Stable Auto play counts mouse presses");
+        let ours = loop {
+            replay.advance(t, |f| {
+                input = Replay::input_as(f, mouse);
+                let counting = pf.keys_counting(f.time);
+                keys.observe_counting(&input, f.time, counting);
+                play.frame(f.time, &input);
+                trail.push(f.time, input.cursor, keys.cursor.scale(f.time));
+            });
+            let info = HudInfo {
+                fail_ms: None,
+                time_ms: t,
+                rate: 1.0,
+                paused: false,
+                fps: 0.0,
+                frame_ms: 0.0,
+                window: [W as f32, H as f32],
+                offset_ms: 0.0,
+                offset_age_ms: None,
+                auto: true,
+                debug: false,
+                practice: PracticeView { mouse_buttons: true, ..PracticeView::default() },
+                keys,
+                mods: mods_list,
+                board: None,
+            };
+            let ctx = DrawCtx { assets: &assets, judge: &play, legacy: Some(&legacy) };
+            compose(&mut scene, &mut pf, t, &input, &trail, &info, &ctx, None, None);
+            if t >= t_pin {
+                r.render(&scene).expect("render");
+                break r.read_pixels().expect("pixels");
+            }
+            t = (t + 16.0).min(t_pin);
+        };
+        let st = play.stats(t_pin);
+        let stable = load(&caps.join("3-play.png"));
+        assert_eq!(stable.dimensions(), (W, H), "{name}/3-play.png");
+        let mut line = format!("SKIN {name} 3-play.png pin t={t_pin:.0} combo {} score {} display {} acc {:.2}%:", st.combo, st.score, st.display_score, st.accuracy * 100.0);
+        for (label, region) in &regions {
+            let (md, bad) = region_diff(&ours, &stable, *region);
+            line.push_str(&format!(" {label} {md:.2} ({bad:.2}% >48),"));
+        }
+        println!("{line}");
+        if let Some(o) = &out {
+            let o = o.join(&name);
+            std::fs::create_dir_all(&o).unwrap();
+            ours.save(o.join("ours-3-play.png")).unwrap();
+            diff_picture(&ours, &stable).save(o.join("diff-3-play.png")).unwrap();
+        }
+        legacy.free(&mut r);
+    }
+    osu_app::hub::set_background(None);
+    osu_app::settings::update_live(|s| *s = saved);
+}

@@ -821,11 +821,13 @@ impl App {
             // judged (missed) and the result comes.
             if !self.paused && !self.practice_entry.holding {
                 let mut passes = std::mem::take(&mut self.replay_passes);
+                let mut mouse = false;
                 if let Some(r) = self.replay.as_mut() {
+                    mouse = r.drives_mouse();
                     r.advance(t, |f| passes.push(*f));
                 }
                 for f in &passes {
-                    self.input = Replay::input_of(f);
+                    self.input = Replay::input_as(f, mouse);
                     let counting = self.pf.keys_counting(f.time);
                     self.key_overlay.observe_counting(&self.input, f.time, counting);
                     self.judge.replay_frame(f.time, &self.input, t);

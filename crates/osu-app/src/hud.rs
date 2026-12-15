@@ -478,7 +478,7 @@ pub fn draw(scene: &mut Scene, h: &HudInfo, d: &HudData, assets: &Assets, legacy
         let (uw, uh) = (w / u, hh / u);
         let mut s = U { scene, u };
         health_bar(&mut s, assets, h.time_ms, &d.stats);
-        score_counter(&mut s, assets, h.time_ms, d.stats.score);
+        score_counter(&mut s, assets, h.time_ms, d.stats.display_score);
         accuracy(&mut s, assets, uw, d.stats.accuracy);
         combo(&mut s, assets, uh, d.stats.combo);
         song_progress(&mut s, assets, uw, uh, h.time_ms, d.first_hit_ms, d.last_hit_ms, &h.practice);

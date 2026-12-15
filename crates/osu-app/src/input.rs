@@ -117,6 +117,9 @@ pub struct HudStats {
     pub accuracy: f64,
     /// lazer: `ScoreProcessor.TotalScore` (standardised score).
     pub score: u64,
+    /// lazer: `ScoreProcessor.GetDisplayScore` for the score display setting in force
+    /// (`settings::classic_score`): the classic (stable-style) score when that is on, else `score`.
+    pub display_score: u64,
     /// lazer: `HealthProcessor.Health`, 0..1.
     pub health: f64,
     /// Map time of the latest pass that raised a hit (the health display flashes), and the health then.
@@ -138,6 +141,7 @@ impl HudStats {
             max_combo: 0,
             accuracy: 1.0,
             score: 0,
+            display_score: 0,
             health: 1.0,
             last_hit_ms: f64::NEG_INFINITY,
             last_hit_health: 1.0,

@@ -834,6 +834,9 @@ impl Judging for PlayMode {
             max_combo: s.max_combo,
             accuracy: s.accuracy(),
             score: s.total_score().max(0) as u64,
+            // lazer: GameplayScoreCounter shows GetDisplayScore(scoreDisplayMode); under Stable
+            // presentation `classic_score` is on, so the counters show the classic score.
+            display_score: if crate::settings::classic_score() { s.classic_score().max(0) } else { s.total_score().max(0) } as u64,
             health,
             last_hit_ms: self.last_hit.0,
             last_hit_health: self.last_hit.1,

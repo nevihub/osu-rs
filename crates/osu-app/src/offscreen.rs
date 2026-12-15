@@ -134,6 +134,24 @@ impl Replay {
     pub fn input_of(f: &ReplayFrame) -> InputFrame {
         InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: f.left, x: f.right, mouse_left: false, mouse_right: false }
     }
+
+    /// Whether this replay's presses count as mouse buttons on the key overlay: an Auto play (generated, or a recording
+    /// marked Auto) under Presentation=Stable. Stable's Auto drives the mouse, so its key overlay counts M1/M2 (measured
+    /// on the 2026-12-15 captures: at combo 15 the third key box reads the M1 count, 3) where lazer's AutoGenerator
+    /// alternates the keyboard actions. A player's own recording keeps Z and X: the frames do not say which they used.
+    pub fn drives_mouse(&self) -> bool {
+        mouse_presses(crate::settings::presentation() == crate::settings::Presentation::Stable, self.recording.as_ref().map(|r| r.2))
+    }
+
+    /// [`Replay::input_of`], with the buttons as the mouse's when `mouse` ([`Replay::drives_mouse`]). The judge reads the
+    /// same left and right actions either way.
+    pub fn input_as(f: &ReplayFrame, mouse: bool) -> InputFrame {
+        if mouse {
+            InputFrame { cursor: [f.x, f.y], mouse_seen: true, z: false, x: false, mouse_left: f.left, mouse_right: f.right }
+        } else {
+            Self::input_of(f)
+        }
+    }
 }
 
 pub fn load_replay(path: &Path, map: &Arc<osu_core::PlayableBeatmap>) -> Result<Replay, String> {
@@ -391,6 +409,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
     if let (Some(rp), Some((a, _))) = (replay.as_mut(), section.range()) {
         let start = section.target(a, lead_in);
         rp.seek_play(start, judge.as_mut());
+        let mouse = rp.drives_mouse();
         for _ in 0..args.loop_cycles {
             let (_, b) = section.range().ok_or("no loop")?;
             // A note just before B can still be playable at B. Feed the same late passes that live
@@ -399,7 +418,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                 let Some(f) = rp.take_until(f64::INFINITY) else {
                     break section.check_settled(b, judge.as_ref(), lead_in, &pf.map).ok_or("replay ended with unresolved notes before B")?;
                 };
-                input = Replay::input_of(&f);
+                input = Replay::input_as(&f, mouse);
                 let counting = pf.keys_counting(f.time);
                 keys.observe_counting(&input, f.time, counting);
                 judge.frame(f.time, &input);
@@ -437,10 +456,11 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
                 f.set_trail_step(at);
             }
             if let Some(rp) = replay.as_mut() {
+                let mouse = rp.drives_mouse();
                 // Every pass up to `at` goes to the judge, as the game would have fed it: a pass for each replay frame met on
                 // the way and a last one at `at`, the cursor interpolated.
                 rp.advance(at, |f| {
-                    input = Replay::input_of(f);
+                    input = Replay::input_as(f, mouse);
                     let counting = pf.keys_counting(f.time);
                     keys.observe_counting(&input, f.time, counting);
                     judge.frame(f.time, &input);
@@ -579,4 +599,21 @@ const HUD_STEP_MS: f64 = 4.0;
 fn save(r: &mut Renderer, path: &Path) -> Result<(), String> {
     let img = r.read_pixels().map_err(|e| e.to_string())?;
     img.save(path).map_err(|e| format!("cannot save {}: {e}", path.display()))
+}
+
+/// [`Replay::drives_mouse`]'s rule: under Stable, a generated Auto play (`recording` `None`) or a recording marked Auto
+/// (`Some(true)`) presses the mouse; a player's own recording (`Some(false)`) and every Lazer play keep Z and X.
+fn mouse_presses(stable: bool, recording: Option<bool>) -> bool {
+    stable && recording.unwrap_or(true)
+}
+
+#[cfg(test)]
+mod mouse_press_tests {
+    #[test]
+    fn only_stable_auto_counts_mouse_presses() {
+        assert!(super::mouse_presses(true, None), "generated Auto under Stable");
+        assert!(super::mouse_presses(true, Some(true)), "an Auto recording under Stable");
+        assert!(!super::mouse_presses(true, Some(false)), "the player's own recording keeps K1/K2");
+        assert!(!super::mouse_presses(false, None), "Lazer's AutoGenerator presses the keys");
+    }
 }

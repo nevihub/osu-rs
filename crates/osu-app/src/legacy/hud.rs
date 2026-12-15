@@ -125,7 +125,7 @@ impl Legacy {
         let mut s = Units { scene, u };
         let (uw, uh) = (w / u, hh / u);
         self.health_display(&mut s, h.time_ms, &d.stats);
-        let score_bottom = self.score_counter(&mut s, uw, h.time_ms, d.stats.score);
+        let score_bottom = self.score_counter(&mut s, uw, h.time_ms, d.stats.display_score);
         let acc_box = self.accuracy_counter(&mut s, uw, score_bottom, d.stats.accuracy);
         self.song_progress(&mut s, acc_box, h.time_ms, d.first_hit_ms, d.last_hit_ms);
         self.combo_counter(&mut s, uh, d.stats.combo, h.time_ms);
