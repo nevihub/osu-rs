@@ -125,11 +125,11 @@ fn results_background(r: &mut Renderer) -> Option<Img> {
     None
 }
 
-fn render_results(r: &mut Renderer, ui: &UiAssets, background: Option<Img>) -> RgbaImage {
+fn render_results(r: &mut Renderer, ui: &mut UiAssets, background: Option<Img>) -> RgbaImage {
     render_results_case(r, ui, background, &capture_summary(), &[1.0; 64])
 }
 
-fn render_results_case(r: &mut Renderer, ui: &UiAssets, background: Option<Img>, sm: &Summary, life: &[f32]) -> RgbaImage {
+fn render_results_case(r: &mut Renderer, ui: &mut UiAssets, background: Option<Img>, sm: &Summary, life: &[f32]) -> RgbaImage {
     let v = View::new(W as f32, H as f32);
     let misses = sm.miss > 0;
     let mods = if misses { vec!["nofail"] } else { vec!["autoplay"] };
@@ -149,6 +149,9 @@ fn render_results_case(r: &mut Renderer, ui: &UiAssets, background: Option<Img>,
         new_best: false,
         pointer: [-100.0, -100.0],
     };
+    // As the play's results do: the shown rank's letter and the back button's current frame go up.
+    ui.ensure_rank(r, view.rank);
+    ui.sync_back_frame(r, view.since_open_ms);
     let mut scene = Scene::new();
     screens::draw_results(&mut scene, ui, &v, &view, false);
     r.render(&scene).expect("render");
@@ -523,7 +526,7 @@ fn stable_screens_against_stable_captures() {
     };
     // The captures use stable's default skin: the pictures must come from it, not from the player's own selected skin.
     osu_app::ui_assets::set_skin_choice_for_tests(skin.to_string_lossy().into_owned());
-    let ui = UiAssets::load(&mut r);
+    let mut ui = UiAssets::load(&mut r);
     let bg = Img { id: r.add_image(&backdrop(), W, H).expect("backdrop uploads"), size: [W as f32, H as f32] };
     let out = std::env::var_os("OSU_RS_COMPARE_OUT").map(PathBuf::from);
     let mut over = Vec::new();
@@ -548,12 +551,12 @@ fn stable_screens_against_stable_captures() {
     if bg_img.is_none() {
         eprintln!("note: no Wave Island background found in the stable Songs folder; the results backdrop is flat");
     }
-    let results_skin = render_results(&mut r, &ui, bg_img);
+    let results_skin = render_results(&mut r, &mut ui, bg_img);
     let rep = compare_results("results (skin panel)", &results_skin, &load(&dir.join(FILES[2])), true);
     run("results-skin", FILES[2], &results_skin, rep, &mut over);
     let mut ui_default = ui.clone();
     ui_default.skin_results = false;
-    let results_default = render_results(&mut r, &ui_default, bg_img);
+    let results_default = render_results(&mut r, &mut ui_default, bg_img);
     let rep = compare_results("results (drawn default)", &results_default, &load(&dir.join(FILES[2])), false);
     run("results-default", FILES[2], &results_default, rep, &mut over);
     assert!(over.is_empty(), "the stable screens drifted from the captures:\n{}", over.join("\n"));
@@ -786,7 +789,7 @@ fn december_stable_screens() {
         let life: Vec<_> = (0..200).map(|i| play.stats(a + (b - a) * i as f64 / 199.0).health as f32).collect();
         for skin in [true, false] {
             ui.skin_results = skin;
-            let ours = render_results_case(&mut r, &ui, background, &sm, &life);
+            let ours = render_results_case(&mut r, &mut ui, background, &sm, &life);
             let stable = compare("23-results-nofail", &ours, if skin { "-skin" } else { "-default" });
             let red = |p: &Rgba<u8>| p[0] > 210 && p[1] < 40 && p[2] < 40;
             let graph = [350, 850, 720, 1070];
@@ -887,7 +890,7 @@ fn stable_screens_with_each_skin() {
         let shots = [
             ("4-pause.png", render_pause_faded(&mut r, &ui, bg, PauseKind::Pause, None, None, 1.0), [560, 180, 1360, 900]),
             ("5-fail.png", render_pause_faded(&mut r, &ui, bg, PauseKind::Fail, None, Some("Failed at 5.0 s"), 1.0), [560, 180, 1360, 900]),
-            ("6-results.png", render_results(&mut r, &ui, background), [0, 0, W, H]),
+            ("6-results.png", render_results(&mut r, &mut ui, background), [0, 0, W, H]),
         ];
         for (file, ours, region) in shots {
             let stable = load(&caps.join(file));

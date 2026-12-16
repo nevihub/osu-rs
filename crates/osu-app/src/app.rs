@@ -1092,7 +1092,7 @@ impl App {
         }
         if self.screen != PlayPhase::Play
             && !(lazer_menus && kind_now.is_some())
-            && let Some(ui) = self.ui.as_ref()
+            && let Some(ui) = self.ui.as_mut()
         {
             let v = crate::screens::View::new(w as f32, h as f32);
             let [px, py] = self.pointer;
@@ -1136,6 +1136,10 @@ impl App {
                     new_best: self.new_best,
                     pointer: self.pointer,
                 };
+                // The shown rank's one letter and the back button's current frame go up now (the results art
+                // itself was pumped before this screen was allowed to open).
+                ui.ensure_rank(host, rank);
+                ui.sync_back_frame(host, since_open_ms);
                 let back = crate::screens::back_hit(ui, &v).contains(px, py);
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);
             }
@@ -1497,6 +1501,14 @@ impl App {
             // Under lazer's screens the stable pause, fail and results art is never drawn (see `lazer_menus` in the frame):
             // its pictures (a 64 MB image page and the skin's art) are not loaded then.
             self.ui = kit.ui.take().or_else(|| (!self.lazer_results()).then(|| crate::play_ui::load_for_play(r, crate::settings::presentation() == crate::settings::Presentation::Stable)));
+            // Entering gameplay: a fully loaded set (the menu's, taken above) leaves the GPU for the play's
+            // length — just the pause art comes straight back; the results art pumps back before results open.
+            if let Some(ui) = self.ui.as_mut()
+                && ui.results_loaded
+            {
+                ui.free_pictures(r);
+                ui.restore_pause_pictures(r);
+            }
             // Entering gameplay: the menu's decoded skin-art pixels are uploaded (or unused under lazer) and
             // go now; a later screen re-decodes lazily. (`LazerHud::begin_play` does the same on its path.)
             crate::ui_assets::clear_skin_art_cache();

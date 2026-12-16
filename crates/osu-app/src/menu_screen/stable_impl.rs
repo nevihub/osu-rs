@@ -31,13 +31,16 @@ impl<'r, 's> MenuApp<'r, 's> {
     }
 
     /// The player switched to Presentation=Stable with the menu up: loads the stable art and gives the menu its use.
+    /// The replaced set's pictures are freed first, so two loads never sit on the renderer together (the old
+    /// set's pages leaked short of this), and the menu's own handle tracks the new set.
     pub(crate) fn load_stable_ui(&mut self, kit: &mut Kit) {
         let Some(mut host) = self.renderer.take() else { return };
+        if let Some(mut old) = kit.ui.take() {
+            old.free_pictures(&mut host);
+        }
         kit.ui = Some(crate::ui_assets::UiAssets::load(&mut host));
         self.set_up_stable_menu(&mut host, kit);
-        if self.stable_ui.is_none() {
-            self.stable_ui = kit.ui.clone();
-        }
+        self.stable_ui = kit.ui.clone();
         self.renderer = Some(host);
     }
 

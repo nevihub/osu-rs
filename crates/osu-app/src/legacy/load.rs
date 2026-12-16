@@ -54,6 +54,24 @@ struct Uploader<'a> {
     /// False while reading a part this play's legacy painter does not draw: its pictures are read (a missing one still fails the
     /// skin) but not put on the renderer, and drawing one draws nothing.
     upload: bool,
+    /// A dry first pass over `build`: pictures are read (so their decoded sizes are known) but nothing is
+    /// uploaded or evicted, and the sizes that the real pass will upload land in `sizes` for
+    /// [`Renderer::presize_image_pages`]. The decode cache keeps every picture for the real pass, which
+    /// evicts each as it uploads: the load's CPU peak is the whole skin briefly, against plain `add_image`
+    /// growth copying pages on the GPU path.
+    collect: bool,
+    /// The sizes the real pass uploads, in upload order (shrunk where a picture is).
+    sizes: Vec<(u32, u32)>,
+}
+
+/// The size a picture is uploaded at: shrunk to fit an image page where needed (see `Uploader::img`).
+fn upload_dims(t: &Tex) -> (u32, u32) {
+    if t.width > MAX_PICTURE || t.height > MAX_PICTURE {
+        let k = MAX_PICTURE as f32 / t.width.max(t.height) as f32;
+        (((t.width as f32 * k) as u32).max(1), ((t.height as f32 * k) as u32).max(1))
+    } else {
+        (t.width, t.height)
+    }
 }
 
 impl Uploader<'_> {
@@ -64,9 +82,25 @@ impl Uploader<'_> {
         }
         if !self.upload {
             // Read only to fail on a missing element: the pixels are not uploaded, so the cache copy goes now
-            // (a later reader decodes again). The caller's own clone keeps the sizes it reads here.
-            self.stack.evict_texture(t);
+            // (a later reader decodes again). The caller's own clone keeps the sizes it reads here. A collect
+            // pass keeps it instead, for the real pass that follows.
+            if !self.collect {
+                self.stack.evict_texture(t);
+            }
             return Ok(Img { id: None, size: [t.display_width(), t.display_height()], px: [t.width as f32, t.height as f32] });
+        }
+        if self.collect {
+            // The dry pass: remember the size the real pass uploads (uploading nothing, keeping the decode
+            // cached for it), and dedupe like it will.
+            let img = if t.is_placeholder() {
+                Img { id: None, size: [1.0, 1.0], px: [1.0, 1.0] }
+            } else {
+                let (w, h) = upload_dims(t);
+                self.sizes.push((w, h));
+                Img { id: None, size: [t.display_width(), t.display_height()], px: [w as f32, h as f32] }
+            };
+            self.seen.insert(key, img);
+            return Ok(img);
         }
         let img = if t.is_placeholder() {
             // A 1x1 image hides its element (lazer counts it as found, so nothing else is asked).
@@ -74,17 +108,14 @@ impl Uploader<'_> {
         } else {
             // shortcut: a picture larger than an image page (a skin with a 4096 px wide `score-percent`) is shrunk to
             // fit, drawn at the size it has; lazer keeps it as a standalone texture. Upgrade if one is ever blurry.
-            let (w, h, shrunk);
-            let rgba: &[u8] = if t.width > MAX_PICTURE || t.height > MAX_PICTURE {
-                let k = MAX_PICTURE as f32 / t.width.max(t.height) as f32;
-                w = ((t.width as f32 * k) as u32).max(1);
-                h = ((t.height as f32 * k) as u32).max(1);
+            let (w, h) = upload_dims(t);
+            let shrunk;
+            let rgba: &[u8] = if (w, h) != (t.width, t.height) {
                 let src = image::RgbaImage::from_raw(t.width, t.height, t.rgba.to_vec())
                     .ok_or_else(|| format!("the picture {} has a wrong buffer size", t.file))?;
                 shrunk = image::imageops::resize(&src, w, h, image::imageops::FilterType::Triangle).into_raw();
                 &shrunk
             } else {
-                (w, h) = (t.width, t.height);
                 &t.rgba
             };
             let id = self
@@ -515,7 +546,16 @@ fn load_skins_with_map_scope(r: &mut Renderer, user: Skin, fallback: Option<Skin
 fn load_skins_from_stack(r: &mut Renderer, stack: &SkinStack, index: &SkinIndex, scope: LoadScope) -> Result<Legacy, String> {
     let started = Instant::now();
     let name = stack.user().name().to_string();
-    let mut up = Uploader { r, stack, seen: HashMap::new(), count: 0, ids: Vec::new(), classic: stack.fallback().is_some(), skin: name.clone(), upload: true };
+    // A dry pass first: it reads the same pictures `build` uploads (failing on the same missing elements,
+    // with nothing on the renderer yet) and hands their decoded sizes to `presize_image_pages`, so the real
+    // pass makes each page whole at its final size instead of growing copies (a classic skin's pages fell
+    // from ~72 MiB to ~52 MiB measured; see the file-skin test). The decodes stay cached between the passes.
+    let mut collect = Uploader { r, stack, seen: HashMap::new(), count: 0, ids: Vec::new(), classic: stack.fallback().is_some(), skin: name.clone(), upload: true, collect: true, sizes: Vec::new() };
+    build(&mut collect, stack, index, scope)?;
+    let sizes = std::mem::take(&mut collect.sizes);
+    collect.r.presize_image_pages(&sizes);
+    drop(collect);
+    let mut up = Uploader { r, stack, seen: HashMap::new(), count: 0, ids: Vec::new(), classic: stack.fallback().is_some(), skin: name.clone(), upload: true, collect: false, sizes: Vec::new() };
     let mut legacy = match build(&mut up, stack, index, scope) {
         Ok(l) => l,
         Err(e) => {
@@ -523,9 +563,11 @@ fn load_skins_from_stack(r: &mut Renderer, stack: &SkinStack, index: &SkinIndex,
             for id in std::mem::take(&mut up.ids) {
                 up.r.remove_image(id);
             }
+            up.r.set_full_image_pages(false);
             return Err(e);
         }
     };
+    up.r.set_full_image_pages(false);
     legacy.images = std::mem::take(&mut up.ids);
     legacy.name = name;
     legacy.uploaded = up.count;
@@ -902,7 +944,7 @@ mod scope_tests {
         let mut r = pollster::block_on(osu_render::Renderer::new_offscreen(64, 64, Default::default())).unwrap();
         let opened = classic_opened();
         let (id_a, mut bs, count) = {
-            let mut up = Uploader { r: &mut r, stack: &opened.stack, seen: std::collections::HashMap::new(), count: 0, ids: Vec::new(), classic: false, skin: "test".to_string(), upload: true };
+            let mut up = Uploader { r: &mut r, stack: &opened.stack, seen: std::collections::HashMap::new(), count: 0, ids: Vec::new(), classic: false, skin: "test".to_string(), upload: true, collect: false, sizes: Vec::new() };
             let a = tex("a.png", 8, 8, [255, 0, 0, 255]);
             let id_a = up.img(&a).unwrap().id.expect("uploaded");
             drop(a);
@@ -927,6 +969,22 @@ mod scope_tests {
             assert_eq!(r.sprite_size(id), Some([16, 4]));
         }
         assert_eq!(count, 10, "every distinct picture uploaded once");
+    }
+
+    // Prints the image pages a big file skin's legacy load lands on (the presize measurement; run with
+    // `--nocapture`). A missing skin folder (no `.assets`) leaves nothing to measure.
+    #[test]
+    fn legacy_load_image_pages_for_a_file_skin() {
+        let dir = std::env::var("OSU_RS_UI_SKIN").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets/stable-skins/Aristia(Edit)+trail"));
+        if !dir.is_dir() {
+            return;
+        }
+        let mut r = pollster::block_on(osu_render::Renderer::new_offscreen(64, 64, Default::default())).unwrap();
+        let user = osu_skin::Skin::from_folder(&dir, osu_skin::SkinOptions::default()).unwrap();
+        let stack = osu_skin::SkinStack::new(user, super::classic_skin());
+        let index = osu_skin::SkinIndex { lazer_version: String::new(), files_root: dir.clone(), selected_skin_id: None, selected_skin_found: false, settings: Default::default(), skins: Vec::new() };
+        let legacy = load_skins_from_stack(&mut r, &stack, &index, LoadScope::ALL).unwrap();
+        println!("legacy file-skin load: uploaded={} load_ms={:.1} image_memory={:?}", legacy.uploaded, legacy.load_ms, r.image_memory());
     }
 
     #[test]

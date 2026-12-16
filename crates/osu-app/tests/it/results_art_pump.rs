@@ -21,7 +21,8 @@ fn median_empty_frame_ms(r: &mut Renderer) -> f64 {
 }
 
 fn uploaded(ui: &UiAssets) -> usize {
-    ui.tex.len() + ui.glyphs.len() + ui.back_frames.len()
+    // Uploads landed: pictures, glyphs, and the back slot as one (its frames are not each uploaded).
+    ui.tex.len() + ui.glyphs.len() + usize::from(ui.back_slot.is_some()) + ui.back_frames.len()
 }
 
 #[test]
@@ -63,12 +64,27 @@ fn results_art_uploads_paced_over_frames() {
     assert!(max_pump_ms <= median + 50.0, "slowest pump frame {max_pump_ms:.3} ms against a {median:.3} ms median empty frame");
 
     println!("pump image pages: {:?}", r.image_memory());
-    // The paced upload lands exactly what the one-shot full load lands.
+    // The paced upload lands exactly what the one-shot full load lands (rank letters in neither: only the
+    // shown rank's letter uploads, at results open, below).
     let full = UiAssets::load(&mut r);
     assert_eq!(ui.tex.len(), full.tex.len(), "skin pictures");
     assert_eq!(ui.glyphs.len(), full.glyphs.len(), "score glyphs");
-    assert_eq!(ui.back_frames.len(), full.back_frames.len(), "menu-back frames");
+    assert_eq!(ui.back_count(), full.back_count(), "menu-back frames");
+    assert_eq!(ui.back_slot.is_some(), full.back_slot.is_some(), "menu-back slot");
     assert_eq!(ui.skin_results, full.skin_results, "the skin results panel verdict");
+    // The per-frame costs the results screen pays from here: one slot rewrite per animation step, and the
+    // shown rank's single letter at open (printed for the record; the structural asserts above are the guard).
+    let (mut steps, t) = (0usize, Instant::now());
+    for i in 0..59 {
+        let before = ui.back_slot_frame;
+        ui.sync_back_frame(&mut r, 700.0 + i as f64 * 17.0);
+        steps += usize::from(ui.back_slot_frame != before);
+    }
+    let sync_ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!("BACK_SYNC steps={steps} total_ms={sync_ms:.3} per_step_ms={:.3}", sync_ms / steps.max(1) as f64);
+    let t = Instant::now();
+    let letter = ui.ensure_rank(&mut r, "X");
+    println!("RANK_ENSURE X present={letter} ms={:.3} pages={:?}", t.elapsed().as_secs_f64() * 1000.0, r.image_memory());
     drop(r);
     drop(full);
     drop(ui);
@@ -84,9 +100,22 @@ fn results_art_uploads_paced_over_frames() {
     let freed = r2.image_memory();
     println!("after free_pictures: {freed:?}");
     assert!(freed.bytes < loaded.bytes, "freeing the art must give its pages back");
-    assert!(fresh.tex.is_empty() && fresh.glyphs.is_empty() && fresh.back_frames.is_empty() && fresh.star.is_none(), "the art is forgotten");
+    assert!(fresh.tex.is_empty() && fresh.glyphs.is_empty() && fresh.back_frames.is_empty() && fresh.back_slot.is_none() && fresh.star.is_none(), "the art is forgotten");
     fresh.load_results(&mut r2);
     let reloaded = r2.image_memory();
     println!("after reload: {reloaded:?}");
     assert_eq!(reloaded.images, loaded.images - 1, "the pump uploads the art again (the star was the load's alone)");
+    // The play-start free of a fully loaded set: every picture leaves (its pages drop), just the pause art
+    // comes straight back for the play, and the pump brings the results art back before results open.
+    let had_panel = fresh.tex.contains_key("ranking-panel");
+    let had_pause = fresh.tex.contains_key("pause-overlay");
+    let before = r2.image_memory();
+    fresh.free_pictures(&mut r2);
+    fresh.restore_pause_pictures(&mut r2);
+    println!("after play-start free+restore: {:?} (was {before:?})", r2.image_memory());
+    assert!(!fresh.tex.contains_key("ranking-panel"), "the results panel is freed for the play");
+    assert_eq!(fresh.tex.contains_key("pause-overlay"), had_pause, "the pause art is restored for the play");
+    fresh.load_results(&mut r2);
+    assert_eq!(fresh.tex.contains_key("ranking-panel"), had_panel, "the pump brings the results art back");
+    println!("after results reload: {:?}", r2.image_memory());
 }

@@ -1,11 +1,11 @@
 //! Which [`UiAssets`](crate::ui_assets::UiAssets) a play loads, and when its deferred results art follows.
 //! A menu play under Presentation=Lazer loads nothing (lazer's screens replace the stable ones; the caller's
-//! `lazer_results` check); under Stable it draws the stable screens and loads all the art before the play. A
-//! direct command-line play draws the stable pause/fail/results screens in its own window under either
-//! presentation: under Stable all loads up front; under Lazer only the pause/fail fonts do (a pause must appear
-//! at once), and the results art decodes on a background thread in the last [`RESULTS_LEAD_MS`] of real time,
-//! uploading a few pictures a frame ([`UiAssets::pump_results`]). Results opens only once that upload has
-//! finished; art still queued when the map ends is uploaded at once.
+//! `lazer_results` check); under Stable it draws the stable screens. A direct command-line play draws the
+//! stable pause/fail/results screens in its own window under either presentation: under Stable the pause art
+//! loads before the play and the results art follows the same deferred way as under Lazer (only the pause/fail
+//! fonts do up front there, a pause must appear at once), decoding on a background thread in the last
+//! [`RESULTS_LEAD_MS`] of real time, uploading a few pictures a frame ([`UiAssets::pump_results`]). Results
+//! opens only once that upload has finished; art still queued when the map ends is uploaded at once.
 
 use crate::ui_assets::UiAssets;
 use osu_render::Renderer;
@@ -18,9 +18,14 @@ const RESULTS_LEAD_MS: f64 = 10_000.0;
 /// Upload time one pump call may spend (one picture always goes).
 const RESULTS_PUMP_BUDGET: Duration = Duration::from_micros(500);
 
-/// The art a play loads: all of it for Stable, the pause/fail fonts only for a direct Lazer play (module doc).
+/// The art a play loads: for Stable the pause/fail fonts and pictures (the results art follows deferred, as
+/// under Lazer where only the fonts load up front; module doc).
 pub(crate) fn load_for_play(r: &mut Renderer, stable_wanted: bool) -> UiAssets {
-    if stable_wanted { UiAssets::load(r) } else { UiAssets::load_play(r) }
+    let mut ui = UiAssets::load_play(r);
+    if stable_wanted {
+        ui.restore_pause_pictures(r);
+    }
+    ui
 }
 
 /// Whether the results art is on its way up yet: within [`RESULTS_LEAD_MS`] of real time of the map's end, or

@@ -21,14 +21,6 @@ const SKIN_PICTURES: &[&str] = &[
     "selection-mod-hidden",
     "selection-mod-halftime",
     "selection-mod-doubletime",
-    "ranking-X",
-    "ranking-XH",
-    "ranking-S",
-    "ranking-SH",
-    "ranking-A",
-    "ranking-B",
-    "ranking-C",
-    "ranking-D",
     "ranking-title",
     "ranking-perfect",
     "hit300",
@@ -54,6 +46,16 @@ const SKIN_PICTURES: &[&str] = &[
     "selection-mod-nofail",
     "selection-mod-autoplay",
 ];
+
+/// The skin's rank letters. Only the rank actually shown is ever uploaded ([`UiAssets::ensure_rank`]):
+/// eight letters at up to 800 x 1000 texels each (azer8dawn) are several MiB for one drawn picture.
+/// Decoded with the rest, kept CPU-side in [`UiAssets::rank_art`].
+const RANK_PICTURES: &[&str] = &["ranking-X", "ranking-XH", "ranking-S", "ranking-SH", "ranking-A", "ranking-B", "ranking-C", "ranking-D"];
+
+/// Pictures the pause and fail screens draw (and the menu's mod icons and cursor): the ones a play keeps
+/// resident ([`UiAssets::restore_pause_pictures`]) while everything else leaves the GPU for the play's
+/// length and pumps back before results open. Everything else in `SKIN_PICTURES` is results-only.
+const PAUSE_PICTURES: &[&str] = &["selection-mod-easy", "selection-mod-hardrock", "selection-mod-hidden", "selection-mod-halftime", "selection-mod-doubletime", "selection-mod-nofail", "selection-mod-autoplay", "unpause", "cursor", "cursormiddle", "pause-continue", "pause-retry", "pause-back", "pause-replay", "pause-overlay", "fail-background"];
 
 /// The characters of the skin's score font the results screen draws.
 pub const SCORE_GLYPHS: &str = "0123456789,.%x";
@@ -185,7 +187,7 @@ fn decode_skin_art() -> SkinArt {
     let choice = SKIN_CHOICE_FOR_TESTS.lock().expect("skin choice lock").clone().or_else(|| std::env::var("OSU_RS_UI_SKIN").ok());
     let Ok(Some(p)) = crate::legacy::pick(choice.as_deref()) else { return art };
     let stack = SkinStack::new(p.user, p.fallback);
-    for name in SKIN_PICTURES.iter().chain(MENU_PICTURES) {
+    for name in SKIN_PICTURES.iter().chain(MENU_PICTURES).chain(RANK_PICTURES) {
         if art.pics.contains_key(name) {
             continue;
         }
@@ -236,6 +238,26 @@ fn decode_skin_art() -> SkinArt {
 
 fn skin_pictures() -> HashMap<&'static str, Arc<Texture>> {
     skin_art().pics
+}
+
+/// The decoded rank letters of `art`, for [`UiAssets::ensure_rank`].
+fn rank_arts(art: &SkinArt) -> HashMap<&'static str, Arc<Texture>> {
+    RANK_PICTURES.iter().filter_map(|&n| art.pics.get(n).map(|t| (n, Arc::clone(t)))).collect()
+}
+
+/// Whether every menu-back frame is the same size, so one reserved slot can hold each in turn.
+fn back_uniform(frames: &[Arc<Texture>]) -> bool {
+    frames.windows(2).all(|w| w[0].width == w[1].width && w[0].height == w[1].height)
+}
+
+/// The sizes the menu-back upload plans for: one frame (the slot) where the frames are uniform, every frame
+/// where they are not.
+fn back_plan_sizes(frames: &[Arc<Texture>]) -> Vec<(u32, u32)> {
+    if back_uniform(frames) {
+        frames.first().map_or_else(Vec::new, |t| vec![(t.width, t.height)])
+    } else {
+        frames.iter().map(|t| (t.width, t.height)).collect()
+    }
 }
 
 /// Reads the skin's pictures on a helper thread, so that it overlaps with the window and GPU start-up (the first
@@ -444,12 +466,13 @@ pub enum W {
     Bold,
 }
 
-/// One results picture awaiting upload by [`UiAssets::pump_results`].
+/// One results picture awaiting upload by [`UiAssets::pump_results`]. The menu-back frames travel as one item:
+/// they upload as a single reserved slot ([`UiAssets::upload_back`]), not one picture per frame.
 #[derive(Clone)]
 enum ResultsItem {
     Pic(&'static str, Arc<Texture>),
     Glyph(char, Arc<Texture>),
-    Back(Arc<Texture>),
+    Back(Vec<Arc<Texture>>),
 }
 
 /// One window's uploaded fonts and pictures. Cloned for the menu's own stable screens (the clone shares the
@@ -469,9 +492,21 @@ pub struct UiAssets {
     pub score_overlap: f32,
     /// The skin's version is above 1.0 (lazer: `LegacyRankingPanel`'s new layout: score scale 1.3, spacing +2).
     pub score_new_layout: bool,
-    /// Frames of the skin's `menu-back` button: the animated `menu-back-0..N` loop, or the skin's one plain
-    /// `menu-back` picture as a single frame; empty when the skin has neither (the default skin).
+    /// Frames of the skin's `menu-back` button when they are not all one size (see `back_slot`): every frame
+    /// uploaded, as before. Empty in the usual uniform case and when the skin has no `menu-back` (the
+    /// default skin).
     pub back_frames: Vec<Img>,
+    /// The menu-back slot in the usual case: one reserved picture holding the current frame (Aristia's 59
+    /// `@2x` frames are ~25 MiB resident for one drawn picture; the slot is one frame). `back_art` keeps the
+    /// decoded frames CPU-side and [`UiAssets::sync_back_frame`] rewrites the slot as the animation advances.
+    pub back_slot: Option<Img>,
+    /// The decoded menu-back frames behind `back_slot` (empty with the `back_frames` fall-back).
+    pub back_art: Vec<Arc<Texture>>,
+    /// Which frame `back_slot` currently holds.
+    pub back_slot_frame: usize,
+    /// The decoded rank letters (`RANK_PICTURES`), kept CPU-side until the shown rank uploads its one letter
+    /// ([`UiAssets::ensure_rank`]); cleared with the results art while a play runs.
+    pub rank_art: HashMap<&'static str, Arc<Texture>>,
     /// Whether the results art is uploaded (a `load_play` carries only the pause/fail fonts until the end).
     pub(crate) results_loaded: bool,
     /// Results pictures decoded but not yet uploaded, biggest first.
@@ -596,7 +631,8 @@ impl UiAssets {
         if panel_predicted {
             sizes.extend(glyph_list.iter().map(|(_, t)| (t.width, t.height)));
         }
-        sizes.extend(art.back.iter().map(|t| (t.width, t.height)));
+        // The back button uploads as one slot (one frame) where its frames are one size, every frame where not.
+        sizes.extend(back_plan_sizes(&art.back));
         r.presize_image_pages(&sizes);
         let star = r.add_image(&star_pixels(), 64, 64).map(|id| Img { id, size: [64.0, 64.0] });
         let mut tex = HashMap::new();
@@ -607,7 +643,6 @@ impl UiAssets {
         }
         let skin_results = art.user.contains("ranking-panel") && tex.contains_key("ranking-panel");
         let mut glyphs = HashMap::new();
-        let mut back_frames = Vec::new();
         if skin_results {
             for &(c, t) in &glyph_list {
                 if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
@@ -615,15 +650,12 @@ impl UiAssets {
                 }
             }
         }
-        // The back button is drawn on either results layout, so its frames upload with or without a skin panel
-        // (the glyphs above are the skin panel's alone).
-        for t in &art.back {
-            if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
-                back_frames.push(Img { id, size: [t.display_width(), t.display_height()] });
-            }
-        }
+        let mut assets = UiAssets { fonts, star, tex, skin_results, glyphs, score_overlap: art.score_overlap, score_new_layout: art.score_new_layout, back_frames: Vec::new(), back_slot: None, back_art: Vec::new(), back_slot_frame: 0, rank_art: rank_arts(&art), unit: Cell::new(0.0), results_loaded: true, results_queue: VecDeque::new(), results_rx: None, results_queue_built: true, results_user_panel: false, results_panel_ok: false, results_area: 0, results_sizes: Vec::new(), results_prepared: false };
+        // The back button is drawn on either results layout, so it uploads with or without a skin panel
+        // (the glyphs above are the skin panel's alone): one slot holding one frame at a time.
+        assets.upload_back(r, &art.back);
         r.set_full_image_pages(false);
-        UiAssets { fonts, star, tex, skin_results, glyphs, score_overlap: art.score_overlap, score_new_layout: art.score_new_layout, back_frames, unit: Cell::new(0.0), results_loaded: true, results_queue: VecDeque::new(), results_rx: None, results_queue_built: true, results_user_panel: false, results_panel_ok: false, results_area: 0, results_sizes: Vec::new(), results_prepared: false }
+        assets
     }
 
     /// A direct play under Presentation=Lazer: only its stable pause/fail text. The Torus fonts upload only
@@ -633,7 +665,7 @@ impl UiAssets {
         if fonts.is_none() && aller().is_none() {
             crate::diag_warn!("ui: the Torus fonts are not in .assets/lazer; text uses the bundled font");
         }
-        UiAssets { fonts, star: None, tex: HashMap::new(), skin_results: false, glyphs: HashMap::new(), score_overlap: 0.0, score_new_layout: false, back_frames: Vec::new(), unit: Cell::new(0.0), results_loaded: false, results_queue: VecDeque::new(), results_rx: None, results_queue_built: false, results_user_panel: false, results_panel_ok: false, results_area: 0, results_sizes: Vec::new(), results_prepared: false }
+        UiAssets { fonts, star: None, tex: HashMap::new(), skin_results: false, glyphs: HashMap::new(), score_overlap: 0.0, score_new_layout: false, back_frames: Vec::new(), back_slot: None, back_art: Vec::new(), back_slot_frame: 0, rank_art: HashMap::new(), unit: Cell::new(0.0), results_loaded: false, results_queue: VecDeque::new(), results_rx: None, results_queue_built: false, results_user_panel: false, results_panel_ok: false, results_area: 0, results_sizes: Vec::new(), results_prepared: false }
     }
 
     /// Uploads the results art [`UiAssets::load_play`] left out, paced: at most [`RESULTS_PER_PUMP_MAX`]
@@ -663,25 +695,26 @@ impl UiAssets {
         while uploaded < RESULTS_PER_PUMP_MAX {
             let Some(item) = self.results_queue.pop_front() else { break };
             uploaded += 1;
-            let (t, name, glyph) = match item {
-                ResultsItem::Pic(name, t) => (t, Some(name), None),
-                ResultsItem::Glyph(c, t) => (t, None, Some(c)),
-                ResultsItem::Back(t) => (t, None, None),
-            };
-            let img = r.add_image(&t.rgba, t.width, t.height).map(|id| Img { id, size: [t.display_width(), t.display_height()] });
-            if name == Some("ranking-panel") {
-                self.results_panel_ok = img.is_some();
-                if img.is_none() {
-                    // Without the panel the glyphs are not drawn, and the queued back frames drop with them here.
-                    self.results_queue.retain(|i| matches!(i, ResultsItem::Pic(..)));
+            match item {
+                ResultsItem::Pic(name, t) => {
+                    let img = r.add_image(&t.rgba, t.width, t.height).map(|id| Img { id, size: [t.display_width(), t.display_height()] });
+                    if name == "ranking-panel" {
+                        self.results_panel_ok = img.is_some();
+                        if img.is_none() {
+                            // Without the panel the glyphs are not drawn, and the queued back slot drops with them here.
+                            self.results_queue.retain(|i| matches!(i, ResultsItem::Pic(..)));
+                        }
+                    }
+                    if let Some(img) = img {
+                        self.tex.insert(name, img);
+                    }
                 }
-            }
-            if let Some(img) = img {
-                match (name, glyph) {
-                    (Some(name), _) => { self.tex.insert(name, img); }
-                    (_, Some(c)) => { self.glyphs.insert(c, img); }
-                    _ => self.back_frames.push(img),
+                ResultsItem::Glyph(c, t) => {
+                    if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
+                        self.glyphs.insert(c, Img { id, size: [t.display_width(), t.display_height()] });
+                    }
                 }
+                ResultsItem::Back(frames) => self.upload_back(r, &frames),
             }
             if started.elapsed() >= budget {
                 break;
@@ -706,6 +739,10 @@ impl UiAssets {
         self.score_new_layout = art.score_new_layout;
         self.results_sizes.clear();
         for (name, t) in &pics {
+            // Pictures a selective free kept resident (the pause art through a play) are not uploaded again.
+            if self.tex.contains_key(name) {
+                continue;
+            }
             self.results_area += u64::from(t.width) * u64::from(t.height);
             self.results_sizes.push((t.width, t.height));
             self.results_queue.push_back(ResultsItem::Pic(name, Arc::clone(t)));
@@ -714,16 +751,23 @@ impl UiAssets {
             let mut glyphs: Vec<(char, Arc<Texture>)> = art.glyphs.iter().map(|(c, t)| (*c, Arc::clone(t))).collect();
             glyphs.sort_by_key(|(c, _)| *c);
             for (c, t) in glyphs {
+                if self.glyphs.contains_key(&c) {
+                    continue;
+                }
                 self.results_area += u64::from(t.width) * u64::from(t.height);
                 self.results_sizes.push((t.width, t.height));
                 self.results_queue.push_back(ResultsItem::Glyph(c, t));
             }
         }
-        // The back button is drawn on either results layout (see `load`), so its frames queue either way.
-        for t in &art.back {
-            self.results_area += u64::from(t.width) * u64::from(t.height);
-            self.results_sizes.push((t.width, t.height));
-            self.results_queue.push_back(ResultsItem::Back(Arc::clone(t)));
+        // The back button is drawn on either results layout (see `load`), so it queues either way: one item
+        // for the slot (or every frame where they are not one size), planned at the slot's size.
+        self.rank_art = rank_arts(art);
+        for &(w, h) in &back_plan_sizes(&art.back) {
+            self.results_area += u64::from(w) * u64::from(h);
+            self.results_sizes.push((w, h));
+        }
+        if !art.back.is_empty() {
+            self.results_queue.push_back(ResultsItem::Back(art.back.clone()));
         }
         self.results_queue_built = true;
     }
@@ -767,6 +811,70 @@ impl UiAssets {
         }
     }
 
+    /// Uploads the menu-back frames: one slot holding frame 0 (the decoded frames stay in `back_art` for
+    /// [`UiAssets::sync_back_frame`]) where they are one size, every frame in `back_frames` where they are not.
+    fn upload_back(&mut self, r: &mut Renderer, frames: &[Arc<Texture>]) {
+        self.back_slot = None;
+        self.back_frames.clear();
+        self.back_art.clear();
+        self.back_slot_frame = 0;
+        if frames.is_empty() {
+            return;
+        }
+        if back_uniform(frames) {
+            let t = &frames[0];
+            if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
+                self.back_slot = Some(Img { id, size: [t.display_width(), t.display_height()] });
+                self.back_art = frames.to_vec();
+            }
+            return;
+        }
+        for t in frames {
+            if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
+                self.back_frames.push(Img { id, size: [t.display_width(), t.display_height()] });
+            }
+        }
+    }
+
+    /// How many menu-back frames there are (the slot's held frames, or the fall-back's uploads).
+    pub fn back_count(&self) -> usize {
+        if self.back_slot.is_some() { self.back_art.len() } else { self.back_frames.len() }
+    }
+
+    /// Puts the menu-back frame the animation shows at `since_open_ms` into its slot, when it has advanced
+    /// (one `update_image` of one frame; measured well under a millisecond, see the pump test). A fall-back
+    /// set (frames not one size) is already fully uploaded and needs nothing.
+    pub fn sync_back_frame(&mut self, r: &mut Renderer, since_open_ms: f64) {
+        let Some(slot) = self.back_slot else { return };
+        let n = self.back_art.len();
+        if n <= 1 {
+            return;
+        }
+        let idx = crate::screens::back_frame(since_open_ms, n);
+        if idx != self.back_slot_frame {
+            let t = &self.back_art[idx];
+            if r.update_image(slot.id, &t.rgba, t.width, t.height) {
+                self.back_slot_frame = idx;
+            }
+        }
+    }
+
+    /// Uploads the rank letter for `rank` (one of `X XH S SH A B C D`) when the results screen shows it, and
+    /// says whether the skin has that letter (`tex` holds it after). The other seven letters stay CPU-side in
+    /// `rank_art`: a skin's eight letters are several MiB for the one letter drawn.
+    pub fn ensure_rank(&mut self, r: &mut Renderer, rank: &str) -> bool {
+        let wanted = format!("ranking-{rank}");
+        let Some(&name) = RANK_PICTURES.iter().find(|&&n| n == wanted) else { return false };
+        if self.tex.contains_key(name) {
+            return true;
+        }
+        let Some(t) = self.rank_art.get(name) else { return false };
+        if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
+            self.tex.insert(name, Img { id, size: [t.display_width(), t.display_height()] });
+        }
+        self.tex.contains_key(name)
+    }
+
     /// Frees every picture this set uploaded to `r`, so its image pages drop while no screen draws
     /// them (a play, say), and forgets the results art: [`UiAssets::pump_results`] uploads it again
     /// when the screen next needs it. Reloading costs the cached decode (while the skin art cache
@@ -785,6 +893,12 @@ impl UiAssets {
         for img in self.back_frames.drain(..) {
             r.remove_image(img.id);
         }
+        if let Some(slot) = self.back_slot.take() {
+            r.remove_image(slot.id);
+        }
+        self.back_art.clear();
+        self.back_slot_frame = 0;
+        self.rank_art.clear();
         self.skin_results = false;
         self.results_loaded = false;
         self.results_queue.clear();
@@ -795,6 +909,47 @@ impl UiAssets {
         self.results_panel_ok = false;
         self.results_area = 0;
         self.results_prepared = false;
+    }
+
+    /// Uploads the pictures a play draws itself (the pause and fail screens', the cursor's, the menu's mod
+    /// icons and the star; [`PAUSE_PICTURES`]) from the decoded skin art. Paired with [`UiAssets::free_pictures`]
+    /// at play start over a fully loaded set: freeing only the results subset would leave the pause pictures'
+    /// pages resident, so the whole set leaves and just this small set comes back (its pages are a MiB or two
+    /// against the results art's tens). The results art stays forgotten for the pump to bring back.
+    pub fn restore_pause_pictures(&mut self, r: &mut Renderer) {
+        let art = skin_art();
+        // Right-sized pages for the batch, as everywhere else (unpresized, one large overlay picture grew a
+        // 4096x4096 page for azer8dawn measured).
+        let mut sizes: Vec<(u32, u32)> = Vec::new();
+        if self.star.is_none() {
+            sizes.push((64, 64));
+        }
+        for &name in PAUSE_PICTURES {
+            if !self.tex.contains_key(name)
+                && let Some(t) = art.pics.get(name)
+            {
+                sizes.push((t.width, t.height));
+            }
+        }
+        if !sizes.is_empty() {
+            r.presize_image_pages(&sizes);
+        }
+        if self.star.is_none()
+            && let Some(id) = r.add_image(&star_pixels(), 64, 64)
+        {
+            self.star = Some(Img { id, size: [64.0, 64.0] });
+        }
+        for &name in PAUSE_PICTURES {
+            if self.tex.contains_key(name) {
+                continue;
+            }
+            if let Some(t) = art.pics.get(name)
+                && let Some(id) = r.add_image(&t.rgba, t.width, t.height)
+            {
+                self.tex.insert(name, Img { id, size: [t.display_width(), t.display_height()] });
+            }
+        }
+        r.set_full_image_pages(false);
     }
 
     /// The menu's fonts and pictures. `None` without the fonts.

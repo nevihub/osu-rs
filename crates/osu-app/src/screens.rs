@@ -706,7 +706,7 @@ fn draw_result_buttons(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultVie
 
 /// The back button's clickable box: the skin's `menu-back` button when there is one, else the drawn pink one.
 pub fn back_hit(ui: &UiAssets, v: &View) -> Rect {
-    match ui.back_frames.first() {
+    match ui.back_slot.or_else(|| ui.back_frames.first().copied()) {
         Some(f) => {
             let (w, h) = (f.size[0] * SKIN_K, f.size[1] * SKIN_K);
             Rect { x: 0.0, y: v.y(1080.0 - h * 0.45), w: w * 0.7 * v.s, h: h * 0.45 * v.s }
@@ -792,11 +792,17 @@ fn glyph_run(scene: &mut Scene, ui: &UiAssets, v: &View, text: &str, x0: f32, cy
 // stable: matched to `.assets/stable-ref/2026-12-15/<skin>/6-results.png` bottom-left corners (azer8dawn's ink
 // x 37-85, y 984-1060 is its 88 x 90 picture at SKIN_K; Cinia's white shape likewise).
 fn draw_skin_back(scene: &mut Scene, ui: &UiAssets, v: &View, r: &ResultView, hover_back: bool) -> bool {
-    if ui.back_frames.is_empty() {
+    // One slot holding the current frame (synced before the draw, see `UiAssets::sync_back_frame`), or every
+    // frame uploaded where the skin's frames are not one size.
+    let n = ui.back_count();
+    if n == 0 {
         return false;
     }
-    let f = ui.back_frames[back_frame(r.since_open_ms, ui.back_frames.len())];
-    let a = if hover_back || ui.back_frames.len() == 1 { 1.0 } else { 0.9 };
+    let f = match ui.back_slot {
+        Some(slot) => slot,
+        None => ui.back_frames[back_frame(r.since_open_ms, n)],
+    };
+    let a = if hover_back || n == 1 { 1.0 } else { 0.9 };
     pic_tl(scene, v, f, [0.0, 1080.0 - f.size[1] * SKIN_K], SKIN_K, [1.0, 1.0, 1.0, a]);
     true
 }
