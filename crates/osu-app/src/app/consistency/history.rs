@@ -61,6 +61,16 @@ fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
     Some((v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.)
 }
 
+/// Compare the newest pass with the other runs visible in the ten-row list.
+pub(super) fn compare_last(runs: &[Attempt]) -> String {
+    let Some((last, previous)) = runs.split_first() else { return String::new() };
+    let Some(acc) = median(previous.iter().map(|r| r.accuracy)) else {
+        return format!("{:.2}%  /  Ctrl+J to compare loops", last.accuracy);
+    };
+    let misses = median(previous.iter().map(|r| r.misses)).unwrap_or_default();
+    format!("vs prior {}   {:+.2} pts   {:+.1} misses   Ctrl+J", previous.len(), last.accuracy - acc, last.misses - misses)
+}
+
 pub(super) fn changes(recent: &[Attempt], pinned: &[Attempt]) -> Option<String> {
     let diff =
         |field: fn(&Attempt) -> Option<f64>| Some(median(recent.iter().filter_map(field))? - median(pinned.iter().filter_map(field))?);

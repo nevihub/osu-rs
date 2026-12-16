@@ -99,6 +99,9 @@ impl App {
             self.checks.store = Store::open(path.with_extension("practice-v1.json"));
         }
         self.checks.valid = self.args.start_at.is_none();
+        if self.section.range().is_some() {
+            self.checks.under = self.audio.stats().underruns;
+        }
         if self.manual_play()
             && let Some(saved) = &self.checks.store.book.setup
         {
@@ -166,8 +169,12 @@ impl App {
             KeyCode::KeyL => {
                 if let Some(d) = self.checks.store.book.drills.iter_mut().find(|d| d.key == key && d.range == range) {
                     d.pinned.clone_from(&d.recent);
-                    self.checks.store.save();
-                    self.checks.status = "Pinned the recent attempts as your baseline".into();
+                    if self.checks.store.book.tracking() {
+                        self.checks.store.save();
+                        self.checks.status = "Pinned the recent attempts as your baseline".into();
+                    } else {
+                        self.checks.status = "Pinned for this play".into();
+                    }
                 } else {
                     self.checks.status = "Complete a fresh loop or map first".into()
                 }
@@ -205,16 +212,31 @@ impl App {
         self.record_attempt(stats, self.checks.valid);
     }
 
-    pub(super) fn record_attempt(&mut self, s: SectionStats, valid: bool) {
-        if valid && s.judged > 0 && self.manual_play() && self.checks.store.book.tracking() && !self.checks.mouse.active() {
+    pub(super) fn record_attempt(&mut self, s: SectionStats, valid: bool) -> Option<String> {
+        // A practice loop always has a session comparison. Persistence and full maps
+        // require a saved reference, and the explicit tracking pause wins over both.
+        let range = self.section.range();
+        let persist = self.checks.store.book.tracking();
+        if valid
+            && s.judged > 0
+            && self.manual_play()
+            && (persist || range.is_some() && !self.checks.store.book.paused)
+            && !self.checks.mouse.active()
+        {
             let a = self.audio.stats();
             let run =
                 Attempt::new(s, fingerprint(self.setup_snapshot(&a)), a.underruns.saturating_sub(self.checks.under), self.checks.worst);
             let key = self.drill_key();
-            self.checks.store.book.add(key, self.section.range(), run);
-            self.checks.store.save();
+            self.checks.store.book.add(key, range, run);
+            if persist {
+                self.checks.store.save();
+            }
             self.checks.refreshed = None;
+            if range.is_some() {
+                return Some(history::compare_last(&self.checks.store.book.drills[0].recent));
+            }
         }
+        None
     }
 
     pub(super) fn refresh_checks(&mut self, now: Instant) {
@@ -248,7 +270,7 @@ impl App {
                 row(k, format!("{}  >  {}", short(old, 22), short(new, 22)))
             }
         } else {
-            row("SETUP", "Tracking off until you save a reference".into())
+            row("SETUP", "Loops in memory only. Ctrl+K to keep them.".into())
         }
         row("Mouse", format!("{}   x{}", live["Input"], live["Sensitivity"]));
         row("Display", format!("{}   {}   {}", live["Display"], live.get("Refresh").map_or("-", String::as_str), live["Limiter"]));
@@ -280,6 +302,9 @@ impl App {
         );
         if let Some(d) = book.find(&self.drill_key(), range) {
             row(&format!("Median ({})", d.recent.len()), history::summary(&d.recent));
+            if d.recent.len() > 1 {
+                row("Latest", history::compare_last(&d.recent));
+            }
             if !d.pinned.is_empty() {
                 row(&format!("Pinned ({})", d.pinned.len()), history::summary(&d.pinned));
                 if let Some(change) = history::changes(&d.recent, &d.pinned) {
@@ -343,12 +368,12 @@ impl Consistency {
         self.valid = !self.mouse.active();
         self.worst = 0.;
         self.last_frame = None;
-        if self.store.book.tracking() {
+        if !self.store.book.paused {
             self.under = audio.stats().underruns
         }
     }
     pub(super) fn frame(&mut self, now: Instant, playing: bool) {
-        if !self.store.book.tracking() {
+        if self.store.book.paused {
             return;
         }
         if !playing {

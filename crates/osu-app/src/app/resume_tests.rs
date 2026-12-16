@@ -52,6 +52,7 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         before_fast_forward: None,
         replay_passes: Vec::new(),
         checks: Default::default(),
+        misses: Default::default(),
         debug: false,
         trail: Trail::new(),
         offsets: Offsets::default(),
@@ -2210,4 +2211,16 @@ fn frame_deadlines_correct_jitter_without_bursting_after_stalls() {
         app.schedule_next_frame(start + Duration::from_micros(wake));
         assert_eq!(app.next_frame, start + Duration::from_micros(due));
     }
+}
+
+#[test]
+fn clicking_the_last_miss_in_stable_results_starts_an_unscored_live_loop() {
+    let (mut app, _dev) = record_missed_circle();
+    app.renderer = Some(pollster::block_on(Renderer::new_offscreen(1280, 720, Default::default())).unwrap());
+    app.misses = crate::miss_picker::MissPicker::from_play(&app.pf.map, app.judge.as_ref());
+    app.pointer = [708., 682.];
+    app.menu_click();
+    assert_eq!(app.section.range(), Some((10000., 10001.)));
+    assert!(app.screen == PlayPhase::Play && !app.paused && !app.scorable && app.replay.is_none());
+    assert!(app.judge.result(0).is_none());
 }

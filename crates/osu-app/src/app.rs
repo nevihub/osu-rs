@@ -265,6 +265,7 @@ pub(crate) struct App {
     /// The debug read-out and key hints (F1).
     debug: bool,
     checks: consistency::Consistency,
+    misses: crate::miss_picker::MissPicker,
     trail: Trail,
     /// The offsets between the audio and gameplay time (see [`crate::offsets`]).
     offsets: Offsets,
@@ -930,11 +931,11 @@ impl App {
             if let Some(target) = section.check_settled(t, self.judge.as_ref(), self.lead_in, &self.pf.map) {
                 let finished = self.judge.section_stats();
                 if self.seek_to(target) {
-                    self.record_attempt(finished, valid);
+                    let comparison = self.record_attempt(finished, valid);
                     self.checks.begin(&self.audio);
                     self.stats.loop_jumps += 1;
                     t = target;
-                    self.notify(format!("attempt {}", section.attempts));
+                    self.notify(comparison.unwrap_or_else(|| format!("attempt {}", section.attempts)));
                     self.section = section;
                 }
             }
@@ -953,11 +954,16 @@ impl App {
         {
             self.result_shown = true;
             self.record_complete_map(&s);
+            self.misses = crate::miss_picker::MissPicker::from_play(&self.pf.map, self.judge.as_ref());
+            let mut played_mods = self.mods;
+            played_mods.rate = self.rate;
+            self.misses.setup = Some((played_mods, self.args.extras));
             if lazer_results {
                 // lazer: Player.cs Player.progressToResults queues Results once the delay and score preparation finish.
                 s.print(&self.title);
                 let rec = self.save_score(&s, false);
                 self.results_handoff = Some(crate::lazer_flow::ResultsHandoff {
+                    misses: std::mem::take(&mut self.misses),
                     record: rec,
                     map_bytes: Some(Arc::clone(&self.osu_bytes)),
                     hits: s.hit_errors.iter().map(|h| (h.time_ms, h.error_ms)).collect(),
@@ -1150,6 +1156,7 @@ impl App {
                 ui.sync_back_frame(host, since_open_ms);
                 let back = crate::screens::back_hit(ui, &v).contains(px, py);
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);
+                self.misses.paint(&mut self.scene, (w, h), self.pointer);
             }
             if !self.resume_wait && ui.tex.contains_key("cursor") && crate::screenshot::cursor_visible() {
                 crate::screens::draw_screen_cursor(&mut self.scene, ui, &v, self.pointer);

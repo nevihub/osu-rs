@@ -657,6 +657,10 @@ impl App {
         // The suggested range clamps to the last object. Our loop is [a, b), so include
         // a circle on that final timestamp and let the judge wait for its hit window.
         if self.pf.map.objects.last().is_some_and(|o| o.start_time == b) { b += 1.0; }
+        self.practise_range((a, b));
+    }
+
+    pub(super) fn practise_range(&mut self, (a, b): (f64, f64)) {
         let mut section = SectionLoop::from_args(&self.args);
         section.set_a(a);
         section.set_b(b);
@@ -666,6 +670,17 @@ impl App {
         if !self.audio_seek(self.offsets.audio_time(target, self.rate), false) {
             self.practice_entry.holding = holding;
             return;
+        }
+        if self.screen == PlayPhase::Results {
+            self.screen = PlayPhase::Play;
+            self.paused = false;
+            self.score_saved = false;
+            self.new_best = false;
+            self.misses = Default::default();
+            self.audio.reset_hit_latency();
+            if let Some(beats) = self.beats.as_mut() { beats.restart(); }
+            if let Some(field) = self.lazer_field.as_mut() { field.restart(); }
+            crate::diag::set_live(None);
         }
         self.judge.set_paused(true);
         self.play_sounds();

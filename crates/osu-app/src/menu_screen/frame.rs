@@ -283,8 +283,21 @@ impl<'r, 's> MenuApp<'r, 's> {
             self.lazer = Some(l);
         } else {
             self.list.menu.draw_backdrop = true;
+            // The list's baked-in art can belong to a different skin. Use the same live
+            // cursor as the main screen and loader, above the settings overlay.
+            let shared = self.stable_cursor.is_some();
+            self.list.menu.draw_cursor = !shared;
             self.list.menu.build(&mut self.scene, w, h);
+            self.list.menu.draw_cursor = true;
+            if shared {
+                crate::stable_main::submit_cursor(self.stable_cursor.as_ref(), self.cursor);
+            }
             self.images.pump(&mut self.list.menu, host);
+        }
+        if self.screens.screen() == Shown::Results
+            && self.flow.results.as_ref().is_some_and(|run| run.selected_score() == self.result_misses.0)
+        {
+            self.result_misses.1.paint(&mut self.scene, (w, h), self.cursor);
         }
         fl!("build the scene");
         if lazer_on && !flow_on {
@@ -411,6 +424,18 @@ impl<'r, 's> MenuApp<'r, 's> {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } if self.flow_active() => {
+                if state == ElementState::Pressed && button == MouseButton::Left
+                    && self.screens.screen() == Shown::Results
+                    && self.flow.results.as_ref().is_some_and(|run| run.selected_score() == self.result_misses.0)
+                    && let Some(r) = self.renderer.as_ref()
+                    && let Some(click) = self.result_misses.1.click(r.size(), self.cursor)
+                {
+                    if let crate::miss_picker::Click::Practise(range) = click {
+                        let built = self.screens.practise_miss(range, self.result_misses.1.setup);
+                        self.ask(built);
+                    }
+                    return;
+                }
                 if let Some(b) = crate::input_modes::ui_button(button) {
                     let down = state == ElementState::Pressed;
                     if let Some(run) = self.flow.loader.as_mut() {

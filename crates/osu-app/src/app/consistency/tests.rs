@@ -169,3 +169,22 @@ fn stalls_exclude_pause_time_and_missing_hits_have_no_invented_timing() {
     let changes = history::changes(&[missed, shifted], &[good]).unwrap();
     assert!(changes.contains("+5.0 ms") && changes.contains("+6 UR"));
 }
+
+#[test]
+fn practice_compares_ten_in_memory_without_writing_a_reference() {
+    let (mut app, _dev) = player();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("practice.json");
+    app.checks.store = Store::open(path.clone());
+    app.section = SectionLoop::from_points(50., 2800.);
+    for _ in 0..12 {
+        app.record_attempt(sample(), true);
+    }
+    let delta = app.record_attempt(SectionStats { accuracy: 0.985, misses: 0, ..sample() }, true).unwrap();
+    assert!(delta.contains("prior 9") && delta.contains("+1.00 pts") && delta.contains("-1.0 misses"));
+    assert_eq!(app.checks.store.book.drills[0].recent.len(), 10);
+    app.rate = 1.25;
+    assert!(app.record_attempt(sample(), true).unwrap().contains("compare loops"));
+    drop(app);
+    assert!(!path.exists());
+}

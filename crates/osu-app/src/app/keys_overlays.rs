@@ -708,6 +708,12 @@ impl App {
             }
             None => {
                 use crate::screens::ResultButton;
+                if self.screen == PlayPhase::Results && let Some(click) = self.misses.click((w, h), self.pointer) {
+                    if let crate::miss_picker::Click::Practise(range) = click {
+                        self.practise_range(range);
+                    }
+                    return;
+                }
                 let watched = self.args.auto || self.replay.is_some();
                 match self.ui.as_ref().and_then(|ui| crate::screens::result_button_at(ui, &v, watched, self.pointer)) {
                     Some(ResultButton::Retry) => {

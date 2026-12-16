@@ -641,25 +641,17 @@ fn cursor_quad(pic: (PictureId, [f32; 2]), at: [f32; 2]) -> UiQuad {
     q
 }
 
-/// The cursor for these screens (the window's own cursor is hidden in the menu): the centre picture goes into
-/// the scene here, the cursor itself is submitted to the shared painter ([`crate::menu_cursor`]), which draws
-/// it last, over the overlays — as the stable song list's cursor ends up in the same place. The caller is in
-/// window space. Nothing is submitted without the skin's cursor picture or while a screenshot hides it.
-pub fn submit_cursor(scene: &mut Scene, pics: Option<&CursorPics>, at: [f32; 2]) {
-    let pics = pics.filter(|_| crate::screenshot::cursor_visible());
-    match pics {
-        Some(p) => {
-            if let Some(m) = p.middle {
-                scene.ui_quad(&cursor_quad(m, at));
-            }
-            crate::menu_cursor::submit(Some(cursor_quad(p.cursor, at)));
-        }
-        None => crate::menu_cursor::submit(None),
+/// Use the active skin's cursor and centre as one layer above all menu overlays.
+pub fn submit_cursor(pics: Option<&CursorPics>, at: [f32; 2]) {
+    if let Some(p) = pics.filter(|_| crate::screenshot::cursor_visible()) {
+        crate::menu_cursor::submit_layers(Some(cursor_quad(p.cursor, at)), p.middle.map(|m| cursor_quad(m, at)));
+    } else {
+        crate::menu_cursor::submit(None);
     }
 }
 
 /// The whole menu over its background: the bars first (the cookie covers their left ends), then the cookie,
-/// then the cursor (submitted, not drawn here, except its centre picture).
+/// then the cursor (submitted to the shared painter).
 #[allow(clippy::too_many_arguments)]
 pub fn draw(scene: &mut Scene, ui: &UiAssets, v: &View, bg: Option<Img>, layout: Layout, pulse: f32, pointer: [f32; 2], cursor: Option<&CursorPics>) {
     draw_background(scene, v, bg, layout.open);
@@ -705,7 +697,7 @@ pub fn draw(scene: &mut Scene, ui: &UiAssets, v: &View, bg: Option<Img>, layout:
     }
     ui.text(scene, c[0], c[1], size, WHITE, Align::Center, W::Bold, "osu!");
     ui.stable_look(None);
-    submit_cursor(scene, cursor, pointer);
+    submit_cursor(cursor, pointer);
     scene.set_window_space(false);
 }
 
@@ -776,7 +768,7 @@ pub fn draw_loader(scene: &mut Scene, ui: &UiAssets, v: &View, bg: Option<Img>, 
     ui.text(scene, x(v, 960.0), y(v, 700.0), 44.0 * v.s, WHITE, Align::Center, W::Light, "Loading...");
     ui.text(scene, x(v, 28.0), y(v, 52.0), 38.0 * v.s, WHITE, Align::Left, W::Light, title);
     ui.stable_look(None);
-    submit_cursor(scene, cursor, pointer);
+    submit_cursor(cursor, pointer);
     scene.set_window_space(false);
 }
 

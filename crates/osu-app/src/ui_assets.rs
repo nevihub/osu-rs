@@ -184,7 +184,7 @@ fn decode_skin_art() -> SkinArt {
     let mut art = SkinArt { pics: HashMap::new(), user: Default::default(), hidden: Default::default(), glyphs: HashMap::new(), score_overlap: 0.0, score_new_layout: false, back: Vec::new(), song_active: None, song_inactive: None };
     // `OSU_RS_UI_SKIN` (test hook, or `set_skin_choice_for_tests`): a skin folder or name for these pictures
     // instead of lazer's selected skin.
-    let choice = SKIN_CHOICE_FOR_TESTS.lock().expect("skin choice lock").clone().or_else(|| std::env::var("OSU_RS_UI_SKIN").ok());
+    let choice = SKIN_CHOICE_FOR_TESTS.lock().expect("skin choice lock").clone().or_else(|| std::env::var("OSU_RS_UI_SKIN").ok()).or_else(|| crate::settings::current().skin);
     let Ok(Some(p)) = crate::legacy::pick(choice.as_deref()) else { return art };
     let stack = SkinStack::new(p.user, p.fallback);
     for name in SKIN_PICTURES.iter().chain(MENU_PICTURES).chain(RANK_PICTURES) {

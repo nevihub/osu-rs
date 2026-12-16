@@ -96,6 +96,7 @@ fn a_replay_found_in_the_menu_goes_through_the_loader() {
         rate: 1.0,
         auto: false,
         replay: Some(std::path::PathBuf::from("/replays/found.osr")),
+        practice: None,
         quick_restart: false,
     };
     let ticket = loader(flow.watch_replay(launch));

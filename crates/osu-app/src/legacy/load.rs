@@ -365,12 +365,16 @@ pub(crate) fn menu_background_texture(choice: Option<&str>) -> Option<(Vec<u8>, 
     Some((tex.rgba.to_vec(), [tex.width, tex.height]))
 }
 
-/// A skin picture by name as straight RGBA, its pixel size and its display size, through the skin stack (the
-/// user's skin first, lazer's classic behind it, as the stable song list's cursor is found): `None` when neither
-/// has it or the skin hides it (a 1x1 picture).
+/// A menu cursor layer as straight RGBA, with its pixel size and display size.
 pub(crate) fn skin_texture(choice: Option<&str>, name: &str) -> Option<(Vec<u8>, [u32; 2], [f32; 2])> {
-    let stack = SkinStack::new(active_skin(choice)?, classic_skin());
-    let tex = stack.texture(name).ok().flatten()?.value;
+    // Take the cursor and centre from the same skin. A skin with a complete
+    // one-piece cursor must never acquire Classic's cross on top of it.
+    let user = active_skin(choice);
+    let skin = match user {
+        Some(s) if s.texture("cursor").ok().flatten().is_some() => s,
+        _ => classic_skin()?,
+    };
+    let tex = skin.texture(name).ok().flatten()?;
     if tex.is_placeholder() {
         return None;
     }

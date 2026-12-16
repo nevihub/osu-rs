@@ -1718,6 +1718,12 @@ impl Game<'_, '_> {
         a.replay = launch.replay.clone();
         // lazer: PlayerLoader.prepareNewPlayer sets `AutomaticallySkipIntro` on a quick restart's new player.
         a.quick_restart = launch.quick_restart;
+        if let Some(range) = launch.practice {
+            a.auto = false;
+            a.replay = None;
+            a.start_at = None;
+            a.loop_points = Some(range);
+        }
         let lib = self.lib.clone().ok_or("no library")?;
         // The loader already read this difficulty's file for its md5/epilepsy line: reuse those bytes for the
         // play instead of reading the file again (`None` on the paths with no loader, or after its bytes were

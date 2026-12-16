@@ -479,6 +479,8 @@ pub struct ResultsRun {
 }
 
 impl ResultsRun {
+    pub(crate) fn selected_score(&self) -> u64 { self.selected }
+
     pub fn set_collections(&mut self, md5: &str, list: &[osu_lazer::song_select::data::CollectionInfo]) {
         self.screen.set_collections(&mut self.stage.tree, md5, list);
     }
@@ -927,6 +929,7 @@ impl Flow {
 /// What a finished play gives the results screen.
 #[derive(Clone, Debug)]
 pub struct ResultsHandoff {
+    pub misses: crate::miss_picker::MissPicker,
     pub record: ScoreRecord,
     /// The exact map snapshot played, or the file read when opening a saved score.
     pub map_bytes: Option<std::sync::Arc<[u8]>>,

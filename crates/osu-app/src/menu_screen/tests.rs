@@ -322,7 +322,7 @@ fn play_ends(menu: &mut MenuApp, fx: &Fixture, end: crate::app::PlayEnd, launch:
     let built = menu.screens.play_ended(crate::screen_flow::PlayEnded { end, results, failure: None }).unwrap();
     if let Build::Results(l) = &built {
         let rec = crate::scores::records_for(&fx.md5).remove(0);
-        let handoff = ResultsHandoff { record: rec, map_bytes: Some(include_bytes!("../../../../reference/maps/long_hard.osu").to_vec().into()), hits: Vec::new(), events: Vec::new(), od: 5.0, auto: launch.auto };
+        let handoff = ResultsHandoff { misses: Default::default(), record: rec, map_bytes: Some(include_bytes!("../../../../reference/maps/long_hard.osu").to_vec().into()), hits: Vec::new(), events: Vec::new(), od: 5.0, auto: launch.auto };
         assert!(menu.show_results(handoff, l.clone()));
     }
     built
@@ -456,6 +456,7 @@ fn switching_lazer_stable_lazer_restores_lazers_main_menu() {
     menu.ensure_lazer();
     assert!(!menu.screens.stable_main(), "switching back clears stable_main");
     assert_eq!(menu.screens.screen(), Shown::MainMenu);
+    assert!(menu.lazer_menu.as_ref().unwrap().allows_track_control());
     assert!(menu.main_active(), "lazer's main menu is restored, not the song select under a MainMenu flow");
     menu.screens.enter_song_select().unwrap();
     let difficulty = osu_library::DifficultyRef { set: osu_library::SetId(0), index: 0 };
@@ -825,5 +826,81 @@ fn presenting_a_set_a_pending_library_refresh_brings_selects_it_on_the_swap() {
     assert_eq!(menu.pending_present, None, "the swap applied the present");
     assert_eq!(menu.list.menu.selection(), Some(target));
     assert_eq!(menu.lazer.as_ref().unwrap().host.screen.selected, Some((1, 0)));
+    crate::scores::import_lazer(Vec::new());
+}
+
+#[test]
+fn stable_start_switches_to_lazer_without_an_intro_track_change_or_losing_song_select() {
+    let fx = fixture();
+    let old = crate::settings::current();
+    let skin = tempfile::tempdir().unwrap();
+    image::RgbaImage::from_pixel(24, 18, image::Rgba([4, 220, 45, 255])).save(skin.path().join("cursor.png")).unwrap();
+    crate::settings::update_live(|s| {
+        s.presentation = crate::settings::Presentation::Stable;
+        s.fast_mode = false;
+        s.skin = Some(skin.path().to_string_lossy().into_owned());
+    });
+    let (args, mut list) = menu_inputs(&fx.lib);
+    let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
+    let r = pollster::block_on(Renderer::new_offscreen(640, 360, Default::default())).unwrap();
+    menu.attach_headless(r, &mut Kit::default());
+    let pics = menu.stable_cursor.as_ref().unwrap();
+    assert_eq!(pics.cursor.1, [24., 18.]);
+    assert!(pics.middle.is_none(), "a one-piece cursor must not inherit another centre");
+    let track = menu.preview.requested;
+    menu.cursor = [300., 200.];
+    menu.frame();
+    let pixels = menu.renderer.as_mut().unwrap().read_pixels().unwrap();
+    let c = pixels.get_pixel(300, 200).0;
+    assert!(c[1] > 180 && c[0] < 60, "selected skin cursor in main menu: {c:?}");
+    menu.screens.enter_song_select().unwrap();
+    menu.cursor = [300., 200.];
+    menu.frame();
+    let pixels = menu.renderer.as_mut().unwrap().read_pixels().unwrap();
+    let c = pixels.get_pixel(300, 200).0;
+    assert!(c[1] > 180 && c[0] < 60, "selected skin cursor in song select: {c:?}");
+    let other = tempfile::tempdir().unwrap();
+    image::RgbaImage::from_pixel(24, 18, image::Rgba([14, 14, 205, 255])).save(other.path().join("cursor.png")).unwrap();
+    image::RgbaImage::from_pixel(6, 6, image::Rgba([250, 240, 70, 255])).save(other.path().join("cursormiddle.png")).unwrap();
+    crate::settings::update_live(|s| s.skin = Some(other.path().to_string_lossy().into_owned()));
+    menu.frame();
+    let pixels = menu.renderer.as_mut().unwrap().read_pixels().unwrap();
+    assert!(pixels.get_pixel(306, 200).0[2] > 180, "skin changed without restart");
+    assert!(pixels.get_pixel(300, 200).0[0] > 200, "the centre draws above the cursor");
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
+    menu.ensure_lazer();
+    assert_eq!(menu.screens.screen(), Shown::SongSelect);
+    assert_eq!(menu.preview.requested, track);
+    assert!(menu.lazer_menu.as_ref().unwrap().allows_track_control());
+    menu.back_to_main();
+    menu.update_main();
+    assert!(menu.main_active());
+    assert_eq!(menu.preview.requested, track);
+    crate::settings::update_live(|s| *s = old);
+}
+
+#[test]
+fn a_click_on_a_lazer_results_miss_uses_the_active_difficulty_and_returns_to_live_play() {
+    let fx = fixture();
+    let (args, mut list) = menu_inputs(&fx.lib);
+    let mut menu = menu_on_song_select(&fx.lib, &mut list, &args);
+    let launch = start_play(&mut menu, &fx, false);
+    assert!(matches!(play_ends(&mut menu, &fx, crate::app::PlayEnd::Results, &launch), Build::Results(_)));
+    let bytes = include_bytes!("../../../../reference/maps/catmull.osu");
+    let map = Arc::new(osu_core::load_playable(bytes, &osu_core::Mods::none()).unwrap());
+    let outcome = osu_judge::run_replay(map.clone(), &[]);
+    menu.result_misses.1 = crate::miss_picker::MissPicker::from_judgements(&map, &outcome.judgements);
+    let mut mods = launch.mods;
+    mods.rate = 1.2;
+    menu.result_misses.1.setup = Some((mods, launch.extras));
+    menu.cursor = [675., 683.];
+    menu.window_event(WindowEvent::MouseInput {
+        device_id: winit::event::DeviceId::dummy(), state: ElementState::Pressed, button: MouseButton::Left
+    });
+    let Some(Build::Loader(loading)) = menu.exit else {panic!("expected live practice loader")};
+    let play = loading.launch();
+    assert_eq!(play.difficulty, launch.difficulty);
+    assert!(play.practice.is_some() && play.replay.is_none() && !play.auto);
+    assert_eq!(play.rate, 1.2);
     crate::scores::import_lazer(Vec::new());
 }

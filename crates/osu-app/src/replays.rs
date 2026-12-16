@@ -207,6 +207,11 @@ pub fn setup_of(osr: &Osr) -> Result<Setup, String> {
 /// lazer: `ScoreInfo.HitEvents` of a replay: the replay judged by the real judge (a score loaded from the database has no events until its
 /// replay is played; osu-rs judges the file at once, which lazer's `ReplayPlayer` does while it plays). `osu_bytes`: the map's `.osu` file.
 pub fn hit_events_of(osr: &Osr, osu_bytes: &[u8]) -> Result<Vec<osu_judge::HitEvent>, String> {
+    events_with_misses(osr, osu_bytes, None)
+}
+
+/// Reuse the saved score's rejudgement for practice timestamps. Comparison rows need only the chart.
+pub(crate) fn events_with_misses(osr: &Osr, osu_bytes: &[u8], misses: Option<&mut crate::miss_picker::MissPicker>) -> Result<Vec<osu_judge::HitEvent>, String> {
     let setup = setup_of(osr)?;
     // Autopilot's recorded input cannot reproduce its hit chart. The score supplies its saved results.
     if setup.mods.assist.autopilot {
@@ -220,6 +225,10 @@ pub fn hit_events_of(osr: &Osr, osu_bytes: &[u8]) -> Result<Vec<osu_judge::HitEv
         Some(source) => osu_judge::run_replay_with_source(std::sync::Arc::clone(&map), &frames, None, source),
         None => osu_judge::run_replay(std::sync::Arc::clone(&map), &frames),
     };
+    if let Some(picker) = misses {
+        *picker = crate::miss_picker::MissPicker::from_judgements(&map, &outcome.judgements);
+        picker.setup = Some((setup.mods, setup.extras));
+    }
     Ok(osu_judge::hit_events(&map, &outcome.judgements))
 }
 

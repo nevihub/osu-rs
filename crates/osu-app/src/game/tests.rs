@@ -59,7 +59,7 @@ mod prepare_play_tests {
             window_size: None,
         };
         for (index, (name, _)) in maps.iter().enumerate() {
-            let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
+            let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, practice: None, quick_restart: false };
             let started = Instant::now();
             let mut play = game.prepare_play(launch, started, false).unwrap();
             let elapsed = started.elapsed();
@@ -127,7 +127,7 @@ mod prepare_play_tests {
             play_housekeeping: None,
             window_size: None,
         };
-        let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
+        let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, practice: None, quick_restart: false };
         let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");
         assert!(audio.is_playing(), "preparing the play must not stop the preview the loader is filtering");
         let now_ms = audio.music_progress().expect("music still installed").duration_ms;
@@ -208,7 +208,7 @@ mod prepare_play_tests {
             play_housekeeping: None,
             window_size: None,
         };
-        let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
+        let launch = Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Default::default(), extras: Default::default(), rate: 1.0, auto: false, replay: None, practice: None, quick_restart: false };
         let mut play = game.prepare_play(launch, Instant::now(), true).expect("the play prepares");
         assert!(audio.is_playing(), "the preview is still playing behind the loader");
         // The loader suspends (`Build::Start`): the menu stops the preview track, the play attaches.

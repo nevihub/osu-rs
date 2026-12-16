@@ -313,6 +313,22 @@ impl ScreenFlow {
         Ok(Build::Loader(self.ticket(launch)))
     }
 
+    /// A miss on the played score starts a live section with its exact difficulty and mods.
+    pub fn practise_miss(&mut self, range: (f64, f64), setup: Option<(Mods, crate::mod_extras::ModExtras)>) -> Result<Build, Refused> {
+        let State::Results(launch) = &self.state else { return Err(self.refuse("practise_miss")) };
+        let mut launch = launch.clone();
+        launch.auto = false;
+        launch.replay = None;
+        launch.quick_restart = false;
+        if let Some((mods, extras)) = setup {
+            launch.mods = mods;
+            launch.extras = extras;
+            launch.rate = mods.rate;
+        }
+        launch.practice = Some(range);
+        Ok(Build::Loader(self.ticket(launch)))
+    }
+
     /// The loader could not be built (no GPU resources, no assets): the play starts straight away.
     pub fn loader_unavailable(&mut self, loading: Loading) -> Result<Build, Refused> {
         self.check(&loading, "loader_unavailable")?;
@@ -547,6 +563,8 @@ pub struct Launch {
     /// lazer: `PlayerLoader.QuickRestart` for this launch: the play auto-skips its intro. Only a results-screen
     /// hotkey retry sets it; a song-select pick and the menu Retry buttons leave it false.
     pub quick_restart: bool,
+    /// Half-open section selected on Results, in map milliseconds.
+    pub practice: Option<(f64, f64)>,
 }
 
 /// Turns the menu's options into the app's mods: Easy, Hard Rock and Hidden, the AR/CS/OD/HP overrides, and the
@@ -611,7 +629,7 @@ pub fn launch_of(req: &PlayRequest, base: &Mods) -> Launch {
     if (o.speed - 1.0).abs() > 1e-9 && o.speed.is_finite() {
         mods.rate = o.speed.clamp(MIN_RATE, MAX_RATE);
     }
-    Launch { difficulty: req.difficulty, mods, extras: crate::mod_extras::ModExtras::from_options(o), rate: mods.rate, auto: o.auto || o.cinema, replay: None, quick_restart: false }
+    Launch { difficulty: req.difficulty, mods, extras: crate::mod_extras::ModExtras::from_options(o), rate: mods.rate, auto: o.auto || o.cinema, replay: None, practice: None, quick_restart: false }
 }
 
 /// What Esc with an empty search says in song select when there is no main menu under it (lazer's screens failed
@@ -632,7 +650,22 @@ mod tests {
     use osu_library::SetId;
 
     fn launch(quick_restart: bool) -> Launch {
-        Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Mods::none(), extras: Default::default(), rate: 1.0, auto: false, replay: None, quick_restart }
+        Launch { difficulty: DifficultyRef { set: SetId(0), index: 0 }, mods: Mods::none(), extras: Default::default(), rate: 1.0, auto: false, replay: None, practice: None, quick_restart }
+    }
+
+    #[test]
+    fn a_results_miss_opens_live_practice_with_the_played_mods_and_rate() {
+        let mut flow = ScreenFlow::new(Mods::none());
+        let mut play = launch(true);
+        play.replay = Some("test.osr".into());
+        play.rate = 1.25;
+        play.mods.hidden = true;
+        flow.state = State::Results(play);
+        let Ok(Build::Loader(ticket)) = flow.practise_miss((550., 3550.), None) else { panic!("no loader") };
+        let next = ticket.launch();
+        assert!(next.mods.hidden && next.rate == 1.25);
+        assert!(next.replay.is_none() && !next.auto && !next.quick_restart);
+        assert_eq!(next.practice, Some((550., 3550.)));
     }
 
     // lazer: ResultsScreen's `HotkeyRetryOverlay` calls `player?.Restart(true)`, its Retry button `player.Restart()`.

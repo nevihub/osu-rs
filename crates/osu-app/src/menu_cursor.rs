@@ -73,7 +73,7 @@ impl Sprite {
 }
 
 thread_local! {
-    static PENDING: RefCell<Option<UiQuad>> = const { RefCell::new(None) };
+    static PENDING: RefCell<[Option<UiQuad>; 2]> = const { RefCell::new([None, None]) };
     /// While an overlay (lazer's settings, the beatmap listing) takes the pointer, the screen under it stops getting moves and its
     /// cursor would stay put: (where the screen last saw the pointer, where it is now). Cleared on the screen's next move.
     static HELD: Cell<Option<([f32; 2], [f32; 2])>> = const { Cell::new(None) };
@@ -100,21 +100,29 @@ pub fn screen_moved() {
 
 /// The quad of this frame's menu cursor in the screen's pixels (`None`: no cursor is shown). A screen calls it each time it draws.
 pub fn submit(quad: Option<UiQuad>) {
-    PENDING.with(|p| *p.borrow_mut() = quad);
+    submit_layers(quad, None);
+}
+
+/// Stable skins can provide an independent centre. Move both over overlays as one cursor.
+pub(crate) fn submit_layers(quad: Option<UiQuad>, middle: Option<UiQuad>) {
+    PENDING.with(|p| *p.borrow_mut() = [quad, middle]);
 }
 
 /// Draws the submitted cursor into `scene` (the topmost scene of the frame) and forgets it. `offset` is where the screens' pixels start in
 /// `scene`'s (the frame rectangle's corner when the overlays are drawn over the whole window). Returns whether it drew one.
 pub fn paint(scene: &mut Scene, offset: [f32; 2]) -> bool {
-    let Some(mut q) = PENDING.with(|p| p.borrow_mut().take()) else { return false };
+    let layers = PENDING.with(|p| p.take());
+    if layers[0].is_none() { return false; }
     let held = held_offset();
     let offset = [offset[0] + held[0], offset[1] + held[1]];
-    for c in [&mut q.quad.tl, &mut q.quad.tr, &mut q.quad.bl, &mut q.quad.br] {
-        c[0] += offset[0];
-        c[1] += offset[1];
-    }
     scene.set_window_space(true);
-    scene.ui_quad(&q);
+    for mut q in layers.into_iter().flatten() {
+        for c in [&mut q.quad.tl, &mut q.quad.tr, &mut q.quad.bl, &mut q.quad.br] {
+            c[0] += offset[0];
+            c[1] += offset[1];
+        }
+        scene.ui_quad(&q);
+    }
     scene.set_window_space(false);
     true
 }

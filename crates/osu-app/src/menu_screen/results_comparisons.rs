@@ -58,6 +58,10 @@ impl Input {
 // lazer: ScoreInfo.HitEvents come from the play or from judging its replay. Older local scores keep
 // only hit errors and results, which can reconstruct the event chart without positions.
 fn hit_events(record: &ScoreRecord, od: f64, map: Option<&[u8]>, replay: Option<&ReplaySnapshot>) -> Vec<HitEvent> {
+    events_for(record, od, map, replay, None)
+}
+
+fn events_for(record: &ScoreRecord, od: f64, map: Option<&[u8]>, replay: Option<&ReplaySnapshot>, misses: Option<&mut crate::miss_picker::MissPicker>) -> Vec<HitEvent> {
     let autopilot = record.mods.iter().any(|m| m == "AP");
     if autopilot && record.hit_results.len() != record.hit_errors.len() {
         return Vec::new();
@@ -65,7 +69,10 @@ fn hit_events(record: &ScoreRecord, od: f64, map: Option<&[u8]>, replay: Option<
     if !autopilot && let (Some(map), Some(replay)) = (map, replay) {
         let judged = replay.bytes.as_deref().map_err(Clone::clone)
             .and_then(|bytes| osu_replay::Osr::decode(bytes).map_err(|e| e.to_string()))
-            .and_then(|osr| crate::replays::hit_events_of(&osr, map));
+            .and_then(|osr| {
+                let matches = osr.beatmap_md5.eq_ignore_ascii_case(&record.md5);
+                crate::replays::events_with_misses(&osr, map, misses.filter(|_| matches))
+            });
         match judged {
             Ok(events) => return events.iter().map(Into::into).collect(),
             Err(e) => crate::diag_warn!("osu-app: the replay {} cannot be judged: {e}; using stored hit data", replay.path.display()),
@@ -126,8 +133,9 @@ pub(super) fn load_saved(lib: Arc<osu_library::Library>, selected: Option<osu_li
         let _ = tx.send(revision.map(|(difficulty, bytes)| {
             let od = osu_core::load_playable(&bytes, &osu_core::Mods::none()).map_or(5.0, |m| f64::from(m.difficulty.od));
             let replay = crate::replays::path_of(&record).map(ReplaySnapshot::read);
-            let events = hit_events(&record, od, Some(&bytes), replay.as_ref());
-            let handoff = ResultsHandoff { record, map_bytes: Some(bytes.into()), hits: Vec::new(), events: Vec::new(), od, auto: false };
+            let mut misses = crate::miss_picker::MissPicker::default();
+            let events = events_for(&record, od, Some(&bytes), replay.as_ref(), Some(&mut misses));
+            let handoff = ResultsHandoff { misses, record, map_bytes: Some(bytes.into()), hits: Vec::new(), events: Vec::new(), od, auto: false };
             SavedScore { difficulty, handoff, events }
         }));
     })?;
@@ -300,7 +308,7 @@ mod tests {
     #[test]
     fn late_results_can_use_either_score_scale_until_the_screen_leaves() {
         let record = sample("map", 900_000, 1, true);
-        let handoff = ResultsHandoff { record: record.clone(), map_bytes: None, hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        let handoff = ResultsHandoff { misses: Default::default(), record: record.clone(), map_bytes: None, hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
         let mut last_play = None;
         let beatmap = BeatmapDisplay::default();
         let played = played_score(&handoff, &beatmap, &MapSnapshot::new(None), false, None, false, &mut last_play);
@@ -328,7 +336,7 @@ mod tests {
         std::fs::write(&path, OSU).unwrap();
         let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
         let record = sample(&osu_core::golden::md5_hex(&bytes), 900_000, 1, true);
-        let handoff = ResultsHandoff { record, map_bytes: Some(bytes), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        let handoff = ResultsHandoff { misses: Default::default(), record, map_bytes: Some(bytes), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
         std::fs::write(&path, b"changed").unwrap();
 
         let beatmap = BeatmapDisplay::default();
@@ -387,7 +395,7 @@ mod tests {
             records.push((record, file));
         }
         let (record, replay) = records.remove(0);
-        let handoff = ResultsHandoff { record, map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od, auto: false };
+        let handoff = ResultsHandoff { misses: Default::default(), record, map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od, auto: false };
 
         let started = Instant::now();
         let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
@@ -456,7 +464,7 @@ mod tests {
         record.hit_errors.clear();
         record.hit_results.clear();
         let beatmap = BeatmapDisplay { stars: 4.0, ..BeatmapDisplay::default() };
-        let handoff = ResultsHandoff { record: record.clone(), map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
+        let handoff = ResultsHandoff { misses: Default::default(), record: record.clone(), map_bytes: Some(Arc::from(OSU)), hits: Vec::new(), events: Vec::new(), od: 8.0, auto: false };
         let snapshot = MapSnapshot::new(handoff.map_bytes.clone());
         let t = Instant::now();
         let played = played_score(&handoff, &beatmap, &snapshot, false, None, false, &mut None);

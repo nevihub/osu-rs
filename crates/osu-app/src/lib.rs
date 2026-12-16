@@ -90,6 +90,7 @@ pub mod play_keys;
 pub mod play_ui;
 pub mod playfield;
 pub mod practice;
+pub mod miss_picker;
 pub use osu_practice::practice_report;
 pub mod profile;
 pub mod prewarm;

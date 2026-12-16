@@ -35,6 +35,7 @@ pub fn launch_for(lib: &Library, path: &Path) -> Result<crate::screen_flow::Laun
         extras: setup.extras,
         auto: false,
         replay: Some(path.to_path_buf()),
+        practice: None,
         quick_restart: false,
     })
 }

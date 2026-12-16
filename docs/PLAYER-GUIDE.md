@@ -27,6 +27,12 @@ Suppose you keep breaking combo on a stream halfway through a map.
 
 If the map has bookmarks, use `Alt` + `←` or `Alt` + `→` to jump between them. Jumping outside the loop clears it.
 
+### Start from a miss
+
+On Results, click a time under **Practise a miss** to loop that part of the map. The arrows show more misses. Your score stays saved and the loop is unscored. This works after a play in either look. Older scores need a matching replay so the game can locate each miss.
+
+The loop starts up to two seconds before the miss and ends about a second after it, with the normal lead-in. Press `P` to stop looping. After each repeat you’ll see how your accuracy and misses compare with the median of the previous runs. Press `Ctrl+J` for the ten most recent attempts, including the latest. Each map, section, speed and set of mods has its own list.
+
 ## Check your setup and compare practice runs
 
 Press **Ctrl+J** during a manual play to open or close the consistency panel. The song keeps playing. The other shortcuts below work while the panel is open.
@@ -49,7 +55,7 @@ The panel compares medians. Timing is your average hit error in real millisecond
 
 **Mouse test.** Enable high precision mouse input. Start near the centre of the screen and put a ruler next to your mouse. Press `Ctrl+Y`, move right a short measured distance, press it again, move down the same distance at a similar speed, then press it once more. Repeat if you touch an edge. X/Y compares the input distances. Each axis shows cursor pixels per input unit and the median and longest gaps between movement reports. Pauses count toward the gaps. The game cannot measure physical distance or diagnose a Windows setting from this test.
 
-**Local storage.** Tracking starts only after you save a setup. The client keeps the last ten completed attempts and a pinned set for each of the 32 most recently played map or loop combinations. Replays, autoplay, Relax, Autopilot and incomplete attempts after a seek or speed change are excluded. Mouse traces stay in memory. To reset the reference and history, close the game and remove `settings.practice-v1.json` beside `settings.json`.
+**Local storage.** Until you save a setup, loop comparisons stay in memory for the current play. Saving a setup enables full-map tracking and saves practice history across sessions. The client keeps the last ten completed attempts and a pinned set for each of the 32 most recently played map or loop combinations. Replays, autoplay, Relax, Autopilot and incomplete attempts after a seek or speed change are excluded. Mouse traces stay in memory. To reset the reference and history, close the game and remove `settings.practice-v1.json` beside `settings.json`.
 
 ## Learn from a replay
 

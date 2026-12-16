@@ -205,6 +205,7 @@ pub(crate) struct MenuApp<'r, 's> {
     flow: Flow,
     /// The md5 of the difficulty the results screen shows (its scores are looked up by it).
     results_md5: String,
+    result_misses: (u64, crate::miss_picker::MissPicker),
     comparisons: Option<results_comparisons::Comparisons>,
     /// the played score's performance chart and modded star rating, being calculated in the background (`results_comparisons::spawn_played_breakdown` / `spawn_played_stars`)
     played_breakdown: Option<std::sync::mpsc::Receiver<Option<osu_lazer::results::data::PerformanceBreakdown>>>, played_stars: Option<std::sync::mpsc::Receiver<f64>>,
@@ -307,6 +308,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             lazer_set: None,
             flow: Flow::new(lazer_select::wanted().then(crate::skin::asset_dir).flatten()),
             results_md5: String::new(),
+            result_misses: Default::default(),
             comparisons: None,
             played_breakdown: None, played_stars: None,
             comparison_worker: results_comparisons::Worker::default(),
@@ -737,6 +739,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             results_comparisons::Input::read(record, path)
         }).collect();
         self.results_md5 = rec.md5.clone();
+        self.result_misses = (played.id, handoff.misses);
         if let Err(e) = self.flow.begin_results([w as f32, h as f32], played, Vec::new(), replays, launch.replay.is_some() || launch.auto, launch.auto) {
             crate::diag_warn!("lazer's results screen is unavailable: {e}");
             return false;
@@ -1020,7 +1023,7 @@ impl<'r, 's> MenuApp<'r, 's> {
             return Err("The replay belongs to a different beatmap revision.".into());
         }
         let setup = crate::replays::setup_of(&replay)?;
-        Ok(Launch { difficulty, rate: setup.mods.rate, mods: setup.mods, extras: setup.extras, auto: false, replay: Some(path), quick_restart: false })
+        Ok(Launch { difficulty, rate: setup.mods.rate, mods: setup.mods, extras: setup.extras, auto: false, replay: Some(path), practice: None, quick_restart: false })
     }
 
     /// A click on a row of song select's local ranking: lazer presents that score's results (`SoloResultsScreen`), whose replay button
@@ -1070,7 +1073,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         if self.screens.screen() != Shown::SongSelect || !crate::scores::records_for(&handoff.record.md5).iter().any(|r| r.date_ms == handoff.record.date_ms) {
             return;
         }
-        let launch = Launch { difficulty, mods: osu_core::Mods::none(), extras: crate::mod_extras::ModExtras::default(), rate: 1.0, auto: false, replay: None, quick_restart: false };
+        let launch = Launch { difficulty, mods: osu_core::Mods::none(), extras: crate::mod_extras::ModExtras::default(), rate: 1.0, auto: false, replay: None, practice: None, quick_restart: false };
         if let Ok(Build::Results(l)) = self.screens.show_score(launch) {
             // lazer: ISongSelect.PresentScore pushes SoloResultsScreen and suspends song select.
             if self.present_results(handoff, l, Some(events)) {
@@ -1264,7 +1267,7 @@ impl<'r, 's> MenuApp<'r, 's> {
         // screen (from Intro or a main menu it is also the screen on show; from song select the player stays there
         // and Esc now has somewhere to go). Lazer's screens are kept suspended, not dropped. Back to Lazer:
         // `stable_main` clears at once, so the kept lazer screens are simply current again (and a lazer main menu
-        // that was never built is built below, exactly as a fresh Lazer start).
+        // that was never built joins the current screen without replaying startup).
         if crate::settings::presentation() == crate::settings::Presentation::Stable {
             if !self.screens.stable_main() {
                 match self.screens.screen() {
@@ -1278,6 +1281,14 @@ impl<'r, 's> MenuApp<'r, 's> {
             }
         } else if self.screens.stable_main() {
             self.screens.set_stable_main(false);
+            self.stable_fade = None;
+            if let Some(m) = self.lazer_menu.as_mut() {
+                m.skip_intro();
+            }
+            if self.screens.screen() == Shown::SongSelect && let Some(l) = self.lazer.as_mut() {
+                if let Some(d) = self.list.menu.selection() { l.select(d.set.0 as u32, d.index as u16); }
+                l.transition(true, true, false);
+            }
         }
         // the stable list is the song select when no lazer screen is wanted or they could not be built
         if self.screens.screen() == Shown::Intro && (self.lazer_failed || !lazer_select::wanted()) {
@@ -1295,7 +1306,12 @@ impl<'r, 's> MenuApp<'r, 's> {
         };
         lap("ensure_lazer: screens (prebuilt taken or built)", &mut t);
         match built {
-            Ok((mut l, menu)) => {
+            Ok((mut l, mut menu)) => {
+                let startup = self.screens.screen() == Shown::Intro;
+                if !startup {
+                    menu.skip_intro();
+                    self.flow = Flow::new(crate::skin::asset_dir());
+                }
                 self.scores_seen = (None, None, 0);
                 // the ratings that came before this screen existed
                 l.apply_stars(&self.stars_seen);
@@ -1303,20 +1319,22 @@ impl<'r, 's> MenuApp<'r, 's> {
                 l.set_menu_intro_welcome(kind == osu_lazer::main_menu::intro_any::IntroKind::Welcome);
                 self.lazer_menu = Some(menu);
                 self.leaving = None;
-                Self::moved(self.screens.main_menu_ready());
-                self.preview.looping = false;
-                // lazer: IntroScreen.load. The protected theme is outside the carousel. Keep its
-                // initial highlight separate and use the theme as a fallback for an empty library.
-                self.select_random_start();
+                if startup {
+                    Self::moved(self.screens.main_menu_ready());
+                    self.preview.looping = false;
+                    self.select_random_start();
+                } else if self.screens.screen() == Shown::SongSelect {
+                    l.transition(true, true, false);
+                }
                 let highlight = self.list.menu.selection();
                 if let Some(d) = highlight {
                     l.select(d.set.0 as u32, d.index as u16);
                 }
-                if (crate::settings::menu_music() || highlight.is_none()) && let Some(track) = self.themed_track(kind) {
+                if startup && (crate::settings::menu_music() || highlight.is_none()) && let Some(track) = self.themed_track(kind) {
                     self.preview.selected_lazer(track, true);
                     // Fast mode skips IntroStarted. The theme still starts at the beginning.
                     self.preview.plan_next(TrackStart::Zero, None, None);
-                } else if let Some(d) = highlight {
+                } else if startup && let Some(d) = highlight {
                     self.preview.selected_lazer(d, true);
                 }
                 lap("ensure_lazer: initial track", &mut t);
