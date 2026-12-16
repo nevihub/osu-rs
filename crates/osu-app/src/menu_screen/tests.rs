@@ -924,7 +924,7 @@ fn a_click_on_a_lazer_results_miss_uses_the_active_difficulty_and_returns_to_liv
     let mut mods = launch.mods;
     mods.rate = 1.2;
     menu.result_misses.1.setup = Some((mods, launch.extras));
-    menu.cursor = [675., 683.];
+    menu.cursor = [100., 102.];
     menu.window_event(WindowEvent::MouseInput {
         device_id: winit::event::DeviceId::dummy(), state: ElementState::Pressed, button: MouseButton::Left
     });

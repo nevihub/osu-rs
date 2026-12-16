@@ -1157,7 +1157,7 @@ impl App {
                 ui.sync_back_frame(host, since_open_ms);
                 let back = crate::screens::back_hit(ui, &v).contains(px, py);
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);
-                self.misses.paint(&mut self.scene, (w, h), self.pointer);
+                self.misses.paint(&mut self.scene, (w, h), self.pointer, crate::miss_picker::View::Stable);
             }
             if let Some(c) = controls {
                 c.paint(&mut self.scene, (w, h), self.pointer);

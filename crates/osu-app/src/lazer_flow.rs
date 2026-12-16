@@ -479,7 +479,11 @@ pub struct ResultsRun {
 }
 
 impl ResultsRun {
-    pub(crate) fn selected_score(&self) -> u64 { self.selected }
+    /// The practice picker belongs to the score overview. Hide it and release
+    /// its click targets when statistics or the collection manager covers it.
+    pub(crate) fn shows_score_overview(&mut self, id: u64) -> bool {
+        self.selected == id && !self.screen.stats.is_visible() && self.screen.collection_manager().is_none()
+    }
 
     pub fn set_collections(&mut self, md5: &str, list: &[osu_lazer::song_select::data::CollectionInfo]) {
         self.screen.set_collections(&mut self.stage.tree, md5, list);

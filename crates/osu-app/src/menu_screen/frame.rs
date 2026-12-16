@@ -295,9 +295,9 @@ impl<'r, 's> MenuApp<'r, 's> {
             self.images.pump(&mut self.list.menu, host);
         }
         if self.screens.screen() == Shown::Results
-            && self.flow.results.as_ref().is_some_and(|run| run.selected_score() == self.result_misses.0)
+            && self.flow.results.as_mut().is_some_and(|run| run.shows_score_overview(self.result_misses.0))
         {
-            self.result_misses.1.paint(&mut self.scene, (w, h), self.cursor);
+            self.result_misses.1.paint(&mut self.scene, (w, h), self.cursor, crate::miss_picker::View::Lazer);
         }
         fl!("build the scene");
         if lazer_on && !flow_on {
@@ -426,9 +426,9 @@ impl<'r, 's> MenuApp<'r, 's> {
             WindowEvent::MouseInput { state, button, .. } if self.flow_active() => {
                 if state == ElementState::Pressed && button == MouseButton::Left
                     && self.screens.screen() == Shown::Results
-                    && self.flow.results.as_ref().is_some_and(|run| run.selected_score() == self.result_misses.0)
+                    && self.flow.results.as_mut().is_some_and(|run| run.shows_score_overview(self.result_misses.0))
                     && let Some(r) = self.renderer.as_ref()
-                    && let Some(click) = self.result_misses.1.click(r.size(), self.cursor)
+                    && let Some(click) = self.result_misses.1.click(r.size(), self.cursor, crate::miss_picker::View::Lazer)
                 {
                     if let crate::miss_picker::Click::Practise(range) = click {
                         let built = self.screens.practise_miss(range, self.result_misses.1.setup);

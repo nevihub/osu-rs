@@ -708,7 +708,7 @@ impl App {
             }
             None => {
                 use crate::screens::ResultButton;
-                if self.screen == PlayPhase::Results && let Some(click) = self.misses.click((w, h), self.pointer) {
+                if self.screen == PlayPhase::Results && let Some(click) = self.misses.click((w, h), self.pointer, crate::miss_picker::View::Stable) {
                     if let crate::miss_picker::Click::Practise(range) = click {
                         self.practise_range(range);
                     }

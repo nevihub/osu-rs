@@ -5,6 +5,7 @@ use osu_render::Align;
 
 #[derive(Clone, Copy)]
 pub(super) struct Controls {
+    lazer: bool,
     rate: f64,
     ar: f32,
     cs: f32,
@@ -18,14 +19,17 @@ impl App {
             && self.fail_at.is_none()
             && self.replay.is_none()
             && !self.args.auto)
-            .then_some(Controls { rate: self.rate, ar: self.pf.map.difficulty.ar, cs: self.pf.map.difficulty.cs })
+            .then_some(Controls {
+                lazer: self.lazer_play.is_some() && self.lazer_results(),
+                rate: self.rate,
+                ar: self.pf.map.difficulty.ar,
+                cs: self.pf.map.difficulty.cs,
+            })
     }
 
     pub(super) fn click_adjustment(&mut self, size: (u32, u32)) -> bool {
-        if self.pause_controls().is_none() {
-            return false;
-        }
-        let Some((row, sign)) = hit(size, self.pointer) else { return false };
+        let Some(controls) = self.pause_controls() else { return false };
+        let Some((row, sign)) = hit(size, self.pointer, controls.lazer) else { return false };
         match row {
             0 => self.set_rate(((self.rate + f64::from(sign) * RATE_STEP) * 100.).round() / 100.),
             1 => self.nudge_difficulty(Knob::Ar, sign * DIFFICULTY_STEP),
@@ -35,17 +39,20 @@ impl App {
     }
 }
 
-fn layout((w, h): (u32, u32)) -> ([f32; 2], f32) {
+fn layout((w, h): (u32, u32), lazer: bool) -> ([f32; 2], f32) {
     let scale = (w as f32 / 1280.).min(h as f32 / 720.).max(0.01);
-    ([28. * scale, h as f32 * 0.5 - 108. * scale], scale)
+    // Lazer uses full-width action bars across the middle third of the screen.
+    // Stable skins have a narrow central button stack with space on its left.
+    let y = if lazer { 14. * scale } else { h as f32 * 0.5 - 108. * scale };
+    ([28. * scale, y], scale)
 }
 
 fn buttons() -> impl Iterator<Item = (usize, f32, f32, f32)> {
     (0..3).flat_map(|row| [(-1., 150.), (1., 248.)].map(move |(sign, x)| (row, sign, x, 71. + row as f32 * 46.)))
 }
 
-fn hit(size: (u32, u32), at: [f32; 2]) -> Option<(usize, f32)> {
-    let ([x, y], scale) = layout(size);
+fn hit(size: (u32, u32), at: [f32; 2], lazer: bool) -> Option<(usize, f32)> {
+    let ([x, y], scale) = layout(size, lazer);
     buttons()
         .find(|&(_, _, cx, cy)| ((at[0] - x) / scale - cx).abs() <= 18. && ((at[1] - y) / scale - cy).abs() <= 18.)
         .map(|(row, sign, _, _)| (row, sign))
@@ -53,8 +60,8 @@ fn hit(size: (u32, u32), at: [f32; 2]) -> Option<(usize, f32)> {
 
 impl Controls {
     pub(super) fn paint(self, scene: &mut osu_render::Scene, size: (u32, u32), pointer: [f32; 2]) {
-        let (origin, scale) = layout(size);
-        let hover = hit(size, pointer);
+        let (origin, scale) = layout(size, self.lazer);
+        let hover = hit(size, pointer, self.lazer);
         scene.set_window_space(true);
         let mut p = Panel { scene, origin, scale };
         p.rounded([0., 0., 282., 216.], 12., PANEL);
@@ -81,5 +88,17 @@ impl Controls {
         }
         p.label([16., 198., 250.], Align::Left, BODY, 14., MUTED, "Changes turn off score saving.");
         scene.set_window_space(false);
+    }
+}
+
+#[test]
+fn lazer_controls_clear_the_action_bars_and_hit_only_the_drawn_buttons() {
+    for size in [(1920, 1080), (1280, 720), (1024, 768), (800, 600), (3440, 1440)] {
+        let ([x, y], k) = layout(size, true);
+        assert!(y + 216. * k < size.1 as f32 / 3.);
+        for (row, sign, cx, cy) in buttons() {
+            assert_eq!(hit(size, [x + cx * k, y + cy * k], true), Some((row, sign)));
+            assert_eq!(hit(size, [x + cx * k, size.1 as f32 * 0.5 + (cy - 108.) * k], true), None);
+        }
     }
 }
