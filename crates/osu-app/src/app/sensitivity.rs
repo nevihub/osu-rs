@@ -555,6 +555,12 @@ impl App {
                 down,
             );
         }
+        if down && which == Button::MouseLeft && self.screen == PlayPhase::Pause
+            && let Some(size) = self.renderer.as_ref().map(|r| r.size())
+            && self.click_adjustment(size)
+        {
+            return;
+        }
         let lazer_up = self.lazer_overlay_up();
         if lazer_up && !self.resume_wait && let Some(m) = self.lazer_play.as_mut() {
             m.mouse_button(

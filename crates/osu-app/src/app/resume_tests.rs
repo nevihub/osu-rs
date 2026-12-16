@@ -2224,3 +2224,34 @@ fn clicking_the_last_miss_in_stable_results_starts_an_unscored_live_loop() {
     assert!(app.screen == PlayPhase::Play && !app.paused && !app.scorable && app.replay.is_none());
     assert!(app.judge.result(0).is_none());
 }
+
+#[test]
+fn paused_adjustments_keep_the_position_and_leave_navigation_alone() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.practice_entry.holding = false;
+    app.seek_to(8000.);
+    assert!(app.pause_controls().is_none());
+    app.open_pause();
+    let time = app.clock.now_ms();
+    let ar = app.pf.map.difficulty.ar;
+    let cs = app.pf.map.difficulty.cs;
+    for y in [323., 369., 415.] {
+        app.pointer = [276., y];
+        assert!(app.click_adjustment((1280, 720)));
+        assert!(app.paused && app.screen == PlayPhase::Pause);
+    }
+    assert_eq!(app.rate, 1.05);
+    assert!((app.pf.map.difficulty.ar - ar - 0.1).abs() < 0.001);
+    assert!((app.pf.map.difficulty.cs - cs - 0.1).abs() < 0.001);
+    assert!(!app.scorable);
+    assert_eq!(app.clock.now_ms(), time);
+    app.pointer = [267., 484.5];
+    assert!(app.click_adjustment((1920, 1080)));
+    assert_eq!(app.rate, 1.);
+    app.pointer = [640., 360.];
+    assert!(!app.click_adjustment((1280, 720)));
+    app.key(KeyCode::ArrowDown, true, false);
+    assert!((app.pf.map.difficulty.ar - ar - 0.1).abs() < 0.001);
+    app.resume_wait = true;
+    assert!(app.pause_controls().is_none());
+}

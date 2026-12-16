@@ -445,6 +445,27 @@ impl LazerMenu {
         }
     }
 
+    /// A presentation switch joins the current menu, even if the player entered
+    /// song select in one look and returned to the main menu in the other.
+    pub(crate) fn restore_presentation(&mut self, src: &BeatSource, pointer: [f32; 2]) {
+        let now = self.now();
+        if self.entered && self.screen.buttons().state() == osu_lazer::main_menu::ButtonSystemState::EnteringMode {
+            self.resume();
+        }
+        // LogoToCentre is queued by the entry update. Tick the scheduler once
+        // before advancing through its 800 ms move. Never rewind a retained tree.
+        let manual = self.manual.is_some();
+        for step in [0., 16., 32., 200., 1200.] {
+            self.manual = Some(now + step);
+            let _ = self.frame(src);
+        }
+        if !manual {
+            self.started = Instant::now() - std::time::Duration::from_secs_f64((now + 1200.) / 1000.);
+            self.manual = None;
+        }
+        self.mouse_move(pointer[0], pointer[1]);
+    }
+
     // ---- input ----
 
     pub fn mouse_move(&mut self, x: f32, y: f32) {
@@ -821,6 +842,22 @@ mod tests {
         menu.frame(&BeatSource::default());
         assert_eq!(menu.tree.node(logo).alpha, 1.0, "LogoArriving's 100 ms fade-in is done");
         crate::settings::update_live(|s| s.fast_mode = false);
+    }
+
+    #[test]
+    fn presentation_change_settles_the_logo_before_drawing() {
+        let assets = crate::skin::asset_dir().unwrap();
+        let fonts = crate::lazer_select::read_fonts(&assets).unwrap();
+        let mut menu = LazerMenu::new(fonts, &assets, [1280., 720.]);
+        menu.skip_intro();
+        menu.set_manual_clock(0.);
+        menu.restore_presentation(&BeatSource::default(), [200., 120.]);
+        let logo = menu.screen.logo().node();
+        assert_eq!(menu.tree.node(logo).position, v2(0.5, 0.5));
+        assert_eq!(menu.tree.node(logo).alpha, 1.);
+        assert_eq!(menu.background_level(), 1.);
+        assert!(menu.frame(&BeatSource::default()).iter().all(|a| !matches!(a, MenuAction::IntroStarted(_))));
+        assert!(menu.menu_cursor_quad().is_some());
     }
 
     #[test]

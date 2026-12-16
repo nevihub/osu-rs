@@ -1018,6 +1018,7 @@ impl App {
         }
         let mod_list = self.mod_list;
         let kind_now = self.menu_kind();
+        let controls = self.pause_controls();
         // Minimised or hidden: nothing is drawn (the play went on above).
         if !image.as_ref().is_some_and(osu_render::Frame::is_drawable) {
             self.stats.d.skip_present();
@@ -1158,6 +1159,9 @@ impl App {
                 crate::screens::draw_results(&mut self.scene, ui, &v, &rv, back);
                 self.misses.paint(&mut self.scene, (w, h), self.pointer);
             }
+            if let Some(c) = controls {
+                c.paint(&mut self.scene, (w, h), self.pointer);
+            }
             if !self.resume_wait && ui.tex.contains_key("cursor") && crate::screenshot::cursor_visible() {
                 crate::screens::draw_screen_cursor(&mut self.scene, ui, &v, self.pointer);
             }
@@ -1172,6 +1176,9 @@ impl App {
         if let Some(m) = self.lazer_play.as_mut() {
             m.resize(w as f32, h as f32);
             m.draw(&mut self.scene);
+        }
+        if lazer_menus && let Some(c) = controls {
+            c.paint(&mut self.scene, (w, h), self.pointer);
         }
         // stable: after the last object the picture fades to black, the results open from black.
         if self.play && !looping && self.fail_at.is_none() && self.pf.end_ms().is_finite() {
@@ -2122,3 +2129,4 @@ mod new_play;
 pub(crate) use new_play::new_play;
 mod play_control;
 mod keys_overlays;
+mod pause_practice;

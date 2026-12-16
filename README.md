@@ -47,6 +47,8 @@ If you don’t have lazer installed, the first launch downloads about 120 MB of 
 
 ## Practise a section
 
+Pause with `Esc` and click **−** or **+** to change speed, approach rate or circle size. Resume from the same spot. Changing these values makes the run practice only.
+
 Press `I` just before the tricky part and `O` just after it. By default, each repeat starts 1.5 seconds before your first mark. Press `P` to clear the loop and keep playing.
 
 | During play | Keys |

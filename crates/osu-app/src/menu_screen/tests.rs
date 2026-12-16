@@ -842,7 +842,7 @@ fn stable_start_switches_to_lazer_without_an_intro_track_change_or_losing_song_s
     });
     let (args, mut list) = menu_inputs(&fx.lib);
     let mut menu = MenuApp::new(&fx.lib, &mut list, args.mods, &args, None, None, None);
-    let r = pollster::block_on(Renderer::new_offscreen(640, 360, Default::default())).unwrap();
+    let r = pollster::block_on(Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
     menu.attach_headless(r, &mut Kit::default());
     let pics = menu.stable_cursor.as_ref().unwrap();
     assert_eq!(pics.cursor.1, [24., 18.]);
@@ -853,6 +853,19 @@ fn stable_start_switches_to_lazer_without_an_intro_track_change_or_losing_song_s
     let pixels = menu.renderer.as_mut().unwrap().read_pixels().unwrap();
     let c = pixels.get_pixel(300, 200).0;
     assert!(c[1] > 180 && c[0] < 60, "selected skin cursor in main menu: {c:?}");
+    assert!(menu.stable_bg.is_some(), "a cursor-only skin uses the local background");
+    menu.stable_main.open_now(Instant::now());
+    crate::menu_cursor::overlay_moved(menu.cursor, [1100., 530.]);
+    menu.frame();
+    let pixels = menu.renderer.as_mut().unwrap().read_pixels().unwrap();
+    let c = pixels.get_pixel(1100, 530).0;
+    assert!(c[1] > 180 && c[0] < 60, "skin cursor follows the options pointer");
+    assert_ne!(pixels.get_pixel(300, 200).0, c, "no second cursor left behind");
+    crate::menu_cursor::screen_moved();
+    if let Some(out) = std::env::var_os("OSU_RS_STABLE_MAIN_OUT") {
+        std::fs::create_dir_all(&out).unwrap();
+        pixels.save(std::path::PathBuf::from(out).join("stable-fallback.png")).unwrap();
+    }
     menu.screens.enter_song_select().unwrap();
     menu.cursor = [300., 200.];
     menu.frame();
@@ -862,9 +875,11 @@ fn stable_start_switches_to_lazer_without_an_intro_track_change_or_losing_song_s
     let other = tempfile::tempdir().unwrap();
     image::RgbaImage::from_pixel(24, 18, image::Rgba([14, 14, 205, 255])).save(other.path().join("cursor.png")).unwrap();
     image::RgbaImage::from_pixel(6, 6, image::Rgba([250, 240, 70, 255])).save(other.path().join("cursormiddle.png")).unwrap();
+    image::RgbaImage::from_pixel(32, 16, image::Rgba([50u8, 80, 90, 255])).save(other.path().join("menu-background.png")).unwrap();
     crate::settings::update_live(|s| s.skin = Some(other.path().to_string_lossy().into_owned()));
     menu.frame();
     let pixels = menu.renderer.as_mut().unwrap().read_pixels().unwrap();
+    assert_eq!(menu.stable_bg.unwrap().size, [32., 16.], "skin background takes priority");
     assert!(pixels.get_pixel(306, 200).0[2] > 180, "skin changed without restart");
     assert!(pixels.get_pixel(300, 200).0[0] > 200, "the centre draws above the cursor");
     crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
@@ -875,6 +890,22 @@ fn stable_start_switches_to_lazer_without_an_intro_track_change_or_losing_song_s
     menu.back_to_main();
     menu.update_main();
     assert!(menu.main_active());
+    assert_eq!(menu.preview.requested, track);
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Stable);
+    menu.ensure_lazer();
+    menu.screens.enter_song_select().unwrap();
+    menu.frame();
+    assert!(menu.lazer.is_some(), "drawing Stable must retain the suspended lazer screen");
+    menu.back_to_main();
+    crate::settings::update_live(|s| s.presentation = crate::settings::Presentation::Lazer);
+    menu.frame();
+    assert!(menu.main_active());
+    if let Some(out) = std::env::var_os("OSU_RS_STABLE_MAIN_OUT") {
+        menu.renderer.as_mut().unwrap().read_pixels().unwrap().save(std::path::PathBuf::from(out).join("return.png")).unwrap();
+    }
+    assert!(menu.select_leaving.is_none(), "no outgoing song select over the restored menu");
+    assert!(menu.lazer.as_ref().unwrap().menu_bg.active_target().is_some(), "first frame already has a background");
+    assert!(menu.lazer_menu.as_ref().unwrap().menu_cursor_quad().is_some());
     assert_eq!(menu.preview.requested, track);
     crate::settings::update_live(|s| *s = old);
 }

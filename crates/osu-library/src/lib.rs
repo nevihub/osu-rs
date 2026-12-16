@@ -340,9 +340,31 @@ impl Library {
         import::sweep_stale_import_dirs(songs_dir);
         sets.extend(import::scan_songs_dir_cached(songs_dir, cache_dir)?);
         trace_lap("library: own songs scan", &mut trace_t);
+        let stable_sets = match (stable_songs, cache_dir) {
+            (Some(songs), Some(dir)) => Self::merge_stable(&mut sets, songs, dir),
+            _ => 0,
+        };
+        trace_lap("library: stable sets from cache", &mut trace_t);
+        if let Some(dir) = cache_dir {
+            stars::fill_from_cache(&mut sets, dir);
+        }
+        trace_lap("library: star ratings from cache", &mut trace_t);
+        Ok(Library {
+            stable_sets,
+            lazer_root,
+            songs_dir: songs_dir.to_path_buf(),
+            sets,
+            themed,
+            themed_extra: Default::default(),
+            collections,
+            haystacks: OnceLock::new(),
+            index_source,
+        })
+    }
+
+    fn merge_stable(sets: &mut Vec<BeatmapSet>, songs: &Path, dir: &Path) -> usize {
         let mut stable_sets = 0;
-        if let (Some(songs), Some(dir)) = (stable_songs, cache_dir)
-            && let Some(recs) = stable::load_cached(songs, dir)
+        if let Some(recs) = stable::load_cached(songs, dir)
         {
             // Dedupe by the parsed md5 (a u128): cloning every lazer md5 string here cost tens of ms of the start.
             // A difficulty without an md5 (or with one that is not 32 hex digits) is always kept, as before.
@@ -360,22 +382,18 @@ impl Library {
                 }
             }
         }
-        trace_lap("library: stable sets from cache", &mut trace_t);
-        if let Some(dir) = cache_dir {
-            stars::fill_from_cache(&mut sets, dir);
+        stable_sets
+    }
+
+    /// Add another installation before exposing the library to song select.
+    pub fn add_stable_cache(&mut self, songs: &Path, dir: &Path, ratings: &Path) {
+        let start = self.sets.len();
+        let added = Self::merge_stable(&mut self.sets, songs, dir);
+        if added != 0 {
+            self.stable_sets += added;
+            self.haystacks.take();
+            stars::fill_from_cache(&mut self.sets[start..], ratings);
         }
-        trace_lap("library: star ratings from cache", &mut trace_t);
-        Ok(Library {
-            stable_sets,
-            lazer_root,
-            songs_dir: songs_dir.to_path_buf(),
-            sets,
-            themed,
-            themed_extra: Default::default(),
-            collections,
-            haystacks: OnceLock::new(),
-            index_source,
-        })
     }
 
     /// How many sets came from the stable Songs folder (after leaving out what lazer already has).

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 const MAGIC: &[u8; 8] = b"OSRSSTB\0";
-const VERSION: u32 = 5; // 2: AR, CS, OD, HP; 3: tags and source; 4: per-.osu size and modified time; 5: title_unicode, artist_unicode (an older cache is refused, never served stale)
+const VERSION: u32 = 5; // 2: AR, CS, OD, HP; 3: tags and source; 4: per-.osu size and modified time; 5: title_unicode, artist_unicode
 const END: u64 = 0x4F53_5253_5354_4221;
 
 /// What identifies one `.osu` file of a set folder: its name, size and modified time
@@ -120,21 +120,12 @@ pub fn stable_cache_file(cache_dir: &Path) -> PathBuf {
 }
 
 /// Reads the `.osu` files directly in the folder. Unreadable files are skipped. Read-only.
-fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64) -> FolderRec {
+fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64, files: &[OsuStamp]) -> FolderRec {
     let dir = songs.join(name);
     let mut rec = FolderRec { name: name.to_string(), mtime_ns: folder_mtime_ns, osu_stamps: Vec::new(), title: String::new(), title_unicode: String::new(), artist: String::new(), artist_unicode: String::new(), creator: String::new(), tags: String::new(), song_source: String::new(), online_id: None, diffs: Vec::new() };
-    let Ok(rd) = std::fs::read_dir(&dir) else { return rec };
-    let mut files: Vec<String> = rd
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.to_ascii_lowercase().ends_with(".osu"))
-        .collect();
-    files.sort();
-    for f in files {
-        let Ok(meta) = std::fs::metadata(dir.join(&f)) else { continue };
-        // A giant `.osu` is stamped but never read, so a later refresh knows it is unchanged and skips it again.
-        rec.osu_stamps.push(OsuStamp { name: f.clone(), len: meta.len(), mtime_ns: mtime_ns(&meta) });
+    rec.osu_stamps.extend_from_slice(files);
+    for stamp in files {
+        let f = stamp.name.clone();
         let Ok(Some(bytes)) = crate::import::read_capped(&dir.join(&f), crate::import::MAX_OSU_BYTES) else { continue };
         let h = osu_header::parse(&bytes);
         if h.mode != 0 {
@@ -170,51 +161,62 @@ fn scan_folder(songs: &Path, name: &str, folder_mtime_ns: u64) -> FolderRec {
     rec
 }
 
-/// The set folders of `songs` with their modified times, sorted by name.
-fn list_folders(songs: &Path) -> Result<Vec<(String, u64)>, LibraryError> {
-    let rd = std::fs::read_dir(songs).map_err(|e| LibraryError::io(songs, e))?;
-    let mut v: Vec<(String, u64)> = rd
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            // Not `e.metadata()`: NTFS lists a folder's modified time late; the folder itself has it right.
-            let m = std::fs::metadata(e.path()).ok()?;
-            Some((name, mtime_ns(&m)))
-        })
-        .collect();
-    v.sort();
-    Ok(v)
+struct Folder {
+    name: String,
+    modified: u64,
+    files: Vec<OsuStamp>,
 }
 
-/// Size and modified time of each `.osu` file directly in `dir`, in file-name order (a cheap
-/// `stat` per file, no reading). `None` when the folder or a file cannot be stated, which the
-/// caller treats as changed.
-fn osu_stamps_of(dir: &Path) -> Option<Vec<OsuStamp>> {
-    let rd = std::fs::read_dir(dir).ok()?;
-    let mut v = Vec::new();
-    for e in rd.filter_map(Result::ok) {
-        if !e.file_type().is_ok_and(|t| t.is_file()) {
-            continue;
-        }
-        let name = e.file_name().to_string_lossy().into_owned();
-        if !name.to_ascii_lowercase().ends_with(".osu") {
-            continue;
-        }
-        let m = std::fs::metadata(e.path()).ok()?;
-        v.push(OsuStamp { name, len: m.len(), mtime_ns: mtime_ns(&m) });
+fn linked(m: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 { return true; } // reparse point, including a junction
     }
-    v.sort_by(|a, b| a.name.cmp(&b.name));
-    Some(v)
+    m.is_symlink()
 }
 
-/// Whether the `.osu` files of `songs/<name>` are exactly the ones a cached record was read from.
-fn osu_stamps_match(songs: &Path, name: &str, cached: &[OsuStamp]) -> bool {
-    osu_stamps_of(&songs.join(name)).is_some_and(|cur| cur == cached)
+/// Visit each directory once, including sets inside packs. Reuse file stamps on a cold scan.
+fn list_folders(songs: &Path, progress: &ScanProgress) -> Result<Vec<Folder>, LibraryError> {
+    let mut pending = vec![(PathBuf::new(), 0)];
+    let mut folders = Vec::new();
+    while let Some((relative, modified)) = pending.pop() {
+        if !relative.as_os_str().is_empty() { progress.wait_while_paused(); }
+        let dir = songs.join(&relative);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if relative.as_os_str().is_empty() => return Err(LibraryError::io(songs, e)),
+            Err(_) => continue,
+        };
+        let mut files = Vec::new();
+        for e in entries.flatten() {
+            let Ok(kind) = e.file_type() else { continue };
+            let Ok(name) = e.file_name().into_string() else { continue };
+            if !kind.is_dir() && !(kind.is_file() && name.to_ascii_lowercase().ends_with(".osu")) { continue; }
+            // NTFS directory enumeration can return stale timestamps.
+            let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+            if linked(&m) { continue; }
+            if m.is_dir() {
+                pending.push((relative.join(name), mtime_ns(&m)));
+            } else if m.is_file() {
+                files.push(OsuStamp { name, len: m.len(), mtime_ns: mtime_ns(&m) });
+            }
+        }
+        if relative.as_os_str().is_empty() {
+            // Report the top-level count while the scan is paused. The exact number of
+            // changed folders (including nested sets) replaces it after comparison.
+            progress.total.store(pending.len(), Ordering::Relaxed);
+        } else if relative.components().count() == 1 || !files.is_empty() {
+            files.sort_by(|a, b| a.name.cmp(&b.name));
+            folders.push(Folder { name: relative.to_string_lossy().into_owned(), modified, files });
+        }
+    }
+    folders.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(folders)
 }
 
 /// Reads the listed folders on several threads, results in the order given.
-fn scan_many(songs: &Path, todo: &[(String, u64)], progress: &ScanProgress) -> Vec<FolderRec> {
+fn scan_many(songs: &Path, todo: &[Folder], progress: &ScanProgress) -> Vec<FolderRec> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 8).min(todo.len().max(1));
     let next = AtomicUsize::new(0);
     let mut parts: Vec<Vec<(usize, FolderRec)>> = Vec::new();
@@ -226,8 +228,8 @@ fn scan_many(songs: &Path, todo: &[(String, u64)], progress: &ScanProgress) -> V
                     loop {
                         progress.wait_while_paused();
                         let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some((name, t)) = todo.get(i) else { break };
-                        out.push((i, scan_folder(songs, name, *t)));
+                        let Some(folder) = todo.get(i) else { break };
+                        out.push((i, scan_folder(songs, &folder.name, folder.modified, &folder.files)));
                         progress.done.fetch_add(1, Ordering::Relaxed);
                     }
                     out
@@ -259,19 +261,19 @@ pub fn refresh_stable_cache_with(songs: &Path, cache_dir: &Path, progress: &Scan
 }
 
 fn refresh_inner(songs: &Path, cache_dir: &Path, progress: &ScanProgress) -> Result<StableRefresh, LibraryError> {
-    let listed = list_folders(songs)?;
+    let listed = list_folders(songs, progress)?;
     let file = stable_cache_file(cache_dir);
     let cached = std::fs::read(&file).ok().and_then(|b| decode(&b, songs, true));
     let had_cache = cached.is_some();
     let mut old: HashMap<String, FolderRec> = cached.unwrap_or_default().into_iter().map(|r| (r.name.clone(), r)).collect();
     let mut keep: Vec<Option<FolderRec>> = Vec::with_capacity(listed.len());
-    let mut todo: Vec<(String, u64)> = Vec::new();
-    for (name, t) in &listed {
-        match old.remove(name) {
-            Some(r) if r.mtime_ns == *t && osu_stamps_match(songs, name, &r.osu_stamps) => keep.push(Some(r)),
+    let mut todo = Vec::new();
+    for folder in listed {
+        match old.remove(&folder.name) {
+            Some(r) if r.mtime_ns == folder.modified && r.osu_stamps == folder.files => keep.push(Some(r)),
             _ => {
                 keep.push(None);
-                todo.push((name.clone(), *t));
+                todo.push(folder);
             }
         }
     }
@@ -349,13 +351,21 @@ fn encode(songs: &Path, recs: &[FolderRec]) -> Vec<u8> {
 
 fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
     let mut i = In { b: checked_body(b, END)?, at: 0 };
-    if i.take(8)? != MAGIC || i.u32()? != VERSION || Path::new(&i.str()?) != songs {
+    if i.take(8)? != MAGIC { return None; }
+    let version = i.u32()?;
+    // Serve v4 immediately on startup. Only v5 can satisfy a background refresh, so
+    // Unicode fields are populated from disk before the upgraded cache is published.
+    if (version != VERSION && (with_stamps || version != 4)) || Path::new(&i.str()?) != songs {
         return None;
     }
     let recs = many(&mut i, 30, |i| {
         let name = i.str()?;
+        if name.is_empty() || !Path::new(&name).components().all(|c| matches!(c, std::path::Component::Normal(_))) { return None; }
         let mtime_ns = i.u64()?;
-        let [title, title_unicode, artist, artist_unicode, creator, tags, song_source] = i.strs()?;
+        let [title, title_unicode, artist, artist_unicode, creator, tags, song_source] = if version == 4 {
+            let [title, artist, creator, tags, source] = i.strs()?;
+            [title, String::new(), artist, String::new(), creator, tags, source]
+        } else { i.strs()? };
         let online_id = i.opt(|i| i.u64())?;
         let diffs = many(&mut *i, 30, |i| decode_diff(i, false))?;
         // One loop for both paths: without stamps the name bytes are consumed without validating or allocating.
@@ -372,4 +382,25 @@ fn decode(b: &[u8], songs: &Path, with_stamps: bool) -> Option<Vec<FolderRec>> {
         Some(FolderRec { name, mtime_ns, osu_stamps, title, title_unicode, artist, artist_unicode, creator, tags, song_source, online_id, diffs })
     })?;
     (i.at == i.b.len()).then_some(recs)
+}
+
+#[test]
+fn version_four_is_visible_while_the_unicode_refresh_runs() {
+    let songs = Path::new("Songs");
+    let mut o = Out(MAGIC.to_vec());
+    o.u32(4);
+    o.str("Songs");
+    o.u32(1);
+    o.str("Set");
+    o.u64(1);
+    o.strs(&["Short", "Artist", "Mapper", "tags", "source"]);
+    o.opt(None, Out::u64);
+    o.u32(0);
+    o.u32(0);
+    let bytes = o.finish(END);
+    let recs = decode(&bytes, songs, false).unwrap();
+    assert_eq!(recs[0].artist, "Artist");
+    assert_eq!(recs[0].title, "Short");
+    assert!(decode(&bytes, songs, true).is_none());
+    assert!(decode(&bytes, Path::new("Other"), false).is_none());
 }

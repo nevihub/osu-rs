@@ -392,7 +392,7 @@ pub fn load_target_picture(
     }
 }
 
-fn default_texture_picture(assets: &Path, name: &str) -> Option<(Vec<u8>, [u32; 2])> {
+pub(crate) fn default_texture_picture(assets: &Path, name: &str) -> Option<(Vec<u8>, [u32; 2])> {
     let base = format!("Textures.{}", name.replace('/', "."));
     for ext in ["jpg", "png"] {
         let path = assets.join(format!("{base}.{ext}"));
@@ -423,7 +423,7 @@ fn decode_rgba(bytes: &[u8]) -> Option<(Vec<u8>, [u32; 2])> {
     Some((rgba.into_raw(), size))
 }
 
-fn clamp_rgba_size(rgba: Vec<u8>, size: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
+pub(crate) fn clamp_rgba_size(rgba: Vec<u8>, size: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
     let [w, h] = size;
     if w.max(h) <= MAX_PICTURE_SIDE {
         return (rgba, size);

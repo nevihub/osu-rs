@@ -262,7 +262,7 @@ impl<'r, 's> MenuApp<'r, 's> {
                 Some(ui) => crate::stable_main::draw_loader(&mut self.scene, ui, &v, self.stable_bg, &l.title, elapsed, self.cursor, self.stable_cursor.as_ref()),
                 None => crate::stable_main::draw_background(&mut self.scene, &v, self.stable_bg, 1.0),
             }
-        } else if let Some(mut l) = self.lazer.take().filter(|_| lazer_on) {
+        } else if lazer_on && let Some(mut l) = self.lazer.take() {
             // lazer's screen; the stable mods overlay (and its cursor) goes over it while it is open
             if self.leaving.is_some() && let Some(m) = self.lazer_menu.as_mut() {
                 m.resize(w as f32, h as f32);

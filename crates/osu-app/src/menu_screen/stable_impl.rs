@@ -94,7 +94,13 @@ impl<'r, 's> MenuApp<'r, 's> {
         if let Some(old) = self.stable_bg.take() {
             r.remove_image(old.id);
         }
-        self.stable_bg = crate::legacy::menu_background_texture(choice.as_deref()).and_then(|(px, [w, h])| r.add_image(&px, w, h).map(|id| osu_menu::Img { id, size: [w as f32, h as f32] }));
+        self.stable_bg = crate::legacy::menu_background_texture(choice.as_deref())
+            .filter(|(_, [w, h])| *w > 1 && *h > 1)
+            .or_else(|| crate::menu_bg::default_texture_picture(&crate::skin::asset_dir()?, "Backgrounds/bg4"))
+            .and_then(|(px, [w, h])| {
+                let (px, [w, h]) = crate::menu_bg::clamp_rgba_size(px, [w, h]);
+                r.add_image(&px, w, h).map(|id| osu_menu::Img { id, size: [w as f32, h as f32] })
+            });
         if let Some(pics) = self.stable_cursor.take() {
             r.remove_picture(pics.cursor.0);
             if let Some(m) = pics.middle {

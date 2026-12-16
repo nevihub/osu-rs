@@ -287,3 +287,28 @@ fn a_giant_osu_file_is_skipped_not_read_whole() {
     assert_eq!(lib.sets()[0].difficulties[0].name, "Easy");
     assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().rescanned, 0, "the giant file's stamp is cached, so it is not rescanned");
 }
+
+#[test]
+fn nested_sets_and_a_second_install_merge_by_hash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (songs, other) = (root.join("Songs"), root.join("Other"));
+    let (cache, extra) = (root.join("cache"), root.join("extra"));
+    let map = osu("Short", "Extreme", 0, 42000);
+    set(&songs, "Pack/Disc/Set", &[("a.osu", map.clone())]);
+    set(&other, "Copy", &[("b.osu", map.clone()), ("c.osu", osu("Unique", "Hard", 0, 4000))]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&songs, songs.join("Pack/cycle")).unwrap();
+    refresh_stable_cache(&songs, &cache).unwrap();
+    refresh_stable_cache(&other, &extra).unwrap();
+    assert!(!refresh_stable_cache(&songs, &cache).unwrap().written);
+    let mut lib = Library::open_with_stable(None, &root.join("own"), Some(&cache), Some(&songs)).unwrap();
+    assert_eq!(lib.search("hard").len(), 0);
+    lib.add_stable_cache(&other, &extra, &cache);
+    assert_eq!(lib.search("hard").len(), 1);
+    let found = lib.search("extreme");
+    assert_eq!(found.len(), 1);
+    assert_eq!(lib.read_osu(found[0]).unwrap(), map.as_bytes());
+    fs::remove_dir_all(songs.join("Pack/Disc")).unwrap();
+    assert_eq!(refresh_stable_cache(&songs, &cache).unwrap().removed, 1);
+}

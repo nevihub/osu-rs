@@ -148,6 +148,36 @@ pub fn songs_dir() -> Option<PathBuf> {
     Some(songs_dir_of(install()?, user_name().as_deref())).filter(|p| p.is_dir())
 }
 
+/// Keep explicit overrides exclusive. Otherwise include every distinct installed Songs
+/// directory, in the same priority order as the primary skin and collection lookup.
+pub fn song_roots() -> Vec<PathBuf> {
+    if ["OSU_RS_STABLE_SONGS", "OSU_RS_STABLE_DIR"].iter().any(|key| std::env::var_os(key).is_some()) {
+        return songs_dir().into_iter().collect();
+    }
+    let local = crate::paths::local_base();
+    let user = user_name();
+    distinct_songs(&candidate_roots(registry_roots(), local.as_deref()), user.as_deref())
+}
+
+fn distinct_songs(candidates: &[PathBuf], user: Option<&str>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    candidates.iter().filter(|p| p.join("osu!.exe").is_file())
+        .map(|p| songs_dir_of(p, user))
+        .filter(|p| p.is_dir() && seen.insert(p.canonicalize().unwrap_or_else(|_| p.clone())))
+        .collect()
+}
+
+#[test]
+fn secondary_songs_are_included_once_after_the_primary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [a, b] = ["a", "b"].map(|n| tmp.path().join(n));
+    for p in [&a, &b] {
+        std::fs::create_dir_all(p.join("Songs")).unwrap();
+        std::fs::write(p.join("osu!.exe"), []).unwrap();
+    }
+    assert_eq!(distinct_songs(&[a.clone(), a.clone(), b.clone()], None), [a.join("Songs"), b.join("Songs")]);
+}
+
 /// Stable's Skins folder, when the install and the folder are there. Read only: nothing in this program deletes or
 /// writes in it (the skin lists work on names and paths, and the imports go to `own_skins::dir`).
 pub fn skins_dir() -> Option<PathBuf> {

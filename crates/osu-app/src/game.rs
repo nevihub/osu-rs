@@ -894,8 +894,12 @@ impl Game<'_, '_> {
                 false
             }
             WindowEvent::CursorMoved { position, .. } => hub::with(|h| {
-                crate::menu_cursor::screen_moved();
                 h.pointer = [position.x as f32, position.y as f32];
+                if h.options.is_open() {
+                    crate::menu_cursor::overlay_moved(before, h.pointer);
+                } else {
+                    crate::menu_cursor::screen_moved();
+                }
                 h.options.pointer_moved(h.pointer);
                 h.options.is_open()
             }),
@@ -1019,7 +1023,7 @@ impl Game<'_, '_> {
         if open {
             // lazer's settings over a menu screen: the drawn menu cursor follows the pointer over it (`menu_cursor`), the system one stays hidden
             if let Some(w) = &self.window
-                && !(lazer && self.play.as_ref().map_or(self.menu.is_some(), |p| p.draws_menu_cursor()))
+                && !self.play.as_ref().map_or(self.menu.as_ref().is_some_and(|m| lazer || m.has_skin_cursor()), |p| lazer && p.draws_menu_cursor())
             {
                 w.set_cursor_visible(true);
             }

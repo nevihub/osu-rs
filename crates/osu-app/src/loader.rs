@@ -124,11 +124,32 @@ pub fn stable_songs_dir(args: &Args) -> Option<PathBuf> {
 /// Opens the library: lazer's, this program's own songs folder and, from the cache file only, stable's Songs folder
 /// (so none before the first background scan has finished).
 pub fn open_library(args: &Args) -> Result<Library, String> {
-    let stable = stable_songs_dir(args);
+    let roots = stable_caches(args);
+    let mut lib = open_primary(args, roots.first().map(|(p, _)| p))?;
+    if let Some((_, primary)) = roots.first() {
+        for (songs, dir) in roots.iter().skip(1) {
+            lib.add_stable_cache(songs, dir, primary);
+        }
+    }
+    Ok(lib)
+}
+
+fn stable_caches(args: &Args) -> Vec<(PathBuf, PathBuf)> {
+    if args.index.is_some() { return Vec::new(); }
+    let Some(cache) = osu_library::default_cache_dir() else { return Vec::new() };
+    crate::stable::song_roots().into_iter().enumerate().map(|(i, songs)| {
+        let dir = if i == 0 { cache.clone() } else {
+            cache.join(format!("stable-{:x}", md5::compute(songs.to_string_lossy().as_bytes())))
+        };
+        (songs, dir)
+    }).collect()
+}
+
+fn open_primary(args: &Args, stable: Option<&PathBuf>) -> Result<Library, String> {
     let cache = osu_library::default_cache_dir();
     // The player's own lazer database (read from a temp copy), unless an index file was named.
     let realm_err = match (&args.index, osu_library::find_lazer_data_dir()) {
-        (None, Some(dir)) => match Library::open_lazer_data(&dir, &songs_dir(), cache.as_deref(), stable.as_deref()) {
+        (None, Some(dir)) => match Library::open_lazer_data(&dir, &songs_dir(), cache.as_deref(), stable.map(PathBuf::as_path)) {
             Ok(lib) => return Ok(lib),
             Err(e) => Some(format!("cannot read lazer's database in {}: {e}", dir.display())),
         },
@@ -143,12 +164,12 @@ pub fn open_library(args: &Args) -> Result<Library, String> {
                 if let Some(e) = &realm_err {
                     crate::errsay!("{e}");
                 }
-                return Library::open_with_stable(None, &songs_dir(), cache.as_deref(), stable.as_deref())
+                return Library::open_with_stable(None, &songs_dir(), cache.as_deref(), stable.map(PathBuf::as_path))
                     .map_err(|e| format!("cannot open the songs folder: {e}"));
             }
         },
     };
-    Library::open_with_stable(Some(&index), &songs_dir(), cache.as_deref(), stable.as_deref())
+    Library::open_with_stable(Some(&index), &songs_dir(), cache.as_deref(), stable.map(PathBuf::as_path))
         .map_err(|e| format!("cannot open library ({}): {e}", index.display()))
 }
 
@@ -169,7 +190,7 @@ pub(crate) fn prepared_model(lib: &Library) -> osu_menu::PreparedModel {
 /// The background scan of the stable Songs folder: its progress handle and the library opened once it has found
 /// something new (opened on the scan thread, so the window thread only swaps it in).
 struct StableScan {
-    progress: Arc<ScanProgress>,
+    progress: Vec<Arc<ScanProgress>>,
     /// The reopened library with the menu's model of it and its prepared song-select data, built on the scan
     /// thread (no menu freeze at the swap).
     fresh: Mutex<Option<PreparedLibrary>>,
@@ -181,33 +202,38 @@ static SCAN: OnceLock<StableScan> = OnceLock::new();
 /// [`scan_line`] says how far it is and [`set_scan_paused`] stops it (a play is no place for disk reads). When it
 /// found new or changed folders the thread opens the library again; [`take_fresh_library`] hands it over.
 pub fn refresh_stable_in_background(args: &Args) {
-    let (Some(songs), Some(cache)) = (stable_songs_dir(args), osu_library::default_cache_dir()) else { return };
-    let progress = Arc::new(ScanProgress::new());
-    if SCAN.set(StableScan { progress: Arc::clone(&progress), fresh: Mutex::new(None) }).is_err() {
+    let roots = stable_caches(args);
+    if roots.is_empty() { return; }
+    let progress: Vec<_> = roots.iter().map(|_| Arc::new(ScanProgress::new())).collect();
+    if SCAN.set(StableScan { progress: progress.clone(), fresh: Mutex::new(None) }).is_err() {
         return;
     }
     let args = args.clone();
     let _ = std::thread::Builder::new().name("stable-scan".into()).spawn(move || {
         // after the first menu frame: the scan reads thousands of folders, and the window's first frame is waiting for the same disk
         crate::hub::wait_first_frame(START_WAIT);
-        let t = std::time::Instant::now();
-        match osu_library::refresh_stable_cache_with(&songs, &cache, &progress) {
-            Ok(s) => {
-                crate::say!("stable songs: {} folders, {} read again, {} dropped, in {:.1} s", s.folders, s.rescanned, s.removed, t.elapsed().as_secs_f64());
-                if s.written {
-                    match open_library(&args).map(Arc::new) {
-                        Ok(lib) => {
-                            let model = prepared_model(&lib);
-                            let prepared = prepared_select(&lib);
-                            if let Some(scan) = SCAN.get() {
-                                *scan.fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model, prepared));
-                            }
-                        }
-                        Err(e) => crate::say!("stable songs: library not reopened: {e}"),
+        let mut changed = false;
+        for ((songs, cache), p) in roots.into_iter().zip(progress) {
+            let t = std::time::Instant::now();
+            match osu_library::refresh_stable_cache_with(&songs, &cache, &p) {
+                Ok(s) => {
+                    crate::say!("stable songs: {} folders, {} read again, {} dropped, in {:.1} s", s.folders, s.rescanned, s.removed, t.elapsed().as_secs_f64());
+                    changed |= s.written;
+                }
+                Err(e) => crate::say!("stable songs: not scanned: {e}"),
+            }
+        }
+        if changed {
+            match open_library(&args).map(Arc::new) {
+                Ok(lib) => {
+                    let model = prepared_model(&lib);
+                    let prepared = prepared_select(&lib);
+                    if let Some(scan) = SCAN.get() {
+                        *scan.fresh.lock().unwrap_or_else(|e| e.into_inner()) = Some((lib, model, prepared));
                     }
                 }
+                Err(e) => crate::say!("stable songs: library not reopened: {e}"),
             }
-            Err(e) => crate::say!("stable songs: not scanned: {e}"),
         }
     });
 }
@@ -215,14 +241,16 @@ pub fn refresh_stable_in_background(args: &Args) {
 /// The menu's status line for the running scan, `None` when there is none to show (see `osu_menu::scan_line`).
 pub fn scan_counts() -> Option<(usize, usize, bool)> {
     let p = &SCAN.get()?.progress;
-    let (done, total) = p.counts();
-    Some((done, total, p.is_finished()))
+    Some(p.iter().fold((0, 0, true), |(a, b, done), scan| {
+        let (read, total) = scan.counts();
+        (a + read, b + total, done && scan.is_finished())
+    }))
 }
 
 /// Pauses (`true`) or resumes the scan; no-op without one.
 pub fn set_scan_paused(paused: bool) {
     if let Some(s) = SCAN.get() {
-        s.progress.set_paused(paused);
+        for p in &s.progress { p.set_paused(paused); }
     }
 }
 

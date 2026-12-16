@@ -1262,6 +1262,10 @@ impl<'r, 's> MenuApp<'r, 's> {
     }
 
     /// Builds lazer's song select the first time it is wanted and the renderer is there.
+    pub(crate) fn has_skin_cursor(&self) -> bool {
+        self.stable_cursor.is_some()
+    }
+
     fn ensure_lazer(&mut self) {
         // The presentation switch, both ways. To Stable: the stable main menu becomes the one under the current
         // screen (from Intro or a main menu it is also the screen on show; from song select the player stays there
@@ -1270,6 +1274,10 @@ impl<'r, 's> MenuApp<'r, 's> {
         // that was never built joins the current screen without replaying startup).
         if crate::settings::presentation() == crate::settings::Presentation::Stable {
             if !self.screens.stable_main() {
+                if self.screens.screen() != Shown::Intro {
+                    self.stable_main.open_now(Instant::now());
+                    self.stable_main.take_welcome();
+                }
                 match self.screens.screen() {
                     Shown::Intro | Shown::MainMenu => Self::moved(self.screens.stable_main_ready()),
                     _ => self.screens.set_stable_main(true),
@@ -1282,8 +1290,21 @@ impl<'r, 's> MenuApp<'r, 's> {
         } else if self.screens.stable_main() {
             self.screens.set_stable_main(false);
             self.stable_fade = None;
+            self.leaving = None;
+            self.select_leaving = None;
+            if self.screens.screen() == Shown::MainMenu
+                && let Some(l) = self.lazer.as_mut()
+                && l.menu_bg.active_target().is_none()
+            {
+                // No startup intro to cover an in-flight decode on this path.
+                l.menu_bg.reset();
+                l.menu_bg.set_first_load_async(false);
+            }
             if let Some(m) = self.lazer_menu.as_mut() {
                 m.skip_intro();
+                if self.screens.screen() == Shown::MainMenu {
+                    m.restore_presentation(&self.beat, self.cursor);
+                }
             }
             if self.screens.screen() == Shown::SongSelect && let Some(l) = self.lazer.as_mut() {
                 if let Some(d) = self.list.menu.selection() { l.select(d.set.0 as u32, d.index as u16); }
@@ -1310,6 +1331,10 @@ impl<'r, 's> MenuApp<'r, 's> {
                 let startup = self.screens.screen() == Shown::Intro;
                 if !startup {
                     menu.skip_intro();
+                    if self.screens.screen() == Shown::MainMenu {
+                        l.menu_bg.set_first_load_async(false);
+                        menu.restore_presentation(&self.beat, self.cursor);
+                    }
                     self.flow = Flow::new(crate::skin::asset_dir());
                 }
                 self.scores_seen = (None, None, 0);

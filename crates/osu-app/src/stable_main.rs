@@ -489,7 +489,7 @@ pub fn draw_background(scene: &mut Scene, v: &View, bg: Option<Img>, open: f32) 
             // shortcut: the built-in picture is not ours to ship; upgrade if the skin chain gains a default one.
             let rows = 24;
             for i in 0..rows {
-                let t = i as f32 / (rows - 1) as f32;
+                let t = i as f32 / rows as f32;
                 let top = rgb8(38, 24, 64);
                 let mid = rgb8(92, 44, 96);
                 let bot = rgb8(52, 28, 62);
@@ -545,12 +545,22 @@ fn draw_bar(scene: &mut Scene, ui: &UiAssets, v: &View, rect: Rect, top: f32, la
         scene.rect([r.x, r.y + i as f32 * step], [w, step + 0.5], with_alpha(c, alpha));
     }
     let cy = r.y + r.h / 2.0;
-    let size = 80.0 * v.s;
+    let size = 76.0 * v.s;
     // The hovered label shifts right and up to make room for its tooltip (measured, see HOVER_LABEL_DX).
     let label_x = r.x + 125.0 * v.s + if show_tooltip { HOVER_LABEL_DX * v.s } else { 0.0 };
     let label_y = cy + if show_tooltip { HOVER_LABEL_DY * v.s } else { 0.0 };
     let label_alpha = alpha * if disabled { 0.6 } else { 1.0 };
-    ui.text(scene, label_x, label_y, size, with_alpha(WHITE, label_alpha), Align::Left, W::Light, label);
+    static ITALIC: std::sync::OnceLock<Option<osu_render::FontId>> = std::sync::OnceLock::new();
+    let italic = ITALIC.get_or_init(|| {
+        let bytes = std::fs::read(crate::ui_assets::font_dir()?.join("Exo2-MediumItalic.ttf")).ok()?;
+        osu_render::register_font(&bytes, false)
+    });
+    if let Some(font) = italic {
+        let px = size.round().max(1.);
+        scene.stable_text(*font, px as u16, size / px, [label_x, label_y + size * 0.34], with_alpha(WHITE, label_alpha), Align::Left, label);
+    } else {
+        ui.text(scene, label_x, label_y, size, with_alpha(WHITE, label_alpha), Align::Left, W::Regular, label);
+    }
     if show_tooltip {
         ui.text(scene, label_x, cy + TOOLTIP_DY * v.s, TOOLTIP_SIZE * v.s, with_alpha(WHITE, alpha), Align::Left, W::Light, tooltip);
     }
@@ -561,15 +571,15 @@ fn draw_bar(scene: &mut Scene, ui: &UiAssets, v: &View, rect: Rect, top: f32, la
     match mark {
         BarMark::PlayKeys => {
             for (dx, glyph) in [(0.0, "1"), (52.0, "2")] {
-                let c = [mx + dx * v.s, cy + 8.0 * v.s];
-                scene.disc(c, 21.0 * v.s, white, white, Blend::Alpha);
+                let c = [mx + dx * v.s, cy + (14. - dx * 0.5) * v.s];
+                scene.disc(c, 23.0 * v.s, white, white, Blend::Alpha);
                 scene.disc(c, 16.0 * v.s, inner, inner, Blend::Alpha);
                 ui.text(scene, c[0], c[1], 26.0 * v.s, white, Align::Center, W::Regular, glyph);
             }
         }
         BarMark::OptionsSquares => {
             for (dy, glyph) in [(-16.0, "+"), (16.0, "x")] {
-                let p = [mx + 10.0 * v.s, cy + dy * v.s];
+                let p = [mx + (15.0 + dy * 0.8) * v.s, cy + dy * v.s];
                 scene.rect([p[0] - 13.0 * v.s, p[1] - 13.0 * v.s], [26.0 * v.s, 26.0 * v.s], white);
                 scene.rect([p[0] - 9.0 * v.s, p[1] - 9.0 * v.s], [18.0 * v.s, 18.0 * v.s], inner);
                 ui.text(scene, p[0], p[1], 22.0 * v.s, white, Align::Center, W::Regular, glyph);
@@ -650,6 +660,25 @@ pub fn submit_cursor(pics: Option<&CursorPics>, at: [f32; 2]) {
     }
 }
 
+/// A fixed pattern in cookie space so the facets move with the beat. Keep all
+/// three corners inside the pink disc without adding a separate mask pass.
+fn facets(scene: &mut Scene, [x, y]: [f32; 2], radius: f32) {
+    for i in 0..74 {
+        let ring = ((i as f32 + 1.) / 75.).sqrt();
+        let r = (0.055 + (i * 23 % 19) as f32 * 0.009).min(1. - ring);
+        let (sin, cos) = (i as f32 * 2.39996).sin_cos();
+        let cx = x + cos * ring * radius;
+        let cy = y + sin * ring * radius;
+        let h = radius * r * if i % 3 == 0 { -1. } else { 1. };
+        let w = 0.866 * h.abs();
+        let tip = [cx, cy - h];
+        let base = cy + h * 0.5;
+        let shade = if i % 4 == 0 { [0.57, 0.02, 0.28, 0.085] } else { [1., 1., 1., 0.045 + (i % 5) as f32 * 0.019] };
+        let vertices = Corners { tl: tip, tr: tip, bl: [cx - w, base], br: [cx + w, base] };
+        scene.ui_quad(&UiQuad::new(UiTexture::White, vertices, Corners::splat(shade)));
+    }
+}
+
 /// The whole menu over its background: the bars first (the cookie covers their left ends), then the cookie,
 /// then the cursor (submitted to the shared painter).
 #[allow(clippy::too_many_arguments)]
@@ -687,14 +716,20 @@ pub fn draw(scene: &mut Scene, ui: &UiAssets, v: &View, bg: Option<Img>, layout:
     }
     let c = [x(v, layout.cookie_center[0]), y(v, layout.cookie_center[1])];
     let outer = COOKIE_RADIUS * v.s * pulse;
-    scene.disc(c, outer, WHITE, WHITE, Blend::Alpha);
-    scene.disc(c, PINK_RADIUS * v.s * pulse, rgb8(242, 112, 172), rgb8(230, 88, 156), Blend::Alpha);
-    // "osu!" sized to sit inside the pink, as stable draws it.
-    let mut size = 320.0 * v.s;
-    let w = ui.width(size, W::Bold, "osu!");
-    if w > 0.0 {
-        size *= (580.0 * v.s / w).min(1.0);
+    // The soft shadow reaches over the inner ends of the buttons.
+    for n in 1..=6 {
+        let shade = [0.035, 0.01, 0.06, 0.055];
+        scene.disc(c, outer * (1. + n as f32 * 0.015), shade, shade, Blend::Alpha);
     }
+    scene.disc(c, outer, WHITE, WHITE, Blend::Alpha);
+    let rim = rgb8(255, 236, 246);
+    scene.disc(c, outer * 0.93, rim, rim, Blend::Alpha);
+    let radius = PINK_RADIUS * v.s * pulse;
+    scene.disc(c, radius, rgb8(243, 112, 173), rgb8(230, 92, 156), Blend::Alpha);
+    facets(scene, c, radius);
+    let size = 302.0 * v.s * pulse;
+    let size = size * (550. * v.s * pulse / ui.width(size, W::Bold, "osu!").max(1.)).min(1.);
+    ui.text(scene, c[0], c[1] + 5. * v.s, size, [0.4, 0., 0.2, 0.22], Align::Center, W::Bold, "osu!");
     ui.text(scene, c[0], c[1], size, WHITE, Align::Center, W::Bold, "osu!");
     ui.stable_look(None);
     submit_cursor(cursor, pointer);
