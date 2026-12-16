@@ -2039,18 +2039,19 @@ impl Renderer {
                             }
                         }
                     }
-                    Batch::SpriteRun { first, count, set } => {
+                    Batch::SpriteRun { first, count, set, additive } => {
                         let ui = self.ui_gpu.as_ref().expect("a SpriteRun batch needs the UI pipelines");
-                        if bound != 15 {
+                        let mode = 12 + u32::from(cfg!(windows) && additive);
+                        if bound != 3 + mode {
                             stats.pipeline_switches += 1;
-                            pass.set_pipeline(ui.pipes.get(flat, 12));
+                            pass.set_pipeline(ui.pipes.get(flat, mode as usize));
                             pass.set_vertex_buffer(0, ui.sprite_run_buf.buf.slice(..));
                             if !(3..=14).contains(&bound) {
                                 pass.set_bind_group(2, ui.masks(), &[]);
                                 pass.set_bind_group(3, ui.pass(), &[slot * PASS_STRIDE as u32]);
                                 ui_set = u32::MAX;
                             }
-                            bound = 15;
+                            bound = 3 + mode;
                         }
                         if ui_set != set { pass.set_bind_group(1, ui.set(set), &[]); ui_set = set; stats.ui_set_switches += 1; }
                         pass.draw(0..6, first..first + count);

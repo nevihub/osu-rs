@@ -28,22 +28,22 @@ fn ui_shader_source(pages: u32) -> String {
 /// The UI pipelines, made one by one on first use. Making a pipeline compiles its shaders and the driver's machine code in
 /// `create_render_pipeline`; on the T480s (DX12) the twelve in a row took ~1.8 s, nearly all in the special shader's first
 /// pipeline, and the first menu frame waited for all of them. A frame asks for the ones it draws; a helper thread (`warm`) makes the rest in the
-/// background. Slot = `flat * 13 + mode` (modes 0..3 plain masked, 3..6 with a special shader, 6..9 the root-mask
-/// fast path; each trio Mixture, Additive, None; 9 plain premul, 10 special premul, 11 nomask premul, 12 sprite-run premul).
+/// background. Slot = `flat * 14 + mode` (modes 0..3 plain masked, 3..6 with a special shader, 6..9 the root-mask
+/// fast path; each trio Mixture, Additive, None; 9 plain premul, 10 special premul, 11 nomask premul, 12 sprite-run premul or Windows mixture, 13 Windows sprite-run additive).
 pub(crate) struct UiPipes {
     device: wgpu::Device,
     layout: wgpu::PipelineLayout,
     module: wgpu::ShaderModule,
     format: wgpu::TextureFormat,
-    slots: [std::sync::OnceLock<wgpu::RenderPipeline>; 26],
+    slots: [std::sync::OnceLock<wgpu::RenderPipeline>; 28],
 }
 
 impl UiPipes {
-    /// The pipeline for `mode` (0..13), for a pass with the frame's depth attachment, or `flat` without one (a buffered
+    /// The pipeline for `mode` (0..14), for a pass with the frame's depth attachment, or `flat` without one (a buffered
     /// container's frame buffer). Makes it if no thread has; waits if another thread is making it right now.
     pub fn get(&self, flat: bool, mode: usize) -> &wgpu::RenderPipeline {
-        debug_assert!(mode < 13, "ui mode {mode}");
-        let i = usize::from(flat) * 13 + mode;
+        debug_assert!(mode < 14, "ui mode {mode}");
+        let i = usize::from(flat) * 14 + mode;
         self.slots[i].get_or_init(|| {
             let t = std::time::Instant::now();
             let p = self.make(flat, mode);
@@ -58,8 +58,12 @@ impl UiPipes {
     /// 1.65 s where every other one took 1.4 - 3 ms, so it starts as early as possible while the main thread makes the cheap
     /// ones it draws itself. Then the menu's, the Triangles intro's frame-buffer pair (flat Mixture and flat None), the rest.
     pub fn warm(&self) {
-        for i in [10, 9, 11, 12, 23, 22, 24, 25, 3, 0, 1, 6, 16, 13, 19, 8, 21, 2, 4, 5, 7, 14, 15, 17, 18, 20] {
-            self.get(i >= 13, i % 13);
+        for i in [10, 9, 11, 12, 24, 23, 25, 26, 3, 0, 1, 6, 17, 14, 20, 8, 22, 2, 4, 5, 7, 15, 16, 18, 19, 21] {
+            self.get(i >= 14, i % 14);
+        }
+        if cfg!(windows) {
+            self.get(false, 13);
+            self.get(true, 13);
         }
     }
 
@@ -67,7 +71,7 @@ impl UiPipes {
         let device = &self.device;
         let ui_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm16x4, 3 => Unorm16x4, 4 => Unorm16x4, 5 => Unorm16x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32, 10 => Uint32];
         let sprite_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Uint32];
-        let buffers = if mode == 12 {
+        let buffers = if mode >= 12 {
             [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<SpriteRunInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &sprite_attrs })]
         } else {
             [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<UiInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &ui_attrs })]
@@ -78,7 +82,7 @@ impl UiPipes {
         let replace = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add };
         // Unified premultiplied Mixture + Additive for opaque main targets.
         let premul = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
-        let (blend, name, vertex_entry, entry, special) = if mode >= 9 {
+        let (blend, name, vertex_entry, entry, special) = if mode >= 9 && !(cfg!(windows) && mode >= 12) {
             let (vertex_entry, entry, special) = match mode {
                 12 => ("vs_sprite_run", "fs_nomask_pm", " sprite_run"),
                 11 => ("vs_nomask", "fs_nomask_pm", " nomask"),
@@ -97,6 +101,8 @@ impl UiPipes {
                 _ => wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: dst, operation: wgpu::BlendOperation::Add }, alpha: one },
             };
             let (vertex_entry, entry, special) = match mode {
+                // Keep compact runs on the same fixed-function blend as their individual Windows quads.
+                12 | 13 => ("vs_sprite_run", "fs_nomask", " sprite_run"),
                 6.. => ("vs_nomask", "fs_nomask", " nomask"),
                 3.. => ("vs_main", "fs_main", " special"),
                 _ => ("vs_main", "fs_plain", ""),

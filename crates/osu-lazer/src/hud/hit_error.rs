@@ -25,13 +25,6 @@ const FADE_IN: f64 = 100.0;
 const FADE_OUT: f64 = 5000.0;
 /// When a quick-faded line expires (`QUICK_FADE_TIME` in `OnNewJudgement`).
 const QUICK_FADE_TIME: f64 = 100.0;
-/// Smallest alpha change written for a line: below the tree-compare alpha tolerance (1/255), so a frame whose
-/// exact alpha moved less keeps the last written value and does not invalidate the line's subtree.
-const LINE_ALPHA_EPS: f32 = 0.002;
-/// Smallest relative-width change written for a line (0.008 of the 14px bar is about 0.11px, under the 0.5px
-/// geometry tolerance at any frame width the HUD is dumped at).
-const LINE_WIDTH_EPS: f32 = 0.008;
-
 /// One attached `JudgementLine`, driven directly by [`BarHitErrorMeter::post_update`] (see there).
 struct ActiveLine {
     line: NodeId,
@@ -256,8 +249,7 @@ impl BarHitErrorMeter {
     }
 
     // lazer: BarHitErrorMeter.JudgementLine (DrawablePool<JudgementLine>, PrepareForUse, the pool's setup action).
-    // The fade transforms are not built: `post_update` writes the same values each frame (with a sub-tolerance
-    // epsilon), which keeps ~34 concurrent lines out of the per-frame transform update entirely.
+    // The fade transforms are not built: `post_update` writes the same values each frame, which keeps ~34 concurrent lines out of the per-frame transform update entirely.
     fn add_judgement_line(&mut self, tree: &mut Tree, now: f64, j: &HudJudgement) {
         let (line, c) = match self.line_pool.pop() {
             Some(pair) => pair,
@@ -294,7 +286,7 @@ impl BarHitErrorMeter {
         self.active_lines.push(ActiveLine { line, circle: c, start: now, quick: None, end_seen: false });
     }
 
-    /// After the layout: writes each line's fade values for this frame (skipping changes under the epsilons),
+    /// After the layout: writes each line's fade values for this frame,
     /// returns expired `JudgementLine`s to the pool and runs `CircularContainer.Update` on active ones.
     pub fn post_update(&mut self, tree: &mut Tree, now: f64) {
         let mut i = 0;
@@ -316,10 +308,10 @@ impl BarHitErrorMeter {
                 let node = tree.node(al.line);
                 (node.alpha, node.size.x)
             };
-            if (alpha - cur_alpha).abs() >= LINE_ALPHA_EPS {
+            if alpha != cur_alpha {
                 tree.set_alpha(al.line, alpha);
             }
-            if (width - cur_width).abs() >= LINE_WIDTH_EPS {
+            if width != cur_width {
                 tree.set_width(al.line, width);
             }
             update_circulars(tree, &[al.circle]);

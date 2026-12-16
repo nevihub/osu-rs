@@ -215,7 +215,7 @@ pub(crate) enum Batch {
     /// UI quads `ui[first..first + count]`, all in UI atlas set `set` and one blend mode.
     Ui { first: u32, count: u32, set: u32, blend_mode: u8 },
     /// Compact 24-byte sprite run instances `sprite_runs[first..first + count]` (CursorTrail), in UI atlas set `set`.
-    SpriteRun { first: u32, count: u32, set: u32 },
+    SpriteRun { first: u32, count: u32, set: u32, additive: bool },
     /// The start (`begin`) or the end of a buffered container's content, `regions[region]`.
     Region { region: u32, begin: bool },
 }
@@ -819,7 +819,7 @@ impl FrameBuilder {
                         border: [[0.0; 4]; 4],
                     });
                     self.mask_borders.push(false);
-                    self.batches.push(Batch::SpriteRun { first, count, set });
+                    self.batches.push(Batch::SpriteRun { first, count, set, additive: is_add });
                 }
                 return;
             }
@@ -974,7 +974,8 @@ impl FrameBuilder {
             && u.wrap[0] == Wrap::None
             && u.wrap[1] == Wrap::None
             && self.region_stack.is_empty();
-        let use_premul = self.opaque_main_target && self.region_stack.is_empty() && u.blend_mode <= 1;
+        // Windows fixed-function blending rounds differently from a shader-side multiply on UNORM targets.
+        let use_premul = !cfg!(windows) && self.opaque_main_target && self.region_stack.is_empty() && u.blend_mode <= 1;
         // Premultiplied quads take the plain pipeline (9, or 10 when special) whether or not they are
         // nomask: under the `nomask` conditions above the plain shader's masking against the root record
         // is a no-op, so the pixels are the same, and one pipeline for both keeps masked and unmasked
