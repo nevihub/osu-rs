@@ -11,7 +11,11 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-LOGS = Path.home() / ".claude" / "projects" / "C--Users-nevi-Documents-osu-rs"
+PROJECTS = Path.home() / ".claude" / "projects"
+# Every osu-rs session folder: the main checkout, T3 worktrees (`...-t3-worktrees-osu-rs-...`), and on the Mac
+# `-Users-nevi-osu-rs` and the `~/wt/<name>` worktrees. 2026-12-15: reading only the main checkout's folder found
+# 0 messages on a 28-commit day, because the work ran in worktree and Mac sessions.
+LOGS = [d for d in PROJECTS.glob("*") if d.is_dir() and ("osu-rs" in d.name or d.name.startswith("-Users-nevi-wt-"))]
 
 
 def texts(content):
@@ -25,7 +29,7 @@ def texts(content):
 
 MACHINE = (
     "The user linked ", "Linking ", "Note: the T3 server restarted", "You are in a side chat",
-    "Note: Stop on this thread", "Context handoff (",
+    "Note: Stop on this thread", "Context handoff (", "[T3 Code: ",
 )
 
 MID_TASK = re.compile(r"The user sent a new message while you were working:\s*(.*?)\s*This is how Claude Code surfaces", re.S)
@@ -50,7 +54,7 @@ def own_words(text):
     if t.startswith("Goal check-in") or t.startswith("Delegated task") or t.startswith("This session is being continued"):
         return None
     # T3 Code notes and agent-to-agent briefs are not the user's words
-    if t.startswith(MACHINE) or "sent this message, not the user." in t[:200] or t.startswith("[Request interrupted"):
+    if not re.search(r"[A-Za-z]", t) or t.startswith(MACHINE) or "sent this message, not the user." in t[:200] or t.startswith("[Request interrupted"):
         return None
     # attachment and thread context blocks T3 Code appends after the user's words
     t = re.sub(r"<t3_context.*?(</t3_context>|$)", "", t, flags=re.S)
@@ -67,7 +71,7 @@ def own_words(text):
 def main():
     since = datetime.fromisoformat(sys.argv[1] if len(sys.argv) > 1 else "1970-01-01").replace(tzinfo=timezone.utc)
     rows = []
-    for f in LOGS.glob("*.jsonl"):
+    for f in (f for d in LOGS for f in d.glob("*.jsonl")):
         if datetime.fromtimestamp(f.stat().st_mtime, timezone.utc) < since:
             continue
         with f.open(encoding="utf-8", errors="replace") as fh:
