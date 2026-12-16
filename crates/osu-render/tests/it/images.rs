@@ -171,16 +171,16 @@ fn pages_beyond_one_bind_group_keep_draw_order() {
     assert_eq!(stats.draw_calls, 4);
 }
 
-/// A picture too big for a standard page gets a page of its own size, and small ones use standard pages.
+/// A page's texture is only as big (powers of two) as its pictures need, and a picture wider than
+/// a page's limit gets a page of its own.
 #[test]
 fn page_sizes_follow_the_pictures() {
     let mut r = renderer_bg(32, 32, [0.0, 0.0, 0.0, 1.0]);
-    // a standard page is a 4096 square to place pictures on, but its texture is only as big (powers of two) as they need
     r.add_image(&solid(100, 100, [1, 2, 3, 255]), 100, 100).unwrap();
     assert_eq!(r.image_memory().bytes, 256 * 256 * 4);
-    // With 4096 pages (the largest allowed), a 3000 px picture shares the first page.
+    // The 3000 px picture does not fit the first page's 2048 limit, so it gets its own 4096 x 256 page.
     r.add_image(&solid(3000, 100, [1, 2, 3, 255]), 3000, 100).unwrap();
-    assert_eq!((r.image_memory().pages, r.image_memory().bytes), (1, 4096 * 256 * 4));
+    assert_eq!((r.image_memory().pages, r.image_memory().bytes), (2, 256 * 256 * 4 + 4096 * 256 * 4));
 }
 
 #[test]
@@ -284,6 +284,40 @@ fn page_added_after_first_render_draws() {
     assert!(near(px(&img, 36, 16), [0, 255, 0, 255], 2), "got {:?}", px(&img, 36, 16));
 }
 
+/// The same picture, at different places in pages whose textures are different powers of two per side
+/// (256x256, 4096x256, 256x4096, 2048x1024), draws the same pixels within one level: moving a picture
+/// in its page shifts a few output bytes by 1/255 on this GPU (measured 2026-12-15, Mac Metal), never
+/// more, so page shapes may vary at that cost. (A picture at a page's corner is exact across growths:
+/// `a_page_grows_with_its_pictures_and_keeps_pixels`.)
+#[test]
+fn same_picture_draws_within_one_level_in_any_power_of_two_page() {
+    let tex: Vec<u8> = (0..37 * 29).flat_map(|i| [(i * 7 % 256) as u8, (i * 13 % 256) as u8, (i * 29 % 256) as u8, 255 - (i % 90) as u8]).collect();
+    let draw = |fillers: &[(u32, u32)]| {
+        let mut r = renderer_bg(96, 96, BLUE_BG);
+        for &(w, h) in fillers {
+            r.add_image(&solid(w, h, [9, 9, 9, 255]), w, h).unwrap();
+        }
+        let id = r.add_image(&tex, 37, 29).unwrap();
+        let mut s = Scene::new();
+        s.set_window_space(true);
+        s.image(id, [48.0, 48.0], [91.3, 70.7], 0.3, [1.0; 4], Blend::Alpha);
+        r.render(&s).unwrap();
+        r.read_pixels().unwrap()
+    };
+    let alone = draw(&[]);
+    for fillers in [&[(3000, 40)][..], &[(60, 700)][..], &[(4060, 100)][..], &[(100, 3000)][..], &[(2000, 1000)][..], &[(60, 700), (3000, 40)][..], &[(100, 100)][..], &[(1000, 1000)][..]] {
+        let other = draw(fillers);
+        let maxd = alone
+            .as_raw()
+            .iter()
+            .zip(other.as_raw())
+            .map(|(&a, &b)| (a as i32 - b as i32).abs())
+            .max()
+            .unwrap_or(0);
+        assert!(maxd <= 1, "fillers {fillers:?}: a picture moved {maxd} levels, more than the one-level uv shift");
+    }
+}
+
 /// An image page is only as big as its pictures (powers of two), grows when a picture is placed past it, and a picture already on
 /// it draws the same bytes after the page grew (the uv are divided by exact powers of two).
 #[test]
@@ -300,11 +334,47 @@ fn a_page_grows_with_its_pictures_and_keeps_pixels() {
         r.read_pixels().unwrap()
     };
     let before = draw(&mut r);
-    // a wide picture and a tall one: the page becomes 4096 wide, then taller
+    // a wide picture (its own page: wider than the first page's limit) and a tall one (joins the
+    // first page, growing it taller)
     r.add_image(&solid(3000, 40, [9, 9, 9, 255]), 3000, 40).unwrap();
     r.add_image(&solid(60, 700, [9, 9, 9, 255]), 60, 700).unwrap();
-    assert_eq!(r.image_memory().pages, 1);
-    assert_eq!(r.image_memory().bytes, 4096 * 1024 * 4);
+    assert_eq!(r.image_memory().pages, 2);
+    assert_eq!(r.image_memory().bytes, (256 * 1024 + 4096 * 256) * 4);
     let after = draw(&mut r);
     assert_eq!(before.as_raw(), after.as_raw());
+}
+
+/// A batch whose sizes are known (`presize_image_pages`) comes out in right-sized pages: this list is
+/// a skin's stable art (48 pictures, about 20 MiB of texels), which the old 4096 shelf packing held in
+/// one 4096x4096 page (64 MiB). The plan must stay under 28 MiB, and a picture must draw right.
+#[test]
+fn presized_batch_pages_are_right_sized() {
+    let sizes: &[(u32, u32)] = &[
+        (1360, 768), (1360, 768), (1420, 666), (824, 244), (822, 244), (1360, 129), (1360, 129),
+        (400, 394), (400, 394), (400, 394), (400, 394), (400, 394), (400, 394), (400, 394), (400, 394),
+        (256, 256), (256, 256), (256, 256), (411, 100), (224, 150), (79, 79),
+        (69, 69), (69, 69), (69, 69), (69, 69), (69, 69), (69, 69), (69, 69),
+        (64, 64), (64, 64), (64, 64), (64, 64), (60, 60),
+        (23, 37), (23, 37), (23, 37), (23, 37), (23, 37), (23, 37), (23, 37), (23, 37), (23, 37), (23, 37),
+        (1, 1), (1, 1), (1, 1), (1, 1), (1, 1),
+    ];
+    let mut r = renderer_bg(96, 96, BLUE_BG);
+    r.presize_image_pages(sizes);
+    let mut first = None;
+    for &(w, h) in sizes {
+        let id = r.add_image(&solid(w, h, [200, 30, 60, 255]), w, h).expect("fits");
+        first.get_or_insert(id);
+    }
+    r.set_full_image_pages(false);
+    let m = r.image_memory();
+    println!("presized batch: {m:?}");
+    assert_eq!(m.images, sizes.len() as u32);
+    assert!(m.bytes <= 28 * 1024 * 1024, "presized batch holds {m:?}, want at most 28 MiB");
+    // The first (largest) picture still draws its colour.
+    let mut s = Scene::new();
+    s.set_window_space(true);
+    s.image(first.unwrap(), [48.0, 48.0], [48.0, 48.0], 0.0, [1.0; 4], Blend::Alpha);
+    r.render(&s).unwrap();
+    let img = r.read_pixels().unwrap();
+    assert!(near(px(&img, 48, 48), [200, 30, 60, 255], 2), "got {:?}", px(&img, 48, 48));
 }

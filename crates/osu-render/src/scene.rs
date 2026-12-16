@@ -153,7 +153,21 @@ fn blend_flag(b: Blend) -> bool {
 
 impl Scene {
     pub fn new() -> Self {
-        Self::default()
+        // Capacities for a dense gameplay frame, reserved once here so filling the scene in steady
+        // play grows nothing (callers keep one scene and `clear()` it every frame).
+        let mut s = Self::default();
+        s.cmds.reserve(4096);
+        s.text.reserve(4096);
+        s.points.reserve(8192);
+        s.lazy_used.reserve(64);
+        s.ui.masks.reserve(64);
+        s.ui.shaders.reserve(16);
+        s.ui.used.reserve(256);
+        s.runs.reserve(32);
+        s.run_parts.reserve(512);
+        s.buffered.reserve(4);
+        s.buffered_stack.reserve(8);
+        s
     }
 
     /// Remove all shapes, keeping the allocated memory. The space returns to the playfield.

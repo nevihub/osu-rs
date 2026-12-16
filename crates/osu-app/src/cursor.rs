@@ -402,7 +402,8 @@ pub fn flash_tint(t: f64, flash_at: Option<f64>) -> [f32; 3] {
 impl Default for Trail {
     fn default() -> Self {
         Trail {
-            points: Default::default(),
+            // Reserved once: the deque holds a bounded part count in steady play.
+            points: std::collections::VecDeque::with_capacity(1024),
             mode: TrailMode::Spaced { interval: ARGON_INTERVAL, avoid_near_cursor: false },
             life_ms: 300.0,
             last_position: None,

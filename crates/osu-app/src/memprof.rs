@@ -13,6 +13,19 @@ static TABLE: Mutex<Option<HashMap<usize, (usize, Site)>>> = Mutex::new(None);
 
 thread_local! { static BUSY: Cell<bool> = const { Cell::new(false) }; }
 
+// Set by `start` on the thread that called it (the window thread): that thread's allocation calls are counted
+// separately in `MAIN_CALLS`, so a dump shows how much the frame path allocated on the window thread in the
+// last interval (other threads' calls, and frees, are not counted there).
+thread_local! { static IS_MAIN: Cell<bool> = const { Cell::new(false) }; }
+static MAIN_CALLS: AtomicUsize = AtomicUsize::new(0);
+static MAIN_CALLS_AT_DUMP: AtomicUsize = AtomicUsize::new(0);
+
+fn note_main_alloc() {
+    if IS_MAIN.try_with(Cell::get).unwrap_or(false) {
+        MAIN_CALLS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 pub struct Prof;
 
 const DEPTH: usize = 20;
@@ -122,12 +135,14 @@ unsafe impl GlobalAlloc for Prof {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let p = unsafe { System.alloc(l) };
         LIVE.fetch_add(l.size(), Ordering::Relaxed);
+        note_main_alloc();
         record(p, l.size());
         p
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         let p = unsafe { System.alloc_zeroed(l) };
         LIVE.fetch_add(l.size(), Ordering::Relaxed);
+        note_main_alloc();
         record(p, l.size());
         p
     }
@@ -141,13 +156,16 @@ unsafe impl GlobalAlloc for Prof {
         let q = unsafe { System.realloc(p, l, new) };
         LIVE.fetch_add(new, Ordering::Relaxed);
         LIVE.fetch_sub(l.size(), Ordering::Relaxed);
+        note_main_alloc();
         record(q, new);
         q
     }
 }
 
 /// Starts the dump thread when `OSU_RS_MEMPROF` is set.
+/// The calling thread (the window thread, from `main`) is the one whose allocation calls [`dump`] counts.
 pub fn start() {
+    let _ = IS_MAIN.try_with(|b| b.set(true));
     let Ok(v) = std::env::var("OSU_RS_MEMPROF") else { return };
     let (secs, file) = v.split_once(',').unwrap_or((&v, "memprof.txt"));
     let secs: f64 = secs.parse().unwrap_or(10.0);
@@ -184,7 +202,13 @@ pub fn dump(file: &str) {
     }
     let mut v: Vec<_> = by.into_iter().collect();
     v.sort_by_key(|(_, (b, _))| std::cmp::Reverse(*b));
-    let mut out = format!("live total {:.1} MB, in allocations >= 4 KiB {:.1} MB\n", LIVE.load(Ordering::Relaxed) as f64 / 1048576.0, big as f64 / 1048576.0);
+    let main_now = MAIN_CALLS.load(Ordering::Relaxed);
+    let main_delta = main_now.saturating_sub(MAIN_CALLS_AT_DUMP.swap(main_now, Ordering::Relaxed));
+    let mut out = format!(
+        "live total {:.1} MB, in allocations >= 4 KiB {:.1} MB\nwindow-thread alloc calls since last dump: {main_delta} (total {main_now})\n",
+        LIVE.load(Ordering::Relaxed) as f64 / 1048576.0,
+        big as f64 / 1048576.0
+    );
     for (s, (b, n)) in v.iter().take(70) {
         out.push_str(&format!("{:8.1} MB  x{n}  {s}\n", *b as f64 / 1048576.0));
     }

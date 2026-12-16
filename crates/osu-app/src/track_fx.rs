@@ -69,8 +69,14 @@ pub fn master_factor() -> f64 {
 
 /// lazer: OsuGame.updateActiveState adjusts master. HoldToConfirmOverlay.load
 /// adjusts Audio.Samples and Audio.Tracks, leaving the gameplay store alone.
+/// One clock read and one state borrow for both factors (this runs every frame).
 pub fn set_volumes(engine: &AudioEngine, s: &crate::sounds::AudioSettings) {
-    engine.set_mix_volumes(s.master * master_factor() as f32, s.music, s.effect * hold_volume() as f32, s.hitsound);
+    let now = now_ms();
+    let (master, hold) = STATE.with(|st| {
+        let a = &mut st.borrow_mut().audio;
+        (a.master_factor(now), a.hold_volume())
+    });
+    engine.set_mix_volumes(s.master * master as f32, s.music, s.effect * hold as f32, s.hitsound);
 }
 
 /// `music.DuckMomentarily(delay, parameters)`.
@@ -94,8 +100,9 @@ pub fn loader_filter(request: LoaderFilter) {
 }
 
 /// `HoldToConfirmOverlay.audioVolume`: `Some(progress)` while the overlay fills, `None` once it is gone.
+/// (No clock read: the value itself carries no time; this runs every frame.)
 pub fn set_hold_progress(progress: Option<f64>) {
-    with(|a, _| a.set_hold_progress(progress));
+    STATE.with(|s| s.borrow_mut().audio.set_hold_progress(progress));
 }
 
 /// The factor `HoldToConfirmOverlay` leaves for the samples (`1 - progress`).

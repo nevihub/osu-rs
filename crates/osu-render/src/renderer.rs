@@ -14,7 +14,9 @@ use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod image_pack;
 mod rounded;
+use image_pack::*;
 mod startup;
 use startup::{Trace, pick_present_mode, ui_pipeline_thread};
 
@@ -89,10 +91,16 @@ struct PictureGpu {
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// The staging copy `write_image` keeps for the next picture, at most this many bytes.
 const IMAGE_SCRATCH_KEEP: usize = 1 << 20;
-/// Width and height of an image page unless a picture needs a bigger one.
-/// A 4096 page starts as a texture of this size and grows with its pictures (power-of-two sizes only, so texel positions divide exactly).
-const PAGE_START: u32 = 256;
-const PAGE_SIZE: u32 = 4096; // 2048 saved ~2 MiB in the menu but moved pictures within pages (uv rounding, up to 1/255); kept at 4096 so pictures stay identical.
+/// Smallest side of an image page texture (and of its packing limit). Page sides are powers of two:
+/// a texel position divided by a power of two keeps a picture within one level (1/255) wherever it
+/// sits in its page, square page or not (measured: `same_picture_draws_within_one_level_in_any_power_of_two_page`).
+const PAGE_MIN: u32 = 256;
+/// Packing limit of a new image page no batch planned (each side at least this, bumped to the next
+/// power of two when a picture needs more). A page's texture only grows to its pictures (`fit_image_page`).
+const PAGE_LIMIT: u32 = 2048;
+/// Without a plan, a new page is made only when its own texture costs less than the best existing
+/// page's growth divided by this.
+const PAGE_NEW_FACTOR: u64 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -151,17 +159,12 @@ impl GrowBuf {
     }
 }
 
-/// One texture of pictures added with `Renderer::add_image`, packed in rows (shelves).
+/// One texture of pictures added with `Renderer::add_image`, packed on a skyline.
 struct ImagePage {
     _mem: Tracked,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    /// Width and height in texels of the page as pictures are placed on it (the shelf packing's square).
-    size: u32,
-    /// Next free texel of the current row, top of the row, height of the tallest picture in it.
-    x: u32,
-    y: u32,
-    row_h: u32,
+    pack: Packer,
     /// Pictures on this page not yet freed. At zero the page's texture is dropped.
     live: u32,
 }
@@ -271,9 +274,13 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     /// `None`: the page was freed (its slot is reused by the next new page).
     image_pages: Vec<Option<ImagePage>>,
-    /// New image pages are made at their full size instead of growing from `PAGE_START` (each growth copies
-    /// the page and waits for the GPU: tens of ms). Off except while a caller paces uploads over frames.
+    /// New image pages are made at their full limit size instead of growing to their pictures (each growth
+    /// copies the page and waits for the GPU: tens of ms). Off except while a caller paces uploads over
+    /// frames; a caller that knows its batch uses [`Renderer::presize_image_pages`] instead, which plans
+    /// each page right-sized rather than full.
     image_pages_full: bool,
+    /// The batch plan `presize_image_pages` made, while its pictures upload.
+    page_plan: Option<PagePlan>,
     image_scratch: Vec<u8>,
     shape_pipeline: wgpu::RenderPipeline,
     /// The shapes pipeline for a pass with no depth attachment (a frame with no sliders).
@@ -399,34 +406,6 @@ fn offscreen_target(device: &wgpu::Device, format: wgpu::TextureFormat, w: u32, 
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     Target::Offscreen { texture, view, _mem: Tracked::new(Kind::Target, texture_bytes(w, h, 4, 1)) }
-}
-
-/// Where `w` x `h` texels would go in the page (rows from the top, left to right): the top-left texel, and the
-/// shelf state after placing. Changes nothing.
-fn shelf_find(p: &ImagePage, w: u32, h: u32) -> Option<(u32, u32, [u32; 3])> {
-    let (mut x, mut y, mut row_h) = (p.x, p.y, p.row_h);
-    let size = p.size;
-    if w > size {
-        return None;
-    }
-    if x + w > size {
-        x = 0;
-        y += row_h;
-        row_h = 0;
-    }
-    if y + h > size {
-        return None;
-    }
-    Some((x, y, [x + w, y, row_h.max(h)]))
-}
-
-/// Reserves the texels `shelf_find` named.
-fn shelf_place(p: &mut ImagePage, w: u32, h: u32) -> Option<(u32, u32)> {
-    let (x, y, [nx, ny, nh]) = shelf_find(p, w, h)?;
-    p.x = nx;
-    p.y = ny;
-    p.row_h = nh;
-    Some((x, y))
 }
 
 impl Renderer {
@@ -732,6 +711,7 @@ impl Renderer {
             sampler,
             image_pages: Vec::new(),
             image_pages_full: false,
+            page_plan: None,
             image_scratch: Vec::new(),
             shape_pipeline,
             shape_pipeline_flat,
@@ -1170,31 +1150,31 @@ impl Renderer {
         }
     }
 
-    /// Finds room for the picture with its border and records where it is.
+    /// Finds room for the picture with its border and records where it is. The page that grows least
+    /// by taking it wins, unless a new page's own texture is cheaper by the factor (see
+    /// `decide_placement`): a tall narrow picture then gets a page of its own instead of dragging a
+    /// wide page's height to the next power of two.
     fn place_image(&mut self, width: u32, height: u32) -> Option<SpriteId> {
         let (pw, ph) = (width + 2, height + 2);
         if pw > self.max_page || ph > self.max_page {
             return None;
         }
-        let slot = self.image_pages.iter().position(|p| p.as_ref().is_some_and(|p| shelf_find(p, pw, ph).is_some()));
-        let index = match slot {
-            Some(i) => i,
-            None => {
-                // Pages are `PAGE_SIZE` square; a picture too big for that gets a page of its own size (to the next
-                // 256), which later pictures may share. With full pages on, a picture that fits a 2048 page gets
-                // one of those (made whole, never grown), so an allocation stall is 16 MiB, not the 64 MiB page.
-                let size = if pw.max(ph) <= PAGE_SIZE {
-                    if self.image_pages_full && pw.max(ph) <= 2048 && self.max_page >= 2048 { 2048 } else { PAGE_SIZE.min(self.max_page) }
-                } else {
-                    (pw.max(ph).div_ceil(256) * 256).min(self.max_page)
-                };
-                self.new_image_page(size)
+        let factor = self.page_plan.as_ref().map_or(PAGE_NEW_FACTOR, |p| p.factor);
+        let (index, x, y) = match decide_placement(&self.image_pages, pw, ph, factor) {
+            Placement::Existing(i, x, y) => {
+                self.image_pages[i].as_mut()?.pack.place(x, y, pw, ph);
+                (i, x, y)
+            }
+            Placement::New => {
+                let i = self.new_page_for(pw, ph);
+                let page = self.image_pages[i].as_mut()?;
+                let (x, y) = page.pack.spot(pw, ph)?;
+                page.pack.place(x, y, pw, ph);
+                (i, x, y)
             }
         };
-        let page = self.image_pages[index].as_mut()?;
-        let (x, y) = shelf_place(page, pw, ph)?;
-        page.live += 1;
-        self.fit_image_page(index, x + pw, y + ph);
+        self.image_pages[index].as_mut()?.live += 1;
+        self.fit_image_page(index);
         let page = self.image_pages[index].as_ref()?;
         self.builder.images.push(ImageRect { page: index as u32 + 1, page_w: page.texture.width() as f32, page_h: page.texture.height() as f32, x: x + 1, y: y + 1, w: width, h: height });
         Some(SpriteId { index: IMAGE_BASE + self.builder.images.len() as u32 - 1 })
@@ -1233,20 +1213,27 @@ impl Renderer {
         }
     }
 
-    /// Makes new image pages at their full size instead of growing from `PAGE_START` (each growth copies the
-    /// page and waits for the GPU): `PAGE_SIZE` pages whole, and pictures fitting 2048 on a fixed 2048 page
-    /// (see `place_image`). A caller pacing uploads over frames (a play's results art) turns this on for the
-    /// duration, so a page is allocated once, whole, at its first picture.
+    /// Makes new image pages at their full limit size instead of growing to their pictures (each growth
+    /// copies the page and waits for the GPU). Turning it off also ends a batch planned by
+    /// [`Renderer::presize_image_pages`]. A caller that knows its pictures in advance should presize
+    /// instead: the pages come out right-sized, not full-sized.
     pub fn set_full_image_pages(&mut self, full: bool) {
         self.image_pages_full = full;
+        if !full {
+            self.page_plan = None;
+            // The model charges the real texture from here on (a presized page's texture may be larger
+            // than its model was while the plan ran).
+            for page in self.image_pages.iter_mut().flatten() {
+                page.pack.model_tex = [page.texture.width(), page.texture.height()];
+            }
+        }
     }
 
     /// Creates an image page (in a freed slot when there is one) and returns its index.
-    fn new_image_page(&mut self, size: u32) -> usize {
-        // a 4096 page starts small and grows with its pictures (`fit_image_page`), unless full pages are on
-        let (w, h) = if size == PAGE_SIZE && !self.image_pages_full { (PAGE_START, PAGE_START) } else { (size, size) };
+    fn new_image_page(&mut self, limit: [u32; 2], tex: [u32; 2]) -> usize {
+        let (w, h) = (tex[0], tex[1]);
         let (texture, view) = self.make_page_texture(w, h);
-        let page = Some(ImagePage { _mem: Tracked::new(Kind::ImagePages, texture_bytes(w, h, 4, 1)), texture, view, size, x: 0, y: 0, row_h: 0, live: 0 });
+        let page = Some(ImagePage { _mem: Tracked::new(Kind::ImagePages, texture_bytes(w, h, 4, 1)), texture, view, pack: Packer::new(limit), live: 0 });
         match self.image_pages.iter().position(Option::is_none) {
             Some(i) => {
                 self.image_pages[i] = page;
@@ -1269,18 +1256,20 @@ impl Renderer {
         (texture, view)
     }
 
-    /// Makes the texture of page `index` big enough for texels up to `(need_x, need_y)`: the next powers of two, copying what the
-    /// page holds. The uv of every picture on the page is divided by the new size (exact: powers of two).
-    fn fit_image_page(&mut self, index: usize, need_x: u32, need_y: u32) {
+    /// Makes the texture of page `index` big enough for the texels it holds: the next powers of two
+    /// of what is used, capped at the page's limit, copying what the page holds in one jump (never a
+    /// chain through every step). A presized page already holds its final size and never comes here.
+    /// The uv of every picture on the page is divided by the new size: texel positions over powers of
+    /// two keep every picture within one level of where it sampled before the growth.
+    fn fit_image_page(&mut self, index: usize) {
         let Some(p) = self.image_pages[index].as_ref() else { return };
-        if p.size != PAGE_SIZE || (need_x <= p.texture.width() && need_y <= p.texture.height()) {
+        let want = model_dims(p.pack.used);
+        let want = [want[0].min(p.pack.limit[0]), want[1].min(p.pack.limit[1])];
+        if p.texture.width() >= want[0] && p.texture.height() >= want[1] {
             return;
         }
-        // Powers of two only: a texel position divided by a power of two is exact, so every picture samples as before. (Sizes
-        // that are a multiple of 256, e.g. 2560 for pictures needing 2346 x 2484, shift bilinear weights by 1/256 in
-        // `a_page_grows_with_its_pictures_and_keeps_pixels`.) One jump to the size needed, never a chain through every step.
-        let fit = |cur: u32, need: u32| cur.max(need.next_power_of_two()).min(PAGE_SIZE);
-        let (w, h) = (fit(p.texture.width(), need_x), fit(p.texture.height(), need_y));
+        let (w, h) = (p.texture.width().max(want[0]), p.texture.height().max(want[1]));
+        let [need_x, need_y] = p.pack.used;
         let (texture, view) = self.make_page_texture(w, h);
         if fill::log_level() > 0 {
             println!("fill: image page {index} grows to {w}x{h} (need {need_x}x{need_y})");

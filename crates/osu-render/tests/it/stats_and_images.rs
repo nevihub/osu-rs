@@ -71,10 +71,10 @@ fn freeing_pictures_gives_pages_back() {
     let ids: Vec<_> = (0..24).map(|_| r.add_image(&solid(1000, 1000), 1000, 1000).expect("fits")).collect();
     let m = r.image_memory();
     println!("after adding: {m:?}");
-    assert_eq!((m.pages, m.images), (2, 24));
-    // the first page holds 16 pictures (4096 rows), the second 8 (2048 rows): a page's texture is as big as its pictures need
-    assert_eq!(m.bytes, (4096 * 4096 + 4096 * 2048) * 4);
-    let page_bytes = 4096 * 4096 * 4;
+    assert_eq!((m.pages, m.images), (6, 24));
+    // a page's limit is 2048, so each holds 4 pictures (2 x 2) in a 2048 x 2048 texture
+    assert_eq!(m.bytes, 6 * 2048 * 2048 * 4);
+    let page_bytes = 2048 * 2048 * 4;
 
     // Freeing some does not drop a page that still holds pictures; the freed ones stop working.
     assert!(r.remove_image(ids[0]));
@@ -82,16 +82,19 @@ fn freeing_pictures_gives_pages_back() {
     assert_eq!(r.sprite_size(ids[0]), None);
     assert_eq!(r.image_memory().images, 23);
 
-    // Freeing every picture of the second page (the last 8) drops that page: memory goes down.
-    for &id in &ids[16..] {
+    // Freeing every picture of the second page (4) drops that page: memory goes down by one page.
+    for &id in &ids[4..8] {
         assert!(r.remove_image(id));
     }
     let m = r.image_memory();
     println!("after freeing page 2: {m:?}");
-    assert_eq!(m.pages, 1);
-    assert_eq!(m.bytes, page_bytes);
+    assert_eq!(m.pages, 5);
+    assert_eq!(m.bytes, 5 * page_bytes);
 
-    for &id in &ids[1..16] {
+    for &id in &ids[1..4] {
+        assert!(r.remove_image(id));
+    }
+    for &id in &ids[8..] {
         assert!(r.remove_image(id));
     }
     let m = r.image_memory();

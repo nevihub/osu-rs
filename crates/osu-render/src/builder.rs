@@ -254,6 +254,9 @@ pub(crate) struct FrameBuilder {
     pub sprite_runs: Vec<SpriteRunInst>,
     /// The mask table of the frame: the root mask (the window), then the scene's masks.
     pub masks: Vec<MaskRecord>,
+    /// Per mask record: whether it carries a border colour (rebuilt with `masks` in `build_masks`, so the
+    /// per-quad invisible check does not rescan the border colours every quad).
+    mask_borders: Vec<bool>,
     /// The buffered containers of the frame, the effect passes of all of them, and the pass parameter slots (0 is the window).
     pub regions: Vec<Region>,
     pub effects: Vec<EffectRec>,
@@ -306,40 +309,43 @@ impl FrameBuilder {
             layout,
             atlas,
             arena: MeshArena::default(),
-            shapes: Vec::new(),
-            ui: Vec::new(),
-            sprite_runs: Vec::new(),
-            masks: Vec::new(),
-            regions: Vec::new(),
-            effects: Vec::new(),
-            passes: Vec::new(),
-            region_stack: Vec::new(),
-            pic_log: Vec::new(),
-            pic_stack: Vec::new(),
-            picture_versions: Vec::new(),
+            // Capacities for a dense gameplay frame, reserved once here so the steady state (and a denser
+            // moment than the first second) grows nothing on the frame path.
+            shapes: Vec::with_capacity(2048),
+            ui: Vec::with_capacity(2048),
+            sprite_runs: Vec::with_capacity(256),
+            masks: Vec::with_capacity(64),
+            mask_borders: Vec::with_capacity(64),
+            regions: Vec::with_capacity(8),
+            effects: Vec::with_capacity(16),
+            passes: Vec::with_capacity(8),
+            region_stack: Vec::with_capacity(8),
+            pic_log: Vec::with_capacity(64),
+            pic_stack: Vec::with_capacity(8),
+            picture_versions: Vec::with_capacity(32),
             shader_base: 0,
-            ui_rects: Vec::new(),
+            ui_rects: Vec::with_capacity(512),
             window: [1.0, 1.0],
             view_origin: [0.0; 2],
             opaque_main_target: false,
             ui_run_start: 0,
             ui_run_set: 0,
             ui_run_add: 0,
-            sliders: Vec::new(),
-            batches: Vec::new(),
-            slider_draws: Vec::new(),
-            group_bounds: Vec::new(),
+            sliders: Vec::with_capacity(64),
+            batches: Vec::with_capacity(128),
+            slider_draws: Vec::with_capacity(64),
+            group_bounds: Vec::with_capacity(32),
             group_start: 0,
             frame: 0,
-            images: Vec::new(),
+            images: Vec::with_capacity(64),
             slider_index: 0,
             slab: 1.0,
             run_start: 0,
             run_set: 0,
             mesh_budget: 64 << 20,
-            lazy: Vec::new(),
-            line_glyphs: Vec::new(),
-            stable_glyphs: Vec::new(),
+            lazy: Vec::with_capacity(256),
+            line_glyphs: Vec::with_capacity(64),
+            stable_glyphs: Vec::with_capacity(64),
         }
     }
 
@@ -491,11 +497,16 @@ impl FrameBuilder {
         end: f32,
         grad: Option<Gradient>,
     ) -> Result<(), RenderError> {
-        if !pts.is_empty() && !self.arena.entries.contains_key(&id.0) {
-            self.arena.insert(id.0, pts, self.frame);
-        }
-        let Some(e) = self.arena.entries.get_mut(&id.0) else {
-            return Err(RenderError::UnknownSlider(id.0));
+        // One map lookup on the steady path (the mesh is already tessellated); the miss path hashes twice.
+        let e = match self.arena.entries.get_mut(&id.0) {
+            Some(e) => e,
+            None => {
+                if pts.is_empty() {
+                    return Err(RenderError::UnknownSlider(id.0));
+                }
+                self.arena.insert(id.0, pts, self.frame);
+                self.arena.entries.get_mut(&id.0).expect("just inserted")
+            }
         };
         e.last_used = self.frame;
         // lazer: Path.DrawNode.drawSegment and sh_CircularProgressUtils.dstToLine
@@ -735,6 +746,8 @@ impl FrameBuilder {
         // shader quads' blocks follow the masks
         self.shader_base = self.masks.len() as u32;
         self.masks.extend_from_slice(&scene.ui.shaders);
+        self.mask_borders.clear();
+        self.mask_borders.extend(self.masks.iter().map(|m| m.border.iter().any(|c| c.iter().any(|v| *v != 0.0))));
     }
 
     /// A run of sprites (`Scene::ui_sprite_run`): the first becomes an instance the way `push_ui` makes it, the others copy that one and
@@ -795,6 +808,7 @@ impl FrameBuilder {
                         p2: [0.0; 4],
                         border: [[0.0; 4]; 4],
                     });
+                    self.mask_borders.push(false);
                     self.batches.push(Batch::SpriteRun { first, count, set });
                 }
                 return;
@@ -803,7 +817,7 @@ impl FrameBuilder {
         let before = self.ui.len();
         // The first part is pushed even when invisible: it is the template the others copy (an invisible
         // template draws nothing, and each later part is filtered below exactly as its own quad would be).
-        self.push_ui_inner(&crate::ui::ui_cmd(&r.geom.quad(&parts[0]), None, r.mask), false, false);
+        self.push_ui_inner(&crate::ui::ui_cmd(&r.geom.quad(&parts[0]), None, r.mask), false);
         if self.ui.len() == before {
             // the picture is not in the atlas: the whole run draws nothing
             return;
@@ -869,15 +883,15 @@ impl FrameBuilder {
     /// One `IRenderer.DrawQuad`: resolves the picture to its place in the atlas and forms the vertex data.
     /// framework: Graphics/Rendering/RendererExtensions.cs RendererExtensions.DrawQuad
     fn push_ui(&mut self, u: &UiCmd) {
-        self.push_ui_inner(u, true, true);
+        self.push_ui_inner(u, true);
     }
 
     /// Whether the mask record `mask` carries a border colour: such a quad can show pixels even at alpha 0.
     fn masked_border(&self, mask: u32) -> bool {
-        self.masks.get(mask as usize).is_some_and(|m| m.border.iter().any(|c| c.iter().any(|v| *v != 0.0)))
+        self.mask_borders.get(mask as usize).copied().unwrap_or(false)
     }
 
-    fn push_ui_inner(&mut self, u: &UiCmd, skip_invisible: bool, allow_nomask_merge: bool) {
+    fn push_ui_inner(&mut self, u: &UiCmd, skip_invisible: bool) {
         // A picture that is not in the atlas (not registered, or removed) draws nothing.
         let (rect, size, page, slot) = match (u.texture, u.fb) {
             // a frame buffer: its own texture, the whole of it, in slot 0 of a bind group of its own
@@ -951,20 +965,14 @@ impl FrameBuilder {
             && u.wrap[1] == Wrap::None
             && self.region_stack.is_empty();
         let use_premul = self.opaque_main_target && self.region_stack.is_empty() && u.blend_mode <= 1;
+        // Premultiplied quads take the plain pipeline (9, or 10 when special) whether or not they are
+        // nomask: under the `nomask` conditions above the plain shader's masking against the root record
+        // is a no-op, so the pixels are the same, and one pipeline for both keeps masked and unmasked
+        // quads in one batch instead of ping-ponging pipelines (each switch is replayed at `finish`).
+        // The leaner nomask entry (11) is no longer selected here; big sprite runs keep their own
+        // compact path (`Batch::SpriteRun`).
         let mode = if use_premul {
-            if special {
-                10
-            } else if nomask {
-                // Keep a single nomask quad inside an open plain_pm batch on the same texture set to avoid
-                // ping-ponging pipelines; big runs (`push_run`, e.g. CursorTrail) always take the leaner nomask_pm.
-                if allow_nomask_merge && self.ui_run_add == 9 && set == self.ui_run_set && self.ui.len() > self.ui_run_start {
-                    9
-                } else {
-                    11
-                }
-            } else {
-                9
-            }
+            if special { 10 } else { 9 }
         } else {
             u.blend_mode + if special { 3 } else if nomask { 6 } else { 0 }
         };

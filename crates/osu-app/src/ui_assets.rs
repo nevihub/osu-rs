@@ -482,8 +482,10 @@ pub struct UiAssets {
     results_queue_built: bool,
     results_user_panel: bool,
     results_panel_ok: bool,
-    /// Texels queued in all; past a 1024² page the pump asks the renderer for full-size pages (see `pump_results`).
+    /// Texels queued in all; past a 1024² page the pump presizes its pages (see `pump_results`).
     results_area: u64,
+    /// Picture sizes queued, in upload order, for that presizing.
+    results_sizes: Vec<(u32, u32)>,
     results_prepared: bool,
     /// Window pixels per stable base pixel while a screen that draws in stable's font is being built; 0 otherwise.
     unit: Cell<f32>,
@@ -493,14 +495,41 @@ fn load_font(r: &mut Renderer, name: &'static str) -> Option<BmFont> {
     BmFont::upload(r, font_data(name)?)
 }
 
-/// The four Torus bitmap fonts uploaded, or `None` when any file is missing.
+/// The sizes of one Torus font's four uploaded levels, from its page PNG's header: `BmFontData::decode`
+/// (osu-render bmfont) uploads the page and its 0.5 / 0.25 / 0.125 resizes, rounded. If those scales
+/// change, a plan made from these sizes only goes stale; placements stay correct.
+fn torus_level_sizes(name: &'static str) -> Vec<(u32, u32)> {
+    use std::io::Read;
+    let Some(dir) = crate::skin::asset_dir() else { return Vec::new() };
+    let Ok(mut f) = std::fs::File::open(dir.join(format!("Fonts.Torus.{name}_0.png"))) else { return Vec::new() };
+    let mut head = [0u8; 24];
+    if f.read_exact(&mut head).is_err() || &head[..8] != b"\x89PNG\r\n\x1a\n" {
+        return Vec::new();
+    }
+    let (w, h) = (u32::from_be_bytes(head[16..20].try_into().expect("png width")), u32::from_be_bytes(head[20..24].try_into().expect("png height")));
+    [1.0f32, 0.5, 0.25, 0.125].iter().map(|&s| (((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1))).collect()
+}
+
+/// The four Torus bitmap fonts uploaded (their sixteen levels planned into right-sized pages first),
+/// or `None` when any file is missing.
 fn torus_fonts(r: &mut Renderer) -> Option<UiFonts> {
-    Some(UiFonts {
-        light: load_font(r, "Torus-Light")?,
-        regular: load_font(r, "Torus-Regular")?,
-        semi: load_font(r, "Torus-SemiBold")?,
-        bold: load_font(r, "Torus-Bold")?,
-    })
+    let mut sizes: Vec<(u32, u32)> = Vec::new();
+    for &name in &FONT_NAMES {
+        sizes.extend(torus_level_sizes(name));
+    }
+    if !sizes.is_empty() {
+        r.presize_image_pages(&sizes);
+    }
+    let fonts = (|| {
+        Some(UiFonts {
+            light: load_font(r, "Torus-Light")?,
+            regular: load_font(r, "Torus-Regular")?,
+            semi: load_font(r, "Torus-SemiBold")?,
+            bold: load_font(r, "Torus-Bold")?,
+        })
+    })();
+    r.set_full_image_pages(false);
+    fonts
 }
 
 /// A solid white five-pointed star, 64 x 64, with soft edges.
@@ -548,22 +577,41 @@ impl UiAssets {
         if fonts.is_none() {
             crate::diag_warn!("ui: the Torus fonts are not in .assets/lazer; text uses the bundled font");
         }
+        let art = skin_art();
+        let pics = skin_pictures();
+        // Biggest first, like the results queue: the packer then puts the large pictures down first
+        // and fills around them, instead of whichever order the hash map happens to walk in.
+        let mut pic_list: Vec<(&'static str, &Arc<Texture>)> = pics.iter().filter(|(n, _)| SKIN_PICTURES.contains(n)).map(|(n, t)| (*n, t)).collect();
+        pic_list.sort_by_key(|(_, t)| std::cmp::Reverse(u64::from(t.width) * u64::from(t.height)));
+        // The glyphs upload only with the user's panel; predicted here for the plan (the upload below
+        // still checks for real, and a panel that fails to upload just leaves the plan's pages to the
+        // pictures after the glyphs).
+        let panel_predicted = art.user.contains("ranking-panel") && pic_list.iter().any(|(n, _)| *n == "ranking-panel");
+        let mut glyph_list: Vec<(char, &Arc<Texture>)> = art.glyphs.iter().map(|(c, t)| (*c, t)).collect();
+        glyph_list.sort_by_key(|(c, _)| *c);
+        // Every size in upload order, so the renderer can plan right-sized pages and make each whole
+        // at its first picture (no growth copies, no 4096x4096 page for a 20 MiB batch).
+        let mut sizes: Vec<(u32, u32)> = vec![(64, 64)];
+        sizes.extend(pic_list.iter().map(|(_, t)| (t.width, t.height)));
+        if panel_predicted {
+            sizes.extend(glyph_list.iter().map(|(_, t)| (t.width, t.height)));
+        }
+        sizes.extend(art.back.iter().map(|t| (t.width, t.height)));
+        r.presize_image_pages(&sizes);
         let star = r.add_image(&star_pixels(), 64, 64).map(|id| Img { id, size: [64.0, 64.0] });
         let mut tex = HashMap::new();
-        let pics = skin_pictures();
-        for (name, t) in pics.iter().filter(|(n, _)| SKIN_PICTURES.contains(n)) {
+        for &(name, t) in &pic_list {
             if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
-                tex.insert(*name, Img { id, size: [t.display_width(), t.display_height()] });
+                tex.insert(name, Img { id, size: [t.display_width(), t.display_height()] });
             }
         }
-        let art = skin_art();
         let skin_results = art.user.contains("ranking-panel") && tex.contains_key("ranking-panel");
         let mut glyphs = HashMap::new();
         let mut back_frames = Vec::new();
         if skin_results {
-            for (c, t) in &art.glyphs {
+            for &(c, t) in &glyph_list {
                 if let Some(id) = r.add_image(&t.rgba, t.width, t.height) {
-                    glyphs.insert(*c, Img { id, size: [t.display_width(), t.display_height()] });
+                    glyphs.insert(c, Img { id, size: [t.display_width(), t.display_height()] });
                 }
             }
         }
@@ -574,7 +622,8 @@ impl UiAssets {
                 back_frames.push(Img { id, size: [t.display_width(), t.display_height()] });
             }
         }
-        UiAssets { fonts, star, tex, skin_results, glyphs, score_overlap: art.score_overlap, score_new_layout: art.score_new_layout, back_frames, unit: Cell::new(0.0), results_loaded: true, results_queue: VecDeque::new(), results_rx: None, results_queue_built: true, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
+        r.set_full_image_pages(false);
+        UiAssets { fonts, star, tex, skin_results, glyphs, score_overlap: art.score_overlap, score_new_layout: art.score_new_layout, back_frames, unit: Cell::new(0.0), results_loaded: true, results_queue: VecDeque::new(), results_rx: None, results_queue_built: true, results_user_panel: false, results_panel_ok: false, results_area: 0, results_sizes: Vec::new(), results_prepared: false }
     }
 
     /// A direct play under Presentation=Lazer: only its stable pause/fail text. The Torus fonts upload only
@@ -584,7 +633,7 @@ impl UiAssets {
         if fonts.is_none() && aller().is_none() {
             crate::diag_warn!("ui: the Torus fonts are not in .assets/lazer; text uses the bundled font");
         }
-        UiAssets { fonts, star: None, tex: HashMap::new(), skin_results: false, glyphs: HashMap::new(), score_overlap: 0.0, score_new_layout: false, back_frames: Vec::new(), unit: Cell::new(0.0), results_loaded: false, results_queue: VecDeque::new(), results_rx: None, results_queue_built: false, results_user_panel: false, results_panel_ok: false, results_area: 0, results_prepared: false }
+        UiAssets { fonts, star: None, tex: HashMap::new(), skin_results: false, glyphs: HashMap::new(), score_overlap: 0.0, score_new_layout: false, back_frames: Vec::new(), unit: Cell::new(0.0), results_loaded: false, results_queue: VecDeque::new(), results_rx: None, results_queue_built: false, results_user_panel: false, results_panel_ok: false, results_area: 0, results_sizes: Vec::new(), results_prepared: false }
     }
 
     /// Uploads the results art [`UiAssets::load_play`] left out, paced: at most [`RESULTS_PER_PUMP_MAX`]
@@ -601,9 +650,12 @@ impl UiAssets {
         if !self.results_prepared {
             self.results_prepared = true;
             // Past a 1024x1024 page, growing copies the page and waits for the GPU (10-35 ms a growth);
-            // allocate it whole, once, at the first picture. Below that, growth copies are small.
+            // plan the queued pictures' pages right-sized and allocate each whole at its first picture.
+            // Below that, growth copies are small. (A failed ranking panel drops the glyphs and back
+            // frames from the queue; the plan then just leaves its later pages to the remaining
+            // pictures and is cleared when the pump finishes.)
             if self.results_area > 1024 * 1024 {
-                r.set_full_image_pages(true);
+                r.presize_image_pages(&self.results_sizes);
             }
         }
         let started = Instant::now();
@@ -652,8 +704,10 @@ impl UiAssets {
         self.results_user_panel = art.user.contains("ranking-panel") && art.pics.contains_key("ranking-panel");
         self.score_overlap = art.score_overlap;
         self.score_new_layout = art.score_new_layout;
+        self.results_sizes.clear();
         for (name, t) in &pics {
             self.results_area += u64::from(t.width) * u64::from(t.height);
+            self.results_sizes.push((t.width, t.height));
             self.results_queue.push_back(ResultsItem::Pic(name, Arc::clone(t)));
         }
         if self.results_user_panel {
@@ -661,12 +715,14 @@ impl UiAssets {
             glyphs.sort_by_key(|(c, _)| *c);
             for (c, t) in glyphs {
                 self.results_area += u64::from(t.width) * u64::from(t.height);
+                self.results_sizes.push((t.width, t.height));
                 self.results_queue.push_back(ResultsItem::Glyph(c, t));
             }
         }
         // The back button is drawn on either results layout (see `load`), so its frames queue either way.
         for t in &art.back {
             self.results_area += u64::from(t.width) * u64::from(t.height);
+            self.results_sizes.push((t.width, t.height));
             self.results_queue.push_back(ResultsItem::Back(Arc::clone(t)));
         }
         self.results_queue_built = true;
@@ -709,6 +765,36 @@ impl UiAssets {
                 std::thread::sleep(Duration::from_micros(200));
             }
         }
+    }
+
+    /// Frees every picture this set uploaded to `r`, so its image pages drop while no screen draws
+    /// them (a play, say), and forgets the results art: [`UiAssets::pump_results`] uploads it again
+    /// when the screen next needs it. Reloading costs the cached decode (while the skin art cache
+    /// lives) plus the paced upload, not a re-decode; measured one-shot loads are 18-35 ms for the
+    /// skins in the tests, which the pump spreads over frames. The fonts stay uploaded.
+    pub fn free_pictures(&mut self, r: &mut Renderer) {
+        if let Some(star) = self.star.take() {
+            r.remove_image(star.id);
+        }
+        for (_, img) in self.tex.drain() {
+            r.remove_image(img.id);
+        }
+        for (_, img) in self.glyphs.drain() {
+            r.remove_image(img.id);
+        }
+        for img in self.back_frames.drain(..) {
+            r.remove_image(img.id);
+        }
+        self.skin_results = false;
+        self.results_loaded = false;
+        self.results_queue.clear();
+        self.results_sizes.clear();
+        self.results_rx = None;
+        self.results_queue_built = false;
+        self.results_user_panel = false;
+        self.results_panel_ok = false;
+        self.results_area = 0;
+        self.results_prepared = false;
     }
 
     /// The menu's fonts and pictures. `None` without the fonts.

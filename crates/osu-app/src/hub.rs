@@ -204,9 +204,14 @@ pub fn wait_first_frame(max: std::time::Duration) {
 }
 
 /// A `startup:` line for a step that takes 1 ms or more before the first menu frame has been presented; restarts the lap timer.
+/// Once the first frame is out every lap is a no-op (the flag never clears again), so it does not even read the clock:
+/// `paint_host` laps several steps per frame, and the reads were pure cost in steady play.
 pub fn startup_lap(what: &str, t: &mut Instant) {
+    if FIRST_FRAME_DONE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let ms = t.elapsed().as_secs_f64() * 1000.0;
-    if ms >= 1.0 && !FIRST_FRAME_DONE.load(std::sync::atomic::Ordering::Relaxed) {
+    if ms >= 1.0 {
         crate::say!("startup: {what} {ms:.1} ms (at {:.0} ms)", since_start_ms());
     }
     *t = Instant::now();

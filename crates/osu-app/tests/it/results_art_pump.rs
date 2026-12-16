@@ -62,10 +62,31 @@ fn results_art_uploads_paced_over_frames() {
     // cap above is the guard; this only catches a whole-art frame again (~500-600 ms against a ~0.1 ms median).
     assert!(max_pump_ms <= median + 50.0, "slowest pump frame {max_pump_ms:.3} ms against a {median:.3} ms median empty frame");
 
+    println!("pump image pages: {:?}", r.image_memory());
     // The paced upload lands exactly what the one-shot full load lands.
     let full = UiAssets::load(&mut r);
     assert_eq!(ui.tex.len(), full.tex.len(), "skin pictures");
     assert_eq!(ui.glyphs.len(), full.glyphs.len(), "score glyphs");
     assert_eq!(ui.back_frames.len(), full.back_frames.len(), "menu-back frames");
     assert_eq!(ui.skin_results, full.skin_results, "the skin results panel verdict");
+    drop(r);
+    drop(full);
+    drop(ui);
+    // A fresh one-shot load's pages, then freeing them gives the memory back and the pump brings
+    // the art back (the star is the load's alone, so the count comes back one short of the load's).
+    let mut r2 = pollster::block_on(Renderer::new_offscreen(64, 64, RenderConfig::default())).expect("renderer2");
+    let t0 = Instant::now();
+    let mut fresh = UiAssets::load(&mut r2);
+    let loaded = r2.image_memory();
+    println!("load image pages: {loaded:?} in {:.3} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    assert!(loaded.bytes > 0, "the load uploaded no picture pages");
+    fresh.free_pictures(&mut r2);
+    let freed = r2.image_memory();
+    println!("after free_pictures: {freed:?}");
+    assert!(freed.bytes < loaded.bytes, "freeing the art must give its pages back");
+    assert!(fresh.tex.is_empty() && fresh.glyphs.is_empty() && fresh.back_frames.is_empty() && fresh.star.is_none(), "the art is forgotten");
+    fresh.load_results(&mut r2);
+    let reloaded = r2.image_memory();
+    println!("after reload: {reloaded:?}");
+    assert_eq!(reloaded.images, loaded.images - 1, "the pump uploads the art again (the star was the load's alone)");
 }

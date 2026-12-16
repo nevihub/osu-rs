@@ -878,6 +878,83 @@ fn manifest_dir() -> std::path::PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")), std::path::PathBuf::from)
 }
 
+/// The rest of `App::frame` around the playfield and HUD (outside both): the track effects, the hub feeds
+/// (audio, tablet, input delay) and `paint_host` with every overlay hidden, the music gate once the decode
+/// is complete, the idle offset flush with nothing dirty, the scaling previews with scaling off, the
+/// screenshot hooks with no shot wanted, the GPU crash guard on a presented frame, and the replay hit-error
+/// readout with no analysis. In steady play (nothing changed, nothing queued) none of it may touch the heap.
+/// (`App::frame` itself and its input drain need a window; the drain queue and buffer have their own test
+/// above, and the judge/sound/compose parts theirs.)
+#[test]
+fn the_frames_outer_path_never_allocates_in_steady_play() {
+    use osu_app::sounds::AudioSettings;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    osu_app::settings::set_file_for_tests(dir.path().join("settings.json"));
+    let _ = osu_app::settings::current();
+
+    let (engine, _dev) = AudioEngine::new_fake(AudioConfig::default(), FakeDeviceConfig::default());
+    let mut renderer = match pollster::block_on(osu_render::Renderer::new_offscreen(640, 480, osu_render::RenderConfig::default())) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let mut scene = osu_render::Scene::new();
+    let mut gate = osu_app::music_gate::MusicGate::new(true, 0.0);
+    let mut offsets = osu_app::offsets::OffsetStore::default();
+    let mut replay_stats = osu_app::replay_stats::ReplayStatsHolder::default();
+    let settings = AudioSettings::default();
+    let presented = osu_render::FrameStats { presented: true, ..Default::default() };
+
+    // Warm up every lazy cell (hub, changelog/updater state, options, gate, scaling statics) uncounted.
+    osu_app::hub::with(|h| h.overlay.set_visible(false));
+    for _ in 0..3 {
+        osu_app::track_fx::forget_sent();
+        osu_app::track_fx::set_hold_progress(Some(0.0));
+        osu_app::track_fx::apply(&engine);
+        osu_app::track_fx::set_volumes(&engine, &settings);
+        osu_app::hub::feed_audio(&engine, 1000.0, 1.0, true);
+        osu_app::hub::feed_tablet(0);
+        osu_app::hub::feed_input_delay(1.0);
+        osu_app::scaling::paint_preview(&mut scene, (640, 480));
+        osu_app::scaling::paint_backdrop(&mut scene, (640, 480), |_, _, _| None);
+        osu_app::hub::paint_host(&mut scene, &mut renderer);
+        osu_app::screenshot::before_frame(&mut renderer);
+        osu_app::screenshot::after_frame(&mut renderer);
+        osu_app::gpu_guard::frame_drawn(&presented, &renderer);
+        let _ = gate.poll(&engine, true);
+        offsets.flush_if_idle(Duration::from_millis(1));
+        replay_stats.paint(&mut scene, [640.0, 480.0], [0.0, 0.0], 1000.0);
+        scene.clear();
+    }
+    osu_app::track_fx::set_hold_progress(None);
+    osu_app::track_fx::apply(&engine);
+
+    let (_, calls) = count(|| {
+        for i in 0..200 {
+            let t = 1000.0 + i as f64;
+            osu_app::track_fx::set_hold_progress(None);
+            osu_app::track_fx::apply(&engine);
+            osu_app::track_fx::set_volumes(&engine, &settings);
+            osu_app::hub::feed_audio(&engine, t, 1.0, true);
+            osu_app::hub::feed_tablet(i);
+            osu_app::hub::feed_input_delay(1.0);
+            osu_app::scaling::paint_preview(&mut scene, (640, 480));
+            osu_app::scaling::paint_backdrop(&mut scene, (640, 480), |_, _, _| None);
+            osu_app::hub::paint_host(&mut scene, &mut renderer);
+            osu_app::screenshot::before_frame(&mut renderer);
+            osu_app::screenshot::after_frame(&mut renderer);
+            osu_app::gpu_guard::frame_drawn(&presented, &renderer);
+            let _ = gate.poll(&engine, true);
+            offsets.flush_if_idle(Duration::from_millis(1));
+            replay_stats.paint(&mut scene, [640.0, 480.0], [0.0, 0.0], t);
+            scene.clear();
+        }
+    });
+    println!("200 outer-path frames (track fx, hub feeds/paints, gate, offsets, scaling, screenshot, gpu guard, replay readout): {calls} heap calls");
+    assert_eq!(calls, 0, "the frame path outside the playfield and HUD touched the heap");
+}
+
 #[test]
 fn frame_diagnostics_do_not_allocate_while_filling_or_replacing_the_slow_frames() {
     use std::time::{Duration, Instant};
