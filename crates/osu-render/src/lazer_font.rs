@@ -195,8 +195,8 @@ type TextureNaming = (UiStore, fn(char) -> String);
 struct Font {
     /// `GlyphStore.FontName`: the last path segment of the asset name, for example `Torus-Regular`.
     name: String,
-    /// The metrics, characters, kerning and pages; for a font added from files, read the first time one is asked for and shared by
-    /// every store of the same font.
+    /// The metrics, characters, kerning and pages; for a font added from files, read when first asked for or warmed
+    /// (`FontStore::warm`), and shared by every store of the same font.
     source: Arc<FontSource>,
     /// See `FontStore::name_last_font_textures`.
     texture_name: Option<TextureNaming>,
@@ -208,6 +208,19 @@ impl Font {
     // lazer: LegacySpriteText.cs LegacyGlyphStore.Get uses 1 / texture.ScaleAdjust for this character.
     fn glyph_scale(&self, character: char, default: f32) -> f32 {
         self.scales.iter().find(|(c, _)| *c == character).map_or(default, |(_, adjust)| 1.0 / adjust)
+    }
+
+    /// Whether warming this font decodes every page (the FontAwesome icon fonts).
+    fn warm_all_pages(&self) -> bool {
+        self.name.starts_with("FontAwesome")
+    }
+
+    fn warm(&self) {
+        self.source.warm_pages(self.warm_all_pages());
+    }
+
+    fn warm_async(&self) {
+        self.source.warm_async(self.warm_all_pages());
     }
 }
 
@@ -258,6 +271,8 @@ struct FontSource {
     /// glyphs: lazer disposes a skin's texture store with the skin). They are kept here, so the font's drop releases them.
     leased: std::sync::atomic::AtomicBool,
     leases: Mutex<Vec<crate::UiImageLease>>,
+    /// A background warm of this font's pages is running (or done): `warm_async` spawns at most one per source.
+    warming: std::sync::atomic::AtomicBool,
 }
 
 impl FontSource {
@@ -278,6 +293,48 @@ impl FontSource {
         })
     }
 
+    /// Decodes the pages a first text is likely to cut glyphs from, so no frame pays a page decode (a 1024px PNG
+    /// is 2-5 ms): every page when `all_pages` (the FontAwesome icon fonts, whose glyphs sit on any of their few
+    /// pages), otherwise page 0 and every page holding a glyph below U+3000 (the Latin, Greek, Cyrillic, Hebrew,
+    /// Arabic, Devanagari, Thai and symbol ranges a menu can ask for; a CJK or Hangul syllable page is left to its
+    /// first glyph). The `.bin` parse (`get`) is warmed with it. Idempotent: pages decode once per process.
+    fn warm_pages(&self, all_pages: bool) {
+        let loaded = self.get();
+        if loaded.pages.is_empty() {
+            return;
+        }
+        let mut warm = vec![false; loaded.pages.len()];
+        warm[0] = true;
+        if all_pages {
+            warm.iter_mut().for_each(|w| *w = true);
+        } else {
+            for &(ch, raw) in &loaded.chars {
+                if (ch as u32) < 0x3000
+                    && let Some(w) = warm.get_mut(raw.page as usize)
+                {
+                    *w = true;
+                }
+            }
+        }
+        for (page, w) in loaded.pages.iter().zip(warm) {
+            if w {
+                page.image();
+            }
+        }
+    }
+
+    /// `warm_pages` on a helper thread per source, at most once per source however many stores add the font.
+    fn warm_async(self: &Arc<FontSource>, all_pages: bool) {
+        if self.warming.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let source = Arc::clone(self);
+        if std::thread::Builder::new().name("font-warm".into()).spawn(move || source.warm_pages(all_pages)).is_err() {
+            // no thread could be made: warming stays marked (the pages decode on first use as before)
+            self.warming.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// The font added from files, shared with every other store that added the same files.
     fn of_files(dir: &std::path::Path, prefix: &str) -> Arc<FontSource> {
         type Key = (std::path::PathBuf, String);
@@ -291,7 +348,7 @@ impl FontSource {
         type Glyphs = Arc<Mutex<HashMap<char, Option<UiImage>>>>;
         static GLYPHS: OnceLock<Mutex<HashMap<Key, Glyphs>>> = OnceLock::new();
         let glyph_images = Arc::clone(GLYPHS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default());
-        let s = Arc::new(FontSource { files: Some(key.clone()), loaded: OnceLock::new(), glyph_images, leased: Default::default(), leases: Default::default() });
+        let s = Arc::new(FontSource { files: Some(key.clone()), loaded: OnceLock::new(), glyph_images, leased: Default::default(), leases: Default::default(), warming: Default::default() });
         g.insert(key, Arc::downgrade(&s));
         s
     }
@@ -462,12 +519,14 @@ impl FontStore {
         }
         let loaded = OnceLock::new();
         let _ = loaded.set(Loaded::new(parsed.line_height, parsed.base, parsed.chars, parsed.kerning, pages));
-        self.push_font(Font {
+        let font = Font {
             name: asset_name.rsplit('/').next().unwrap_or(asset_name).to_string(),
             scales: scales.into(),
-            source: Arc::new(FontSource { files: None, loaded, glyph_images: Arc::default(), leased: Default::default(), leases: Default::default() }),
+            source: Arc::new(FontSource { files: None, loaded, glyph_images: Arc::default(), leased: Default::default(), leases: Default::default(), warming: Default::default() }),
             texture_name: None,
-        });
+        };
+        font.warm_async();
+        self.push_font(font);
         Ok(())
     }
 
@@ -494,8 +553,9 @@ impl FontStore {
     /// extracted into one folder, with `Fonts.Torus.Torus-Regular` as the prefix); the font's name is the part of
     /// `prefix` after the last `.` or `/`.
     pub fn add_font_files(&mut self, dir: &std::path::Path, prefix: &str) -> Result<(), FontError> {
-        // lazily: the `.bin` is read and the pages are named when a character is first asked of this font, so a font nobody asks
-        // (Noto's, in a game with Latin titles) costs nothing, and the stores of every screen share one reading of it
+        // The `.bin` is read in full when a character is first asked (or by the warm thread below), and the stores of
+        // every screen share one reading of it; the warm decodes only the likely pages, so a font nobody asks (Noto's
+        // CJK pages, in a game with Latin titles) still costs nothing beyond them
         let bin = dir.join(format!("{prefix}.bin"));
         // a missing or empty `.bin`, or no first page beside it, is an error here, as it was when fonts were read at once
         let meta = std::fs::metadata(&bin).map_err(|e| FontError(format!("{prefix}.bin: {e}")))?;
@@ -505,12 +565,17 @@ impl FontStore {
         if ![1u16, 11, 101].iter().any(|&n| dir.join(page_file_name(prefix, 0, n)).exists()) {
             return Err(FontError(format!("{prefix}: no page 0 beside the .bin")));
         }
-        self.push_font(Font {
+        let font = Font {
             name: prefix.replace('.', "/").rsplit('/').next().unwrap_or(prefix).to_string(),
             scales: Box::default(),
             source: FontSource::of_files(dir, prefix),
             texture_name: None,
-        });
+        };
+        // Warm the likely pages on a helper thread: a first text in a later frame then cuts its glyphs from pages
+        // already decoded, instead of paying a PNG decode mid-frame. A font nobody asks for still costs only its
+        // page 0 (and any sub-U+3000 pages) of memory, kept while a store of this font lives.
+        font.warm_async();
+        self.push_font(font);
         Ok(())
     }
 
@@ -572,6 +637,47 @@ impl FontStore {
             return Some(glyph);
         }
         None
+    }
+
+    /// Decodes the pages a first text is likely to cut glyphs from, for every font of the store, on this thread
+    /// (see `FontSource::warm_pages`). Pages already decoded cost a lookup, so calling this before a screen's
+    /// first frame after its texts are built moves the decodes off that frame.
+    pub fn warm(&self) {
+        for font in self.fonts() {
+            font.warm();
+        }
+    }
+
+    /// `warm` on a helper thread per font source, at most once per source.
+    pub fn warm_async(&self) {
+        for font in self.fonts() {
+            font.warm_async();
+        }
+    }
+
+    /// Decodes the page `get(font_name, character)` would cut this character from (the first font whose name ends
+    /// with `font_name` and has the character), without registering the glyph. No page is decoded for a character
+    /// no matching font has.
+    pub fn warm_glyph_page(&self, font_name: &str, character: char) {
+        for font in self.fonts() {
+            if !font.name.ends_with(font_name) {
+                continue;
+            }
+            let loaded = font.source.get();
+            if let Some(raw) = loaded.glyph(character) {
+                if let Some(page) = loaded.pages.get(raw.page as usize) {
+                    page.image();
+                }
+                return;
+            }
+        }
+    }
+
+    /// `warm_glyph_page` for every character of `chars`.
+    pub fn warm_glyph_pages(&self, font_name: &str, chars: &str) {
+        for character in chars.chars() {
+            self.warm_glyph_page(font_name, character);
+        }
     }
 
     /// Pre-loads the glyphs for every character in `chars` from `font_name`, registering their UI images

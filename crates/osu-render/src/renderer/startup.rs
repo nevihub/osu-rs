@@ -279,12 +279,17 @@ async fn pick_adapter(instance: &wgpu::Instance, attempt: Attempt, surface: Opti
 /// - texture size 2D: atlas pages are up to 4096 and a frame buffer is as large as the window, so the adapter's own
 ///   maximum up to 8192 (what `Limits::default()` asked for before);
 /// - one read-only storage buffer in the vertex and fragment stages (the UI masks), within downlevel's four;
-/// - 4 bind groups, 8 sampled textures per stage, one sampler, small dynamic uniforms: inside the downlevel numbers.
+/// - 4 bind groups, one sampler, small dynamic uniforms: inside the downlevel numbers;
+/// - sampled textures per stage: as many as the adapter allows, at most 64, so the two bind-group systems (the
+///   shape pages in group 0 and the UI pages in group 1, counted together by the limit) can show many atlas pages
+///   per set (`Renderer::assemble` splits the budget between them; a device allowing only the downlevel 16 gets
+///   exactly the old 8-and-7 sets).
 ///
 /// Everything is then clamped to what the adapter offers.
 fn required_limits(adapter_limits: &wgpu::Limits) -> wgpu::Limits {
     let mut l = wgpu::Limits::downlevel_defaults();
     l.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d.min(8192);
+    l.max_sampled_textures_per_shader_stage = adapter_limits.max_sampled_textures_per_shader_stage.min(64);
     l.or_worse_values_from(adapter_limits)
 }
 
@@ -610,6 +615,17 @@ impl Renderer {
         if FAIL_DEVICES.with(|n| n.get() > 0) {
             FAIL_DEVICES.with(|n| n.set(n.get() - 1));
             return Err(RenderError::Device(format!("{} ({:?}): injected failure", adapter.get_info().name, adapter.get_info().backend)));
+        }
+        if std::env::var_os("OSU_RENDER_TRACE").is_some() {
+            let (l, f) = (adapter.limits(), adapter.features());
+            println!(
+                "render-init: adapter limits sampled_textures/stage {}, samplers {}, binding_array_elements {}, max_bind_groups {}; features binding_array={}",
+                l.max_sampled_textures_per_shader_stage,
+                l.max_samplers_per_shader_stage,
+                l.max_binding_array_elements_per_shader_stage,
+                l.max_bind_groups,
+                f.contains(wgpu::Features::TEXTURE_BINDING_ARRAY)
+            );
         }
         adapter
             .request_device(&wgpu::DeviceDescriptor {

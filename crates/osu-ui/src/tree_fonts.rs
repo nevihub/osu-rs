@@ -9,6 +9,9 @@ impl Tree {
     /// Adds a glyph store that single texts can lay out with (`set_text_store`); returns its number (1-based, 0 is the game's store).
     /// framework: SpriteText.CreateTextBuilder (a subclass passing its own `ITexturedGlyphLookupStore`).
     pub fn add_font_store(&mut self, fonts: FontStore) -> u8 {
+        // Warm the likely pages in the background (see `FontStore::add_font_files`): a text of this store laid out
+        // at its first frame then cuts glyphs from pages already decoded.
+        fonts.warm_async();
         self.extra_fonts.push(fonts);
         self.extra_fonts.len() as u8
     }
@@ -17,6 +20,7 @@ impl Tree {
     /// same place (dropping the store that was there), so a skin read again by the same tree does not add stores. Returns the number.
     pub fn set_font_store_slot(&mut self, slot: u32, fonts: FontStore) -> u8 {
         if let Some(&(_, id)) = self.font_store_slots.iter().find(|(s, _)| *s == slot) {
+            fonts.warm_async();
             self.extra_fonts[id as usize - 1] = fonts;
             return id;
         }

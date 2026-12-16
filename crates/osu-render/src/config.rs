@@ -84,6 +84,11 @@ pub struct FrameStats {
     pub instances: u32,
     /// `set_pipeline` calls recorded this frame.
     pub pipeline_switches: u32,
+    /// `set_bind_group(1, ..)` calls recorded this frame (the UI atlas-set runs: every time the page set bound
+    /// to group 1 changes, the first one of a pass segment included).
+    pub ui_set_switches: u32,
+    /// Times the shape batches changed the image-page set bound to group 0 this frame.
+    pub shape_set_switches: u32,
     /// Bytes copied to GPU buffers this frame (instances, new slider meshes).
     pub bytes_uploaded: u64,
     /// GPU time of the frame's render pass, from timestamp queries. It is the newest result that has arrived, so it

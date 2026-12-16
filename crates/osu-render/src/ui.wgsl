@@ -33,14 +33,10 @@ struct PassParams {
 @group(3) @binding(0) var<uniform> pass_p: PassParams;
 
 @group(1) @binding(0) var ui_sampler: sampler;
-@group(1) @binding(1) var ui0: texture_2d<f32>;
-@group(1) @binding(2) var ui1: texture_2d<f32>;
-@group(1) @binding(3) var ui2: texture_2d<f32>;
-@group(1) @binding(4) var ui3: texture_2d<f32>;
-@group(1) @binding(5) var ui4: texture_2d<f32>;
-@group(1) @binding(6) var ui5: texture_2d<f32>;
-@group(1) @binding(7) var ui6: texture_2d<f32>;
-@group(1) @binding(8) var ui7: texture_2d<f32>;
+//__UI_TEXTURE_DECLS__
+// The white pixel's slot: one past the last page of the set (the count is chosen by the renderer from the device's
+// sampled-texture limit; `ui_gpu.rs` fills the declarations and switches above and below in).
+const WHITE_SLOT: u32 = __WHITE_SLOT__u;
 
 // One masking record: the fields of the framework's global uniform block that describe the current masking info,
 // plus the scissor rectangle the masking stack ended with.
@@ -71,7 +67,8 @@ struct VIn {
     @location(6) coord: vec4<f32>,   // left, top, right, bottom of the (inflated) texture coordinates
     @location(7) tex_rect: vec4<f32>,// left, top, right, bottom of the texture in its page
     @location(8) misc: vec4<f32>,    // blend range xy, triangle/shader block
-    @location(9) ids: u32,           // bits 0..16 mask, 16..20 slot (15: white), 20..22 wrap S, 22..24 wrap T, 24..31 shader flags
+    @location(9) ids: u32,           // bits 0..16 mask, 20..22 wrap S, 22..24 wrap T, 24..31 shader flags
+    @location(10) slot: u32,         // page slot in the set (WHITE_SLOT: the white pixel)
 };
 
 struct VOut {
@@ -94,6 +91,7 @@ struct VOut {
     // The page size in texels (.xy) and vertex-computed mip LOD (.z), asked in the vertex stage so
     // the fragment stage never switches over `textureDimensions` or computes `dpdx`/`dpdy`/`log2` per pixel.
     @location(13) @interpolate(flat) page_px: vec3<f32>,
+    @location(14) @interpolate(flat) slot: u32,
 };
 
 // The masking record of the fragment being shaded (see `VOut`), set at the top of each fragment entry point.
@@ -145,8 +143,9 @@ fn vs_main(@builtin(vertex_index) vi: u32, i: VIn) -> VOut {
     o.m_scissor = mk.scissor;
     o.m_p0 = mk.p0;
     o.m_p1 = mk.p1;
-    let px = page_px((i.ids >> 16u) & 0xFu);
+    let px = page_px(i.slot);
     o.page_px = vec3<f32>(px, quad_lod(i, px));
+    o.slot = i.slot;
     return o;
 }
 
@@ -273,14 +272,7 @@ fn get_rounded_color(mi: u32, masking_pos: vec2<f32>, colour: vec4<f32>, tex_rec
 
 fn sample_ui(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
     switch slot {
-        case 0u: { return textureSampleLevel(ui0, ui_sampler, uv, lod); }
-        case 1u: { return textureSampleLevel(ui1, ui_sampler, uv, lod); }
-        case 2u: { return textureSampleLevel(ui2, ui_sampler, uv, lod); }
-        case 3u: { return textureSampleLevel(ui3, ui_sampler, uv, lod); }
-        case 4u: { return textureSampleLevel(ui4, ui_sampler, uv, lod); }
-        case 5u: { return textureSampleLevel(ui5, ui_sampler, uv, lod); }
-        case 6u: { return textureSampleLevel(ui6, ui_sampler, uv, lod); }
-        case 7u: { return textureSampleLevel(ui7, ui_sampler, uv, lod); }
+        //__UI_SAMPLE_CASES__
         default: { return vec4<f32>(1.0); } // the white pixel
     }
 }
@@ -289,14 +281,7 @@ fn sample_ui(slot: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
 // Asked in the vertex stage (see `VOut.page_px`) so the fragment stage never switches over `textureDimensions` per pixel.
 fn page_px(slot: u32) -> vec2<f32> {
     switch slot {
-        case 0u: { return vec2<f32>(textureDimensions(ui0)); }
-        case 1u: { return vec2<f32>(textureDimensions(ui1)); }
-        case 2u: { return vec2<f32>(textureDimensions(ui2)); }
-        case 3u: { return vec2<f32>(textureDimensions(ui3)); }
-        case 4u: { return vec2<f32>(textureDimensions(ui4)); }
-        case 5u: { return vec2<f32>(textureDimensions(ui5)); }
-        case 6u: { return vec2<f32>(textureDimensions(ui6)); }
-        case 7u: { return vec2<f32>(textureDimensions(ui7)); }
+        //__UI_PAGEPX_CASES__
         default: { return vec2<f32>(UI_PAGE_SIZE); }
     }
 }
@@ -304,7 +289,7 @@ fn page_px(slot: u32) -> vec2<f32> {
 // Every UI quad is a 2D affine parallelogram, so screen-space UV derivatives and mip LOD are constant
 // across the whole quad. Computing them once per vertex removes per-pixel dpdx/dpdy/length/log2.
 fn quad_lod(i: VIn, px: vec2<f32>) -> f32 {
-    if (((i.ids >> 16u) & 0xFu) == 15u) {
+    if (i.slot == WHITE_SLOT) {
         return 0.0;
     }
     let eu = (i.pa.zw - i.pa.xy) * pass_p.scale; // BR - BL -> du = coord.z - coord.x
@@ -597,7 +582,7 @@ fn argon_bar_background_colour(texture_pos: f32, path_radius: f32) -> vec4<f32> 
 
 // The texture (wrapped, at the vertex-computed mip level) times the vertex colour, through the masking.
 fn shade_plain(i: VOut, mask_idx: u32, masking_pos: vec2<f32>) -> vec4<f32> {
-    let slot = (i.ids >> 16u) & 0xFu;
+    let slot = i.slot;
     let wrap_s = (i.ids >> 20u) & 3u;
     let wrap_t = (i.ids >> 22u) & 3u;
     let wrapped = vec2<f32>(
@@ -608,7 +593,7 @@ fn shade_plain(i: VOut, mask_idx: u32, masking_pos: vec2<f32>) -> vec4<f32> {
     let outside_border = (wrap_s == 2u && (wrapped.x < i.tex_rect.x || wrapped.x > i.tex_rect.z))
         || (wrap_t == 2u && (wrapped.y < i.tex_rect.y || wrapped.y > i.tex_rect.w));
     if (!outside_border) {
-        texel = select(sample_ui(slot, wrapped, i.page_px.z), vec4<f32>(1.0), slot == 15u);
+        texel = select(sample_ui(slot, wrapped, i.page_px.z), vec4<f32>(1.0), slot == WHITE_SLOT);
     }
     return get_rounded_color(mask_idx, masking_pos, i.colour, i.tex_rect, i.blend_range, texel, wrapped);
 }
@@ -622,7 +607,7 @@ fn eval_main(i: VOut) -> vec4<f32> {
     let ddy = dpdy(i.uv);
 
     let mask_idx = i.ids & 0xFFFFu;
-    let slot = (i.ids >> 16u) & 0xFu;
+    let slot = i.slot;
     let flags = (i.ids >> 24u) & 0x7Fu;
 
     // The scissor of the masking stack, as the hardware scissor of the framework (whole pixels).
@@ -843,6 +828,7 @@ struct VOutNomask {
     @location(1) uv: vec2<f32>,
     @location(2) @interpolate(flat) ids: u32,
     @location(3) @interpolate(flat) lod: f32,
+    @location(4) @interpolate(flat) slot: u32,
 };
 
 @vertex
@@ -864,8 +850,9 @@ fn vs_nomask(@builtin(vertex_index) vi: u32, i: VIn) -> VOutNomask {
     o.colour = vec4<f32>(col.rgb * (65535.0 / 32640.0), col.a);
     o.uv = uv;
     o.ids = i.ids;
-    let slot = (i.ids >> 16u) & 0xFu;
+    let slot = i.slot;
     o.lod = quad_lod(i, page_px(slot));
+    o.slot = slot;
     return o;
 }
 
@@ -875,8 +862,8 @@ fn eval_nomask(i: VOutNomask) -> vec4<f32> {
     if (px.x < 0.0 || px.y < 0.0 || px.x >= pass_p.size.x || px.y >= pass_p.size.y) {
         discard;
     }
-    let slot = (i.ids >> 16u) & 0xFu;
-    if (slot == 15u) {
+    let slot = i.slot;
+    if (slot == WHITE_SLOT) {
         return i.colour;
     }
     return i.colour * sample_ui(slot, i.uv, i.lod);
@@ -931,10 +918,11 @@ fn vs_sprite_run(@builtin(vertex_index) vi: u32, i: SpriteIn) -> VOutNomask {
     o.clip = vec4<f32>(tp.x / pass_p.size.x * 2.0 - 1.0, 1.0 - tp.y / pass_p.size.y * 2.0, 0.0, 1.0);
     o.colour = vec4<f32>(h.scissor.rgb, h.scissor.a * i.fade);
     o.uv = uv;
-    let slot = u32(h.p0.x + 0.5) & 0xFu;
+    let slot = u32(h.p0.x + 0.5);
     let is_add = select(0u, 0x80000000u, h.p0.y > 0.5);
-    o.ids = (slot << 16u) | is_add;
-    if (slot == 15u) {
+    o.ids = is_add;
+    o.slot = slot;
+    if (slot == WHITE_SLOT) {
         o.lod = 0.0;
     } else {
         let eu = (m0 * sc.y + m1 * sc.x) * sz.x * pass_p.scale;

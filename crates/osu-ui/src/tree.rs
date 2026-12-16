@@ -1009,6 +1009,17 @@ impl Tree {
     /// The glyph store `SpriteText` lays out with (`SpriteText.store`, the `FontStore` of the game). Text is laid out once there
     /// is one; changing it lays every text out again.
     pub fn set_fonts(&mut self, fonts: FontStore) {
+        // Warm the pages the texts already in the tree will cut glyphs from, now (screen building), so their first
+        // layout at the next flush pays no page decode mid-frame. Texts built later are covered by the background
+        // warm `add_font_files` starts; a page warmed twice is a lookup.
+        for n in &self.nodes {
+            if let Some(t) = n.text.as_deref()
+                && t.store == 0
+            {
+                fonts.warm_glyph_pages(&t.font.font_name, &t.text);
+                fonts.warm_glyph_page(&t.font.font_name, t.fallback_character);
+            }
+        }
         self.fonts = Some(fonts);
         for i in 0..self.nodes.len() {
             if self.nodes[i].text.is_some() {

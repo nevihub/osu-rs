@@ -15,9 +15,10 @@ const AA_MARGIN: f32 = 1.5;
 /// Sprite ids from this number up are pictures in image pages (`Renderer::add_image`), below it sprites of the
 /// glyph atlas (`Renderer::add_sprite`). Kept small enough for an `f32` to hold it exactly.
 pub(crate) const IMAGE_BASE: u32 = 1 << 20;
-/// Image pages one bind group shows (besides the glyph atlas): a shape picks its texture by slot, so shapes of up to
-/// this many pages are one draw call.
-pub(crate) const PAGES_PER_SET: u32 = 7;
+// The pages one bind group shows are sized by the device at renderer creation (`Renderer::assemble`): the UI set holds
+// as many atlas pages as the sampled-texture budget split between the two bind-group systems allows (at most 32 UI
+// pages and 31 shape pages; 8 and 7 on a device whose limit is the downlevel 16). A shape or quad picks its texture by slot, so
+// shapes of up to this many pages are one draw call and one bind-group run.
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -59,9 +60,11 @@ pub(crate) struct UiInst {
     pub tex_rect: [f32; 4],
     /// Blend range x, y; the triangle border's thickness and texel size (or shader block index).
     pub misc: [f32; 4],
-    /// Packed: bits 0..16 mask index, bits 16..20 page slot (15: white pixel), bits 20..22 wrap S,
-    /// bits 22..24 wrap T, bits 24..31 shader flags.
+    /// Packed: bits 0..16 mask index, bits 20..22 wrap S, bits 22..24 wrap T, bits 24..31 shader flags.
+    /// Bits 16..20 are unused (the page slot is its own attribute now, so a set can hold more than fifteen pages).
     pub ids: u32,
+    /// Page slot in the set's bind group (`FrameBuilder::ui_pages_per_set`: the white pixel; a picture has its own set).
+    pub slot: u32,
 }
 
 #[inline]
@@ -203,7 +206,7 @@ pub(crate) struct UiRect {
 #[derive(Clone, Copy)]
 pub(crate) enum Batch {
     /// Shape instances `first..first + count`, drawn with bind group `set` (the glyph atlas and image pages
-    /// `set * PAGES_PER_SET + 1 ..`).
+    /// `set * shape_pages_per_set + 1 ..`).
     Shapes { first: u32, count: u32, set: u32 },
     /// Sliders `slider_draws[first..first + count]` whose bounding boxes do not overlap: the depth pre-pass of all
     /// of them, then the colour pass of all of them. Nothing is shared between them, so this looks the same as
@@ -295,6 +298,10 @@ pub(crate) struct FrameBuilder {
     run_set: u32,
     /// Slider meshes are dropped (least recently used first) only when the arena passes this many bytes.
     pub mesh_budget: usize,
+    /// Pages one UI bind group shows; the white pixel's slot. Sized by the device (see the module note on page sets).
+    pub ui_pages_per_set: u32,
+    /// Image pages one shape bind group shows (besides the glyph atlas in slot 0).
+    pub shape_pages_per_set: u32,
     /// Atlas sprite index of every registered picture the renderer has uploaded (`u32::MAX`: not yet).
     pub lazy: Vec<u32>,
     /// Glyphs of the line being laid out (reused).
@@ -304,7 +311,7 @@ pub(crate) struct FrameBuilder {
 }
 
 impl FrameBuilder {
-    pub fn new(layout: Layout, atlas: TextAtlas) -> Self {
+    pub fn new(layout: Layout, atlas: TextAtlas, ui_pages_per_set: u32, shape_pages_per_set: u32) -> Self {
         Self {
             layout,
             atlas,
@@ -343,6 +350,8 @@ impl FrameBuilder {
             run_start: 0,
             run_set: 0,
             mesh_budget: 64 << 20,
+            ui_pages_per_set: ui_pages_per_set.max(1),
+            shape_pages_per_set: shape_pages_per_set.max(1),
             lazy: Vec::with_capacity(256),
             line_glyphs: Vec::with_capacity(64),
             stable_glyphs: Vec::with_capacity(64),
@@ -711,6 +720,7 @@ impl FrameBuilder {
             h.f(u.misc[3]);
             mask_hash(&mut h, u.ids & 0xFFFF);
             h.word(u.ids >> 16);
+            h.word(u.slot);
         }
         h.0
     }
@@ -767,13 +777,13 @@ impl FrameBuilder {
             && matches!(r.geom.blend, crate::scene::Blend::Alpha | crate::scene::Blend::Additive)
         {
             let resolved = match r.geom.texture {
-                UiTexture::White => Some(([0.0f32, 0.0, 1.0, 1.0], 0u32, 15u32)),
+                UiTexture::White => Some(([0.0f32, 0.0, 1.0, 1.0], 0u32, self.ui_pages_per_set)),
                 UiTexture::Image(img) => self.ui_rects.get(img.0 as usize).and_then(|o| *o).map(|rect| {
                     let k = rect.page_px.map(|v| crate::ui_atlas::UI_PAGE as f32 / v as f32);
                     (
                         [rect.rect[0] * k[0], rect.rect[1] * k[1], rect.rect[2] * k[0], rect.rect[3] * k[1]],
-                        rect.page / crate::ui_atlas::PAGES_PER_SET,
-                        rect.page % crate::ui_atlas::PAGES_PER_SET,
+                        rect.page / self.ui_pages_per_set,
+                        rect.page % self.ui_pages_per_set,
                     )
                 }),
                 UiTexture::Picture(_) => None,
@@ -803,7 +813,7 @@ impl FrameBuilder {
                         rect: coord,
                         scissor: gc[0],
                         // Store slot and additive flag as plain normal floats (no bitcast/subnormal float risk).
-                        p0: [(slot & 0xF) as f32, if is_add { 1.0 } else { 0.0 }, 0.0, 0.0],
+                        p0: [slot as f32, if is_add { 1.0 } else { 0.0 }, 0.0, 0.0],
                         p1: [0.0; 4],
                         p2: [0.0; 4],
                         border: [[0.0; 4]; 4],
@@ -896,7 +906,7 @@ impl FrameBuilder {
         let (rect, size, page, slot) = match (u.texture, u.fb) {
             // a frame buffer: its own texture, the whole of it, in slot 0 of a bind group of its own
             (_, Some(_)) => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 0u32),
-            (UiTexture::White, None) => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, 15u32),
+            (UiTexture::White, None) => ([0.0, 0.0, 1.0, 1.0], [1u32, 1u32], 0u32, self.ui_pages_per_set),
             // a picture of its own: the whole texture, in slot 0 of a bind group of its own
             (UiTexture::Picture(p), None) => {
                 self.pic_log.push((p.0, self.picture_versions.get(p.0 as usize).copied().unwrap_or(0)));
@@ -906,7 +916,7 @@ impl FrameBuilder {
                 let Some(Some(r)) = self.ui_rects.get(img.0 as usize) else { return };
                 // page units to the texture's own: a power-of-two scale, so exact
                 let k = r.page_px.map(|v| crate::ui_atlas::UI_PAGE as f32 / v as f32);
-                ([r.rect[0] * k[0], r.rect[1] * k[1], r.rect[2] * k[0], r.rect[3] * k[1]], r.size, r.page, r.page % crate::ui_atlas::PAGES_PER_SET)
+                ([r.rect[0] * k[0], r.rect[1] * k[1], r.rect[2] * k[0], r.rect[3] * k[1]], r.size, r.page, r.page % self.ui_pages_per_set)
             }
         };
         // A quad whose every corner alpha is 0 shades nothing under Mixture/Additive (both pipelines scale the
@@ -921,7 +931,7 @@ impl FrameBuilder {
         let set = match (u.fb, u.texture) {
             (Some(f), _) => FB_SET_BASE + f.region * 3 + u32::from(f.which),
             (None, UiTexture::Picture(p)) => PICTURE_SET_BASE + p.0,
-            (None, _) => page / crate::ui_atlas::PAGES_PER_SET,
+            (None, _) => page / self.ui_pages_per_set,
         };
         // `Texture.GetTextureRect(area)`: fractions of the texture to fractions of the page.
         let map = |a: [f32; 4]| -> [f32; 4] {
@@ -957,7 +967,7 @@ impl FrameBuilder {
         let c = &u.corners;
         // Per-vertex `quad_lod` assumes an affine (parallelogram) quad; route any non-parallelogram textured quad to `eval_main`.
         let special = u.triangle.is_some() || u.shader.is_some()
-            || (slot != 15 && ((c[0][0] + c[2][0] - c[1][0] - c[3][0]).abs() > 1e-3 || (c[0][1] + c[2][1] - c[1][1] - c[3][1]).abs() > 1e-3));
+            || (slot != self.ui_pages_per_set && ((c[0][0] + c[2][0] - c[1][0] - c[3][0]).abs() > 1e-3 || (c[0][1] + c[2][1] - c[1][1] - c[3][1]).abs() > 1e-3));
         let nomask = u.mask == 0
             && !special
             && blend_range == [0.0, 0.0]
@@ -993,7 +1003,7 @@ impl FrameBuilder {
                 _ => 0,
             }
             | if use_premul && u.blend_mode == 1 { 1u32 << 31 } else { 0 };
-        let ids = (u.mask & 0xFFFF) | ((slot & 0xF) << 16) | (((u.wrap[0] as u32) & 3) << 20) | (((u.wrap[1] as u32) & 3) << 22) | flags;
+        let ids = (u.mask & 0xFFFF) | (((u.wrap[0] as u32) & 3) << 20) | (((u.wrap[1] as u32) & 3) << 22) | flags;
         let c = &u.corners;
         self.ui.push(UiInst {
             pa: [c[0][0], c[0][1], c[1][0], c[1][1]],
@@ -1007,6 +1017,7 @@ impl FrameBuilder {
                 _ => [blend_range[0], blend_range[1], 0.0, 0.0],
             },
             ids,
+            slot,
         });
     }
 
@@ -1050,9 +1061,9 @@ impl FrameBuilder {
             let index = if s.aux[1] >= 2.0 { self.lazy.get((s.aux[1] - 2.0) as usize).copied().unwrap_or(u32::MAX) } else { s.aux[0] as u32 };
             let Some((page, uv)) = self.sprite_uv(index, s.color2) else { return };
             // Which of the bind group's textures: 0 is the glyph atlas, 1.. the pages of the set.
-            let slot = if page == 0 { 0 } else { (page - 1) % PAGES_PER_SET + 1 };
+            let slot = if page == 0 { 0 } else { (page - 1) % self.shape_pages_per_set + 1 };
             if page != 0 {
-                self.use_set((page - 1) / PAGES_PER_SET);
+                self.use_set((page - 1) / self.shape_pages_per_set);
             }
             (uv, [slot as f32, 0.0, 0.0, add], 0.0)
         } else {

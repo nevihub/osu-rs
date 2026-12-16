@@ -28,9 +28,8 @@ use std::collections::HashMap;
 pub(crate) use crate::ui_place::UI_PAGE;
 /// Level 0 plus `IRenderer.MAX_MIPMAP_LEVELS`.
 pub(crate) const MIP_LEVELS: u32 = 4;
-/// Pages one bind group shows.
-pub(crate) const PAGES_PER_SET: u32 = 8;
-
+// Pages one bind group shows are chosen by the renderer from the device's sampled-texture limit (at most 32, at
+// least the 8 a weak device settles for); see `FrameBuilder::ui_pages_per_set`.
 const PAGE_PX: usize = UI_PAGE as usize;
 /// A texel of a picture's block can be read from the mip level 3 cell next to it: 8 + the 8 of the cell, past the 12 of padding.
 const REACH: u32 = 16;

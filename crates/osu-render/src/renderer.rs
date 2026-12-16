@@ -1,5 +1,6 @@
 use crate::buffered::{BufferGpu, PARAM_STRIDE};
-use crate::builder::{Batch, EffectKind, EffectRec, FrameBuilder, ImageRect, Region, ShapeInst, SliderDraw, FB_SET_BASE, IMAGE_BASE, PAGES_PER_SET, PASS_STRIDE, PICTURE_SET_BASE};
+use crate::builder::{Batch, EffectKind, EffectRec, FrameBuilder, ImageRect, Region, ShapeInst, SliderDraw, FB_SET_BASE, IMAGE_BASE, PASS_STRIDE, PICTURE_SET_BASE};
+
 use crate::config::{BackendPreference, FrameStats, PassKind, PresentPreference, RenderConfig, RenderError};
 use crate::fill;
 use crate::gpu_mem::{texture_bytes, Kind, Tracked};
@@ -15,6 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod image_pack;
+mod targets;
+use targets::*;
 mod rounded;
 use image_pack::*;
 mod startup;
@@ -263,9 +266,11 @@ pub struct Renderer {
     /// The copy of the last drawn frame, until [`Renderer::take_capture`].
     capture: Option<Capture>,
     globals_buf: wgpu::Buffer,
-    /// Bind groups of the draw sets (the glyph atlas and up to `PAGES_PER_SET` image pages each); `None`: to be made
+    /// Bind groups of the draw sets (the glyph atlas and up to `shape_pages_per_set` image pages each); `None`: to be made
     /// before the next draw, because a page of the set came or went.
     sets: Vec<Option<wgpu::BindGroup>>,
+    /// Image pages one shape bind group shows (its share of the sampled-texture budget, at most 15; see `page_sets`).
+    shape_pages_per_set: u32,
     /// Stands in for the pages a set does not have.
     dummy_view: wgpu::TextureView,
     /// Largest page a picture may need (device limit, at most 4096).
@@ -369,45 +374,6 @@ fn note_fill(stats: &mut FrameStats, px: f32, target_px: f32, what: &str, set: u
     }
 }
 
-fn depth_texture(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::TextureView, Tracked) {
-    let view = device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("osu-render depth"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default());
-    // Depth24PlusStencil8: 4 bytes a texel on most drivers
-    (view, Tracked::new(Kind::Depth, texture_bytes(w, h, 4, 1)))
-}
-
-fn ensure_depth(slot: &mut Option<(wgpu::TextureView, Tracked, [u32; 2])>, device: &wgpu::Device, size: [u32; 2]) {
-    if slot.as_ref().is_none_or(|(_, _, s)| *s != size) {
-        let (view, mem) = depth_texture(device, size[0], size[1]);
-        *slot = Some((view, mem, size));
-    }
-}
-
-fn offscreen_target(device: &wgpu::Device, format: wgpu::TextureFormat, w: u32, h: u32) -> Target {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("osu-render offscreen"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    Target::Offscreen { texture, view, _mem: Tracked::new(Kind::Target, texture_bytes(w, h, 4, 1)) }
-}
-
 impl Renderer {
     #[allow(clippy::too_many_arguments)]
     fn assemble(
@@ -423,6 +389,22 @@ impl Renderer {
         device_lost: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Self {
         let mut trace = Trace::new();
+        let (ui_pages_per_set, shape_pages_per_set) = page_sets(device.limits().max_sampled_textures_per_shader_stage);
+        if std::env::var_os("OSU_RENDER_TRACE").is_some() {
+            let l = device.limits();
+            println!(
+                "render-init: adapter {} ({:?}) sampled_textures/stage {}, samplers/stage {}, binding_array_elements {}, features binding_array={} dual_source_blending={}; pages per set ui {}, shapes {}",
+                info.name,
+                info.backend,
+                l.max_sampled_textures_per_shader_stage,
+                l.max_samplers_per_shader_stage,
+                l.max_binding_array_elements_per_shader_stage,
+                device.features().contains(wgpu::Features::TEXTURE_BINDING_ARRAY),
+                device.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING),
+                ui_pages_per_set,
+                shape_pages_per_set
+            );
+        }
         let device_lost = device_lost.unwrap_or_else(|| watch_device_lost(&device));
         let atlas = TextAtlas::new(&device, None);
         atlas.init_solid(&queue);
@@ -470,7 +452,7 @@ impl Renderer {
                 },
             ]
             .into_iter()
-            .chain((0..PAGES_PER_SET).map(|k| wgpu::BindGroupLayoutEntry {
+            .chain((0..shape_pages_per_set).map(|k| wgpu::BindGroupLayoutEntry {
                 binding: 3 + k,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
@@ -502,7 +484,7 @@ impl Renderer {
         trace.lap("  layouts");
         let shapes_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("shapes"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shapes.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shapes_shader_source(shape_pages_per_set).into()),
         });
         let slider_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("slider"),
@@ -652,7 +634,7 @@ impl Renderer {
             std::thread::Builder::new()
                 .name("ui-pipelines".into())
                 .spawn(move || {
-                    let ui = UiGpu::new(&d, f, &b);
+                    let ui = UiGpu::new(&d, f, &b, ui_pages_per_set);
                     let pipes = ui.pipes.clone();
                     if tx.send(ui).is_ok() {
                         pipes.warm();
@@ -668,7 +650,7 @@ impl Renderer {
             slider_inst_buf: GrowBuf::new(&device, "slider instances", wgpu::BufferUsages::VERTEX),
             mesh_vb: GrowBuf::new(&device, "slider mesh vertices", wgpu::BufferUsages::VERTEX),
             mesh_ib: GrowBuf::new(&device, "slider mesh indices", wgpu::BufferUsages::INDEX),
-            builder: FrameBuilder::new(layout, atlas),
+            builder: FrameBuilder::new(layout, atlas, ui_pages_per_set, shape_pages_per_set),
             ui_gpu: None,
             ui_pending,
             fbs: None,
@@ -705,6 +687,7 @@ impl Renderer {
             capture: None,
             globals_buf,
             sets: Vec::new(),
+            shape_pages_per_set,
             dummy_view,
             max_page: 0,
             bgl,
@@ -900,7 +883,7 @@ impl Renderer {
     fn ensure_ui(&mut self) {
         self.ui_gpu.get_or_insert_with(|| {
             self.ui_pending.take().and_then(|rx| rx.recv().ok())
-                .unwrap_or_else(|| UiGpu::new(&self.device, self.format, &self.bgl))
+                .unwrap_or_else(|| UiGpu::new(&self.device, self.format, &self.bgl, self.builder.ui_pages_per_set))
         });
     }
 
@@ -1300,18 +1283,18 @@ impl Renderer {
 
     /// Page `page` came or went: the bind group of its set must be made again.
     fn invalidate_set(&mut self, page: usize) {
-        if let Some(g) = self.sets.get_mut(page / PAGES_PER_SET as usize) {
+        if let Some(g) = self.sets.get_mut(page / self.shape_pages_per_set as usize) {
             *g = None;
         }
     }
 
-    /// Makes the bind groups that are missing: set `k` shows the glyph atlas and pages `7k..7k + 7`.
+    /// Makes the bind groups that are missing: set `k` shows the glyph atlas and the set's image pages.
     fn ensure_sets(&mut self) {
         if std::mem::take(&mut self.builder.atlas.replaced) {
             // the glyph atlas grew: the sets show its new texture
             self.sets.iter_mut().for_each(|s| *s = None);
         }
-        let want = self.image_pages.len().div_ceil(PAGES_PER_SET as usize).max(1);
+        let want = self.image_pages.len().div_ceil(self.shape_pages_per_set as usize).max(1);
         if self.sets.len() < want {
             self.sets.resize_with(want, || None);
         }
@@ -1324,13 +1307,19 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.builder.atlas.view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
             ];
-            for j in 0..PAGES_PER_SET as usize {
-                let view = self.image_pages.get(k * PAGES_PER_SET as usize + j).and_then(Option::as_ref).map_or(&self.dummy_view, |p| &p.view);
+            for j in 0..self.shape_pages_per_set as usize {
+                let view = self.image_pages.get(k * self.shape_pages_per_set as usize + j).and_then(Option::as_ref).map_or(&self.dummy_view, |p| &p.view);
                 entries.push(wgpu::BindGroupEntry { binding: 3 + j as u32, resource: wgpu::BindingResource::TextureView(view) });
             }
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("osu-render bind group"), layout: &self.bgl, entries: &entries });
             self.sets[k] = Some(group);
         }
+    }
+
+    /// Pages one bind-group set shows: the UI atlas sets and the shape image-page sets (sized by the device's
+    /// sampled-texture limit; see `page_sets`).
+    pub fn pages_per_set(&self) -> (u32, u32) {
+        (self.builder.ui_pages_per_set, self.shape_pages_per_set)
     }
 
     pub fn playfield_to_screen(&self, p: [f32; 2]) -> [f32; 2] {
@@ -1976,6 +1965,7 @@ impl Renderer {
                         if set != cur_set {
                             pass.set_bind_group(0, self.sets[set as usize].as_ref().expect("set made"), &[]);
                             cur_set = set;
+                            stats.shape_set_switches += 1;
                         }
                         if bound != 1 {
                             stats.pipeline_switches += 1;
@@ -2029,9 +2019,11 @@ impl Renderer {
                             pass.set_bind_group(3, ui.pass(), &[slot * PASS_STRIDE as u32]);
                             pass.set_bind_group(1, group, &[]);
                             ui_set = set;
+                            stats.ui_set_switches += 1;
                         } else if ui_set != set {
                             pass.set_bind_group(1, group, &[]);
                             ui_set = set;
+                            stats.ui_set_switches += 1;
                         }
                         pass.draw(0..6, first..first + count);
                         stats.draw_calls += 1;
@@ -2060,7 +2052,7 @@ impl Renderer {
                             }
                             bound = 15;
                         }
-                        if ui_set != set { pass.set_bind_group(1, ui.set(set), &[]); ui_set = set; }
+                        if ui_set != set { pass.set_bind_group(1, ui.set(set), &[]); ui_set = set; stats.ui_set_switches += 1; }
                         pass.draw(0..6, first..first + count);
                         stats.draw_calls += 1;
                         stats.instances += count;

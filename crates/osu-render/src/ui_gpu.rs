@@ -4,7 +4,26 @@
 
 use crate::builder::{PassParams, SpriteRunInst, UiInst, UiRect};
 use crate::renderer::GrowBuf;
-use crate::ui_atlas::{UiAtlas, MIP_LEVELS, PAGES_PER_SET};
+use crate::ui_atlas::{UiAtlas, MIP_LEVELS};
+
+/// `ui.wgsl` with `pages` page textures declared and switched over: the count is the UI share of the device's
+/// sampled-texture budget (at most 32), so a strong GPU binds many atlas pages in one set and rebinding group 1 mid-frame shrinks
+/// with it; a weak one passes 8 and the shader is the one from before. The white pixel's slot is `pages` itself.
+fn ui_shader_source(pages: u32) -> String {
+    let mut decls = String::new();
+    let mut sample = String::new();
+    let mut page_px = String::new();
+    for k in 0..pages {
+        decls.push_str(&format!("@group(1) @binding({}) var ui{k}: texture_2d<f32>;\n", k + 1));
+        sample.push_str(&format!("        case {k}u: {{ return textureSampleLevel(ui{k}, ui_sampler, uv, lod); }}\n"));
+        page_px.push_str(&format!("        case {k}u: {{ return vec2<f32>(textureDimensions(ui{k})); }}\n"));
+    }
+    include_str!("ui.wgsl")
+        .replace("//__UI_TEXTURE_DECLS__", &decls)
+        .replace("//__UI_SAMPLE_CASES__", &sample)
+        .replace("//__UI_PAGEPX_CASES__", &page_px)
+        .replace("__WHITE_SLOT__", &pages.to_string())
+}
 
 /// The UI pipelines, made one by one on first use. Making a pipeline compiles its shaders and the driver's machine code in
 /// `create_render_pipeline`; on the T480s (DX12) the twelve in a row took ~1.8 s, nearly all in the special shader's first
@@ -46,7 +65,7 @@ impl UiPipes {
 
     fn make(&self, flat: bool, mode: usize) -> wgpu::RenderPipeline {
         let device = &self.device;
-        let ui_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm16x4, 3 => Unorm16x4, 4 => Unorm16x4, 5 => Unorm16x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32];
+        let ui_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Unorm16x4, 3 => Unorm16x4, 4 => Unorm16x4, 5 => Unorm16x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4, 9 => Uint32, 10 => Uint32];
         let sprite_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32, 3 => Uint32];
         let buffers = if mode == 12 {
             [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<SpriteRunInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &sprite_attrs })]
@@ -109,6 +128,8 @@ impl UiPipes {
 
 pub(crate) struct UiGpu {
     pub atlas: UiAtlas,
+    /// Pages one bind group shows (the UI share of the sampled-texture budget, at most 32).
+    pages_per_set: u32,
     pages_bgl: wgpu::BindGroupLayout,
     masks_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -132,7 +153,8 @@ pub(crate) struct UiGpu {
 
 impl UiGpu {
     /// `group0` is the renderer's own bind group layout (its binding 0, the globals, is the only one the shader reads).
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, group0: &wgpu::BindGroupLayout) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, group0: &wgpu::BindGroupLayout, pages_per_set: u32) -> Self {
+        let pages_per_set = pages_per_set.max(1);
         // Visible in the vertex stage too: it asks each page's size (`textureDimensions`) once per vertex and
         // passes it flat to the fragment stage, instead of the fragment switching over it per pixel.
         let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -151,7 +173,7 @@ impl UiGpu {
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         }];
-        entries.extend((0..PAGES_PER_SET).map(|k| tex_entry(1 + k)));
+        entries.extend((0..pages_per_set).map(|k| tex_entry(1 + k)));
         let pages_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("osu-render ui pages"), entries: &entries });
         let masks_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("osu-render ui masks"),
@@ -178,7 +200,7 @@ impl UiGpu {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ui"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("ui.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(ui_shader_source(pages_per_set).into()),
         });
         let pipes = std::sync::Arc::new(UiPipes { device: device.clone(), layout, module, format, slots: Default::default() });
         // framework: the texture sampler (linear, linear mipmaps, clamp), mip levels 0..MAX_MIPMAP_LEVELS.
@@ -205,6 +227,7 @@ impl UiGpu {
             .create_view(&wgpu::TextureViewDescriptor::default());
         UiGpu {
             atlas: UiAtlas::default(),
+            pages_per_set,
             pages_bgl,
             masks_bgl,
             sampler,
@@ -259,14 +282,14 @@ impl UiGpu {
     }
 
     fn invalidate_set(&mut self, page: usize) {
-        if let Some(g) = self.sets.get_mut(page / PAGES_PER_SET as usize) {
+        if let Some(g) = self.sets.get_mut(page / self.pages_per_set as usize) {
             *g = None;
         }
     }
 
     /// The bind groups the frame needs, made when missing: one per set of pages, and the masks.
     pub fn ensure_bind_groups(&mut self, device: &wgpu::Device, sets_needed: usize) {
-        let want = self.atlas.page_count().div_ceil(PAGES_PER_SET as usize).max(sets_needed).max(1);
+        let want = self.atlas.page_count().div_ceil(self.pages_per_set as usize).max(sets_needed).max(1);
         if self.sets.len() < want {
             self.sets.resize_with(want, || None);
         }
@@ -274,8 +297,8 @@ impl UiGpu {
             if self.sets[k].is_some() {
                 continue;
             }
-            let views: Vec<&wgpu::TextureView> = (0..PAGES_PER_SET as usize)
-                .map(|j| self.atlas.pages.get(k * PAGES_PER_SET as usize + j).and_then(Option::as_ref).map_or(&self.dummy_view, |p| &p.view))
+            let views: Vec<&wgpu::TextureView> = (0..self.pages_per_set as usize)
+                .map(|j| self.atlas.pages.get(k * self.pages_per_set as usize + j).and_then(Option::as_ref).map_or(&self.dummy_view, |p| &p.view))
                 .collect();
             let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&self.sampler) }];
             entries.extend(views.iter().enumerate().map(|(j, v)| wgpu::BindGroupEntry { binding: 1 + j as u32, resource: wgpu::BindingResource::TextureView(v) }));
@@ -303,7 +326,7 @@ impl UiGpu {
     /// A bind group that shows `view` as the page of slot 0 (a frame buffer drawn as a quad).
     pub fn view_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
         let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Sampler(&self.sampler) }];
-        entries.extend((0..PAGES_PER_SET).map(|j| wgpu::BindGroupEntry {
+        entries.extend((0..self.pages_per_set).map(|j| wgpu::BindGroupEntry {
             binding: 1 + j,
             resource: wgpu::BindingResource::TextureView(if j == 0 { view } else { &self.dummy_view }),
         }));
@@ -330,5 +353,22 @@ impl UiGpu {
 
     pub fn masks(&self) -> &wgpu::BindGroup {
         self.mask_bg.as_ref().expect("ui masks made")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ui_shader_source;
+
+    /// The generated shader declares exactly the set's pages, switches over them, and leaves no placeholder.
+    #[test]
+    fn the_ui_shader_is_generated_for_the_sets_page_count() {
+        for pages in [8u32, 16, 32] {
+            let src = ui_shader_source(pages);
+            assert!(!src.contains("__UI_") && !src.contains("__WHITE_SLOT__"), "placeholder left for {pages}");
+            assert!(src.contains(&format!("@binding({pages}) var ui{}: texture_2d<f32>;", pages - 1)), "last page declared for {pages}");
+            assert!(src.contains(&format!("const WHITE_SLOT: u32 = {pages}u;")), "white slot for {pages}");
+            assert!(src.contains(&format!("case {}u: {{ return textureSampleLevel(ui{}, ui_sampler, uv, lod); }}", pages - 1, pages - 1)), "sample case for {pages}");
+        }
     }
 }

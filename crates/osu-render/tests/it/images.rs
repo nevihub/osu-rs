@@ -153,22 +153,27 @@ fn second_page_and_draw_order() {
 #[test]
 fn pages_beyond_one_bind_group_keep_draw_order() {
     let mut r = renderer_bg(96, 32, [0.0, 0.0, 0.0, 1.0]);
-    // Each 4094 x 4094 picture fills a 4096 page, so every picture has a page of its own: eight pages, two sets (7 + 1).
-    let colours: Vec<[u8; 4]> = (0..8).map(|i| [(i * 30) as u8, 255 - (i * 30) as u8, 40, 255]).collect();
-    let ids: Vec<_> = colours.iter().map(|c| r.add_image(&solid(4094, 4094, *c), 4094, 4094).unwrap()).collect();
-    assert_eq!(r.image_memory().pages, 8);
+    // One page more than a shape set holds (the set size is the device's sampled-texture limit less one). A
+    // 1025x1025 picture cannot share the 2048 page its size rounds up to, so every picture has a page of its own.
+    let per_set = r.pages_per_set().1 as usize;
+    let total = per_set + 1;
+    let colours: Vec<[u8; 4]> = (0..total).map(|i| [((i * 30) % 256) as u8, 255 - ((i * 30) % 256) as u8, 40, 255]).collect();
+    let ids: Vec<_> = colours.iter().map(|c| r.add_image(&solid(1025, 1025, *c), 1025, 1025).unwrap()).collect();
+    assert_eq!(r.image_memory().pages, total as u32, "one page per picture (set holds {per_set})");
     let mut s = Scene::new();
     s.set_window_space(true);
-    // Pages 0, 7, 1, 7 side by side: sets 0, 1, 0, 1.
-    for (k, &i) in [0usize, 7, 1, 7].iter().enumerate() {
+    // Pages 0, last, 1, last side by side: sets 0, 1, 0, 1.
+    let last = total - 1;
+    for (k, &i) in [0usize, last, 1, last].iter().enumerate() {
         s.image(ids[i], [12.0 + k as f32 * 24.0, 16.0], [16.0, 16.0], 0.0, [1.0; 4], Blend::Alpha);
     }
     let stats = r.render(&s).unwrap();
     let img = r.read_pixels().unwrap();
-    for (k, &i) in [0usize, 7, 1, 7].iter().enumerate() {
+    for (k, &i) in [0usize, last, 1, last].iter().enumerate() {
         assert!(near(px(&img, 12 + k as u32 * 24, 16), colours[i], 2), "picture {k} should show page {i}");
     }
-    assert_eq!(stats.draw_calls, 4);
+    assert_eq!(stats.draw_calls, 4, "four set runs, in order (set holds {per_set} pages)");
+    assert_eq!(stats.shape_set_switches, 3);
 }
 
 /// A page's texture is only as big (powers of two) as its pictures need, and a picture wider than

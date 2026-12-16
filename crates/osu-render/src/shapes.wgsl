@@ -15,25 +15,14 @@ struct Globals {
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
 @group(0) @binding(2) var atlas_sampler: sampler;
-// Image pages 1..7 of the bind group (the renderer binds a 1x1 picture for pages that do not exist).
-@group(0) @binding(3) var page1: texture_2d<f32>;
-@group(0) @binding(4) var page2: texture_2d<f32>;
-@group(0) @binding(5) var page3: texture_2d<f32>;
-@group(0) @binding(6) var page4: texture_2d<f32>;
-@group(0) @binding(7) var page5: texture_2d<f32>;
-@group(0) @binding(8) var page6: texture_2d<f32>;
-@group(0) @binding(9) var page7: texture_2d<f32>;
+// Image pages 1..N of the bind group (the renderer binds a 1x1 picture for pages that do not exist; N is chosen by
+// the renderer from the device's sampled-texture limit, `renderer.rs` fills the declarations and cases in).
+//__SHAPE_TEXTURE_DECLS__
 
 // Explicit-LOD sampling needs no derivatives, so it is valid in the non-uniform branches that choose the texture.
 fn sample_slot(slot: u32, uv: vec2<f32>) -> vec4<f32> {
     switch slot {
-        case 1u: { return textureSampleLevel(page1, atlas_sampler, uv, 0.0); }
-        case 2u: { return textureSampleLevel(page2, atlas_sampler, uv, 0.0); }
-        case 3u: { return textureSampleLevel(page3, atlas_sampler, uv, 0.0); }
-        case 4u: { return textureSampleLevel(page4, atlas_sampler, uv, 0.0); }
-        case 5u: { return textureSampleLevel(page5, atlas_sampler, uv, 0.0); }
-        case 6u: { return textureSampleLevel(page6, atlas_sampler, uv, 0.0); }
-        case 7u: { return textureSampleLevel(page7, atlas_sampler, uv, 0.0); }
+        //__SHAPE_SAMPLE_CASES__
         default: { return textureSampleLevel(atlas, atlas_sampler, uv, 0.0); }
     }
 }
@@ -143,7 +132,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         return finish(vec4<f32>(i.color.rgb, i.color.a * cov), additive);
     }
     if (kind == 5u) {
-        // aux.x chooses the texture: 0 the glyph atlas, 1..7 an image page.
+        // aux.x chooses the texture: 0 the glyph atlas, 1.. an image page.
         let tex = sample_slot(u32(i.aux.x + 0.5), i.uv);
         return finish(vec4<f32>(i.color.rgb * tex.rgb, i.color.a * tex.a), additive);
     }

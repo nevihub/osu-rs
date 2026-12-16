@@ -252,8 +252,8 @@ pub struct PlayDiag {
     fill: [[u64; 2]; 4],
     surface_px: u64,
     /// Summed over the frames: draw calls, pipeline switches, instances, bytes uploaded, UI quads' share left out.
-    pub counts: [u64; 4],
-    pub counts_max: [u64; 4],
+    pub counts: [u64; 6],
+    pub counts_max: [u64; 6],
     /// The frame being drawn: field update, HUD update, compose, render, then the five render phases and the draw calls (us).
     cur: [u32; 10],
     /// Frames whose work passed [`SLOW_US`], newest last (at most [`SLOW_KEEP`]; the first ones are kept).
@@ -387,7 +387,7 @@ impl PlayDiag {
     /// One frame's `render_to` split (`FrameStats::phases`) and counts.
     pub fn render_phases(&mut self, s: &osu_render::FrameStats) {
         let p = &s.phases;
-        let c = [u64::from(s.draw_calls), u64::from(s.pipeline_switches), u64::from(s.instances), s.bytes_uploaded];
+        let c = [u64::from(s.draw_calls), u64::from(s.pipeline_switches), u64::from(s.instances), s.bytes_uploaded, u64::from(s.ui_set_switches), u64::from(s.shape_set_switches)];
         for ((t, m), v) in self.counts.iter_mut().zip(self.counts_max.iter_mut()).zip(c) {
             *t += v;
             *m = (*m).max(v);
@@ -508,7 +508,7 @@ impl PlayDiag {
                 );
             }
             let n = self.phases[0].count().max(1) as f64;
-            let counts: Map<String, Value> = ["draw_calls", "pipeline_switches", "instances", "bytes_uploaded"]
+            let counts: Map<String, Value> = ["draw_calls", "pipeline_switches", "instances", "bytes_uploaded", "ui_set_switches", "shape_set_switches"]
                 .iter()
                 .enumerate()
                 .map(|(i, k)| ((*k).to_string(), json!({ "avg": r3(self.counts[i] as f64 / n), "max": self.counts_max[i] })))
