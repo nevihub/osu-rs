@@ -419,9 +419,8 @@ impl DrawableSlider {
                 NestedKind::Repeat => (repeat_container, 0.0),
                 NestedKind::Tail => (tail_container, 0.0),
             };
-            let samples = slider.nested_samples(i);
             let length = prep.nested_lengths[i];
-            let nd = Nested::add(tree, container, i, n, slider, samples, length, obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, skin.snaking_in, assets, triangles, legacy.as_deref(), skin.vis, head_fade, d, pool);
+            let nd = Nested::add(tree, container, i, n, &prep.slider, length, obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, skin.snaking_in, assets, triangles, legacy.as_deref(), skin.vis, head_fade, d, pool);
             // `Position = HitObject.Position - DrawableSlider.HitObject.Position` (ticks)
             if n.kind == NestedKind::Tick {
                 tree.set_position(nd.root, v2(n.position.x - obj.position.x, n.position.y - obj.position.y));

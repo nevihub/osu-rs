@@ -17,6 +17,7 @@
 //! [`TrackAudio::set_sample_volume`] from the effects volume. Upgrade: nothing, it is lazer's own rule.
 
 use osu_ui::Easing;
+use std::collections::VecDeque;
 
 /// lazer: `AudioFilter.MAX_LOWPASS_CUTOFF`
 pub const MAX_LOWPASS_CUTOFF: i32 = 22049;
@@ -27,7 +28,8 @@ pub const MIN_HIGHPASS_CUTOFF: i32 = 1;
 #[derive(Clone, Debug)]
 pub struct Channel {
     value: f64,
-    segs: Vec<Seg>,
+    /// A queue: finished transforms leave from the front (`update` runs several frames a second).
+    segs: VecDeque<Seg>,
     /// the value is an `int` (`Interpolation.ValueAt(int)` rounds, the start is the rounded current value)
     integer: bool,
 }
@@ -43,7 +45,7 @@ struct Seg {
 
 impl Channel {
     pub fn new(value: f64, integer: bool) -> Channel {
-        Channel { value, segs: Vec::new(), integer }
+        Channel { value, segs: VecDeque::new(), integer }
     }
 
     pub fn value(&self) -> f64 {
@@ -59,13 +61,13 @@ impl Channel {
     /// `TransformTo(property, to, duration, easing)` starting at `now`: the pending transforms of the property are replaced.
     pub fn go(&mut self, now: f64, to: f64, duration: f64, easing: Easing) {
         self.segs.clear();
-        self.segs.push(Seg { start: now, end: now + duration, from: None, to, easing });
+        self.segs.push_back(Seg { start: now, end: now + duration, from: None, to, easing });
     }
 
     /// `.Then().TransformTo(...)`: starts when the last transform of the property ends.
     pub fn then(&mut self, now: f64, to: f64, duration: f64, easing: Easing) {
-        let start = self.segs.last().map_or(now, |s| s.end);
-        self.segs.push(Seg { start, end: start + duration, from: None, to, easing });
+        let start = self.segs.back().map_or(now, |s| s.end);
+        self.segs.push_back(Seg { start, end: start + duration, from: None, to, easing });
     }
 
     pub fn is_idle(&self) -> bool {
@@ -74,14 +76,14 @@ impl Channel {
 
     /// `Transform.Apply` of every transform that has started, in start order.
     pub fn update(&mut self, now: f64) {
-        while let Some(&seg) = self.segs.first() {
+        while let Some(&seg) = self.segs.front() {
             if now < seg.start {
                 break;
             }
             let from = seg.from.unwrap_or(self.value);
             if now >= seg.end {
                 self.value = seg.to;
-                self.segs.remove(0);
+                self.segs.pop_front();
                 continue;
             }
             self.segs[0].from = Some(from);
@@ -211,6 +213,9 @@ pub struct MusicDuck {
     scheduled: Vec<DuckId>,
     /// `Scheduler.AddDelayed(duckOperation.Dispose, delay)`
     delayed: Vec<(f64, DuckId)>,
+    /// Scratch for the delayed ducks that came due in an `update`, kept between calls so `update`
+    /// allocates nothing (it runs every frame).
+    due: Vec<DuckId>,
     /// a duck that was refused (`sampleVolume == 0`) hands out ids that do nothing
     refused: Vec<DuckId>,
 }
@@ -225,6 +230,7 @@ impl Default for MusicDuck {
             sample_volume: 1.0,
             scheduled: Vec::new(),
             delayed: Vec::new(),
+            due: Vec::new(),
             refused: Vec::new(),
         }
     }
@@ -285,20 +291,25 @@ impl MusicDuck {
     }
 
     pub fn update(&mut self, now: f64) {
-        // the scheduler runs what was queued before this update, then what is due
-        for id in std::mem::take(&mut self.scheduled) {
+        // The scheduler runs what was queued before this update, then what is due. The taken lists go
+        // back afterwards (drained), so their capacity is reused instead of freed and reallocated;
+        // `restore` queues nothing on either list.
+        let mut scheduled = std::mem::take(&mut self.scheduled);
+        for id in scheduled.drain(..) {
             self.restore(now, id);
         }
-        let mut due = Vec::new();
-        self.delayed.retain(|&(at, id)| {
+        self.scheduled = scheduled;
+        let mut delayed = std::mem::take(&mut self.delayed);
+        delayed.retain(|&(at, id)| {
             if at <= now {
-                due.push(id);
+                self.due.push(id);
                 false
             } else {
                 true
             }
         });
-        self.scheduled.extend(due);
+        self.delayed = delayed;
+        self.scheduled.append(&mut self.due);
         self.filter.update(now);
         self.volume.update(now);
     }

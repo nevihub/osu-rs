@@ -4,9 +4,13 @@
 //! osu.Game/Skinning/SkinnableSound.cs, PoolableSkinnableSample.cs, osu.Framework/Audio/Sample/DrawableSample.cs. The chain per sample is
 //! `PoolableSkinnableSample > AudioContainer > Container > DrawableSample` (the two inner containers fill their parent).
 
-use osu_core::HitSample;
+use osu_core::{HitObject, HitObjectKind, HitSample};
 use super::skin::{ArgonSkin, SkinKind};
 use osu_ui::{Axes, Kind, NodeId, Tree};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::sync::Arc;
 
 /// Adds `PausableSkinnableSound > AudioContainer > Container > { PoolableSkinnableSample ... }` under `parent`.
 pub fn add_samples(tree: &mut Tree, parent: NodeId, samples: &[HitSample]) -> NodeId {
@@ -38,8 +42,12 @@ pub fn fill_samples(tree: &mut Tree, sound: NodeId, samples: &[HitSample]) {
 }
 
 /// [`fill_samples`] resolving each sample against `skin` (`None`: Argon's resource list).
+/// The resolved name comes from the per-sample cache (see [`cached_name`]): a cache hit clones an `Arc`
+/// and allocates nothing here; the one heap copy left is `Tree::set_name`'s own `String` for the node.
 pub fn fill_samples_for(tree: &mut Tree, sound: NodeId, samples: &[HitSample], skin: Option<&ArgonSkin>) {
     let inner = sample_holder(tree, sound);
+    let mode = mode_of(skin);
+    let mut buf = NameBuf::new();
     for s in samples {
         let p = tree.add(inner, Kind::Container);
         tree.set_type_name(p, "PoolableSkinnableSample");
@@ -51,7 +59,16 @@ pub fn fill_samples_for(tree: &mut Tree, sound: NodeId, samples: &[HitSample], s
         tree.set_relative_size_axes(c, Axes::BOTH);
         let d = tree.add(c, Kind::Container);
         tree.set_type_name(d, "DrawableSample");
-        tree.set_name(d, &sample_name_for(skin, s));
+        match mode {
+            Some(mode) => {
+                let name = cached_name(mode, s);
+                tree.set_name(d, &name);
+            }
+            None => {
+                resolve_name(&view_of(skin), s, &mut buf);
+                tree.set_name(d, buf.as_str());
+            }
+        }
     }
 }
 
@@ -72,14 +89,30 @@ pub fn samples_length(skin: &ArgonSkin, samples: &[HitSample]) -> f64 {
         .iter()
         .map(|s| match skin.sample_lengths.as_ref().and_then(|l| l.get(s)) {
             Some(&length) => length,
-            None if skin.kind == SkinKind::Argon => match sample_name_for(Some(skin), s).as_str() {
-                "Gameplay/Argon/spinnerbonus" => 13251.0 / 44100.0 * 1000.0,
-                "Gameplay/Argon/spinnerbonus-max" => 41345.0 / 44100.0 * 1000.0,
-                _ => 0.0,
-            },
+            None if skin.kind == SkinKind::Argon => argon_resource_length(skin, s),
             None => 0.0,
         })
         .fold(0.0, f64::max)
+}
+
+/// The length of Argon's two built-in spinner bonus files (`DrawableSample.Length`): compares the resolved
+/// name (the per-sample cache when the skin carries no sample list, a stack buffer otherwise) without building it.
+fn argon_resource_length(skin: &ArgonSkin, s: &HitSample) -> f64 {
+    fn by_name(name: &str) -> f64 {
+        match name {
+            "Gameplay/Argon/spinnerbonus" => 13251.0 / 44100.0 * 1000.0,
+            "Gameplay/Argon/spinnerbonus-max" => 41345.0 / 44100.0 * 1000.0,
+            _ => 0.0,
+        }
+    }
+    match mode_of(Some(skin)) {
+        Some(mode) => by_name(&cached_name(mode, s)),
+        None => {
+            let mut buf = NameBuf::new();
+            resolve_name(&view_of(Some(skin)), s, &mut buf);
+            by_name(buf.as_str())
+        }
+    }
 }
 
 /// Samples shipped in `osu.Game.Resources/Samples/Gameplay/Argon/`.
@@ -149,69 +182,257 @@ const TRIANGLES_RESOURCE_SAMPLES: &[&str] = &[
     "Gameplay/spinnerspin",
 ];
 
+/// How a sample resolves when the skin carries no sample list of its own (`skin.sample_names` is `None`, or
+/// there is no skin): a pure function of the sample, so its answer is cached per `HitSample` (see [`cached_name`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum NameMode {
+    Argon,
+    Triangles,
+    Legacy,
+}
+
+fn mode_of(skin: Option<&ArgonSkin>) -> Option<NameMode> {
+    match skin {
+        None => Some(NameMode::Argon),
+        Some(sk) if sk.sample_names.is_none() => Some(match sk.kind {
+            SkinKind::Argon => NameMode::Argon,
+            SkinKind::Triangles => NameMode::Triangles,
+            SkinKind::Legacy => NameMode::Legacy,
+        }),
+        Some(_) => None,
+    }
+}
+
+/// The resolved name of `s` in `mode`, computed once per distinct sample and then shared: the cache is filled
+/// at map load ([`warm_sample_names`]), so creating a hit object (which fills its samples' nodes) only clones
+/// the `Arc`. The cache grows with the distinct samples ever resolved on this thread (banks × names × suffixes
+/// of the maps played; a few hundred entries). A skin with its own sample list (`mode_of` is `None`) is not
+/// cached: its answer depends on the list, not on the sample alone.
+fn cached_name(mode: NameMode, s: &HitSample) -> Arc<str> {
+    thread_local! {
+        static NAME_CACHE: RefCell<HashMap<(NameMode, HitSample), Arc<str>>> = RefCell::new(HashMap::new());
+    }
+    NAME_CACHE.with(|cache| {
+        if let Some(name) = cache.borrow().get(&(mode, s.clone())) {
+            return Arc::clone(name);
+        }
+        let view = SkinView { kind: match mode { NameMode::Argon => SkinKind::Argon, NameMode::Triangles => SkinKind::Triangles, NameMode::Legacy => SkinKind::Legacy }, set: None };
+        let mut buf = NameBuf::new();
+        resolve_name(&view, s, &mut buf);
+        let name: Arc<str> = Arc::from(buf.as_str());
+        cache.borrow_mut().insert((mode, s.clone()), Arc::clone(&name));
+        name
+    })
+}
+
+/// Resolves every sample of `objects` (the names hit-object creation fills its sample nodes with, always the
+/// Argon resource resolution of [`fill_samples`]) into the cache: called at map load, so creation during play
+/// never resolves a name.
+pub fn warm_sample_names(objects: &[HitObject]) {
+    for o in objects {
+        for s in &o.samples {
+            cached_name(NameMode::Argon, s);
+        }
+        match &o.kind {
+            HitObjectKind::Circle => {}
+            HitObjectKind::Slider(sl) => {
+                for s in sl.tail_samples.iter().chain(&sl.sliding_samples) {
+                    cached_name(NameMode::Argon, s);
+                }
+                for k in 0..sl.nested.len() {
+                    for s in sl.nested_samples(k) {
+                        cached_name(NameMode::Argon, s);
+                    }
+                }
+            }
+            HitObjectKind::Spinner(sp) => {
+                for s in sp.spinning_samples.iter().chain(std::iter::once(&sp.bonus_max_sample)).chain(std::iter::once(&sp.bonus_sample)) {
+                    cached_name(NameMode::Argon, s);
+                }
+            }
+        }
+    }
+}
+
+/// A lookup name being resolved: stack storage for the usual short names, heap only for a long file name.
+struct NameBuf {
+    small: [u8; 128],
+    len: usize,
+    big: Option<Vec<u8>>,
+}
+
+impl NameBuf {
+    fn new() -> NameBuf {
+        NameBuf { small: [0; 128], len: 0, big: None }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+        if let Some(b) = &mut self.big {
+            b.clear();
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        // every write is a `&str` slice or an ASCII literal, so the bytes stay valid UTF-8
+        match &self.big {
+            Some(b) => std::str::from_utf8(b).expect("lookup name bytes are UTF-8"),
+            None => std::str::from_utf8(&self.small[..self.len]).expect("lookup name bytes are UTF-8"),
+        }
+    }
+
+    fn copy_from(&mut self, other: &NameBuf) {
+        self.clear();
+        let _ = self.write_str(other.as_str());
+    }
+}
+
+impl std::fmt::Write for NameBuf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if let Some(b) = &mut self.big {
+            b.extend_from_slice(s.as_bytes());
+            return Ok(());
+        }
+        if self.len + s.len() <= self.small.len() {
+            self.small[self.len..self.len + s.len()].copy_from_slice(s.as_bytes());
+            self.len += s.len();
+        } else {
+            let mut b = Vec::with_capacity(self.len + s.len());
+            b.extend_from_slice(&self.small[..self.len]);
+            b.extend_from_slice(s.as_bytes());
+            self.big = Some(b);
+        }
+        Ok(())
+    }
+}
+
+/// `lookup` with every `Gameplay/` segment rewritten to `Gameplay/Argon/` (lazer: ArgonSkin's sample lookup),
+/// written into `out` instead of allocating the replaced string.
+fn argon_variant(lookup: &str, out: &mut NameBuf) {
+    out.clear();
+    let mut rest = lookup;
+    while let Some(i) = rest.find("Gameplay/") {
+        let _ = out.write_str(&rest[..i]);
+        let _ = out.write_str("Gameplay/Argon/");
+        rest = &rest[i + "Gameplay/".len()..];
+    }
+    let _ = out.write_str(rest);
+}
+
+/// What [`resolve_name`] needs of a skin: its kind and, when it carries one, its sample list.
+struct SkinView<'a> {
+    kind: SkinKind,
+    set: Option<&'a HashSet<String>>,
+}
+
+fn view_of(skin: Option<&ArgonSkin>) -> SkinView<'_> {
+    match skin {
+        None => SkinView { kind: SkinKind::Argon, set: None },
+        Some(sk) => SkinView { kind: sk.kind, set: sk.sample_names.as_deref() },
+    }
+}
+
+/// Resolves `s` in `HitSampleInfo.LookupNames` order (`ISkin.GetSample`) into `out`, building each lookup
+/// name on the stack instead of allocating it per lookup.
+///
+/// lazer: osu.Game/Skinning/ArgonSkin.cs GetSample, LegacySkin.cs GetSample, TrianglesSkin.cs GetSample
+fn resolve_name(view: &SkinView<'_>, s: &HitSample, out: &mut NameBuf) {
+    fn first_lookup(s: &HitSample, out: &mut NameBuf) {
+        out.clear();
+        if let Some(first) = s.lookup_names().next() {
+            let _ = write!(out, "{first}");
+        }
+    }
+    let mut l = NameBuf::new();
+    let mut argon = NameBuf::new();
+    if let Some(set) = view.set {
+        for lookup in s.lookup_names() {
+            l.clear();
+            let _ = write!(l, "{lookup}");
+            match view.kind {
+                SkinKind::Argon => {
+                    argon_variant(l.as_str(), &mut argon);
+                    if set.contains(argon.as_str()) {
+                        out.copy_from(&argon);
+                        return;
+                    }
+                    if set.contains(l.as_str()) {
+                        out.copy_from(&l);
+                        return;
+                    }
+                }
+                SkinKind::Legacy => {
+                    if set.contains(l.as_str()) {
+                        out.copy_from(&l);
+                        return;
+                    }
+                    if let Some(tail) = l.as_str().rsplit('/').next()
+                        && set.contains(tail)
+                    {
+                        out.clear();
+                        let _ = out.write_str(tail);
+                        return;
+                    }
+                }
+                SkinKind::Triangles => {
+                    if set.contains(l.as_str()) {
+                        out.copy_from(&l);
+                        return;
+                    }
+                }
+            }
+        }
+        first_lookup(s, out);
+        return;
+    }
+
+    match view.kind {
+        SkinKind::Argon => {
+            for lookup in s.lookup_names() {
+                l.clear();
+                let _ = write!(l, "{lookup}");
+                argon_variant(l.as_str(), &mut argon);
+                if ARGON_RESOURCE_SAMPLES.contains(&argon.as_str()) {
+                    out.copy_from(&argon);
+                    return;
+                }
+                if TRIANGLES_RESOURCE_SAMPLES.contains(&l.as_str()) {
+                    out.copy_from(&l);
+                    return;
+                }
+            }
+            l.clear();
+            if let Some(first) = s.lookup_names().next() {
+                let _ = write!(l, "{first}");
+            }
+            argon_variant(l.as_str(), out);
+        }
+        SkinKind::Triangles => {
+            for lookup in s.lookup_names() {
+                l.clear();
+                let _ = write!(l, "{lookup}");
+                if TRIANGLES_RESOURCE_SAMPLES.contains(&l.as_str()) {
+                    out.copy_from(&l);
+                    return;
+                }
+            }
+            first_lookup(s, out);
+        }
+        SkinKind::Legacy => first_lookup(s, out),
+    }
+}
+
 /// Resolves `s` against `skin`'s sample list in `HitSampleInfo.LookupNames` order (`ISkin.GetSample`).
 ///
 /// lazer: osu.Game/Skinning/ArgonSkin.cs GetSample, LegacySkin.cs GetSample, TrianglesSkin.cs GetSample
 pub fn sample_name_for(skin: Option<&ArgonSkin>, s: &HitSample) -> String {
-    let kind = skin.map_or(SkinKind::Argon, |sk| sk.kind);
-    if let Some(set) = skin.and_then(|sk| sk.sample_names.as_ref()) {
-        for lookup in s.lookup_names() {
-            let l = lookup.to_string();
-            match kind {
-                SkinKind::Argon => {
-                    let argon = l.replace("Gameplay/", "Gameplay/Argon/");
-                    if set.contains(&argon) {
-                        return argon;
-                    }
-                    if set.contains(&l) {
-                        return l;
-                    }
-                }
-                SkinKind::Legacy => {
-                    if set.contains(&l) {
-                        return l;
-                    }
-                    if let Some(tail) = l.rsplit('/').next()
-                        && set.contains(tail)
-                    {
-                        return tail.to_string();
-                    }
-                }
-                SkinKind::Triangles => {
-                    if set.contains(&l) {
-                        return l;
-                    }
-                }
-            }
+    match mode_of(skin) {
+        Some(mode) => cached_name(mode, s).to_string(),
+        None => {
+            let mut buf = NameBuf::new();
+            resolve_name(&view_of(skin), s, &mut buf);
+            buf.as_str().to_string()
         }
-        return s.lookup_names().next().map(|n| n.to_string()).unwrap_or_default();
-    }
-
-    match kind {
-        SkinKind::Argon => {
-            for lookup in s.lookup_names() {
-                let l = lookup.to_string();
-                let argon = l.replace("Gameplay/", "Gameplay/Argon/");
-                if ARGON_RESOURCE_SAMPLES.contains(&argon.as_str()) {
-                    return argon;
-                }
-                if TRIANGLES_RESOURCE_SAMPLES.contains(&l.as_str()) {
-                    return l;
-                }
-            }
-            let first = s.lookup_names().next().map(|n| n.to_string()).unwrap_or_default();
-            first.replace("Gameplay/", "Gameplay/Argon/")
-        }
-        SkinKind::Triangles => {
-            for lookup in s.lookup_names() {
-                let l = lookup.to_string();
-                if TRIANGLES_RESOURCE_SAMPLES.contains(&l.as_str()) {
-                    return l;
-                }
-            }
-            s.lookup_names().next().map(|n| n.to_string()).unwrap_or_default()
-        }
-        SkinKind::Legacy => s.lookup_names().next().map(|n| n.to_string()).unwrap_or_default(),
     }
 }
 

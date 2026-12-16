@@ -269,6 +269,9 @@ impl Playfield {
                 _ => None,
             })
             .collect();
+        // the resolved sample names of every sample of the map, once here, so creating a drawable during
+        // play only clones the cached `Arc` (see `argon::samples::cached_name`)
+        crate::argon::samples::warm_sample_names(objects);
         let stage = Stage::new(tree, parent);
         let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone(),
             // a file skin without a follow point shows `SkinnableDrawable`'s default (the same piece as the Triangles skin's)

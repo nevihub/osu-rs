@@ -14,7 +14,8 @@ use crate::argon::main_circle_piece::OUTER_GRADIENT_SIZE;
 use crate::argon::pieces::{add_circle, add_circular_container, update_circulars, OBJECT_DIMENSIONS};
 use crate::argon::samples::{add_sound_chain, fill_samples, sample_holder};
 use crate::argon::ArmedState;
-use osu_core::{HitSample, NestedKind, Slider, SliderNested};
+use osu_core::{NestedKind, Slider, SliderNested};
+use std::sync::Arc;
 use osu_judge::HitResult as JResult;
 use osu_ui::node::HitObjectInfo;
 use osu_ui::snapshot::SubtreeSnapshot;
@@ -83,7 +84,9 @@ pub struct Nested {
     sound: NodeId,
     /// where the samples hang (`snapshot` and `restore` leave them out: they come with the first update)
     holder: NodeId,
-    samples: Vec<HitSample>,
+    /// the slider whose `nested_samples(index)` are this drawable's samples (shared, prepared at map load:
+    /// creation clones the `Arc`, not the samples)
+    slider: Arc<Slider>,
     samples_loaded: bool,
     /// the values this drawable's tree was left with once it died (what the pool hands the next user)
     final_state: Option<SubtreeSnapshot>,
@@ -131,8 +134,7 @@ impl Nested {
         parent: NodeId,
         index: usize,
         n: &SliderNested,
-        slider: &Slider,
-        samples: &[HitSample],
+        slider: &Arc<Slider>,
         sample_length: f64,
         combo_index: i32,
         index_in_combo: i32,
@@ -212,7 +214,7 @@ impl Nested {
             loaded: false,
             sound,
             holder,
-            samples: samples.to_vec(),
+            slider: Arc::clone(slider),
             samples_loaded: false,
             final_state: None,
         };
@@ -449,7 +451,7 @@ impl Nested {
         // reaches the object, loaded before or not (PROVEN: oracle linear.osu, the repeat at 8976 ms holds no sample until it is alive)
         if alive && !self.samples_loaded {
             self.samples_loaded = true;
-            fill_samples(tree, self.sound, &self.samples);
+            fill_samples(tree, self.sound, self.slider.nested_samples(self.index));
         }
         if self.pending_load && alive {
             self.pending_load = false;
