@@ -27,6 +27,8 @@ osu-practice = { path = "../osu-practice" }
 image = { workspace = true, features = ["jpeg"] }
 pollster = { workspace = true }
 serde_json = { workspace = true }
+serde = { workspace = true }
+md5 = { workspace = true }
 rtrb = { workspace = true }
 winit = { workspace = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

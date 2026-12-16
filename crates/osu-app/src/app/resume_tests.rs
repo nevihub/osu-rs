@@ -51,6 +51,7 @@ pub(super) fn test_app_with_map(osu_text: &[u8]) -> (App, Box<dyn std::any::Any>
         replay: None,
         before_fast_forward: None,
         replay_passes: Vec::new(),
+        checks: Default::default(),
         debug: false,
         trail: Trail::new(),
         offsets: Offsets::default(),
@@ -311,6 +312,19 @@ fn attach_skip_hud(app: &mut App, assets: &std::path::Path) -> [f32; 2] {
     assert!(hud.skip_button_hit(skip_pos), "expected {skip_pos:?} to hit SkipOverlay");
     app.lazer_hud = Some(hud);
     skip_pos
+}
+
+#[test]
+fn consistency_keeps_a_complete_attempt_when_only_the_intro_was_skipped() {
+    let (mut app, _dev) = test_app_with_map(ONE_CIRCLE_AT_10S);
+    app.paused = false;
+    app.checks.valid = true;
+    app.stats.expect_jump = false;
+    app.skip_intro();
+    assert!(app.stats.expect_jump);
+    assert!(app.checks.valid);
+    assert!(app.seek_to(10_000.0));
+    assert!(!app.checks.valid);
 }
 
 #[test]

@@ -264,6 +264,7 @@ pub(crate) struct App {
     replay_passes: Vec<osu_judge::ReplayFrame>,
     /// The debug read-out and key hints (F1).
     debug: bool,
+    checks: consistency::Consistency,
     trail: Trail,
     /// The offsets between the audio and gameplay time (see [`crate::offsets`]).
     offsets: Offsets,
@@ -732,6 +733,7 @@ impl App {
         }
         let entered = Instant::now();
         self.schedule_next_frame(entered);
+        self.checks.frame(entered, !self.paused && !self.occluded && self.screen == PlayPhase::Play);
         // The swap chain's wait (frame latency, vsync) happens here, before input and the
         // clock are read: the frame is then drawn from data as fresh as it can be and presented as soon as it is
         // composed. Occluded no image is taken (a dropped acquired frame stalls the next acquire); the update
@@ -924,13 +926,17 @@ impl App {
             // Stage the attempt only at B. A busy audio queue can delay the jump by
             // several frames, but those frames still belong to the same attempt.
             let mut section = self.section.clone();
-            if let Some(target) = section.check_settled(t, self.judge.as_ref(), self.lead_in, &self.pf.map)
-                && self.seek_to(target)
-            {
-                self.stats.loop_jumps += 1;
-                t = target;
-                self.notify(format!("attempt {}", section.attempts));
-                self.section = section;
+            let valid = self.checks.valid;
+            if let Some(target) = section.check_settled(t, self.judge.as_ref(), self.lead_in, &self.pf.map) {
+                let finished = self.judge.section_stats();
+                if self.seek_to(target) {
+                    self.record_attempt(finished, valid);
+                    self.checks.begin(&self.audio);
+                    self.stats.loop_jumps += 1;
+                    t = target;
+                    self.notify(format!("attempt {}", section.attempts));
+                    self.section = section;
+                }
             }
         }
         if self.play && self.replay.is_none() && self.input.mouse_seen {
@@ -946,6 +952,7 @@ impl App {
             && let Some(s) = self.judge.summary()
         {
             self.result_shown = true;
+            self.record_complete_map(&s);
             if lazer_results {
                 // lazer: Player.cs Player.progressToResults queues Results once the delay and score preparation finish.
                 s.print(&self.title);
@@ -1012,6 +1019,7 @@ impl App {
             return;
         }
         self.sync_replay_timeline(crate::settings::replay_timeline_marks());
+        self.refresh_checks(entered);
         let Some(host) = self.renderer.as_mut() else { return };
         let (w, h) = host.size();
         let ms = self.stats.ema_frame_ms;
@@ -1173,6 +1181,7 @@ impl App {
             self.scene.rect([0.0, 0.0], [w as f32, h as f32], [0.0, 0.0, 0.0, fade]);
         }
         // hook (options/overlay): the stats overlay and the options panel go on top
+        self.checks.paint(&mut self.scene, w, h);
         crate::hub::paint_host(&mut self.scene, host);
         {
             let r = host;
@@ -1670,6 +1679,7 @@ impl App {
         }
         self.renderer = Some(host);
         self.window = Some(window);
+        self.init_consistency();
         self.poll_prewarm();
         // lazer: Player.StartGameplay starts at MasterGameplayClockContainer.StartTime, with its normal lead-in.
         // A forced practice start skips that lead-in. Hold its clock and inputs until a visible frame is submitted.
@@ -1967,7 +1977,11 @@ impl App {
     /// the retained setting as before (hidden greyed while high precision mouse is off).
     pub(crate) fn apply_settings(&mut self, s: &crate::settings::Settings) {
         self.sync_raw_mode();
-        self.offsets.fixed_ms = self.platform_offset_ms + s.offset_ms + offsets::tempo_offset_ms(self.rate, self.pitch_kept);
+        let fixed_ms = self.platform_offset_ms + s.offset_ms + offsets::tempo_offset_ms(self.rate, self.pitch_kept);
+        if (fixed_ms - self.offsets.fixed_ms).abs() > 1e-6 {
+            self.checks.valid = false;
+        }
+        self.offsets.fixed_ms = fixed_ms;
         if !self.args.mute {
             self.settings.update_volumes(s);
             crate::track_fx::set_volumes(&self.audio, &self.settings);
@@ -2088,6 +2102,7 @@ pub(crate) mod stable_transition;
 #[cfg(test)]
 mod restart_tests;
 
+mod consistency;
 mod input_state;
 mod pacing_impl;
 mod sensitivity;

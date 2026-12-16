@@ -14,6 +14,7 @@ impl App {
             self.shift = pressed;
             if !pressed { self.end_fast_forward(); }
         }
+        if pressed && self.consistency_key(code, repeat) { return; }
         // lazer: ReplayOverlay.OnPressed(GlobalAction.ToggleReplaySettings): Ctrl+H
         if pressed && !repeat && code == KeyCode::KeyH && self.ctrl && self.screen == PlayPhase::Play && let Some(m) = self.replay_menus.as_mut() {
             m.toggle_settings();
@@ -237,8 +238,10 @@ impl App {
         let first = self.pf.map.objects.first().map(|o| (o.start_time, o.time_preempt));
         if let Some(target) = crate::play_keys::skip_target_from(first, self.map_time(), self.lead_in) {
             let scorable = self.scorable;
+            let valid = self.checks.valid;
             self.seek_to(target);
             self.scorable = scorable;
+            self.checks.valid = valid;
         }
     }
 

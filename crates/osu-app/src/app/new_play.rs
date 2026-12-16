@@ -270,6 +270,7 @@ pub(crate) fn new_play(proxy: EventLoopProxy<()>, args: Args, loaded: Loaded, fr
         replay,
         before_fast_forward: None,
         replay_passes: Vec::with_capacity(64),
+        checks: Default::default(),
         debug: false,
         trail: Trail::new(),
         offsets,

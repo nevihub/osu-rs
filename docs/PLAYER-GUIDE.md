@@ -27,6 +27,30 @@ Suppose you keep breaking combo on a stream halfway through a map.
 
 If the map has bookmarks, use `Alt` + `←` or `Alt` + `→` to jump between them. Jumping outside the loop clears it.
 
+## Check your setup and compare practice runs
+
+Press **Ctrl+J** during a manual play to open or close the consistency panel. The song keeps playing. The other shortcuts below work while the panel is open.
+
+| Key | What it does |
+| --- | --- |
+| `Ctrl+K` | Save your current setup as the reference and start tracking from the next fresh attempt. Saving again replaces the reference. |
+| `Ctrl+T` | Pause or resume tracking. Your existing runs and reference stay saved. |
+| `Ctrl+Y` | Start the mouse test, switch axes, then finish. |
+| `Ctrl+L` | Pin up to ten recent attempts as your personal baseline for this map or loop. |
+| `Ctrl+G` | Jump back into the most recent matching loop, even after restarting the game. This turns the play into practice. |
+
+**Try it on a familiar stream.** Save your setup on a good day. Mark about 30 seconds with `I` and `O`, play several complete loops, then pin them. Next time, choose the same difficulty, mods, speed and pitch mode. Open the panel and press `Ctrl+G`. Close it while you play, then reopen it to compare your latest attempts with the pinned ones.
+
+The panel compares medians. Timing is your average hit error in real milliseconds for each attempt. Negative means early. UR measures how spread out your hits are. A dash means no timed hits. Check misses too, since missed notes have no timing error. A fresh baseline and recent attempts can overlap until you play more runs.
+
+- **Max gap** is the longest interval between active game frames. **drop** means the audio engine reported an underrun during the attempt. Stream totals can include earlier plays.
+- **diff** marks an attempt whose setup at completion differs from your current one. At the start of a play, osu-rs also checks your saved reference. Map offsets are compared only on the same difficulty.
+- A timing shift alone cannot identify device latency. Try changing one thing at a time. The panel never adjusts offsets or Windows settings.
+
+**Mouse test.** Enable high precision mouse input. Start near the centre of the screen and put a ruler next to your mouse. Press `Ctrl+Y`, move right a short measured distance, press it again, move down the same distance at a similar speed, then press it once more. Repeat if you touch an edge. X/Y compares the input distances. Each axis shows cursor pixels per input unit and the median and longest gaps between movement reports. Pauses count toward the gaps. The game cannot measure physical distance or diagnose a Windows setting from this test.
+
+**Local storage.** Tracking starts only after you save a setup. The client keeps the last ten completed attempts and a pinned set for each of the 32 most recently played map or loop combinations. Replays, autoplay, Relax, Autopilot and incomplete attempts after a seek or speed change are excluded. Mouse traces stay in memory. To reset the reference and history, close the game and remove `settings.practice-v1.json` beside `settings.json`.
+
 ## Learn from a replay
 
 While watching a replay, `F8` jumps to the previous mistake and `F9` to the next one. Hold `Shift` to include 100s and 50s. Press `F6` to leave the replay and play the section around the nearest mistake yourself.

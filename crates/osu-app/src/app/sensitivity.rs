@@ -63,7 +63,12 @@ impl App {
             return;
         }
         let was_exited = self.sens.cursor.exited_window();
-        let shown = self.sens_move(self.sens.os.position, Some(crate::input_modes::winit_relative_delta(delta)));
+        let d = Some(crate::input_modes::winit_relative_delta(delta));
+        let before = self.sens.cursor.virtual_position();
+        let shown = self.sens_move(self.sens.os.position, d);
+        if self.checks.mouse.active() {
+            self.checks.mouse.record(d, before, shown, rawinput::qpc_now());
+        }
         if !was_exited && self.sens.cursor.exited_window() {
             self.sens.os.exit_generation = self.sens.os.generation;
         }
@@ -422,7 +427,10 @@ impl App {
                     // The menus use winit's pointer; only the play and resume overlay judge the cursor from here.
                     RawKind::Move { .. } if !in_play_or_resume || !self.sens.relative => continue,
                     RawKind::Move { client, delta } => {
-                        let shown = self.sens_move([client[0] as f32, client[1] as f32], delta.map(|d| [d[0] as f32, d[1] as f32]));
+                        let d = delta.map(|d| [d[0] as f32, d[1] as f32]);
+                        let before = self.sens.cursor.virtual_position();
+                        let shown = self.sens_move([client[0] as f32, client[1] as f32], d);
+                        self.checks.mouse.record(d, before, shown, e.qpc);
                         let Some(r) = self.renderer.as_ref() else { continue };
                         InputKind::Move { cursor: r.screen_to_playfield(osu_render::window_to_view(shown)) }
                     }

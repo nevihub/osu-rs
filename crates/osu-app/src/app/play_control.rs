@@ -226,6 +226,7 @@ impl App {
         // segment with the same drawn cursor, and the hidden OS cursor may sit far from it, so the next key
         // tap must still judge at the virtual position. Segments that left relative play (pause, fail,
         // results) already handed off and reset, so a retry from those reseeds from the handed-off OS cursor.
+        self.checks.begin(&self.audio);
         self.judge.reset();
         // Quick Retry is a new attempt in the same play segment: its hit-latency numbers start from zero,
         // like a fresh play's (see `new_play`).
@@ -325,6 +326,7 @@ impl App {
         if !self.audio_seek(self.offsets.audio_time(t, self.rate), false) {
             return false;
         }
+        self.checks.valid = false;
         self.last_pause_at = paused_at;
         // Carry held keys across the jump from the same source that will play the next frame.
         if let Some(r) = self.replay.as_mut() {
@@ -523,6 +525,7 @@ impl App {
             self.notify("Audio busy, speed unchanged");
             return;
         }
+        self.checks.valid = false;
         self.rate = rate;
         self.scorable = false;
         if !self.pitch_manual {
@@ -556,6 +559,7 @@ impl App {
         match self.audio.set_speed_mode(mode) {
             Ok(()) => {
                 self.offsets.fixed_ms += offsets::tempo_offset_ms(self.rate, keep) - offsets::tempo_offset_ms(self.rate, self.pitch_kept);
+                self.checks.valid = false;
                 self.pitch_kept = keep;
                 self.pitch_manual = true;
                 self.stats.pitch_switches += 1;
@@ -567,6 +571,7 @@ impl App {
     }
 
     pub(super) fn nudge_offset(&mut self, delta: f64) {
+        self.checks.valid = false;
         self.offsets.extra_ms += delta;
         self.offset_changed = Some(Instant::now());
     }
@@ -575,6 +580,7 @@ impl App {
     /// our own file (lazer's data is never written).
     pub(super) fn nudge_beatmap_offset(&mut self, delta: f64) {
         let ms = ((self.offsets.beatmap_ms + delta) * 10.0).round() / 10.0;
+        self.checks.valid = false;
         self.offsets.beatmap_ms = ms;
         // The file is written once the value rests (or when the play ends), not on every key repeat.
         self.offset_store.set_deferred(&self.md5, ms);
@@ -629,10 +635,12 @@ impl App {
             self.notify(format!("loop point A at {:.1} s", t / 1000.0));
         }
         self.scorable &= self.section.range().is_none();
+        self.checks.valid = false;
         self.judge.set_section(self.section.range());
     }
 
     pub(super) fn clear_loop(&mut self) {
+        self.checks.valid = false;
         self.section.clear();
         self.judge.set_section(None);
         self.notify("loop cleared");
@@ -662,6 +670,7 @@ impl App {
         self.judge.set_paused(true);
         self.play_sounds();
         self.drain_input();
+        self.checks.begin(&self.audio);
         self.section = section;
         self.replay = None;
         self.args.auto = false;
@@ -703,6 +712,7 @@ impl App {
 
     /// Puts a rebuilt map in place of the playing one, keeping the song position.
     pub(super) fn install_map(&mut self, mods: Mods, map: PlayableBeatmap) {
+        self.checks.valid = false;
         let t = self.map_time().max(self.lead_in);
         self.scorable = false;
         self.scorable_base = false; // A retry keeps the rebuilt difficulty.
