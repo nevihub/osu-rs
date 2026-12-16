@@ -547,7 +547,9 @@ fn draw_bar(scene: &mut Scene, ui: &UiAssets, v: &View, rect: Rect, top: f32, la
     let cy = r.y + r.h / 2.0;
     let size = 76.0 * v.s;
     // The hovered label shifts right and up to make room for its tooltip (measured, see HOVER_LABEL_DX).
-    let label_x = r.x + 125.0 * v.s + if show_tooltip { HOVER_LABEL_DX * v.s } else { 0.0 };
+    // The measured shift is for Play. Options already occupies the width up to the checkboxes.
+    let shift = if show_tooltip && !matches!(mark, BarMark::OptionsSquares) { HOVER_LABEL_DX } else { 0. };
+    let label_x = r.x + (125. + shift) * v.s;
     let label_y = cy + if show_tooltip { HOVER_LABEL_DY * v.s } else { 0.0 };
     let label_alpha = alpha * if disabled { 0.6 } else { 1.0 };
     static ITALIC: std::sync::OnceLock<Option<osu_render::FontId>> = std::sync::OnceLock::new();

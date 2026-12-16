@@ -77,6 +77,10 @@ fn stable_main_menu_matches_the_capture_layout() {
     let ink = (470..610).map(|y| (450..930).filter(|&x| at(&open, x, y) == [255, 255, 255, 255]).count()).sum::<usize>();
     assert!(ink > 1000, "osu! ink in the cookie, got {ink}");
 
+    // Even while hovered, Options leaves a gutter before the white checkbox icon.
+    let hover = render(&mut r, &ui, bg, stable_main::layout_at(10_000.), [1220., 465.]);
+    assert!((417..480).all(|y| (1398..1407).all(|x| at(&hover, x, y)[1] < 180)), "Options runs into its icon");
+
     // Shut (the `00-main-menu` state): cookie centred, no bars.
     let shut = render(&mut r, &ui, bg, stable_main::layout_at(400.0), [0.0, 0.0]);
     assert!(pink(at(&shut, 960, 300)), "cookie centred while shut, got {:?}", at(&shut, 960, 300));
@@ -116,6 +120,7 @@ fn stable_main_menu_matches_the_capture_layout() {
     if let Some(dir) = std::env::var_os("OSU_RS_STABLE_MAIN_OUT") {
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).unwrap();
+        hover.save(dir.join("stable-options-hover.png")).unwrap();
         open.save(dir.join("stable-main-menu-open.png")).unwrap();
         shut.save(dir.join("stable-main-menu-shut.png")).unwrap();
         loader.save(dir.join("stable-loader.png")).unwrap();
