@@ -504,7 +504,7 @@ pub struct Settings {
     /// in the menu, read only (see `replay_watch`). `None`: off, the default.
     pub watch_replays: Option<String>,
     /// osu-rs's own (a practice tool): the hit-error readout (UR, last-second UR, mean)
-    /// beside the playfield while a replay is watched. Default on.
+    /// near the timing meter while a replay is watched. Default on.
     pub replay_hit_error_readout: bool,
 }
 
@@ -1392,7 +1392,7 @@ static DISABLE_WIN_KEY: AtomicBool = AtomicBool::new(true);
 static DISPLAY_MODE: AtomicU8 = AtomicU8::new(2);
 static CONFINE_MOUSE: AtomicU32 = AtomicU32::new(1);
 static SENSITIVITY: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000);
-/// osu-rs's own: the replay hit-error readout beside the playfield (default on).
+/// osu-rs's own: the replay hit-error readout near the timing meter (default on).
 static REPLAY_HIT_ERROR_READOUT: AtomicBool = AtomicBool::new(true);
 
 /// The name at `i` (the last one for an index past the end).
@@ -2026,7 +2026,7 @@ pub fn with_stable_rules(mods: &mut osu_core::Mods, on: bool) {
     }
 }
 
-/// osu-rs's own (a practice tool): the replay hit-error readout beside the playfield is on.
+/// osu-rs's own (a practice tool): the replay hit-error readout near the timing meter is on.
 pub fn replay_hit_error_readout() -> bool {
     let _ = cell();
     REPLAY_HIT_ERROR_READOUT.load(Ordering::Relaxed)

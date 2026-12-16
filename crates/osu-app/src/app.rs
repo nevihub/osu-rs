@@ -1099,7 +1099,7 @@ impl App {
         let started = Instant::now();
         compose_with_loader(&mut self.scene, &mut self.pf, t, &self.input, &self.trail, &info, &ctx, self.lazer_hud.as_mut(), self.lazer_field.as_mut(), loader, player);
         self.stats.d.compose_us(started.elapsed().as_micros() as u64);
-        // The replay hit-error line beside the playfield, where the HUD's UR/MEAN counters are not.
+        // Keep horizontal replay readings just above the meter. Vertical HUDs own their counters.
         let lazer_counters = self.lazer_hud.as_ref().is_some_and(|h| h.skin() != osu_lazer::hud::HudSkin::Legacy);
         if self.replay.is_some() && self.screen == PlayPhase::Play && !lazer_counters {
             self.replay_stats.paint(&mut self.scene, [w as f32, h as f32], self.pointer, t);

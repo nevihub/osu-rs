@@ -149,3 +149,29 @@ fn the_speed_line_shows_the_rate_and_the_time_left() {
     r.record(3.0, 0);
     assert_eq!(r.bytes_per_s(), None);
 }
+
+#[test]
+fn setup_and_retry_show_the_project_logo_before_assets_arrive() {
+    let logo = image::load_from_memory(include_bytes!("../../../../docs/brand/logo.png")).unwrap();
+    let expected = logo.resize_exact(144, 144, image::imageops::FilterType::Triangle).into_rgba8();
+    let mut renderer = pollster::block_on(Renderer::new_offscreen(1280, 720, Default::default())).unwrap();
+    for phase in [
+        Phase::Working(working(Stage::Downloading, 0, 0, None)),
+        Phase::Failed { error: "Offline".into(), advice: "Check your connection." },
+    ] {
+        let s = scene(&phase, &nuget::PACKAGES, (1280., 720.), 0., None);
+        renderer.render(&s).unwrap();
+        let image = renderer.read_pixels().unwrap();
+        // Compare the opaque artwork only. The background changes halfway down the logo.
+        let mut samples = 0;
+        let mut error = 0;
+        for (x, y, pixel) in expected.enumerate_pixels().filter(|(_, _, p)| p[3] == 255) {
+            let actual = image.get_pixel(568 + x, 164 + y);
+            for channel in 0..3 {
+                error += u64::from(pixel[channel].abs_diff(actual[channel]));
+                samples += 1;
+            }
+        }
+        assert!(samples > 0 && error < 5 * samples, "logo RGB error {error} over {samples} channels");
+    }
+}

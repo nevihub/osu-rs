@@ -61,6 +61,28 @@ fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
     Some((v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.)
 }
 
+/// Score the values at their displayed precision. A smaller absolute timing
+/// error is better regardless of which side of the beat it falls on.
+fn metrics(run: &Attempt) -> [Option<f64>; 5] {
+    [Some(run.accuracy * 100.), Some(-run.misses), run.bias.map(|v| -v.abs() * 10.), run.ur.map(|v| -v), Some(-run.frame_gap * 10.)]
+}
+
+pub(super) fn trends(recent: &[Attempt]) -> Vec<[std::cmp::Ordering; 5]> {
+    use std::cmp::Ordering::Equal;
+    let median: [Option<f64>; 5] = std::array::from_fn(|i| median(recent.iter().filter_map(|run| metrics(run)[i])));
+    recent
+        .iter()
+        .map(|run| {
+            let values = metrics(run);
+            std::array::from_fn(|i| {
+                let Some((v, m)) = values[i].zip(median[i]) else { return Equal };
+                let m = if i == 1 { m } else { m.round_ties_even() };
+                v.round_ties_even().partial_cmp(&m).unwrap_or(Equal)
+            })
+        })
+        .collect()
+}
+
 /// Compare the newest pass with the other runs visible in the ten-row list.
 pub(super) fn compare_last(runs: &[Attempt]) -> String {
     let Some((last, previous)) = runs.split_first() else { return String::new() };

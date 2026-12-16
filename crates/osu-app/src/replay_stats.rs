@@ -6,12 +6,14 @@
 //! (Idea from the "Rewind" replay analyzer, MIT — ideas only.)
 
 use crate::replay_analysis::ReplayAnalysis;
-use osu_render::{Align, Corners, FontStore, Scene, UiQuad, UiTexture};
+use osu_render::{Align, Scene};
 use std::sync::Arc;
 use std::time::Instant;
 use winit::keyboard::KeyCode;
 
-pub use osu_practice::replay_stats::{AnalysisHolder, AnalysisResult, is_mistake, mistake_seek_target, practice_section_for, readout_text, SEEK_LEAD_MS};
+pub use osu_practice::replay_stats::{
+    AnalysisHolder, AnalysisResult, SEEK_LEAD_MS, is_mistake, mistake_seek_target, practice_section_for, readout_text,
+};
 
 /// Previous/next mistake and "practice this" keys. Free in a play (the replay keys are
 /// Space, Comma/Period, arrows, Shift; the practice keys I/O/P, T, U, M, brackets, F1, F7).
@@ -27,11 +29,8 @@ pub const READOUT_REFRESH_MS: u64 = 250;
 #[derive(Default)]
 pub struct ReplayStatsHolder {
     core: AnalysisHolder,
-    text: String,
+    text: [String; 3],
     text_at: Option<Instant>,
-    /// Torus-Regular BMFont (shared process-wide with lazer HUD/playfield) so the readout never forces
-    /// the 20+ MB `DejaVuSans-Bold` fallback font or an 8 MiB glyph atlas allocation on frame 1.
-    font: Option<Option<FontStore>>,
 }
 impl std::ops::Deref for ReplayStatsHolder {
     type Target = AnalysisHolder;
@@ -76,80 +75,63 @@ impl ReplayStatsHolder {
         *self = Self::default();
     }
 
-    /// Draws the hit-error readout beside the playfield (where the stats overlay's box
-    /// goes; not drawn at all when no room beside the field). Rebuilt at most every
-    /// [`READOUT_REFRESH_MS`].
-    pub fn paint(&mut self, scene: &mut Scene, window: [f32; 2], pointer: [f32; 2], t: f64) {
+    /// The horizontal meter lives at the bottom centre. Vertical meters own their counters.
+    pub fn paint(&mut self, scene: &mut Scene, window: [f32; 2], _pointer: [f32; 2], t: f64) {
         if !crate::settings::replay_hit_error_readout() {
             return;
         }
         let Some(a) = self.analysis() else { return };
         let now = Instant::now();
         if self.text_at.is_none_or(|at| now.duration_since(at).as_millis() >= u128::from(READOUT_REFRESH_MS)) {
-            self.text = readout_text(&a.global_hit_errors_at(t), &a.local_hit_errors_at(t));
+            let global = a.global_hit_errors_at(t);
+            let ur = |v: Option<f64>| v.map_or_else(|| "-".into(), |n| format!("{n:.1}"));
+            self.text = [
+                ur(global.unstable_rate),
+                ur(a.local_hit_errors_at(t).unstable_rate),
+                global.mean_ms.map_or_else(|| "-".into(), |n| format!("{n:+.1} ms")),
+            ];
             self.text_at = Some(now);
         }
-        if self.text.is_empty() {
-            return;
-        }
-        let layout = crate::scaling::layout(window);
-        let field = [layout.offset[0], layout.offset[1], 512.0 * layout.scale, 384.0 * layout.scale];
-        let u = crate::legacy::hud::hud_scale(window[0], window[1]);
-        let place = crate::overlay::place_beside(window, field, [0.0, 0.0], u, self.text.chars().count() as f32, 1, 0, pointer);
-        let [x, y, w, h] = place.rect;
-        let overlaps = x < field[0] + field[2] && x + w > field[0] && y < field[1] + field[3] && y + h > field[1];
-        if overlaps && w > 0.0 && h > 0.0 {
-            // No room beside the field (the stats overlay's corner fallback would cover it).
-            return;
-        }
-        let k = place.k;
-        let font = self.font.get_or_insert_with(|| {
-            let dir = crate::skin::asset_dir()?;
-            let mut f = FontStore::new(100.0);
-            f.add_font_files(&dir, "Fonts.Torus.Torus-Regular").ok()?;
-            Some(f)
-        });
-        if let Some(f) = font.as_mut() {
-            let bg = UiQuad::new(
-                UiTexture::White,
-                Corners { tl: [x, y], tr: [x + w, y], bl: [x, y + h], br: [x + w, y + h] },
-                Corners::splat([0.0, 0.0, 0.0, 0.72]),
-            );
-            scene.ui_quad(&bg);
-            draw_torus_line(scene, f, [x + 8.0 * k, y + 6.0 * k], 17.0 * k, [1.0, 1.0, 1.0, 0.95], &self.text);
-        } else {
-            scene.set_window_space(true);
-            scene.rect([x, y], [w, h], [0.0, 0.0, 0.0, 0.72]);
-            scene.text([x + 8.0 * k, y + 8.0 * k], 15.0 * k, [1.0, 1.0, 1.0, 0.95], Align::Left, &self.text);
-            scene.set_window_space(false);
-        }
+        paint_values(scene, window, &self.text);
     }
 }
 
-fn draw_torus_line(scene: &mut Scene, fonts: &mut FontStore, pos: [f32; 2], size: f32, color: [f32; 4], text: &str) {
-    let mut pen = pos[0];
-    let mut prev: Option<char> = None;
-    for ch in text.chars() {
-        let Some(g) = fonts.get("Torus-Regular", ch) else {
-            prev = None;
-            continue;
-        };
-        if let Some(p) = prev {
-            pen += fonts.kerning(&g, p) * size;
+fn paint_values(scene: &mut Scene, [w, h]: [f32; 2], values: &[String; 3]) {
+    use crate::practice_ui::*;
+    let scale = crate::legacy::hud::hud_scale(w, h);
+    let top = h - (crate::legacy::hud::METER_HEIGHT + 5. + 24.) * scale;
+    scene.set_window_space(true);
+    let mut ui = Panel { scene, origin: [w / 2. - 142. * scale, top], scale };
+    ui.rounded([0., 0., 284., 24.], 12., [0.055, 0.042, 0.085, 0.83]);
+    for ((x, dx, width, key), value) in [(12., 24., 46., "UR"), (90., 21., 46., "1s"), (166., 41., 68., "Mean")].into_iter().zip(values) {
+        ui.label([x, 12., dx - 3.], Align::Left, HEAD, 15., LILAC, key);
+        ui.label([x + dx, 12., width], Align::Left, BODY, 16., WHITE, value);
+    }
+    scene.set_window_space(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_meter_readout_stays_centred_and_clear_of_the_bar() {
+        for (w, h) in [(640, 480), (1280, 720), (1920, 1080)] {
+            let mut scene = Scene::new();
+            paint_values(&mut scene, [w as f32, h as f32], &["102.3".into(), "88.1".into(), "-13.5 ms".into()]);
+            let mut r = pollster::block_on(osu_render::Renderer::new_offscreen(w, h, Default::default())).unwrap();
+            r.render(&scene).unwrap();
+            let image = r.read_pixels().unwrap();
+            let meter_top = h as f32 - crate::legacy::hud::METER_HEIGHT * crate::legacy::hud::hud_scale(w as f32, h as f32);
+            let mut bounds = [w, 0];
+            for (x, y, pixel) in image.enumerate_pixels() {
+                if pixel[0] > 110 {
+                    assert!((y as f32) < meter_top);
+                    bounds = [bounds[0].min(x), bounds[1].max(x)];
+                }
+            }
+            assert!(bounds[0] < w / 2 && bounds[1] > w / 2);
+            assert!((bounds[0] + bounds[1]).abs_diff(w) < w / 20);
         }
-        if let Some(img) = g.texture {
-            let x0 = pen + g.x_offset * size;
-            let y0 = pos[1] + g.y_offset * size;
-            let x1 = x0 + g.width * size;
-            let y1 = y0 + g.height * size;
-            let q = UiQuad::new(
-                UiTexture::Image(img),
-                Corners { tl: [x0, y0], tr: [x1, y0], bl: [x0, y1], br: [x1, y1] },
-                Corners::splat(color),
-            );
-            scene.ui_quad(&q);
-        }
-        pen += g.x_advance * size;
-        prev = Some(ch);
     }
 }

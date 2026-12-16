@@ -2,14 +2,14 @@
 //! ppy's public NuGet packages (see [`osu_skin::nuget`]) while this screen shows how far it is.
 //!
 //! It cannot use lazer's own fonts (they are what is missing), so it draws with the renderer's bundled font on a
-//! black background with lazer's pink: a plain loading screen in lazer's colours. When the download fails (offline,
+//! dark background with lazer's pink. When the download fails (offline,
 //! a damaged file, a full disk) the screen says what went wrong and what to do, and Enter or a click tries again.
 //!
 //! The work runs on a thread ([`Job`]); the window only reads its [`Phase`]. The window runs on the process's one
 //! event loop ([`crate::event_loop`]) and gives it back, so the game can use it next.
 
 use crate::args::Args;
-use osu_render::{Align, Color, PresentPreference, RenderConfig, Renderer, Scene};
+use osu_render::{Align, PresentPreference, RenderConfig, Renderer, Scene};
 use osu_skin::nuget::{self, Downloader, Progress, Stage};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -21,14 +21,6 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{Key, NamedKey};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::{Window, WindowId};
-
-/// lazer's accent pink (`Colour4(255, 102, 170)`, the osu! logo colour).
-// lazer: OsuColour.Pink
-const PINK: Color = [1.0, 0.4, 0.667, 1.0];
-const WHITE: Color = [1.0, 1.0, 1.0, 1.0];
-const GREY: Color = [0.62, 0.62, 0.66, 1.0];
-const RED: Color = [1.0, 0.36, 0.36, 1.0];
-const TRACK: Color = [0.16, 0.16, 0.19, 1.0];
 
 /// Where the job is.
 #[derive(Clone, Debug, PartialEq)]
@@ -181,7 +173,7 @@ fn wrap_width_chars(window_w: f32, font_px: f32) -> usize {
 
 /// [`wrap`] at `width`, also breaking words longer than `width` (a download URL is one long word) into
 /// `width`-sized pieces, so no line runs past the width it was wrapped for.
-fn wrap_to(s: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_to(s: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut expanded = String::new();
     for word in s.split_whitespace() {
@@ -227,55 +219,67 @@ pub fn scene(phase: &Phase, packages: &[nuget::Package], size: (f32, f32), secon
     // Window pixels, not the playfield's space.
     sc.set_window_space(true);
     let (w, h) = size;
-    let u = (h / 720.0).max(0.4);
-    let cx = w / 2.0;
-    sc.text([cx, h * 0.17], 64.0 * u, WHITE, Align::Center, "osu-rs");
-    let (bar_w, bar_h, bar_y) = (w * 0.5, 10.0 * u, h * 0.52);
+    use crate::practice_ui::{INK, MUTED, PANEL, PINK, Panel, ROW, WHITE};
+    use osu_render::Blend;
+    let u = (h / 720.).min(w / 700.).max(0.001);
+    let cx = w / 2.;
+    let cy = h / 2.;
+    sc.rect([0., 0.], [w, h], INK);
+    for (x, y, r) in [(0., 0.12, 335.), (1., 0.93, 420.)] {
+        let center = [w * x, h * y];
+        sc.disc(center, r * u, PANEL, INK, Blend::Alpha);
+        sc.ring(center, (r + 24.) * u, 2. * u, PANEL, ROW, 0., Blend::Alpha);
+    }
+    let mut ui = Panel { scene: &mut sc, origin: [cx, cy], scale: u };
+    ui.rounded([-320., -124., 640., 292.], 28., PANEL);
+    let badge = ui.point(0., -124.);
+    ui.scene.lazy_image(crate::icon::startup_logo(), badge, [144. * u; 2], WHITE);
+    // This screen downloads Torus, so keep every label independent of the font store.
     match phase {
         Phase::Failed { error, advice } => {
-            sc.text([cx, h * 0.33], 28.0 * u, RED, Align::Center, "lazer's resources could not be downloaded");
-            let mut y = h * 0.43;
-            // Wrapped to this window's width at this font size, not a fixed character count.
-            let cols = wrap_width_chars(w, 17.0 * u);
-            for l in wrap_to(error, cols) {
-                sc.text([cx, y], 17.0 * u, WHITE, Align::Center, &l);
-                y += 24.0 * u;
-            }
-            y += 10.0 * u;
-            for l in wrap_to(advice, cols) {
-                sc.text([cx, y], 17.0 * u, GREY, Align::Center, &l);
-                y += 24.0 * u;
-            }
-            sc.text([cx, h * 0.80], 22.0 * u, PINK, Align::Center, "Press Enter or click to try again");
-            sc.text([cx, h * 0.86], 16.0 * u, GREY, Align::Center, "Esc quits. Nothing was installed or changed.");
-        }
-        Phase::Working(_) | Phase::Done => {
-            sc.text([cx, h * 0.33], 28.0 * u, WHITE, Align::Center, "Getting lazer's fonts, pictures and sounds");
-            sc.text([cx, h * 0.40], 17.0 * u, GREY, Align::Center, "This happens once: about 120 MB from nuget.org, ppy's public package. osu!lazer itself is not needed.");
-            sc.rect([cx - bar_w / 2.0, bar_y], [bar_w, bar_h], TRACK);
-            let (frac, line) = match phase {
-                Phase::Working(p) => (overall(p, packages), status_line(p, packages)),
-                _ => (1.0, "Done".to_string()),
-            };
-            // No length known yet: a pink piece sweeps along the bar instead of a fill.
-            let unknown = matches!(phase, Phase::Working(p) if p.stage == Stage::Downloading && p.total.is_none() && p.done == 0);
-            if unknown {
-                let seg = bar_w * 0.2;
-                let x = (seconds * 0.8).fract() * (bar_w + seg) - seg;
-                let (x0, x1) = (x.max(0.0), (x + seg).min(bar_w));
-                if x1 > x0 {
-                    sc.rect([cx - bar_w / 2.0 + x0, bar_y], [x1 - x0, bar_h], PINK);
+            ui.scene.text_centered(ui.point(0., -20.), 25. * u, WHITE, "Download interrupted");
+            let cols = wrap_width_chars((w - 144. * u).min(760. * u), 17. * u);
+            let lines = wrap_to(error, cols);
+            let tips = wrap_to(advice, cols);
+            let line = (88. / (lines.len() + tips.len()).max(1) as f32).min(21.);
+            let mut y = 8. + line / 2.;
+            for (items, color) in [(tips, WHITE), (lines, MUTED)] {
+                for text in items {
+                    let size = (line * 0.7).min(558. / (text.chars().count() as f32 * 0.8));
+                    ui.scene.text_centered(ui.point(0., y), size * u, color, &text);
+                    y += line;
                 }
-            } else {
-                sc.rect([cx - bar_w / 2.0, bar_y], [bar_w * frac.clamp(0.0, 1.0), bar_h], PINK);
             }
-            sc.text([cx, bar_y + 26.0 * u], 17.0 * u, WHITE, Align::Center, &line);
-            if let Phase::Working(p) = phase
-                && let Some(speed) = speed_line(p, packages, bytes_per_s)
-            {
-                sc.text([cx, bar_y + 52.0 * u], 15.0 * u, GREY, Align::Center, &speed);
-            }
-            sc.text([cx, h * 0.86], 15.0 * u, GREY, Align::Center, "Verified against the published SHA-256 before use. Nothing of ppy's is stored outside this PC's osu-rs folder.");
+            ui.rounded([-112., 101., 224., 43.], 22., PINK);
+            ui.scene.text_centered(ui.point(0., 122.), 16. * u, INK, "Try again   [Enter]");
+            ui.scene.text_centered(ui.point(0., 197.), 14. * u, MUTED, "Esc to quit");
+        }
+        _ => {
+            let (frac, stage, speed) = match phase {
+                Phase::Working(p) => (
+                    overall(p, packages).clamp(0., 1.),
+                    match p.stage {
+                        Stage::Downloading => "Downloading files",
+                        Stage::Verifying => "Checking files",
+                        Stage::Unpacking => "Unpacking files",
+                        Stage::Extracting => "Preparing files",
+                    },
+                    speed_line(p, packages, bytes_per_s),
+                ),
+                _ => (1., "Ready to play", None),
+            };
+            let unknown = matches!(phase,Phase::Working(p) if p.stage==Stage::Downloading && p.total.is_none() && p.done==0);
+            ui.scene.text_centered(ui.point(0., -17.), 27. * u, WHITE, "Welcome to osu-rs");
+            ui.scene.text_centered(ui.point(0., 18.), 15. * u, MUTED, "Getting lazer’s fonts, images and sounds for your first play.");
+            let amount = if unknown { "Connecting…".into() } else { format!("{:.0}%", frac * 100.) };
+            ui.scene.text(ui.point(-272., 62.), 16. * u, WHITE, Align::Left, stage);
+            ui.scene.text(ui.point(272., 62.), 16. * u, PINK, Align::Right, &amount);
+            ui.rounded([-272., 91., 544., 9.], 5., ROW);
+            let (left, width) = if unknown { (440. * (seconds * 1.8).sin().mul_add(0.5, 0.5), 104.) } else { (0., 544. * frac) };
+            ui.rounded([-272. + left, 91., width, 9.], 5., PINK);
+            ui.scene.text(ui.point(-272., 117.), 14. * u, MUTED, Align::Left, speed.as_deref().unwrap_or("One-time setup"));
+            let total = packages.iter().map(|k| k.approx_bytes).sum();
+            ui.scene.text(ui.point(272., 117.), 14. * u, MUTED, Align::Right, &format!("About {} total", mb(total)));
         }
     }
     sc

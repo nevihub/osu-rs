@@ -102,8 +102,10 @@ impl MissPicker {
         let arrows = self.targets.len() > PAGE;
         let width = 152. + n as f32 * 102. + if arrows { 76. } else { 0. };
         scene.set_window_space(true);
-        scene.rect([x, y], [width * k, 38. * k], [0.04, 0.05, 0.09, 0.96]);
-        scene.text([x + 12. * k, y + 10. * k], 15. * k, [1., 1., 1., 1.], Align::Left, "Practise a miss");
+        use crate::practice_ui::*;
+        let mut panel = Panel { scene, origin: [x, y], scale: k };
+        panel.rounded([0., -6., width, 50.], 18., INK);
+        panel.label([78., 19., 130.], Align::Center, HEAD, 19., LILAC, "Practise a miss");
         for i in 0..n + if arrows { 2 } else { 0 } {
             let (left, width, label, enabled) = if i < n {
                 let target = &self.targets[self.first + i];
@@ -117,13 +119,28 @@ impl MissPicker {
                     if prev { self.first > 0 } else { self.first + n < self.targets.len() },
                 )
             };
-            let bg = if enabled && hover == Some(i) { [0.8, 0.16, 0.36, 1.] } else { [0.21, 0.13, 0.21, 1.] };
-            scene.rect([x + (left + 2.) * k, y + 4. * k], [(width - 4.) * k, 30. * k], bg);
-            scene.text(
-                [x + (left + width / 2.) * k, y + 10. * k],
-                15. * k,
-                if enabled { [1., 0.86, 0.9, 1.] } else { [0.54, 0.5, 0.54, 1.] },
+            let hot = enabled && hover == Some(i);
+            let centre = if hot { 17. } else { 19. };
+            let bg = if hot {
+                PINK
+            } else if i < n {
+                ROW
+            } else {
+                PANEL
+            };
+            panel.rounded([left + 3., centre - 16., width - 6., 32.], 16., bg);
+            panel.label(
+                [left + width / 2., centre, width - 12.],
                 Align::Center,
+                HEAD,
+                18.,
+                if hot {
+                    INK
+                } else if enabled {
+                    WHITE
+                } else {
+                    [0.48, 0.41, 0.57, 1.]
+                },
                 label,
             );
         }

@@ -65,6 +65,7 @@ const PIE_GAP: f32 = 8.0;
 
 /// lazer: LegacySkin.STABLE_MAGIC_SCALE_FACTOR.
 const MAGIC: f32 = 1.6;
+pub(crate) const METER_HEIGHT:f32=3.0*MAGIC*4.0;
 
 /// A filled pie from `start` (radians, 0 = +x, clockwise on screen) over `sweep`: one renderer pie shape.
 fn pie(scene: &mut Units, c: [f32; 2], r: f32, start: f32, sweep: f32, color: Color) {
@@ -388,7 +389,7 @@ fn bar_geometry(w: f32, h: f32, max: f64) -> BarGeometry {
     // bar_height * MAGIC tall, and each zone's box (window, bar_height) * MAGIC - so the meter's full length is
     // the widest window * MAGIC, centred. At 1080p that is 2.25 px per ms (169.5 ms -> 381 px; stable ink 383).
     let bar = 3.0 * MAGIC;
-    let height = bar * 4.0;
+    let height = METER_HEIGHT;
     let per_ms = MAGIC;
     BarGeometry { cx: w / 2.0, cy: h - height / 2.0, full: max as f32 * per_ms, per_ms, bar, height }
 }

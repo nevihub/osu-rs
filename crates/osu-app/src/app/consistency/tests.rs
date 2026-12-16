@@ -188,3 +188,17 @@ fn practice_compares_ten_in_memory_without_writing_a_reference() {
     drop(app);
     assert!(!path.exists());
 }
+
+#[test]
+fn history_colours_follow_performance_not_the_sign_of_the_value() {
+    use std::cmp::Ordering::{Equal as same, Greater as better, Less as worse};
+    let normal = Attempt { accuracy: 95., misses: 2., bias: Some(-3.), ur: Some(90.), frame_gap: 5., ..Default::default() };
+    let fast = Attempt { accuracy: 98., misses: 1., bias: Some(1.), ur: Some(84.), frame_gap: 4., ..normal };
+    let slow = Attempt { accuracy: 93., misses: 3., bias: Some(-6.), ur: Some(96.), frame_gap: 6., ..normal };
+    assert_eq!(history::trends(&[fast, normal, slow]), [[better; 5], [same; 5], [worse; 5]]);
+    let missing = Attempt { bias: None, ur: None, accuracy: 95.001, ..normal };
+    assert_eq!(history::trends(&[missing, normal]), [[same; 5]; 2]);
+    let late = Attempt { bias: Some(3.), ..normal };
+    assert_eq!(history::trends(&[normal, late]), [[same; 5]; 2]);
+    assert_eq!(history::trends(&[fast]), [[same; 5]]);
+}

@@ -21,38 +21,34 @@ impl Notice {
         self.since.elapsed() >= NOTICE_SHOWN
     }
 
-    /// Draws the message in a bar at the bottom of the window (window pixels, after the menu is built).
+    /// Draws the message in the lower right corner of the window (window pixels, after the menu is built).
     pub fn draw(&self, scene: &mut Scene, w: f32, h: f32) {
         if self.expired() {
             return;
         }
         let age = self.since.elapsed().as_secs_f32();
         let fade = ((NOTICE_SHOWN.as_secs_f32() - age) / 1.0).clamp(0.0, 1.0);
-        let size = (h / 36.0).clamp(14.0, 26.0);
-        // A long message is cut into lines of about as many letters as fit.
-        let per_line = ((w * 0.9) / (size * 0.52)).max(20.0) as usize;
-        let mut lines: Vec<String> = Vec::new();
-        let mut line = String::new();
-        for word in self.text.split_whitespace() {
-            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > per_line {
-                lines.push(std::mem::take(&mut line));
-            }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
-        }
-        if !line.is_empty() {
-            lines.push(line);
-        }
-        let line_h = size * 1.3;
-        let bar_h = line_h * lines.len() as f32 + size;
-        let top = h - bar_h - size;
+        use crate::practice_ui::*;
+        let scale = (w / 640.).min(h / 720.).max(0.01);
+        let lines = crate::firstrun::wrap_to(&self.text, 46);
+        let height = 32. + lines.len() as f32 * 23.;
+        let scale = scale.min(h / (height + 68.));
+        let width = 78. + (lines.iter().map(|s| s.chars().count()).max().unwrap_or(0) as f32 * 9.2).clamp(175., 430.);
+        let rise = (1. - age / 0.22).max(0.).powi(3) * 18.;
         scene.set_window_space(true);
-        scene.rect([0.0, top], [w, bar_h], [0.35, 0.05, 0.05, 0.85 * fade]);
-        for (i, l) in lines.iter().enumerate() {
-            scene.text([w / 2.0, top + size * 0.5 + line_h * i as f32], size, [1.0, 1.0, 1.0, fade], Align::Center, l);
+        let mut ui = Panel { scene, origin: [w - (width + 24.) * scale, h - (height + 32. - rise) * scale], scale };
+        // lazer: SimpleNotification.cs SimpleNotification.load, info icon and green light.
+        let tint = |mut c: [f32; 4]| {
+            c[3] *= fade;
+            c
+        };
+        ui.rounded([0., 0., width, height], 12., tint(PANEL));
+        ui.rounded([14., height / 2. - 13., 26., 26.], 13., tint([0.58, 0.92, 0.71, 1.]));
+        ui.label([27., height / 2., 20.], Align::Center, HEAD, 21., tint(INK), "i");
+        for (i, line) in lines.iter().enumerate() {
+            ui.label([54., 27.5 + i as f32 * 23., width - 70.], Align::Left, BODY, 19., tint(WHITE), line);
         }
+        scene.set_window_space(false);
     }
 }
 

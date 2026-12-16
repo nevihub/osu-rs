@@ -13,6 +13,7 @@ pub(super) struct Consistency {
     pub(super) mouse: mouse::Mouse,
     refreshed: Option<Instant>,
     rows: Vec<(String, String)>,
+    trends: Vec<[std::cmp::Ordering;5]>,
     status: String,
     pub(super) valid: bool,
     last_frame: Option<Instant>,
@@ -295,15 +296,16 @@ impl App {
         row(
             "PRACTICE",
             format!(
-                "{}   {:.2}x   negative = early",
+                "{}     {:.2}x",
                 range.map_or("Full map".into(), |(a, b)| format!("{:.2} - {:.2} s", a / 1000., b / 1000.)),
                 self.rate
             ),
         );
         if let Some(d) = book.find(&self.drill_key(), range) {
+            self.checks.trends=history::trends(&d.recent);
             row(&format!("Median ({})", d.recent.len()), history::summary(&d.recent));
             if d.recent.len() > 1 {
-                row("Latest", history::compare_last(&d.recent));
+                row("Latest", history::compare_last(&d.recent).trim_end_matches("   Ctrl+J").into());
             }
             if !d.pinned.is_empty() {
                 row(&format!("Pinned ({})", d.pinned.len()), history::summary(&d.pinned));
@@ -341,8 +343,9 @@ impl App {
                     ),
                 );
             }
-            row("Flags", "drop = underrun    diff = setup changed".into());
+            row("Flags", "Negative = early    drop = underrun    diff = setup changed".into());
         } else {
+            self.checks.trends.clear();
             row("History", "No matching attempts yet".into())
         }
         row("Ctrl+L   pin", "Ctrl+G  practise last matching loop".into());
@@ -388,29 +391,108 @@ impl Consistency {
         if !self.open || self.rows.is_empty() {
             return;
         }
-        let line = (h as f32 * 0.94 / (self.rows.len() as f32 + 1.)).min(w as f32 / 39.).min(28.);
-        let x = line * 0.6;
-        let width = 37. * line;
+        use crate::practice_ui::*;
+        let Some(split) = self.rows.iter().position(|(key, _)| key == "PRACTICE") else { return };
+        let (setup, practice) = self.rows.split_at(split);
+        let Some(mouse) = setup.iter().position(|(key, _)| key == "MOUSE TEST") else { return };
+        let scale = (w as f32 / 1152.).min(h as f32 / 680.);
+        let origin = [w as f32 / 2. - 544. * scale, h as f32 / 2. - 309. * scale];
         scene.set_window_space(true);
-        scene.rect([x, x], [width, line * (self.rows.len() as f32 + 0.8)], [0.035, 0.045, 0.08, 0.96]);
-        for (i, (k, v)) in self.rows.iter().enumerate() {
-            let y = x + (i as f32 + 0.45) * line;
-            let heading = matches!(k.as_str(), "CONSISTENCY" | "SETUP" | "PRACTICE" | "MOUSE TEST");
-            let accent = if heading { [0.32, 0.95, 0.81, 1.] } else { [0.70, 0.77, 0.9, 1.] };
-            scene.text([x + line * 0.55, y], line * 0.66, accent, Align::Left, k);
-            let scale = if v.len() > 50 { 0.56 } else { 0.66 };
-            let color = [0.96, 0.97, 1., 1.];
-            if k.contains(" ago ") || k == "Newest first" {
-                for (offset, field) in [8., 14., 19., 25., 30.].into_iter().zip(v.split('|')) {
-                    scene.text([x + line * offset, y], line * 0.66, if k == "Newest first" { accent } else { color }, Align::Left, field);
+        let mut ui = Panel { scene, origin, scale };
+        ui.rounded([0., 0., 1088., 618.], 22., INK);
+        ui.label([28., 36., 450.], Align::Left, TITLE, 35., WHITE, "Practice history");
+        ui.label([1060., 36., 550.], Align::Right, BODY, 18., MUTED, &setup[0].1);
+        ui.rounded([16., 72., 598., 484.], 14., PANEL);
+        ui.rounded([626., 72., 446., 344.], 14., PANEL);
+        ui.rounded([626., 426., 446., 130.], 14., PANEL);
+        ui.label([36., 100., 266.], Align::Left, HEAD, 20., LILAC, &practice[0].1);
+        let mut y = 133.;
+        let mut latest = true;
+        let mut trends = self.trends.iter();
+        let good = [0.51, 0.94, 0.70, 1.];
+        let bad = [1., 0.54, 0.60, 1.];
+        if self.trends.len() > 1 {
+            ui.label([373., 100., 98.], Align::Right, HEAD, 16., good, "Better");
+            ui.label([430., 100., 53.], Align::Right, HEAD, 16., bad, "Worse");
+            ui.label([593., 100., 155.], Align::Right, BODY, 16., MUTED, "vs recent median");
+        }
+        for (k, v) in &practice[1..] {
+            match k.as_str() {
+                "Ctrl+L   pin" => {
+                    ui.label([30., 586., 136.], Align::Left, HEAD, 17., LILAC, k);
+                    ui.label([162., 586., 304.], Align::Left, BODY, 17., WHITE, v);
                 }
-            } else {
-                scene.text([x + line * 8., y], line * scale, color, Align::Left, v);
-            }
-            if k == "MOUSE TEST" {
-                self.mouse.paint(scene, [x + width - line * 1.4, y + line * 1.5], line * 1.1)
+                "Status" => ui.label([1056., 586., 566.], Align::Right, BODY, 17., PINK, v),
+                "Flags" => ui.label([36., 536., 550.], Align::Left, BODY, 15., MUTED, v),
+                "History" => {
+                    ui.label([315., 288., 540.], Align::Center, TITLE, 26., WHITE, v);
+                    ui.label([315., 323., 540.], Align::Center, BODY, 18., MUTED, "Finish a loop to compare your last ten attempts.");
+                }
+                _ if k == "Newest first" || k.contains(" ago ") => {
+                    let header = k == "Newest first";
+                    let accent = latest && !header;
+                    if accent {
+                        ui.rounded([26., y - 12., 578., 24.], 7., ROW);
+                        latest = false;
+                    }
+                    let color = if header {
+                        MUTED
+                    } else if accent {
+                        LILAC
+                    } else {
+                        WHITE
+                    };
+                    let face = if header || accent { HEAD } else { BODY };
+                    let label = if k == "0m ago " { "Just now" } else { k };
+                    ui.label([36., y, 107.], Align::Left, face, 17., color, label);
+                    use std::cmp::Ordering::{Equal, Greater, Less};
+                    let row = if header { None } else { trends.next() };
+                    let columns = [(215., 70.), (292., 59.), (399., 89.), (473., 56.), (581., 90.)];
+                    for (i, ((x, width), field)) in columns.into_iter().zip(v.split('|')).enumerate() {
+                        let trend = row.map_or(Equal, |r| r[i]);
+                        let tint = match trend {
+                            Greater => good,
+                            Less => bad,
+                            Equal => {
+                                if header {
+                                    MUTED
+                                } else {
+                                    WHITE
+                                }
+                            }
+                        };
+                        ui.label([x, y, width], Align::Right, face, 17., tint, field);
+                        if trend != Equal {
+                            let angle = if trend == Greater { -1. } else { 1. } * std::f32::consts::FRAC_PI_2;
+                            ui.scene.chevron(ui.point(x + 8., y), angle, 6. * scale, 1.5 * scale, tint, osu_render::Blend::Alpha);
+                        }
+                    }
+                    y += 26.;
+                }
+                _ => {
+                    ui.label([36., y, 106.], Align::Left, HEAD, 17., MUTED, k);
+                    ui.label([154., y, 438.], Align::Left, BODY, 18., WHITE, v);
+                    y += 27.;
+                }
             }
         }
+        let line = (268. / (mouse.saturating_sub(2).max(1) as f32)).min(27.);
+        for (i, (k, v)) in setup.iter().enumerate().skip(1) {
+            if i == 1 || i == mouse {
+                let (title, y) = if i == 1 { ("Setup", 101.) } else { ("Mouse test", 453.) };
+                ui.label([646., y, 107.], Align::Left, HEAD, 21., LILAC, title);
+                ui.label([1053., y, 288.], Align::Right, BODY, 16., MUTED, v);
+            } else {
+                let (y, size, width) = if i < mouse {
+                    (138. + (i - 2) as f32 * line, (line * 0.9).min(17.), 298.)
+                } else {
+                    (491. + (i - mouse - 1) as f32 * 30., 17., 226.)
+                };
+                ui.label([646., y, 103.], Align::Left, HEAD, size, MUTED, k);
+                ui.label([755., y, width], Align::Left, BODY, size, WHITE, v);
+            }
+        }
+        self.mouse.paint(ui.scene, ui.point(1018., 505.), 30. * scale);
         scene.set_window_space(false);
     }
 }
