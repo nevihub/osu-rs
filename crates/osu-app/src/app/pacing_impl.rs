@@ -26,13 +26,13 @@ fn spin_margin(cap: f64) -> Duration {
     if let Some(d) = spin_override() {
         return d;
     }
-    // At >= 1000 fps, waiting in the event loop with timeBeginPeriod(1) + HIGH_PRIORITY_CLASS
-    // (Windows) or a strict dispatch timer (macOS) cuts ~9% CPU while improving p99/p99.9.
-    if (cfg!(target_os = "macos") || cfg!(windows)) && cap >= 1000.0 { Duration::ZERO } else { SPIN }
+    // A zero margin also arms the strict dispatch timer on macOS. The ordinary
+    // event-loop timer can oversleep by several frames even at a 120 Hz cap.
+    if cfg!(target_os = "macos") || (cfg!(windows) && cap >= 1000.0) { Duration::ZERO } else { SPIN }
 }
 
 /// On macOS winit uses a CFRunLoopTimer. Its wakeups can land several frames
-/// late at 1000 fps. A strict one-shot on the main queue wakes the same loop
+/// late. A strict one-shot on the main queue wakes the same loop
 /// closer to the deadline. Keep WaitUntil as a fallback and let winit handle
 /// input until the frame is due. No callback owns application state.
 #[cfg(target_os = "macos")]
@@ -110,7 +110,9 @@ impl App {
 
 #[test]
 fn spin_margin_tracks_platform_and_cap() {
-    assert_eq!(spin_margin(480.0), SPIN);
+    let regular = if cfg!(target_os = "macos") { Duration::ZERO } else { SPIN };
+    assert_eq!(spin_margin(120.0), regular);
+    assert_eq!(spin_margin(480.0), regular);
     let margin = if cfg!(target_os = "macos") || cfg!(windows) { Duration::ZERO } else { SPIN };
     assert_eq!(spin_margin(1000.0), margin);
     assert_eq!(spin_margin(2000.0), margin);
