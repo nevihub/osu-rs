@@ -55,7 +55,7 @@ Each worker owns one folder and edits only that folder. A change you need in ano
 
 ## Models
 
-The orchestrator is the only session on a top model. Code-writing helpers run on Sonnet 5.5 at medium effort at most, or until 2026-12-15 on `opencode/muse-ember-1.1-free` at variant `max` (delete this clause on 2026-12-16). Read-only helpers run on Haiku 5.5: finding code, summarising lazer source before a port, reading logs and long outputs, writing docs. Reviews and audits keep the models CLAUDE.md names. The `.claude/settings.json` hook covers only the Agent tool, so a `delegate_task` brief states its effort itself. "Audit with <model>" means one agent on that model, unless the user says swarm.
+The orchestrator is the only session on a top model. Code-writing helpers run on Sonnet 5.5 at medium effort at most. Read-only helpers run on Haiku 5.5: finding code, summarising lazer source before a port, reading logs and long outputs, writing docs. Reviews and audits keep the models CLAUDE.md names. The `.claude/settings.json` hook covers only the Agent tool, so a `delegate_task` brief states its effort itself. "Audit with <model>" means one agent on that model, unless the user says swarm.
 
 ## Commands
 
