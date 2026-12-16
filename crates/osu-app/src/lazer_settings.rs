@@ -1963,17 +1963,20 @@ mod tests {
     /// refresh while closed) and materialize at `prepare_open`, with the saved skin's label intact.
     #[test]
     fn hidden_skin_rows_are_not_built_until_settings_open() {
-        fn dropdown_rows(l: &LazerSettings) -> usize {
+        fn non_audio_dropdown_rows(l: &LazerSettings) -> usize {
             all_nodes(l)
                 .iter()
                 .filter(|n| {
                     let node = l.tree.node(**n);
                     node.type_name == Some("DropdownMenuItem") || node.name == "DropdownMenuItem"
                 })
-                .count()
+                .count() - l.output_device_items().len()
         }
         let assets = crate::skin::asset_dir().expect("assets");
-        settings::update_live(|s| s.skin = None);
+        settings::update_live(|s| {
+            s.skin = None;
+            s.output_device = None;
+        });
         let mut l = LazerSettings::build(
             crate::lazer_select::read_fonts(&assets).unwrap(),
             &assets,
@@ -1981,41 +1984,50 @@ mod tests {
             vec!["argon".into(), "Zulu".into()],
             SettingsGlyphs::load(&assets),
         );
-        let initial_rows = dropdown_rows(&l);
+        let initial_rows = non_audio_dropdown_rows(&l);
         let names: Vec<String> = std::iter::once("argon".to_string())
             .chain((0..59).map(|i| format!("skin-{i:02}")))
             .collect();
         // The startup path: names arrived (imported at build, or the warm refresh finished) and a tree update ran.
         l.refresh_skins(names.clone());
         l.tree.update();
-        assert_eq!(dropdown_rows(&l), initial_rows, "hidden skin rows were built at startup");
+        assert_eq!(non_audio_dropdown_rows(&l), initial_rows, "hidden skin rows were built at startup");
         assert_eq!(l.panel.model.skin.items(), ["argon", "Zulu"]);
         // A frame's pending-skin drain while closed retains the names but still builds nothing.
         l.apply_pending_skins();
-        assert_eq!(dropdown_rows(&l), initial_rows);
+        assert_eq!(non_audio_dropdown_rows(&l), initial_rows);
         assert_eq!(l.panel.model.skin.items(), ["argon", "Zulu"]);
         assert!(l.pending_skins.is_some());
 
         settings::update_live(|s| s.skin = Some("Skin-42".into()));
+        // Opening also drains audio devices. Simulate two arriving on the first open and
+        // disappearing on the second so the test never depends on host enumeration timing.
+        l.refresh_output_devices(vec![
+            osu_audio::OutputDevice { id: "a".into(), name: "Speaker A".into() },
+            osu_audio::OutputDevice { id: "b".into(), name: "Speaker B".into() },
+        ]);
         l.open();
+        assert_eq!(l.output_device_items(), ["Default", "Speaker A", "Speaker B"]);
         assert_eq!(l.panel.model.skin.items(), names);
         assert_eq!(l.panel.model.skin.text(), "skin-42");
-        assert_eq!(dropdown_rows(&l), initial_rows - 2 + names.len());
+        assert_eq!(non_audio_dropdown_rows(&l), initial_rows - 2 + names.len());
 
         // The warm-refresh path while closed behaves the same: drained to pending, built only on the next open.
         l.close();
         let (send, recv) = mpsc::channel();
         l.skin_refresh = Some(recv);
         send.send(vec!["argon".into(), "Alpha".into(), "Zulu".into()]).unwrap();
-        let open_rows = dropdown_rows(&l);
+        let open_rows = non_audio_dropdown_rows(&l);
         l.apply_pending_skins();
-        assert_eq!(dropdown_rows(&l), open_rows);
+        assert_eq!(non_audio_dropdown_rows(&l), open_rows);
         assert_eq!(l.panel.model.skin.items(), names);
         settings::update_live(|s| s.skin = None);
+        l.refresh_output_devices(Vec::new());
         l.open();
+        assert_eq!(l.output_device_items(), ["Default"]);
         assert_eq!(l.panel.model.skin.items(), ["argon", "Alpha", "Zulu"]);
         assert_eq!(l.panel.model.skin.text(), "argon");
-        assert_eq!(dropdown_rows(&l), open_rows - names.len() + 3);
+        assert_eq!(non_audio_dropdown_rows(&l), open_rows - names.len() + 3);
     }
 
     /// The window route (`route`) and `paint` call into the panel inside a hub borrow: a left click
