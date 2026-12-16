@@ -275,7 +275,9 @@ fn draw(args: &Args, screen: &str, osu: &Path, assets: &Path, work: &Path, (w, h
         other => return Err(format!("--screen {other:?}")),
     }
     if std::env::var_os("OSU_RS_GPU_REPORT").is_some() {
-        crate::say!("after {screen}: ui pages {:.1} MB", osu_render::gpu_memory().ui_pages as f64 / 1048576.0);
+        let g = osu_render::gpu_memory();
+        let mb = |b: u64| b as f64 / 1048576.0;
+        crate::say!("after {screen}: ui pages {:.1} MB, image pages {:.1} MB, pictures {:.1} MB, glyphs {:.1} MB, total {:.1} MB", mb(g.ui_pages), mb(g.image_pages), mb(g.pictures), mb(g.glyph_atlas), mb(g.total()));
     }
     }
     Ok(())

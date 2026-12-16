@@ -598,6 +598,7 @@ const HUD_STEP_MS: f64 = 4.0;
 
 fn save(r: &mut Renderer, path: &Path) -> Result<(), String> {
     let img = r.read_pixels().map_err(|e| e.to_string())?;
+    mem_stage("picture drawn");
     img.save(path).map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
 

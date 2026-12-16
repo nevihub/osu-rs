@@ -251,3 +251,63 @@ fn three_plays_keep_the_atlas_pages_flat_after_the_second() {
     }
     assert_eq!(after[2], after[1], "play 3 draws nothing play 2 did not, so the pages stay as they were: {after:?}");
 }
+
+/// Switching file skins in one session (a play with each, the playfield drawn so its pictures reach the atlas): the pages of a skin
+/// that is gone are freed, so the atlas bytes after the last switch back to the first skin are those after the first play.
+/// Skins: the folders in `.assets/stable-skins`.
+#[test]
+fn switching_file_skins_gives_the_old_skins_atlas_pages_back() {
+    let Some(assets) = osu_app::skin::asset_dir() else {
+        skipped!("lazer's extracted resources are not here");
+        return;
+    };
+    let skins_dir = crate::common::manifest_dir().join("../../.assets/stable-skins");
+    let mut names: Vec<_> = std::fs::read_dir(&skins_dir).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+    names.sort();
+    if names.len() < 3 {
+        skipped!("fewer than three skins in .assets/stable-skins");
+        return;
+    }
+    let Ok(mut r) = pollster::block_on(Renderer::new_offscreen(1280, 720, RenderConfig::default())) else {
+        skipped!("no GPU adapter");
+        return;
+    };
+    osu_render::release_ui_pixels_after_upload(true);
+    let bytes = std::fs::read(crate::common::manifest_dir().join("../../reference/maps/linear.osu")).expect("reference map");
+    let map = Arc::new(load_playable(&bytes, &Mods::none()).expect("map"));
+    let mut field = LazerField::load(&assets).expect("lazer's playfield fonts and textures");
+    let mb = |b: u64| b as f64 / 1048576.0;
+    let order = [0usize, 1, 2, 0, 1, 2, 0];
+    let mut after = Vec::new();
+    for (play, &i) in order.iter().enumerate() {
+        let picked = osu_app::legacy::pick(Some(names[i].to_str().expect("utf-8 path"))).expect("pick").expect("a file skin");
+        let stack = osu_skin::SkinStack::new(picked.user, picked.fallback);
+        field.load_skin_stack(&format!("skin{i}"), stack).expect("skin");
+        field.set_skin(SkinKind::Legacy);
+        field.begin_play();
+        let mut mode = PlayMode::new(Arc::clone(&map));
+        for k in 0..8 {
+            let t = map.objects[0].start_time - 400.0 + f64::from(k) * 150.0;
+            mode.frame(t, &InputFrame::default());
+            field.update(&mut mode, &FieldView { map: &map, mesh_id_base: 0, t, window: [1280.0, 720.0], origin: [0.0, 0.0], cursor: [256.0, 192.0], left: false, right: false, in_break: false });
+            let mut scene = Scene::new();
+            field.draw(&mut scene);
+            r.render(&scene).expect("frame");
+        }
+        r.settle();
+        let during = osu_render::gpu_memory().ui_pages;
+        field.end_play();
+        field.clear_file_skin();
+        frame_with(&mut r, None);
+        r.settle();
+        let g = osu_render::gpu_memory().ui_pages;
+        let (pages, own) = r.ui_atlas_counts();
+        let (pictures, registry_bytes) = osu_render::ui_registry_stats();
+        println!("ui memory: play {} ({}): gpu ui pages {:.1} MB in the play and {:.1} MB after, atlas pages {pages}, own textures {own}, registry pictures {pictures} ({:.1} MB)", play + 1, names[i].file_name().unwrap().to_string_lossy(), mb(during), mb(g), mb(registry_bytes as u64));
+        after.push((i, during, g));
+    }
+    // the last play (skin 0 again) holds what the first play of skin 0 held
+    let (first, last) = (after[0].1, after[after.len() - 1].1);
+    assert_eq!(last, first, "ui pages in the last play {:?} equal those in the first play: {after:?}", after.last());
+    assert_eq!(after[after.len() - 1].2, after[0].2, "ui pages after the last play equal those after the first: {after:?}");
+}
