@@ -415,7 +415,7 @@ impl Hud {
                 l.combo.update(tree, now, s.combo);
                 l.health.update(tree, frame);
                 l.key_counter.update(tree, &s.keys);
-                l.hit_error.update(tree, frame.judgements);
+                l.hit_error.update(tree, now, frame.judgements);
             }
         }
         // lazer: SoloGameplayLeaderboardProvider builds the tracked score with ComboDisplayMode.Highest, so its
@@ -441,7 +441,9 @@ impl Hud {
         }
     }
 
-    /// After `Tree::update`: the parts of `Update` and `UpdateAfterChildren` that read the layout.
+    /// After the frame's layout update: the parts of `Update` and `UpdateAfterChildren` that read the layout.
+    /// Intermediate stages run layout-only updates (`update_layout`); masking runs once at the end, as
+    /// `GameHost.UpdateFrame` does (`Root.UpdateSubTreeMasking()` after `Root.UpdateSubTree()`).
     pub fn post_update(&mut self, tree: &mut Tree) {
         if !self.layout_applied {
             self.layout_applied = true;
@@ -456,7 +458,7 @@ impl Hud {
                 HudSkin::Triangles => self.apply_triangles_layout(tree),
                 HudSkin::Legacy => self.apply_legacy_layout(tree),
             }
-            tree.update();
+            tree.update_layout();
         }
         let sp_changed = match &mut self.parts {
             Parts::Argon(a) => a.song_progress.post_update(tree),
@@ -464,13 +466,13 @@ impl Hud {
             Parts::Legacy(_) => false,
         };
         if sp_changed {
-            tree.update();
+            tree.update_layout();
         }
         if self.gameplay_leaderboard.post_update(tree) {
-            tree.update();
+            tree.update_layout();
         }
         if self.uprights.update(tree) {
-            tree.update();
+            tree.update_layout();
         }
         if let Parts::Argon(a) = &self.parts {
             // BoxElement.Update: `CornerRadius = CornerRadius.Value * Math.Min(DrawWidth, DrawHeight)` (0.5, set by the Argon layout)
@@ -481,8 +483,10 @@ impl Hud {
         if let Some(skip) = &mut self.skip {
             mid_changed |= skip.post_update(tree);
         }
-        if mid_changed || !tree.is_refreshed() {
-            tree.update();
+        if mid_changed {
+            tree.update_layout();
+        } else if !tree.is_refreshed() {
+            tree.refresh();
         }
         update_circulars(tree, &self.circulars);
         let now = self.last_time.unwrap_or(0.0);
@@ -513,16 +517,18 @@ impl Hud {
         }
         self.update_positions(tree);
         if health_resized {
-            tree.update();
+            tree.update_layout();
         } else if !tree.is_refreshed() {
             tree.refresh();
         }
+        // framework: GameHost.UpdateFrame masks once after all children have updated.
+        tree.update_masking();
     }
 
     /// One whole frame for a host that owns the tree.
     pub fn frame(&mut self, tree: &mut Tree, frame: &HudFrame) {
         self.pre_update(tree, frame);
-        tree.update();
+        tree.update_layout();
         self.post_update(tree);
     }
 

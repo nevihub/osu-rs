@@ -19,6 +19,68 @@ const CHEVRON_SIZE: f32 = 8.0;
 const ICON_SIZE: f32 = 14.0;
 /// `JudgementLineThickness` default
 const JUDGEMENT_LINE_THICKNESS: f32 = 4.0;
+/// `JudgementLine.PrepareForUse`: fade-in duration (the fade-out starts when it ends).
+const FADE_IN: f64 = 100.0;
+/// `JudgementLine.PrepareForUse`: fade-out duration.
+const FADE_OUT: f64 = 5000.0;
+/// When a quick-faded line expires (`QUICK_FADE_TIME` in `OnNewJudgement`).
+const QUICK_FADE_TIME: f64 = 100.0;
+/// Smallest alpha change written for a line: below the tree-compare alpha tolerance (1/255), so a frame whose
+/// exact alpha moved less keeps the last written value and does not invalidate the line's subtree.
+const LINE_ALPHA_EPS: f32 = 0.002;
+/// Smallest relative-width change written for a line (0.008 of the 14px bar is about 0.11px, under the 0.5px
+/// geometry tolerance at any frame width the HUD is dumped at).
+const LINE_WIDTH_EPS: f32 = 0.008;
+
+/// One attached `JudgementLine`, driven directly by [`BarHitErrorMeter::post_update`] (see there).
+struct ActiveLine {
+    line: NodeId,
+    circle: NodeId,
+    /// The frame time the line was prepared (`PrepareForUse`).
+    start: f64,
+    /// A quick fade (`OnNewJudgement`'s over-capacity path): its start time and the alpha it fades from (the
+    /// line's alpha when the quick fade took it, the transform's start value), width frozen as written.
+    quick: Option<(f64, f32)>,
+    /// The expiry time has been reached on an earlier frame: the pool returns the line on the next one, matching
+    /// the `Expire` transform (applied after the parent's life check, so the line dies a frame later).
+    end_seen: bool,
+}
+
+impl ActiveLine {
+    fn end(&self) -> f64 {
+        match self.quick {
+            Some((start, _)) => start + QUICK_FADE_TIME,
+            None => self.start + FADE_IN + FADE_OUT,
+        }
+    }
+
+    /// The line's `(alpha, width)` at `now` under `PrepareForUse`'s transforms: `FadeTo(0.6, 100, OutQuint)` and
+    /// `ResizeWidthTo(1, 100, OutQuint)` in parallel, then `FadeOut(5000)` (linear) and `ResizeWidthTo(0, 5000,
+    /// InQuint)` in parallel. A quick-faded line keeps its written width and fades its written alpha out linearly.
+    fn values(&self, tree: &Tree, now: f64) -> (f32, f32) {
+        let cur = tree.node(self.line);
+        if let Some((start, from_alpha)) = self.quick {
+            let t = ((now - start) / QUICK_FADE_TIME).clamp(0.0, 1.0);
+            return (lerp_f32(from_alpha, 0.0, t), cur.size.x);
+        }
+        let elapsed = now - self.start;
+        if elapsed < 0.0 {
+            return (cur.alpha, cur.size.x);
+        }
+        if elapsed <= FADE_IN {
+            let k = Easing::OutQuint.apply(elapsed / FADE_IN);
+            (lerp_f32(0.0, 0.6, k), lerp_f32(0.0, 1.0, k))
+        } else {
+            let t = ((elapsed - FADE_IN) / FADE_OUT).clamp(0.0, 1.0);
+            (lerp_f32(0.6, 0.0, t), lerp_f32(1.0, 0.0, Easing::InQuint.apply(t)))
+        }
+    }
+}
+
+/// framework `Interpolation.ValueAt` for one `float` member at eased fraction `t` (`f64` maths, then the cast).
+fn lerp_f32(from: f32, to: f32, t: f64) -> f32 {
+    (f64::from(from) + t * (f64::from(to) - f64::from(from))) as f32
+}
 
 pub struct BarHitErrorMeter {
     pub root: NodeId,
@@ -33,8 +95,8 @@ pub struct BarHitErrorMeter {
     pub arrow: NodeId,
     max_hit_window: f64,
     floating_average: f64,
-    /// Active `(line, circle)` pairs attached to `self.judgements`.
-    active_lines: Vec<(NodeId, NodeId)>,
+    /// Lines attached to `self.judgements`, in spawn order.
+    active_lines: Vec<ActiveLine>,
     /// Detached `(line, circle)` pairs waiting in the pool (lazer: `DrawablePool<JudgementLine>`).
     line_pool: Vec<(NodeId, NodeId)>,
 }
@@ -176,16 +238,13 @@ impl BarHitErrorMeter {
         if !j.result.is_scorable() || j.result.is_bonus() {
             return;
         }
-        if tree.node(self.judgements).children.len() > MAX_CONCURRENT_JUDGEMENTS {
-            const QUICK_FADE_TIME: f64 = 100.0;
-            let old = tree.node(self.judgements).children.iter().copied().find(|&c| tree.node(c).lifetime_end > now + QUICK_FADE_TIME * 1.1);
-            if let Some(old) = old {
-                tree.clear_transforms(old, None);
-                let s = tree.apply_op(old, Op::FadeOut { duration: QUICK_FADE_TIME, easing: Easing::None });
-                tree.seq_append_op(s, Op::Expire { calculate_lifetime_start: false });
-            }
+        if self.active_lines.len() > MAX_CONCURRENT_JUDGEMENTS
+            && let Some(old) = self.active_lines.iter_mut().find(|l| l.quick.is_none() && l.end() > now + QUICK_FADE_TIME * 1.1)
+        {
+            // `ClearTransforms` + `FadeOut(QUICK_FADE_TIME)`: the alpha it fades from is the line's written alpha.
+            old.quick = Some((now, tree.node(old.line).alpha));
         }
-        self.add_judgement_line(tree, j);
+        self.add_judgement_line(tree, now, j);
         self.floating_average = self.floating_average * 0.9 + j.time_offset * 0.1;
         let y = self.relative_judgement_position(self.floating_average);
         tree.apply_op(self.arrow, Op::MoveToY { y, duration: ARROW_MOVE_DURATION, easing: Easing::OutQuint });
@@ -196,10 +255,10 @@ impl BarHitErrorMeter {
         (((value / self.max_hit_window) as f32 + 1.0) / 2.0).clamp(0.0, 1.0)
     }
 
-    // lazer: BarHitErrorMeter.JudgementLine (DrawablePool<JudgementLine>, PrepareForUse, the pool's setup action)
-    fn add_judgement_line(&mut self, tree: &mut Tree, j: &HudJudgement) -> NodeId {
-        const FADE_IN: f64 = 100.0;
-        const FADE_OUT: f64 = 5000.0;
+    // lazer: BarHitErrorMeter.JudgementLine (DrawablePool<JudgementLine>, PrepareForUse, the pool's setup action).
+    // The fade transforms are not built: `post_update` writes the same values each frame (with a sub-tolerance
+    // epsilon), which keeps ~34 concurrent lines out of the per-frame transform update entirely.
+    fn add_judgement_line(&mut self, tree: &mut Tree, now: f64, j: &HudJudgement) {
         let (line, c) = match self.line_pool.pop() {
             Some(pair) => pair,
             None => {
@@ -226,38 +285,45 @@ impl BarHitErrorMeter {
         };
         tree.set_lifetime(line, f64::MIN, f64::MAX);
         tree.attach(self.judgements, line);
-        // PrepareForUse: `Alpha = 0; Width = 0`
+        // PrepareForUse: `Alpha = 0; Width = 0` (the fade transforms it then builds are driven in `post_update`)
         tree.set_alpha(line, 0.0);
         tree.set_width(line, 0.0);
-        let s = tree.apply_op(line, Op::FadeTo { alpha: 0.6, duration: FADE_IN, easing: Easing::OutQuint });
-        let s = tree.seq_append_op(s, Op::ResizeWidthTo { width: 1.0, duration: FADE_IN, easing: Easing::OutQuint });
-        let s = tree.seq_then(s, 0.0);
-        let s = tree.seq_append_op(s, Op::FadeOut { duration: FADE_OUT, easing: Easing::None });
-        let s = tree.seq_append_op(s, Op::ResizeWidthTo { width: 0.0, duration: FADE_OUT, easing: Easing::InQuint });
-        tree.seq_append_op(s, Op::Expire { calculate_lifetime_start: false });
         // the pool's setup: `Y = ...; Colour = ...` and `judgementsContainer.Add`
         tree.set_y(line, self.relative_judgement_position(j.time_offset));
         tree.set_colour(line, col(colour_for_hit_result(j.result)));
-        self.active_lines.push((line, c));
-        line
+        self.active_lines.push(ActiveLine { line, circle: c, start: now, quick: None, end_seen: false });
     }
 
-    /// After the layout: returns expired `JudgementLine`s to the pool and runs `CircularContainer.Update` on active ones.
+    /// After the layout: writes each line's fade values for this frame (skipping changes under the epsilons),
+    /// returns expired `JudgementLine`s to the pool and runs `CircularContainer.Update` on active ones.
     pub fn post_update(&mut self, tree: &mut Tree, now: f64) {
         let mut i = 0;
         while i < self.active_lines.len() {
-            let (line, c) = self.active_lines[i];
-            let node = tree.node(line);
-            if !node.is_alive && node.lifetime_end != f64::MAX && now >= node.lifetime_end {
-                self.active_lines.remove(i);
-                tree.detach(line);
-                tree.clear_transforms_after(line, f64::MIN, true, None);
-                tree.set_lifetime(line, f64::MIN, f64::MAX);
-                self.line_pool.push((line, c));
-            } else {
-                update_circulars(tree, &[c]);
-                i += 1;
+            if now >= self.active_lines[i].end() && self.active_lines[i].end_seen {
+                let done = self.active_lines.remove(i);
+                tree.detach(done.line);
+                tree.clear_transforms_after(done.line, f64::MIN, true, None);
+                tree.set_lifetime(done.line, f64::MIN, f64::MAX);
+                self.line_pool.push((done.line, done.circle));
+                continue;
             }
+            if now >= self.active_lines[i].end() {
+                self.active_lines[i].end_seen = true;
+            }
+            let al = &self.active_lines[i];
+            let (alpha, width) = al.values(tree, now);
+            let (cur_alpha, cur_width) = {
+                let node = tree.node(al.line);
+                (node.alpha, node.size.x)
+            };
+            if (alpha - cur_alpha).abs() >= LINE_ALPHA_EPS {
+                tree.set_alpha(al.line, alpha);
+            }
+            if (width - cur_width).abs() >= LINE_WIDTH_EPS {
+                tree.set_width(al.line, width);
+            }
+            update_circulars(tree, &[al.circle]);
+            i += 1;
         }
     }
 }

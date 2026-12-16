@@ -9,6 +9,12 @@ use osu_judge::HitResult;
 use osu_ui::*;
 
 const BAR_HEIGHT: f32 = 3.0;
+/// `JudgementLine.PrepareForUse`: `FadeOut(10000)` after the instant fade to 0.4.
+const FADE_OUT: f64 = 10000.0;
+/// `JudgementLine`'s alpha.
+const LINE_ALPHA: f32 = 0.4;
+/// Smallest alpha change written for a line: below the tree-compare alpha tolerance (1/255).
+const LINE_ALPHA_EPS: f32 = 0.002;
 
 pub struct LegacyBarHitErrorMeter {
     pub root: NodeId,
@@ -16,8 +22,9 @@ pub struct LegacyBarHitErrorMeter {
     pub arrow: NodeId,
     max_hit_window: f64,
     floating_error: f32,
-    /// Lines attached to `judgements`.
-    active_lines: Vec<NodeId>,
+    /// Lines attached to `judgements`, with their spawn times and whether the expiry time was reached on an
+    /// earlier frame (the pool returns them on the next one, as the `Expire` transform does).
+    active_lines: Vec<(NodeId, f64, bool)>,
     /// Detached lines waiting in the pool (lazer: `DrawablePool<JudgementLine>`).
     line_pool: Vec<NodeId>,
 }
@@ -88,14 +95,14 @@ impl LegacyBarHitErrorMeter {
     }
 
     /// The judgements of this frame (`Schedule(() => OnNewJudgement(j))`, run at the meter's next update).
-    pub fn update(&mut self, tree: &mut Tree, results: &[HudJudgement]) {
+    pub fn update(&mut self, tree: &mut Tree, now: f64, results: &[HudJudgement]) {
         for j in results {
-            self.on_new_judgement(tree, j);
+            self.on_new_judgement(tree, now, j);
         }
     }
 
     // lazer: LegacyBarHitErrorMeter.OnNewJudgement
-    fn on_new_judgement(&mut self, tree: &mut Tree, j: &HudJudgement) {
+    fn on_new_judgement(&mut self, tree: &mut Tree, now: f64, j: &HudJudgement) {
         if !j.result.is_hit() || !j.has_hit_window {
             return;
         }
@@ -114,12 +121,10 @@ impl LegacyBarHitErrorMeter {
         tree.set_x(line, relative_position);
         tree.set_width(line, 3.0 / scale_x.abs());
         tree.set_colour(line, col(colour_for_hit_result(j.result)));
-        // JudgementLine.PrepareForUse: `this.FadeTo(0.4f).Then().FadeOut(10000).Expire()`
-        let s = tree.apply_op(line, Op::FadeTo { alpha: 0.4, duration: 0.0, easing: Easing::None });
-        let s = tree.seq_then(s, 0.0);
-        let s = tree.seq_append_op(s, Op::FadeOut { duration: 10000.0, easing: Easing::None });
-        tree.seq_append_op(s, Op::Expire { calculate_lifetime_start: false });
-        self.active_lines.push(line);
+        // JudgementLine.PrepareForUse: `this.FadeTo(0.4f).Then().FadeOut(10000).Expire()`; the fade-out is
+        // driven in `post_update` (the same values, skipping sub-tolerance changes).
+        tree.set_alpha(line, LINE_ALPHA);
+        self.active_lines.push((line, now, false));
         self.floating_error = self.floating_error * 0.8 + relative_position * 0.2;
         tree.apply_op(self.arrow, Op::MoveToX { x: self.floating_error, duration: 800.0, easing: Easing::Out });
     }
@@ -129,21 +134,32 @@ impl LegacyBarHitErrorMeter {
         (((value / self.max_hit_window) as f32) / 2.0).clamp(-0.5, 0.5)
     }
 
-    /// After the layout: returns expired `JudgementLine`s to the pool.
+    /// After the layout: writes each line's linear fade-out alpha for this frame and returns expired
+    /// `JudgementLine`s to the pool.
     pub fn post_update(&mut self, tree: &mut Tree, now: f64) {
         let mut i = 0;
         while i < self.active_lines.len() {
-            let line = self.active_lines[i];
-            let node = tree.node(line);
-            if !node.is_alive && node.lifetime_end != f64::MAX && now >= node.lifetime_end {
+            let (line, start, end_seen) = self.active_lines[i];
+            if now >= start + FADE_OUT && end_seen {
                 self.active_lines.remove(i);
                 tree.detach(line);
                 tree.clear_transforms_after(line, f64::MIN, true, None);
                 tree.set_lifetime(line, f64::MIN, f64::MAX);
                 self.line_pool.push(line);
-            } else {
-                i += 1;
+                continue;
             }
+            if now >= start + FADE_OUT {
+                self.active_lines[i].2 = true;
+            }
+            let elapsed = now - start;
+            if elapsed >= 0.0 {
+                let t = (elapsed / FADE_OUT).min(1.0);
+                let alpha = (f64::from(LINE_ALPHA) + t * (0.0 - f64::from(LINE_ALPHA))) as f32;
+                if (alpha - tree.node(line).alpha).abs() >= LINE_ALPHA_EPS {
+                    tree.set_alpha(line, alpha);
+                }
+            }
+            i += 1;
         }
     }
 }
