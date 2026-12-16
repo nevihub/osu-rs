@@ -9,6 +9,7 @@ use crate::approx::{
     circular_arc_to_piecewise_linear, linear_to_piecewise_linear, CircularArcProperties,
 };
 use crate::vec2::Vec2;
+use std::sync::Arc;
 
 /// lazer: PathType (spline type plus optional B-spline degree).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,9 +37,11 @@ impl PathControlPoint {
     }
 }
 
-/// lazer: SliderPath.
-#[derive(Clone, Debug)]
-pub struct SliderPath {
+/// The path's data, shared between clones: a `SliderPath` is immutable after construction (lazer caches its calculated path
+/// the same way), so cloning one (a drawable taking its slider's path when it is created during play) is a refcount bump, not
+/// four Vec copies.
+#[derive(Debug)]
+struct SliderPathInner {
     control_points: Vec<PathControlPoint>,
     expected_distance: Option<f64>,
     optimise_catmull: bool,
@@ -48,10 +51,16 @@ pub struct SliderPath {
     segment_end_distances: Vec<f64>,
 }
 
+/// lazer: SliderPath.
+#[derive(Clone, Debug)]
+pub struct SliderPath {
+    inner: Arc<SliderPathInner>,
+}
+
 impl SliderPath {
     /// Builds and measures a path. The slider of the osu! ruleset uses `optimise_catmull = true`.
     pub fn new(control_points: Vec<PathControlPoint>, expected_distance: Option<f64>, optimise_catmull: bool) -> Self {
-        let mut p = SliderPath {
+        let mut inner = SliderPathInner {
             control_points,
             expected_distance,
             optimise_catmull,
@@ -60,27 +69,27 @@ impl SliderPath {
             calculated_length: 0.0,
             segment_end_distances: Vec::new(),
         };
-        let segment_ends = p.calculate_path();
-        p.calculate_length(&segment_ends);
-        p
+        let segment_ends = inner.calculate_path();
+        inner.calculate_length(&segment_ends);
+        SliderPath { inner: Arc::new(inner) }
     }
 
     pub fn control_points(&self) -> &[PathControlPoint] {
-        &self.control_points
+        &self.inner.control_points
     }
 
     pub fn expected_distance(&self) -> Option<f64> {
-        self.expected_distance
+        self.inner.expected_distance
     }
 
     /// lazer: Distance. Length after lengthening or shortening to the expected distance.
     pub fn distance(&self) -> f64 {
-        self.cumulative_length.last().copied().unwrap_or(0.0)
+        self.inner.cumulative_length.last().copied().unwrap_or(0.0)
     }
 
     /// lazer: CalculatedDistance. Length before applying the expected distance.
     pub fn calculated_distance(&self) -> f64 {
-        self.calculated_length
+        self.inner.calculated_length
     }
 
     /// lazer: CalculatedPath. Vertices after lengthening or shortening.
@@ -89,22 +98,22 @@ impl SliderPath {
     /// We return one zero vertex then, which draws and plays the same, so consumers never see an empty path.
     /// Upgrade if a consumer needs the exact lazer vertex list.
     pub fn calculated_path(&self) -> &[Vec2] {
-        if self.calculated_path.is_empty() {
+        if self.inner.calculated_path.is_empty() {
             return &[Vec2::ZERO];
         }
-        &self.calculated_path
+        &self.inner.calculated_path
     }
 
     /// lazer: GetSegmentEnds. Progress values at which control point segments end.
     pub fn segment_ends(&self) -> Vec<f64> {
         let d = self.distance();
-        self.segment_end_distances.iter().map(|e| e / d).collect()
+        self.inner.segment_end_distances.iter().map(|e| e / d).collect()
     }
 
     /// Returns a new path with every control point mapped by `f` (same expected distance).
     pub fn map_control_points(&self, f: impl Fn(PathControlPoint) -> PathControlPoint) -> SliderPath {
-        let pts = self.control_points.iter().copied().map(f).collect();
-        SliderPath::new(pts, self.expected_distance, self.optimise_catmull)
+        let pts = self.inner.control_points.iter().copied().map(f).collect();
+        SliderPath::new(pts, self.inner.expected_distance, self.inner.optimise_catmull)
     }
 
     /// lazer: PositionAt. Position along the path for `progress` in 0..=1 (clamped), relative to
@@ -127,7 +136,7 @@ impl SliderPath {
         let (start, range, end) = self.progress_slice(p0, p1);
         path.clear();
         path.push(start);
-        path.extend_from_slice(&self.calculated_path[range]);
+        path.extend_from_slice(&self.inner.calculated_path[range]);
         path.push(end);
     }
 
@@ -135,10 +144,10 @@ impl SliderPath {
     pub fn progress_slice(&self, p0: f64, p1: f64) -> (Vec2, std::ops::Range<usize>, Vec2) {
         let d0 = self.progress_to_distance(p0);
         let d1 = self.progress_to_distance(p1);
-        let len = self.calculated_path.len();
-        let lo = self.cumulative_length.partition_point(|&x| x < d0).min(len);
+        let len = self.inner.calculated_path.len();
+        let lo = self.inner.cumulative_length.partition_point(|&x| x < d0).min(len);
         let start = self.interpolate_vertices(lo as i32, d0);
-        let hi = lo + self.cumulative_length[lo..len].partition_point(|&x| x <= d1);
+        let hi = lo + self.inner.cumulative_length[lo..len].partition_point(|&x| x <= d1);
         let end = self.interpolate_vertices(hi as i32, d1);
         (start, lo..hi, end)
     }
@@ -150,7 +159,7 @@ impl SliderPath {
     /// lazer: indexOfDistance, i.e. `List<double>.BinarySearch` with the complement on a miss.
     /// The loop is .NET's, so equal neighbours resolve to the same index as in lazer.
     fn index_of_distance(&self, d: f64) -> i32 {
-        let a = &self.cumulative_length;
+        let a = &self.inner.cumulative_length;
         let mut lo: i32 = 0;
         let mut hi: i32 = a.len() as i32 - 1;
         while lo <= hi {
@@ -167,7 +176,7 @@ impl SliderPath {
 
     /// lazer: interpolateVertices.
     fn interpolate_vertices(&self, i: i32, d: f64) -> Vec2 {
-        let path = &self.calculated_path;
+        let path = &self.inner.calculated_path;
         if path.is_empty() {
             return Vec2::ZERO;
         }
@@ -183,8 +192,8 @@ impl SliderPath {
         let p0 = path[i - 1];
         let p1 = path[i];
 
-        let d0 = self.cumulative_length[i - 1];
-        let d1 = self.cumulative_length[i];
+        let d0 = self.inner.cumulative_length[i - 1];
+        let d1 = self.inner.cumulative_length[i];
 
         // Avoid division by an almost-zero number in case two points are extremely close.
         if almost_equals_f64(d0, d1) {
@@ -195,6 +204,9 @@ impl SliderPath {
         p0 + (p1 - p0) * (w as f32)
     }
 
+}
+
+impl SliderPathInner {
     /// lazer: calculatePath. Returns the segment end indices.
     fn calculate_path(&mut self) -> Vec<usize> {
         self.calculated_path.clear();
@@ -411,12 +423,12 @@ mod tests {
         let d1 = path.progress_to_distance(p1);
         let mut out = Vec::new();
         let mut i = 0usize;
-        while i < path.calculated_path.len() && path.cumulative_length[i] < d0 {
+        while i < path.inner.calculated_path.len() && path.inner.cumulative_length[i] < d0 {
             i += 1;
         }
         out.push(path.interpolate_vertices(i as i32, d0));
-        while i < path.calculated_path.len() && path.cumulative_length[i] <= d1 {
-            out.push(path.calculated_path[i]);
+        while i < path.inner.calculated_path.len() && path.inner.cumulative_length[i] <= d1 {
+            out.push(path.inner.calculated_path[i]);
             i += 1;
         }
         out.push(path.interpolate_vertices(i as i32, d1));

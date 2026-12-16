@@ -145,6 +145,7 @@ impl Nested {
         triangles: bool,
         legacy: Option<&LegacyFieldSkin>,
         vis: ObjectVisibility,
+        head_fade: HeadFade,
         depth: f32,
         pool: &mut NestedPool,
     ) -> Nested {
@@ -197,7 +198,7 @@ impl Nested {
             hit_animations,
             snaking_in,
             vis,
-            head_fade: slider.nested.iter().find(|h| h.kind == NestedKind::Head).map_or(HeadFade { start_time: n.start_time, time_preempt: n.time_preempt, time_fade_in: n.time_fade_in }, |h| HeadFade { start_time: h.start_time, time_preempt: h.time_preempt, time_fade_in: h.time_fade_in }),
+            head_fade,
             combo_index,
             index_in_combo,
             state: ArmedState::Idle,

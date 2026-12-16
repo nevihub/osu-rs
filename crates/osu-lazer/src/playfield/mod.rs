@@ -35,7 +35,7 @@ use osu_ui::{ClockId, NodeId, Texture, TextureStore, Tree};
 use cursor::Cursor;
 use follow_points::FollowPointRenderer;
 use judgement::{Judged, Judgements};
-use slider::DrawableSlider;
+use slider::{DrawableSlider, SliderPrep};
 use spinner::DrawableSpinner;
 use std::path::Path;
 use std::sync::Arc;
@@ -158,6 +158,9 @@ pub struct Playfield {
     beat_source: crate::main_menu::beat::BeatSource,
     /// osu-rs practice tool: the slider dev overlay (off by default; nothing is built or drawn while off)
     slider_dev: bool,
+    /// per object: its slider's prepared geometry, shared with the drawable when it is created (built at map load so
+    /// creation during play only links it; `None` for non-sliders)
+    slider_prep: Vec<Option<Arc<SliderPrep>>>,
 }
 
 /// What `FailAnimationContainer.applyToPlayfield` keeps: the gameplay time of the fail and, per object, what it was given.
@@ -239,7 +242,33 @@ impl Playfield {
     pub fn new(tree: &mut Tree, parent: NodeId, clock: ClockId, map: Arc<PlayableBeatmap>, mut skin: ArgonSkin, assets: PlayfieldAssets, mesh_id_base: u64) -> Playfield {
         // the map's own `[Colours]` (`LegacyBeatmapSkin.Configuration.ComboColours`), as `Color4(byte, byte, byte, 255)`
         skin.map_combo_colours = map.combo_colours.iter().map(|c| crate::argon::colour::color4_bytes(c[0], c[1], c[2], 255)).collect();
+        // The playfield's texts (combo numbers, judgements, spinner counters) lay out on their first alive pass during
+        // play, and the first glyph lookup of a font reads and decodes its pages then: measured as a multi-ms
+        // `tree.update` spike on the gameplay thread at the first hit object. Warm the glyphs those fonts need here,
+        // at load (a font the store does not have is skipped by the lookup itself).
+        if let Some(fonts) = tree.fonts_mut() {
+            for name in ["Torus-Bold", "Torus-SemiBold", "Venera-Bold", "Venera-Black"] {
+                for ch in '0'..='9' {
+                    let _ = fonts.get(name, ch);
+                }
+                for ch in 'a'..='z' {
+                    let _ = fonts.get(name, ch);
+                }
+                for ch in 'A'..='Z' {
+                    let _ = fonts.get(name, ch);
+                }
+            }
+        }
         let objects = &map.objects;
+        // Each slider's immutable data, prepared now so creating its drawable during play only links it.
+        let legacy_or_triangles = (skin.legacy.is_some() && skin.is_legacy()) || skin.is_triangles();
+        let slider_prep: Vec<Option<Arc<SliderPrep>>> = objects
+            .iter()
+            .map(|o| match &o.kind {
+                HitObjectKind::Slider(s) => Some(Arc::new(SliderPrep::precompute(s, o.scale, legacy_or_triangles, skin.snaking_in, skin.snaking_out, &skin))),
+                _ => None,
+            })
+            .collect();
         let stage = Stage::new(tree, parent);
         let follow_points = FollowPointRenderer::new(tree, stage.follow_points, objects, assets.chevron_right.clone(),
             // a file skin without a follow point shows `SkinnableDrawable`'s default (the same piece as the Triangles skin's)
@@ -265,7 +294,7 @@ impl Playfield {
             }
         };
         let stage_container = stage.hit_object_container;
-        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), order: HitObjectOrder::new(stage_container), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, approach_order: ApproachOrder::default(), nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None, beat_source, slider_dev: false }
+        Playfield { stage, border, follow_points, skin, assets, clock, map, slots, pending, pending_next: 0, live: Vec::new(), order: HitObjectOrder::new(stage_container), time: f64::MIN, last_time: f64::MIN, seen_tracking: vec![false; len], break_time: false, approach_order: ApproachOrder::default(), nested_pool: Default::default(), spinner_pool: Vec::new(), pool_spinners: true, spinner_reuses: 0, spinner_builds: 0, pass: 0, born: vec![u64::MAX; len], structure_pass: 0, dead_rebuilds: 0, proxies: vec![None; len], judgements: Judgements::default(), display_judgements: true, queued: Vec::new(), cursor, trail_clock: None, mesh_id_base, first_adjustable: None, fail: None, beat_source, slider_dev: false, slider_prep }
     }
 
     /// Disposes detached pooled subtrees owned by this playfield. Call before removing the playfield's host node if `tree` stays alive.
@@ -521,7 +550,8 @@ impl Playfield {
                         HitObjectKind::Slider(_) => {
                             // DrawablePool<DrawableSlider>.Get: a finished slider's drawable is reused when there is one
                             let recycled = !self.approach_order.slider.is_empty();
-                            let s = DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, slider_mesh_id(self.mesh_id_base, i), recycled, &mut self.nested_pool, self.slider_dev);
+                            let prep = self.slider_prep[i].as_deref().expect("a slider has its prep");
+                            let s = DrawableSlider::add(tree, container, o, &self.skin, &self.assets, depth, slider_mesh_id(self.mesh_id_base, i), recycled, &mut self.nested_pool, self.slider_dev, prep);
                             // the slider head's approach circle (`DrawableSliderHead` is a `DrawableHitCircle`)
                             self.proxies[i] = Some(self.approach_order.add(tree, self.stage.approach_proxies, s.head.approach_circle, true));
                             Slot::Slider(Box::new(s))

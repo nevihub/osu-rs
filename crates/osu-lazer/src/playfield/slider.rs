@@ -16,7 +16,7 @@ use crate::argon::main_circle_piece::{GRADIENT_THICKNESS, OUTER_GRADIENT_SIZE};
 use crate::argon::pieces::{add_circular_container, gradient_vertical, update_circulars, OBJECT_DIMENSIONS};
 use crate::argon::samples::add_samples;
 use crate::argon::skin::ArgonSkin;
-use crate::argon::visibility::ObjectVisibility;
+use crate::argon::visibility::{HeadFade, ObjectVisibility};
 use crate::argon::circle::CirclePieceKind;
 use crate::argon::{ArmedState, CircleInit, DrawableHitCircle, HitResult};
 use osu_core::{HitObject, HitObjectKind, NestedKind, Slider};
@@ -52,8 +52,8 @@ struct Body {
     /// `Path.Vertices` before snaking (`CalculatedPath`)
     full: Arc<[Vec2]>,
     /// Prefix/suffix `[min_x, min_y, max_x, max_y]` bounds of `full` (including `path_radius`) for O(1) snaking bounds.
-    prefix_bounds: Vec<[f32; 4]>,
-    suffix_bounds: Vec<[f32; 4]>,
+    prefix_bounds: Arc<[[f32; 4]]>,
+    suffix_bounds: Arc<[[f32; 4]]>,
     path_radius: f32,
     /// Snaked curve view `(start_pt, lo, hi, end_pt)` into `full`.
     slice: (Vec2, usize, usize, Vec2),
@@ -86,6 +86,81 @@ struct Ball {
     lfollow: Option<LegacyFollow>,
 }
 
+/// A slider's immutable geometry, computed once when the playfield is made (map load), so creating the drawable during play
+/// only links shared data: the whole curve, its bounds and the snaking prefix/suffix bounds, in the exact form `load_body`
+/// used to collect, copy and measure per slider at its creation.
+pub struct SliderGeom {
+    full: Arc<[Vec2]>,
+    prefix_bounds: Arc<[[f32; 4]]>,
+    suffix_bounds: Arc<[[f32; 4]]>,
+    bounds: osu_ui::RectF,
+}
+
+impl SliderGeom {
+    fn precompute(slider: &Slider, path_radius: f32, snaking_in: bool, snaking_out: bool) -> SliderGeom {
+        let full: Arc<[Vec2]> = slider.path.calculated_path().iter().map(|p| v2(p.x, p.y)).collect();
+        let len = full.len();
+        let r = path_radius;
+        let mut acc = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut prefix = Vec::new();
+        if snaking_in && len > 16 {
+            prefix.reserve(len);
+            for vertex in full.iter() {
+                acc = [acc[0].min(vertex.x - r), acc[1].min(vertex.y - r), acc[2].max(vertex.x + r), acc[3].max(vertex.y + r)];
+                prefix.push(acc);
+            }
+        } else {
+            for vertex in full.iter() {
+                acc = [acc[0].min(vertex.x - r), acc[1].min(vertex.y - r), acc[2].max(vertex.x + r), acc[3].max(vertex.y + r)];
+            }
+        }
+        let mut suffix: Vec<[f32; 4]> = Vec::new();
+        if snaking_out && len > 16 {
+            suffix.resize(len, [0.0; 4]);
+            let mut acc = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+            for (i, vertex) in full.iter().enumerate().rev() {
+                acc = [acc[0].min(vertex.x - r), acc[1].min(vertex.y - r), acc[2].max(vertex.x + r), acc[3].max(vertex.y + r)];
+                suffix[i] = acc;
+            }
+        }
+        let bounds = if len > 0 {
+            let (x0, y0, x1, y1) = (acc[0].min(0.0), acc[1].min(0.0), acc[2].max(0.0), acc[3].max(0.0));
+            osu_ui::RectF::new(x0, y0, x1 - x0, y1 - y0)
+        } else {
+            osu_ui::RectF::new(0.0, 0.0, 0.0, 0.0)
+        };
+        SliderGeom {
+            full,
+            prefix_bounds: Arc::from(prefix),
+            suffix_bounds: Arc::from(suffix),
+            bounds,
+        }
+    }
+}
+
+/// Everything about one slider that does not change between its creation and its death, prepared at map load: the shared
+/// slider (its path clone is a refcount bump), its geometry and the sample length of each nested object.
+pub struct SliderPrep {
+    pub slider: Arc<Slider>,
+    geom: SliderGeom,
+    /// `samples_length` of each nested object of `slider.nested`, in the same order (its `Timing.sample_length`)
+    nested_lengths: Arc<[f64]>,
+}
+
+impl SliderPrep {
+    /// `legacy_or_triangles`: the body's path radius is `OBJECT_RADIUS * scale` (the legacy and Triangles bodies) rather than
+    /// the Argon gradient radius (see `load_body`).
+    pub fn precompute(slider: &Slider, scale: f32, legacy_or_triangles: bool, snaking_in: bool, snaking_out: bool, skin: &ArgonSkin) -> SliderPrep {
+        let path_radius = if legacy_or_triangles { OBJECT_DIMENSIONS.x / 2.0 * scale } else { OUTER_GRADIENT_SIZE / 2.0 * scale };
+        let nested_lengths: Arc<[f64]> = slider.nested.iter().enumerate().map(|(i, _)| crate::argon::samples::samples_length(skin, slider.nested_samples(i))).collect();
+        SliderPrep {
+            slider: Arc::new(slider.clone()),
+            geom: SliderGeom::precompute(slider, path_radius, snaking_in, snaking_out),
+            nested_lengths,
+        }
+    }
+}
+
 pub struct DrawableSlider {
     pub root: NodeId,
     samples: NodeId,
@@ -109,7 +184,7 @@ pub struct DrawableSlider {
     circulars: Vec<NodeId>,
     accent: Color4,
 
-    slider: Slider,
+    slider: Arc<Slider>,
     start_time: f64,
     end_time: f64,
     time_preempt: f64,
@@ -150,8 +225,9 @@ impl DrawableSlider {
     /// `FadeInFromZero` at its start. PROVEN: oracle repeat_sliders.osu at 1700 ms has no `ArgonSliderBall` under the not yet started
     /// slider at 2282 (a reused drawable), while the not yet started sliders of the first use have it at alpha 1.
     #[allow(clippy::too_many_arguments)]
-    pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, skin: &ArgonSkin, assets: &PlayfieldAssets, depth: f32, mesh_id: u64, recycled: bool, pool: &mut NestedPool, slider_dev: bool) -> DrawableSlider {
-        let HitObjectKind::Slider(slider) = &obj.kind else { panic!("DrawableSlider is for sliders") };
+    pub fn add(tree: &mut Tree, parent: NodeId, obj: &HitObject, skin: &ArgonSkin, assets: &PlayfieldAssets, depth: f32, mesh_id: u64, recycled: bool, pool: &mut NestedPool, slider_dev: bool, prep: &SliderPrep) -> DrawableSlider {
+        let HitObjectKind::Slider(_) = &obj.kind else { panic!("DrawableSlider is for sliders") };
+        let slider: &Slider = &prep.slider;
         let centre = |tree: &mut Tree, n: NodeId| {
             tree.set_anchor(n, Anchor::CENTRE);
             tree.set_origin(n, Anchor::CENTRE);
@@ -331,6 +407,8 @@ impl DrawableSlider {
             outer_fill: false,
         };
         let head = DrawableHitCircle::add_with(tree, head_container, &head_init, skin, 0.0);
+        // the nested objects fade by the head's numbers; computed once here rather than searched per nested object
+        let head_fade = HeadFade { start_time: slider.nested[head_n].start_time, time_preempt: slider.nested[head_n].time_preempt, time_fade_in: slider.nested[head_n].time_fade_in };
         let mut repeats = Vec::new();
         let mut ticks = Vec::new();
         let mut tail = None;
@@ -342,8 +420,8 @@ impl DrawableSlider {
                 NestedKind::Tail => (tail_container, 0.0),
             };
             let samples = slider.nested_samples(i);
-            let length = crate::argon::samples::samples_length(skin, samples);
-            let nd = Nested::add(tree, container, i, n, slider, samples, length, obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, skin.snaking_in, assets, triangles, legacy.as_deref(), skin.vis, d, pool);
+            let length = prep.nested_lengths[i];
+            let nd = Nested::add(tree, container, i, n, slider, samples, length, obj.combo_index, obj.index_in_combo, obj.scale, obj.time_preempt, accent, skin.hit_animations, skin.snaking_in, assets, triangles, legacy.as_deref(), skin.vis, head_fade, d, pool);
             // `Position = HitObject.Position - DrawableSlider.HitObject.Position` (ticks)
             if n.kind == NestedKind::Tick {
                 tree.set_position(nd.root, v2(n.position.x - obj.position.x, n.position.y - obj.position.y));
@@ -382,8 +460,8 @@ impl DrawableSlider {
             body: body_node,
             path,
             full: Arc::from(Vec::<Vec2>::new()),
-            prefix_bounds: Vec::new(),
-            suffix_bounds: Vec::new(),
+            prefix_bounds: Arc::from(Vec::<[f32; 4]>::new()),
+            suffix_bounds: Arc::from(Vec::<[f32; 4]>::new()),
             path_radius: 0.0,
             slice: (Vec2::ZERO, 0, 0, Vec2::ZERO),
             snaked_position: Vec2::ZERO,
@@ -418,7 +496,7 @@ impl DrawableSlider {
             ticks,
             circulars,
             accent,
-            slider: slider.clone(),
+            slider: Arc::clone(&prep.slider),
             start_time: obj.start_time,
             end_time: obj.end_time,
             time_preempt: obj.time_preempt,
@@ -441,7 +519,7 @@ impl DrawableSlider {
             ball_rot: None,
             dev: None,
         };
-        s.load_body(tree, mesh_id);
+        s.load_body(tree, mesh_id, &prep.geom);
         // AccentColour.BindValueChanged(.., true): the nested objects take the slider's colour (they already have it from the combo)
         s.apply_accent(tree);
 
@@ -501,7 +579,7 @@ impl DrawableSlider {
     }
 
     /// lazer: SnakingSliderBody.Refresh (the load part) with PlaySliderBody / ArgonSliderBody.LoadComplete.
-    fn load_body(&mut self, tree: &mut Tree, mesh_id: u64) {
+    fn load_body(&mut self, tree: &mut Tree, mesh_id: u64, geom: &SliderGeom) {
         let b = &mut self.body;
         if let Some(l) = &self.legacy {
             // PlaySliderBody.load: `PathRadius = OBJECT_RADIUS * scale`; LegacySliderBody: the colours of `ColourAt` from the skin and the object
@@ -527,40 +605,12 @@ impl DrawableSlider {
         tree.set_path_colours(b.path, self.accent, body_colour, border_portion);
         }
 
-        // the whole curve (one allocation directly into Arc<[Vec2]>)
-        let full: Arc<[Vec2]> = self.slider.path.calculated_path().iter().map(|p| v2(p.x, p.y)).collect();
-        let len = full.len();
-        let r = tree.path(b.path).expect("path").path_radius;
-        b.path_radius = r;
-        b.prefix_bounds.clear();
-        b.suffix_bounds.clear();
-        let bounds = if len > 0 {
-            let mut acc = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-            if b.snaking_in && len > 16 {
-                b.prefix_bounds.reserve(len);
-                for v in full.iter() {
-                    acc = [acc[0].min(v.x - r), acc[1].min(v.y - r), acc[2].max(v.x + r), acc[3].max(v.y + r)];
-                    b.prefix_bounds.push(acc);
-                }
-            } else {
-                for v in full.iter() {
-                    acc = [acc[0].min(v.x - r), acc[1].min(v.y - r), acc[2].max(v.x + r), acc[3].max(v.y + r)];
-                }
-            }
-            if b.snaking_out && len > 16 {
-                b.suffix_bounds.resize(len, [0.0; 4]);
-                let mut s = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-                for (i, v) in full.iter().enumerate().rev() {
-                    s = [s[0].min(v.x - r), s[1].min(v.y - r), s[2].max(v.x + r), s[3].max(v.y + r)];
-                    b.suffix_bounds[i] = s;
-                }
-            }
-            let (x0, y0, x1, y1) = (acc[0].min(0.0), acc[1].min(0.0), acc[2].max(0.0), acc[3].max(0.0));
-            osu_ui::RectF::new(x0, y0, x1 - x0, y1 - y0)
-        } else {
-            osu_ui::RectF::new(0.0, 0.0, 0.0, 0.0)
-        };
-        b.full = full;
+        // the whole curve and its bounds, prepared at map load (`SliderPrep`); creation only links them
+        b.path_radius = tree.path(b.path).expect("path").path_radius;
+        b.prefix_bounds = Arc::clone(&geom.prefix_bounds);
+        b.suffix_bounds = Arc::clone(&geom.suffix_bounds);
+        let bounds = geom.bounds;
+        b.full = Arc::clone(&geom.full);
         tree.set_path_render(b.path, b.full.clone(), mesh_id);
         b.size = v2(bounds.w, bounds.h);
         tree.set_size(b.path, b.size);
