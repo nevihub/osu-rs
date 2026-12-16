@@ -207,7 +207,7 @@ fn window_events_do_not_allocate_while_settings_are_unchanged() {
 
     // The shown stats overlay in its default style (details beside the playfield): a frame between two refreshes of its numbers
     // (four a second) only draws the finished lines into a scene that is reused, so it must not touch the heap.
-    assert!(settings::stats_beside(), "the style defaults to details beside the playfield");
+    assert!(!settings::full_stats(), "full diagnostics start off");
     let mut scene = osu_render::Scene::new();
     hub::with(|h| {
         h.pointer = [1500.0, 800.0];

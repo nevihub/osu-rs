@@ -434,6 +434,15 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
 
     let bench = std::env::var_os("OSU_RS_BENCH").is_some();
     let (mut bench_ms, mut bench_cpu_ms): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+    let stats = std::env::var_os("OSU_RS_STATS");
+    if let Some(mode) = &stats {
+        // An offscreen override is local to this run and never writes the settings file.
+        let minimal = mode == "minimal" || mode == "hover";
+        crate::settings::update_live(|s| s.set_fps_display(if minimal { 1 } else { 2 }));
+        if mode == "hover" {
+            crate::hub::with(|hub| hub.pointer = [w as f32 - 20.0, h as f32 - 15.0]);
+        }
+    }
     for (t, path) in times {
         // The HUD's own animations run on the clock: a picture takes the frames before it too (on the oracle's 4 ms grid, from 600 ms
         // earlier, or from the last picture when that is nearer). A rolling counter's transform starts at the frame that saw the
@@ -518,18 +527,8 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
             menus.capture_at(elapsed, lazer_hud.as_ref().and_then(|h| h.top_right_bottom()));
             menus.draw(&mut scene, false);
         }
-        // OSU_RS_STATS=1 shows the stats overlay (Ctrl+F11) in the picture, to check where it sits; OSU_RS_STATS=hover also puts
-        // the pointer on the FPS counter so its tooltip shows. The overlay runs on the window's clock, not the map's, so its
-        // fade-in needs `--settle <ms>` of real time before the picture.
-        if let Some(stats) = std::env::var_os("OSU_RS_STATS") {
-            crate::hub::with(|hub| {
-                if !hub.overlay.visible() {
-                    hub.overlay.toggle();
-                }
-                if stats == "hover" {
-                    hub.pointer = [w as f32 - 20.0, h as f32 - 15.0];
-                }
-            });
+        // The FPS counter fades on wall time, so captures need --settle.
+        if stats.is_some() {
             let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(args.settle.max(0.0) / 1000.0);
             let mut scratch = Scene::new();
             while std::time::Instant::now() < until {
@@ -543,7 +542,7 @@ pub fn run(args: &Args, mut loaded: Loaded) -> Result<(), String> {
         // those (paint, render, then the GPU finished) is printed at the end, so that PNG encoding stays out of the number.
         let stats = if bench {
             let t0 = std::time::Instant::now();
-            if std::env::var_os("OSU_RS_STATS").is_none() {
+            if stats.is_none() {
                 crate::hub::paint(&mut scene, &mut r);
             }
             let st = r.render(&scene).map_err(|e| e.to_string())?;

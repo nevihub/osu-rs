@@ -384,9 +384,11 @@ pub const NUMS: &[NumSpec] = &[
     num_spec("replay_display_length", 800.0, 200.0, 2000.0, 200.0, false, true),
 ];
 
+pub const FPS_DISPLAY: &[&str] = &["Off", "Minimal", "Full"];
+
 pub const CHOICES: &[ChoiceSpec] = &[
     // osu-rs's own (app_extras only): the stats overlay
-    choice_spec("stats_style", &["Details beside the playfield", "FPS box, hover for details"], 0, true),
+    choice_spec("fps_display", FPS_DISPLAY, 0, true),
     // osu-rs's own (app_extras only): the white flash that ends the Triangles intro
     choice_spec("intro_flash", &["Full (lazer)", "Dimmed", "Off"], 1, true),
     choice_spec("intro_sequence", &["Circles", "Welcome", "Triangles", "Random"], 2, true),

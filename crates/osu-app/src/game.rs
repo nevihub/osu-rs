@@ -936,7 +936,12 @@ impl Game<'_, '_> {
                 }
                     PhysicalKey::Code(KeyCode::F11) if self.mods.control_key() => {
                         if pressed && !ke.repeat {
-                            hub::with(|h| h.overlay.toggle());
+                            let full = hub::with(|h| {
+                                let full = h.overlay.visible();
+                                h.overlay.set_visible(false); // release a --stats override
+                                full
+                            });
+                            settings::update(|s| s.set_fps_display(if full { 0 } else { s.fps_display() + 1 }));
                         }
                         true
                     }

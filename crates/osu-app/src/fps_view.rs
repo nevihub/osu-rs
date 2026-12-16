@@ -1,6 +1,5 @@
-//! The stats overlay (Ctrl+F11) as lazer's FPS counter: `osu_lazer::fps_counter` on its own small tree, drawn in the bottom right corner
-//! of the window with lazer's margin, font, colours and corner radius. osu-rs's own rows (frame times, audio and input delays) go in the
-//! tooltip's two columns above the counter, shown only while the pointer is over the counter, as lazer shows its tooltip on hover.
+//! Minimal uses lazer's bottom-right FPS counter and its hover tooltip.
+//! Full uses the tooltip styling for the diagnostic rows beside the playfield.
 //!
 //! lazer: OsuGame.cs `fpsCounter` (Anchor and Origin BottomRight, Margin 5, in the scaled content)
 

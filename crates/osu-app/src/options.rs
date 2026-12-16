@@ -69,7 +69,7 @@ pub enum Field {
     Display,
     Presentation,
     Controls,
-    StatsStyle,
+    FpsDisplay,
     Dim,
     CursorSize,
     Skin,
@@ -128,8 +128,7 @@ const SECTIONS: &[SectionDef] = &[
             ("LAYOUT", &[(Field::Display, Kind::Dropdown, "Display mode:", "")]),
             // osu-rs's own choice (docs/LAZER-PORT.md): lazer's screens and HUD, or what was copied from stable.
             ("PRESENTATION", &[(Field::Presentation, Kind::Dropdown, "Screens and HUD:", ""), (Field::StableRules, Kind::Check, "Stable rules", "Classic mod and score")]),
-            // osu-rs's own: where the stats overlay (Ctrl+F11) shows its detail rows
-            ("STATS OVERLAY", &[(Field::StatsStyle, Kind::Dropdown, "Stats overlay:", "")]),
+            ("PERFORMANCE", &[(Field::FpsDisplay, Kind::Dropdown, "Show FPS:", "")]),
             ("DETAIL SETTINGS", &[(Field::HitLighting, Kind::Check, "Hit lighting", "next play")]),
         ],
     ),
@@ -269,7 +268,7 @@ fn choices(f: Field, set: &Settings, skins: &[String]) -> (Vec<String>, usize) {
         }
         Field::Display => (DisplayMode::CHOICES.iter().map(|c| c.label().to_string()).collect(), DisplayMode::CHOICES.iter().position(|c| *c == set.display).unwrap_or(0)),
         Field::Presentation => (Presentation::CHOICES.iter().map(|c| c.label().to_string()).collect(), Presentation::CHOICES.iter().position(|c| *c == set.presentation).unwrap_or(0)),
-        Field::StatsStyle => (vec!["Details beside the playfield".to_string(), "FPS box, hover for details".to_string()], usize::from(set.stats_style.min(1))),
+        Field::FpsDisplay => (osu_lazer::settings::model::FPS_DISPLAY.iter().map(|s| s.to_string()).collect(), set.fps_display()),
         Field::Controls => (Controls::CHOICES.iter().map(|c| c.label().to_string()).collect(), Controls::CHOICES.iter().position(|c| *c == set.controls).unwrap_or(0)),
         _ => {
             let mut v = vec!["lazer's selected skin".to_string()];
@@ -297,8 +296,8 @@ fn choose(f: Field, i: usize, skins: &[String]) {
                 settings::update(|s| s.presentation = *c);
             }
         }
-        Field::StatsStyle => {
-            settings::update(|s| s.stats_style = i.min(1) as u8);
+        Field::FpsDisplay => {
+            settings::update(|s| s.set_fps_display(i));
         }
         Field::Controls => {
             if let Some(c) = Controls::CHOICES.get(i) {

@@ -242,7 +242,7 @@ pub fn apply_change_with_devices(
             s.key_right = binding_of(k);
         }
         SettingChange::Flag(key, v) => match *key {
-            "show_fps" => s.show_fps = *v,
+            "show_fps" => s.set_fps_display(usize::from(*v)),
             // lazer: `VideoSettings` maps the check box to `HardwareVideoDecoder.Any` / `.None`. Video playback is
             // out of scope in osu-rs, so this stored value changes nothing in the game.
             "hw_video" => s.hw_video = *v,
@@ -325,7 +325,7 @@ pub fn apply_change_with_devices(
             // lazer: ScreenshotFormat: Jpg, Png
             "screenshot_format" => s.screenshot_png = *i == 1,
             // osu-rs's own: Details beside the playfield, FPS box (hover for details)
-            "stats_style" => s.stats_style = (*i).min(1) as u8,
+            "fps_display" => s.set_fps_display(*i),
             // lazer: IntroSequence: Circles, Welcome, Triangles, Random
             // osu-rs's own: Full (lazer), Dimmed, Off
             "intro_flash" => s.intro_flash = (*i).min(2) as u8,
@@ -448,7 +448,7 @@ pub fn load_model_with_devices(
     m.choice("release_stream").set_silent(usize::from(s.release_beta));
     m.choice("screenshot_format").set_silent(usize::from(s.screenshot_png));
     m.flag("screenshot_cursor").set_silent(s.screenshot_cursor);
-    m.choice("stats_style").set_silent(usize::from(s.stats_style.min(1)));
+    m.choice("fps_display").set_silent(s.fps_display());
     m.choice("intro_flash").set_silent(usize::from(s.intro_flash.min(2)));
     m.choice("intro_sequence").set_silent(usize::from(s.intro_sequence));
     m.choice("background_source").set_silent(usize::from(s.background_source));
@@ -1541,6 +1541,35 @@ mod tests {
         let back = Settings::from_json(&s.to_json(), &Settings::default());
         assert_eq!((back.snaking_in, back.snaking_out, back.hit_animations, back.cursor_trail, back.first_object_vis), (false, false, false, false, false));
         assert!((back.combo_norm - 0.65).abs() < 1e-6);
+    }
+
+    #[test]
+    fn fps_display_migrates_the_counter_and_keeps_diagnostics_exclusive() {
+        for style in ["Beside", "FpsBox"] {
+            for on in [false, true] {
+                let old = serde_json::json!({"show_fps": on, "stats_overlay_style": style});
+                let s = Settings::from_json(&old, &Settings::default());
+                assert_eq!(s.fps_display(), usize::from(on));
+            }
+        }
+        let mut s = Settings::default();
+        let (m, skins, frames) = model_for(&s);
+        let row = m.choice("fps_display");
+        assert_eq!(row.get(), 0);
+        let old = settings::current();
+        for i in [1, 2, 0] {
+            row.set(i);
+            let changes = m.take_changes();
+            assert_eq!(changes, vec![SettingChange::Choice("fps_display", i)]);
+            assert!(apply_change(&mut s, &changes[0], &skins, &frames));
+            s = Settings::from_json(&s.to_json(), &Settings::default());
+            assert_eq!(s.fps_display(), i);
+            assert_eq!(model_for(&s).0.choice("fps_display").get(), i);
+            settings::update_live(|live| live.set_fps_display(i));
+            assert_eq!(settings::show_fps_display(), i == 1);
+            assert_eq!(crate::overlay::StatsOverlay::default().visible(), i == 2);
+        }
+        settings::update_live(|live| *live = old);
     }
 
     /// The replay hit-error readout row (osu-rs extra): on by default, enabled, writes its

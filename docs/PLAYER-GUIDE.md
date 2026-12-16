@@ -82,6 +82,12 @@ Here the loop runs from 11 to 21 seconds with a 400 ms lead-in. A note exactly a
 
 </details>
 
+## Show FPS
+
+Press **Ctrl+F11** to cycle through **Off**, **Minimal** and **Full**. You can also search for **Show FPS** in settings. Both looks use the same saved choice.
+
+**Minimal** shows the small FPS counter. Hover for frame times. **Full** replaces it with the detailed panel, including FPS, frame timing, memory and audio diagnostics. The `--stats` launch option starts with the full panel for that run.
+
 ## Music and volume
 
 On the main menu, `F1` goes to the previous song, `F3` pauses or resumes it, and `F5` skips ahead. After five seconds, `F1` restarts the current song. In song select, use the media keys because `F1` and `F3` open Mods and Options.

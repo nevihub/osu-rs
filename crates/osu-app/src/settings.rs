@@ -472,8 +472,8 @@ pub struct Settings {
     pub screenshot_png: bool,
     /// Include the menu cursor in captures (lazer: ScreenshotCaptureMenuCursor, default off).
     pub screenshot_cursor: bool,
-    /// osu-rs's own: the stats overlay (Ctrl+F11) as an index: 0 detail rows beside the playfield (default), 1 lazer's FPS box with the rows on hover.
-    pub stats_style: u8,
+    /// Include diagnostics when the FPS display is enabled.
+    pub full_stats: bool,
     /// osu-rs's own: the white flash ending the Triangles intro as an index: Full (lazer) 0, Dimmed 1 (default, a quarter as bright), Off 2.
     pub intro_flash: u8,
     /// lazer: `OsuSetting.IntroSequence` as an index: Circles 0, Welcome 1, Triangles 2 (default), Random 3.
@@ -608,7 +608,7 @@ impl Default for Settings {
             screenshot_cursor: false,
             intro_sequence: 2,
             intro_flash: 1,
-            stats_style: 0,
+            full_stats: false,
             background_source: 0,
             seasonal: 1,
             clock_mode: "Full".into(),
@@ -633,6 +633,16 @@ fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
 }
 
 impl Settings {
+    /// Index in osu_lazer::settings::model::FPS_DISPLAY, shared by both settings panels.
+    pub fn fps_display(&self) -> usize {
+        if !self.show_fps { 0 } else if self.full_stats { 2 } else { 1 }
+    }
+
+    pub fn set_fps_display(&mut self, index: usize) {
+        self.show_fps = matches!(index, 1 | 2);
+        self.full_stats = index == 2;
+    }
+
     /// The screen scaling settings as `osu_lazer::screen_scaling` takes them.
     pub fn scaling_config(&self) -> osu_lazer::screen_scaling::Config {
         osu_lazer::screen_scaling::Config {
@@ -741,7 +751,7 @@ impl Settings {
             "release_stream": if self.release_beta { "Beta" } else { "Release" },
             "screenshot_format": if self.screenshot_png { "Png" } else { "Jpg" },
             "screenshot_cursor": self.screenshot_cursor,
-            "stats_overlay_style": name_at(&["Beside", "FpsBox"], self.stats_style),
+            "full_stats": self.show_fps && self.full_stats,
             "intro_flash": name_at(&["Full", "Dimmed", "Off"], self.intro_flash),
             "intro_sequence": name_at(&["Circles", "Welcome", "Triangles", "Random"], self.intro_sequence),
             "menu_background_source": name_at(&["Skin", "Beatmap", "BeatmapWithStoryboard"], self.background_source),
@@ -965,9 +975,6 @@ impl Settings {
         if let Some(i) = pick("screenshot_format", &["Jpg", "Png"]) {
             s.screenshot_png = i == 1;
         }
-        if let Some(i) = pick("stats_overlay_style", &["Beside", "FpsBox"]) {
-            s.stats_style = i;
-        }
         if let Some(i) = pick("intro_flash", &["Full", "Dimmed", "Off"]) {
             s.intro_flash = i;
         }
@@ -981,6 +988,8 @@ impl Settings {
             s.seasonal = i;
         }
         s.show_fps = flag("show_fps").unwrap_or(s.show_fps);
+        // The old stats_overlay_style only styled a temporary overlay. It never enabled it.
+        s.full_stats = s.show_fps && flag("full_stats").unwrap_or(false);
         s.hw_video = flag("use_hardware_acceleration").unwrap_or(s.hw_video);
         let size2 = |k: &str| -> Option<[u32; 2]> {
             let a = v.get(k)?.as_array()?;
@@ -1339,7 +1348,7 @@ static MENU_MUSIC: AtomicBool = AtomicBool::new(true);
 static GAMEPLAY_LEADERBOARD: AtomicBool = AtomicBool::new(true);
 static INTRO_SEQUENCE: AtomicU32 = AtomicU32::new(2);
 static INTRO_FLASH: AtomicU32 = AtomicU32::new(1);
-static STATS_STYLE: AtomicU32 = AtomicU32::new(0);
+static FPS_DISPLAY: AtomicU32 = AtomicU32::new(0);
 static SONG_BLUR: AtomicBool = AtomicBool::new(true);
 static SHOW_UNICODE: AtomicBool = AtomicBool::new(false);
 static PREFER_24: AtomicBool = AtomicBool::new(true);
@@ -1368,7 +1377,6 @@ static SLIDER_DEV: AtomicBool = AtomicBool::new(false);
 static REPLAY_TIMELINE_MARKS: AtomicBool = AtomicBool::new(true);
 static CURSOR_ROTATION: AtomicBool = AtomicBool::new(true);
 /// lazer: `OsuSetting.ShowFpsDisplay`: read by the hub's paint every frame.
-static SHOW_FPS: AtomicBool = AtomicBool::new(false);
 static FADE_PLAYFIELD: AtomicBool = AtomicBool::new(true);
 static PLAYFIELD_BORDER: AtomicU32 = AtomicU32::new(0);
 /// `VolumeEffect` is also used to decide whether the music should duck.
@@ -1421,7 +1429,7 @@ fn publish(s: &Settings) {
     GAMEPLAY_LEADERBOARD.store(s.gameplay_leaderboard, Ordering::Relaxed);
     INTRO_FLASH.store(u32::from(s.intro_flash), Ordering::Relaxed);
     INTRO_SEQUENCE.store(u32::from(s.intro_sequence), Ordering::Relaxed);
-    STATS_STYLE.store(u32::from(s.stats_style), Ordering::Relaxed);
+    FPS_DISPLAY.store(s.fps_display() as u32, Ordering::Relaxed);
     SONG_BLUR.store(s.song_select_blur, Ordering::Relaxed);
     SHOW_UNICODE.store(s.show_unicode, Ordering::Relaxed);
     PREFER_24.store(s.prefer_24_hour, Ordering::Relaxed);
@@ -1429,7 +1437,6 @@ fn publish(s: &Settings) {
     CLASSIC_SCORE.store(s.classic_score, Ordering::Relaxed);
     HUD_VISIBILITY.store(u32::from(s.hud_visibility.min(2)), Ordering::Relaxed);
     CURSOR_ROTATION.store(s.cursor_rotation, Ordering::Relaxed);
-    SHOW_FPS.store(s.show_fps, Ordering::Relaxed);
     REQUIRE_HOLD.store(s.require_hold, Ordering::Relaxed);
     MOUSE_DISABLE_WHEEL.store(s.mouse_disable_wheel, Ordering::Relaxed);
     SHOW_HOLD_BUTTON.store(s.show_hold_button, Ordering::Relaxed);
@@ -1782,16 +1789,15 @@ pub(crate) fn menu_background() -> (u8, u8, Option<String>) {
     (s.background_source, s.seasonal, s.skin.clone())
 }
 
-/// Whether the stats overlay shows its detail rows beside the playfield (the default) rather than as lazer's FPS box with the rows on hover.
-pub fn stats_beside() -> bool {
+pub fn full_stats() -> bool {
     let _ = cell();
-    STATS_STYLE.load(Ordering::Relaxed) == 0
+    FPS_DISPLAY.load(Ordering::Relaxed) == 2
 }
 
 /// Whether lazer's FPS counter shows (lazer: `OsuSetting.ShowFpsDisplay`).
 pub fn show_fps_display() -> bool {
     let _ = cell();
-    SHOW_FPS.load(Ordering::Relaxed)
+    FPS_DISPLAY.load(Ordering::Relaxed) == 1
 }
 
 /// Whether the intro plays its welcome voice (lazer: `MenuVoice`).

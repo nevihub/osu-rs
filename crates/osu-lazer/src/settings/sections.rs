@@ -524,12 +524,12 @@ pub fn build_sections(tree: &mut Tree, input: &mut InputManager, sx: &Sx, parent
         dropdown_item(tree, input, sx, flow, "FormEnumDropdown", "Frame limiter", m.frame_limit.clone());
         keywords(sx, &["fps", "framerate"]);
         choice(tree, input, sx, flow, m, "Threading mode", "threading");
-        if flag(tree, input, sx, flow, m, "Show FPS", "show_fps") {
+        // The app extends Show FPS with the detailed diagnostics in the same control.
+        if c.app_extras {
+            choice(tree, input, sx, flow, m, "Show FPS", "fps_display");
+            keywords(sx, &["framerate", "stats", "counter", "overlay", "diagnostics", "minimal", "full"]);
+        } else if flag(tree, input, sx, flow, m, "Show FPS", "show_fps") {
             keywords(sx, &["framerate", "counter"]);
-        }
-        // osu-rs: lazer has no such setting; this row exists only with app_extras, so the oracle compares never see it
-        if c.app_extras && choice(tree, input, sx, flow, m, "Stats overlay style (osu-rs extra)", "stats_style") {
-            keywords(sx, &["fps", "stats", "counter", "overlay"]);
         }
         let flow = sub(tree, sx, &mut s, "OracleVideoSettings", "Video Playback");
         flag(tree, input, sx, flow, m, "Use hardware acceleration", "hw_video");

@@ -1,6 +1,5 @@
-//! The stats overlay (Ctrl+F11), in one of two styles (`Settings::stats_style`). Default: osu-rs's detail rows always shown, small, beside the
-//! playfield and never over it ([`place_beside`]). Other: lazer's FPS counter in the bottom right corner, with the rows in its tooltip while
-//! the pointer is over it ([`crate::fps_view`]). Without lazer's fonts the second style falls back to the first's read-out.
+//! One FPS display. Minimal uses lazer's FPS counter and hover tooltip. Full uses
+//! the detailed rows beside the playfield, including FPS once.
 //!
 //! Cost: while hidden only [`StatsOverlay::record`] runs (two array writes per frame). While shown the numbers are
 //! worked out four times a second and each frame only draws the finished lines; the overlay times its own
@@ -49,7 +48,8 @@ pub struct AudioSample {
 }
 
 pub struct StatsOverlay {
-    shown: bool,
+    /// Temporary full diagnostics requested by --stats.
+    force_full: bool,
     epoch: Instant,
     ring: Vec<Rec>,
     head: usize,
@@ -99,7 +99,7 @@ pub struct StatsOverlay {
 impl Default for StatsOverlay {
     fn default() -> Self {
         StatsOverlay {
-            shown: false,
+            force_full: false,
             epoch: Instant::now(),
             ring: vec![Rec::default(); RING],
             head: 0,
@@ -144,21 +144,15 @@ pub fn working_set_mb() -> Option<f64> {
 
 impl StatsOverlay {
     pub fn visible(&self) -> bool {
-        self.shown
+        self.force_full || crate::settings::full_stats()
     }
 
-    pub fn toggle(&mut self) {
-        self.shown = !self.shown;
-        if self.shown {
+    pub fn set_visible(&mut self, force_full: bool) {
+        if force_full && !self.force_full {
             self.refreshed_at = -10.0;
             self.mem_at = -10.0;
         }
-    }
-
-    pub fn set_visible(&mut self, v: bool) {
-        if v != self.shown {
-            self.toggle();
-        }
+        self.force_full = force_full;
     }
 
     fn now_s(&self) -> f64 {
@@ -176,7 +170,7 @@ impl StatsOverlay {
 
     /// A button was judged this many ms after its raw-input stamp.
     pub fn input_delay(&mut self, ms: f64) {
-        if !self.shown {
+        if !self.visible() {
             return;
         }
         self.in_sum += ms;
@@ -191,14 +185,14 @@ impl StatsOverlay {
 
     /// The GPU time of the last timed frame (render pass, from timestamp queries).
     pub fn gpu(&mut self, ms: Option<f64>) {
-        if self.shown && ms.is_some() {
+        if self.visible() && ms.is_some() {
             self.gpu_ms = ms;
         }
     }
 
     /// The audio side this frame. Only does the drift arithmetic (a few flops); cheap.
     pub fn audio(&mut self, a: AudioSample) {
-        if !self.shown {
+        if !self.visible() {
             return;
         }
         let now = self.now_s();
@@ -233,7 +227,7 @@ impl StatsOverlay {
 
     /// Whether the breakdown should be fetched again (the lines are rebuilt this often; taking it scans histograms).
     pub fn hit_latency_due(&self) -> bool {
-        self.shown && self.now_s() - self.hit_at >= REFRESH_S
+        self.visible() && self.now_s() - self.hit_at >= REFRESH_S
     }
 
     /// The audio latency breakdown, as fetched after [`hit_latency_due`](Self::hit_latency_due).
@@ -365,33 +359,13 @@ impl StatsOverlay {
         v.paint(scene, size, measured, aim, &rows, pointer);
     }
 
-    /// Draws the read-out in the bottom right corner of a window of `size` pixels: lazer's FPS counter and its tooltip box when
-    /// lazer's fonts are there, else plain lines.
+    /// Full display, with plain lines as a fallback when the tooltip fonts are unavailable.
     pub fn paint(&mut self, scene: &mut Scene, size: (u32, u32), pointer: [f32; 2]) {
         let t0 = Instant::now();
         let now = self.now_s();
         if now - self.refreshed_at >= REFRESH_S {
             self.refresh(now);
         }
-        let box_style = !crate::settings::stats_beside();
-        if box_style && !self.view_tried {
-            self.view_tried = true;
-            self.view = crate::fps_view::FpsView::build(size);
-        }
-        if box_style && self.view.is_some() {
-            let (n, sum_i, _, _, _) = self.window(now);
-            let latest = self.ring[(self.head + RING - 1) % RING].interval;
-            let measured = crate::fps_view::Measured { frame_ms: f64::from(latest), fps: if n > 0 { 1000.0 / (sum_i / f64::from(n)).max(1e-6) } else { 0.0 } };
-            let rows = if self.view.as_ref().is_some_and(|v| v.hovers(pointer)) { self.tooltip_rows() } else { Vec::new() };
-            let aim = crate::fps_view::aim_hz(crate::settings::frame_limit());
-            if let Some(v) = self.view.as_mut() {
-                v.paint(scene, size, measured, aim, &rows, pointer);
-            }
-            self.own_sum += t0.elapsed().as_secs_f64() * 1000.0;
-            self.own_samples += 1;
-            return;
-        }
-        // The detail rows beside the playfield (the default style; also what shows when lazer's fonts are missing).
         let (sw, sh) = (size.0 as f32, size.1 as f32);
         let u = crate::legacy::hud::hud_scale(sw, sh);
         let (field, origin) = playfield_rect(size);
@@ -590,7 +564,7 @@ mod tests {
         let mut o = StatsOverlay::default();
         o.input_delay(3.0);
         assert_eq!(o.in_n, 0);
-        o.toggle();
+        o.set_visible(true);
         o.input_delay(3.0);
         o.input_delay(1.0);
         assert_eq!((o.in_n, o.in_max), (2, 3.0));
@@ -599,7 +573,7 @@ mod tests {
     #[test]
     fn drift_ignores_seeks_and_measures_a_steady_clock() {
         let mut o = StatsOverlay::default();
-        o.toggle();
+        o.set_visible(true);
         let a = |clock_ms: f64| AudioSample { output_delay_ms: 9.0, period_ms: 3.0, clock_ms, rate: 1.0, playing: true, voices: None, underruns: None, exclusive: None, callback_duration: None, missing_source_reads: None };
         o.audio(a(0.0));
         std::thread::sleep(Duration::from_millis(20));
