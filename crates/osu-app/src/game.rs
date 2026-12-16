@@ -1912,6 +1912,13 @@ impl ApplicationHandler for Game<'_, '_> {
             crate::scroll_input::apply_shift(delta, self.mods.shift_key());
         }
         let _scope = hub::startup_scope(|| format!("window_event {}", format!("{event:?}").chars().take(40).collect::<String>()));
+        // before any overlay can take the event: song select follows the real Ctrl/Shift state, so a release an overlay
+        // swallowed (Ctrl+O into settings) does not leave Ctrl held and turn the next start into autoplay
+        if let WindowEvent::ModifiersChanged(m) = &event
+            && let Some(menu) = self.menu.as_mut()
+        {
+            menu.sync_modifiers(m.state());
+        }
         if let Some(msg) = crate::screenshot::take_message() {
             // lazer's toast (`INotificationOverlay.Post(new SimpleNotification ...)`); the stable presentation keeps its own notice
             let toast = crate::settings::current().presentation == crate::settings::Presentation::Lazer

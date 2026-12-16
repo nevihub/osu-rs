@@ -706,6 +706,19 @@ impl SongSelectHost {
         })
     }
 
+    /// The window's real modifier state. An overlay that takes the keyboard (settings opened with Ctrl+O, the beatmap
+    /// listing, the profile) swallows the Ctrl or Shift release, and a Ctrl left down here makes the next Enter start the
+    /// map with autoplay. lazer reads the keyboard's state at `SoloSongSelect.OnStart`, so a modifier the window says is
+    /// up is released here too.
+    pub fn sync_modifiers(&mut self, ctrl: bool, shift: bool) {
+        if self.ctrl && !ctrl {
+            self.key(HostKey::Ctrl, false);
+        }
+        if self.shift && !shift {
+            self.key(HostKey::Shift, false);
+        }
+    }
+
     /// Whether any key is down (the selection debounce doubles while one is: `SongSelect.updateDebounce`).
     pub fn key_held(&self) -> bool {
         !self.keys_down.is_empty()

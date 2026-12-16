@@ -326,6 +326,13 @@ impl<'r, 's> MenuApp<'r, 's> {
 
 
 
+    /// The window's modifier state changed (see `SongSelectHost::sync_modifiers`).
+    pub(crate) fn sync_modifiers(&mut self, state: winit::keyboard::ModifiersState) {
+        if let Some(l) = self.lazer.as_mut() {
+            l.host.sync_modifiers(state.control_key(), state.shift_key());
+        }
+    }
+
     pub(crate) fn window_event(&mut self, event: WindowEvent) {
         match event {
             // lazer: OsuGame.AttemptExit -> MainMenu.OnExiting: in the Lazer presentation the close asks for

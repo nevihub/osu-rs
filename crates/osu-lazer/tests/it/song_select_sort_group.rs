@@ -167,3 +167,20 @@ fn ctrl_released_behind_the_loader_does_not_stay_held() {
     run_events(&mut h, &mut t, 400.0);
     assert_eq!(next_play_autoplay(&mut h, &mut t, false), Some(false), "Ctrl stayed latched after the autoplay launch");
 }
+
+/// A Ctrl whose release an overlay swallowed (Ctrl+O opens settings, which takes the release) is dropped once the
+/// window reports Ctrl up: the next plain Enter plays without autoplay (lazer reads the keyboard at `OnStart`).
+#[test]
+fn ctrl_release_swallowed_by_an_overlay_does_not_start_autoplay() {
+    let Some(mut h) = host() else { return };
+    let mut t = 0.0;
+    run_events(&mut h, &mut t, 1500.0);
+    h.screen.model.set_current_beatmap(Some((0, 0)));
+    h.screen.set_global_beatmap(&mut h.tree, Some((0, 0)));
+    run_events(&mut h, &mut t, 400.0);
+    // Ctrl went down here, its release went to the settings overlay; the window's modifier state says it is up
+    h.key(HostKey::Ctrl, true);
+    run_events(&mut h, &mut t, 100.0);
+    h.sync_modifiers(false, false);
+    assert_eq!(next_play_autoplay(&mut h, &mut t, false), Some(false), "a swallowed Ctrl release started autoplay");
+}
