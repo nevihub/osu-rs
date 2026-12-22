@@ -1005,7 +1005,13 @@ impl FrameBuilder {
             }
             | if use_premul && u.blend_mode == 1 { 1u32 << 31 } else { 0 };
         let ids = (u.mask & 0xFFFF) | (((u.wrap[0] as u32) & 3) << 20) | (((u.wrap[1] as u32) & 3) << 22) | flags;
-        let c = &u.corners;
+        // lazer: Triangles.Draw uses a hard edge (TriangleBorder, texelSize = 0).
+        // Align its interpolated UVs with the Linux Vulkan raster grid (8 subpixel
+        // bits on the reference device). Outlined triangles have their own smoothing.
+        #[cfg(target_os = "linux")]
+        let c = if matches!(u.triangle, Some([_, 0.0])) {
+            c.map(|xy| xy.map(|v| (v * 256.0).round_ties_even() / 256.0))
+        } else { *c };
         self.ui.push(UiInst {
             pa: [c[0][0], c[0][1], c[1][0], c[1][1]],
             pb: [c[2][0], c[2][1], c[3][0], c[3][1]],

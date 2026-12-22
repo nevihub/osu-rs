@@ -184,6 +184,11 @@ namespace LazerOracle
                 default:
                     throw new ArgumentException($"ui-tree: unknown renderer {renderer}. Renderers: d3d11, metal, vulkan, gl.");
             }
+
+            // SDL3Window.initialiseWindowingAfterCreation can write the initial 1366x768
+            // size back into the config under Xvfb. Restore the requested capture size.
+            if (OperatingSystem.IsLinux())
+                Config.SetValue(FrameworkSetting.WindowedSize, size);
         }
 
         protected override void SetupConfig(IDictionary<FrameworkSetting, object> defaultOverrides)

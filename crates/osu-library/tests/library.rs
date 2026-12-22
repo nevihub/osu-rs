@@ -722,6 +722,13 @@ fn realm_cache_rebuilds_when_the_realm_changes() {
     std::fs::create_dir_all(&copy).unwrap();
     let realm = copy.join("client.realm");
     std::fs::copy(data.join("client.realm"), &realm).expect("copy the real client.realm");
+    // Library::open_from only caches files of at least 256 KiB. A new lazer
+    // library can be smaller. Pad only this disposable copy, leaving its
+    // Realm header, tables and logical data unchanged.
+    let cache_min = 256 * 1024;
+    if std::fs::metadata(&realm).unwrap().len() < cache_min {
+        std::fs::File::options().write(true).open(&realm).unwrap().set_len(cache_min).unwrap();
+    }
     let (cache, songs) = (tmp.path().join("cache"), tmp.path().join("songs"));
     let open = |cache: Option<&Path>| Library::open_lazer_data(&copy, &songs, cache, None).expect("open_lazer_data on the copy");
 

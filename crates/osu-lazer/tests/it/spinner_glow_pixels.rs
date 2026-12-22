@@ -31,9 +31,15 @@ fn check(folder: &str, skin: SkinKind) {
         skipped!("no usable GPU adapter");
         return;
     };
-    let mut cap = Capture::with_skin("spinner_heavy", 1920, 1080, skin);
+    // lazer: FramedBeatmapClock applies the base audio offset only on Windows.
+    let mut settings = osu_lazer::playfield::capture::PlaySettings::default();
+    if !cfg!(windows) {
+        settings.platform_offset = 0.0;
+    }
+    let mut cap = Capture::with_settings("spinner_heavy", 1920, 1080, skin, "", &settings);
     let (mut scene, mut emitter) = (Scene::new(), Emitter::new());
     let mut checked = 0;
+    let mut failures = Vec::new();
     for s in oracle_snaps(&dump) {
         cap.advance_to(s.gameplay);
         scene.clear();
@@ -55,12 +61,17 @@ fn check(folder: &str, skin: SkinKind) {
         }
         let mean = sum as f64 / (f64::from((BOX.2 - BOX.0) * (BOX.3 - BOX.1)) * 3.0);
         eprintln!("{folder} t={} gameplay {}: mean {mean:.4}/255, {over} pixels over 8, largest {largest}", s.time, s.gameplay);
-        assert!(mean < 0.05, "{folder} t={}: the disc and its glows differ from lazer's by {mean:.4}/255 on average", s.time);
-        assert!(over <= 300, "{folder} t={}: {over} pixels differ by more than 8/255", s.time);
-        assert!(largest <= 20, "{folder} t={}: the largest difference is {largest}/255", s.time);
+        if mean >= 0.05 || over > 300 || largest > 20 {
+            failures.push(format!("{folder} t={}: mean {mean:.4}/255, {over} pixels over 8, largest {largest}/255", s.time));
+            if let Some(dir) = std::env::var_os("OSU_RS_COMPARE_OUT") {
+                std::fs::create_dir_all(&dir).expect("create diagnostic folder");
+                ours.save(std::path::Path::new(&dir).join(format!("{folder}.t{}.png", s.time))).expect("save diagnostic");
+            }
+        }
         checked += 1;
     }
     assert!(checked >= 8, "the snapshots of the golden: {checked}");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[cfg_attr(not(windows), ignore = "pixel compare against Direct3D-captured golden PNGs: reference/golden/SCHEMA.md says golden PNGs are only comparable on the same GPU and driver")]

@@ -22,7 +22,6 @@ mod hud_check;
 
 use crate::common::{compare_trees, python, root, TestOutput};
 use std::path::Path;
-use std::process::Command;
 
 const ROOT: &str = "0.0.1.1.0.0.0.2.2.1";
 /// (name, path below the HUDOverlay)
@@ -184,15 +183,10 @@ fn break_frames() -> Option<TestOutput> {
         return None;
     }
     let out = TestOutput::new("hud-break");
-    let status = Command::new(env!("CARGO"))
-        .current_dir(root())
-        .args(["run", "-q", "-p", "osu-lazer", "--example", "hud_check", "--"])
-        .arg(out.as_os_str())
-        .args(["spinner-argon", "1080", "--png", "--atlas-log"])
-        .arg(golden.join("atlas-break.jsonl"))
-        .status()
-        .expect("start hud_check");
-    assert!(status.success(), "hud_check failed");
+    let _one_at_a_time = crate::pixel_lock();
+    let atlas = golden.join("atlas-break.jsonl");
+    let args = [out.to_str().expect("utf8"), "spinner-argon", "1080", "--png", "--atlas-log", atlas.to_str().expect("utf8")];
+    hud_check::run(args.map(String::from));
     Some(out)
 }
 
