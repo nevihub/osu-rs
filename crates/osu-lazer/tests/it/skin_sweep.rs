@@ -303,6 +303,10 @@ impl SweepSource {
 }
 
 impl LegacySkinSource for SweepSource {
+    fn version_in(&self, layer: usize) -> Option<f32> {
+        self.inner.version_in(layer)
+    }
+
     fn layers(&self) -> usize {
         self.inner.layers()
     }

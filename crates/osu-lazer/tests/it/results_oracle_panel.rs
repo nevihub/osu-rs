@@ -89,3 +89,24 @@ fn clicking_the_contracted_panel_expands_it_like_the_oracle() {
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(ok && text.contains("RESULT: PASS"), "{text}");
 }
+
+#[test]
+fn results_icon_shows_custom_speed_and_hides_default_settings() {
+    use osu_lazer::mod_select::model::{Mod, ModDef, SettingValue};
+    use osu_lazer::results::widgets::mod_icon;
+    use osu_ui::Tree;
+
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let mut dt = Mod::new(ModDef::find("DT").unwrap());
+    for (rate, label, alpha) in [(1.5, "", 0.0), (1.25, "1.25x", 1.0)] {
+        assert!(dt.set_setting("SpeedChange", SettingValue::Double(rate)));
+        let icon = mod_icon(&mut tree, root, &Default::default(), "DT", Some(&dt));
+        let [extended, main] = tree.node(icon).children[..] else { panic!("expected two icon containers") };
+        let text = tree.node(extended).children[1];
+        let marker = *tree.node(main).children.last().unwrap();
+        assert_eq!(tree.node(text).text.as_ref().unwrap().text, label);
+        assert_eq!(tree.node(extended).alpha, alpha);
+        assert_eq!(tree.node(marker).alpha, alpha);
+    }
+}

@@ -81,3 +81,37 @@ fn a_hundred_skin_loads_keep_three_glyph_stores_and_draw_the_last_skin() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[test]
+fn slider_points_stop_only_the_matching_miss_after_their_own_layer() {
+    use osu_lazer::{hud::legacy::FolderSkinStack, legacy::LegacyFieldSkin};
+
+    let dirs = [digit_skin(15), digit_skin(16), digit_skin(17)];
+    let picture = |i: usize, name: &str| image::RgbaImage::from_pixel(16, 16, image::Rgba([255u8; 4])).save(dirs[i].join(format!("{name}.png"))).unwrap();
+    for (dir, version) in dirs.iter().zip(["2.0", "1.0", "2.7"]) {
+        std::fs::write(dir.join("skin.ini"), format!("[General]\nVersion: {version}\n")).unwrap();
+    }
+    picture(0, "sliderpoint10");
+    picture(1, "sliderpoint30");
+    picture(2, "slidertickmiss");
+    picture(2, "sliderendmiss");
+    let load = || {
+        let mut tree = Tree::new();
+        tree.set_fonts(FontStore::new(100.0));
+        LegacyFieldSkin::load(&mut tree, &FolderSkinStack::new(&dirs), "mixed").unwrap()
+    };
+    let skin = load();
+    assert!(skin.slider_point_30.is_some() && skin.slider_point_10.is_none());
+    assert!(skin.judgement("LargeTickMiss").is_none());
+    assert!(skin.judgement("IgnoreMiss").is_some());
+    picture(1, "sliderpoint10");
+    picture(1, "slidertickmiss-0");
+    picture(1, "slidertickmiss-1");
+    let skin = load();
+    assert!(skin.slider_point_10.is_some());
+    assert_eq!(skin.judgement("LargeTickMiss").unwrap().frames.len(), 2);
+    assert!(skin.judgement("IgnoreMiss").is_none());
+    for dir in dirs {
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

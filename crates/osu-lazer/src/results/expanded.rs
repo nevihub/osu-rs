@@ -381,7 +381,7 @@ impl ExpandedMiddle {
     /// `LoadComplete` of the circle and the scheduled task, then the per-frame values.
     pub fn update(&mut self, tree: &mut Tree, env: &mut Env, now: f64) {
         if let Some(f) = self.mod_flow && tree.node(f).loaded() {
-            load_mod_display(tree, f, env.textures, &self.score.mods);
+            load_mod_display(tree, f, env.textures, &self.score);
             self.mod_flow = None;
         }
         if !self.star_applied && is_updated(tree, self.star.root) {

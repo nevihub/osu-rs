@@ -501,7 +501,7 @@ fn contracted_middle(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &Res
     // lazer: ContractedPanelMiddleContent: `score.Mods.AsOrdered().Select(m => new ModIcon(m) { TopCentre, Scale 0.3, Margin.Top = -6 })`
     let ordered: Vec<&str> = score.mods.iter().map(String::as_str).collect();
     for acronym in crate::hud::mods::as_ordered(&ordered) {
-        let mi = crate::results::widgets::mod_icon(tree, icons, env.textures, acronym);
+        let mi = crate::results::widgets::mod_icon(tree, icons, env.textures, acronym, score.configured_mod(acronym));
         anchor_origin(tree, mi, Anchor::TOP_CENTRE);
         tree.set_scale(mi, v2(0.3, 0.3));
         tree.set_margin(mi, MarginPadding { top: -6.0, ..MarginPadding::ZERO });

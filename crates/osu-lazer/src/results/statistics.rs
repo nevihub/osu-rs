@@ -130,7 +130,7 @@ impl StatisticDisplay {
         // (first matching reason wins; `ResultsScreenStrings.NoPPFor...`)
         let tip: Option<&'static str> = if !score.beatmap.grants_performance_points {
             Some("Performance points are not granted for this score because the beatmap is not ranked.")
-        } else if has_unranked_mods(&score.mods) {
+        } else if score.has_unranked_mods() {
             Some("Performance points are not granted for this score because of unranked mods.")
         } else if score.rank == ScoreRank::F {
             Some("Performance points are not granted for failed scores.")
@@ -209,13 +209,4 @@ fn counter_content(tree: &mut Tree, parent: NodeId, max_count: Option<i32>) -> (
         tree.set_spacing(t, v2(-2.0, 0.0));
     }
     (counter, f)
-}
-
-/// `PerformanceStatistic.hasUnrankedMods`: `modsToCheck.Any(m => !m.Ranked)`. A score here is never a legacy score, so the `ModClassic`
-/// filter does not apply.
-// lazer: osu.Game/Screens/Ranking/Expanded/Statistics/PerformanceStatistic.cs PerformanceStatistic.hasUnrankedMods
-// shortcut: `Ranked` comes from the mod table with each mod's default configuration (`UsesDefaultConfiguration` is true), as a score's mods
-// are acronyms only; an acronym the table does not know counts as unranked. Upgrade when `ResultsScore` carries mod settings.
-fn has_unranked_mods(mods: &[String]) -> bool {
-    mods.iter().any(|m| !crate::mod_select::model::ModDef::find(m).is_some_and(|d| d.ranked))
 }

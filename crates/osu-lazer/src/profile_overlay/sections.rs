@@ -381,7 +381,7 @@ pub(super) fn build_row(
     anchor_origin(tree, mods, Anchor::CENTRE_RIGHT);
     tree.set_spacing(mods, v2(2.0, 2.0));
     for acronym in &row.mods {
-        let icon = mod_icon(tree, mods, textures, acronym);
+        let icon = mod_icon(tree, mods, textures, acronym, None);
         // lazer: ModIcon at Scale 0.35
         tree.set_scale(icon, v2(0.35, 0.35));
     }

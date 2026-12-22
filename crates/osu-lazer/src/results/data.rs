@@ -175,6 +175,8 @@ pub struct ResultsScore {
     pub rank: ScoreRank,
     /// `ScoreInfo.Mods` acronyms, in `AsOrdered()` order
     pub mods: Vec<String>,
+    /// Saved settings for recognised mods. Older scores may carry only the acronym.
+    pub configured_mods: Vec<crate::mod_select::model::Mod>,
     /// `ScoreInfo.Statistics` by `HitResult::index()`
     pub statistics: [i32; HitResult::COUNT],
     /// `ScoreInfo.MaximumStatistics`
@@ -204,6 +206,18 @@ pub struct ResultsScore {
 }
 
 impl ResultsScore {
+    pub fn configured_mod(&self, acronym: &str) -> Option<&crate::mod_select::model::Mod> {
+        self.configured_mods.iter().find(|m| m.def.acronym == acronym)
+    }
+
+    // lazer: PerformanceStatistic.cs PerformanceStatistic.hasUnrankedMods
+    pub fn has_unranked_mods(&self) -> bool {
+        self.mods.iter().any(|code| match self.configured_mod(code) {
+            Some(m) => !crate::song_select::footer_mods::is_ranked(m),
+            None => !crate::mod_select::model::ModDef::find(code).is_some_and(|d| d.ranked),
+        })
+    }
+
     pub fn statistic(&self, r: HitResult) -> i32 {
         self.statistics[r.index()]
     }
@@ -289,6 +303,7 @@ mod tests {
             max_combo: 321,
             rank: ScoreRank::A,
             mods: vec![],
+            configured_mods: vec![],
             statistics: stats(&[(HitResult::Great, 300), (HitResult::Ok, 12), (HitResult::Meh, 3), (HitResult::Miss, 2), (HitResult::LargeTickHit, 50), (HitResult::SliderTailHit, 20)]),
             maximum_statistics: stats(&[(HitResult::Great, 317), (HitResult::LargeTickHit, 50), (HitResult::SliderTailHit, 20)]),
             beatmap: BeatmapDisplay::default(),

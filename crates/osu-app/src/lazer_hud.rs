@@ -191,6 +191,10 @@ impl StackSource {
 }
 
 impl LegacySkinSource for StackSource {
+    fn version_in(&self, layer: usize) -> Option<f32> {
+        Some(self.stack.layer(layer).config().version() as f32)
+    }
+
     fn layers(&self) -> usize {
         self.stack.layers().len()
     }

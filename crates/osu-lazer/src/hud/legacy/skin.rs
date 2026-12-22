@@ -59,6 +59,11 @@ impl Default for LegacyHudConfig {
 /// A skin chain: `layers()` sources in lookup order (the user's skin first).
 pub trait LegacySkinSource {
     fn layers(&self) -> usize;
+
+    /// Version of the individual skin before applying fallback settings.
+    fn version_in(&self, _layer: usize) -> Option<f32> {
+        self.field_config().version
+    }
     /// `GetTexture(name)` of one source (`name@2x` before `name`, as lazer's `LegacySkin` does).
     fn texture_in(&self, layer: usize, name: &str) -> Option<SkinImage>;
     /// `GetAnimation(name, animatable: true, looping: true, startAtCurrentTime: false, applyConfigFrameRate: true)` of one source: the
@@ -530,6 +535,10 @@ impl FolderSkinStack {
 }
 
 impl LegacySkinSource for FolderSkinStack {
+    fn version_in(&self, layer: usize) -> Option<f32> {
+        self.folders[layer].field_config().version
+    }
+
     fn layers(&self) -> usize {
         self.folders.len()
     }

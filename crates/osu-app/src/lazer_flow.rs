@@ -1123,7 +1123,13 @@ fn classic_slider_tails(rec: &ScoreRecord) -> bool {
 pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>, beatmap: &BeatmapDisplay, is_bot: bool, auto: bool, classic_score: bool) -> ResultsScore {
     let n = |v: u32| v as i32;
     let judged = n(rec.great) + n(rec.ok) + n(rec.meh) + n(rec.miss);
-    let mods = acronyms(&rec.mods, auto);
+    let mut mods = acronyms(&rec.mods, auto);
+    let configured_mods = crate::lazer_mods::mods_of_record(rec);
+    for m in &configured_mods {
+        if !mods.iter().any(|code| code == m.def.acronym) {
+            mods.push(m.def.acronym.to_owned());
+        }
+    }
     let rank = adjust_rank(&mods, rank_of(&rec.rank));
     // under Classic the tails are SmallTickHit (see `classic_slider_tails`): the "slider end" row reads them there
     let tail_result = if classic_slider_tails(rec) { HitResult::SmallTickHit } else { HitResult::SliderTailHit };
@@ -1137,6 +1143,7 @@ pub(crate) fn results_score_in_mode(rec: &ScoreRecord, hit_events: Vec<HitEvent>
         max_combo: n(rec.max_combo),
         rank,
         mods,
+        configured_mods,
         statistics: stats(&[
             (HitResult::Great, n(rec.great)),
             (HitResult::Ok, n(rec.ok)),

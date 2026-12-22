@@ -156,22 +156,23 @@ pub fn mod_display(tree: &mut Tree, parent: NodeId) -> (NodeId, NodeId) {
 }
 
 /// lazer: ModDisplay.cs ModDisplay.LoadComplete binds Current, calling updateDisplay.
-pub fn load_mod_display(tree: &mut Tree, f: NodeId, textures: &ResultsTextures, mods: &[String]) {
-    for acronym in mods.iter().rev() {
-        let icon = mod_icon(tree, f, textures, acronym);
+pub fn load_mod_display(tree: &mut Tree, f: NodeId, textures: &ResultsTextures, score: &super::data::ResultsScore) {
+    let codes: Vec<_> = score.mods.iter().map(String::as_str).collect();
+    for acronym in crate::hud::mods::as_ordered(&codes).into_iter().rev() {
+        let icon = mod_icon(tree, f, textures, acronym, score.configured_mod(acronym));
         tree.set_scale(icon, v2(0.6, 0.6));
     }
 }
 
 /// `new ModIcon(mod)`, loaded: the extended content (extender sprite and `ExtendedIconInformation` text) behind the
-/// 80 x 80 main content (`mod-icon` background, glyph or acronym, adjustment marker); the caller scales it. Results
-/// scores carry acronyms only, so the extended text is empty and the marker hidden.
+/// 80 x 80 main content (`mod-icon` background, glyph or acronym, adjustment marker); the caller scales it.
 // lazer: ModIcon.load, ModIcon.updateMod, ModIcon.updateExtendedInformation, ModIcon.updateColour
-pub fn mod_icon(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, acronym: &str) -> NodeId {
+pub fn mod_icon(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, acronym: &str, configured: Option<&crate::mod_select::model::Mod>) -> NodeId {
+    let info = configured.map(crate::song_select::footer_mods::extended_information).unwrap_or_default();
     let colour = colour_for_mod_type(mod_type(acronym));
     let icon = class(tree, parent, "ModIcon");
 
-    // extended content: shown when `ExtendedIconInformation` is not empty (never for an acronym-only score)
+    // extended content: shown when `ExtendedIconInformation` is not empty
     let extended = container(tree, icon);
     tree.set_name(extended, "extended content");
     anchor_origin(tree, extended, Anchor::CENTRE_LEFT);
@@ -184,12 +185,12 @@ pub fn mod_icon(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, acr
     centre(tree, extended_bg);
     // `extendedBackground.Colour = Selected ? backgroundColour.Darken(2.4f) : backgroundColour.Darken(2.8f)` (not selected)
     tree.set_colour(extended_bg, col(crate::colour::darken(colour, 2.8)));
-    let extended_text = text(tree, extended, "", torus(34.0, FontWeight::Bold));
+    let extended_text = text(tree, extended, &info, torus(34.0, FontWeight::Bold));
     tree.set_use_full_glyph_height(extended_text, false);
     tree.set_x(extended_text, 6.0);
     centre(tree, extended_text);
     tree.set_colour(extended_text, col(colour));
-    tree.set_alpha(extended, 0.0);
+    tree.set_alpha(extended, if info.is_empty() { 0.0 } else { 1.0 });
 
     let main = class(tree, icon, "Container");
     tree.set_name(main, "main content");
@@ -216,8 +217,7 @@ pub fn mod_icon(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, acr
     tree.set_size(glyph, v2(131.0 / 135.0, 92.0 / 135.0));
     tree.set_alpha(glyph, if has_glyph { 1.0 } else { 0.0 });
     tree.set_colour(glyph, dark);
-    // adjustmentMarker: shown when the mod has non-default settings (`HasNonDefaultSettings`); acronym-only scores
-    // carry none here, so it stays hidden (shortcut: upgrade when results scores carry mod settings)
+    // adjustmentMarker: shown when the mod has non-default settings (`HasNonDefaultSettings`)
     let marker = container(tree, main);
     tree.set_size(marker, v2(20.0, 20.0));
     tree.set_origin(marker, Anchor::CENTRE);
@@ -232,7 +232,7 @@ pub fn mod_icon(tree: &mut Tree, parent: NodeId, textures: &ResultsTextures, acr
     tree.set_relative_size_axes(cog, Axes::BOTH);
     tree.set_size(cog, v2(0.6, 0.6));
     tree.set_colour(cog, col(colour));
-    tree.set_alpha(marker, 0.0);
+    tree.set_alpha(marker, if configured.is_some_and(|m| !m.uses_default_configuration()) { 1.0 } else { 0.0 });
 
     tree.set_size(main, v2(80.0, 80.0));
     tree.set_auto_size_axes(icon, Axes::X);

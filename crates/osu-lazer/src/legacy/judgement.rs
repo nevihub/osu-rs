@@ -14,10 +14,6 @@
 //! PROVEN for `LegacyJudgementPieceNew` with a `Great` (main drawable and temporary old piece): `tests/it/legacy_playfield.rs`
 //! `animated_judgement_matches_lazer` (oracle `legacy-user-skin-anim`, tree at 18 times over three judgements: frames, sizes, transforms).
 //! STRONG (read in the source, no oracle capture: autoplay only hits `Great`): the `Old` piece and the `Meh`/`Ok`/miss results use the same code.
-//!
-//! shortcut: `OsuLegacySkinTransformer` stops a `LargeTickMiss`/`IgnoreMiss` lookup at its own skin when the skin is older than version 2 and
-//! has a `sliderpoint` picture (it returns `Drawable.Empty()` rather than a later skin's miss picture); `style_for` takes the first skin of the
-//! chain that has one. Upgrade when a skin like that turns up (needs the transformer's own skin, not the chain).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use super::animation::TextureAnimation;
@@ -163,9 +159,8 @@ pub fn style_for(skin: &LegacyFieldSkin, result: HitResult) -> Option<PieceStyle
     match result {
         HitResult::LargeTickHit | HitResult::SliderTailHit => {
             // `getSliderPointTexture`: only a skin older than version 2 has one
-            let old = skin.config.version.is_some_and(|v| v < 2.0);
             let tex = if result == HitResult::LargeTickHit { &skin.slider_point_30 } else { &skin.slider_point_10 };
-            (old && tex.is_some()).then_some(PieceStyle::TickHit)
+            tex.is_some().then_some(PieceStyle::TickHit)
         }
         HitResult::Miss | HitResult::LargeTickMiss | HitResult::IgnoreMiss | HitResult::Meh | HitResult::Ok | HitResult::Great => {
             let pics = skin.judgement(result_name(result))?;

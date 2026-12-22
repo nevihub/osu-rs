@@ -292,7 +292,7 @@ pub fn unwired(mods: &[Mod]) -> Vec<&'static str> {
 
 /// lazer: BeatmapLeaderboardScore.cs copies the configured mods, including custom speeds.
 /// Reuse the replay writer and the preset reader so the same settings survive both routes.
-fn mods_of_record(rec: &crate::scores::ScoreRecord) -> Vec<Mod> {
+pub(crate) fn mods_of_record(rec: &crate::scores::ScoreRecord) -> Vec<Mod> {
     let mut mods: Vec<osu_replay::ApiMod> = Vec::new();
     for m in crate::replays::api_mods(&rec.mods, rec.rate, &rec.mod_specs) {
         // Overrides can add a second DA to a score which already names it.
@@ -352,6 +352,17 @@ mod tests {
         assert_eq!((o.ar, o.cs, o.od, o.hp), (Some(9.5), Some(5.0), None, None));
         assert_eq!(o.map_mods.random, Some(RandomOptions { seed: Some(77), angle_sharpness: 9.0 }));
         assert!(!o.map_mods.extended_limits);
+    }
+
+    #[test]
+    fn results_keep_custom_rates_and_difficulty_overrides() {
+        let score = |codes: &[&str], rate| crate::lazer_flow::results_score(&record(codes, rate, &[]), vec![], &Default::default(), false, false);
+        let custom = score(&["DT"], 1.3);
+        assert!(custom.has_unranked_mods());
+        assert_eq!(osu_lazer::song_select::footer_mods::extended_information(custom.configured_mod("DT").unwrap()), "1.30x");
+        assert!(!score(&["DT"], 1.5).has_unranked_mods());
+        assert_eq!(score(&["AR9.5"], 1.0).mods, ["DA"]);
+        assert_eq!(score(&[], 1.25).mods, ["DT"]);
     }
 
     #[test]

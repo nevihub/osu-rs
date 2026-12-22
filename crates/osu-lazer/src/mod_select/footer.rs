@@ -430,7 +430,7 @@ impl ModFooter {
             self.flash(tree);
             let _ = old;
         }
-        self.set_ranked(tree, mods.iter().all(|m| m.def.ranked), false);
+        self.set_ranked(tree, mods.iter().all(crate::song_select::footer_mods::is_ranked), false);
         self.apply_map(tree, map, mods, false, now);
         self.set_deselect_enabled(tree, mods.iter().any(|m| m.def.ty != ModType::System), false);
     }

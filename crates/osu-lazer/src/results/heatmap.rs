@@ -5,9 +5,8 @@
 //!
 //! PROVEN: `FindRelativeHitPosition` against lazer (`tests/it/results_slice.rs`, golden `reference/golden/heatmap.json`, oracle command
 //! `heatmap`). The tree with hit events is compared with the oracle's `ui-tree results` in `tests/it/results_slice.rs` (see there for what
-//! is compared). The grid binning and the point colours are STRONG (read in the source).
-//!
-//! shortcut: the points get their alpha and colour when the heatmap is built, where lazer sets them in `Update` (the same values, one frame later).
+//! is compared). PROVEN: `tests/it/results_stats.rs` at 1508 ms already sees the point colours and alpha.
+//! Apply `HitPoint.Update` and `MissPoint.Update` when building the grid so the first visible frame matches.
 
 use super::data::{HitEvent, ResultsScore};
 use super::util::*;

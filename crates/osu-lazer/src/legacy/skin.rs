@@ -284,10 +284,24 @@ impl LegacyFieldSkin {
             None
         };
 
+        // lazer: OsuLegacySkinTransformer.cs getSliderPointTexture. Each skin checks its own version.
+        let point = |name: &str| (0..src.layers()).find_map(|layer| {
+            if src.version_in(layer)? >= 2.0 { return None; }
+            picture(layer, name, None).map(|t| (layer, t))
+        });
+        let tick = point("sliderpoint30");
+        let tail = point("sliderpoint10");
         let mut judgements = Vec::new();
         for (result, name, particle) in [("Miss", "hit0", None), ("LargeTickMiss", "slidertickmiss", None), ("IgnoreMiss", "sliderendmiss", None), ("Meh", "hit50", Some("particle50")), ("Ok", "hit100", Some("particle100")), ("Great", "hit300", Some("particle300"))] {
             // `GetAnimation(name, animatable: true, looping: false)`: the first source that has the frames or the plain picture
-            if let Some((layer, animation)) = animation_with_layer(src, name, store) {
+            // A slider point allows its own miss animation but blocks misses from later skins.
+            let stop = match result {
+                "LargeTickMiss" => tick.as_ref(),
+                "IgnoreMiss" => tail.as_ref(),
+                _ => None,
+            };
+            let end = stop.map_or(src.layers(), |(layer, _)| layer + 1);
+            if let Some((layer, animation)) = animation_with_layer(src, name, store, end) {
                 // lazer: LegacySkin.cs LegacySkin.GetDrawableComponent asks the skin supplying the judgement
                 // for its particle. Borrowing classic's particle would add a second, additive judgement.
                 let particle = particle.and_then(|p| picture(layer, p, None));
@@ -379,8 +393,8 @@ impl LegacyFieldSkin {
             number_font,
             lighting: tex("lighting", None),
             judgements,
-            slider_point_30: tex("sliderpoint30", None),
-            slider_point_10: tex("sliderpoint10", None),
+            slider_point_30: tick.map(|(_, t)| t),
+            slider_point_10: tail.map(|(_, t)| t),
             hit_circle,
             slider_start,
             slider_end,
@@ -413,11 +427,11 @@ pub fn layer_frames(src: &dyn LegacySkinSource, layer: usize, name: &str, sep: &
 /// lazer: LegacySkinExtensions.GetTextures(animatable: true): the first source with `name-0` or `name`; its numbered frames, else the
 /// plain picture. The frame length is the source's `AnimationFramerate` (1000 / 60 without one).
 pub fn animation_frames(src: &dyn LegacySkinSource, name: &str, store: &str) -> Option<(Vec<Texture>, f64)> {
-    animation_with_layer(src, name, store).map(|(_, anim)| (anim.frames, anim.frame_length_ms))
+    animation_with_layer(src, name, store, src.layers()).map(|(_, anim)| (anim.frames, anim.frame_length_ms))
 }
 
-fn animation_with_layer(src: &dyn LegacySkinSource, name: &str, store: &str) -> Option<(usize, Frames)> {
-    let layer = (0..src.layers()).find(|&l| src.exists_in(l, &format!("{name}-0")) || src.exists_in(l, name))?;
+fn animation_with_layer(src: &dyn LegacySkinSource, name: &str, store: &str, end: usize) -> Option<(usize, Frames)> {
+    let layer = (0..end).find(|&l| src.exists_in(l, &format!("{name}-0")) || src.exists_in(l, name))?;
     let store = layer_store(src, layer, store);
     if let Some(anim) = src.animation_in(layer, name) {
         let frame_length_ms = anim.frame_length_ms;
