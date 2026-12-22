@@ -2239,3 +2239,33 @@ fn count_top_weighted(object_difficulties: &[f64], object_weight_sum: f64, diffi
     sum
 }
 }
+
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[test]
+fn differential_simd_logistic_lanes_match_scalar_bits() {
+    #[cfg(target_arch = "x86_64")]
+    if !(std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")) {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    use logistic_chunks_avx as kernel;
+    #[cfg(target_arch = "aarch64")]
+    use logistic_chunks_neon as kernel;
+
+    let values: Vec<_> = (0..257).map(|i| ((i * 139) % 257) as f64 / 13.0).collect();
+    let flags: Vec<_> = (0..values.len()).map(|i| i % 3 == 0).collect();
+    for len in [4, 5, 6, 7, 28, 79, 256, 257] {
+        for mask in [&flags[..len], &[][..]] {
+            let (mut all, mut subset) = ([0.0; 4], [0.0; 4]);
+            // SAFETY: checked AVX2/FMA above or baseline NEON. Start is aligned and mask is empty or covers every lane.
+            let end = unsafe { kernel(&values[..len], mask, 15.0, 4.5, 1.1, 0, &mut all, &mut subset) };
+            assert_eq!(end, len / 4 * 4);
+            let (mut full, mut selected) = ([0.0; 4], [0.0; 4]);
+            for i in 0..end {
+                add_lane(&mut full, &mut selected, i, logistic_term(values[i], 15.0, 4.5, 1.1), !mask.is_empty() && mask[i]);
+            }
+            assert_eq!(all.map(f64::to_bits), full.map(f64::to_bits));
+            assert_eq!(subset.map(f64::to_bits), selected.map(f64::to_bits));
+        }
+    }
+}

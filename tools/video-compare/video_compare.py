@@ -50,7 +50,7 @@ def run(cmd, env=None):
 
 def find_dotnet():
     for p in (os.environ.get("DOTNET_ROOT"), os.path.join(ROOT, ".tools", "dotnet"), "C:/Users/nevi/Documents/osu-rs/.tools/dotnet"):
-        if p and os.path.exists(os.path.join(p, "dotnet.exe")):
+        if p and any(os.path.isfile(os.path.join(p, exe)) for exe in ("dotnet", "dotnet.exe")):
             return p
     return os.path.join(ROOT, ".tools", "dotnet")
 
@@ -205,6 +205,8 @@ def main():
     ap.add_argument("--map", help="override the map file name in reference/maps")
     ap.add_argument("--skin", help="override the skin (argon, classic, ...)")
     ap.add_argument("--keep", action="store_true", help="keep the stitching work folder")
+    ap.add_argument("--motion", action="store_true", help="write per-frame pixel and motion errors (numpy and Pillow)")
+    ap.add_argument("--motion-only", action="store_true", help="measure aligned frames without encoding a video")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     h = int(a.size.split("x")[1])
@@ -220,6 +222,15 @@ def main():
         shutil.rmtree(out, ignore_errors=True)
         os.makedirs(out)
         lz, us, stamps, s_ours, s_oracle = (capture_player if c["target"] == "player" else capture_screen)(c, out, a.fps, a.size)
+        if a.motion or a.motion_only:
+            spec = importlib.util.spec_from_file_location("media", os.path.join(ROOT, "tools", "differential", "media.py"))
+            media = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(media)
+            with open(os.path.join(out, "motion.json"), "w") as report:
+                json.dump(media.motion(lz, us, stamps), report, indent=1)
+            if a.motion_only:
+                print(f"{name}: {len(stamps)} frames, {out}/motion.json")
+                continue
         mp4 = os.path.join(a.out, f"{name}.mp4")
         t0 = time.time()
         stitch(lz, us, stamps, a.fps / a.slow, mp4, os.path.join(out, "stitch"), h)

@@ -343,7 +343,7 @@ impl Director {
         }
     }
 
-    fn update_sliders(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>, samples_disabled: bool) {
+    pub(crate) fn update_sliders(&mut self, time: f64, judge: &Judge, raised: &[Judgement], out: &mut Vec<TimedSound>, samples_disabled: bool) {
         let map = Arc::clone(&self.map);
         let plan = Arc::clone(&self.plan);
         let objs = &map.objects;

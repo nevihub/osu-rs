@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs the checks a merge must pass before its commit, over the touched crates, and prints one summary line per
 # check, ready to paste into the commit message (the same lines are written to "$GIT_DIR/osu-check-lines.txt";
-# in the main checkout that is .git/osu-check-lines.txt). Every check runs even when an earlier one fails;
+# in the main checkout that is .git/osu-check-lines.txt). Invalid fixtures stop acceptance before compilation;
 # the exit code is 1 when any check failed.
 #
 # Usage (from the checkout to check):
@@ -9,7 +9,7 @@
 #   bash tools/orch/check-merge.sh --range <a>..<b> # a committed range instead
 #   bash tools/orch/check-merge.sh --dry-run        # print what would run, run nothing
 #
-# Checks: clippy -D warnings and nextest --cargo-profile fasttest -j 2 for the touched crates, in
+# Checks: clippy -D warnings and nextest --cargo-profile fasttest -j 2 for affected crates, in
 # $CARGO_TARGET_DIR when set, else V:/cargo-target/osu-rs-orch when available on Windows or <root>/target, with
 # CARGO_BUILD_JOBS=2 and OSU_RS_SETTINGS in a fresh temp folder for every run. Always runs
 # bloat-budget.sh (with its --base growth check from the range start, or HEAD for
@@ -23,7 +23,7 @@ cd "$ROOT" || exit 1
 if [ -n "${OSU_RS_ALLOW_SKIP:-}" ]; then
   echo "check-merge: OSU_RS_ALLOW_SKIP was inherited; disabling it for acceptance (missing evidence must fail, not skip)"
 fi
-unset OSU_RS_ALLOW_SKIP
+unset OSU_RS_ALLOW_SKIP OSU_DIFF_MAPS OSU_JUDGE_DIR OSU_JUDGE_FILTER OSU_UI_FUZZ_SEEDS OSU_UI_FUZZ_FIRST
 GIT_DIR_PATH="$(git rev-parse --git-dir)"
 
 source "$ROOT/tools/orch/cargo-env.sh" || exit 1
@@ -96,10 +96,19 @@ if printf '%s\n' "$PATHS" | grep -qiE 'playfield|hud|font|crates/osu-render/|cra
   SPEED=1
 fi
 
+if [ -z "${PYTHON:-}" ]; then
+  if [ "$IS_WINDOWS" = 1 ]; then PYTHON=python; else PYTHON=python3; fi
+fi
+if printf '%s\n' "$PATHS" | grep -qE '^(reference/|tools/(differential|lazer-oracle|test-support)/)'; then
+  WORKSPACE=1
+elif [ "$WORKSPACE" = 0 ] && [ -n "$CRATES" ]; then
+  CRATES="$("$PYTHON" -I tools/differential/downstream.py $CRATES)" || exit 1
+fi
+
 PKG_ARGS=()
 CRATE_LIST=""
 if [ "$WORKSPACE" = 1 ]; then
-  CRATE_LIST="whole workspace (shared Cargo files touched)"
+  CRATE_LIST="whole workspace (shared inputs touched)"
 else
   for c in $CRATES; do
     PKG_ARGS+=(-p "$c")
@@ -175,7 +184,21 @@ else
   : >"$SUMMARY_FILE"
 fi
 
-# clippy and tests for the touched crates (skipped when no crate path was touched).
+if run_logged fixtures "$PYTHON" -I tools/differential/fixtures.py; then
+  add_summary "fixture integrity: ok — $LAST_LINE"
+else
+  add_summary "fixture integrity: FAIL"
+  exit 1
+fi
+
+if ! run_logged differential-tools "$PYTHON" -I -B -m unittest discover -s tools/differential; then
+  add_summary "differential runner tests: FAIL"
+  FAILURES=$((FAILURES + 1))
+else
+  add_summary "differential runner tests: ok"
+fi
+
+# Test affected packages including consumers of changed crates.
 if [ "$WORKSPACE" = 0 ] && [ -z "$CRATES" ]; then
   add_summary "clippy -D warnings: skipped (no crate paths touched)"
   add_summary "tests nextest fasttest -j 2: skipped (no crate paths touched)"

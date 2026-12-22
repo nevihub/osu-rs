@@ -1890,7 +1890,6 @@ dependencies = [
  "osu-core",
  "osu-judge",
  "osu-library",
- "osu-pp",
  "osu-replay",
  "serde_json",
  "tempfile",

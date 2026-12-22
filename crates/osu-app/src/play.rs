@@ -403,6 +403,10 @@ impl PlayMode {
                 }
                 if catching_up {
                     d.on_pass(proposed, judge, raised, &mut self.sound_out, disabled);
+                } else if proposed < time {
+                    // lazer: FrameStabilityContainer.UpdateSubTree updates DrawableSlider on every pass.
+                    // Preserve tracking changes between frames without playing a new press early.
+                    d.update_sliders(proposed, judge, raised, &mut self.sound_out, false);
                 }
             }
         });

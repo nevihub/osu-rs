@@ -2121,6 +2121,7 @@ mod input_state;
 mod pacing_impl;
 mod sensitivity;
 #[cfg(test)]
+#[path = "../tests/it/resume_tests.rs"]
 mod resume_tests;
 #[cfg(test)]
 mod retry_sync_tests;

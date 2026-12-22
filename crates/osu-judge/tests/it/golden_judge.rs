@@ -341,7 +341,9 @@ fn split_play_mods(codes: &str) -> (String, FailConditions) {
 
 fn load_case(root: &Path, case: &Case) -> Result<Loaded, String> {
     let golden = case.dir.clone();
-    let map_path = root.join("reference/maps").join(format!("{}.osu", case.map));
+    // Generated cases keep their private chart beside their frames, outside reference/.
+    let map_dir = std::env::var_os("OSU_DIFF_MAPS").map(PathBuf::from).unwrap_or_else(|| root.join("reference/maps"));
+    let map_path = map_dir.join(format!("{}.osu", case.map));
     let map_bytes = std::fs::read(&map_path).map_err(|e| format!("cannot read {}: {e}", map_path.display()))?;
 
     let frames_path = if case.profile == "auto" {
@@ -460,6 +462,9 @@ fn a_replay_seek_keeps_the_slider_press_at_a_even_if_the_next_frame_is_after_rel
     }
 }
 
+#[path = "differential.rs"]
+mod differential;
+
 #[test]
 fn every_judge_file_matches_lazer() {
     let (root, cases) = cases();
@@ -523,7 +528,21 @@ fn generated_passes_equal_recorded_passes() {
             }
         };
 
-        let ours = run_replay_conditions(Arc::clone(&l.map), &l.frames, l.autopilot.as_deref(), l.conditions, &mut |_, _| {});
+        let ours = if !cfg!(windows) && std::env::var_os("OSU_DIFF_MAPS").is_some() {
+            // Fresh local captures use the host's audio offset. The checked-in captures use Windows.
+            let first = &l.map.objects[0];
+            let driver = osu_judge::ReplayPasses::new_with_offset(&l.frames, first.start_time, first.time_preempt, osu_judge::HOST_STEP_MS, l.map.mods.rate, 0.0);
+            // The headless judge records the initial zero-time pass before the track advances.
+            let initial = (first.start_time >= first.time_preempt.max(2000.0)).then_some(0.0);
+            let times: Vec<_> = initial.into_iter().chain(driver.map(|p| p.time)).take(l.passes.len()).collect();
+            let replay = |ts: &[f64]| run_replay_at_conditions(l.map.clone(), &l.frames, l.autopilot.as_deref(), l.conditions, ts);
+            let result = replay(&times);
+            assert!(result.finished && !times.is_empty(), "{}: unfinished generated play", case.name);
+            assert!(!replay(&times[..times.len() - 1]).finished, "{}: extra passes after completion", case.name);
+            result
+        } else {
+            run_replay_conditions(Arc::clone(&l.map), &l.frames, l.autopilot.as_deref(), l.conditions, &mut |_, _| {})
+        };
         let n = l.passes.len().min(ours.passes.len());
         let worst = (0..n).map(|i| (l.passes[i] - ours.passes[i]).abs()).fold(0.0, f64::max);
 
@@ -548,7 +567,9 @@ fn generated_passes_equal_recorded_passes() {
         let verdict = compare(&l.judge, &ours, &l.map);
         if let Some(m) = verdict.first_mismatch {
             println!("FAIL {}: generated play differs from lazer: {m}", case.name);
-            failed.push(case.name.clone());
+            if failed.last() != Some(&case.name) {
+                failed.push(case.name.clone());
+            }
         }
     }
 

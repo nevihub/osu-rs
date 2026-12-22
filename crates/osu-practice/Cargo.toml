@@ -9,7 +9,6 @@ publish.workspace = true
 osu-core = { path = "../osu-core" }
 osu-judge = { path = "../osu-judge" }
 osu-library = { path = "../osu-library" }
-osu-pp = { path = "../osu-pp" }
 osu-replay = { path = "../osu-replay" }
 serde_json = { workspace = true }
 

@@ -6,7 +6,7 @@
 //!
 //! Proved: our decoder reads the same frames and mods as lazer's; judging them gives lazer's judgements; and the hit events of that
 //! judging (offset, rate, result, object positions, cursor position of a click) are lazer's.
-//! A golden that is missing skips its map with a message.
+//! All four replay cases are required.
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/test-support/skip.rs"));
 
@@ -41,10 +41,6 @@ fn our_decoder_reads_what_lazer_reads_and_our_judge_agrees_with_lazers_player() 
     for base in BASES {
         let osr_path = golden.join(format!("{base}.osr"));
         let map_path = maps.join(format!("{}.osu", base.split('.').next().unwrap()));
-        if !osr_path.exists() || !map_path.exists() {
-            eprintln!("skipped {base}: golden or map missing");
-            continue;
-        }
 
         let osr = Osr::decode(&std::fs::read(&osr_path).unwrap()).unwrap();
         let map_bytes = std::fs::read(&map_path).unwrap();
@@ -84,6 +80,7 @@ fn our_decoder_reads_what_lazer_reads_and_our_judge_agrees_with_lazers_player() 
                 assert!((o.time_offset - l.time_offset).abs() <= 1e-6, "{base}: judgement {i} offset {} vs {}", o.time_offset, l.time_offset);
             }
         } else {
+            assert_eq!((*base, lazer.judgements.len(), outcome.judgements.len()), ("repeat_sliders.EZ.mixed", 1700, 1701), "unexpected replay judgement count mismatch");
             eprintln!("{base}: judge.json has {} judgements, ours {}: the hit events decide", lazer.judgements.len(), outcome.judgements.len());
         }
 
@@ -122,7 +119,7 @@ fn our_decoder_reads_what_lazer_reads_and_our_judge_agrees_with_lazers_player() 
         ran += 1;
         println!("{base}: {} frames, {} judgements, {} hit events ({clicks} with a position) match lazer", osr.frames.len(), outcome.judgements.len(), ours.len());
     }
-    assert!(ran > 0, "no replay golden was found: run tools/lazer-oracle/scripts/make-replay-golden.sh");
+    assert_eq!(ran, BASES.len(), "no replay golden was found: run tools/lazer-oracle/scripts/make-replay-golden.sh");
 }
 
 #[test]
@@ -131,10 +128,6 @@ fn the_header_matches_the_full_decode_on_lazer_replays() {
     let mut ran = 0;
     for base in BASES {
         let osr_path = golden.join(format!("{base}.osr"));
-        if !osr_path.exists() {
-            eprintln!("skipped {base}: golden missing");
-            continue;
-        }
         let bytes = std::fs::read(&osr_path).unwrap();
         let full = Osr::decode(&bytes).unwrap();
         let h = Osr::decode_header(&bytes).unwrap();
@@ -162,7 +155,7 @@ fn the_header_matches_the_full_decode_on_lazer_replays() {
         assert_eq!(h.date_ms(), full.date_ms(), "{base}");
         ran += 1;
     }
-    assert!(ran > 0, "no replay golden was found: run tools/lazer-oracle/scripts/make-replay-golden.sh");
+    assert_eq!(ran, BASES.len(), "no replay golden was found: run tools/lazer-oracle/scripts/make-replay-golden.sh");
 }
 
 #[test]

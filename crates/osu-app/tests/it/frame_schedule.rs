@@ -2,8 +2,8 @@
 //!
 //! The input goes through the path the game uses (`Feeder::run` for the events that happened since the last frame,
 //! then `Feeder::frame`, with `PlayMode` as the judge and its sound director on, as `App::drain_input` and the frame
-//! pass do). The frames come from several schedules: 1000 Hz, 240 Hz, 60 Hz, a jittered one, and ones with a single
-//! 50 ms stall inside a slider and inside a dense stream. For each script the ordered judgements, the final score,
+//! pass do). The frames come from several schedules: 30 to 1000 Hz, a jittered one, and ones with a single
+//! 50–200 ms stall inside a slider and inside a dense stream. For each script the ordered judgements, the final score,
 //! combo, max combo and accuracy and the sound events must be the same on every schedule, and where the oracle has a
 //! judge file for the script, equal to it.
 //!
@@ -79,22 +79,18 @@ fn events_of(frames: &[ReplayFrame]) -> Vec<TimedInput> {
 /// Frame times from `from` to `to`.
 #[derive(Clone, Copy, Debug)]
 enum Schedule {
-    Hz1000,
-    Hz240,
-    Hz60,
+    Hz(u16),
     Jitter,
-    /// 1000 Hz with no frame for 50 ms from this time.
-    Stall(f64),
+    /// 1000 Hz with no frame from this time for the specified duration.
+    Stall(f64, f64),
 }
 
 impl Schedule {
     fn name(self) -> String {
         match self {
-            Self::Hz1000 => "1000 Hz".into(),
-            Self::Hz240 => "240 Hz".into(),
-            Self::Hz60 => "60 Hz".into(),
+            Self::Hz(hz) => format!("{hz} Hz"),
             Self::Jitter => "jittered".into(),
-            Self::Stall(t) => format!("1000 Hz with a 50 ms stall at {t}"),
+            Self::Stall(t, gap) => format!("1000 Hz with a {gap} ms stall at {t}"),
         }
     }
 
@@ -105,9 +101,8 @@ impl Schedule {
         while t <= to {
             v.push(t);
             t += match self {
-                Self::Hz1000 | Self::Stall(_) => 1.0,
-                Self::Hz240 => 1000.0 / 240.0,
-                Self::Hz60 => 1000.0 / 60.0,
+                Self::Stall(..) => 1.0,
+                Self::Hz(hz) => 1000.0 / f64::from(hz),
                 Self::Jitter => {
                     rng ^= rng << 13;
                     rng ^= rng >> 7;
@@ -117,11 +112,11 @@ impl Schedule {
                     if rng.is_multiple_of(97) { 20.0 + 20.0 * r } else { 1.0 + 32.0 * r }
                 }
             };
-            if let Self::Stall(at) = self
+            if let Self::Stall(at, gap) = self
                 && t > at
-                && t < at + 50.0
+                && t < at + gap
             {
-                t = at + 50.0;
+                t = at + gap;
             }
         }
         v
@@ -277,7 +272,7 @@ fn differences(map: &PlayableBeatmap, a: &Outcome, b: &Outcome, slack: f64) -> V
     d
 }
 
-/// Where a 50 ms stall hurts most: inside the longest slider, and at the start of the densest run of circles.
+/// Where a 50–200 ms stall hurts most: inside the longest slider, and at the start of the densest run of circles.
 fn stall_points(map: &PlayableBeatmap) -> (f64, f64) {
     let slider = map.objects.iter().filter(|o| matches!(o.kind, HitObjectKind::Slider(_))).max_by(|a, b| (a.end_time - a.start_time).total_cmp(&(b.end_time - b.start_time))).unwrap();
     let in_slider = slider.start_time + (slider.end_time - slider.start_time) * 0.4;
@@ -288,7 +283,12 @@ fn stall_points(map: &PlayableBeatmap) -> (f64, f64) {
 
 fn schedules(map: &PlayableBeatmap) -> Vec<Schedule> {
     let (s, d) = stall_points(map);
-    vec![Schedule::Hz1000, Schedule::Hz240, Schedule::Hz60, Schedule::Jitter, Schedule::Stall(s), Schedule::Stall(d)]
+    let mut runs = vec![Schedule::Hz(1000), Schedule::Jitter];
+    runs.extend([30, 60, 144, 240, 360].map(Schedule::Hz));
+    for gap in [50.0, 100.0, 200.0] {
+        runs.extend([Schedule::Stall(s, gap), Schedule::Stall(d, gap)]);
+    }
+    runs
 }
 
 /// Plays one script on every schedule and returns the outcome of the 1000 Hz one; panics with the differences of the
