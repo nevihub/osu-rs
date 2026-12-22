@@ -221,7 +221,9 @@ pub fn apply_change_with_devices(
             }
         }
         SettingChange::OutputDevice(i) => {
-            s.output_device = if *i == 0 { None } else { devices.get(*i).map(|d| d.id.clone()) };
+            let selected = devices.get(*i).filter(|d| !d.id.is_empty());
+            s.output_device = selected.map(|d| d.id.clone());
+            s.output_device_name = selected.map(|d| d.name.clone());
         }
         SettingChange::Language(i) => {
             s.language = osu_lazer::lang::culture(*i).to_string();
@@ -356,6 +358,10 @@ fn index_of<T: PartialEq>(v: &[T], x: &T) -> usize {
 /// keyed by endpoint ID (same friendly names stay separate entries).
 /// lazer: osu.Game/Overlays/Settings/Sections/Audio/AudioDevicesSettings.cs (`updateItems`)
 pub fn output_device_items(real_devices: &[osu_audio::OutputDevice], saved: Option<&str>) -> Vec<osu_audio::OutputDevice> {
+    named_devices(real_devices, saved, None)
+}
+
+fn named_devices(real_devices: &[osu_audio::OutputDevice], saved: Option<&str>, name: Option<&str>) -> Vec<osu_audio::OutputDevice> {
     let mut out = Vec::with_capacity(2 + real_devices.len());
     out.push(osu_audio::OutputDevice { id: String::new(), name: "Default".into() });
     for d in real_devices {
@@ -365,16 +371,15 @@ pub fn output_device_items(real_devices: &[osu_audio::OutputDevice], saved: Opti
     }
     // lazer: AudioDevicesSettings.updateItems: the preferred device stays listed while it is unplugged, so picking
     // Default is a real change that clears it.
-    // shortcut: lazer shows the device's own name; settings keep only the endpoint id, so a placeholder name shows.
     if let Some(id) = saved.filter(|id| !id.is_empty() && !out.iter().any(|d| d.id == *id)) {
-        out.push(osu_audio::OutputDevice { id: id.to_string(), name: "Unavailable device".into() });
+        out.push(osu_audio::OutputDevice { id: id.to_string(), name: name.unwrap_or("Unavailable device").into() });
     }
     out
 }
 
 /// Gives the model the values of `s` without telling the host about them (the overlay shows them; nothing changed).
 pub fn load_model(m: &SettingsModel, s: &Settings, skins: &[String], frames: &[FrameLimit]) {
-    load_model_with_devices(m, s, skins, frames, &output_device_items(&[], s.output_device.as_deref()));
+    load_model_with_devices(m, s, skins, frames, &named_devices(&[], s.output_device.as_deref(), s.output_device_name.as_deref()));
 }
 
 /// [`load_model`] with the current output device list (matched by ID; missing -> Default).
@@ -514,7 +519,7 @@ fn sync_confine_row(m: &SettingsModel, s: &Settings) {
 
 /// The model the overlay shows: lazer's ranges, osu-rs's own defaults (what the revert buttons put back).
 pub fn build_model(s: &Settings, skins: &[String], frames: &[FrameLimit]) -> Rc<SettingsModel> {
-    build_model_with_devices(s, skins, frames, &output_device_items(&[], s.output_device.as_deref()))
+    build_model_with_devices(s, skins, frames, &named_devices(&[], s.output_device.as_deref(), s.output_device_name.as_deref()))
 }
 
 /// [`build_model`] with an explicit output device list.
@@ -622,7 +627,7 @@ impl LazerSettings {
         let size = v2(size[0], size[1]);
         let s = settings::current();
         let frames = s.frame_limit.choices_with_current();
-        let devices = output_device_items(&[], s.output_device.as_deref());
+        let devices = named_devices(&[], s.output_device.as_deref(), s.output_device_name.as_deref());
         let model = build_model_with_devices(&s, &skins, &frames, &devices);
         let ScaledHost { mut tree, mut input, content, samples } = ScaledHost::new(fonts, size);
         let panel = SettingsPanel::new(
@@ -926,8 +931,9 @@ impl LazerSettings {
             }
         }
         if let Some(real_devices) = self.pending_devices.take() {
-            let saved = settings::current().output_device;
-            let devices = output_device_items(&real_devices, saved.as_deref());
+            let s = settings::current();
+            let saved = s.output_device;
+            let devices = named_devices(&real_devices, saved.as_deref(), s.output_device_name.as_deref());
             let index = saved
                 .as_deref()
                 .and_then(|id| devices.iter().position(|d| d.id == id))
@@ -2211,6 +2217,8 @@ mod tests {
         let mut s = Settings::default();
         assert!(apply_change_with_devices(&mut s, &SettingChange::OutputDevice(2), &[], &frames, &items));
         assert_eq!(s.output_device.as_deref(), Some("{0.0.0.00000000}.{2222}"));
+        let loaded = Settings::from_json(&s.to_json(), &Settings::default());
+        assert_eq!(named_devices(&[], loaded.output_device.as_deref(), loaded.output_device_name.as_deref())[1].name, "Speakers");
         let m = build_model_with_devices(&s, &[], &frames, &items);
         assert_eq!(m.output_device.get(), 2);
         assert!(apply_change_with_devices(&mut s, &SettingChange::OutputDevice(0), &[], &frames, &items));

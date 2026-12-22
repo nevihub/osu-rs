@@ -8,8 +8,6 @@
 //! settings (`master`, `music`, `sample`, `effects` = lazer's hit sound volume); a change the meters make is written to the settings, a change
 //! the settings panel makes shows the overlay.
 //!
-//! shortcut: the keys work on every screen, the play included; lazer ignores `ToggleMute`, `NextVolumeMeter` and `PreviousVolumeMeter` until the
-//! intro screen has loaded (`introScreen == null`), here they work from the start.
 
 use crate::settings;
 use osu_lazer::song_select::host::{ScaledHost, set_scaling, HostSample};
@@ -203,6 +201,10 @@ pub fn press_over_present(pointer: [f32; 2]) -> bool {
 /// The window's events: Alt+scroll and the volume keys adjust; while the overlay shows, a press or scroll over it is its own and the pointer
 /// moves reach it. Returns true when the event is used up.
 pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
+    route_ready(event, mods, true)
+}
+
+pub(crate) fn route_ready(event: &WindowEvent, mods: ModifiersState, ready: bool) -> bool {
     match event {
         WindowEvent::MouseWheel { delta, .. } => {
             let (delta, precise) = crate::scroll_input::from_winit(delta);
@@ -250,7 +252,7 @@ pub fn route(event: &WindowEvent, mods: ModifiersState) -> bool {
             };
             let Some(action) = action else { return false };
             // "All actions below this point don't allow key repeat": only the two volume actions repeat
-            if ke.repeat && !matches!(action, VolumeAction::IncreaseVolume | VolumeAction::DecreaseVolume) {
+            if (!ready || ke.repeat) && !matches!(action, VolumeAction::IncreaseVolume | VolumeAction::DecreaseVolume) {
                 return false;
             }
             adjust(action, 1.0, false, window_size())

@@ -258,6 +258,10 @@ fn gray_button(tree: &mut Tree, env: &mut Env, parent: NodeId, type_name: &'stat
 
 /// `new ReplayDownloadButton(score) { Width = 300 }`
 pub fn replay_download_button(tree: &mut Tree, env: &mut Env, parent: NodeId, width: f32) -> AnimatedButton {
+    replay_button_with_root(tree, env, parent, width).1
+}
+
+pub(super) fn replay_button_with_root(tree: &mut Tree, env: &mut Env, parent: NodeId, width: f32) -> (NodeId, AnimatedButton) {
     let root = class(tree, parent, "ReplayDownloadButton");
     tree.set_size(root, v2(width, 30.0));
     let shake = class(tree, root, "ShakeContainer");
@@ -276,7 +280,7 @@ pub fn replay_download_button(tree: &mut Tree, env: &mut Env, parent: NodeId, wi
     tree.set_tooltip_text(b.root, "replay unavailable");
     b.check.set(Some(check));
     b.late.set(Late::HideCheck);
-    b
+    (root, b)
 }
 
 /// `new RetryButton { Width = 300 }`

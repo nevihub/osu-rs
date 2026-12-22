@@ -249,9 +249,9 @@ pub struct SpinnerView {
 /// `LifetimeEnd = LatestTransformEndTime`, which is the end of the last transform plus 1 ms.
 const CIRCLE_ALIVE_AFTER_RESULT: f64 = 801.0;
 
-/// How long lazer keeps a judged slider in its list of alive objects. lazer:
-/// `DrawableSlider.UpdateHitStateTransforms`: `this.FadeOut(240).Expire()`.
-const SLIDER_ALIVE_AFTER_RESULT: f64 = 241.0;
+/// lazer: DrawableSlider.cs and DrawableSpinner.cs UpdateHitStateTransforms:
+/// both expire after a 240 ms fade plus the final millisecond of the transform.
+const FADE_ALIVE_AFTER_RESULT: f64 = 241.0;
 
 /// lazer: FrameStabilityContainer.applyFrameStability `sixty_frame_time`.
 const SIXTY_FRAME_TIME: f64 = 1000.0 / 60.0;
@@ -1280,8 +1280,6 @@ impl State {
     /// The object before `i` in lazer's `HitObjectContainer.AliveObjects` (ordered by start time, then by index): the
     /// nearest earlier one that still holds a drawable, judged and fading ones included.
     ///
-    /// shortcut: a judged spinner leaves the list at once (`Obj::expire` is negative infinity), lazer keeps it while it fades
-    /// out; upgrade if a stacked circle right after a spinner ever shows a difference.
     fn previous_alive_object(&self, i: usize) -> Option<usize> {
         (0..i).rev().find(|&j| {
             let o = &self.objs[j];
@@ -1586,8 +1584,7 @@ impl State {
         if let Tgt::Top(i) = target {
             self.objs[i].expire = match &m.objects[i].kind {
                 HitObjectKind::Circle => info.end + time_offset + CIRCLE_ALIVE_AFTER_RESULT,
-                HitObjectKind::Slider(_) => info.end + time_offset + SLIDER_ALIVE_AFTER_RESULT,
-                HitObjectKind::Spinner(_) => f64::NEG_INFINITY,
+                HitObjectKind::Slider(_) | HitObjectKind::Spinner(_) => info.end + time_offset + FADE_ALIVE_AFTER_RESULT,
             };
         }
 

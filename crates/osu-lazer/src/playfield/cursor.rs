@@ -55,6 +55,7 @@ pub struct Cursor {
     pub expand_target: NodeId,
     /// the trail node (`ArgonCursorTrail`)
     pub trail_node: NodeId,
+    show_trail: bool,
     /// `OsuCursorContainer.fadeContainer`: the space the cursor's position is in
     fade: NodeId,
     trail: CursorTrail,
@@ -170,7 +171,7 @@ impl Cursor {
             Some(l) => ExpandStyle { pressed: LEGACY_PRESSED_SCALE, expand_duration: 100.0, expand_easing: Easing::Out, contract_duration: 100.0, contract_easing: Easing::Out, expands: l.config.cursor_expand },
             None => ExpandStyle { pressed: PRESSED_SCALE, expand_duration: 400.0, expand_easing: Easing::OutElasticHalf, contract_duration: 400.0, contract_easing: Easing::OutQuad, expands: true },
         };
-        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, fade, trail: trail_state, last_mouse: None, expand, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
+        Cursor { root, cursor, scale_container, expand_target, trail_node: trail, show_trail: true, fade, trail: trail_state, last_mouse: None, expand, circulars, down_count: 0, left: false, right: false, particles: spewers, ripples }
     }
 
     pub(super) fn begin_input(&mut self, time: f64) {
@@ -252,7 +253,11 @@ impl Cursor {
 
     /// `CursorTrail`'s draw node: the quads of the parts that have not faded, into the trail node (after the frame's update).
     pub fn build_trail(&self, tree: &mut Tree) {
-        self.trail.build_quads(tree);
+        if self.show_trail || tree.node(tree.node(self.trail_node).parent.unwrap()).alpha > 0.0 {
+            self.trail.build_quads(tree);
+        } else if let Some(run) = tree.sprite_run_mut(self.trail_node) {
+            run.parts.clear();
+        }
         if let Some(p) = self.particles.as_ref() {
             p.build_quads(tree);
         }
@@ -298,11 +303,17 @@ impl Cursor {
     }
 
     /// `OsuRulesetSetting.ShowCursorTrail`: lazer's `cursorTrail.FadeTo(show ? 1 : 0, 200)` on the trail's `SkinnableDrawable`.
-    /// shortcut: no 200 ms fade, the alpha is set at once (the trail has no parts at a play's start); upgrade when the setting changes live.
     pub fn set_show_trail(&mut self, tree: &mut Tree, show: bool) {
         let wrapper = tree.node(self.trail_node).parent.expect("the trail's SkinnableDrawable");
-        tree.set_alpha(wrapper, if show { 1.0 } else { 0.0 });
-        self.trail.enabled = show;
+        if self.show_trail != show {
+            self.show_trail = show;
+            let alpha = if show { 1.0 } else { 0.0 };
+            if tree.node(wrapper).loaded() {
+                tree.apply_op(wrapper, Op::FadeTo { alpha, duration: 200.0, easing: Easing::None });
+            } else {
+                tree.set_alpha(wrapper, alpha);
+            }
+        }
     }
 
     /// Trail parts drawn in the last built frame (tests).

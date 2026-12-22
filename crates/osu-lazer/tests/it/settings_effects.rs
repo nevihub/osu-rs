@@ -209,3 +209,77 @@ fn a_cursor_that_ignores_its_size_setting_fails_the_compare() {
 fn a_cursor_that_ignores_the_auto_size_setting_fails_the_compare() {
     check("auto-cursor-size", "", PlaySettings::default());
 }
+
+#[test]
+fn cursor_trail_fades_once_when_settings_change_in_play() {
+    use osu_lazer::playfield::cursor::Cursor;
+    use osu_ui::{ClockId, Texture, Tree};
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let tex = Texture::from_rgba("trail", "test", vec![255; 16], 2, 2, 1.0).unwrap();
+    let mut cursor = Cursor::add(&mut tree, root, false, tex, None);
+    let wrapper = tree.node(cursor.trail_node).parent.unwrap();
+    tree.update();
+    cursor.set_show_trail(&mut tree, false);
+    for (t, alpha) in [(100.0, 0.5), (200.0, 0.0)] {
+        tree.set_clock_time(ClockId(0), t);
+        tree.update();
+        assert_eq!(tree.node(wrapper).alpha, alpha);
+        cursor.set_input(&mut tree, t as f32, 10.0, false, false);
+        cursor.pre_update(&mut tree, t, t);
+        cursor.build_trail(&mut tree);
+        if alpha == 0.0 { assert_eq!(cursor.trail_drawn(&tree), 0); }
+        cursor.set_show_trail(&mut tree, false);
+    }
+    cursor.set_show_trail(&mut tree, true);
+    tree.set_clock_time(ClockId(0), 400.0);
+    tree.update();
+    assert_eq!(tree.node(wrapper).alpha, 1.0);
+}
+
+#[test]
+fn animated_ripple_starts_on_the_click_even_after_a_long_idle() {
+    use osu_lazer::{legacy::Frames, playfield::cursor_ripples::CursorRipples};
+    use osu_ui::{ClockId, Texture, Tree};
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let frames = (1..=2).map(|w| Texture::from_rgba("ripple", "test", vec![255; 4 * w as usize], w, 1, 1.0).unwrap()).collect();
+    let mut ripples = CursorRipples::add(&mut tree, root, Some(Frames { frames, frame_length_ms: 50.0 }));
+    ripples.set_show(true);
+    tree.update();
+    tree.set_clock_time(ClockId(0), 3000.0);
+    ripples.on_pressed(&mut tree, 20.0, 30.0);
+    for (t, width) in [(3000.0, 1.0), (3050.0, 2.0)] {
+        tree.set_clock_time(ClockId(0), t);
+        tree.update();
+        ripples.update_circulars(&mut tree);
+        let ripple = *tree.node(ripples.visualiser()).children.last().unwrap();
+        let skin = tree.node(ripple).children[0];
+        let anim = tree.node(skin).children[0];
+        assert_eq!(tree.node(anim).size.x, width);
+    }
+}
+
+#[test]
+fn animated_follow_points_keep_their_frame_while_pooled() {
+    use osu_lazer::{legacy::Frames, playfield::follow_points::FollowPointRenderer};
+    use osu_ui::{Texture, Tree};
+    let map = osu_core::load_playable(b"osu file format v14\n[General]\nMode:0\n[Difficulty]\nApproachRate:5\n[TimingPoints]\n0,600,4,2,0,100,1,0\n[HitObjects]\n100,100,1000,1,0\n196,100,1200,1,0\n100,100,4000,5,0\n196,100,4200,1,0\n", &osu_core::Mods::none()).unwrap();
+    let mut tree = Tree::new();
+    let root = tree.root();
+    let frames: Vec<_> = (1..=2).map(|w| Texture::from_rgba("follow", "test", vec![255; 4 * w as usize], w, 1, 1.0).unwrap()).collect();
+    let mut points = FollowPointRenderer::new(&mut tree, root, &map.objects, frames[0].clone(), false, Some(Frames { frames, frame_length_ms: 50.0 }));
+    let width = |tree: &Tree| {
+        let conn = *tree.node(root).children.last().unwrap();
+        let point = tree.node(conn).children[0];
+        let skin = tree.node(point).children[0];
+        tree.node(tree.node(skin).children[0]).size.x
+    };
+    points.update(&mut tree, &map.objects, 500.0);
+    assert_eq!(width(&tree), 1.0);
+    points.update(&mut tree, &map.objects, 550.0);
+    assert_eq!(width(&tree), 2.0);
+    points.update(&mut tree, &map.objects, 2000.0);
+    points.update(&mut tree, &map.objects, 3500.0);
+    assert_eq!(width(&tree), 2.0);
+}

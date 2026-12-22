@@ -333,3 +333,16 @@ fn all_judged_matches_the_old_scan_on_every_frame_stability_pass() {
     check(&j, "after the catch-up");
     assert!(j.all_judged());
 }
+
+#[test]
+fn spinner_keeps_its_place_during_the_fade_after_judgement() {
+    let mut j = judge_for("256,192,1000,12,0,3000");
+    let centre = Vec2::new(256.0, 192.0);
+    for t in [500.0, 1000.0, 3000.0, 3240.0] {
+        step(&mut j, t, centre, false);
+    }
+    assert!(j.all_judged());
+    assert!(j.holds_drawable(0));
+    step(&mut j, 3241.0, centre, false);
+    assert!(!j.holds_drawable(0));
+}

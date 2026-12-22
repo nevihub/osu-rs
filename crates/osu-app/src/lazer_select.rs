@@ -607,7 +607,6 @@ pub(crate) struct PlayBackground {
     picture: Picture,
     blur: BlurAnimation,
     last: std::time::Instant,
-    // shortcut: the player's parallax stays settled and centred (the mouse moves it at most 0.7 units), upgrade if a capture shows it
     stack: background::BackgroundStack,
 }
 
@@ -629,7 +628,12 @@ impl PlayBackground {
     pub(crate) fn draw(&mut self, scene: &mut Scene, window: [f32; 2], bright: f32, user_blur: f32, cinema: bool) {
         const PLAY_BUFFER_ID: u64 = 0x4247_504c_4159_0000;
         let now = std::time::Instant::now();
-        self.blur.advance((now - self.last).as_secs_f64() * 1000.0);
+        let elapsed = (now - self.last).as_secs_f64() * 1000.0;
+        self.blur.advance(elapsed);
+        if crate::settings::presentation() == crate::settings::Presentation::Lazer {
+            let pointer = crate::hub::pointer();
+            self.stack.update(PLAY_PARALLAX, (pointer != [-1.0; 2]).then_some(pointer), window, elapsed);
+        }
         self.last = now;
         self.blur.set_target(background::blur_target(0.0, user_blur, cinema));
         let sigma = if cinema { 0.0 } else { self.blur.value() };
@@ -922,8 +926,7 @@ type StarsSeen = (u64, osu_library::ModsKey, Vec<(u32, u16)>, Option<(u32, u16)>
 ///
 /// lazer's difficulty calculator reads EZ, HR, HD, FL, TC, RX and AP, the rate, difficulty adjust and the mods that rebuild the map (Mirror,
 /// Random, Target Practice); No Fail, Spun Out, Blinds and the rest change the pp of a score, not the rating, so they are not passed.
-// shortcut: a Random or Target Practice with no seed yet (it is drawn when the play starts) is rated with seed 0, where lazer's song select
-// would draw one; the rating of those two is one of many that lazer could show. Upgrade when the options hold the seed before the play.
+// lazer: OsuModRandom.cs and OsuModTargetPractice.cs choose a seed for an unseeded calculation.
 pub(crate) fn pp_mods(options: &osu_menu::PlayOptions) -> (osu_pp::Mods, bool) {
     let a = &options.assist;
     let m = &options.map_mods;
@@ -951,8 +954,8 @@ pub(crate) fn pp_mods(options: &osu_menu::PlayOptions) -> (osu_pp::Mods, bool) {
     let mut mods = osu_pp::Mods { bits, clock_rate: ((options.speed - 1.0).abs() > 1e-9).then_some(options.speed), ar: options.ar, cs: options.cs, od: options.od, hp: options.hp, traceable: options.traceable, hd_only_fade_approach_circles: options.hidden && options.only_fade_approach_circles, ..osu_pp::Mods::NOMOD };
     mods.set_map_mods(
         m.mirror.map(|r| osu_core::MirrorMod { reflection: match r { 1 => osu_core::MirrorType::Vertical, 2 => osu_core::MirrorType::Both, _ => osu_core::MirrorType::Horizontal } }),
-        m.random.map(|r| osu_core::RandomMod { seed: r.seed.unwrap_or(0), angle_sharpness: r.angle_sharpness }),
-        m.target_practice.map(|t| osu_core::TargetPracticeMod { seed: t.seed.unwrap_or(0), metronome: t.metronome }),
+        m.random.map(|r| osu_core::RandomMod { seed: r.seed.unwrap_or_else(osu_core::fresh_seed), angle_sharpness: r.angle_sharpness }),
+        m.target_practice.map(|t| osu_core::TargetPracticeMod { seed: t.seed.unwrap_or_else(osu_core::fresh_seed), metronome: t.metronome }),
     );
     (mods, changes_difficulty)
 }

@@ -473,6 +473,9 @@ impl LazerField {
             if b.cursor_gen != generation {
                 b.cursor_gen = generation;
                 let s = crate::settings::current();
+                b.playfield.set_show_cursor_trail(&mut self.tree, s.cursor_trail);
+                b.playfield.set_show_cursor_ripples(s.cursor_ripples);
+                b.playfield.set_map_colours(crate::settings::beatmap_colours(), s.combo_norm);
                 b.playfield.set_cursor_scale(&mut self.tree, Playfield::cursor_scale_for(s.cursor_size, s.auto_cursor_size, v.map.difficulty.cs));
                 // lazer: DrawableOsuRuleset binds ReplayCursorHideEnabled (only with a ReplayPlayer) and the analysis bindables to the config
                 let hide = self.replay_frames.is_some() && crate::settings::replay_hide_cursor();
@@ -624,7 +627,7 @@ impl LazerField {
             skin.combo_colours = c.clone();
         }
         skin.sample_lengths = self.sample_lengths.clone();
-        // lazer: `Player` binds `rulesetSkinProvider.BeatmapColours` to the setting (read at the play's start; shortcut: not live)
+        // lazer: `Player` binds `rulesetSkinProvider.BeatmapColours` to the setting
         skin.use_map_colours = crate::settings::beatmap_colours();
         // lazer: `OsuSetting.HitLighting`, read by the main circle piece when it loads and by each judgement when it animates
         let cfg = crate::settings::current();
@@ -642,7 +645,7 @@ impl LazerField {
         let mut vis = self.extras.visibility(self.hidden);
         vis.increase_first_object_visibility = cfg.first_object_vis;
         playfield.set_visibility(vis);
-        // lazer: `OsuCursorContainer` fades the trail to 0 when `ShowCursorTrail` is off (shortcut: no 200 ms fade, the trail has no parts at the play's start)
+        // lazer: `OsuCursorContainer` fades the trail to 0 when `ShowCursorTrail` is off
         playfield.set_show_cursor_trail(&mut self.tree, cfg.cursor_trail);
         playfield.set_show_cursor_ripples(cfg.cursor_ripples);
         // lazer: DrawableOsuRuleset.load (with a ReplayPlayer): the analysis overlay in the playfield adjustment container

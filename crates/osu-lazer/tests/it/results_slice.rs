@@ -72,6 +72,8 @@ fn statistics_without_hit_events_offer_the_replay_notice() {
     let script = serde_json::json!({ "events": [{ "t": 500, "type": "key", "key": "Enter" }] });
     let Some(mut s) = slice(false, false, script, vec![]) else { return };
     s.run(3000.0);
+    assert_eq!(count_type(&s, "MessagePlaceholder"), 1);
+    assert!(count_type(&s, "ReplayDownloadButton") >= 1);
     assert_eq!(count_type(&s, "HitEventTimingDistributionGraph"), 0);
     assert_eq!(count_type(&s, "StatisticItemContainer"), 1);
 }

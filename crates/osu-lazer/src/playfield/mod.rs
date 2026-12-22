@@ -325,6 +325,13 @@ impl Playfield {
         self.stage.resize(tree);
     }
 
+    /// lazer: Player.cs rulesetSkinProvider.BeatmapColours. Newly spawned objects
+    /// use the updated palette without rebuilding the judge or changing the song clock.
+    pub fn set_map_colours(&mut self, enabled: bool, normalisation: f32) {
+        self.skin.use_map_colours = enabled;
+        self.skin.combo_colour_normalisation = normalisation;
+    }
+
     /// Turns Hidden and Traceable on or off for the objects made from now on (call it before the first `create_due`).
     ///
     /// lazer: `OsuModHidden` / `OsuModTraceable` (`ApplyToDrawableHitObject`), `ModWithVisibilityAdjustment.ApplyToBeatmap` (the first

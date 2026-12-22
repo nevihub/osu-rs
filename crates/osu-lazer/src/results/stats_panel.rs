@@ -31,6 +31,8 @@ pub struct StatsPanel {
     visible: bool,
     was_opened: bool,
     stage: Stage,
+    replay: Option<(NodeId, super::buttons::AnimatedButton)>,
+    replay_local: std::cell::Cell<bool>,
     graph: Option<super::stat_items::TimingGraph>,
     heatmap: Option<super::heatmap::Heatmap>,
     /// the performance chart, once the content is built
@@ -71,7 +73,7 @@ impl StatsPanel {
             );
         }
         let stage = if score.is_some() { Stage::WaitPresent } else { Stage::Done };
-        StatsPanel { root, content, spinner, visible: false, was_opened: false, stage, graph: None, heatmap: None, perf: None, late_performance: None, score, clicks }
+        StatsPanel { root, content, spinner, visible: false, was_opened: false, stage, replay: None, replay_local: Default::default(), graph: None, heatmap: None, perf: None, late_performance: None, score, clicks }
     }
 
     /// lazer: the continuation of `PerformanceBreakdownChart.computePerformance` (`setPerformance`). A result that comes before the content is built
@@ -118,8 +120,22 @@ impl StatsPanel {
         }
     }
 
+    pub fn set_replay_local(&self, tree: &mut Tree, local: bool) {
+        self.replay_local.set(local);
+        if let Some((label, b)) = &self.replay {
+            b.set_replay_local(tree, local);
+            tree.set_text(*label, if local { "More statistics available after watching a replay!" } else { "No local replay available for additional statistics." });
+        }
+    }
+
     /// Schedule the already available play data on the first visible pass.
     pub fn update(&mut self, tree: &mut Tree, env: &mut Env) {
+        if let Some((_, b)) = &self.replay {
+            b.update(tree);
+            if b.take_clicks() > 0 && self.replay_local.get() {
+                env.out.push(super::events::ResultsEvent::WatchReplay);
+            }
+        }
         if let Some(h) = &mut self.heatmap {
             h.update(tree);
         }
@@ -138,6 +154,8 @@ impl StatsPanel {
                 let score = self.score.clone().expect("populate without a score");
                 let built = super::stat_items::build(tree, env, self.content, &score);
                 let flow = built.flow;
+                self.replay = built.replay;
+                self.set_replay_local(tree, self.replay_local.get());
                 self.graph = built.graph;
                 self.heatmap = built.heatmap;
                 let mut perf = built.perf;

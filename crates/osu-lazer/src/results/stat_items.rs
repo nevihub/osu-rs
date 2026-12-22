@@ -8,7 +8,7 @@
 //!
 //! The "Performance Breakdown" chart is `perf_chart.rs` and the "Accuracy Heatmap" is `heatmap.rs`.
 //!
-//! shortcut: the replay button and the `MessagePlaceholder` of the "more statistics" notice are a plain text.
+//! lazer: StatisticsPanel.cs populateStatistics, ReplayDownloadButton.cs ReplayDownloadButton
 
 use super::data::{is_basic_result, HitEvent, ResultsScore};
 use super::util::*;
@@ -40,6 +40,7 @@ pub struct Built {
     /// the flow holding the item containers
     pub flow: NodeId,
     pub graph: Option<TimingGraph>,
+    pub replay: Option<(NodeId, super::buttons::AnimatedButton)>,
     pub heatmap: Option<super::heatmap::Heatmap>,
     /// the performance chart, waiting for its calculation unless the score came with it
     pub perf: super::perf_chart::PerfChart,
@@ -62,7 +63,7 @@ pub fn build(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &ResultsScor
         perf.set_performance(tree, b);
     }
 
-    let mut any_required = false;
+    let mut replay = None;
     if hit_events_available {
         let content = item_container(tree, flow, "Timing Distribution", false);
         let inner = self::flow(tree, content, FillDirection::Full, Axes::Y);
@@ -73,19 +74,24 @@ pub fn build(tree: &mut Tree, env: &mut Env, parent: NodeId, score: &ResultsScor
         simple_table(tree, inner, &timed);
         let content = item_container(tree, flow, "Accuracy Heatmap", false);
         heatmap = Some(super::heatmap::build(tree, content, score));
-    } else {
-        any_required = true;
     }
-    if any_required {
+    if !timed.iter().any(|e| e.position.is_some() && e.last_object_end.is_some()) {
         // `More statistics available after watching a replay!` and a `ReplayDownloadButton`
         let notice = self::flow(tree, flow, FillDirection::Vertical, Axes::Y);
         tree.set_relative_size_axes(notice, Axes::X);
         anchor_origin(tree, notice, Anchor::TOP_CENTRE);
-        let t = text(tree, notice, "More statistics available after watching a replay!", default_font(FONT_SIZE, FontWeight::Medium));
+        let placeholder = class(tree, notice, "MessagePlaceholder");
+        tree.set_auto_size_axes(placeholder, Axes::BOTH);
+        anchor_origin(tree, placeholder, Anchor::TOP_CENTRE);
+        let t = text(tree, placeholder, "More statistics available after watching a replay!", default_font(FONT_SIZE, FontWeight::Medium));
         anchor_origin(tree, t, Anchor::TOP_CENTRE);
         tree.set_colour(t, col(gray_byte(0x88)));
+        let (root, button) = super::buttons::replay_button_with_root(tree, env, notice, 50.0);
+        tree.set_scale(root, v2(1.5, 1.5));
+        anchor_origin(tree, root, Anchor::TOP_CENTRE);
+        replay = Some((t, button));
     }
-    Built { flow, graph, heatmap, perf }
+    Built { flow, graph, heatmap, perf, replay }
 }
 
 /// `StatisticItemContainer` of an item with `name` and the width of `full_width`. Returns the node the item's content goes in.

@@ -351,6 +351,7 @@ impl ResultsScreen {
 
     /// Whether the selected score has a replay to watch (`ReplayDownloadButton.State` is `LocallyAvailable`): the button works then.
     pub fn set_replay_available(&self, tree: &mut Tree, available: bool) {
+        self.stats.set_replay_local(tree, available && self.replay_button);
         if self.replay_button
             && let Some(b) = self.bottom_buttons.first()
         {

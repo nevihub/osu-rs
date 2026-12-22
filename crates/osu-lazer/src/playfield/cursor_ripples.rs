@@ -7,19 +7,17 @@
 //!
 //! A file skin's `cursor-ripple` (`OsuLegacySkinTransformer`, `OsuSkinComponents.CursorRipple`) replaces the default ring: one frame is a
 //! plain sprite, more are a non-looping `SkinnableTextureAnimation`.
-//!
-//! shortcut: a multi-frame ripple animation's clock starts when its pool item is created here, where lazer's starts when the item loads;
-//! upgrade with an oracle capture of an animated file skin's ripples (`settings_effects.rs` proves the one-frame sprite).
 
 use crate::argon::pieces::{add_ring_piece, update_circulars};
 use crate::legacy::animation::TextureAnimation;
 use crate::legacy::skin::Frames;
-use osu_ui::{v2, Anchor, Axes, BlendingParameters, ClockId, Easing, Kind, NodeId, Op, PoolConfig, PoolId, Tree, Vec2};
+use osu_ui::{v2, Anchor, Axes, BlendingParameters, Easing, Kind, NodeId, Op, PoolConfig, PoolId, Tree, Vec2};
 use std::cell::RefCell;
 use std::rc::Rc;
 
 /// lazer: `new DrawablePool<CursorRipple>(20)`
 const POOL_SIZE: usize = 20;
+type Animations = Rc<RefCell<Vec<(NodeId, TextureAnimation)>>>;
 /// lazer: `ScaleTo(1, 700, Easing.Out)` and `FadeOutFromOne(700)`
 const DURATION: f64 = 700.0;
 
@@ -37,7 +35,7 @@ pub struct CursorRipples {
     scale: Vec2,
     rings: Rings,
     /// the ripples' `SkinnableTextureAnimation`s (a multi-frame file skin's `cursor-ripple`)
-    anims: Rc<RefCell<Vec<TextureAnimation>>>,
+    anims: Animations,
 }
 
 impl CursorRipples {
@@ -51,7 +49,7 @@ impl CursorRipples {
         tree.set_type_name(pool_node, "DrawablePool");
         let rings: Rings = Rc::default();
         let made = rings.clone();
-        let anims: Rc<RefCell<Vec<TextureAnimation>>> = Rc::default();
+        let anims: Animations = Rc::default();
         let made_anims = anims.clone();
         let pool = tree.create_pool(PoolConfig {
             initial_size: POOL_SIZE,
@@ -88,6 +86,9 @@ impl CursorRipples {
             tree.set_scale(id, scale);
         });
         tree.attach(self.visualiser, ripple);
+        if let Some((_, anim)) = self.anims.borrow_mut().iter_mut().find(|(id, _)| *id == ripple) {
+            anim.goto_first_frame(tree, tree.time_of(ripple));
+        }
     }
 
     /// `CircularContainer.Update` of the rings of the ripples that are in the tree; the file-skin animations advance with the clock.
@@ -97,10 +98,9 @@ impl CursorRipples {
                 update_circulars(tree, std::slice::from_ref(&ring));
             }
         }
-        if !self.anims.borrow().is_empty() {
-            let now = tree.clock_time(ClockId(0));
-            for anim in self.anims.borrow_mut().iter_mut() {
-                anim.update(tree, now);
+        for (root, anim) in self.anims.borrow_mut().iter_mut() {
+            if tree.node(*root).parent.is_some() && tree.node(anim.root).loaded() {
+                anim.update(tree, tree.time_of(anim.root));
             }
         }
     }
@@ -115,7 +115,7 @@ impl CursorRipples {
 /// DefaultCursorRipple()) { Blending = Additive }`; `DefaultCursorRipple`: `AutoSizeAxes = Both`, a `RingPiece(3)` of `OBJECT_DIMENSIONS`, alpha 0.1.
 /// With a file skin's frames (`OsuLegacySkinTransformer`): one frame is a plain `Sprite`, more are a `SkinnableTextureAnimation`
 /// (`GetAnimation(..., looping: false)`, centred in the skinnable like the default).
-fn create_ripple(tree: &mut Tree, rings: &Rings, ripple: Option<&Frames>, anims: &Rc<RefCell<Vec<TextureAnimation>>>) -> NodeId {
+fn create_ripple(tree: &mut Tree, rings: &Rings, ripple: Option<&Frames>, anims: &Animations) -> NodeId {
     let root = tree.new_detached(Kind::Container);
     tree.set_type_name(root, "CursorRipple");
     tree.set_auto_size_axes(root, Axes::BOTH);
@@ -133,11 +133,12 @@ fn create_ripple(tree: &mut Tree, rings: &Rings, ripple: Option<&Frames>, anims:
             tree.set_size(sprite, v2(frame.display_width(), frame.display_height()));
             return root;
         }
-        let start = tree.time_of(skinnable);
+        // lazer: AnimationClockComposite.LoadComplete consumes the clock on first attachment.
+        let start = 0.0;
         let anim = TextureAnimation::add(tree, skinnable, &frames.frames, frames.frame_length_ms, start).once();
         tree.set_anchor(anim.root, Anchor::CENTRE);
         tree.set_origin(anim.root, Anchor::CENTRE);
-        anims.borrow_mut().push(anim);
+        anims.borrow_mut().push((root, anim));
         return root;
     }
     let default = tree.add(skinnable, Kind::Container);

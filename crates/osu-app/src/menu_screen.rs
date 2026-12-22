@@ -1659,7 +1659,11 @@ impl<'r, 's> MenuApp<'r, 's> {
                     self.screens.notice = Some(crate::notice::Notice::new(format!("Not available in this game: {}", refused.join(", "))));
                 }
                 let mods: Vec<_> = mods.into_iter().filter(|m| !m.def.is_unavailable()).collect();
-                self.list.menu.set_options(crate::lazer_mods::options_from_mods(&mods));
+                let mut selected = crate::lazer_mods::options_from_mods(&mods);
+                // Keep the rating, map and replay on the same draw until the selection changes.
+                if let Some(r) = &mut selected.map_mods.random { r.seed.get_or_insert_with(osu_core::fresh_seed); }
+                if let Some(t) = &mut selected.map_mods.target_practice { t.seed.get_or_insert_with(osu_core::fresh_seed); }
+                self.list.menu.set_options(selected);
                 let options = *self.list.menu.options();
                 if let Some(l) = self.lazer.as_mut() {
                     l.mods_changed(&options);
