@@ -179,6 +179,8 @@ pub struct DrawableSpinner {
     completed_spins: i32,
     /// the view of the pass before (see the module docs)
     prev_view: SpinnerView,
+    // Previous playfield and local cursor angles, plus the signed rotation used for drawing.
+    visual_spin: Option<(f32, f32, f32)>,
     /// `ApplyCustomUpdateState` is subscribed by the disc's `LoadComplete`, after the first `UpdateState`
     custom_enabled: bool,
     /// Hidden
@@ -340,6 +342,7 @@ impl DrawableSpinner {
             spm: SpmCalculator::new(),
             completed_spins: 0,
             prev_view: initial_view(sp),
+            visual_spin: None,
             custom_enabled: false,
             vis: skin.vis,
             snapshot: None,
@@ -372,6 +375,7 @@ impl DrawableSpinner {
         self.spm.reset();
         self.completed_spins = 0;
         self.prev_view = initial_view(sp);
+        self.visual_spin = None;
         self.custom_enabled = false;
         self.piece.apply(tree, self.spinner_timing);
 
@@ -459,6 +463,36 @@ impl DrawableSpinner {
     /// The `StartTime` of tick `k` of the spinner (for the absolute time of its result).
     pub fn tick_start_time(&self, k: usize) -> f64 {
         self.ticks[k].start_time
+    }
+
+    // lazer: Playfield.GamefieldToScreenSpace and SpinnerRotationTracker.OnMouseMove / Update.
+    // The screen round trip changes the last bits of the angle. They accumulate enough to
+    // move the rotating DefaultSpinner icon across a pixel edge. Never feed them into scoring.
+    pub(super) fn project_rotation(&mut self, tree: &Tree, field: NodeId, judge: &osu_judge::Judge, index: usize, view: &mut SpinnerView) {
+        if !matches!(self.piece, SpinnerPiece::Default(_)) || judge.map().mods.assist.spun_out {
+            return;
+        }
+        let cursor = judge.cursor();
+        let screen = tree.to_screen_space(field, v2(cursor.x, cursor.y));
+        let local = tree.to_local_space(self.aspect, screen) - tree.draw_size(self.tracker) * 0.5;
+        let offset = cursor - judge.map().objects[index].position;
+        let angle = |x: f32, y: f32| -(x.atan2(y) * 180.0) / std::f32::consts::PI;
+        let raw = angle(offset.x, offset.y);
+        let projected = angle(local.x, local.y);
+        if let Some((last_raw, last_projected, rotation)) = self.visual_spin {
+            let step = |mut delta: f32| {
+                if !view.spinning { return 0.0; }
+                if delta > 180.0 { delta -= 360.0; }
+                if delta < -180.0 { delta += 360.0; }
+                (f64::from(delta) * judge.rate().abs()) as f32
+            };
+            // A seek or several judge passes between draws can omit whole turns. In that
+            // case resume at the judge's rotation instead of reconstructing missed input.
+            if self.prev_view.rotation + step(raw - last_raw) == view.rotation {
+                view.rotation = rotation + step(projected - last_projected);
+            }
+        }
+        self.visual_spin = Some((raw, projected, view.rotation));
     }
 
     /// The `Update` phase of a frame, before `Tree::update`: `DrawableSpinner.Update`, `AspectContainer.Update`, the body's pieces

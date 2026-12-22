@@ -791,7 +791,8 @@ impl Playfield {
             match &mut self.slots[i] {
                 Slot::Slider(s) => s.load_complete_nested(tree),
                 Slot::Spinner(s) => {
-                    if let Some(view) = judge.spinner_view(i) {
+                    if let Some(mut view) = judge.spinner_view(i) {
+                        s.project_rotation(tree, self.stage.hit_object_container, judge, i, &mut view);
                         s.update(tree, time, elapsed, &view);
                     }
                 }

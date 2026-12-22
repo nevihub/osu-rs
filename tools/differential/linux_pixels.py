@@ -84,9 +84,11 @@ def gameplay(oracle, golden):
                 times, atlas="atlas.jsonl" if skin == "argon" else f"atlas-{skin}.jsonl",
                 extra={"ORACLE_ISOLATE": "0", "ORACLE_HIDE_REPLAY_OVERLAY": str(int(skin == "classic"))})
     for skin in ("argon", "triangles"):
+        # 44956 catches the centre icon crossing two pixel edges during rotation.
+        times = "43900,44156,44256,44356,44556,44800," + ("44956," if skin == "triangles" else "") + "45056,45300,45556"
         capture(oracle, golden, f"ui/spinner-glow-{skin}-a/spinner_heavy",
                 f"player {SPINNER} --skin {skin} --only-present --playfield-only",
-                "43900,44156,44256,44356,44556,44800,45056,45300,45556", extra={"ORACLE_ISOLATE": "0"})
+                times, extra={"ORACLE_ISOLATE": "0"})
     capture(oracle, golden, "ui/break-fl-pixels/spinner_heavy",
             f"player {SPINNER} --mods FL --only-present --playfield-only",
             "83256,90256,96856,96956,97156,97256,97356,97456,97656,98656", extra={"ORACLE_ISOLATE": "0"})
