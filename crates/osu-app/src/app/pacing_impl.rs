@@ -3,16 +3,7 @@
 use super::*;
 use winit::event_loop::ControlFlow;
 
-/// Final spin of the frame-rate cap: the event loop sleeps until this long before the frame is due. winit's
-/// `WaitUntil` on Windows waits on a high-resolution waitable timer, so a short margin is enough; a margin
-/// longer than a frame (1.5 ms used to be, against 1 ms at a 1000 fps cap) spins the whole time and keeps a
-/// core at 100 %. (A learned-overshoot Sunrise wait was measured against this and reverted: at the 1000 fps
-/// cap its p99 frame interval was worse and its CPU no lower on this machine. A 450 us Windows margin was
-/// also measured and reverted on 2026-12-13: 8 paired borderless DX12 rounds gave p99 1.70 vs 1.69 ms and
-/// CPU 65.3 % vs 55.5 % of one core.)
-const SPIN: Duration = Duration::from_micros(300);
-
-/// The same for fresh input that must keep its distance from the last frame.
+/// Final spin for fresh input that must keep its distance from the last frame.
 const FRESH_SPIN: Duration = Duration::from_micros(400);
 
 fn spin_override() -> Option<Duration> {
@@ -25,13 +16,30 @@ fn spin_override() -> Option<Duration> {
     })
 }
 
+/// Final spin of the frame-rate cap: the event loop sleeps until this long before the frame is due.
 fn spin_margin(cap: f64) -> Duration {
     if let Some(d) = spin_override() {
         return d;
     }
+    // On Windows a wait ends up to one clock tick late (see [`crate::wake_clock`]): the spin starts early enough to take that
+    // in, and leaves half of a short period to the sleep.
+    #[cfg(windows)]
+    return crate::wake_clock::MARGIN.min(Duration::from_secs_f64(0.5 / cap));
     // A zero margin also arms the strict dispatch timer on macOS. The ordinary
     // event-loop timer can oversleep by several frames even at a 120 Hz cap.
-    if cfg!(target_os = "macos") || (cfg!(windows) && cap >= 1000.0) { Duration::ZERO } else { SPIN }
+    #[cfg(not(windows))]
+    {
+        let _ = cap;
+        if cfg!(target_os = "macos") { Duration::ZERO } else { Duration::from_micros(300) }
+    }
+}
+
+/// Window input waits in the message queue. A play that takes its input from the window must not spin past it.
+#[cfg(windows)]
+fn window_input_waiting() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetQueueStatus, QS_INPUT};
+    // SAFETY: plain call on the calling thread's own queue. The high word holds the kinds of messages waiting now.
+    unsafe { GetQueueStatus(QS_INPUT) >> 16 != 0 }
 }
 
 /// On macOS winit uses a CFRunLoopTimer. Its wakeups can land several frames
@@ -87,7 +95,7 @@ impl App {
 
     /// Decides when the next frame is drawn. The event thread never sleeps inside a handler: with a frame-rate
     /// cap it waits in the event loop (`WaitUntil`, which any event cuts short) until just before the frame is
-    /// due or input comes (see [`crate::input_pacing`]), spins up to 0.3 ms (taking in input the whole time) and then asks for the redraw. Occluded,
+    /// due or input comes (see [`crate::input_pacing`]), spins the last stretch (taking in input the whole time) and then asks for the redraw. Occluded,
     /// nothing is drawn: a slow tick keeps the update running (judging by audio time) and the redraw is ready
     /// at once when the window is uncovered again.
     /// Returns `true` when the loop is going back to sleep (`WaitUntil` or occluded), `false` when the frame is due: on Windows
@@ -119,10 +127,19 @@ impl App {
                 if spin.is_zero() {
                     wake_at(target);
                 }
+                #[cfg(windows)]
+                crate::wake_clock::hold();
                 el.set_control_flow(ControlFlow::WaitUntil(target - margin));
                 return true;
             }
+            #[cfg(windows)]
+            let window_input = self.raw.is_none() || !self.sens.relative;
             while Instant::now() < target {
+                #[cfg(windows)]
+                if window_input && window_input_waiting() {
+                    el.set_control_flow(ControlFlow::Poll);
+                    return true;
+                }
                 // The event loop cannot change modes here. Check only the producer's
                 // queue until an event arrives, avoiding an atomic swap on every spin.
                 if self.raw.as_ref().is_some_and(|raw| !raw.is_empty()) {
@@ -143,10 +160,13 @@ impl App {
 
 #[test]
 fn spin_margin_tracks_platform_and_cap() {
-    let regular = if cfg!(target_os = "macos") { Duration::ZERO } else { SPIN };
-    assert_eq!(spin_margin(120.0), regular);
-    assert_eq!(spin_margin(480.0), regular);
-    let margin = if cfg!(target_os = "macos") || cfg!(windows) { Duration::ZERO } else { SPIN };
-    assert_eq!(spin_margin(1000.0), margin);
-    assert_eq!(spin_margin(2000.0), margin);
+    let us = Duration::from_micros;
+    let want = if cfg!(windows) {
+        [us(400), us(400), us(400), us(250)]
+    } else if cfg!(target_os = "macos") {
+        [Duration::ZERO; 4]
+    } else {
+        [us(300); 4]
+    };
+    assert_eq!([120.0, 480.0, 1000.0, 2000.0].map(spin_margin), want);
 }

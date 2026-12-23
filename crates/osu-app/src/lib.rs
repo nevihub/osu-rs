@@ -122,6 +122,8 @@ pub mod timed;
 pub mod ui_assets;
 pub mod updater;
 pub mod visible;
+#[cfg(windows)]
+pub mod wake_clock;
 /// Builds a WAV file: a canonical 44-byte header for `channels` channels at `rate` Hz and `bits` bits
 /// per sample (32-bit IEEE float, the rest PCM), then `data`. `#[doc(hidden)]`, not `#[cfg(test)]`: integration
 /// tests link this library built without `cfg(test)`.
