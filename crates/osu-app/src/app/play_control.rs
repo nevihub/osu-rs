@@ -22,6 +22,23 @@ fn held_buttons(input: &InputFrame) -> (bool, bool) {
     (input.z || input.mouse_left, input.x || input.mouse_right)
 }
 
+/// Whether the move at `i` only places the press after it (`drain_input` puts one in front of each press, with its stamp):
+/// the device sent no report then.
+fn is_press_position(events: &[TimedInput], i: usize) -> bool {
+    events.get(i + 1).is_some_and(|next| matches!(next.kind, InputKind::Button { .. }) && next.stamp_qpc == events[i].stamp_qpc)
+}
+
+#[test]
+fn only_the_devices_own_moves_count_as_reports() {
+    let at = |kind, stamp_qpc| TimedInput { time_ms: 0.0, kind, stamp_qpc };
+    let cursor = InputKind::Move { cursor: Default::default() };
+    let press = InputKind::Button { button: Button::Z, down: true };
+    // A report, a key press with its position, and a mouse packet that both moved and pressed.
+    let events = [at(cursor, 1), at(cursor, 2), at(press, 2), at(cursor, 3), at(cursor, 3), at(press, 3)];
+    let reports: Vec<usize> = (0..events.len()).filter(|&i| matches!(events[i].kind, InputKind::Move { .. }) && !is_press_position(&events, i)).collect();
+    assert_eq!(reports, [0, 3]);
+}
+
 impl App {
     /// Map time now: the music clock plus the offsets (a positive offset puts gameplay time later than the audio, so
     /// the notes come earlier; see [`crate::offsets`]).
@@ -83,8 +100,9 @@ impl App {
             return;
         }
         let events = &events[start..];
-        for ev in events {
+        for (i, ev) in events.iter().enumerate() {
             match ev.kind {
+                InputKind::Move { .. } if is_press_position(events, i) => {}
                 InputKind::Move { .. } => {
                     self.pacing.report(self.qpc.instant_of(ev.stamp_qpc));
                     self.stats.pending_motion.get_or_insert(ev.stamp_qpc);

@@ -88,12 +88,15 @@ impl InputPacing {
         self.fresh
     }
 
-    /// The report interval in seconds and how far single ones stray from it, when the last ones agree. The mean, as the
+    /// The report interval in seconds, how far single ones stray from it, and the last report, while the last intervals agree. The mean, as the
     /// jitter of the reports in between cancels out.
-    fn steady(&self) -> Option<(f64, f64)> {
+    fn steady(&self, now: Instant) -> Option<(f64, f64, Instant)> {
+        let report = self.last_report?;
         let mean = self.intervals.iter().sum::<f64>() / INTERVALS as f64;
         let stray = self.intervals.iter().map(|i| (i - mean).abs()).fold(0.0, f64::max);
-        (stray < mean * 0.25).then_some((mean, stray))
+        // Once a report is overdue by half an interval the device has stopped: its rate says nothing about the frames to come.
+        let live = now.saturating_duration_since(report).as_secs_f64() < mean * 1.5;
+        (live && stray < mean * 0.25).then_some((mean, stray, report))
     }
 
     /// Frames from one report to the next when each report gets a frame, for a report interval of `m` periods.
@@ -105,8 +108,8 @@ impl InputPacing {
 
     /// The time the cap's schedule moves on for one frame: a period, or slightly less while frames keep step with reports
     /// that come slightly too fast for the cap (see [`OVERRUN`]).
-    pub fn cost(&self, period: Duration) -> Duration {
-        let Some((m, _)) = self.steady() else { return period };
+    pub fn cost(&self, now: Instant, period: Duration) -> Duration {
+        let Some((m, ..)) = self.steady(now) else { return period };
         let p = period.as_secs_f64();
         let step = if m * OVERRUN >= p {
             m / Self::frames_per_report(m / p)
@@ -123,8 +126,7 @@ impl InputPacing {
         let secs = Duration::from_secs_f64;
         let earliest = next.checked_sub(period.mul_f64(LEAD)).unwrap_or(last).max(last + secs(p * MIN_GAP)).min(next);
         let idle = next.min((last + secs(p * REPAY)).max(now));
-        let steady = self.steady().zip(self.last_report).filter(|&((m, _), report)| now.saturating_duration_since(report).as_secs_f64() < m * 1.5);
-        let Some(((m, stray), report)) = steady else {
+        let Some((m, stray, report)) = self.steady(now) else {
             return if self.fresh { earliest } else { idle };
         };
         // Room for the report's own jitter; its arrival ends the wait, so this costs only when it does not come.
@@ -204,7 +206,7 @@ mod tests {
                 continue;
             }
             pacing.frame_entered(ms(now));
-            let cost = if adaptive { pacing.cost(period) } else { period };
+            let cost = if adaptive { pacing.cost(ms(now), period) } else { period };
             let due = next + cost;
             next = if ms(now) >= due { ms(now) + cost } else { due };
             pacing.input_taken();
@@ -265,6 +267,18 @@ mod tests {
             // A plain cap out of step with the reports: up to a period, evenly spread.
             assert!(at(&run.delay, 0.5) <= p * 0.5 && at(&run.delay, 0.95) <= p * 0.95, "{what}: worse than a plain cap");
         }
+    }
+
+    /// The rate of reports that have stopped must not let the frames run past the cap from then on.
+    #[test]
+    fn a_cursor_that_stops_leaves_the_plain_cap() {
+        let (t0, period) = (Instant::now(), Duration::from_secs_f64(1.0 / 240.0));
+        let mut pacing = InputPacing::default();
+        let report = |i: u32| t0 + Duration::from_secs_f64(f64::from(i) / 133.0);
+        (0..=INTERVALS as u32).for_each(|i| pacing.report(report(i)));
+        let last = report(INTERVALS as u32);
+        assert!(pacing.cost(last, period) < period, "in step with the tablet");
+        assert_eq!(pacing.cost(last + Duration::from_millis(20), period), period, "after it stopped");
     }
 
     #[test]

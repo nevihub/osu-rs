@@ -75,10 +75,14 @@ impl App {
 
     /// The event loop empties its message queue before it asks for a frame, and a fast mouse can keep that queue filled: then
     /// the cursor messages themselves let the frame through.
-    #[cfg(windows)]
     pub(crate) fn frame_overdue(&self) -> bool {
         let period = self.args.active_cap().map_or(Duration::from_millis(1), |cap| Duration::from_secs_f64(1.0 / cap));
         !self.occluded && self.pacing.is_overdue(Instant::now(), period)
+    }
+
+    /// Whether frames follow the input inside the cap. VSync paces the frames itself: drawing early would only queue them.
+    pub(super) fn follows_input(&self) -> bool {
+        self.args.present_for(crate::settings::frame_limit()) == osu_render::PresentPreference::LowestLatency
     }
 
     /// Decides when the next frame is drawn. The event thread never sleeps inside a handler: with a frame-rate
@@ -96,8 +100,7 @@ impl App {
         if let Some(cap) = self.args.active_cap() {
             let spin = spin_margin(cap);
             let period = Duration::from_secs_f64(1.0 / cap);
-            // VSync paces the frames itself: drawing early would only queue them.
-            let follow = self.args.present_for(crate::settings::frame_limit()) == osu_render::PresentPreference::LowestLatency;
+            let follow = self.follows_input();
             let due = |app: &App| if follow { app.pacing.target(Instant::now(), app.next_frame, period) } else { app.next_frame };
             let mut target = due(self);
             // Fresh input waits a fraction of a period at most: too short for a timer.

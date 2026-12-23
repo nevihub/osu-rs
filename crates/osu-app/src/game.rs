@@ -619,6 +619,13 @@ pub fn run_menu(lib: &Arc<Library>, list: &mut StableMenu, args: &Args, prep: Ru
 }
 
 impl Game<'_, '_> {
+    /// Draws a frame of the play that the cursor's own messages hold back (see `App::frame_overdue`).
+    fn draw_overdue(&mut self, el: &ActiveEventLoop, id: WindowId) {
+        if cfg!(windows) && self.play.as_ref().is_some_and(|p| p.frame_overdue()) {
+            self.window_event(el, id, WindowEvent::RedrawRequested);
+        }
+    }
+
     /// The stable Songs scan, once per loop turn: stopped while a play is on (and from the pick on), shown as a line
     /// on the menu while it reads folders, and its new library swapped into the open menu when it is ready.
     fn tick_scan(&mut self) {
@@ -1918,14 +1925,10 @@ impl ApplicationHandler for Game<'_, '_> {
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, mut event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, mut event: WindowEvent) {
         #[cfg(target_os = "macos")]
         if self.opening.is_some() && matches!(event, WindowEvent::CloseRequested) {
             return self.quit(el);
-        }
-        #[cfg(windows)]
-        if matches!(event, WindowEvent::CursorMoved { .. }) && self.play.as_ref().is_some_and(|p| p.frame_overdue()) {
-            self.window_event(el, _id, WindowEvent::RedrawRequested);
         }
         if let WindowEvent::MouseWheel { delta, .. } = &mut event {
             crate::scroll_input::apply_shift(delta, self.mods.shift_key());
@@ -2013,9 +2016,13 @@ impl ApplicationHandler for Game<'_, '_> {
         let for_hub = raw.as_ref().unwrap_or(&event);
         let seen = hub::overlay_event(for_hub);
         if self.hub_event(seen.as_ref().unwrap_or(for_hub)) {
+            if matches!(event, WindowEvent::CursorMoved { .. }) {
+                self.draw_overdue(el, id);
+            }
             return;
         }
         let redraw = matches!(event, WindowEvent::RedrawRequested);
+        let moved = matches!(event, WindowEvent::CursorMoved { .. });
         let t0 = Instant::now();
         if let Some(p) = self.play.as_mut() {
             let watching = p.watching_replay();
@@ -2032,6 +2039,10 @@ impl ApplicationHandler for Game<'_, '_> {
             hub::with(|h| h.overlay.record(t0, t1));
         }
         self.settle(el);
+        // After the move, so a press this frame takes in is judged at the cursor's new position.
+        if moved {
+            self.draw_overdue(el, id);
+        }
     }
 
     /// Linux high precision mouse: winit's relative device motion (XI2 raw on X11, the relative

@@ -739,7 +739,7 @@ impl App {
             let period = Duration::from_secs_f64(1.0 / cap);
             // Preserve the phase through ordinary timer jitter. If even the next
             // slot has passed, start a new cadence instead of drawing twice in a burst.
-            let cost = self.pacing.cost(period);
+            let cost = if self.follows_input() { self.pacing.cost(now, period) } else { period };
             let due = self.next_frame + cost;
             self.next_frame = if now >= due { now + cost } else { due };
         }
