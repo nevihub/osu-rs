@@ -343,12 +343,13 @@ impl FontSource {
                 }
             }
         }
-        // Two pages at a time over all fonts: each decode holds a few megabytes until the page is packed, and a store adds
+        // Six pages at a time over all fonts: each decode holds a few megabytes until the page is packed, and a store adds
         // a dozen fonts at once. A glyph a frame needs meanwhile decodes its page itself, without waiting here.
-        static SLOTS: [Mutex<()>; 2] = [const { Mutex::new(()) }; 2];
-        for (i, (page, w)) in loaded.pages.iter().zip(warm).enumerate() {
+        static SLOTS: [Mutex<()>; 6] = [const { Mutex::new(()) }; 6];
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        for (page, w) in loaded.pages.iter().zip(warm) {
             if w {
-                let _slot = SLOTS[i % 2].lock().unwrap_or_else(|e| e.into_inner());
+                let _slot = SLOTS[NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 6].lock().unwrap_or_else(|e| e.into_inner());
                 page.image();
             }
         }
