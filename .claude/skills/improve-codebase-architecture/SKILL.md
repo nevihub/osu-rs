@@ -14,8 +14,7 @@ Call the Skill tool with "codebase-design" for the vocabulary (**module**, **int
 
 - **ADRs first.** Read every file in `docs/adr/`. ADR 0001 keeps ported code in lazer's shape, so reshaping it is never a candidate. A speed change inside ported code that keeps outputs and `// lazer:` markers is allowed.
 - **Speed counts.** The target is 2 to 3x better than lazer (`docs/LAZER-PORT.md`). A candidate that adds an indirection, an allocation or dynamic dispatch on a per-frame or per-hit path says so on its card and loses strength.
-- **Folder owners.** One helper owns one folder (AGENTS.md). A candidate that spans folders names each one.
-- **Models.** Read-only sub-agents (the scan, design-it-twice drafts) run on Haiku 5.5 with the `Explore` type, per AGENTS.md.
+- **Folder owners.** One helper owns one folder (`docs/ARCHITECTURE.md`). A candidate that spans folders names each one.
 
 ## Steps
 
